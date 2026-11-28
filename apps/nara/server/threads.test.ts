@@ -1,0 +1,122 @@
+// Basis: Amp-style flat thread list merges threads across runners without grouping or filtering by runner.
+// Coverage gap: verifies cross-runner flattening, pinned+chronological sort, live Needs You / Running updates, and offline executor preservation.
+// Minimal failing input: two online runners returning interleaved timestamps where one runner later goes offline.
+// Tier: unit
+import { describe, expect, it } from 'vitest';
+import type { RunnerDevice } from './controller.ts';
+import {
+  collapseWorktreeDir,
+  extractProjectName,
+  makeThreadKey,
+  parseThreadKey,
+  ThreadAggregator,
+  type ThreadControllerPort,
+} from './threads.ts';
+
+function makeRunner(overrides: Partial<RunnerDevice> & { deviceId: string; name: string }): RunnerDevice {
+  return {
+    online: true,
+    remoteControlEnabled: true,
+    busy: false,
+    platform: 'darwin',
+    appVersion: '1.0.0',
+    lastSeenAt: 1000,
+    transport: 'agent-net',
+    path: 'direct',
+    rttMs: 12,
+    linked: true,
+    isSelf: false,
+    ...overrides,
+  };
+}
+
+describe('ThreadAggregator', () => {
+  it('merges threads from multiple runners into one flat pinned+chronological list', async () => {
+    let runners: RunnerDevice[] = [
+      makeRunner({ deviceId: 'dev-a', name: 'Siena' }),
+      makeRunner({ deviceId: 'dev-b', name: 'Lucca' }),
+    ];
+
+    const port: ThreadControllerPort = {
+      listDevices: async () => runners,
+      ensureLink: async () => ({}),
+      subscribe: async () => undefined,
+      invoke: async <T = unknown>(deviceId: string, channel: string): Promise<T> => {
+        if (channel === 'local-db:sessions:list') {
+          if (deviceId === 'dev-a') {
+            return [
+              { id: 's1', title: 'Older Siena task', updatedAt: 100, pinned: false, workingDir: '/repo/cindy' },
+              { id: 's2', title: 'Pinned Siena task', updatedAt: 50, pinned: true, summary: 'Waiting on review' },
+            ] as T;
+          }
+          return [
+            { id: 's3', title: 'Newest Lucca task', updatedAt: 200, pinned: false, lastMessagePreview: 'Done!' },
+          ] as T;
+        }
+        if (channel === 'maker:list-active') {
+          if (deviceId === 'dev-b') {
+            return [{ sessionId: 's3', isTurnRunning: true, hasPendingInteraction: true }] as T;
+          }
+          return [] as T;
+        }
+        return [] as T;
+      },
+    };
+
+    const agg = new ThreadAggregator(port);
+    const result = await agg.syncAll();
+
+    // Pinned first, then interleaved newest-first across both runners (no runner grouping)
+    expect(result.threads.map((t) => [t.executorName, t.title])).toEqual([
+      ['Siena', 'Pinned Siena task'],
+      ['Lucca', 'Newest Lucca task'],
+      ['Siena', 'Older Siena task'],
+    ]);
+    expect(result.counts).toEqual({ total: 3, running: 1, needsYou: 1 });
+    expect(result.threads[1]?.preview).toBe('Done!');
+
+    // Live interaction push flips Needs You on another thread without reloading
+    const changed = agg.applyRemotePush('dev-a', 'maker:interaction-request', {
+      sessionId: 's1',
+      request: { requestId: 'req-1' },
+    });
+    expect(changed).toBe(true);
+    expect(agg.getCachedSnapshot().find((t) => t.sessionId === 's1')?.needsYou).toBe(true);
+
+    // Dismissing interaction clears Needs You
+    agg.applyRemotePush('dev-a', 'maker:interaction-dismissed', { requestId: 'req-1' });
+    expect(agg.getCachedSnapshot().find((t) => t.sessionId === 's1')?.needsYou).toBe(false);
+
+    // When a runner goes offline, its cached threads remain in the flat list with executorOnline=false
+    runners = [
+      makeRunner({ deviceId: 'dev-a', name: 'Siena' }),
+      makeRunner({ deviceId: 'dev-b', name: 'Lucca', online: false }),
+    ];
+    const afterOffline = await agg.syncAll();
+    const luccaThread = afterOffline.threads.find((t) => t.id === makeThreadKey('dev-b', 's3'));
+    expect(luccaThread).toBeDefined();
+    expect(luccaThread?.executorOnline).toBe(false);
+    expect(luccaThread?.running).toBe(false);
+  });
+
+  it('roundtrips composite thread keys safely', () => {
+    const key = makeThreadKey('dev-123', 'sess-abc');
+    expect(parseThreadKey(key)).toEqual({ executorId: 'dev-123', sessionId: 'sess-abc' });
+    expect(parseThreadKey('invalid')).toBeNull();
+  });
+
+  it('collapses git worktree paths to canonical project directory and name', () => {
+    expect(collapseWorktreeDir('/Users/alice/work/cindy/.worktrees/project-nara')).toBe(
+      '/Users/alice/work/cindy',
+    );
+    expect(collapseWorktreeDir('/Users/alice/work/cindy/.cindy-worktrees/serene-lovelace')).toBe(
+      '/Users/alice/work/cindy',
+    );
+    expect(collapseWorktreeDir('/Users/alice/work/cindy/.claude/worktrees/fix-1')).toBe(
+      '/Users/alice/work/cindy',
+    );
+    expect(collapseWorktreeDir('/Users/alice/work/cindy/')).toBe('/Users/alice/work/cindy');
+    expect(extractProjectName('/Users/alice/work/cindy')).toBe('cindy');
+    expect(extractProjectName(null)).toBeNull();
+  });
+});
