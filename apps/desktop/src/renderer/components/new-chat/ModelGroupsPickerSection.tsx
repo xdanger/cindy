@@ -41,14 +41,16 @@ export interface ModelGroupsPickerProps {
   /**
    * 进行中的任务才传(与 onAttach 二选一)：面板同样把供应商路由当成普通供应商列出来，但选中其中一个模型时不先换到某个成员，
    * 而是交给这里——按路由在任务所在的位置挑成员再换，带上用户在那一行选的思考深度与 Fast。
+   * 返回 false 表示取消 / 失败，不关闭面板也不记入「最近」。
    */
-  onPickMerged?(selection: ModelGroupSelection, context: { effort?: string; fastMode?: true | 'ultrafast' }): void;
+  onPickMerged?(
+    selection: ModelGroupSelection,
+    context: { effort?: string; fastMode?: true | 'ultrafast' },
+  ): void | boolean | Promise<void | boolean>;
   /** 打开设置里的「模型组」。组属于另一台电脑(远程控制它的伙伴)时不传：这台电脑的设置管不到那边的组。 */
   onManage?(): void;
   /** 另一台电脑自己的模式，每台一格；只列有模式的电脑。选中的 selection 带上那台的 deviceId。 */
   devices?: readonly ModelGroupsPickerDevice[];
-  /** 选择器打开时读一次各台电脑的模式(15 秒内复用上次的答案)。 */
-  readDevices?(): void;
 }
 
 export interface ModelGroupsPickerDevice {
@@ -65,6 +67,8 @@ interface PickerRow {
   selection: ModelGroupSelection;
   name: string;
   hint: string;
+  /** 路由自己定的推理强度(显示名)；没定时为空，由各来源按自己的默认。按钮上写在路由名后面。 */
+  effortLabel?: string;
   /** 供应商路由在这个模型上的展开：列在那条供应商路由的名字下面。 */
   parent?: { id: string; name: string };
 }
@@ -76,16 +80,19 @@ export function useModelGroupPickerRows(config: ModelGroupsConfig, deviceId?: st
 
 /** 选择器里一个模式的一行：名字与「来源数 · 选法 · 推理强度」。 */
 export function buildModelGroupPickerRows(config: ModelGroupsConfig, t: TFunction, deviceId?: string): PickerRow[] {
+  const effortLabel = (route: ModelGroupRoute) =>
+    route.effort ? t(`effortLevels.${route.effort}`, { defaultValue: route.effort }) : '';
   const hint = (route: ModelGroupRoute) => [
     t('modelGroups.sourceCount', { count: route.candidates.length }),
     t(`modelGroups.strategy.${route.strategy}.title`),
-    route.effort ? t(`effortLevels.${route.effort}`, { defaultValue: route.effort }) : '',
+    effortLabel(route),
   ].filter(Boolean).join(' · ');
   // 隐藏了的供应商路由不列(设置页里能找回)；用户排的在前，供应商路由在后，与设置页同一顺序。
   return config.routes.filter((route) => !route.hidden).map((route) => ({
     selection: { type: 'route', id: route.id, ...(deviceId ? { deviceId } : {}) },
     name: route.name,
     hint: hint(route),
+    ...(route.effort ? { effortLabel: effortLabel(route) } : {}),
     ...(route.parent ? { parent: route.parent } : {}),
   }));
 }
