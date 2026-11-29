@@ -391,20 +391,35 @@ export class BrowserNaraRuntime {
     bounded: ThreadMessagesResponse,
   ): void {
     const nextFp = computeThreadMessagesFingerprint(bounded);
+    const scheduleWrite = () => {
+      this.localCache.scheduleThreadMessagesWrite(scope, threadId, bounded, undefined, (ok) => {
+        if (
+          ok &&
+          this.scopeGeneration === startGen &&
+          this.activeScope === scope &&
+          this.threadMessagesMemCache.has(threadId)
+        ) {
+          this.lastPersistedThreadMessagesFp.set(threadId, nextFp);
+        }
+      });
+    };
+
     if (this.lastPersistedThreadMessagesFp.get(threadId) === nextFp) {
-      this.localCache.touchThreadAccess(scope, threadId);
+      void this.localCache.touchThreadAccess(scope, threadId).then((exists) => {
+        if (
+          !exists &&
+          this.scopeGeneration === startGen &&
+          this.activeScope === scope &&
+          this.threadMessagesMemCache.has(threadId)
+        ) {
+          // Another tab evicted this transcript from IndexedDB: clear fingerprint and re-persist.
+          this.lastPersistedThreadMessagesFp.delete(threadId);
+          scheduleWrite();
+        }
+      });
       return;
     }
-    this.localCache.scheduleThreadMessagesWrite(scope, threadId, bounded, undefined, (ok) => {
-      if (
-        ok &&
-        this.scopeGeneration === startGen &&
-        this.activeScope === scope &&
-        this.threadMessagesMemCache.has(threadId)
-      ) {
-        this.lastPersistedThreadMessagesFp.set(threadId, nextFp);
-      }
-    });
+    scheduleWrite();
   }
 
   private async activateScope(scope: string | null): Promise<void> {
@@ -827,8 +842,11 @@ export class BrowserNaraRuntime {
   peekCachedThreadMessages(threadId: string): ThreadMessagesResponse | null {
     const cached = this.threadMessagesMemCache.get(threadId);
     if (!cached) return null;
-    // Touch LRU order
+    // Touch both in-memory and IndexedDB LRU order so offline/standby views stay fresh.
     this.setMemThreadMessages(threadId, cached);
+    if (this.activeScope) {
+      void this.localCache.touchThreadAccess(this.activeScope, threadId);
+    }
     return cached;
   }
 
@@ -859,7 +877,9 @@ export class BrowserNaraRuntime {
       );
       return sanitized;
     } finally {
-      this.endThreadOp(threadId);
+      if (this.scopeGeneration === startGen) {
+        this.endThreadOp(threadId);
+      }
     }
   }
 
@@ -942,7 +962,7 @@ export class BrowserNaraRuntime {
         }
       }
     }
-    return res;
+    return { ...res, authoritative: hasAuthoritativeUpdate };
   }
 
   async createThread(payload: {
@@ -1039,15 +1059,25 @@ export class BrowserNaraRuntime {
       }
       return liveResult;
     } finally {
-      const rem = (this.inFlightFetchCount.get(threadId) ?? 0) - 1;
-      if (rem <= 0) {
-        this.inFlightFetchCount.delete(threadId);
-        this.inFlightPushedMessages.delete(threadId);
-      } else {
-        this.inFlightFetchCount.set(threadId, rem);
+      if (this.scopeGeneration === startGen) {
+        const rem = (this.inFlightFetchCount.get(threadId) ?? 0) - 1;
+        if (rem <= 0) {
+          this.inFlightFetchCount.delete(threadId);
+          this.inFlightPushedMessages.delete(threadId);
+        } else {
+          this.inFlightFetchCount.set(threadId, rem);
+        }
+        this.endThreadOp(threadId);
       }
-      this.endThreadOp(threadId);
     }
+  }
+
+  async unsubscribeThread(threadId: string): Promise<void> {
+    const parsed = parseThreadKey(threadId);
+    if (!parsed) return;
+    await this.controller
+      .unsubscribe(parsed.executorId, [`session:${parsed.sessionId}` as Topic])
+      .catch(() => undefined);
   }
 
   async subscribeThread(threadId: string, previousThreadId?: string | null): Promise<void> {

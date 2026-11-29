@@ -1203,6 +1203,10 @@ export class DemoNaraRuntime {
     this.activeTimers.set(threadId, timers);
   }
 
+  async unsubscribeThread(threadId: string): Promise<void> {
+    this.clearThreadTimers(threadId);
+  }
+
   async sendMessage(
     threadId: string,
     text: string,

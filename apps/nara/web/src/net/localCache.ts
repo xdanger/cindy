@@ -354,10 +354,63 @@ export class NaraLocalCache {
     return (latest[scope] ?? 0) !== (snapshot.persistedMap[scope] ?? 0);
   }
 
-  touchThreadAccess(scope: string, threadKey: string): void {
-    if (!scope || !threadKey) return;
+  /**
+   * Updates `threadAccess` for an existing transcript and returns `true` if the
+   * transcript is still present in IndexedDB (or pending write), or `false` if it
+   * was evicted (e.g. by another tab), cleaning up any orphan `threadAccess` row.
+   */
+  async touchThreadAccess(scope: string, threadKey: string): Promise<boolean> {
+    if (!scope || !threadKey) return false;
+    const key = makeScopedKey(scope, threadKey);
+    const pending = this.pendingThreadWrites.get(key);
+    if (pending) {
+      if (!this.isEpochCurrent(scope, pending.token)) {
+        if (pending.timer !== null) clearTimeout(pending.timer);
+        this.pendingThreadWrites.delete(key);
+        pending.onCommitted?.(false);
+      } else {
+        pending.lastAccessedAt = this.nowFn();
+        return true;
+      }
+    }
+
     const token = this.captureEpoch(scope);
-    this.scheduleAccessTouch(scope, threadKey, this.nowFn(), token);
+    if (!this.isEpochCurrent(scope, token)) return false;
+
+    // Clear any older deferred access touch for this key so a later flush cannot
+    // overwrite this fresher timestamp backwards.
+    this.pendingAccessTouches.delete(key);
+
+    const db = await this.openDb();
+    if (!db || !this.isEpochCurrent(scope, token)) return false;
+
+    let exists = false;
+    try {
+      const tx = db.transaction([STORE_THREAD_MESSAGES, STORE_THREAD_ACCESS], 'readwrite');
+      if (!this.isEpochCurrent(scope, token)) return false;
+      const msgStore = tx.objectStore(STORE_THREAD_MESSAGES);
+      const accessStore = tx.objectStore(STORE_THREAD_ACCESS);
+      const keyReq = msgStore.getKey(key);
+      keyReq.onsuccess = () => {
+        if (!this.isEpochCurrent(scope, token)) return;
+        if (keyReq.result !== undefined) {
+          exists = true;
+          accessStore.put({
+            key,
+            scope,
+            threadKey,
+            lastAccessedAt: this.nowFn(),
+          } satisfies ThreadAccessEntry);
+        } else {
+          exists = false;
+          accessStore.delete(key);
+        }
+      };
+      await waitForTransaction(tx);
+      return exists;
+    } catch {
+      return false;
+    }
   }
 
   private emitInvalidation(scope: string | null): void {
@@ -579,7 +632,15 @@ export class NaraLocalCache {
     token: EpochToken,
   ): void {
     const key = makeScopedKey(scope, threadKey);
-    this.pendingAccessTouches.set(key, { key, scope, threadKey, lastAccessedAt, token });
+    const existing = this.pendingAccessTouches.get(key);
+    const effectiveTs = existing ? Math.max(existing.lastAccessedAt, lastAccessedAt) : lastAccessedAt;
+    this.pendingAccessTouches.set(key, {
+      key,
+      scope,
+      threadKey,
+      lastAccessedAt: effectiveTs,
+      token,
+    });
     if (this.accessTouchTimer === null) {
       this.accessTouchTimer = setTimeout(() => {
         this.accessTouchTimer = null;
@@ -607,21 +668,30 @@ export class NaraLocalCache {
     if (!db) return;
 
     try {
-      const tx = db.transaction(STORE_THREAD_ACCESS, 'readwrite');
-      const store = tx.objectStore(STORE_THREAD_ACCESS);
-      let wroteAny = false;
+      const tx = db.transaction([STORE_THREAD_MESSAGES, STORE_THREAD_ACCESS], 'readwrite');
+      const msgStore = tx.objectStore(STORE_THREAD_MESSAGES);
+      const accessStore = tx.objectStore(STORE_THREAD_ACCESS);
+      let checkedAny = false;
       for (const touch of batch) {
         if (!this.isEpochCurrent(touch.scope, touch.token)) continue;
-        const row: ThreadAccessEntry = {
-          key: touch.key,
-          scope: touch.scope,
-          threadKey: touch.threadKey,
-          lastAccessedAt: touch.lastAccessedAt,
+        checkedAny = true;
+        const keyReq = msgStore.getKey(touch.key);
+        keyReq.onsuccess = () => {
+          if (!this.isEpochCurrent(touch.scope, touch.token)) return;
+          if (keyReq.result !== undefined) {
+            const row: ThreadAccessEntry = {
+              key: touch.key,
+              scope: touch.scope,
+              threadKey: touch.threadKey,
+              lastAccessedAt: touch.lastAccessedAt,
+            };
+            accessStore.put(row);
+          } else {
+            accessStore.delete(touch.key);
+          }
         };
-        store.put(row);
-        wroteAny = true;
       }
-      if (wroteAny) {
+      if (checkedAny) {
         await waitForTransaction(tx);
       }
     } catch {
@@ -939,12 +1009,19 @@ export class NaraLocalCache {
       msgStore.put(entry);
       accessStore.put(accessEntry);
       for (const touch of scopeTouches) {
-        accessStore.put({
-          key: touch.key,
-          scope: touch.scope,
-          threadKey: touch.threadKey,
-          lastAccessedAt: touch.lastAccessedAt,
-        } satisfies ThreadAccessEntry);
+        const touchKeyReq = msgStore.getKey(touch.key);
+        touchKeyReq.onsuccess = () => {
+          if (touchKeyReq.result !== undefined) {
+            accessStore.put({
+              key: touch.key,
+              scope: touch.scope,
+              threadKey: touch.threadKey,
+              lastAccessedAt: touch.lastAccessedAt,
+            } satisfies ThreadAccessEntry);
+          } else {
+            accessStore.delete(touch.key);
+          }
+        };
       }
 
       // Check per-scope count without reading/cloning any transcript values.
@@ -953,36 +1030,58 @@ export class NaraLocalCache {
         const excess = (countReq.result ?? 0) - this.maxThreadMessages;
         if (excess <= 0) return;
 
-        const accessCountReq = accessStore.index(INDEX_BY_SCOPE).count(scope);
-        accessCountReq.onsuccess = () => {
-          // Use the lightweight `threadAccess` store when populated; fall back to
-          // `threadMessages.by_scope_access` only for legacy rows migrated from v2.
-          const evictIndex =
-            (accessCountReq.result ?? 0) >= (countReq.result ?? 0)
-              ? accessStore.index(INDEX_BY_SCOPE_ACCESS)
-              : msgStore.index(INDEX_BY_SCOPE_ACCESS);
-          const range =
-            typeof IDBKeyRange !== 'undefined' && typeof IDBKeyRange.bound === 'function'
-              ? IDBKeyRange.bound([scope, -Infinity], [scope, Infinity])
-              : undefined;
+        const range =
+          typeof IDBKeyRange !== 'undefined' && typeof IDBKeyRange.bound === 'function'
+            ? IDBKeyRange.bound([scope, -Infinity], [scope, Infinity])
+            : undefined;
+        let deleted = 0;
+
+        const walkCursor = (useAccessIndex: boolean) => {
+          const evictIndex = useAccessIndex
+            ? accessStore.index(INDEX_BY_SCOPE_ACCESS)
+            : msgStore.index(INDEX_BY_SCOPE_ACCESS);
           const cursorReq = evictIndex.openKeyCursor(range, 'next');
-          let deleted = 0;
           cursorReq.onsuccess = () => {
             const cursor = cursorReq.result;
-            if (!cursor || deleted >= excess) return;
+            if (!cursor) {
+              // If `threadAccess` exhausted before deleting `excess` transcripts (e.g., legacy
+              // v2 rows without `threadAccess` entries), finish evicting via `threadMessages`.
+              if (useAccessIndex && deleted < excess) {
+                walkCursor(false);
+              }
+              return;
+            }
+            if (deleted >= excess) return;
             const tuple = cursor.key;
-            if (Array.isArray(tuple) && tuple[0] === scope) {
-              msgStore.delete(cursor.primaryKey);
-              accessStore.delete(cursor.primaryKey);
+            if (!Array.isArray(tuple) || tuple[0] !== scope) {
+              if (!range) cursor.continue();
+              return;
+            }
+            const primaryKey = cursor.primaryKey;
+            if (!useAccessIndex) {
+              msgStore.delete(primaryKey);
+              accessStore.delete(primaryKey);
               deleted += 1;
+              if (deleted < excess) cursor.continue();
+              return;
+            }
+            // Verify the transcript actually exists before counting an eviction so removing
+            // an orphan `threadAccess` row never under-evicts `threadMessages`.
+            const existsReq = msgStore.getKey(primaryKey);
+            existsReq.onsuccess = () => {
+              accessStore.delete(primaryKey);
+              if (existsReq.result !== undefined) {
+                msgStore.delete(primaryKey);
+                deleted += 1;
+              }
               if (deleted < excess) {
                 cursor.continue();
               }
-            } else if (!range) {
-              cursor.continue();
-            }
+            };
           };
         };
+
+        walkCursor(true);
       };
 
       await waitForTransaction(tx);

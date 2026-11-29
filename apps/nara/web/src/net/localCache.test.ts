@@ -231,6 +231,12 @@ function createFakeIdbFactory(opts: FakeIdbOptions = {}): IDBFactory {
                     return row ? cloneVal(row) : undefined;
                   });
                 },
+                getKey(key: IDBValidKey) {
+                  return scheduleOp(() => {
+                    const strKey = String(key);
+                    return storeData.rows.has(strKey) ? strKey : undefined;
+                  });
+                },
                 put(value: Record<string, unknown>) {
                   return scheduleOp(() => {
                     if (opts.failPutErrorName) {
@@ -678,6 +684,40 @@ describe('NaraLocalCache (IndexedDB SWR cache)', () => {
     expect(await cache.getThreadMessages('cn:u1', 'dev-1::t3')).not.toBeNull();
     expect(await cache.getThreadMessages('cn:u1', 'dev-1::t4')).not.toBeNull();
     expect(await cache.getThreadMessages('cn:u2', 'dev-1::other')).not.toBeNull();
+
+    // touchThreadAccess returns true for existing transcript and false for evicted/absent transcript
+    // without creating orphan threadAccess rows (#6).
+    now = 5_500;
+    expect(await cache.touchThreadAccess('cn:u1', 'dev-1::t4')).toBe(true);
+    now = 6_000;
+    expect(await cache.touchThreadAccess('cn:u1', 'dev-1::t1')).toBe(true);
+    expect(await cache.touchThreadAccess('cn:u1', 'dev-1::t2')).toBe(false);
+    expect(await cache.touchThreadAccess('cn:u1', 'dev-1::never-existed')).toBe(false);
+
+    // Inject an orphan threadAccess row with an ancient timestamp and verify eviction cleans it up
+    // WITHOUT under-evicting real threadMessages (count stays strictly <= maxThreadMessages=3).
+    const db = await new Promise<IDBDatabase>((resolve) => {
+      const req = factory.open('nara_local_cache_v1', 3);
+      req.onsuccess = () => resolve(req.result);
+    });
+    const orphanTx = db.transaction('threadAccess', 'readwrite');
+    orphanTx.objectStore('threadAccess').put({
+      key: 'cn:u1::dev-1::orphan',
+      scope: 'cn:u1',
+      threadKey: 'dev-1::orphan',
+      lastAccessedAt: 1,
+    });
+    await new Promise<void>((resolve) => {
+      orphanTx.oncomplete = () => resolve();
+    });
+
+    now = 7_000;
+    await cache.putThreadMessages('cn:u1', 'dev-1::t5', makeMessagesResponse('dev-1::t5', 'five'));
+    // Orphan removed AND oldest real transcript (t3, lastAccessedAt=3000) evicted; t1 (6000), t4 (5000), t5 (7000) kept!
+    expect(await cache.getThreadMessages('cn:u1', 'dev-1::t3')).toBeNull();
+    expect(await cache.getThreadMessages('cn:u1', 'dev-1::t1')).not.toBeNull();
+    expect(await cache.getThreadMessages('cn:u1', 'dev-1::t4')).not.toBeNull();
+    expect(await cache.getThreadMessages('cn:u1', 'dev-1::t5')).not.toBeNull();
     cache.dispose();
   });
 

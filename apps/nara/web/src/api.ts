@@ -97,6 +97,11 @@ export const api = {
     return { ok: true };
   },
 
+  unsubscribeThread: async (threadId: string): Promise<{ ok: boolean }> => {
+    await runtime.unsubscribeThread(threadId);
+    return { ok: true };
+  },
+
   sendMessage: async (
     threadId: string,
     text: string,

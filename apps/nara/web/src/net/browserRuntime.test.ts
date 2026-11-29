@@ -421,6 +421,10 @@ describe('BrowserNaraRuntime & review regressions', () => {
                       const row = storeData.rows.get(String(k));
                       return row ? structuredClone(row) : undefined;
                     }),
+                    getKey: (k: IDBValidKey) => run(() => {
+                      const strKey = String(k);
+                      return storeData.rows.has(strKey) ? strKey : undefined;
+                    }),
                     put: (v: Record<string, unknown>) => run(() => {
                       const key = String(v[storeData.keyPath]);
                       storeData.rows.set(key, structuredClone(v));
@@ -788,7 +792,9 @@ describe('BrowserNaraRuntime & review regressions', () => {
       expect(seeded[0]?.id).toBe('push-6');
       expect(seeded[119]?.id).toBe('push-125');
 
-      // 3. Re-fetching unchanged thread history skips rewriting IDB and only touches access (#9).
+      // 3. Re-fetching unchanged thread history skips rewriting IDB and only touches access (#9),
+      //    peekCachedThreadMessages also touches IndexedDB LRU (#7), and if another tab evicted the
+      //    transcript from IDB, re-fetching detects touchThreadAccess()===false and re-persists (#6).
       await rt.flushCache();
       const scheduleWriteSpy = vi.spyOn(rt.localCache, 'scheduleThreadMessagesWrite');
       const touchSpy = vi.spyOn(rt.localCache, 'touchThreadAccess');
@@ -805,9 +811,22 @@ describe('BrowserNaraRuntime & review regressions', () => {
       scheduleWriteSpy.mockClear();
       touchSpy.mockClear();
 
+      // peekCachedThreadMessages hit touches IndexedDB LRU (#7)
+      expect(rt.peekCachedThreadMessages('dev-1::s1')).not.toBeNull();
+      expect(touchSpy).toHaveBeenCalledWith('cn:user-a', 'dev-1::s1');
+      touchSpy.mockClear();
+
       await rt.getThreadMessages('dev-1::s1');
+      await new Promise((r) => setTimeout(r, 0));
       expect(scheduleWriteSpy).not.toHaveBeenCalled();
       expect(touchSpy).toHaveBeenCalledWith('cn:user-a', 'dev-1::s1');
+
+      // Simulate another tab evicting dev-1::s1 from IndexedDB while this tab still holds the fingerprint
+      touchSpy.mockResolvedValueOnce(false);
+      await rt.getThreadMessages('dev-1::s1');
+      await new Promise((r) => setTimeout(r, 0));
+      expect(scheduleWriteSpy).toHaveBeenCalledTimes(1);
+      touchSpy.mockRestore();
 
       // 4. Background activity pushes for unopened threads MUST NOT grow revision bookkeeping (#14).
       for (let i = 0; i < 200; i += 1) {
@@ -931,11 +950,13 @@ describe('BrowserNaraRuntime & review regressions', () => {
 
       // Actual thread change triggers a new snapshot write
       title = 'Updated Thread';
-      await rt.listThreads('active');
+      const authRes = await rt.listThreads('active');
+      expect(authRes.authoritative).toBe(true);
       await new Promise((r) => setTimeout(r, 0));
       expect(putSnapSpy).toHaveBeenCalledTimes(3);
 
       // Failed listThreads where every online runner errors MUST NOT persist a stale snapshot (#6)
+      // and reports authoritative: false (#2).
       vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
         if (channel === 'local-db:sessions:list') {
           throw new Error('runner unreachable');
@@ -949,7 +970,8 @@ describe('BrowserNaraRuntime & review regressions', () => {
         }
         return [];
       });
-      await rt.listThreads('active', 80, null, true);
+      const failedRes = await rt.listThreads('active', 80, null, true);
+      expect(failedRes.authoritative).toBe(false);
       await new Promise((r) => setTimeout(r, 0));
       expect(putSnapSpy).toHaveBeenCalledTimes(3);
 
@@ -1109,6 +1131,55 @@ describe('BrowserNaraRuntime & review regressions', () => {
 
       tabA.dispose();
       tabB.dispose();
+    });
+
+    it('guards finally cleanup by scopeGeneration across logout and supports unsubscribeThread', async () => {
+      const sharedIdb = createSharedInMemoryIdb();
+      const rt = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
+      await rt.bootstrap();
+
+      const unsubSpy = vi.spyOn(rt.controller, 'unsubscribe').mockResolvedValue(undefined);
+      await rt.unsubscribeThread('dev-1::s1');
+      expect(unsubSpy).toHaveBeenCalledWith('dev-1', ['session:s1']);
+
+      // Start a slow fetch under generation 1, then logout (bumping scopeGeneration),
+      // then start a fresh fetch for the same threadId under generation 2 and finish gen 1 late.
+      let resolveGen1!: (val: unknown) => void;
+      let resolveGen2!: (val: unknown) => void;
+      let call = 0;
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+        if (channel === 'local-db:messages:list') {
+          call += 1;
+          return new Promise((resolve) => {
+            if (call === 1) resolveGen1 = resolve;
+            else resolveGen2 = resolve;
+          });
+        }
+        if (channel === 'maker:get-pending-interactions') return [];
+        if (channel === 'maker:session-in-turn') return false;
+        return null;
+      });
+
+      const pGen1 = rt.getThreadMessages('dev-1::s1');
+      await rt.logout();
+      const pGen2 = rt.getThreadMessages('dev-1::s1');
+
+      const activeOps = (rt as unknown as { activeThreadOps: Map<string, number> }).activeThreadOps;
+      const inFlightPushes = (rt as unknown as { inFlightPushedMessages: Map<string, unknown[]> }).inFlightPushedMessages;
+      expect(activeOps.get('dev-1::s1')).toBe(1);
+      expect(inFlightPushes.has('dev-1::s1')).toBe(true);
+
+      // Late gen-1 completion MUST NOT decrement gen-2's activeThreadOps or delete gen-2's push buffer
+      resolveGen1([{ id: 'm-gen1', role: 'assistant', content: 'old', createdAt: 1000 }]);
+      await pGen1;
+      expect(activeOps.get('dev-1::s1')).toBe(1);
+      expect(inFlightPushes.has('dev-1::s1')).toBe(true);
+
+      resolveGen2([{ id: 'm-gen2', role: 'assistant', content: 'new', createdAt: 2000 }]);
+      await pGen2;
+      expect(activeOps.has('dev-1::s1')).toBe(false);
+      expect(inFlightPushes.has('dev-1::s1')).toBe(false);
+      rt.dispose();
     });
   });
 });
