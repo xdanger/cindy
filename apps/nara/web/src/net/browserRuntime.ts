@@ -232,8 +232,9 @@ export class BrowserNaraRuntime {
     status: 'active' | 'archived' = 'active',
     limit = 80,
     executorId?: string | null,
+    force = false,
   ): Promise<ThreadsResponse> {
-    return this.aggregator.syncAll({ status, limitPerRunner: limit, executorId });
+    return this.aggregator.syncAll({ status, limitPerRunner: limit, executorId, force });
   }
 
   async createThread(payload: {
@@ -383,4 +384,18 @@ export class BrowserNaraRuntime {
   }
 }
 
+const hotGlobal = globalThis as { __naraBrowserRuntime?: BrowserNaraRuntime };
+if (import.meta.hot && hotGlobal.__naraBrowserRuntime) {
+  // Stop any previous HMR instance before starting a new one so two controllers
+  // never fight over the same browser deviceId and trigger REPLACED reconnect storms.
+  void hotGlobal.__naraBrowserRuntime.controller.stop();
+}
+
 export const browserRuntime = new BrowserNaraRuntime();
+
+if (import.meta.hot) {
+  hotGlobal.__naraBrowserRuntime = browserRuntime;
+  import.meta.hot.dispose(() => {
+    void browserRuntime.controller.stop();
+  });
+}

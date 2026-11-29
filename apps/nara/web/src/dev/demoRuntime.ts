@@ -11,6 +11,7 @@ import type { NaraRuntimeEvent } from '../net/browserRuntime';
 import type {
   AppStateResponse,
   AuthState,
+  BuddyProfile,
   ControllerStatus,
   LogEntry,
   PendingInteractionEntry,
@@ -648,6 +649,137 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
     ],
   });
 
+  // 10. Buddy Cindy threads (canonical chat + scheduled memory routine)
+  addRecord({
+    thread: {
+      id: 'runner-studio::sess-buddy-cindy-main',
+      sessionId: 'sess-buddy-cindy-main',
+      executorId: 'runner-studio',
+      executorName: 'MacBook Pro · Studio',
+      executorOnline: !allOffline,
+      title: 'Cindy',
+      preview: 'Morning briefing ready — 2 PRs merged to nara overnight.',
+      workingDir: '/workspace/Buddy Cindy',
+      projectDir: '/workspace/Buddy Cindy',
+      projectName: 'Buddy Cindy',
+      companionId: 'bot-cindy',
+      isBuddyThread: true,
+      agentKind: 'claude-code',
+      model: 'claude-sonnet-4-5',
+      status: 'active',
+      pinned: false,
+      running: false,
+      needsYou: false,
+      waitingOn: 'none',
+      pendingInteractionCount: 0,
+      createdAt: now - 3 * DAY,
+      updatedAt: now - 12 * 60 * 1000,
+    },
+    inTurn: false,
+    pendingInteractions: [],
+    messages: [
+      {
+        id: 'm-bc-1',
+        role: 'user',
+        content: '帮我盯一下 `runcindy.com` 最近合入的改动和待处理的 UI 细节。',
+        createdAt: now - 15 * 60 * 1000,
+      },
+      {
+        id: 'm-bc-2',
+        role: 'assistant',
+        content: '已经帮你整理好了今天的进展：\n\n- 侧边栏与消息流已按 Amp 风格完成精简，工具调用行对齐了流光动画；\n- `Buddy` 入口已经放到左侧最上方，点击头像可直接切换你的日常伙伴对话。',
+        createdAt: now - 12 * 60 * 1000,
+      },
+    ],
+  });
+
+  addRecord({
+    thread: {
+      id: 'runner-studio::sess-buddy-cindy-routine',
+      sessionId: 'sess-buddy-cindy-routine',
+      executorId: 'runner-studio',
+      executorName: 'MacBook Pro · Studio',
+      executorOnline: !allOffline,
+      title: '[Schedule] Cindy · Review memory',
+      preview: "Review Cindy's conversations from the past 24 hours…",
+      workingDir: '/workspace/Buddy Cindy',
+      projectDir: '/workspace/Buddy Cindy',
+      projectName: 'Buddy Cindy',
+      companionId: 'bot-cindy',
+      isBuddyThread: true,
+      agentKind: 'claude-code',
+      model: 'claude-sonnet-4-5',
+      status: 'active',
+      pinned: false,
+      running: false,
+      needsYou: false,
+      waitingOn: 'schedule',
+      pendingInteractionCount: 0,
+      createdAt: now - 2 * DAY,
+      updatedAt: now - 6 * HOUR,
+    },
+    inTurn: false,
+    pendingInteractions: [],
+    messages: [
+      {
+        id: 'm-bcr-1',
+        role: 'user',
+        content: "Review Cindy's conversations from the past 24 hours and distill durable notes.",
+        createdAt: now - 6 * HOUR,
+      },
+      {
+        id: 'm-bcr-2',
+        role: 'assistant',
+        content: '已完成今日记忆复盘，提炼了 3 条偏好更新并写入长期记忆。',
+        createdAt: now - 6 * HOUR + 20_000,
+      },
+    ],
+  });
+
+  // 11. Second Buddy (`Clara`) with older activity to verify reverse-chronological default selection
+  addRecord({
+    thread: {
+      id: 'runner-studio::sess-buddy-clara-main',
+      sessionId: 'sess-buddy-clara-main',
+      executorId: 'runner-studio',
+      executorName: 'MacBook Pro · Studio',
+      executorOnline: !allOffline,
+      title: 'Clara',
+      preview: 'Drafted monthly invoice checklist for review.',
+      workingDir: '/workspace/Buddy Clara',
+      projectDir: '/workspace/Buddy Clara',
+      projectName: 'Buddy Clara',
+      companionId: 'bot-clara',
+      isBuddyThread: true,
+      agentKind: 'claude-code',
+      model: 'claude-sonnet-4-5',
+      status: 'active',
+      pinned: false,
+      running: false,
+      needsYou: false,
+      waitingOn: 'none',
+      pendingInteractionCount: 0,
+      createdAt: now - 5 * DAY,
+      updatedAt: now - 9 * HOUR,
+    },
+    inTurn: false,
+    pendingInteractions: [],
+    messages: [
+      {
+        id: 'm-cl-1',
+        role: 'user',
+        content: '帮我核对一下本月的账单清单。',
+        createdAt: now - 9 * HOUR,
+      },
+      {
+        id: 'm-cl-2',
+        role: 'assistant',
+        content: '账单清单草稿已准备好，待确认金额与发送时间。',
+        createdAt: now - 9 * HOUR + 10_000,
+      },
+    ],
+  });
+
   return { runners, records, logs };
 }
 
@@ -827,6 +959,7 @@ export class DemoNaraRuntime {
     status: 'active' | 'archived' = 'active',
     limit = 80,
     executorId?: string | null,
+    _force = false,
   ): Promise<ThreadsResponse> {
     const all = Array.from(this.records.values())
       .map((r) => ({ ...r.thread }))
@@ -835,8 +968,53 @@ export class DemoNaraRuntime {
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .slice(0, limit);
 
+    const buddies: BuddyProfile[] =
+      this.scenario === 'empty' || this.scenario === 'login'
+        ? []
+        : [
+            {
+              id: 'runner-studio::bot-cindy',
+              botId: 'bot-cindy',
+              executorId: 'runner-studio',
+              executorName: 'MacBook Pro · Studio',
+              executorOnline: this.scenario !== 'offline',
+              name: 'Cindy',
+              description: 'Personal AI Buddy',
+              avatar: '✨',
+              avatarColor: '#6366f1',
+              status: 'active',
+              canonicalSessionId: 'sess-buddy-cindy-main',
+              canonicalThreadId: 'runner-studio::sess-buddy-cindy-main',
+              sessionIds: ['sess-buddy-cindy-main', 'sess-buddy-cindy-routine'],
+              lastActivityAt:
+                this.records.get('runner-studio::sess-buddy-cindy-main')?.thread.updatedAt ?? Date.now(),
+              running: false,
+              needsYou: false,
+            },
+            {
+              id: 'runner-studio::bot-clara',
+              botId: 'bot-clara',
+              executorId: 'runner-studio',
+              executorName: 'MacBook Pro · Studio',
+              executorOnline: this.scenario !== 'offline',
+              name: 'Clara',
+              description: 'Finance & Ops Buddy',
+              avatar: '🦉',
+              avatarColor: '#0f766e',
+              status: 'active',
+              canonicalSessionId: 'sess-buddy-clara-main',
+              canonicalThreadId: 'runner-studio::sess-buddy-clara-main',
+              sessionIds: ['sess-buddy-clara-main'],
+              lastActivityAt:
+                this.records.get('runner-studio::sess-buddy-clara-main')?.thread.updatedAt ?? Date.now() - 9 * HOUR,
+              running: false,
+              needsYou: false,
+            },
+          ];
+
     return {
       threads: all,
+      buddies,
       counts: {
         total: all.length,
         running: all.filter((t) => t.running).length,

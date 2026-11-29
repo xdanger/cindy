@@ -66,7 +66,8 @@ export const api = {
     status: 'active' | 'archived' = 'active',
     limit = 80,
     executorId?: string | null,
-  ): Promise<ThreadsResponse> => runtime.listThreads(status, limit, executorId),
+    force = false,
+  ): Promise<ThreadsResponse> => runtime.listThreads(status, limit, executorId, force),
 
   createThread: (payload: {
     executorId: string;

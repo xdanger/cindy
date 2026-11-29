@@ -88,6 +88,31 @@ export interface RunnerDevice {
 
 export type ThreadWaitingOn = 'none' | 'user' | 'schedule';
 
+export interface BuddyProfile {
+  /** Stable key: `'buddy:cindy'` for the built-in cross-device Cindy, or `${executorId}::${botId}` */
+  id: string;
+  botId: string;
+  templateId?: string | null;
+  executorId: string;
+  executorName: string;
+  executorOnline: boolean;
+  /** All `(executorId, botId)` instances merged into this rail entry (e.g. built-in Cindy on 2 Macs) */
+  memberKeys?: Array<{ executorId: string; botId: string }>;
+  name: string;
+  description: string | null;
+  avatar: string | null;
+  avatarColor: string | null;
+  status: string;
+  canonicalSessionId: string | null;
+  canonicalThreadId: string | null;
+  sessionIds: string[];
+  /** Composite thread IDs (`${executorId}::${sessionId}`) belonging to this Buddy across runners */
+  memberThreadIds?: string[];
+  lastActivityAt: number;
+  running: boolean;
+  needsYou: boolean;
+}
+
 export interface UnifiedThread {
   id: string;
   sessionId: string;
@@ -99,6 +124,8 @@ export interface UnifiedThread {
   workingDir: string | null;
   projectDir: string | null;
   projectName: string | null;
+  companionId?: string | null;
+  isBuddyThread?: boolean;
   agentKind: string | null;
   model: string | null;
   status: 'active' | 'archived';
@@ -111,15 +138,25 @@ export interface UnifiedThread {
   updatedAt: number;
 }
 
+export interface RunnerSyncError {
+  executorId: string;
+  executorName: string;
+  error: string;
+  retryAt?: number;
+}
+
 export interface ThreadsResponse {
   threads: UnifiedThread[];
+  buddies?: BuddyProfile[];
   counts: {
     total: number;
     running: number;
     needsYou: number;
   };
   runners: RunnerDevice[];
-  errors: Array<{ executorId: string; executorName: string; error: string }>;
+  errors: RunnerSyncError[];
+  /** Currently unhealthy online runners (fresh failures + runners cooling down in backoff). */
+  unhealthyRunners?: RunnerSyncError[];
 }
 
 export interface RawMessage {

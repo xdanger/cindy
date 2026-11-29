@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   CoalescedSyncScheduler,
   INITIAL_SYNC_DIAGNOSTICS,
+  getActiveSyncErrorCount,
   pushSyncRun,
 } from './syncDiagnostics';
 
@@ -83,5 +84,42 @@ describe('CoalescedSyncScheduler & SyncDiagnostics', () => {
     expect(state.lastThreadsDurationMs).toBe(180);
     expect(state.errorCount).toBe(1);
     expect(state.lastRunnerErrors).toHaveLength(1);
+    expect(getActiveSyncErrorCount(state)).toBe(1);
+
+    // Top-level threads sync error increments active + historical error count
+    state = pushSyncRun(state, {
+      id: 2,
+      target: 'threads',
+      reason: 'heartbeat:30s',
+      startedAt: 2000,
+      finishedAt: 2200,
+      durationMs: 200,
+      outcome: 'error',
+      error: 'network offline',
+    });
+    expect(state.errorCount).toBe(2);
+    expect(state.lastThreadsError).toBe('network offline');
+    expect(getActiveSyncErrorCount(state)).toBe(2);
+
+    // Once a subsequent threads sync succeeds cleanly, active error count clears to 0
+    // while historical errorCount remains preserved for debugging.
+    state = pushSyncRun(state, {
+      id: 3,
+      target: 'threads',
+      reason: 'network:online',
+      startedAt: 3000,
+      finishedAt: 3120,
+      durationMs: 120,
+      outcome: 'ok',
+      threadCount: 12,
+      runnerCount: 2,
+      onlineRunnerCount: 2,
+      runnerErrors: [],
+      unhealthyRunners: [],
+    });
+    expect(state.lastThreadsError).toBeNull();
+    expect(state.lastRunnerErrors).toEqual([]);
+    expect(getActiveSyncErrorCount(state)).toBe(0);
+    expect(state.errorCount).toBe(2);
   });
 });

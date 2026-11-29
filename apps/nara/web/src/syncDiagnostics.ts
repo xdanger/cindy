@@ -6,6 +6,8 @@
  * per-runner sync errors.
  */
 
+import type { RunnerSyncError } from './types';
+
 export type SyncTarget = 'threads' | 'messages';
 export type SyncOutcome = 'running' | 'ok' | 'coalesced' | 'stale-dropped' | 'error';
 
@@ -21,7 +23,9 @@ export interface SyncRunRecord {
   runnerCount?: number;
   onlineRunnerCount?: number;
   messageCount?: number;
-  runnerErrors?: Array<{ executorId: string; executorName: string; error: string }>;
+  runnerErrors?: RunnerSyncError[];
+  /** Current online runners still unhealthy (fresh errors + runners cooling down). */
+  unhealthyRunners?: RunnerSyncError[];
   error?: string;
 }
 
@@ -43,8 +47,12 @@ export interface SyncDiagnosticsState {
   totalRuns: number;
   coalescedCount: number;
   staleDroppedCount: number;
+  /** Historical cumulative count of failed sync runs (never drives active alert badges). */
   errorCount: number;
-  lastRunnerErrors: Array<{ executorId: string; executorName: string; error: string }>;
+  /** Active top-level threads sync error, cleared automatically on next successful sync. */
+  lastThreadsError: string | null;
+  /** Currently unhealthy online runners, cleared automatically when runners recover or go offline. */
+  lastRunnerErrors: RunnerSyncError[];
   runs: SyncRunRecord[];
   pushes: PushTraceRecord[];
 }
@@ -60,10 +68,15 @@ export const INITIAL_SYNC_DIAGNOSTICS: SyncDiagnosticsState = {
   coalescedCount: 0,
   staleDroppedCount: 0,
   errorCount: 0,
+  lastThreadsError: null,
   lastRunnerErrors: [],
   runs: [],
   pushes: [],
 };
+
+export function getActiveSyncErrorCount(state: SyncDiagnosticsState): number {
+  return state.lastRunnerErrors.length + (state.lastThreadsError ? 1 : 0);
+}
 
 const MAX_RUN_HISTORY = 60;
 const MAX_PUSH_HISTORY = 60;
@@ -74,6 +87,19 @@ export function pushSyncRun(
 ): SyncDiagnosticsState {
   const nextRuns = [record, ...state.runs.filter((r) => r.id !== record.id)].slice(0, MAX_RUN_HISTORY);
   const isError = record.outcome === 'error' || (record.runnerErrors?.length ?? 0) > 0;
+  const nextLastThreadsError =
+    record.target === 'threads'
+      ? record.outcome === 'ok'
+        ? null
+        : record.outcome === 'error'
+          ? (record.error ?? 'Unknown sync error')
+          : state.lastThreadsError
+      : state.lastThreadsError;
+  const nextLastRunnerErrors =
+    record.target === 'threads' && record.outcome === 'ok'
+      ? (record.unhealthyRunners ?? record.runnerErrors ?? [])
+      : state.lastRunnerErrors;
+
   return {
     ...state,
     inFlightThreads:
@@ -98,10 +124,8 @@ export function pushSyncRun(
     coalescedCount: record.outcome === 'coalesced' ? state.coalescedCount + 1 : state.coalescedCount,
     staleDroppedCount: record.outcome === 'stale-dropped' ? state.staleDroppedCount + 1 : state.staleDroppedCount,
     errorCount: isError && record.outcome !== 'running' ? state.errorCount + 1 : state.errorCount,
-    lastRunnerErrors:
-      record.target === 'threads' && record.outcome === 'ok'
-        ? (record.runnerErrors ?? [])
-        : state.lastRunnerErrors,
+    lastThreadsError: nextLastThreadsError,
+    lastRunnerErrors: nextLastRunnerErrors,
     runs: nextRuns,
   };
 }
