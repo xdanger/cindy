@@ -632,6 +632,9 @@ export function App() {
       if (thread.executorOnline) {
         await api.subscribeThread(thread.id, prevId).catch(() => undefined);
       }
+      if (activeThreadIdRef.current !== thread.id || messageLoadSeqRef.current !== openSeq) {
+        return;
+      }
       await loadMessagesForThread(thread.id, 'open', { silent: false });
     },
     [activeBuddyId, loadMessagesForThread, navigate],

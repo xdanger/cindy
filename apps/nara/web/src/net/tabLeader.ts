@@ -54,6 +54,7 @@ export class TabConnectionLeader {
   private listeners = new Set<(state: TabLeadershipState) => void>();
   private boundStorageHandler: ((e: StorageEvent) => void) | null = null;
   private boundVisibilityHandler: (() => void) | null = null;
+  private boundPageShowHandler: ((e: PageTransitionEvent) => void) | null = null;
   private boundUnloadHandler: (() => void) | null = null;
   private released = false;
 
@@ -234,9 +235,17 @@ export class TabConnectionLeader {
         this.boundUnloadHandler = () => {
           this.release();
         };
+        this.boundPageShowHandler = (e: PageTransitionEvent) => {
+          // Restoring from browser BFCache does not re-run app bootstrap; re-elect leadership
+          // if `pagehide` released ownership while this instance stayed active.
+          if (e.persisted && this.active && this.released) {
+            this.start();
+          }
+        };
         window.addEventListener('storage', this.boundStorageHandler);
         window.addEventListener('pagehide', this.boundUnloadHandler);
         window.addEventListener('beforeunload', this.boundUnloadHandler);
+        window.addEventListener('pageshow', this.boundPageShowHandler);
       }
 
       if (typeof document !== 'undefined') {
@@ -306,12 +315,16 @@ export class TabConnectionLeader {
         window.removeEventListener('pagehide', this.boundUnloadHandler);
         window.removeEventListener('beforeunload', this.boundUnloadHandler);
       }
+      if (this.boundPageShowHandler) {
+        window.removeEventListener('pageshow', this.boundPageShowHandler);
+      }
     }
     if (typeof document !== 'undefined' && this.boundVisibilityHandler) {
       document.removeEventListener('visibilitychange', this.boundVisibilityHandler);
     }
     this.boundStorageHandler = null;
     this.boundVisibilityHandler = null;
+    this.boundPageShowHandler = null;
     this.boundUnloadHandler = null;
   }
 }

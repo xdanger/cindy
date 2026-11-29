@@ -177,4 +177,43 @@ describe('TabConnectionLeader', () => {
 
     tabA.dispose();
   });
+
+  it('re-elects leadership when restored from browser BFCache (pagehide -> pageshow persisted)', () => {
+    const handlers = new Map<string, Set<(ev: unknown) => void>>();
+    const origWindow = globalThis.window;
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: {
+        addEventListener: (type: string, fn: (ev: unknown) => void) => {
+          let set = handlers.get(type);
+          if (!set) {
+            set = new Set();
+            handlers.set(type, set);
+          }
+          set.add(fn);
+        },
+        removeEventListener: (type: string, fn: (ev: unknown) => void) => {
+          handlers.get(type)?.delete(fn);
+        },
+      },
+    });
+
+    try {
+      const now = 1000;
+      const tabA = new TabConnectionLeader({ tabId: 'tab-a', now: () => now, isVisible: () => true });
+      expect(tabA.start()).toBe('leader');
+
+      // Browser navigates away and freezes page into BFCache
+      for (const fn of handlers.get('pagehide') ?? []) fn({});
+      expect(tabA.getState()).toBe('standby');
+
+      // Browser restores page via Back button (pageshow with persisted: true)
+      for (const fn of handlers.get('pageshow') ?? []) fn({ persisted: true });
+      expect(tabA.getState()).toBe('leader');
+
+      tabA.dispose();
+    } finally {
+      Object.defineProperty(globalThis, 'window', { configurable: true, value: origWindow });
+    }
+  });
 });

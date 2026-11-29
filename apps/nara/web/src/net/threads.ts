@@ -679,6 +679,22 @@ export class BrowserThreadAggregator {
           // Reconcile Buddies for this runner (authoritative `local-db:bots:list` + fallback from companion sessions)
           const seenBuddyIds = new Set<string>();
           const byBotId = new Map<string, BuddyProfile>();
+          if (!botsFetchOk) {
+            // Preserve previously synced Buddy profiles (name, avatar, templateId, canonicalThreadId)
+            // when `bots:list` fails transiently or metadata is in cooldown, refreshing live activity below.
+            for (const cached of this.buddyCache.values()) {
+              if (cached.executorId !== runner.deviceId) continue;
+              seenBuddyIds.add(cached.id);
+              byBotId.set(cached.botId, {
+                ...cached,
+                executorName: runner.name,
+                executorOnline: true,
+                sessionIds: [...cached.sessionIds],
+                running: false,
+                needsYou: false,
+              });
+            }
+          }
           for (const bot of remoteBots) {
             const bKey = makeBuddyKey(runner.deviceId, bot.botId);
             seenBuddyIds.add(bKey);

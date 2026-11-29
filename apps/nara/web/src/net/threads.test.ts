@@ -194,7 +194,28 @@ describe('BrowserThreadAggregator per-runner failure backoff', () => {
         if (channel === 'local-db:bots:list') {
           if (botsResponse === 'error') throw new Error('transient error');
           if (botsResponse === 'empty') return [];
-          return [{ id: 'bot-a', name: 'Clara', status: 'active', canonicalSessionId: 'sess-clara' }];
+          return [
+            {
+              id: 'bot-a',
+              name: 'Clara',
+              avatar: 'sparkles',
+              status: 'active',
+              canonicalSessionId: 'sess-clara',
+              sessions: [{ id: 'sess-clara', role: 'canonical', status: 'active' }],
+            },
+          ];
+        }
+        if (channel === 'local-db:sessions:get-many') {
+          return [
+            {
+              id: 'sess-clara',
+              title: 'Clara Main',
+              status: 'active',
+              companion: { id: 'bot-a' },
+              updatedAt: now,
+              createdAt: now,
+            },
+          ];
         }
         return [];
       }),
@@ -202,25 +223,40 @@ describe('BrowserThreadAggregator per-runner failure backoff', () => {
 
     const agg = new BrowserThreadAggregator(controller, () => now);
     const r1 = await agg.syncAll({ status: 'active' });
-    expect(r1.threads[0]!.projectName).toBe('Cindy Custom Name');
-    expect(r1.buddies.map((b) => b.name)).toEqual(['Clara']);
+    expect(r1.threads.find((t) => t.sessionId === 'sess-1')!.projectName).toBe('Cindy Custom Name');
+    expect(r1.buddies).toHaveLength(1);
+    expect(r1.buddies[0]).toMatchObject({
+      name: 'Clara',
+      avatar: 'sparkles',
+      canonicalThreadId: 'dev-1::sess-clara',
+    });
     expect(aliasCalls).toBe(1);
     expect(legacyAliasCalls).toBe(0);
 
-    // Transient alias & bot failure: preserves last valid project alias & buddy, enters metadata cooldown, does NOT call legacy alias channel
+    // Transient alias & bot failure: preserves last valid project alias & full Buddy profile (including canonicalThreadId/avatar)
     aliasesShouldFail = true;
     botsResponse = 'error';
     now = 31_000;
     const r2 = await agg.syncAll({ status: 'active' });
-    expect(r2.threads[0]!.projectName).toBe('Cindy Custom Name');
-    expect(r2.buddies.map((b) => b.name)).toEqual(['Clara']);
+    expect(r2.threads.find((t) => t.sessionId === 'sess-1')!.projectName).toBe('Cindy Custom Name');
+    expect(r2.buddies).toHaveLength(1);
+    expect(r2.buddies[0]).toMatchObject({
+      name: 'Clara',
+      avatar: 'sparkles',
+      canonicalThreadId: 'dev-1::sess-clara',
+    });
     expect(aliasCalls).toBe(2);
     expect(legacyAliasCalls).toBe(0);
 
-    // Next sync within metadata cooldown skips failing metadata RPCs completely
+    // Next sync within metadata cooldown skips failing metadata RPCs and still keeps full Buddy profile
     now = 32_000;
-    await agg.syncAll({ status: 'active' });
+    const r3 = await agg.syncAll({ status: 'active' });
     expect(aliasCalls).toBe(2);
+    expect(r3.buddies[0]).toMatchObject({
+      name: 'Clara',
+      avatar: 'sparkles',
+      canonicalThreadId: 'dev-1::sess-clara',
+    });
 
     // After metadata cooldown expires and bots returns authoritative [], stale buddy is pruned
     aliasesShouldFail = false;
