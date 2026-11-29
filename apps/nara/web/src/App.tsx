@@ -685,6 +685,14 @@ export function App() {
         navigate({ kind: 'buddy', buddyId: buddy.id, threadId: primary.id }, replaceHistory);
         void openThread(primary, 'buddy', { syncUrl: false, buddyId: buddy.id });
       } else {
+        activeThreadIdRef.current = null;
+        messageLoadSeqRef.current += 1;
+        setActiveThreadId(null);
+        setMessages([]);
+        setPendingInteractions([]);
+        setStreaming(EMPTY_STREAMING);
+        setInTurn(false);
+        setLoadingMessages(false);
         navigate({ kind: 'buddy', buddyId: buddy.id }, replaceHistory);
       }
     },
@@ -1238,9 +1246,29 @@ export function App() {
         }
       } else if (targetBuddy) {
         const primary = pickPrimaryThreadForBuddy(threads, targetBuddy) ?? buildBuddyCanonicalStub(targetBuddy);
-        if (primary && activeThreadIdRef.current !== primary.id) {
-          void openThread(primary, 'buddy', { syncUrl: false });
+        if (primary) {
+          if (activeThreadIdRef.current !== primary.id) {
+            void openThread(primary, 'buddy', { syncUrl: false });
+          }
+        } else if (activeThreadIdRef.current !== null) {
+          activeThreadIdRef.current = null;
+          messageLoadSeqRef.current += 1;
+          setActiveThreadId(null);
+          setMessages([]);
+          setPendingInteractions([]);
+          setStreaming(EMPTY_STREAMING);
+          setInTurn(false);
+          setLoadingMessages(false);
         }
+      } else if (activeThreadIdRef.current !== null) {
+        activeThreadIdRef.current = null;
+        messageLoadSeqRef.current += 1;
+        setActiveThreadId(null);
+        setMessages([]);
+        setPendingInteractions([]);
+        setStreaming(EMPTY_STREAMING);
+        setInTurn(false);
+        setLoadingMessages(false);
       }
       return;
     }
