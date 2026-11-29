@@ -105,4 +105,58 @@ describe('BrowserAuth social login & multi-region flows', () => {
     expect(login.status).toBe('polling');
     await auth.logout();
   });
+
+  // Basis: Codex pass-3 fix #1 — cross-tab logout (`clearLocalSession`) must invalidate any in-flight
+  // `refreshAccessToken()` so a late response cannot sign the tab back in or re-persist the refresh token.
+  // Coverage gap: prior tests did not exercise `clearLocalSession()` racing an in-flight `refresh()`.
+  // Minimal failing input: calling `clearLocalSession()` while `client.refresh()` is still pending.
+  // Tier: unit
+  it('invalidates in-flight refreshAccessToken() when clearLocalSession() runs mid-refresh', async () => {
+    const auth = new BrowserAuth();
+    let resolveRefresh!: (val: unknown) => void;
+    const client = (auth as unknown as { client: { refresh: (tok: string) => Promise<unknown> } }).client;
+    vi.spyOn(client, 'refresh').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveRefresh = resolve;
+        }),
+    );
+
+    localStorage.setItem(
+      `nara_auth_session_v1_${auth.getRegion()}`,
+      JSON.stringify({
+        version: 1,
+        region: auth.getRegion(),
+        deviceId: auth.deviceId,
+        refreshToken: 'rt-initial',
+      }),
+    );
+
+    const emitted: boolean[] = [];
+    auth.onChange((s) => emitted.push(s.authenticated));
+
+    const restorePromise = auth.restoreSession();
+    // Sibling tab logs out while refresh is still in flight
+    auth.clearLocalSession();
+
+    resolveRefresh({
+      accessToken: 'at-late',
+      refreshToken: 'rt-late',
+      membership: {
+        id: 'u1',
+        displayName: 'Alice',
+        email: null,
+        kind: 'personal',
+        orgId: null,
+        orgName: null,
+        role: 'owner',
+      },
+    });
+    await restorePromise;
+
+    expect(auth.getState().authenticated).toBe(false);
+    expect(auth.getState().user).toBeNull();
+    expect(localStorage.getItem(`nara_auth_session_v1_${auth.getRegion()}`)).toBeNull();
+    expect(emitted.every((v) => v === false)).toBe(true);
+  });
 });

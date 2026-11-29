@@ -69,6 +69,9 @@ export const api = {
     force = false,
   ): Promise<ThreadsResponse> => runtime.listThreads(status, limit, executorId, force),
 
+  getCachedThreads: (status: 'active' | 'archived' = 'active'): ThreadsResponse | null =>
+    runtime.getCachedThreads(status),
+
   createThread: (payload: {
     executorId: string;
     workingDir?: string;
@@ -80,6 +83,14 @@ export const api = {
 
   getThreadMessages: (threadId: string, limit = 80): Promise<ThreadMessagesResponse> =>
     runtime.getThreadMessages(threadId, limit),
+
+  peekCachedThreadMessages: (threadId: string): ThreadMessagesResponse | null =>
+    runtime.peekCachedThreadMessages(threadId),
+
+  getCachedThreadMessages: (threadId: string): Promise<ThreadMessagesResponse | null> =>
+    runtime.getCachedThreadMessages(threadId),
+
+  flushCache: (): Promise<void> => runtime.flushCache(),
 
   subscribeThread: async (threadId: string, previousThreadId?: string | null): Promise<{ ok: boolean }> => {
     await runtime.subscribeThread(threadId, previousThreadId);
@@ -111,6 +122,12 @@ export const api = {
   listRunners: (): Promise<{ runners: RunnerDevice[] }> => runtime.listRunners(),
 
   getRunnerMeta: (deviceId: string): Promise<RunnerMetaResponse> => runtime.getRunnerMeta(deviceId),
+
+  peekCachedRunnerMeta: (deviceId: string): RunnerMetaResponse | null =>
+    runtime.peekCachedRunnerMeta(deviceId),
+
+  getCachedRunnerMeta: (deviceId: string): Promise<RunnerMetaResponse | null> =>
+    runtime.getCachedRunnerMeta(deviceId),
 
   resolveInteraction: async (
     executorId: string,

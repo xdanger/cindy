@@ -148,6 +148,7 @@ export class BrowserAuth {
   private membership: AuthMembership | null = null;
   private lastError: string | null = null;
   private refreshInFlight: Promise<string | null> | null = null;
+  private sessionGeneration = 0;
   private pendingLogins = new Map<string, PendingAuthInternal>();
   private listeners = new Set<(state: AuthState) => void>();
 
@@ -198,6 +199,7 @@ export class BrowserAuth {
 
   async setRegion(next: AuthRegion): Promise<AuthState> {
     if (this.region === next) return this.getState();
+    this.sessionGeneration += 1;
     for (const pending of this.pendingLogins.values()) pending.abort.abort();
     this.pendingLogins.clear();
     this.region = next;
@@ -264,10 +266,14 @@ export class BrowserAuth {
     if (!this.refreshToken) return null;
     const tokenToRefresh = this.refreshToken;
     const targetRegion = this.region;
-    this.refreshInFlight = (async () => {
+    const startSessionGen = this.sessionGeneration;
+    let refreshPromise: Promise<string | null> | null = null;
+    refreshPromise = (async () => {
       try {
         const pair = await this.client.refresh(tokenToRefresh);
-        if (this.region !== targetRegion) return null;
+        if (this.region !== targetRegion || this.sessionGeneration !== startSessionGen) {
+          return null;
+        }
         this.accessToken = pair.accessToken;
         this.refreshToken = pair.refreshToken || tokenToRefresh;
         this.membership = pair.membership;
@@ -276,7 +282,9 @@ export class BrowserAuth {
         this.emit();
         return this.accessToken;
       } catch (error) {
-        if (this.region !== targetRegion) return null;
+        if (this.region !== targetRegion || this.sessionGeneration !== startSessionGen) {
+          return null;
+        }
         if (error instanceof AuthApiError && (error.statusCode === 401 || error.statusCode === 403)) {
           this.accessToken = null;
           this.refreshToken = null;
@@ -287,10 +295,13 @@ export class BrowserAuth {
         this.emit();
         return null;
       } finally {
-        this.refreshInFlight = null;
+        if (this.refreshInFlight === refreshPromise) {
+          this.refreshInFlight = null;
+        }
       }
     })();
-    return this.refreshInFlight;
+    this.refreshInFlight = refreshPromise;
+    return refreshPromise;
   }
 
   async requestVerificationCode(kind: 'email' | 'phone', identifier: string, captchaToken?: string): Promise<void> {
@@ -559,7 +570,35 @@ export class BrowserAuth {
     entry.view.error = `未支持的登录结果状态：${String((outcome as { status?: unknown }).status)}`;
   }
 
+  /**
+   * Clears in-memory auth state and persisted local session without issuing a
+   * server logout request (used when a sibling tab has already signed out).
+   */
+  clearLocalSession(): boolean {
+    this.sessionGeneration += 1;
+    this.refreshInFlight = null;
+    for (const pending of this.pendingLogins.values()) pending.abort.abort();
+    this.pendingLogins.clear();
+    const wasAuthed = Boolean(this.accessToken || this.refreshToken || this.membership);
+    this.accessToken = null;
+    this.refreshToken = null;
+    this.membership = null;
+    this.lastError = null;
+    try {
+      this.clearPersistedSession();
+    } catch {
+      // ignore storage errors
+    }
+    if (wasAuthed) {
+      this.emit();
+      return true;
+    }
+    return false;
+  }
+
   async logout(): Promise<void> {
+    this.sessionGeneration += 1;
+    this.refreshInFlight = null;
     for (const pending of this.pendingLogins.values()) pending.abort.abort();
     this.pendingLogins.clear();
     const token = this.accessToken;

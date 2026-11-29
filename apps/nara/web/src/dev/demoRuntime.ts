@@ -955,12 +955,11 @@ export class DemoNaraRuntime {
     this.emit({ type: 'auth', data: this.buildAuthState() });
   }
 
-  async listThreads(
+  private buildThreadsSnapshotSync(
     status: 'active' | 'archived' = 'active',
     limit = 80,
     executorId?: string | null,
-    _force = false,
-  ): Promise<ThreadsResponse> {
+  ): ThreadsResponse {
     const all = Array.from(this.records.values())
       .map((r) => ({ ...r.thread }))
       .filter((t) => t.status === status)
@@ -1028,6 +1027,15 @@ export class DemoNaraRuntime {
     };
   }
 
+  async listThreads(
+    status: 'active' | 'archived' = 'active',
+    limit = 80,
+    executorId?: string | null,
+    _force = false,
+  ): Promise<ThreadsResponse> {
+    return this.buildThreadsSnapshotSync(status, limit, executorId);
+  }
+
   async createThread(payload: {
     executorId: string;
     workingDir?: string;
@@ -1088,11 +1096,9 @@ export class DemoNaraRuntime {
     return { threadId, executorId: runner.deviceId, sessionId };
   }
 
-  async getThreadMessages(threadId: string, _limit = 80): Promise<ThreadMessagesResponse> {
+  private buildThreadMessagesSnapshot(threadId: string): ThreadMessagesResponse | null {
     const rec = this.records.get(threadId);
-    if (!rec) {
-      throw new Error(`Demo thread not found: ${threadId}`);
-    }
+    if (!rec) return null;
     return {
       threadId: rec.thread.id,
       executorId: rec.thread.executorId,
@@ -1116,6 +1122,14 @@ export class DemoNaraRuntime {
       pendingInteractions: [...rec.pendingInteractions],
       inTurn: rec.inTurn,
     };
+  }
+
+  async getThreadMessages(threadId: string, _limit = 80): Promise<ThreadMessagesResponse> {
+    const snap = this.buildThreadMessagesSnapshot(threadId);
+    if (!snap) {
+      throw new Error(`Demo thread not found: ${threadId}`);
+    }
+    return snap;
   }
 
   async subscribeThread(threadId: string, previousThreadId?: string | null): Promise<void> {
@@ -1363,6 +1377,31 @@ export class DemoNaraRuntime {
       ],
       providers: [],
     };
+  }
+
+  getCachedThreads(status: 'active' | 'archived' = 'active'): ThreadsResponse | null {
+    if (!this.authenticated) return null;
+    return this.buildThreadsSnapshotSync(status);
+  }
+
+  peekCachedThreadMessages(threadId: string): ThreadMessagesResponse | null {
+    return this.buildThreadMessagesSnapshot(threadId);
+  }
+
+  async getCachedThreadMessages(threadId: string): Promise<ThreadMessagesResponse | null> {
+    return this.buildThreadMessagesSnapshot(threadId);
+  }
+
+  peekCachedRunnerMeta(_deviceId: string): RunnerMetaResponse | null {
+    return null;
+  }
+
+  async getCachedRunnerMeta(_deviceId: string): Promise<RunnerMetaResponse | null> {
+    return null;
+  }
+
+  async flushCache(): Promise<void> {
+    // Demo runtime does not persist to IndexedDB
   }
 
   getTabLeadership(): 'leader' | 'standby' {

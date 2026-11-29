@@ -65,7 +65,9 @@ vi.hoisted(() => {
 });
 
 import { BrowserNaraRuntime, buildQueuedMessagePayload } from './browserRuntime';
+import { NaraLocalCache, type CachedThreadMessagesEntry } from './localCache';
 import { BrowserThreadAggregator, makeThreadKey, type ThreadControllerPort } from './threads';
+import type { AuthState, RunnerDevice } from '../types';
 import { reconcileAgentSelection } from '../components/NewThreadModal';
 import { reconcileLoginTab } from '../components/LoginView';
 import { EMPTY_STREAMING, reconcileStreamingWithMessages } from '../streamingReconcile';
@@ -77,7 +79,11 @@ describe('BrowserNaraRuntime & review regressions', () => {
 
   beforeEach(() => {
     vi.stubGlobal('localStorage', createMemoryStorage());
-    vi.stubGlobal('window', { location: { origin: 'https://runcindy.com', protocol: 'https:' } });
+    vi.stubGlobal('window', {
+      location: { origin: 'https://runcindy.com', protocol: 'https:' },
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    });
     vi.stubGlobal(
       'fetch',
       vi.fn(() => new Promise(() => undefined)),
@@ -295,5 +301,814 @@ describe('BrowserNaraRuntime & review regressions', () => {
     const empty = await runtime.getRunnerMeta('dev-1');
     expect(empty.agents).toEqual([]);
     expect(empty.agentsLoadError).toBeNull();
+  });
+
+  // Basis: Phase 1 Browser-side IndexedDB SWR cache integration in BrowserNaraRuntime and codex review
+  // fixes — 0ms reload hydration with offline-by-default runners, newest-by-savedAt snapshot merge,
+  // empty vs missing snapshot distinction, stale history fetch rejection, bounded push history,
+  // unchanged-sync write skipping, and cross-tab logout invalidation.
+  // Coverage gap: verifies all 10 codex review scenarios end-to-end through BrowserNaraRuntime.
+  // Minimal failing input: reload with previously online runner, archived thread in older active snap,
+  // overlapping getThreadMessages, unchanged 30s heartbeat sync, or sibling-tab logout with pending write.
+  // Tier: unit
+  describe('IndexedDB SWR cache integration', () => {
+    function compareKeys(a: unknown, b: unknown): number {
+      if (Array.isArray(a) && Array.isArray(b)) {
+        const len = Math.min(a.length, b.length);
+        for (let i = 0; i < len; i += 1) {
+          const cmp = compareKeys(a[i], b[i]);
+          if (cmp !== 0) return cmp;
+        }
+        return a.length - b.length;
+      }
+      if (typeof a === 'number' && typeof b === 'number') return a - b;
+      return String(a).localeCompare(String(b));
+    }
+
+    function readIdxKey(row: Record<string, unknown>, kp: string | string[]): unknown {
+      return Array.isArray(kp) ? kp.map((f) => row[f]) : row[kp];
+    }
+
+    function matchQuery(key: unknown, query: unknown): boolean {
+      if (query === undefined) return true;
+      if (query && typeof query === 'object' && 'lower' in query && 'upper' in query) {
+        const r = query as { lower: unknown; upper: unknown };
+        return compareKeys(key, r.lower) >= 0 && compareKeys(key, r.upper) <= 0;
+      }
+      return compareKeys(key, query) === 0;
+    }
+
+    function createSharedInMemoryIdb(): IDBFactory {
+      const databases = new Map<
+        string,
+        {
+          version: number;
+          stores: Map<
+            string,
+            { keyPath: string; rows: Map<string, Record<string, unknown>>; indexes: Map<string, string | string[]> }
+          >;
+        }
+      >();
+      return {
+        open(dbName: string, version = 1): IDBOpenDBRequest {
+          let dbEntry = databases.get(dbName);
+          const needsUpgrade = !dbEntry || version > dbEntry.version;
+          if (!dbEntry) {
+            dbEntry = { version: 0, stores: new Map() };
+            databases.set(dbName, dbEntry);
+          }
+          const storeMap = dbEntry.stores;
+          const makeAdmin = (storeName: string): IDBObjectStore => {
+            const entry = storeMap.get(storeName)!;
+            return {
+              indexNames: { contains: (i: string) => entry.indexes.has(i) },
+              createIndex(i: string, kp: string | string[]) {
+                entry.indexes.set(i, kp);
+                return {} as IDBIndex;
+              },
+            } as unknown as IDBObjectStore;
+          };
+          const openReq = {
+            result: null as unknown as IDBDatabase,
+            transaction: null as unknown as IDBTransaction,
+            error: null,
+            onsuccess: null as ((this: IDBOpenDBRequest, ev: Event) => unknown) | null,
+            onerror: null as ((this: IDBOpenDBRequest, ev: Event) => unknown) | null,
+            onupgradeneeded: null as ((this: IDBOpenDBRequest, ev: IDBVersionChangeEvent) => unknown) | null,
+            onblocked: null as ((this: IDBOpenDBRequest, ev: Event) => unknown) | null,
+          } as unknown as IDBOpenDBRequest;
+          const db = {
+            name: dbName,
+            objectStoreNames: { contains: (name: string) => storeMap.has(name) },
+            onversionchange: null,
+            onclose: null,
+            close: () => undefined,
+            createObjectStore(name: string, options?: IDBObjectStoreParameters) {
+              storeMap.set(name, {
+                keyPath: typeof options?.keyPath === 'string' ? options.keyPath : 'key',
+                rows: new Map<string, Record<string, unknown>>(),
+                indexes: new Map<string, string | string[]>(),
+              });
+              return makeAdmin(name);
+            },
+            transaction(names: string | string[]) {
+              const allowed = new Set(Array.isArray(names) ? names : [names]);
+              let pendingOps = 0;
+              let scheduled = false;
+              const tx = {
+                error: null,
+                oncomplete: null as ((this: IDBTransaction, ev: Event) => unknown) | null,
+                onerror: null,
+                onabort: null,
+                objectStore(storeName: string): IDBObjectStore {
+                  if (!allowed.has(storeName) || !storeMap.has(storeName)) {
+                    throw new DOMException('NotFoundError', 'NotFoundError');
+                  }
+                  const storeData = storeMap.get(storeName)!;
+                  const run = <T>(fn: () => T): IDBRequest<T> => {
+                    const req = { result: undefined as unknown as T, error: null, onsuccess: null, onerror: null } as unknown as IDBRequest<T>;
+                    pendingOps += 1;
+                    queueMicrotask(() => {
+                      (req as unknown as { result: T }).result = fn();
+                      req.onsuccess?.call(req, new Event('success'));
+                      pendingOps -= 1;
+                      maybeComplete();
+                    });
+                    return req;
+                  };
+                  return {
+                    get: (k: IDBValidKey) => run(() => {
+                      const row = storeData.rows.get(String(k));
+                      return row ? structuredClone(row) : undefined;
+                    }),
+                    put: (v: Record<string, unknown>) => run(() => {
+                      const key = String(v[storeData.keyPath]);
+                      storeData.rows.set(key, structuredClone(v));
+                      return key;
+                    }),
+                    delete: (k: IDBValidKey) => run(() => {
+                      storeData.rows.delete(String(k));
+                      return undefined;
+                    }),
+                    clear: () => run(() => {
+                      storeData.rows.clear();
+                      return undefined;
+                    }),
+                    index(idxName: string) {
+                      const kp = storeData.indexes.get(idxName)!;
+                      return {
+                        count: (q?: IDBValidKey | IDBKeyRange) => run(() =>
+                          [...storeData.rows.values()].filter((r) => matchQuery(readIdxKey(r, kp), q)).length,
+                        ),
+                        getAll: (q?: IDBValidKey | IDBKeyRange) => run(() =>
+                          [...storeData.rows.values()]
+                            .filter((r) => matchQuery(readIdxKey(r, kp), q))
+                            .map((r) => structuredClone(r)),
+                        ),
+                        getAllKeys: (q?: IDBValidKey | IDBKeyRange) => run(() =>
+                          [...storeData.rows.entries()]
+                            .filter(([, r]) => matchQuery(readIdxKey(r, kp), q))
+                            .map(([k]) => k),
+                        ),
+                        openKeyCursor(q?: IDBValidKey | IDBKeyRange) {
+                          const req = { result: null, error: null, onsuccess: null, onerror: null } as unknown as IDBRequest<IDBCursor | null>;
+                          pendingOps += 1;
+                          queueMicrotask(() => {
+                            const entries = [...storeData.rows.entries()]
+                              .map(([primaryKey, r]) => ({ primaryKey, indexKey: readIdxKey(r, kp) }))
+                              .filter((e) => matchQuery(e.indexKey, q))
+                              .sort((a, b) => compareKeys(a.indexKey, b.indexKey) || a.primaryKey.localeCompare(b.primaryKey));
+                            let idx = 0;
+                            const emit = () => {
+                              if (idx >= entries.length) {
+                                (req as unknown as { result: IDBCursor | null }).result = null;
+                                req.onsuccess?.call(req, new Event('success'));
+                                pendingOps -= 1;
+                                maybeComplete();
+                                return;
+                              }
+                              const cur = entries[idx]!;
+                              const cursor = {
+                                key: cur.indexKey,
+                                primaryKey: cur.primaryKey,
+                                continue() {
+                                  idx += 1;
+                                  pendingOps += 1;
+                                  queueMicrotask(emit);
+                                },
+                              } as unknown as IDBCursor;
+                              (req as unknown as { result: IDBCursor }).result = cursor;
+                              req.onsuccess?.call(req, new Event('success'));
+                              pendingOps -= 1;
+                              maybeComplete();
+                            };
+                            emit();
+                          });
+                          return req;
+                        },
+                      } as unknown as IDBIndex;
+                    },
+                  } as unknown as IDBObjectStore;
+                },
+              } as unknown as IDBTransaction;
+              const maybeComplete = () => {
+                if (scheduled || pendingOps > 0) return;
+                scheduled = true;
+                queueMicrotask(() => {
+                  scheduled = false;
+                  if (pendingOps > 0) return;
+                  tx.oncomplete?.call(tx, new Event('complete'));
+                });
+              };
+              maybeComplete();
+              return tx;
+            },
+          } as unknown as IDBDatabase;
+          queueMicrotask(() => {
+            (openReq as unknown as { result: IDBDatabase }).result = db;
+            if (needsUpgrade) {
+              dbEntry!.version = version;
+              (openReq as unknown as { transaction: IDBTransaction }).transaction = {
+                objectStore: (name: string) => makeAdmin(name),
+              } as unknown as IDBTransaction;
+              openReq.onupgradeneeded?.call(openReq, new Event('upgradeneeded') as IDBVersionChangeEvent);
+            }
+            openReq.onsuccess?.call(openReq, new Event('success'));
+          });
+          return openReq;
+        },
+      } as unknown as IDBFactory;
+    }
+
+    function stubAuthedRuntime(
+      idbFactory: IDBFactory,
+      opts: { userId: string; region: 'cn' | 'global'; nowFn?: () => number },
+    ): BrowserNaraRuntime {
+      const localCache = new NaraLocalCache({
+        indexedDBFactory: idbFactory,
+        writeDebounceMs: 500,
+        nowFn: opts.nowFn,
+      });
+      const runtime = new BrowserNaraRuntime({ localCache });
+      const authState: AuthState = {
+        authenticated: true,
+        region: opts.region,
+        deviceId: runtime.auth.deviceId,
+        deviceName: runtime.auth.deviceName,
+        user: {
+          id: opts.userId,
+          displayName: opts.userId,
+          email: null,
+          kind: 'personal',
+          orgId: null,
+          orgName: null,
+          role: 'member',
+        },
+        error: null,
+      };
+      vi.spyOn(runtime.auth, 'restoreSession').mockResolvedValue(undefined);
+      vi.spyOn(runtime.auth, 'getState').mockReturnValue(authState);
+      vi.spyOn(runtime.auth, 'getRegion').mockReturnValue(opts.region);
+      vi.spyOn(runtime.auth, 'logout').mockResolvedValue(undefined);
+      vi.spyOn(runtime.controller, 'start').mockResolvedValue(undefined);
+      vi.spyOn(runtime.controller, 'stop').mockResolvedValue(undefined);
+      return runtime;
+    }
+
+    const runner: RunnerDevice = {
+      deviceId: 'dev-1',
+      name: 'Mac Studio',
+      online: true,
+      remoteControlEnabled: true,
+      busy: false,
+      platform: 'darwin',
+      appVersion: '1.0.0',
+      lastSeenAt: 1000,
+      transport: 'agent-net',
+      path: 'direct',
+      rttMs: 10,
+      linked: true,
+      isSelf: false,
+    };
+
+    it('persists threads, runnerMeta, and messages across reload with offline-by-default runners while isolating accounts and regions', async () => {
+      const sharedIdb = createSharedInMemoryIdb();
+
+      // Session 1: User A in CN syncs live data
+      const rt1 = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
+      vi.spyOn(rt1.controller, 'listDevices').mockResolvedValue([runner]);
+      vi.spyOn(rt1.controller, 'ensureLink').mockResolvedValue({} as never);
+      vi.spyOn(rt1.controller, 'subscribe').mockResolvedValue(undefined);
+      vi.spyOn(rt1.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+        if (channel === 'local-db:sessions:list') {
+          return [{ id: 's1', title: 'Persisted Thread', workingDir: '/work/cindy', updatedAt: 5000, createdAt: 4000 }];
+        }
+        if (channel === 'sidebar-settings:get-project-aliases') {
+          return { platform: 'darwin', aliases: [{ projectKey: 'local:/work/cindy', alias: 'Cindy Core' }] };
+        }
+        if (channel === 'local-db:recent-workdirs:list') {
+          return ['/work/cindy'];
+        }
+        if (channel === 'maker:list-available-agents') {
+          return [{ id: 'codex', name: 'Codex' }];
+        }
+        if (channel === 'local-db:messages:list') {
+          return [{ id: 'm1', role: 'assistant', content: 'Hello from live sync', createdAt: 5000 }];
+        }
+        if (channel === 'local-db:sessions:get') {
+          return { id: 's1', title: 'Persisted Thread' };
+        }
+        if (channel === 'maker:get-pending-interactions') return [];
+        if (channel === 'maker:session-in-turn') return false;
+        return [];
+      });
+
+      await rt1.bootstrap();
+      await rt1.listThreads('active');
+      await rt1.getRunnerMeta('dev-1');
+      await rt1.getThreadMessages('dev-1::s1');
+      await rt1.flushCache();
+      rt1.dispose();
+
+      // Session 2: Reload as same User A in CN — hydrated before any relay RPC runs
+      const rt2 = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
+      await rt2.bootstrap();
+      const hydratedThreads = rt2.getCachedThreads('active');
+      expect(hydratedThreads?.threads).toHaveLength(1);
+      expect(hydratedThreads?.threads[0]?.title).toBe('Persisted Thread');
+      expect(hydratedThreads?.threads[0]?.projectName).toBe('Cindy Core');
+      // Hydrated runners and threads MUST start offline until live presence/directory confirms reachability
+      expect(hydratedThreads?.runners[0]?.online).toBe(false);
+      expect(hydratedThreads?.threads[0]?.executorOnline).toBe(false);
+      // Uncached archived status must return null (distinct from a cached empty snapshot)
+      expect(rt2.getCachedThreads('archived')).toBeNull();
+      expect(rt2.peekCachedRunnerMeta('dev-1')?.agents).toEqual([{ id: 'codex', name: 'Codex' }]);
+      const hydratedMsgs = await rt2.getCachedThreadMessages('dev-1::s1');
+      expect((hydratedMsgs?.messages as Array<{ content: string }>)[0]?.content).toBe('Hello from live sync');
+      rt2.dispose();
+
+      // Session 3: Different user or region on the SAME IndexedDB sees zero cached data
+      const rtOtherUser = stubAuthedRuntime(sharedIdb, { userId: 'user-b', region: 'cn' });
+      await rtOtherUser.bootstrap();
+      expect(rtOtherUser.getCachedThreads('active')).toBeNull();
+      expect(rtOtherUser.peekCachedRunnerMeta('dev-1')).toBeNull();
+      expect(await rtOtherUser.getCachedThreadMessages('dev-1::s1')).toBeNull();
+      rtOtherUser.dispose();
+
+      const rtOtherRegion = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'global' });
+      await rtOtherRegion.bootstrap();
+      expect(rtOtherRegion.getCachedThreads('active')).toBeNull();
+      expect(await rtOtherRegion.getCachedThreadMessages('dev-1::s1')).toBeNull();
+      rtOtherRegion.dispose();
+    });
+
+    it('uses the newest snapshot by savedAt when a thread appears in both Active and Archived snapshots and distinguishes empty archived snapshots', async () => {
+      const sharedIdb = createSharedInMemoryIdb();
+      let now = 1_000;
+      const rt1 = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn', nowFn: () => now });
+      vi.spyOn(rt1.controller, 'listDevices').mockResolvedValue([runner]);
+      vi.spyOn(rt1.controller, 'ensureLink').mockResolvedValue({} as never);
+      vi.spyOn(rt1.controller, 'subscribe').mockResolvedValue(undefined);
+      let archivedModeReturn: Array<Record<string, unknown>> = [];
+      vi.spyOn(rt1.controller, 'invoke').mockImplementation(async (_deviceId, channel, args) => {
+        if (channel === 'local-db:sessions:list') {
+          const status = args?.[1];
+          if (status === 'archived') return archivedModeReturn;
+          return [{ id: 's1', title: 'Moved Thread', status: 'active', updatedAt: 1000, createdAt: 900 }];
+        }
+        return [];
+      });
+
+      await rt1.bootstrap();
+      // Active snapshot saved at t=1000 contains s1 as active
+      await rt1.listThreads('active');
+      // Empty archived snapshot saved at t=1500
+      now = 1_500;
+      await rt1.listThreads('archived');
+      rt1.dispose();
+
+      // Reload: archived snapshot was cached as empty -> returns non-null { threads: [] }
+      const rtEmptyArch = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn', nowFn: () => now });
+      await rtEmptyArch.bootstrap();
+      const emptyArch = rtEmptyArch.getCachedThreads('archived');
+      expect(emptyArch).not.toBeNull();
+      expect(emptyArch?.threads).toEqual([]);
+      rtEmptyArch.dispose();
+
+      // Now archive s1 at t=2000 so archived snapshot is newer than active snapshot (t=1000)
+      const rt2 = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn', nowFn: () => now });
+      vi.spyOn(rt2.controller, 'listDevices').mockResolvedValue([runner]);
+      vi.spyOn(rt2.controller, 'ensureLink').mockResolvedValue({} as never);
+      vi.spyOn(rt2.controller, 'subscribe').mockResolvedValue(undefined);
+      archivedModeReturn = [{ id: 's1', title: 'Moved Thread', status: 'archived', updatedAt: 2000, createdAt: 900 }];
+      vi.spyOn(rt2.controller, 'invoke').mockImplementation(async (_deviceId, channel, args) => {
+        if (channel === 'local-db:sessions:list' && args?.[1] === 'archived') {
+          return archivedModeReturn;
+        }
+        return [];
+      });
+      await rt2.bootstrap();
+      now = 2_000;
+      await rt2.listThreads('archived');
+      rt2.dispose();
+
+      // Reload: newer archived snapshot (t=2000) MUST win over older active snapshot (t=1000)
+      const rt3 = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn', nowFn: () => now });
+      await rt3.bootstrap();
+      expect(rt3.getCachedThreads('active')?.threads).toEqual([]);
+      expect(rt3.getCachedThreads('archived')?.threads.map((t) => `${t.id}:${t.status}`)).toEqual([
+        'dev-1::s1:archived',
+      ]);
+      rt3.dispose();
+    });
+
+    it('rejects stale overlapping getThreadMessages responses, seeds cache by merging mid-fetch pushes, clears stale control state, and bounds push history to 120 messages', async () => {
+      const sharedIdb = createSharedInMemoryIdb();
+      const rt = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
+      await rt.bootstrap();
+
+      // 1. Overlapping fetches: slow fetch 1 must NOT overwrite fast fetch 2,
+      //    and cached reads strip ephemeral inTurn / pendingInteractions (#5).
+      let resolveFetch1!: (val: unknown) => void;
+      let callNum = 0;
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+        if (channel === 'local-db:messages:list') {
+          callNum += 1;
+          if (callNum === 1) {
+            return new Promise((resolve) => {
+              resolveFetch1 = resolve;
+            });
+          }
+          return [{ id: 'm-v2', role: 'assistant', content: 'Newer fetch 2', createdAt: 2000 }];
+        }
+        if (channel === 'maker:get-pending-interactions') {
+          return [{ requestId: 'req-live-only', kind: 'permission' }];
+        }
+        if (channel === 'maker:session-in-turn') return true;
+        return null;
+      });
+
+      const p1 = rt.getThreadMessages('dev-1::s1');
+      const r2 = await rt.getThreadMessages('dev-1::s1');
+      expect((r2.messages as Array<{ id: string }>)[0]?.id).toBe('m-v2');
+      // Live return keeps authoritative control state, while cached transcript is read-only safe
+      expect(r2.inTurn).toBe(true);
+      expect(r2.pendingInteractions).toHaveLength(1);
+
+      resolveFetch1([{ id: 'm-v1', role: 'assistant', content: 'Stale fetch 1', createdAt: 1000 }]);
+      await p1;
+
+      const cachedAfterOverlap = rt.peekCachedThreadMessages('dev-1::s1');
+      expect((cachedAfterOverlap?.messages as Array<{ id: string }>).map((m) => m.id)).toEqual(['m-v2']);
+      expect(cachedAfterOverlap?.inTurn).toBe(false);
+      expect(cachedAfterOverlap?.pendingInteractions).toEqual([]);
+
+      // 2. First open of a busy thread (cold cache) where live message + activity pushes arrive
+      //    mid-fetch MUST still seed the cache with merged base + pushes, bounded to 120 (#6, #8).
+      let resolveColdFetch!: (val: unknown) => void;
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+        if (channel === 'local-db:messages:list') {
+          return new Promise((resolve) => {
+            resolveColdFetch = resolve;
+          });
+        }
+        if (channel === 'maker:get-pending-interactions') return [];
+        if (channel === 'maker:session-in-turn') return true;
+        return null;
+      });
+
+      const coldFetchPromise = rt.getThreadMessages('dev-1::busy-first-open');
+      const emitCtrlEvent = (rt.controller as unknown as { emit: (ev: unknown) => void }).emit.bind(rt.controller);
+      emitCtrlEvent({
+        type: 'remote-push',
+        data: { deviceId: 'dev-1', channel: 'local-db:sessions:activity', payload: { sessionId: 'busy-first-open', phase: 'running' } },
+      });
+      for (let i = 1; i <= 125; i += 1) {
+        emitCtrlEvent({
+          type: 'remote-push',
+          data: {
+            deviceId: 'dev-1',
+            channel: 'local-db:messages:created',
+            payload: {
+              sessionId: 'busy-first-open',
+              message: { id: `push-${i}`, role: 'assistant', content: `p-${i}`, createdAt: 3000 + i },
+            },
+          },
+        });
+      }
+
+      resolveColdFetch([{ id: 'base-0', role: 'user', content: 'Initial prompt', createdAt: 1000 }]);
+      const coldResult = await coldFetchPromise;
+      // Caller of getThreadMessages MUST also receive merged mid-flight pushes while keeping live inTurn (#3)
+      expect((coldResult.messages as Array<{ id: string }>).some((m) => m.id === 'push-125')).toBe(true);
+      expect(coldResult.inTurn).toBe(true);
+
+      const seeded = rt.peekCachedThreadMessages('dev-1::busy-first-open')?.messages as Array<{ id: string }>;
+      expect(seeded).toHaveLength(120);
+      expect(seeded[0]?.id).toBe('push-6');
+      expect(seeded[119]?.id).toBe('push-125');
+
+      // 3. Re-fetching unchanged thread history skips rewriting IDB and only touches access (#9).
+      await rt.flushCache();
+      const scheduleWriteSpy = vi.spyOn(rt.localCache, 'scheduleThreadMessagesWrite');
+      const touchSpy = vi.spyOn(rt.localCache, 'touchThreadAccess');
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+        if (channel === 'local-db:messages:list') {
+          return [{ id: 'm-v2', role: 'assistant', content: 'Newer fetch 2', createdAt: 2000 }];
+        }
+        if (channel === 'maker:get-pending-interactions') return [];
+        if (channel === 'maker:session-in-turn') return false;
+        return null;
+      });
+      await rt.getThreadMessages('dev-1::s1');
+      await rt.flushCache();
+      scheduleWriteSpy.mockClear();
+      touchSpy.mockClear();
+
+      await rt.getThreadMessages('dev-1::s1');
+      expect(scheduleWriteSpy).not.toHaveBeenCalled();
+      expect(touchSpy).toHaveBeenCalledWith('cn:user-a', 'dev-1::s1');
+
+      // 4. Background activity pushes for unopened threads MUST NOT grow revision bookkeeping (#14).
+      for (let i = 0; i < 200; i += 1) {
+        emitCtrlEvent({
+          type: 'remote-push',
+          data: { deviceId: 'dev-1', channel: 'local-db:sessions:activity', payload: { sessionId: `unopened-${i}`, phase: 'running' } },
+        });
+      }
+      const liveVerMap = (rt as unknown as { threadMessagesLiveVersion: Map<string, number> }).threadMessagesLiveVersion;
+      const fetchSeqMap = (rt as unknown as { threadMessagesFetchSeq: Map<string, number> }).threadMessagesFetchSeq;
+      expect(liveVerMap.size).toBeLessThanOrEqual(40);
+      expect(fetchSeqMap.size).toBeLessThanOrEqual(40);
+      rt.dispose();
+    });
+
+    it('never clobbers fresher live messages when a slow IndexedDB read resolves late', async () => {
+      const sharedIdb = createSharedInMemoryIdb();
+      const rt = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
+      await rt.bootstrap();
+
+      let resolveSlowIdb!: (val: CachedThreadMessagesEntry | null) => void;
+      vi.spyOn(rt.localCache, 'getThreadMessages').mockImplementation(
+        () =>
+          new Promise<CachedThreadMessagesEntry | null>((resolve) => {
+            resolveSlowIdb = resolve;
+          }),
+      );
+
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+        if (channel === 'local-db:messages:list') {
+          return [{ id: 'm-fresh', role: 'assistant', content: 'Fresh live answer', createdAt: 9000 }];
+        }
+        if (channel === 'maker:get-pending-interactions') return [];
+        if (channel === 'maker:session-in-turn') return false;
+        return null;
+      });
+
+      const staleIdbPromise = rt.getCachedThreadMessages('dev-1::s1');
+      const liveResult = await rt.getThreadMessages('dev-1::s1');
+      expect((liveResult.messages as Array<{ content: string }>)[0]?.content).toBe('Fresh live answer');
+
+      resolveSlowIdb({
+        key: 'cn:user-a::dev-1::s1',
+        scope: 'cn:user-a',
+        threadKey: 'dev-1::s1',
+        data: {
+          threadId: 'dev-1::s1',
+          executorId: 'dev-1',
+          sessionId: 's1',
+          session: null,
+          messages: [{ id: 'm-stale', role: 'assistant', content: 'Stale IDB answer', createdAt: 1000 }],
+          pendingInteractions: [],
+          inTurn: false,
+        },
+        savedAt: 1000,
+        lastAccessedAt: 1000,
+      });
+
+      expect(await staleIdbPromise).toBeNull();
+      const mem = rt.peekCachedThreadMessages('dev-1::s1');
+      expect((mem?.messages as Array<{ content: string }>)[0]?.content).toBe('Fresh live answer');
+      rt.dispose();
+    });
+
+    it('skips redundant snapshot/meta writes only after commit succeeds and preserves cached workdirs on transient failure', async () => {
+      const sharedIdb = createSharedInMemoryIdb();
+      const rt = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
+      let rttJitter = 10;
+      let title = 'Steady Thread';
+      let workdirsMode: 'populated' | 'fail' | 'empty' = 'populated';
+      vi.spyOn(rt.controller, 'listDevices').mockImplementation(async () => [
+        { ...runner, rttMs: (rttJitter += 5), lastSeenAt: 1000 + rttJitter },
+      ]);
+      vi.spyOn(rt.controller, 'ensureLink').mockResolvedValue({} as never);
+      vi.spyOn(rt.controller, 'subscribe').mockResolvedValue(undefined);
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+        if (channel === 'local-db:sessions:list') {
+          return [{ id: 's1', title, workingDir: '/work/cindy', updatedAt: 5000, createdAt: 4000 }];
+        }
+        if (channel === 'sidebar-settings:get-project-aliases') {
+          return { platform: 'darwin', aliases: [{ projectKey: 'local:/work/cindy', alias: 'Cindy' }] };
+        }
+        if (channel === 'local-db:recent-workdirs:list') {
+          if (workdirsMode === 'fail') throw new Error('timeout');
+          return workdirsMode === 'populated' ? ['/work/cindy'] : [];
+        }
+        if (channel === 'maker:list-available-agents') {
+          return [{ id: 'claude-code', name: 'Claude Code' }];
+        }
+        return [];
+      });
+
+      const origPutSnap = rt.localCache.putThreadsSnapshot.bind(rt.localCache);
+      let failFirstSnapWrite = true;
+      const putSnapSpy = vi.spyOn(rt.localCache, 'putThreadsSnapshot').mockImplementation(async (...args) => {
+        if (failFirstSnapWrite) {
+          failFirstSnapWrite = false;
+          return false;
+        }
+        return origPutSnap(...args);
+      });
+      const putMetaSpy = vi.spyOn(rt.localCache, 'putRunnerMeta');
+
+      await rt.bootstrap();
+      // First sync write fails transiently -> fingerprint MUST NOT advance (#12)
+      await rt.listThreads('active');
+      await Promise.resolve();
+      expect(putSnapSpy).toHaveBeenCalledTimes(1);
+
+      // Identical second sync retries because first write failed, then succeeds
+      await rt.listThreads('active');
+      await new Promise((r) => setTimeout(r, 0));
+      expect(putSnapSpy).toHaveBeenCalledTimes(2);
+      expect(putMetaSpy).toHaveBeenCalledTimes(1);
+
+      // Identical third sync (with rttMs/lastSeenAt jitter) skips both writes (#10)
+      await rt.listThreads('active');
+      await new Promise((r) => setTimeout(r, 0));
+      expect(putSnapSpy).toHaveBeenCalledTimes(2);
+      expect(putMetaSpy).toHaveBeenCalledTimes(1);
+
+      // Actual thread change triggers a new snapshot write
+      title = 'Updated Thread';
+      await rt.listThreads('active');
+      await new Promise((r) => setTimeout(r, 0));
+      expect(putSnapSpy).toHaveBeenCalledTimes(3);
+
+      // Failed listThreads where every online runner errors MUST NOT persist a stale snapshot (#6)
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+        if (channel === 'local-db:sessions:list') {
+          throw new Error('runner unreachable');
+        }
+        if (channel === 'local-db:recent-workdirs:list') {
+          if (workdirsMode === 'fail') throw new Error('timeout');
+          return workdirsMode === 'populated' ? ['/work/cindy'] : [];
+        }
+        if (channel === 'maker:list-available-agents') {
+          return [{ id: 'claude-code', name: 'Claude Code' }];
+        }
+        return [];
+      });
+      await rt.listThreads('active', 80, null, true);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(putSnapSpy).toHaveBeenCalledTimes(3);
+
+      // Transient workdirs failure preserves previously cached workdirs, while authoritative [] replaces them (#11)
+      const meta1 = await rt.getRunnerMeta('dev-1');
+      expect(meta1.workdirs).toEqual(['/work/cindy']);
+      workdirsMode = 'fail';
+      const meta2 = await rt.getRunnerMeta('dev-1');
+      expect(meta2.workdirs).toEqual(['/work/cindy']);
+      workdirsMode = 'empty';
+      const meta3 = await rt.getRunnerMeta('dev-1');
+      expect(meta3.workdirs).toEqual([]);
+      rt.dispose();
+    });
+
+    it('immediately wipes persisted IndexedDB cache, propagates sign-out to sibling UI/auth without second server logout, and cancels pending writes', async () => {
+      vi.useFakeTimers();
+      try {
+        const channelPeers = new Set<{ onmessage: ((ev: MessageEvent) => void) | null }>();
+        class FakeBroadcastChannel {
+          onmessage: ((ev: MessageEvent) => void) | null = null;
+          constructor(_name: string) {
+            channelPeers.add(this);
+          }
+          postMessage(data: unknown) {
+            for (const peer of channelPeers) {
+              if (peer !== this) peer.onmessage?.({ data } as MessageEvent);
+            }
+          }
+          close() {
+            channelPeers.delete(this);
+          }
+        }
+        vi.stubGlobal('BroadcastChannel', FakeBroadcastChannel);
+
+        const sharedIdb = createSharedInMemoryIdb();
+        const rtA = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
+        const rtB = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
+        const tabBAuthEvents: Array<boolean> = [];
+        rtB.onEvent((ev) => {
+          if (ev.type === 'auth') tabBAuthEvents.push(ev.data.authenticated);
+        });
+        const tabBClearLocalSpy = vi.spyOn(rtB.auth, 'clearLocalSession');
+        const tabBServerLogoutSpy = vi.spyOn(rtB.auth, 'logout');
+
+        for (const rt of [rtA, rtB]) {
+          vi.spyOn(rt.controller, 'listDevices').mockResolvedValue([runner]);
+          vi.spyOn(rt.controller, 'ensureLink').mockResolvedValue({} as never);
+          vi.spyOn(rt.controller, 'subscribe').mockResolvedValue(undefined);
+          vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+            if (channel === 'local-db:sessions:list') {
+              return [{ id: 's1', title: 'Private Task', updatedAt: 5000, createdAt: 4000 }];
+            }
+            if (channel === 'local-db:messages:list') {
+              return [{ id: 'm1', role: 'user', content: 'Sensitive prompt', createdAt: 5000 }];
+            }
+            if (channel === 'maker:get-pending-interactions') return [];
+            if (channel === 'maker:session-in-turn') return false;
+            return [];
+          });
+        }
+
+        await rtA.bootstrap();
+        await rtB.bootstrap();
+        await rtA.listThreads('active');
+        await rtA.getThreadMessages('dev-1::s1');
+        await rtB.getThreadMessages('dev-1::s1');
+
+        // Tab A signs out -> wipes IDB, invalidates sibling Tab B's local auth & UI without a second server logout (#1)
+        await rtA.logout();
+        expect(rtA.getCachedThreads('active')).toBeNull();
+        expect(rtB.getCachedThreads('active')).toBeNull();
+        expect(rtB.peekCachedThreadMessages('dev-1::s1')).toBeNull();
+        expect(tabBClearLocalSpy).toHaveBeenCalledTimes(1);
+        expect(tabBServerLogoutSpy).not.toHaveBeenCalled();
+        expect(tabBAuthEvents).toContain(false);
+
+        await vi.advanceTimersByTimeAsync(1_000);
+        await rtB.flushCache();
+
+        const rtAfter = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
+        await rtAfter.bootstrap();
+        expect(rtAfter.getCachedThreads('active')).toBeNull();
+        expect(await rtAfter.getCachedThreadMessages('dev-1::s1')).toBeNull();
+        rtA.dispose();
+        rtB.dispose();
+        rtAfter.dispose();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('honors cross-tab sign-out arriving while restoreSession() is still pending on a cold tab', async () => {
+      const channelPeers = new Set<{ onmessage: ((ev: MessageEvent) => void) | null }>();
+      class FakeBroadcastChannel {
+        onmessage: ((ev: MessageEvent) => void) | null = null;
+        constructor(_name: string) {
+          channelPeers.add(this);
+        }
+        postMessage(data: unknown) {
+          for (const peer of channelPeers) {
+            if (peer !== this) peer.onmessage?.({ data } as MessageEvent);
+          }
+        }
+        close() {
+          channelPeers.delete(this);
+        }
+      }
+      vi.stubGlobal('BroadcastChannel', FakeBroadcastChannel);
+
+      const sharedIdb = createSharedInMemoryIdb();
+      const tabA = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
+      await tabA.bootstrap();
+
+      // Cold Tab B: restoreSession() is still in flight while getCurrentScope() is null
+      const tabB = new BrowserNaraRuntime({
+        localCache: new NaraLocalCache({ indexedDBFactory: sharedIdb }),
+      });
+      let authedInTabB = false;
+      let resolveRestore!: () => void;
+      vi.spyOn(tabB.auth, 'restoreSession').mockImplementation(
+        () =>
+          new Promise<AuthState>((resolve) => {
+            resolveRestore = () => {
+              authedInTabB = true;
+              resolve(tabB.auth.getState());
+            };
+          }),
+      );
+      vi.spyOn(tabB.auth, 'getState').mockImplementation(() => ({
+        authenticated: authedInTabB,
+        region: 'cn',
+        deviceId: tabB.auth.deviceId,
+        deviceName: tabB.auth.deviceName,
+        user: authedInTabB
+          ? { id: 'user-a', displayName: 'user-a', email: null, kind: 'personal', orgId: null, orgName: null, role: 'member' }
+          : null,
+        error: null,
+      }));
+      const tabBClearSpy = vi.spyOn(tabB.auth, 'clearLocalSession').mockImplementation(() => {
+        authedInTabB = false;
+        return true;
+      });
+      const tabBStartSpy = vi.spyOn(tabB.controller, 'start').mockResolvedValue(undefined);
+
+      const bootPromise = tabB.bootstrap();
+      // Tab A signs out while Tab B's restoreSession() is still pending
+      await tabA.logout();
+
+      // Tab B's late restoreSession() resolves -> MUST recognize invalidation and clear instead of signing in (#2)
+      resolveRestore();
+      const stateAfter = await bootPromise;
+      expect(tabBClearSpy).toHaveBeenCalledTimes(1);
+      expect(tabBStartSpy).not.toHaveBeenCalled();
+      expect(stateAfter.auth.authenticated).toBe(false);
+      expect(tabB.getCachedThreads('active')).toBeNull();
+
+      tabA.dispose();
+      tabB.dispose();
+    });
   });
 });

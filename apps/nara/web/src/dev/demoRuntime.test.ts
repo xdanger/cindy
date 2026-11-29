@@ -56,8 +56,17 @@ describe('demoRuntime', () => {
     expect(offlineState.controller.status).toBe('reconnecting');
     expect(offlineState.controller.issue?.kind).toBe('relay_unreachable');
     expect((await offline.listRunners()).runners.every((r) => !r.online)).toBe(true);
+    // Offline demo serves seeded threads & transcripts through the cache accessors (#15)
+    const cachedOfflineThreads = offline.getCachedThreads('active');
+    expect(cachedOfflineThreads && cachedOfflineThreads.threads.length > 0).toBe(true);
+    const firstOfflineId = cachedOfflineThreads!.threads[0]!.id;
+    const peeked = offline.peekCachedThreadMessages(firstOfflineId);
+    expect(Array.isArray(peeked?.messages) && peeked!.messages.length > 0).toBe(true);
+    const loaded = await offline.getCachedThreadMessages(firstOfflineId);
+    expect(Array.isArray(loaded?.messages) && loaded!.messages.length > 0).toBe(true);
 
     const login = createDemoRuntime('login');
     expect((await login.bootstrap()).auth.authenticated).toBe(false);
+    expect(login.getCachedThreads('active')).toBeNull();
   });
 });
