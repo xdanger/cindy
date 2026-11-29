@@ -233,10 +233,21 @@ describe('BrowserThreadAggregator per-runner failure backoff', () => {
     expect(aliasCalls).toBe(1);
     expect(legacyAliasCalls).toBe(0);
 
-    // Transient alias & bot failure: preserves last valid project alias & full Buddy profile (including canonicalThreadId/avatar)
+    // Within metadata TTL (120s), normal background sync reuses cached metadata without re-fetching aliases/bots
+    now = 45_000;
+    const rCached = await agg.syncAll({ status: 'active' });
+    expect(rCached.threads.find((t) => t.sessionId === 'sess-1')!.projectName).toBe('Cindy Custom Name');
+    expect(rCached.buddies[0]).toMatchObject({
+      name: 'Clara',
+      avatar: 'sparkles',
+      canonicalThreadId: 'dev-1::sess-clara',
+    });
+    expect(aliasCalls).toBe(1);
+
+    // After metadata TTL expires, transient alias & bot failure preserves last valid alias & full Buddy profile
     aliasesShouldFail = true;
     botsResponse = 'error';
-    now = 31_000;
+    now = 160_000;
     const r2 = await agg.syncAll({ status: 'active' });
     expect(r2.threads.find((t) => t.sessionId === 'sess-1')!.projectName).toBe('Cindy Custom Name');
     expect(r2.buddies).toHaveLength(1);
@@ -249,7 +260,7 @@ describe('BrowserThreadAggregator per-runner failure backoff', () => {
     expect(legacyAliasCalls).toBe(0);
 
     // Next sync within metadata cooldown skips failing metadata RPCs and still keeps full Buddy profile
-    now = 32_000;
+    now = 161_000;
     const r3 = await agg.syncAll({ status: 'active' });
     expect(aliasCalls).toBe(2);
     expect(r3.buddies[0]).toMatchObject({
@@ -261,27 +272,76 @@ describe('BrowserThreadAggregator per-runner failure backoff', () => {
     // After metadata cooldown expires and bots returns authoritative [], stale buddy is pruned
     aliasesShouldFail = false;
     botsResponse = 'empty';
-    now = 50_000;
+    now = 180_000;
     const r4 = await agg.syncAll({ status: 'active' });
     expect(r4.buddies).toEqual([]);
 
     // Runner failure backoff is preserved across busy-only presence updates, cleared on becameConnectable
     sessionsShouldFail = true;
-    now = 60_000;
+    now = 190_000;
     await agg.syncAll({ status: 'active' });
     const callsAfterFail = sessionCalls;
 
     // Busy-only update (already online, becameConnectable: false) must NOT clear backoff
     agg.markExecutorOnline('dev-1', true, { becameConnectable: false });
-    now = 62_000;
+    now = 192_000;
     await agg.syncAll({ status: 'active' });
     expect(sessionCalls).toBe(callsAfterFail);
 
     // True reconnect (becameConnectable: true) clears backoff immediately
     sessionsShouldFail = false;
     agg.markExecutorOnline('dev-1', true, { becameConnectable: true });
-    now = 63_000;
+    now = 193_000;
     await agg.syncAll({ status: 'active' });
     expect(sessionCalls).toBe(callsAfterFail + 1);
+  });
+
+  it('does not lock a runner into 15s backoff on local not-connected-to-relay errors and runs subscribe concurrently with sessions:list', async () => {
+    let now = 50_000;
+    const runners = [makeRunner('dev-1', 'Siena', true)];
+    let relayReady = false;
+    let resolveSubscribe: (() => void) | null = null;
+    let sessionsCalledWhileSubscribePending = false;
+    let subscribePending = false;
+
+    const controller: ThreadControllerPort = {
+      listDevices: vi.fn(async () => runners),
+      ensureLink: vi.fn(async () => {
+        if (!relayReady) throw new Error('not connected to relay');
+      }),
+      subscribe: vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            subscribePending = true;
+            resolveSubscribe = () => {
+              subscribePending = false;
+              resolve();
+            };
+          }),
+      ),
+      invoke: vi.fn(async (_deviceId, channel) => {
+        if (channel === 'local-db:sessions:list') {
+          if (subscribePending) sessionsCalledWhileSubscribePending = true;
+          resolveSubscribe?.();
+          return [{ id: 'sess-1', title: 'Hello', updatedAt: now, createdAt: now }];
+        }
+        return [];
+      }),
+    };
+
+    const agg = new BrowserThreadAggregator(controller, () => now);
+    // 1. Local relay not ready yet -> error reported, but NO 15s unhealthy backoff entry
+    const r1 = await agg.syncAll({ status: 'active' });
+    expect(r1.errors).toHaveLength(1);
+    expect(r1.unhealthyRunners).toEqual([]);
+
+    // 2. 1s later relay comes online -> sync succeeds immediately without waiting 15s,
+    //    and `sessions:list` starts concurrently while `subscribe` is still in flight
+    relayReady = true;
+    now = 51_000;
+    const r2 = await agg.syncAll({ status: 'active' });
+    expect(r2.errors).toEqual([]);
+    expect(r2.threads).toHaveLength(1);
+    expect(sessionsCalledWhileSubscribePending).toBe(true);
   });
 });

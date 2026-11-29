@@ -122,6 +122,7 @@ export function sortUnifiedThreads(threads: UnifiedThread[]): UnifiedThread[] {
 
 const RUNNER_BACKOFF_BASE_MS = 15_000;
 const RUNNER_BACKOFF_MAX_MS = 120_000;
+const META_CACHE_TTL_MS = 120_000;
 
 interface RunnerBackoffEntry {
   failures: number;
@@ -139,12 +140,18 @@ function isUnsupportedChannelError(error: unknown): boolean {
   return /CHANNEL_NOT_ALLOWED|No handler|not supported|unsupported|not allowed|unknown channel/i.test(msg);
 }
 
+function isLocalControllerNotReadyError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error ?? '');
+  return /not connected to relay|远控客户端尚未启动|controller not started|relay not connected/i.test(msg);
+}
+
 export class BrowserThreadAggregator {
   private readonly cache = new Map<string, UnifiedThread>();
   private readonly buddyCache = new Map<string, BuddyProfile>();
   private readonly liveInteractions = new Map<string, Set<string>>();
   private readonly runnerBackoff = new Map<string, RunnerBackoffEntry>();
   private readonly runnerMetaBackoff = new Map<string, RunnerMetaBackoffEntry>();
+  private readonly runnerMetaFreshUntil = new Map<string, number>();
   private readonly lastConnectable = new Map<string, boolean>();
   private readonly runnerAliasesCache = new Map<string, ReturnType<typeof parseHostProjectAliases>>();
   private readonly runnerRecentWorkdirsCache = new Map<string, string[]>();
@@ -160,6 +167,7 @@ export class BrowserThreadAggregator {
     this.liveInteractions.clear();
     this.runnerBackoff.clear();
     this.runnerMetaBackoff.clear();
+    this.runnerMetaFreshUntil.clear();
     this.lastConnectable.clear();
     this.runnerAliasesCache.clear();
     this.runnerRecentWorkdirsCache.clear();
@@ -267,6 +275,7 @@ export class BrowserThreadAggregator {
     if (!online || opts?.becameConnectable === true || (prevOnline === false && online)) {
       this.runnerBackoff.delete(deviceId);
       this.runnerMetaBackoff.delete(deviceId);
+      this.runnerMetaFreshUntil.delete(deviceId);
     }
     for (const thread of this.cache.values()) {
       if (thread.executorId === deviceId) {
@@ -321,6 +330,12 @@ export class BrowserThreadAggregator {
         this.runnerMetaBackoff.delete(id);
       }
     }
+    for (const id of [...this.runnerMetaFreshUntil.keys()]) {
+      const r = runnerById.get(id);
+      if (!r || !r.online || !r.remoteControlEnabled) {
+        this.runnerMetaFreshUntil.delete(id);
+      }
+    }
 
     for (const thread of this.cache.values()) {
       const runner = runnerById.get(thread.executorId);
@@ -367,10 +382,11 @@ export class BrowserThreadAggregator {
         }
         try {
           await this.controller.ensureLink(runner.deviceId);
-          await this.controller.subscribe(runner.deviceId, ['sessions']).catch(() => undefined);
 
           const existingMetaBackoff = this.runnerMetaBackoff.get(runner.deviceId);
-          const skipMeta = !force && Boolean(existingMetaBackoff && now < existingMetaBackoff.nextRetryAt);
+          const metaInCooldown = !force && Boolean(existingMetaBackoff && now < existingMetaBackoff.nextRetryAt);
+          const metaStillFresh = !force && (this.runnerMetaFreshUntil.get(runner.deviceId) ?? 0) > now;
+          const skipMeta = metaInCooldown || metaStillFresh;
           let metaTransientError = false;
 
           const fetchAliases = async (): Promise<ReturnType<typeof parseHostProjectAliases>> => {
@@ -433,7 +449,10 @@ export class BrowserThreadAggregator {
             }
           };
 
-          const [rawSessions, rawActive, parsedAliases, persistentDirs, botsResult] = await Promise.all([
+          // Run `subscribe(['sessions'])` concurrently with list/metadata RPCs so first sync
+          // does not pay an extra sequential cross-border RTT before fetching sessions.
+          const [, rawSessions, rawActive, parsedAliases, persistentDirs, botsResult] = await Promise.all([
+            this.controller.subscribe(runner.deviceId, ['sessions']).catch(() => undefined),
             this.controller.invoke(runner.deviceId, 'local-db:sessions:list', [
               limitPerRunner,
               status,
@@ -451,6 +470,7 @@ export class BrowserThreadAggregator {
 
           if (!skipMeta) {
             if (metaTransientError) {
+              this.runnerMetaFreshUntil.delete(runner.deviceId);
               const prevMetaFailures = this.runnerMetaBackoff.get(runner.deviceId)?.failures ?? 0;
               const failures = prevMetaFailures + 1;
               const delayMs = Math.min(RUNNER_BACKOFF_BASE_MS * 2 ** (failures - 1), RUNNER_BACKOFF_MAX_MS);
@@ -460,6 +480,7 @@ export class BrowserThreadAggregator {
               });
             } else {
               this.runnerMetaBackoff.delete(runner.deviceId);
+              this.runnerMetaFreshUntil.set(runner.deviceId, this.nowFn() + META_CACHE_TTL_MS);
             }
           }
 
@@ -530,6 +551,9 @@ export class BrowserThreadAggregator {
               ),
             );
             fetchedBuddyRows = botsFetchOk && batchResults.every((r) => r.ok);
+            if (!fetchedBuddyRows) {
+              this.runnerMetaFreshUntil.delete(runner.deviceId);
+            }
             for (const batch of batchResults) {
               for (const row of batch.rows) {
                 const sid =
@@ -772,6 +796,16 @@ export class BrowserThreadAggregator {
           void runnerThreads;
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
+          if (isLocalControllerNotReadyError(error)) {
+            // Local relay socket is still connecting/reconnecting — do not lock out remote
+            // runners for 15s; let the upcoming `status:online` event sync them immediately.
+            errors.push({
+              executorId: runner.deviceId,
+              executorName: runner.name,
+              error: message,
+            });
+            return;
+          }
           const prevFailures = this.runnerBackoff.get(runner.deviceId)?.failures ?? 0;
           const failures = prevFailures + 1;
           const delayMs = Math.min(RUNNER_BACKOFF_BASE_MS * 2 ** (failures - 1), RUNNER_BACKOFF_MAX_MS);

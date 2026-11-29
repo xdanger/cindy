@@ -712,7 +712,9 @@ export function App() {
       setBootstrapped(true);
       const leadership = api.getTabLeadership();
       setTabLeadership(leadership);
-      if (state.auth.authenticated && leadership === 'leader') {
+      // Wait for `status:online` when the relay socket is still connecting so bootstrap does not
+      // fail with `not connected to relay` before the initial handshake completes.
+      if (state.auth.authenticated && leadership === 'leader' && state.controller?.status === 'online') {
         scheduleThreadsSync('bootstrap', true);
       }
     } catch {
@@ -797,13 +799,15 @@ export function App() {
         if (event.data === 'standby') {
           needsThreadResubscribeRef.current = true;
         } else if (event.data === 'leader' && authRef.current?.authenticated) {
-          scheduleThreadsSync('tab:leader', true);
-          if (controllerStatusRef.current === 'online' && needsThreadResubscribeRef.current) {
-            needsThreadResubscribeRef.current = false;
-            const curId = activeThreadIdRef.current;
-            if (curId) {
-              void api.subscribeThread(curId).catch(() => undefined);
-              void loadMessagesForThread(curId, 'leader:resubscribe', { silent: true });
+          if (controllerStatusRef.current === 'online') {
+            scheduleThreadsSync('tab:leader', true);
+            if (needsThreadResubscribeRef.current) {
+              needsThreadResubscribeRef.current = false;
+              const curId = activeThreadIdRef.current;
+              if (curId) {
+                void api.subscribeThread(curId).catch(() => undefined);
+                void loadMessagesForThread(curId, 'leader:resubscribe', { silent: true });
+              }
             }
           }
         }
@@ -814,7 +818,9 @@ export function App() {
         const next = event.data;
         setAuth(next);
         if (next.authenticated && tabLeadershipRef.current === 'leader') {
-          scheduleThreadsSync('event:auth', true);
+          if (controllerStatusRef.current === 'online') {
+            scheduleThreadsSync('event:auth', true);
+          }
         } else {
           hasAutoLandedRef.current = false;
           setThreads([]);
@@ -832,7 +838,7 @@ export function App() {
         if (next.status !== 'online') {
           needsThreadResubscribeRef.current = true;
         } else {
-          scheduleThreadsSync('status:online');
+          scheduleThreadsSync('status:online', true);
           if (needsThreadResubscribeRef.current && tabLeadershipRef.current === 'leader') {
             needsThreadResubscribeRef.current = false;
             const curId = activeThreadIdRef.current;
@@ -1576,14 +1582,19 @@ export function App() {
             <div className="nara-account-e2ee">
               <ShieldCheck
                 size={12}
-                style={{ color: controller?.primaryEncrypted ? 'var(--nara-green)' : 'var(--nara-fg-muted)' }}
+                style={{
+                  color:
+                    controller?.status === 'online' && controller?.primaryEncrypted
+                      ? 'var(--nara-green)'
+                      : 'var(--nara-fg-muted)',
+                }}
               />
               <span>
-                {controller?.primaryEncrypted
-                  ? t('account.e2eeLabel')
-                  : controller?.status === 'online'
-                    ? t('account.relayLabel')
-                    : t('account.connecting')}
+                {controller?.status === 'online'
+                  ? controller.primaryEncrypted
+                    ? t('account.e2eeLabel')
+                    : t('account.relayLabel')
+                  : t('account.connecting')}
               </span>
             </div>
           </div>
