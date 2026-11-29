@@ -1,0 +1,670 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Box,
+  LogOut,
+  MessageSquare,
+  Moon,
+  PanelLeftOpen,
+  ScrollText,
+  ShieldCheck,
+  Sun,
+} from 'lucide-react';
+import { api } from './api';
+import type {
+  AuthState,
+  ControllerStatus,
+  LogEntry,
+  PendingInteractionEntry,
+  RawMessage,
+  RemotePushEvent,
+  RunnerDevice,
+  UnifiedThread,
+} from './types';
+import { LoginView } from './components/LoginView';
+import { ThreadSidebar, type SidebarFilter } from './components/ThreadSidebar';
+import { DEFAULT_THREAD_FILTERS, type ThreadFiltersState } from './threadFilters';
+import { ThreadView, type StreamingState } from './components/ThreadView';
+import { HomeView } from './components/HomeView';
+import { RunnersView } from './components/RunnersView';
+import { NewThreadModal } from './components/NewThreadModal';
+
+type NavSection = 'threads' | 'runners' | 'logs';
+type ThemeMode = 'system' | 'light' | 'dark';
+
+const EMPTY_STREAMING: StreamingState = { text: '', thinking: '', tools: [] };
+
+function unwrapMessages(raw: unknown): RawMessage[] {
+  let list: unknown[] = [];
+  if (Array.isArray(raw)) {
+    list = raw;
+  } else if (raw && typeof raw === 'object') {
+    const obj = raw as Record<string, unknown>;
+    const candidate = obj.messages ?? obj.items ?? obj.data;
+    if (Array.isArray(candidate)) list = candidate;
+  }
+  return list
+    .filter((item): item is RawMessage => Boolean(item && typeof item === 'object'))
+    .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
+}
+
+export function App() {
+  const [bootstrapped, setBootstrapped] = useState(false);
+  const [auth, setAuth] = useState<AuthState | null>(null);
+  const [controller, setController] = useState<ControllerStatus | null>(null);
+  const [credentialStorageMode, setCredentialStorageMode] = useState<string>('unknown');
+  const [logs, setLogs] = useState<LogEntry[]>([]);
+
+  const [navSection, setNavSection] = useState<NavSection>('threads');
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [filter, setFilter] = useState<SidebarFilter>('all');
+  const [filters, setFilters] = useState<ThreadFiltersState>(() => {
+    const savedGroup = localStorage.getItem('nara_group_by_project');
+    return {
+      ...DEFAULT_THREAD_FILTERS,
+      groupByProject: savedGroup === null ? true : savedGroup === 'true',
+    };
+  });
+  const [statusMode, setStatusMode] = useState<'active' | 'archived'>('active');
+  const [limitPerRunner, setLimitPerRunner] = useState(80);
+
+  const [threads, setThreads] = useState<UnifiedThread[]>([]);
+  const [runners, setRunners] = useState<RunnerDevice[]>([]);
+  const [selectedExecutorId, setSelectedExecutorId] = useState<string | null>(() => {
+    const saved = localStorage.getItem('nara_selected_executor_id');
+    return saved && saved.trim() ? saved.trim() : null;
+  });
+  const [loadingThreads, setLoadingThreads] = useState(false);
+
+  const [openTabIds, setOpenTabIds] = useState<string[]>([]);
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+
+  const [messages, setMessages] = useState<RawMessage[]>([]);
+  const [pendingInteractions, setPendingInteractions] = useState<PendingInteractionEntry[]>([]);
+  const [inTurn, setInTurn] = useState(false);
+  const [streaming, setStreaming] = useState<StreamingState>(EMPTY_STREAMING);
+  const [loadingMessages, setLoadingMessages] = useState(false);
+
+  const [newThreadOpen, setNewThreadOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
+  const [theme, setTheme] = useState<ThemeMode>(() => {
+    const saved = localStorage.getItem('nara_theme');
+    return saved === 'light' || saved === 'dark' ? saved : 'system';
+  });
+
+  const activeThreadIdRef = useRef<string | null>(null);
+  activeThreadIdRef.current = activeThreadId;
+  const statusModeRef = useRef<'active' | 'archived'>(statusMode);
+  statusModeRef.current = statusMode;
+  const limitPerRunnerRef = useRef<number>(limitPerRunner);
+  limitPerRunnerRef.current = limitPerRunner;
+  const selectedExecutorIdRef = useRef<string | null>(selectedExecutorId);
+  selectedExecutorIdRef.current = selectedExecutorId;
+
+  const handleSelectExecutor = useCallback((deviceId: string | null) => {
+    setSelectedExecutorId(deviceId);
+    if (deviceId) {
+      localStorage.setItem('nara_selected_executor_id', deviceId);
+      localStorage.setItem('nara_last_executor_id', deviceId);
+    } else {
+      localStorage.removeItem('nara_selected_executor_id');
+    }
+    setNavSection('threads');
+  }, []);
+
+  const handleFiltersChange = useCallback((next: ThreadFiltersState) => {
+    setFilters(next);
+    localStorage.setItem('nara_group_by_project', String(next.groupByProject));
+  }, []);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (theme === 'system') {
+      root.removeAttribute('data-theme');
+      localStorage.removeItem('nara_theme');
+    } else {
+      root.setAttribute('data-theme', theme);
+      localStorage.setItem('nara_theme', theme);
+    }
+  }, [theme]);
+
+  const appendLog = useCallback((entry: LogEntry) => {
+    setLogs((prev) => [...prev.slice(-149), entry]);
+  }, []);
+
+  const refreshThreads = useCallback(async (mode?: 'active' | 'archived', limit?: number, executorId?: string | null) => {
+    const targetMode = mode ?? statusModeRef.current;
+    const targetLimit = limit ?? limitPerRunnerRef.current;
+    const targetExecutor = executorId !== undefined ? executorId : selectedExecutorIdRef.current;
+    setLoadingThreads(true);
+    try {
+      const res = await api.listThreads(targetMode, targetLimit, targetExecutor);
+      setThreads(res.threads);
+      setRunners(res.runners);
+    } catch (err) {
+      appendLog({ at: Date.now(), level: 'error', message: `同步 Thread 失败: ${err instanceof Error ? err.message : String(err)}` });
+    } finally {
+      setLoadingThreads(false);
+    }
+  }, [appendLog]);
+
+  const loadMessagesForThread = useCallback(async (threadId: string) => {
+    setLoadingMessages(true);
+    try {
+      const data = await api.getThreadMessages(threadId, 80);
+      if (activeThreadIdRef.current !== threadId) return;
+      setMessages(unwrapMessages(data.messages));
+      setPendingInteractions(Array.isArray(data.pendingInteractions) ? data.pendingInteractions : []);
+      setInTurn(Boolean(data.inTurn));
+    } catch (err) {
+      appendLog({ at: Date.now(), level: 'error', message: `加载消息失败: ${err instanceof Error ? err.message : String(err)}` });
+    } finally {
+      if (activeThreadIdRef.current === threadId) {
+        setLoadingMessages(false);
+      }
+    }
+  }, [appendLog]);
+
+  const openThread = useCallback(
+    async (thread: UnifiedThread) => {
+      const prevId = activeThreadIdRef.current;
+      setNavSection('threads');
+      setActiveThreadId(thread.id);
+      setOpenTabIds((prev) => (prev.includes(thread.id) ? prev : [...prev, thread.id]));
+      setMessages([]);
+      setPendingInteractions([]);
+      setStreaming(EMPTY_STREAMING);
+      setInTurn(thread.running);
+
+      if (thread.executorOnline) {
+        await api.subscribeThread(thread.id, prevId).catch(() => undefined);
+      }
+      await loadMessagesForThread(thread.id);
+    },
+    [loadMessagesForThread],
+  );
+
+  const bootstrap = useCallback(async () => {
+    try {
+      const state = await api.getState();
+      setAuth(state.auth);
+      setController(state.controller);
+      setCredentialStorageMode(state.credentialStorageMode);
+      if (state.controller?.recentLogs) {
+        setLogs(state.controller.recentLogs);
+      }
+      setBootstrapped(true);
+      if (state.auth.authenticated) {
+        await refreshThreads();
+      }
+    } catch {
+      setBootstrapped(true);
+    }
+  }, [refreshThreads]);
+
+  useEffect(() => {
+    void bootstrap();
+  }, [bootstrap]);
+
+  // Reload threads when switching Active / Archived or target device
+  useEffect(() => {
+    if (auth?.authenticated) {
+      void refreshThreads(statusMode, undefined, selectedExecutorId);
+    }
+  }, [statusMode, selectedExecutorId, auth?.authenticated, refreshThreads]);
+
+  // Global keyboard shortcuts: ⌘K (New Thread), ⌘B (Toggle Sidebar)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setNewThreadOpen((v) => !v);
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b') {
+        e.preventDefault();
+        setSidebarOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // Real-time events from browser-side WASM Agent-Net / Device-Link runtime
+  useEffect(() => {
+    return api.subscribeEvents((event) => {
+      if (event.type === 'auth') {
+        const next = event.data;
+        setAuth(next);
+        if (next.authenticated) {
+          void refreshThreads();
+        } else {
+          setThreads([]);
+          setRunners([]);
+          setOpenTabIds([]);
+          setActiveThreadId(null);
+        }
+        return;
+      }
+
+      if (event.type === 'status') {
+        const next = event.data as ControllerStatus;
+        setController(next);
+        if (next.status === 'online') {
+          void refreshThreads();
+        }
+        return;
+      }
+
+      if (event.type === 'presence') {
+        void refreshThreads();
+        return;
+      }
+
+      if (event.type === 'log') {
+        appendLog(event.data as LogEntry);
+        return;
+      }
+
+      if (event.type === 'remote-push') {
+        const push = event.data as RemotePushEvent;
+        const { deviceId, channel, payload } = push;
+        const sessionId = typeof payload?.sessionId === 'string' ? payload.sessionId : null;
+        const threadKey = sessionId ? `${deviceId}::${sessionId}` : null;
+
+        if (channel === 'local-db:sessions:created' || channel === 'local-db:sessions:patched') {
+          void refreshThreads();
+          return;
+        }
+
+        if (channel === 'local-db:sessions:activity' && threadKey) {
+          const phase = typeof payload.phase === 'string' ? payload.phase : '';
+          const running = phase === 'running';
+          setThreads((prev) =>
+            prev.map((t) =>
+              t.id === threadKey
+                ? {
+                    ...t,
+                    running,
+                    needsYou:
+                      phase === 'waiting_approval' || phase === 'waiting_input' || phase === 'needs_input'
+                        ? true
+                        : t.needsYou,
+                    updatedAt: Math.max(t.updatedAt, Date.now()),
+                  }
+                : t,
+            ),
+          );
+          if (threadKey === activeThreadIdRef.current) {
+            setInTurn(running);
+          }
+          return;
+        }
+
+        if (channel === 'maker:interaction-request' && threadKey && payload.request) {
+          setThreads((prev) =>
+            prev.map((t) =>
+              t.id === threadKey
+                ? { ...t, needsYou: true, waitingOn: 'user', pendingInteractionCount: t.pendingInteractionCount + 1 }
+                : t,
+            ),
+          );
+          if (threadKey === activeThreadIdRef.current) {
+            const req = payload.request as { requestId?: string };
+            setPendingInteractions((prev) => {
+              if (prev.some((x) => (x.request?.requestId ?? x.requestId) === req.requestId)) return prev;
+              return [...prev, { request: payload.request as PendingInteractionEntry['request'] }];
+            });
+          }
+          return;
+        }
+
+        if (channel === 'maker:interaction-dismissed' && typeof payload.requestId === 'string') {
+          const reqId = payload.requestId;
+          setPendingInteractions((prev) => prev.filter((x) => (x.request?.requestId ?? x.requestId) !== reqId));
+          void refreshThreads();
+          return;
+        }
+
+        if (channel === 'local-db:messages:created' && threadKey && payload.message) {
+          const msg = payload.message as RawMessage;
+          if (typeof msg.content === 'string') {
+            const preview = msg.content.replace(/\s+/g, ' ').trim();
+            if (preview && !preview.startsWith('{') && !preview.startsWith('[')) {
+              setThreads((prev) =>
+                prev.map((t) =>
+                  t.id === threadKey
+                    ? { ...t, preview: preview.slice(0, 140), updatedAt: Math.max(t.updatedAt, msg.createdAt ?? Date.now()) }
+                    : t,
+                ),
+              );
+            }
+          }
+          if (threadKey === activeThreadIdRef.current) {
+            setMessages((prev) => {
+              if (prev.some((m) => (m.id && m.id === msg.id) || (m.clientId && m.clientId === msg.clientId))) {
+                return prev;
+              }
+              return [...prev, msg];
+            });
+            if (msg.role === 'assistant') {
+              setStreaming(EMPTY_STREAMING);
+            }
+          }
+          return;
+        }
+
+        if (channel === 'maker:event' && threadKey && threadKey === activeThreadIdRef.current && payload.event) {
+          const ev = payload.event as { type?: string; data?: Record<string, unknown> };
+          if (ev.type === 'text' && typeof ev.data?.text === 'string') {
+            const chunk = ev.data.text;
+            const full = Boolean(ev.data.isFullText);
+            setStreaming((prev) => ({ ...prev, text: full ? chunk : prev.text + chunk }));
+            setInTurn(true);
+          } else if (ev.type === 'thinking' && (typeof ev.data?.text === 'string' || typeof ev.data?.thinking === 'string')) {
+            const chunk = String(ev.data.text ?? ev.data.thinking ?? '');
+            const full = Boolean(ev.data.isFullText);
+            setStreaming((prev) => ({ ...prev, thinking: full ? chunk : prev.thinking + chunk }));
+            setInTurn(true);
+          } else if (ev.type === 'tool_use') {
+            const name = String(ev.data?.name ?? ev.data?.toolName ?? 'tool');
+            const detail = JSON.stringify(ev.data?.input ?? ev.data ?? {}, null, 2);
+            setStreaming((prev) => ({ ...prev, tools: [...prev.tools, { name, detail }] }));
+            setInTurn(true);
+          } else if (ev.type === 'status' && typeof ev.data?.isRunning === 'boolean') {
+            setInTurn(ev.data.isRunning);
+            if (!ev.data.isRunning) {
+              setStreaming(EMPTY_STREAMING);
+              void loadMessagesForThread(threadKey);
+            }
+          } else if (ev.type === 'done' || ev.type === 'error') {
+            setInTurn(false);
+            setStreaming(EMPTY_STREAMING);
+            void loadMessagesForThread(threadKey);
+          }
+        }
+      }
+    });
+  }, [appendLog, loadMessagesForThread, refreshThreads]);
+
+  const threadById = useMemo(() => new Map(threads.map((t) => [t.id, t])), [threads]);
+  const openTabs = useMemo(
+    () => openTabIds.map((id) => threadById.get(id)).filter((t): t is UnifiedThread => Boolean(t)),
+    [openTabIds, threadById],
+  );
+  const activeThread = activeThreadId ? threadById.get(activeThreadId) ?? null : null;
+  const onlineRunnerCount = useMemo(
+    () => runners.filter((r) => r.online && r.remoteControlEnabled).length,
+    [runners],
+  );
+
+  const handleCloseTab = (threadId: string) => {
+    setOpenTabIds((prev) => {
+      const next = prev.filter((id) => id !== threadId);
+      if (activeThreadId === threadId) {
+        const fallbackId = next[next.length - 1] ?? null;
+        setActiveThreadId(fallbackId);
+        if (fallbackId) {
+          const fallbackThread = threadById.get(fallbackId);
+          if (fallbackThread) void openThread(fallbackThread);
+        }
+      }
+      return next;
+    });
+  };
+
+  const handleThreadCreated = async (res: { threadId: string; executorId: string; sessionId: string }) => {
+    setStatusMode('active');
+    const refreshed = await api.listThreads('active', 80).catch(() => null);
+    if (refreshed) {
+      setThreads(refreshed.threads);
+      setRunners(refreshed.runners);
+      const created = refreshed.threads.find((t) => t.id === res.threadId);
+      if (created) {
+        await openThread(created);
+        return;
+      }
+    }
+    setActiveThreadId(res.threadId);
+    setOpenTabIds((prev) => (prev.includes(res.threadId) ? prev : [...prev, res.threadId]));
+    await loadMessagesForThread(res.threadId);
+  };
+
+  if (!bootstrapped) {
+    return <div className="nara-login-shell" />;
+  }
+
+  if (!auth?.authenticated) {
+    return (
+      <LoginView
+        region={auth?.region ?? 'cn'}
+        onRegionChange={async (next) => {
+          const state = await api.setRegion(next);
+          setAuth(state.auth);
+          setController(state.controller);
+        }}
+        onAuthenticated={() => void bootstrap()}
+      />
+    );
+  }
+
+  const initials = (auth.user?.displayName || auth.user?.email || 'N').slice(0, 2).toUpperCase();
+  const nextTheme: ThemeMode = theme === 'system' ? 'dark' : theme === 'dark' ? 'light' : 'system';
+
+  return (
+    <div className="nara-shell">
+      {/* Left Icon Rail (Amp 52px rail) */}
+      <nav className="nara-rail" aria-label="Primary Navigation">
+        <div className="nara-rail-group">
+          <button
+            type="button"
+            className={`nara-rail-btn ${navSection === 'threads' ? 'active' : ''}`}
+            onClick={() => setNavSection('threads')}
+            title="Threads"
+            aria-label="Threads"
+          >
+            <MessageSquare size={18} />
+          </button>
+
+          <button
+            type="button"
+            className={`nara-rail-btn ${navSection === 'runners' ? 'active' : ''}`}
+            onClick={() => setNavSection('runners')}
+            title={`Runners (${onlineRunnerCount} 在线)`}
+            aria-label="Runners"
+          >
+            <Box size={18} />
+            <span
+              className={`nara-rail-dot ${
+                controller?.status !== 'online'
+                  ? 'offline'
+                  : onlineRunnerCount > 0
+                    ? ''
+                    : 'warn'
+              }`}
+            />
+          </button>
+
+          <button
+            type="button"
+            className={`nara-rail-btn ${navSection === 'logs' ? 'active' : ''}`}
+            onClick={() => setNavSection('logs')}
+            title="连接日志"
+            aria-label="Logs"
+          >
+            <ScrollText size={18} />
+          </button>
+        </div>
+
+        <div className="nara-rail-group">
+          <button
+            type="button"
+            className="nara-rail-btn"
+            onClick={() => setTheme(nextTheme)}
+            title={`主题：${theme}（点击切换）`}
+            aria-label="Toggle Theme"
+          >
+            {theme === 'dark' ? <Moon size={16} /> : <Sun size={16} />}
+          </button>
+
+          <button
+            type="button"
+            className="nara-avatar-btn"
+            onClick={() => setAccountOpen((v) => !v)}
+            title={auth.user?.displayName || 'Account'}
+            aria-label="Account menu"
+          >
+            {initials}
+          </button>
+        </div>
+      </nav>
+
+      {/* Account Popover */}
+      {accountOpen && (
+        <div className="nara-popover" role="dialog" aria-label="Account">
+          <div>
+            <div style={{ fontWeight: 600, fontSize: 13.5 }}>{auth.user?.displayName || 'User'}</div>
+            <div style={{ fontSize: 12, color: 'var(--nara-fg-muted)' }}>
+              {auth.user?.orgName || auth.user?.email || auth.region.toUpperCase()}
+            </div>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12, color: 'var(--nara-fg-secondary)' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <ShieldCheck size={13} style={{ color: controller?.primaryEncrypted ? 'var(--nara-green)' : 'var(--nara-fg-muted)' }} />
+              <span>{controller?.primaryEncrypted ? 'Agent-Net 端到端加密' : `状态：${controller?.status ?? 'offline'}`}</span>
+            </div>
+            <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--nara-fg-muted)' }}>
+              ID: {auth.deviceId.slice(0, 12)}…
+            </div>
+          </div>
+          <button
+            type="button"
+            className="nara-btn-danger"
+            style={{ justifyContent: 'center' }}
+            onClick={async () => {
+              setAccountOpen(false);
+              await api.logout();
+              await bootstrap();
+            }}
+          >
+            <LogOut size={13} />
+            <span>退出登录</span>
+          </button>
+        </div>
+      )}
+
+      {/* Amp-style Thread Sidebar (Group by Project or Flat Unified Threads) */}
+      {sidebarOpen && (
+        <ThreadSidebar
+          threads={threads}
+          runners={runners}
+          selectedExecutorId={selectedExecutorId}
+          selectedThreadId={navSection === 'threads' ? activeThreadId : null}
+          statusMode={statusMode}
+          filter={filter}
+          filters={filters}
+          searchOpen={searchOpen}
+          searchQuery={searchQuery}
+          loading={loadingThreads}
+          canCreateThread={onlineRunnerCount > 0}
+          hasMoreOlder={limitPerRunner < 200 && threads.length >= 20}
+          onSelectExecutor={handleSelectExecutor}
+          onToggleSidebar={() => setSidebarOpen(false)}
+          onToggleSearch={() => setSearchOpen((v) => !v)}
+          onSearchChange={setSearchQuery}
+          onFilterChange={setFilter}
+          onFiltersChange={handleFiltersChange}
+          onStatusModeChange={setStatusMode}
+          onShowOlder={() => {
+            const nextLimit = 200;
+            setLimitPerRunner(nextLimit);
+            void refreshThreads(statusMode, nextLimit);
+          }}
+          onSelectThread={(t) => void openThread(t)}
+          onNewThread={() => setNewThreadOpen(true)}
+          onRefresh={() => void refreshThreads()}
+        />
+      )}
+
+      {/* Main Inset Surface */}
+      <div className="nara-main-wrap">
+        <main className="nara-main-surface">
+          {!sidebarOpen && (
+            <button
+              type="button"
+              className="nara-icon-btn"
+              style={{ position: 'absolute', top: 6, left: 8, zIndex: 10 }}
+              onClick={() => setSidebarOpen(true)}
+              title="展开侧栏 (⌘B)"
+              aria-label="Show Sidebar"
+            >
+              <PanelLeftOpen size={16} />
+            </button>
+          )}
+
+          {navSection === 'runners' || navSection === 'logs' ? (
+            <RunnersView
+              runners={runners}
+              selectedExecutorId={selectedExecutorId}
+              controller={controller}
+              credentialStorageMode={credentialStorageMode}
+              logs={logs}
+              loading={loadingThreads}
+              onSelectExecutor={handleSelectExecutor}
+              onRefresh={() => void refreshThreads()}
+              showLogsOnly={navSection === 'logs'}
+            />
+          ) : activeThread ? (
+            <ThreadView
+              openTabs={openTabs}
+              activeThread={activeThread}
+              messages={messages}
+              streaming={streaming}
+              pendingInteractions={pendingInteractions}
+              inTurn={inTurn}
+              loadingMessages={loadingMessages}
+              onSelectTab={(t) => void openThread(t)}
+              onCloseTab={handleCloseTab}
+              onNewThread={() => setNewThreadOpen(true)}
+              onRefreshMessages={() => void loadMessagesForThread(activeThread.id)}
+              onSend={async (text, mode) => {
+                await api.sendMessage(activeThread.id, text, mode);
+                setInTurn(true);
+                setTimeout(() => void loadMessagesForThread(activeThread.id), 600);
+              }}
+              onAbort={async () => {
+                await api.abortThread(activeThread.id);
+              }}
+              onArchiveToggle={async () => {
+                const next = activeThread.status === 'archived' ? 'active' : 'archived';
+                await api.archiveThread(activeThread.id, next);
+                handleCloseTab(activeThread.id);
+                await refreshThreads();
+              }}
+              onResolveInteraction={async (requestId, decision) => {
+                await api.resolveInteraction(activeThread.executorId, requestId, decision);
+                setPendingInteractions((prev) =>
+                  prev.filter((e) => (e.request?.requestId ?? e.requestId) !== requestId),
+                );
+                await refreshThreads();
+              }}
+            />
+          ) : (
+            <HomeView
+              onlineRunnerCount={onlineRunnerCount}
+              onNewThread={() => setNewThreadOpen(true)}
+              onOpenRunners={() => setNavSection('runners')}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Floating Amp-style New Thread Modal */}
+      <NewThreadModal
+        open={newThreadOpen}
+        runners={runners}
+        onClose={() => setNewThreadOpen(false)}
+        onCreated={(res) => void handleThreadCreated(res)}
+      />
+    </div>
+  );
+}

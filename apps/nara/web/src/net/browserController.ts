@@ -1,0 +1,780 @@
+/**
+ * Browser-side E2EE Agent-Net + Device-Link controller.
+ *
+ * Runs directly in the user's browser:
+ * - Private keys and Noise session state stay inside browser memory / localStorage.
+ * - Connects to official Agent-Net (E2EE primary via `/core.wasm`) and falls back to
+ *   Device Link Relay for older non-Agent-Net peers, both routed through `/proxy/{region}/*`.
+ */
+import {
+  CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
+  CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1,
+  CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2,
+  CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1,
+  CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
+  CONTROLLER_CAPABILITY_SET_MODEL_EXPLICIT_PROVIDER_NULL_V1,
+  CONTROLLER_CAPABILITY_TOOL_RESULT_EVENT_TEXT_OPTIONAL_V1,
+  DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
+  DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+  DL_SUBSCRIBE_CHANNEL,
+  DL_UNSUBSCRIBE_CHANNEL,
+  MAKER_EVENT_BATCH_CHANNEL,
+  PROTOCOL_VERSION,
+  RoutedDeviceLinkClient,
+  expandMakerEventBatchPayload,
+  resolveRemoteInvokeTimeoutMs,
+  type DeviceLinkClientOptions,
+  type DeviceLinkConnectionIssue,
+  type DeviceLinkStatus,
+  type Envelope,
+  type LinkAcceptPayload,
+  type PresenceSnapshot,
+  type PushPayload,
+  type Topic,
+} from '@cindy/device-link';
+import {
+  AgentNetSessionLinks,
+  AgentNetSocket,
+  PortableAgentNetClient,
+  agentNetSessionLane,
+  routeSessionPeers,
+  toBase64Url,
+  type PeerLinks,
+} from '@cindy/agent-net/portable';
+import {
+  enrollmentPayload,
+  type DeviceCertificate,
+} from '@cindy/agent-net-protocol';
+import type { BrowserAuth } from './browserAuth';
+import {
+  browserTransferCodec,
+  createBrowserSigner,
+  createBrowserTransportModeProof,
+  deriveIdentityFromSeed,
+  randomBytes,
+  sha256Base64Url,
+  signText,
+  verifyAgentNetCertificate,
+  verifyAgentNetDelegation,
+  type BrowserAgentNetIdentity,
+} from './browserCrypto';
+import { createBrowserCoreTransport } from './browserTransport';
+import { createProxiedBinarySocket, openProxiedDeviceLinkWebSocket } from './wsTicketSocket';
+import type { ControllerStatus, LogEntry, RunnerDevice } from '../types';
+
+export interface BrowserControllerEvent {
+  type: 'status' | 'issue' | 'presence' | 'remote-push' | 'link-closed' | 'log';
+  data: unknown;
+}
+
+interface StoredAgentNetIdentity {
+  version: 2;
+  seed: string;
+  rootPublicKey?: string;
+  certificate?: DeviceCertificate;
+}
+
+const AGENT_NET_STORAGE_PREFIX = 'nara_agent_net_id_v2_';
+const RENEWAL_MARGIN_MS = 24 * 60 * 60_000;
+const APP_VERSION = '0.9.0-web';
+
+const CONTROLLER_CAPABILITIES = [
+  DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
+  DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+  CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
+  CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
+  CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1,
+  CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2,
+  CONTROLLER_CAPABILITY_SET_MODEL_EXPLICIT_PROVIDER_NULL_V1,
+  CONTROLLER_CAPABILITY_TOOL_RESULT_EVENT_TEXT_OPTIONAL_V1,
+  CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1,
+];
+
+let compiledCorePromise: Promise<WebAssembly.Module> | null = null;
+
+async function loadCoreWasmModule(): Promise<WebAssembly.Module> {
+  if (!compiledCorePromise) {
+    compiledCorePromise = (async () => {
+      const response = await fetch('/core.wasm', { credentials: 'same-origin' });
+      if (!response.ok) {
+        throw new Error(`Failed to fetch /core.wasm (${response.status})`);
+      }
+      if (typeof WebAssembly.compileStreaming === 'function') {
+        try {
+          return await WebAssembly.compileStreaming(response.clone());
+        } catch {
+          // Fallback if Content-Type is not application/wasm in local dev
+        }
+      }
+      const bytes = await response.arrayBuffer();
+      return WebAssembly.compile(bytes);
+    })().catch((error) => {
+      compiledCorePromise = null;
+      throw error;
+    });
+  }
+  return compiledCorePromise;
+}
+
+export class BrowserNaraController {
+  private client: PeerLinks | null = null;
+  private agentNetSocket: AgentNetSocket | null = null;
+  private agentNetApi: PortableAgentNetClient | null = null;
+  private agentNetIdentity: BrowserAgentNetIdentity | null = null;
+  private agentNetRefused = false;
+  private status: DeviceLinkStatus = 'stopped';
+  private issue: DeviceLinkConnectionIssue | null = null;
+  private primaryEncrypted = false;
+  private presenceById = new Map<string, PresenceSnapshot>();
+  private linkedDevices = new Map<string, { accepted: LinkAcceptPayload; topics: Set<Topic> }>();
+  private openingLinks = new Map<string, Promise<LinkAcceptPayload>>();
+  private listeners = new Set<(event: BrowserControllerEvent) => void>();
+  private startedScope: string | null = null;
+  private startInFlight: Promise<void> | null = null;
+  private recentLogs: LogEntry[] = [];
+  private connectedAt = new Map<string, number>();
+
+  constructor(private readonly auth: BrowserAuth) {}
+
+  onEvent(listener: (event: BrowserControllerEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private emit(event: BrowserControllerEvent): void {
+    for (const listener of [...this.listeners]) {
+      try {
+        listener(event);
+      } catch {
+        // isolate listener errors
+      }
+    }
+  }
+
+  private log(level: 'info' | 'warn' | 'error', message: string): void {
+    const entry: LogEntry = { at: Date.now(), level, message };
+    this.recentLogs.push(entry);
+    if (this.recentLogs.length > 120) this.recentLogs.shift();
+    this.emit({ type: 'log', data: entry });
+  }
+
+  getStatusSnapshot(): ControllerStatus {
+    return {
+      status: this.status,
+      primaryEncrypted: this.primaryEncrypted,
+      agentNetActive: Boolean(this.agentNetSocket && !this.agentNetRefused),
+      issue: this.issue ? { kind: this.issue.kind, detail: this.issue.detail } : null,
+      linkedDeviceIds: [...this.linkedDevices.keys()],
+      recentLogs: this.recentLogs.slice(-40),
+    };
+  }
+
+  private proxyBase(service: 'device-link' | 'agent-net'): string {
+    return `${window.location.origin}/proxy/${this.auth.getRegion()}/${service}`;
+  }
+
+  private async officialFetch<T>(
+    service: 'device-link' | 'agent-net',
+    apiPath: string,
+    opts: { method?: string; body?: unknown; timeoutMs?: number } = {},
+  ): Promise<T> {
+    const baseUrl = this.proxyBase(service);
+    const makeRequest = async (token: string) =>
+      fetch(`${baseUrl}${apiPath}`, {
+        method: opts.method ?? 'GET',
+        credentials: 'same-origin',
+        headers: {
+          authorization: `Bearer ${token}`,
+          ...(opts.body !== undefined ? { 'content-type': 'application/json' } : {}),
+        },
+        body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+        signal: AbortSignal.timeout(opts.timeoutMs ?? 12_000),
+      });
+
+    let token = await this.auth.getAccessToken();
+    if (!token) throw new Error('尚未登录');
+    let response = await makeRequest(token);
+    if (response.status === 401) {
+      token = await this.auth.refreshAccessToken();
+      if (!token) throw new Error('登录态已失效，请重新登录');
+      response = await makeRequest(token);
+    }
+    const text = await response.text();
+    let parsed: unknown = null;
+    try {
+      parsed = text ? JSON.parse(text) : null;
+    } catch {
+      parsed = text;
+    }
+    if (!response.ok) {
+      const errObj = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+      const code =
+        (errObj?.error && typeof errObj.error === 'object'
+          ? (errObj.error as { code?: string }).code
+          : undefined) ??
+        (typeof errObj?.code === 'string' ? errObj.code : `HTTP_${response.status}`);
+      const msg =
+        (errObj?.error && typeof errObj.error === 'object'
+          ? (errObj.error as { message?: string }).message
+          : undefined) ??
+        (typeof errObj?.message === 'string' ? errObj.message : `Request failed (${response.status})`);
+      throw Object.assign(new Error(`${code}: ${msg}`), { code, status: response.status });
+    }
+    return parsed as T;
+  }
+
+  private identityStorageKey(region: string, userId: string): string {
+    const slot = sha256Base64Url(JSON.stringify(['cindy-agent-net/browser-vault/2', region, userId, this.auth.deviceId])).slice(0, 32);
+    return AGENT_NET_STORAGE_PREFIX + slot;
+  }
+
+  private async ensureAgentNetMember(
+    region: string,
+    userId: string,
+    assertCurrent: () => void,
+  ): Promise<{ api: PortableAgentNetClient; identity: BrowserAgentNetIdentity }> {
+    const key = this.identityStorageKey(region, userId);
+    const context = key;
+    const raw = localStorage.getItem(key);
+    let record: StoredAgentNetIdentity | null = null;
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw) as Partial<StoredAgentNetIdentity>;
+        if (parsed?.version === 2 && typeof parsed.seed === 'string') {
+          record = parsed as StoredAgentNetIdentity;
+        }
+      } catch {
+        record = null;
+      }
+    }
+    if (!record) {
+      record = { version: 2, seed: toBase64Url(randomBytes(32)) };
+      localStorage.setItem(key, JSON.stringify(record));
+    }
+
+    const identity = deriveIdentityFromSeed(context, record.seed, this.auth.deviceId);
+    const signer = createBrowserSigner(identity);
+    const existingCert = record.certificate;
+    const existingRoot = record.rootPublicKey;
+    const certValid =
+      existingCert &&
+      existingRoot &&
+      verifyAgentNetCertificate(existingRoot, existingCert) &&
+      existingCert.subject === userId &&
+      existingCert.deviceId === this.auth.deviceId &&
+      existingCert.signingKey === identity.signingKey &&
+      existingCert.transportKey === identity.transportKey &&
+      existingCert.expiresAt - Date.now() > RENEWAL_MARGIN_MS;
+
+    if (!certValid) {
+      this.log('info', '正在向官方 Agent-Net 签发本浏览器 E2EE 证书…');
+      const enrollReq = {
+        deviceId: identity.deviceId,
+        name: this.auth.deviceName.slice(0, 64),
+        signingKey: identity.signingKey,
+        transportKey: identity.transportKey,
+      };
+      const signature = signText(identity.signingPrivateKey, enrollmentPayload(enrollReq));
+      const enrolled = await this.officialFetch<{ rootPublicKey?: string; certificate?: DeviceCertificate }>(
+        'agent-net',
+        '/api/agent-net/enroll',
+        {
+          method: 'POST',
+          body: { ...enrollReq, signature, reportRevocation: true },
+          timeoutMs: 12_000,
+        },
+      );
+      assertCurrent();
+      if (
+        typeof enrolled?.rootPublicKey !== 'string' ||
+        !verifyAgentNetCertificate(enrolled.rootPublicKey, enrolled.certificate) ||
+        enrolled.certificate.subject !== userId ||
+        enrolled.certificate.deviceId !== identity.deviceId ||
+        enrolled.certificate.signingKey !== identity.signingKey ||
+        enrolled.certificate.transportKey !== identity.transportKey
+      ) {
+        throw new Error('AGENT_NET_ENROLLMENT_INVALID');
+      }
+      record = {
+        version: 2,
+        seed: record.seed,
+        rootPublicKey: enrolled.rootPublicKey,
+        certificate: enrolled.certificate,
+      };
+      localStorage.setItem(key, JSON.stringify(record));
+    }
+
+    const api = new PortableAgentNetClient(
+      this.proxyBase('agent-net'),
+      signer,
+      record.certificate!,
+      record.rootPublicKey!,
+      {
+        assertCurrent,
+        sha256: (data) => sha256Base64Url(data),
+        verifyCertificate: verifyAgentNetCertificate,
+        verifyDelegation: verifyAgentNetDelegation,
+        createWebSocket: createProxiedBinarySocket,
+        fetch: (input, init) => fetch(input, { ...init, credentials: 'same-origin' }),
+        ownerPinnedHttp: window.location.protocol === 'http:',
+      },
+    );
+
+    this.agentNetApi = api;
+    this.agentNetIdentity = identity;
+    return { api, identity };
+  }
+
+  async start(): Promise<void> {
+    const userId = this.auth.getUserId();
+    if (!userId) return;
+    const scope = `${this.auth.getRegion()}:${userId}`;
+    if (this.client && this.startedScope === scope) return;
+    if (this.startInFlight && this.startedScope === scope) return this.startInFlight;
+    const work = this.startInternal(this.auth.getRegion(), userId, scope);
+    this.startInFlight = work;
+    try {
+      await work;
+    } finally {
+      if (this.startInFlight === work) this.startInFlight = null;
+    }
+  }
+
+  private async startInternal(region: string, userId: string, scope: string): Promise<void> {
+    await this.stop();
+    this.startedScope = scope;
+    this.agentNetRefused = false;
+    this.log('info', `启动浏览器端 E2EE 连接 (region=${region.toUpperCase()}, deviceId=${this.auth.deviceId.slice(0, 8)}…)`);
+
+    const isCurrent = () =>
+      this.startedScope === scope && this.auth.getRegion() === region && this.auth.getUserId() === userId;
+    const assertCurrent = () => {
+      if (!isCurrent()) throw new Error('AGENT_NET_OWNER_CHANGED');
+    };
+
+    const relayWsUrl = () =>
+      this.proxyBase('device-link').replace(/^https:/, 'wss:').replace(/^http:/, 'ws:') + '/api/device-link/ws';
+
+    const relayOptions: DeviceLinkClientOptions = {
+      getWsUrl: relayWsUrl,
+      getToken: () => this.auth.getAccessToken(),
+      getHello: () => ({
+        deviceName: this.auth.deviceName,
+        platform: 'web',
+        app: 'cindy',
+        appVersion: APP_VERSION,
+        remoteControlEnabled: false,
+        busy: false,
+        capabilities: [],
+      }),
+      transferCodec: browserTransferCodec,
+      peerResetReadRetry: true,
+      peerFailurePolicy: 'isolate-peer',
+      timing: { pingIntervalMs: 15_000 },
+      logger: {
+        debug: () => undefined,
+        info: (...args) => this.log('info', args.map(String).join(' ')),
+        warn: (...args) => this.log('warn', args.map(String).join(' ')),
+        error: (...args) => this.log('error', args.map(String).join(' ')),
+      },
+      createWebSocket: (url, headers) => openProxiedDeviceLinkWebSocket(url, headers),
+    };
+
+    let encrypted = false;
+    let facade: PeerLinks | null = null;
+    let sessionLinks!: AgentNetSessionLinks;
+
+    const openAgentNetSocket = async (): Promise<AgentNetSocket | null> => {
+      if (this.agentNetRefused || !isCurrent()) return null;
+      try {
+        const [{ api, identity }, coreModule] = await Promise.all([
+          this.ensureAgentNetMember(region, userId, assertCurrent),
+          loadCoreWasmModule(),
+        ]);
+        assertCurrent();
+        const socket = await AgentNetSocket.openWithBindings({
+          client: api,
+          assertCurrent,
+          userId,
+          lanDiscovery: false,
+          bindings: {
+            verifyCertificate: verifyAgentNetCertificate,
+            verifyDelegation: verifyAgentNetDelegation,
+            createTransport: (transportOpts) =>
+              createBrowserCoreTransport({
+                ...transportOpts,
+                transportPrivateKey: identity.transportPrivateKey,
+                coreModule,
+              }),
+          },
+          onPathChanged: (deviceId, path) => {
+            if (path) this.connectedAt.set(deviceId, performance.now());
+            else this.connectedAt.delete(deviceId);
+          },
+          onIdentityRefused: (reason) => {
+            this.agentNetRefused = true;
+            this.log('warn', `Agent-Net 拒绝此设备 (${reason})，回退到 Device Link Relay`);
+            return true;
+          },
+        });
+        assertCurrent();
+        this.agentNetSocket?.close();
+        this.agentNetSocket = socket;
+        socket.useSessions({ laneFor: agentNetSessionLane, handlers: (peer) => sessionLinks.handlers(peer) });
+        return socket;
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        if (/401|403|DEVICE_REENROLLMENT_REQUIRES_APPROVAL/.test(msg)) {
+          this.agentNetRefused = true;
+        }
+        this.log('warn', `Agent-Net 初始化失败（${msg}），回退到官方 Device Link Relay`);
+        return null;
+      }
+    };
+
+    const transportAttestation = (peer: string, requestId: string): unknown => {
+      if (!isCurrent() || !this.agentNetIdentity) return undefined;
+      return createBrowserTransportModeProof(
+        this.agentNetIdentity,
+        peer,
+        requestId,
+        Boolean(this.agentNetSocket && !this.agentNetRefused),
+      );
+    };
+
+    const routed = new RoutedDeviceLinkClient(
+      {
+        ...relayOptions,
+        reliablePeerTransport: () => encrypted,
+        transportAttestation,
+        verifyTransportAttestation: () => true,
+        getToken: async () => (this.agentNetSocket && !this.agentNetRefused ? 'agent-net-browser-node' : relayOptions.getToken()),
+        createWebSocket: async (url, headers) => {
+          encrypted = false;
+          this.primaryEncrypted = false;
+          const socket = await openAgentNetSocket();
+          if (socket) {
+            encrypted = true;
+            this.primaryEncrypted = true;
+            this.log('info', '已通过浏览器 WASM Agent-Net 建立端到端加密通道');
+            return socket;
+          }
+          return relayOptions.createWebSocket!(url, headers);
+        },
+      },
+      undefined,
+      {
+        active: () => Boolean(this.agentNetSocket && !this.agentNetRefused),
+        useForPeer: (peer) => this.agentNetSocket?.knowsPeer(peer) === false,
+        probeForPeer: (peer) => Boolean(this.agentNetSocket?.knowsPeer(peer) && !this.agentNetSocket.supports(peer)),
+        primaryCapability: 'agent-net-node-v2',
+        prefersPrimary: (payload) => {
+          const value = payload as { capabilities?: string[]; transportAttestation?: { enabled?: unknown } } | null;
+          const mode = value?.transportAttestation?.enabled;
+          return typeof mode === 'boolean' ? mode : value?.capabilities?.includes('agent-net-node-v2') === true;
+        },
+        openOnPrimary: (peer, payload, timeoutMs, primary): Promise<LinkAcceptPayload> =>
+          sessionLinks.openAttested(peer, payload, timeoutMs, primary),
+        options: {
+          ...relayOptions,
+          transportCapabilities: () => (this.agentNetSocket && !this.agentNetRefused ? ['agent-net-node-v2'] : []),
+          transportAttestation,
+          verifyTransportAttestation: () => true,
+        },
+      },
+    );
+
+    sessionLinks = new AgentNetSessionLinks({
+      session: (peer) => this.agentNetSocket?.session(peer) ?? null,
+      connectionEpoch: (peer): number => (facade ?? routed).connectionFor(peer).getConnectionEpoch(),
+      selfDeviceId: (): string | null => routed.getSelfDeviceId(),
+      transferCodec: browserTransferCodec,
+      path: (peer) => this.agentNetSocket?.pathTo(peer) ?? null,
+      rttMs: (peer) => this.agentNetSocket?.peerSnapshot(peer)?.rttMs ?? null,
+      connectedAt: (peer) => this.connectedAt.get(peer) ?? null,
+      connect: (peer) => this.agentNetSocket?.connectSession(peer) ?? Promise.resolve(false),
+      agentNetPeer: (peer) => {
+        if (!this.agentNetSocket || !this.agentNetSocket.knowsPeer(peer)) return null;
+        return this.agentNetSocket.supports(peer) ? 'online' : 'offline';
+      },
+      log: {
+        debug: () => undefined,
+        info: (msg, ...rest) => this.log('info', `[session] ${msg} ${rest.map(String).join(' ')}`.trim()),
+        warn: (msg, ...rest) => this.log('warn', `[session] ${msg} ${rest.map(String).join(' ')}`.trim()),
+        error: (msg, ...rest) => this.log('error', `[session] ${msg} ${rest.map(String).join(' ')}`.trim()),
+      },
+    });
+
+    facade = routeSessionPeers(routed, sessionLinks, { debug: () => undefined });
+
+    facade.onStatusChange((status) => {
+      this.status = status;
+      this.log('info', `连接状态变更：${status}${this.primaryEncrypted ? ' (Agent-Net E2EE)' : ''}`);
+      if (status !== 'online') {
+        this.linkedDevices.clear();
+      }
+      this.emit({ type: 'status', data: this.getStatusSnapshot() });
+    });
+
+    facade.onConnectionIssue((issue) => {
+      this.issue = issue;
+      if (issue) {
+        this.log('warn', `连接异常：${issue.kind}${issue.detail ? ` (${issue.detail})` : ''}`);
+        if (issue.kind === 'auth-failed') {
+          void this.auth.refreshAccessToken();
+        }
+      }
+      this.emit({ type: 'issue', data: issue });
+    });
+
+    facade.onPresenceChanged((snap) => {
+      this.presenceById.set(snap.deviceId, snap);
+      if (!snap.online) {
+        this.linkedDevices.delete(snap.deviceId);
+      }
+      this.emit({ type: 'presence', data: snap });
+    });
+
+    facade.onFrame((env: Envelope) => {
+      if (env.kind === 'push' && env.src) {
+        this.handleInboundPush(env.src, env.payload as PushPayload | undefined);
+      } else if (env.kind === 'link-close' && env.src) {
+        this.linkedDevices.delete(env.src);
+        this.emit({ type: 'link-closed', data: { deviceId: env.src, payload: env.payload } });
+      }
+    });
+
+    this.client = facade;
+    facade.start();
+  }
+
+  private handleInboundPush(deviceId: string, payload: PushPayload | undefined): void {
+    if (!payload || typeof payload.channel !== 'string') return;
+    if (payload.channel === MAKER_EVENT_BATCH_CHANNEL) {
+      const expanded = expandMakerEventBatchPayload(payload.payload);
+      if (expanded) {
+        for (const item of expanded) {
+          this.emit({
+            type: 'remote-push',
+            data: { deviceId, channel: 'maker:event', payload: item },
+          });
+        }
+        return;
+      }
+    }
+    this.emit({
+      type: 'remote-push',
+      data: { deviceId, channel: payload.channel, payload: payload.payload },
+    });
+  }
+
+  async stop(): Promise<void> {
+    this.startedScope = null;
+    this.linkedDevices.clear();
+    this.openingLinks.clear();
+    this.presenceById.clear();
+    this.connectedAt.clear();
+    this.client?.stop();
+    this.client = null;
+    this.agentNetSocket?.close();
+    this.agentNetSocket = null;
+    this.agentNetApi = null;
+    this.agentNetIdentity = null;
+    this.status = 'stopped';
+    this.primaryEncrypted = false;
+    this.issue = null;
+    this.emit({ type: 'status', data: this.getStatusSnapshot() });
+  }
+
+  async listDevices(): Promise<RunnerDevice[]> {
+    const byId = new Map<string, RunnerDevice>();
+    const selfId = this.auth.deviceId;
+
+    // 1. Official Device-Link directory
+    try {
+      const listed = await this.officialFetch<{
+        devices?: Array<{
+          deviceId: string;
+          name?: string | null;
+          deviceName?: string | null;
+          selfName?: string | null;
+          platform?: string;
+          appVersion?: string;
+          online?: boolean;
+          remoteControlEnabled?: boolean;
+          busy?: boolean;
+          lastSeenAt?: number;
+        }>;
+      }>('device-link', '/api/device-link/devices');
+      for (const d of listed?.devices ?? []) {
+        if (!d?.deviceId) continue;
+        byId.set(d.deviceId, {
+          deviceId: d.deviceId,
+          name: d.name || d.selfName || d.deviceName || d.deviceId.slice(0, 8),
+          online: Boolean(d.online),
+          remoteControlEnabled: Boolean(d.remoteControlEnabled),
+          busy: Boolean(d.busy),
+          platform: d.platform ?? 'unknown',
+          appVersion: d.appVersion ?? '',
+          lastSeenAt: d.lastSeenAt ?? 0,
+          transport: 'device-link',
+          path: null,
+          rttMs: null,
+          linked: this.linkedDevices.has(d.deviceId),
+          isSelf: d.deviceId === selfId,
+        });
+      }
+    } catch (error) {
+      this.log('warn', `拉取设备目录失败：${error instanceof Error ? error.message : String(error)}`);
+    }
+
+    // 2. Agent-Net signed directory (authoritative for encrypted-only devices)
+    if (this.agentNetApi && !this.agentNetRefused) {
+      try {
+        const directory = await this.agentNetApi.directory(AbortSignal.timeout(8_000));
+        for (const entry of directory) {
+          const id = entry.certificate.deviceId;
+          const existing = byId.get(id);
+          const snap = this.agentNetSocket?.peerSnapshot(id);
+          byId.set(id, {
+            deviceId: id,
+            name: entry.name || existing?.name || id.slice(0, 8),
+            online: Boolean(entry.online) || Boolean(existing?.online),
+            remoteControlEnabled: Boolean(entry.remoteControlEnabled) || Boolean(existing?.remoteControlEnabled),
+            busy: existing?.busy ?? false,
+            platform: entry.platform || existing?.platform || 'desktop',
+            appVersion: entry.appVersion || existing?.appVersion || '',
+            lastSeenAt: entry.lastSeenAt ?? existing?.lastSeenAt ?? Date.now(),
+            transport: 'agent-net',
+            path: snap?.path ?? 'relay',
+            rttMs: snap?.rttMs ?? null,
+            linked: this.linkedDevices.has(id),
+            isSelf: id === selfId,
+          });
+        }
+      } catch (error) {
+        this.log('warn', `拉取 Agent-Net 名册失败：${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+
+    // 3. Overlay live presence snapshots
+    for (const [id, snap] of this.presenceById.entries()) {
+      const existing = byId.get(id);
+      const routeSnap = this.agentNetSocket?.peerSnapshot(id);
+      const isAnOnline = this.agentNetSocket?.supports(id) === true;
+      byId.set(id, {
+        deviceId: id,
+        name: snap.selfName || snap.deviceName || existing?.name || id.slice(0, 8),
+        online: snap.online,
+        remoteControlEnabled: snap.remoteControlEnabled,
+        busy: snap.busy,
+        platform: snap.platform || existing?.platform || 'unknown',
+        appVersion: snap.appVersion || existing?.appVersion || '',
+        lastSeenAt: snap.lastSeenAt || existing?.lastSeenAt || Date.now(),
+        transport: isAnOnline ? 'agent-net' : existing?.transport ?? 'device-link',
+        path: routeSnap?.path ?? existing?.path ?? null,
+        rttMs: routeSnap?.rttMs ?? existing?.rttMs ?? null,
+        linked: this.linkedDevices.has(id),
+        isSelf: id === selfId,
+      });
+    }
+
+    return [...byId.values()]
+      .filter((d) => !d.isSelf)
+      .sort(
+        (a, b) =>
+          Number(b.online) - Number(a.online) ||
+          Number(b.remoteControlEnabled) - Number(a.remoteControlEnabled) ||
+          b.lastSeenAt - a.lastSeenAt,
+      );
+  }
+
+  private requireClient(): PeerLinks {
+    if (!this.client) throw new Error('远控客户端尚未启动，请先登录');
+    return this.client;
+  }
+
+  async ensureLink(deviceId: string): Promise<LinkAcceptPayload> {
+    const client = this.requireClient();
+    const existing = this.linkedDevices.get(deviceId);
+    if (existing && !client.needsLinkRecovery(deviceId)) {
+      return existing.accepted;
+    }
+    const inflight = this.openingLinks.get(deviceId);
+    if (inflight) return inflight;
+
+    const work = (async () => {
+      if (this.agentNetSocket && !this.agentNetRefused) {
+        await this.agentNetSocket.connectSession(deviceId).catch(() => false);
+      }
+      const accepted = await client.openLink(deviceId, {
+        controllerName: this.auth.deviceName,
+        protocolVersion: PROTOCOL_VERSION,
+        appVersion: APP_VERSION,
+        capabilities: CONTROLLER_CAPABILITIES,
+      });
+      this.linkedDevices.set(deviceId, { accepted, topics: new Set() });
+      const path = this.agentNetSocket?.pathTo(deviceId) ?? 'relay';
+      this.log('info', `已建链 ${deviceId.slice(0, 8)}… (appVersion=${accepted.appVersion}, path=${path})`);
+      return accepted;
+    })();
+
+    this.openingLinks.set(deviceId, work);
+    try {
+      return await work;
+    } finally {
+      this.openingLinks.delete(deviceId);
+    }
+  }
+
+  async invoke<T = unknown>(deviceId: string, channel: string, args: unknown[] = []): Promise<T> {
+    const client = this.requireClient();
+    await this.ensureLink(deviceId);
+    const timeoutMs = resolveRemoteInvokeTimeoutMs(channel, args, 'desktop');
+    const result = await client.invoke(deviceId, { channel, args }, timeoutMs);
+    if (!result.ok) {
+      const code = result.error?.code ?? 'REMOTE_ERROR';
+      const message = result.error?.message ?? 'Remote invocation failed';
+      throw Object.assign(new Error(`[${code}] ${message}`), { code });
+    }
+    return result.result as T;
+  }
+
+  async subscribe(deviceId: string, topics: Topic[]): Promise<void> {
+    if (topics.length === 0) return;
+    await this.invoke(deviceId, DL_SUBSCRIBE_CHANNEL, [
+      {
+        topics,
+        controllerName: this.auth.deviceName,
+        capabilities: CONTROLLER_CAPABILITIES,
+      },
+    ]);
+    const entry = this.linkedDevices.get(deviceId);
+    if (entry) {
+      for (const topic of topics) entry.topics.add(topic);
+    }
+  }
+
+  async unsubscribe(deviceId: string, topics: Topic[]): Promise<void> {
+    if (topics.length === 0) return;
+    await this.invoke(deviceId, DL_UNSUBSCRIBE_CHANNEL, [
+      {
+        topics,
+        controllerName: this.auth.deviceName,
+      },
+    ]);
+    const entry = this.linkedDevices.get(deviceId);
+    if (entry) {
+      for (const topic of topics) entry.topics.delete(topic);
+    }
+  }
+
+  async closeDevice(deviceId: string): Promise<void> {
+    const client = this.client;
+    if (!client) return;
+    this.linkedDevices.delete(deviceId);
+    client.closeLink(deviceId, 'user', 'outbound');
+  }
+}

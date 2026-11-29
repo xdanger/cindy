@@ -1,0 +1,540 @@
+/**
+ * Browser-side multi-region (`cn` / `global`) Cindy authentication manager.
+ *
+ * All credentials (`refreshToken`, `deviceId`) live exclusively in the user's browser;
+ * HTTP requests route through the thin stateless Cloudflare Worker `/proxy/{region}/auth`.
+ */
+import {
+  AuthApiError,
+  CindyAuthClient,
+  type AuthFetch,
+  type AuthMembership,
+  type AuthRegion,
+  type LoginOutcome,
+  type ProviderConfig,
+  type SsoOrgDiscovery,
+} from '@cindy/auth-client';
+import { toBase64Url } from '@cindy/agent-net/portable';
+import { randomBytes, sha256Base64Url } from './browserCrypto';
+import type { AuthState, PendingSsoLogin } from '../types';
+
+const STORAGE_DEVICE_ID = 'nara_browser_device_id_v1';
+const STORAGE_REGION = 'nara_region_v1';
+const STORAGE_SESSION_PREFIX = 'nara_auth_session_v1_';
+const BROWSER_AUTH_TIMEOUT_MS = 5 * 60_000;
+
+export const REGION_PUBLIC_ENDPOINTS: Readonly<
+  Record<
+    AuthRegion,
+    {
+      authApiBaseUrl: string;
+      agentNetApiBaseUrl: string;
+      deviceLinkApiBaseUrl: string;
+      authDesktopCallbackUrl: string;
+    }
+  >
+> = {
+  cn: {
+    authApiBaseUrl: 'https://auth.cindy.com.cn',
+    agentNetApiBaseUrl: 'https://agent-net.cindy.com.cn',
+    deviceLinkApiBaseUrl: 'https://device-link.cindy.com.cn',
+    authDesktopCallbackUrl: 'https://auth.cindy.com.cn/api/auth/desktop/callback',
+  },
+  global: {
+    authApiBaseUrl: 'https://auth.cindy.app',
+    agentNetApiBaseUrl: 'https://agent-net.cindy.app',
+    deviceLinkApiBaseUrl: 'https://device-link.cindy.app',
+    authDesktopCallbackUrl: 'https://auth.cindy.app/api/auth/desktop/callback',
+  },
+};
+
+export interface PendingCodeChallenge {
+  challengeId: string;
+  status: 'select_account' | 'sso_verification_required' | 'binding_required' | 'ok' | 'error';
+  error?: string;
+  accounts?: Array<{ id: string; displayName: string; orgName?: string | null; kind?: string }>;
+  verificationTarget?: string;
+  verificationChannel?: string;
+  bindType?: string;
+}
+
+interface PendingAuthInternal {
+  view: PendingSsoLogin;
+  abort: AbortController;
+  loginTicket?: string;
+  verificationTicket?: string;
+}
+
+interface StoredBrowserSession {
+  version: 1;
+  region: AuthRegion;
+  deviceId: string;
+  refreshToken: string;
+}
+
+function getOrCreateBrowserDeviceId(): string {
+  const existing = localStorage.getItem(STORAGE_DEVICE_ID)?.trim();
+  if (existing && /^[a-zA-Z0-9_-]{8,128}$/.test(existing)) return existing;
+  const created =
+    typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `web-${toBase64Url(randomBytes(16))}`;
+  localStorage.setItem(STORAGE_DEVICE_ID, created);
+  return created;
+}
+
+function detectBrowserDeviceName(): string {
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+  let browser = 'Browser';
+  if (/Edg\//.test(ua)) browser = 'Edge';
+  else if (/Chrome\//.test(ua) && !/Chromium\//.test(ua)) browser = 'Chrome';
+  else if (/Safari\//.test(ua) && !/Chrome\//.test(ua)) browser = 'Safari';
+  else if (/Firefox\//.test(ua)) browser = 'Firefox';
+
+  let os = '';
+  if (/Mac OS X|Macintosh/.test(ua)) os = 'macOS';
+  else if (/Windows/.test(ua)) os = 'Windows';
+  else if (/iPhone|iPad/.test(ua)) os = 'iOS';
+  else if (/Android/.test(ua)) os = 'Android';
+  else if (/Linux/.test(ua)) os = 'Linux';
+
+  return os ? `Cindy Web (${browser} · ${os})` : `Cindy Web (${browser})`;
+}
+
+function createBrowserAuthFetch(): AuthFetch {
+  return async (input, init) => {
+    const response = await fetch(input, {
+      method: init?.method,
+      headers: init?.headers,
+      body: init?.body,
+      signal: init?.signal,
+      credentials: 'same-origin',
+    });
+    return {
+      ok: response.ok,
+      status: response.status,
+      headers: { get: (name: string) => response.headers.get(name) },
+      json: () => response.json(),
+      text: () => response.text(),
+    };
+  };
+}
+
+function projectUser(membership: AuthMembership | null): AuthState['user'] {
+  if (!membership) return null;
+  return {
+    id: membership.id,
+    displayName: membership.displayName,
+    email: membership.email,
+    kind: membership.kind,
+    orgId: membership.orgId,
+    orgName: membership.orgName,
+    role: membership.role,
+  };
+}
+
+function readStoredRegion(): AuthRegion {
+  const saved = localStorage.getItem(STORAGE_REGION);
+  if (saved === 'global' || saved === 'cn') return saved;
+  const lang = typeof navigator !== 'undefined' ? navigator.language.toLowerCase() : '';
+  return lang.startsWith('zh') ? 'cn' : 'global';
+}
+
+export class BrowserAuth {
+  private region: AuthRegion;
+  readonly deviceId: string;
+  readonly deviceName: string;
+  private client: CindyAuthClient;
+  private accessToken: string | null = null;
+  private refreshToken: string | null = null;
+  private membership: AuthMembership | null = null;
+  private lastError: string | null = null;
+  private refreshInFlight: Promise<string | null> | null = null;
+  private pendingLogins = new Map<string, PendingAuthInternal>();
+  private listeners = new Set<(state: AuthState) => void>();
+
+  constructor() {
+    this.region = readStoredRegion();
+    this.deviceId = getOrCreateBrowserDeviceId();
+    this.deviceName = detectBrowserDeviceName();
+    this.client = this.buildClient(this.region);
+  }
+
+  private buildClient(region: AuthRegion): CindyAuthClient {
+    const baseUrl = `${window.location.origin}/proxy/${region}/auth`;
+    return new CindyAuthClient({
+      baseUrl,
+      region,
+      deviceId: this.deviceId,
+      clientType: 'desktop',
+      locale: region === 'cn' ? 'zh-CN' : 'en-US',
+      fetch: createBrowserAuthFetch(),
+    });
+  }
+
+  onChange(listener: (state: AuthState) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private emit(): void {
+    const snap = this.getState();
+    for (const listener of [...this.listeners]) {
+      try {
+        listener(snap);
+      } catch {
+        // isolate listener failures
+      }
+    }
+  }
+
+  getRegion(): AuthRegion {
+    return this.region;
+  }
+
+  getPublicEndpoints() {
+    return REGION_PUBLIC_ENDPOINTS[this.region];
+  }
+
+  async setRegion(next: AuthRegion): Promise<AuthState> {
+    if (this.region === next) return this.getState();
+    for (const pending of this.pendingLogins.values()) pending.abort.abort();
+    this.pendingLogins.clear();
+    this.region = next;
+    localStorage.setItem(STORAGE_REGION, next);
+    this.accessToken = null;
+    this.refreshToken = null;
+    this.membership = null;
+    this.lastError = null;
+    this.refreshInFlight = null;
+    this.client = this.buildClient(next);
+    this.emit();
+    return this.restoreSession();
+  }
+
+  getState(): AuthState {
+    return {
+      authenticated: Boolean(this.accessToken && this.membership),
+      region: this.region,
+      deviceId: this.deviceId,
+      deviceName: this.deviceName,
+      user: projectUser(this.membership),
+      error: this.lastError,
+    };
+  }
+
+  getUserId(): string | null {
+    return this.membership?.id ?? null;
+  }
+
+  async getAccessToken(): Promise<string | null> {
+    if (this.accessToken) return this.accessToken;
+    return this.refreshAccessToken();
+  }
+
+  async getProviders(): Promise<ProviderConfig> {
+    return this.client.getProviders();
+  }
+
+  async restoreSession(): Promise<AuthState> {
+    const raw = localStorage.getItem(STORAGE_SESSION_PREFIX + this.region);
+    if (!raw) return this.getState();
+    try {
+      const parsed = JSON.parse(raw) as Partial<StoredBrowserSession>;
+      if (
+        parsed?.version !== 1 ||
+        parsed.region !== this.region ||
+        parsed.deviceId !== this.deviceId ||
+        typeof parsed.refreshToken !== 'string' ||
+        !parsed.refreshToken
+      ) {
+        return this.getState();
+      }
+      this.refreshToken = parsed.refreshToken;
+      await this.refreshAccessToken();
+    } catch (error) {
+      this.lastError = error instanceof Error ? error.message : String(error);
+      this.emit();
+    }
+    return this.getState();
+  }
+
+  async refreshAccessToken(): Promise<string | null> {
+    if (this.refreshInFlight) return this.refreshInFlight;
+    if (!this.refreshToken) return null;
+    const tokenToRefresh = this.refreshToken;
+    const targetRegion = this.region;
+    this.refreshInFlight = (async () => {
+      try {
+        const pair = await this.client.refresh(tokenToRefresh);
+        if (this.region !== targetRegion) return null;
+        this.accessToken = pair.accessToken;
+        this.refreshToken = pair.refreshToken || tokenToRefresh;
+        this.membership = pair.membership;
+        this.lastError = null;
+        this.persistRefreshToken(this.refreshToken);
+        this.emit();
+        return this.accessToken;
+      } catch (error) {
+        if (this.region !== targetRegion) return null;
+        if (error instanceof AuthApiError && (error.statusCode === 401 || error.statusCode === 403)) {
+          this.accessToken = null;
+          this.refreshToken = null;
+          this.membership = null;
+          this.clearPersistedSession();
+        }
+        this.lastError = error instanceof Error ? error.message : String(error);
+        this.emit();
+        return null;
+      } finally {
+        this.refreshInFlight = null;
+      }
+    })();
+    return this.refreshInFlight;
+  }
+
+  async requestVerificationCode(kind: 'email' | 'phone', identifier: string, captchaToken?: string): Promise<void> {
+    const trimmed = identifier.trim();
+    if (!trimmed) throw new Error(kind === 'email' ? '请输入邮箱地址' : '请输入手机号');
+    await this.client.requestCode(kind, trimmed, captchaToken ? { captchaToken } : {});
+  }
+
+  async verifyLoginCode(kind: 'email' | 'phone', identifier: string, code: string): Promise<PendingSsoLogin> {
+    const outcome = await this.client.verifyCode(kind, identifier.trim(), code.trim());
+    const loginId = crypto.randomUUID();
+    const entry: PendingAuthInternal = {
+      view: {
+        loginId,
+        org: identifier.trim(),
+        orgName: kind === 'email' ? '邮箱登录' : '手机登录',
+        connectionId: kind,
+        connectionName: kind,
+        authorizeUrl: '',
+        status: 'polling',
+      },
+      abort: new AbortController(),
+    };
+    this.pendingLogins.set(loginId, entry);
+    this.applyLoginOutcome(entry, outcome);
+    return { ...entry.view };
+  }
+
+  async discoverSso(org: string): Promise<SsoOrgDiscovery> {
+    const trimmed = org.trim();
+    if (!trimmed) throw new Error('请输入企业标识（组织名、slug 或企业域名）');
+    return this.client.discoverSsoOrg(trimmed);
+  }
+
+  async startSsoLogin(input: { org: string; connectionId?: string }): Promise<PendingSsoLogin> {
+    const discovery = await this.discoverSso(input.org);
+    const connection = input.connectionId
+      ? discovery.connections.find((c) => c.connectionId === input.connectionId)
+      : discovery.connections[0];
+    if (!connection) {
+      throw new Error(`未找到指定的 SSO 连接（可选：${discovery.connections.map((c) => c.connectionId).join(', ')}）`);
+    }
+
+    for (const old of this.pendingLogins.values()) old.abort.abort();
+    this.pendingLogins.clear();
+
+    const verifier = toBase64Url(randomBytes(32));
+    const challenge = sha256Base64Url(verifier);
+    const pollSecret = toBase64Url(randomBytes(32));
+    const clientState = sha256Base64Url(pollSecret);
+
+    // The authorize URL must open directly on the official auth-server origin (not `/proxy/...`)
+    // so IdP cookies and SSO redirects work naturally in the user's browser tab.
+    const publicEndpoints = REGION_PUBLIC_ENDPOINTS[this.region];
+    const directClient = new CindyAuthClient({
+      baseUrl: publicEndpoints.authApiBaseUrl,
+      region: this.region,
+      deviceId: this.deviceId,
+      clientType: 'desktop',
+      locale: this.region === 'cn' ? 'zh-CN' : 'en-US',
+      fetch: createBrowserAuthFetch(),
+    });
+    const authorizeUrl = directClient.buildAuthorizeUrl({
+      kind: 'sso',
+      providerOrConnectionId: connection.connectionId,
+      redirectUri: publicEndpoints.authDesktopCallbackUrl,
+      codeChallenge: challenge,
+      state: clientState,
+    });
+
+    const loginId = crypto.randomUUID();
+    const abort = new AbortController();
+    const entry: PendingAuthInternal = {
+      view: {
+        loginId,
+        org: input.org.trim(),
+        orgName: discovery.orgName,
+        connectionId: connection.connectionId,
+        connectionName: connection.connectionName,
+        authorizeUrl,
+        status: 'polling',
+      },
+      abort,
+    };
+    this.pendingLogins.set(loginId, entry);
+
+    void this.pollAuthorizationLoop(entry, pollSecret, verifier);
+    return { ...entry.view };
+  }
+
+  private async pollAuthorizationLoop(
+    entry: PendingAuthInternal,
+    pollSecret: string,
+    verifier: string,
+  ): Promise<void> {
+    const startedAt = Date.now();
+    let consecutiveFailures = 0;
+    const { signal } = entry.abort;
+
+    while (!signal.aborted) {
+      if (Date.now() - startedAt >= BROWSER_AUTH_TIMEOUT_MS) {
+        entry.view.status = 'error';
+        entry.view.error = 'SSO 授权超时，请重试';
+        return;
+      }
+      try {
+        const poll = await this.client.pollDesktopAuthorization(pollSecret, { signal });
+        consecutiveFailures = 0;
+        if (signal.aborted) return;
+        if (poll.status === 'ok') {
+          const outcome = await this.client.exchangeAuthorizationCode(poll.code, verifier);
+          if (!signal.aborted) this.applyLoginOutcome(entry, outcome);
+          return;
+        }
+        if (poll.status === 'error') {
+          entry.view.status = 'error';
+          entry.view.error = `SSO 授权失败：${poll.error}`;
+          return;
+        }
+        if (poll.status === 'expired') {
+          entry.view.status = 'error';
+          entry.view.error = '授权已过期，请重新发起登录';
+          return;
+        }
+      } catch (error) {
+        if (signal.aborted) return;
+        consecutiveFailures += 1;
+        if (consecutiveFailures >= 8) {
+          entry.view.status = 'error';
+          entry.view.error = error instanceof Error ? error.message : String(error);
+          return;
+        }
+      }
+
+      const delayMs = Date.now() - startedAt >= 30_000 ? 2_000 : 1_000;
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, delayMs);
+        signal.addEventListener(
+          'abort',
+          () => {
+            clearTimeout(timer);
+            resolve();
+          },
+          { once: true },
+        );
+      });
+    }
+  }
+
+  getPendingLogin(loginId: string): PendingSsoLogin | null {
+    const entry = this.pendingLogins.get(loginId);
+    return entry ? { ...entry.view } : null;
+  }
+
+  async selectAccount(loginId: string, accountId: string): Promise<PendingSsoLogin> {
+    const entry = this.pendingLogins.get(loginId);
+    if (!entry || !entry.loginTicket) throw new Error('登录会话已过期，请重新登录');
+    const outcome = await this.client.selectAccount(entry.loginTicket, accountId);
+    this.applyLoginOutcome(entry, outcome);
+    return { ...entry.view };
+  }
+
+  async requestSsoVerificationCode(loginId: string): Promise<void> {
+    const entry = this.pendingLogins.get(loginId);
+    if (!entry || !entry.verificationTicket) throw new Error('验证会话已过期，请重新登录');
+    await this.client.requestSsoVerificationCode(entry.verificationTicket);
+  }
+
+  async verifySsoCode(loginId: string, code: string): Promise<PendingSsoLogin> {
+    const entry = this.pendingLogins.get(loginId);
+    if (!entry || !entry.verificationTicket) throw new Error('验证会话已过期，请重新登录');
+    const outcome = await this.client.verifySsoVerification(entry.verificationTicket, code.trim());
+    this.applyLoginOutcome(entry, outcome);
+    return { ...entry.view };
+  }
+
+  private applyLoginOutcome(entry: PendingAuthInternal, outcome: LoginOutcome): void {
+    if (outcome.status === 'ok') {
+      this.accessToken = outcome.accessToken;
+      this.refreshToken = outcome.refreshToken;
+      this.membership = outcome.membership;
+      this.lastError = null;
+      this.persistRefreshToken(outcome.refreshToken);
+      entry.view.status = 'ok';
+      delete entry.view.error;
+      this.emit();
+      return;
+    }
+    if (outcome.status === 'select_account') {
+      entry.loginTicket = outcome.loginTicket;
+      entry.view.status = 'select_account';
+      entry.view.accounts = outcome.accounts.map((acc) => ({
+        id: acc.id,
+        displayName: acc.displayName,
+        orgName: acc.orgName,
+        kind: acc.kind,
+      }));
+      return;
+    }
+    if (outcome.status === 'sso_verification_required') {
+      entry.verificationTicket = outcome.verificationTicket;
+      entry.view.status = 'sso_verification_required';
+      entry.view.verificationChannel = outcome.channel;
+      entry.view.verificationTarget = outcome.targetMasked;
+      return;
+    }
+    if (outcome.status === 'binding_required') {
+      entry.view.status = 'binding_required';
+      entry.view.bindType = outcome.bindType;
+      entry.view.error = `账号需先在 Cindy 桌面端完成 ${outcome.bindType} 绑定`;
+      return;
+    }
+    entry.view.status = 'error';
+    entry.view.error = `未支持的登录结果状态：${String((outcome as { status?: unknown }).status)}`;
+  }
+
+  async logout(): Promise<void> {
+    for (const pending of this.pendingLogins.values()) pending.abort.abort();
+    this.pendingLogins.clear();
+    const token = this.accessToken;
+    this.accessToken = null;
+    this.refreshToken = null;
+    this.membership = null;
+    this.lastError = null;
+    this.clearPersistedSession();
+    if (token) {
+      await this.client.logout(token).catch(() => undefined);
+    }
+    this.emit();
+  }
+
+  private persistRefreshToken(refreshToken: string): void {
+    const record: StoredBrowserSession = {
+      version: 1,
+      region: this.region,
+      deviceId: this.deviceId,
+      refreshToken,
+    };
+    localStorage.setItem(STORAGE_SESSION_PREFIX + this.region, JSON.stringify(record));
+  }
+
+  private clearPersistedSession(): void {
+    localStorage.removeItem(STORAGE_SESSION_PREFIX + this.region);
+  }
+}
