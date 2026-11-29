@@ -157,6 +157,8 @@ describe('BrowserThreadAggregator per-runner failure backoff', () => {
     let sessionsShouldFail = false;
     let aliasesShouldFail = false;
     let botsResponse: 'populated' | 'error' | 'empty' = 'populated';
+    let aliasName = 'Cindy Custom Name';
+    let buddyTitle = 'Clara Main';
     let aliasCalls = 0;
     let legacyAliasCalls = 0;
     let sessionCalls = 0;
@@ -184,7 +186,7 @@ describe('BrowserThreadAggregator per-runner failure backoff', () => {
           if (aliasesShouldFail) throw new Error('network timeout');
           return {
             platform: 'darwin',
-            aliases: [{ projectKey: 'local:/Users/dev/cindy', alias: 'Cindy Custom Name' }],
+            aliases: [{ projectKey: 'local:/Users/dev/cindy', alias: aliasName }],
           };
         }
         if (channel === 'local-db:project-aliases:list') {
@@ -209,7 +211,7 @@ describe('BrowserThreadAggregator per-runner failure backoff', () => {
           return [
             {
               id: 'sess-clara',
-              title: 'Clara Main',
+              title: buddyTitle,
               status: 'active',
               companion: { id: 'bot-a' },
               updatedAt: now,
@@ -233,25 +235,54 @@ describe('BrowserThreadAggregator per-runner failure backoff', () => {
     expect(aliasCalls).toBe(1);
     expect(legacyAliasCalls).toBe(0);
 
-    // Transient alias & bot failure: preserves last valid project alias & full Buddy profile (including canonicalThreadId/avatar)
+    // Within metadata TTL (120s), normal background sync reuses cached aliases/bots while
+    // still refreshing Buddy session rows in parallel via local-db:sessions:get-many.
+    buddyTitle = 'Clara Renamed';
+    now = 45_000;
+    const rCached = await agg.syncAll({ status: 'active' });
+    expect(rCached.threads.find((t) => t.sessionId === 'sess-1')!.projectName).toBe('Cindy Custom Name');
+    expect(rCached.threads.find((t) => t.sessionId === 'sess-clara')!.title).toBe('Clara Renamed');
+    expect(rCached.buddies[0]).toMatchObject({
+      name: 'Clara',
+      avatar: 'sparkles',
+      canonicalThreadId: 'dev-1::sess-clara',
+    });
+    expect(aliasCalls).toBe(1);
+
+    // Metadata change push immediately invalidates the TTL cache so aliases re-fetch right away.
+    aliasName = 'Cindy Renamed';
+    agg.applyRemotePush('dev-1', 'local-db:project-aliases:changed', {});
+    now = 46_000;
+    const rInvalidated = await agg.syncAll({ status: 'active' });
+    expect(rInvalidated.threads.find((t) => t.sessionId === 'sess-1')!.projectName).toBe('Cindy Renamed');
+    expect(aliasCalls).toBe(2);
+
+    // Teammate resource change push (`maker:remote-resources:changed` with collectionId: 'teammates')
+    // also immediately invalidates the TTL cache and re-fetches bots/metadata.
+    agg.applyRemotePush('dev-1', 'maker:remote-resources:changed', { collectionId: 'teammates' });
+    now = 47_000;
+    await agg.syncAll({ status: 'active' });
+    expect(aliasCalls).toBe(3);
+
+    // After metadata TTL expires, transient alias & bot failure preserves last valid alias & full Buddy profile
     aliasesShouldFail = true;
     botsResponse = 'error';
-    now = 31_000;
+    now = 180_000;
     const r2 = await agg.syncAll({ status: 'active' });
-    expect(r2.threads.find((t) => t.sessionId === 'sess-1')!.projectName).toBe('Cindy Custom Name');
+    expect(r2.threads.find((t) => t.sessionId === 'sess-1')!.projectName).toBe('Cindy Renamed');
     expect(r2.buddies).toHaveLength(1);
     expect(r2.buddies[0]).toMatchObject({
       name: 'Clara',
       avatar: 'sparkles',
       canonicalThreadId: 'dev-1::sess-clara',
     });
-    expect(aliasCalls).toBe(2);
+    expect(aliasCalls).toBe(4);
     expect(legacyAliasCalls).toBe(0);
 
     // Next sync within metadata cooldown skips failing metadata RPCs and still keeps full Buddy profile
-    now = 32_000;
+    now = 181_000;
     const r3 = await agg.syncAll({ status: 'active' });
-    expect(aliasCalls).toBe(2);
+    expect(aliasCalls).toBe(4);
     expect(r3.buddies[0]).toMatchObject({
       name: 'Clara',
       avatar: 'sparkles',
@@ -261,27 +292,131 @@ describe('BrowserThreadAggregator per-runner failure backoff', () => {
     // After metadata cooldown expires and bots returns authoritative [], stale buddy is pruned
     aliasesShouldFail = false;
     botsResponse = 'empty';
-    now = 50_000;
+    now = 200_000;
     const r4 = await agg.syncAll({ status: 'active' });
     expect(r4.buddies).toEqual([]);
 
     // Runner failure backoff is preserved across busy-only presence updates, cleared on becameConnectable
     sessionsShouldFail = true;
-    now = 60_000;
+    now = 210_000;
     await agg.syncAll({ status: 'active' });
     const callsAfterFail = sessionCalls;
 
     // Busy-only update (already online, becameConnectable: false) must NOT clear backoff
     agg.markExecutorOnline('dev-1', true, { becameConnectable: false });
-    now = 62_000;
+    now = 212_000;
     await agg.syncAll({ status: 'active' });
     expect(sessionCalls).toBe(callsAfterFail);
 
     // True reconnect (becameConnectable: true) clears backoff immediately
     sessionsShouldFail = false;
     agg.markExecutorOnline('dev-1', true, { becameConnectable: true });
-    now = 63_000;
+    now = 213_000;
     await agg.syncAll({ status: 'active' });
     expect(sessionCalls).toBe(callsAfterFail + 1);
+  });
+
+  it('does not lock a runner into 15s backoff on local not-connected-to-relay errors and runs subscribe concurrently with sessions:list', async () => {
+    let now = 50_000;
+    const runners = [makeRunner('dev-1', 'Siena', true)];
+    let relayReady = false;
+    let resolveSubscribe: (() => void) | null = null;
+    let sessionsCalledWhileSubscribePending = false;
+    let subscribePending = false;
+
+    const controller: ThreadControllerPort = {
+      listDevices: vi.fn(async () => runners),
+      ensureLink: vi.fn(async () => {
+        if (!relayReady) throw new Error('not connected to relay');
+      }),
+      subscribe: vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            subscribePending = true;
+            resolveSubscribe = () => {
+              subscribePending = false;
+              resolve();
+            };
+          }),
+      ),
+      invoke: vi.fn(async (_deviceId, channel) => {
+        if (channel === 'local-db:sessions:list') {
+          if (subscribePending) sessionsCalledWhileSubscribePending = true;
+          resolveSubscribe?.();
+          return [{ id: 'sess-1', title: 'Hello', updatedAt: now, createdAt: now }];
+        }
+        return [];
+      }),
+    };
+
+    const agg = new BrowserThreadAggregator(controller, () => now);
+    // 1. Local relay not ready yet -> error reported, but NO 15s unhealthy backoff entry
+    const r1 = await agg.syncAll({ status: 'active' });
+    expect(r1.errors).toHaveLength(1);
+    expect(r1.unhealthyRunners).toEqual([]);
+
+    // 2. 1s later relay comes online -> sync succeeds immediately without waiting 15s,
+    //    and `sessions:list` starts concurrently while `subscribe` is still in flight
+    relayReady = true;
+    now = 51_000;
+    const r2 = await agg.syncAll({ status: 'active' });
+    expect(r2.errors).toEqual([]);
+    expect(r2.threads).toHaveLength(1);
+    expect(sessionsCalledWhileSubscribePending).toBe(true);
+  });
+
+  it('preserves metadata invalidation pushed while a metadata fetch is still in flight', async () => {
+    let now = 10_000;
+    const runners = [makeRunner('dev-1', 'Siena', true)];
+    let aliasCalls = 0;
+    let aliasName = 'Old Alias';
+    let triggerMidFlightInvalidation = true;
+
+    const controller: ThreadControllerPort = {
+      listDevices: vi.fn(async () => runners),
+      ensureLink: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async (_deviceId, channel) => {
+        if (channel === 'sidebar-settings:get-project-aliases') {
+          aliasCalls += 1;
+          const snapshot = aliasName;
+          return {
+            platform: 'darwin',
+            aliases: [{ projectKey: 'local:/Users/dev/cindy', alias: snapshot }],
+          };
+        }
+        if (channel === 'local-db:sessions:list') {
+          // Wait one microtask so `get-project-aliases` has already captured the old snapshot
+          // before the mid-flight invalidation arrives while `Promise.all` is still pending.
+          await Promise.resolve();
+          if (triggerMidFlightInvalidation) {
+            triggerMidFlightInvalidation = false;
+            aliasName = 'New Alias';
+            agg.applyRemotePush('dev-1', 'local-db:project-aliases:changed', {});
+          }
+          return [
+            {
+              id: 'sess-1',
+              title: 'Task',
+              workingDir: '/Users/dev/cindy',
+              updatedAt: now,
+              createdAt: now,
+            },
+          ];
+        }
+        return [];
+      }),
+    };
+
+    const agg = new BrowserThreadAggregator(controller, () => now);
+    const r1 = await agg.syncAll({ status: 'active' });
+    expect(r1.threads[0]!.projectName).toBe('Old Alias');
+    expect(aliasCalls).toBe(1);
+
+    // Follow-up sync 1s later must NOT hit TTL cache because invalidation arrived mid-flight
+    now = 11_000;
+    const r2 = await agg.syncAll({ status: 'active' });
+    expect(r2.threads[0]!.projectName).toBe('New Alias');
+    expect(aliasCalls).toBe(2);
   });
 });

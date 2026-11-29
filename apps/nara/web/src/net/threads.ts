@@ -122,6 +122,7 @@ export function sortUnifiedThreads(threads: UnifiedThread[]): UnifiedThread[] {
 
 const RUNNER_BACKOFF_BASE_MS = 15_000;
 const RUNNER_BACKOFF_MAX_MS = 120_000;
+const META_CACHE_TTL_MS = 120_000;
 
 interface RunnerBackoffEntry {
   failures: number;
@@ -139,12 +140,19 @@ function isUnsupportedChannelError(error: unknown): boolean {
   return /CHANNEL_NOT_ALLOWED|No handler|not supported|unsupported|not allowed|unknown channel/i.test(msg);
 }
 
+function isLocalControllerNotReadyError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error ?? '');
+  return /not connected to relay|远控客户端尚未启动|controller not started|relay not connected/i.test(msg);
+}
+
 export class BrowserThreadAggregator {
   private readonly cache = new Map<string, UnifiedThread>();
   private readonly buddyCache = new Map<string, BuddyProfile>();
   private readonly liveInteractions = new Map<string, Set<string>>();
   private readonly runnerBackoff = new Map<string, RunnerBackoffEntry>();
   private readonly runnerMetaBackoff = new Map<string, RunnerMetaBackoffEntry>();
+  private readonly runnerMetaFreshUntil = new Map<string, number>();
+  private readonly runnerMetaVersion = new Map<string, number>();
   private readonly lastConnectable = new Map<string, boolean>();
   private readonly runnerAliasesCache = new Map<string, ReturnType<typeof parseHostProjectAliases>>();
   private readonly runnerRecentWorkdirsCache = new Map<string, string[]>();
@@ -154,18 +162,44 @@ export class BrowserThreadAggregator {
     private readonly nowFn: () => number = () => Date.now(),
   ) {}
 
+  private invalidateRunnerMeta(deviceId: string): void {
+    this.runnerMetaVersion.set(deviceId, (this.runnerMetaVersion.get(deviceId) ?? 0) + 1);
+    this.runnerMetaFreshUntil.delete(deviceId);
+    this.runnerMetaBackoff.delete(deviceId);
+  }
+
   clear(): void {
     this.cache.clear();
     this.buddyCache.clear();
     this.liveInteractions.clear();
     this.runnerBackoff.clear();
     this.runnerMetaBackoff.clear();
+    this.runnerMetaFreshUntil.clear();
+    this.runnerMetaVersion.clear();
     this.lastConnectable.clear();
     this.runnerAliasesCache.clear();
     this.runnerRecentWorkdirsCache.clear();
   }
 
   applyRemotePush(deviceId: string, channel: string, payload: unknown): boolean {
+    const isTeammateResourceChanged =
+      channel === 'maker:remote-resources:changed' &&
+      Boolean(
+        payload &&
+          typeof payload === 'object' &&
+          (payload as Record<string, unknown>).collectionId === 'teammates',
+      );
+    if (
+      isTeammateResourceChanged ||
+      channel === 'local-db:project-aliases:changed' ||
+      channel === 'local-db:recent-workdirs:changed' ||
+      channel === 'sidebar-settings:project-aliases-changed' ||
+      channel.startsWith('local-db:bots:')
+    ) {
+      this.invalidateRunnerMeta(deviceId);
+      return true;
+    }
+
     if (!payload || typeof payload !== 'object') return false;
     const p = payload as Record<string, unknown>;
     const sessionId = typeof p.sessionId === 'string' ? p.sessionId : null;
@@ -266,7 +300,7 @@ export class BrowserThreadAggregator {
     // unreachable -> connectable. Busy-only presence updates must preserve active cooldowns.
     if (!online || opts?.becameConnectable === true || (prevOnline === false && online)) {
       this.runnerBackoff.delete(deviceId);
-      this.runnerMetaBackoff.delete(deviceId);
+      this.invalidateRunnerMeta(deviceId);
     }
     for (const thread of this.cache.values()) {
       if (thread.executorId === deviceId) {
@@ -321,6 +355,12 @@ export class BrowserThreadAggregator {
         this.runnerMetaBackoff.delete(id);
       }
     }
+    for (const id of [...this.runnerMetaFreshUntil.keys()]) {
+      const r = runnerById.get(id);
+      if (!r || !r.online || !r.remoteControlEnabled) {
+        this.runnerMetaFreshUntil.delete(id);
+      }
+    }
 
     for (const thread of this.cache.values()) {
       const runner = runnerById.get(thread.executorId);
@@ -367,10 +407,12 @@ export class BrowserThreadAggregator {
         }
         try {
           await this.controller.ensureLink(runner.deviceId);
-          await this.controller.subscribe(runner.deviceId, ['sessions']).catch(() => undefined);
 
+          const metaVersionBeforeFetch = this.runnerMetaVersion.get(runner.deviceId) ?? 0;
           const existingMetaBackoff = this.runnerMetaBackoff.get(runner.deviceId);
-          const skipMeta = !force && Boolean(existingMetaBackoff && now < existingMetaBackoff.nextRetryAt);
+          const metaInCooldown = !force && Boolean(existingMetaBackoff && now < existingMetaBackoff.nextRetryAt);
+          const metaStillFresh = !force && (this.runnerMetaFreshUntil.get(runner.deviceId) ?? 0) > now;
+          const skipMeta = metaInCooldown || metaStillFresh;
           let metaTransientError = false;
 
           const fetchAliases = async (): Promise<ReturnType<typeof parseHostProjectAliases>> => {
@@ -433,24 +475,70 @@ export class BrowserThreadAggregator {
             }
           };
 
-          const [rawSessions, rawActive, parsedAliases, persistentDirs, botsResult] = await Promise.all([
-            this.controller.invoke(runner.deviceId, 'local-db:sessions:list', [
-              limitPerRunner,
-              status,
-              { includePinned: true },
-            ]),
-            status === 'active'
-              ? this.controller
-                  .invoke(runner.deviceId, 'maker:list-active', [{ summary: true, snapshotVersion: 2 }])
-                  .catch(() => [])
-              : Promise.resolve([]),
-            fetchAliases(),
-            fetchRecentWorkdirs(),
-            fetchBots(),
-          ]);
+          const cachedBotIdBySession = new Map<string, string>();
+          for (const cached of this.buddyCache.values()) {
+            if (cached.executorId !== runner.deviceId) continue;
+            if (cached.canonicalSessionId) cachedBotIdBySession.set(cached.canonicalSessionId, cached.botId);
+            for (const sid of cached.sessionIds) {
+              cachedBotIdBySession.set(sid, cached.botId);
+            }
+          }
+
+          const fetchBuddySessionBatches = async (
+            sessionIds: readonly string[],
+          ): Promise<{ ok: boolean; rows: Record<string, unknown>[] }> => {
+            if (sessionIds.length === 0) return { ok: true, rows: [] };
+            const batchSize = 32;
+            const chunks: string[][] = [];
+            for (let i = 0; i < sessionIds.length; i += batchSize) {
+              chunks.push(sessionIds.slice(i, i + batchSize));
+            }
+            const batchResults = await Promise.all(
+              chunks.map((chunk) =>
+                this.controller
+                  .invoke(runner.deviceId, 'local-db:sessions:get-many', [chunk])
+                  .then((res) => ({ ok: true as const, rows: unwrapArray(res) }))
+                  .catch(() => ({ ok: false as const, rows: [] as Record<string, unknown>[] })),
+              ),
+            );
+            const rows: Record<string, unknown>[] = [];
+            for (const batch of batchResults) rows.push(...batch.rows);
+            return { ok: batchResults.every((r) => r.ok), rows };
+          };
+
+          // Run `subscribe(['sessions'])` (and cached Buddy session refresh when metadata is fresh)
+          // concurrently with `sessions:list` so sync avoids extra sequential cross-border RTTs.
+          const prefetchCachedBuddyIds = metaStillFresh ? [...cachedBotIdBySession.keys()] : [];
+          const [, rawSessions, rawActive, parsedAliases, persistentDirs, botsResult, prefetchedBuddySessions] =
+            await Promise.all([
+              this.controller.subscribe(runner.deviceId, ['sessions']).catch(() => undefined),
+              this.controller.invoke(runner.deviceId, 'local-db:sessions:list', [
+                limitPerRunner,
+                status,
+                { includePinned: true },
+              ]),
+              status === 'active'
+                ? this.controller
+                    .invoke(runner.deviceId, 'maker:list-active', [{ summary: true, snapshotVersion: 2 }])
+                    .catch(() => [])
+                : Promise.resolve([]),
+              fetchAliases(),
+              fetchRecentWorkdirs(),
+              fetchBots(),
+              prefetchCachedBuddyIds.length > 0
+                ? fetchBuddySessionBatches(prefetchCachedBuddyIds)
+                : Promise.resolve(null),
+            ]);
 
           if (!skipMeta) {
-            if (metaTransientError) {
+            const invalidatedDuringFetch =
+              (this.runnerMetaVersion.get(runner.deviceId) ?? 0) !== metaVersionBeforeFetch;
+            if (invalidatedDuringFetch) {
+              // A metadata change push arrived while this fetch was in flight — keep TTL
+              // invalidated so the queued follow-up sync reads the updated snapshot.
+              this.runnerMetaFreshUntil.delete(runner.deviceId);
+            } else if (metaTransientError) {
+              this.runnerMetaFreshUntil.delete(runner.deviceId);
               const prevMetaFailures = this.runnerMetaBackoff.get(runner.deviceId)?.failures ?? 0;
               const failures = prevMetaFailures + 1;
               const delayMs = Math.min(RUNNER_BACKOFF_BASE_MS * 2 ** (failures - 1), RUNNER_BACKOFF_MAX_MS);
@@ -460,6 +548,7 @@ export class BrowserThreadAggregator {
               });
             } else {
               this.runnerMetaBackoff.delete(runner.deviceId);
+              this.runnerMetaFreshUntil.set(runner.deviceId, this.nowFn() + META_CACHE_TTL_MS);
             }
           }
 
@@ -491,7 +580,7 @@ export class BrowserThreadAggregator {
 
           const botsFetchOk = botsResult.ok;
           const remoteBots = botsResult.bots;
-          const botIdBySession = new Map<string, string>();
+          const botIdBySession = new Map<string, string>(botsFetchOk ? [] : cachedBotIdBySession);
           for (const bot of remoteBots) {
             for (const sid of bot.sessionIds) {
               botIdBySession.set(sid, bot.botId);
@@ -510,28 +599,35 @@ export class BrowserThreadAggregator {
 
           // `local-db:sessions:list` intentionally excludes Buddy canonical/history/thread
           // sessions; hydrate them in bounded batches of 32 via `local-db:sessions:get-many`
-          // so every Buddy conversation is discoverable in the Buddy sidebar.
-          const missingBuddySessionIds = [...botIdBySession.keys()].filter(
-            (sid) => !existingSessionIds.has(sid),
-          );
-          let fetchedBuddyRows = botsFetchOk && missingBuddySessionIds.length === 0;
-          if (missingBuddySessionIds.length > 0) {
-            const batchSize = 32;
-            const chunks: string[][] = [];
-            for (let i = 0; i < missingBuddySessionIds.length; i += batchSize) {
-              chunks.push(missingBuddySessionIds.slice(i, i + batchSize));
+          // so every Buddy conversation is discoverable and stays fresh in the Buddy sidebar.
+          let fetchedBuddyRows = false;
+          if (prefetchedBuddySessions) {
+            fetchedBuddyRows = prefetchedBuddySessions.ok;
+            if (!fetchedBuddyRows) {
+              this.runnerMetaFreshUntil.delete(runner.deviceId);
             }
-            const batchResults = await Promise.all(
-              chunks.map((chunk) =>
-                this.controller
-                  .invoke(runner.deviceId, 'local-db:sessions:get-many', [chunk])
-                  .then((res) => ({ ok: true as const, rows: unwrapArray(res) }))
-                  .catch(() => ({ ok: false as const, rows: [] as Record<string, unknown>[] })),
-              ),
+            for (const row of prefetchedBuddySessions.rows) {
+              const sid =
+                (typeof row.id === 'string' && row.id) ||
+                (typeof row.sessionId === 'string' && row.sessionId) ||
+                null;
+              if (!sid || existingSessionIds.has(sid)) continue;
+              if (typeof row.status === 'string' && row.status === 'deleted') continue;
+              existingSessionIds.add(sid);
+              sessionRows.push(row);
+            }
+          } else {
+            const missingBuddySessionIds = [...botIdBySession.keys()].filter(
+              (sid) => !existingSessionIds.has(sid),
             );
-            fetchedBuddyRows = botsFetchOk && batchResults.every((r) => r.ok);
-            for (const batch of batchResults) {
-              for (const row of batch.rows) {
+            fetchedBuddyRows = botsFetchOk && missingBuddySessionIds.length === 0;
+            if (missingBuddySessionIds.length > 0) {
+              const hydrated = await fetchBuddySessionBatches(missingBuddySessionIds);
+              fetchedBuddyRows = botsFetchOk && hydrated.ok;
+              if (!fetchedBuddyRows) {
+                this.runnerMetaFreshUntil.delete(runner.deviceId);
+              }
+              for (const row of hydrated.rows) {
                 const sid =
                   (typeof row.id === 'string' && row.id) ||
                   (typeof row.sessionId === 'string' && row.sessionId) ||
@@ -772,6 +868,16 @@ export class BrowserThreadAggregator {
           void runnerThreads;
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
+          if (isLocalControllerNotReadyError(error)) {
+            // Local relay socket is still connecting/reconnecting — do not lock out remote
+            // runners for 15s; let the upcoming `status:online` event sync them immediately.
+            errors.push({
+              executorId: runner.deviceId,
+              executorName: runner.name,
+              error: message,
+            });
+            return;
+          }
           const prevFailures = this.runnerBackoff.get(runner.deviceId)?.failures ?? 0;
           const failures = prevFailures + 1;
           const delayMs = Math.min(RUNNER_BACKOFF_BASE_MS * 2 ** (failures - 1), RUNNER_BACKOFF_MAX_MS);
