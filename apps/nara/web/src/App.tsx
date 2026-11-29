@@ -558,7 +558,7 @@ export function App() {
           }),
         );
       } finally {
-        if (!silent && activeThreadIdRef.current === threadId && loadSeq === messageLoadSeqRef.current) {
+        if (activeThreadIdRef.current === threadId && loadSeq === messageLoadSeqRef.current) {
           setLoadingMessages(false);
         }
       }
