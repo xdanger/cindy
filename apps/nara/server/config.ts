@@ -157,11 +157,21 @@ export function loadConfig(options: { ephemeralDeviceId?: boolean } = {}): NaraC
     (process.env.NARA_DEVICE_NAME ?? process.env.CINDY_WEB_CONTROLLER_NAME)?.trim() || `Nara (${hostName})`;
 
   const explicitHost = (process.env.NARA_HOST ?? process.env.CINDY_WEB_CONTROLLER_HOST)?.trim();
+  const allowInsecureNonLoopback =
+    process.env.NARA_ALLOW_INSECURE_NON_LOOPBACK === '1' ||
+    process.env.CINDY_WEB_CONTROLLER_ALLOW_INSECURE_NON_LOOPBACK === '1';
   const localIpv4s = listLocalIpv4s();
   const tailscaleIp = detectTailscaleIpv4();
+  const isLoopbackHost = (h: string) => h === '127.0.0.1' || h === 'localhost' || h === '::1';
   const hosts = explicitHost
     ? explicitHost.split(',').map((h) => h.trim()).filter(Boolean)
-    : ['0.0.0.0'];
+    : ['127.0.0.1'];
+  if (!allowInsecureNonLoopback && hosts.some((h) => !isLoopbackHost(h))) {
+    throw new Error(
+      'Refusing to bind local Nara server beyond loopback without per-client authentication. ' +
+        'Use 127.0.0.1 (default) or explicitly set NARA_ALLOW_INSECURE_NON_LOOPBACK=1 on a trusted private network.',
+    );
+  }
 
   return {
     region,

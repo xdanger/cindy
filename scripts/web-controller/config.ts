@@ -144,12 +144,18 @@ export function loadConfig(options: { ephemeralDeviceId?: boolean } = {}): WebCo
   const deviceName = process.env.CINDY_WEB_CONTROLLER_NAME?.trim() || `Web Controller (${hostName})`;
 
   const explicitHost = process.env.CINDY_WEB_CONTROLLER_HOST?.trim();
+  const allowInsecureNonLoopback = process.env.CINDY_WEB_CONTROLLER_ALLOW_INSECURE_NON_LOOPBACK === '1';
   const tailscaleIp = detectTailscaleIpv4();
+  const isLoopbackHost = (h: string) => h === '127.0.0.1' || h === 'localhost' || h === '::1';
   const hosts = explicitHost
     ? explicitHost.split(',').map((h) => h.trim()).filter(Boolean)
-    : tailscaleIp
-      ? ['127.0.0.1', tailscaleIp]
-      : ['127.0.0.1'];
+    : ['127.0.0.1'];
+  if (!allowInsecureNonLoopback && hosts.some((h) => !isLoopbackHost(h))) {
+    throw new Error(
+      'Refusing to bind web-controller beyond loopback without client authentication. ' +
+        'Bind to 127.0.0.1 or explicitly set CINDY_WEB_CONTROLLER_ALLOW_INSECURE_NON_LOOPBACK=1 on a trusted private network.',
+    );
+  }
 
   return {
     region,
