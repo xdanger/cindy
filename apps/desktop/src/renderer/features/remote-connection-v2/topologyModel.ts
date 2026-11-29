@@ -152,10 +152,11 @@ function deriveTransport(
   path: 'direct' | 'relay' | null,
   encrypted: boolean | undefined,
   peerRelayVia: DeviceLinkAgentNetPeerRouteView['peerRelayVia'],
+  directTransport: DeviceLinkAgentNetPeerRouteView['directTransport'],
 ): LinkTransport | null {
   if (!path || status === 'offline' || encrypted === undefined) return null;
   if (encrypted) {
-    if (path === 'direct') return 'udp';
+    if (path === 'direct') return directTransport ?? 'udp';
     return peerRelayVia ?? null;
   }
   return path === 'direct' ? 'webrtc' : 'websocket';
@@ -192,7 +193,7 @@ function deriveNode(
     isMobile,
     status,
     path,
-    transport: deriveTransport(status, path, encrypted, route?.peerRelayVia),
+    transport: deriveTransport(status, path, encrypted, route?.peerRelayVia, route?.directTransport),
     controlLinkOpen: control !== undefined,
     encrypted,
     rttMs: control ? control.rttMs : route?.rttMs ?? null,
@@ -334,7 +335,9 @@ export function buildTopology(input: BuildTopologyInput): TopologyModel {
       transport: input.relayProtocol ? input.relayTransport : undefined,
       selfHosted: input.selfHosted,
       rttMs: input.relayRttMs,
-      flow: mergeFlows(nodes.filter((n) => n.status === 'relay').map((n) => n.flow)),
+      flow: mergeFlows(
+        nodes.filter((n) => n.status === 'relay' && n.transport !== 'webrtc').map((n) => n.flow),
+      ),
     },
     stats,
     dense: nodes.length >= DENSE_MIN,

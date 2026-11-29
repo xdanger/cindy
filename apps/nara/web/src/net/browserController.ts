@@ -59,6 +59,7 @@ import {
   type BrowserAgentNetIdentity,
 } from './browserCrypto';
 import { createBrowserCoreTransport } from './browserTransport';
+import { createBrowserAgentNetRtcRuntime } from './browserRtcRuntime';
 import { createProxiedBinarySocket, openProxiedDeviceLinkWebSocket } from './wsTicketSocket';
 import type { ControllerStatus, LogEntry, RunnerDevice } from '../types';
 
@@ -503,6 +504,13 @@ export class BrowserNaraController {
                 ...transportOpts,
                 transportPrivateKey: identity.transportPrivateKey,
                 coreModule,
+                webrtcRuntime: createBrowserAgentNetRtcRuntime({
+                  getAccessToken: () => this.auth.getAccessToken(),
+                  refreshAccessToken: () => this.auth.refreshAccessToken(),
+                  getRegion: () => this.auth.getRegion(),
+                }),
+                webrtcRole: 'initiator',
+                onLog: (level, message) => this.log(level, message),
               }),
           },
           onPathChanged: (deviceId, path) => {
@@ -595,7 +603,7 @@ export class BrowserNaraController {
       transferCodec: browserTransferCodec,
       path: (peer) => this.agentNetSocket?.pathTo(peer) ?? null,
       rttMs: (peer) => this.agentNetSocket?.peerSnapshot(peer)?.rttMs ?? null,
-      onRelayStall: () => this.agentNetSocket?.relayStalled(),
+      onRelayStall: (peer) => this.agentNetSocket?.relayStalled(peer),
       connectedAt: (peer) => this.connectedAt.get(peer) ?? null,
       connect: (peer) => this.agentNetSocket?.connectSession(peer) ?? Promise.resolve(false),
       agentNetPeer: (peer) => {
@@ -814,7 +822,7 @@ export class BrowserNaraController {
           lastSeenAt: entry.lastSeenAt ?? existing?.lastSeenAt ?? Date.now(),
           transport: 'agent-net',
           path: snap?.path ?? 'relay',
-          rttMs: snap?.rttMs ?? null,
+          rttMs: snap?.path === 'direct' ? (snap.directRttMs ?? snap.rttMs ?? null) : (snap?.rttMs ?? null),
           linked: this.linkedDevices.has(id),
           isSelf: id === selfId,
         });

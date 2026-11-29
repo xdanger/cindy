@@ -14,6 +14,16 @@
     "not_found_handling": "single-page-application",
     "run_worker_first": ["/proxy/*"]
   },
+  "ratelimits": [
+    {
+      "name": "TURN_RATE_LIMITER",
+      "namespace_id": "1001",
+      "simple": {
+        "limit": 6,
+        "period": 60
+      }
+    }
+  ],
   "routes": [
     {
       "pattern": "runcindy.com",
