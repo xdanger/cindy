@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SESSION_SYNC_CHANNEL } from '@cindy/device-link';
 import {
   Box,
+  Laptop,
   LogOut,
   MessageSquare,
   Moon,
@@ -30,6 +31,14 @@ import { parseMessageTimestamp, unwrapMessages } from './messageOrder';
 import { HomeView } from './components/HomeView';
 import { RunnersView } from './components/RunnersView';
 import { NewThreadModal } from './components/NewThreadModal';
+import { DevSyncDebugHud } from './components/SyncDiagnosticsPanel';
+import {
+  CoalescedSyncScheduler,
+  INITIAL_SYNC_DIAGNOSTICS,
+  pushSyncRun,
+  pushTraceEvent,
+  type SyncDiagnosticsState,
+} from './syncDiagnostics';
 
 type NavSection = 'threads' | 'runners' | 'logs';
 type ThemeMode = 'system' | 'light' | 'dark';
@@ -58,11 +67,7 @@ export function App() {
 
   const [threads, setThreads] = useState<UnifiedThread[]>([]);
   const [runners, setRunners] = useState<RunnerDevice[]>([]);
-  const [selectedExecutorId, setSelectedExecutorId] = useState<string | null>(() => {
-    const saved = localStorage.getItem('nara_selected_executor_id');
-    return saved && saved.trim() ? saved.trim() : null;
-  });
-  const [loadingThreads, setLoadingThreads] = useState(false);
+  const [syncDiag, setSyncDiag] = useState<SyncDiagnosticsState>(INITIAL_SYNC_DIAGNOSTICS);
 
   const [openTabIds, setOpenTabIds] = useState<string[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
@@ -74,6 +79,7 @@ export function App() {
   const [loadingMessages, setLoadingMessages] = useState(false);
 
   const [newThreadOpen, setNewThreadOpen] = useState(false);
+  const [newThreadExecutorId, setNewThreadExecutorId] = useState<string | null>(null);
   const [accountOpen, setAccountOpen] = useState(false);
   const [theme, setTheme] = useState<ThemeMode>(() => {
     const saved = localStorage.getItem('nara_theme');
@@ -82,24 +88,19 @@ export function App() {
 
   const activeThreadIdRef = useRef<string | null>(null);
   activeThreadIdRef.current = activeThreadId;
+  const threadsRef = useRef<UnifiedThread[]>(threads);
+  threadsRef.current = threads;
+  const authRef = useRef<AuthState | null>(auth);
+  authRef.current = auth;
   const liveStreamRevisionRef = useRef<number>(0);
   const statusModeRef = useRef<'active' | 'archived'>(statusMode);
   statusModeRef.current = statusMode;
   const limitPerRunnerRef = useRef<number>(limitPerRunner);
   limitPerRunnerRef.current = limitPerRunner;
-  const selectedExecutorIdRef = useRef<string | null>(selectedExecutorId);
-  selectedExecutorIdRef.current = selectedExecutorId;
-
-  const handleSelectExecutor = useCallback((deviceId: string | null) => {
-    setSelectedExecutorId(deviceId);
-    if (deviceId) {
-      localStorage.setItem('nara_selected_executor_id', deviceId);
-      localStorage.setItem('nara_last_executor_id', deviceId);
-    } else {
-      localStorage.removeItem('nara_selected_executor_id');
-    }
-    setNavSection('threads');
-  }, []);
+  const diagSeqRef = useRef<number>(1);
+  const threadsSyncSeqRef = useRef<number>(0);
+  const messageLoadSeqRef = useRef<number>(0);
+  const syncSchedulerRef = useRef<CoalescedSyncScheduler | null>(null);
 
   const handleFiltersChange = useCallback((next: ThreadFiltersState) => {
     setFilters(next);
@@ -121,48 +122,217 @@ export function App() {
     setLogs((prev) => [...prev.slice(-149), entry]);
   }, []);
 
-  const refreshThreads = useCallback(async (mode?: 'active' | 'archived', limit?: number, executorId?: string | null) => {
-    const targetMode = mode ?? statusModeRef.current;
-    const targetLimit = limit ?? limitPerRunnerRef.current;
-    const targetExecutor = executorId !== undefined ? executorId : selectedExecutorIdRef.current;
-    setLoadingThreads(true);
-    try {
-      const res = await api.listThreads(targetMode, targetLimit, targetExecutor);
-      setThreads(res.threads);
-      setRunners(res.runners);
-    } catch (err) {
-      appendLog({ at: Date.now(), level: 'error', message: `同步 Thread 失败: ${err instanceof Error ? err.message : String(err)}` });
-    } finally {
-      setLoadingThreads(false);
-    }
-  }, [appendLog]);
+  const runThreadsSyncNow = useCallback(
+    async (reason: string, mode?: 'active' | 'archived', limit?: number) => {
+      const targetMode = mode ?? statusModeRef.current;
+      const targetLimit = limit ?? limitPerRunnerRef.current;
+      const runId = diagSeqRef.current++;
+      const seq = ++threadsSyncSeqRef.current;
+      const startedAt = Date.now();
+      setSyncDiag((prev) =>
+        pushSyncRun(prev, {
+          id: runId,
+          target: 'threads',
+          reason,
+          startedAt,
+          finishedAt: null,
+          durationMs: null,
+          outcome: 'running',
+        }),
+      );
+      try {
+        const res = await api.listThreads(targetMode, targetLimit, null);
+        const finishedAt = Date.now();
+        const onlineCount = res.runners.filter((r) => r.online && r.remoteControlEnabled).length;
+        if (seq !== threadsSyncSeqRef.current) {
+          setSyncDiag((prev) =>
+            pushSyncRun(prev, {
+              id: runId,
+              target: 'threads',
+              reason,
+              startedAt,
+              finishedAt,
+              durationMs: finishedAt - startedAt,
+              outcome: 'stale-dropped',
+              threadCount: res.threads.length,
+              runnerCount: res.runners.length,
+              onlineRunnerCount: onlineCount,
+            }),
+          );
+          return;
+        }
+        setThreads(res.threads);
+        setRunners(res.runners);
+        if (res.errors.length > 0) {
+          for (const e of res.errors) {
+            appendLog({ at: finishedAt, level: 'warn', message: `设备同步失败 (${e.executorName}): ${e.error}` });
+          }
+        }
+        setSyncDiag((prev) =>
+          pushSyncRun(prev, {
+            id: runId,
+            target: 'threads',
+            reason,
+            startedAt,
+            finishedAt,
+            durationMs: finishedAt - startedAt,
+            outcome: 'ok',
+            threadCount: res.threads.length,
+            runnerCount: res.runners.length,
+            onlineRunnerCount: onlineCount,
+            runnerErrors: res.errors,
+          }),
+        );
+      } catch (err) {
+        const finishedAt = Date.now();
+        const message = err instanceof Error ? err.message : String(err);
+        appendLog({ at: finishedAt, level: 'error', message: `同步 Thread 失败 (${reason}): ${message}` });
+        setSyncDiag((prev) =>
+          pushSyncRun(prev, {
+            id: runId,
+            target: 'threads',
+            reason,
+            startedAt,
+            finishedAt,
+            durationMs: finishedAt - startedAt,
+            outcome: 'error',
+            error: message,
+          }),
+        );
+      }
+    },
+    [appendLog],
+  );
 
-  const loadMessagesForThread = useCallback(async (threadId: string) => {
-    const startRev = liveStreamRevisionRef.current;
-    setLoadingMessages(true);
-    try {
-      const data = await api.getThreadMessages(threadId, 80);
-      if (activeThreadIdRef.current !== threadId) return;
-      const nextMessages = unwrapMessages(data.messages);
-      const nextInTurn = Boolean(data.inTurn);
-      setMessages(nextMessages);
-      setPendingInteractions(Array.isArray(data.pendingInteractions) ? data.pendingInteractions : []);
-      if (liveStreamRevisionRef.current === startRev) {
-        setInTurn(nextInTurn);
-        setStreaming((prev) => reconcileStreamingWithMessages(prev, nextMessages, nextInTurn));
+  useEffect(() => {
+    const scheduler = new CoalescedSyncScheduler({
+      debounceMs: 180,
+      run: (reason) => runThreadsSyncNow(reason),
+      onCoalesced: (reason) => {
+        const now = Date.now();
+        const runId = diagSeqRef.current++;
+        setSyncDiag((prev) =>
+          pushSyncRun(prev, {
+            id: runId,
+            target: 'threads',
+            reason,
+            startedAt: now,
+            finishedAt: now,
+            durationMs: 0,
+            outcome: 'coalesced',
+          }),
+        );
+      },
+      onQueueChange: (queuedReason) => {
+        setSyncDiag((prev) =>
+          prev.queuedThreadsReason === queuedReason ? prev : { ...prev, queuedThreadsReason: queuedReason },
+        );
+      },
+    });
+    syncSchedulerRef.current = scheduler;
+    return () => {
+      scheduler.dispose();
+      syncSchedulerRef.current = null;
+    };
+  }, [runThreadsSyncNow]);
+
+  const scheduleThreadsSync = useCallback(
+    (reason: string, immediate = false) => {
+      if (syncSchedulerRef.current) {
+        syncSchedulerRef.current.request(reason, immediate);
       } else {
-        // Newer live turn/streaming events arrived while this history read was in flight:
-        // preserve live turn state and streaming output, only deduplicating persisted blocks.
-        setStreaming((prev) => reconcileStreamingWithMessages(prev, nextMessages, true));
+        void runThreadsSyncNow(reason);
       }
-    } catch (err) {
-      appendLog({ at: Date.now(), level: 'error', message: `加载消息失败: ${err instanceof Error ? err.message : String(err)}` });
-    } finally {
-      if (activeThreadIdRef.current === threadId) {
-        setLoadingMessages(false);
+    },
+    [runThreadsSyncNow],
+  );
+
+  const loadMessagesForThread = useCallback(
+    async (threadId: string, reason = 'open', opts?: { silent?: boolean }) => {
+      const silent = opts?.silent ?? false;
+      const startRev = liveStreamRevisionRef.current;
+      const loadSeq = ++messageLoadSeqRef.current;
+      const runId = diagSeqRef.current++;
+      const startedAt = Date.now();
+      if (!silent) {
+        setLoadingMessages(true);
       }
-    }
-  }, [appendLog]);
+      setSyncDiag((prev) =>
+        pushSyncRun(prev, {
+          id: runId,
+          target: 'messages',
+          reason: `${reason} · ${threadId.split('::')[1]?.slice(0, 8) ?? threadId.slice(0, 8)}`,
+          startedAt,
+          finishedAt: null,
+          durationMs: null,
+          outcome: 'running',
+        }),
+      );
+      try {
+        const data = await api.getThreadMessages(threadId, 80);
+        const finishedAt = Date.now();
+        if (activeThreadIdRef.current !== threadId || loadSeq !== messageLoadSeqRef.current) {
+          setSyncDiag((prev) =>
+            pushSyncRun(prev, {
+              id: runId,
+              target: 'messages',
+              reason: `${reason} · ${threadId.split('::')[1]?.slice(0, 8) ?? threadId.slice(0, 8)}`,
+              startedAt,
+              finishedAt,
+              durationMs: finishedAt - startedAt,
+              outcome: 'stale-dropped',
+            }),
+          );
+          return;
+        }
+        const nextMessages = unwrapMessages(data.messages);
+        const nextInTurn = Boolean(data.inTurn);
+        setMessages(nextMessages);
+        setPendingInteractions(Array.isArray(data.pendingInteractions) ? data.pendingInteractions : []);
+        if (liveStreamRevisionRef.current === startRev) {
+          setInTurn(nextInTurn);
+          setStreaming((prev) => reconcileStreamingWithMessages(prev, nextMessages, nextInTurn));
+        } else {
+          // Newer live turn/streaming events arrived while this history read was in flight:
+          // preserve live turn state and streaming output, only deduplicating persisted blocks.
+          setStreaming((prev) => reconcileStreamingWithMessages(prev, nextMessages, true));
+        }
+        setSyncDiag((prev) =>
+          pushSyncRun(prev, {
+            id: runId,
+            target: 'messages',
+            reason: `${reason} · ${threadId.split('::')[1]?.slice(0, 8) ?? threadId.slice(0, 8)}`,
+            startedAt,
+            finishedAt,
+            durationMs: finishedAt - startedAt,
+            outcome: 'ok',
+            messageCount: nextMessages.length,
+          }),
+        );
+      } catch (err) {
+        const finishedAt = Date.now();
+        const message = err instanceof Error ? err.message : String(err);
+        appendLog({ at: finishedAt, level: 'error', message: `加载消息失败: ${message}` });
+        setSyncDiag((prev) =>
+          pushSyncRun(prev, {
+            id: runId,
+            target: 'messages',
+            reason: `${reason} · ${threadId.split('::')[1]?.slice(0, 8) ?? threadId.slice(0, 8)}`,
+            startedAt,
+            finishedAt,
+            durationMs: finishedAt - startedAt,
+            outcome: 'error',
+            error: message,
+          }),
+        );
+      } finally {
+        if (!silent && activeThreadIdRef.current === threadId && loadSeq === messageLoadSeqRef.current) {
+          setLoadingMessages(false);
+        }
+      }
+    },
+    [appendLog],
+  );
 
   const openThread = useCallback(
     async (thread: UnifiedThread) => {
@@ -179,7 +349,7 @@ export function App() {
       if (thread.executorOnline) {
         await api.subscribeThread(thread.id, prevId).catch(() => undefined);
       }
-      await loadMessagesForThread(thread.id);
+      await loadMessagesForThread(thread.id, 'open', { silent: false });
     },
     [loadMessagesForThread],
   );
@@ -195,23 +365,58 @@ export function App() {
       }
       setBootstrapped(true);
       if (state.auth.authenticated) {
-        await refreshThreads();
+        scheduleThreadsSync('bootstrap', true);
       }
     } catch {
       setBootstrapped(true);
     }
-  }, [refreshThreads]);
+  }, [scheduleThreadsSync]);
 
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
 
-  // Reload threads when switching Active / Archived or target device
+  // Reload threads when switching Active / Archived
+  const prevStatusModeRef = useRef<'active' | 'archived'>(statusMode);
   useEffect(() => {
-    if (auth?.authenticated) {
-      void refreshThreads(statusMode, undefined, selectedExecutorId);
+    if (prevStatusModeRef.current !== statusMode) {
+      prevStatusModeRef.current = statusMode;
+      if (authRef.current?.authenticated) {
+        scheduleThreadsSync(`status-mode:${statusMode}`, true);
+      }
     }
-  }, [statusMode, selectedExecutorId, auth?.authenticated, refreshThreads]);
+  }, [statusMode, scheduleThreadsSync]);
+
+  // Silent background refresh on tab visibility regain, network online, and gentle 30s heartbeat
+  useEffect(() => {
+    if (!auth?.authenticated) return;
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return;
+      scheduleThreadsSync('visibility:visible');
+      const curId = activeThreadIdRef.current;
+      if (curId) {
+        const curThread = threadsRef.current.find((t) => t.id === curId);
+        if (curThread?.executorOnline) {
+          void loadMessagesForThread(curId, 'visibility', { silent: true });
+        }
+      }
+    };
+    const onOnline = () => {
+      scheduleThreadsSync('network:online');
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('online', onOnline);
+    const heartbeat = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        scheduleThreadsSync('heartbeat:30s');
+      }
+    }, 30_000);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('online', onOnline);
+      window.clearInterval(heartbeat);
+    };
+  }, [auth?.authenticated, scheduleThreadsSync, loadMessagesForThread]);
 
   // Global keyboard shortcuts: ⌘K (New Thread), ⌘B (Toggle Sidebar)
   useEffect(() => {
@@ -235,7 +440,7 @@ export function App() {
         const next = event.data;
         setAuth(next);
         if (next.authenticated) {
-          void refreshThreads();
+          scheduleThreadsSync('event:auth', true);
         } else {
           setThreads([]);
           setRunners([]);
@@ -249,13 +454,38 @@ export function App() {
         const next = event.data as ControllerStatus;
         setController(next);
         if (next.status === 'online') {
-          void refreshThreads();
+          scheduleThreadsSync('status:online');
         }
         return;
       }
 
       if (event.type === 'presence') {
-        void refreshThreads();
+        const snap = event.data as { deviceId?: string; online?: boolean } | undefined;
+        setSyncDiag((prev) =>
+          pushTraceEvent(prev, {
+            id: diagSeqRef.current++,
+            at: Date.now(),
+            deviceId: snap?.deviceId ?? 'unknown',
+            channel: 'presence',
+            detail: snap?.online ? 'online' : 'offline',
+          }),
+        );
+        scheduleThreadsSync('event:presence');
+        return;
+      }
+
+      if (event.type === 'link-closed') {
+        const info = event.data as { deviceId?: string } | undefined;
+        setSyncDiag((prev) =>
+          pushTraceEvent(prev, {
+            id: diagSeqRef.current++,
+            at: Date.now(),
+            deviceId: info?.deviceId ?? 'unknown',
+            channel: 'link-closed',
+            detail: 're-syncing runners',
+          }),
+        );
+        scheduleThreadsSync('event:link-closed');
         return;
       }
 
@@ -270,8 +500,25 @@ export function App() {
         const sessionId = typeof payload?.sessionId === 'string' ? payload.sessionId : null;
         const threadKey = sessionId ? `${deviceId}::${sessionId}` : null;
 
-        if (channel === 'local-db:sessions:created' || channel === 'local-db:sessions:patched') {
-          void refreshThreads();
+        if (channel !== 'maker:event') {
+          setSyncDiag((prev) =>
+            pushTraceEvent(prev, {
+              id: diagSeqRef.current++,
+              at: Date.now(),
+              deviceId,
+              channel,
+              detail: sessionId ? `session:${sessionId.slice(0, 8)}` : 'global',
+            }),
+          );
+        }
+
+        if (
+          channel === 'local-db:sessions:created' ||
+          channel === 'local-db:sessions:patched' ||
+          channel === 'local-db:project-aliases:changed' ||
+          channel === 'local-db:recent-workdirs:changed'
+        ) {
+          scheduleThreadsSync(`push:${channel}`);
           return;
         }
 
@@ -342,7 +589,7 @@ export function App() {
             setStreaming(EMPTY_STREAMING);
           }
           if (payload.resyncRequired === true) {
-            void loadMessagesForThread(threadKey);
+            void loadMessagesForThread(threadKey, 'session-sync:resync', { silent: true });
           }
           return;
         }
@@ -368,7 +615,7 @@ export function App() {
         if (channel === 'maker:interaction-dismissed' && typeof payload.requestId === 'string') {
           const reqId = payload.requestId;
           setPendingInteractions((prev) => prev.filter((x) => (x.request?.requestId ?? x.requestId) !== reqId));
-          void refreshThreads();
+          scheduleThreadsSync('push:interaction-dismissed');
           return;
         }
 
@@ -440,24 +687,26 @@ export function App() {
             setInTurn(true);
           } else if (ev.type === 'tool_use') {
             const name = String(ev.data?.name ?? ev.data?.toolName ?? 'tool');
-            const detail = JSON.stringify(ev.data?.input ?? ev.data ?? {}, null, 2);
-            setStreaming((prev) => ({ ...prev, tools: [...prev.tools, { name, detail }] }));
+            const input = ev.data?.input ?? ev.data?.arguments ?? ev.data;
+            const acpKind = typeof ev.data?.acpKind === 'string' ? ev.data.acpKind : undefined;
+            const detail = JSON.stringify(input ?? {}, null, 2);
+            setStreaming((prev) => ({ ...prev, tools: [...prev.tools, { name, input, acpKind, detail }] }));
             setInTurn(true);
           } else if (ev.type === 'status' && typeof ev.data?.isRunning === 'boolean') {
             setInTurn(ev.data.isRunning);
             if (!ev.data.isRunning) {
               setStreaming(EMPTY_STREAMING);
-              void loadMessagesForThread(threadKey);
+              void loadMessagesForThread(threadKey, 'maker:status-idle', { silent: true });
             }
           } else if (ev.type === 'done' || ev.type === 'error') {
             setInTurn(false);
             setStreaming(EMPTY_STREAMING);
-            void loadMessagesForThread(threadKey);
+            void loadMessagesForThread(threadKey, `maker:${ev.type}`, { silent: true });
           }
         }
       }
     });
-  }, [appendLog, loadMessagesForThread, refreshThreads]);
+  }, [appendLog, loadMessagesForThread, scheduleThreadsSync]);
 
   const threadById = useMemo(() => new Map(threads.map((t) => [t.id, t])), [threads]);
   const openTabs = useMemo(
@@ -522,6 +771,12 @@ export function App() {
 
   const initials = (auth.user?.displayName || auth.user?.email || 'N').slice(0, 2).toUpperCase();
   const nextTheme: ThemeMode = theme === 'system' ? 'dark' : theme === 'dark' ? 'light' : 'system';
+  const themeTitle =
+    theme === 'system'
+      ? '主题：跟随系统（点击切换暗色）'
+      : theme === 'dark'
+        ? '主题：暗色（点击切换亮色）'
+        : '主题：亮色（点击跟随系统）';
 
   return (
     <div className="nara-shell">
@@ -573,10 +828,16 @@ export function App() {
             type="button"
             className="nara-rail-btn"
             onClick={() => setTheme(nextTheme)}
-            title={`主题：${theme}（点击切换）`}
-            aria-label="Toggle Theme"
+            title={themeTitle}
+            aria-label={themeTitle}
           >
-            {theme === 'dark' ? <Moon size={16} /> : <Sun size={16} />}
+            {theme === 'system' ? (
+              <Laptop size={16} />
+            ) : theme === 'dark' ? (
+              <Moon size={16} />
+            ) : (
+              <Sun size={16} />
+            )}
           </button>
 
           <button
@@ -629,18 +890,15 @@ export function App() {
       {sidebarOpen && (
         <ThreadSidebar
           threads={threads}
-          runners={runners}
-          selectedExecutorId={selectedExecutorId}
           selectedThreadId={navSection === 'threads' ? activeThreadId : null}
           statusMode={statusMode}
           filter={filter}
           filters={filters}
           searchOpen={searchOpen}
           searchQuery={searchQuery}
-          loading={loadingThreads}
+          initialLoading={syncDiag.lastThreadsSyncAt === null && syncDiag.inFlightThreads}
           canCreateThread={onlineRunnerCount > 0}
           hasMoreOlder={limitPerRunner < 200 && threads.length >= 20}
-          onSelectExecutor={handleSelectExecutor}
           onToggleSidebar={() => setSidebarOpen(false)}
           onToggleSearch={() => setSearchOpen((v) => !v)}
           onSearchChange={setSearchQuery}
@@ -650,11 +908,13 @@ export function App() {
           onShowOlder={() => {
             const nextLimit = 200;
             setLimitPerRunner(nextLimit);
-            void refreshThreads(statusMode, nextLimit);
+            void runThreadsSyncNow('show-older', statusMode, nextLimit);
           }}
           onSelectThread={(t) => void openThread(t)}
-          onNewThread={() => setNewThreadOpen(true)}
-          onRefresh={() => void refreshThreads()}
+          onNewThread={() => {
+            setNewThreadExecutorId(null);
+            setNewThreadOpen(true);
+          }}
         />
       )}
 
@@ -677,13 +937,16 @@ export function App() {
           {navSection === 'runners' || navSection === 'logs' ? (
             <RunnersView
               runners={runners}
-              selectedExecutorId={selectedExecutorId}
               controller={controller}
               credentialStorageMode={credentialStorageMode}
               logs={logs}
-              loading={loadingThreads}
-              onSelectExecutor={handleSelectExecutor}
-              onRefresh={() => void refreshThreads()}
+              syncDiag={syncDiag}
+              onNewThreadOnRunner={(deviceId) => {
+                setNewThreadExecutorId(deviceId);
+                setNewThreadOpen(true);
+              }}
+              onForceSync={() => scheduleThreadsSync('debug:manual', true)}
+              onClearSyncDiag={() => setSyncDiag(INITIAL_SYNC_DIAGNOSTICS)}
               showLogsOnly={navSection === 'logs'}
             />
           ) : activeThread ? (
@@ -697,13 +960,15 @@ export function App() {
               loadingMessages={loadingMessages}
               onSelectTab={(t) => void openThread(t)}
               onCloseTab={handleCloseTab}
-              onNewThread={() => setNewThreadOpen(true)}
-              onRefreshMessages={() => void loadMessagesForThread(activeThread.id)}
+              onNewThread={() => {
+                setNewThreadExecutorId(null);
+                setNewThreadOpen(true);
+              }}
               onSend={async (text, mode) => {
                 await api.sendMessage(activeThread.id, text, mode);
                 liveStreamRevisionRef.current += 1;
                 setInTurn(true);
-                setTimeout(() => void loadMessagesForThread(activeThread.id), 600);
+                setTimeout(() => void loadMessagesForThread(activeThread.id, 'post-send', { silent: true }), 600);
               }}
               onAbort={async () => {
                 await api.abortThread(activeThread.id);
@@ -712,20 +977,23 @@ export function App() {
                 const next = activeThread.status === 'archived' ? 'active' : 'archived';
                 await api.archiveThread(activeThread.id, next);
                 handleCloseTab(activeThread.id);
-                await refreshThreads();
+                scheduleThreadsSync('archive-toggle', true);
               }}
               onResolveInteraction={async (requestId, decision) => {
                 await api.resolveInteraction(activeThread.executorId, requestId, decision);
                 setPendingInteractions((prev) =>
                   prev.filter((e) => (e.request?.requestId ?? e.requestId) !== requestId),
                 );
-                await refreshThreads();
+                scheduleThreadsSync('interaction-resolved', true);
               }}
             />
           ) : (
             <HomeView
               onlineRunnerCount={onlineRunnerCount}
-              onNewThread={() => setNewThreadOpen(true)}
+              onNewThread={() => {
+                setNewThreadExecutorId(null);
+                setNewThreadOpen(true);
+              }}
               onOpenRunners={() => setNavSection('runners')}
             />
           )}
@@ -736,9 +1004,22 @@ export function App() {
       <NewThreadModal
         open={newThreadOpen}
         runners={runners}
-        onClose={() => setNewThreadOpen(false)}
+        preferredExecutorId={newThreadExecutorId}
+        onClose={() => {
+          setNewThreadOpen(false);
+          setNewThreadExecutorId(null);
+        }}
         onCreated={(res) => void handleThreadCreated(res)}
       />
+
+      {/* Dev-only real-time Sync Diagnostics HUD (tree-shaken in production builds) */}
+      {import.meta.env.DEV && (
+        <DevSyncDebugHud
+          diag={syncDiag}
+          onForceSync={() => scheduleThreadsSync('debug:hud', true)}
+          onClear={() => setSyncDiag(INITIAL_SYNC_DIAGNOSTICS)}
+        />
+      )}
     </div>
   );
 }

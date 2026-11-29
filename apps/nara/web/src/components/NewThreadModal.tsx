@@ -30,11 +30,13 @@ export function reconcileAgentSelection(currentAgentKind: string, roster: readon
 export function NewThreadModal({
   open,
   runners,
+  preferredExecutorId,
   onClose,
   onCreated,
 }: {
   open: boolean;
   runners: RunnerDevice[];
+  preferredExecutorId?: string | null;
   onClose: () => void;
   onCreated: (result: { threadId: string; executorId: string; sessionId: string }) => void;
 }) {
@@ -60,14 +62,19 @@ export function NewThreadModal({
     if (!open) return;
     setError(null);
     const saved = localStorage.getItem('nara_last_executor_id');
-    const valid = onlineRunners.find((r) => r.deviceId === executorId)
-      ?? onlineRunners.find((r) => r.deviceId === saved)
-      ?? onlineRunners[0];
+    const preferred = preferredExecutorId
+      ? onlineRunners.find((r) => r.deviceId === preferredExecutorId)
+      : undefined;
+    const valid =
+      preferred ??
+      onlineRunners.find((r) => r.deviceId === executorId) ??
+      onlineRunners.find((r) => r.deviceId === saved) ??
+      onlineRunners[0];
     if (valid && valid.deviceId !== executorId) {
       setExecutorId(valid.deviceId);
     }
     setTimeout(() => textareaRef.current?.focus(), 20);
-  }, [open, runners.length]);
+  }, [open, preferredExecutorId, runners.length]);
 
   useEffect(() => {
     if (!open || !executorId) return;

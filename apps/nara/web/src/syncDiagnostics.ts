@@ -1,0 +1,209 @@
+/**
+ * Single-flight background sync coordinator + real-time diagnostics model.
+ *
+ * Keeps all refreshes completely silent in the main UI while preventing
+ * overlapping `syncAll()` storms, stale overwrites, and silently swallowed
+ * per-runner sync errors.
+ */
+
+export type SyncTarget = 'threads' | 'messages';
+export type SyncOutcome = 'running' | 'ok' | 'coalesced' | 'stale-dropped' | 'error';
+
+export interface SyncRunRecord {
+  id: number;
+  target: SyncTarget;
+  reason: string;
+  startedAt: number;
+  finishedAt: number | null;
+  durationMs: number | null;
+  outcome: SyncOutcome;
+  threadCount?: number;
+  runnerCount?: number;
+  onlineRunnerCount?: number;
+  messageCount?: number;
+  runnerErrors?: Array<{ executorId: string; executorName: string; error: string }>;
+  error?: string;
+}
+
+export interface PushTraceRecord {
+  id: number;
+  at: number;
+  deviceId: string;
+  channel: string;
+  detail: string;
+}
+
+export interface SyncDiagnosticsState {
+  inFlightThreads: boolean;
+  queuedThreadsReason: string | null;
+  inFlightMessages: boolean;
+  lastThreadsSyncAt: number | null;
+  lastThreadsDurationMs: number | null;
+  lastThreadsReason: string | null;
+  totalRuns: number;
+  coalescedCount: number;
+  staleDroppedCount: number;
+  errorCount: number;
+  lastRunnerErrors: Array<{ executorId: string; executorName: string; error: string }>;
+  runs: SyncRunRecord[];
+  pushes: PushTraceRecord[];
+}
+
+export const INITIAL_SYNC_DIAGNOSTICS: SyncDiagnosticsState = {
+  inFlightThreads: false,
+  queuedThreadsReason: null,
+  inFlightMessages: false,
+  lastThreadsSyncAt: null,
+  lastThreadsDurationMs: null,
+  lastThreadsReason: null,
+  totalRuns: 0,
+  coalescedCount: 0,
+  staleDroppedCount: 0,
+  errorCount: 0,
+  lastRunnerErrors: [],
+  runs: [],
+  pushes: [],
+};
+
+const MAX_RUN_HISTORY = 60;
+const MAX_PUSH_HISTORY = 60;
+
+export function pushSyncRun(
+  state: SyncDiagnosticsState,
+  record: SyncRunRecord,
+): SyncDiagnosticsState {
+  const nextRuns = [record, ...state.runs.filter((r) => r.id !== record.id)].slice(0, MAX_RUN_HISTORY);
+  const isError = record.outcome === 'error' || (record.runnerErrors?.length ?? 0) > 0;
+  return {
+    ...state,
+    inFlightThreads:
+      record.target === 'threads'
+        ? record.outcome === 'running'
+          ? true
+          : state.runs.some((r) => r.id !== record.id && r.target === 'threads' && r.outcome === 'running')
+        : state.inFlightThreads,
+    inFlightMessages:
+      record.target === 'messages'
+        ? record.outcome === 'running'
+          ? true
+          : state.runs.some((r) => r.id !== record.id && r.target === 'messages' && r.outcome === 'running')
+        : state.inFlightMessages,
+    lastThreadsSyncAt:
+      record.target === 'threads' && record.finishedAt != null ? record.finishedAt : state.lastThreadsSyncAt,
+    lastThreadsDurationMs:
+      record.target === 'threads' && record.durationMs != null ? record.durationMs : state.lastThreadsDurationMs,
+    lastThreadsReason:
+      record.target === 'threads' && record.outcome !== 'coalesced' ? record.reason : state.lastThreadsReason,
+    totalRuns: record.outcome === 'running' ? state.totalRuns + 1 : state.totalRuns,
+    coalescedCount: record.outcome === 'coalesced' ? state.coalescedCount + 1 : state.coalescedCount,
+    staleDroppedCount: record.outcome === 'stale-dropped' ? state.staleDroppedCount + 1 : state.staleDroppedCount,
+    errorCount: isError && record.outcome !== 'running' ? state.errorCount + 1 : state.errorCount,
+    lastRunnerErrors:
+      record.target === 'threads' && record.outcome === 'ok'
+        ? (record.runnerErrors ?? [])
+        : state.lastRunnerErrors,
+    runs: nextRuns,
+  };
+}
+
+export function pushTraceEvent(
+  state: SyncDiagnosticsState,
+  record: PushTraceRecord,
+): SyncDiagnosticsState {
+  return {
+    ...state,
+    pushes: [record, ...state.pushes].slice(0, MAX_PUSH_HISTORY),
+  };
+}
+
+export interface CoalescedSyncSchedulerOptions {
+  debounceMs: number;
+  run: (reason: string) => Promise<void>;
+  onCoalesced?: (reason: string) => void;
+  onQueueChange?: (queuedReason: string | null) => void;
+}
+
+/**
+ * Single-flight + debounced trailing coalescer for silent background thread syncs.
+ *
+ * Guarantees at most 1 in-flight `syncAll()` at a time; bursts of `presence` or
+ * `local-db:sessions:*` events collapse into a single trailing follow-up pass.
+ */
+export class CoalescedSyncScheduler {
+  private inFlight = false;
+  private pendingReason: string | null = null;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private disposed = false;
+
+  constructor(private readonly opts: CoalescedSyncSchedulerOptions) {}
+
+  request(reason: string, immediate = false): void {
+    if (this.disposed) return;
+
+    if (this.inFlight) {
+      if (this.pendingReason !== null) {
+        this.opts.onCoalesced?.(reason);
+      }
+      this.pendingReason = reason;
+      this.opts.onQueueChange?.(this.pendingReason);
+      return;
+    }
+
+    if (immediate) {
+      if (this.timer) {
+        clearTimeout(this.timer);
+        this.timer = null;
+      }
+      if (this.pendingReason !== null) {
+        this.opts.onCoalesced?.(this.pendingReason);
+        this.pendingReason = null;
+        this.opts.onQueueChange?.(null);
+      }
+      void this.execute(reason);
+      return;
+    }
+
+    if (this.timer) {
+      this.opts.onCoalesced?.(reason);
+      this.pendingReason = reason;
+      this.opts.onQueueChange?.(this.pendingReason);
+      return;
+    }
+
+    this.pendingReason = reason;
+    this.opts.onQueueChange?.(this.pendingReason);
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      const next = this.pendingReason ?? reason;
+      this.pendingReason = null;
+      this.opts.onQueueChange?.(null);
+      void this.execute(next);
+    }, this.opts.debounceMs);
+  }
+
+  private async execute(reason: string): Promise<void> {
+    if (this.disposed) return;
+    this.inFlight = true;
+    try {
+      await this.opts.run(reason);
+    } finally {
+      this.inFlight = false;
+      if (!this.disposed && this.pendingReason !== null) {
+        const followUp = this.pendingReason;
+        this.pendingReason = null;
+        this.opts.onQueueChange?.(null);
+        // Schedule trailing follow-up on next debounce window so rapid post-sync bursts also merge.
+        this.request(followUp, false);
+      }
+    }
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    this.pendingReason = null;
+  }
+}

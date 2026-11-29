@@ -10,12 +10,11 @@ import {
   ListFilter,
   Loader2,
   PanelLeftClose,
-  RefreshCw,
   Search,
   SquarePen,
   X,
 } from 'lucide-react';
-import type { RunnerDevice, UnifiedThread } from '../types';
+import type { UnifiedThread } from '../types';
 import {
   countWaitingOnFacets,
   DEFAULT_THREAD_FILTERS,
@@ -39,18 +38,15 @@ type OpenSubmenu = 'time' | 'project' | 'waiting' | null;
 
 export function ThreadSidebar({
   threads,
-  runners,
-  selectedExecutorId,
   selectedThreadId,
   statusMode,
   filter,
   filters,
   searchOpen,
   searchQuery,
-  loading,
+  initialLoading,
   canCreateThread,
   hasMoreOlder,
-  onSelectExecutor,
   onToggleSidebar,
   onToggleSearch,
   onSearchChange,
@@ -60,21 +56,17 @@ export function ThreadSidebar({
   onShowOlder,
   onSelectThread,
   onNewThread,
-  onRefresh,
 }: {
   threads: UnifiedThread[];
-  runners: RunnerDevice[];
-  selectedExecutorId: string | null;
   selectedThreadId: string | null;
   statusMode: 'active' | 'archived';
   filter: SidebarFilter;
   filters: ThreadFiltersState;
   searchOpen: boolean;
   searchQuery: string;
-  loading: boolean;
+  initialLoading: boolean;
   canCreateThread: boolean;
   hasMoreOlder: boolean;
-  onSelectExecutor: (deviceId: string | null) => void;
   onToggleSidebar: () => void;
   onToggleSearch: () => void;
   onSearchChange: (q: string) => void;
@@ -84,7 +76,6 @@ export function ThreadSidebar({
   onShowOlder: () => void;
   onSelectThread: (thread: UnifiedThread) => void;
   onNewThread: () => void;
-  onRefresh: () => void;
 }) {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const filterWrapRef = useRef<HTMLDivElement | null>(null);
@@ -248,16 +239,6 @@ export function ThreadSidebar({
         <div className="nara-sidebar-top-right">
           <button
             type="button"
-            className="nara-icon-btn"
-            onClick={onRefresh}
-            disabled={loading}
-            title="刷新全部 Thread"
-            aria-label="Refresh Threads"
-          >
-            <RefreshCw size={14} className={loading ? 'nara-spin' : ''} />
-          </button>
-          <button
-            type="button"
             className={`nara-icon-btn ${searchOpen ? 'active' : ''}`}
             onClick={onToggleSearch}
             title="搜索 Thread"
@@ -277,29 +258,6 @@ export function ThreadSidebar({
           </button>
         </div>
       </div>
-
-      {runners.length > 0 && (
-        <div style={{ padding: '0 10px 8px' }}>
-          <select
-            className="nara-input"
-            aria-label="选择工作的 Cindy 设备"
-            style={{ width: '100%', height: 30, fontSize: 12, padding: '0 8px' }}
-            value={selectedExecutorId ?? ''}
-            onChange={(e) => onSelectExecutor(e.target.value || null)}
-          >
-            <option value="">
-              全部在线设备 ({runners.filter((r) => r.online && r.remoteControlEnabled).length})
-            </option>
-            {runners.map((r) => (
-              <option key={r.deviceId} value={r.deviceId} disabled={!r.online || !r.remoteControlEnabled}>
-                {r.online && r.remoteControlEnabled ? '● ' : '○ '}
-                {r.name}
-                {r.online && !r.remoteControlEnabled ? ' (未开远控)' : !r.online ? ' (离线)' : ''}
-              </option>
-            ))}
-          </select>
-        </div>
-      )}
 
       {searchOpen && (
         <div className="nara-search-wrap">
@@ -574,8 +532,8 @@ export function ThreadSidebar({
       <div className="nara-thread-list" role="list">
         {visibleThreads.length === 0 ? (
           <div className="nara-empty-muted">
-            {loading
-              ? '正在同步所有在线 Runner…'
+            {initialLoading
+              ? '正在加载对话…'
               : filter !== 'all' || filtersActive || searchQuery
                 ? '没有匹配的 Thread'
                 : statusMode === 'archived'
@@ -688,7 +646,6 @@ export function ThreadSidebar({
             type="button"
             className="nara-footer-link"
             onClick={onShowOlder}
-            disabled={loading}
           >
             <span>Show Older</span>
           </button>
