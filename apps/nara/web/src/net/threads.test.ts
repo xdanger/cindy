@@ -257,6 +257,13 @@ describe('BrowserThreadAggregator per-runner failure backoff', () => {
     expect(rInvalidated.threads.find((t) => t.sessionId === 'sess-1')!.projectName).toBe('Cindy Renamed');
     expect(aliasCalls).toBe(2);
 
+    // Teammate resource change push (`maker:remote-resources:changed` with collectionId: 'teammates')
+    // also immediately invalidates the TTL cache and re-fetches bots/metadata.
+    agg.applyRemotePush('dev-1', 'maker:remote-resources:changed', { collectionId: 'teammates' });
+    now = 47_000;
+    await agg.syncAll({ status: 'active' });
+    expect(aliasCalls).toBe(3);
+
     // After metadata TTL expires, transient alias & bot failure preserves last valid alias & full Buddy profile
     aliasesShouldFail = true;
     botsResponse = 'error';
@@ -269,13 +276,13 @@ describe('BrowserThreadAggregator per-runner failure backoff', () => {
       avatar: 'sparkles',
       canonicalThreadId: 'dev-1::sess-clara',
     });
-    expect(aliasCalls).toBe(3);
+    expect(aliasCalls).toBe(4);
     expect(legacyAliasCalls).toBe(0);
 
     // Next sync within metadata cooldown skips failing metadata RPCs and still keeps full Buddy profile
     now = 181_000;
     const r3 = await agg.syncAll({ status: 'active' });
-    expect(aliasCalls).toBe(3);
+    expect(aliasCalls).toBe(4);
     expect(r3.buddies[0]).toMatchObject({
       name: 'Clara',
       avatar: 'sparkles',

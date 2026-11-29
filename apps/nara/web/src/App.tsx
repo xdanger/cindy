@@ -947,7 +947,9 @@ export function App() {
           channel === 'local-db:sessions:created' ||
           channel === 'local-db:sessions:patched' ||
           channel === 'local-db:project-aliases:changed' ||
-          channel === 'local-db:recent-workdirs:changed'
+          channel === 'local-db:recent-workdirs:changed' ||
+          channel === 'sidebar-settings:project-aliases-changed' ||
+          (channel === 'maker:remote-resources:changed' && payload.collectionId === 'teammates')
         ) {
           scheduleThreadsSync(`push:${channel}`);
           return;

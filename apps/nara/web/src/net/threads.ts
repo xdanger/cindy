@@ -174,7 +174,15 @@ export class BrowserThreadAggregator {
   }
 
   applyRemotePush(deviceId: string, channel: string, payload: unknown): boolean {
+    const isTeammateResourceChanged =
+      channel === 'maker:remote-resources:changed' &&
+      Boolean(
+        payload &&
+          typeof payload === 'object' &&
+          (payload as Record<string, unknown>).collectionId === 'teammates',
+      );
     if (
+      isTeammateResourceChanged ||
       channel === 'local-db:project-aliases:changed' ||
       channel === 'local-db:recent-workdirs:changed' ||
       channel === 'sidebar-settings:project-aliases-changed' ||
