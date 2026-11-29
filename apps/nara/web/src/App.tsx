@@ -71,6 +71,10 @@ export function App() {
 
   const [threads, setThreads] = useState<UnifiedThread[]>([]);
   const [runners, setRunners] = useState<RunnerDevice[]>([]);
+  const [selectedExecutorId, setSelectedExecutorId] = useState<string | null>(() => {
+    const saved = localStorage.getItem('nara_selected_executor_id');
+    return saved && saved.trim() ? saved.trim() : null;
+  });
   const [loadingThreads, setLoadingThreads] = useState(false);
 
   const [openTabIds, setOpenTabIds] = useState<string[]>([]);
@@ -95,6 +99,19 @@ export function App() {
   statusModeRef.current = statusMode;
   const limitPerRunnerRef = useRef<number>(limitPerRunner);
   limitPerRunnerRef.current = limitPerRunner;
+  const selectedExecutorIdRef = useRef<string | null>(selectedExecutorId);
+  selectedExecutorIdRef.current = selectedExecutorId;
+
+  const handleSelectExecutor = useCallback((deviceId: string | null) => {
+    setSelectedExecutorId(deviceId);
+    if (deviceId) {
+      localStorage.setItem('nara_selected_executor_id', deviceId);
+      localStorage.setItem('nara_last_executor_id', deviceId);
+    } else {
+      localStorage.removeItem('nara_selected_executor_id');
+    }
+    setNavSection('threads');
+  }, []);
 
   const handleFiltersChange = useCallback((next: ThreadFiltersState) => {
     setFilters(next);
@@ -116,12 +133,13 @@ export function App() {
     setLogs((prev) => [...prev.slice(-149), entry]);
   }, []);
 
-  const refreshThreads = useCallback(async (mode?: 'active' | 'archived', limit?: number) => {
+  const refreshThreads = useCallback(async (mode?: 'active' | 'archived', limit?: number, executorId?: string | null) => {
     const targetMode = mode ?? statusModeRef.current;
     const targetLimit = limit ?? limitPerRunnerRef.current;
+    const targetExecutor = executorId !== undefined ? executorId : selectedExecutorIdRef.current;
     setLoadingThreads(true);
     try {
-      const res = await api.listThreads(targetMode, targetLimit);
+      const res = await api.listThreads(targetMode, targetLimit, targetExecutor);
       setThreads(res.threads);
       setRunners(res.runners);
     } catch (err) {
@@ -189,12 +207,12 @@ export function App() {
     void bootstrap();
   }, [bootstrap]);
 
-  // Reload threads when switching Active / Archived
+  // Reload threads when switching Active / Archived or target device
   useEffect(() => {
     if (auth?.authenticated) {
-      void refreshThreads(statusMode);
+      void refreshThreads(statusMode, undefined, selectedExecutorId);
     }
-  }, [statusMode, auth?.authenticated, refreshThreads]);
+  }, [statusMode, selectedExecutorId, auth?.authenticated, refreshThreads]);
 
   // Global keyboard shortcuts: ⌘K (New Thread), ⌘B (Toggle Sidebar)
   useEffect(() => {
@@ -211,159 +229,161 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  // Real-time SSE events across ALL runners
+  // Real-time events from browser-side WASM Agent-Net / Device-Link runtime
   useEffect(() => {
-    const es = new EventSource('/api/events');
-
-    es.addEventListener('auth', (e) => {
-      const next = JSON.parse((e as MessageEvent).data) as AuthState;
-      setAuth(next);
-      if (next.authenticated) {
-        void refreshThreads();
-      } else {
-        setThreads([]);
-        setRunners([]);
-        setOpenTabIds([]);
-        setActiveThreadId(null);
-      }
-    });
-
-    es.addEventListener('status', (e) => {
-      const next = JSON.parse((e as MessageEvent).data) as ControllerStatus;
-      setController(next);
-      if (next.status === 'online') {
-        void refreshThreads();
-      }
-    });
-
-    es.addEventListener('presence', () => {
-      void refreshThreads();
-    });
-
-    es.addEventListener('log', (e) => {
-      appendLog(JSON.parse((e as MessageEvent).data) as LogEntry);
-    });
-
-    es.addEventListener('remote-push', (e) => {
-      const push = JSON.parse((e as MessageEvent).data) as RemotePushEvent;
-      const { deviceId, channel, payload } = push;
-      const sessionId = typeof payload?.sessionId === 'string' ? payload.sessionId : null;
-      const threadKey = sessionId ? `${deviceId}::${sessionId}` : null;
-
-      if (channel === 'local-db:sessions:created' || channel === 'local-db:sessions:patched') {
-        void refreshThreads();
-        return;
-      }
-
-      if (channel === 'local-db:sessions:activity' && threadKey) {
-        const phase = typeof payload.phase === 'string' ? payload.phase : '';
-        const running = phase === 'running';
-        setThreads((prev) =>
-          prev.map((t) =>
-            t.id === threadKey
-              ? {
-                  ...t,
-                  running,
-                  needsYou:
-                    phase === 'waiting_approval' || phase === 'waiting_input' || phase === 'needs_input'
-                      ? true
-                      : t.needsYou,
-                  updatedAt: Math.max(t.updatedAt, Date.now()),
-                }
-              : t,
-          ),
-        );
-        if (threadKey === activeThreadIdRef.current) {
-          setInTurn(running);
+    return api.subscribeEvents((event) => {
+      if (event.type === 'auth') {
+        const next = event.data;
+        setAuth(next);
+        if (next.authenticated) {
+          void refreshThreads();
+        } else {
+          setThreads([]);
+          setRunners([]);
+          setOpenTabIds([]);
+          setActiveThreadId(null);
         }
         return;
       }
 
-      if (channel === 'maker:interaction-request' && threadKey && payload.request) {
-        setThreads((prev) =>
-          prev.map((t) =>
-            t.id === threadKey
-              ? { ...t, needsYou: true, waitingOn: 'user', pendingInteractionCount: t.pendingInteractionCount + 1 }
-              : t,
-          ),
-        );
-        if (threadKey === activeThreadIdRef.current) {
-          const req = payload.request as { requestId?: string };
-          setPendingInteractions((prev) => {
-            if (prev.some((x) => (x.request?.requestId ?? x.requestId) === req.requestId)) return prev;
-            return [...prev, { request: payload.request as PendingInteractionEntry['request'] }];
-          });
+      if (event.type === 'status') {
+        const next = event.data as ControllerStatus;
+        setController(next);
+        if (next.status === 'online') {
+          void refreshThreads();
         }
         return;
       }
 
-      if (channel === 'maker:interaction-dismissed' && typeof payload.requestId === 'string') {
-        const reqId = payload.requestId;
-        setPendingInteractions((prev) => prev.filter((x) => (x.request?.requestId ?? x.requestId) !== reqId));
+      if (event.type === 'presence') {
         void refreshThreads();
         return;
       }
 
-      if (channel === 'local-db:messages:created' && threadKey && payload.message) {
-        const msg = payload.message as RawMessage;
-        if (typeof msg.content === 'string') {
-          const preview = msg.content.replace(/\s+/g, ' ').trim();
-          if (preview && !preview.startsWith('{') && !preview.startsWith('[')) {
-            setThreads((prev) =>
-              prev.map((t) =>
-                t.id === threadKey
-                  ? { ...t, preview: preview.slice(0, 140), updatedAt: Math.max(t.updatedAt, msg.createdAt ?? Date.now()) }
-                  : t,
-              ),
-            );
+      if (event.type === 'log') {
+        appendLog(event.data as LogEntry);
+        return;
+      }
+
+      if (event.type === 'remote-push') {
+        const push = event.data as RemotePushEvent;
+        const { deviceId, channel, payload } = push;
+        const sessionId = typeof payload?.sessionId === 'string' ? payload.sessionId : null;
+        const threadKey = sessionId ? `${deviceId}::${sessionId}` : null;
+
+        if (channel === 'local-db:sessions:created' || channel === 'local-db:sessions:patched') {
+          void refreshThreads();
+          return;
+        }
+
+        if (channel === 'local-db:sessions:activity' && threadKey) {
+          const phase = typeof payload.phase === 'string' ? payload.phase : '';
+          const running = phase === 'running';
+          setThreads((prev) =>
+            prev.map((t) =>
+              t.id === threadKey
+                ? {
+                    ...t,
+                    running,
+                    needsYou:
+                      phase === 'waiting_approval' || phase === 'waiting_input' || phase === 'needs_input'
+                        ? true
+                        : t.needsYou,
+                    updatedAt: Math.max(t.updatedAt, Date.now()),
+                  }
+                : t,
+            ),
+          );
+          if (threadKey === activeThreadIdRef.current) {
+            setInTurn(running);
           }
+          return;
         }
-        if (threadKey === activeThreadIdRef.current) {
-          setMessages((prev) => {
-            if (prev.some((m) => (m.id && m.id === msg.id) || (m.clientId && m.clientId === msg.clientId))) {
-              return prev;
+
+        if (channel === 'maker:interaction-request' && threadKey && payload.request) {
+          setThreads((prev) =>
+            prev.map((t) =>
+              t.id === threadKey
+                ? { ...t, needsYou: true, waitingOn: 'user', pendingInteractionCount: t.pendingInteractionCount + 1 }
+                : t,
+            ),
+          );
+          if (threadKey === activeThreadIdRef.current) {
+            const req = payload.request as { requestId?: string };
+            setPendingInteractions((prev) => {
+              if (prev.some((x) => (x.request?.requestId ?? x.requestId) === req.requestId)) return prev;
+              return [...prev, { request: payload.request as PendingInteractionEntry['request'] }];
+            });
+          }
+          return;
+        }
+
+        if (channel === 'maker:interaction-dismissed' && typeof payload.requestId === 'string') {
+          const reqId = payload.requestId;
+          setPendingInteractions((prev) => prev.filter((x) => (x.request?.requestId ?? x.requestId) !== reqId));
+          void refreshThreads();
+          return;
+        }
+
+        if (channel === 'local-db:messages:created' && threadKey && payload.message) {
+          const msg = payload.message as RawMessage;
+          if (typeof msg.content === 'string') {
+            const preview = msg.content.replace(/\s+/g, ' ').trim();
+            if (preview && !preview.startsWith('{') && !preview.startsWith('[')) {
+              setThreads((prev) =>
+                prev.map((t) =>
+                  t.id === threadKey
+                    ? { ...t, preview: preview.slice(0, 140), updatedAt: Math.max(t.updatedAt, msg.createdAt ?? Date.now()) }
+                    : t,
+                ),
+              );
             }
-            return [...prev, msg];
-          });
-          if (msg.role === 'assistant') {
-            setStreaming(EMPTY_STREAMING);
           }
+          if (threadKey === activeThreadIdRef.current) {
+            setMessages((prev) => {
+              if (prev.some((m) => (m.id && m.id === msg.id) || (m.clientId && m.clientId === msg.clientId))) {
+                return prev;
+              }
+              return [...prev, msg];
+            });
+            if (msg.role === 'assistant') {
+              setStreaming(EMPTY_STREAMING);
+            }
+          }
+          return;
         }
-        return;
-      }
 
-      if (channel === 'maker:event' && threadKey && threadKey === activeThreadIdRef.current && payload.event) {
-        const ev = payload.event as { type?: string; data?: Record<string, unknown> };
-        if (ev.type === 'text' && typeof ev.data?.text === 'string') {
-          const chunk = ev.data.text;
-          const full = Boolean(ev.data.isFullText);
-          setStreaming((prev) => ({ ...prev, text: full ? chunk : prev.text + chunk }));
-          setInTurn(true);
-        } else if (ev.type === 'thinking' && (typeof ev.data?.text === 'string' || typeof ev.data?.thinking === 'string')) {
-          const chunk = String(ev.data.text ?? ev.data.thinking ?? '');
-          const full = Boolean(ev.data.isFullText);
-          setStreaming((prev) => ({ ...prev, thinking: full ? chunk : prev.thinking + chunk }));
-          setInTurn(true);
-        } else if (ev.type === 'tool_use') {
-          const name = String(ev.data?.name ?? ev.data?.toolName ?? 'tool');
-          const detail = JSON.stringify(ev.data?.input ?? ev.data ?? {}, null, 2);
-          setStreaming((prev) => ({ ...prev, tools: [...prev.tools, { name, detail }] }));
-          setInTurn(true);
-        } else if (ev.type === 'status' && typeof ev.data?.isRunning === 'boolean') {
-          setInTurn(ev.data.isRunning);
-          if (!ev.data.isRunning) {
+        if (channel === 'maker:event' && threadKey && threadKey === activeThreadIdRef.current && payload.event) {
+          const ev = payload.event as { type?: string; data?: Record<string, unknown> };
+          if (ev.type === 'text' && typeof ev.data?.text === 'string') {
+            const chunk = ev.data.text;
+            const full = Boolean(ev.data.isFullText);
+            setStreaming((prev) => ({ ...prev, text: full ? chunk : prev.text + chunk }));
+            setInTurn(true);
+          } else if (ev.type === 'thinking' && (typeof ev.data?.text === 'string' || typeof ev.data?.thinking === 'string')) {
+            const chunk = String(ev.data.text ?? ev.data.thinking ?? '');
+            const full = Boolean(ev.data.isFullText);
+            setStreaming((prev) => ({ ...prev, thinking: full ? chunk : prev.thinking + chunk }));
+            setInTurn(true);
+          } else if (ev.type === 'tool_use') {
+            const name = String(ev.data?.name ?? ev.data?.toolName ?? 'tool');
+            const detail = JSON.stringify(ev.data?.input ?? ev.data ?? {}, null, 2);
+            setStreaming((prev) => ({ ...prev, tools: [...prev.tools, { name, detail }] }));
+            setInTurn(true);
+          } else if (ev.type === 'status' && typeof ev.data?.isRunning === 'boolean') {
+            setInTurn(ev.data.isRunning);
+            if (!ev.data.isRunning) {
+              setStreaming(EMPTY_STREAMING);
+              void loadMessagesForThread(threadKey);
+            }
+          } else if (ev.type === 'done' || ev.type === 'error') {
+            setInTurn(false);
             setStreaming(EMPTY_STREAMING);
             void loadMessagesForThread(threadKey);
           }
-        } else if (ev.type === 'done' || ev.type === 'error') {
-          setInTurn(false);
-          setStreaming(EMPTY_STREAMING);
-          void loadMessagesForThread(threadKey);
         }
       }
     });
-
-    return () => es.close();
   }, [appendLog, loadMessagesForThread, refreshThreads]);
 
   const threadById = useMemo(() => new Map(threads.map((t) => [t.id, t])), [threads]);
@@ -414,7 +434,17 @@ export function App() {
   }
 
   if (!auth?.authenticated) {
-    return <LoginView region={auth?.region ?? 'cn'} onAuthenticated={() => void bootstrap()} />;
+    return (
+      <LoginView
+        region={auth?.region ?? 'cn'}
+        onRegionChange={async (next) => {
+          const state = await api.setRegion(next);
+          setAuth(state.auth);
+          setController(state.controller);
+        }}
+        onAuthenticated={() => void bootstrap()}
+      />
+    );
   }
 
   const initials = (auth.user?.displayName || auth.user?.email || 'N').slice(0, 2).toUpperCase();
@@ -526,6 +556,8 @@ export function App() {
       {sidebarOpen && (
         <ThreadSidebar
           threads={threads}
+          runners={runners}
+          selectedExecutorId={selectedExecutorId}
           selectedThreadId={navSection === 'threads' ? activeThreadId : null}
           statusMode={statusMode}
           filter={filter}
@@ -535,6 +567,7 @@ export function App() {
           loading={loadingThreads}
           canCreateThread={onlineRunnerCount > 0}
           hasMoreOlder={limitPerRunner < 200 && threads.length >= 20}
+          onSelectExecutor={handleSelectExecutor}
           onToggleSidebar={() => setSidebarOpen(false)}
           onToggleSearch={() => setSearchOpen((v) => !v)}
           onSearchChange={setSearchQuery}
@@ -571,10 +604,12 @@ export function App() {
           {navSection === 'runners' || navSection === 'logs' ? (
             <RunnersView
               runners={runners}
+              selectedExecutorId={selectedExecutorId}
               controller={controller}
               credentialStorageMode={credentialStorageMode}
               logs={logs}
               loading={loadingThreads}
+              onSelectExecutor={handleSelectExecutor}
               onRefresh={() => void refreshThreads()}
               showLogsOnly={navSection === 'logs'}
             />

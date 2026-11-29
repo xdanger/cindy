@@ -15,7 +15,7 @@ import {
   SquarePen,
   X,
 } from 'lucide-react';
-import type { UnifiedThread } from '../types';
+import type { RunnerDevice, UnifiedThread } from '../types';
 import {
   countWaitingOnFacets,
   DEFAULT_THREAD_FILTERS,
@@ -39,6 +39,8 @@ type OpenSubmenu = 'time' | 'project' | 'waiting' | null;
 
 export function ThreadSidebar({
   threads,
+  runners,
+  selectedExecutorId,
   selectedThreadId,
   statusMode,
   filter,
@@ -48,6 +50,7 @@ export function ThreadSidebar({
   loading,
   canCreateThread,
   hasMoreOlder,
+  onSelectExecutor,
   onToggleSidebar,
   onToggleSearch,
   onSearchChange,
@@ -60,6 +63,8 @@ export function ThreadSidebar({
   onRefresh,
 }: {
   threads: UnifiedThread[];
+  runners: RunnerDevice[];
+  selectedExecutorId: string | null;
   selectedThreadId: string | null;
   statusMode: 'active' | 'archived';
   filter: SidebarFilter;
@@ -69,6 +74,7 @@ export function ThreadSidebar({
   loading: boolean;
   canCreateThread: boolean;
   hasMoreOlder: boolean;
+  onSelectExecutor: (deviceId: string | null) => void;
   onToggleSidebar: () => void;
   onToggleSearch: () => void;
   onSearchChange: (q: string) => void;
@@ -271,6 +277,29 @@ export function ThreadSidebar({
           </button>
         </div>
       </div>
+
+      {runners.length > 0 && (
+        <div style={{ padding: '0 10px 8px' }}>
+          <select
+            className="nara-input"
+            aria-label="选择工作的 Cindy 设备"
+            style={{ width: '100%', height: 30, fontSize: 12, padding: '0 8px' }}
+            value={selectedExecutorId ?? ''}
+            onChange={(e) => onSelectExecutor(e.target.value || null)}
+          >
+            <option value="">
+              全部在线设备 ({runners.filter((r) => r.online && r.remoteControlEnabled).length})
+            </option>
+            {runners.map((r) => (
+              <option key={r.deviceId} value={r.deviceId} disabled={!r.online || !r.remoteControlEnabled}>
+                {r.online && r.remoteControlEnabled ? '● ' : '○ '}
+                {r.name}
+                {r.online && !r.remoteControlEnabled ? ' (未开远控)' : !r.online ? ' (离线)' : ''}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
 
       {searchOpen && (
         <div className="nara-search-wrap">

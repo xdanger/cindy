@@ -35,7 +35,7 @@ export interface ControllerStatus {
 export interface AppStateResponse {
   auth: AuthState;
   controller: ControllerStatus;
-  credentialStorageMode: 'unknown' | 'keychain' | 'memory';
+  credentialStorageMode: 'unknown' | 'keychain' | 'memory' | 'browser';
   endpoints: {
     region: 'cn' | 'global';
     authApiBaseUrl: string;

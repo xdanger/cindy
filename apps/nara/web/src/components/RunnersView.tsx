@@ -1,20 +1,24 @@
-import { RefreshCw, ShieldCheck, Wifi, WifiOff } from 'lucide-react';
+import { Check, Monitor, RefreshCw, ShieldCheck, Wifi, WifiOff } from 'lucide-react';
 import type { ControllerStatus, LogEntry, RunnerDevice } from '../types';
 
 export function RunnersView({
   runners,
+  selectedExecutorId,
   controller,
   credentialStorageMode,
   logs,
   loading,
+  onSelectExecutor,
   onRefresh,
   showLogsOnly = false,
 }: {
   runners: RunnerDevice[];
+  selectedExecutorId: string | null;
   controller: ControllerStatus | null;
   credentialStorageMode: string;
   logs: LogEntry[];
   loading: boolean;
+  onSelectExecutor: (deviceId: string | null) => void;
   onRefresh: () => void;
   showLogsOnly?: boolean;
 }) {
@@ -25,16 +29,27 @@ export function RunnersView({
           <>
             <div className="nara-page-head">
               <div>
-                <div className="nara-page-kicker">Runners</div>
-                <h1 className="nara-page-title">Execution Runners</h1>
+                <div className="nara-page-kicker">Devices</div>
+                <h1 className="nara-page-title">选择要连接的 Cindy 设备</h1>
                 <p className="nara-page-sub">
-                  所有 Thread 统一展平在左侧列表；这里展示底层执行器的在线状态与 Agent-Net 加密通道质量。
+                  选择一台在线设备专注于该设备工作，或保持「全部在线设备」统一浏览所有对话。
                 </p>
               </div>
-              <button type="button" className="nara-btn-secondary" onClick={onRefresh} disabled={loading}>
-                <RefreshCw size={13} className={loading ? 'nara-spin' : ''} />
-                <span>刷新</span>
-              </button>
+              <div style={{ display: 'flex', gap: 8 }}>
+                {selectedExecutorId && (
+                  <button
+                    type="button"
+                    className="nara-btn-secondary"
+                    onClick={() => onSelectExecutor(null)}
+                  >
+                    显示全部设备
+                  </button>
+                )}
+                <button type="button" className="nara-btn-secondary" onClick={onRefresh} disabled={loading}>
+                  <RefreshCw size={13} className={loading ? 'nara-spin' : ''} />
+                  <span>刷新</span>
+                </button>
+              </div>
             </div>
 
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -42,14 +57,14 @@ export function RunnersView({
                 <ShieldCheck size={12} />
                 <span>
                   {controller?.primaryEncrypted
-                    ? 'Agent-Net E2E 加密已激活'
+                    ? '浏览器 WASM Agent-Net E2EE 已激活'
                     : controller?.status === 'online'
                       ? 'Device Link Relay 已连接'
                       : `状态：${controller?.status ?? 'offline'}`}
                 </span>
               </span>
               <span className="nara-badge">
-                凭证存储：{credentialStorageMode === 'keychain' ? 'Keychain (AES-256-GCM)' : credentialStorageMode}
+                密钥位置：{credentialStorageMode === 'browser' ? '仅本地浏览器（零知识）' : credentialStorageMode}
               </span>
             </div>
 
@@ -60,12 +75,22 @@ export function RunnersView({
                 </div>
               ) : (
                 runners.map((r) => {
+                  const isSelected = selectedExecutorId === r.deviceId;
+                  const canConnect = r.online && r.remoteControlEnabled;
                   const routeLabel =
                     r.transport === 'agent-net'
                       ? `Agent-Net${r.path ? ` · ${r.path}` : ''}${r.rttMs != null ? ` (${Math.round(r.rttMs)} ms)` : ''}`
                       : r.transport;
                   return (
-                    <div key={r.deviceId} className="nara-runner-row">
+                    <div
+                      key={r.deviceId}
+                      className="nara-runner-row"
+                      style={
+                        isSelected
+                          ? { borderColor: 'var(--nara-accent)', background: 'var(--nara-subtle)' }
+                          : undefined
+                      }
+                    >
                       <div style={{ minWidth: 0 }}>
                         <div className="nara-runner-name">
                           <span className={`nara-dot ${r.online ? (r.busy ? 'busy' : 'online') : ''}`} />
@@ -95,6 +120,17 @@ export function RunnersView({
                             <WifiOff size={11} />
                             <span>离线</span>
                           </span>
+                        )}
+                        {canConnect && (
+                          <button
+                            type="button"
+                            className={isSelected ? 'nara-btn-primary' : 'nara-btn-secondary'}
+                            style={{ height: 30, padding: '0 10px', fontSize: 12 }}
+                            onClick={() => onSelectExecutor(isSelected ? null : r.deviceId)}
+                          >
+                            {isSelected ? <Check size={12} /> : <Monitor size={12} />}
+                            <span>{isSelected ? '当前设备' : '在此设备工作'}</span>
+                          </button>
                         )}
                       </div>
                     </div>

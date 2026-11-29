@@ -1,3 +1,5 @@
+import type { AuthRegion } from '@cindy/auth-client';
+import { browserRuntime, type NaraRuntimeEvent } from './net/browserRuntime';
 import type {
   AppStateResponse,
   PendingSsoLogin,
@@ -8,53 +10,47 @@ import type {
   ThreadsResponse,
 } from './types';
 
-async function request<T>(url: string, opts: { method?: string; body?: unknown } = {}): Promise<T> {
-  const res = await fetch(url, {
-    method: opts.method ?? 'GET',
-    headers: opts.body !== undefined ? { 'content-type': 'application/json' } : undefined,
-    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-  });
-  const text = await res.text();
-  let data: Record<string, unknown> = {};
-  try {
-    data = text ? (JSON.parse(text) as Record<string, unknown>) : {};
-  } catch {
-    data = { error: text };
-  }
-  if (!res.ok) {
-    throw new Error(typeof data.error === 'string' ? data.error : `HTTP ${res.status}`);
-  }
-  return data as T;
-}
+export type { NaraRuntimeEvent };
 
 export const api = {
-  getState: () => request<AppStateResponse>('/api/state'),
+  getState: (): Promise<AppStateResponse> => browserRuntime.bootstrap(),
 
-  discoverSso: (org: string) =>
-    request<SsoDiscovery>('/api/auth/sso/discover', { method: 'POST', body: { org } }),
+  setRegion: (region: AuthRegion): Promise<AppStateResponse> => browserRuntime.setRegion(region),
 
-  startSso: (org: string, connectionId?: string) =>
-    request<PendingSsoLogin>('/api/auth/sso/start', { method: 'POST', body: { org, connectionId } }),
+  requestCode: (kind: 'email' | 'phone', identifier: string): Promise<void> =>
+    browserRuntime.requestCode(kind, identifier),
 
-  getSsoStatus: (loginId: string) =>
-    request<PendingSsoLogin>(`/api/auth/sso/status?loginId=${encodeURIComponent(loginId)}`),
+  verifyCode: (kind: 'email' | 'phone', identifier: string, code: string): Promise<PendingSsoLogin> =>
+    browserRuntime.verifyCode(kind, identifier, code),
 
-  selectSsoAccount: (loginId: string, accountId: string) =>
-    request<PendingSsoLogin>('/api/auth/sso/select-account', {
-      method: 'POST',
-      body: { loginId, accountId },
-    }),
+  discoverSso: (org: string): Promise<SsoDiscovery> => browserRuntime.discoverSso(org),
 
-  requestSsoCode: (loginId: string) =>
-    request<{ ok: boolean }>('/api/auth/sso/request-code', { method: 'POST', body: { loginId } }),
+  startSso: (org: string, connectionId?: string): Promise<PendingSsoLogin> =>
+    browserRuntime.startSso(org, connectionId),
 
-  verifySsoCode: (loginId: string, code: string) =>
-    request<PendingSsoLogin>('/api/auth/sso/verify-code', { method: 'POST', body: { loginId, code } }),
+  getSsoStatus: async (loginId: string): Promise<PendingSsoLogin> => browserRuntime.getSsoStatus(loginId),
 
-  logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+  selectSsoAccount: (loginId: string, accountId: string): Promise<PendingSsoLogin> =>
+    browserRuntime.selectAccount(loginId, accountId),
 
-  listThreads: (status: 'active' | 'archived' = 'active', limit = 80) =>
-    request<ThreadsResponse>(`/api/threads?status=${status}&limit=${limit}`),
+  requestSsoCode: async (loginId: string): Promise<{ ok: boolean }> => {
+    await browserRuntime.requestSsoCode(loginId);
+    return { ok: true };
+  },
+
+  verifySsoCode: (loginId: string, code: string): Promise<PendingSsoLogin> =>
+    browserRuntime.verifySsoCode(loginId, code),
+
+  logout: async (): Promise<{ ok: boolean }> => {
+    await browserRuntime.logout();
+    return { ok: true };
+  },
+
+  listThreads: (
+    status: 'active' | 'archived' = 'active',
+    limit = 80,
+    executorId?: string | null,
+  ): Promise<ThreadsResponse> => browserRuntime.listThreads(status, limit, executorId),
 
   createThread: (payload: {
     executorId: string;
@@ -62,44 +58,52 @@ export const api = {
     agentKind?: string;
     model?: string;
     prompt?: string;
-  }) =>
-    request<{ threadId: string | null; executorId: string; sessionId: string }>('/api/threads', {
-      method: 'POST',
-      body: payload,
-    }),
+  }): Promise<{ threadId: string | null; executorId: string; sessionId: string }> =>
+    browserRuntime.createThread(payload),
 
-  getThreadMessages: (threadId: string, limit = 80) =>
-    request<ThreadMessagesResponse>(`/api/threads/${encodeURIComponent(threadId)}/messages?limit=${limit}`),
+  getThreadMessages: (threadId: string, limit = 80): Promise<ThreadMessagesResponse> =>
+    browserRuntime.getThreadMessages(threadId, limit),
 
-  subscribeThread: (threadId: string, previousThreadId?: string | null) =>
-    request<{ ok: boolean }>(`/api/threads/${encodeURIComponent(threadId)}/subscribe`, {
-      method: 'POST',
-      body: { previousThreadId: previousThreadId ?? null },
-    }),
+  subscribeThread: async (threadId: string, previousThreadId?: string | null): Promise<{ ok: boolean }> => {
+    await browserRuntime.subscribeThread(threadId, previousThreadId);
+    return { ok: true };
+  },
 
-  sendMessage: (threadId: string, text: string, mode: 'send' | 'steer' | 'enqueue' = 'send') =>
-    request<{ ok: boolean }>(`/api/threads/${encodeURIComponent(threadId)}/send`, {
-      method: 'POST',
-      body: { text, mode },
-    }),
+  sendMessage: async (
+    threadId: string,
+    text: string,
+    mode: 'send' | 'steer' | 'enqueue' = 'send',
+  ): Promise<{ ok: boolean }> => {
+    await browserRuntime.sendMessage(threadId, text, mode);
+    return { ok: true };
+  },
 
-  abortThread: (threadId: string) =>
-    request<{ ok: boolean }>(`/api/threads/${encodeURIComponent(threadId)}/abort`, { method: 'POST' }),
+  abortThread: async (threadId: string): Promise<{ ok: boolean }> => {
+    await browserRuntime.abortThread(threadId);
+    return { ok: true };
+  },
 
-  archiveThread: (threadId: string, status: 'active' | 'archived' = 'archived') =>
-    request<{ ok: boolean }>(`/api/threads/${encodeURIComponent(threadId)}/archive`, {
-      method: 'POST',
-      body: { status },
-    }),
+  archiveThread: async (
+    threadId: string,
+    status: 'active' | 'archived' = 'archived',
+  ): Promise<{ ok: boolean }> => {
+    await browserRuntime.archiveThread(threadId, status);
+    return { ok: true };
+  },
 
-  listRunners: () => request<{ runners: RunnerDevice[] }>('/api/runners'),
+  listRunners: (): Promise<{ runners: RunnerDevice[] }> => browserRuntime.listRunners(),
 
-  getRunnerMeta: (deviceId: string) =>
-    request<RunnerMetaResponse>(`/api/runners/${encodeURIComponent(deviceId)}/meta`),
+  getRunnerMeta: (deviceId: string): Promise<RunnerMetaResponse> => browserRuntime.getRunnerMeta(deviceId),
 
-  resolveInteraction: (executorId: string, requestId: string, decision: unknown) =>
-    request<{ ok: boolean }>(
-      `/api/runners/${encodeURIComponent(executorId)}/interactions/${encodeURIComponent(requestId)}/resolve`,
-      { method: 'POST', body: { decision } },
-    ),
+  resolveInteraction: async (
+    executorId: string,
+    requestId: string,
+    decision: unknown,
+  ): Promise<{ ok: boolean }> => {
+    await browserRuntime.resolveInteraction(executorId, requestId, decision);
+    return { ok: true };
+  },
+
+  subscribeEvents: (listener: (event: NaraRuntimeEvent) => void): (() => void) =>
+    browserRuntime.onEvent(listener),
 };
