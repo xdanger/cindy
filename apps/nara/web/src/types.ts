@@ -125,9 +125,10 @@ export interface ThreadsResponse {
 export interface RawMessage {
   id?: string;
   clientId?: string;
+  rowid?: number;
   role: string;
   content: unknown;
-  createdAt?: number;
+  createdAt?: string | number;
 }
 
 export interface InteractionQuestionOption {

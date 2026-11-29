@@ -877,7 +877,17 @@ export class DemoNaraRuntime {
         title: rec.thread.title,
         workingDir: rec.thread.workingDir,
       },
-      messages: [...rec.messages],
+      // Mirror Cindy Desktop/Host `local-db:messages:list`: newest-first with ISO-8601 `createdAt` + `rowid`.
+      messages: rec.messages
+        .map((msg, idx) => ({
+          ...msg,
+          rowid: idx + 1,
+          createdAt:
+            typeof msg.createdAt === 'number'
+              ? new Date(msg.createdAt).toISOString()
+              : msg.createdAt,
+        }))
+        .reverse(),
       pendingInteractions: [...rec.pendingInteractions],
       inTurn: rec.inTurn,
     };

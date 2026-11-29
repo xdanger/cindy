@@ -26,26 +26,13 @@ import { ThreadSidebar, type SidebarFilter } from './components/ThreadSidebar';
 import { DEFAULT_THREAD_FILTERS, type ThreadFiltersState } from './threadFilters';
 import { ThreadView, type StreamingState } from './components/ThreadView';
 import { EMPTY_STREAMING, reconcileStreamingWithMessages } from './streamingReconcile';
+import { parseMessageTimestamp, unwrapMessages } from './messageOrder';
 import { HomeView } from './components/HomeView';
 import { RunnersView } from './components/RunnersView';
 import { NewThreadModal } from './components/NewThreadModal';
 
 type NavSection = 'threads' | 'runners' | 'logs';
 type ThemeMode = 'system' | 'light' | 'dark';
-
-function unwrapMessages(raw: unknown): RawMessage[] {
-  let list: unknown[] = [];
-  if (Array.isArray(raw)) {
-    list = raw;
-  } else if (raw && typeof raw === 'object') {
-    const obj = raw as Record<string, unknown>;
-    const candidate = obj.messages ?? obj.items ?? obj.data;
-    if (Array.isArray(candidate)) list = candidate;
-  }
-  return list
-    .filter((item): item is RawMessage => Boolean(item && typeof item === 'object'))
-    .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
-}
 
 export function App() {
   const [bootstrapped, setBootstrapped] = useState(false);
@@ -390,10 +377,11 @@ export function App() {
           if (typeof msg.content === 'string') {
             const preview = msg.content.replace(/\s+/g, ' ').trim();
             if (preview && !preview.startsWith('{') && !preview.startsWith('[')) {
+              const msgTs = parseMessageTimestamp(msg.createdAt) ?? Date.now();
               setThreads((prev) =>
                 prev.map((t) =>
                   t.id === threadKey
-                    ? { ...t, preview: preview.slice(0, 140), updatedAt: Math.max(t.updatedAt, msg.createdAt ?? Date.now()) }
+                    ? { ...t, preview: preview.slice(0, 140), updatedAt: Math.max(t.updatedAt, msgTs) }
                     : t,
                 ),
               );
