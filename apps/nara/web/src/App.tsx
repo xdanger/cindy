@@ -95,6 +95,7 @@ export function App() {
 
   const activeThreadIdRef = useRef<string | null>(null);
   activeThreadIdRef.current = activeThreadId;
+  const liveStreamRevisionRef = useRef<number>(0);
   const statusModeRef = useRef<'active' | 'archived'>(statusMode);
   statusModeRef.current = statusMode;
   const limitPerRunnerRef = useRef<number>(limitPerRunner);
@@ -150,6 +151,7 @@ export function App() {
   }, [appendLog]);
 
   const loadMessagesForThread = useCallback(async (threadId: string) => {
+    const startRev = liveStreamRevisionRef.current;
     setLoadingMessages(true);
     try {
       const data = await api.getThreadMessages(threadId, 80);
@@ -158,8 +160,14 @@ export function App() {
       const nextInTurn = Boolean(data.inTurn);
       setMessages(nextMessages);
       setPendingInteractions(Array.isArray(data.pendingInteractions) ? data.pendingInteractions : []);
-      setInTurn(nextInTurn);
-      setStreaming((prev) => reconcileStreamingWithMessages(prev, nextMessages, nextInTurn));
+      if (liveStreamRevisionRef.current === startRev) {
+        setInTurn(nextInTurn);
+        setStreaming((prev) => reconcileStreamingWithMessages(prev, nextMessages, nextInTurn));
+      } else {
+        // Newer live turn/streaming events arrived while this history read was in flight:
+        // preserve live turn state and streaming output, only deduplicating persisted blocks.
+        setStreaming((prev) => reconcileStreamingWithMessages(prev, nextMessages, true));
+      }
     } catch (err) {
       appendLog({ at: Date.now(), level: 'error', message: `加载消息失败: ${err instanceof Error ? err.message : String(err)}` });
     } finally {
@@ -172,6 +180,7 @@ export function App() {
   const openThread = useCallback(
     async (thread: UnifiedThread) => {
       const prevId = activeThreadIdRef.current;
+      liveStreamRevisionRef.current += 1;
       setNavSection('threads');
       setActiveThreadId(thread.id);
       setOpenTabIds((prev) => (prev.includes(thread.id) ? prev : [...prev, thread.id]));
@@ -315,6 +324,7 @@ export function App() {
             ),
           );
           if (threadKey === activeThreadIdRef.current) {
+            liveStreamRevisionRef.current += 1;
             setInTurn(running);
           }
           return;
@@ -330,6 +340,7 @@ export function App() {
               ? payload.persistId.trim()
               : null;
           if (ev?.type === 'text' && typeof ev.data?.text === 'string') {
+            liveStreamRevisionRef.current += 1;
             const snapshotText = ev.data.text;
             setStreaming((prev) => ({
               ...prev,
@@ -340,6 +351,7 @@ export function App() {
           } else if (payload.resyncRequired === true) {
             // History-only resync (no active text snapshot on host): clear stale streaming
             // immediately before fetching history so any newer deltas arriving mid-read survive.
+            liveStreamRevisionRef.current += 1;
             setStreaming(EMPTY_STREAMING);
           }
           if (payload.resyncRequired === true) {
@@ -412,6 +424,7 @@ export function App() {
         }
 
         if (channel === 'maker:event' && threadKey && threadKey === activeThreadIdRef.current && payload.event) {
+          liveStreamRevisionRef.current += 1;
           const ev = payload.event as { type?: string; data?: Record<string, unknown> };
           const persistId =
             typeof payload.persistId === 'string' && payload.persistId.trim()
@@ -700,6 +713,7 @@ export function App() {
               onRefreshMessages={() => void loadMessagesForThread(activeThread.id)}
               onSend={async (text, mode) => {
                 await api.sendMessage(activeThread.id, text, mode);
+                liveStreamRevisionRef.current += 1;
                 setInTurn(true);
                 setTimeout(() => void loadMessagesForThread(activeThread.id), 600);
               }}

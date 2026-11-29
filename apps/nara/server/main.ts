@@ -448,12 +448,16 @@ const requestHandler: http.RequestListener = async (req, res) => {
         return;
       }
       if (method === 'GET' && rest === 'meta') {
+        let agentsLoadError: string | null = null;
         const [workdirs, agents, providers] = await Promise.all([
           controller.invoke(deviceId, 'local-db:recent-workdirs:list', []).catch(() => []),
-          controller.invoke(deviceId, 'maker:list-available-agents', []).catch(() => []),
+          controller.invoke(deviceId, 'maker:list-available-agents', []).catch((err) => {
+            agentsLoadError = err instanceof Error ? err.message : String(err);
+            return [];
+          }),
           controller.invoke(deviceId, 'maker:provider:list', []).catch(() => []),
         ]);
-        sendJson(res, 200, { workdirs, agents, providers });
+        sendJson(res, 200, { workdirs, agents, agentsLoadError, providers });
         return;
       }
       const interactionMatch = /^interactions\/([^/]+)\/resolve$/.exec(rest);

@@ -365,12 +365,16 @@ export class BrowserNaraRuntime {
   }
 
   async getRunnerMeta(deviceId: string): Promise<RunnerMetaResponse> {
+    let agentsLoadError: string | null = null;
     const [workdirs, agents, providers] = await Promise.all([
       this.controller.invoke<unknown[]>(deviceId, 'local-db:recent-workdirs:list', []).catch(() => []),
-      this.controller.invoke<unknown[]>(deviceId, 'maker:list-available-agents', []).catch(() => []),
+      this.controller.invoke<unknown[]>(deviceId, 'maker:list-available-agents', []).catch((err) => {
+        agentsLoadError = err instanceof Error ? err.message : String(err);
+        return [];
+      }),
       this.controller.invoke<unknown[]>(deviceId, 'maker:provider:list', []).catch(() => []),
     ]);
-    return { workdirs, agents, providers };
+    return { workdirs, agents, agentsLoadError, providers };
   }
 
   async resolveInteraction(executorId: string, requestId: string, decision: unknown): Promise<void> {

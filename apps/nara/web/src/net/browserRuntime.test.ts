@@ -276,4 +276,24 @@ describe('BrowserNaraRuntime & review regressions', () => {
       ),
     ).toEqual(EMPTY_STREAMING);
   });
+
+  it('distinguishes getRunnerMeta agent-list failure from a genuinely empty roster', async () => {
+    const runtime = new BrowserNaraRuntime();
+    const invokeSpy = vi.spyOn(runtime.controller, 'invoke');
+
+    invokeSpy.mockImplementation(async (_deviceId, channel) => {
+      if (channel === 'maker:list-available-agents') {
+        throw new Error('link timed out');
+      }
+      return [];
+    });
+    const failed = await runtime.getRunnerMeta('dev-1');
+    expect(failed.agents).toEqual([]);
+    expect(failed.agentsLoadError).toBe('link timed out');
+
+    invokeSpy.mockResolvedValue([]);
+    const empty = await runtime.getRunnerMeta('dev-1');
+    expect(empty.agents).toEqual([]);
+    expect(empty.agentsLoadError).toBeNull();
+  });
 });
