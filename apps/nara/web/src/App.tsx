@@ -193,6 +193,9 @@ export function App() {
   });
   const [runners, setRunners] = useState<RunnerDevice[]>([]);
   const [syncDiag, setSyncDiag] = useState<SyncDiagnosticsState>(INITIAL_SYNC_DIAGNOSTICS);
+  const [tabLeadership, setTabLeadership] = useState<'leader' | 'standby'>(() => api.getTabLeadership());
+  const tabLeadershipRef = useRef<'leader' | 'standby'>(tabLeadership);
+  tabLeadershipRef.current = tabLeadership;
 
   const [openTabIds, setOpenTabIds] = useState<string[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
@@ -637,7 +640,9 @@ export function App() {
         setLogs(state.controller.recentLogs);
       }
       setBootstrapped(true);
-      if (state.auth.authenticated) {
+      const leadership = api.getTabLeadership();
+      setTabLeadership(leadership);
+      if (state.auth.authenticated && leadership === 'leader') {
         scheduleThreadsSync('bootstrap', true);
       }
     } catch {
@@ -662,9 +667,9 @@ export function App() {
 
   // Silent background refresh on tab visibility regain, network online, and gentle 30s heartbeat
   useEffect(() => {
-    if (!auth?.authenticated) return;
+    if (!auth?.authenticated || tabLeadership !== 'leader') return;
     const onVisible = () => {
-      if (document.visibilityState !== 'visible') return;
+      if (document.visibilityState !== 'visible' || tabLeadershipRef.current !== 'leader') return;
       scheduleThreadsSync('visibility:visible');
       const curId = activeThreadIdRef.current;
       if (curId) {
@@ -675,12 +680,13 @@ export function App() {
       }
     };
     const onOnline = () => {
+      if (tabLeadershipRef.current !== 'leader') return;
       scheduleThreadsSync('network:online');
     };
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('online', onOnline);
     const heartbeat = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
+      if (document.visibilityState === 'visible' && tabLeadershipRef.current === 'leader') {
         scheduleThreadsSync('heartbeat:30s');
       }
     }, 30_000);
@@ -689,7 +695,7 @@ export function App() {
       window.removeEventListener('online', onOnline);
       window.clearInterval(heartbeat);
     };
-  }, [auth?.authenticated, scheduleThreadsSync, loadMessagesForThread]);
+  }, [auth?.authenticated, tabLeadership, scheduleThreadsSync, loadMessagesForThread]);
 
   // Browser Back / Forward URL synchronization
   useEffect(() => {
@@ -714,10 +720,18 @@ export function App() {
   // Real-time events from browser-side WASM Agent-Net / Device-Link runtime
   useEffect(() => {
     return api.subscribeEvents((event) => {
+      if (event.type === 'tab-leadership') {
+        setTabLeadership(event.data);
+        if (event.data === 'leader' && authRef.current?.authenticated) {
+          scheduleThreadsSync('tab:leader', true);
+        }
+        return;
+      }
+
       if (event.type === 'auth') {
         const next = event.data;
         setAuth(next);
-        if (next.authenticated) {
+        if (next.authenticated && tabLeadershipRef.current === 'leader') {
           scheduleThreadsSync('event:auth', true);
         } else {
           hasAutoLandedRef.current = false;
@@ -1555,6 +1569,20 @@ export function App() {
       {/* Main Inset Surface */}
       <div className="nara-main-wrap">
         <main className="nara-main-surface">
+          {tabLeadership === 'standby' && (
+            <div className="nara-standby-bar" role="status">
+              <span className="nara-dot busy" />
+              <span>{t('tab.standbyBanner')}</span>
+              <button
+                type="button"
+                className="nara-btn-secondary"
+                style={{ height: 24, padding: '0 10px', fontSize: 12 }}
+                onClick={() => api.claimTabLeadership()}
+              >
+                {t('tab.useHere')}
+              </button>
+            </div>
+          )}
           {!sidebarOpen && (
             <button
               type="button"

@@ -1365,6 +1365,14 @@ export class DemoNaraRuntime {
     };
   }
 
+  getTabLeadership(): 'leader' | 'standby' {
+    return 'leader';
+  }
+
+  claimTabLeadership(): void {
+    // Demo runtime is always leader
+  }
+
   async resolveInteraction(executorId: string, requestId: string, _decision: unknown): Promise<void> {
     for (const rec of this.records.values()) {
       if (rec.thread.executorId !== executorId) continue;

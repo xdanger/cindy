@@ -2880,6 +2880,19 @@ button:disabled {
   color: var(--nara-fg-muted);
 }
 
+.nara-standby-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 6px 14px;
+  font-size: 12px;
+  color: var(--nara-fg-secondary);
+  background: var(--nara-subtle);
+  border-bottom: 1px solid var(--nara-border);
+  flex-shrink: 0;
+}
+
 /* Mobile / narrow screens */
 @media (max-width: 820px) {
   .nara-sidebar {

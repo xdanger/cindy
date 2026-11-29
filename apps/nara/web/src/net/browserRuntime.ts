@@ -7,6 +7,7 @@ import type { AuthRegion, ProviderConfig, SocialProvider } from '@cindy/auth-cli
 import { BrowserAuth } from './browserAuth';
 import { randomUuid } from './browserCrypto';
 import { BrowserNaraController, type BrowserControllerEvent } from './browserController';
+import { TabConnectionLeader, type TabLeadershipState } from './tabLeader';
 import { BrowserThreadAggregator, makeThreadKey, parseThreadKey } from './threads';
 import type {
   AppStateResponse,
@@ -21,6 +22,7 @@ import type {
 
 export type NaraRuntimeEvent =
   | { type: 'auth'; data: AuthState }
+  | { type: 'tab-leadership'; data: TabLeadershipState }
   | BrowserControllerEvent;
 
 export type SupportedQueuedAgentKind = 'claude-code' | 'codex' | 'pi' | 'acp';
@@ -95,15 +97,31 @@ export class BrowserNaraRuntime {
   readonly auth = new BrowserAuth();
   readonly controller = new BrowserNaraController(this.auth);
   readonly aggregator = new BrowserThreadAggregator(this.controller);
+  readonly tabLeader = new TabConnectionLeader();
   private listeners = new Set<(event: NaraRuntimeEvent) => void>();
   private initPromise: Promise<void> | null = null;
 
   constructor() {
+    this.tabLeader.onChange((leadership) => {
+      this.emit({ type: 'tab-leadership', data: leadership });
+      if (!this.auth.getState().authenticated) return;
+      if (leadership === 'leader') {
+        void this.controller.start();
+      } else {
+        void this.controller.stop();
+      }
+    });
+
     this.auth.onChange((state) => {
       this.emit({ type: 'auth', data: state });
       if (state.authenticated) {
-        void this.controller.start();
+        const leadership = this.tabLeader.start();
+        this.emit({ type: 'tab-leadership', data: leadership });
+        if (leadership === 'leader') {
+          void this.controller.start();
+        }
       } else {
+        this.tabLeader.release();
         this.aggregator.clear();
         void this.controller.stop();
       }
@@ -145,7 +163,11 @@ export class BrowserNaraRuntime {
       this.initPromise = (async () => {
         await this.auth.restoreSession();
         if (this.auth.getState().authenticated) {
-          void this.controller.start();
+          const leadership = this.tabLeader.start();
+          this.emit({ type: 'tab-leadership', data: leadership });
+          if (leadership === 'leader') {
+            void this.controller.start();
+          }
         }
       })().catch((err) => {
         this.initPromise = null;
@@ -154,6 +176,15 @@ export class BrowserNaraRuntime {
     }
     await this.initPromise;
     return this.getStateSnapshot();
+  }
+
+  getTabLeadership(): TabLeadershipState {
+    return this.tabLeader.getState();
+  }
+
+  claimTabLeadership(): void {
+    this.tabLeader.start();
+    this.tabLeader.claim();
   }
 
   getStateSnapshot(): AppStateResponse {
@@ -175,7 +206,7 @@ export class BrowserNaraRuntime {
     this.aggregator.clear();
     await this.controller.stop();
     await this.auth.setRegion(region);
-    if (this.auth.getState().authenticated) {
+    if (this.auth.getState().authenticated && this.tabLeader.getState() === 'leader') {
       void this.controller.start();
     }
     return this.getStateSnapshot();
@@ -388,6 +419,7 @@ const hotGlobal = globalThis as { __naraBrowserRuntime?: BrowserNaraRuntime };
 if (import.meta.hot && hotGlobal.__naraBrowserRuntime) {
   // Stop any previous HMR instance before starting a new one so two controllers
   // never fight over the same browser deviceId and trigger REPLACED reconnect storms.
+  hotGlobal.__naraBrowserRuntime.tabLeader.dispose();
   void hotGlobal.__naraBrowserRuntime.controller.stop();
 }
 
@@ -396,6 +428,7 @@ export const browserRuntime = new BrowserNaraRuntime();
 if (import.meta.hot) {
   hotGlobal.__naraBrowserRuntime = browserRuntime;
   import.meta.hot.dispose(() => {
+    browserRuntime.tabLeader.dispose();
     void browserRuntime.controller.stop();
   });
 }

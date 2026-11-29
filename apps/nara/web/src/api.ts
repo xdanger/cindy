@@ -121,6 +121,10 @@ export const api = {
     return { ok: true };
   },
 
+  getTabLeadership: (): 'leader' | 'standby' => runtime.getTabLeadership(),
+
+  claimTabLeadership: (): void => runtime.claimTabLeadership(),
+
   subscribeEvents: (listener: (event: NaraRuntimeEvent) => void): (() => void) =>
     runtime.onEvent(listener),
 };
