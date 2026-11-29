@@ -3,7 +3,7 @@
  * and `BrowserThreadAggregator` into one event-emitting facade for the React UI.
  */
 import type { Topic } from '@cindy/device-link';
-import type { AuthRegion } from '@cindy/auth-client';
+import type { AuthRegion, ProviderConfig, SocialProvider } from '@cindy/auth-client';
 import { BrowserAuth } from './browserAuth';
 import { BrowserNaraController, type BrowserControllerEvent } from './browserController';
 import { BrowserThreadAggregator, makeThreadKey, parseThreadKey } from './threads';
@@ -109,6 +109,14 @@ class BrowserNaraRuntime {
     return this.getStateSnapshot();
   }
 
+  getProviders(): Promise<ProviderConfig> {
+    return this.auth.getProviders();
+  }
+
+  startSocial(provider: SocialProvider): Promise<PendingSsoLogin> {
+    return this.auth.startSocialLogin(provider);
+  }
+
   discoverSso(org: string): Promise<SsoDiscovery> {
     return this.auth.discoverSso(org);
   }
@@ -123,8 +131,8 @@ class BrowserNaraRuntime {
     return pending;
   }
 
-  requestCode(kind: 'email' | 'phone', identifier: string): Promise<void> {
-    return this.auth.requestVerificationCode(kind, identifier);
+  requestCode(kind: 'email' | 'phone', identifier: string, captchaToken?: string): Promise<void> {
+    return this.auth.requestVerificationCode(kind, identifier, captchaToken);
   }
 
   verifyCode(kind: 'email' | 'phone', identifier: string, code: string): Promise<PendingSsoLogin> {

@@ -1,9 +1,35 @@
 import { useEffect, useState } from 'react';
-import { ExternalLink, Globe, Loader2, Mail, ShieldCheck, Smartphone, Building2 } from 'lucide-react';
+import { Building2, ExternalLink, Globe, Loader2, Mail, ShieldCheck, Smartphone } from 'lucide-react';
+import type { ProviderConfig, SocialProvider } from '@cindy/auth-client';
 import { api } from '../api';
+import { REGION_PUBLIC_ENDPOINTS } from '../net/browserAuth';
 import type { PendingSsoLogin, SsoDiscovery } from '../types';
+import { TurnstileChallengeModal } from './TurnstileChallengeModal';
 
 type LoginTab = 'email' | 'phone' | 'sso';
+
+const DEFAULT_PROVIDERS: Record<'cn' | 'global', ProviderConfig> = {
+  cn: {
+    region: 'cn',
+    attribution: 'phone',
+    email: false,
+    phone: true,
+    social: ['wechat', 'apple'],
+  },
+  global: {
+    region: 'global',
+    attribution: 'email',
+    email: true,
+    phone: false,
+    social: ['google', 'apple'],
+  },
+};
+
+const SOCIAL_META: Record<SocialProvider, { label: string; badge: string }> = {
+  google: { label: '使用 Google 登录', badge: 'G' },
+  apple: { label: '使用 Apple 登录', badge: '' },
+  wechat: { label: '使用微信登录', badge: '微' },
+};
 
 export function LoginView({
   region,
@@ -14,7 +40,8 @@ export function LoginView({
   onRegionChange: (next: 'cn' | 'global') => Promise<void>;
   onAuthenticated: () => void;
 }) {
-  const [tab, setTab] = useState<LoginTab>(() => (region === 'cn' ? 'sso' : 'email'));
+  const [providers, setProviders] = useState<ProviderConfig>(() => DEFAULT_PROVIDERS[region]);
+  const [tab, setTab] = useState<LoginTab>(() => (region === 'cn' ? 'phone' : 'email'));
   const [identifier, setIdentifier] = useState('');
   const [codeSent, setCodeSent] = useState(false);
   const [loginCode, setLoginCode] = useState('');
@@ -24,8 +51,30 @@ export function LoginView({
   const [discovery, setDiscovery] = useState<SsoDiscovery | null>(null);
   const [pending, setPending] = useState<PendingSsoLogin | null>(null);
   const [verifyCode, setVerifyCode] = useState('');
+  const [captchaAction, setCaptchaAction] = useState<'email_request_code' | 'phone_request_code' | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setProviders(DEFAULT_PROVIDERS[region]);
+    setTab((prev) => {
+      if (prev === 'sso') return 'sso';
+      return region === 'cn' ? 'phone' : 'email';
+    });
+    void api
+      .getProviders()
+      .then((cfg) => {
+        if (!active) return;
+        setProviders(cfg);
+      })
+      .catch(() => {
+        // Keep regional defaults if provider discovery is temporarily unreachable
+      });
+    return () => {
+      active = false;
+    };
+  }, [region]);
 
   useEffect(() => {
     if (!pending || pending.status !== 'polling') return;
@@ -58,6 +107,7 @@ export function LoginView({
     setCodeSent(false);
     setLoginCode('');
     setVerifyCode('');
+    setCaptchaAction(null);
   };
 
   const handleSwitchRegion = async (next: 'cn' | 'global') => {
@@ -73,22 +123,59 @@ export function LoginView({
     }
   };
 
+  const handleStartSocial = async (provider: SocialProvider) => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    setDiscovery(null);
+    try {
+      const started = await api.startSocial(provider);
+      setPending(started);
+      if (started.authorizeUrl) {
+        window.open(started.authorizeUrl, '_blank', 'noopener,noreferrer');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const sendCodeWithOptionalCaptcha = async (
+    kind: 'email' | 'phone',
+    captchaToken?: string,
+  ) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.requestCode(kind, identifier.trim(), captchaToken);
+      setCodeSent(true);
+    } catch (err) {
+      const code = (err as { code?: unknown })?.code;
+      if (!captchaToken && (code === 'CAPTCHA_REQUIRED' || code === 'CAPTCHA_INVALID')) {
+        setCaptchaAction(kind === 'email' ? 'email_request_code' : 'phone_request_code');
+        return;
+      }
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleRequestCode = async () => {
     const kind = tab === 'phone' ? 'phone' : 'email';
     if (!identifier.trim()) {
       setError(kind === 'email' ? '请输入邮箱地址' : '请输入手机号');
       return;
     }
-    setBusy(true);
-    setError(null);
-    try {
-      await api.requestCode(kind, identifier.trim());
-      setCodeSent(true);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
+    const action = kind === 'email' ? 'email_request_code' : 'phone_request_code';
+    const requiresCaptcha = providers.captcha?.requiredFor.includes(action) ?? false;
+    if (requiresCaptcha) {
+      setError(null);
+      setCaptchaAction(action);
+      return;
     }
+    await sendCodeWithOptionalCaptcha(kind);
   };
 
   const handleVerifyLoginCode = async () => {
@@ -123,6 +210,9 @@ export function LoginView({
       if (res.connections.length === 1) {
         const started = await api.startSso(trimmed, res.connections[0]!.connectionId);
         setPending(started);
+        if (started.authorizeUrl) {
+          window.open(started.authorizeUrl, '_blank', 'noopener,noreferrer');
+        }
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -137,6 +227,9 @@ export function LoginView({
     try {
       const started = await api.startSso(org.trim(), connectionId);
       setPending(started);
+      if (started.authorizeUrl) {
+        window.open(started.authorizeUrl, '_blank', 'noopener,noreferrer');
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -174,6 +267,18 @@ export function LoginView({
     }
   };
 
+  const visibleTabs: Array<{ id: LoginTab; label: string; icon: typeof Mail }> = [];
+  if (providers.email) visibleTabs.push({ id: 'email', label: '邮箱', icon: Mail });
+  if (providers.phone) visibleTabs.push({ id: 'phone', label: '手机', icon: Smartphone });
+  visibleTabs.push({ id: 'sso', label: '企业 SSO', icon: Building2 });
+
+  const socialOrder: SocialProvider[] =
+    region === 'global'
+      ? (['google', 'apple', 'wechat'] as const).filter((p) => providers.social.includes(p))
+      : (['wechat', 'apple', 'google'] as const).filter((p) => providers.social.includes(p));
+
+  const authBaseUrl = REGION_PUBLIC_ENDPOINTS[region].authApiBaseUrl;
+
   return (
     <div className="nara-login-shell">
       <div className="nara-login-card">
@@ -209,15 +314,60 @@ export function LoginView({
           密钥仅保留在当前浏览器内，通过 WASM 端到端加密直连你账号下运行中的 Cindy 设备。
         </p>
 
+        {/* Social quick sign-in buttons (Google / Apple on Global; WeChat / Apple on CN) */}
+        {socialOrder.length > 0 && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div style={{ display: 'flex', gap: 8 }}>
+              {socialOrder.map((provider) => {
+                const meta = SOCIAL_META[provider];
+                return (
+                  <button
+                    key={provider}
+                    type="button"
+                    className="nara-btn-secondary"
+                    style={{ flex: 1, height: 38, justifyContent: 'center', fontWeight: 500 }}
+                    onClick={() => void handleStartSocial(provider)}
+                    disabled={busy}
+                  >
+                    <span
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        width: 18,
+                        height: 18,
+                        borderRadius: 4,
+                        background: 'var(--nara-subtle)',
+                        fontSize: 12,
+                        fontWeight: 700,
+                      }}
+                    >
+                      {meta.badge}
+                    </span>
+                    <span>{meta.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 10,
+                fontSize: 11.5,
+                color: 'var(--nara-fg-muted)',
+              }}
+            >
+              <span style={{ flex: 1, height: 1, background: 'var(--nara-border)' }} />
+              <span>或使用其他方式</span>
+              <span style={{ flex: 1, height: 1, background: 'var(--nara-border)' }} />
+            </div>
+          </div>
+        )}
+
         {/* Login method tabs */}
         <div style={{ display: 'flex', gap: 6 }}>
-          {(
-            [
-              { id: 'email', label: '邮箱', icon: Mail },
-              { id: 'phone', label: '手机', icon: Smartphone },
-              { id: 'sso', label: '企业 SSO', icon: Building2 },
-            ] as const
-          ).map(({ id, label, icon: Icon }) => (
+          {visibleTabs.map(({ id, label, icon: Icon }) => (
             <button
               key={id}
               type="button"
@@ -342,37 +492,38 @@ export function LoginView({
                 ))}
               </div>
             )}
-
-            {pending?.status === 'polling' && pending.authorizeUrl && (
-              <div
-                style={{
-                  padding: '12px 14px',
-                  borderRadius: 10,
-                  border: '1px solid var(--nara-border)',
-                  background: 'var(--nara-subtle)',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 8,
-                  fontSize: 13,
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 500 }}>
-                  <Loader2 size={14} className="nara-spin" />
-                  <span>等待完成 {pending.orgName} SSO 授权…</span>
-                </div>
-                <a
-                  href={pending.authorizeUrl}
-                  target="_blank"
-                  rel="noreferrer noopener"
-                  className="nara-btn-primary"
-                  style={{ textDecoration: 'none', justifyContent: 'center' }}
-                >
-                  <ExternalLink size={13} />
-                  <span>前往 {pending.orgName} 完成授权</span>
-                </a>
-              </div>
-            )}
           </>
+        )}
+
+        {/* Shared polling card for Social & Enterprise SSO hosted callback */}
+        {pending?.status === 'polling' && pending.authorizeUrl && (
+          <div
+            style={{
+              padding: '12px 14px',
+              borderRadius: 10,
+              border: '1px solid var(--nara-border)',
+              background: 'var(--nara-subtle)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+              fontSize: 13,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 500 }}>
+              <Loader2 size={14} className="nara-spin" />
+              <span>等待完成 {pending.orgName} 授权…</span>
+            </div>
+            <a
+              href={pending.authorizeUrl}
+              target="_blank"
+              rel="noreferrer noopener"
+              className="nara-btn-primary"
+              style={{ textDecoration: 'none', justifyContent: 'center' }}
+            >
+              <ExternalLink size={13} />
+              <span>打开 {pending.orgName} 授权页</span>
+            </a>
+          </div>
         )}
 
         {/* Shared post-auth challenges (select_account / secondary verification) */}
@@ -447,6 +598,23 @@ export function LoginView({
           <span>零知识端到端加密：服务端不保存密钥，也不解密任何会话内容</span>
         </div>
       </div>
+
+      <TurnstileChallengeModal
+        open={captchaAction !== null}
+        authBaseUrl={authBaseUrl}
+        action={captchaAction ?? 'email_request_code'}
+        locale={region === 'cn' ? 'zh-CN' : 'en-US'}
+        onToken={(token) => {
+          const kind = captchaAction === 'phone_request_code' ? 'phone' : 'email';
+          setCaptchaAction(null);
+          void sendCodeWithOptionalCaptcha(kind, token);
+        }}
+        onError={(code) => {
+          setCaptchaAction(null);
+          setError(`人机验证未完成（${code}），可改用上方 Google / Apple / 微信快捷登录`);
+        }}
+        onCancel={() => setCaptchaAction(null)}
+      />
     </div>
   );
 }

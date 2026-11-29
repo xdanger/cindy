@@ -12,6 +12,7 @@ import {
   type AuthRegion,
   type LoginOutcome,
   type ProviderConfig,
+  type SocialProvider,
   type SsoOrgDiscovery,
 } from '@cindy/auth-client';
 import { toBase64Url } from '@cindy/agent-net/portable';
@@ -318,6 +319,58 @@ export class BrowserAuth {
     };
     this.pendingLogins.set(loginId, entry);
     this.applyLoginOutcome(entry, outcome);
+    return { ...entry.view };
+  }
+
+  async startSocialLogin(provider: SocialProvider): Promise<PendingSsoLogin> {
+    for (const old of this.pendingLogins.values()) old.abort.abort();
+    this.pendingLogins.clear();
+
+    const verifier = toBase64Url(randomBytes(32));
+    const challenge = sha256Base64Url(verifier);
+    const pollSecret = toBase64Url(randomBytes(32));
+    const clientState = sha256Base64Url(pollSecret);
+
+    const publicEndpoints = REGION_PUBLIC_ENDPOINTS[this.region];
+    const directClient = new CindyAuthClient({
+      baseUrl: publicEndpoints.authApiBaseUrl,
+      region: this.region,
+      deviceId: this.deviceId,
+      clientType: 'desktop',
+      locale: this.region === 'cn' ? 'zh-CN' : 'en-US',
+      fetch: createBrowserAuthFetch(),
+    });
+    const authorizeUrl = directClient.buildAuthorizeUrl({
+      kind: 'social',
+      providerOrConnectionId: provider,
+      redirectUri: publicEndpoints.authDesktopCallbackUrl,
+      codeChallenge: challenge,
+      state: clientState,
+    });
+
+    const providerLabel: Record<SocialProvider, string> = {
+      google: 'Google',
+      apple: 'Apple',
+      wechat: '微信',
+    };
+
+    const loginId = crypto.randomUUID();
+    const abort = new AbortController();
+    const entry: PendingAuthInternal = {
+      view: {
+        loginId,
+        org: provider,
+        orgName: providerLabel[provider],
+        connectionId: provider,
+        connectionName: providerLabel[provider],
+        authorizeUrl,
+        status: 'polling',
+      },
+      abort,
+    };
+    this.pendingLogins.set(loginId, entry);
+
+    void this.pollAuthorizationLoop(entry, pollSecret, verifier);
     return { ...entry.view };
   }
 

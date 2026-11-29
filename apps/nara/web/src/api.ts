@@ -1,4 +1,4 @@
-import type { AuthRegion } from '@cindy/auth-client';
+import type { AuthRegion, ProviderConfig, SocialProvider } from '@cindy/auth-client';
 import { browserRuntime, type NaraRuntimeEvent } from './net/browserRuntime';
 import type {
   AppStateResponse,
@@ -17,8 +17,13 @@ export const api = {
 
   setRegion: (region: AuthRegion): Promise<AppStateResponse> => browserRuntime.setRegion(region),
 
-  requestCode: (kind: 'email' | 'phone', identifier: string): Promise<void> =>
-    browserRuntime.requestCode(kind, identifier),
+  getProviders: (): Promise<ProviderConfig> => browserRuntime.getProviders(),
+
+  startSocial: (provider: SocialProvider): Promise<PendingSsoLogin> =>
+    browserRuntime.startSocial(provider),
+
+  requestCode: (kind: 'email' | 'phone', identifier: string, captchaToken?: string): Promise<void> =>
+    browserRuntime.requestCode(kind, identifier, captchaToken),
 
   verifyCode: (kind: 'email' | 'phone', identifier: string, code: string): Promise<PendingSsoLogin> =>
     browserRuntime.verifyCode(kind, identifier, code),
