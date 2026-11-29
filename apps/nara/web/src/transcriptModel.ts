@@ -612,6 +612,7 @@ function flattenMessage(msg: RawMessage, idx: number): FlatEvent[] {
 
   if (Array.isArray(parsed)) {
     const events: FlatEvent[] = [];
+    const unrecognizedItems: Array<{ key: string; item: unknown }> = [];
     parsed.forEach((item, bIdx) => {
       const bKey = `${key}-${bIdx}`;
       if (typeof item === 'string') {
@@ -619,7 +620,10 @@ function flattenMessage(msg: RawMessage, idx: number): FlatEvent[] {
         return;
       }
       const obj = asRecord(item);
-      if (!obj) return;
+      if (!obj) {
+        unrecognizedItems.push({ key: bKey, item });
+        return;
+      }
       if (obj.type === 'text' && typeof obj.text === 'string') {
         if (obj.text.trim()) events.push({ kind: 'assistant', key: bKey, text: obj.text });
       } else if (obj.type === 'thinking') {
@@ -638,8 +642,23 @@ function flattenMessage(msg: RawMessage, idx: number): FlatEvent[] {
         const toolUseId = readString(obj.tool_use_id) ?? readString(obj.toolUseId) ?? undefined;
         const { text, isError } = extractToolOutputText(obj);
         events.push({ kind: 'tool_result', key: bKey, toolUseId, outputText: text, isError });
+      } else {
+        unrecognizedItems.push({ key: bKey, item: obj });
       }
     });
+    if (events.length === 0 && parsed.length > 0) {
+      const fallback = formatJsonOrText(parsed);
+      if (fallback) {
+        return [{ kind: 'assistant', key, text: `\`\`\`json\n${fallback}\n\`\`\`` }];
+      }
+    } else if (unrecognizedItems.length > 0) {
+      for (const entry of unrecognizedItems) {
+        const fallback = formatJsonOrText(entry.item);
+        if (fallback) {
+          events.push({ kind: 'assistant', key: entry.key, text: `\`\`\`json\n${fallback}\n\`\`\`` });
+        }
+      }
+    }
     return events;
   }
 

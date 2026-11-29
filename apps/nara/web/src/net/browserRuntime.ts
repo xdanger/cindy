@@ -345,7 +345,13 @@ export class BrowserNaraRuntime {
           .catch(() => undefined);
       }
     }
-    await this.controller.subscribe(parsed.executorId, ['sessions', `session:${parsed.sessionId}` as Topic]);
+    // Force re-subscribe for explicit thread opens so the host replays any active
+    // in-flight `SESSION_SYNC_CHANNEL` streaming snapshot.
+    await this.controller.subscribe(
+      parsed.executorId,
+      ['sessions', `session:${parsed.sessionId}` as Topic],
+      { force: true },
+    );
   }
 
   async sendMessage(threadId: string, text: string, mode: 'send' | 'steer' | 'enqueue' = 'send'): Promise<void> {

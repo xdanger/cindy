@@ -260,6 +260,8 @@ export function App() {
   activeThreadIdRef.current = activeThreadId;
   const threadsRef = useRef<UnifiedThread[]>(threads);
   threadsRef.current = threads;
+  const buddiesRef = useRef<BuddyProfile[]>(buddies);
+  buddiesRef.current = buddies;
   const authRef = useRef<AuthState | null>(auth);
   authRef.current = auth;
   const liveStreamRevisionRef = useRef<number>(0);
@@ -573,28 +575,52 @@ export function App() {
       },
     ) => {
       const prevId = activeThreadIdRef.current;
+      const sameThread = prevId === thread.id;
       activeThreadIdRef.current = thread.id;
-      liveStreamRevisionRef.current += 1;
+      if (!sameThread) {
+        liveStreamRevisionRef.current += 1;
+      }
       const openRev = liveStreamRevisionRef.current;
       const openSeq = ++messageLoadSeqRef.current;
       setDeepLinkUnavailableId(null);
       setActiveThreadId(thread.id);
       setOpenTabIds((prev) => (prev.includes(thread.id) ? prev : [...prev, thread.id]));
-      setMessages([]);
-      setPendingInteractions([]);
-      setStreaming(EMPTY_STREAMING);
-      setInTurn(thread.running);
+      if (!sameThread) {
+        setMessages([]);
+        setPendingInteractions([]);
+        setStreaming(EMPTY_STREAMING);
+        setInTurn(thread.running);
+      }
 
       if (opts?.syncUrl !== false) {
         const curRoute = routeRef.current;
-        const resolvedNav =
-          targetNav ??
-          (curRoute.kind === 'buddy' || thread.isBuddyThread ? 'buddy' : 'threads');
+        const resolvedNav = targetNav ?? (thread.isBuddyThread ? 'buddy' : 'threads');
         if (resolvedNav === 'buddy') {
+          const ownerBuddy =
+            buddiesRef.current.find(
+              (b) =>
+                b.canonicalThreadId === thread.id ||
+                b.memberThreadIds?.includes(thread.id) ||
+                (b.executorId === thread.executorId && b.sessionIds.includes(thread.sessionId)) ||
+                (thread.companionId != null &&
+                  ((b.executorId === thread.executorId && b.botId === thread.companionId) ||
+                    b.memberKeys?.some(
+                      (m) => m.executorId === thread.executorId && m.botId === thread.companionId,
+                    ))),
+            ) ?? null;
           const targetBuddyId =
             opts?.buddyId ??
+            ownerBuddy?.id ??
             (curRoute.kind === 'buddy' ? curRoute.buddyId : activeBuddyId) ??
             'buddy:cindy';
+          if (ownerBuddy && activeBuddyId !== ownerBuddy.id) {
+            setActiveBuddyId(ownerBuddy.id);
+            try {
+              localStorage.setItem(LAST_BUDDY_STORAGE_KEY, ownerBuddy.id);
+            } catch {
+              // Ignore storage errors
+            }
+          }
           navigate(
             { kind: 'buddy', buddyId: targetBuddyId, threadId: thread.id },
             opts?.replaceHistory ?? false,
@@ -635,7 +661,7 @@ export function App() {
       if (activeThreadIdRef.current !== thread.id || messageLoadSeqRef.current !== openSeq) {
         return;
       }
-      await loadMessagesForThread(thread.id, 'open', { silent: false });
+      await loadMessagesForThread(thread.id, 'open', { silent: sameThread });
     },
     [activeBuddyId, loadMessagesForThread, navigate],
   );

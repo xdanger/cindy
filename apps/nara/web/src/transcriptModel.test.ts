@@ -136,4 +136,24 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
       expect(act.steps[1]?.running).toBe(true);
     }
   });
+
+  it('preserves unrecognized JSON array replies as fenced JSON instead of dropping them', () => {
+    const items = buildTranscriptItems(
+      [
+        {
+          id: 'arr-json',
+          role: 'assistant',
+          content: '[{"result":42},{"result":43}]',
+        },
+      ],
+      null,
+      false,
+    );
+    expect(items).toHaveLength(1);
+    expect(items[0]?.kind).toBe('assistant');
+    if (items[0]?.kind === 'assistant') {
+      expect(items[0].text).toContain('"result": 42');
+      expect(items[0].text).toContain('"result": 43');
+    }
+  });
 });

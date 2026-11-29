@@ -801,11 +801,12 @@ export class BrowserNaraController {
     return result.result as T;
   }
 
-  async subscribe(deviceId: string, topics: Topic[]): Promise<void> {
+  async subscribe(deviceId: string, topics: Topic[], opts?: { force?: boolean }): Promise<void> {
     if (topics.length === 0) return;
     const client = this.requireClient();
     const existing = this.linkedDevices.get(deviceId);
     if (
+      !opts?.force &&
       existing &&
       !client.needsLinkRecovery(deviceId) &&
       topics.every((topic) => existing.topics.has(topic))
