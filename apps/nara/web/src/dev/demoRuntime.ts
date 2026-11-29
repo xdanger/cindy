@@ -1,0 +1,1169 @@
+/**
+ * Dev-only fixture runtime for local Web UI polishing (`?demo=1`, `?demo=empty`,
+ * `?demo=offline`, `?demo=login`).
+ *
+ * Strictly gated behind `import.meta.env.DEV` in `api.ts` so Vite tree-shakes
+ * this module completely out of production bundles.
+ */
+import type { AuthRegion, ProviderConfig, SocialProvider } from '@cindy/auth-client';
+import { SESSION_SYNC_CHANNEL } from '@cindy/device-link';
+import type { NaraRuntimeEvent } from '../net/browserRuntime';
+import type {
+  AppStateResponse,
+  AuthState,
+  ControllerStatus,
+  LogEntry,
+  PendingInteractionEntry,
+  PendingSsoLogin,
+  RawMessage,
+  RunnerDevice,
+  RunnerMetaResponse,
+  SsoDiscovery,
+  ThreadMessagesResponse,
+  ThreadsResponse,
+  UnifiedThread,
+} from '../types';
+
+export type DemoScenario = 'default' | 'empty' | 'offline' | 'login';
+
+export function parseDemoScenario(search: string): DemoScenario | null {
+  const params = new URLSearchParams(search);
+  const raw = params.get('demo')?.trim().toLowerCase();
+  if (!raw || raw === '0' || raw === 'false' || raw === 'off') return null;
+  if (raw === 'empty') return 'empty';
+  if (raw === 'offline') return 'offline';
+  if (raw === 'login') return 'login';
+  return 'default';
+}
+
+interface DemoThreadRecord {
+  thread: UnifiedThread;
+  messages: RawMessage[];
+  pendingInteractions: PendingInteractionEntry[];
+  inTurn: boolean;
+  liveStream?: {
+    thinking: string;
+    tool: { name: string; input: Record<string, unknown> };
+    chunks: string[];
+  };
+}
+
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
+
+function buildDemoSeed(scenario: DemoScenario, now: number): {
+  runners: RunnerDevice[];
+  records: Map<string, DemoThreadRecord>;
+  logs: LogEntry[];
+} {
+  const allOffline = scenario === 'offline';
+
+  const runners: RunnerDevice[] = [
+    {
+      deviceId: 'runner-studio',
+      name: 'MacBook Pro · Studio',
+      online: !allOffline,
+      remoteControlEnabled: true,
+      busy: !allOffline && scenario === 'default',
+      platform: 'darwin',
+      appVersion: '0.19.4',
+      lastSeenAt: allOffline ? now - 45 * 60 * 1000 : now - 2_000,
+      transport: 'agent-net',
+      path: allOffline ? null : 'p2p-direct',
+      rttMs: allOffline ? null : 11,
+      linked: !allOffline,
+      isSelf: false,
+    },
+    {
+      deviceId: 'runner-linux',
+      name: 'Linux Build Box',
+      online: !allOffline && scenario !== 'empty',
+      remoteControlEnabled: true,
+      busy: false,
+      platform: 'linux',
+      appVersion: '0.19.4',
+      lastSeenAt: allOffline ? now - 2 * HOUR : now - 5_000,
+      transport: 'agent-net',
+      path: allOffline ? null : 'relay',
+      rttMs: allOffline ? null : 46,
+      linked: !allOffline && scenario !== 'empty',
+      isSelf: false,
+    },
+    {
+      deviceId: 'runner-mini',
+      name: 'Mac Mini · Home',
+      online: false,
+      remoteControlEnabled: true,
+      busy: false,
+      platform: 'darwin',
+      appVersion: '0.18.9',
+      lastSeenAt: now - 16 * HOUR,
+      transport: 'device-link',
+      path: null,
+      rttMs: null,
+      linked: false,
+      isSelf: false,
+    },
+  ];
+
+  const logs: LogEntry[] = [
+    { at: now - 60_000, level: 'info', message: `[demo:${scenario}] Dev fixture runtime initialized (no network calls).` },
+    allOffline
+      ? { at: now - 12_000, level: 'warn', message: 'Agent-Net relay disconnected — retrying with exponential backoff (attempt 3).' }
+      : { at: now - 18_000, level: 'info', message: 'Noise E2EE session established with MacBook Pro · Studio (p2p-direct, 11ms).' },
+    { at: now - 4_000, level: 'info', message: 'Synced unified thread index across online runners.' },
+  ];
+
+  const records = new Map<string, DemoThreadRecord>();
+  if (scenario === 'empty' || scenario === 'login') {
+    return { runners, records, logs };
+  }
+
+  const addRecord = (rec: DemoThreadRecord) => {
+    records.set(rec.thread.id, rec);
+  };
+
+  // 1. Pinned + Running (live streaming preview)
+  addRecord({
+    thread: {
+      id: 'runner-studio::sess-stream',
+      sessionId: 'sess-stream',
+      executorId: 'runner-studio',
+      executorName: 'MacBook Pro · Studio',
+      executorOnline: !allOffline,
+      title: 'Refine Nara sidebar spacing and dark-mode contrast',
+      preview: 'Auditing CSS custom properties across ThreadSidebar and ThreadView…',
+      workingDir: '/workspace/cindy/.worktrees/nara-ui-polish',
+      projectDir: '/workspace/cindy',
+      projectName: 'cindy',
+      agentKind: 'claude-code',
+      model: 'claude-sonnet-4-5',
+      status: 'active',
+      pinned: true,
+      running: !allOffline,
+      needsYou: false,
+      waitingOn: 'none',
+      pendingInteractionCount: 0,
+      createdAt: now - 35 * 60 * 1000,
+      updatedAt: now - 8_000,
+    },
+    inTurn: !allOffline,
+    pendingInteractions: [],
+    messages: [
+      {
+        id: 'm-stream-1',
+        role: 'user',
+        content: '帮我检查一下侧边栏在 Light 和 Dark 模式下的文字对比度、选中态圆角以及分栏符 hover 动效，顺便给出调整方案。',
+        createdAt: now - 30 * 60 * 1000,
+      },
+      {
+        id: 'm-stream-2',
+        role: 'assistant',
+        content: [
+          {
+            type: 'thinking',
+            thinking: 'Need to inspect `styles.css` tokens for both `:root` and `[data-theme="dark"]`, focusing on `--nara-fg-muted`, active item pill background, and divider hover transitions.',
+          },
+          {
+            type: 'tool_use',
+            name: 'read_file',
+            input: { path: 'apps/nara/web/src/styles.css', startLine: 1, endLine: 140 },
+          },
+          {
+            type: 'tool_result',
+            content: 'Read 140 lines from apps/nara/web/src/styles.css (light + dark CSS custom properties).',
+          },
+          {
+            type: 'text',
+            text: '我先扫描了 `styles.css` 中的色彩 token 和侧边栏样式，发现 3 个可以明显提升观感的细节：\n\n1. Dark 模式下 `--nara-fg-muted` 偏暗，小字号时间戳在低亮度屏幕下接近 WCAG AA 临界值。\n2. 分组折叠后，右侧计数徽章与折叠图标之间的间距可以收紧 2px，视觉更利落。\n3. 顶部 Tab 栏在打开 5+ 个会话时，非激活标签的关闭按钮建议改为 hover 显现。',
+          },
+        ],
+        createdAt: now - 28 * 60 * 1000,
+      },
+      {
+        id: 'm-stream-3',
+        role: 'user',
+        content: '可以，继续检查消息气泡、工具折叠卡和输入框的对齐细节。',
+        createdAt: now - 2 * 60 * 1000,
+      },
+    ],
+    liveStream: allOffline
+      ? undefined
+      : {
+          thinking: 'Comparing `.nara-composer` inner padding and `.nara-disclosure-trigger` vertical rhythm with Amp reference captures…',
+          tool: {
+            name: 'rg',
+            input: { pattern: 'nara-composer|nara-disclosure', path: 'apps/nara/web/src/styles.css' },
+          },
+          chunks: [
+            '正在逐项核对 `ThreadView` 的布局节奏：\n\n',
+            '- **消息区最大宽度**：当前为 `780px`，代码围栏在宽屏下阅读舒适，建议保留。\n',
+            '- **工具折叠行**：默认高度略紧凑，加 `1px` 上下内边距后与正文基线更协调。\n',
+            '- **底部输入框**：焦点环改用 `box-shadow` 柔和过渡，避免硬边框跳动。',
+          ],
+        },
+  });
+
+  // 2. Pinned + Needs You (Permission + Plan Review cards)
+  addRecord({
+    thread: {
+      id: 'runner-studio::sess-approval',
+      sessionId: 'sess-approval',
+      executorId: 'runner-studio',
+      executorName: 'MacBook Pro · Studio',
+      executorOnline: !allOffline,
+      title: 'Migrate Cloudflare Worker proxy headers & cache policy',
+      preview: 'Waiting for your approval to run wrangler deploy --dry-run',
+      workingDir: '/workspace/cindy',
+      projectDir: '/workspace/cindy',
+      projectName: 'cindy',
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      status: 'active',
+      pinned: true,
+      running: false,
+      needsYou: true,
+      waitingOn: 'user',
+      pendingInteractionCount: 2,
+      createdAt: now - 2 * HOUR,
+      updatedAt: now - 5 * 60 * 1000,
+    },
+    inTurn: false,
+    messages: [
+      {
+        id: 'm-app-1',
+        role: 'user',
+        content: '检查一下 Cloudflare Worker 代理层的 Cache-Control 头，并给出改动计划。',
+        createdAt: now - 20 * 60 * 1000,
+      },
+      {
+        id: 'm-app-2',
+        role: 'assistant',
+        content: '已经整理好代理层调整方案，并准备执行 `wrangler deploy --dry-run` 验证产物。请先确认下方计划和命令授权。',
+        createdAt: now - 6 * 60 * 1000,
+      },
+    ],
+    pendingInteractions: [
+      {
+        request: {
+          requestId: 'req-perm-1',
+          kind: 'permission',
+          displayName: 'Run Shell Command',
+          toolName: 'bash',
+          description: 'Execute dry-run bundle check before touching worker config.',
+          input: {
+            command: 'pnpm --filter @cindy/nara cf:dry-run',
+            cwd: '/workspace/cindy/apps/nara',
+          },
+        },
+      },
+      {
+        request: {
+          requestId: 'req-plan-1',
+          kind: 'plan_review',
+          plan: '### Worker Cache Policy Plan\n\n1. Enforce `Cache-Control: no-store` on every `/proxy/*` response.\n2. Strip hop-by-hop headers before forwarding to upstream auth/relay origins.\n3. Add regression assertions in `worker/index.test.ts`.',
+        },
+      },
+    ],
+  });
+
+  // 3. Project `cindy` (Linux runner, merged into same `cindy` group) + AskUserQuestion card
+  addRecord({
+    thread: {
+      id: 'runner-linux::sess-question',
+      sessionId: 'sess-question',
+      executorId: 'runner-linux',
+      executorName: 'Linux Build Box',
+      executorOnline: !allOffline,
+      title: 'Design keyboard shortcuts for tab switching & search',
+      preview: 'Should ⌘P open quick thread switcher or command palette?',
+      workingDir: '/workspace/cindy',
+      projectDir: '/workspace/cindy',
+      projectName: 'cindy',
+      agentKind: 'claude-code',
+      model: 'claude-sonnet-4-5',
+      status: 'active',
+      pinned: false,
+      running: false,
+      needsYou: true,
+      waitingOn: 'user',
+      pendingInteractionCount: 1,
+      createdAt: now - 4 * HOUR,
+      updatedAt: now - 14 * 60 * 1000,
+    },
+    inTurn: false,
+    messages: [
+      {
+        id: 'm-q-1',
+        role: 'user',
+        content: '给 Nara 补齐一套顺手的桌面浏览器快捷键，不要和 Chrome 原生快捷键打架。',
+        createdAt: now - 30 * 60 * 1000,
+      },
+      {
+        id: 'm-q-2',
+        role: 'assistant',
+        content:
+          '我已经列了一份常用快捷键对比表：\n\n| 快捷键 | 行为 | 与 Chrome 冲突 |\n| --- | --- | --- |\n| `⌘K` | 新建 Thread | 无（已拦截） |\n| `⌘B` | 折叠 / 展开侧边栏 | 无 |\n| `⌘/` | 聚焦侧边栏搜索 | 无 |\n| `⌥1–9` | 切换已打开标签页 | 无 |\n\n有一个交互取舍想先和你确认一下：',
+        createdAt: now - 15 * 60 * 1000,
+      },
+    ],
+    pendingInteractions: [
+      {
+        request: {
+          requestId: 'req-ask-1',
+          kind: 'ask_user_question',
+          questions: [
+            {
+              id: 'shortcut_style',
+              question: '切换已打开的 Thread Tab 更偏好哪种快捷键方案？',
+              options: [
+                { label: 'Alt + 1..9（推荐，不占浏览器标签切换）', description: 'Avoids colliding with Chrome Cmd+1..9' },
+                { label: 'Cmd + Shift + [ / ]', description: 'Cycles previous/next open thread tab' },
+                { label: '仅靠鼠标与 Cmd+K 搜索', description: 'Keep keyboard surface minimal' },
+              ],
+            },
+          ],
+        },
+      },
+    ],
+  });
+
+  // 4. Project `cindy` — Long title + rich markdown + code + error tool result
+  addRecord({
+    thread: {
+      id: 'runner-studio::sess-long',
+      sessionId: 'sess-long',
+      executorId: 'runner-studio',
+      executorName: 'MacBook Pro · Studio',
+      executorOnline: !allOffline,
+      title: 'Investigate intermittent WebSocket ticket expiration when switching networks on macOS wake from sleep',
+      preview: 'Added jittered reconnect + fresh ticket fetch when close code is 4001',
+      workingDir: '/workspace/cindy/.worktrees/ws-reconnect',
+      projectDir: '/workspace/cindy',
+      projectName: 'cindy',
+      agentKind: 'pi',
+      model: 'claude-sonnet-4-5',
+      status: 'active',
+      pinned: false,
+      running: false,
+      needsYou: false,
+      waitingOn: 'none',
+      pendingInteractionCount: 0,
+      createdAt: now - 8 * HOUR,
+      updatedAt: now - 42 * 60 * 1000,
+    },
+    inTurn: false,
+    pendingInteractions: [],
+    messages: [
+      {
+        id: 'm-long-1',
+        role: 'user',
+        content: '笔记本合盖休眠再唤醒之后，偶尔会出现 WebSocket 一直 4001 重连失败，帮忙排查一下原因。',
+        createdAt: now - 2 * HOUR,
+      },
+      {
+        id: 'm-long-2',
+        role: 'assistant',
+        content: [
+          {
+            type: 'tool_use',
+            name: 'run_command',
+            input: { cmd: 'pnpm --filter @cindy/nara test -- wsTicketSocket' },
+          },
+          {
+            type: 'tool_result',
+            isError: true,
+            content: 'FAIL src/net/wsTicketSocket.test.ts\nAssertionError: expected reconnect to request a fresh ticket after 4001 close',
+          },
+          {
+            type: 'text',
+            text: '定位到了根因：`wsTicketSocket.ts` 在休眠唤醒触发 `close(4001)` 时复用了过期的短期 ticket。\n\n```ts\nif (event.code === 4001 || event.code === 4401) {\n  this.cachedTicket = null;\n}\n```\n\n修复后单测全部通过，休眠唤醒后会在 1 次重连内自动恢复加密通道。',
+          },
+        ],
+        createdAt: now - 45 * 60 * 1000,
+      },
+      {
+        id: 'm-long-3',
+        role: 'error',
+        content: 'Transient diagnostic example: previous relay probe timed out after 3000ms before switching to direct path.',
+        createdAt: now - 43 * 60 * 1000,
+      },
+    ],
+  });
+
+  // 5. Project `runcindy-docs` — Waiting on schedule (tests Waiting On filter)
+  addRecord({
+    thread: {
+      id: 'runner-linux::sess-sched',
+      sessionId: 'sess-sched',
+      executorId: 'runner-linux',
+      executorName: 'Linux Build Box',
+      executorOnline: !allOffline,
+      title: 'Nightly release notes digest for RunCindy changelog',
+      preview: 'Scheduled to summarize merged PRs at 09:00 UTC',
+      workingDir: '/workspace/runcindy-docs',
+      projectDir: '/workspace/runcindy-docs',
+      projectName: 'runcindy-docs',
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      status: 'active',
+      pinned: false,
+      running: false,
+      needsYou: false,
+      waitingOn: 'schedule',
+      pendingInteractionCount: 0,
+      createdAt: now - 10 * HOUR,
+      updatedAt: now - 3 * HOUR,
+    },
+    inTurn: false,
+    pendingInteractions: [],
+    messages: [
+      {
+        id: 'm-sched-1',
+        role: 'user',
+        content: '每天早上 9 点汇总昨天合入 `nara` 分支的 PR 并生成更新日志草稿。',
+        createdAt: now - 3 * HOUR,
+      },
+      {
+        id: 'm-sched-2',
+        role: 'assistant',
+        content: '已配置定时任务，下一次将在明天 09:00 自动拉取 `origin/nara` 提交记录并更新草稿。',
+        createdAt: now - 3 * HOUR + 15_000,
+      },
+    ],
+  });
+
+  // 6. Project `runcindy-docs` — 4 days ago (tests Last 7 Days filter)
+  addRecord({
+    thread: {
+      id: 'runner-studio::sess-docs-old',
+      sessionId: 'sess-docs-old',
+      executorId: 'runner-studio',
+      executorName: 'MacBook Pro · Studio',
+      executorOnline: !allOffline,
+      title: 'Write zero-knowledge E2EE architecture diagram',
+      preview: 'Added Mermaid sequence diagram for browser WASM Noise handshake',
+      workingDir: '/workspace/runcindy-docs',
+      projectDir: '/workspace/runcindy-docs',
+      projectName: 'runcindy-docs',
+      agentKind: 'claude-code',
+      model: 'claude-sonnet-4-5',
+      status: 'active',
+      pinned: false,
+      running: false,
+      needsYou: false,
+      waitingOn: 'none',
+      pendingInteractionCount: 0,
+      createdAt: now - 5 * DAY,
+      updatedAt: now - 4 * DAY,
+    },
+    inTurn: false,
+    pendingInteractions: [],
+    messages: [
+      {
+        id: 'm-docs-1',
+        role: 'user',
+        content: '补一份面向开发者的零知识端到端加密架构说明。',
+        createdAt: now - 4 * DAY,
+      },
+      {
+        id: 'm-docs-2',
+        role: 'assistant',
+        content: '已完成文档初稿，清晰标注了浏览器 `core.wasm` 密钥生成、Cloudflare Worker 无状态转发边界以及设备端解密校验步骤。',
+        createdAt: now - 4 * DAY + 30_000,
+      },
+    ],
+  });
+
+  // 7. Project `design-system` — 18 days ago (tests Last 30 Days filter)
+  addRecord({
+    thread: {
+      id: 'runner-mini::sess-tokens',
+      sessionId: 'sess-tokens',
+      executorId: 'runner-mini',
+      executorName: 'Mac Mini · Home',
+      executorOnline: false,
+      title: 'Audit surface elevation tokens across light and dark palettes',
+      preview: 'Offline runner thread — verifies read-only composer banner',
+      workingDir: '/workspace/design-system',
+      projectDir: '/workspace/design-system',
+      projectName: 'design-system',
+      agentKind: 'claude-code',
+      model: 'claude-sonnet-4-5',
+      status: 'active',
+      pinned: false,
+      running: false,
+      needsYou: false,
+      waitingOn: 'none',
+      pendingInteractionCount: 0,
+      createdAt: now - 19 * DAY,
+      updatedAt: now - 18 * DAY,
+    },
+    inTurn: false,
+    pendingInteractions: [],
+    messages: [
+      {
+        id: 'm-tok-1',
+        role: 'user',
+        content: '核对一下亮暗两套主题的卡片层级和边框透明度，确保离线设备上的历史会话也可以顺畅查阅。',
+        createdAt: now - 18 * DAY,
+      },
+      {
+        id: 'm-tok-2',
+        role: 'assistant',
+        content: '这条会话挂在当前离线的 `Mac Mini · Home` 上，打开它可以直接检查只读状态和离线提示条的样式。',
+        createdAt: now - 18 * DAY + 20_000,
+      },
+    ],
+  });
+
+  // 8. Unassigned (no projectDir) — 45 days ago (tests All Time + Unassigned group)
+  addRecord({
+    thread: {
+      id: 'runner-studio::sess-unassigned',
+      sessionId: 'sess-unassigned',
+      executorId: 'runner-studio',
+      executorName: 'MacBook Pro · Studio',
+      executorOnline: !allOffline,
+      title: 'Quick typography notes for CJK & Latin mixed headings',
+      preview: 'Comparing Inter + PingFang SC fallback metrics',
+      workingDir: null,
+      projectDir: null,
+      projectName: null,
+      agentKind: 'claude-code',
+      model: 'claude-sonnet-4-5',
+      status: 'active',
+      pinned: false,
+      running: false,
+      needsYou: false,
+      waitingOn: 'none',
+      pendingInteractionCount: 0,
+      createdAt: now - 46 * DAY,
+      updatedAt: now - 45 * DAY,
+    },
+    inTurn: false,
+    pendingInteractions: [],
+    messages: [
+      {
+        id: 'm-un-1',
+        role: 'user',
+        content: '对比一下中英文混排标题的行高和字重。',
+        createdAt: now - 45 * DAY,
+      },
+      {
+        id: 'm-un-2',
+        role: 'assistant',
+        content: '中英文混排时建议 `line-height: 1.55`，标题用 `font-weight: 600` 并在中英之间保留标准空格。',
+        createdAt: now - 45 * DAY + 12_000,
+      },
+    ],
+  });
+
+  // 9. Archived thread
+  addRecord({
+    thread: {
+      id: 'runner-studio::sess-archived-1',
+      sessionId: 'sess-archived-1',
+      executorId: 'runner-studio',
+      executorName: 'MacBook Pro · Studio',
+      executorOnline: !allOffline,
+      title: 'Initial prototype: legacy local server bootstrap',
+      preview: 'Superseded by browser WASM E2EE runtime',
+      workingDir: '/workspace/cindy',
+      projectDir: '/workspace/cindy',
+      projectName: 'cindy',
+      agentKind: 'claude-code',
+      model: 'claude-sonnet-4-5',
+      status: 'archived',
+      pinned: false,
+      running: false,
+      needsYou: false,
+      waitingOn: 'none',
+      pendingInteractionCount: 0,
+      createdAt: now - 12 * DAY,
+      updatedAt: now - 10 * DAY,
+    },
+    inTurn: false,
+    pendingInteractions: [],
+    messages: [
+      {
+        id: 'm-arch-1',
+        role: 'user',
+        content: '归档旧版原型讨论记录。',
+        createdAt: now - 10 * DAY,
+      },
+      {
+        id: 'm-arch-2',
+        role: 'assistant',
+        content: '该会话已归档，可用于测试 Archived 列表视图和恢复归档按钮。',
+        createdAt: now - 10 * DAY + 10_000,
+      },
+    ],
+  });
+
+  return { runners, records, logs };
+}
+
+export class DemoNaraRuntime {
+  private readonly scenario: DemoScenario;
+  private region: AuthRegion = 'cn';
+  private authenticated: boolean;
+  private readonly runners: RunnerDevice[];
+  private readonly records: Map<string, DemoThreadRecord>;
+  private readonly logs: LogEntry[];
+  private readonly listeners = new Set<(event: NaraRuntimeEvent) => void>();
+  private readonly activeTimers = new Map<string, number[]>();
+  private nextSeq = 1;
+
+  constructor(scenario: DemoScenario) {
+    this.scenario = scenario;
+    this.authenticated = scenario !== 'login';
+    const seed = buildDemoSeed(scenario, Date.now());
+    this.runners = seed.runners;
+    this.records = seed.records;
+    this.logs = seed.logs;
+  }
+
+  private emit(event: NaraRuntimeEvent): void {
+    for (const listener of this.listeners) {
+      try {
+        listener(event);
+      } catch {
+        // Ignore listener errors in dev fixture runtime.
+      }
+    }
+  }
+
+  private clearThreadTimers(threadId: string): void {
+    const timers = this.activeTimers.get(threadId);
+    if (!timers) return;
+    for (const id of timers) clearTimeout(id);
+    this.activeTimers.delete(threadId);
+  }
+
+  private buildAuthState(): AuthState {
+    return {
+      authenticated: this.authenticated,
+      region: this.region,
+      deviceId: 'demo-web-device-01',
+      deviceName: `Cindy Web (Demo · ${this.scenario})`,
+      user: this.authenticated
+        ? {
+            id: 'demo-user-01',
+            displayName: 'Alex Chen',
+            email: 'alex@example.com',
+            kind: 'personal',
+            orgId: null,
+            orgName: `Demo Mode (${this.scenario})`,
+            role: 'owner',
+          }
+        : null,
+      error: null,
+    };
+  }
+
+  private buildControllerStatus(): ControllerStatus {
+    const offline = this.scenario === 'offline' || !this.authenticated;
+    return {
+      status: !this.authenticated ? 'offline' : offline ? 'reconnecting' : 'online',
+      primaryEncrypted: !offline,
+      agentNetActive: !offline,
+      issue:
+        this.scenario === 'offline' && this.authenticated
+          ? {
+              kind: 'relay_unreachable',
+              detail: 'Simulated offline state (?demo=offline): waiting for relay reconnect.',
+            }
+          : null,
+      linkedDeviceIds: this.runners.filter((r) => r.linked).map((r) => r.deviceId),
+      recentLogs: [...this.logs],
+    };
+  }
+
+  async bootstrap(): Promise<AppStateResponse> {
+    return {
+      auth: this.buildAuthState(),
+      controller: this.buildControllerStatus(),
+      credentialStorageMode: 'memory',
+      endpoints: {
+        region: this.region,
+        authApiBaseUrl: this.region === 'cn' ? 'https://auth.cindy.com.cn' : 'https://auth.cindy.app',
+        agentNetApiBaseUrl: this.region === 'cn' ? 'https://agent-net.cindy.com.cn' : 'https://agent-net.cindy.app',
+        deviceLinkApiBaseUrl: this.region === 'cn' ? 'https://device-link.cindy.com.cn' : 'https://device-link.cindy.app',
+      },
+    };
+  }
+
+  async setRegion(region: AuthRegion): Promise<AppStateResponse> {
+    this.region = region;
+    return this.bootstrap();
+  }
+
+  async getProviders(): Promise<ProviderConfig> {
+    return {
+      region: this.region,
+      emailCode: true,
+      phoneCode: this.region === 'cn',
+      sso: true,
+      socialProviders: this.region === 'cn' ? ['wechat', 'apple'] : ['google', 'apple'],
+      captcha: { required: false, provider: null, siteKey: null },
+    } as unknown as ProviderConfig;
+  }
+
+  async startSocial(_provider: SocialProvider): Promise<PendingSsoLogin> {
+    this.authenticated = true;
+    this.emit({ type: 'auth', data: this.buildAuthState() });
+    return {
+      loginId: 'demo-login',
+      org: 'demo',
+      orgName: 'Demo',
+      connectionId: 'demo',
+      connectionName: 'Demo',
+      authorizeUrl: '',
+      status: 'ok',
+    };
+  }
+
+  async requestCode(): Promise<void> {
+    // No-op in demo mode.
+  }
+
+  async verifyCode(): Promise<PendingSsoLogin> {
+    return this.startSocial('google');
+  }
+
+  async discoverSso(org: string): Promise<SsoDiscovery> {
+    return {
+      orgName: org || 'Demo Org',
+      connections: [{ connectionId: 'demo-oidc', connectionName: 'Demo OIDC', protocol: 'oidc' }],
+    };
+  }
+
+  async startSso(org: string): Promise<PendingSsoLogin> {
+    return {
+      ...(await this.startSocial('google')),
+      org,
+      orgName: org || 'Demo Org',
+    };
+  }
+
+  async getSsoStatus(loginId: string): Promise<PendingSsoLogin> {
+    return {
+      loginId,
+      org: 'demo',
+      orgName: 'Demo',
+      connectionId: 'demo',
+      connectionName: 'Demo',
+      authorizeUrl: '',
+      status: 'ok',
+    };
+  }
+
+  async selectAccount(loginId: string): Promise<PendingSsoLogin> {
+    return this.getSsoStatus(loginId);
+  }
+
+  async requestSsoCode(): Promise<void> {
+    // No-op in demo mode.
+  }
+
+  async verifySsoCode(loginId: string): Promise<PendingSsoLogin> {
+    return this.getSsoStatus(loginId);
+  }
+
+  async logout(): Promise<void> {
+    this.authenticated = false;
+    this.emit({ type: 'auth', data: this.buildAuthState() });
+  }
+
+  async listThreads(
+    status: 'active' | 'archived' = 'active',
+    limit = 80,
+    executorId?: string | null,
+  ): Promise<ThreadsResponse> {
+    const all = Array.from(this.records.values())
+      .map((r) => ({ ...r.thread }))
+      .filter((t) => t.status === status)
+      .filter((t) => !executorId || t.executorId === executorId)
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .slice(0, limit);
+
+    return {
+      threads: all,
+      counts: {
+        total: all.length,
+        running: all.filter((t) => t.running).length,
+        needsYou: all.filter((t) => t.needsYou).length,
+      },
+      runners: this.runners.map((r) => ({ ...r })),
+      errors:
+        this.scenario === 'offline'
+          ? [{ executorId: 'runner-studio', executorName: 'MacBook Pro · Studio', error: 'Runner offline' }]
+          : [],
+    };
+  }
+
+  async createThread(payload: {
+    executorId: string;
+    workingDir?: string;
+    agentKind?: string;
+    model?: string;
+    prompt?: string;
+  }): Promise<{ threadId: string | null; executorId: string; sessionId: string }> {
+    const runner = this.runners.find((r) => r.deviceId === payload.executorId) ?? this.runners[0];
+    const sessionId = `sess-demo-${this.nextSeq++}`;
+    const threadId = `${runner.deviceId}::${sessionId}`;
+    const now = Date.now();
+    const workingDir = payload.workingDir?.trim() || '/workspace/cindy';
+    const projectName = workingDir.split(/[\\/]/).filter(Boolean).pop() ?? 'cindy';
+    const prompt = payload.prompt?.trim() || 'New demo thread';
+
+    const rec: DemoThreadRecord = {
+      thread: {
+        id: threadId,
+        sessionId,
+        executorId: runner.deviceId,
+        executorName: runner.name,
+        executorOnline: runner.online,
+        title: prompt.slice(0, 64),
+        preview: prompt.slice(0, 140),
+        workingDir,
+        projectDir: workingDir,
+        projectName,
+        agentKind: payload.agentKind || 'claude-code',
+        model: payload.model || 'claude-sonnet-4-5',
+        status: 'active',
+        pinned: false,
+        running: false,
+        needsYou: false,
+        waitingOn: 'none',
+        pendingInteractionCount: 0,
+        createdAt: now,
+        updatedAt: now,
+      },
+      messages: [
+        {
+          id: `msg-user-${this.nextSeq++}`,
+          role: 'user',
+          content: prompt,
+          createdAt: now,
+        },
+        {
+          id: `msg-asst-${this.nextSeq++}`,
+          role: 'assistant',
+          content: `已在 **Demo 模式** 下创建会话 \`${sessionId}\`（目录：\`${workingDir}\`，引擎：\`${payload.agentKind || 'claude-code'}\`）。你可以继续发送消息体验流式输出效果。`,
+          createdAt: now + 500,
+        },
+      ],
+      pendingInteractions: [],
+      inTurn: false,
+    };
+
+    this.records.set(threadId, rec);
+    return { threadId, executorId: runner.deviceId, sessionId };
+  }
+
+  async getThreadMessages(threadId: string, _limit = 80): Promise<ThreadMessagesResponse> {
+    const rec = this.records.get(threadId);
+    if (!rec) {
+      throw new Error(`Demo thread not found: ${threadId}`);
+    }
+    return {
+      threadId: rec.thread.id,
+      executorId: rec.thread.executorId,
+      sessionId: rec.thread.sessionId,
+      session: {
+        id: rec.thread.sessionId,
+        title: rec.thread.title,
+        workingDir: rec.thread.workingDir,
+      },
+      messages: [...rec.messages],
+      pendingInteractions: [...rec.pendingInteractions],
+      inTurn: rec.inTurn,
+    };
+  }
+
+  async subscribeThread(threadId: string, previousThreadId?: string | null): Promise<void> {
+    if (previousThreadId && previousThreadId !== threadId) {
+      this.clearThreadTimers(previousThreadId);
+    }
+    const rec = this.records.get(threadId);
+    if (!rec?.liveStream || !rec.inTurn) return;
+
+    this.clearThreadTimers(threadId);
+    const { executorId, sessionId } = rec.thread;
+    const persistId = `demo-live-${Date.now()}`;
+    const timers: number[] = [];
+
+    timers.push(
+      window.setTimeout(() => {
+        this.emit({
+          type: 'remote-push',
+          data: {
+            deviceId: executorId,
+            channel: 'maker:event',
+            payload: {
+              sessionId,
+              persistId,
+              event: { type: 'thinking', data: { text: rec.liveStream!.thinking, isFullText: true } },
+            },
+          },
+        });
+      }, 150),
+    );
+
+    timers.push(
+      window.setTimeout(() => {
+        this.emit({
+          type: 'remote-push',
+          data: {
+            deviceId: executorId,
+            channel: 'maker:event',
+            payload: {
+              sessionId,
+              persistId,
+              event: {
+                type: 'tool_use',
+                data: { name: rec.liveStream!.tool.name, input: rec.liveStream!.tool.input },
+              },
+            },
+          },
+        });
+      }, 320),
+    );
+
+    rec.liveStream.chunks.forEach((chunk, idx) => {
+      timers.push(
+        window.setTimeout(() => {
+          this.emit({
+            type: 'remote-push',
+            data: {
+              deviceId: executorId,
+              channel: 'maker:event',
+              payload: {
+                sessionId,
+                persistId,
+                event: { type: 'text', data: { text: chunk } },
+              },
+            },
+          });
+        }, 500 + idx * 240),
+      );
+    });
+
+    this.activeTimers.set(threadId, timers);
+  }
+
+  async sendMessage(
+    threadId: string,
+    text: string,
+    mode: 'send' | 'steer' | 'enqueue' = 'send',
+  ): Promise<void> {
+    const rec = this.records.get(threadId);
+    if (!rec) return;
+    const now = Date.now();
+    const userMsg: RawMessage = {
+      id: `msg-user-${this.nextSeq++}`,
+      role: 'user',
+      content: text,
+      createdAt: now,
+    };
+    rec.messages.push(userMsg);
+    rec.thread.preview = text.slice(0, 140);
+    rec.thread.updatedAt = now;
+    rec.thread.running = true;
+    rec.inTurn = true;
+
+    const { executorId, sessionId } = rec.thread;
+    this.emit({
+      type: 'remote-push',
+      data: {
+        deviceId: executorId,
+        channel: 'local-db:messages:created',
+        payload: { sessionId, message: userMsg },
+      },
+    });
+    this.emit({
+      type: 'remote-push',
+      data: {
+        deviceId: executorId,
+        channel: 'local-db:sessions:activity',
+        payload: { sessionId, phase: 'running' },
+      },
+    });
+
+    this.clearThreadTimers(threadId);
+    const persistId = `demo-reply-${this.nextSeq++}`;
+    const replyChunks = [
+      `已收到你的消息（mode: \`${mode}\`）：\n\n> ${text}\n\n`,
+      '这是 **Demo 预览模式** 下的模拟流式回复，用来快速验证消息排版、滚动跟随与停止按钮状态。',
+    ];
+    const timers: number[] = [];
+
+    timers.push(
+      window.setTimeout(() => {
+        this.emit({
+          type: 'remote-push',
+          data: {
+            deviceId: executorId,
+            channel: 'maker:event',
+            payload: {
+              sessionId,
+              persistId,
+              event: { type: 'thinking', data: { text: 'Drafting a simulated streaming reply for UI verification…', isFullText: true } },
+            },
+          },
+        });
+      }, 120),
+    );
+
+    replyChunks.forEach((chunk, idx) => {
+      timers.push(
+        window.setTimeout(() => {
+          this.emit({
+            type: 'remote-push',
+            data: {
+              deviceId: executorId,
+              channel: 'maker:event',
+              payload: {
+                sessionId,
+                persistId,
+                event: { type: 'text', data: { text: chunk } },
+              },
+            },
+          });
+        }, 300 + idx * 280),
+      );
+    });
+
+    timers.push(
+      window.setTimeout(() => {
+        const finalMsg: RawMessage = {
+          id: persistId,
+          clientId: persistId,
+          role: 'assistant',
+          content: replyChunks.join(''),
+          createdAt: Date.now(),
+        };
+        rec.messages.push(finalMsg);
+        rec.thread.running = false;
+        rec.thread.updatedAt = Date.now();
+        rec.inTurn = false;
+        this.emit({
+          type: 'remote-push',
+          data: {
+            deviceId: executorId,
+            channel: 'local-db:messages:created',
+            payload: { sessionId, message: finalMsg },
+          },
+        });
+        this.emit({
+          type: 'remote-push',
+          data: {
+            deviceId: executorId,
+            channel: 'local-db:sessions:activity',
+            payload: { sessionId, phase: 'completed' },
+          },
+        });
+        this.emit({
+          type: 'remote-push',
+          data: {
+            deviceId: executorId,
+            channel: 'maker:event',
+            payload: { sessionId, persistId, event: { type: 'done', data: {} } },
+          },
+        });
+      }, 1050),
+    );
+
+    this.activeTimers.set(threadId, timers);
+  }
+
+  async abortThread(threadId: string): Promise<void> {
+    const rec = this.records.get(threadId);
+    if (!rec) return;
+    this.clearThreadTimers(threadId);
+    rec.thread.running = false;
+    rec.inTurn = false;
+    const { executorId, sessionId } = rec.thread;
+    this.emit({
+      type: 'remote-push',
+      data: {
+        deviceId: executorId,
+        channel: 'local-db:sessions:activity',
+        payload: { sessionId, phase: 'completed' },
+      },
+    });
+    this.emit({
+      type: 'remote-push',
+      data: {
+        deviceId: executorId,
+        channel: SESSION_SYNC_CHANNEL,
+        payload: { sessionId, resyncRequired: true },
+      },
+    });
+  }
+
+  async archiveThread(threadId: string, status: 'active' | 'archived' = 'archived'): Promise<void> {
+    const rec = this.records.get(threadId);
+    if (!rec) return;
+    rec.thread.status = status;
+    rec.thread.updatedAt = Date.now();
+  }
+
+  async listRunners(): Promise<{ runners: RunnerDevice[] }> {
+    return { runners: this.runners.map((r) => ({ ...r })) };
+  }
+
+  async getRunnerMeta(deviceId: string): Promise<RunnerMetaResponse> {
+    return {
+      workdirs:
+        deviceId === 'runner-linux'
+          ? ['/workspace/cindy', '/workspace/runcindy-docs']
+          : ['/workspace/cindy', '/workspace/design-system', '/workspace/runcindy-docs'],
+      agents: [
+        { id: 'claude-code', name: 'Claude Code' },
+        { id: 'codex', name: 'Codex' },
+        { id: 'pi', name: 'Pi' },
+      ],
+      providers: [],
+    };
+  }
+
+  async resolveInteraction(executorId: string, requestId: string, _decision: unknown): Promise<void> {
+    for (const rec of this.records.values()) {
+      if (rec.thread.executorId !== executorId) continue;
+      const before = rec.pendingInteractions.length;
+      rec.pendingInteractions = rec.pendingInteractions.filter(
+        (entry) => (entry.request?.requestId ?? entry.requestId) !== requestId,
+      );
+      if (rec.pendingInteractions.length !== before) {
+        rec.thread.pendingInteractionCount = rec.pendingInteractions.length;
+        rec.thread.needsYou = rec.pendingInteractions.length > 0;
+        if (!rec.thread.needsYou && rec.thread.waitingOn === 'user') {
+          rec.thread.waitingOn = 'none';
+        }
+        rec.thread.updatedAt = Date.now();
+        this.emit({
+          type: 'remote-push',
+          data: {
+            deviceId: executorId,
+            channel: 'maker:interaction-dismissed',
+            payload: { sessionId: rec.thread.sessionId, requestId },
+          },
+        });
+      }
+    }
+  }
+
+  onEvent(listener: (event: NaraRuntimeEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+}
+
+export function createDemoRuntime(scenario: DemoScenario): DemoNaraRuntime {
+  return new DemoNaraRuntime(scenario);
+}
