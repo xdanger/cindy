@@ -2422,6 +2422,8 @@ button:disabled {
 }
 
 .nara-diag-panel {
+  position: relative;
+  overflow: hidden;
   border: 1px solid var(--nara-border);
   border-radius: 12px;
   background: var(--nara-elevated);
@@ -2429,6 +2431,148 @@ button:disabled {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.nara-sync-progress {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: color-mix(in srgb, var(--nara-blue) 18%, transparent);
+  overflow: hidden;
+}
+
+.nara-sync-progress::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 38%;
+  background: linear-gradient(90deg, transparent, var(--nara-blue), transparent);
+  animation: nara-sync-sweep 1.2s ease-in-out infinite;
+}
+
+@keyframes nara-sync-sweep {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(280%);
+  }
+}
+
+.nara-dot.pulsing {
+  animation: nara-dot-pulse 1.3s ease-in-out infinite;
+}
+
+@keyframes nara-dot-pulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.82);
+  }
+}
+
+/* Visual 3-bar signal / latency meter */
+.nara-signal-bars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 11px;
+  vertical-align: middle;
+}
+
+.nara-signal-bar {
+  width: 2.5px;
+  border-radius: 1px;
+  background: var(--nara-border-strong);
+}
+
+.nara-signal-bar.b1 {
+  height: 4px;
+}
+
+.nara-signal-bar.b2 {
+  height: 7px;
+}
+
+.nara-signal-bar.b3 {
+  height: 11px;
+}
+
+.nara-signal-bars.good .nara-signal-bar.on {
+  background: var(--nara-green);
+}
+
+.nara-signal-bars.fair .nara-signal-bar.on {
+  background: var(--nara-amber);
+}
+
+.nara-signal-bars.poor .nara-signal-bar.on {
+  background: var(--nara-red);
+}
+
+.nara-latency-ms {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--nara-fg-secondary);
+}
+
+/* Sync health & latency sparkline */
+.nara-sync-sparkline {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 28px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: var(--nara-code-bg);
+  border: 1px solid var(--nara-border);
+}
+
+.nara-spark-bar {
+  flex: 1;
+  max-width: 10px;
+  min-height: 4px;
+  border-radius: 2px 2px 1px 1px;
+  transition: opacity 0.12s ease;
+}
+
+.nara-spark-bar:hover {
+  opacity: 0.78;
+}
+
+.nara-spark-bar.ok {
+  background: color-mix(in srgb, var(--nara-green) 78%, transparent);
+}
+
+.nara-spark-bar.busy {
+  background: var(--nara-amber);
+  animation: nara-dot-pulse 1.2s ease-in-out infinite;
+}
+
+.nara-spark-bar.err {
+  background: var(--nara-red);
+}
+
+.nara-spark-bar.muted {
+  background: var(--nara-border-strong);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-sync-progress::after {
+    width: 100%;
+    transform: none;
+    animation: nara-dot-pulse 1.6s ease-in-out infinite;
+  }
+  .nara-dot.pulsing,
+  .nara-spark-bar.busy {
+    animation: none;
+  }
 }
 
 .nara-diag-panel.compact {

@@ -309,6 +309,7 @@ export function ThreadView({
   shortcuts: {
     newThread: string;
     sendMessage: string;
+    closeTab: string;
   };
   onSelectTab: (thread: UnifiedThread) => void;
   onCloseTab: (threadId: string) => void;
@@ -392,6 +393,11 @@ export function ThreadView({
                 <button
                   type="button"
                   className="nara-tab-close"
+                  title={
+                    isCurrent
+                      ? t('thread.closeTabWithShortcut', { title: tab.title, shortcut: shortcuts.closeTab })
+                      : t('thread.closeTab', { title: tab.title })
+                  }
                   aria-label={t('thread.closeTab', { title: tab.title })}
                   onClick={(e) => {
                     e.stopPropagation();
@@ -517,8 +523,8 @@ export function ThreadView({
             placeholder={
               activeThread.executorOnline
                 ? inTurn
-                  ? t('thread.composerInTurnPlaceholder', { shortcut: shortcuts.sendMessage })
-                  : t('thread.composerPlaceholder', { shortcut: shortcuts.sendMessage })
+                  ? t('thread.composerInTurnPlaceholder')
+                  : t('thread.composerPlaceholder')
                 : t('thread.composerOfflinePlaceholder', { device: activeThread.executorName })
             }
             value={draft}

@@ -13,6 +13,7 @@ export type ShortcutActionId =
   | 'goBuddy'
   | 'goThreads'
   | 'goStatus'
+  | 'openPreferences'
   | 'openShortcuts'
   | 'newThread'
   | 'searchThreads'
@@ -73,6 +74,15 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     labelKey: 'shortcuts.action.goStatus.label',
     descKey: 'shortcuts.action.goStatus.desc',
     defaultCombo: 'Mod+3',
+    allowInInput: true,
+    editable: true,
+  },
+  {
+    id: 'openPreferences',
+    category: 'navigation',
+    labelKey: 'shortcuts.action.openPreferences.label',
+    descKey: 'shortcuts.action.openPreferences.desc',
+    defaultCombo: 'Mod+,',
     allowInInput: true,
     editable: true,
   },

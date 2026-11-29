@@ -10,10 +10,10 @@ import { BUILTIN_CINDY_BUDDY_ID } from './net/buddies';
 import type { BuddyProfile } from './types';
 
 export type StatusTab = 'devices' | 'sync' | 'push' | 'logs';
-export type SettingsSection = 'shortcuts' | 'general';
+export type SettingsSection = 'general' | 'shortcuts';
 
 export const STATUS_TABS: readonly StatusTab[] = ['devices', 'sync', 'push', 'logs'];
-export const SETTINGS_SECTIONS: readonly SettingsSection[] = ['shortcuts', 'general'];
+export const SETTINGS_SECTIONS: readonly SettingsSection[] = ['general', 'shortcuts'];
 
 export type NaraRoute =
   | { kind: 'root' }
@@ -128,7 +128,7 @@ export function parseNaraUrl(pathname: string, search = ''): NaraRoute {
     const rawSection = (segments[1] ?? '').toLowerCase();
     return {
       kind: 'settings',
-      section: isSettingsSection(rawSection) ? rawSection : 'shortcuts',
+      section: isSettingsSection(rawSection) ? rawSection : 'general',
     };
   }
 

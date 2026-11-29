@@ -3,13 +3,13 @@ import { SESSION_SYNC_CHANNEL } from '@cindy/device-link';
 import {
   Activity,
   AlertCircle,
-  Keyboard,
   Laptop,
   LogOut,
   MessageSquare,
   Moon,
   PanelLeftOpen,
   ShieldCheck,
+  Sliders,
   Sun,
 } from 'lucide-react';
 import { api } from './api';
@@ -166,7 +166,7 @@ export function App() {
           ? 'settings'
           : 'threads';
   const statusTab: StatusTab = route.kind === 'status' ? route.tab : 'devices';
-  const settingsSection: SettingsSection = route.kind === 'settings' ? route.section : 'shortcuts';
+  const settingsSection: SettingsSection = route.kind === 'settings' ? route.section : 'general';
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -1250,6 +1250,11 @@ export function App() {
             setAccountOpen(false);
             navigate({ kind: 'status', tab: 'devices' });
             break;
+          case 'openPreferences':
+            hasAutoLandedRef.current = true;
+            setAccountOpen(false);
+            navigate({ kind: 'settings', section: 'general' });
+            break;
           case 'openShortcuts':
             hasAutoLandedRef.current = true;
             setAccountOpen(false);
@@ -1323,10 +1328,25 @@ export function App() {
     toggleSidebar: formatShortcutForDisplay(shortcutBindings.toggleSidebar, isMac),
     searchThreads: formatShortcutForDisplay(shortcutBindings.searchThreads, isMac),
     newThread: formatShortcutForDisplay(shortcutBindings.newThread, isMac),
+    goBuddy: formatShortcutForDisplay(shortcutBindings.goBuddy, isMac),
+    goThreads: formatShortcutForDisplay(shortcutBindings.goThreads, isMac),
+    goStatus: formatShortcutForDisplay(shortcutBindings.goStatus, isMac),
+    openPreferences: formatShortcutForDisplay(shortcutBindings.openPreferences, isMac),
     openShortcuts: formatShortcutForDisplay(shortcutBindings.openShortcuts, isMac),
+    closeTab: formatShortcutForDisplay(shortcutBindings.closeTab, isMac),
+    cycleTheme: formatShortcutForDisplay(shortcutBindings.cycleTheme, isMac),
     sendMessage: formatShortcutForDisplay(shortcutBindings.sendMessage, isMac),
   };
   const showSidebarLabel = t('nav.showSidebar', { shortcut: displayShortcuts.toggleSidebar });
+  const threadsRailTitle = t('nav.threadsWithShortcut', { shortcut: displayShortcuts.goThreads });
+  const statusMenuTitle = `${t('nav.statusWithShortcut', { shortcut: displayShortcuts.goStatus })} · ${
+    activeSyncErrors > 0
+      ? t('account.statusBadgeError', { count: activeSyncErrors })
+      : t('account.statusBadgeOnline', { count: onlineRunnerCount })
+  }`;
+  const preferencesMenuTitle = t('nav.preferencesWithShortcut', {
+    shortcut: displayShortcuts.openPreferences,
+  });
   const routeTargetThreadId =
     route.kind === 'threads' || route.kind === 'buddy' ? route.threadId ?? null : null;
   const isResolvingDeepLink =
@@ -1339,15 +1359,19 @@ export function App() {
       {/* Left Icon Rail (Amp-style: Buddies above Threads; clean single avatar at bottom) */}
       <nav className="nara-rail" aria-label={t('nav.primary')}>
         <div className="nara-rail-group">
-          {buddies.map((buddy) => {
+          {buddies.map((buddy, idx) => {
             const isSelected = navSection === 'buddy' && activeBuddy?.id === buddy.id;
+            const shortcutSuffix =
+              (activeBuddy ? activeBuddy.id === buddy.id : idx === 0)
+                ? ` (${displayShortcuts.goBuddy})`
+                : '';
             return (
               <button
                 key={buddy.id}
                 type="button"
                 className={`nara-rail-buddy-btn ${isSelected ? 'active' : ''}`}
                 onClick={() => selectBuddy(buddy)}
-                title={`${buddy.name}${buddy.executorOnline ? '' : t('buddy.offlineSuffix')}`}
+                title={`${buddy.name}${buddy.executorOnline ? '' : t('buddy.offlineSuffix')}${shortcutSuffix}`}
                 aria-label={t('buddy.ariaLabel', { name: buddy.name })}
               >
                 <BuddyAvatar buddy={buddy} size={32} />
@@ -1377,8 +1401,8 @@ export function App() {
                 threadId: currentNonBuddyId,
               });
             }}
-            title={t('nav.threads')}
-            aria-label={t('nav.threads')}
+            title={threadsRailTitle}
+            aria-label={threadsRailTitle}
           >
             <MessageSquare size={18} />
           </button>
@@ -1421,9 +1445,9 @@ export function App() {
               />
               <span>
                 {controller?.primaryEncrypted
-                  ? t('account.e2eeOnline', { count: onlineRunnerCount })
+                  ? t('account.e2eeLabel')
                   : controller?.status === 'online'
-                    ? t('account.relayOnline', { count: onlineRunnerCount })
+                    ? t('account.relayLabel')
                     : t('account.connecting')}
               </span>
             </div>
@@ -1433,7 +1457,12 @@ export function App() {
 
           {/* Appearance: icon-only 3-mode selector (no outer border; extensible for future color palettes) */}
           <div className="nara-account-section">
-            <div className="nara-account-section-label">{t('account.appearance')}</div>
+            <div
+              className="nara-account-section-label"
+              title={t('account.appearanceWithShortcut', { shortcut: displayShortcuts.cycleTheme })}
+            >
+              {t('account.appearance')}
+            </div>
             <div className="nara-theme-segment" role="radiogroup" aria-label={t('account.appearance')}>
               {themeOptions.map(({ mode, label, icon: Icon }) => {
                 const selected = theme === mode;
@@ -1446,7 +1475,7 @@ export function App() {
                     aria-label={label}
                     className={`nara-theme-option ${selected ? 'active' : ''}`}
                     onClick={() => setTheme(mode)}
-                    title={label}
+                    title={`${label} (${displayShortcuts.cycleTheme})`}
                   >
                     <Icon size={15} />
                   </button>
@@ -1457,11 +1486,12 @@ export function App() {
 
           <div className="nara-account-divider" />
 
-          {/* Unified Status + Keyboard Shortcuts Entries */}
+          {/* Unified Status + Preferences Entries */}
           <div className="nara-account-list">
             <button
               type="button"
               className={`nara-account-item ${navSection === 'status' ? 'active' : ''}`}
+              title={statusMenuTitle}
               onClick={() => {
                 setAccountOpen(false);
                 hasAutoLandedRef.current = true;
@@ -1471,12 +1501,10 @@ export function App() {
               <Activity size={14} />
               <span className="nara-account-item-label">{t('nav.status')}</span>
               {activeSyncErrors > 0 ? (
-                <span className="nara-account-item-badge err">
-                  {t('account.statusBadgeError', { count: activeSyncErrors })}
-                </span>
+                <span className="nara-account-item-badge err">{activeSyncErrors}</span>
               ) : (
                 <span className={`nara-account-item-badge ${onlineRunnerCount > 0 ? 'ok' : ''}`}>
-                  {t('account.statusBadgeOnline', { count: onlineRunnerCount })}
+                  {onlineRunnerCount}
                 </span>
               )}
             </button>
@@ -1484,15 +1512,15 @@ export function App() {
             <button
               type="button"
               className={`nara-account-item ${navSection === 'settings' ? 'active' : ''}`}
+              title={preferencesMenuTitle}
               onClick={() => {
                 setAccountOpen(false);
                 hasAutoLandedRef.current = true;
-                navigate({ kind: 'settings', section: 'shortcuts' });
+                navigate({ kind: 'settings', section: 'general' });
               }}
             >
-              <Keyboard size={14} />
-              <span className="nara-account-item-label">{t('account.shortcuts')}</span>
-              <span className="nara-account-item-badge">{displayShortcuts.openShortcuts}</span>
+              <Sliders size={14} />
+              <span className="nara-account-item-label">{t('account.preferences')}</span>
             </button>
           </div>
 
@@ -1615,11 +1643,9 @@ export function App() {
           ) : navSection === 'settings' ? (
             <SettingsView
               section={settingsSection}
-              theme={theme}
               bindings={shortcutBindings}
               overrides={shortcutOverrides}
               onSectionChange={(nextSection) => navigate({ kind: 'settings', section: nextSection })}
-              onThemeChange={setTheme}
               onUpdateShortcut={handleUpdateShortcut}
               onResetShortcut={handleResetShortcut}
               onResetAllShortcuts={handleResetAllShortcuts}
@@ -1660,6 +1686,7 @@ export function App() {
               shortcuts={{
                 newThread: displayShortcuts.newThread,
                 sendMessage: displayShortcuts.sendMessage,
+                closeTab: displayShortcuts.closeTab,
               }}
               onSelectTab={(thread) => void openThread(thread)}
               onCloseTab={handleCloseTab}

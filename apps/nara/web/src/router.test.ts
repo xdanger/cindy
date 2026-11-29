@@ -60,7 +60,7 @@ describe('Nara URL router', () => {
       '/settings/shortcuts?demo=offline',
     );
     expect(parseNaraUrl('/status')).toEqual({ kind: 'status', tab: 'devices' });
-    expect(parseNaraUrl('/settings')).toEqual({ kind: 'settings', section: 'shortcuts' });
+    expect(parseNaraUrl('/settings')).toEqual({ kind: 'settings', section: 'general' });
     expect(parseNaraUrl('/unknown/path')).toEqual({ kind: 'root' });
   });
 });

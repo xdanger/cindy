@@ -25,6 +25,30 @@ function formatClock(ts: number | null): string {
   return `${hh}:${mm}:${ss}.${ms}`;
 }
 
+function LatencyBars({ rttMs, online }: { rttMs: number | null; online: boolean }) {
+  const quality = !online
+    ? 'off'
+    : rttMs == null
+      ? 'good'
+      : rttMs < 80
+        ? 'good'
+        : rttMs < 250
+          ? 'fair'
+          : 'poor';
+  const activeCount = quality === 'off' ? 0 : quality === 'good' ? 3 : quality === 'fair' ? 2 : 1;
+  return (
+    <span
+      className={`nara-signal-bars ${quality}`}
+      title={rttMs != null ? `${Math.round(rttMs)} ms` : undefined}
+      aria-hidden="true"
+    >
+      <span className={`nara-signal-bar b1 ${activeCount >= 1 ? 'on' : ''}`} />
+      <span className={`nara-signal-bar b2 ${activeCount >= 2 ? 'on' : ''}`} />
+      <span className={`nara-signal-bar b3 ${activeCount >= 3 ? 'on' : ''}`} />
+    </span>
+  );
+}
+
 export function StatusView({
   tab,
   onTabChange,
@@ -57,6 +81,7 @@ export function StatusView({
     [runners],
   );
   const activeErrorCount = getActiveSyncErrorCount(diag);
+  const isSyncing = diag.inFlightThreads || diag.inFlightMessages;
 
   const syncStateLabel = diag.inFlightThreads
     ? diag.queuedThreadsReason
@@ -65,6 +90,8 @@ export function StatusView({
     : diag.queuedThreadsReason
       ? t('status.sync.debouncing', { reason: diag.queuedThreadsReason })
       : t('status.sync.idle');
+
+  const sparklineRuns = useMemo(() => [...diag.runs].slice(0, 28).reverse(), [diag.runs]);
 
   const filteredLogs = useMemo(() => {
     const rev = [...logs].reverse();
@@ -97,10 +124,7 @@ export function StatusView({
     <div className="nara-page-scroll">
       <div className="nara-page-inner">
         <div className="nara-page-head">
-          <div>
-            <div className="nara-page-kicker">{t('status.kicker')}</div>
-            <h1 className="nara-page-title">{t('status.title')}</h1>
-          </div>
+          <h1 className="nara-page-title">{t('status.kicker')}</h1>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
             <span className={`nara-badge ${controller?.primaryEncrypted ? 'ok' : ''}`}>
               <ShieldCheck size={12} />
@@ -112,7 +136,9 @@ export function StatusView({
                     : controller?.status ?? t('status.transport.offline')}
               </span>
             </span>
-            <span className="nara-badge">{t('status.keyStorage', { mode: keyStorageLabel })}</span>
+            <span className="nara-badge" title={t('status.keyStorage', { mode: keyStorageLabel })}>
+              {keyStorageLabel}
+            </span>
           </div>
         </div>
 
@@ -136,11 +162,16 @@ export function StatusView({
             role="tab"
             aria-selected={tab === 'sync'}
             className={`nara-status-tab ${tab === 'sync' ? 'active' : ''}`}
+            title={
+              activeErrorCount > 0
+                ? t('status.tab.errCount', { count: activeErrorCount })
+                : undefined
+            }
             onClick={() => onTabChange('sync')}
           >
             <span>{t('status.tab.sync')}</span>
             <span className={`nara-status-tab-count ${activeErrorCount > 0 ? 'err' : ''}`}>
-              {activeErrorCount > 0 ? t('status.tab.errCount', { count: activeErrorCount }) : diag.runs.length}
+              {activeErrorCount > 0 ? activeErrorCount : diag.runs.length}
             </span>
           </button>
 
@@ -175,33 +206,45 @@ export function StatusView({
             ) : (
               runners.map((r) => {
                 const canConnect = r.online && r.remoteControlEnabled;
-                const routeLabel =
+                const routeTag =
                   r.transport === 'agent-net'
-                    ? `Agent-Net${r.path ? ` · ${r.path}` : ''}${r.rttMs != null ? ` (${Math.round(r.rttMs)} ms)` : ''}`
+                    ? `E2EE${r.path ? ` · ${r.path}` : ''}`
                     : r.transport;
+                const detailTooltip = [
+                  r.deviceId,
+                  r.appVersion ? `v${r.appVersion}` : null,
+                  r.platform,
+                ]
+                  .filter(Boolean)
+                  .join(' · ');
                 return (
                   <div key={r.deviceId} className="nara-runner-row">
-                    <div style={{ minWidth: 0 }}>
+                    <div style={{ minWidth: 0 }} title={detailTooltip}>
                       <div className="nara-runner-name">
                         <span className={`nara-dot ${r.online ? (r.busy ? 'busy' : 'online') : ''}`} />
                         <span>{r.name}</span>
-                        {r.appVersion && (
-                          <span style={{ fontSize: 11.5, fontWeight: 400, color: 'var(--nara-fg-muted)' }}>
-                            v{r.appVersion}
-                          </span>
-                        )}
                       </div>
                       <div className="nara-runner-meta">
-                        <span>{routeLabel}</span>
+                        <LatencyBars rttMs={r.rttMs} online={r.online} />
+                        <span>{routeTag}</span>
+                        {r.online && r.rttMs != null && (
+                          <span className="nara-latency-ms">{Math.round(r.rttMs)} ms</span>
+                        )}
                         <span>{r.platform}</span>
-                        <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11 }}>
-                          {r.deviceId.slice(0, 12)}…
-                        </span>
                       </div>
                     </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
                       {r.online ? (
-                        <span className={`nara-badge ${r.remoteControlEnabled ? 'ok' : 'warn'}`}>
+                        <span
+                          className={`nara-badge ${r.remoteControlEnabled ? 'ok' : 'warn'}`}
+                          title={
+                            r.remoteControlEnabled
+                              ? r.linked
+                                ? t('status.devices.linked')
+                                : t('status.devices.ready')
+                              : t('status.devices.remoteOff')
+                          }
+                        >
                           <Wifi size={11} />
                           <span>
                             {r.remoteControlEnabled
@@ -212,20 +255,19 @@ export function StatusView({
                           </span>
                         </span>
                       ) : (
-                        <span className="nara-badge">
+                        <span className="nara-badge" title={t('status.devices.offline')}>
                           <WifiOff size={11} />
-                          <span>{t('status.devices.offline')}</span>
                         </span>
                       )}
                       {canConnect && (
                         <button
                           type="button"
-                          className="nara-btn-secondary"
-                          style={{ height: 30, padding: '0 10px', fontSize: 12 }}
+                          className="nara-icon-btn"
                           onClick={() => onNewThreadOnRunner(r.deviceId)}
+                          title={t('status.devices.newThread')}
+                          aria-label={t('status.devices.newThread')}
                         >
-                          <SquarePen size={12} />
-                          <span>{t('status.devices.newThread')}</span>
+                          <SquarePen size={14} />
                         </button>
                       )}
                     </div>
@@ -238,16 +280,14 @@ export function StatusView({
 
         {/* Tab 2: Sync */}
         {tab === 'sync' && (
-          <div className="nara-diag-panel">
+          <div className={`nara-diag-panel ${isSyncing ? 'is-syncing' : ''}`}>
+            {isSyncing && <div className="nara-sync-progress" aria-hidden="true" />}
+
             <div className="nara-diag-head">
               <div className="nara-diag-status-row">
                 <span
                   className={`nara-dot ${
-                    activeErrorCount > 0
-                      ? 'err'
-                      : diag.inFlightThreads || diag.inFlightMessages
-                        ? 'busy'
-                        : 'online'
+                    activeErrorCount > 0 ? 'err' : isSyncing ? 'busy pulsing' : 'online'
                   }`}
                 />
                 <span className="nara-diag-title">{t('status.sync.title')}</span>
@@ -257,16 +297,63 @@ export function StatusView({
                 )}
               </div>
               <div className="nara-diag-actions">
-                <button type="button" className="nara-diag-btn" onClick={onForceSync}>
-                  <Play size={11} />
-                  <span>{t('status.sync.syncNow')}</span>
+                <button
+                  type="button"
+                  className="nara-icon-btn"
+                  style={{ width: 26, height: 26 }}
+                  onClick={onForceSync}
+                  title={t('status.sync.syncNow')}
+                  aria-label={t('status.sync.syncNow')}
+                >
+                  <Play size={12} />
                 </button>
-                <button type="button" className="nara-diag-btn" onClick={onClearSyncDiag}>
-                  <Trash2 size={11} />
-                  <span>{t('status.sync.clear')}</span>
+                <button
+                  type="button"
+                  className="nara-icon-btn"
+                  style={{ width: 26, height: 26 }}
+                  onClick={onClearSyncDiag}
+                  title={t('status.sync.clear')}
+                  aria-label={t('status.sync.clear')}
+                >
+                  <Trash2 size={12} />
                 </button>
               </div>
             </div>
+
+            {/* Visual sync health sparkline (last 28 runs) */}
+            {sparklineRuns.length > 0 && (
+              <div className="nara-sync-sparkline" aria-hidden="true">
+                {sparklineRuns.map((run) => {
+                  const hasRunnerErr = (run.runnerErrors?.length ?? 0) > 0;
+                  const cls =
+                    run.outcome === 'error' || hasRunnerErr
+                      ? 'err'
+                      : run.outcome === 'running'
+                        ? 'busy'
+                        : run.outcome === 'coalesced' || run.outcome === 'stale-dropped'
+                          ? 'muted'
+                          : 'ok';
+                  const dur = run.durationMs ?? 0;
+                  const heightPct =
+                    run.outcome === 'running'
+                      ? 65
+                      : dur <= 0
+                        ? 22
+                        : Math.min(100, Math.max(24, Math.round((Math.log10(dur + 10) / 4.2) * 100)));
+                  const tip = `${formatClock(run.startedAt)} · ${run.outcome} · ${run.reason}${
+                    run.durationMs != null ? ` (${run.durationMs}ms)` : ''
+                  }`;
+                  return (
+                    <span
+                      key={run.id}
+                      className={`nara-spark-bar ${cls}`}
+                      style={{ height: `${heightPct}%` }}
+                      title={tip}
+                    />
+                  );
+                })}
+              </div>
+            )}
 
             <div className="nara-diag-stats">
               <div className="nara-diag-stat">

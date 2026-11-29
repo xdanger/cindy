@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Globe, Keyboard, Laptop, Moon, RotateCcw, Search, Sliders, Sun, X } from 'lucide-react';
+import { Globe, Keyboard, RotateCcw, Search, Sliders, X } from 'lucide-react';
 import {
   LOCALE_DISPLAY_NAMES,
   useI18n,
@@ -20,8 +20,6 @@ import {
   type ShortcutOverrides,
 } from '../shortcuts';
 
-type ThemeMode = 'system' | 'light' | 'dark';
-
 const CATEGORY_LABEL_KEYS: Readonly<Record<ShortcutCategory, MessageKey>> = {
   navigation: 'shortcuts.cat.navigation',
   threads: 'shortcuts.cat.threads',
@@ -31,22 +29,18 @@ const CATEGORY_LABEL_KEYS: Readonly<Record<ShortcutCategory, MessageKey>> = {
 
 export function SettingsView({
   section,
-  theme,
   bindings,
   overrides,
   onSectionChange,
-  onThemeChange,
   onUpdateShortcut,
   onResetShortcut,
   onResetAllShortcuts,
   onRecordingChange,
 }: {
   section: SettingsSection;
-  theme: ThemeMode;
   bindings: ShortcutBindings;
   overrides: ShortcutOverrides;
   onSectionChange: (next: SettingsSection) => void;
-  onThemeChange: (next: ThemeMode) => void;
   onUpdateShortcut: (actionId: ShortcutActionId, combo: string) => void;
   onResetShortcut: (actionId: ShortcutActionId) => void;
   onResetAllShortcuts: () => void;
@@ -117,29 +111,40 @@ export function SettingsView({
     { value: 'zh-CN', label: LOCALE_DISPLAY_NAMES['zh-CN'] },
   ];
 
-  const themeOptions: ReadonlyArray<{ mode: ThemeMode; label: string; icon: typeof Laptop }> = [
-    { mode: 'system', label: t('account.theme.system'), icon: Laptop },
-    { mode: 'light', label: t('account.theme.light'), icon: Sun },
-    { mode: 'dark', label: t('account.theme.dark'), icon: Moon },
-  ];
+  const generalShortcut = formatShortcutForDisplay(bindings.openPreferences, isMac);
+  const shortcutsShortcut = formatShortcutForDisplay(bindings.openShortcuts, isMac);
 
   return (
     <div className="nara-page-scroll">
       <div className="nara-page-inner">
         <div className="nara-page-head">
-          <div>
-            <div className="nara-page-kicker">{t('settings.kicker')}</div>
-            <h1 className="nara-page-title">{t('settings.title')}</h1>
-          </div>
+          <h1 className="nara-page-title">{t('settings.title')}</h1>
         </div>
 
-        {/* Section tabs (each mapped to its own /settings/:section URL) */}
+        {/* Section tabs: General first, Shortcuts after (each mapped to /settings/:section) */}
         <div className="nara-status-tabs" role="tablist" aria-label={t('settings.sectionsAria')}>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={section === 'general'}
+            className={`nara-status-tab ${section === 'general' ? 'active' : ''}`}
+            title={`${t('settings.tab.general')} (${generalShortcut})`}
+            onClick={() => {
+              setRecordingId(null);
+              setConflictMsg(null);
+              onSectionChange('general');
+            }}
+          >
+            <Sliders size={13} />
+            <span>{t('settings.tab.general')}</span>
+          </button>
+
           <button
             type="button"
             role="tab"
             aria-selected={section === 'shortcuts'}
             className={`nara-status-tab ${section === 'shortcuts' ? 'active' : ''}`}
+            title={`${t('settings.tab.shortcuts')} (${shortcutsShortcut})`}
             onClick={() => {
               setRecordingId(null);
               setConflictMsg(null);
@@ -150,22 +155,35 @@ export function SettingsView({
             <span>{t('settings.tab.shortcuts')}</span>
             <span className="nara-status-tab-count">{SHORTCUT_DEFINITIONS.length}</span>
           </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={section === 'general'}
-            className={`nara-status-tab ${section === 'general' ? 'active' : ''}`}
-            onClick={() => {
-              setRecordingId(null);
-              setConflictMsg(null);
-              onSectionChange('general');
-            }}
-          >
-            <Sliders size={13} />
-            <span>{t('settings.tab.general')}</span>
-          </button>
         </div>
+
+        {section === 'general' && (
+          <div className="nara-settings-stack">
+            <section className="nara-settings-card">
+              <div className="nara-settings-row">
+                <div className="nara-shortcut-info">
+                  <div className="nara-shortcut-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <Globe size={14} />
+                    <span>{t('settings.general.languageTitle')}</span>
+                  </div>
+                  <div className="nara-shortcut-desc">{t('settings.general.languageDesc')}</div>
+                </div>
+                <select
+                  className="nara-settings-select"
+                  value={localePref}
+                  aria-label={t('settings.general.languageTitle')}
+                  onChange={(e) => setLocalePref(e.target.value as LocalePreference)}
+                >
+                  {localeOptions.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </section>
+          </div>
+        )}
 
         {section === 'shortcuts' && (
           <div className="nara-settings-stack">
@@ -278,61 +296,6 @@ export function SettingsView({
                 </section>
               ))
             )}
-          </div>
-        )}
-
-        {section === 'general' && (
-          <div className="nara-settings-stack">
-            <section className="nara-settings-card">
-              <div className="nara-settings-row">
-                <div className="nara-shortcut-info">
-                  <div className="nara-shortcut-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                    <Globe size={14} />
-                    <span>{t('settings.general.languageTitle')}</span>
-                  </div>
-                  <div className="nara-shortcut-desc">{t('settings.general.languageDesc')}</div>
-                </div>
-                <select
-                  className="nara-settings-select"
-                  value={localePref}
-                  aria-label={t('settings.general.languageTitle')}
-                  onChange={(e) => setLocalePref(e.target.value as LocalePreference)}
-                >
-                  {localeOptions.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="nara-settings-row">
-                <div className="nara-shortcut-info">
-                  <div className="nara-shortcut-label">{t('settings.general.appearanceTitle')}</div>
-                  <div className="nara-shortcut-desc">{t('settings.general.appearanceDesc')}</div>
-                </div>
-                <div className="nara-theme-segment" role="radiogroup" aria-label={t('account.appearance')}>
-                  {themeOptions.map(({ mode, label, icon: Icon }) => {
-                    const selected = theme === mode;
-                    return (
-                      <button
-                        key={mode}
-                        type="button"
-                        role="radio"
-                        aria-checked={selected}
-                        aria-label={label}
-                        className={`nara-theme-option ${selected ? 'active' : ''}`}
-                        onClick={() => onThemeChange(mode)}
-                        title={label}
-                        style={{ minWidth: 38 }}
-                      >
-                        <Icon size={15} strokeWidth={selected ? 2.1 : 1.75} />
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </section>
           </div>
         )}
       </div>
