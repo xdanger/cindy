@@ -1,0 +1,127 @@
+import { Diamond, Loader2, MessageCircle, PanelLeftClose } from 'lucide-react';
+import type { BuddyProfile, UnifiedThread } from '../types';
+
+function isImageAvatar(avatar: string | null): boolean {
+  if (!avatar) return false;
+  return /^(https?:\/\/|data:image\/|\/)/i.test(avatar);
+}
+
+export function BuddyAvatar({
+  buddy,
+  size = 32,
+}: {
+  buddy: BuddyProfile;
+  size?: number;
+}) {
+  const initials = buddy.name.trim().slice(0, 2).toUpperCase() || 'B';
+  const style = buddy.avatarColor
+    ? { width: size, height: size, background: buddy.avatarColor, color: '#ffffff' }
+    : { width: size, height: size };
+
+  if (isImageAvatar(buddy.avatar)) {
+    return (
+      <img
+        src={buddy.avatar!}
+        alt={buddy.name}
+        className="nara-buddy-avatar-img"
+        style={{ width: size, height: size }}
+      />
+    );
+  }
+
+  // Short emoji avatar (1–2 graphemes that aren't ASCII words like "sparkles")
+  const looksLikeEmoji =
+    buddy.avatar && buddy.avatar.length <= 4 && !/^[a-zA-Z0-9_-]+$/.test(buddy.avatar);
+
+  return (
+    <span className="nara-buddy-avatar-fallback" style={style}>
+      {looksLikeEmoji ? buddy.avatar : initials}
+    </span>
+  );
+}
+
+export function BuddySidebar({
+  buddy,
+  threads,
+  selectedThreadId,
+  onToggleSidebar,
+  onSelectThread,
+}: {
+  buddy: BuddyProfile;
+  threads: UnifiedThread[];
+  selectedThreadId: string | null;
+  onToggleSidebar: () => void;
+  onSelectThread: (thread: UnifiedThread) => void;
+}) {
+  return (
+    <aside className="nara-sidebar" aria-label={`Buddy ${buddy.name}`}>
+      <div className="nara-sidebar-top">
+        <button
+          type="button"
+          className="nara-icon-btn"
+          onClick={onToggleSidebar}
+          title="隐藏侧栏 (⌘B)"
+          aria-label="Hide Sidebar"
+        >
+          <PanelLeftClose size={16} />
+        </button>
+        <div className="nara-buddy-top-meta">
+          <span className={`nara-dot ${buddy.executorOnline ? 'online' : ''}`} />
+          <span className="nara-buddy-top-device">{buddy.executorName}</span>
+        </div>
+      </div>
+
+      <div className="nara-buddy-card">
+        <BuddyAvatar buddy={buddy} size={36} />
+        <div className="nara-buddy-card-info">
+          <div className="nara-buddy-card-name">{buddy.name}</div>
+          {buddy.description && <div className="nara-buddy-card-desc">{buddy.description}</div>}
+        </div>
+      </div>
+
+      <div className="nara-thread-list" role="list">
+        {threads.length === 0 ? (
+          <div className="nara-empty-muted">暂无与 {buddy.name} 的对话记录</div>
+        ) : (
+          threads.map((thread) => {
+            const active = thread.id === selectedThreadId;
+            const isMain = thread.id === buddy.canonicalThreadId;
+            const iconClass = [
+              'nara-thread-icon-wrap',
+              thread.running ? 'running' : '',
+              thread.needsYou ? 'needs-you' : '',
+              !thread.executorOnline ? 'offline' : '',
+            ]
+              .filter(Boolean)
+              .join(' ');
+            return (
+              <button
+                key={thread.id}
+                type="button"
+                role="listitem"
+                className={`nara-thread-row ${active ? 'active' : ''}`}
+                onClick={() => onSelectThread(thread)}
+                title={thread.title}
+              >
+                <div className={iconClass}>
+                  {thread.running ? (
+                    <Loader2 size={13} className="nara-spin" />
+                  ) : isMain ? (
+                    <MessageCircle size={13} strokeWidth={1.85} />
+                  ) : (
+                    <Diamond size={13} strokeWidth={1.75} />
+                  )}
+                  {thread.needsYou && <span className="nara-thread-badge-dot needs" />}
+                </div>
+                <div className="nara-thread-body">
+                  <div className="nara-thread-title">{isMain ? `${buddy.name} · 主对话` : thread.title}</div>
+                  {thread.preview && <div className="nara-thread-preview">{thread.preview}</div>}
+                </div>
+              </button>
+            );
+          })
+        )}
+      </div>
+    </aside>
+  );
+}

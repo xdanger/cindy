@@ -228,6 +228,7 @@ button:disabled {
 }
 
 .nara-avatar-btn {
+  position: relative;
   width: 32px;
   height: 32px;
   border-radius: 999px;
@@ -239,11 +240,302 @@ button:disabled {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  transition: transform 0.12s ease, background 0.14s ease;
+  transition: transform 0.12s ease, background 0.14s ease, box-shadow 0.14s ease;
 }
 
 .nara-avatar-btn:hover {
   background: var(--nara-hover);
+}
+
+.nara-avatar-btn.active {
+  box-shadow: 0 0 0 2px var(--nara-border-strong);
+}
+
+.nara-avatar-alert-dot {
+  position: absolute;
+  top: -1px;
+  right: -1px;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  border: 1.5px solid var(--nara-shell);
+}
+
+.nara-avatar-alert-dot.warn {
+  background: var(--nara-amber);
+}
+
+.nara-avatar-alert-dot.offline {
+  background: var(--nara-red);
+}
+
+/* Buddy Avatars on Left Rail (above Threads icon) */
+.nara-rail-buddy-btn {
+  position: relative;
+  width: 38px;
+  height: 38px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  transition: background 0.14s ease, transform 0.12s ease, box-shadow 0.14s ease;
+}
+
+.nara-rail-buddy-btn:hover {
+  background: var(--nara-hover);
+}
+
+.nara-rail-buddy-btn.active {
+  box-shadow: 0 0 0 2px var(--nara-fg);
+}
+
+.nara-rail-buddy-dot {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  border: 1.5px solid var(--nara-shell);
+}
+
+.nara-rail-buddy-dot.needs {
+  background: var(--nara-blue);
+}
+
+.nara-rail-buddy-dot.running {
+  background: var(--nara-green);
+}
+
+.nara-rail-divider {
+  width: 22px;
+  height: 1px;
+  background: var(--nara-border-strong);
+  margin: 4px 0;
+}
+
+.nara-buddy-avatar-img {
+  border-radius: 999px;
+  object-fit: cover;
+  display: block;
+}
+
+.nara-buddy-avatar-fallback {
+  border-radius: 999px;
+  background: linear-gradient(135deg, #6366f1, #8b5cf6);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  user-select: none;
+}
+
+/* Buddy Sidebar Header */
+.nara-buddy-top-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--nara-fg-muted);
+}
+
+.nara-buddy-top-device {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-buddy-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px 12px;
+  border-bottom: 1px solid var(--nara-border);
+  margin-bottom: 6px;
+}
+
+.nara-buddy-card-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nara-buddy-card-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--nara-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-buddy-card-desc {
+  font-size: 11.5px;
+  color: var(--nara-fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Amp-style Bottom-Left Account, Appearance & Diagnostics Menu */
+.nara-account-menu {
+  position: fixed;
+  left: 58px;
+  bottom: 12px;
+  width: 264px;
+  background: var(--nara-elevated);
+  border: 1px solid var(--nara-border);
+  border-radius: 12px;
+  box-shadow: var(--nara-shadow-popover);
+  padding: 6px 0;
+  z-index: 55;
+  display: flex;
+  flex-direction: column;
+}
+
+.nara-account-head {
+  padding: 8px 12px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nara-account-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--nara-fg);
+}
+
+.nara-account-sub {
+  font-size: 12px;
+  color: var(--nara-fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-account-e2ee {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--nara-fg-secondary);
+}
+
+.nara-account-divider {
+  height: 1px;
+  background: var(--nara-border);
+  margin: 4px 0;
+}
+
+.nara-account-section {
+  padding: 6px 10px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nara-account-section-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--nara-fg-muted);
+  padding: 0 2px;
+}
+
+.nara-theme-segment {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.nara-theme-option {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  border-radius: 8px;
+  color: var(--nara-fg-muted);
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.nara-theme-option:hover {
+  background: var(--nara-hover);
+  color: var(--nara-fg);
+}
+
+.nara-theme-option.active {
+  background: var(--nara-selected);
+  color: var(--nara-fg);
+}
+
+.nara-account-list {
+  padding: 2px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.nara-account-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 8px;
+  border-radius: 7px;
+  font-size: 13px;
+  color: var(--nara-fg);
+  text-align: left;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.nara-account-item:hover {
+  background: var(--nara-hover);
+}
+
+.nara-account-item.active {
+  background: var(--nara-selected);
+}
+
+.nara-account-item.danger {
+  color: var(--nara-red);
+}
+
+.nara-account-item.danger:hover {
+  background: color-mix(in srgb, var(--nara-red) 10%, transparent);
+}
+
+.nara-account-item-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-account-item-badge {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--nara-subtle);
+  color: var(--nara-fg-muted);
+}
+
+.nara-account-item-badge.ok {
+  color: var(--nara-green);
+  background: color-mix(in srgb, var(--nara-green) 14%, transparent);
+}
+
+.nara-account-item-badge.err {
+  color: var(--nara-red);
+  background: color-mix(in srgb, var(--nara-red) 14%, transparent);
 }
 
 /* Sidebar (Amp 268px flat threads sidebar) */
@@ -2072,7 +2364,59 @@ button:disabled {
   to { transform: rotate(360deg); }
 }
 
-/* ─── Sync Diagnostics & Dev Floating HUD ─────────────────────────────────── */
+/* ─── Unified Status Page Tabs & Diagnostics ──────────────────────────────── */
+.nara-status-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-bottom: 1px solid var(--nara-border);
+  padding-bottom: 8px;
+  margin-bottom: 14px;
+}
+
+.nara-status-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--nara-fg-muted);
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.nara-status-tab:hover {
+  background: var(--nara-hover);
+  color: var(--nara-fg);
+}
+
+.nara-status-tab.active {
+  background: var(--nara-selected);
+  color: var(--nara-fg);
+}
+
+.nara-status-tab-count {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--nara-subtle);
+  color: var(--nara-fg-muted);
+}
+
+.nara-status-tab.active .nara-status-tab-count {
+  background: var(--nara-elevated);
+  color: var(--nara-fg-secondary);
+}
+
+.nara-status-tab-count.err {
+  color: var(--nara-red);
+  background: color-mix(in srgb, var(--nara-red) 14%, transparent);
+}
+
 .nara-dot.err {
   background: var(--nara-red);
 }
@@ -2146,6 +2490,61 @@ button:disabled {
 .nara-diag-btn:hover {
   background: var(--nara-hover);
   color: var(--nara-fg);
+}
+
+.nara-diag-btn.active {
+  background: var(--nara-selected);
+  border-color: var(--nara-border-strong);
+  color: var(--nara-fg);
+}
+
+.nara-diag-filter-input {
+  margin-left: auto;
+  height: 24px;
+  width: 150px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--nara-border);
+  background: var(--nara-surface);
+  color: var(--nara-fg);
+  font-size: 11.5px;
+  outline: none;
+}
+
+.nara-diag-filter-input:focus {
+  border-color: var(--nara-border-strong);
+}
+
+.nara-diag-level-group {
+  margin-left: auto;
+  display: inline-flex;
+  gap: 2px;
+}
+
+.nara-diag-level-btn {
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 5px;
+  font-size: 11px;
+  color: var(--nara-fg-muted);
+}
+
+.nara-diag-level-btn:hover {
+  background: var(--nara-hover);
+  color: var(--nara-fg);
+}
+
+.nara-diag-level-btn.active {
+  background: var(--nara-selected);
+  color: var(--nara-fg);
+  font-weight: 500;
+}
+
+.nara-diag-log-msg {
+  flex: 1;
+  min-width: 120px;
+  color: var(--nara-fg-secondary);
+  word-break: break-word;
 }
 
 .nara-diag-stats {
@@ -2319,64 +2718,6 @@ button:disabled {
   font-size: 11px;
   padding-top: 2px;
   word-break: break-word;
-}
-
-.nara-dev-hud {
-  position: fixed;
-  right: 16px;
-  bottom: 14px;
-  z-index: 60;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 8px;
-}
-
-.nara-dev-hud-drawer {
-  width: min(560px, calc(100vw - 32px));
-  box-shadow: var(--nara-shadow-modal);
-  border-radius: 12px;
-}
-
-.nara-dev-hud-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 26px;
-  padding: 0 10px;
-  border-radius: 999px;
-  border: 1px solid var(--nara-border-strong);
-  background: var(--nara-elevated);
-  color: var(--nara-fg-secondary);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  box-shadow: var(--nara-shadow-popover);
-  opacity: 0.85;
-  transition: opacity 0.12s ease, border-color 0.12s ease, color 0.12s ease;
-}
-
-.nara-dev-hud-pill:hover,
-.nara-dev-hud.open .nara-dev-hud-pill {
-  opacity: 1;
-  color: var(--nara-fg);
-}
-
-.nara-dev-hud-pill.busy {
-  border-color: color-mix(in srgb, var(--nara-amber) 55%, transparent);
-  color: var(--nara-amber);
-}
-
-.nara-dev-hud-pill.err {
-  border-color: color-mix(in srgb, var(--nara-red) 55%, transparent);
-}
-
-.nara-dev-hud-sep {
-  opacity: 0.45;
-}
-
-.nara-dev-hud-err {
-  color: var(--nara-red);
-  font-weight: 600;
 }
 
 /* Mobile / narrow screens */
