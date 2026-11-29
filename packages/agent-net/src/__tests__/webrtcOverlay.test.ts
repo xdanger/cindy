@@ -711,4 +711,148 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
       vi.useRealTimers();
     }
   });
+
+  it('recovers writability across nested bridges after IPC queue congestion drains via ack', async () => {
+    const innerBridge = createAgentNetRtcBridge();
+    const outerBridge = createAgentNetRtcBridge();
+    const hostEvents: Array<(ev: unknown) => void> = [];
+    const innerCommands: Array<Parameters<ReturnType<typeof createAgentNetRtcHost>['command']>[0]> = [];
+
+    const innerHost = createAgentNetRtcHost(
+      {
+        create(_id, events): AgentNetRtcSession {
+          return {
+            async offer() { return 'v=0\r\n'; },
+            async accept() {
+              queueMicrotask(() => events.open({ route: 'direct' }));
+              return 'v=0\r\n';
+            },
+            async answer() {},
+            send() { return true; },
+            close() { events.closed('closed'); },
+          };
+        },
+      },
+      (ev) => innerBridge.receive(ev),
+    );
+    const outerHost = createAgentNetRtcHost(innerBridge.runtime, (ev) => outerBridge.receive(ev));
+    const detachInner = innerBridge.attach((cmd) => {
+      if (cmd.action === 'send') {
+        // Hold inner send commands to build IPC backlog before draining.
+        innerCommands.push(cmd);
+      } else {
+        void innerHost.command(cmd);
+      }
+    });
+    const detachOuter = outerBridge.attach((cmd) => { void outerHost.command(cmd); });
+
+    let outerOpen = false;
+    const session = outerBridge.runtime.create('nested1', {
+      open: () => { outerOpen = true; },
+      datagram: () => {},
+      closed: () => {},
+    });
+    await session.accept('v=0\r\n', DEFAULT_CLOUDFLARE_STUN_SERVERS);
+    await vi.waitFor(() => expect(outerOpen).toBe(true));
+
+    // Fill inner bridge's 512 KiB in-flight window to trigger outer writable(false).
+    const chunk = new Uint8Array(16_000);
+    let hitBackpressure = false;
+    for (let i = 0; i < 40; i++) {
+      if (!session.send(chunk)) {
+        hitBackpressure = true;
+        break;
+      }
+    }
+    expect(hitBackpressure).toBe(true);
+
+    // Drain held commands through innerHost -> ACKs return -> inner emits writable(true) -> outer recovers!
+    for (const cmd of innerCommands.splice(0)) {
+      await innerHost.command(cmd);
+    }
+    expect(session.send(Uint8Array.of(0, 7, 8))).toBe(true);
+    expect(hostEvents.length).toBe(0);
+
+    detachOuter();
+    detachInner();
+    outerHost.dispose();
+    innerHost.dispose();
+  });
+
+  it('re-evaluates RTT against relay baseline when ICE switches from direct to slower TURN', async () => {
+    let clock = 1_000;
+    let simulatedLatencyMs = 10;
+    let initiatorEvents: AgentNetRtcSessionEvents | null = null;
+    let responderEvents: AgentNetRtcSessionEvents | null = null;
+
+    const initiatorRuntime: AgentNetRtcRuntime = {
+      create(_id, events): AgentNetRtcSession {
+        initiatorEvents = events;
+        return {
+          async offer() { return 'v=0\r\n'; },
+          async accept() { return 'v=0\r\n'; },
+          async answer() { queueMicrotask(() => events.open({ route: 'direct' })); },
+          send(frame) {
+            clock += simulatedLatencyMs;
+            queueMicrotask(() => responderEvents?.datagram(frame));
+            return true;
+          },
+          close() { events.closed('closed'); },
+        };
+      },
+    };
+    const responderRuntime: AgentNetRtcRuntime = {
+      create(_id, events): AgentNetRtcSession {
+        responderEvents = events;
+        return {
+          async offer() { return 'v=0\r\n'; },
+          async accept() {
+            queueMicrotask(() => events.open({ route: 'direct' }));
+            return 'v=0\r\n';
+          },
+          async answer() {},
+          send(frame) {
+            queueMicrotask(() => initiatorEvents?.datagram(frame));
+            return true;
+          },
+          close() { events.closed('closed'); },
+        };
+      },
+    };
+
+    const initiator = new AgentNetWebRtcOverlay({
+      runtime: initiatorRuntime,
+      role: 'initiator',
+      rttHysteresisMs: 15,
+      slowerRetryMs: 60_000,
+      now: () => clock,
+    });
+    const responder = new AgentNetWebRtcOverlay({
+      runtime: responderRuntime,
+      role: 'responder',
+      now: () => clock,
+    });
+
+    initiator.attachPeer('peer-switch', {
+      sendControl: (m) => responder.onControl('peer-switch', m),
+      deliverDatagram: () => {},
+      relayRttMs: () => 50,
+    });
+    responder.attachPeer('peer-switch', {
+      sendControl: (m) => initiator.onControl('peer-switch', m),
+      deliverDatagram: () => {},
+      relayRttMs: () => 50,
+    });
+
+    await vi.waitFor(() => expect(initiator.isActive('peer-switch')).toBe(true));
+    expect(initiator.webrtcRoute('peer-switch')).toBe('direct');
+
+    // ICE migrates to a 200 ms TURN path (much slower than 50 ms relay baseline) -> must downgrade to relay.
+    simulatedLatencyMs = 200;
+    initiatorEvents!.routeChanged?.('turn');
+    await vi.waitFor(() => expect(initiator.isActive('peer-switch')).toBe(false));
+
+    initiator.close();
+    responder.close();
+  });
 });

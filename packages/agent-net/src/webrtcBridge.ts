@@ -48,7 +48,13 @@ export function createAgentNetRtcBridge(options: { maxPeers?: number } = {}) {
   const maxPeers = options.maxPeers ?? DEFAULT_MAX_PEERS;
   let transport: ((command: AgentNetRtcBridgeCommand) => void) | undefined;
   let nextId = 0;
-  const sessions = new Map<string, { events: AgentNetRtcSessionEvents; open: boolean; writable: boolean; inflightBytes: number }>();
+  const sessions = new Map<string, {
+    events: AgentNetRtcSessionEvents;
+    open: boolean;
+    writable: boolean;
+    ipcCongested: boolean;
+    inflightBytes: number;
+  }>();
   const pending = new Map<
     string,
     { connection: string; resolve(value: string): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }
@@ -103,7 +109,7 @@ export function createAgentNetRtcBridge(options: { maxPeers?: number } = {}) {
       if (!transport || sessions.has(connection) || sessions.size >= maxPeers) {
         throw new Error('RTC_RUNTIME_UNAVAILABLE');
       }
-      const entry = { events, open: false, writable: true, inflightBytes: 0 };
+      const entry = { events, open: false, writable: true, ipcCongested: false, inflightBytes: 0 };
       sessions.set(connection, entry);
       return {
         offer: (iceServers) => invoke(connection, { action: 'offer', iceServers: [...iceServers] }),
@@ -112,7 +118,10 @@ export function createAgentNetRtcBridge(options: { maxPeers?: number } = {}) {
         send(frame) {
           if (sessions.get(connection) !== entry || !entry.open || !entry.writable || !transport) return false;
           if (frame.byteLength < 1 || frame.byteLength > AGENT_NET_WEBRTC_MAX_DATAGRAM_BYTES) return false;
-          if (entry.inflightBytes + frame.byteLength > MAX_IPC_INFLIGHT_BYTES) return false;
+          if (entry.inflightBytes + frame.byteLength > MAX_IPC_INFLIGHT_BYTES) {
+            entry.ipcCongested = true;
+            return false;
+          }
           entry.inflightBytes += frame.byteLength;
           try {
             transport({ id: String(++nextId), connection, action: 'send', frame });
@@ -177,9 +186,16 @@ export function createAgentNetRtcBridge(options: { maxPeers?: number } = {}) {
         }
       } else if (e.type === 'ack' && typeof e.bytes === 'number' && Number.isFinite(e.bytes) && e.bytes > 0) {
         entry.inflightBytes = Math.max(0, entry.inflightBytes - e.bytes);
+        if (entry.ipcCongested && entry.writable && entry.inflightBytes <= MAX_IPC_INFLIGHT_BYTES / 2) {
+          entry.ipcCongested = false;
+          entry.events.writable?.(true);
+        }
       } else if (e.type === 'writable' && typeof e.ok === 'boolean') {
         entry.writable = e.ok;
-        if (e.ok) entry.inflightBytes = 0;
+        if (e.ok) {
+          entry.inflightBytes = 0;
+          entry.ipcCongested = false;
+        }
         entry.events.writable?.(e.ok);
       } else if (e.type === 'closed') {
         close(e.connection, false, typeof e.reason === 'string' ? e.reason : 'channel-closed');

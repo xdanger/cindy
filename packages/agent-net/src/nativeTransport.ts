@@ -1381,12 +1381,15 @@ class NativeChannel implements PeerChannel {
       const lane = !this.owner.enhanced || stream.kind === null ? undefined : LANE_BY_KIND.get(stream.kind);
       if (lane) { if (data.length) this.sessionData(lane, data); if (this.disposed) return; continue; }
       if (stream.kind === CONTROL) {
+        if (data.length > AGENT_NET_WEBRTC_CONTROL_MAX_BYTES * 4) { this.close({ drain: false }); return; }
         stream.text += decodeUtf8(data);
-        if (stream.text.length > AGENT_NET_WEBRTC_CONTROL_MAX_BYTES) { this.close({ drain: false }); return; }
         for (let end = stream.text.indexOf('\n'); end >= 0; end = stream.text.indexOf('\n')) {
+          if (end > AGENT_NET_WEBRTC_CONTROL_MAX_BYTES) { this.close({ drain: false }); return; }
           this.onControl(stream.text.slice(0, end));
           stream.text = stream.text.slice(end + 1);
+          if (this.disposed) return;
         }
+        if (stream.text.length > AGENT_NET_WEBRTC_CONTROL_MAX_BYTES) { this.close({ drain: false }); return; }
       } else if (stream.kind !== null) { this.close({ drain: false }); return; }
     }
     for (const event of state.events) if (event.kind === 'finish') {

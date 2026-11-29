@@ -69,7 +69,9 @@ export function createBrowserAgentNetRtcRuntime(options: BrowserRtcRuntimeOption
     if (inFlight && inFlight.scope === scope) {
       return inFlight.promise;
     }
-    const fetchOnce = async (bearer: string | null): Promise<Response | null> => {
+    const fetchOnce = async (
+      bearer: string | null,
+    ): Promise<{ status: number; ok: boolean; retryAfter: string | null; data: { iceServers?: unknown; ttlSeconds?: unknown } | null } | null> => {
       const controller = typeof AbortController === 'function' ? new AbortController() : null;
       let timedOut = false;
       let timer: ReturnType<typeof setTimeout> | null = null;
@@ -83,15 +85,26 @@ export function createBrowserAgentNetRtcRuntime(options: BrowserRtcRuntimeOption
       try {
         const headers: Record<string, string> = { 'content-type': 'application/json' };
         if (bearer) headers.authorization = `Bearer ${bearer}`;
-        const fetchPromise = fetchFn('/proxy/turn-credentials', {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers,
-          body: JSON.stringify({ region }),
-          ...(controller ? { signal: controller.signal } : {}),
-        }).catch(() => null);
-        const res = await Promise.race([fetchPromise, timeoutPromise]);
-        return timedOut ? null : res;
+        const readPromise = (async () => {
+          const res = await fetchFn('/proxy/turn-credentials', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers,
+            body: JSON.stringify({ region }),
+            ...(controller ? { signal: controller.signal } : {}),
+          });
+          const data = res.ok
+            ? ((await res.json().catch(() => null)) as { iceServers?: unknown; ttlSeconds?: unknown } | null)
+            : null;
+          return {
+            status: res.status,
+            ok: res.ok,
+            retryAfter: res.headers.get('retry-after'),
+            data,
+          };
+        })().catch(() => null);
+        const result = await Promise.race([readPromise, timeoutPromise]);
+        return timedOut ? null : result;
       } finally {
         if (timer !== null) clearTimeout(timer);
       }
@@ -110,12 +123,12 @@ export function createBrowserAgentNetRtcRuntime(options: BrowserRtcRuntimeOption
         }
         if (!res) return DEFAULT_CLOUDFLARE_STUN_SERVERS;
         if (res.status === 429) {
-          const retryMs = parseRetryAfterMs(res.headers.get('retry-after'), now());
+          const retryMs = parseRetryAfterMs(res.retryAfter, now());
           cached = { scope: activeScope, servers: DEFAULT_CLOUDFLARE_STUN_SERVERS, expiresAt: now() + retryMs };
           return DEFAULT_CLOUDFLARE_STUN_SERVERS;
         }
         if (!res.ok) return DEFAULT_CLOUDFLARE_STUN_SERVERS;
-        const data = (await res.json()) as { iceServers?: unknown; ttlSeconds?: unknown };
+        const data = res.data;
         const valid = validateAgentNetIceServers(data?.iceServers);
         const servers = valid.length > 0 ? valid : DEFAULT_CLOUDFLARE_STUN_SERVERS;
         const ttlSec = typeof data?.ttlSeconds === 'number' && Number.isFinite(data.ttlSeconds) && data.ttlSeconds > 60

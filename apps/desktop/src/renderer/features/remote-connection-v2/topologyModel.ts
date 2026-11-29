@@ -335,7 +335,9 @@ export function buildTopology(input: BuildTopologyInput): TopologyModel {
       transport: input.relayProtocol ? input.relayTransport : undefined,
       selfHosted: input.selfHosted,
       rttMs: input.relayRttMs,
-      flow: mergeFlows(nodes.filter((n) => n.status === 'relay').map((n) => n.flow)),
+      flow: mergeFlows(
+        nodes.filter((n) => n.status === 'relay' && n.transport !== 'webrtc').map((n) => n.flow),
+      ),
     },
     stats,
     dense: nodes.length >= DENSE_MIN,

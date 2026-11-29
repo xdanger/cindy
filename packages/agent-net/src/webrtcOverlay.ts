@@ -264,6 +264,8 @@ interface ActiveAttempt {
   pendingPings: Map<string, number>;
   lastPongAt: number;
   probeStallSince: number | null;
+  baselineRelayRttMs: number | null;
+  recheckRouteAgainstRelay: boolean;
 }
 
 interface PeerRtcState {
@@ -619,6 +621,8 @@ export class AgentNetWebRtcOverlay {
       pendingPings: new Map(),
       lastPongAt: this.now(),
       probeStallSince: null,
+      baselineRelayRttMs: null,
+      recheckRouteAgainstRelay: false,
     };
 
     try {
@@ -650,6 +654,10 @@ export class AgentNetWebRtcOverlay {
           attempt.route = normalized;
           if (peer.active) {
             this.setPeerActive(peer, true, peer.rttMs, normalized);
+            if (this.options.role === 'initiator' && normalized === 'turn') {
+              attempt.recheckRouteAgainstRelay = true;
+              this.sendPing(peer, attempt);
+            }
           }
         },
         closed: (reason) => {
@@ -737,6 +745,7 @@ export class AgentNetWebRtcOverlay {
         }
         // Sample the live Relay RTT right at the decision point while application traffic is still on Relay.
         const baseline = peer.port.relayRttMs();
+        attempt.baselineRelayRttMs = baseline;
         const directPreferred = peer.port.isDirectPreferred?.() === true;
         const shouldActivate =
           (directPreferred && attempt.route === 'direct') ||
@@ -766,6 +775,20 @@ export class AgentNetWebRtcOverlay {
       }
 
       if (peer.active) {
+        if (attempt.recheckRouteAgainstRelay && this.options.role === 'initiator') {
+          attempt.recheckRouteAgainstRelay = false;
+          const baseline = attempt.baselineRelayRttMs;
+          if (baseline !== null && rttMs > baseline + this.rttHysteresisMs) {
+            this.options.onLog?.(
+              'info',
+              `agent-net webrtc(${attempt.route}) downgraded to relay after route change peer=${peer.deviceId.slice(0, 8)} rtcRtt=${rttMs}ms relayBaseline=${Math.round(baseline)}ms`,
+            );
+            this.sendActiveAdvisory(attempt, false);
+            this.teardownAttempt(peer, attempt, true);
+            this.scheduleRetry(peer, this.slowerRetryMs);
+            return;
+          }
+        }
         // Update RTT metric silently without firing a path-change event.
         peer.rttMs = rttMs;
       }

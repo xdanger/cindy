@@ -170,4 +170,29 @@ describe('createBrowserAgentNetRtcRuntime', () => {
     await limitedRuntime!.loadIceServers!();
     expect(calls).toBe(2);
   });
+
+  it('aborts and falls back to STUN when response body reading stalls past deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      (globalThis as { RTCPeerConnection?: unknown }).RTCPeerConnection = function FakeRtc() {};
+      const fetchMock = vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        json: () => new Promise<never>(() => {}),
+      }));
+      const runtime = createBrowserAgentNetRtcRuntime({
+        getAccessToken: async () => 'jwt-token',
+        getRegion: () => 'cn',
+        fetchImpl: fetchMock as unknown as typeof fetch,
+        iceFetchTimeoutMs: 500,
+      });
+
+      const pending = runtime!.loadIceServers!();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(await pending).toEqual(DEFAULT_CLOUDFLARE_STUN_SERVERS);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

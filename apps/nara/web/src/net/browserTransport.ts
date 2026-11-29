@@ -130,14 +130,23 @@ class BrowserCoreChannel implements PeerChannel {
           if (chunk.length) this.sessionData(lane, chunk);
           return;
         }
-        if (kind !== CONTROL || text.length + chunk.length > AGENT_NET_WEBRTC_CONTROL_MAX_BYTES) {
+        if (kind !== CONTROL || chunk.length > AGENT_NET_WEBRTC_CONTROL_MAX_BYTES * 4) {
           this.close();
           return;
         }
         text += decodeUtf8(chunk);
         for (let end = text.indexOf('\n'); end >= 0; end = text.indexOf('\n')) {
+          if (end > AGENT_NET_WEBRTC_CONTROL_MAX_BYTES) {
+            this.close();
+            return;
+          }
           this.onControl(text.slice(0, end));
           text = text.slice(end + 1);
+          if (this.events.closed) return;
+        }
+        if (text.length > AGENT_NET_WEBRTC_CONTROL_MAX_BYTES) {
+          this.close();
+          return;
         }
       });
 
