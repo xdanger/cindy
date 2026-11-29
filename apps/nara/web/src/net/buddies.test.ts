@@ -53,7 +53,7 @@ function makeThread(overrides: Partial<UnifiedThread> & { id: string; sessionId:
 }
 
 describe('buddies', () => {
-  it('parses local-db:bots:list rows and excludes archived bots', () => {
+  it('parses local-db:bots:list rows (remote sessions and personalSessions) and excludes archived bots', () => {
     const bots = parseRemoteBots([
       {
         id: 'bot-cindy',
@@ -62,17 +62,32 @@ describe('buddies', () => {
         avatarColor: '#7c3aed',
         status: 'active',
         canonicalSessionId: 'sess-main',
-        personalSessions: [{ id: 'sess-main', role: 'canonical' }, { id: 'sess-r1', role: 'thread' }],
+        sessions: [
+          { id: 'sess-main', role: 'canonical', status: 'active' },
+          { id: 'sess-hist', role: 'history', status: 'archived' },
+          { id: 'sess-dm', role: 'thread', status: 'active' },
+          { id: 'sess-del', role: 'thread', status: 'deleted' },
+        ],
+      },
+      {
+        id: 'bot-legacy',
+        name: 'Legacy',
+        status: 'active',
+        personalSessions: [{ id: 'sess-legacy', role: 'canonical' }],
       },
       { id: 'bot-old', name: 'Archived', status: 'archived' },
     ]);
 
-    expect(bots).toHaveLength(1);
+    expect(bots).toHaveLength(2);
     expect(bots[0]).toMatchObject({
       botId: 'bot-cindy',
       name: 'Cindy',
       canonicalSessionId: 'sess-main',
-      sessionIds: ['sess-main', 'sess-r1'],
+      sessionIds: ['sess-main', 'sess-hist', 'sess-dm'],
+    });
+    expect(bots[1]).toMatchObject({
+      botId: 'bot-legacy',
+      sessionIds: ['sess-legacy'],
     });
   });
 

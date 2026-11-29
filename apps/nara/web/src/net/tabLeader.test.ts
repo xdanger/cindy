@@ -110,4 +110,71 @@ describe('TabConnectionLeader', () => {
     tabA.dispose();
     tabHidden.dispose();
   });
+
+  it('re-elects leader cleanly when start() is called after release() in the same tab (logout -> re-login)', () => {
+    let now = 1000;
+    const tabA = new TabConnectionLeader({ tabId: 'tab-a', now: () => now, isVisible: () => true });
+
+    expect(tabA.start()).toBe('leader');
+    tabA.release();
+    expect(tabA.getState()).toBe('standby');
+
+    // Re-login in the same tab calls start() again -> must re-acquire leadership
+    now = 2000;
+    expect(tabA.start()).toBe('leader');
+    expect(tabA.getState()).toBe('leader');
+
+    tabA.dispose();
+  });
+
+  it('promotes a visible standby tab once a crashed leader lease expires without release', () => {
+    let now = 1000;
+    const tabA = new TabConnectionLeader({
+      tabId: 'tab-a',
+      now: () => now,
+      isVisible: () => true,
+      leaseTtlMs: 8000,
+      heartbeatMs: 2500,
+    });
+    const tabB = new TabConnectionLeader({
+      tabId: 'tab-b',
+      now: () => now,
+      isVisible: () => true,
+      leaseTtlMs: 8000,
+      heartbeatMs: 2500,
+    });
+
+    expect(tabA.start()).toBe('leader');
+    now = 2000;
+    expect(tabB.start()).toBe('leader');
+    expect(tabA.getState()).toBe('standby');
+
+    // Simulate Tab B crashing abruptly without calling release() or clearing its lease:
+    // stop Tab B's internal heartbeat while leaving its stale lease in localStorage.
+    (tabB as unknown as { stopHeartbeat: () => void }).stopHeartbeat();
+
+    // Advance past lease TTL (8000ms) and trigger Tab A's standby lease check
+    now = 11_000;
+    vi.advanceTimersByTime(2500);
+    expect(tabA.getState()).toBe('leader');
+
+    tabA.dispose();
+    tabB.dispose();
+  });
+
+  it('ignores a stale claim message when this tab holds the current lease in storage', () => {
+    let now = 1000;
+    const tabA = new TabConnectionLeader({ tabId: 'tab-a', now: () => now, isVisible: () => true });
+    expect(tabA.start()).toBe('leader');
+
+    // Simulate a delayed claim from another tab whose lease was already overwritten by tab-a
+    (tabA as unknown as { handleMessage: (msg: { type: string; tabId: string; at: number }) => void }).handleMessage({
+      type: 'claim',
+      tabId: 'tab-stale',
+      at: 900,
+    });
+    expect(tabA.getState()).toBe('leader');
+
+    tabA.dispose();
+  });
 });

@@ -129,11 +129,25 @@ interface RunnerBackoffEntry {
   lastError: string;
 }
 
+interface RunnerMetaBackoffEntry {
+  failures: number;
+  nextRetryAt: number;
+}
+
+function isUnsupportedChannelError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error ?? '');
+  return /CHANNEL_NOT_ALLOWED|No handler|not supported|unsupported|not allowed|unknown channel/i.test(msg);
+}
+
 export class BrowserThreadAggregator {
   private readonly cache = new Map<string, UnifiedThread>();
   private readonly buddyCache = new Map<string, BuddyProfile>();
   private readonly liveInteractions = new Map<string, Set<string>>();
   private readonly runnerBackoff = new Map<string, RunnerBackoffEntry>();
+  private readonly runnerMetaBackoff = new Map<string, RunnerMetaBackoffEntry>();
+  private readonly lastConnectable = new Map<string, boolean>();
+  private readonly runnerAliasesCache = new Map<string, ReturnType<typeof parseHostProjectAliases>>();
+  private readonly runnerRecentWorkdirsCache = new Map<string, string[]>();
 
   constructor(
     private readonly controller: ThreadControllerPort,
@@ -145,6 +159,10 @@ export class BrowserThreadAggregator {
     this.buddyCache.clear();
     this.liveInteractions.clear();
     this.runnerBackoff.clear();
+    this.runnerMetaBackoff.clear();
+    this.lastConnectable.clear();
+    this.runnerAliasesCache.clear();
+    this.runnerRecentWorkdirsCache.clear();
   }
 
   applyRemotePush(deviceId: string, channel: string, payload: unknown): boolean {
@@ -241,12 +259,14 @@ export class BrowserThreadAggregator {
     return false;
   }
 
-  markExecutorOnline(deviceId: string, online: boolean): void {
-    if (online) {
-      // Runner just re-established presence — clear failure cooldown so we probe immediately.
+  markExecutorOnline(deviceId: string, online: boolean, opts?: { becameConnectable?: boolean }): void {
+    const prevOnline = this.lastConnectable.get(deviceId);
+    this.lastConnectable.set(deviceId, online);
+    // Only clear backoff when a runner goes offline or genuinely transitions from
+    // unreachable -> connectable. Busy-only presence updates must preserve active cooldowns.
+    if (!online || opts?.becameConnectable === true || (prevOnline === false && online)) {
       this.runnerBackoff.delete(deviceId);
-    } else {
-      this.runnerBackoff.delete(deviceId);
+      this.runnerMetaBackoff.delete(deviceId);
     }
     for (const thread of this.cache.values()) {
       if (thread.executorId === deviceId) {
@@ -269,7 +289,7 @@ export class BrowserThreadAggregator {
   getCachedSnapshot(status: 'active' | 'archived' = 'active', executorId?: string | null): UnifiedThread[] {
     return sortUnifiedThreads(
       [...this.cache.values()].filter(
-        (t) => t.status === status && (!executorId || t.executorId === executorId),
+        (t) => (t.status === status || t.isBuddyThread) && (!executorId || t.executorId === executorId),
       ),
     );
   }
@@ -293,6 +313,12 @@ export class BrowserThreadAggregator {
       const r = runnerById.get(id);
       if (!r || !r.online || !r.remoteControlEnabled) {
         this.runnerBackoff.delete(id);
+      }
+    }
+    for (const id of [...this.runnerMetaBackoff.keys()]) {
+      const r = runnerById.get(id);
+      if (!r || !r.online || !r.remoteControlEnabled) {
+        this.runnerMetaBackoff.delete(id);
       }
     }
 
@@ -343,7 +369,71 @@ export class BrowserThreadAggregator {
           await this.controller.ensureLink(runner.deviceId);
           await this.controller.subscribe(runner.deviceId, ['sessions']).catch(() => undefined);
 
-          const [rawSessions, rawActive, rawAliases, rawRecentWorkdirs, rawBots] = await Promise.all([
+          const existingMetaBackoff = this.runnerMetaBackoff.get(runner.deviceId);
+          const skipMeta = !force && Boolean(existingMetaBackoff && now < existingMetaBackoff.nextRetryAt);
+          let metaTransientError = false;
+
+          const fetchAliases = async (): Promise<ReturnType<typeof parseHostProjectAliases>> => {
+            const fallbackCached =
+              this.runnerAliasesCache.get(runner.deviceId) ??
+              parseHostProjectAliases(null, runner.platform || 'darwin');
+            if (skipMeta) return fallbackCached;
+            try {
+              const res = await this.controller.invoke(runner.deviceId, 'sidebar-settings:get-project-aliases', []);
+              const parsed = parseHostProjectAliases(res, runner.platform || 'darwin');
+              this.runnerAliasesCache.set(runner.deviceId, parsed);
+              return parsed;
+            } catch (err) {
+              // Only fall back to legacy channel when the host explicitly does not support the new one.
+              // Transient timeouts preserve the last valid alias snapshot so project names do not flicker.
+              if (isUnsupportedChannelError(err)) {
+                try {
+                  const legacy = await this.controller.invoke(runner.deviceId, 'local-db:project-aliases:list', []);
+                  const parsed = parseHostProjectAliases(legacy, runner.platform || 'darwin');
+                  this.runnerAliasesCache.set(runner.deviceId, parsed);
+                  return parsed;
+                } catch (legacyErr) {
+                  if (!isUnsupportedChannelError(legacyErr)) {
+                    metaTransientError = true;
+                  }
+                  return fallbackCached;
+                }
+              }
+              metaTransientError = true;
+              return fallbackCached;
+            }
+          };
+
+          const fetchRecentWorkdirs = async (): Promise<string[]> => {
+            const fallbackCached = this.runnerRecentWorkdirsCache.get(runner.deviceId) ?? [];
+            if (skipMeta) return fallbackCached;
+            try {
+              const res = await this.controller.invoke(runner.deviceId, 'local-db:recent-workdirs:list', []);
+              const dirs = extractRecentWorkdirPaths(res);
+              this.runnerRecentWorkdirsCache.set(runner.deviceId, dirs);
+              return dirs;
+            } catch (err) {
+              if (!isUnsupportedChannelError(err)) {
+                metaTransientError = true;
+              }
+              return fallbackCached;
+            }
+          };
+
+          const fetchBots = async (): Promise<{ ok: boolean; bots: ReturnType<typeof parseRemoteBots> }> => {
+            if (skipMeta) return { ok: false, bots: [] };
+            try {
+              const res = await this.controller.invoke(runner.deviceId, 'local-db:bots:list', []);
+              return { ok: true, bots: parseRemoteBots(res) };
+            } catch (err) {
+              if (!isUnsupportedChannelError(err)) {
+                metaTransientError = true;
+              }
+              return { ok: false, bots: [] };
+            }
+          };
+
+          const [rawSessions, rawActive, parsedAliases, persistentDirs, botsResult] = await Promise.all([
             this.controller.invoke(runner.deviceId, 'local-db:sessions:list', [
               limitPerRunner,
               status,
@@ -354,20 +444,24 @@ export class BrowserThreadAggregator {
                   .invoke(runner.deviceId, 'maker:list-active', [{ summary: true, snapshotVersion: 2 }])
                   .catch(() => [])
               : Promise.resolve([]),
-            this.controller
-              .invoke(runner.deviceId, 'sidebar-settings:get-project-aliases', [])
-              .catch(() =>
-                this.controller
-                  .invoke(runner.deviceId, 'local-db:project-aliases:list', [])
-                  .catch(() => null),
-              ),
-            this.controller
-              .invoke(runner.deviceId, 'local-db:recent-workdirs:list', [])
-              .catch(() => []),
-            this.controller
-              .invoke(runner.deviceId, 'local-db:bots:list', [])
-              .catch(() => []),
+            fetchAliases(),
+            fetchRecentWorkdirs(),
+            fetchBots(),
           ]);
+
+          if (!skipMeta) {
+            if (metaTransientError) {
+              const prevMetaFailures = this.runnerMetaBackoff.get(runner.deviceId)?.failures ?? 0;
+              const failures = prevMetaFailures + 1;
+              const delayMs = Math.min(RUNNER_BACKOFF_BASE_MS * 2 ** (failures - 1), RUNNER_BACKOFF_MAX_MS);
+              this.runnerMetaBackoff.set(runner.deviceId, {
+                failures,
+                nextRetryAt: this.nowFn() + delayMs,
+              });
+            } else {
+              this.runnerMetaBackoff.delete(runner.deviceId);
+            }
+          }
 
           const activeBySession = new Map<string, { running: boolean; needsYou: boolean; pendingCount: number }>();
           for (const row of unwrapArray(rawActive)) {
@@ -395,7 +489,8 @@ export class BrowserThreadAggregator {
             activeBySession.set(sid, { running, needsYou: pendingCount > 0 || needsInteraction, pendingCount });
           }
 
-          const remoteBots = parseRemoteBots(rawBots);
+          const botsFetchOk = botsResult.ok;
+          const remoteBots = botsResult.bots;
           const botIdBySession = new Map<string, string>();
           for (const bot of remoteBots) {
             for (const sid of bot.sessionIds) {
@@ -403,9 +498,52 @@ export class BrowserThreadAggregator {
             }
           }
 
-          const parsedAliases = parseHostProjectAliases(rawAliases, runner.platform || 'darwin');
-          const persistentDirs = extractRecentWorkdirPaths(rawRecentWorkdirs);
           const sessionRows = unwrapArray(rawSessions);
+          const existingSessionIds = new Set<string>();
+          for (const row of sessionRows) {
+            const sid =
+              (typeof row.id === 'string' && row.id) ||
+              (typeof row.sessionId === 'string' && row.sessionId) ||
+              null;
+            if (sid) existingSessionIds.add(sid);
+          }
+
+          // `local-db:sessions:list` intentionally excludes Buddy canonical/history/thread
+          // sessions; hydrate them in bounded batches of 32 via `local-db:sessions:get-many`
+          // so every Buddy conversation is discoverable in the Buddy sidebar.
+          const missingBuddySessionIds = [...botIdBySession.keys()].filter(
+            (sid) => !existingSessionIds.has(sid),
+          );
+          let fetchedBuddyRows = botsFetchOk && missingBuddySessionIds.length === 0;
+          if (missingBuddySessionIds.length > 0) {
+            const batchSize = 32;
+            const chunks: string[][] = [];
+            for (let i = 0; i < missingBuddySessionIds.length; i += batchSize) {
+              chunks.push(missingBuddySessionIds.slice(i, i + batchSize));
+            }
+            const batchResults = await Promise.all(
+              chunks.map((chunk) =>
+                this.controller
+                  .invoke(runner.deviceId, 'local-db:sessions:get-many', [chunk])
+                  .then((res) => ({ ok: true as const, rows: unwrapArray(res) }))
+                  .catch(() => ({ ok: false as const, rows: [] as Record<string, unknown>[] })),
+              ),
+            );
+            fetchedBuddyRows = botsFetchOk && batchResults.every((r) => r.ok);
+            for (const batch of batchResults) {
+              for (const row of batch.rows) {
+                const sid =
+                  (typeof row.id === 'string' && row.id) ||
+                  (typeof row.sessionId === 'string' && row.sessionId) ||
+                  null;
+                if (!sid || existingSessionIds.has(sid)) continue;
+                if (typeof row.status === 'string' && row.status === 'deleted') continue;
+                existingSessionIds.add(sid);
+                sessionRows.push(row);
+              }
+            }
+          }
+
           const preparedSessions = sessionRows
             .map((row) => {
               const sid =
@@ -511,7 +649,12 @@ export class BrowserThreadAggregator {
               isBuddyThread,
               agentKind: typeof row.agentKind === 'string' && row.agentKind.trim() ? row.agentKind : null,
               model: typeof row.model === 'string' && row.model.trim() ? row.model : null,
-              status,
+              status:
+                typeof row.status === 'string' && row.status === 'archived'
+                  ? 'archived'
+                  : isBuddyThread
+                    ? 'active'
+                    : status,
               pinned: Boolean(row.pinned ?? row.isPinned ?? row.pinnedAt),
               running: activeMeta?.running ?? false,
               needsYou,
@@ -525,7 +668,10 @@ export class BrowserThreadAggregator {
           }
 
           for (const [key, cached] of this.cache.entries()) {
-            if (cached.executorId === runner.deviceId && cached.status === status && !seenIds.has(key)) {
+            if (cached.executorId !== runner.deviceId || seenIds.has(key)) continue;
+            if (cached.isBuddyThread) {
+              if (fetchedBuddyRows) this.cache.delete(key);
+            } else if (cached.status === status) {
               this.cache.delete(key);
             }
           }
@@ -599,7 +745,7 @@ export class BrowserThreadAggregator {
           for (const profile of byBotId.values()) {
             this.buddyCache.set(profile.id, profile);
           }
-          if (remoteBots.length > 0) {
+          if (botsFetchOk) {
             for (const [bKey, cached] of this.buddyCache.entries()) {
               if (cached.executorId === runner.deviceId && !seenBuddyIds.has(bKey)) {
                 this.buddyCache.delete(bKey);

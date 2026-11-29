@@ -53,7 +53,9 @@ export class TabConnectionLeader {
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private listeners = new Set<(state: TabLeadershipState) => void>();
   private boundStorageHandler: ((e: StorageEvent) => void) | null = null;
+  private boundVisibilityHandler: (() => void) | null = null;
   private boundUnloadHandler: (() => void) | null = null;
+  private released = false;
 
   constructor(opts: TabLeaderOptions = {}) {
     this.tabId = opts.tabId ?? randomUuid();
@@ -138,9 +140,15 @@ export class TabConnectionLeader {
   }
 
   private handleMessage(msg: LeaderMessage): void {
-    if (!this.active || !msg || msg.tabId === this.tabId) return;
+    if (!this.active || this.released || !msg || msg.tabId === this.tabId) return;
     if (msg.type === 'claim') {
-      this.yieldToOtherTab();
+      // Only yield if the sender currently holds the active lease in storage.
+      // When two visible tabs claim concurrently, this prevents a stale in-flight
+      // `claim` from forcing the winning lease holder into standby too.
+      const lease = this.readLease();
+      if (lease && lease.tabId === msg.tabId && this.isLeaseFresh(lease)) {
+        this.yieldToOtherTab();
+      }
     } else if (msg.type === 'release') {
       // Another tab closed cleanly — take over if we are visible and no other fresh lease exists
       if (this.state === 'standby' && this.isVisibleFn()) {
@@ -152,18 +160,34 @@ export class TabConnectionLeader {
     }
   }
 
-  private yieldToOtherTab(): void {
+  private stopHeartbeat(): void {
     if (this.heartbeatTimer) {
       clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
     }
+  }
+
+  private checkLeaseAndTakeOver(): void {
+    if (!this.active || this.released || this.state !== 'standby' || !this.isVisibleFn()) return;
+    const current = this.readLease();
+    if (!this.isLeaseFresh(current)) {
+      this.claim();
+    }
+  }
+
+  private yieldToOtherTab(): void {
     this.setState('standby');
+    // Keep lease-expiry monitoring active while in standby so a crashed leader
+    // (which never broadcasts `release`) is automatically replaced once its lease expires.
+    if (this.active && !this.released && !this.heartbeatTimer) {
+      this.startHeartbeat();
+    }
   }
 
   private startHeartbeat(): void {
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     this.heartbeatTimer = setInterval(() => {
-      if (!this.active) return;
+      if (!this.active || this.released) return;
       if (this.state === 'leader') {
         const current = this.readLease();
         if (current && current.tabId !== this.tabId && this.isLeaseFresh(current)) {
@@ -171,49 +195,60 @@ export class TabConnectionLeader {
           return;
         }
         this.writeLease();
-      } else if (this.isVisibleFn()) {
-        const current = this.readLease();
-        if (!this.isLeaseFresh(current)) {
-          this.claim();
-        }
+      } else {
+        this.checkLeaseAndTakeOver();
       }
     }, this.heartbeatMs);
   }
 
   /**
    * Starts listening for sibling tabs. If visible (or no live leader exists), claims leadership.
+   * Safe to call again after `release()` (e.g. logout -> re-login in the same tab).
    */
   start(): TabLeadershipState {
-    if (this.active) return this.state;
-    this.active = true;
+    this.released = false;
+    if (!this.active) {
+      this.active = true;
 
-    if (typeof BroadcastChannel !== 'undefined') {
-      try {
-        this.channel = new BroadcastChannel(this.channelName);
-        this.channel.onmessage = (ev) => {
-          this.handleMessage(ev.data as LeaderMessage);
+      if (typeof BroadcastChannel !== 'undefined') {
+        try {
+          this.channel = new BroadcastChannel(this.channelName);
+          this.channel.onmessage = (ev) => {
+            this.handleMessage(ev.data as LeaderMessage);
+          };
+        } catch {
+          this.channel = null;
+        }
+      }
+
+      if (typeof window !== 'undefined') {
+        this.boundStorageHandler = (e: StorageEvent) => {
+          if (e.key !== this.storageKey || !this.active || this.released) return;
+          const lease = this.readLease();
+          if (lease && lease.tabId !== this.tabId && this.isLeaseFresh(lease)) {
+            this.yieldToOtherTab();
+          } else if (!lease && this.state === 'standby' && this.isVisibleFn()) {
+            this.claim();
+          }
         };
-      } catch {
-        this.channel = null;
+        this.boundUnloadHandler = () => {
+          this.release();
+        };
+        window.addEventListener('storage', this.boundStorageHandler);
+        window.addEventListener('pagehide', this.boundUnloadHandler);
+        window.addEventListener('beforeunload', this.boundUnloadHandler);
+      }
+
+      if (typeof document !== 'undefined') {
+        this.boundVisibilityHandler = () => {
+          this.checkLeaseAndTakeOver();
+        };
+        document.addEventListener('visibilitychange', this.boundVisibilityHandler);
       }
     }
 
-    if (typeof window !== 'undefined') {
-      this.boundStorageHandler = (e: StorageEvent) => {
-        if (e.key !== this.storageKey || !this.active) return;
-        const lease = this.readLease();
-        if (lease && lease.tabId !== this.tabId && this.isLeaseFresh(lease)) {
-          this.yieldToOtherTab();
-        } else if (!lease && this.state === 'standby' && this.isVisibleFn()) {
-          this.claim();
-        }
-      };
-      this.boundUnloadHandler = () => {
-        this.release();
-      };
-      window.addEventListener('storage', this.boundStorageHandler);
-      window.addEventListener('pagehide', this.boundUnloadHandler);
-      window.addEventListener('beforeunload', this.boundUnloadHandler);
+    if (this.state === 'leader' && this.heartbeatTimer) {
+      return this.state;
     }
 
     const existing = this.readLease();
@@ -234,6 +269,7 @@ export class TabConnectionLeader {
    */
   claim(): void {
     if (!this.active) return;
+    this.released = false;
     this.writeLease();
     this.broadcast({ type: 'claim', tabId: this.tabId, at: this.nowFn() });
     this.setState('leader');
@@ -244,12 +280,14 @@ export class TabConnectionLeader {
    * Releases leadership when this tab closes or logs out.
    */
   release(): void {
+    this.released = true;
+    this.stopHeartbeat();
     const wasLeader = this.state === 'leader';
     this.clearOwnLease();
     if (wasLeader) {
       this.broadcast({ type: 'release', tabId: this.tabId, at: this.nowFn() });
     }
-    this.yieldToOtherTab();
+    this.setState('standby');
   }
 
   dispose(): void {
@@ -269,7 +307,11 @@ export class TabConnectionLeader {
         window.removeEventListener('beforeunload', this.boundUnloadHandler);
       }
     }
+    if (typeof document !== 'undefined' && this.boundVisibilityHandler) {
+      document.removeEventListener('visibilitychange', this.boundVisibilityHandler);
+    }
     this.boundStorageHandler = null;
+    this.boundVisibilityHandler = null;
     this.boundUnloadHandler = null;
   }
 }

@@ -121,7 +121,7 @@ export class BrowserNaraRuntime {
           void this.controller.start();
         }
       } else {
-        this.tabLeader.release();
+        this.tabLeader.dispose();
         this.aggregator.clear();
         void this.controller.stop();
       }
@@ -132,9 +132,16 @@ export class BrowserNaraRuntime {
         const push = ev.data as { deviceId: string; channel: string; payload: unknown };
         this.aggregator.applyRemotePush(push.deviceId, push.channel, push.payload);
       } else if (ev.type === 'presence' && ev.data && typeof ev.data === 'object') {
-        const snap = ev.data as { deviceId?: string; online?: boolean; remoteControlEnabled?: boolean };
+        const snap = ev.data as {
+          deviceId?: string;
+          online?: boolean;
+          remoteControlEnabled?: boolean;
+          becameConnectable?: boolean;
+        };
         if (snap.deviceId) {
-          this.aggregator.markExecutorOnline(snap.deviceId, Boolean(snap.online && snap.remoteControlEnabled));
+          this.aggregator.markExecutorOnline(snap.deviceId, Boolean(snap.online && snap.remoteControlEnabled), {
+            becameConnectable: Boolean(snap.becameConnectable),
+          });
         }
       }
       this.emit(ev);

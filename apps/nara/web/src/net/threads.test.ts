@@ -90,4 +90,162 @@ describe('BrowserThreadAggregator per-runner failure backoff', () => {
     expect(r6.errors).toEqual([]);
     expect(r6.unhealthyRunners).toEqual([]);
   });
+
+  it('hydrates Buddy sessions returned by local-db:bots:list via local-db:sessions:get-many', async () => {
+    const now = 20_000;
+    const runners = [makeRunner('dev-1', 'Mac Studio', true)];
+    const getManyCalls: string[][] = [];
+
+    const controller: ThreadControllerPort = {
+      listDevices: vi.fn(async () => runners),
+      ensureLink: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async (_deviceId, channel, args) => {
+        if (channel === 'local-db:sessions:list') {
+          // Regular task list omits Buddy canonical/history/DM sessions
+          return [{ id: 'sess-task', title: 'Normal Task', updatedAt: now, createdAt: now }];
+        }
+        if (channel === 'local-db:bots:list') {
+          return [
+            {
+              id: 'cindy-default',
+              name: 'Cindy',
+              status: 'active',
+              canonicalSessionId: 'sess-buddy-main',
+              sessions: [
+                { id: 'sess-buddy-main', role: 'canonical', status: 'active' },
+                { id: 'sess-buddy-hist', role: 'history', status: 'archived' },
+                { id: 'sess-buddy-dm', role: 'thread', status: 'active' },
+              ],
+            },
+          ];
+        }
+        if (channel === 'local-db:sessions:get-many') {
+          const ids = (args?.[0] ?? []) as string[];
+          getManyCalls.push(ids);
+          return [
+            { id: 'sess-buddy-main', title: 'Cindy Main', status: 'active', updatedAt: now + 300, createdAt: now },
+            { id: 'sess-buddy-hist', title: 'Cindy Earlier', status: 'archived', updatedAt: now + 100, createdAt: now },
+            { id: 'sess-buddy-dm', title: 'Private Topic', status: 'active', updatedAt: now + 200, createdAt: now },
+          ];
+        }
+        return [];
+      }),
+    };
+
+    const agg = new BrowserThreadAggregator(controller, () => now);
+    const res = await agg.syncAll({ status: 'active' });
+
+    expect(getManyCalls).toEqual([['sess-buddy-main', 'sess-buddy-hist', 'sess-buddy-dm']]);
+    expect(res.threads.map((t) => t.sessionId)).toContain('sess-buddy-main');
+    expect(res.threads.map((t) => t.sessionId)).toContain('sess-buddy-hist');
+    expect(res.threads.map((t) => t.sessionId)).toContain('sess-buddy-dm');
+    const buddyThreads = res.threads.filter((t) => t.isBuddyThread);
+    expect(buddyThreads.map((t) => t.sessionId).sort()).toEqual([
+      'sess-buddy-dm',
+      'sess-buddy-hist',
+      'sess-buddy-main',
+    ]);
+    expect(res.buddies).toHaveLength(1);
+    expect(res.buddies[0]!.sessionIds).toEqual(['sess-buddy-main', 'sess-buddy-hist', 'sess-buddy-dm']);
+    expect(res.buddies[0]!.lastActivityAt).toBe(now + 300);
+  });
+
+  it('preserves backoff on busy-only presence, keeps cached aliases on transient failure, and prunes buddies on authoritative empty list', async () => {
+    let now = 30_000;
+    const runners = [makeRunner('dev-1', 'Mac Studio', true)];
+    let sessionsShouldFail = false;
+    let aliasesShouldFail = false;
+    let botsResponse: 'populated' | 'error' | 'empty' = 'populated';
+    let aliasCalls = 0;
+    let legacyAliasCalls = 0;
+    let sessionCalls = 0;
+
+    const controller: ThreadControllerPort = {
+      listDevices: vi.fn(async () => runners),
+      ensureLink: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async (_deviceId, channel) => {
+        if (channel === 'local-db:sessions:list') {
+          sessionCalls += 1;
+          if (sessionsShouldFail) throw new Error('timeout');
+          return [
+            {
+              id: 'sess-1',
+              title: 'Task',
+              workingDir: '/Users/dev/cindy',
+              updatedAt: now,
+              createdAt: now,
+            },
+          ];
+        }
+        if (channel === 'sidebar-settings:get-project-aliases') {
+          aliasCalls += 1;
+          if (aliasesShouldFail) throw new Error('network timeout');
+          return {
+            platform: 'darwin',
+            aliases: [{ projectKey: 'local:/Users/dev/cindy', alias: 'Cindy Custom Name' }],
+          };
+        }
+        if (channel === 'local-db:project-aliases:list') {
+          legacyAliasCalls += 1;
+          return {};
+        }
+        if (channel === 'local-db:bots:list') {
+          if (botsResponse === 'error') throw new Error('transient error');
+          if (botsResponse === 'empty') return [];
+          return [{ id: 'bot-a', name: 'Clara', status: 'active', canonicalSessionId: 'sess-clara' }];
+        }
+        return [];
+      }),
+    };
+
+    const agg = new BrowserThreadAggregator(controller, () => now);
+    const r1 = await agg.syncAll({ status: 'active' });
+    expect(r1.threads[0]!.projectName).toBe('Cindy Custom Name');
+    expect(r1.buddies.map((b) => b.name)).toEqual(['Clara']);
+    expect(aliasCalls).toBe(1);
+    expect(legacyAliasCalls).toBe(0);
+
+    // Transient alias & bot failure: preserves last valid project alias & buddy, enters metadata cooldown, does NOT call legacy alias channel
+    aliasesShouldFail = true;
+    botsResponse = 'error';
+    now = 31_000;
+    const r2 = await agg.syncAll({ status: 'active' });
+    expect(r2.threads[0]!.projectName).toBe('Cindy Custom Name');
+    expect(r2.buddies.map((b) => b.name)).toEqual(['Clara']);
+    expect(aliasCalls).toBe(2);
+    expect(legacyAliasCalls).toBe(0);
+
+    // Next sync within metadata cooldown skips failing metadata RPCs completely
+    now = 32_000;
+    await agg.syncAll({ status: 'active' });
+    expect(aliasCalls).toBe(2);
+
+    // After metadata cooldown expires and bots returns authoritative [], stale buddy is pruned
+    aliasesShouldFail = false;
+    botsResponse = 'empty';
+    now = 50_000;
+    const r4 = await agg.syncAll({ status: 'active' });
+    expect(r4.buddies).toEqual([]);
+
+    // Runner failure backoff is preserved across busy-only presence updates, cleared on becameConnectable
+    sessionsShouldFail = true;
+    now = 60_000;
+    await agg.syncAll({ status: 'active' });
+    const callsAfterFail = sessionCalls;
+
+    // Busy-only update (already online, becameConnectable: false) must NOT clear backoff
+    agg.markExecutorOnline('dev-1', true, { becameConnectable: false });
+    now = 62_000;
+    await agg.syncAll({ status: 'active' });
+    expect(sessionCalls).toBe(callsAfterFail);
+
+    // True reconnect (becameConnectable: true) clears backoff immediately
+    sessionsShouldFail = false;
+    agg.markExecutorOnline('dev-1', true, { becameConnectable: true });
+    now = 63_000;
+    await agg.syncAll({ status: 'active' });
+    expect(sessionCalls).toBe(callsAfterFail + 1);
+  });
 });

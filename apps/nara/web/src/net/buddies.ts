@@ -61,10 +61,15 @@ export function parseRemoteBots(raw: unknown): ParsedRemoteBot[] {
     const sessionIds = new Set<string>();
     if (canonicalSessionId) sessionIds.add(canonicalSessionId);
 
-    if (Array.isArray(obj.personalSessions)) {
-      for (const ps of obj.personalSessions) {
+    // Remote `local-db:bots:list` projects `sessions`; keep `personalSessions` as a fallback.
+    const rawSessionLists = [obj.sessions, obj.personalSessions];
+    for (const list of rawSessionLists) {
+      if (!Array.isArray(list)) continue;
+      for (const ps of list) {
         if (!ps || typeof ps !== 'object') continue;
-        const sid = readStr((ps as Record<string, unknown>).id);
+        const row = ps as Record<string, unknown>;
+        if (readStr(row.status) === 'deleted') continue;
+        const sid = readStr(row.id) ?? readStr(row.sessionId);
         if (sid) sessionIds.add(sid);
       }
     }

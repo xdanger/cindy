@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { buildActivitySummary, buildTranscriptItems, describeToolCall } from './transcriptModel';
+import {
+  buildActivitySummary,
+  buildTranscriptItems,
+  describeToolCall,
+  formatActivityVerb,
+} from './transcriptModel';
 
 describe('transcriptModel (Amp-style tool activity grouping)', () => {
   it('pairs plain-string tool_result rows with tool_use by toolUseId and never leaks them as prose', () => {
@@ -74,8 +79,26 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
     ];
 
     expect(buildActivitySummary(steps, false)).toBe('Ran 3 commands, ran 1 search, read 2 files');
+    expect(buildActivitySummary(steps, false, 'zh-CN')).toBe('运行了 3 条命令，执行了 1 次搜索，读取了 2 个文件');
+    expect(formatActivityVerb(steps[0]!, 'zh-CN')).toBe('运行');
+    expect(formatActivityVerb(steps[1]!, 'zh-CN')).toBe('检索');
+    expect(formatActivityVerb(steps[2]!, 'zh-CN')).toBe('读取');
     expect(steps[1]).toMatchObject({ verb: 'Grep', target: 'drafts "foo|bar"', monoTarget: false });
     expect(steps[2]).toMatchObject({ verb: 'Read', target: 'a.md', monoTarget: false });
+  });
+
+  it('preserves unrecognized assistant JSON object replies as fenced JSON instead of dropping them', () => {
+    const items = buildTranscriptItems([
+      { id: 'u1', role: 'user', content: 'Return JSON' },
+      { id: 'a1', role: 'assistant', content: '{"result":42,"ok":true}' },
+    ]);
+
+    expect(items).toHaveLength(2);
+    expect(items[1]).toMatchObject({ kind: 'assistant' });
+    if (items[1]?.kind === 'assistant') {
+      expect(items[1].text).toContain('```json');
+      expect(items[1].text).toContain('"result": 42');
+    }
   });
 
   it('marks only the unsettled executing tool step as running during an active turn', () => {

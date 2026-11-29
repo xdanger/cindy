@@ -261,6 +261,13 @@ export function SettingsView({
                                 aria-label={t('shortcuts.reset')}
                                 onClick={() => {
                                   if (recordingId === def.id) setRecordingId(null);
+                                  const conflictId = findShortcutConflict(bindings, def.id, def.defaultCombo);
+                                  if (conflictId) {
+                                    const conflictDef = SHORTCUT_DEFINITIONS.find((d) => d.id === conflictId);
+                                    const otherName = conflictDef ? t(conflictDef.labelKey) : conflictId;
+                                    setConflictMsg(t('shortcuts.conflict', { other: otherName }));
+                                    return;
+                                  }
                                   setConflictMsg(null);
                                   onResetShortcut(def.id);
                                 }}

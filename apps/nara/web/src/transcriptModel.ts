@@ -8,13 +8,48 @@
  *   Pi (`bash/read/edit/write/grep/find/ls`), and ACP (`toolName` display title + `acpKind`).
  */
 import type { RawMessage } from './types';
+import { translate, type MessageKey, type SupportedLocale } from './i18n';
 
 export type ActivityCategory = 'command' | 'search' | 'read' | 'edit' | 'thinking' | 'other';
+
+export type ActivityVerbKey =
+  | 'ran'
+  | 'search'
+  | 'grep'
+  | 'glob'
+  | 'read'
+  | 'fetched'
+  | 'listed'
+  | 'edited'
+  | 'wrote'
+  | 'thinking'
+  | 'thought'
+  | 'tool'
+  | 'result'
+  | 'error';
+
+const VERB_MESSAGE_KEYS: Readonly<Record<ActivityVerbKey, MessageKey>> = {
+  ran: 'thread.activity.verb.ran',
+  search: 'thread.activity.verb.search',
+  grep: 'thread.activity.verb.grep',
+  glob: 'thread.activity.verb.glob',
+  read: 'thread.activity.verb.read',
+  fetched: 'thread.activity.verb.fetched',
+  listed: 'thread.activity.verb.listed',
+  edited: 'thread.activity.verb.edited',
+  wrote: 'thread.activity.verb.wrote',
+  thinking: 'thread.activity.verb.thinking',
+  thought: 'thread.activity.verb.thought',
+  tool: 'thread.activity.verb.tool',
+  result: 'thread.activity.verb.result',
+  error: 'thread.activity.verb.error',
+};
 
 export interface ActivityStep {
   id: string;
   category: ActivityCategory;
   verb: string;
+  verbKey?: ActivityVerbKey;
   target: string;
   monoTarget: boolean;
   toolUseId?: string;
@@ -22,6 +57,16 @@ export interface ActivityStep {
   outputText?: string;
   isError?: boolean;
   running?: boolean;
+}
+
+export function formatActivityVerb(
+  step: Pick<ActivityStep, 'verb' | 'verbKey'>,
+  locale: SupportedLocale = 'en',
+): string {
+  if (step.verbKey) {
+    return translate(locale, VERB_MESSAGE_KEYS[step.verbKey]);
+  }
+  return step.verb;
 }
 
 export type TranscriptItem =
@@ -205,6 +250,7 @@ export function describeToolCall(opts: {
       id: opts.id,
       category: 'command',
       verb: 'Ran',
+      verbKey: 'ran',
       target: collapseSingleLine(rawCmd),
       monoTarget: true,
       toolUseId: opts.toolUseId,
@@ -248,6 +294,7 @@ export function describeToolCall(opts: {
       id: opts.id,
       category: 'search',
       verb: isWeb ? 'Search' : isGrep ? 'Grep' : 'Glob',
+      verbKey: isWeb ? 'search' : isGrep ? 'grep' : 'glob',
       target: collapseSingleLine(target),
       monoTarget: false,
       toolUseId: opts.toolUseId,
@@ -289,6 +336,7 @@ export function describeToolCall(opts: {
       id: opts.id,
       category: 'read',
       verb: isFetch ? 'Fetched' : isList ? 'Listed' : 'Read',
+      verbKey: isFetch ? 'fetched' : isList ? 'listed' : 'read',
       target: collapseSingleLine(target),
       monoTarget: false,
       toolUseId: opts.toolUseId,
@@ -327,6 +375,7 @@ export function describeToolCall(opts: {
       id: opts.id,
       category: 'edit',
       verb: isWrite ? 'Wrote' : 'Edited',
+      verbKey: isWrite ? 'wrote' : 'edited',
       target: collapseSingleLine(target || rawName),
       monoTarget: false,
       toolUseId: opts.toolUseId,
@@ -363,6 +412,7 @@ export function describeToolCall(opts: {
     id: opts.id,
     category: 'other',
     verb: rawName.length <= 28 ? rawName : 'Tool',
+    verbKey: rawName.length <= 28 ? undefined : 'tool',
     target: collapseSingleLine(detail ?? (rawName.length > 28 ? rawName : '')),
     monoTarget: false,
     toolUseId: opts.toolUseId,
@@ -371,15 +421,15 @@ export function describeToolCall(opts: {
   };
 }
 
-function plural(count: number, singular: string, pluralForm: string): string {
-  return count === 1 ? `1 ${singular}` : `${count} ${pluralForm}`;
-}
-
 /**
- * Formats Amp's collapsible group header:
- * e.g. `Ran 3 commands, ran 1 search, read 2 files`
+ * Formats Amp's collapsible group header in the active UI locale:
+ * e.g. `Ran 3 commands, ran 1 search, read 2 files` / `运行了 3 条命令，执行了 1 次搜索，读取了 2 个文件`
  */
-export function buildActivitySummary(steps: readonly ActivityStep[], running: boolean): string {
+export function buildActivitySummary(
+  steps: readonly ActivityStep[],
+  running: boolean,
+  locale: SupportedLocale = 'en',
+): string {
   let commands = 0;
   let searches = 0;
   let reads = 0;
@@ -411,19 +461,67 @@ export function buildActivitySummary(steps: readonly ActivityStep[], running: bo
   }
 
   const clauses: string[] = [];
-  if (commands > 0) clauses.push(`ran ${plural(commands, 'command', 'commands')}`);
-  if (searches > 0) clauses.push(`ran ${plural(searches, 'search', 'searches')}`);
-  if (reads > 0) clauses.push(`read ${plural(reads, 'file', 'files')}`);
-  if (edits > 0) clauses.push(`edited ${plural(edits, 'file', 'files')}`);
-  if (others > 0) clauses.push(`used ${plural(others, 'tool', 'tools')}`);
-
-  if (clauses.length === 0) {
-    if (thinking > 0) return running ? 'Thinking…' : 'Thought';
-    return running ? 'Working…' : 'Activity';
+  if (commands > 0) {
+    clauses.push(
+      translate(
+        locale,
+        commands === 1 ? 'thread.activity.summary.commandOne' : 'thread.activity.summary.commandMany',
+        { count: commands },
+      ),
+    );
+  }
+  if (searches > 0) {
+    clauses.push(
+      translate(
+        locale,
+        searches === 1 ? 'thread.activity.summary.searchOne' : 'thread.activity.summary.searchMany',
+        { count: searches },
+      ),
+    );
+  }
+  if (reads > 0) {
+    clauses.push(
+      translate(
+        locale,
+        reads === 1 ? 'thread.activity.summary.readOne' : 'thread.activity.summary.readMany',
+        { count: reads },
+      ),
+    );
+  }
+  if (edits > 0) {
+    clauses.push(
+      translate(
+        locale,
+        edits === 1 ? 'thread.activity.summary.editOne' : 'thread.activity.summary.editMany',
+        { count: edits },
+      ),
+    );
+  }
+  if (others > 0) {
+    clauses.push(
+      translate(
+        locale,
+        others === 1 ? 'thread.activity.summary.otherOne' : 'thread.activity.summary.otherMany',
+        { count: others },
+      ),
+    );
   }
 
-  const joined = clauses.join(', ');
-  return joined.charAt(0).toUpperCase() + joined.slice(1);
+  if (clauses.length === 0) {
+    if (thinking > 0) {
+      return translate(
+        locale,
+        running ? 'thread.activity.summary.thinkingRunning' : 'thread.activity.summary.thinkingDone',
+      );
+    }
+    return translate(
+      locale,
+      running ? 'thread.activity.summary.workingRunning' : 'thread.activity.summary.workingDone',
+    );
+  }
+
+  const joined = clauses.join(translate(locale, 'thread.activity.summary.separator'));
+  return locale === 'en' ? joined.charAt(0).toUpperCase() + joined.slice(1) : joined;
 }
 
 type FlatEvent =
@@ -563,6 +661,12 @@ function flattenMessage(msg: RawMessage, idx: number): FlatEvent[] {
     if (textCandidate) {
       return [{ kind: 'assistant', key, text: textCandidate }];
     }
+    // Preserve unrecognized assistant JSON replies (e.g. `{"result": 42}`) as a fenced JSON block
+    // rather than silently dropping the message from the transcript.
+    const fallbackJson = formatJsonOrText(obj);
+    if (fallbackJson) {
+      return [{ kind: 'assistant', key, text: `\`\`\`json\n${fallbackJson}\n\`\`\`` }];
+    }
   }
 
   return [];
@@ -656,6 +760,7 @@ export function buildTranscriptItems(
         id: ev.key,
         category: 'thinking',
         verb: ev.running ? 'Thinking' : 'Thought',
+        verbKey: ev.running ? 'thinking' : 'thought',
         target: preview,
         monoTarget: false,
         outputText: ev.text,
@@ -686,6 +791,7 @@ export function buildTranscriptItems(
           id: ev.key,
           category: 'other',
           verb: ev.isError ? 'Error' : 'Result',
+          verbKey: ev.isError ? 'error' : 'result',
           target: collapseSingleLine(ev.outputText).slice(0, 120),
           monoTarget: true,
           outputText: ev.outputText,

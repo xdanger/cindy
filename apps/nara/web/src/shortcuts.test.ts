@@ -4,6 +4,7 @@ import {
   findShortcutConflict,
   formatShortcutForDisplay,
   matchesShortcut,
+  normalizeCombo,
   resolveShortcutBindings,
 } from './shortcuts';
 
@@ -44,5 +45,34 @@ describe('Nara keyboard shortcuts registry', () => {
     });
     expect(overridden.toggleSidebar).toBe('Mod+Shift+B');
     expect(overridden.sendMessage).toBe('Mod+Enter');
+  });
+
+  it('matches macOS Option+W (∑) via physical key code and preserves literal Plus bindings', () => {
+    const macOptionW = {
+      key: '∑',
+      code: 'KeyW',
+      metaKey: false,
+      ctrlKey: false,
+      altKey: true,
+      shiftKey: false,
+    };
+    expect(eventToCombo(macOptionW, true, true)).toBe('Alt+W');
+    expect(matchesShortcut(macOptionW, 'Alt+W', true)).toBe(true);
+
+    const ctrlShiftPlus = {
+      key: '+',
+      code: 'Equal',
+      metaKey: false,
+      ctrlKey: true,
+      altKey: false,
+      shiftKey: true,
+    };
+    const recorded = eventToCombo(ctrlShiftPlus, false, true);
+    expect(recorded).toBe('Mod+Shift+Plus');
+    expect(normalizeCombo(recorded!)).toBe('Mod+Shift+Plus');
+    expect(normalizeCombo('Mod+Shift++')).toBe('Mod+Shift+Plus');
+    expect(matchesShortcut(ctrlShiftPlus, recorded!, false)).toBe(true);
+    expect(formatShortcutForDisplay(recorded!, true)).toBe('⌘⇧+');
+    expect(formatShortcutForDisplay(recorded!, false)).toBe('Ctrl+Shift++');
   });
 });

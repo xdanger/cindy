@@ -111,7 +111,9 @@ export function BuddySidebar({
               >
                 <div className={iconClass}>
                   {thread.running ? (
-                    <Loader2 size={13} className="nara-spin" />
+                    <span className="nara-spin" aria-hidden="true">
+                      <Loader2 size={13} />
+                    </span>
                   ) : isMain ? (
                     <MessageCircle size={13} strokeWidth={1.85} />
                   ) : (

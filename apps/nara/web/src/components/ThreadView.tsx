@@ -22,6 +22,7 @@ import type {
 import {
   buildActivitySummary,
   buildTranscriptItems,
+  formatActivityVerb,
   type ActivityStep,
   type LiveStreamingTool,
 } from '../transcriptModel';
@@ -36,9 +37,10 @@ export interface StreamingState {
 }
 
 function ActivityStepRow({ step }: { step: ActivityStep }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const hasDetail = Boolean(step.inputText || step.outputText);
+  const verbLabel = formatActivityVerb(step, locale);
 
   return (
     <div className="nara-activity-item">
@@ -49,9 +51,9 @@ function ActivityStepRow({ step }: { step: ActivityStep }) {
           if (hasDetail) setExpanded((v) => !v);
         }}
         disabled={!hasDetail}
-        title={step.target ? `${step.verb} ${step.target}` : step.verb}
+        title={step.target ? `${verbLabel} ${step.target}` : verbLabel}
       >
-        <span className="nara-activity-verb">{step.verb}</span>
+        <span className="nara-activity-verb">{verbLabel}</span>
         {step.target && (
           <span className={`nara-activity-target ${step.monoTarget ? 'mono' : ''}`}>
             {step.target}
@@ -95,9 +97,10 @@ function ActivityGroup({
   steps: ActivityStep[];
   running: boolean;
 }) {
+  const { locale } = useI18n();
   const [userToggled, setUserToggled] = useState<boolean | null>(null);
   const expanded = userToggled ?? running;
-  const summary = buildActivitySummary(steps, running);
+  const summary = buildActivitySummary(steps, running, locale);
 
   return (
     <div className="nara-activity-group">
@@ -384,7 +387,9 @@ export function ThreadView({
                 style={{ cursor: 'pointer' }}
               >
                 {tab.running ? (
-                  <Loader2 size={12} className="nara-spin" style={{ color: 'var(--nara-green)', flexShrink: 0 }} />
+                  <span className="nara-spin" aria-hidden="true" style={{ color: 'var(--nara-green)', flexShrink: 0 }}>
+                    <Loader2 size={12} />
+                  </span>
                 ) : (
                   <Diamond size={12} style={{ color: 'var(--nara-fg-muted)', flexShrink: 0 }} />
                 )}
@@ -455,7 +460,9 @@ export function ThreadView({
         <div className="nara-thread-column">
           {loadingMessages && transcriptItems.length === 0 ? (
             <div className="nara-empty-muted" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
-              <Loader2 size={14} className="nara-spin" />
+              <span className="nara-spin" aria-hidden="true">
+                <Loader2 size={14} />
+              </span>
               <span>{t('thread.loadingMessages')}</span>
             </div>
           ) : transcriptItems.length === 0 && !inTurn ? (
@@ -584,7 +591,13 @@ export function ThreadView({
                 title={t('thread.sendTitle', { shortcut: shortcuts.sendMessage })}
                 aria-label={t('thread.send')}
               >
-                {sending ? <Loader2 size={14} className="nara-spin" /> : <ArrowUp size={15} />}
+                {sending ? (
+                  <span className="nara-spin" aria-hidden="true">
+                    <Loader2 size={14} />
+                  </span>
+                ) : (
+                  <ArrowUp size={15} />
+                )}
               </button>
             </div>
           </div>

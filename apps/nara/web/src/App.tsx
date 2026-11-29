@@ -201,7 +201,8 @@ export function App() {
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [deepLinkThread, setDeepLinkThread] = useState<UnifiedThread | null>(null);
   const [deepLinkUnavailableId, setDeepLinkUnavailableId] = useState<string | null>(null);
-  const deepLinkAttemptedRef = useRef<Set<string>>(new Set());
+  const deepLinkInFlightRef = useRef<Set<string>>(new Set());
+  const deepLinkFailedKeyRef = useRef<Map<string, string>>(new Map());
 
   const [messages, setMessages] = useState<RawMessage[]>([]);
   const [pendingInteractions, setPendingInteractions] = useState<PendingInteractionEntry[]>([]);
@@ -224,6 +225,7 @@ export function App() {
 
   const navigate = useCallback((next: NaraRoute, replace = false) => {
     routeRef.current = next;
+    deepLinkFailedKeyRef.current.clear();
     setRoute((prev) => (routesEqual(prev, next) ? prev : next));
     writeRouteToHistory(next, replace);
   }, []);
@@ -270,6 +272,9 @@ export function App() {
   const messageLoadSeqRef = useRef<number>(0);
   const syncSchedulerRef = useRef<CoalescedSyncScheduler | null>(null);
   const hasAutoLandedRef = useRef<boolean>(false);
+  const needsThreadResubscribeRef = useRef<boolean>(false);
+  const controllerStatusRef = useRef<string | null>(null);
+  controllerStatusRef.current = controller?.status ?? null;
   const openBuddyRef = useRef<
     ((buddy: BuddyProfile, availableThreads?: UnifiedThread[], replaceHistory?: boolean) => void) | null
   >(null);
@@ -560,11 +565,18 @@ export function App() {
     async (
       thread: UnifiedThread,
       targetNav?: 'buddy' | 'threads',
-      opts?: { syncUrl?: boolean; replaceHistory?: boolean; buddyId?: string },
+      opts?: {
+        syncUrl?: boolean;
+        replaceHistory?: boolean;
+        buddyId?: string;
+        prefetchedData?: Awaited<ReturnType<typeof api.getThreadMessages>>;
+      },
     ) => {
       const prevId = activeThreadIdRef.current;
       activeThreadIdRef.current = thread.id;
       liveStreamRevisionRef.current += 1;
+      const openRev = liveStreamRevisionRef.current;
+      const openSeq = ++messageLoadSeqRef.current;
       setDeepLinkUnavailableId(null);
       setActiveThreadId(thread.id);
       setOpenTabIds((prev) => (prev.includes(thread.id) ? prev : [...prev, thread.id]));
@@ -597,6 +609,24 @@ export function App() {
             opts?.replaceHistory ?? false,
           );
         }
+      }
+
+      if (opts?.prefetchedData) {
+        const nextMessages = unwrapMessages(opts.prefetchedData.messages);
+        const nextInTurn = Boolean(opts.prefetchedData.inTurn);
+        setMessages(nextMessages);
+        setPendingInteractions(
+          Array.isArray(opts.prefetchedData.pendingInteractions) ? opts.prefetchedData.pendingInteractions : [],
+        );
+        if (liveStreamRevisionRef.current === openRev && messageLoadSeqRef.current === openSeq) {
+          setInTurn(nextInTurn);
+          setStreaming((prev) => reconcileStreamingWithMessages(prev, nextMessages, nextInTurn));
+        }
+        setLoadingMessages(false);
+        if (thread.executorOnline) {
+          await api.subscribeThread(thread.id, prevId).catch(() => undefined);
+        }
+        return;
       }
 
       if (thread.executorOnline) {
@@ -702,10 +732,12 @@ export function App() {
     const onPopState = () => {
       const next = parseNaraUrl(window.location.pathname, window.location.search);
       routeRef.current = next;
+      deepLinkFailedKeyRef.current.clear();
       setRoute(next);
       if (next.kind === 'threads') {
         setStatusMode(next.statusMode);
         if (!next.threadId) {
+          activeThreadIdRef.current = null;
           setActiveThreadId(null);
           setDeepLinkUnavailableId(null);
         }
@@ -722,8 +754,18 @@ export function App() {
     return api.subscribeEvents((event) => {
       if (event.type === 'tab-leadership') {
         setTabLeadership(event.data);
-        if (event.data === 'leader' && authRef.current?.authenticated) {
+        if (event.data === 'standby') {
+          needsThreadResubscribeRef.current = true;
+        } else if (event.data === 'leader' && authRef.current?.authenticated) {
           scheduleThreadsSync('tab:leader', true);
+          if (controllerStatusRef.current === 'online' && needsThreadResubscribeRef.current) {
+            needsThreadResubscribeRef.current = false;
+            const curId = activeThreadIdRef.current;
+            if (curId) {
+              void api.subscribeThread(curId).catch(() => undefined);
+              void loadMessagesForThread(curId, 'leader:resubscribe', { silent: true });
+            }
+          }
         }
         return;
       }
@@ -747,8 +789,18 @@ export function App() {
       if (event.type === 'status') {
         const next = event.data as ControllerStatus;
         setController(next);
-        if (next.status === 'online') {
+        if (next.status !== 'online') {
+          needsThreadResubscribeRef.current = true;
+        } else {
           scheduleThreadsSync('status:online');
+          if (needsThreadResubscribeRef.current && tabLeadershipRef.current === 'leader') {
+            needsThreadResubscribeRef.current = false;
+            const curId = activeThreadIdRef.current;
+            if (curId) {
+              void api.subscribeThread(curId).catch(() => undefined);
+              void loadMessagesForThread(curId, 'status:resubscribe', { silent: true });
+            }
+          }
         }
         return;
       }
@@ -1076,9 +1128,57 @@ export function App() {
     [runners],
   );
 
+  const onlineRunnerSignature = useMemo(
+    () =>
+      runners
+        .filter((r) => r.online && r.remoteControlEnabled)
+        .map((r) => r.deviceId)
+        .sort()
+        .join(','),
+    [runners],
+  );
+
   // Hydrate explicit URL routes (/buddies/..., /threads/:exec/:sess) on reload, Back/Forward, or shared link
   useEffect(() => {
     if (!auth?.authenticated) return;
+    const attemptEpochKey = `${syncDiag.lastThreadsSyncAt ?? 0}|${onlineRunnerSignature}`;
+
+    const tryHydrateDeepLink = (targetId: string, navKind: 'buddy' | 'threads') => {
+      if (syncDiag.lastThreadsSyncAt === null) return;
+      if (deepLinkInFlightRef.current.has(targetId)) return;
+      if (deepLinkFailedKeyRef.current.get(targetId) === attemptEpochKey) return;
+
+      deepLinkInFlightRef.current.add(targetId);
+      setDeepLinkUnavailableId(null);
+      setLoadingMessages(true);
+      void api
+        .getThreadMessages(targetId, 80)
+        .then((data) => {
+          deepLinkInFlightRef.current.delete(targetId);
+          const cur = routeRef.current;
+          if (cur.kind !== navKind || cur.threadId !== targetId) return;
+          const synth = synthesizeDeepLinkThread(targetId, data.session, runners);
+          if (!synth) {
+            deepLinkFailedKeyRef.current.set(targetId, attemptEpochKey);
+            setDeepLinkUnavailableId(targetId);
+            setLoadingMessages(false);
+            return;
+          }
+          deepLinkFailedKeyRef.current.delete(targetId);
+          if (navKind === 'buddy') synth.isBuddyThread = true;
+          setDeepLinkThread(synth);
+          void openThread(synth, navKind, { syncUrl: false, prefetchedData: data });
+        })
+        .catch(() => {
+          deepLinkInFlightRef.current.delete(targetId);
+          const cur = routeRef.current;
+          if (cur.kind === navKind && cur.threadId === targetId) {
+            deepLinkFailedKeyRef.current.set(targetId, attemptEpochKey);
+            setDeepLinkUnavailableId(targetId);
+            setLoadingMessages(false);
+          }
+        });
+    };
 
     if (route.kind === 'buddy') {
       const targetBuddy = resolveBuddyFromRoute(route.buddyId, buddies);
@@ -1094,31 +1194,14 @@ export function App() {
         if (activeThreadIdRef.current !== route.threadId) {
           const found = threadById.get(route.threadId);
           if (found) {
+            deepLinkFailedKeyRef.current.delete(route.threadId);
             void openThread(found, 'buddy', { syncUrl: false });
-          } else if (
-            syncDiag.lastThreadsSyncAt !== null &&
-            !deepLinkAttemptedRef.current.has(route.threadId)
-          ) {
-            const targetId = route.threadId;
-            deepLinkAttemptedRef.current.add(targetId);
-            void api
-              .getThreadMessages(targetId, 80)
-              .then((data) => {
-                if (routeRef.current.kind !== 'buddy' || routeRef.current.threadId !== targetId) return;
-                const synth = synthesizeDeepLinkThread(targetId, data.session, runners);
-                if (!synth) {
-                  setDeepLinkUnavailableId(targetId);
-                  return;
-                }
-                synth.isBuddyThread = true;
-                setDeepLinkThread(synth);
-                void openThread(synth, 'buddy', { syncUrl: false });
-              })
-              .catch(() => {
-                if (routeRef.current.kind === 'buddy' && routeRef.current.threadId === targetId) {
-                  setDeepLinkUnavailableId(targetId);
-                }
-              });
+          } else {
+            if (activeThreadIdRef.current !== null) {
+              activeThreadIdRef.current = null;
+              setActiveThreadId(null);
+            }
+            tryHydrateDeepLink(route.threadId, 'buddy');
           }
         }
       } else if (targetBuddy) {
@@ -1135,36 +1218,24 @@ export function App() {
         setStatusMode(route.statusMode);
       }
       if (!route.threadId) {
+        if (activeThreadIdRef.current !== null) {
+          activeThreadIdRef.current = null;
+          setActiveThreadId(null);
+        }
         setDeepLinkUnavailableId(null);
         return;
       }
       if (activeThreadIdRef.current === route.threadId) return;
       const found = threadById.get(route.threadId);
       if (found) {
+        deepLinkFailedKeyRef.current.delete(route.threadId);
         void openThread(found, 'threads', { syncUrl: false });
-      } else if (
-        syncDiag.lastThreadsSyncAt !== null &&
-        !deepLinkAttemptedRef.current.has(route.threadId)
-      ) {
-        const targetId = route.threadId;
-        deepLinkAttemptedRef.current.add(targetId);
-        void api
-          .getThreadMessages(targetId, 80)
-          .then((data) => {
-            if (routeRef.current.kind !== 'threads' || routeRef.current.threadId !== targetId) return;
-            const synth = synthesizeDeepLinkThread(targetId, data.session, runners);
-            if (!synth) {
-              setDeepLinkUnavailableId(targetId);
-              return;
-            }
-            setDeepLinkThread(synth);
-            void openThread(synth, 'threads', { syncUrl: false });
-          })
-          .catch(() => {
-            if (routeRef.current.kind === 'threads' && routeRef.current.threadId === targetId) {
-              setDeepLinkUnavailableId(targetId);
-            }
-          });
+      } else {
+        if (activeThreadIdRef.current !== null) {
+          activeThreadIdRef.current = null;
+          setActiveThreadId(null);
+        }
+        tryHydrateDeepLink(route.threadId, 'threads');
       }
     }
   }, [
@@ -1173,6 +1244,7 @@ export function App() {
     buddies,
     threads,
     runners,
+    onlineRunnerSignature,
     threadById,
     activeBuddyId,
     statusMode,

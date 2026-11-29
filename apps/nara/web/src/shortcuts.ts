@@ -153,25 +153,60 @@ export function detectIsMac(): boolean {
   return /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
 }
 
+const CODE_TO_MAIN_KEY: Readonly<Record<string, string>> = {
+  Comma: ',',
+  Period: '.',
+  Slash: '/',
+  Minus: '-',
+  Equal: '=',
+  BracketLeft: '[',
+  BracketRight: ']',
+  Backslash: '\\',
+  Semicolon: ';',
+  Quote: "'",
+  Backquote: '`',
+  NumpadAdd: 'Plus',
+};
+
 function normalizeMainKey(key: string): string | null {
   if (!key || MODIFIER_KEYS.has(key)) return null;
   if (key === ' ') return 'Space';
+  if (key === '+' || key.toLowerCase() === 'plus') return 'Plus';
   if (key.length === 1) return key.toUpperCase();
   if (key === 'Esc') return 'Escape';
   return key;
 }
 
+function resolveEventMainKey(
+  event: Pick<KeyboardEvent, 'key' | 'altKey' | 'shiftKey'> & { code?: string },
+): string | null {
+  // Literal `+` (e.g. Shift+= or NumpadAdd) must be encoded as `Plus` so it does not collide with the `+` joiner.
+  if (event.key === '+' || event.code === 'NumpadAdd') return 'Plus';
+
+  const code = typeof event.code === 'string' ? event.code : '';
+  if (code) {
+    const letterMatch = /^Key([A-Z])$/.exec(code);
+    if (letterMatch) return letterMatch[1]!;
+    const digitMatch = /^Digit([0-9])$/.exec(code);
+    if (digitMatch && (!event.shiftKey || event.altKey)) return digitMatch[1]!;
+    if (event.altKey && CODE_TO_MAIN_KEY[code]) {
+      return CODE_TO_MAIN_KEY[code]!;
+    }
+  }
+  return normalizeMainKey(event.key);
+}
+
 /**
  * Converts a keyboard event into a canonical portable combo string (e.g. `Mod+Shift+F`).
- * Returns `null` for bare modifier keys or unsupported plain characters without modifiers
- * when `requireModifier` is true.
+ * Uses stable physical key codes for letters/digits and macOS Option combinations so
+ * `Alt+W` matches even when Option+W produces `∑`.
  */
 export function eventToCombo(
-  event: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'>,
+  event: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'> & { code?: string },
   isMac: boolean,
   requireModifier = false,
 ): string | null {
-  const main = normalizeMainKey(event.key);
+  const main = resolveEventMainKey(event);
   if (!main) return null;
 
   const mod = isMac ? event.metaKey : event.ctrlKey;
@@ -188,7 +223,9 @@ export function eventToCombo(
 }
 
 export function normalizeCombo(combo: string): string {
-  const raw = combo
+  // Preserve a literal trailing `+` (e.g. legacy `Mod+Shift++` or `+`) as `Plus` before splitting.
+  const prepared = combo.trim() === '+' ? 'Plus' : combo.replace(/\+\+$/, '+Plus');
+  const raw = prepared
     .split('+')
     .map((p) => p.trim())
     .filter(Boolean);
@@ -215,7 +252,7 @@ export function normalizeCombo(combo: string): string {
 }
 
 export function matchesShortcut(
-  event: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'>,
+  event: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'> & { code?: string },
   combo: string,
   isMac: boolean,
 ): boolean {
@@ -235,6 +272,7 @@ export function formatShortcutForDisplay(combo: string, isMac: boolean): string 
         if (p === 'Ctrl') return '⌃';
         if (p === 'Alt') return '⌥';
         if (p === 'Shift') return '⇧';
+        if (p === 'Plus') return '+';
         if (p === 'Enter') return 'Enter';
         return p;
       })
@@ -243,6 +281,7 @@ export function formatShortcutForDisplay(combo: string, isMac: boolean): string 
   return parts
     .map((p) => {
       if (p === 'Mod') return 'Ctrl';
+      if (p === 'Plus') return '+';
       return p;
     })
     .join('+');

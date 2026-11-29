@@ -302,7 +302,13 @@ export function NewThreadModal({
             title={t('newThread.createTitle', { shortcut: sendShortcut })}
             aria-label={t('newThread.submitHint')}
           >
-            {submitting ? <Loader2 size={14} className="nara-spin" /> : <ArrowRight size={15} />}
+            {submitting ? (
+              <span className="nara-spin" aria-hidden="true">
+                <Loader2 size={14} />
+              </span>
+            ) : (
+              <ArrowRight size={15} />
+            )}
           </button>
         </div>
       </div>

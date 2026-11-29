@@ -437,7 +437,9 @@ export function LoginView({
                 disabled={busy}
               >
                 {busy && !codeSent ? (
-                  <Loader2 size={14} className="nara-spin" />
+                  <span className="nara-spin" aria-hidden="true">
+                    <Loader2 size={14} />
+                  </span>
                 ) : codeSent ? (
                   t('login.resendCode')
                 ) : (
@@ -465,7 +467,13 @@ export function LoginView({
                   onClick={() => void handleVerifyLoginCode()}
                   disabled={busy || !loginCode.trim()}
                 >
-                  {busy ? <Loader2 size={14} className="nara-spin" /> : t('login.signIn')}
+                  {busy ? (
+                    <span className="nara-spin" aria-hidden="true">
+                      <Loader2 size={14} />
+                    </span>
+                  ) : (
+                    t('login.signIn')
+                  )}
                 </button>
               </div>
             )}
@@ -497,7 +505,13 @@ export function LoginView({
                   onClick={() => void handleDiscover()}
                   disabled={busy}
                 >
-                  {busy ? <Loader2 size={14} className="nara-spin" /> : t('login.continue')}
+                  {busy ? (
+                    <span className="nara-spin" aria-hidden="true">
+                      <Loader2 size={14} />
+                    </span>
+                  ) : (
+                    t('login.continue')
+                  )}
                 </button>
               </div>
             </div>
@@ -539,7 +553,9 @@ export function LoginView({
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 500 }}>
-              <Loader2 size={14} className="nara-spin" />
+              <span className="nara-spin" aria-hidden="true">
+                <Loader2 size={14} />
+              </span>
               <span>{t('login.ssoWaiting', { org: pending.orgName ?? '' })}</span>
             </div>
             <a
