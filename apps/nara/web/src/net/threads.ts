@@ -152,6 +152,7 @@ export class BrowserThreadAggregator {
   private readonly runnerBackoff = new Map<string, RunnerBackoffEntry>();
   private readonly runnerMetaBackoff = new Map<string, RunnerMetaBackoffEntry>();
   private readonly runnerMetaFreshUntil = new Map<string, number>();
+  private readonly runnerMetaVersion = new Map<string, number>();
   private readonly lastConnectable = new Map<string, boolean>();
   private readonly runnerAliasesCache = new Map<string, ReturnType<typeof parseHostProjectAliases>>();
   private readonly runnerRecentWorkdirsCache = new Map<string, string[]>();
@@ -161,6 +162,12 @@ export class BrowserThreadAggregator {
     private readonly nowFn: () => number = () => Date.now(),
   ) {}
 
+  private invalidateRunnerMeta(deviceId: string): void {
+    this.runnerMetaVersion.set(deviceId, (this.runnerMetaVersion.get(deviceId) ?? 0) + 1);
+    this.runnerMetaFreshUntil.delete(deviceId);
+    this.runnerMetaBackoff.delete(deviceId);
+  }
+
   clear(): void {
     this.cache.clear();
     this.buddyCache.clear();
@@ -168,6 +175,7 @@ export class BrowserThreadAggregator {
     this.runnerBackoff.clear();
     this.runnerMetaBackoff.clear();
     this.runnerMetaFreshUntil.clear();
+    this.runnerMetaVersion.clear();
     this.lastConnectable.clear();
     this.runnerAliasesCache.clear();
     this.runnerRecentWorkdirsCache.clear();
@@ -188,8 +196,7 @@ export class BrowserThreadAggregator {
       channel === 'sidebar-settings:project-aliases-changed' ||
       channel.startsWith('local-db:bots:')
     ) {
-      this.runnerMetaFreshUntil.delete(deviceId);
-      this.runnerMetaBackoff.delete(deviceId);
+      this.invalidateRunnerMeta(deviceId);
       return true;
     }
 
@@ -293,8 +300,7 @@ export class BrowserThreadAggregator {
     // unreachable -> connectable. Busy-only presence updates must preserve active cooldowns.
     if (!online || opts?.becameConnectable === true || (prevOnline === false && online)) {
       this.runnerBackoff.delete(deviceId);
-      this.runnerMetaBackoff.delete(deviceId);
-      this.runnerMetaFreshUntil.delete(deviceId);
+      this.invalidateRunnerMeta(deviceId);
     }
     for (const thread of this.cache.values()) {
       if (thread.executorId === deviceId) {
@@ -402,6 +408,7 @@ export class BrowserThreadAggregator {
         try {
           await this.controller.ensureLink(runner.deviceId);
 
+          const metaVersionBeforeFetch = this.runnerMetaVersion.get(runner.deviceId) ?? 0;
           const existingMetaBackoff = this.runnerMetaBackoff.get(runner.deviceId);
           const metaInCooldown = !force && Boolean(existingMetaBackoff && now < existingMetaBackoff.nextRetryAt);
           const metaStillFresh = !force && (this.runnerMetaFreshUntil.get(runner.deviceId) ?? 0) > now;
@@ -524,7 +531,13 @@ export class BrowserThreadAggregator {
             ]);
 
           if (!skipMeta) {
-            if (metaTransientError) {
+            const invalidatedDuringFetch =
+              (this.runnerMetaVersion.get(runner.deviceId) ?? 0) !== metaVersionBeforeFetch;
+            if (invalidatedDuringFetch) {
+              // A metadata change push arrived while this fetch was in flight — keep TTL
+              // invalidated so the queued follow-up sync reads the updated snapshot.
+              this.runnerMetaFreshUntil.delete(runner.deviceId);
+            } else if (metaTransientError) {
               this.runnerMetaFreshUntil.delete(runner.deviceId);
               const prevMetaFailures = this.runnerMetaBackoff.get(runner.deviceId)?.failures ?? 0;
               const failures = prevMetaFailures + 1;

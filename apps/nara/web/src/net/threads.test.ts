@@ -364,4 +364,59 @@ describe('BrowserThreadAggregator per-runner failure backoff', () => {
     expect(r2.threads).toHaveLength(1);
     expect(sessionsCalledWhileSubscribePending).toBe(true);
   });
+
+  it('preserves metadata invalidation pushed while a metadata fetch is still in flight', async () => {
+    let now = 10_000;
+    const runners = [makeRunner('dev-1', 'Siena', true)];
+    let aliasCalls = 0;
+    let aliasName = 'Old Alias';
+    let triggerMidFlightInvalidation = true;
+
+    const controller: ThreadControllerPort = {
+      listDevices: vi.fn(async () => runners),
+      ensureLink: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async (_deviceId, channel) => {
+        if (channel === 'sidebar-settings:get-project-aliases') {
+          aliasCalls += 1;
+          const snapshot = aliasName;
+          return {
+            platform: 'darwin',
+            aliases: [{ projectKey: 'local:/Users/dev/cindy', alias: snapshot }],
+          };
+        }
+        if (channel === 'local-db:sessions:list') {
+          // Wait one microtask so `get-project-aliases` has already captured the old snapshot
+          // before the mid-flight invalidation arrives while `Promise.all` is still pending.
+          await Promise.resolve();
+          if (triggerMidFlightInvalidation) {
+            triggerMidFlightInvalidation = false;
+            aliasName = 'New Alias';
+            agg.applyRemotePush('dev-1', 'local-db:project-aliases:changed', {});
+          }
+          return [
+            {
+              id: 'sess-1',
+              title: 'Task',
+              workingDir: '/Users/dev/cindy',
+              updatedAt: now,
+              createdAt: now,
+            },
+          ];
+        }
+        return [];
+      }),
+    };
+
+    const agg = new BrowserThreadAggregator(controller, () => now);
+    const r1 = await agg.syncAll({ status: 'active' });
+    expect(r1.threads[0]!.projectName).toBe('Old Alias');
+    expect(aliasCalls).toBe(1);
+
+    // Follow-up sync 1s later must NOT hit TTL cache because invalidation arrived mid-flight
+    now = 11_000;
+    const r2 = await agg.syncAll({ status: 'active' });
+    expect(r2.threads[0]!.projectName).toBe('New Alias');
+    expect(aliasCalls).toBe(2);
+  });
 });
