@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Folder, Loader2, Monitor, Sparkles, X } from 'lucide-react';
 import { api } from '../api';
+import { useI18n } from '../i18n';
 import type { RunnerDevice } from '../types';
 
 export interface AgentOption {
@@ -31,15 +32,18 @@ export function NewThreadModal({
   open,
   runners,
   preferredExecutorId,
+  sendShortcut,
   onClose,
   onCreated,
 }: {
   open: boolean;
   runners: RunnerDevice[];
   preferredExecutorId?: string | null;
+  sendShortcut: string;
   onClose: () => void;
   onCreated: (result: { threadId: string; executorId: string; sessionId: string }) => void;
 }) {
+  const { t } = useI18n();
   const onlineRunners = runners.filter((r) => r.online && r.remoteControlEnabled);
   const [executorId, setExecutorId] = useState<string>(() => {
     const saved = localStorage.getItem('nara_last_executor_id');
@@ -99,7 +103,7 @@ export function NewThreadModal({
         setRecentDirs(dirs);
 
         if (meta.agentsLoadError) {
-          setRosterLoadError(`读取设备引擎列表失败：${meta.agentsLoadError}`);
+          setRosterLoadError(t('newThread.errLoadRoster', { error: meta.agentsLoadError }));
           return;
         }
 
@@ -123,7 +127,9 @@ export function NewThreadModal({
       })
       .catch((err) => {
         if (!active) return;
-        setRosterLoadError(`读取设备引擎列表失败：${err instanceof Error ? err.message : String(err)}`);
+        setRosterLoadError(
+          t('newThread.errLoadRoster', { error: err instanceof Error ? err.message : String(err) }),
+        );
       })
       .finally(() => {
         if (active) setLoadingRoster(false);
@@ -131,18 +137,18 @@ export function NewThreadModal({
     return () => {
       active = false;
     };
-  }, [open, executorId, rosterReloadNonce]);
+  }, [open, executorId, rosterReloadNonce, t]);
 
   if (!open) return null;
 
   const handleSubmit = async () => {
     if (!executorId || submitting || loadingRoster) return;
     if (rosterLoadError) {
-      setError('请先重试读取设备可用引擎后再创建 Thread。');
+      setError(t('newThread.errRetryRoster'));
       return;
     }
     if (!agentKind || availableAgents.length === 0) {
-      setError('当前所选设备没有可用的 Agent 引擎，请先在该设备上启用或配置引擎。');
+      setError(t('newThread.errNoAgent'));
       return;
     }
     setSubmitting(true);
@@ -172,7 +178,7 @@ export function NewThreadModal({
       className="nara-modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="New Thread"
+      aria-label={t('newThread.title')}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -185,17 +191,17 @@ export function NewThreadModal({
             onClick={onClose}
           >
             <X size={14} />
-            <span>Close</span>
+            <span>{t('newThread.close')}</span>
           </button>
           <span>
-            <span className="nara-kbd">⌘Enter</span> Create Thread
+            <span className="nara-kbd">{sendShortcut}</span> {t('newThread.submitHint')}
           </span>
         </div>
 
         <textarea
           ref={textareaRef}
           className="nara-command-textarea"
-          placeholder="Write prompt…"
+          placeholder={t('newThread.promptPlaceholder')}
           value={prompt}
           onChange={(e) => setPrompt(e.target.value)}
           onKeyDown={(e) => {
@@ -222,7 +228,7 @@ export function NewThreadModal({
               disabled={loadingRoster}
               onClick={() => setRosterReloadNonce((n) => n + 1)}
             >
-              重试
+              {t('newThread.retry')}
             </button>
           </div>
         )}
@@ -231,17 +237,16 @@ export function NewThreadModal({
 
         <div className="nara-command-footer">
           <div className="nara-command-pills">
-            {/* Executor picker (only here when choosing where to run a new thread) */}
-            <label className="nara-picker-pill" title="选择执行此 Thread 的 Runner">
+            <label className="nara-picker-pill" title={t('newThread.deviceTitle')}>
               <Monitor size={13} style={{ color: 'var(--nara-fg-muted)', flexShrink: 0 }} />
               <select
                 value={executorId}
                 onChange={(e) => setExecutorId(e.target.value)}
                 disabled={onlineRunners.length === 0}
-                aria-label="Executor"
+                aria-label={t('newThread.deviceLabel')}
               >
                 {onlineRunners.length === 0 ? (
-                  <option value="">无在线 Runner</option>
+                  <option value="">{t('newThread.noOnlineDevice')}</option>
                 ) : (
                   onlineRunners.map((r) => (
                     <option key={r.deviceId} value={r.deviceId}>
@@ -252,15 +257,14 @@ export function NewThreadModal({
               </select>
             </label>
 
-            {/* Project / Working dir */}
-            <label className="nara-picker-pill" title="工作目录（留空为普通对话）">
+            <label className="nara-picker-pill" title={t('newThread.workdirTitle')}>
               <Folder size={13} style={{ color: 'var(--nara-fg-muted)', flexShrink: 0 }} />
               <input
                 list="nara-recent-dirs"
-                placeholder="项目目录（可选）"
+                placeholder={t('newThread.workdirPlaceholder')}
                 value={workingDir}
                 onChange={(e) => setWorkingDir(e.target.value)}
-                aria-label="Project directory"
+                aria-label={t('newThread.workdirLabel')}
               />
               <datalist id="nara-recent-dirs">
                 {recentDirs.map((dir) => (
@@ -269,17 +273,16 @@ export function NewThreadModal({
               </datalist>
             </label>
 
-            {/* Agent / Mode */}
-            <label className="nara-picker-pill" title="Agent 引擎">
+            <label className="nara-picker-pill" title={t('newThread.agentTitle')}>
               <Sparkles size={13} style={{ color: 'var(--nara-fg-muted)', flexShrink: 0 }} />
               <select
                 value={agentKind}
                 onChange={(e) => setAgentKind(e.target.value)}
                 disabled={availableAgents.length === 0}
-                aria-label="Agent"
+                aria-label={t('newThread.agentLabel')}
               >
                 {availableAgents.length === 0 ? (
-                  <option value="">无可用引擎</option>
+                  <option value="">{t('newThread.noAvailableAgent')}</option>
                 ) : (
                   availableAgents.map((a) => (
                     <option key={a.id} value={a.id}>
@@ -296,8 +299,8 @@ export function NewThreadModal({
             className="nara-send-circle"
             disabled={!executorId || !agentKind || availableAgents.length === 0 || Boolean(rosterLoadError) || loadingRoster || submitting}
             onClick={() => void handleSubmit()}
-            title="创建 Thread (⌘Enter)"
-            aria-label="Create Thread"
+            title={t('newThread.createTitle', { shortcut: sendShortcut })}
+            aria-label={t('newThread.submitHint')}
           >
             {submitting ? <Loader2 size={14} className="nara-spin" /> : <ArrowRight size={15} />}
           </button>

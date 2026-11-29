@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SESSION_SYNC_CHANNEL } from '@cindy/device-link';
 import {
   Activity,
+  AlertCircle,
+  Keyboard,
   Laptop,
   LogOut,
   MessageSquare,
@@ -11,6 +13,7 @@ import {
   Sun,
 } from 'lucide-react';
 import { api } from './api';
+import { useI18n } from './i18n';
 import type {
   AuthState,
   BuddyProfile,
@@ -31,6 +34,7 @@ import { EMPTY_STREAMING, reconcileStreamingWithMessages } from './streamingReco
 import { parseMessageTimestamp, unwrapMessages } from './messageOrder';
 import { HomeView } from './components/HomeView';
 import { StatusView } from './components/StatusView';
+import { SettingsView } from './components/SettingsView';
 import { NewThreadModal } from './components/NewThreadModal';
 import {
   LAST_BUDDY_STORAGE_KEY,
@@ -38,6 +42,29 @@ import {
   pickDefaultBuddy,
   pickPrimaryThreadForBuddy,
 } from './net/buddies';
+import { parseThreadKey } from './net/threads';
+import {
+  parseNaraUrl,
+  readCurrentRoute,
+  resolveBuddyFromRoute,
+  routesEqual,
+  writeRouteToHistory,
+  type NaraRoute,
+  type SettingsSection,
+  type StatusTab,
+} from './router';
+import {
+  SHORTCUT_DEFINITIONS,
+  detectIsMac,
+  formatShortcutForDisplay,
+  isEditableEventTarget,
+  loadShortcutOverrides,
+  matchesShortcut,
+  resolveShortcutBindings,
+  saveShortcutOverrides,
+  type ShortcutActionId,
+  type ShortcutOverrides,
+} from './shortcuts';
 import {
   CoalescedSyncScheduler,
   INITIAL_SYNC_DIAGNOSTICS,
@@ -47,7 +74,7 @@ import {
   type SyncDiagnosticsState,
 } from './syncDiagnostics';
 
-type NavSection = 'buddy' | 'threads' | 'status';
+type NavSection = 'buddy' | 'threads' | 'status' | 'settings';
 type ThemeMode = 'system' | 'light' | 'dark';
 
 function buildBuddyCanonicalStub(buddy: BuddyProfile): UnifiedThread | null {
@@ -78,14 +105,69 @@ function buildBuddyCanonicalStub(buddy: BuddyProfile): UnifiedThread | null {
   };
 }
 
+function synthesizeDeepLinkThread(
+  threadId: string,
+  session: Record<string, unknown> | null,
+  runners: readonly RunnerDevice[],
+): UnifiedThread | null {
+  const parsed = parseThreadKey(threadId);
+  if (!parsed) return null;
+  const runner = runners.find((r) => r.deviceId === parsed.executorId);
+  const title =
+    (typeof session?.title === 'string' && session.title.trim()) ||
+    (typeof session?.name === 'string' && session.name.trim()) ||
+    parsed.sessionId.slice(0, 12);
+  const workingDir = typeof session?.workingDir === 'string' && session.workingDir.trim() ? session.workingDir.trim() : null;
+  const status = session?.status === 'archived' ? 'archived' : 'active';
+  const now = Date.now();
+  return {
+    id: threadId,
+    sessionId: parsed.sessionId,
+    executorId: parsed.executorId,
+    executorName: runner?.name ?? parsed.executorId.slice(0, 8),
+    executorOnline: Boolean(runner?.online && runner?.remoteControlEnabled),
+    title,
+    preview: null,
+    workingDir,
+    projectDir: workingDir,
+    projectName: workingDir ? workingDir.split(/[\\/]/).filter(Boolean).pop() ?? null : null,
+    agentKind: typeof session?.agentKind === 'string' ? session.agentKind : null,
+    model: typeof session?.model === 'string' ? session.model : null,
+    status,
+    pinned: Boolean(session?.pinned),
+    running: false,
+    needsYou: false,
+    waitingOn: 'none',
+    pendingInteractionCount: 0,
+    createdAt: parseMessageTimestamp(session?.createdAt) ?? now,
+    updatedAt: parseMessageTimestamp(session?.updatedAt) ?? now,
+  };
+}
+
 export function App() {
+  const { t } = useI18n();
+  const isMac = useMemo(detectIsMac, []);
   const [bootstrapped, setBootstrapped] = useState(false);
   const [auth, setAuth] = useState<AuthState | null>(null);
   const [controller, setController] = useState<ControllerStatus | null>(null);
   const [credentialStorageMode, setCredentialStorageMode] = useState<string>('unknown');
   const [logs, setLogs] = useState<LogEntry[]>([]);
 
-  const [navSection, setNavSection] = useState<NavSection>('threads');
+  const [route, setRoute] = useState<NaraRoute>(readCurrentRoute);
+  const routeRef = useRef<NaraRoute>(route);
+  routeRef.current = route;
+
+  const navSection: NavSection =
+    route.kind === 'buddy'
+      ? 'buddy'
+      : route.kind === 'status'
+        ? 'status'
+        : route.kind === 'settings'
+          ? 'settings'
+          : 'threads';
+  const statusTab: StatusTab = route.kind === 'status' ? route.tab : 'devices';
+  const settingsSection: SettingsSection = route.kind === 'settings' ? route.section : 'shortcuts';
+
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -97,12 +179,15 @@ export function App() {
       groupByProject: savedGroup === null ? true : savedGroup === 'true',
     };
   });
-  const [statusMode, setStatusMode] = useState<'active' | 'archived'>('active');
+  const [statusMode, setStatusMode] = useState<'active' | 'archived'>(() =>
+    route.kind === 'threads' ? route.statusMode : 'active',
+  );
   const [limitPerRunner, setLimitPerRunner] = useState(80);
 
   const [threads, setThreads] = useState<UnifiedThread[]>([]);
   const [buddies, setBuddies] = useState<BuddyProfile[]>([]);
   const [activeBuddyId, setActiveBuddyId] = useState<string | null>(() => {
+    if (route.kind === 'buddy') return route.buddyId;
     const saved = localStorage.getItem(LAST_BUDDY_STORAGE_KEY);
     return saved && saved.trim() ? saved.trim() : null;
   });
@@ -111,6 +196,9 @@ export function App() {
 
   const [openTabIds, setOpenTabIds] = useState<string[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+  const [deepLinkThread, setDeepLinkThread] = useState<UnifiedThread | null>(null);
+  const [deepLinkUnavailableId, setDeepLinkUnavailableId] = useState<string | null>(null);
+  const deepLinkAttemptedRef = useRef<Set<string>>(new Set());
 
   const [messages, setMessages] = useState<RawMessage[]>([]);
   const [pendingInteractions, setPendingInteractions] = useState<PendingInteractionEntry[]>([]);
@@ -127,6 +215,41 @@ export function App() {
     const saved = localStorage.getItem('nara_theme');
     return saved === 'light' || saved === 'dark' ? saved : 'system';
   });
+  const [shortcutOverrides, setShortcutOverrides] = useState<ShortcutOverrides>(loadShortcutOverrides);
+  const shortcutBindings = useMemo(() => resolveShortcutBindings(shortcutOverrides), [shortcutOverrides]);
+  const isRecordingShortcutRef = useRef(false);
+
+  const navigate = useCallback((next: NaraRoute, replace = false) => {
+    routeRef.current = next;
+    setRoute((prev) => (routesEqual(prev, next) ? prev : next));
+    writeRouteToHistory(next, replace);
+  }, []);
+
+  const handleUpdateShortcut = useCallback((actionId: ShortcutActionId, combo: string) => {
+    setShortcutOverrides((prev) => {
+      const next: ShortcutOverrides = { ...prev, [actionId]: combo };
+      saveShortcutOverrides(next);
+      return next;
+    });
+  }, []);
+
+  const handleResetShortcut = useCallback((actionId: ShortcutActionId) => {
+    setShortcutOverrides((prev) => {
+      const next: ShortcutOverrides = { ...prev };
+      delete next[actionId];
+      saveShortcutOverrides(next);
+      return next;
+    });
+  }, []);
+
+  const handleResetAllShortcuts = useCallback(() => {
+    setShortcutOverrides({});
+    saveShortcutOverrides({});
+  }, []);
+
+  const handleRecordingChange = useCallback((recording: boolean) => {
+    isRecordingShortcutRef.current = recording;
+  }, []);
 
   const activeThreadIdRef = useRef<string | null>(null);
   activeThreadIdRef.current = activeThreadId;
@@ -144,7 +267,9 @@ export function App() {
   const messageLoadSeqRef = useRef<number>(0);
   const syncSchedulerRef = useRef<CoalescedSyncScheduler | null>(null);
   const hasAutoLandedRef = useRef<boolean>(false);
-  const openBuddyRef = useRef<((buddy: BuddyProfile, availableThreads?: UnifiedThread[]) => void) | null>(null);
+  const openBuddyRef = useRef<
+    ((buddy: BuddyProfile, availableThreads?: UnifiedThread[], replaceHistory?: boolean) => void) | null
+  >(null);
 
   // Close Account menu on outside click or Escape
   useEffect(() => {
@@ -233,12 +358,16 @@ export function App() {
         setRunners(res.runners);
         const nextBuddies = res.buddies ?? [];
         setBuddies(nextBuddies);
-        if (!hasAutoLandedRef.current && nextBuddies.length > 0 && !activeThreadIdRef.current) {
+        if (!hasAutoLandedRef.current && routeRef.current.kind === 'root') {
           hasAutoLandedRef.current = true;
-          const cachedId = localStorage.getItem(LAST_BUDDY_STORAGE_KEY);
-          const initialBuddy = pickDefaultBuddy(nextBuddies, cachedId);
-          if (initialBuddy) {
-            openBuddyRef.current?.(initialBuddy, res.threads);
+          if (nextBuddies.length > 0) {
+            const cachedId = localStorage.getItem(LAST_BUDDY_STORAGE_KEY);
+            const initialBuddy = pickDefaultBuddy(nextBuddies, cachedId);
+            if (initialBuddy) {
+              openBuddyRef.current?.(initialBuddy, res.threads, true);
+            }
+          } else {
+            navigate({ kind: 'threads', statusMode: targetMode }, true);
           }
         }
         if (res.errors.length > 0) {
@@ -291,7 +420,7 @@ export function App() {
         );
       }
     },
-    [appendLog],
+    [appendLog, navigate],
   );
 
   useEffect(() => {
@@ -421,21 +550,19 @@ export function App() {
         }
       }
     },
-    [appendLog],
+    [appendLog, navigate],
   );
 
   const openThread = useCallback(
-    async (thread: UnifiedThread, targetNav?: 'buddy' | 'threads') => {
+    async (
+      thread: UnifiedThread,
+      targetNav?: 'buddy' | 'threads',
+      opts?: { syncUrl?: boolean; replaceHistory?: boolean; buddyId?: string },
+    ) => {
       const prevId = activeThreadIdRef.current;
       activeThreadIdRef.current = thread.id;
       liveStreamRevisionRef.current += 1;
-      setNavSection((cur) => {
-        if (targetNav) return targetNav;
-        if (cur === 'status') {
-          return thread.isBuddyThread ? 'buddy' : 'threads';
-        }
-        return cur;
-      });
+      setDeepLinkUnavailableId(null);
       setActiveThreadId(thread.id);
       setOpenTabIds((prev) => (prev.includes(thread.id) ? prev : [...prev, thread.id]));
       setMessages([]);
@@ -443,19 +570,45 @@ export function App() {
       setStreaming(EMPTY_STREAMING);
       setInTurn(thread.running);
 
+      if (opts?.syncUrl !== false) {
+        const curRoute = routeRef.current;
+        const resolvedNav =
+          targetNav ??
+          (curRoute.kind === 'buddy' || thread.isBuddyThread ? 'buddy' : 'threads');
+        if (resolvedNav === 'buddy') {
+          const targetBuddyId =
+            opts?.buddyId ??
+            (curRoute.kind === 'buddy' ? curRoute.buddyId : activeBuddyId) ??
+            'buddy:cindy';
+          navigate(
+            { kind: 'buddy', buddyId: targetBuddyId, threadId: thread.id },
+            opts?.replaceHistory ?? false,
+          );
+        } else {
+          navigate(
+            {
+              kind: 'threads',
+              statusMode: thread.status === 'archived' ? 'archived' : statusModeRef.current,
+              threadId: thread.id,
+            },
+            opts?.replaceHistory ?? false,
+          );
+        }
+      }
+
       if (thread.executorOnline) {
         await api.subscribeThread(thread.id, prevId).catch(() => undefined);
       }
       await loadMessagesForThread(thread.id, 'open', { silent: false });
     },
-    [loadMessagesForThread],
+    [activeBuddyId, loadMessagesForThread, navigate],
   );
 
   const selectBuddy = useCallback(
-    (buddy: BuddyProfile, availableThreads?: UnifiedThread[]) => {
+    (buddy: BuddyProfile, availableThreads?: UnifiedThread[], replaceHistory = false) => {
       hasAutoLandedRef.current = true;
-      setNavSection('buddy');
       setActiveBuddyId(buddy.id);
+      setDeepLinkUnavailableId(null);
       try {
         localStorage.setItem(LAST_BUDDY_STORAGE_KEY, buddy.id);
       } catch {
@@ -464,10 +617,13 @@ export function App() {
       const pool = availableThreads ?? threadsRef.current;
       const primary = pickPrimaryThreadForBuddy(pool, buddy) ?? buildBuddyCanonicalStub(buddy);
       if (primary) {
-        void openThread(primary, 'buddy');
+        navigate({ kind: 'buddy', buddyId: buddy.id, threadId: primary.id }, replaceHistory);
+        void openThread(primary, 'buddy', { syncUrl: false, buddyId: buddy.id });
+      } else {
+        navigate({ kind: 'buddy', buddyId: buddy.id }, replaceHistory);
       }
     },
-    [openThread],
+    [navigate, openThread],
   );
   openBuddyRef.current = selectBuddy;
 
@@ -535,19 +691,24 @@ export function App() {
     };
   }, [auth?.authenticated, scheduleThreadsSync, loadMessagesForThread]);
 
-  // Global keyboard shortcuts: ⌘K (New Thread), ⌘B (Toggle Sidebar)
+  // Browser Back / Forward URL synchronization
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        setNewThreadOpen((v) => !v);
-      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b') {
-        e.preventDefault();
-        setSidebarOpen((v) => !v);
+    const onPopState = () => {
+      const next = parseNaraUrl(window.location.pathname, window.location.search);
+      routeRef.current = next;
+      setRoute(next);
+      if (next.kind === 'threads') {
+        setStatusMode(next.statusMode);
+        if (!next.threadId) {
+          setActiveThreadId(null);
+          setDeepLinkUnavailableId(null);
+        }
+      } else if (next.kind === 'buddy') {
+        setActiveBuddyId(next.buddyId);
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
   // Real-time events from browser-side WASM Agent-Net / Device-Link runtime
@@ -868,6 +1029,9 @@ export function App() {
 
   const threadById = useMemo(() => {
     const map = new Map<string, UnifiedThread>(threads.map((t) => [t.id, t]));
+    if (deepLinkThread && !map.has(deepLinkThread.id)) {
+      map.set(deepLinkThread.id, deepLinkThread);
+    }
     for (const buddy of buddies) {
       if (buddy.canonicalThreadId && !map.has(buddy.canonicalThreadId)) {
         const stub = buildBuddyCanonicalStub(buddy);
@@ -875,12 +1039,15 @@ export function App() {
       }
     }
     return map;
-  }, [threads, buddies]);
+  }, [threads, buddies, deepLinkThread]);
   const nonBuddyThreads = useMemo(() => threads.filter((t) => !t.isBuddyThread), [threads]);
-  const activeBuddy = useMemo(
-    () => (activeBuddyId ? buddies.find((b) => b.id === activeBuddyId) ?? null : buddies[0] ?? null),
-    [activeBuddyId, buddies],
-  );
+  const activeBuddy = useMemo(() => {
+    if (route.kind === 'buddy') {
+      const fromRoute = resolveBuddyFromRoute(route.buddyId, buddies);
+      if (fromRoute) return fromRoute;
+    }
+    return activeBuddyId ? buddies.find((b) => b.id === activeBuddyId) ?? null : buddies[0] ?? null;
+  }, [route, activeBuddyId, buddies]);
   const activeBuddyThreads = useMemo(
     () => (activeBuddy ? listThreadsForBuddy(threads, activeBuddy) : []),
     [threads, activeBuddy],
@@ -895,20 +1062,200 @@ export function App() {
     [runners],
   );
 
-  const handleCloseTab = (threadId: string) => {
-    setOpenTabIds((prev) => {
-      const next = prev.filter((id) => id !== threadId);
-      if (activeThreadId === threadId) {
-        const fallbackId = next[next.length - 1] ?? null;
-        setActiveThreadId(fallbackId);
-        if (fallbackId) {
-          const fallbackThread = threadById.get(fallbackId);
-          if (fallbackThread) void openThread(fallbackThread);
+  // Hydrate explicit URL routes (/buddies/..., /threads/:exec/:sess) on reload, Back/Forward, or shared link
+  useEffect(() => {
+    if (!auth?.authenticated) return;
+
+    if (route.kind === 'buddy') {
+      const targetBuddy = resolveBuddyFromRoute(route.buddyId, buddies);
+      if (targetBuddy && activeBuddyId !== targetBuddy.id) {
+        setActiveBuddyId(targetBuddy.id);
+        try {
+          localStorage.setItem(LAST_BUDDY_STORAGE_KEY, targetBuddy.id);
+        } catch {
+          // Ignore storage errors
         }
       }
-      return next;
-    });
-  };
+      if (route.threadId) {
+        if (activeThreadIdRef.current !== route.threadId) {
+          const found = threadById.get(route.threadId);
+          if (found) {
+            void openThread(found, 'buddy', { syncUrl: false });
+          } else if (
+            syncDiag.lastThreadsSyncAt !== null &&
+            !deepLinkAttemptedRef.current.has(route.threadId)
+          ) {
+            const targetId = route.threadId;
+            deepLinkAttemptedRef.current.add(targetId);
+            void api
+              .getThreadMessages(targetId, 80)
+              .then((data) => {
+                if (routeRef.current.kind !== 'buddy' || routeRef.current.threadId !== targetId) return;
+                const synth = synthesizeDeepLinkThread(targetId, data.session, runners);
+                if (!synth) {
+                  setDeepLinkUnavailableId(targetId);
+                  return;
+                }
+                synth.isBuddyThread = true;
+                setDeepLinkThread(synth);
+                void openThread(synth, 'buddy', { syncUrl: false });
+              })
+              .catch(() => {
+                if (routeRef.current.kind === 'buddy' && routeRef.current.threadId === targetId) {
+                  setDeepLinkUnavailableId(targetId);
+                }
+              });
+          }
+        }
+      } else if (targetBuddy) {
+        const primary = pickPrimaryThreadForBuddy(threads, targetBuddy) ?? buildBuddyCanonicalStub(targetBuddy);
+        if (primary && activeThreadIdRef.current !== primary.id) {
+          void openThread(primary, 'buddy', { syncUrl: false });
+        }
+      }
+      return;
+    }
+
+    if (route.kind === 'threads') {
+      if (route.statusMode !== statusMode) {
+        setStatusMode(route.statusMode);
+      }
+      if (!route.threadId) {
+        setDeepLinkUnavailableId(null);
+        return;
+      }
+      if (activeThreadIdRef.current === route.threadId) return;
+      const found = threadById.get(route.threadId);
+      if (found) {
+        void openThread(found, 'threads', { syncUrl: false });
+      } else if (
+        syncDiag.lastThreadsSyncAt !== null &&
+        !deepLinkAttemptedRef.current.has(route.threadId)
+      ) {
+        const targetId = route.threadId;
+        deepLinkAttemptedRef.current.add(targetId);
+        void api
+          .getThreadMessages(targetId, 80)
+          .then((data) => {
+            if (routeRef.current.kind !== 'threads' || routeRef.current.threadId !== targetId) return;
+            const synth = synthesizeDeepLinkThread(targetId, data.session, runners);
+            if (!synth) {
+              setDeepLinkUnavailableId(targetId);
+              return;
+            }
+            setDeepLinkThread(synth);
+            void openThread(synth, 'threads', { syncUrl: false });
+          })
+          .catch(() => {
+            if (routeRef.current.kind === 'threads' && routeRef.current.threadId === targetId) {
+              setDeepLinkUnavailableId(targetId);
+            }
+          });
+      }
+    }
+  }, [
+    auth?.authenticated,
+    route,
+    buddies,
+    threads,
+    runners,
+    threadById,
+    activeBuddyId,
+    statusMode,
+    syncDiag.lastThreadsSyncAt,
+    openThread,
+  ]);
+
+  const handleCloseTab = useCallback(
+    (threadId: string) => {
+      setOpenTabIds((prev) => {
+        const next = prev.filter((id) => id !== threadId);
+        if (activeThreadIdRef.current === threadId) {
+          const fallbackId = next[next.length - 1] ?? null;
+          setActiveThreadId(fallbackId);
+          if (fallbackId) {
+            const fallbackThread = threadById.get(fallbackId);
+            if (fallbackThread) {
+              void openThread(fallbackThread);
+            }
+          } else if (routeRef.current.kind === 'threads') {
+            navigate({ kind: 'threads', statusMode: statusModeRef.current });
+          } else if (routeRef.current.kind === 'buddy') {
+            navigate({ kind: 'buddy', buddyId: routeRef.current.buddyId });
+          }
+        }
+        return next;
+      });
+    },
+    [navigate, openThread, threadById],
+  );
+
+  // Global keyboard shortcut dispatcher driven by the extensible shortcut registry
+  useEffect(() => {
+    if (!auth?.authenticated) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isRecordingShortcutRef.current) return;
+      const inInput = isEditableEventTarget(e.target);
+      for (const def of SHORTCUT_DEFINITIONS) {
+        if (def.id === 'sendMessage') continue;
+        if (inInput && !def.allowInInput) continue;
+        if (!matchesShortcut(e, shortcutBindings[def.id], isMac)) continue;
+        e.preventDefault();
+        switch (def.id) {
+          case 'toggleSidebar':
+            setSidebarOpen((v) => !v);
+            break;
+          case 'newThread':
+            setNewThreadOpen((v) => !v);
+            break;
+          case 'searchThreads':
+            if (routeRef.current.kind !== 'threads') {
+              navigate({ kind: 'threads', statusMode: statusModeRef.current });
+            }
+            setSidebarOpen(true);
+            setSearchOpen(true);
+            break;
+          case 'goBuddy': {
+            const target = activeBuddy ?? buddies[0];
+            if (target) selectBuddy(target);
+            break;
+          }
+          case 'goThreads':
+            hasAutoLandedRef.current = true;
+            navigate({
+              kind: 'threads',
+              statusMode: statusModeRef.current,
+              threadId:
+                activeThreadIdRef.current && !threadById.get(activeThreadIdRef.current)?.isBuddyThread
+                  ? activeThreadIdRef.current
+                  : undefined,
+            });
+            break;
+          case 'goStatus':
+            hasAutoLandedRef.current = true;
+            setAccountOpen(false);
+            navigate({ kind: 'status', tab: 'devices' });
+            break;
+          case 'openShortcuts':
+            hasAutoLandedRef.current = true;
+            setAccountOpen(false);
+            navigate({ kind: 'settings', section: 'shortcuts' });
+            break;
+          case 'closeTab':
+            if (activeThreadIdRef.current) {
+              handleCloseTab(activeThreadIdRef.current);
+            }
+            break;
+          case 'cycleTheme':
+            setTheme((cur) => (cur === 'system' ? 'light' : cur === 'light' ? 'dark' : 'system'));
+            break;
+        }
+        return;
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [auth?.authenticated, shortcutBindings, isMac, activeBuddy, buddies, selectBuddy, navigate, threadById, handleCloseTab]);
 
   const handleThreadCreated = async (res: { threadId: string; executorId: string; sessionId: string }) => {
     setStatusMode('active');
@@ -918,17 +1265,22 @@ export function App() {
       setRunners(refreshed.runners);
       const created = refreshed.threads.find((t) => t.id === res.threadId);
       if (created) {
-        await openThread(created);
+        await openThread(created, 'threads');
         return;
       }
     }
+    navigate({ kind: 'threads', statusMode: 'active', threadId: res.threadId });
     setActiveThreadId(res.threadId);
     setOpenTabIds((prev) => (prev.includes(res.threadId) ? prev : [...prev, res.threadId]));
     await loadMessagesForThread(res.threadId);
   };
 
   if (!bootstrapped) {
-    return <div className="nara-login-shell" />;
+    return (
+      <div className="nara-login-shell">
+        <div className="nara-empty-muted">{t('app.loading')}</div>
+      </div>
+    );
   }
 
   if (!auth?.authenticated) {
@@ -949,15 +1301,29 @@ export function App() {
   const activeSyncErrors = getActiveSyncErrorCount(syncDiag);
   const hasConnectionAlert = controller?.status !== 'online' || activeSyncErrors > 0;
   const themeOptions: ReadonlyArray<{ mode: ThemeMode; label: string; icon: typeof Laptop }> = [
-    { mode: 'system', label: '跟随系统', icon: Laptop },
-    { mode: 'light', label: '亮色', icon: Sun },
-    { mode: 'dark', label: '暗色', icon: Moon },
+    { mode: 'system', label: t('account.theme.system'), icon: Laptop },
+    { mode: 'light', label: t('account.theme.light'), icon: Sun },
+    { mode: 'dark', label: t('account.theme.dark'), icon: Moon },
   ];
+  const displayShortcuts = {
+    toggleSidebar: formatShortcutForDisplay(shortcutBindings.toggleSidebar, isMac),
+    searchThreads: formatShortcutForDisplay(shortcutBindings.searchThreads, isMac),
+    newThread: formatShortcutForDisplay(shortcutBindings.newThread, isMac),
+    openShortcuts: formatShortcutForDisplay(shortcutBindings.openShortcuts, isMac),
+    sendMessage: formatShortcutForDisplay(shortcutBindings.sendMessage, isMac),
+  };
+  const showSidebarLabel = t('nav.showSidebar', { shortcut: displayShortcuts.toggleSidebar });
+  const routeTargetThreadId =
+    route.kind === 'threads' || route.kind === 'buddy' ? route.threadId ?? null : null;
+  const isResolvingDeepLink =
+    Boolean(routeTargetThreadId) &&
+    !activeThread &&
+    deepLinkUnavailableId !== routeTargetThreadId;
 
   return (
     <div className="nara-shell">
       {/* Left Icon Rail (Amp-style: Buddies above Threads; clean single avatar at bottom) */}
-      <nav className="nara-rail" aria-label="Primary Navigation">
+      <nav className="nara-rail" aria-label={t('nav.primary')}>
         <div className="nara-rail-group">
           {buddies.map((buddy) => {
             const isSelected = navSection === 'buddy' && activeBuddy?.id === buddy.id;
@@ -967,8 +1333,8 @@ export function App() {
                 type="button"
                 className={`nara-rail-buddy-btn ${isSelected ? 'active' : ''}`}
                 onClick={() => selectBuddy(buddy)}
-                title={`${buddy.name}${buddy.executorOnline ? '' : '（离线）'}`}
-                aria-label={`Buddy ${buddy.name}`}
+                title={`${buddy.name}${buddy.executorOnline ? '' : t('buddy.offlineSuffix')}`}
+                aria-label={t('buddy.ariaLabel', { name: buddy.name })}
               >
                 <BuddyAvatar buddy={buddy} size={32} />
                 {buddy.needsYou ? (
@@ -987,10 +1353,18 @@ export function App() {
             className={`nara-rail-btn ${navSection === 'threads' ? 'active' : ''}`}
             onClick={() => {
               hasAutoLandedRef.current = true;
-              setNavSection('threads');
+              const currentNonBuddyId =
+                activeThreadId && !threadById.get(activeThreadId)?.isBuddyThread
+                  ? activeThreadId
+                  : undefined;
+              navigate({
+                kind: 'threads',
+                statusMode,
+                threadId: currentNonBuddyId,
+              });
             }}
-            title="Threads"
-            aria-label="Threads"
+            title={t('nav.threads')}
+            aria-label={t('nav.threads')}
           >
             <MessageSquare size={18} />
           </button>
@@ -1002,8 +1376,8 @@ export function App() {
             type="button"
             className={`nara-avatar-btn ${accountOpen ? 'active' : ''}`}
             onClick={() => setAccountOpen((v) => !v)}
-            title={auth.user?.displayName || 'Account'}
-            aria-label="Account menu"
+            title={auth.user?.displayName || t('account.menu')}
+            aria-label={t('account.menu')}
             aria-expanded={accountOpen}
           >
             <span>{initials}</span>
@@ -1020,7 +1394,7 @@ export function App() {
 
       {/* Amp-style Account, Appearance & System Popover */}
       {accountOpen && (
-        <div ref={accountMenuRef} className="nara-account-menu" role="dialog" aria-label="Account">
+        <div ref={accountMenuRef} className="nara-account-menu" role="dialog" aria-label={t('account.menu')}>
           <div className="nara-account-head">
             <div className="nara-account-name">{auth.user?.displayName || 'User'}</div>
             <div className="nara-account-sub">
@@ -1033,8 +1407,10 @@ export function App() {
               />
               <span>
                 {controller?.primaryEncrypted
-                  ? `Agent-Net E2EE · ${onlineRunnerCount} Online`
-                  : `${controller?.status ?? 'offline'} · ${onlineRunnerCount} Online`}
+                  ? t('account.e2eeOnline', { count: onlineRunnerCount })
+                  : controller?.status === 'online'
+                    ? t('account.relayOnline', { count: onlineRunnerCount })
+                    : t('account.connecting')}
               </span>
             </div>
           </div>
@@ -1043,8 +1419,8 @@ export function App() {
 
           {/* Appearance: icon-only 3-mode selector (no outer border; extensible for future color palettes) */}
           <div className="nara-account-section">
-            <div className="nara-account-section-label">Appearance</div>
-            <div className="nara-theme-segment" role="radiogroup" aria-label="Color Mode">
+            <div className="nara-account-section-label">{t('account.appearance')}</div>
+            <div className="nara-theme-segment" role="radiogroup" aria-label={t('account.appearance')}>
               {themeOptions.map(({ mode, label, icon: Icon }) => {
                 const selected = theme === mode;
                 return (
@@ -1067,7 +1443,7 @@ export function App() {
 
           <div className="nara-account-divider" />
 
-          {/* Unified Status Entry (Devices / Sync / Push / Logs tabs inside) */}
+          {/* Unified Status + Keyboard Shortcuts Entries */}
           <div className="nara-account-list">
             <button
               type="button"
@@ -1075,18 +1451,34 @@ export function App() {
               onClick={() => {
                 setAccountOpen(false);
                 hasAutoLandedRef.current = true;
-                setNavSection('status');
+                navigate({ kind: 'status', tab: statusTab });
               }}
             >
               <Activity size={14} />
-              <span className="nara-account-item-label">Status</span>
+              <span className="nara-account-item-label">{t('nav.status')}</span>
               {activeSyncErrors > 0 ? (
-                <span className="nara-account-item-badge err">{activeSyncErrors} err</span>
+                <span className="nara-account-item-badge err">
+                  {t('account.statusBadgeError', { count: activeSyncErrors })}
+                </span>
               ) : (
                 <span className={`nara-account-item-badge ${onlineRunnerCount > 0 ? 'ok' : ''}`}>
-                  {onlineRunnerCount} online
+                  {t('account.statusBadgeOnline', { count: onlineRunnerCount })}
                 </span>
               )}
+            </button>
+
+            <button
+              type="button"
+              className={`nara-account-item ${navSection === 'settings' ? 'active' : ''}`}
+              onClick={() => {
+                setAccountOpen(false);
+                hasAutoLandedRef.current = true;
+                navigate({ kind: 'settings', section: 'shortcuts' });
+              }}
+            >
+              <Keyboard size={14} />
+              <span className="nara-account-item-label">{t('account.shortcuts')}</span>
+              <span className="nara-account-item-badge">{displayShortcuts.openShortcuts}</span>
             </button>
           </div>
 
@@ -1104,7 +1496,7 @@ export function App() {
               }}
             >
               <LogOut size={14} />
-              <span className="nara-account-item-label">退出登录</span>
+              <span className="nara-account-item-label">{t('account.signOut')}</span>
             </button>
           </div>
         </div>
@@ -1117,8 +1509,9 @@ export function App() {
             buddy={activeBuddy}
             threads={activeBuddyThreads}
             selectedThreadId={activeThreadId}
+            toggleSidebarShortcut={displayShortcuts.toggleSidebar}
             onToggleSidebar={() => setSidebarOpen(false)}
-            onSelectThread={(t) => void openThread(t, 'buddy')}
+            onSelectThread={(thread) => void openThread(thread, 'buddy', { buddyId: activeBuddy.id })}
           />
         ) : (
           <ThreadSidebar
@@ -1132,18 +1525,26 @@ export function App() {
             initialLoading={syncDiag.lastThreadsSyncAt === null && syncDiag.inFlightThreads}
             canCreateThread={onlineRunnerCount > 0}
             hasMoreOlder={limitPerRunner < 200 && nonBuddyThreads.length >= 20}
+            shortcuts={{
+              toggleSidebar: displayShortcuts.toggleSidebar,
+              searchThreads: displayShortcuts.searchThreads,
+              newThread: displayShortcuts.newThread,
+            }}
             onToggleSidebar={() => setSidebarOpen(false)}
             onToggleSearch={() => setSearchOpen((v) => !v)}
             onSearchChange={setSearchQuery}
             onFilterChange={setFilter}
             onFiltersChange={handleFiltersChange}
-            onStatusModeChange={setStatusMode}
+            onStatusModeChange={(nextMode) => {
+              setStatusMode(nextMode);
+              navigate({ kind: 'threads', statusMode: nextMode });
+            }}
             onShowOlder={() => {
               const nextLimit = 200;
               setLimitPerRunner(nextLimit);
               void runThreadsSyncNow('show-older', statusMode, nextLimit);
             }}
-            onSelectThread={(t) => void openThread(t, 'threads')}
+            onSelectThread={(thread) => void openThread(thread, 'threads')}
             onNewThread={() => {
               setNewThreadExecutorId(null);
               setNewThreadOpen(true);
@@ -1160,8 +1561,8 @@ export function App() {
               className="nara-icon-btn"
               style={{ position: 'absolute', top: 6, left: 8, zIndex: 10 }}
               onClick={() => setSidebarOpen(true)}
-              title="展开侧栏 (⌘B)"
-              aria-label="Show Sidebar"
+              title={showSidebarLabel}
+              aria-label={showSidebarLabel}
             >
               <PanelLeftOpen size={16} />
             </button>
@@ -1169,6 +1570,8 @@ export function App() {
 
           {navSection === 'status' ? (
             <StatusView
+              tab={statusTab}
+              onTabChange={(nextTab) => navigate({ kind: 'status', tab: nextTab })}
               runners={runners}
               controller={controller}
               credentialStorageMode={credentialStorageMode}
@@ -1181,6 +1584,42 @@ export function App() {
               onForceSync={() => void runThreadsSyncNow('debug:manual', undefined, undefined, true)}
               onClearSyncDiag={() => setSyncDiag(INITIAL_SYNC_DIAGNOSTICS)}
             />
+          ) : navSection === 'settings' ? (
+            <SettingsView
+              section={settingsSection}
+              theme={theme}
+              bindings={shortcutBindings}
+              overrides={shortcutOverrides}
+              onSectionChange={(nextSection) => navigate({ kind: 'settings', section: nextSection })}
+              onThemeChange={setTheme}
+              onUpdateShortcut={handleUpdateShortcut}
+              onResetShortcut={handleResetShortcut}
+              onResetAllShortcuts={handleResetAllShortcuts}
+              onRecordingChange={handleRecordingChange}
+            />
+          ) : isResolvingDeepLink ? (
+            <div className="nara-home">
+              <div className="nara-empty-muted">{t('route.loadingTarget')}</div>
+            </div>
+          ) : deepLinkUnavailableId && deepLinkUnavailableId === routeTargetThreadId && !activeThread ? (
+            <div className="nara-home">
+              <div className="nara-route-fallback">
+                <AlertCircle size={18} style={{ color: 'var(--nara-amber)' }} />
+                <div className="nara-route-fallback-title">{t('route.threadUnavailableTitle')}</div>
+                <div className="nara-route-fallback-desc">{t('route.threadUnavailableDesc')}</div>
+                <button
+                  type="button"
+                  className="nara-btn-secondary"
+                  style={{ height: 32, padding: '0 12px', fontSize: 12.5, marginTop: 4 }}
+                  onClick={() => {
+                    setDeepLinkUnavailableId(null);
+                    navigate({ kind: 'threads', statusMode: 'active' });
+                  }}
+                >
+                  {t('route.backToThreads')}
+                </button>
+              </div>
+            </div>
           ) : activeThread ? (
             <ThreadView
               openTabs={openTabs}
@@ -1190,7 +1629,11 @@ export function App() {
               pendingInteractions={pendingInteractions}
               inTurn={inTurn}
               loadingMessages={loadingMessages}
-              onSelectTab={(t) => void openThread(t)}
+              shortcuts={{
+                newThread: displayShortcuts.newThread,
+                sendMessage: displayShortcuts.sendMessage,
+              }}
+              onSelectTab={(thread) => void openThread(thread)}
               onCloseTab={handleCloseTab}
               onNewThread={() => {
                 setNewThreadExecutorId(null);
@@ -1222,11 +1665,12 @@ export function App() {
           ) : (
             <HomeView
               onlineRunnerCount={onlineRunnerCount}
+              newThreadShortcut={displayShortcuts.newThread}
               onNewThread={() => {
                 setNewThreadExecutorId(null);
                 setNewThreadOpen(true);
               }}
-              onOpenRunners={() => setNavSection('status')}
+              onOpenRunners={() => navigate({ kind: 'status', tab: 'devices' })}
             />
           )}
         </main>
@@ -1237,6 +1681,7 @@ export function App() {
         open={newThreadOpen}
         runners={runners}
         preferredExecutorId={newThreadExecutorId}
+        sendShortcut={displayShortcuts.sendMessage}
         onClose={() => {
           setNewThreadOpen(false);
           setNewThreadExecutorId(null);

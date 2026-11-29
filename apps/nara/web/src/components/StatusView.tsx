@@ -8,10 +8,11 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react';
+import { useI18n } from '../i18n';
+import type { StatusTab } from '../router';
 import { getActiveSyncErrorCount, type SyncDiagnosticsState } from '../syncDiagnostics';
 import type { ControllerStatus, LogEntry, RunnerDevice } from '../types';
 
-type StatusTab = 'devices' | 'sync' | 'push' | 'logs';
 type LogLevelFilter = 'all' | 'warn' | 'error';
 
 function formatClock(ts: number | null): string {
@@ -25,6 +26,8 @@ function formatClock(ts: number | null): string {
 }
 
 export function StatusView({
+  tab,
+  onTabChange,
   runners,
   controller,
   credentialStorageMode,
@@ -34,6 +37,8 @@ export function StatusView({
   onForceSync,
   onClearSyncDiag,
 }: {
+  tab: StatusTab;
+  onTabChange: (next: StatusTab) => void;
   runners: RunnerDevice[];
   controller: ControllerStatus | null;
   credentialStorageMode: string;
@@ -43,7 +48,7 @@ export function StatusView({
   onForceSync: () => void;
   onClearSyncDiag: () => void;
 }) {
-  const [tab, setTab] = useState<StatusTab>('devices');
+  const { t } = useI18n();
   const [logLevel, setLogLevel] = useState<LogLevelFilter>('all');
   const [pushFilter, setPushFilter] = useState('');
 
@@ -55,11 +60,11 @@ export function StatusView({
 
   const syncStateLabel = diag.inFlightThreads
     ? diag.queuedThreadsReason
-      ? `syncing (queued: ${diag.queuedThreadsReason})`
-      : 'syncing…'
+      ? t('status.sync.syncingQueued', { reason: diag.queuedThreadsReason })
+      : t('status.sync.syncing')
     : diag.queuedThreadsReason
-      ? `debouncing (${diag.queuedThreadsReason})`
-      : 'idle';
+      ? t('status.sync.debouncing', { reason: diag.queuedThreadsReason })
+      : t('status.sync.idle');
 
   const filteredLogs = useMemo(() => {
     const rev = [...logs].reverse();
@@ -79,41 +84,48 @@ export function StatusView({
     );
   }, [diag.pushes, pushFilter]);
 
+  const keyStorageLabel =
+    credentialStorageMode === 'browser' ? t('status.keyStorage.browser') : credentialStorageMode;
+
+  const logLevelLabels: Record<LogLevelFilter, string> = {
+    all: t('status.logs.all'),
+    warn: t('status.logs.warn'),
+    error: t('status.logs.error'),
+  };
+
   return (
     <div className="nara-page-scroll">
       <div className="nara-page-inner">
         <div className="nara-page-head">
           <div>
-            <div className="nara-page-kicker">Status</div>
-            <h1 className="nara-page-title">设备与连接状态</h1>
+            <div className="nara-page-kicker">{t('status.kicker')}</div>
+            <h1 className="nara-page-title">{t('status.title')}</h1>
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
             <span className={`nara-badge ${controller?.primaryEncrypted ? 'ok' : ''}`}>
               <ShieldCheck size={12} />
               <span>
                 {controller?.primaryEncrypted
-                  ? 'Agent-Net E2EE'
+                  ? t('status.transport.e2ee')
                   : controller?.status === 'online'
-                    ? 'Device Link Relay'
-                    : controller?.status ?? 'offline'}
+                    ? t('status.transport.relay')
+                    : controller?.status ?? t('status.transport.offline')}
               </span>
             </span>
-            <span className="nara-badge">
-              密钥：{credentialStorageMode === 'browser' ? '仅本地浏览器' : credentialStorageMode}
-            </span>
+            <span className="nara-badge">{t('status.keyStorage', { mode: keyStorageLabel })}</span>
           </div>
         </div>
 
-        {/* Top-level module tabs */}
-        <div className="nara-status-tabs" role="tablist" aria-label="Status sections">
+        {/* Top-level module tabs (synced to /status/:tab URL) */}
+        <div className="nara-status-tabs" role="tablist" aria-label={t('status.sectionsAria')}>
           <button
             type="button"
             role="tab"
             aria-selected={tab === 'devices'}
             className={`nara-status-tab ${tab === 'devices' ? 'active' : ''}`}
-            onClick={() => setTab('devices')}
+            onClick={() => onTabChange('devices')}
           >
-            <span>Devices</span>
+            <span>{t('status.tab.devices')}</span>
             <span className="nara-status-tab-count">
               {onlineRunnerCount}/{runners.length}
             </span>
@@ -124,11 +136,11 @@ export function StatusView({
             role="tab"
             aria-selected={tab === 'sync'}
             className={`nara-status-tab ${tab === 'sync' ? 'active' : ''}`}
-            onClick={() => setTab('sync')}
+            onClick={() => onTabChange('sync')}
           >
-            <span>Sync</span>
+            <span>{t('status.tab.sync')}</span>
             <span className={`nara-status-tab-count ${activeErrorCount > 0 ? 'err' : ''}`}>
-              {activeErrorCount > 0 ? `${activeErrorCount} err` : diag.runs.length}
+              {activeErrorCount > 0 ? t('status.tab.errCount', { count: activeErrorCount }) : diag.runs.length}
             </span>
           </button>
 
@@ -137,9 +149,9 @@ export function StatusView({
             role="tab"
             aria-selected={tab === 'push'}
             className={`nara-status-tab ${tab === 'push' ? 'active' : ''}`}
-            onClick={() => setTab('push')}
+            onClick={() => onTabChange('push')}
           >
-            <span>Push</span>
+            <span>{t('status.tab.push')}</span>
             <span className="nara-status-tab-count">{diag.pushes.length}</span>
           </button>
 
@@ -148,9 +160,9 @@ export function StatusView({
             role="tab"
             aria-selected={tab === 'logs'}
             className={`nara-status-tab ${tab === 'logs' ? 'active' : ''}`}
-            onClick={() => setTab('logs')}
+            onClick={() => onTabChange('logs')}
           >
-            <span>Logs</span>
+            <span>{t('status.tab.logs')}</span>
             <span className="nara-status-tab-count">{logs.length}</span>
           </button>
         </div>
@@ -159,9 +171,7 @@ export function StatusView({
         {tab === 'devices' && (
           <div className="nara-runner-grid">
             {runners.length === 0 ? (
-              <div className="nara-empty-muted">
-                暂无发现其他设备。请确认 Cindy Desktop / Host 已登录同一账号并开启远程控制。
-              </div>
+              <div className="nara-empty-muted">{t('status.devices.empty')}</div>
             ) : (
               runners.map((r) => {
                 const canConnect = r.online && r.remoteControlEnabled;
@@ -193,12 +203,18 @@ export function StatusView({
                       {r.online ? (
                         <span className={`nara-badge ${r.remoteControlEnabled ? 'ok' : 'warn'}`}>
                           <Wifi size={11} />
-                          <span>{r.remoteControlEnabled ? (r.linked ? '已连接' : '可远控') : '未开远控'}</span>
+                          <span>
+                            {r.remoteControlEnabled
+                              ? r.linked
+                                ? t('status.devices.linked')
+                                : t('status.devices.ready')
+                              : t('status.devices.remoteOff')}
+                          </span>
                         </span>
                       ) : (
                         <span className="nara-badge">
                           <WifiOff size={11} />
-                          <span>离线</span>
+                          <span>{t('status.devices.offline')}</span>
                         </span>
                       )}
                       {canConnect && (
@@ -209,7 +225,7 @@ export function StatusView({
                           onClick={() => onNewThreadOnRunner(r.deviceId)}
                         >
                           <SquarePen size={12} />
-                          <span>新建对话</span>
+                          <span>{t('status.devices.newThread')}</span>
                         </button>
                       )}
                     </div>
@@ -234,48 +250,52 @@ export function StatusView({
                         : 'online'
                   }`}
                 />
-                <span className="nara-diag-title">Background Sync</span>
+                <span className="nara-diag-title">{t('status.sync.title')}</span>
                 <span className="nara-diag-pill">{syncStateLabel}</span>
-                {diag.inFlightMessages && <span className="nara-diag-pill">messages…</span>}
+                {diag.inFlightMessages && (
+                  <span className="nara-diag-pill">{t('status.sync.messagesInFlight')}</span>
+                )}
               </div>
               <div className="nara-diag-actions">
                 <button type="button" className="nara-diag-btn" onClick={onForceSync}>
                   <Play size={11} />
-                  <span>Sync Now</span>
+                  <span>{t('status.sync.syncNow')}</span>
                 </button>
                 <button type="button" className="nara-diag-btn" onClick={onClearSyncDiag}>
                   <Trash2 size={11} />
-                  <span>Clear</span>
+                  <span>{t('status.sync.clear')}</span>
                 </button>
               </div>
             </div>
 
             <div className="nara-diag-stats">
               <div className="nara-diag-stat">
-                <span className="nara-diag-stat-k">Last Sync</span>
+                <span className="nara-diag-stat-k">{t('status.sync.lastSync')}</span>
                 <span className="nara-diag-stat-v">
                   {formatClock(diag.lastThreadsSyncAt)}
                   {diag.lastThreadsDurationMs != null ? ` (${diag.lastThreadsDurationMs}ms)` : ''}
                 </span>
               </div>
               <div className="nara-diag-stat">
-                <span className="nara-diag-stat-k">Runs</span>
+                <span className="nara-diag-stat-k">{t('status.sync.runs')}</span>
                 <span className="nara-diag-stat-v">{diag.totalRuns}</span>
               </div>
               <div className="nara-diag-stat">
-                <span className="nara-diag-stat-k">Coalesced</span>
+                <span className="nara-diag-stat-k">{t('status.sync.coalesced')}</span>
                 <span className="nara-diag-stat-v">{diag.coalescedCount}</span>
               </div>
               <div className="nara-diag-stat">
-                <span className="nara-diag-stat-k">Stale Drop</span>
+                <span className="nara-diag-stat-k">{t('status.sync.staleDrop')}</span>
                 <span className="nara-diag-stat-v">{diag.staleDroppedCount}</span>
               </div>
               <div className="nara-diag-stat">
-                <span className="nara-diag-stat-k">Active Err</span>
-                <span className={`nara-diag-stat-v ${activeErrorCount > 0 ? 'err' : ''}`}>{activeErrorCount}</span>
+                <span className="nara-diag-stat-k">{t('status.sync.activeErr')}</span>
+                <span className={`nara-diag-stat-v ${activeErrorCount > 0 ? 'err' : ''}`}>
+                  {activeErrorCount}
+                </span>
               </div>
               <div className="nara-diag-stat">
-                <span className="nara-diag-stat-k">History Err</span>
+                <span className="nara-diag-stat-k">{t('status.sync.historyErr')}</span>
                 <span className="nara-diag-stat-v">{diag.errorCount}</span>
               </div>
             </div>
@@ -284,17 +304,17 @@ export function StatusView({
               <div className="nara-diag-errors">
                 <div className="nara-diag-errors-head">
                   <AlertTriangle size={12} />
-                  <span>Active Sync Errors ({activeErrorCount})</span>
+                  <span>{t('status.sync.activeErrorsTitle', { count: activeErrorCount })}</span>
                 </div>
                 {diag.lastThreadsError && (
                   <div className="nara-diag-error-line">
-                    <strong>Threads Sync</strong>: {diag.lastThreadsError}
+                    <strong>{t('status.sync.threadsSyncLabel')}</strong>: {diag.lastThreadsError}
                   </div>
                 )}
                 {diag.lastRunnerErrors.map((err) => {
                   const retryLabel =
                     err.retryAt && err.retryAt > Date.now()
-                      ? ` · retry ${formatClock(err.retryAt)}`
+                      ? ` · ${t('status.sync.retryAt', { time: formatClock(err.retryAt) })}`
                       : '';
                   return (
                     <div key={`${err.executorId}-${err.error}`} className="nara-diag-error-line">
@@ -308,7 +328,7 @@ export function StatusView({
 
             <div className="nara-diag-list">
               {diag.runs.length === 0 ? (
-                <div className="nara-diag-empty">No sync runs recorded yet.</div>
+                <div className="nara-diag-empty">{t('status.sync.empty')}</div>
               ) : (
                 diag.runs.map((run) => {
                   const hasRunnerErr = (run.runnerErrors?.length ?? 0) > 0;
@@ -353,18 +373,20 @@ export function StatusView({
         {tab === 'push' && (
           <div className="nara-diag-panel">
             <div className="nara-diag-head">
-              <span className="nara-diag-title">Inbound Push Events ({filteredPushes.length})</span>
+              <span className="nara-diag-title">
+                {t('status.push.title', { count: filteredPushes.length })}
+              </span>
               <input
                 type="text"
                 className="nara-diag-filter-input"
-                placeholder="Filter channel…"
+                placeholder={t('status.push.filterPlaceholder')}
                 value={pushFilter}
                 onChange={(e) => setPushFilter(e.target.value)}
               />
             </div>
             <div className="nara-diag-list">
               {filteredPushes.length === 0 ? (
-                <div className="nara-diag-empty">No matching inbound push events.</div>
+                <div className="nara-diag-empty">{t('status.push.empty')}</div>
               ) : (
                 filteredPushes.map((p) => (
                   <div key={p.id} className="nara-diag-row">
@@ -385,7 +407,9 @@ export function StatusView({
         {tab === 'logs' && (
           <div className="nara-diag-panel">
             <div className="nara-diag-head">
-              <span className="nara-diag-title">Connection Logs ({filteredLogs.length})</span>
+              <span className="nara-diag-title">
+                {t('status.logs.title', { count: filteredLogs.length })}
+              </span>
               <div className="nara-diag-level-group">
                 {(['all', 'warn', 'error'] as const).map((lv) => (
                   <button
@@ -394,14 +418,14 @@ export function StatusView({
                     className={`nara-diag-level-btn ${logLevel === lv ? 'active' : ''}`}
                     onClick={() => setLogLevel(lv)}
                   >
-                    {lv}
+                    {logLevelLabels[lv]}
                   </button>
                 ))}
               </div>
             </div>
             <div className="nara-diag-list">
               {filteredLogs.length === 0 ? (
-                <div className="nara-diag-empty">No matching connection logs.</div>
+                <div className="nara-diag-empty">{t('status.logs.empty')}</div>
               ) : (
                 filteredLogs.map((entry, idx) => (
                   <div key={`${entry.at}-${idx}`} className="nara-diag-row">
@@ -413,7 +437,9 @@ export function StatusView({
                     >
                       {entry.level}
                     </span>
-                    <span className="nara-diag-log-msg">{entry.message}</span>
+                    <span className="nara-diag-reason" style={{ whiteSpace: 'pre-wrap' }}>
+                      {entry.message}
+                    </span>
                   </div>
                 ))
               )}

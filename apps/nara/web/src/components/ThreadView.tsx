@@ -25,6 +25,7 @@ import {
   type ActivityStep,
   type LiveStreamingTool,
 } from '../transcriptModel';
+import { useI18n } from '../i18n';
 import { MarkdownProse } from './MarkdownProse';
 
 export interface StreamingState {
@@ -35,6 +36,7 @@ export interface StreamingState {
 }
 
 function ActivityStepRow({ step }: { step: ActivityStep }) {
+  const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const hasDetail = Boolean(step.inputText || step.outputText);
 
@@ -55,7 +57,7 @@ function ActivityStepRow({ step }: { step: ActivityStep }) {
             {step.target}
           </span>
         )}
-        {step.isError && <span className="nara-activity-err-badge">error</span>}
+        {step.isError && <span className="nara-activity-err-badge">{t('thread.activity.error')}</span>}
       </button>
 
       {expanded && hasDetail && (
@@ -66,14 +68,14 @@ function ActivityStepRow({ step }: { step: ActivityStep }) {
             <>
               {step.inputText && (
                 <div className="nara-activity-detail-section">
-                  <div className="nara-activity-detail-label">Input</div>
+                  <div className="nara-activity-detail-label">{t('thread.activity.input')}</div>
                   <pre className="nara-activity-detail-pre">{step.inputText}</pre>
                 </div>
               )}
               {step.outputText && (
                 <div className="nara-activity-detail-section">
                   <div className="nara-activity-detail-label">
-                    {step.isError ? 'Output (error)' : 'Output'}
+                    {step.isError ? t('thread.activity.outputError') : t('thread.activity.output')}
                   </div>
                   <pre className="nara-activity-detail-pre">{step.outputText}</pre>
                 </div>
@@ -127,6 +129,7 @@ function InteractionCard({
   entry: PendingInteractionEntry;
   onResolve: (requestId: string, decision: unknown) => Promise<void>;
 }) {
+  const { t } = useI18n();
   const req = (entry.request ?? entry) as InteractionRequest;
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
@@ -147,7 +150,7 @@ function InteractionCard({
       <div className="nara-interaction-card">
         <div className="nara-interaction-title">
           <AlertCircle size={15} style={{ color: 'var(--nara-amber)' }} />
-          <span>需要工具授权：{req.displayName || req.toolName || 'Tool'}</span>
+          <span>{t('thread.interaction.permissionTitle', { tool: req.displayName || req.toolName || 'Tool' })}</span>
         </div>
         {req.description && <div style={{ fontSize: 12.5, color: 'var(--nara-fg-secondary)' }}>{req.description}</div>}
         {req.input !== undefined && (
@@ -160,7 +163,7 @@ function InteractionCard({
             disabled={submitting}
             onClick={() => void submit({ kind: 'permission', behavior: 'allow' })}
           >
-            允许
+            {t('thread.interaction.allow')}
           </button>
           <button
             type="button"
@@ -168,7 +171,7 @@ function InteractionCard({
             disabled={submitting}
             onClick={() => void submit({ kind: 'permission', behavior: 'deny', reason: 'Denied from Nara' })}
           >
-            拒绝
+            {t('thread.interaction.deny')}
           </button>
         </div>
       </div>
@@ -180,7 +183,7 @@ function InteractionCard({
       <div className="nara-interaction-card">
         <div className="nara-interaction-title">
           <AlertCircle size={15} style={{ color: 'var(--nara-amber)' }} />
-          <span>计划审批</span>
+          <span>{t('thread.interaction.planTitle')}</span>
         </div>
         {req.plan && (
           <div
@@ -204,7 +207,7 @@ function InteractionCard({
             disabled={submitting}
             onClick={() => void submit({ kind: 'plan_review', behavior: 'allow' })}
           >
-            批准执行
+            {t('thread.interaction.approvePlan')}
           </button>
           <button
             type="button"
@@ -212,7 +215,7 @@ function InteractionCard({
             disabled={submitting}
             onClick={() => void submit({ kind: 'plan_review', behavior: 'deny', reason: 'Rejected from Nara' })}
           >
-            拒绝
+            {t('thread.interaction.deny')}
           </button>
         </div>
       </div>
@@ -224,7 +227,7 @@ function InteractionCard({
       <div className="nara-interaction-card">
         <div className="nara-interaction-title">
           <AlertCircle size={15} style={{ color: 'var(--nara-blue)' }} />
-          <span>Agent 需要你的输入</span>
+          <span>{t('thread.interaction.questionTitle')}</span>
         </div>
         {req.questions.map((q, idx) => {
           const key = q.id || q.question || q.header || `q_${idx}`;
@@ -250,7 +253,7 @@ function InteractionCard({
               <input
                 className="nara-input"
                 style={{ height: 32, fontSize: 13 }}
-                placeholder="输入回答或点击上方选项…"
+                placeholder={t('thread.interaction.answerPlaceholder')}
                 value={val}
                 onChange={(e) => setAnswers((prev) => ({ ...prev, [key]: e.target.value }))}
               />
@@ -264,7 +267,7 @@ function InteractionCard({
             disabled={submitting}
             onClick={() => void submit({ kind: 'ask_user_question', answers })}
           >
-            提交回答
+            {t('thread.interaction.submitAnswer')}
           </button>
         </div>
       </div>
@@ -273,7 +276,7 @@ function InteractionCard({
 
   return (
     <div className="nara-interaction-card">
-      <div className="nara-interaction-title">待处理交互 ({req.kind})</div>
+      <div className="nara-interaction-title">{t('thread.interaction.genericTitle', { kind: req.kind })}</div>
       <pre className="nara-interaction-pre">{JSON.stringify(req, null, 2)}</pre>
     </div>
   );
@@ -287,6 +290,7 @@ export function ThreadView({
   pendingInteractions,
   inTurn,
   loadingMessages,
+  shortcuts,
   onSelectTab,
   onCloseTab,
   onNewThread,
@@ -302,6 +306,10 @@ export function ThreadView({
   pendingInteractions: PendingInteractionEntry[];
   inTurn: boolean;
   loadingMessages: boolean;
+  shortcuts: {
+    newThread: string;
+    sendMessage: string;
+  };
   onSelectTab: (thread: UnifiedThread) => void;
   onCloseTab: (threadId: string) => void;
   onNewThread: () => void;
@@ -310,6 +318,7 @@ export function ThreadView({
   onArchiveToggle: () => Promise<void>;
   onResolveInteraction: (requestId: string, decision: unknown) => Promise<void>;
 }) {
+  const { t } = useI18n();
   const [draft, setDraft] = useState('');
   const [sendMode, setSendMode] = useState<'send' | 'steer' | 'enqueue'>('send');
   const [sending, setSending] = useState(false);
@@ -383,7 +392,7 @@ export function ThreadView({
                 <button
                   type="button"
                   className="nara-tab-close"
-                  aria-label={`Close ${tab.title}`}
+                  aria-label={t('thread.closeTab', { title: tab.title })}
                   onClick={(e) => {
                     e.stopPropagation();
                     onCloseTab(tab.id);
@@ -399,8 +408,8 @@ export function ThreadView({
             className="nara-icon-btn"
             style={{ width: 26, height: 26 }}
             onClick={onNewThread}
-            title="新建 Thread (⌘K)"
-            aria-label="New Thread"
+            title={t('threads.newThread', { shortcut: shortcuts.newThread })}
+            aria-label={t('newThread.title')}
           >
             <Plus size={14} />
           </button>
@@ -418,7 +427,7 @@ export function ThreadView({
           )}
           <span
             className="nara-meta-chip bordered"
-            title={`执行器：${activeThread.executorName}${activeThread.agentKind ? ` · ${activeThread.agentKind}` : ''}`}
+            title={`${t('thread.deviceMeta', { device: activeThread.executorName })}${activeThread.agentKind ? ` · ${activeThread.agentKind}` : ''}`}
           >
             <span className={`nara-dot ${activeThread.executorOnline ? 'online' : ''}`} />
             <span>{activeThread.executorName}</span>
@@ -427,7 +436,8 @@ export function ThreadView({
             type="button"
             className="nara-icon-btn"
             onClick={() => void onArchiveToggle()}
-            title={activeThread.status === 'archived' ? '恢复到活跃列表' : '归档此 Thread'}
+            title={activeThread.status === 'archived' ? t('thread.unarchive') : t('thread.archive')}
+            aria-label={activeThread.status === 'archived' ? t('thread.unarchive') : t('thread.archive')}
           >
             {activeThread.status === 'archived' ? <ArchiveRestore size={14} /> : <Archive size={14} />}
           </button>
@@ -440,10 +450,10 @@ export function ThreadView({
           {loadingMessages && transcriptItems.length === 0 ? (
             <div className="nara-empty-muted" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
               <Loader2 size={14} className="nara-spin" />
-              <span>加载对话中…</span>
+              <span>{t('thread.loadingMessages')}</span>
             </div>
           ) : transcriptItems.length === 0 && !inTurn ? (
-            <div className="nara-empty-muted">发送第一条消息开始对话。</div>
+            <div className="nara-empty-muted">{t('thread.emptyMessages')}</div>
           ) : (
             transcriptItems.map((item) => {
               if (item.kind === 'user') {
@@ -472,7 +482,7 @@ export function ThreadView({
           )}
 
           {inTurn && (
-            <div className="nara-turn-pulse" aria-label="Running">
+            <div className="nara-turn-pulse" aria-label={t('thread.runningLabel')}>
               <span className="nara-turn-pulse-dot" />
             </div>
           )}
@@ -507,9 +517,9 @@ export function ThreadView({
             placeholder={
               activeThread.executorOnline
                 ? inTurn
-                  ? '输入插话或排队消息… (⌘Enter 发送)'
-                  : '发送消息… (⌘Enter 发送)'
-                : `执行器 ${activeThread.executorName} 当前离线，暂时只读`
+                  ? t('thread.composerInTurnPlaceholder', { shortcut: shortcuts.sendMessage })
+                  : t('thread.composerPlaceholder', { shortcut: shortcuts.sendMessage })
+                : t('thread.composerOfflinePlaceholder', { device: activeThread.executorName })
             }
             value={draft}
             disabled={!activeThread.executorOnline || sending}
@@ -530,19 +540,20 @@ export function ThreadView({
                     className={`nara-mode-pill ${sendMode !== 'enqueue' ? 'active' : ''}`}
                     onClick={() => setSendMode('steer')}
                   >
-                    插话 Steer
+                    {t('thread.modeSteer')}
                   </button>
                   <button
                     type="button"
                     className={`nara-mode-pill ${sendMode === 'enqueue' ? 'active' : ''}`}
                     onClick={() => setSendMode('enqueue')}
                   >
-                    排队 Queue
+                    {t('thread.modeQueue')}
                   </button>
                 </>
               ) : (
                 <span className="nara-composer-hint">
-                  {[activeThread.agentKind, activeThread.model].filter(Boolean).join(' · ') || '⌘Enter 发送'}
+                  {[activeThread.agentKind, activeThread.model].filter(Boolean).join(' · ') ||
+                    t('thread.sendShortcutHint', { shortcut: shortcuts.sendMessage })}
                 </span>
               )}
             </div>
@@ -553,8 +564,8 @@ export function ThreadView({
                   type="button"
                   className="nara-stop-circle"
                   onClick={() => void onAbort()}
-                  title="停止当前执行"
-                  aria-label="Stop"
+                  title={t('thread.stopTitle')}
+                  aria-label={t('thread.stop')}
                 >
                   <Square size={12} fill="currentColor" />
                 </button>
@@ -564,8 +575,8 @@ export function ThreadView({
                 className="nara-send-circle"
                 onClick={() => void handleSubmit()}
                 disabled={!draft.trim() || !activeThread.executorOnline || sending}
-                title="发送 (⌘Enter)"
-                aria-label="Send"
+                title={t('thread.sendTitle', { shortcut: shortcuts.sendMessage })}
+                aria-label={t('thread.send')}
               >
                 {sending ? <Loader2 size={14} className="nara-spin" /> : <ArrowUp size={15} />}
               </button>

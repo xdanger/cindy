@@ -15,22 +15,43 @@ import {
   X,
 } from 'lucide-react';
 import type { UnifiedThread } from '../types';
+import { useI18n, type MessageKey } from '../i18n';
 import {
   countWaitingOnFacets,
   DEFAULT_THREAD_FILTERS,
   filterThreads,
-  getActiveFilterBadge,
-  getTimeRangeLabel,
   groupThreadsByProject,
   hasActiveFilters,
   listProjectFacets,
   NO_PROJECT_KEY,
   TIME_RANGE_OPTIONS,
-  WAITING_ON_LABELS,
   type SidebarStatusFilter,
   type ThreadFiltersState,
+  type TimeRangeFilter,
   type WaitingOnFilter,
 } from '../threadFilters';
+
+const TIME_RANGE_LABEL_KEYS: Record<TimeRangeFilter, MessageKey> = {
+  all: 'threads.filter.time.all',
+  '6h': 'threads.filter.time.6h',
+  '12h': 'threads.filter.time.12h',
+  '24h': 'threads.filter.time.24h',
+  '72h': 'threads.filter.time.72h',
+};
+
+const TIME_RANGE_SHORT_KEYS: Record<Exclude<TimeRangeFilter, 'all'>, MessageKey> = {
+  '6h': 'threads.filter.timeShort.6h',
+  '12h': 'threads.filter.timeShort.12h',
+  '24h': 'threads.filter.timeShort.24h',
+  '72h': 'threads.filter.timeShort.72h',
+};
+
+const WAITING_ON_LABEL_KEYS: Record<WaitingOnFilter, MessageKey> = {
+  all: 'threads.filter.waiting.all',
+  anything: 'threads.filter.waiting.anything',
+  user: 'threads.filter.waiting.user',
+  schedule: 'threads.filter.waiting.schedule',
+};
 
 export type SidebarFilter = SidebarStatusFilter;
 
@@ -47,6 +68,7 @@ export function ThreadSidebar({
   initialLoading,
   canCreateThread,
   hasMoreOlder,
+  shortcuts,
   onToggleSidebar,
   onToggleSearch,
   onSearchChange,
@@ -67,6 +89,11 @@ export function ThreadSidebar({
   initialLoading: boolean;
   canCreateThread: boolean;
   hasMoreOlder: boolean;
+  shortcuts: {
+    toggleSidebar: string;
+    searchThreads: string;
+    newThread: string;
+  };
   onToggleSidebar: () => void;
   onToggleSearch: () => void;
   onSearchChange: (q: string) => void;
@@ -77,6 +104,7 @@ export function ThreadSidebar({
   onSelectThread: (thread: UnifiedThread) => void;
   onNewThread: () => void;
 }) {
+  const { t } = useI18n();
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const filterWrapRef = useRef<HTMLDivElement | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -161,13 +189,40 @@ export function ThreadSidebar({
   );
 
   const filtersActive = hasActiveFilters(filters);
-  const filterBadge = useMemo(() => getActiveFilterBadge(filters), [filters]);
+  const filterBadge = useMemo(() => {
+    const activeLabels: Array<{ kind: 'project' | 'time' | 'waiting'; label: string }> = [];
+    if (filters.project !== 'all') {
+      activeLabels.push({
+        kind: 'project',
+        label: filters.project === NO_PROJECT_KEY ? t('threads.filter.noProject') : filters.project,
+      });
+    }
+    if (filters.timeRange !== 'all') {
+      activeLabels.push({
+        kind: 'time',
+        label: t(TIME_RANGE_SHORT_KEYS[filters.timeRange]),
+      });
+    }
+    if (filters.waitingOn !== 'all') {
+      activeLabels.push({
+        kind: 'waiting',
+        label: t(WAITING_ON_LABEL_KEYS[filters.waitingOn]),
+      });
+    }
+    if (activeLabels.length === 0) return { active: false as const, kind: null, label: '' };
+    if (activeLabels.length === 1) return { active: true as const, ...activeLabels[0]! };
+    return {
+      active: true as const,
+      kind: 'multi' as const,
+      label: `${activeLabels[0]!.label} +${activeLabels.length - 1}`,
+    };
+  }, [filters, t]);
 
   const selectedProjectLabel =
     filters.project === 'all'
-      ? 'All Projects'
+      ? t('threads.filter.allProjects')
       : filters.project === NO_PROJECT_KEY
-        ? 'No Project'
+        ? t('threads.filter.noProject')
         : filters.project;
 
   const updateFilters = (patch: Partial<ThreadFiltersState>, closeMenu = false) => {
@@ -190,7 +245,7 @@ export function ThreadSidebar({
       .join(' ');
     const tooltip = thread.executorOnline
       ? thread.title
-      : `${thread.title}（执行器 ${thread.executorName} 已离线）`;
+      : t('threads.offlineTooltip', { title: thread.title, device: thread.executorName });
     return (
       <button
         key={thread.id}
@@ -217,21 +272,27 @@ export function ThreadSidebar({
   };
 
   const waitingOptions: Array<{ value: WaitingOnFilter; label: string; count?: number }> = [
-    { value: 'all', label: WAITING_ON_LABELS.all },
-    { value: 'anything', label: WAITING_ON_LABELS.anything, count: waitingCounts.anything },
-    { value: 'user', label: WAITING_ON_LABELS.user, count: waitingCounts.user },
-    { value: 'schedule', label: WAITING_ON_LABELS.schedule, count: waitingCounts.schedule },
+    { value: 'all', label: t(WAITING_ON_LABEL_KEYS.all) },
+    { value: 'anything', label: t(WAITING_ON_LABEL_KEYS.anything), count: waitingCounts.anything },
+    { value: 'user', label: t(WAITING_ON_LABEL_KEYS.user), count: waitingCounts.user },
+    { value: 'schedule', label: t(WAITING_ON_LABEL_KEYS.schedule), count: waitingCounts.schedule },
   ];
 
+  const hideSidebarLabel = t('nav.hideSidebar', { shortcut: shortcuts.toggleSidebar });
+  const searchThreadsLabel = t('threads.search', { shortcut: shortcuts.searchThreads });
+  const newThreadLabel = canCreateThread
+    ? t('threads.newThread', { shortcut: shortcuts.newThread })
+    : t('threads.noOnlineDevices');
+
   return (
-    <aside className="nara-sidebar" aria-label="Threads">
+    <aside className="nara-sidebar" aria-label={t('threads.title')}>
       <div className="nara-sidebar-top">
         <button
           type="button"
           className="nara-icon-btn"
           onClick={onToggleSidebar}
-          title="隐藏侧栏 (⌘B)"
-          aria-label="Hide Sidebar"
+          title={hideSidebarLabel}
+          aria-label={hideSidebarLabel}
         >
           <PanelLeftClose size={16} />
         </button>
@@ -241,8 +302,8 @@ export function ThreadSidebar({
             type="button"
             className={`nara-icon-btn ${searchOpen ? 'active' : ''}`}
             onClick={onToggleSearch}
-            title="搜索 Thread"
-            aria-label="Search Threads"
+            title={searchThreadsLabel}
+            aria-label={searchThreadsLabel}
           >
             <Search size={15} />
           </button>
@@ -251,8 +312,8 @@ export function ThreadSidebar({
             className="nara-new-thread-circle"
             onClick={onNewThread}
             disabled={!canCreateThread}
-            title={canCreateThread ? '新建 Thread (⌘K)' : '暂无在线 Runner'}
-            aria-label="New Thread"
+            title={newThreadLabel}
+            aria-label={newThreadLabel}
           >
             <SquarePen size={14} />
           </button>
@@ -266,7 +327,7 @@ export function ThreadSidebar({
             <input
               ref={searchInputRef}
               className="nara-search-input"
-              placeholder="搜索标题、摘要或项目…"
+              placeholder={t('threads.searchPlaceholder')}
               value={searchQuery}
               onChange={(e) => onSearchChange(e.target.value)}
             />
@@ -276,7 +337,7 @@ export function ThreadSidebar({
                 className="nara-icon-btn"
                 style={{ position: 'absolute', right: 2, width: 24, height: 24 }}
                 onClick={() => onSearchChange('')}
-                aria-label="Clear search"
+                aria-label={t('threads.clearSearch')}
               >
                 <X size={12} />
               </button>
@@ -292,11 +353,11 @@ export function ThreadSidebar({
             type="button"
             className={`nara-status-btn ${filter === 'needs_you' ? 'active' : ''}`}
             onClick={() => onFilterChange(filter === 'needs_you' ? 'all' : 'needs_you')}
-            title="筛选待处理的授权或提问"
+            title={t('threads.needYouTooltip')}
             aria-pressed={filter === 'needs_you'}
           >
             <span className="nara-status-count">{needsYouCount}</span>
-            <span>Need You</span>
+            <span>{t('threads.needYou')}</span>
             {needsYouCount > 0 && <span className="nara-needs-dot" />}
           </button>
 
@@ -304,11 +365,11 @@ export function ThreadSidebar({
             type="button"
             className={`nara-status-btn ${filter === 'running' ? 'active' : ''}`}
             onClick={() => onFilterChange(filter === 'running' ? 'all' : 'running')}
-            title="筛选正在运行中的 Thread"
+            title={t('threads.runningTooltip')}
             aria-pressed={filter === 'running'}
           >
             <span className="nara-status-count">{runningCount}</span>
-            <span>Running</span>
+            <span>{t('threads.running')}</span>
             {runningCount > 0 && <span className="nara-running-dot" />}
           </button>
         </div>
@@ -322,10 +383,10 @@ export function ThreadSidebar({
               setMenuOpen((v) => !v);
               setOpenSubmenu(null);
             }}
-            aria-label="Filters"
+            aria-label={t('threads.filters')}
             aria-haspopup="menu"
             aria-expanded={menuOpen}
-            title="Filters"
+            title={t('threads.filters')}
           >
             <ListFilter size={14} />
             {filterBadge.active && (
@@ -338,7 +399,7 @@ export function ThreadSidebar({
           </button>
 
           {menuOpen && (
-            <div className="nara-filter-menu" role="menu" aria-label="Thread Filters">
+            <div className="nara-filter-menu" role="menu" aria-label={t('threads.filterMenu')}>
               {/* 1. Time Range */}
               <div
                 className="nara-filter-sub-anchor"
@@ -350,15 +411,15 @@ export function ThreadSidebar({
                   className={`nara-filter-row ${openSubmenu === 'time' ? 'highlighted' : ''}`}
                   onClick={() => setOpenSubmenu((cur) => (cur === 'time' ? null : 'time'))}
                 >
-                  <span className="nara-filter-row-label">Time Range</span>
+                  <span className="nara-filter-row-label">{t('threads.filter.timeRange')}</span>
                   <span className="nara-filter-row-value">
-                    <span>{getTimeRangeLabel(filters.timeRange)}</span>
+                    <span>{t(TIME_RANGE_LABEL_KEYS[filters.timeRange])}</span>
                     <ChevronRight size={13} />
                   </span>
                 </button>
 
                 {openSubmenu === 'time' && (
-                  <div className="nara-filter-submenu" role="menu" aria-label="Time Range">
+                  <div className="nara-filter-submenu" role="menu" aria-label={t('threads.filter.timeRange')}>
                     {TIME_RANGE_OPTIONS.map((opt, idx) => (
                       <div key={opt.value}>
                         {idx === 1 && <div className="nara-filter-divider" />}
@@ -372,7 +433,7 @@ export function ThreadSidebar({
                           <span className="nara-filter-radio-slot">
                             {filters.timeRange === opt.value && <span className="nara-filter-radio-dot" />}
                           </span>
-                          <span className="nara-filter-sub-text">{opt.label}</span>
+                          <span className="nara-filter-sub-text">{t(TIME_RANGE_LABEL_KEYS[opt.value])}</span>
                         </button>
                       </div>
                     ))}
@@ -391,7 +452,7 @@ export function ThreadSidebar({
                   className={`nara-filter-row ${openSubmenu === 'project' ? 'highlighted' : ''}`}
                   onClick={() => setOpenSubmenu((cur) => (cur === 'project' ? null : 'project'))}
                 >
-                  <span className="nara-filter-row-label">Project</span>
+                  <span className="nara-filter-row-label">{t('threads.filter.project')}</span>
                   <span className="nara-filter-row-value">
                     <span className="nara-filter-value-truncate">{selectedProjectLabel}</span>
                     <ChevronRight size={13} />
@@ -399,7 +460,7 @@ export function ThreadSidebar({
                 </button>
 
                 {openSubmenu === 'project' && (
-                  <div className="nara-filter-submenu nara-filter-submenu-projects" role="menu" aria-label="Project">
+                  <div className="nara-filter-submenu nara-filter-submenu-projects" role="menu" aria-label={t('threads.filter.project')}>
                     <button
                       type="button"
                       role="menuitemradio"
@@ -410,32 +471,35 @@ export function ThreadSidebar({
                       <span className="nara-filter-radio-slot">
                         {filters.project === 'all' && <span className="nara-filter-radio-dot" />}
                       </span>
-                      <span className="nara-filter-sub-text">All Projects</span>
+                      <span className="nara-filter-sub-text">{t('threads.filter.allProjects')}</span>
                     </button>
 
                     {projectFacets.length > 0 && <div className="nara-filter-divider" />}
 
-                    {projectFacets.map((proj) => (
-                      <button
-                        key={proj.key}
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={filters.project === proj.key}
-                        className="nara-filter-sub-row"
-                        title={proj.fullPath ?? proj.label}
-                        onClick={() => updateFilters({ project: proj.key }, true)}
-                      >
-                        <span className="nara-filter-radio-slot">
-                          {filters.project === proj.key ? (
-                            <span className="nara-filter-radio-dot" />
-                          ) : (
-                            <Folder size={13} className="nara-filter-folder-icon" />
-                          )}
-                        </span>
-                        <span className="nara-filter-sub-text">{proj.label}</span>
-                        <span className="nara-filter-sub-count">{proj.count}</span>
-                      </button>
-                    ))}
+                    {projectFacets.map((proj) => {
+                      const projLabel = proj.key === NO_PROJECT_KEY ? t('threads.filter.noProject') : proj.label;
+                      return (
+                        <button
+                          key={proj.key}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={filters.project === proj.key}
+                          className="nara-filter-sub-row"
+                          title={proj.fullPath ?? projLabel}
+                          onClick={() => updateFilters({ project: proj.key }, true)}
+                        >
+                          <span className="nara-filter-radio-slot">
+                            {filters.project === proj.key ? (
+                              <span className="nara-filter-radio-dot" />
+                            ) : (
+                              <Folder size={13} className="nara-filter-folder-icon" />
+                            )}
+                          </span>
+                          <span className="nara-filter-sub-text">{projLabel}</span>
+                          <span className="nara-filter-sub-count">{proj.count}</span>
+                        </button>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -451,15 +515,15 @@ export function ThreadSidebar({
                   className={`nara-filter-row ${openSubmenu === 'waiting' ? 'highlighted' : ''}`}
                   onClick={() => setOpenSubmenu((cur) => (cur === 'waiting' ? null : 'waiting'))}
                 >
-                  <span className="nara-filter-row-label">Waiting On</span>
+                  <span className="nara-filter-row-label">{t('threads.filter.waitingOn')}</span>
                   <span className="nara-filter-row-value">
-                    <span>{WAITING_ON_LABELS[filters.waitingOn]}</span>
+                    <span>{t(WAITING_ON_LABEL_KEYS[filters.waitingOn])}</span>
                     <ChevronRight size={13} />
                   </span>
                 </button>
 
                 {openSubmenu === 'waiting' && (
-                  <div className="nara-filter-submenu" role="menu" aria-label="Waiting On">
+                  <div className="nara-filter-submenu" role="menu" aria-label={t('threads.filter.waitingOn')}>
                     {waitingOptions.map((opt, idx) => (
                       <div key={opt.value}>
                         {idx === 1 && <div className="nara-filter-divider" />}
@@ -496,10 +560,10 @@ export function ThreadSidebar({
                 <span className={`nara-filter-checkbox ${filters.groupByProject ? 'checked' : ''}`}>
                   {filters.groupByProject && <Check size={11} strokeWidth={2.6} />}
                 </span>
-                <span className="nara-filter-row-label">Group by Project</span>
+                <span className="nara-filter-row-label">{t('threads.filter.groupByProject')}</span>
               </button>
 
-              {/* 5. Clear Filters (shown only when any filter is active, matching Amp) */}
+              {/* 5. Clear Filters */}
               {filtersActive && (
                 <>
                   <div className="nara-filter-divider" />
@@ -519,7 +583,7 @@ export function ThreadSidebar({
                       )
                     }
                   >
-                    <span className="nara-filter-row-label">Clear Filters</span>
+                    <span className="nara-filter-row-label">{t('threads.filter.clearFilters')}</span>
                   </button>
                 </>
               )}
@@ -528,17 +592,17 @@ export function ThreadSidebar({
         </div>
       </div>
 
-      {/* Thread list: either Grouped by Project (Amp default) or flat unified Threads */}
+      {/* Thread list: either Grouped by Project or flat unified Threads */}
       <div className="nara-thread-list" role="list">
         {visibleThreads.length === 0 ? (
           <div className="nara-empty-muted">
             {initialLoading
-              ? '正在加载对话…'
+              ? t('threads.loading')
               : filter !== 'all' || filtersActive || searchQuery
-                ? '没有匹配的 Thread'
+                ? t('threads.emptyFiltered')
                 : statusMode === 'archived'
-                  ? '暂无归档 Thread'
-                  : '暂无 Thread，按 ⌘K 新建'}
+                  ? t('threads.emptyArchived')
+                  : t('threads.emptyActive', { shortcut: shortcuts.newThread })}
           </div>
         ) : filters.groupByProject ? (
           groupedThreads.map((group) => {
@@ -546,6 +610,7 @@ export function ThreadSidebar({
             const collapsed = collapsedGroups.has(storageKey);
             const groupNeedsYou = group.threads.filter((t) => t.needsYou).length;
             const groupRunning = group.threads.filter((t) => t.running).length;
+            const groupLabel = group.hasProject ? group.label : t('threads.filter.noProject');
             return (
               <div
                 key={group.key}
@@ -556,11 +621,11 @@ export function ThreadSidebar({
                   className={`nara-group-header ${collapsed ? 'collapsed' : ''}`}
                   aria-expanded={!collapsed}
                   onClick={() => toggleGroupCollapsed(storageKey)}
-                  title={group.fullPath ?? group.label}
+                  title={group.fullPath ?? groupLabel}
                 >
                   <span className="nara-group-title-wrap">
                     {group.hasProject && <Folder size={13} className="nara-group-folder-icon" />}
-                    <span className="nara-group-label">{group.label}</span>
+                    <span className="nara-group-label">{groupLabel}</span>
                   </span>
 
                   {collapsed && (groupNeedsYou > 0 || groupRunning > 0) && (
@@ -568,13 +633,13 @@ export function ThreadSidebar({
                       {groupNeedsYou > 0 && (
                         <span
                           className="nara-needs-dot"
-                          title={`${groupNeedsYou} Need You`}
+                          title={t('threads.groupNeedYou', { count: groupNeedsYou })}
                         />
                       )}
                       {groupRunning > 0 && (
                         <span
                           className="nara-running-dot"
-                          title={`${groupRunning} Running`}
+                          title={t('threads.groupRunning', { count: groupRunning })}
                         />
                       )}
                     </span>
@@ -609,17 +674,23 @@ export function ThreadSidebar({
                 >
                   <span className="nara-group-title-wrap">
                     <span className="nara-group-label">
-                      {statusMode === 'archived' ? 'Recently Archived' : 'Threads'}
+                      {statusMode === 'archived' ? t('threads.recentlyArchived') : t('threads.title')}
                     </span>
                   </span>
 
                   {collapsed && (flatNeedsYou > 0 || flatRunning > 0) && (
                     <span className="nara-group-status-dots">
                       {flatNeedsYou > 0 && (
-                        <span className="nara-needs-dot" title={`${flatNeedsYou} Need You`} />
+                        <span
+                          className="nara-needs-dot"
+                          title={t('threads.groupNeedYou', { count: flatNeedsYou })}
+                        />
                       )}
                       {flatRunning > 0 && (
-                        <span className="nara-running-dot" title={`${flatRunning} Running`} />
+                        <span
+                          className="nara-running-dot"
+                          title={t('threads.groupRunning', { count: flatRunning })}
+                        />
                       )}
                     </span>
                   )}
@@ -647,7 +718,7 @@ export function ThreadSidebar({
             className="nara-footer-link"
             onClick={onShowOlder}
           >
-            <span>Show Older</span>
+            <span>{t('threads.showOlder')}</span>
           </button>
         )}
         <button
@@ -656,7 +727,7 @@ export function ThreadSidebar({
           onClick={() => onStatusModeChange(statusMode === 'archived' ? 'active' : 'archived')}
         >
           <Archive size={12} />
-          <span>{statusMode === 'archived' ? 'Back to Active' : 'Recently Archived'}</span>
+          <span>{statusMode === 'archived' ? t('threads.backToActive') : t('threads.recentlyArchived')}</span>
         </button>
       </div>
     </aside>

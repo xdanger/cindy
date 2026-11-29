@@ -1,4 +1,5 @@
 import { Diamond, Loader2, MessageCircle, PanelLeftClose } from 'lucide-react';
+import { useI18n } from '../i18n';
 import type { BuddyProfile, UnifiedThread } from '../types';
 
 function isImageAvatar(avatar: string | null): boolean {
@@ -29,7 +30,6 @@ export function BuddyAvatar({
     );
   }
 
-  // Short emoji avatar (1–2 graphemes that aren't ASCII words like "sparkles")
   const looksLikeEmoji =
     buddy.avatar && buddy.avatar.length <= 4 && !/^[a-zA-Z0-9_-]+$/.test(buddy.avatar);
 
@@ -44,24 +44,29 @@ export function BuddySidebar({
   buddy,
   threads,
   selectedThreadId,
+  toggleSidebarShortcut,
   onToggleSidebar,
   onSelectThread,
 }: {
   buddy: BuddyProfile;
   threads: UnifiedThread[];
   selectedThreadId: string | null;
+  toggleSidebarShortcut: string;
   onToggleSidebar: () => void;
   onSelectThread: (thread: UnifiedThread) => void;
 }) {
+  const { t } = useI18n();
+  const hideLabel = t('nav.hideSidebar', { shortcut: toggleSidebarShortcut });
+
   return (
-    <aside className="nara-sidebar" aria-label={`Buddy ${buddy.name}`}>
+    <aside className="nara-sidebar" aria-label={t('buddy.ariaLabel', { name: buddy.name })}>
       <div className="nara-sidebar-top">
         <button
           type="button"
           className="nara-icon-btn"
           onClick={onToggleSidebar}
-          title="隐藏侧栏 (⌘B)"
-          aria-label="Hide Sidebar"
+          title={hideLabel}
+          aria-label={hideLabel}
         >
           <PanelLeftClose size={16} />
         </button>
@@ -81,7 +86,7 @@ export function BuddySidebar({
 
       <div className="nara-thread-list" role="list">
         {threads.length === 0 ? (
-          <div className="nara-empty-muted">暂无与 {buddy.name} 的对话记录</div>
+          <div className="nara-empty-muted">{t('buddy.empty', { name: buddy.name })}</div>
         ) : (
           threads.map((thread) => {
             const active = thread.id === selectedThreadId;
@@ -94,6 +99,7 @@ export function BuddySidebar({
             ]
               .filter(Boolean)
               .join(' ');
+            const displayTitle = isMain ? t('buddy.mainChat', { name: buddy.name }) : thread.title;
             return (
               <button
                 key={thread.id}
@@ -101,7 +107,7 @@ export function BuddySidebar({
                 role="listitem"
                 className={`nara-thread-row ${active ? 'active' : ''}`}
                 onClick={() => onSelectThread(thread)}
-                title={thread.title}
+                title={displayTitle}
               >
                 <div className={iconClass}>
                   {thread.running ? (
@@ -114,7 +120,7 @@ export function BuddySidebar({
                   {thread.needsYou && <span className="nara-thread-badge-dot needs" />}
                 </div>
                 <div className="nara-thread-body">
-                  <div className="nara-thread-title">{isMain ? `${buddy.name} · 主对话` : thread.title}</div>
+                  <div className="nara-thread-title">{displayTitle}</div>
                   {thread.preview && <div className="nara-thread-preview">{thread.preview}</div>}
                 </div>
               </button>
