@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { SESSION_SYNC_CHANNEL } from '@cindy/device-link';
 import {
   Box,
   LogOut,
@@ -24,14 +25,13 @@ import { LoginView } from './components/LoginView';
 import { ThreadSidebar, type SidebarFilter } from './components/ThreadSidebar';
 import { DEFAULT_THREAD_FILTERS, type ThreadFiltersState } from './threadFilters';
 import { ThreadView, type StreamingState } from './components/ThreadView';
+import { EMPTY_STREAMING, reconcileStreamingWithMessages } from './streamingReconcile';
 import { HomeView } from './components/HomeView';
 import { RunnersView } from './components/RunnersView';
 import { NewThreadModal } from './components/NewThreadModal';
 
 type NavSection = 'threads' | 'runners' | 'logs';
 type ThemeMode = 'system' | 'light' | 'dark';
-
-const EMPTY_STREAMING: StreamingState = { text: '', thinking: '', tools: [] };
 
 function unwrapMessages(raw: unknown): RawMessage[] {
   let list: unknown[] = [];
@@ -95,6 +95,7 @@ export function App() {
 
   const activeThreadIdRef = useRef<string | null>(null);
   activeThreadIdRef.current = activeThreadId;
+  const liveStreamRevisionRef = useRef<number>(0);
   const statusModeRef = useRef<'active' | 'archived'>(statusMode);
   statusModeRef.current = statusMode;
   const limitPerRunnerRef = useRef<number>(limitPerRunner);
@@ -150,13 +151,23 @@ export function App() {
   }, [appendLog]);
 
   const loadMessagesForThread = useCallback(async (threadId: string) => {
+    const startRev = liveStreamRevisionRef.current;
     setLoadingMessages(true);
     try {
       const data = await api.getThreadMessages(threadId, 80);
       if (activeThreadIdRef.current !== threadId) return;
-      setMessages(unwrapMessages(data.messages));
+      const nextMessages = unwrapMessages(data.messages);
+      const nextInTurn = Boolean(data.inTurn);
+      setMessages(nextMessages);
       setPendingInteractions(Array.isArray(data.pendingInteractions) ? data.pendingInteractions : []);
-      setInTurn(Boolean(data.inTurn));
+      if (liveStreamRevisionRef.current === startRev) {
+        setInTurn(nextInTurn);
+        setStreaming((prev) => reconcileStreamingWithMessages(prev, nextMessages, nextInTurn));
+      } else {
+        // Newer live turn/streaming events arrived while this history read was in flight:
+        // preserve live turn state and streaming output, only deduplicating persisted blocks.
+        setStreaming((prev) => reconcileStreamingWithMessages(prev, nextMessages, true));
+      }
     } catch (err) {
       appendLog({ at: Date.now(), level: 'error', message: `加载消息失败: ${err instanceof Error ? err.message : String(err)}` });
     } finally {
@@ -169,6 +180,7 @@ export function App() {
   const openThread = useCallback(
     async (thread: UnifiedThread) => {
       const prevId = activeThreadIdRef.current;
+      liveStreamRevisionRef.current += 1;
       setNavSection('threads');
       setActiveThreadId(thread.id);
       setOpenTabIds((prev) => (prev.includes(thread.id) ? prev : [...prev, thread.id]));
@@ -279,23 +291,71 @@ export function App() {
         if (channel === 'local-db:sessions:activity' && threadKey) {
           const phase = typeof payload.phase === 'string' ? payload.phase : '';
           const running = phase === 'running';
+          const needsInteraction =
+            phase === 'needs-interaction' ||
+            Boolean(payload.attention) ||
+            phase === 'waiting_approval' ||
+            phase === 'waiting_input' ||
+            phase === 'needs_input';
           setThreads((prev) =>
             prev.map((t) =>
               t.id === threadKey
                 ? {
                     ...t,
                     running,
-                    needsYou:
-                      phase === 'waiting_approval' || phase === 'waiting_input' || phase === 'needs_input'
-                        ? true
+                    needsYou: needsInteraction
+                      ? true
+                      : phase === 'running' || phase === 'completed' || phase === 'error'
+                        ? false
                         : t.needsYou,
+                    waitingOn: needsInteraction
+                      ? 'user'
+                      : (phase === 'running' || phase === 'completed' || phase === 'error') && t.waitingOn === 'user'
+                        ? 'none'
+                        : t.waitingOn,
+                    pendingInteractionCount: needsInteraction
+                      ? Math.max(1, t.pendingInteractionCount)
+                      : phase === 'running' || phase === 'completed' || phase === 'error'
+                        ? 0
+                        : t.pendingInteractionCount,
                     updatedAt: Math.max(t.updatedAt, Date.now()),
                   }
                 : t,
             ),
           );
           if (threadKey === activeThreadIdRef.current) {
+            liveStreamRevisionRef.current += 1;
             setInTurn(running);
+          }
+          return;
+        }
+
+        if (channel === SESSION_SYNC_CHANNEL && threadKey && threadKey === activeThreadIdRef.current) {
+          const ev =
+            payload.event && typeof payload.event === 'object'
+              ? (payload.event as { type?: string; data?: Record<string, unknown> })
+              : null;
+          const persistId =
+            typeof payload.persistId === 'string' && payload.persistId.trim()
+              ? payload.persistId.trim()
+              : null;
+          if (ev?.type === 'text' && typeof ev.data?.text === 'string') {
+            liveStreamRevisionRef.current += 1;
+            const snapshotText = ev.data.text;
+            setStreaming((prev) => ({
+              ...prev,
+              text: snapshotText,
+              persistId: persistId ?? prev.persistId ?? null,
+            }));
+            setInTurn(ev.data.isFinal !== true);
+          } else if (payload.resyncRequired === true) {
+            // History-only resync (no active text snapshot on host): clear stale streaming
+            // immediately before fetching history so any newer deltas arriving mid-read survive.
+            liveStreamRevisionRef.current += 1;
+            setStreaming(EMPTY_STREAMING);
+          }
+          if (payload.resyncRequired === true) {
+            void loadMessagesForThread(threadKey);
           }
           return;
         }
@@ -347,18 +407,43 @@ export function App() {
               return [...prev, msg];
             });
             if (msg.role === 'assistant') {
-              setStreaming(EMPTY_STREAMING);
+              setStreaming((prev) => {
+                if (
+                  prev.persistId &&
+                  (msg.clientId || msg.id) &&
+                  msg.clientId !== prev.persistId &&
+                  msg.id !== prev.persistId
+                ) {
+                  return prev;
+                }
+                return EMPTY_STREAMING;
+              });
             }
           }
           return;
         }
 
         if (channel === 'maker:event' && threadKey && threadKey === activeThreadIdRef.current && payload.event) {
+          liveStreamRevisionRef.current += 1;
           const ev = payload.event as { type?: string; data?: Record<string, unknown> };
+          const persistId =
+            typeof payload.persistId === 'string' && payload.persistId.trim()
+              ? payload.persistId.trim()
+              : null;
           if (ev.type === 'text' && typeof ev.data?.text === 'string') {
             const chunk = ev.data.text;
             const full = Boolean(ev.data.isFullText);
-            setStreaming((prev) => ({ ...prev, text: full ? chunk : prev.text + chunk }));
+            setStreaming((prev) => {
+              const nextText =
+                full || (persistId && prev.persistId && prev.persistId !== persistId)
+                  ? chunk
+                  : prev.text + chunk;
+              return {
+                ...prev,
+                text: nextText,
+                persistId: persistId ?? prev.persistId ?? null,
+              };
+            });
             setInTurn(true);
           } else if (ev.type === 'thinking' && (typeof ev.data?.text === 'string' || typeof ev.data?.thinking === 'string')) {
             const chunk = String(ev.data.text ?? ev.data.thinking ?? '');
@@ -628,6 +713,7 @@ export function App() {
               onRefreshMessages={() => void loadMessagesForThread(activeThread.id)}
               onSend={async (text, mode) => {
                 await api.sendMessage(activeThread.id, text, mode);
+                liveStreamRevisionRef.current += 1;
                 setInTurn(true);
                 setTimeout(() => void loadMessagesForThread(activeThread.id), 600);
               }}

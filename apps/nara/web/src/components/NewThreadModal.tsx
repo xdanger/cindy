@@ -3,6 +3,30 @@ import { ArrowRight, Folder, Loader2, Monitor, Sparkles, X } from 'lucide-react'
 import { api } from '../api';
 import type { RunnerDevice } from '../types';
 
+export interface AgentOption {
+  id: string;
+  label: string;
+}
+
+const AGENT_LABELS: Record<string, string> = {
+  'claude-code': 'Claude Code',
+  codex: 'Codex',
+  pi: 'Pi',
+  acp: 'ACP',
+};
+
+const DEFAULT_AGENT_OPTIONS: AgentOption[] = [
+  { id: 'claude-code', label: 'Claude Code' },
+  { id: 'codex', label: 'Codex' },
+  { id: 'pi', label: 'Pi' },
+];
+
+export function reconcileAgentSelection(currentAgentKind: string, roster: readonly AgentOption[]): string {
+  if (roster.length === 0) return '';
+  if (roster.some((a) => a.id === currentAgentKind)) return currentAgentKind;
+  return roster[0]!.id;
+}
+
 export function NewThreadModal({
   open,
   runners,
@@ -24,11 +48,10 @@ export function NewThreadModal({
   const [workingDir, setWorkingDir] = useState('');
   const [recentDirs, setRecentDirs] = useState<string[]>([]);
   const [agentKind, setAgentKind] = useState('claude-code');
-  const [availableAgents, setAvailableAgents] = useState<Array<{ id: string; label: string }>>([
-    { id: 'claude-code', label: 'Claude Code' },
-    { id: 'codex', label: 'Codex' },
-    { id: 'pi', label: 'Pi' },
-  ]);
+  const [availableAgents, setAvailableAgents] = useState<AgentOption[]>(DEFAULT_AGENT_OPTIONS);
+  const [loadingRoster, setLoadingRoster] = useState(false);
+  const [rosterLoadError, setRosterLoadError] = useState<string | null>(null);
+  const [rosterReloadNonce, setRosterReloadNonce] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -49,6 +72,9 @@ export function NewThreadModal({
   useEffect(() => {
     if (!open || !executorId) return;
     let active = true;
+    setLoadingRoster(true);
+    setRosterLoadError(null);
+    setError(null);
     void api
       .getRunnerMeta(executorId)
       .then((meta) => {
@@ -65,33 +91,53 @@ export function NewThreadModal({
           .filter(Boolean);
         setRecentDirs(dirs);
 
-        const rawAgents = Array.isArray(meta.agents) ? meta.agents : [];
-        const parsedAgents: Array<{ id: string; label: string }> = [];
-        for (const item of rawAgents) {
-          if (typeof item === 'string') {
-            parsedAgents.push({ id: item, label: item });
-          } else if (item && typeof item === 'object') {
-            const obj = item as Record<string, unknown>;
-            const id = String(obj.id ?? obj.kind ?? obj.agentKind ?? '');
-            if (id) {
-              parsedAgents.push({ id, label: String(obj.name ?? obj.label ?? id) });
+        if (meta.agentsLoadError) {
+          setRosterLoadError(`读取设备引擎列表失败：${meta.agentsLoadError}`);
+          return;
+        }
+
+        if (Array.isArray(meta.agents)) {
+          const parsedAgents: AgentOption[] = [];
+          for (const item of meta.agents) {
+            if (typeof item === 'string') {
+              const id = item.trim();
+              if (id) parsedAgents.push({ id, label: AGENT_LABELS[id] ?? id });
+            } else if (item && typeof item === 'object') {
+              const obj = item as Record<string, unknown>;
+              const id = String(obj.id ?? obj.kind ?? obj.agentKind ?? '').trim();
+              if (id) {
+                parsedAgents.push({ id, label: String(obj.name ?? obj.label ?? AGENT_LABELS[id] ?? id) });
+              }
             }
           }
-        }
-        if (parsedAgents.length > 0) {
           setAvailableAgents(parsedAgents);
+          setAgentKind((prev) => reconcileAgentSelection(prev, parsedAgents));
         }
       })
-      .catch(() => undefined);
+      .catch((err) => {
+        if (!active) return;
+        setRosterLoadError(`读取设备引擎列表失败：${err instanceof Error ? err.message : String(err)}`);
+      })
+      .finally(() => {
+        if (active) setLoadingRoster(false);
+      });
     return () => {
       active = false;
     };
-  }, [open, executorId]);
+  }, [open, executorId, rosterReloadNonce]);
 
   if (!open) return null;
 
   const handleSubmit = async () => {
-    if (!executorId || submitting) return;
+    if (!executorId || submitting || loadingRoster) return;
+    if (rosterLoadError) {
+      setError('请先重试读取设备可用引擎后再创建 Thread。');
+      return;
+    }
+    if (!agentKind || availableAgents.length === 0) {
+      setError('当前所选设备没有可用的 Agent 引擎，请先在该设备上启用或配置引擎。');
+      return;
+    }
     setSubmitting(true);
     setError(null);
     localStorage.setItem('nara_last_executor_id', executorId);
@@ -156,6 +202,24 @@ export function NewThreadModal({
           }}
         />
 
+        {rosterLoadError && (
+          <div
+            className="nara-msg-error"
+            style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}
+          >
+            <span>{rosterLoadError}</span>
+            <button
+              type="button"
+              className="nara-btn-secondary"
+              style={{ height: 24, padding: '0 8px', fontSize: 11.5, flexShrink: 0 }}
+              disabled={loadingRoster}
+              onClick={() => setRosterReloadNonce((n) => n + 1)}
+            >
+              重试
+            </button>
+          </div>
+        )}
+
         {error && <div className="nara-msg-error">{error}</div>}
 
         <div className="nara-command-footer">
@@ -201,12 +265,21 @@ export function NewThreadModal({
             {/* Agent / Mode */}
             <label className="nara-picker-pill" title="Agent 引擎">
               <Sparkles size={13} style={{ color: 'var(--nara-fg-muted)', flexShrink: 0 }} />
-              <select value={agentKind} onChange={(e) => setAgentKind(e.target.value)} aria-label="Agent">
-                {availableAgents.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.label}
-                  </option>
-                ))}
+              <select
+                value={agentKind}
+                onChange={(e) => setAgentKind(e.target.value)}
+                disabled={availableAgents.length === 0}
+                aria-label="Agent"
+              >
+                {availableAgents.length === 0 ? (
+                  <option value="">无可用引擎</option>
+                ) : (
+                  availableAgents.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.label}
+                    </option>
+                  ))
+                )}
               </select>
             </label>
           </div>
@@ -214,7 +287,7 @@ export function NewThreadModal({
           <button
             type="button"
             className="nara-send-circle"
-            disabled={!executorId || submitting}
+            disabled={!executorId || !agentKind || availableAgents.length === 0 || Boolean(rosterLoadError) || loadingRoster || submitting}
             onClick={() => void handleSubmit()}
             title="创建 Thread (⌘Enter)"
             aria-label="Create Thread"

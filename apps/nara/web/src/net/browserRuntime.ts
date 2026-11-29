@@ -22,12 +22,80 @@ export type NaraRuntimeEvent =
   | { type: 'auth'; data: AuthState }
   | BrowserControllerEvent;
 
-class BrowserNaraRuntime {
+export type SupportedQueuedAgentKind = 'claude-code' | 'codex' | 'pi' | 'acp';
+
+export function normalizeQueuedAgentKind(raw: unknown): SupportedQueuedAgentKind {
+  if (raw === 'claude-code' || raw === 'codex' || raw === 'pi' || raw === 'acp') {
+    return raw;
+  }
+  return 'claude-code';
+}
+
+export interface QueuedMessagePayload {
+  clientId: string;
+  text: string;
+  persistedContent: string;
+  model: string;
+  effort: string;
+  permissionMode: string;
+  workingDir: string;
+  chatMessage: {
+    clientId: string;
+    role: 'user';
+    content: string;
+    createdAt: string;
+  };
+  createOpts: {
+    agentKind: SupportedQueuedAgentKind;
+    workingDir: string;
+    model: string;
+    permissionMode: string;
+  };
+}
+
+export function buildQueuedMessagePayload(opts: {
+  text: string;
+  agentKind?: unknown;
+  workingDir?: unknown;
+  model?: unknown;
+  clientId?: string;
+  createdAt?: string;
+}): QueuedMessagePayload {
+  const trimmed = opts.text.trim();
+  const clientId = opts.clientId && opts.clientId.trim() ? opts.clientId.trim() : crypto.randomUUID();
+  const agentKind = normalizeQueuedAgentKind(opts.agentKind);
+  const workingDir = typeof opts.workingDir === 'string' ? opts.workingDir : '';
+  const model = typeof opts.model === 'string' ? opts.model : '';
+  const createdAt = opts.createdAt ?? new Date().toISOString();
+  return {
+    clientId,
+    text: trimmed,
+    persistedContent: trimmed,
+    model,
+    effort: '',
+    permissionMode: 'default',
+    workingDir,
+    chatMessage: {
+      clientId,
+      role: 'user',
+      content: trimmed,
+      createdAt,
+    },
+    createOpts: {
+      agentKind,
+      workingDir,
+      model,
+      permissionMode: 'default',
+    },
+  };
+}
+
+export class BrowserNaraRuntime {
   readonly auth = new BrowserAuth();
   readonly controller = new BrowserNaraController(this.auth);
   readonly aggregator = new BrowserThreadAggregator(this.controller);
   private listeners = new Set<(event: NaraRuntimeEvent) => void>();
-  private bootstrapped: Promise<AppStateResponse> | null = null;
+  private initPromise: Promise<void> | null = null;
 
   constructor() {
     this.auth.onChange((state) => {
@@ -72,16 +140,19 @@ class BrowserNaraRuntime {
   }
 
   async bootstrap(): Promise<AppStateResponse> {
-    if (!this.bootstrapped) {
-      this.bootstrapped = (async () => {
+    if (!this.initPromise) {
+      this.initPromise = (async () => {
         await this.auth.restoreSession();
         if (this.auth.getState().authenticated) {
           void this.controller.start();
         }
-        return this.getStateSnapshot();
-      })();
+      })().catch((err) => {
+        this.initPromise = null;
+        throw err;
+      });
     }
-    return this.bootstrapped;
+    await this.initPromise;
+    return this.getStateSnapshot();
   }
 
   getStateSnapshot(): AppStateResponse {
@@ -247,10 +318,29 @@ class BrowserNaraRuntime {
       return;
     }
     if (mode === 'enqueue') {
+      const cached = this.aggregator.getCachedThread(threadId);
+      let agentKind: unknown = cached?.agentKind;
+      let workingDir: unknown = cached?.workingDir;
+      let model: unknown = cached?.model;
+      if (!cached || !agentKind) {
+        const session = await this.controller
+          .invoke<Record<string, unknown> | null>(parsed.executorId, 'local-db:sessions:get', [parsed.sessionId])
+          .catch(() => null);
+        if (session && typeof session === 'object') {
+          agentKind = agentKind ?? session.agentKind;
+          workingDir = workingDir ?? session.workingDir;
+          model = model ?? session.model;
+        }
+      }
+      const queued = buildQueuedMessagePayload({
+        text: trimmed,
+        agentKind,
+        workingDir,
+        model,
+      });
       await this.controller.invoke(parsed.executorId, 'maker:input:enqueue', [
         parsed.sessionId,
-        { text: trimmed },
-        { source: 'nara' },
+        queued,
       ]);
       return;
     }
@@ -275,12 +365,16 @@ class BrowserNaraRuntime {
   }
 
   async getRunnerMeta(deviceId: string): Promise<RunnerMetaResponse> {
+    let agentsLoadError: string | null = null;
     const [workdirs, agents, providers] = await Promise.all([
       this.controller.invoke<unknown[]>(deviceId, 'local-db:recent-workdirs:list', []).catch(() => []),
-      this.controller.invoke<unknown[]>(deviceId, 'maker:list-available-agents', []).catch(() => []),
+      this.controller.invoke<unknown[]>(deviceId, 'maker:list-available-agents', []).catch((err) => {
+        agentsLoadError = err instanceof Error ? err.message : String(err);
+        return [];
+      }),
       this.controller.invoke<unknown[]>(deviceId, 'maker:provider:list', []).catch(() => []),
     ]);
-    return { workdirs, agents, providers };
+    return { workdirs, agents, agentsLoadError, providers };
   }
 
   async resolveInteraction(executorId: string, requestId: string, decision: unknown): Promise<void> {

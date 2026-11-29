@@ -172,6 +172,7 @@ export interface ThreadMessagesResponse {
 export interface RunnerMetaResponse {
   workdirs: unknown[];
   agents: unknown[];
+  agentsLoadError?: string | null;
   providers: unknown[];
 }
 

@@ -219,6 +219,15 @@ const requestHandler: http.RequestListener = async (req, res) => {
       return;
     }
 
+    // The Option B SPA uses `/proxy/*` served by the Cloudflare Worker (`worker/index.ts`).
+    // Never fall through to SPA HTML or the legacy single-user auth guard on `/proxy/*`.
+    if (pathname.startsWith('/proxy/')) {
+      sendJson(res, 501, {
+        error: 'Proxy routes are served by the Cloudflare Worker. Run `pnpm --filter @cindy/nara start` or `dev:worker`.',
+      });
+      return;
+    }
+
     // Serve built SPA static assets for non-API requests
     if ((method === 'GET' || method === 'HEAD') && !pathname.startsWith('/api/')) {
       if (serveStaticAsset(req, res, pathname)) return;
@@ -349,11 +358,49 @@ const requestHandler: http.RequestListener = async (req, res) => {
           return;
         }
         if (mode === 'enqueue') {
-          const result = await controller.invoke(executorId, 'maker:input:enqueue', [
-            sessionId,
-            { text },
-            { source: 'nara' },
-          ]);
+          const cached = aggregator.getCachedThread(threadKey);
+          let agentKind: unknown = cached?.agentKind;
+          let workingDir: unknown = cached?.workingDir;
+          let model: unknown = cached?.model;
+          if (!cached || !agentKind) {
+            const session = await controller
+              .invoke<Record<string, unknown> | null>(executorId, 'local-db:sessions:get', [sessionId])
+              .catch(() => null);
+            if (session && typeof session === 'object') {
+              agentKind = agentKind ?? session.agentKind;
+              workingDir = workingDir ?? session.workingDir;
+              model = model ?? session.model;
+            }
+          }
+          const validAgentKind =
+            agentKind === 'claude-code' || agentKind === 'codex' || agentKind === 'pi' || agentKind === 'acp'
+              ? agentKind
+              : 'claude-code';
+          const resolvedWorkingDir = typeof workingDir === 'string' ? workingDir : '';
+          const resolvedModel = typeof model === 'string' ? model : '';
+          const clientId = crypto.randomUUID();
+          const queued = {
+            clientId,
+            text,
+            persistedContent: text,
+            model: resolvedModel,
+            effort: '',
+            permissionMode: 'default',
+            workingDir: resolvedWorkingDir,
+            chatMessage: {
+              clientId,
+              role: 'user',
+              content: text,
+              createdAt: new Date().toISOString(),
+            },
+            createOpts: {
+              agentKind: validAgentKind,
+              workingDir: resolvedWorkingDir,
+              model: resolvedModel,
+              permissionMode: 'default',
+            },
+          };
+          const result = await controller.invoke(executorId, 'maker:input:enqueue', [sessionId, queued]);
           sendJson(res, 200, { ok: true, result });
           return;
         }
@@ -401,12 +448,16 @@ const requestHandler: http.RequestListener = async (req, res) => {
         return;
       }
       if (method === 'GET' && rest === 'meta') {
+        let agentsLoadError: string | null = null;
         const [workdirs, agents, providers] = await Promise.all([
           controller.invoke(deviceId, 'local-db:recent-workdirs:list', []).catch(() => []),
-          controller.invoke(deviceId, 'maker:list-available-agents', []).catch(() => []),
+          controller.invoke(deviceId, 'maker:list-available-agents', []).catch((err) => {
+            agentsLoadError = err instanceof Error ? err.message : String(err);
+            return [];
+          }),
           controller.invoke(deviceId, 'maker:provider:list', []).catch(() => []),
         ]);
-        sendJson(res, 200, { workdirs, agents, providers });
+        sendJson(res, 200, { workdirs, agents, agentsLoadError, providers });
         return;
       }
       const interactionMatch = /^interactions\/([^/]+)\/resolve$/.exec(rest);
