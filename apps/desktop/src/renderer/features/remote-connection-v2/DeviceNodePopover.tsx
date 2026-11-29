@@ -99,7 +99,7 @@ function ConnectionRow({ node, selfRelayTransport }: { node: TopologyNode; selfR
   if (!kind || !protocol) return null;
   const selfLeg = linkTransportLabel(selfRelayTransport, t);
   const peerLeg = peerTransportLabel(node, t);
-  const transport = node.path === 'relay' && node.encrypted === true
+  const transport = node.path === 'relay' && node.encrypted === true && node.transport !== 'webrtc'
     ? [
         selfLeg ? t('settings.remoteControl.v2.popover.relayLegSelf', { transport: selfLeg }) : null,
         peerLeg ? t('settings.remoteControl.v2.popover.relayLegPeer', { transport: peerLeg }) : null,
