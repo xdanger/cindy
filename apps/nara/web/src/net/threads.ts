@@ -4,6 +4,17 @@
  */
 import type { Topic } from '@cindy/device-link';
 import type { RunnerDevice, ThreadWaitingOn, ThreadsResponse, UnifiedThread } from '../types';
+import {
+  buildHostProjectKey,
+  collapseWorktreeDir,
+  extractProjectBasename,
+  extractRecentWorkdirPaths,
+  parseHostProjectAliases,
+  projectComparisonKey,
+  resolveRunnerProjectNames,
+} from './projectNaming';
+
+export { collapseWorktreeDir, extractProjectBasename as extractProjectName };
 
 export interface ThreadControllerPort {
   listDevices(): Promise<RunnerDevice[]>;
@@ -52,51 +63,6 @@ function extractPreview(row: Record<string, unknown>): string | null {
     }
   }
   return null;
-}
-
-const WORKTREE_CONTAINERS: ReadonlyArray<readonly string[]> = [
-  ['.cindy-worktrees'],
-  ['.xdt-worktrees'],
-  ['.worktrees'],
-  ['.claude', 'worktrees'],
-];
-
-export function collapseWorktreeDir(rawDir: string | null | undefined): string | null {
-  if (typeof rawDir !== 'string') return null;
-  const trimmed = rawDir.trim();
-  if (!trimmed) return null;
-  const allowBackslash = /^[A-Za-z]:[\\/]/.test(trimmed) || trimmed.startsWith('\\\\');
-  const sepRegex = allowBackslash ? /[\\/]+/ : /\/+/;
-  const cleaned = trimmed.replace(allowBackslash ? /[\\/]+$/ : /\/+$/, '');
-  if (!cleaned) return null;
-
-  const isPosixAbs = cleaned.startsWith('/');
-  const parts = cleaned.split(sepRegex).filter(Boolean);
-  for (let i = 0; i < parts.length; i += 1) {
-    for (const container of WORKTREE_CONTAINERS) {
-      if (i + container.length >= parts.length) continue;
-      const matches = container.every((seg, offset) =>
-        allowBackslash
-          ? parts[i + offset]!.toLowerCase() === seg.toLowerCase()
-          : parts[i + offset] === seg,
-      );
-      if (matches && i > 0) {
-        const baseParts = parts.slice(0, i);
-        if (isPosixAbs) return `/${baseParts.join('/')}`;
-        if (allowBackslash) return baseParts.join('\\');
-        return baseParts.join('/');
-      }
-    }
-  }
-  return cleaned;
-}
-
-export function extractProjectName(projectDir: string | null): string | null {
-  if (!projectDir) return null;
-  const cleaned = projectDir.replace(/[\\/]+$/, '');
-  if (!cleaned) return null;
-  const parts = cleaned.split(/[\\/]/).filter(Boolean);
-  return parts[parts.length - 1] ?? null;
 }
 
 function resolveWaitingOn(row: Record<string, unknown>, needsYou: boolean): ThreadWaitingOn {
@@ -303,7 +269,7 @@ export class BrowserThreadAggregator {
           await this.controller.ensureLink(runner.deviceId);
           await this.controller.subscribe(runner.deviceId, ['sessions']).catch(() => undefined);
 
-          const [rawSessions, rawActive] = await Promise.all([
+          const [rawSessions, rawActive, rawAliases, rawRecentWorkdirs] = await Promise.all([
             this.controller.invoke(runner.deviceId, 'local-db:sessions:list', [
               limitPerRunner,
               status,
@@ -314,6 +280,16 @@ export class BrowserThreadAggregator {
                   .invoke(runner.deviceId, 'maker:list-active', [{ summary: true, snapshotVersion: 2 }])
                   .catch(() => [])
               : Promise.resolve([]),
+            this.controller
+              .invoke(runner.deviceId, 'sidebar-settings:get-project-aliases', [])
+              .catch(() =>
+                this.controller
+                  .invoke(runner.deviceId, 'local-db:project-aliases:list', [])
+                  .catch(() => null),
+              ),
+            this.controller
+              .invoke(runner.deviceId, 'local-db:recent-workdirs:list', [])
+              .catch(() => []),
           ]);
 
           const activeBySession = new Map<string, { running: boolean; needsYou: boolean; pendingCount: number }>();
@@ -342,37 +318,65 @@ export class BrowserThreadAggregator {
             activeBySession.set(sid, { running, needsYou: pendingCount > 0 || needsInteraction, pendingCount });
           }
 
+          const parsedAliases = parseHostProjectAliases(rawAliases, runner.platform || 'darwin');
+          const persistentDirs = extractRecentWorkdirPaths(rawRecentWorkdirs);
+          const sessionRows = unwrapArray(rawSessions);
+          const preparedSessions = sessionRows
+            .map((row) => {
+              const sid =
+                (typeof row.id === 'string' && row.id) ||
+                (typeof row.sessionId === 'string' && row.sessionId) ||
+                null;
+              if (!sid) return null;
+              const key = makeThreadKey(runner.deviceId, sid);
+              const prev = this.cache.get(key);
+              const updatedAt = asTimestamp(
+                row.lastActivityAt ?? row.updatedAt ?? row.lastMessageAt ?? row.createdAt,
+                prev?.updatedAt ?? 0,
+              );
+              const createdAt = asTimestamp(row.createdAt, prev?.createdAt ?? updatedAt);
+              const workingDir =
+                typeof row.workingDir === 'string' && row.workingDir.trim() ? row.workingDir.trim() : null;
+              const companion =
+                row.companion && typeof row.companion === 'object'
+                  ? (row.companion as Record<string, unknown>)
+                  : null;
+              const rawProjectDir =
+                (typeof row.projectDir === 'string' && row.projectDir.trim()) ||
+                (typeof companion?.taskProjectDir === 'string' && companion.taskProjectDir.trim()) ||
+                workingDir;
+              const projectDir = collapseWorktreeDir(rawProjectDir);
+              const remoteHostId =
+                typeof row.remoteHostId === 'string' && row.remoteHostId.trim()
+                  ? row.remoteHostId.trim()
+                  : null;
+              return { row, sid, key, prev, updatedAt, createdAt, workingDir, projectDir, remoteHostId };
+            })
+            .filter((item): item is NonNullable<typeof item> => item !== null);
+
+          const projectNames = resolveRunnerProjectNames({
+            platform: parsedAliases.platform,
+            aliases: parsedAliases.aliases,
+            persistentDirs,
+            sessions: preparedSessions.map((s) => ({
+              projectDir: s.projectDir,
+              remoteHostId: s.remoteHostId,
+              createdAt: s.createdAt,
+            })),
+          });
+
           const seenIds = new Set<string>();
-          for (const row of unwrapArray(rawSessions)) {
-            const sid =
-              (typeof row.id === 'string' && row.id) ||
-              (typeof row.sessionId === 'string' && row.sessionId) ||
-              null;
-            if (!sid) continue;
-            const key = makeThreadKey(runner.deviceId, sid);
+          for (const { row, sid, key, prev, updatedAt, createdAt, workingDir, projectDir, remoteHostId } of preparedSessions) {
             seenIds.add(key);
 
-            const prev = this.cache.get(key);
             const activeMeta = activeBySession.get(sid);
             const liveCount = this.liveInteractions.get(key)?.size ?? 0;
             const pendingInteractionCount = Math.max(activeMeta?.pendingCount ?? 0, liveCount);
-            const updatedAt = asTimestamp(
-              row.lastActivityAt ?? row.updatedAt ?? row.lastMessageAt ?? row.createdAt,
-              prev?.updatedAt ?? 0,
-            );
-            const createdAt = asTimestamp(row.createdAt, prev?.createdAt ?? updatedAt);
-            const workingDir =
-              typeof row.workingDir === 'string' && row.workingDir.trim() ? row.workingDir.trim() : null;
-            const companion =
-              row.companion && typeof row.companion === 'object'
-                ? (row.companion as Record<string, unknown>)
-                : null;
-            const rawProjectDir =
-              (typeof row.projectDir === 'string' && row.projectDir.trim()) ||
-              (typeof companion?.taskProjectDir === 'string' && companion.taskProjectDir.trim()) ||
-              workingDir;
-            const projectDir = collapseWorktreeDir(rawProjectDir);
-            const projectName = extractProjectName(projectDir);
+            const compKey = projectDir
+              ? projectComparisonKey(buildHostProjectKey(projectDir, remoteHostId), parsedAliases.platform)
+              : null;
+            const projectName =
+              (compKey ? projectNames.get(compKey) : null) ?? extractProjectBasename(projectDir);
             const needsYou = pendingInteractionCount > 0 || Boolean(activeMeta?.needsYou);
 
             this.cache.set(key, {
