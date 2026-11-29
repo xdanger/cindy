@@ -16,7 +16,7 @@ import {
   type SsoOrgDiscovery,
 } from '@cindy/auth-client';
 import { toBase64Url } from '@cindy/agent-net/portable';
-import { randomBytes, sha256Base64Url } from './browserCrypto';
+import { randomBytes, randomUuid, sha256Base64Url } from './browserCrypto';
 import type { AuthState, PendingSsoLogin } from '../types';
 
 const STORAGE_DEVICE_ID = 'nara_browser_device_id_v1';
@@ -76,10 +76,7 @@ interface StoredBrowserSession {
 function getOrCreateBrowserDeviceId(): string {
   const existing = localStorage.getItem(STORAGE_DEVICE_ID)?.trim();
   if (existing && /^[a-zA-Z0-9_-]{8,128}$/.test(existing)) return existing;
-  const created =
-    typeof crypto.randomUUID === 'function'
-      ? crypto.randomUUID()
-      : `web-${toBase64Url(randomBytes(16))}`;
+  const created = randomUuid();
   localStorage.setItem(STORAGE_DEVICE_ID, created);
   return created;
 }
@@ -304,7 +301,7 @@ export class BrowserAuth {
 
   async verifyLoginCode(kind: 'email' | 'phone', identifier: string, code: string): Promise<PendingSsoLogin> {
     const outcome = await this.client.verifyCode(kind, identifier.trim(), code.trim());
-    const loginId = crypto.randomUUID();
+    const loginId = randomUuid();
     const entry: PendingAuthInternal = {
       view: {
         loginId,
@@ -354,7 +351,7 @@ export class BrowserAuth {
       wechat: '微信',
     };
 
-    const loginId = crypto.randomUUID();
+    const loginId = randomUuid();
     const abort = new AbortController();
     const entry: PendingAuthInternal = {
       view: {
@@ -416,7 +413,7 @@ export class BrowserAuth {
       state: clientState,
     });
 
-    const loginId = crypto.randomUUID();
+    const loginId = randomUuid();
     const abort = new AbortController();
     const entry: PendingAuthInternal = {
       view: {

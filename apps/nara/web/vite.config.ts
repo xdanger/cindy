@@ -11,6 +11,15 @@ const distCoreWasm = path.join(repoRoot, 'packages', 'agent-net-core', 'dist', '
 const outDir = path.resolve(__dirname, '..', 'dist', 'web');
 const workerOrigin = process.env.NARA_WORKER_ORIGIN || 'http://127.0.0.1:8787';
 
+function isLoopbackOrigin(origin: string): boolean {
+  try {
+    const { hostname } = new URL(origin);
+    return hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '::1' || hostname === '[::1]';
+  } catch {
+    return false;
+  }
+}
+
 function resolveCoreWasmPath(): string {
   if (fs.existsSync(prebuiltCoreWasm)) return prebuiltCoreWasm;
   if (fs.existsSync(distCoreWasm)) return distCoreWasm;
@@ -42,10 +51,13 @@ export default defineConfig({
   server: {
     port: 5179,
     host: true,
+    allowedHosts: true,
     proxy: {
       '/proxy': {
         target: workerOrigin,
-        changeOrigin: true,
+        // Preserve the client Host header for local wrangler dev so worker same-origin checks
+        // pass when accessed from remote laptops over Tailscale / LAN IPs or MagicDNS.
+        changeOrigin: !isLoopbackOrigin(workerOrigin),
         ws: true,
       },
     },

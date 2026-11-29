@@ -5,6 +5,7 @@
 import type { Topic } from '@cindy/device-link';
 import type { AuthRegion, ProviderConfig, SocialProvider } from '@cindy/auth-client';
 import { BrowserAuth } from './browserAuth';
+import { randomUuid } from './browserCrypto';
 import { BrowserNaraController, type BrowserControllerEvent } from './browserController';
 import { BrowserThreadAggregator, makeThreadKey, parseThreadKey } from './threads';
 import type {
@@ -62,7 +63,7 @@ export function buildQueuedMessagePayload(opts: {
   createdAt?: string;
 }): QueuedMessagePayload {
   const trimmed = opts.text.trim();
-  const clientId = opts.clientId && opts.clientId.trim() ? opts.clientId.trim() : crypto.randomUUID();
+  const clientId = opts.clientId && opts.clientId.trim() ? opts.clientId.trim() : randomUuid();
   const agentKind = normalizeQueuedAgentKind(opts.agentKind);
   const workingDir = typeof opts.workingDir === 'string' ? opts.workingDir : '';
   const model = typeof opts.model === 'string' ? opts.model : '';
