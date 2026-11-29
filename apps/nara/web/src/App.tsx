@@ -1420,10 +1420,13 @@ export function App() {
         return;
       }
     }
-    navigate({ kind: 'threads', statusMode: 'active', threadId: res.threadId });
-    setActiveThreadId(res.threadId);
-    setOpenTabIds((prev) => (prev.includes(res.threadId) ? prev : [...prev, res.threadId]));
-    await loadMessagesForThread(res.threadId);
+    const fallback = synthesizeDeepLinkThread(res.threadId, null, refreshed?.runners ?? runners);
+    if (fallback) {
+      setDeepLinkThread(fallback);
+      await openThread(fallback, 'threads');
+    } else {
+      navigate({ kind: 'threads', statusMode: 'active', threadId: res.threadId });
+    }
   };
 
   if (!bootstrapped) {
