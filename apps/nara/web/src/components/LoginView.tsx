@@ -8,6 +8,15 @@ import { TurnstileChallengeModal } from './TurnstileChallengeModal';
 
 type LoginTab = 'email' | 'phone' | 'sso';
 
+export function reconcileLoginTab(current: LoginTab, cfg: ProviderConfig): LoginTab {
+  if (current === 'sso') return 'sso';
+  if (current === 'email' && cfg.email) return 'email';
+  if (current === 'phone' && cfg.phone) return 'phone';
+  if (cfg.email) return 'email';
+  if (cfg.phone) return 'phone';
+  return 'sso';
+}
+
 const DEFAULT_PROVIDERS: Record<'cn' | 'global', ProviderConfig> = {
   cn: {
     region: 'cn',
@@ -67,6 +76,7 @@ export function LoginView({
       .then((cfg) => {
         if (!active) return;
         setProviders(cfg);
+        setTab((prev) => reconcileLoginTab(prev, cfg));
       })
       .catch(() => {
         // Keep regional defaults if provider discovery is temporarily unreachable
@@ -86,6 +96,8 @@ export function LoginView({
         setPending(next);
         if (next.status === 'ok') {
           onAuthenticated();
+        } else if (next.status === 'binding_required') {
+          setError(next.error || '该账号尚未绑定 Cindy 账号，请先在 Cindy 桌面端完成绑定后再登录。');
         } else if (next.status === 'error' && next.error) {
           setError(next.error);
         }
@@ -245,6 +257,11 @@ export function LoginView({
       const next = await api.selectSsoAccount(pending.loginId, accountId);
       setPending(next);
       if (next.status === 'ok') onAuthenticated();
+      else if (next.status === 'binding_required') {
+        setError(next.error || '该账号尚未绑定 Cindy 账号，请先在 Cindy 桌面端完成绑定后再登录。');
+      } else if (next.error) {
+        setError(next.error);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -260,6 +277,11 @@ export function LoginView({
       const next = await api.verifySsoCode(pending.loginId, verifyCode.trim());
       setPending(next);
       if (next.status === 'ok') onAuthenticated();
+      else if (next.status === 'binding_required') {
+        setError(next.error || '该账号尚未绑定 Cindy 账号，请先在 Cindy 桌面端完成绑定后再登录。');
+      } else if (next.error) {
+        setError(next.error);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -581,7 +603,13 @@ export function LoginView({
           </div>
         )}
 
-        {error && <div className="nara-msg-error">{error}</div>}
+        {pending?.status === 'binding_required' && (
+          <div className="nara-msg-error" role="alert">
+            {pending.error || '该账号尚未绑定 Cindy 账号，请先在 Cindy 桌面端完成绑定后再登录。'}
+          </div>
+        )}
+
+        {error && pending?.status !== 'binding_required' && <div className="nara-msg-error">{error}</div>}
 
         <div
           style={{

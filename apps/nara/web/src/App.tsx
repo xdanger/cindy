@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { SESSION_SYNC_CHANNEL } from '@cindy/device-link';
 import {
   Box,
   LogOut,
@@ -279,16 +280,33 @@ export function App() {
         if (channel === 'local-db:sessions:activity' && threadKey) {
           const phase = typeof payload.phase === 'string' ? payload.phase : '';
           const running = phase === 'running';
+          const needsInteraction =
+            phase === 'needs-interaction' ||
+            Boolean(payload.attention) ||
+            phase === 'waiting_approval' ||
+            phase === 'waiting_input' ||
+            phase === 'needs_input';
           setThreads((prev) =>
             prev.map((t) =>
               t.id === threadKey
                 ? {
                     ...t,
                     running,
-                    needsYou:
-                      phase === 'waiting_approval' || phase === 'waiting_input' || phase === 'needs_input'
-                        ? true
+                    needsYou: needsInteraction
+                      ? true
+                      : phase === 'running' || phase === 'completed' || phase === 'error'
+                        ? false
                         : t.needsYou,
+                    waitingOn: needsInteraction
+                      ? 'user'
+                      : (phase === 'running' || phase === 'completed' || phase === 'error') && t.waitingOn === 'user'
+                        ? 'none'
+                        : t.waitingOn,
+                    pendingInteractionCount: needsInteraction
+                      ? Math.max(1, t.pendingInteractionCount)
+                      : phase === 'running' || phase === 'completed' || phase === 'error'
+                        ? 0
+                        : t.pendingInteractionCount,
                     updatedAt: Math.max(t.updatedAt, Date.now()),
                   }
                 : t,
@@ -296,6 +314,22 @@ export function App() {
           );
           if (threadKey === activeThreadIdRef.current) {
             setInTurn(running);
+          }
+          return;
+        }
+
+        if (channel === SESSION_SYNC_CHANNEL && threadKey && threadKey === activeThreadIdRef.current) {
+          const ev =
+            payload.event && typeof payload.event === 'object'
+              ? (payload.event as { type?: string; data?: Record<string, unknown> })
+              : null;
+          if (ev?.type === 'text' && typeof ev.data?.text === 'string') {
+            const snapshotText = ev.data.text;
+            setStreaming((prev) => ({ ...prev, text: snapshotText }));
+            setInTurn(ev.data.isFinal !== true);
+          }
+          if (payload.resyncRequired === true) {
+            void loadMessagesForThread(threadKey);
           }
           return;
         }

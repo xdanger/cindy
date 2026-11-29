@@ -119,4 +119,58 @@ describe('ThreadAggregator', () => {
     expect(extractProjectName('/Users/alice/work/cindy')).toBe('cindy');
     expect(extractProjectName(null)).toBeNull();
   });
+
+  it('recognizes SessionActivityPhase needs-interaction and attention flags in syncAll and activity pushes', async () => {
+    const port: ThreadControllerPort = {
+      listDevices: async () => [makeRunner({ deviceId: 'dev-a', name: 'Siena' })],
+      ensureLink: async () => ({}),
+      subscribe: async () => undefined,
+      invoke: async <T = unknown>(_deviceId: string, channel: string): Promise<T> => {
+        if (channel === 'local-db:sessions:list') {
+          return [
+            { id: 's1', title: 'Waiting task', updatedAt: 200 },
+            { id: 's2', title: 'Attention task', updatedAt: 100 },
+          ] as T;
+        }
+        if (channel === 'maker:list-active') {
+          return [
+            { sessionId: 's1', activityPhase: 'needs-interaction', activityAttention: false },
+            { sessionId: 's2', activityPhase: 'running', activityAttention: true },
+          ] as T;
+        }
+        return [] as T;
+      },
+    };
+
+    const agg = new ThreadAggregator(port);
+    const res = await agg.syncAll();
+    expect(res.counts.needsYou).toBe(2);
+    expect(res.threads.find((t) => t.sessionId === 's1')?.needsYou).toBe(true);
+    expect(res.threads.find((t) => t.sessionId === 's1')?.waitingOn).toBe('user');
+    expect(res.threads.find((t) => t.sessionId === 's2')?.needsYou).toBe(true);
+
+    // Activity push transitioning back to running without attention clears needsYou
+    agg.applyRemotePush('dev-a', 'local-db:sessions:activity', {
+      sessionId: 's1',
+      phase: 'running',
+      attention: false,
+      compactDetail: 'Running tool',
+    });
+    const s1Running = agg.getCachedThread(makeThreadKey('dev-a', 's1'));
+    expect(s1Running?.running).toBe(true);
+    expect(s1Running?.needsYou).toBe(false);
+    expect(s1Running?.waitingOn).toBe('none');
+
+    // Activity push with phase='needs-interaction' sets needsYou again
+    agg.applyRemotePush('dev-a', 'local-db:sessions:activity', {
+      sessionId: 's1',
+      phase: 'needs-interaction',
+      attention: true,
+      compactDetail: 'Needs approval',
+    });
+    const s1Waiting = agg.getCachedThread(makeThreadKey('dev-a', 's1'));
+    expect(s1Waiting?.running).toBe(false);
+    expect(s1Waiting?.needsYou).toBe(true);
+    expect(s1Waiting?.waitingOn).toBe('user');
+  });
 });

@@ -202,11 +202,24 @@ export class ThreadAggregator {
       const thread = this.cache.get(key);
       if (!thread) return false;
       const phase = typeof p.phase === 'string' ? p.phase : '';
+      const needsInteraction =
+        phase === 'needs-interaction' ||
+        Boolean(p.attention) ||
+        phase === 'waiting_approval' ||
+        phase === 'waiting_input' ||
+        phase === 'needs_input';
       thread.running = phase === 'running';
-      if (phase === 'waiting_approval' || phase === 'waiting_input' || phase === 'needs_input') {
+      if (needsInteraction) {
         thread.needsYou = true;
         thread.waitingOn = 'user';
         thread.pendingInteractionCount = Math.max(1, thread.pendingInteractionCount);
+      } else if (phase === 'running' || phase === 'completed' || phase === 'error') {
+        const liveCount = this.liveInteractions.get(key)?.size ?? 0;
+        thread.pendingInteractionCount = liveCount;
+        thread.needsYou = liveCount > 0;
+        if (!thread.needsYou && thread.waitingOn === 'user') {
+          thread.waitingOn = 'none';
+        }
       }
       thread.updatedAt = Math.max(thread.updatedAt, Date.now());
       return true;
@@ -285,6 +298,11 @@ export class ThreadAggregator {
     }
   }
 
+  /** Return a single cached thread by composite key without network I/O. */
+  getCachedThread(threadId: string): UnifiedThread | undefined {
+    return this.cache.get(threadId);
+  }
+
   /** Return current flat sorted snapshot without network I/O. */
   getCachedSnapshot(status: 'active' | 'archived' = 'active'): UnifiedThread[] {
     return sortUnifiedThreads(
@@ -350,19 +368,23 @@ export class ThreadAggregator {
             if (!sid) continue;
             const phase = typeof row.activityPhase === 'string' ? row.activityPhase : '';
             const running = Boolean(row.isTurnRunning) || phase === 'running';
+            const needsInteraction =
+              phase === 'needs-interaction' ||
+              Boolean(row.activityAttention) ||
+              Boolean(row.hasPendingInteraction) ||
+              Boolean(row.waitingForApproval) ||
+              phase === 'waiting_approval' ||
+              phase === 'waiting_input' ||
+              phase === 'needs_input';
             const pendingCount =
               typeof row.pendingInteractionCount === 'number'
-                ? row.pendingInteractionCount
-                : row.hasPendingInteraction ||
-                    row.waitingForApproval ||
-                    phase === 'waiting_approval' ||
-                    phase === 'waiting_input' ||
-                    phase === 'needs_input'
+                ? Math.max(row.pendingInteractionCount, needsInteraction ? 1 : 0)
+                : needsInteraction
                   ? 1
                   : 0;
             activeBySession.set(sid, {
               running,
-              needsYou: pendingCount > 0,
+              needsYou: pendingCount > 0 || needsInteraction,
               pendingCount,
             });
           }
