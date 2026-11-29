@@ -10,6 +10,21 @@ const prebuiltCoreWasm = path.join(repoRoot, 'packages', 'agent-net-core', 'preb
 const distCoreWasm = path.join(repoRoot, 'packages', 'agent-net-core', 'dist', 'core.wasm');
 const outDir = path.resolve(__dirname, '..', 'dist', 'web');
 const workerOrigin = process.env.NARA_WORKER_ORIGIN || 'http://127.0.0.1:8787';
+// Vite allows localhost and raw LAN/Tailscale IP addresses by default without disabling host checks.
+// Extra custom hostnames (e.g. Tailscale MagicDNS `.ts.net`) can be opted in via NARA_ALLOWED_HOSTS.
+const extraAllowedHosts = (process.env.NARA_ALLOWED_HOSTS ?? '')
+  .split(',')
+  .map((host) => host.trim())
+  .filter(Boolean);
+
+function isLoopbackOrigin(origin: string): boolean {
+  try {
+    const { hostname } = new URL(origin);
+    return hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '::1' || hostname === '[::1]';
+  } catch {
+    return false;
+  }
+}
 
 function resolveCoreWasmPath(): string {
   if (fs.existsSync(prebuiltCoreWasm)) return prebuiltCoreWasm;
@@ -42,10 +57,13 @@ export default defineConfig({
   server: {
     port: 5179,
     host: true,
+    ...(extraAllowedHosts.length > 0 ? { allowedHosts: extraAllowedHosts } : {}),
     proxy: {
       '/proxy': {
         target: workerOrigin,
-        changeOrigin: true,
+        // Preserve the client Host header for local wrangler dev so worker same-origin checks
+        // pass when accessed from remote laptops over Tailscale / LAN IPs or MagicDNS.
+        changeOrigin: !isLoopbackOrigin(workerOrigin),
         ws: true,
       },
     },

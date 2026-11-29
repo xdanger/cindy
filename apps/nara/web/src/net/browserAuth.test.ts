@@ -89,4 +89,20 @@ describe('BrowserAuth social login & multi-region flows', () => {
 
     await auth.logout();
   });
+
+  it('starts social login over plain HTTP Tailscale/LAN origin without crypto.randomUUID', async () => {
+    const realGetRandomValues = globalThis.crypto.getRandomValues.bind(globalThis.crypto);
+    vi.stubGlobal('window', { location: { origin: 'http://100.64.0.10:5179', protocol: 'http:' } });
+    vi.stubGlobal('crypto', {
+      getRandomValues: realGetRandomValues,
+      randomUUID: undefined,
+    });
+    const auth = new BrowserAuth();
+    expect(auth.deviceId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+
+    const login = await auth.startSocialLogin('google');
+    expect(login.loginId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(login.status).toBe('polling');
+    await auth.logout();
+  });
 });

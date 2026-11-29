@@ -111,6 +111,93 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
     expect(upstream).toHaveBeenCalledTimes(1);
   });
 
+  it('isolates per-attempt ticket cookies across concurrent agent-net and device-link connects without leaking ws_ticket upstream', async () => {
+    const dlTicketRes = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/ws-ticket', {
+        method: 'POST',
+        headers: {
+          origin: 'https://runcindy.com',
+          'sec-fetch-site': 'same-origin',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ authorization: 'Bearer dl-jwt-123', service: 'device-link' }),
+      }),
+      {},
+    );
+    const anTicket1Res = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/ws-ticket', {
+        method: 'POST',
+        headers: {
+          origin: 'https://runcindy.com',
+          'sec-fetch-site': 'same-origin',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ authorization: 'AgentNet nonce-1', service: 'agent-net' }),
+      }),
+      {},
+    );
+    const anTicket2Res = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/ws-ticket', {
+        method: 'POST',
+        headers: {
+          origin: 'https://runcindy.com',
+          'sec-fetch-site': 'same-origin',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ authorization: 'AgentNet nonce-2', service: 'agent-net' }),
+      }),
+      {},
+    );
+
+    const dlJson = (await dlTicketRes.json()) as { ok: boolean; ticketId: string };
+    const an1Json = (await anTicket1Res.json()) as { ok: boolean; ticketId: string };
+    const an2Json = (await anTicket2Res.json()) as { ok: boolean; ticketId: string };
+    expect(dlJson.ticketId).toMatch(/^[a-z0-9]{8,24}$/);
+    expect(an1Json.ticketId).not.toBe(an2Json.ticketId);
+
+    const dlCookie = (dlTicketRes.headers.get('set-cookie') ?? '').split(';')[0]!;
+    const an1Cookie = (anTicket1Res.headers.get('set-cookie') ?? '').split(';')[0]!;
+    const an2Cookie = (anTicket2Res.headers.get('set-cookie') ?? '').split(';')[0]!;
+    expect(dlCookie).toContain(`__Host-nara_wst_${dlJson.ticketId}=`);
+    expect(an1Cookie).toContain(`__Host-nara_wst_${an1Json.ticketId}=`);
+    expect(an2Cookie).toContain(`__Host-nara_wst_${an2Json.ticketId}=`);
+
+    const combinedCookie = `${dlCookie}; ${an1Cookie}; ${an2Cookie}`;
+    const seen: Array<{ url: string; auth: string | null }> = [];
+    const upstream = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      seen.push({ url: String(input), auth: new Headers(init?.headers).get('authorization') });
+      return new Response(null, { status: 200 });
+    });
+
+    await handleProxyRequest(
+      new Request(`https://runcindy.com/proxy/cn/device-link/api/device-link/ws?ws_ticket=${dlJson.ticketId}`, {
+        headers: { origin: 'https://runcindy.com', upgrade: 'websocket', cookie: combinedCookie },
+      }),
+      {},
+      upstream as typeof fetch,
+    );
+    await handleProxyRequest(
+      new Request(`https://runcindy.com/proxy/cn/agent-net/api/agent-net/ws?ws_ticket=${an1Json.ticketId}`, {
+        headers: { origin: 'https://runcindy.com', upgrade: 'websocket', cookie: combinedCookie },
+      }),
+      {},
+      upstream as typeof fetch,
+    );
+    await handleProxyRequest(
+      new Request(`https://runcindy.com/proxy/cn/agent-net/api/agent-net/ws?ws_ticket=${an2Json.ticketId}`, {
+        headers: { origin: 'https://runcindy.com', upgrade: 'websocket', cookie: combinedCookie },
+      }),
+      {},
+      upstream as typeof fetch,
+    );
+
+    expect(seen).toEqual([
+      { url: 'https://device-link.cindy.com.cn/api/device-link/ws', auth: 'Bearer dl-jwt-123' },
+      { url: 'https://agent-net.cindy.com.cn/api/agent-net/ws', auth: 'AgentNet nonce-1' },
+      { url: 'https://agent-net.cindy.com.cn/api/agent-net/ws', auth: 'AgentNet nonce-2' },
+    ]);
+  });
+
   it('rejects WebSocket upgrade without a valid ticket cookie', async () => {
     const upstream = vi.fn();
     const res = await handleProxyRequest(

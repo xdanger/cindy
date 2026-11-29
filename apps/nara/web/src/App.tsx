@@ -1,18 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SESSION_SYNC_CHANNEL } from '@cindy/device-link';
 import {
-  Box,
+  Activity,
+  AlertCircle,
+  Laptop,
   LogOut,
   MessageSquare,
   Moon,
   PanelLeftOpen,
-  ScrollText,
   ShieldCheck,
+  Sliders,
   Sun,
 } from 'lucide-react';
 import { api } from './api';
+import { useI18n } from './i18n';
 import type {
   AuthState,
+  BuddyProfile,
   ControllerStatus,
   LogEntry,
   PendingInteractionEntry,
@@ -23,38 +27,147 @@ import type {
 } from './types';
 import { LoginView } from './components/LoginView';
 import { ThreadSidebar, type SidebarFilter } from './components/ThreadSidebar';
+import { BuddyAvatar, BuddySidebar } from './components/BuddySidebar';
 import { DEFAULT_THREAD_FILTERS, type ThreadFiltersState } from './threadFilters';
 import { ThreadView, type StreamingState } from './components/ThreadView';
 import { EMPTY_STREAMING, reconcileStreamingWithMessages } from './streamingReconcile';
+import { parseMessageTimestamp, unwrapMessages } from './messageOrder';
 import { HomeView } from './components/HomeView';
-import { RunnersView } from './components/RunnersView';
+import { StatusView } from './components/StatusView';
+import { SettingsView } from './components/SettingsView';
 import { NewThreadModal } from './components/NewThreadModal';
+import {
+  LAST_BUDDY_STORAGE_KEY,
+  listThreadsForBuddy,
+  pickDefaultBuddy,
+  pickPrimaryThreadForBuddy,
+} from './net/buddies';
+import { parseThreadKey } from './net/threads';
+import {
+  parseNaraUrl,
+  readCurrentRoute,
+  resolveBuddyFromRoute,
+  routesEqual,
+  writeRouteToHistory,
+  type NaraRoute,
+  type SettingsSection,
+  type StatusTab,
+} from './router';
+import {
+  SHORTCUT_DEFINITIONS,
+  detectIsMac,
+  formatShortcutForDisplay,
+  isEditableEventTarget,
+  loadShortcutOverrides,
+  matchesShortcut,
+  resolveShortcutBindings,
+  saveShortcutOverrides,
+  type ShortcutActionId,
+  type ShortcutOverrides,
+} from './shortcuts';
+import {
+  CoalescedSyncScheduler,
+  INITIAL_SYNC_DIAGNOSTICS,
+  getActiveSyncErrorCount,
+  pushSyncRun,
+  pushTraceEvent,
+  type SyncDiagnosticsState,
+} from './syncDiagnostics';
 
-type NavSection = 'threads' | 'runners' | 'logs';
+type NavSection = 'buddy' | 'threads' | 'status' | 'settings';
 type ThemeMode = 'system' | 'light' | 'dark';
 
-function unwrapMessages(raw: unknown): RawMessage[] {
-  let list: unknown[] = [];
-  if (Array.isArray(raw)) {
-    list = raw;
-  } else if (raw && typeof raw === 'object') {
-    const obj = raw as Record<string, unknown>;
-    const candidate = obj.messages ?? obj.items ?? obj.data;
-    if (Array.isArray(candidate)) list = candidate;
-  }
-  return list
-    .filter((item): item is RawMessage => Boolean(item && typeof item === 'object'))
-    .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
+function buildBuddyCanonicalStub(buddy: BuddyProfile): UnifiedThread | null {
+  if (!buddy.canonicalThreadId || !buddy.canonicalSessionId) return null;
+  return {
+    id: buddy.canonicalThreadId,
+    sessionId: buddy.canonicalSessionId,
+    executorId: buddy.executorId,
+    executorName: buddy.executorName,
+    executorOnline: buddy.executorOnline,
+    title: buddy.name,
+    preview: buddy.description,
+    workingDir: null,
+    projectDir: null,
+    projectName: buddy.name,
+    companionId: buddy.botId,
+    isBuddyThread: true,
+    agentKind: null,
+    model: null,
+    status: 'active',
+    pinned: false,
+    running: buddy.running,
+    needsYou: buddy.needsYou,
+    waitingOn: buddy.needsYou ? 'user' : 'none',
+    pendingInteractionCount: 0,
+    createdAt: buddy.lastActivityAt || Date.now(),
+    updatedAt: buddy.lastActivityAt || Date.now(),
+  };
+}
+
+function synthesizeDeepLinkThread(
+  threadId: string,
+  session: Record<string, unknown> | null,
+  runners: readonly RunnerDevice[],
+): UnifiedThread | null {
+  const parsed = parseThreadKey(threadId);
+  if (!parsed) return null;
+  const runner = runners.find((r) => r.deviceId === parsed.executorId);
+  const title =
+    (typeof session?.title === 'string' && session.title.trim()) ||
+    (typeof session?.name === 'string' && session.name.trim()) ||
+    parsed.sessionId.slice(0, 12);
+  const workingDir = typeof session?.workingDir === 'string' && session.workingDir.trim() ? session.workingDir.trim() : null;
+  const status = session?.status === 'archived' ? 'archived' : 'active';
+  const now = Date.now();
+  return {
+    id: threadId,
+    sessionId: parsed.sessionId,
+    executorId: parsed.executorId,
+    executorName: runner?.name ?? parsed.executorId.slice(0, 8),
+    executorOnline: Boolean(runner?.online && runner?.remoteControlEnabled),
+    title,
+    preview: null,
+    workingDir,
+    projectDir: workingDir,
+    projectName: workingDir ? workingDir.split(/[\\/]/).filter(Boolean).pop() ?? null : null,
+    agentKind: typeof session?.agentKind === 'string' ? session.agentKind : null,
+    model: typeof session?.model === 'string' ? session.model : null,
+    status,
+    pinned: Boolean(session?.pinned),
+    running: false,
+    needsYou: false,
+    waitingOn: 'none',
+    pendingInteractionCount: 0,
+    createdAt: parseMessageTimestamp(session?.createdAt) ?? now,
+    updatedAt: parseMessageTimestamp(session?.updatedAt) ?? now,
+  };
 }
 
 export function App() {
+  const { t } = useI18n();
+  const isMac = useMemo(detectIsMac, []);
   const [bootstrapped, setBootstrapped] = useState(false);
   const [auth, setAuth] = useState<AuthState | null>(null);
   const [controller, setController] = useState<ControllerStatus | null>(null);
   const [credentialStorageMode, setCredentialStorageMode] = useState<string>('unknown');
   const [logs, setLogs] = useState<LogEntry[]>([]);
 
-  const [navSection, setNavSection] = useState<NavSection>('threads');
+  const [route, setRoute] = useState<NaraRoute>(readCurrentRoute);
+  const routeRef = useRef<NaraRoute>(route);
+  routeRef.current = route;
+
+  const navSection: NavSection =
+    route.kind === 'buddy'
+      ? 'buddy'
+      : route.kind === 'status'
+        ? 'status'
+        : route.kind === 'settings'
+          ? 'settings'
+          : 'threads';
+  const statusTab: StatusTab = route.kind === 'status' ? route.tab : 'devices';
+  const settingsSection: SettingsSection = route.kind === 'settings' ? route.section : 'general';
+
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -66,19 +179,30 @@ export function App() {
       groupByProject: savedGroup === null ? true : savedGroup === 'true',
     };
   });
-  const [statusMode, setStatusMode] = useState<'active' | 'archived'>('active');
+  const [statusMode, setStatusMode] = useState<'active' | 'archived'>(() =>
+    route.kind === 'threads' ? route.statusMode : 'active',
+  );
   const [limitPerRunner, setLimitPerRunner] = useState(80);
 
   const [threads, setThreads] = useState<UnifiedThread[]>([]);
-  const [runners, setRunners] = useState<RunnerDevice[]>([]);
-  const [selectedExecutorId, setSelectedExecutorId] = useState<string | null>(() => {
-    const saved = localStorage.getItem('nara_selected_executor_id');
+  const [buddies, setBuddies] = useState<BuddyProfile[]>([]);
+  const [activeBuddyId, setActiveBuddyId] = useState<string | null>(() => {
+    if (route.kind === 'buddy') return route.buddyId;
+    const saved = localStorage.getItem(LAST_BUDDY_STORAGE_KEY);
     return saved && saved.trim() ? saved.trim() : null;
   });
-  const [loadingThreads, setLoadingThreads] = useState(false);
+  const [runners, setRunners] = useState<RunnerDevice[]>([]);
+  const [syncDiag, setSyncDiag] = useState<SyncDiagnosticsState>(INITIAL_SYNC_DIAGNOSTICS);
+  const [tabLeadership, setTabLeadership] = useState<'leader' | 'standby'>(() => api.getTabLeadership());
+  const tabLeadershipRef = useRef<'leader' | 'standby'>(tabLeadership);
+  tabLeadershipRef.current = tabLeadership;
 
   const [openTabIds, setOpenTabIds] = useState<string[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+  const [deepLinkThread, setDeepLinkThread] = useState<UnifiedThread | null>(null);
+  const [deepLinkUnavailableId, setDeepLinkUnavailableId] = useState<string | null>(null);
+  const deepLinkInFlightRef = useRef<Set<string>>(new Set());
+  const deepLinkFailedKeyRef = useRef<Map<string, string>>(new Map());
 
   const [messages, setMessages] = useState<RawMessage[]>([]);
   const [pendingInteractions, setPendingInteractions] = useState<PendingInteractionEntry[]>([]);
@@ -87,32 +211,99 @@ export function App() {
   const [loadingMessages, setLoadingMessages] = useState(false);
 
   const [newThreadOpen, setNewThreadOpen] = useState(false);
+  const [newThreadExecutorId, setNewThreadExecutorId] = useState<string | null>(null);
   const [accountOpen, setAccountOpen] = useState(false);
+  const accountMenuRef = useRef<HTMLDivElement | null>(null);
+  const accountTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [theme, setTheme] = useState<ThemeMode>(() => {
     const saved = localStorage.getItem('nara_theme');
     return saved === 'light' || saved === 'dark' ? saved : 'system';
   });
+  const [shortcutOverrides, setShortcutOverrides] = useState<ShortcutOverrides>(loadShortcutOverrides);
+  const shortcutBindings = useMemo(() => resolveShortcutBindings(shortcutOverrides), [shortcutOverrides]);
+  const isRecordingShortcutRef = useRef(false);
+
+  const navigate = useCallback((next: NaraRoute, replace = false) => {
+    routeRef.current = next;
+    deepLinkFailedKeyRef.current.clear();
+    setRoute((prev) => (routesEqual(prev, next) ? prev : next));
+    writeRouteToHistory(next, replace);
+  }, []);
+
+  const handleUpdateShortcut = useCallback((actionId: ShortcutActionId, combo: string) => {
+    setShortcutOverrides((prev) => {
+      const next: ShortcutOverrides = { ...prev, [actionId]: combo };
+      saveShortcutOverrides(next);
+      return next;
+    });
+  }, []);
+
+  const handleResetShortcut = useCallback((actionId: ShortcutActionId) => {
+    setShortcutOverrides((prev) => {
+      const next: ShortcutOverrides = { ...prev };
+      delete next[actionId];
+      saveShortcutOverrides(next);
+      return next;
+    });
+  }, []);
+
+  const handleResetAllShortcuts = useCallback(() => {
+    setShortcutOverrides({});
+    saveShortcutOverrides({});
+  }, []);
+
+  const handleRecordingChange = useCallback((recording: boolean) => {
+    isRecordingShortcutRef.current = recording;
+  }, []);
 
   const activeThreadIdRef = useRef<string | null>(null);
   activeThreadIdRef.current = activeThreadId;
+  const threadsRef = useRef<UnifiedThread[]>(threads);
+  threadsRef.current = threads;
+  const buddiesRef = useRef<BuddyProfile[]>(buddies);
+  buddiesRef.current = buddies;
+  const authRef = useRef<AuthState | null>(auth);
+  authRef.current = auth;
   const liveStreamRevisionRef = useRef<number>(0);
   const statusModeRef = useRef<'active' | 'archived'>(statusMode);
   statusModeRef.current = statusMode;
   const limitPerRunnerRef = useRef<number>(limitPerRunner);
   limitPerRunnerRef.current = limitPerRunner;
-  const selectedExecutorIdRef = useRef<string | null>(selectedExecutorId);
-  selectedExecutorIdRef.current = selectedExecutorId;
+  const diagSeqRef = useRef<number>(1);
+  const threadsSyncSeqRef = useRef<number>(0);
+  const messageLoadSeqRef = useRef<number>(0);
+  const syncSchedulerRef = useRef<CoalescedSyncScheduler | null>(null);
+  const hasAutoLandedRef = useRef<boolean>(false);
+  const needsThreadResubscribeRef = useRef<boolean>(false);
+  const controllerStatusRef = useRef<string | null>(null);
+  controllerStatusRef.current = controller?.status ?? null;
+  const openBuddyRef = useRef<
+    ((buddy: BuddyProfile, availableThreads?: UnifiedThread[], replaceHistory?: boolean) => void) | null
+  >(null);
 
-  const handleSelectExecutor = useCallback((deviceId: string | null) => {
-    setSelectedExecutorId(deviceId);
-    if (deviceId) {
-      localStorage.setItem('nara_selected_executor_id', deviceId);
-      localStorage.setItem('nara_last_executor_id', deviceId);
-    } else {
-      localStorage.removeItem('nara_selected_executor_id');
-    }
-    setNavSection('threads');
-  }, []);
+  // Close Account menu on outside click or Escape
+  useEffect(() => {
+    if (!accountOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (
+        accountMenuRef.current?.contains(target) ||
+        accountTriggerRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setAccountOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setAccountOpen(false);
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [accountOpen]);
 
   const handleFiltersChange = useCallback((next: ThreadFiltersState) => {
     setFilters(next);
@@ -134,68 +325,380 @@ export function App() {
     setLogs((prev) => [...prev.slice(-149), entry]);
   }, []);
 
-  const refreshThreads = useCallback(async (mode?: 'active' | 'archived', limit?: number, executorId?: string | null) => {
-    const targetMode = mode ?? statusModeRef.current;
-    const targetLimit = limit ?? limitPerRunnerRef.current;
-    const targetExecutor = executorId !== undefined ? executorId : selectedExecutorIdRef.current;
-    setLoadingThreads(true);
-    try {
-      const res = await api.listThreads(targetMode, targetLimit, targetExecutor);
-      setThreads(res.threads);
-      setRunners(res.runners);
-    } catch (err) {
-      appendLog({ at: Date.now(), level: 'error', message: `同步 Thread 失败: ${err instanceof Error ? err.message : String(err)}` });
-    } finally {
-      setLoadingThreads(false);
-    }
-  }, [appendLog]);
+  const runThreadsSyncNow = useCallback(
+    async (reason: string, mode?: 'active' | 'archived', limit?: number, force = false) => {
+      const targetMode = mode ?? statusModeRef.current;
+      const targetLimit = limit ?? limitPerRunnerRef.current;
+      const runId = diagSeqRef.current++;
+      const seq = ++threadsSyncSeqRef.current;
+      const startedAt = Date.now();
+      setSyncDiag((prev) =>
+        pushSyncRun(prev, {
+          id: runId,
+          target: 'threads',
+          reason,
+          startedAt,
+          finishedAt: null,
+          durationMs: null,
+          outcome: 'running',
+        }),
+      );
+      try {
+        const res = await api.listThreads(targetMode, targetLimit, null, force);
+        const finishedAt = Date.now();
+        const onlineCount = res.runners.filter((r) => r.online && r.remoteControlEnabled).length;
+        if (seq !== threadsSyncSeqRef.current) {
+          setSyncDiag((prev) =>
+            pushSyncRun(prev, {
+              id: runId,
+              target: 'threads',
+              reason,
+              startedAt,
+              finishedAt,
+              durationMs: finishedAt - startedAt,
+              outcome: 'stale-dropped',
+              threadCount: res.threads.length,
+              runnerCount: res.runners.length,
+              onlineRunnerCount: onlineCount,
+            }),
+          );
+          return;
+        }
+        setThreads(res.threads);
+        setRunners(res.runners);
+        const nextBuddies = res.buddies ?? [];
+        setBuddies(nextBuddies);
+        if (!hasAutoLandedRef.current && routeRef.current.kind === 'root') {
+          hasAutoLandedRef.current = true;
+          if (nextBuddies.length > 0) {
+            const cachedId = localStorage.getItem(LAST_BUDDY_STORAGE_KEY);
+            const initialBuddy = pickDefaultBuddy(nextBuddies, cachedId);
+            if (initialBuddy) {
+              openBuddyRef.current?.(initialBuddy, res.threads, true);
+            }
+          } else {
+            navigate({ kind: 'threads', statusMode: targetMode }, true);
+          }
+        }
+        if (res.errors.length > 0) {
+          for (const e of res.errors) {
+            appendLog({ at: finishedAt, level: 'warn', message: `设备同步失败 (${e.executorName}): ${e.error}` });
+          }
+          if (import.meta.env.DEV) {
+            console.warn('[nara:sync] runner errors', { reason, durationMs: finishedAt - startedAt, errors: res.errors });
+          }
+        } else if (import.meta.env.DEV) {
+          console.debug('[nara:sync] ok', {
+            reason,
+            durationMs: finishedAt - startedAt,
+            threads: res.threads.length,
+            buddies: nextBuddies.length,
+            onlineRunners: onlineCount,
+          });
+        }
+        setSyncDiag((prev) =>
+          pushSyncRun(prev, {
+            id: runId,
+            target: 'threads',
+            reason,
+            startedAt,
+            finishedAt,
+            durationMs: finishedAt - startedAt,
+            outcome: 'ok',
+            threadCount: res.threads.length,
+            runnerCount: res.runners.length,
+            onlineRunnerCount: onlineCount,
+            runnerErrors: res.errors,
+            unhealthyRunners: res.unhealthyRunners ?? res.errors,
+          }),
+        );
+      } catch (err) {
+        const finishedAt = Date.now();
+        const message = err instanceof Error ? err.message : String(err);
+        appendLog({ at: finishedAt, level: 'error', message: `同步 Thread 失败 (${reason}): ${message}` });
+        setSyncDiag((prev) =>
+          pushSyncRun(prev, {
+            id: runId,
+            target: 'threads',
+            reason,
+            startedAt,
+            finishedAt,
+            durationMs: finishedAt - startedAt,
+            outcome: 'error',
+            error: message,
+          }),
+        );
+      }
+    },
+    [appendLog, navigate],
+  );
 
-  const loadMessagesForThread = useCallback(async (threadId: string) => {
-    const startRev = liveStreamRevisionRef.current;
-    setLoadingMessages(true);
-    try {
-      const data = await api.getThreadMessages(threadId, 80);
-      if (activeThreadIdRef.current !== threadId) return;
-      const nextMessages = unwrapMessages(data.messages);
-      const nextInTurn = Boolean(data.inTurn);
-      setMessages(nextMessages);
-      setPendingInteractions(Array.isArray(data.pendingInteractions) ? data.pendingInteractions : []);
-      if (liveStreamRevisionRef.current === startRev) {
-        setInTurn(nextInTurn);
-        setStreaming((prev) => reconcileStreamingWithMessages(prev, nextMessages, nextInTurn));
+  useEffect(() => {
+    const scheduler = new CoalescedSyncScheduler({
+      debounceMs: 180,
+      run: (reason) => runThreadsSyncNow(reason),
+      onCoalesced: (reason) => {
+        const now = Date.now();
+        const runId = diagSeqRef.current++;
+        setSyncDiag((prev) =>
+          pushSyncRun(prev, {
+            id: runId,
+            target: 'threads',
+            reason,
+            startedAt: now,
+            finishedAt: now,
+            durationMs: 0,
+            outcome: 'coalesced',
+          }),
+        );
+      },
+      onQueueChange: (queuedReason) => {
+        setSyncDiag((prev) =>
+          prev.queuedThreadsReason === queuedReason ? prev : { ...prev, queuedThreadsReason: queuedReason },
+        );
+      },
+    });
+    syncSchedulerRef.current = scheduler;
+    return () => {
+      scheduler.dispose();
+      syncSchedulerRef.current = null;
+    };
+  }, [runThreadsSyncNow]);
+
+  const scheduleThreadsSync = useCallback(
+    (reason: string, immediate = false) => {
+      if (syncSchedulerRef.current) {
+        syncSchedulerRef.current.request(reason, immediate);
       } else {
-        // Newer live turn/streaming events arrived while this history read was in flight:
-        // preserve live turn state and streaming output, only deduplicating persisted blocks.
-        setStreaming((prev) => reconcileStreamingWithMessages(prev, nextMessages, true));
+        void runThreadsSyncNow(reason);
       }
-    } catch (err) {
-      appendLog({ at: Date.now(), level: 'error', message: `加载消息失败: ${err instanceof Error ? err.message : String(err)}` });
-    } finally {
-      if (activeThreadIdRef.current === threadId) {
-        setLoadingMessages(false);
+    },
+    [runThreadsSyncNow],
+  );
+
+  const loadMessagesForThread = useCallback(
+    async (threadId: string, reason = 'open', opts?: { silent?: boolean }) => {
+      // Ignore stale background reads (e.g. post-send timers from a previous thread)
+      // before incrementing the global load sequence so we never invalidate the active load.
+      if (activeThreadIdRef.current !== threadId) return;
+      const silent = opts?.silent ?? false;
+      const startRev = liveStreamRevisionRef.current;
+      const loadSeq = ++messageLoadSeqRef.current;
+      const runId = diagSeqRef.current++;
+      const startedAt = Date.now();
+      if (!silent) {
+        setLoadingMessages(true);
       }
-    }
-  }, [appendLog]);
+      setSyncDiag((prev) =>
+        pushSyncRun(prev, {
+          id: runId,
+          target: 'messages',
+          reason: `${reason} · ${threadId.split('::')[1]?.slice(0, 8) ?? threadId.slice(0, 8)}`,
+          startedAt,
+          finishedAt: null,
+          durationMs: null,
+          outcome: 'running',
+        }),
+      );
+      try {
+        const data = await api.getThreadMessages(threadId, 80);
+        const finishedAt = Date.now();
+        if (activeThreadIdRef.current !== threadId || loadSeq !== messageLoadSeqRef.current) {
+          setSyncDiag((prev) =>
+            pushSyncRun(prev, {
+              id: runId,
+              target: 'messages',
+              reason: `${reason} · ${threadId.split('::')[1]?.slice(0, 8) ?? threadId.slice(0, 8)}`,
+              startedAt,
+              finishedAt,
+              durationMs: finishedAt - startedAt,
+              outcome: 'stale-dropped',
+            }),
+          );
+          return;
+        }
+        const nextMessages = unwrapMessages(data.messages);
+        const nextInTurn = Boolean(data.inTurn);
+        setMessages(nextMessages);
+        setPendingInteractions(Array.isArray(data.pendingInteractions) ? data.pendingInteractions : []);
+        if (liveStreamRevisionRef.current === startRev) {
+          setInTurn(nextInTurn);
+          setStreaming((prev) => reconcileStreamingWithMessages(prev, nextMessages, nextInTurn));
+        } else {
+          // Newer live turn/streaming events arrived while this history read was in flight:
+          // preserve live turn state and streaming output, only deduplicating persisted blocks.
+          setStreaming((prev) => reconcileStreamingWithMessages(prev, nextMessages, true));
+        }
+        setSyncDiag((prev) =>
+          pushSyncRun(prev, {
+            id: runId,
+            target: 'messages',
+            reason: `${reason} · ${threadId.split('::')[1]?.slice(0, 8) ?? threadId.slice(0, 8)}`,
+            startedAt,
+            finishedAt,
+            durationMs: finishedAt - startedAt,
+            outcome: 'ok',
+            messageCount: nextMessages.length,
+          }),
+        );
+      } catch (err) {
+        const finishedAt = Date.now();
+        const message = err instanceof Error ? err.message : String(err);
+        appendLog({ at: finishedAt, level: 'error', message: `加载消息失败: ${message}` });
+        setSyncDiag((prev) =>
+          pushSyncRun(prev, {
+            id: runId,
+            target: 'messages',
+            reason: `${reason} · ${threadId.split('::')[1]?.slice(0, 8) ?? threadId.slice(0, 8)}`,
+            startedAt,
+            finishedAt,
+            durationMs: finishedAt - startedAt,
+            outcome: 'error',
+            error: message,
+          }),
+        );
+      } finally {
+        if (activeThreadIdRef.current === threadId && loadSeq === messageLoadSeqRef.current) {
+          setLoadingMessages(false);
+        }
+      }
+    },
+    [appendLog, navigate],
+  );
 
   const openThread = useCallback(
-    async (thread: UnifiedThread) => {
+    async (
+      thread: UnifiedThread,
+      targetNav?: 'buddy' | 'threads',
+      opts?: {
+        syncUrl?: boolean;
+        replaceHistory?: boolean;
+        buddyId?: string;
+        prefetchedData?: Awaited<ReturnType<typeof api.getThreadMessages>>;
+      },
+    ) => {
       const prevId = activeThreadIdRef.current;
-      liveStreamRevisionRef.current += 1;
-      setNavSection('threads');
+      const sameThread = prevId === thread.id;
+      activeThreadIdRef.current = thread.id;
+      if (!sameThread) {
+        liveStreamRevisionRef.current += 1;
+      }
+      const openRev = liveStreamRevisionRef.current;
+      const openSeq = ++messageLoadSeqRef.current;
+      setDeepLinkUnavailableId(null);
       setActiveThreadId(thread.id);
       setOpenTabIds((prev) => (prev.includes(thread.id) ? prev : [...prev, thread.id]));
-      setMessages([]);
-      setPendingInteractions([]);
-      setStreaming(EMPTY_STREAMING);
-      setInTurn(thread.running);
+      if (!sameThread) {
+        setMessages([]);
+        setPendingInteractions([]);
+        setStreaming(EMPTY_STREAMING);
+        setInTurn(thread.running);
+      }
+
+      if (opts?.syncUrl !== false) {
+        const curRoute = routeRef.current;
+        const resolvedNav = targetNav ?? (thread.isBuddyThread ? 'buddy' : 'threads');
+        if (resolvedNav === 'buddy') {
+          const ownerBuddy =
+            buddiesRef.current.find(
+              (b) =>
+                b.canonicalThreadId === thread.id ||
+                b.memberThreadIds?.includes(thread.id) ||
+                (b.executorId === thread.executorId && b.sessionIds.includes(thread.sessionId)) ||
+                (thread.companionId != null &&
+                  ((b.executorId === thread.executorId && b.botId === thread.companionId) ||
+                    b.memberKeys?.some(
+                      (m) => m.executorId === thread.executorId && m.botId === thread.companionId,
+                    ))),
+            ) ?? null;
+          const targetBuddyId =
+            opts?.buddyId ??
+            ownerBuddy?.id ??
+            (curRoute.kind === 'buddy' ? curRoute.buddyId : activeBuddyId) ??
+            'buddy:cindy';
+          if (ownerBuddy && activeBuddyId !== ownerBuddy.id) {
+            setActiveBuddyId(ownerBuddy.id);
+            try {
+              localStorage.setItem(LAST_BUDDY_STORAGE_KEY, ownerBuddy.id);
+            } catch {
+              // Ignore storage errors
+            }
+          }
+          navigate(
+            { kind: 'buddy', buddyId: targetBuddyId, threadId: thread.id },
+            opts?.replaceHistory ?? false,
+          );
+        } else {
+          navigate(
+            {
+              kind: 'threads',
+              statusMode: thread.status === 'archived' ? 'archived' : statusModeRef.current,
+              threadId: thread.id,
+            },
+            opts?.replaceHistory ?? false,
+          );
+        }
+      }
+
+      if (opts?.prefetchedData) {
+        const nextMessages = unwrapMessages(opts.prefetchedData.messages);
+        const nextInTurn = Boolean(opts.prefetchedData.inTurn);
+        setMessages(nextMessages);
+        setPendingInteractions(
+          Array.isArray(opts.prefetchedData.pendingInteractions) ? opts.prefetchedData.pendingInteractions : [],
+        );
+        if (liveStreamRevisionRef.current === openRev && messageLoadSeqRef.current === openSeq) {
+          setInTurn(nextInTurn);
+          setStreaming((prev) => reconcileStreamingWithMessages(prev, nextMessages, nextInTurn));
+        }
+        setLoadingMessages(false);
+        if (thread.executorOnline) {
+          await api.subscribeThread(thread.id, prevId).catch(() => undefined);
+        }
+        return;
+      }
 
       if (thread.executorOnline) {
         await api.subscribeThread(thread.id, prevId).catch(() => undefined);
       }
-      await loadMessagesForThread(thread.id);
+      if (activeThreadIdRef.current !== thread.id || messageLoadSeqRef.current !== openSeq) {
+        return;
+      }
+      await loadMessagesForThread(thread.id, 'open', { silent: sameThread });
     },
-    [loadMessagesForThread],
+    [activeBuddyId, loadMessagesForThread, navigate],
   );
+
+  const selectBuddy = useCallback(
+    (buddy: BuddyProfile, availableThreads?: UnifiedThread[], replaceHistory = false) => {
+      hasAutoLandedRef.current = true;
+      setActiveBuddyId(buddy.id);
+      setDeepLinkUnavailableId(null);
+      try {
+        localStorage.setItem(LAST_BUDDY_STORAGE_KEY, buddy.id);
+      } catch {
+        // Ignore storage errors
+      }
+      const pool = availableThreads ?? threadsRef.current;
+      const primary = pickPrimaryThreadForBuddy(pool, buddy) ?? buildBuddyCanonicalStub(buddy);
+      if (primary) {
+        navigate({ kind: 'buddy', buddyId: buddy.id, threadId: primary.id }, replaceHistory);
+        void openThread(primary, 'buddy', { syncUrl: false, buddyId: buddy.id });
+      } else {
+        activeThreadIdRef.current = null;
+        messageLoadSeqRef.current += 1;
+        setActiveThreadId(null);
+        setMessages([]);
+        setPendingInteractions([]);
+        setStreaming(EMPTY_STREAMING);
+        setInTurn(false);
+        setLoadingMessages(false);
+        navigate({ kind: 'buddy', buddyId: buddy.id }, replaceHistory);
+      }
+    },
+    [navigate, openThread],
+  );
+  openBuddyRef.current = selectBuddy;
 
   const bootstrap = useCallback(async () => {
     try {
@@ -207,50 +710,115 @@ export function App() {
         setLogs(state.controller.recentLogs);
       }
       setBootstrapped(true);
-      if (state.auth.authenticated) {
-        await refreshThreads();
+      const leadership = api.getTabLeadership();
+      setTabLeadership(leadership);
+      if (state.auth.authenticated && leadership === 'leader') {
+        scheduleThreadsSync('bootstrap', true);
       }
     } catch {
       setBootstrapped(true);
     }
-  }, [refreshThreads]);
+  }, [scheduleThreadsSync]);
 
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
 
-  // Reload threads when switching Active / Archived or target device
+  // Reload threads when switching Active / Archived
+  const prevStatusModeRef = useRef<'active' | 'archived'>(statusMode);
   useEffect(() => {
-    if (auth?.authenticated) {
-      void refreshThreads(statusMode, undefined, selectedExecutorId);
+    if (prevStatusModeRef.current !== statusMode) {
+      prevStatusModeRef.current = statusMode;
+      if (authRef.current?.authenticated) {
+        scheduleThreadsSync(`status-mode:${statusMode}`, true);
+      }
     }
-  }, [statusMode, selectedExecutorId, auth?.authenticated, refreshThreads]);
+  }, [statusMode, scheduleThreadsSync]);
 
-  // Global keyboard shortcuts: ⌘K (New Thread), ⌘B (Toggle Sidebar)
+  // Silent background refresh on tab visibility regain, network online, and gentle 30s heartbeat
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        setNewThreadOpen((v) => !v);
-      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b') {
-        e.preventDefault();
-        setSidebarOpen((v) => !v);
+    if (!auth?.authenticated || tabLeadership !== 'leader') return;
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible' || tabLeadershipRef.current !== 'leader') return;
+      scheduleThreadsSync('visibility:visible');
+      const curId = activeThreadIdRef.current;
+      if (curId) {
+        const curThread = threadsRef.current.find((t) => t.id === curId);
+        if (curThread?.executorOnline) {
+          void loadMessagesForThread(curId, 'visibility', { silent: true });
+        }
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    const onOnline = () => {
+      if (tabLeadershipRef.current !== 'leader') return;
+      scheduleThreadsSync('network:online');
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('online', onOnline);
+    const heartbeat = window.setInterval(() => {
+      if (document.visibilityState === 'visible' && tabLeadershipRef.current === 'leader') {
+        scheduleThreadsSync('heartbeat:30s');
+      }
+    }, 30_000);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('online', onOnline);
+      window.clearInterval(heartbeat);
+    };
+  }, [auth?.authenticated, tabLeadership, scheduleThreadsSync, loadMessagesForThread]);
+
+  // Browser Back / Forward URL synchronization
+  useEffect(() => {
+    const onPopState = () => {
+      const next = parseNaraUrl(window.location.pathname, window.location.search);
+      routeRef.current = next;
+      deepLinkFailedKeyRef.current.clear();
+      setRoute(next);
+      if (next.kind === 'threads') {
+        setStatusMode(next.statusMode);
+        if (!next.threadId) {
+          activeThreadIdRef.current = null;
+          setActiveThreadId(null);
+          setDeepLinkUnavailableId(null);
+        }
+      } else if (next.kind === 'buddy') {
+        setActiveBuddyId(next.buddyId);
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
   // Real-time events from browser-side WASM Agent-Net / Device-Link runtime
   useEffect(() => {
     return api.subscribeEvents((event) => {
+      if (event.type === 'tab-leadership') {
+        setTabLeadership(event.data);
+        if (event.data === 'standby') {
+          needsThreadResubscribeRef.current = true;
+        } else if (event.data === 'leader' && authRef.current?.authenticated) {
+          scheduleThreadsSync('tab:leader', true);
+          if (controllerStatusRef.current === 'online' && needsThreadResubscribeRef.current) {
+            needsThreadResubscribeRef.current = false;
+            const curId = activeThreadIdRef.current;
+            if (curId) {
+              void api.subscribeThread(curId).catch(() => undefined);
+              void loadMessagesForThread(curId, 'leader:resubscribe', { silent: true });
+            }
+          }
+        }
+        return;
+      }
+
       if (event.type === 'auth') {
         const next = event.data;
         setAuth(next);
-        if (next.authenticated) {
-          void refreshThreads();
+        if (next.authenticated && tabLeadershipRef.current === 'leader') {
+          scheduleThreadsSync('event:auth', true);
         } else {
+          hasAutoLandedRef.current = false;
           setThreads([]);
+          setBuddies([]);
           setRunners([]);
           setOpenTabIds([]);
           setActiveThreadId(null);
@@ -261,14 +829,88 @@ export function App() {
       if (event.type === 'status') {
         const next = event.data as ControllerStatus;
         setController(next);
-        if (next.status === 'online') {
-          void refreshThreads();
+        if (next.status !== 'online') {
+          needsThreadResubscribeRef.current = true;
+        } else {
+          scheduleThreadsSync('status:online');
+          if (needsThreadResubscribeRef.current && tabLeadershipRef.current === 'leader') {
+            needsThreadResubscribeRef.current = false;
+            const curId = activeThreadIdRef.current;
+            if (curId) {
+              void api.subscribeThread(curId).catch(() => undefined);
+              void loadMessagesForThread(curId, 'status:resubscribe', { silent: true });
+            }
+          }
         }
         return;
       }
 
       if (event.type === 'presence') {
-        void refreshThreads();
+        const snap = event.data as
+          | {
+              deviceId?: string;
+              online?: boolean;
+              remoteControlEnabled?: boolean;
+              busy?: boolean;
+              becameConnectable?: boolean;
+              connectivityChanged?: boolean;
+            }
+          | undefined;
+        if (snap?.deviceId) {
+          setRunners((prev) =>
+            prev.map((r) =>
+              r.deviceId === snap.deviceId
+                ? {
+                    ...r,
+                    online: Boolean(snap.online),
+                    remoteControlEnabled:
+                      typeof snap.remoteControlEnabled === 'boolean'
+                        ? snap.remoteControlEnabled
+                        : r.remoteControlEnabled,
+                    busy: typeof snap.busy === 'boolean' ? snap.busy : r.busy,
+                  }
+                : r,
+            ),
+          );
+          if (!snap.online || snap.remoteControlEnabled === false) {
+            setThreads((prev) =>
+              prev.map((t) =>
+                t.executorId === snap.deviceId ? { ...t, executorOnline: false, running: false } : t,
+              ),
+            );
+          }
+        }
+        if (snap?.connectivityChanged !== false) {
+          setSyncDiag((prev) =>
+            pushTraceEvent(prev, {
+              id: diagSeqRef.current++,
+              at: Date.now(),
+              deviceId: snap?.deviceId ?? 'unknown',
+              channel: 'presence',
+              detail: snap?.online ? 'online' : 'offline',
+            }),
+          );
+        }
+        // Only trigger a remote sync when a device newly becomes online & connectable.
+        // Going offline and busy-only updates are already reflected in local state above.
+        if (snap?.becameConnectable) {
+          scheduleThreadsSync('event:presence:online');
+        }
+        return;
+      }
+
+      if (event.type === 'link-closed') {
+        const info = event.data as { deviceId?: string } | undefined;
+        setSyncDiag((prev) =>
+          pushTraceEvent(prev, {
+            id: diagSeqRef.current++,
+            at: Date.now(),
+            deviceId: info?.deviceId ?? 'unknown',
+            channel: 'link-closed',
+            detail: 're-syncing runners',
+          }),
+        );
+        scheduleThreadsSync('event:link-closed');
         return;
       }
 
@@ -283,8 +925,25 @@ export function App() {
         const sessionId = typeof payload?.sessionId === 'string' ? payload.sessionId : null;
         const threadKey = sessionId ? `${deviceId}::${sessionId}` : null;
 
-        if (channel === 'local-db:sessions:created' || channel === 'local-db:sessions:patched') {
-          void refreshThreads();
+        if (channel !== 'maker:event') {
+          setSyncDiag((prev) =>
+            pushTraceEvent(prev, {
+              id: diagSeqRef.current++,
+              at: Date.now(),
+              deviceId,
+              channel,
+              detail: sessionId ? `session:${sessionId.slice(0, 8)}` : 'global',
+            }),
+          );
+        }
+
+        if (
+          channel === 'local-db:sessions:created' ||
+          channel === 'local-db:sessions:patched' ||
+          channel === 'local-db:project-aliases:changed' ||
+          channel === 'local-db:recent-workdirs:changed'
+        ) {
+          scheduleThreadsSync(`push:${channel}`);
           return;
         }
 
@@ -355,7 +1014,7 @@ export function App() {
             setStreaming(EMPTY_STREAMING);
           }
           if (payload.resyncRequired === true) {
-            void loadMessagesForThread(threadKey);
+            void loadMessagesForThread(threadKey, 'session-sync:resync', { silent: true });
           }
           return;
         }
@@ -381,7 +1040,7 @@ export function App() {
         if (channel === 'maker:interaction-dismissed' && typeof payload.requestId === 'string') {
           const reqId = payload.requestId;
           setPendingInteractions((prev) => prev.filter((x) => (x.request?.requestId ?? x.requestId) !== reqId));
-          void refreshThreads();
+          scheduleThreadsSync('push:interaction-dismissed');
           return;
         }
 
@@ -390,10 +1049,11 @@ export function App() {
           if (typeof msg.content === 'string') {
             const preview = msg.content.replace(/\s+/g, ' ').trim();
             if (preview && !preview.startsWith('{') && !preview.startsWith('[')) {
+              const msgTs = parseMessageTimestamp(msg.createdAt) ?? Date.now();
               setThreads((prev) =>
                 prev.map((t) =>
                   t.id === threadKey
-                    ? { ...t, preview: preview.slice(0, 140), updatedAt: Math.max(t.updatedAt, msg.createdAt ?? Date.now()) }
+                    ? { ...t, preview: preview.slice(0, 140), updatedAt: Math.max(t.updatedAt, msgTs) }
                     : t,
                 ),
               );
@@ -452,26 +1112,52 @@ export function App() {
             setInTurn(true);
           } else if (ev.type === 'tool_use') {
             const name = String(ev.data?.name ?? ev.data?.toolName ?? 'tool');
-            const detail = JSON.stringify(ev.data?.input ?? ev.data ?? {}, null, 2);
-            setStreaming((prev) => ({ ...prev, tools: [...prev.tools, { name, detail }] }));
+            const input = ev.data?.input ?? ev.data?.arguments ?? ev.data;
+            const acpKind = typeof ev.data?.acpKind === 'string' ? ev.data.acpKind : undefined;
+            const detail = JSON.stringify(input ?? {}, null, 2);
+            setStreaming((prev) => ({ ...prev, tools: [...prev.tools, { name, input, acpKind, detail }] }));
             setInTurn(true);
           } else if (ev.type === 'status' && typeof ev.data?.isRunning === 'boolean') {
             setInTurn(ev.data.isRunning);
             if (!ev.data.isRunning) {
               setStreaming(EMPTY_STREAMING);
-              void loadMessagesForThread(threadKey);
+              void loadMessagesForThread(threadKey, 'maker:status-idle', { silent: true });
             }
           } else if (ev.type === 'done' || ev.type === 'error') {
             setInTurn(false);
             setStreaming(EMPTY_STREAMING);
-            void loadMessagesForThread(threadKey);
+            void loadMessagesForThread(threadKey, `maker:${ev.type}`, { silent: true });
           }
         }
       }
     });
-  }, [appendLog, loadMessagesForThread, refreshThreads]);
+  }, [appendLog, loadMessagesForThread, scheduleThreadsSync]);
 
-  const threadById = useMemo(() => new Map(threads.map((t) => [t.id, t])), [threads]);
+  const threadById = useMemo(() => {
+    const map = new Map<string, UnifiedThread>(threads.map((t) => [t.id, t]));
+    if (deepLinkThread && !map.has(deepLinkThread.id)) {
+      map.set(deepLinkThread.id, deepLinkThread);
+    }
+    for (const buddy of buddies) {
+      if (buddy.canonicalThreadId && !map.has(buddy.canonicalThreadId)) {
+        const stub = buildBuddyCanonicalStub(buddy);
+        if (stub) map.set(stub.id, stub);
+      }
+    }
+    return map;
+  }, [threads, buddies, deepLinkThread]);
+  const nonBuddyThreads = useMemo(() => threads.filter((t) => !t.isBuddyThread), [threads]);
+  const activeBuddy = useMemo(() => {
+    if (route.kind === 'buddy') {
+      const fromRoute = resolveBuddyFromRoute(route.buddyId, buddies);
+      if (fromRoute) return fromRoute;
+    }
+    return activeBuddyId ? buddies.find((b) => b.id === activeBuddyId) ?? null : buddies[0] ?? null;
+  }, [route, activeBuddyId, buddies]);
+  const activeBuddyThreads = useMemo(
+    () => (activeBuddy ? listThreadsForBuddy(threads, activeBuddy) : []),
+    [threads, activeBuddy],
+  );
   const openTabs = useMemo(
     () => openTabIds.map((id) => threadById.get(id)).filter((t): t is UnifiedThread => Boolean(t)),
     [openTabIds, threadById],
@@ -482,20 +1168,245 @@ export function App() {
     [runners],
   );
 
-  const handleCloseTab = (threadId: string) => {
-    setOpenTabIds((prev) => {
-      const next = prev.filter((id) => id !== threadId);
-      if (activeThreadId === threadId) {
-        const fallbackId = next[next.length - 1] ?? null;
-        setActiveThreadId(fallbackId);
-        if (fallbackId) {
-          const fallbackThread = threadById.get(fallbackId);
-          if (fallbackThread) void openThread(fallbackThread);
+  const onlineRunnerSignature = useMemo(
+    () =>
+      runners
+        .filter((r) => r.online && r.remoteControlEnabled)
+        .map((r) => r.deviceId)
+        .sort()
+        .join(','),
+    [runners],
+  );
+
+  // Hydrate explicit URL routes (/buddies/..., /threads/:exec/:sess) on reload, Back/Forward, or shared link
+  useEffect(() => {
+    if (!auth?.authenticated) return;
+    const attemptEpochKey = `${syncDiag.lastThreadsSyncAt ?? 0}|${onlineRunnerSignature}`;
+
+    const tryHydrateDeepLink = (targetId: string, navKind: 'buddy' | 'threads') => {
+      if (syncDiag.lastThreadsSyncAt === null) return;
+      if (deepLinkInFlightRef.current.has(targetId)) return;
+      if (deepLinkFailedKeyRef.current.get(targetId) === attemptEpochKey) return;
+
+      deepLinkInFlightRef.current.add(targetId);
+      setDeepLinkUnavailableId(null);
+      setLoadingMessages(true);
+      void api
+        .getThreadMessages(targetId, 80)
+        .then((data) => {
+          deepLinkInFlightRef.current.delete(targetId);
+          const cur = routeRef.current;
+          if (cur.kind !== navKind || cur.threadId !== targetId) return;
+          const synth = synthesizeDeepLinkThread(targetId, data.session, runners);
+          if (!synth) {
+            deepLinkFailedKeyRef.current.set(targetId, attemptEpochKey);
+            setDeepLinkUnavailableId(targetId);
+            setLoadingMessages(false);
+            return;
+          }
+          deepLinkFailedKeyRef.current.delete(targetId);
+          if (navKind === 'buddy') synth.isBuddyThread = true;
+          setDeepLinkThread(synth);
+          void openThread(synth, navKind, { syncUrl: false, prefetchedData: data });
+        })
+        .catch(() => {
+          deepLinkInFlightRef.current.delete(targetId);
+          const cur = routeRef.current;
+          if (cur.kind === navKind && cur.threadId === targetId) {
+            deepLinkFailedKeyRef.current.set(targetId, attemptEpochKey);
+            setDeepLinkUnavailableId(targetId);
+            setLoadingMessages(false);
+          }
+        });
+    };
+
+    if (route.kind === 'buddy') {
+      const targetBuddy = resolveBuddyFromRoute(route.buddyId, buddies);
+      if (targetBuddy && activeBuddyId !== targetBuddy.id) {
+        setActiveBuddyId(targetBuddy.id);
+        try {
+          localStorage.setItem(LAST_BUDDY_STORAGE_KEY, targetBuddy.id);
+        } catch {
+          // Ignore storage errors
         }
       }
-      return next;
-    });
-  };
+      if (route.threadId) {
+        if (activeThreadIdRef.current !== route.threadId) {
+          const found = threadById.get(route.threadId);
+          if (found) {
+            deepLinkFailedKeyRef.current.delete(route.threadId);
+            void openThread(found, 'buddy', { syncUrl: false });
+          } else {
+            if (activeThreadIdRef.current !== null) {
+              activeThreadIdRef.current = null;
+              setActiveThreadId(null);
+            }
+            tryHydrateDeepLink(route.threadId, 'buddy');
+          }
+        }
+      } else if (targetBuddy) {
+        const primary = pickPrimaryThreadForBuddy(threads, targetBuddy) ?? buildBuddyCanonicalStub(targetBuddy);
+        if (primary) {
+          if (activeThreadIdRef.current !== primary.id) {
+            void openThread(primary, 'buddy', { syncUrl: false });
+          }
+        } else if (activeThreadIdRef.current !== null) {
+          activeThreadIdRef.current = null;
+          messageLoadSeqRef.current += 1;
+          setActiveThreadId(null);
+          setMessages([]);
+          setPendingInteractions([]);
+          setStreaming(EMPTY_STREAMING);
+          setInTurn(false);
+          setLoadingMessages(false);
+        }
+      } else if (activeThreadIdRef.current !== null) {
+        activeThreadIdRef.current = null;
+        messageLoadSeqRef.current += 1;
+        setActiveThreadId(null);
+        setMessages([]);
+        setPendingInteractions([]);
+        setStreaming(EMPTY_STREAMING);
+        setInTurn(false);
+        setLoadingMessages(false);
+      }
+      return;
+    }
+
+    if (route.kind === 'threads') {
+      if (route.statusMode !== statusMode) {
+        setStatusMode(route.statusMode);
+      }
+      if (!route.threadId) {
+        if (activeThreadIdRef.current !== null) {
+          activeThreadIdRef.current = null;
+          setActiveThreadId(null);
+        }
+        setDeepLinkUnavailableId(null);
+        return;
+      }
+      if (activeThreadIdRef.current === route.threadId) return;
+      const found = threadById.get(route.threadId);
+      if (found) {
+        deepLinkFailedKeyRef.current.delete(route.threadId);
+        void openThread(found, 'threads', { syncUrl: false });
+      } else {
+        if (activeThreadIdRef.current !== null) {
+          activeThreadIdRef.current = null;
+          setActiveThreadId(null);
+        }
+        tryHydrateDeepLink(route.threadId, 'threads');
+      }
+    }
+  }, [
+    auth?.authenticated,
+    route,
+    buddies,
+    threads,
+    runners,
+    onlineRunnerSignature,
+    threadById,
+    activeBuddyId,
+    statusMode,
+    syncDiag.lastThreadsSyncAt,
+    openThread,
+  ]);
+
+  const handleCloseTab = useCallback(
+    (threadId: string) => {
+      setOpenTabIds((prev) => {
+        const next = prev.filter((id) => id !== threadId);
+        if (activeThreadIdRef.current === threadId) {
+          const fallbackId = next[next.length - 1] ?? null;
+          setActiveThreadId(fallbackId);
+          if (fallbackId) {
+            const fallbackThread = threadById.get(fallbackId);
+            if (fallbackThread) {
+              void openThread(fallbackThread);
+            }
+          } else if (routeRef.current.kind === 'threads') {
+            navigate({ kind: 'threads', statusMode: statusModeRef.current });
+          } else if (routeRef.current.kind === 'buddy') {
+            navigate({ kind: 'buddy', buddyId: routeRef.current.buddyId });
+          }
+        }
+        return next;
+      });
+    },
+    [navigate, openThread, threadById],
+  );
+
+  // Global keyboard shortcut dispatcher driven by the extensible shortcut registry
+  useEffect(() => {
+    if (!auth?.authenticated) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isRecordingShortcutRef.current) return;
+      const inInput = isEditableEventTarget(e.target);
+      for (const def of SHORTCUT_DEFINITIONS) {
+        if (def.id === 'sendMessage') continue;
+        if (inInput && !def.allowInInput) continue;
+        if (!matchesShortcut(e, shortcutBindings[def.id], isMac)) continue;
+        e.preventDefault();
+        switch (def.id) {
+          case 'toggleSidebar':
+            setSidebarOpen((v) => !v);
+            break;
+          case 'newThread':
+            setNewThreadOpen((v) => !v);
+            break;
+          case 'searchThreads':
+            if (routeRef.current.kind !== 'threads') {
+              navigate({ kind: 'threads', statusMode: statusModeRef.current });
+            }
+            setSidebarOpen(true);
+            setSearchOpen(true);
+            break;
+          case 'goBuddy': {
+            const target = activeBuddy ?? buddies[0];
+            if (target) selectBuddy(target);
+            break;
+          }
+          case 'goThreads':
+            hasAutoLandedRef.current = true;
+            navigate({
+              kind: 'threads',
+              statusMode: statusModeRef.current,
+              threadId:
+                activeThreadIdRef.current && !threadById.get(activeThreadIdRef.current)?.isBuddyThread
+                  ? activeThreadIdRef.current
+                  : undefined,
+            });
+            break;
+          case 'goStatus':
+            hasAutoLandedRef.current = true;
+            setAccountOpen(false);
+            navigate({ kind: 'status', tab: 'devices' });
+            break;
+          case 'openPreferences':
+            hasAutoLandedRef.current = true;
+            setAccountOpen(false);
+            navigate({ kind: 'settings', section: 'general' });
+            break;
+          case 'openShortcuts':
+            hasAutoLandedRef.current = true;
+            setAccountOpen(false);
+            navigate({ kind: 'settings', section: 'shortcuts' });
+            break;
+          case 'closeTab':
+            if (activeThreadIdRef.current) {
+              handleCloseTab(activeThreadIdRef.current);
+            }
+            break;
+          case 'cycleTheme':
+            setTheme((cur) => (cur === 'system' ? 'light' : cur === 'light' ? 'dark' : 'system'));
+            break;
+        }
+        return;
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [auth?.authenticated, shortcutBindings, isMac, activeBuddy, buddies, selectBuddy, navigate, threadById, handleCloseTab]);
 
   const handleThreadCreated = async (res: { threadId: string; executorId: string; sessionId: string }) => {
     setStatusMode('active');
@@ -505,17 +1416,25 @@ export function App() {
       setRunners(refreshed.runners);
       const created = refreshed.threads.find((t) => t.id === res.threadId);
       if (created) {
-        await openThread(created);
+        await openThread(created, 'threads');
         return;
       }
     }
-    setActiveThreadId(res.threadId);
-    setOpenTabIds((prev) => (prev.includes(res.threadId) ? prev : [...prev, res.threadId]));
-    await loadMessagesForThread(res.threadId);
+    const fallback = synthesizeDeepLinkThread(res.threadId, null, refreshed?.runners ?? runners);
+    if (fallback) {
+      setDeepLinkThread(fallback);
+      await openThread(fallback, 'threads');
+    } else {
+      navigate({ kind: 'threads', statusMode: 'active', threadId: res.threadId });
+    }
   };
 
   if (!bootstrapped) {
-    return <div className="nara-login-shell" />;
+    return (
+      <div className="nara-login-shell">
+        <div className="nara-empty-muted">{t('app.loading')}</div>
+      </div>
+    );
   }
 
   if (!auth?.authenticated) {
@@ -533,171 +1452,363 @@ export function App() {
   }
 
   const initials = (auth.user?.displayName || auth.user?.email || 'N').slice(0, 2).toUpperCase();
-  const nextTheme: ThemeMode = theme === 'system' ? 'dark' : theme === 'dark' ? 'light' : 'system';
+  const activeSyncErrors = getActiveSyncErrorCount(syncDiag);
+  const hasConnectionAlert = controller?.status !== 'online' || activeSyncErrors > 0;
+  const themeOptions: ReadonlyArray<{ mode: ThemeMode; label: string; icon: typeof Laptop }> = [
+    { mode: 'system', label: t('account.theme.system'), icon: Laptop },
+    { mode: 'light', label: t('account.theme.light'), icon: Sun },
+    { mode: 'dark', label: t('account.theme.dark'), icon: Moon },
+  ];
+  const displayShortcuts = {
+    toggleSidebar: formatShortcutForDisplay(shortcutBindings.toggleSidebar, isMac),
+    searchThreads: formatShortcutForDisplay(shortcutBindings.searchThreads, isMac),
+    newThread: formatShortcutForDisplay(shortcutBindings.newThread, isMac),
+    goBuddy: formatShortcutForDisplay(shortcutBindings.goBuddy, isMac),
+    goThreads: formatShortcutForDisplay(shortcutBindings.goThreads, isMac),
+    goStatus: formatShortcutForDisplay(shortcutBindings.goStatus, isMac),
+    openPreferences: formatShortcutForDisplay(shortcutBindings.openPreferences, isMac),
+    openShortcuts: formatShortcutForDisplay(shortcutBindings.openShortcuts, isMac),
+    closeTab: formatShortcutForDisplay(shortcutBindings.closeTab, isMac),
+    cycleTheme: formatShortcutForDisplay(shortcutBindings.cycleTheme, isMac),
+    sendMessage: formatShortcutForDisplay(shortcutBindings.sendMessage, isMac),
+  };
+  const showSidebarLabel = t('nav.showSidebar', { shortcut: displayShortcuts.toggleSidebar });
+  const threadsRailTitle = t('nav.threadsWithShortcut', { shortcut: displayShortcuts.goThreads });
+  const statusMenuTitle = `${t('nav.statusWithShortcut', { shortcut: displayShortcuts.goStatus })} · ${
+    activeSyncErrors > 0
+      ? t('account.statusBadgeError', { count: activeSyncErrors })
+      : t('account.statusBadgeOnline', { count: onlineRunnerCount })
+  }`;
+  const preferencesMenuTitle = t('nav.preferencesWithShortcut', {
+    shortcut: displayShortcuts.openPreferences,
+  });
+  const routeTargetThreadId =
+    route.kind === 'threads' || route.kind === 'buddy' ? route.threadId ?? null : null;
+  const isResolvingDeepLink =
+    Boolean(routeTargetThreadId) &&
+    !activeThread &&
+    deepLinkUnavailableId !== routeTargetThreadId;
 
   return (
     <div className="nara-shell">
-      {/* Left Icon Rail (Amp 52px rail) */}
-      <nav className="nara-rail" aria-label="Primary Navigation">
+      {/* Left Icon Rail (Amp-style: Buddies above Threads; clean single avatar at bottom) */}
+      <nav className="nara-rail" aria-label={t('nav.primary')}>
         <div className="nara-rail-group">
+          {buddies.map((buddy, idx) => {
+            const isSelected = navSection === 'buddy' && activeBuddy?.id === buddy.id;
+            const shortcutSuffix =
+              (activeBuddy ? activeBuddy.id === buddy.id : idx === 0)
+                ? ` (${displayShortcuts.goBuddy})`
+                : '';
+            return (
+              <button
+                key={buddy.id}
+                type="button"
+                className={`nara-rail-buddy-btn ${isSelected ? 'active' : ''}`}
+                onClick={() => selectBuddy(buddy)}
+                title={`${buddy.name}${buddy.executorOnline ? '' : t('buddy.offlineSuffix')}${shortcutSuffix}`}
+                aria-label={t('buddy.ariaLabel', { name: buddy.name })}
+              >
+                <BuddyAvatar buddy={buddy} size={32} />
+                {buddy.needsYou ? (
+                  <span className="nara-rail-buddy-dot needs" />
+                ) : buddy.running ? (
+                  <span className="nara-rail-buddy-dot running" />
+                ) : null}
+              </button>
+            );
+          })}
+
+          {buddies.length > 0 && <div className="nara-rail-divider" aria-hidden="true" />}
+
           <button
             type="button"
             className={`nara-rail-btn ${navSection === 'threads' ? 'active' : ''}`}
-            onClick={() => setNavSection('threads')}
-            title="Threads"
-            aria-label="Threads"
+            onClick={() => {
+              hasAutoLandedRef.current = true;
+              const currentNonBuddyId =
+                activeThreadId && !threadById.get(activeThreadId)?.isBuddyThread
+                  ? activeThreadId
+                  : undefined;
+              navigate({
+                kind: 'threads',
+                statusMode,
+                threadId: currentNonBuddyId,
+              });
+            }}
+            title={threadsRailTitle}
+            aria-label={threadsRailTitle}
           >
             <MessageSquare size={18} />
-          </button>
-
-          <button
-            type="button"
-            className={`nara-rail-btn ${navSection === 'runners' ? 'active' : ''}`}
-            onClick={() => setNavSection('runners')}
-            title={`Runners (${onlineRunnerCount} 在线)`}
-            aria-label="Runners"
-          >
-            <Box size={18} />
-            <span
-              className={`nara-rail-dot ${
-                controller?.status !== 'online'
-                  ? 'offline'
-                  : onlineRunnerCount > 0
-                    ? ''
-                    : 'warn'
-              }`}
-            />
-          </button>
-
-          <button
-            type="button"
-            className={`nara-rail-btn ${navSection === 'logs' ? 'active' : ''}`}
-            onClick={() => setNavSection('logs')}
-            title="连接日志"
-            aria-label="Logs"
-          >
-            <ScrollText size={18} />
           </button>
         </div>
 
         <div className="nara-rail-group">
           <button
+            ref={accountTriggerRef}
             type="button"
-            className="nara-rail-btn"
-            onClick={() => setTheme(nextTheme)}
-            title={`主题：${theme}（点击切换）`}
-            aria-label="Toggle Theme"
-          >
-            {theme === 'dark' ? <Moon size={16} /> : <Sun size={16} />}
-          </button>
-
-          <button
-            type="button"
-            className="nara-avatar-btn"
+            className={`nara-avatar-btn ${accountOpen ? 'active' : ''}`}
             onClick={() => setAccountOpen((v) => !v)}
-            title={auth.user?.displayName || 'Account'}
-            aria-label="Account menu"
+            title={auth.user?.displayName || t('account.menu')}
+            aria-label={t('account.menu')}
+            aria-expanded={accountOpen}
           >
-            {initials}
+            <span>{initials}</span>
+            {hasConnectionAlert && (
+              <span
+                className={`nara-avatar-alert-dot ${
+                  controller?.status !== 'online' ? 'offline' : 'warn'
+                }`}
+              />
+            )}
           </button>
         </div>
       </nav>
 
-      {/* Account Popover */}
+      {/* Amp-style Account, Appearance & System Popover */}
       {accountOpen && (
-        <div className="nara-popover" role="dialog" aria-label="Account">
-          <div>
-            <div style={{ fontWeight: 600, fontSize: 13.5 }}>{auth.user?.displayName || 'User'}</div>
-            <div style={{ fontSize: 12, color: 'var(--nara-fg-muted)' }}>
+        <div ref={accountMenuRef} className="nara-account-menu" role="dialog" aria-label={t('account.menu')}>
+          <div className="nara-account-head">
+            <div className="nara-account-name">{auth.user?.displayName || 'User'}</div>
+            <div className="nara-account-sub">
               {auth.user?.orgName || auth.user?.email || auth.region.toUpperCase()}
             </div>
-          </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12, color: 'var(--nara-fg-secondary)' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <ShieldCheck size={13} style={{ color: controller?.primaryEncrypted ? 'var(--nara-green)' : 'var(--nara-fg-muted)' }} />
-              <span>{controller?.primaryEncrypted ? 'Agent-Net 端到端加密' : `状态：${controller?.status ?? 'offline'}`}</span>
+            <div className="nara-account-e2ee">
+              <ShieldCheck
+                size={12}
+                style={{ color: controller?.primaryEncrypted ? 'var(--nara-green)' : 'var(--nara-fg-muted)' }}
+              />
+              <span>
+                {controller?.primaryEncrypted
+                  ? t('account.e2eeLabel')
+                  : controller?.status === 'online'
+                    ? t('account.relayLabel')
+                    : t('account.connecting')}
+              </span>
             </div>
-            <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--nara-fg-muted)' }}>
-              ID: {auth.deviceId.slice(0, 12)}…
+          </div>
+
+          <div className="nara-account-divider" />
+
+          {/* Appearance: icon-only 3-mode selector (no outer border; extensible for future color palettes) */}
+          <div className="nara-account-section">
+            <div
+              className="nara-account-section-label"
+              title={t('account.appearanceWithShortcut', { shortcut: displayShortcuts.cycleTheme })}
+            >
+              {t('account.appearance')}
+            </div>
+            <div className="nara-theme-segment" role="radiogroup" aria-label={t('account.appearance')}>
+              {themeOptions.map(({ mode, label, icon: Icon }) => {
+                const selected = theme === mode;
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    aria-label={label}
+                    className={`nara-theme-option ${selected ? 'active' : ''}`}
+                    onClick={() => setTheme(mode)}
+                    title={`${label} (${displayShortcuts.cycleTheme})`}
+                  >
+                    <Icon size={15} />
+                  </button>
+                );
+              })}
             </div>
           </div>
-          <button
-            type="button"
-            className="nara-btn-danger"
-            style={{ justifyContent: 'center' }}
-            onClick={async () => {
-              setAccountOpen(false);
-              await api.logout();
-              await bootstrap();
-            }}
-          >
-            <LogOut size={13} />
-            <span>退出登录</span>
-          </button>
+
+          <div className="nara-account-divider" />
+
+          {/* Unified Status + Preferences Entries */}
+          <div className="nara-account-list">
+            <button
+              type="button"
+              className={`nara-account-item ${navSection === 'status' ? 'active' : ''}`}
+              title={statusMenuTitle}
+              onClick={() => {
+                setAccountOpen(false);
+                hasAutoLandedRef.current = true;
+                navigate({ kind: 'status', tab: statusTab });
+              }}
+            >
+              <Activity size={14} />
+              <span className="nara-account-item-label">{t('nav.status')}</span>
+              {activeSyncErrors > 0 ? (
+                <span className="nara-account-item-badge err">{activeSyncErrors}</span>
+              ) : (
+                <span className={`nara-account-item-badge ${onlineRunnerCount > 0 ? 'ok' : ''}`}>
+                  {onlineRunnerCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              className={`nara-account-item ${navSection === 'settings' ? 'active' : ''}`}
+              title={preferencesMenuTitle}
+              onClick={() => {
+                setAccountOpen(false);
+                hasAutoLandedRef.current = true;
+                navigate({ kind: 'settings', section: 'general' });
+              }}
+            >
+              <Sliders size={14} />
+              <span className="nara-account-item-label">{t('account.preferences')}</span>
+            </button>
+          </div>
+
+          <div className="nara-account-divider" />
+
+          <div className="nara-account-list">
+            <button
+              type="button"
+              className="nara-account-item danger"
+              onClick={async () => {
+                setAccountOpen(false);
+                hasAutoLandedRef.current = false;
+                await api.logout();
+                await bootstrap();
+              }}
+            >
+              <LogOut size={14} />
+              <span className="nara-account-item-label">{t('account.signOut')}</span>
+            </button>
+          </div>
         </div>
       )}
 
-      {/* Amp-style Thread Sidebar (Group by Project or Flat Unified Threads) */}
-      {sidebarOpen && (
-        <ThreadSidebar
-          threads={threads}
-          runners={runners}
-          selectedExecutorId={selectedExecutorId}
-          selectedThreadId={navSection === 'threads' ? activeThreadId : null}
-          statusMode={statusMode}
-          filter={filter}
-          filters={filters}
-          searchOpen={searchOpen}
-          searchQuery={searchQuery}
-          loading={loadingThreads}
-          canCreateThread={onlineRunnerCount > 0}
-          hasMoreOlder={limitPerRunner < 200 && threads.length >= 20}
-          onSelectExecutor={handleSelectExecutor}
-          onToggleSidebar={() => setSidebarOpen(false)}
-          onToggleSearch={() => setSearchOpen((v) => !v)}
-          onSearchChange={setSearchQuery}
-          onFilterChange={setFilter}
-          onFiltersChange={handleFiltersChange}
-          onStatusModeChange={setStatusMode}
-          onShowOlder={() => {
-            const nextLimit = 200;
-            setLimitPerRunner(nextLimit);
-            void refreshThreads(statusMode, nextLimit);
-          }}
-          onSelectThread={(t) => void openThread(t)}
-          onNewThread={() => setNewThreadOpen(true)}
-          onRefresh={() => void refreshThreads()}
-        />
-      )}
+      {/* Left Sidebar: Buddy Conversations when in Buddy view, otherwise Amp-style Project Threads */}
+      {sidebarOpen &&
+        (navSection === 'buddy' && activeBuddy ? (
+          <BuddySidebar
+            buddy={activeBuddy}
+            threads={activeBuddyThreads}
+            selectedThreadId={activeThreadId}
+            toggleSidebarShortcut={displayShortcuts.toggleSidebar}
+            onToggleSidebar={() => setSidebarOpen(false)}
+            onSelectThread={(thread) => void openThread(thread, 'buddy', { buddyId: activeBuddy.id })}
+          />
+        ) : (
+          <ThreadSidebar
+            threads={nonBuddyThreads}
+            selectedThreadId={navSection === 'threads' ? activeThreadId : null}
+            statusMode={statusMode}
+            filter={filter}
+            filters={filters}
+            searchOpen={searchOpen}
+            searchQuery={searchQuery}
+            initialLoading={syncDiag.lastThreadsSyncAt === null && syncDiag.inFlightThreads}
+            canCreateThread={onlineRunnerCount > 0}
+            hasMoreOlder={limitPerRunner < 200 && nonBuddyThreads.length >= 20}
+            shortcuts={{
+              toggleSidebar: displayShortcuts.toggleSidebar,
+              searchThreads: displayShortcuts.searchThreads,
+              newThread: displayShortcuts.newThread,
+            }}
+            onToggleSidebar={() => setSidebarOpen(false)}
+            onToggleSearch={() => setSearchOpen((v) => !v)}
+            onSearchChange={setSearchQuery}
+            onFilterChange={setFilter}
+            onFiltersChange={handleFiltersChange}
+            onStatusModeChange={(nextMode) => {
+              setStatusMode(nextMode);
+              navigate({ kind: 'threads', statusMode: nextMode });
+            }}
+            onShowOlder={() => {
+              const nextLimit = 200;
+              setLimitPerRunner(nextLimit);
+              void runThreadsSyncNow('show-older', statusMode, nextLimit);
+            }}
+            onSelectThread={(thread) => void openThread(thread, 'threads')}
+            onNewThread={() => {
+              setNewThreadExecutorId(null);
+              setNewThreadOpen(true);
+            }}
+          />
+        ))}
 
       {/* Main Inset Surface */}
       <div className="nara-main-wrap">
         <main className="nara-main-surface">
+          {tabLeadership === 'standby' && (
+            <div className="nara-standby-bar" role="status">
+              <span className="nara-dot busy" />
+              <span>{t('tab.standbyBanner')}</span>
+              <button
+                type="button"
+                className="nara-btn-secondary"
+                style={{ height: 24, padding: '0 10px', fontSize: 12 }}
+                onClick={() => api.claimTabLeadership()}
+              >
+                {t('tab.useHere')}
+              </button>
+            </div>
+          )}
           {!sidebarOpen && (
             <button
               type="button"
               className="nara-icon-btn"
               style={{ position: 'absolute', top: 6, left: 8, zIndex: 10 }}
               onClick={() => setSidebarOpen(true)}
-              title="展开侧栏 (⌘B)"
-              aria-label="Show Sidebar"
+              title={showSidebarLabel}
+              aria-label={showSidebarLabel}
             >
               <PanelLeftOpen size={16} />
             </button>
           )}
 
-          {navSection === 'runners' || navSection === 'logs' ? (
-            <RunnersView
+          {navSection === 'status' ? (
+            <StatusView
+              tab={statusTab}
+              onTabChange={(nextTab) => navigate({ kind: 'status', tab: nextTab })}
               runners={runners}
-              selectedExecutorId={selectedExecutorId}
               controller={controller}
               credentialStorageMode={credentialStorageMode}
               logs={logs}
-              loading={loadingThreads}
-              onSelectExecutor={handleSelectExecutor}
-              onRefresh={() => void refreshThreads()}
-              showLogsOnly={navSection === 'logs'}
+              diag={syncDiag}
+              onNewThreadOnRunner={(deviceId) => {
+                setNewThreadExecutorId(deviceId);
+                setNewThreadOpen(true);
+              }}
+              onForceSync={() => void runThreadsSyncNow('debug:manual', undefined, undefined, true)}
+              onClearSyncDiag={() => setSyncDiag(INITIAL_SYNC_DIAGNOSTICS)}
             />
+          ) : navSection === 'settings' ? (
+            <SettingsView
+              section={settingsSection}
+              bindings={shortcutBindings}
+              overrides={shortcutOverrides}
+              onSectionChange={(nextSection) => navigate({ kind: 'settings', section: nextSection })}
+              onUpdateShortcut={handleUpdateShortcut}
+              onResetShortcut={handleResetShortcut}
+              onResetAllShortcuts={handleResetAllShortcuts}
+              onRecordingChange={handleRecordingChange}
+            />
+          ) : isResolvingDeepLink ? (
+            <div className="nara-home">
+              <div className="nara-empty-muted">{t('route.loadingTarget')}</div>
+            </div>
+          ) : deepLinkUnavailableId && deepLinkUnavailableId === routeTargetThreadId && !activeThread ? (
+            <div className="nara-home">
+              <div className="nara-route-fallback">
+                <AlertCircle size={18} style={{ color: 'var(--nara-amber)' }} />
+                <div className="nara-route-fallback-title">{t('route.threadUnavailableTitle')}</div>
+                <div className="nara-route-fallback-desc">{t('route.threadUnavailableDesc')}</div>
+                <button
+                  type="button"
+                  className="nara-btn-secondary"
+                  style={{ height: 32, padding: '0 12px', fontSize: 12.5, marginTop: 4 }}
+                  onClick={() => {
+                    setDeepLinkUnavailableId(null);
+                    navigate({ kind: 'threads', statusMode: 'active' });
+                  }}
+                >
+                  {t('route.backToThreads')}
+                </button>
+              </div>
+            </div>
           ) : activeThread ? (
             <ThreadView
               openTabs={openTabs}
@@ -707,15 +1818,22 @@ export function App() {
               pendingInteractions={pendingInteractions}
               inTurn={inTurn}
               loadingMessages={loadingMessages}
-              onSelectTab={(t) => void openThread(t)}
+              shortcuts={{
+                newThread: displayShortcuts.newThread,
+                sendMessage: displayShortcuts.sendMessage,
+                closeTab: displayShortcuts.closeTab,
+              }}
+              onSelectTab={(thread) => void openThread(thread)}
               onCloseTab={handleCloseTab}
-              onNewThread={() => setNewThreadOpen(true)}
-              onRefreshMessages={() => void loadMessagesForThread(activeThread.id)}
+              onNewThread={() => {
+                setNewThreadExecutorId(null);
+                setNewThreadOpen(true);
+              }}
               onSend={async (text, mode) => {
                 await api.sendMessage(activeThread.id, text, mode);
                 liveStreamRevisionRef.current += 1;
                 setInTurn(true);
-                setTimeout(() => void loadMessagesForThread(activeThread.id), 600);
+                setTimeout(() => void loadMessagesForThread(activeThread.id, 'post-send', { silent: true }), 600);
               }}
               onAbort={async () => {
                 await api.abortThread(activeThread.id);
@@ -724,21 +1842,25 @@ export function App() {
                 const next = activeThread.status === 'archived' ? 'active' : 'archived';
                 await api.archiveThread(activeThread.id, next);
                 handleCloseTab(activeThread.id);
-                await refreshThreads();
+                scheduleThreadsSync('archive-toggle', true);
               }}
               onResolveInteraction={async (requestId, decision) => {
                 await api.resolveInteraction(activeThread.executorId, requestId, decision);
                 setPendingInteractions((prev) =>
                   prev.filter((e) => (e.request?.requestId ?? e.requestId) !== requestId),
                 );
-                await refreshThreads();
+                scheduleThreadsSync('interaction-resolved', true);
               }}
             />
           ) : (
             <HomeView
               onlineRunnerCount={onlineRunnerCount}
-              onNewThread={() => setNewThreadOpen(true)}
-              onOpenRunners={() => setNavSection('runners')}
+              newThreadShortcut={displayShortcuts.newThread}
+              onNewThread={() => {
+                setNewThreadExecutorId(null);
+                setNewThreadOpen(true);
+              }}
+              onOpenRunners={() => navigate({ kind: 'status', tab: 'devices' })}
             />
           )}
         </main>
@@ -748,7 +1870,12 @@ export function App() {
       <NewThreadModal
         open={newThreadOpen}
         runners={runners}
-        onClose={() => setNewThreadOpen(false)}
+        preferredExecutorId={newThreadExecutorId}
+        sendShortcut={displayShortcuts.sendMessage}
+        onClose={() => {
+          setNewThreadOpen(false);
+          setNewThreadExecutorId(null);
+        }}
         onCreated={(res) => void handleThreadCreated(res)}
       />
     </div>

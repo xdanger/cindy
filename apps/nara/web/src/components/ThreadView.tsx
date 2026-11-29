@@ -10,7 +10,6 @@ import {
   Folder,
   Loader2,
   Plus,
-  RefreshCw,
   Square,
   X,
 } from 'lucide-react';
@@ -20,132 +19,108 @@ import type {
   RawMessage,
   UnifiedThread,
 } from '../types';
+import {
+  buildActivitySummary,
+  buildTranscriptItems,
+  formatActivityVerb,
+  type ActivityStep,
+  type LiveStreamingTool,
+} from '../transcriptModel';
+import { useI18n } from '../i18n';
 import { MarkdownProse } from './MarkdownProse';
 
 export interface StreamingState {
   text: string;
   thinking: string;
-  tools: Array<{ name: string; detail: string }>;
+  tools: LiveStreamingTool[];
   persistId?: string | null;
 }
 
-interface RenderBlock {
-  kind: 'text' | 'disclosure' | 'error';
-  title?: string;
-  content: string;
-}
+function ActivityStepRow({ step }: { step: ActivityStep }) {
+  const { t, locale } = useI18n();
+  const [expanded, setExpanded] = useState(false);
+  const hasDetail = Boolean(step.inputText || step.outputText);
+  const verbLabel = formatActivityVerb(step, locale);
 
-function parseContent(raw: unknown): unknown {
-  if (raw == null) return '';
-  if (typeof raw === 'string') {
-    const trimmed = raw.trim();
-    if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
-      try {
-        return JSON.parse(trimmed);
-      } catch {
-        return raw;
-      }
-    }
-    return raw;
-  }
-  return raw;
-}
-
-function extractMessageBlocks(role: string, rawContent: unknown): RenderBlock[] {
-  const parsed = parseContent(rawContent);
-  if (typeof parsed === 'string') {
-    if (!parsed.trim()) return [];
-    if (role === 'thinking') return [{ kind: 'disclosure', title: 'Thinking', content: parsed }];
-    if (role === 'error') return [{ kind: 'error', content: parsed }];
-    return [{ kind: 'text', content: parsed }];
-  }
-
-  if (Array.isArray(parsed)) {
-    const blocks: RenderBlock[] = [];
-    for (const item of parsed) {
-      if (typeof item === 'string') {
-        if (item.trim()) blocks.push({ kind: 'text', content: item });
-        continue;
-      }
-      if (!item || typeof item !== 'object') continue;
-      const obj = item as Record<string, unknown>;
-      if (obj.type === 'text' && typeof obj.text === 'string') {
-        if (obj.text.trim()) blocks.push({ kind: 'text', content: obj.text });
-      } else if (obj.type === 'thinking') {
-        const body = String(obj.thinking ?? obj.text ?? '');
-        if (body.trim()) blocks.push({ kind: 'disclosure', title: 'Thinking', content: body });
-      } else if (obj.type === 'tool_use') {
-        const name = String(obj.name ?? obj.toolName ?? 'tool');
-        blocks.push({
-          kind: 'disclosure',
-          title: `Tool · ${name}`,
-          content: JSON.stringify(obj.input ?? obj, null, 2),
-        });
-      } else if (obj.type === 'tool_result') {
-        const rawOut = obj.content ?? obj.output ?? obj.result ?? obj;
-        const body = typeof rawOut === 'string' ? rawOut : JSON.stringify(rawOut, null, 2);
-        blocks.push({
-          kind: 'disclosure',
-          title: obj.isError ? 'Tool result (error)' : 'Tool result',
-          content: body,
-        });
-      } else {
-        blocks.push({ kind: 'disclosure', title: String(obj.type ?? 'Event'), content: JSON.stringify(obj, null, 2) });
-      }
-    }
-    return blocks;
-  }
-
-  if (parsed && typeof parsed === 'object') {
-    const obj = parsed as Record<string, unknown>;
-    if (role === 'tool_use' || obj.toolName || (obj.name && obj.input !== undefined)) {
-      const name = String(obj.toolName ?? obj.name ?? 'tool');
-      return [
-        {
-          kind: 'disclosure',
-          title: `Tool · ${name}`,
-          content: JSON.stringify(obj.input ?? obj, null, 2),
-        },
-      ];
-    }
-    if (role === 'tool_result') {
-      const out = obj.output ?? obj.result ?? obj.content ?? obj;
-      return [
-        {
-          kind: 'disclosure',
-          title: obj.isError ? 'Tool result (error)' : 'Tool result',
-          content: typeof out === 'string' ? out : JSON.stringify(out, null, 2),
-        },
-      ];
-    }
-    if (role === 'thinking') {
-      return [
-        {
-          kind: 'disclosure',
-          title: 'Thinking',
-          content: String(obj.text ?? obj.thinking ?? JSON.stringify(obj, null, 2)),
-        },
-      ];
-    }
-    const textCandidate = obj.text ?? obj.message ?? obj.content;
-    if (typeof textCandidate === 'string') {
-      return [{ kind: role === 'error' ? 'error' : 'text', content: textCandidate }];
-    }
-    return [{ kind: 'disclosure', title: role, content: JSON.stringify(obj, null, 2) }];
-  }
-
-  return [{ kind: 'text', content: String(parsed) }];
-}
-
-function DisclosureLine({ title, content }: { title: string; content: string }) {
-  const [open, setOpen] = useState(false);
   return (
-    <div className="nara-disclosure">
-      <button type="button" className="nara-disclosure-trigger" onClick={() => setOpen((v) => !v)}>
-        <span>{title}</span>
-        {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+    <div className="nara-activity-item">
+      <button
+        type="button"
+        className={`nara-activity-row ${step.running ? 'is-running' : ''} ${step.isError ? 'is-error' : ''}`}
+        onClick={() => {
+          if (hasDetail) setExpanded((v) => !v);
+        }}
+        disabled={!hasDetail}
+        title={step.target ? `${verbLabel} ${step.target}` : verbLabel}
+      >
+        <span className="nara-activity-verb">{verbLabel}</span>
+        {step.target && (
+          <span className={`nara-activity-target ${step.monoTarget ? 'mono' : ''}`}>
+            {step.target}
+          </span>
+        )}
+        {step.isError && <span className="nara-activity-err-badge">{t('thread.activity.error')}</span>}
       </button>
-      {open && <div className="nara-disclosure-body">{content}</div>}
+
+      {expanded && hasDetail && (
+        <div className={`nara-activity-detail ${step.category === 'thinking' ? 'prose' : 'mono'}`}>
+          {step.category === 'thinking' ? (
+            step.outputText
+          ) : (
+            <>
+              {step.inputText && (
+                <div className="nara-activity-detail-section">
+                  <div className="nara-activity-detail-label">{t('thread.activity.input')}</div>
+                  <pre className="nara-activity-detail-pre">{step.inputText}</pre>
+                </div>
+              )}
+              {step.outputText && (
+                <div className="nara-activity-detail-section">
+                  <div className="nara-activity-detail-label">
+                    {step.isError ? t('thread.activity.outputError') : t('thread.activity.output')}
+                  </div>
+                  <pre className="nara-activity-detail-pre">{step.outputText}</pre>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ActivityGroup({
+  steps,
+  running,
+}: {
+  steps: ActivityStep[];
+  running: boolean;
+}) {
+  const { locale } = useI18n();
+  const [userToggled, setUserToggled] = useState<boolean | null>(null);
+  const expanded = userToggled ?? running;
+  const summary = buildActivitySummary(steps, running, locale);
+
+  return (
+    <div className="nara-activity-group">
+      <button
+        type="button"
+        className={`nara-activity-summary ${running ? 'is-running' : ''}`}
+        onClick={() => setUserToggled(!expanded)}
+        aria-expanded={expanded}
+      >
+        <span className="nara-activity-summary-text">{summary}</span>
+        {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+      </button>
+
+      {expanded && (
+        <div className="nara-activity-list">
+          {steps.map((step) => (
+            <ActivityStepRow key={step.id} step={step} />
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -157,6 +132,7 @@ function InteractionCard({
   entry: PendingInteractionEntry;
   onResolve: (requestId: string, decision: unknown) => Promise<void>;
 }) {
+  const { t } = useI18n();
   const req = (entry.request ?? entry) as InteractionRequest;
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
@@ -177,7 +153,7 @@ function InteractionCard({
       <div className="nara-interaction-card">
         <div className="nara-interaction-title">
           <AlertCircle size={15} style={{ color: 'var(--nara-amber)' }} />
-          <span>需要工具授权：{req.displayName || req.toolName || 'Tool'}</span>
+          <span>{t('thread.interaction.permissionTitle', { tool: req.displayName || req.toolName || 'Tool' })}</span>
         </div>
         {req.description && <div style={{ fontSize: 12.5, color: 'var(--nara-fg-secondary)' }}>{req.description}</div>}
         {req.input !== undefined && (
@@ -190,7 +166,7 @@ function InteractionCard({
             disabled={submitting}
             onClick={() => void submit({ kind: 'permission', behavior: 'allow' })}
           >
-            允许
+            {t('thread.interaction.allow')}
           </button>
           <button
             type="button"
@@ -198,7 +174,7 @@ function InteractionCard({
             disabled={submitting}
             onClick={() => void submit({ kind: 'permission', behavior: 'deny', reason: 'Denied from Nara' })}
           >
-            拒绝
+            {t('thread.interaction.deny')}
           </button>
         </div>
       </div>
@@ -210,7 +186,7 @@ function InteractionCard({
       <div className="nara-interaction-card">
         <div className="nara-interaction-title">
           <AlertCircle size={15} style={{ color: 'var(--nara-amber)' }} />
-          <span>计划审批</span>
+          <span>{t('thread.interaction.planTitle')}</span>
         </div>
         {req.plan && (
           <div
@@ -234,7 +210,7 @@ function InteractionCard({
             disabled={submitting}
             onClick={() => void submit({ kind: 'plan_review', behavior: 'allow' })}
           >
-            批准执行
+            {t('thread.interaction.approvePlan')}
           </button>
           <button
             type="button"
@@ -242,7 +218,7 @@ function InteractionCard({
             disabled={submitting}
             onClick={() => void submit({ kind: 'plan_review', behavior: 'deny', reason: 'Rejected from Nara' })}
           >
-            拒绝
+            {t('thread.interaction.deny')}
           </button>
         </div>
       </div>
@@ -254,7 +230,7 @@ function InteractionCard({
       <div className="nara-interaction-card">
         <div className="nara-interaction-title">
           <AlertCircle size={15} style={{ color: 'var(--nara-blue)' }} />
-          <span>Agent 需要你的输入</span>
+          <span>{t('thread.interaction.questionTitle')}</span>
         </div>
         {req.questions.map((q, idx) => {
           const key = q.id || q.question || q.header || `q_${idx}`;
@@ -280,7 +256,7 @@ function InteractionCard({
               <input
                 className="nara-input"
                 style={{ height: 32, fontSize: 13 }}
-                placeholder="输入回答或点击上方选项…"
+                placeholder={t('thread.interaction.answerPlaceholder')}
                 value={val}
                 onChange={(e) => setAnswers((prev) => ({ ...prev, [key]: e.target.value }))}
               />
@@ -294,7 +270,7 @@ function InteractionCard({
             disabled={submitting}
             onClick={() => void submit({ kind: 'ask_user_question', answers })}
           >
-            提交回答
+            {t('thread.interaction.submitAnswer')}
           </button>
         </div>
       </div>
@@ -303,7 +279,7 @@ function InteractionCard({
 
   return (
     <div className="nara-interaction-card">
-      <div className="nara-interaction-title">待处理交互 ({req.kind})</div>
+      <div className="nara-interaction-title">{t('thread.interaction.genericTitle', { kind: req.kind })}</div>
       <pre className="nara-interaction-pre">{JSON.stringify(req, null, 2)}</pre>
     </div>
   );
@@ -317,10 +293,10 @@ export function ThreadView({
   pendingInteractions,
   inTurn,
   loadingMessages,
+  shortcuts,
   onSelectTab,
   onCloseTab,
   onNewThread,
-  onRefreshMessages,
   onSend,
   onAbort,
   onArchiveToggle,
@@ -333,15 +309,20 @@ export function ThreadView({
   pendingInteractions: PendingInteractionEntry[];
   inTurn: boolean;
   loadingMessages: boolean;
+  shortcuts: {
+    newThread: string;
+    sendMessage: string;
+    closeTab: string;
+  };
   onSelectTab: (thread: UnifiedThread) => void;
   onCloseTab: (threadId: string) => void;
   onNewThread: () => void;
-  onRefreshMessages: () => void;
   onSend: (text: string, mode: 'send' | 'steer' | 'enqueue') => Promise<void>;
   onAbort: () => Promise<void>;
   onArchiveToggle: () => Promise<void>;
   onResolveInteraction: (requestId: string, decision: unknown) => Promise<void>;
 }) {
+  const { t } = useI18n();
   const [draft, setDraft] = useState('');
   const [sendMode, setSendMode] = useState<'send' | 'steer' | 'enqueue'>('send');
   const [sending, setSending] = useState(false);
@@ -380,11 +361,14 @@ export function ThreadView({
     }
   };
 
-  const dirBasename = activeThread.workingDir
-    ? activeThread.workingDir.split(/[\\/]/).filter(Boolean).pop() ?? activeThread.workingDir
-    : null;
+  const projectBadgeLabel =
+    (activeThread.projectName && activeThread.projectName.trim()) ||
+    (activeThread.workingDir
+      ? activeThread.workingDir.split(/[\\/]/).filter(Boolean).pop() ?? activeThread.workingDir
+      : null);
 
   const hasStreaming = Boolean(streaming.text || streaming.thinking || streaming.tools.length > 0);
+  const transcriptItems = buildTranscriptItems(messages, hasStreaming ? streaming : null, inTurn);
 
   return (
     <>
@@ -403,7 +387,9 @@ export function ThreadView({
                 style={{ cursor: 'pointer' }}
               >
                 {tab.running ? (
-                  <Loader2 size={12} className="nara-spin" style={{ color: 'var(--nara-green)', flexShrink: 0 }} />
+                  <span className="nara-spin" aria-hidden="true" style={{ color: 'var(--nara-green)', flexShrink: 0 }}>
+                    <Loader2 size={12} />
+                  </span>
                 ) : (
                   <Diamond size={12} style={{ color: 'var(--nara-fg-muted)', flexShrink: 0 }} />
                 )}
@@ -412,7 +398,12 @@ export function ThreadView({
                 <button
                   type="button"
                   className="nara-tab-close"
-                  aria-label={`Close ${tab.title}`}
+                  title={
+                    isCurrent
+                      ? t('thread.closeTabWithShortcut', { title: tab.title, shortcut: shortcuts.closeTab })
+                      : t('thread.closeTab', { title: tab.title })
+                  }
+                  aria-label={t('thread.closeTab', { title: tab.title })}
                   onClick={(e) => {
                     e.stopPropagation();
                     onCloseTab(tab.id);
@@ -428,8 +419,8 @@ export function ThreadView({
             className="nara-icon-btn"
             style={{ width: 26, height: 26 }}
             onClick={onNewThread}
-            title="新建 Thread (⌘K)"
-            aria-label="New Thread"
+            title={t('threads.newThread', { shortcut: shortcuts.newThread })}
+            aria-label={t('newThread.title')}
           >
             <Plus size={14} />
           </button>
@@ -437,17 +428,17 @@ export function ThreadView({
 
         {/* Quiet right-side context metadata */}
         <div className="nara-tabbar-meta">
-          {dirBasename && (
-            <span className="nara-meta-chip" title={activeThread.workingDir ?? undefined}>
+          {projectBadgeLabel && (
+            <span className="nara-meta-chip" title={activeThread.workingDir ?? activeThread.projectDir ?? undefined}>
               <Folder size={12} style={{ flexShrink: 0 }} />
               <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {dirBasename}
+                {projectBadgeLabel}
               </span>
             </span>
           )}
           <span
             className="nara-meta-chip bordered"
-            title={`执行器：${activeThread.executorName}${activeThread.agentKind ? ` · ${activeThread.agentKind}` : ''}`}
+            title={`${t('thread.deviceMeta', { device: activeThread.executorName })}${activeThread.agentKind ? ` · ${activeThread.agentKind}` : ''}`}
           >
             <span className={`nara-dot ${activeThread.executorOnline ? 'online' : ''}`} />
             <span>{activeThread.executorName}</span>
@@ -456,18 +447,10 @@ export function ThreadView({
             type="button"
             className="nara-icon-btn"
             onClick={() => void onArchiveToggle()}
-            title={activeThread.status === 'archived' ? '恢复到活跃列表' : '归档此 Thread'}
+            title={activeThread.status === 'archived' ? t('thread.unarchive') : t('thread.archive')}
+            aria-label={activeThread.status === 'archived' ? t('thread.unarchive') : t('thread.archive')}
           >
             {activeThread.status === 'archived' ? <ArchiveRestore size={14} /> : <Archive size={14} />}
-          </button>
-          <button
-            type="button"
-            className="nara-icon-btn"
-            onClick={onRefreshMessages}
-            disabled={loadingMessages}
-            title="刷新消息"
-          >
-            <RefreshCw size={13} className={loadingMessages ? 'nara-spin' : ''} />
           </button>
         </div>
       </header>
@@ -475,79 +458,45 @@ export function ThreadView({
       {/* Centered Reading Column */}
       <div ref={scrollRef} className="nara-thread-scroll">
         <div className="nara-thread-column">
-          {loadingMessages && messages.length === 0 ? (
+          {loadingMessages && transcriptItems.length === 0 ? (
             <div className="nara-empty-muted" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
-              <Loader2 size={14} className="nara-spin" />
-              <span>加载对话中…</span>
+              <span className="nara-spin" aria-hidden="true">
+                <Loader2 size={14} />
+              </span>
+              <span>{t('thread.loadingMessages')}</span>
             </div>
-          ) : messages.length === 0 && !hasStreaming ? (
-            <div className="nara-empty-muted">发送第一条消息开始对话。</div>
+          ) : transcriptItems.length === 0 && !inTurn ? (
+            <div className="nara-empty-muted">{t('thread.emptyMessages')}</div>
           ) : (
-            messages.map((msg, idx) => {
-              const key = msg.id || msg.clientId || `msg-${idx}`;
-              const blocks = extractMessageBlocks(msg.role, msg.content);
-              if (blocks.length === 0) return null;
-
-              if (msg.role === 'user') {
-                const text = blocks.map((b) => b.content).join('\n\n');
+            transcriptItems.map((item) => {
+              if (item.kind === 'user') {
                 return (
-                  <div key={key} className="nara-msg-user-row">
-                    <div className="nara-msg-user-bubble">{text}</div>
+                  <div key={item.key} className="nara-msg-user-row">
+                    <div className="nara-msg-user-bubble">{item.text}</div>
                   </div>
                 );
               }
-
+              if (item.kind === 'activity') {
+                return <ActivityGroup key={item.key} steps={item.steps} running={item.running} />;
+              }
+              if (item.kind === 'error') {
+                return (
+                  <div key={item.key} className="nara-msg-error">
+                    {item.text}
+                  </div>
+                );
+              }
               return (
-                <div key={key} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                  {blocks.map((block, bIdx) => {
-                    if (block.kind === 'disclosure') {
-                      return (
-                        <DisclosureLine
-                          key={`${key}-d-${bIdx}`}
-                          title={block.title || 'Details'}
-                          content={block.content}
-                        />
-                      );
-                    }
-                    if (block.kind === 'error') {
-                      return (
-                        <div key={`${key}-e-${bIdx}`} className="nara-msg-error">
-                          {block.content}
-                        </div>
-                      );
-                    }
-                    return (
-                      <div key={`${key}-t-${bIdx}`} className="nara-msg-assistant">
-                        <MarkdownProse text={block.content} />
-                      </div>
-                    );
-                  })}
+                <div key={item.key} className="nara-msg-assistant">
+                  <MarkdownProse text={item.text} />
                 </div>
               );
             })
           )}
 
-          {/* Live streaming output rendered in the exact same editorial style */}
-          {hasStreaming && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              {streaming.thinking && <DisclosureLine title="Thinking…" content={streaming.thinking} />}
-              {streaming.tools.map((t, i) => (
-                <DisclosureLine key={`stream-tool-${i}`} title={`Tool · ${t.name}`} content={t.detail} />
-              ))}
-              {streaming.text && (
-                <div className="nara-msg-assistant">
-                  <MarkdownProse text={streaming.text} />
-                </div>
-              )}
-            </div>
-          )}
-
-          {inTurn && !hasStreaming && (
-            <div className="nara-disclosure">
-              <div className="nara-disclosure-trigger">
-                <Loader2 size={12} className="nara-spin" />
-                <span>Running…</span>
-              </div>
+          {inTurn && (
+            <div className="nara-turn-pulse" aria-label={t('thread.runningLabel')}>
+              <span className="nara-turn-pulse-dot" />
             </div>
           )}
         </div>
@@ -581,9 +530,9 @@ export function ThreadView({
             placeholder={
               activeThread.executorOnline
                 ? inTurn
-                  ? '输入插话或排队消息… (⌘Enter 发送)'
-                  : '发送消息… (⌘Enter 发送)'
-                : `执行器 ${activeThread.executorName} 当前离线，暂时只读`
+                  ? t('thread.composerInTurnPlaceholder')
+                  : t('thread.composerPlaceholder')
+                : t('thread.composerOfflinePlaceholder', { device: activeThread.executorName })
             }
             value={draft}
             disabled={!activeThread.executorOnline || sending}
@@ -604,19 +553,20 @@ export function ThreadView({
                     className={`nara-mode-pill ${sendMode !== 'enqueue' ? 'active' : ''}`}
                     onClick={() => setSendMode('steer')}
                   >
-                    插话 Steer
+                    {t('thread.modeSteer')}
                   </button>
                   <button
                     type="button"
                     className={`nara-mode-pill ${sendMode === 'enqueue' ? 'active' : ''}`}
                     onClick={() => setSendMode('enqueue')}
                   >
-                    排队 Queue
+                    {t('thread.modeQueue')}
                   </button>
                 </>
               ) : (
                 <span className="nara-composer-hint">
-                  {[activeThread.agentKind, activeThread.model].filter(Boolean).join(' · ') || '⌘Enter 发送'}
+                  {[activeThread.agentKind, activeThread.model].filter(Boolean).join(' · ') ||
+                    t('thread.sendShortcutHint', { shortcut: shortcuts.sendMessage })}
                 </span>
               )}
             </div>
@@ -627,8 +577,8 @@ export function ThreadView({
                   type="button"
                   className="nara-stop-circle"
                   onClick={() => void onAbort()}
-                  title="停止当前执行"
-                  aria-label="Stop"
+                  title={t('thread.stopTitle')}
+                  aria-label={t('thread.stop')}
                 >
                   <Square size={12} fill="currentColor" />
                 </button>
@@ -638,10 +588,16 @@ export function ThreadView({
                 className="nara-send-circle"
                 onClick={() => void handleSubmit()}
                 disabled={!draft.trim() || !activeThread.executorOnline || sending}
-                title="发送 (⌘Enter)"
-                aria-label="Send"
+                title={t('thread.sendTitle', { shortcut: shortcuts.sendMessage })}
+                aria-label={t('thread.send')}
               >
-                {sending ? <Loader2 size={14} className="nara-spin" /> : <ArrowUp size={15} />}
+                {sending ? (
+                  <span className="nara-spin" aria-hidden="true">
+                    <Loader2 size={14} />
+                  </span>
+                ) : (
+                  <ArrowUp size={15} />
+                )}
               </button>
             </div>
           </div>

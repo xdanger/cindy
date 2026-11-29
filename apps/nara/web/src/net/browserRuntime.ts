@@ -5,7 +5,9 @@
 import type { Topic } from '@cindy/device-link';
 import type { AuthRegion, ProviderConfig, SocialProvider } from '@cindy/auth-client';
 import { BrowserAuth } from './browserAuth';
+import { randomUuid } from './browserCrypto';
 import { BrowserNaraController, type BrowserControllerEvent } from './browserController';
+import { TabConnectionLeader, type TabLeadershipState } from './tabLeader';
 import { BrowserThreadAggregator, makeThreadKey, parseThreadKey } from './threads';
 import type {
   AppStateResponse,
@@ -20,6 +22,7 @@ import type {
 
 export type NaraRuntimeEvent =
   | { type: 'auth'; data: AuthState }
+  | { type: 'tab-leadership'; data: TabLeadershipState }
   | BrowserControllerEvent;
 
 export type SupportedQueuedAgentKind = 'claude-code' | 'codex' | 'pi' | 'acp';
@@ -62,7 +65,7 @@ export function buildQueuedMessagePayload(opts: {
   createdAt?: string;
 }): QueuedMessagePayload {
   const trimmed = opts.text.trim();
-  const clientId = opts.clientId && opts.clientId.trim() ? opts.clientId.trim() : crypto.randomUUID();
+  const clientId = opts.clientId && opts.clientId.trim() ? opts.clientId.trim() : randomUuid();
   const agentKind = normalizeQueuedAgentKind(opts.agentKind);
   const workingDir = typeof opts.workingDir === 'string' ? opts.workingDir : '';
   const model = typeof opts.model === 'string' ? opts.model : '';
@@ -94,15 +97,31 @@ export class BrowserNaraRuntime {
   readonly auth = new BrowserAuth();
   readonly controller = new BrowserNaraController(this.auth);
   readonly aggregator = new BrowserThreadAggregator(this.controller);
+  readonly tabLeader = new TabConnectionLeader();
   private listeners = new Set<(event: NaraRuntimeEvent) => void>();
   private initPromise: Promise<void> | null = null;
 
   constructor() {
+    this.tabLeader.onChange((leadership) => {
+      this.emit({ type: 'tab-leadership', data: leadership });
+      if (!this.auth.getState().authenticated) return;
+      if (leadership === 'leader') {
+        void this.controller.start();
+      } else {
+        void this.controller.stop();
+      }
+    });
+
     this.auth.onChange((state) => {
       this.emit({ type: 'auth', data: state });
       if (state.authenticated) {
-        void this.controller.start();
+        const leadership = this.tabLeader.start();
+        this.emit({ type: 'tab-leadership', data: leadership });
+        if (leadership === 'leader') {
+          void this.controller.start();
+        }
       } else {
+        this.tabLeader.dispose();
         this.aggregator.clear();
         void this.controller.stop();
       }
@@ -113,9 +132,16 @@ export class BrowserNaraRuntime {
         const push = ev.data as { deviceId: string; channel: string; payload: unknown };
         this.aggregator.applyRemotePush(push.deviceId, push.channel, push.payload);
       } else if (ev.type === 'presence' && ev.data && typeof ev.data === 'object') {
-        const snap = ev.data as { deviceId?: string; online?: boolean; remoteControlEnabled?: boolean };
+        const snap = ev.data as {
+          deviceId?: string;
+          online?: boolean;
+          remoteControlEnabled?: boolean;
+          becameConnectable?: boolean;
+        };
         if (snap.deviceId) {
-          this.aggregator.markExecutorOnline(snap.deviceId, Boolean(snap.online && snap.remoteControlEnabled));
+          this.aggregator.markExecutorOnline(snap.deviceId, Boolean(snap.online && snap.remoteControlEnabled), {
+            becameConnectable: Boolean(snap.becameConnectable),
+          });
         }
       }
       this.emit(ev);
@@ -144,7 +170,11 @@ export class BrowserNaraRuntime {
       this.initPromise = (async () => {
         await this.auth.restoreSession();
         if (this.auth.getState().authenticated) {
-          void this.controller.start();
+          const leadership = this.tabLeader.start();
+          this.emit({ type: 'tab-leadership', data: leadership });
+          if (leadership === 'leader') {
+            void this.controller.start();
+          }
         }
       })().catch((err) => {
         this.initPromise = null;
@@ -153,6 +183,15 @@ export class BrowserNaraRuntime {
     }
     await this.initPromise;
     return this.getStateSnapshot();
+  }
+
+  getTabLeadership(): TabLeadershipState {
+    return this.tabLeader.getState();
+  }
+
+  claimTabLeadership(): void {
+    this.tabLeader.start();
+    this.tabLeader.claim();
   }
 
   getStateSnapshot(): AppStateResponse {
@@ -174,7 +213,7 @@ export class BrowserNaraRuntime {
     this.aggregator.clear();
     await this.controller.stop();
     await this.auth.setRegion(region);
-    if (this.auth.getState().authenticated) {
+    if (this.auth.getState().authenticated && this.tabLeader.getState() === 'leader') {
       void this.controller.start();
     }
     return this.getStateSnapshot();
@@ -231,8 +270,9 @@ export class BrowserNaraRuntime {
     status: 'active' | 'archived' = 'active',
     limit = 80,
     executorId?: string | null,
+    force = false,
   ): Promise<ThreadsResponse> {
-    return this.aggregator.syncAll({ status, limitPerRunner: limit, executorId });
+    return this.aggregator.syncAll({ status, limitPerRunner: limit, executorId, force });
   }
 
   async createThread(payload: {
@@ -305,7 +345,13 @@ export class BrowserNaraRuntime {
           .catch(() => undefined);
       }
     }
-    await this.controller.subscribe(parsed.executorId, ['sessions', `session:${parsed.sessionId}` as Topic]);
+    // Force re-subscribe for explicit thread opens so the host replays any active
+    // in-flight `SESSION_SYNC_CHANNEL` streaming snapshot.
+    await this.controller.subscribe(
+      parsed.executorId,
+      ['sessions', `session:${parsed.sessionId}` as Topic],
+      { force: true },
+    );
   }
 
   async sendMessage(threadId: string, text: string, mode: 'send' | 'steer' | 'enqueue' = 'send'): Promise<void> {
@@ -382,4 +428,20 @@ export class BrowserNaraRuntime {
   }
 }
 
+const hotGlobal = globalThis as { __naraBrowserRuntime?: BrowserNaraRuntime };
+if (import.meta.hot && hotGlobal.__naraBrowserRuntime) {
+  // Stop any previous HMR instance before starting a new one so two controllers
+  // never fight over the same browser deviceId and trigger REPLACED reconnect storms.
+  hotGlobal.__naraBrowserRuntime.tabLeader.dispose();
+  void hotGlobal.__naraBrowserRuntime.controller.stop();
+}
+
 export const browserRuntime = new BrowserNaraRuntime();
+
+if (import.meta.hot) {
+  hotGlobal.__naraBrowserRuntime = browserRuntime;
+  import.meta.hot.dispose(() => {
+    browserRuntime.tabLeader.dispose();
+    void browserRuntime.controller.stop();
+  });
+}

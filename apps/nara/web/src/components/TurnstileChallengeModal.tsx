@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { ShieldCheck, X } from 'lucide-react';
 import { CAPTCHA_CHALLENGE_PAGE_PATH } from '@cindy/auth-client';
+import { useI18n } from '../i18n';
 
 const MAX_CAPTCHA_TOKEN_LENGTH = 2048;
 
@@ -94,6 +95,7 @@ export function TurnstileChallengeModal({
   onError,
   onCancel,
 }: TurnstileChallengeModalProps) {
+  const { t } = useI18n();
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const onTokenRef = useRef(onToken);
   const onErrorRef = useRef(onError);
@@ -155,14 +157,12 @@ export function TurnstileChallengeModal({
 
   if (!open) return null;
 
-  const isZh = locale.toLowerCase().startsWith('zh');
-
   return (
     <div
       className="nara-modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="人机验证 / Security Verification"
+      aria-label={t('captcha.title')}
       onClick={(e) => {
         if (e.target === e.currentTarget) onCancel();
       }}
@@ -194,17 +194,17 @@ export function TurnstileChallengeModal({
             }}
           >
             <ShieldCheck size={16} style={{ color: 'var(--nara-fg-secondary)', flexShrink: 0 }} />
-            <span>人机验证 / Security Verification</span>
+            <span>{t('captcha.title')}</span>
           </div>
           <button
             type="button"
             className="nara-btn-secondary"
             style={{ height: 28, padding: '0 10px', fontSize: 12, flexShrink: 0 }}
             onClick={onCancel}
-            aria-label="Cancel"
+            aria-label={t('captcha.cancel')}
           >
             <X size={13} />
-            <span>{isZh ? '取消' : 'Cancel'}</span>
+            <span>{t('captcha.cancel')}</span>
           </button>
         </div>
 
@@ -213,7 +213,7 @@ export function TurnstileChallengeModal({
             ref={iframeRef}
             src={challengeUrl}
             sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
-            title="Turnstile Verification"
+            title={t('captcha.title')}
             style={{
               width: '100%',
               height: 220,
@@ -223,11 +223,7 @@ export function TurnstileChallengeModal({
             }}
           />
         ) : (
-          <div className="nara-msg-error">
-            {isZh
-              ? '认证服务地址无效，无法加载人机验证。'
-              : 'Invalid auth server URL; unable to load verification.'}
-          </div>
+          <div className="nara-msg-error">{t('captcha.invalidUrl')}</div>
         )}
 
         <div
@@ -237,9 +233,7 @@ export function TurnstileChallengeModal({
             color: 'var(--nara-fg-muted)',
           }}
         >
-          {isZh
-            ? '若验证框无法嵌入加载，请确认 auth-server 已为 https://runcindy.com 开启 frame-ancestors 与 postMessage 支持。'
-            : 'If the challenge fails to embed, ensure auth-server has frame-ancestors and postMessage enabled for https://runcindy.com.'}
+          {t('captcha.embedHint')}
         </div>
       </div>
     </div>

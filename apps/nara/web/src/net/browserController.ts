@@ -131,6 +131,7 @@ export class BrowserNaraController {
   private listeners = new Set<(event: BrowserControllerEvent) => void>();
   private startedScope: string | null = null;
   private startInFlight: Promise<void> | null = null;
+  private startGeneration = 0;
   private recentLogs: LogEntry[] = [];
   private connectedAt = new Map<string, number>();
 
@@ -333,7 +334,8 @@ export class BrowserNaraController {
     const scope = `${this.auth.getRegion()}:${userId}`;
     if (this.client && this.startedScope === scope) return;
     if (this.startInFlight && this.startedScope === scope) return this.startInFlight;
-    const work = this.startInternal(this.auth.getRegion(), userId, scope);
+    const generation = ++this.startGeneration;
+    const work = this.startInternal(this.auth.getRegion(), userId, scope, generation);
     this.startInFlight = work;
     try {
       await work;
@@ -342,14 +344,23 @@ export class BrowserNaraController {
     }
   }
 
-  private async startInternal(region: string, userId: string, scope: string): Promise<void> {
-    await this.stop();
+  private async startInternal(
+    region: string,
+    userId: string,
+    scope: string,
+    generation: number,
+  ): Promise<void> {
+    await this.stopInternal(false);
+    if (this.startGeneration !== generation) return;
     this.startedScope = scope;
     this.agentNetRefused = false;
-    this.log('info', `启动浏览器端 E2EE 连接 (region=${region.toUpperCase()}, deviceId=${this.auth.deviceId.slice(0, 8)}…)`);
+    this.log('info', `Starting browser E2EE controller (region=${region.toUpperCase()}, deviceId=${this.auth.deviceId.slice(0, 8)}…)`);
 
     const isCurrent = () =>
-      this.startedScope === scope && this.auth.getRegion() === region && this.auth.getUserId() === userId;
+      this.startGeneration === generation &&
+      this.startedScope === scope &&
+      this.auth.getRegion() === region &&
+      this.auth.getUserId() === userId;
     const assertCurrent = () => {
       if (!isCurrent()) throw new Error('AGENT_NET_OWNER_CHANGED');
     };
@@ -412,6 +423,12 @@ export class BrowserNaraController {
           onPathChanged: (deviceId, path) => {
             if (path) this.connectedAt.set(deviceId, performance.now());
             else this.connectedAt.delete(deviceId);
+          },
+          onRelayReplaced: () => {
+            if (!isCurrent()) return;
+            routed.setDuplicateIdentityCooldown(true);
+            this.agentNetSocket?.setDuplicateIdentityCooldown(true);
+            this.log('warn', 'Agent-Net relay connection replaced (4409); slowing reconnect to prevent multi-tab eviction');
           },
           onIdentityRefused: (reason) => {
             this.agentNetRefused = true;
@@ -493,11 +510,12 @@ export class BrowserNaraController {
       transferCodec: browserTransferCodec,
       path: (peer) => this.agentNetSocket?.pathTo(peer) ?? null,
       rttMs: (peer) => this.agentNetSocket?.peerSnapshot(peer)?.rttMs ?? null,
+      onRelayStall: () => this.agentNetSocket?.relayStalled(),
       connectedAt: (peer) => this.connectedAt.get(peer) ?? null,
       connect: (peer) => this.agentNetSocket?.connectSession(peer) ?? Promise.resolve(false),
       agentNetPeer: (peer) => {
         if (!this.agentNetSocket || !this.agentNetSocket.knowsPeer(peer)) return null;
-        return this.agentNetSocket.supports(peer) ? 'online' : 'offline';
+        return this.agentNetSocket.canConnectSession(peer) ? 'online' : 'offline';
       },
       log: {
         debug: () => undefined,
@@ -521,7 +539,7 @@ export class BrowserNaraController {
     facade.onConnectionIssue((issue) => {
       this.issue = issue;
       if (issue) {
-        this.log('warn', `连接异常：${issue.kind}${issue.detail ? ` (${issue.detail})` : ''}`);
+        this.log('warn', `Connection issue: ${issue.kind}${issue.detail ? ` (${issue.detail})` : ''}`);
         if (issue.kind === 'auth-failed') {
           void this.auth.refreshAccessToken();
         }
@@ -529,12 +547,46 @@ export class BrowserNaraController {
       this.emit({ type: 'issue', data: issue });
     });
 
+    routed.onLegacyConnectionIssue((issue) => {
+      if (!isCurrent()) return;
+      if (issue) {
+        this.log('warn', `Relay fallback issue: ${issue.kind}${issue.detail ? ` (${issue.detail})` : ''}`);
+        if (issue.kind === 'auth-failed') {
+          void this.auth.refreshAccessToken();
+        }
+      }
+    });
+
+    routed.onReplaced(() => {
+      if (!isCurrent()) return;
+      routed.setDuplicateIdentityCooldown(true);
+      this.agentNetSocket?.setDuplicateIdentityCooldown(true);
+      this.log('warn', 'Device-Link connection replaced (4409); slowing reconnect to avoid duplicate-session conflict');
+    });
+
     facade.onPresenceChanged((snap) => {
+      if (snap.deviceId === this.auth.deviceId) return;
+      const prev = this.presenceById.get(snap.deviceId);
+      const prevConnectable = Boolean(prev?.online && prev?.remoteControlEnabled);
+      const nextConnectable = Boolean(snap.online && snap.remoteControlEnabled);
+      const changed =
+        !prev ||
+        prev.online !== snap.online ||
+        prev.remoteControlEnabled !== snap.remoteControlEnabled ||
+        prev.busy !== snap.busy;
       this.presenceById.set(snap.deviceId, snap);
       if (!snap.online) {
         this.linkedDevices.delete(snap.deviceId);
       }
-      this.emit({ type: 'presence', data: snap });
+      if (!changed) return;
+      this.emit({
+        type: 'presence',
+        data: {
+          ...snap,
+          becameConnectable: !prevConnectable && nextConnectable,
+          connectivityChanged: prevConnectable !== nextConnectable,
+        },
+      });
     });
 
     facade.onFrame((env: Envelope) => {
@@ -571,6 +623,11 @@ export class BrowserNaraController {
   }
 
   async stop(): Promise<void> {
+    this.startGeneration += 1;
+    await this.stopInternal(true);
+  }
+
+  private async stopInternal(emitStatus: boolean): Promise<void> {
     this.startedScope = null;
     this.linkedDevices.clear();
     this.openingLinks.clear();
@@ -585,7 +642,9 @@ export class BrowserNaraController {
     this.status = 'stopped';
     this.primaryEncrypted = false;
     this.issue = null;
-    this.emit({ type: 'status', data: this.getStatusSnapshot() });
+    if (emitStatus) {
+      this.emit({ type: 'status', data: this.getStatusSnapshot() });
+    }
   }
 
   async listDevices(): Promise<RunnerDevice[]> {
@@ -742,8 +801,18 @@ export class BrowserNaraController {
     return result.result as T;
   }
 
-  async subscribe(deviceId: string, topics: Topic[]): Promise<void> {
+  async subscribe(deviceId: string, topics: Topic[], opts?: { force?: boolean }): Promise<void> {
     if (topics.length === 0) return;
+    const client = this.requireClient();
+    const existing = this.linkedDevices.get(deviceId);
+    if (
+      !opts?.force &&
+      existing &&
+      !client.needsLinkRecovery(deviceId) &&
+      topics.every((topic) => existing.topics.has(topic))
+    ) {
+      return;
+    }
     await this.invoke(deviceId, DL_SUBSCRIBE_CHANNEL, [
       {
         topics,

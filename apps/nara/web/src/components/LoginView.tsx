@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Building2, ExternalLink, Globe, Loader2, Mail, ShieldCheck, Smartphone } from 'lucide-react';
 import type { ProviderConfig, SocialProvider } from '@cindy/auth-client';
 import { api } from '../api';
+import { useI18n, type MessageKey } from '../i18n';
 import { REGION_PUBLIC_ENDPOINTS } from '../net/browserAuth';
 import type { PendingSsoLogin, SsoDiscovery } from '../types';
 import { TurnstileChallengeModal } from './TurnstileChallengeModal';
@@ -34,10 +35,10 @@ const DEFAULT_PROVIDERS: Record<'cn' | 'global', ProviderConfig> = {
   },
 };
 
-const SOCIAL_META: Record<SocialProvider, { label: string; badge: string }> = {
-  google: { label: '使用 Google 登录', badge: 'G' },
-  apple: { label: '使用 Apple 登录', badge: '' },
-  wechat: { label: '使用微信登录', badge: '微' },
+const SOCIAL_META: Record<SocialProvider, { labelKey: MessageKey; badge: string }> = {
+  google: { labelKey: 'login.social.google', badge: 'G' },
+  apple: { labelKey: 'login.social.apple', badge: '' },
+  wechat: { labelKey: 'login.social.wechat', badge: 'W' },
 };
 
 export function LoginView({
@@ -49,6 +50,7 @@ export function LoginView({
   onRegionChange: (next: 'cn' | 'global') => Promise<void>;
   onAuthenticated: () => void;
 }) {
+  const { t, locale } = useI18n();
   const [providers, setProviders] = useState<ProviderConfig>(() => DEFAULT_PROVIDERS[region]);
   const [tab, setTab] = useState<LoginTab>(() => (region === 'cn' ? 'phone' : 'email'));
   const [identifier, setIdentifier] = useState('');
@@ -97,7 +99,7 @@ export function LoginView({
         if (next.status === 'ok') {
           onAuthenticated();
         } else if (next.status === 'binding_required') {
-          setError(next.error || '该账号尚未绑定 Cindy 账号，请先在 Cindy 桌面端完成绑定后再登录。');
+          setError(next.error || t('login.errBindingRequired'));
         } else if (next.status === 'error' && next.error) {
           setError(next.error);
         }
@@ -110,7 +112,7 @@ export function LoginView({
       active = false;
       clearInterval(timer);
     };
-  }, [pending, onAuthenticated]);
+  }, [pending, onAuthenticated, t]);
 
   const resetTransient = () => {
     setPending(null);
@@ -179,7 +181,7 @@ export function LoginView({
   const handleRequestCode = async () => {
     const kind = tab === 'phone' ? 'phone' : 'email';
     if (!identifier.trim()) {
-      setError(kind === 'email' ? '请输入邮箱地址' : '请输入手机号');
+      setError(kind === 'email' ? t('login.errEnterEmail') : t('login.errEnterPhone'));
       return;
     }
     const action = kind === 'email' ? 'email_request_code' : 'phone_request_code';
@@ -212,7 +214,7 @@ export function LoginView({
   const handleDiscover = async () => {
     const trimmed = org.trim();
     if (!trimmed) {
-      setError('请输入企业标识（例如 xd 或企业域名）');
+      setError(t('login.errEnterOrg'));
       return;
     }
     localStorage.setItem('nara_last_org', trimmed);
@@ -262,7 +264,7 @@ export function LoginView({
       setPending(next);
       if (next.status === 'ok') onAuthenticated();
       else if (next.status === 'binding_required') {
-        setError(next.error || '该账号尚未绑定 Cindy 账号，请先在 Cindy 桌面端完成绑定后再登录。');
+        setError(next.error || t('login.errBindingRequired'));
       } else if (next.error) {
         setError(next.error);
       }
@@ -282,7 +284,7 @@ export function LoginView({
       setPending(next);
       if (next.status === 'ok') onAuthenticated();
       else if (next.status === 'binding_required') {
-        setError(next.error || '该账号尚未绑定 Cindy 账号，请先在 Cindy 桌面端完成绑定后再登录。');
+        setError(next.error || t('login.errBindingRequired'));
       } else if (next.error) {
         setError(next.error);
       }
@@ -294,9 +296,9 @@ export function LoginView({
   };
 
   const visibleTabs: Array<{ id: LoginTab; label: string; icon: typeof Mail }> = [];
-  if (providers.email) visibleTabs.push({ id: 'email', label: '邮箱', icon: Mail });
-  if (providers.phone) visibleTabs.push({ id: 'phone', label: '手机', icon: Smartphone });
-  visibleTabs.push({ id: 'sso', label: '企业 SSO', icon: Building2 });
+  if (providers.email) visibleTabs.push({ id: 'email', label: t('login.tab.email'), icon: Mail });
+  if (providers.phone) visibleTabs.push({ id: 'phone', label: t('login.tab.phone'), icon: Smartphone });
+  visibleTabs.push({ id: 'sso', label: t('login.tab.sso'), icon: Building2 });
 
   const socialOrder: SocialProvider[] =
     region === 'global'
@@ -310,8 +312,8 @@ export function LoginView({
       <div className="nara-login-card">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
           <div>
-            <div className="nara-page-kicker">RunCindy · E2EE Web</div>
-            <h1>登录 Cindy 账号</h1>
+            <div className="nara-page-kicker">{t('login.kicker')}</div>
+            <h1>{t('login.title')}</h1>
           </div>
           <div style={{ display: 'inline-flex', gap: 4, background: 'var(--nara-subtle)', padding: 3, borderRadius: 8 }}>
             <button
@@ -321,7 +323,7 @@ export function LoginView({
               onClick={() => void handleSwitchRegion('cn')}
               disabled={busy}
             >
-              CN
+              {t('login.regionCn')}
             </button>
             <button
               type="button"
@@ -331,16 +333,15 @@ export function LoginView({
               disabled={busy}
             >
               <Globe size={11} />
-              <span>Global</span>
+              <span>{t('login.regionGlobal')}</span>
             </button>
           </div>
         </div>
 
         <p className="nara-page-sub" style={{ marginTop: -6 }}>
-          密钥仅保留在当前浏览器内，通过 WASM 端到端加密直连你账号下运行中的 Cindy 设备。
+          {t('login.subtitle')}
         </p>
 
-        {/* Social quick sign-in buttons (Google / Apple on Global; WeChat / Apple on CN) */}
         {socialOrder.length > 0 && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <div style={{ display: 'flex', gap: 8 }}>
@@ -370,7 +371,7 @@ export function LoginView({
                     >
                       {meta.badge}
                     </span>
-                    <span>{meta.label}</span>
+                    <span>{t(meta.labelKey)}</span>
                   </button>
                 );
               })}
@@ -385,13 +386,12 @@ export function LoginView({
               }}
             >
               <span style={{ flex: 1, height: 1, background: 'var(--nara-border)' }} />
-              <span>或使用其他方式</span>
+              <span>{t('login.orDivider')}</span>
               <span style={{ flex: 1, height: 1, background: 'var(--nara-border)' }} />
             </div>
           </div>
         )}
 
-        {/* Login method tabs */}
         <div style={{ display: 'flex', gap: 6 }}>
           {visibleTabs.map(({ id, label, icon: Icon }) => (
             <button
@@ -411,18 +411,17 @@ export function LoginView({
           ))}
         </div>
 
-        {/* Email / Phone verification code login */}
         {(tab === 'email' || tab === 'phone') && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <label style={{ fontSize: 12, color: 'var(--nara-fg-muted)' }} htmlFor="nara-identifier">
-              {tab === 'email' ? '邮箱地址' : '手机号（含区号或大陆 11 位）'}
+              {tab === 'email' ? t('login.emailLabel') : t('login.phoneLabel')}
             </label>
             <div style={{ display: 'flex', gap: 8 }}>
               <input
                 id="nara-identifier"
                 className="nara-input"
                 type={tab === 'email' ? 'email' : 'tel'}
-                placeholder={tab === 'email' ? 'you@example.com' : '+8613800138000'}
+                placeholder={tab === 'email' ? t('login.emailPlaceholder') : t('login.phonePlaceholder')}
                 value={identifier}
                 onChange={(e) => setIdentifier(e.target.value)}
                 onKeyDown={(e) => {
@@ -437,7 +436,15 @@ export function LoginView({
                 onClick={() => void handleRequestCode()}
                 disabled={busy}
               >
-                {busy && !codeSent ? <Loader2 size={14} className="nara-spin" /> : codeSent ? '重发' : '发验证码'}
+                {busy && !codeSent ? (
+                  <span className="nara-spin" aria-hidden="true">
+                    <Loader2 size={14} />
+                  </span>
+                ) : codeSent ? (
+                  t('login.resendCode')
+                ) : (
+                  t('login.sendCode')
+                )}
               </button>
             </div>
 
@@ -445,7 +452,7 @@ export function LoginView({
               <div style={{ display: 'flex', gap: 8, marginTop: 2 }}>
                 <input
                   className="nara-input"
-                  placeholder="输入 6 位验证码"
+                  placeholder={t('login.codePlaceholder')}
                   value={loginCode}
                   onChange={(e) => setLoginCode(e.target.value)}
                   onKeyDown={(e) => {
@@ -460,25 +467,30 @@ export function LoginView({
                   onClick={() => void handleVerifyLoginCode()}
                   disabled={busy || !loginCode.trim()}
                 >
-                  {busy ? <Loader2 size={14} className="nara-spin" /> : '登录'}
+                  {busy ? (
+                    <span className="nara-spin" aria-hidden="true">
+                      <Loader2 size={14} />
+                    </span>
+                  ) : (
+                    t('login.signIn')
+                  )}
                 </button>
               </div>
             )}
           </div>
         )}
 
-        {/* Enterprise SSO login */}
         {tab === 'sso' && (
           <>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <label style={{ fontSize: 12, color: 'var(--nara-fg-muted)' }} htmlFor="nara-org">
-                企业标识（组织名 / slug / 企业域名）
+                {t('login.ssoOrgLabel')}
               </label>
               <div style={{ display: 'flex', gap: 8 }}>
                 <input
                   id="nara-org"
                   className="nara-input"
-                  placeholder="例如 xd 或 company.com"
+                  placeholder={t('login.ssoOrgPlaceholder')}
                   value={org}
                   onChange={(e) => setOrg(e.target.value)}
                   onKeyDown={(e) => {
@@ -493,7 +505,13 @@ export function LoginView({
                   onClick={() => void handleDiscover()}
                   disabled={busy}
                 >
-                  {busy ? <Loader2 size={14} className="nara-spin" /> : '继续'}
+                  {busy ? (
+                    <span className="nara-spin" aria-hidden="true">
+                      <Loader2 size={14} />
+                    </span>
+                  ) : (
+                    t('login.continue')
+                  )}
                 </button>
               </div>
             </div>
@@ -501,7 +519,7 @@ export function LoginView({
             {discovery && discovery.connections.length > 1 && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                 <div style={{ fontSize: 12, color: 'var(--nara-fg-muted)' }}>
-                  选择 {discovery.orgName} 的登录方式：
+                  {t('login.ssoChooseMethod', { org: discovery.orgName })}
                 </div>
                 {discovery.connections.map((conn) => (
                   <button
@@ -521,7 +539,6 @@ export function LoginView({
           </>
         )}
 
-        {/* Shared polling card for Social & Enterprise SSO hosted callback */}
         {pending?.status === 'polling' && pending.authorizeUrl && (
           <div
             style={{
@@ -536,8 +553,10 @@ export function LoginView({
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 500 }}>
-              <Loader2 size={14} className="nara-spin" />
-              <span>等待完成 {pending.orgName} 授权…</span>
+              <span className="nara-spin" aria-hidden="true">
+                <Loader2 size={14} />
+              </span>
+              <span>{t('login.ssoWaiting', { org: pending.orgName ?? '' })}</span>
             </div>
             <a
               href={pending.authorizeUrl}
@@ -547,15 +566,14 @@ export function LoginView({
               style={{ textDecoration: 'none', justifyContent: 'center' }}
             >
               <ExternalLink size={13} />
-              <span>打开 {pending.orgName} 授权页</span>
+              <span>{t('login.ssoOpenPage', { org: pending.orgName ?? '' })}</span>
             </a>
           </div>
         )}
 
-        {/* Shared post-auth challenges (select_account / secondary verification) */}
         {pending?.status === 'select_account' && pending.accounts && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <div style={{ fontSize: 12.5, fontWeight: 500 }}>请选择要登录的账号：</div>
+            <div style={{ fontSize: 12.5, fontWeight: 500 }}>{t('login.selectAccount')}</div>
             {pending.accounts.map((acc) => (
               <button
                 key={acc.id}
@@ -577,12 +595,15 @@ export function LoginView({
         {pending?.status === 'sso_verification_required' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <div style={{ fontSize: 12.5 }}>
-              需要二次验证（{pending.verificationChannel}：{pending.verificationTarget}）
+              {t('login.secondaryVerify', {
+                channel: pending.verificationChannel ?? '',
+                target: pending.verificationTarget ?? '',
+              })}
             </div>
             <div style={{ display: 'flex', gap: 8 }}>
               <input
                 className="nara-input"
-                placeholder="输入验证码"
+                placeholder={t('login.verifyCodePlaceholder')}
                 value={verifyCode}
                 onChange={(e) => setVerifyCode(e.target.value)}
               />
@@ -592,7 +613,7 @@ export function LoginView({
                 style={{ height: 36, flexShrink: 0 }}
                 onClick={() => void api.requestSsoCode(pending.loginId)}
               >
-                发码
+                {t('login.sendCode')}
               </button>
               <button
                 type="button"
@@ -601,7 +622,7 @@ export function LoginView({
                 onClick={() => void handleVerifySsoCode()}
                 disabled={busy}
               >
-                确认
+                {t('login.confirm')}
               </button>
             </div>
           </div>
@@ -613,7 +634,7 @@ export function LoginView({
           </div>
         ) : pending?.status === 'binding_required' ? (
           <div className="nara-msg-error" role="alert">
-            {pending.error || '该账号尚未绑定 Cindy 账号，请先在 Cindy 桌面端完成绑定后再登录。'}
+            {pending.error || t('login.errBindingRequired')}
           </div>
         ) : null}
 
@@ -629,7 +650,7 @@ export function LoginView({
           }}
         >
           <ShieldCheck size={13} />
-          <span>零知识端到端加密：服务端不保存密钥，也不解密任何会话内容</span>
+          <span>{t('login.e2eeFooter')}</span>
         </div>
       </div>
 
@@ -637,7 +658,7 @@ export function LoginView({
         open={captchaAction !== null}
         authBaseUrl={authBaseUrl}
         action={captchaAction ?? 'email_request_code'}
-        locale={region === 'cn' ? 'zh-CN' : 'en-US'}
+        locale={locale}
         onToken={(token) => {
           const kind = captchaAction === 'phone_request_code' ? 'phone' : 'email';
           setCaptchaAction(null);
@@ -645,7 +666,7 @@ export function LoginView({
         }}
         onError={(code) => {
           setCaptchaAction(null);
-          setError(`人机验证未完成（${code}），可改用上方 Google / Apple / 微信快捷登录`);
+          setError(t('login.errCaptcha', { code }));
         }}
         onCancel={() => setCaptchaAction(null)}
       />
