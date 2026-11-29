@@ -543,13 +543,27 @@ function flattenMessage(msg: RawMessage, idx: number): FlatEvent[] {
       return parsed.trim() ? [{ kind: 'user', key, text: parsed }] : [];
     }
     if (Array.isArray(parsed)) {
-      const parts = parsed
-        .map((item) => {
-          if (typeof item === 'string') return item;
-          const obj = asRecord(item);
-          return readString(obj?.text) ?? readString(obj?.content) ?? '';
-        })
-        .filter((s) => s.trim().length > 0);
+      const recognized: string[] = [];
+      const unrecognized: string[] = [];
+      for (const item of parsed) {
+        if (typeof item === 'string') {
+          if (item.trim()) recognized.push(item);
+          continue;
+        }
+        const obj = asRecord(item);
+        const text = readString(obj?.text) ?? readString(obj?.content);
+        if (text) {
+          recognized.push(text);
+        } else {
+          const fallback = formatJsonOrText(item);
+          if (fallback) unrecognized.push(fallback);
+        }
+      }
+      if (recognized.length === 0 && parsed.length > 0) {
+        const fallback = formatJsonOrText(parsed);
+        return fallback ? [{ kind: 'user', key, text: fallback }] : [];
+      }
+      const parts = [...recognized, ...unrecognized];
       return parts.length > 0 ? [{ kind: 'user', key, text: parts.join('\n\n') }] : [];
     }
     const obj = asRecord(parsed);

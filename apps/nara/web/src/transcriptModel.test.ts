@@ -137,9 +137,14 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
     }
   });
 
-  it('preserves unrecognized JSON array replies as fenced JSON instead of dropping them', () => {
+  it('preserves unrecognized JSON array replies for both user and assistant messages', () => {
     const items = buildTranscriptItems(
       [
+        {
+          id: 'user-arr-json',
+          role: 'user',
+          content: '[{"query":"status"}]',
+        },
         {
           id: 'arr-json',
           role: 'assistant',
@@ -149,11 +154,15 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
       null,
       false,
     );
-    expect(items).toHaveLength(1);
-    expect(items[0]?.kind).toBe('assistant');
-    if (items[0]?.kind === 'assistant') {
-      expect(items[0].text).toContain('"result": 42');
-      expect(items[0].text).toContain('"result": 43');
+    expect(items).toHaveLength(2);
+    expect(items[0]?.kind).toBe('user');
+    if (items[0]?.kind === 'user') {
+      expect(items[0].text).toContain('"query": "status"');
+    }
+    expect(items[1]?.kind).toBe('assistant');
+    if (items[1]?.kind === 'assistant') {
+      expect(items[1].text).toContain('"result": 42');
+      expect(items[1].text).toContain('"result": 43');
     }
   });
 });

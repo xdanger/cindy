@@ -478,6 +478,9 @@ export function App() {
 
   const loadMessagesForThread = useCallback(
     async (threadId: string, reason = 'open', opts?: { silent?: boolean }) => {
+      // Ignore stale background reads (e.g. post-send timers from a previous thread)
+      // before incrementing the global load sequence so we never invalidate the active load.
+      if (activeThreadIdRef.current !== threadId) return;
       const silent = opts?.silent ?? false;
       const startRev = liveStreamRevisionRef.current;
       const loadSeq = ++messageLoadSeqRef.current;
