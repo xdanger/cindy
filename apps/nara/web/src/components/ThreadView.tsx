@@ -26,6 +26,7 @@ export interface StreamingState {
   text: string;
   thinking: string;
   tools: Array<{ name: string; detail: string }>;
+  persistId?: string | null;
 }
 
 interface RenderBlock {

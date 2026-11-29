@@ -68,6 +68,7 @@ import { BrowserNaraRuntime, buildQueuedMessagePayload } from './browserRuntime'
 import { BrowserThreadAggregator, makeThreadKey, type ThreadControllerPort } from './threads';
 import { reconcileAgentSelection } from '../components/NewThreadModal';
 import { reconcileLoginTab } from '../components/LoginView';
+import { EMPTY_STREAMING, reconcileStreamingWithMessages } from '../streamingReconcile';
 
 describe('BrowserNaraRuntime & review regressions', () => {
   const origLocalStorage = globalThis.localStorage;
@@ -239,5 +240,40 @@ describe('BrowserNaraRuntime & review regressions', () => {
     };
     expect(reconcileLoginTab('email', phoneOnly)).toBe('phone');
     expect(reconcileLoginTab('phone', phoneOnly)).toBe('phone');
+  });
+
+  it('reconciles live streaming snapshot against persisted history on resync', () => {
+    const inFlight = {
+      text: 'Partial answer',
+      thinking: '',
+      tools: [],
+      persistId: 'persist-1',
+    };
+
+    // Preserves live output while still in-turn and not yet persisted
+    expect(
+      reconcileStreamingWithMessages(inFlight, [{ id: 'm0', role: 'user', content: 'hi' }], true),
+    ).toEqual(inFlight);
+
+    // Removes live text once its persisted counterpart arrives in refreshed history
+    expect(
+      reconcileStreamingWithMessages(
+        inFlight,
+        [
+          { id: 'm0', role: 'user', content: 'hi' },
+          { id: 'm1', clientId: 'persist-1', role: 'assistant', content: 'Partial answer finished' },
+        ],
+        true,
+      ),
+    ).toEqual(EMPTY_STREAMING);
+
+    // Clears stale streaming output when the host reports the turn is no longer active
+    expect(
+      reconcileStreamingWithMessages(
+        { text: 'Sealed reply', thinking: '', tools: [], persistId: null },
+        [{ id: 'm1', role: 'assistant', content: 'Sealed reply' }],
+        false,
+      ),
+    ).toEqual(EMPTY_STREAMING);
   });
 });
