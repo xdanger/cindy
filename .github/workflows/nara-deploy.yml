@@ -1,0 +1,72 @@
+name: nara-deploy
+
+on:
+  push:
+    branches:
+      - nara
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nara-deploy-production
+  cancel-in-progress: false
+
+env:
+  XDT_SKIP_AGENT_BIN_INSTALL: '1'
+  ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+
+jobs:
+  deploy:
+    name: Deploy RunCindy (runcindy.com)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: production
+      url: https://runcindy.com
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          run_install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Install Nara workspace dependencies
+        run: pnpm install --filter @cindy/nara... --frozen-lockfile
+
+      - name: Typecheck & test before deploy
+        run: |
+          pnpm --filter @cindy/nara typecheck
+          pnpm --filter @cindy/nara test
+
+      - name: Build web bundle & core.wasm asset
+        run: pnpm --filter @cindy/nara build
+
+      - name: Deploy to Cloudflare Workers (runcindy.com)
+        working-directory: apps/nara
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx --yes wrangler@4 deploy
+
+      - name: Verify live health endpoint
+        run: |
+          for i in 1 2 3 4 5; do
+            if curl -fsS https://runcindy.com/proxy/health | grep -q '"ok":true'; then
+              echo "runcindy.com is live and healthy"
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "Health check failed" >&2
+          exit 1

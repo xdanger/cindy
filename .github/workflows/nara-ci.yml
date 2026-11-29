@@ -1,0 +1,55 @@
+name: nara-ci
+
+on:
+  pull_request:
+    branches:
+      - nara
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nara-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  XDT_SKIP_AGENT_BIN_INSTALL: '1'
+  ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+
+jobs:
+  nara-ci:
+    name: nara-ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          run_install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Install Nara workspace dependencies
+        run: pnpm install --filter @cindy/nara... --frozen-lockfile
+
+      - name: Typecheck web & worker
+        run: pnpm --filter @cindy/nara typecheck
+
+      - name: Run Nara unit tests
+        run: pnpm --filter @cindy/nara test
+
+      - name: Build web bundle & core.wasm asset
+        run: pnpm --filter @cindy/nara build
+
+      - name: Dry-run Cloudflare Worker bundle
+        working-directory: apps/nara
+        run: npx --yes wrangler@4 deploy --dry-run
