@@ -139,6 +139,7 @@ export function LoginView({
     if (busy) return;
     setBusy(true);
     setError(null);
+    setPending(null);
     setDiscovery(null);
     try {
       const started = await api.startSocial(provider);
@@ -159,6 +160,7 @@ export function LoginView({
   ) => {
     setBusy(true);
     setError(null);
+    setPending(null);
     try {
       await api.requestCode(kind, identifier.trim(), captchaToken);
       setCodeSent(true);
@@ -216,6 +218,7 @@ export function LoginView({
     localStorage.setItem('nara_last_org', trimmed);
     setBusy(true);
     setError(null);
+    setPending(null);
     try {
       const res = await api.discoverSso(trimmed);
       setDiscovery(res);
@@ -236,6 +239,7 @@ export function LoginView({
   const handleStartConnection = async (connectionId: string) => {
     setBusy(true);
     setError(null);
+    setPending(null);
     try {
       const started = await api.startSso(org.trim(), connectionId);
       setPending(started);
@@ -603,13 +607,15 @@ export function LoginView({
           </div>
         )}
 
-        {pending?.status === 'binding_required' && (
+        {error ? (
+          <div className="nara-msg-error" role="alert">
+            {error}
+          </div>
+        ) : pending?.status === 'binding_required' ? (
           <div className="nara-msg-error" role="alert">
             {pending.error || '该账号尚未绑定 Cindy 账号，请先在 Cindy 桌面端完成绑定后再登录。'}
           </div>
-        )}
-
-        {error && pending?.status !== 'binding_required' && <div className="nara-msg-error">{error}</div>}
+        ) : null}
 
         <div
           style={{

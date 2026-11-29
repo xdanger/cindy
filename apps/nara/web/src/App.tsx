@@ -337,6 +337,10 @@ export function App() {
               persistId: persistId ?? prev.persistId ?? null,
             }));
             setInTurn(ev.data.isFinal !== true);
+          } else if (payload.resyncRequired === true) {
+            // History-only resync (no active text snapshot on host): clear stale streaming
+            // immediately before fetching history so any newer deltas arriving mid-read survive.
+            setStreaming(EMPTY_STREAMING);
           }
           if (payload.resyncRequired === true) {
             void loadMessagesForThread(threadKey);
