@@ -209,6 +209,7 @@ export function App() {
   const [inTurn, setInTurn] = useState(false);
   const [streaming, setStreaming] = useState<StreamingState>(EMPTY_STREAMING);
   const [loadingMessages, setLoadingMessages] = useState(false);
+  const [loadingStatusSwitch, setLoadingStatusSwitch] = useState(false);
 
   const [newThreadOpen, setNewThreadOpen] = useState(false);
   const [newThreadExecutorId, setNewThreadExecutorId] = useState<string | null>(null);
@@ -272,9 +273,14 @@ export function App() {
   const diagSeqRef = useRef<number>(1);
   const threadsSyncSeqRef = useRef<number>(0);
   const messageLoadSeqRef = useRef<number>(0);
+  const threadOpenEpochRef = useRef<number>(0);
+  const threadFreshRevisionRef = useRef<number>(0);
+  const liveSyncedStatusesRef = useRef<Set<'active' | 'archived'>>(new Set());
   const syncSchedulerRef = useRef<CoalescedSyncScheduler | null>(null);
   const hasAutoLandedRef = useRef<boolean>(false);
   const needsThreadResubscribeRef = useRef<boolean>(false);
+  const pendingSubscribeThreadIdRef = useRef<string | null>(null);
+  const subscribedThreadIdRef = useRef<string | null>(null);
   const controllerStatusRef = useRef<string | null>(null);
   controllerStatusRef.current = controller?.status ?? null;
   const openBuddyRef = useRef<
@@ -325,6 +331,34 @@ export function App() {
     setLogs((prev) => [...prev.slice(-149), entry]);
   }, []);
 
+  const subscribeActiveThread = useCallback((threadId: string, prevSubId?: string | null) => {
+    const previous = prevSubId ?? subscribedThreadIdRef.current;
+    const prevToUnsub = previous && previous !== threadId ? previous : undefined;
+    if (prevToUnsub && subscribedThreadIdRef.current === prevToUnsub) {
+      subscribedThreadIdRef.current = null;
+    }
+    return api
+      .subscribeThread(threadId, prevToUnsub)
+      .then(() => {
+        if (activeThreadIdRef.current !== threadId) {
+          // User switched away while subscribe was in-flight: release the stale subscription.
+          if (subscribedThreadIdRef.current !== threadId) {
+            void api.unsubscribeThread(threadId).catch(() => undefined);
+          }
+          return;
+        }
+        subscribedThreadIdRef.current = threadId;
+        if (pendingSubscribeThreadIdRef.current === threadId) {
+          pendingSubscribeThreadIdRef.current = null;
+        }
+      })
+      .catch(() => {
+        if (activeThreadIdRef.current === threadId) {
+          pendingSubscribeThreadIdRef.current = threadId;
+        }
+      });
+  }, []);
+
   const runThreadsSyncNow = useCallback(
     async (reason: string, mode?: 'active' | 'archived', limit?: number, force = false) => {
       const targetMode = mode ?? statusModeRef.current;
@@ -364,10 +398,32 @@ export function App() {
           );
           return;
         }
+        if (res.authoritative !== false) {
+          liveSyncedStatusesRef.current.add(targetMode);
+        }
+        setLoadingStatusSwitch(false);
         setThreads(res.threads);
         setRunners(res.runners);
         const nextBuddies = res.buddies ?? [];
         setBuddies(nextBuddies);
+        const pendingSubId = pendingSubscribeThreadIdRef.current;
+        if (
+          pendingSubId &&
+          pendingSubId === activeThreadIdRef.current &&
+          controllerStatusRef.current === 'online' &&
+          tabLeadershipRef.current === 'leader'
+        ) {
+          const parsedPending = parseThreadKey(pendingSubId);
+          const runnerNowOnline = parsedPending
+            ? res.runners.some(
+                (r) => r.deviceId === parsedPending.executorId && r.online && r.remoteControlEnabled,
+              )
+            : false;
+          if (runnerNowOnline) {
+            void subscribeActiveThread(pendingSubId);
+            void loadMessagesForThread(pendingSubId, 'sync:subscribe', { silent: true });
+          }
+        }
         if (!hasAutoLandedRef.current && routeRef.current.kind === 'root') {
           hasAutoLandedRef.current = true;
           if (nextBuddies.length > 0) {
@@ -413,6 +469,9 @@ export function App() {
           }),
         );
       } catch (err) {
+        if (seq === threadsSyncSeqRef.current) {
+          setLoadingStatusSwitch(false);
+        }
         const finishedAt = Date.now();
         const message = err instanceof Error ? err.message : String(err);
         appendLog({ at: finishedAt, level: 'error', message: `同步 Thread 失败 (${reason}): ${message}` });
@@ -430,7 +489,7 @@ export function App() {
         );
       }
     },
-    [appendLog, navigate],
+    [appendLog, navigate, subscribeActiveThread],
   );
 
   useEffect(() => {
@@ -519,6 +578,7 @@ export function App() {
         }
         const nextMessages = unwrapMessages(data.messages);
         const nextInTurn = Boolean(data.inTurn);
+        threadFreshRevisionRef.current += 1;
         setMessages(nextMessages);
         setPendingInteractions(Array.isArray(data.pendingInteractions) ? data.pendingInteractions : []);
         if (liveStreamRevisionRef.current === startRev) {
@@ -579,20 +639,91 @@ export function App() {
     ) => {
       const prevId = activeThreadIdRef.current;
       const sameThread = prevId === thread.id;
+      const isOfflineOrStandby =
+        controllerStatusRef.current !== 'online' || tabLeadershipRef.current !== 'leader';
+      if (!sameThread && prevId) {
+        void api.flushCache();
+      }
       activeThreadIdRef.current = thread.id;
       if (!sameThread) {
         liveStreamRevisionRef.current += 1;
+        threadOpenEpochRef.current += 1;
+        pendingSubscribeThreadIdRef.current = null;
       }
       const openRev = liveStreamRevisionRef.current;
-      const openSeq = ++messageLoadSeqRef.current;
+      const openEpoch = threadOpenEpochRef.current;
+      const startFreshRev = threadFreshRevisionRef.current;
+      const openSeq =
+        sameThread && isOfflineOrStandby && !opts?.prefetchedData
+          ? messageLoadSeqRef.current
+          : ++messageLoadSeqRef.current;
       setDeepLinkUnavailableId(null);
       setActiveThreadId(thread.id);
       setOpenTabIds((prev) => (prev.includes(thread.id) ? prev : [...prev, thread.id]));
+
+      let hasImmediateCache = false;
       if (!sameThread) {
-        setMessages([]);
-        setPendingInteractions([]);
-        setStreaming(EMPTY_STREAMING);
-        setInTurn(thread.running);
+        if (!opts?.prefetchedData) {
+          const memCached = api.peekCachedThreadMessages(thread.id);
+          if (memCached) {
+            hasImmediateCache = true;
+            const cachedMsgs = unwrapMessages(memCached.messages);
+            setMessages(cachedMsgs);
+            setPendingInteractions(
+              Array.isArray(memCached.pendingInteractions) ? memCached.pendingInteractions : [],
+            );
+            setStreaming(EMPTY_STREAMING);
+            setInTurn(Boolean(memCached.inTurn));
+            setLoadingMessages(false);
+          } else {
+            setMessages([]);
+            setPendingInteractions([]);
+            setStreaming(EMPTY_STREAMING);
+            setInTurn(thread.running);
+            if (isOfflineOrStandby) {
+              setLoadingMessages(true);
+            }
+            // Hydrate asynchronously from IndexedDB without clobbering fresher network data or live pushes.
+            void api
+              .getCachedThreadMessages(thread.id)
+              .then((cached) => {
+                if (
+                  activeThreadIdRef.current !== thread.id ||
+                  threadOpenEpochRef.current !== openEpoch ||
+                  threadFreshRevisionRef.current !== startFreshRev ||
+                  liveStreamRevisionRef.current !== openRev
+                ) {
+                  return;
+                }
+                if (cached) {
+                  setMessages(unwrapMessages(cached.messages));
+                  setPendingInteractions(
+                    Array.isArray(cached.pendingInteractions) ? cached.pendingInteractions : [],
+                  );
+                  setInTurn(Boolean(cached.inTurn));
+                  setLoadingMessages(false);
+                } else if (isOfflineOrStandby) {
+                  // End the loading spinner on an offline/standby cache miss while keeping
+                  // `needsThreadResubscribeRef` armed to fetch live history on reconnect.
+                  setLoadingMessages(false);
+                }
+              })
+              .catch(() => {
+                if (
+                  isOfflineOrStandby &&
+                  activeThreadIdRef.current === thread.id &&
+                  threadOpenEpochRef.current === openEpoch
+                ) {
+                  setLoadingMessages(false);
+                }
+              });
+          }
+        } else {
+          setMessages([]);
+          setPendingInteractions([]);
+          setStreaming(EMPTY_STREAMING);
+          setInTurn(thread.running);
+        }
       }
 
       if (opts?.syncUrl !== false) {
@@ -640,7 +771,18 @@ export function App() {
         }
       }
 
+      const releasePreviousSubscription = () => {
+        const prevSub = subscribedThreadIdRef.current;
+        if (prevSub && prevSub !== thread.id) {
+          subscribedThreadIdRef.current = null;
+          if (controllerStatusRef.current === 'online' && tabLeadershipRef.current === 'leader') {
+            void api.unsubscribeThread(prevSub).catch(() => undefined);
+          }
+        }
+      };
+
       if (opts?.prefetchedData) {
+        threadFreshRevisionRef.current += 1;
         const nextMessages = unwrapMessages(opts.prefetchedData.messages);
         const nextInTurn = Boolean(opts.prefetchedData.inTurn);
         setMessages(nextMessages);
@@ -652,21 +794,39 @@ export function App() {
           setStreaming((prev) => reconcileStreamingWithMessages(prev, nextMessages, nextInTurn));
         }
         setLoadingMessages(false);
-        if (thread.executorOnline) {
-          await api.subscribeThread(thread.id, prevId).catch(() => undefined);
+        if (thread.executorOnline && controllerStatusRef.current === 'online') {
+          await subscribeActiveThread(thread.id, subscribedThreadIdRef.current ?? prevId);
+        } else {
+          releasePreviousSubscription();
+          pendingSubscribeThreadIdRef.current = thread.id;
         }
         return;
       }
 
+      // If the relay controller is not online yet (e.g. cold reload with IndexedDB cache),
+      // show cached messages immediately and defer network refresh until `status:online`.
+      if (isOfflineOrStandby) {
+        needsThreadResubscribeRef.current = true;
+        pendingSubscribeThreadIdRef.current = thread.id;
+        return;
+      }
+
       if (thread.executorOnline) {
-        await api.subscribeThread(thread.id, prevId).catch(() => undefined);
+        await subscribeActiveThread(thread.id, subscribedThreadIdRef.current ?? prevId);
+      } else {
+        // Unsubscribe any previously active thread immediately so we never leak stale
+        // `session:<id>` subscriptions when switching to an offline/unconfirmed cached thread.
+        releasePreviousSubscription();
+        // Hydrated thread's runner hasn't been confirmed online yet: arm subscription
+        // so live streaming starts automatically once presence or directory confirms reachability.
+        pendingSubscribeThreadIdRef.current = thread.id;
       }
       if (activeThreadIdRef.current !== thread.id || messageLoadSeqRef.current !== openSeq) {
         return;
       }
-      await loadMessagesForThread(thread.id, 'open', { silent: sameThread });
+      await loadMessagesForThread(thread.id, 'open', { silent: sameThread || hasImmediateCache });
     },
-    [activeBuddyId, loadMessagesForThread, navigate],
+    [activeBuddyId, loadMessagesForThread, navigate, subscribeActiveThread],
   );
 
   const selectBuddy = useCallback(
@@ -700,18 +860,52 @@ export function App() {
   );
   openBuddyRef.current = selectBuddy;
 
+  const applyHydratedThreadsSnapshot = useCallback(
+    (mode: 'active' | 'archived', allowAutoLand = true): boolean => {
+      if (liveSyncedStatusesRef.current.has(mode)) return false;
+      const cached = api.getCachedThreads(mode);
+      if (!cached) {
+        return false;
+      }
+      setThreads(cached.threads);
+      setRunners(cached.runners);
+      const nextBuddies = cached.buddies ?? [];
+      setBuddies(nextBuddies);
+      if (
+        allowAutoLand &&
+        !hasAutoLandedRef.current &&
+        routeRef.current.kind === 'root' &&
+        nextBuddies.length > 0
+      ) {
+        hasAutoLandedRef.current = true;
+        const cachedId = localStorage.getItem(LAST_BUDDY_STORAGE_KEY);
+        const initialBuddy = pickDefaultBuddy(nextBuddies, cachedId);
+        if (initialBuddy) {
+          openBuddyRef.current?.(initialBuddy, cached.threads, true);
+        }
+      }
+      return true;
+    },
+    [],
+  );
+
   const bootstrap = useCallback(async () => {
     try {
       const state = await api.getState();
       setAuth(state.auth);
       setController(state.controller);
+      controllerStatusRef.current = state.controller?.status ?? null;
       setCredentialStorageMode(state.credentialStorageMode);
       if (state.controller?.recentLogs) {
         setLogs(state.controller.recentLogs);
       }
-      setBootstrapped(true);
       const leadership = api.getTabLeadership();
       setTabLeadership(leadership);
+      tabLeadershipRef.current = leadership;
+      if (state.auth.authenticated) {
+        applyHydratedThreadsSnapshot(statusModeRef.current, true);
+      }
+      setBootstrapped(true);
       // Wait for `status:online` when the relay socket is still connecting so bootstrap does not
       // fail with `not connected to relay` before the initial handshake completes.
       if (state.auth.authenticated && leadership === 'leader' && state.controller?.status === 'online') {
@@ -720,7 +914,7 @@ export function App() {
     } catch {
       setBootstrapped(true);
     }
-  }, [scheduleThreadsSync]);
+  }, [applyHydratedThreadsSnapshot, scheduleThreadsSync]);
 
   useEffect(() => {
     void bootstrap();
@@ -732,6 +926,21 @@ export function App() {
     if (prevStatusModeRef.current !== statusMode) {
       prevStatusModeRef.current = statusMode;
       if (authRef.current?.authenticated) {
+        // Invalidate any in-flight sync for the previous status mode so its late response
+        // cannot overwrite the newly displayed list.
+        threadsSyncSeqRef.current += 1;
+        const cached = api.getCachedThreads(statusMode);
+        if (cached !== null) {
+          setThreads(cached.threads);
+          setLoadingStatusSwitch(false);
+        } else {
+          // Clear previous mode's rows immediately on a cache miss so Active threads
+          // are never mislabeled under Archived while the target list is loading.
+          setThreads([]);
+          setLoadingStatusSwitch(
+            controllerStatusRef.current === 'online' && tabLeadershipRef.current === 'leader',
+          );
+        }
         scheduleThreadsSync(`status-mode:${statusMode}`, true);
       }
     }
@@ -805,11 +1014,21 @@ export function App() {
               needsThreadResubscribeRef.current = false;
               const curId = activeThreadIdRef.current;
               if (curId) {
-                void api.subscribeThread(curId).catch(() => undefined);
+                void subscribeActiveThread(curId);
                 void loadMessagesForThread(curId, 'leader:resubscribe', { silent: true });
               }
             }
           }
+        }
+        return;
+      }
+
+      if (event.type === 'cache-hydrated') {
+        if (
+          authRef.current?.authenticated &&
+          !liveSyncedStatusesRef.current.has(statusModeRef.current)
+        ) {
+          applyHydratedThreadsSnapshot(statusModeRef.current, true);
         }
         return;
       }
@@ -823,11 +1042,23 @@ export function App() {
           }
         } else {
           hasAutoLandedRef.current = false;
+          liveSyncedStatusesRef.current.clear();
+          pendingSubscribeThreadIdRef.current = null;
+          subscribedThreadIdRef.current = null;
+          threadOpenEpochRef.current += 1;
+          threadFreshRevisionRef.current += 1;
+          activeThreadIdRef.current = null;
           setThreads([]);
           setBuddies([]);
           setRunners([]);
           setOpenTabIds([]);
           setActiveThreadId(null);
+          setMessages([]);
+          setPendingInteractions([]);
+          setStreaming(EMPTY_STREAMING);
+          setInTurn(false);
+          setLoadingMessages(false);
+          setLoadingStatusSwitch(false);
         }
         return;
       }
@@ -835,6 +1066,7 @@ export function App() {
       if (event.type === 'status') {
         const next = event.data as ControllerStatus;
         setController(next);
+        controllerStatusRef.current = next.status;
         if (next.status !== 'online') {
           needsThreadResubscribeRef.current = true;
         } else {
@@ -843,7 +1075,7 @@ export function App() {
             needsThreadResubscribeRef.current = false;
             const curId = activeThreadIdRef.current;
             if (curId) {
-              void api.subscribeThread(curId).catch(() => undefined);
+              void subscribeActiveThread(curId);
               void loadMessagesForThread(curId, 'status:resubscribe', { silent: true });
             }
           }
@@ -901,6 +1133,23 @@ export function App() {
         // Going offline and busy-only updates are already reflected in local state above.
         if (snap?.becameConnectable) {
           scheduleThreadsSync('event:presence:online');
+        }
+        if (
+          snap?.deviceId &&
+          snap.online &&
+          snap.remoteControlEnabled !== false &&
+          controllerStatusRef.current === 'online' &&
+          tabLeadershipRef.current === 'leader'
+        ) {
+          const pendingSubId = pendingSubscribeThreadIdRef.current;
+          if (
+            pendingSubId &&
+            pendingSubId === activeThreadIdRef.current &&
+            parseThreadKey(pendingSubId)?.executorId === snap.deviceId
+          ) {
+            void subscribeActiveThread(pendingSubId);
+            void loadMessagesForThread(pendingSubId, 'presence:subscribe', { silent: true });
+          }
         }
         return;
       }
@@ -992,6 +1241,7 @@ export function App() {
           );
           if (threadKey === activeThreadIdRef.current) {
             liveStreamRevisionRef.current += 1;
+            threadFreshRevisionRef.current += 1;
             setInTurn(running);
           }
           return;
@@ -1008,6 +1258,7 @@ export function App() {
               : null;
           if (ev?.type === 'text' && typeof ev.data?.text === 'string') {
             liveStreamRevisionRef.current += 1;
+            threadFreshRevisionRef.current += 1;
             const snapshotText = ev.data.text;
             setStreaming((prev) => ({
               ...prev,
@@ -1019,6 +1270,7 @@ export function App() {
             // History-only resync (no active text snapshot on host): clear stale streaming
             // immediately before fetching history so any newer deltas arriving mid-read survive.
             liveStreamRevisionRef.current += 1;
+            threadFreshRevisionRef.current += 1;
             setStreaming(EMPTY_STREAMING);
           }
           if (payload.resyncRequired === true) {
@@ -1036,6 +1288,7 @@ export function App() {
             ),
           );
           if (threadKey === activeThreadIdRef.current) {
+            threadFreshRevisionRef.current += 1;
             const req = payload.request as { requestId?: string };
             setPendingInteractions((prev) => {
               if (prev.some((x) => (x.request?.requestId ?? x.requestId) === req.requestId)) return prev;
@@ -1047,6 +1300,7 @@ export function App() {
 
         if (channel === 'maker:interaction-dismissed' && typeof payload.requestId === 'string') {
           const reqId = payload.requestId;
+          threadFreshRevisionRef.current += 1;
           setPendingInteractions((prev) => prev.filter((x) => (x.request?.requestId ?? x.requestId) !== reqId));
           scheduleThreadsSync('push:interaction-dismissed');
           return;
@@ -1068,6 +1322,7 @@ export function App() {
             }
           }
           if (threadKey === activeThreadIdRef.current) {
+            threadFreshRevisionRef.current += 1;
             setMessages((prev) => {
               if (prev.some((m) => (m.id && m.id === msg.id) || (m.clientId && m.clientId === msg.clientId))) {
                 return prev;
@@ -1093,6 +1348,7 @@ export function App() {
 
         if (channel === 'maker:event' && threadKey && threadKey === activeThreadIdRef.current && payload.event) {
           liveStreamRevisionRef.current += 1;
+          threadFreshRevisionRef.current += 1;
           const ev = payload.event as { type?: string; data?: Record<string, unknown> };
           const persistId =
             typeof payload.persistId === 'string' && payload.persistId.trim()
@@ -1139,7 +1395,7 @@ export function App() {
         }
       }
     });
-  }, [appendLog, loadMessagesForThread, scheduleThreadsSync]);
+  }, [appendLog, applyHydratedThreadsSnapshot, loadMessagesForThread, scheduleThreadsSync, subscribeActiveThread]);
 
   const threadById = useMemo(() => {
     const map = new Map<string, UnifiedThread>(threads.map((t) => [t.id, t]));
@@ -1450,6 +1706,7 @@ export function App() {
       <LoginView
         region={auth?.region ?? 'cn'}
         onRegionChange={async (next) => {
+          liveSyncedStatusesRef.current.clear();
           const state = await api.setRegion(next);
           setAuth(state.auth);
           setController(state.controller);
@@ -1681,6 +1938,9 @@ export function App() {
               onClick={async () => {
                 setAccountOpen(false);
                 hasAutoLandedRef.current = false;
+                liveSyncedStatusesRef.current.clear();
+                subscribedThreadIdRef.current = null;
+                pendingSubscribeThreadIdRef.current = null;
                 await api.logout();
                 await bootstrap();
               }}
@@ -1712,7 +1972,9 @@ export function App() {
             filters={filters}
             searchOpen={searchOpen}
             searchQuery={searchQuery}
-            initialLoading={syncDiag.lastThreadsSyncAt === null && syncDiag.inFlightThreads}
+            initialLoading={
+              (syncDiag.lastThreadsSyncAt === null || loadingStatusSwitch) && syncDiag.inFlightThreads
+            }
             canCreateThread={onlineRunnerCount > 0}
             hasMoreOlder={limitPerRunner < 200 && nonBuddyThreads.length >= 20}
             shortcuts={{

@@ -419,4 +419,457 @@ describe('BrowserThreadAggregator per-runner failure backoff', () => {
     expect(r2.threads[0]!.projectName).toBe('New Alias');
     expect(aliasCalls).toBe(2);
   });
+
+  // Basis: Phase 1 IndexedDB SWR cache hydration for BrowserThreadAggregator — instant display,
+  // revalidation past 2-min TTL / push epochs, and non-clobbering of fresher live syncs or pushes.
+  // Coverage gap: prior tests only exercised live syncAll(), not hydrateFromCache() / exportRunnerMeta().
+  // Minimal failing input: hydrating cached aliases & threads, then running first live syncAll() (must still
+  // revalidate metadata rather than treating IDB cache as TTL-fresh), or receiving late hydration after live sync.
+  // Tier: unit
+  it('hydrates cached threads, buddies, and aliases for instant display while revalidating metadata on first live sync and never clobbering live state', async () => {
+    let now = 10_000;
+    const runners = [makeRunner('dev-1', 'Mac Studio', true)];
+    let aliasCalls = 0;
+    let aliasesShouldFail = true;
+
+    const controller: ThreadControllerPort = {
+      listDevices: vi.fn(async () => runners),
+      ensureLink: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async (_deviceId, channel) => {
+        if (channel === 'local-db:sessions:list') {
+          return [
+            {
+              id: 'sess-1',
+              title: 'Live Task Title',
+              workingDir: '/Users/dev/cindy',
+              updatedAt: now + 500,
+              createdAt: now,
+            },
+          ];
+        }
+        if (channel === 'sidebar-settings:get-project-aliases') {
+          aliasCalls += 1;
+          if (aliasesShouldFail) throw new Error('transient timeout');
+          return {
+            platform: 'darwin',
+            aliases: [{ projectKey: 'local:/Users/dev/cindy', alias: 'Fresh Alias' }],
+          };
+        }
+        if (channel === 'local-db:bots:list') {
+          if (aliasesShouldFail) throw new Error('transient timeout');
+          return [
+            {
+              id: 'cindy-default',
+              name: 'Cindy Live',
+              templateId: 'cindy',
+              status: 'active',
+              canonicalSessionId: 'sess-cindy',
+              sessions: [{ id: 'sess-cindy', role: 'canonical', status: 'active' }],
+            },
+          ];
+        }
+        if (channel === 'local-db:sessions:get-many') {
+          return [
+            {
+              id: 'sess-cindy',
+              title: 'Cindy Main',
+              status: 'active',
+              companion: { id: 'cindy-default' },
+              updatedAt: now + 200,
+              createdAt: now,
+            },
+          ];
+        }
+        return [];
+      }),
+    };
+
+    const agg = new BrowserThreadAggregator(controller, () => now);
+    const didHydrate = agg.hydrateFromCache({
+      threads: [
+        {
+          id: 'dev-1::sess-1',
+          sessionId: 'sess-1',
+          executorId: 'dev-1',
+          executorName: 'Mac Studio',
+          executorOnline: true,
+          title: 'Cached Task Title',
+          preview: 'Cached preview',
+          workingDir: '/Users/dev/cindy',
+          projectDir: '/Users/dev/cindy',
+          projectName: 'Cached Alias',
+          agentKind: 'claude-code',
+          model: 'claude-sonnet-4-5',
+          status: 'active',
+          pinned: false,
+          running: false,
+          needsYou: false,
+          waitingOn: 'none',
+          pendingInteractionCount: 0,
+          createdAt: 1_000,
+          updatedAt: 2_000,
+        },
+      ],
+      runnerMeta: [
+        {
+          deviceId: 'dev-1',
+          projectAliases: {
+            platform: 'darwin',
+            aliases: [['local:/Users/dev/cindy', 'Cached Alias']],
+          },
+          recentWorkdirs: ['/Users/dev/cindy'],
+          buddies: [
+            {
+              id: 'dev-1::cindy-default',
+              botId: 'cindy-default',
+              templateId: 'cindy',
+              executorId: 'dev-1',
+              executorName: 'Mac Studio',
+              executorOnline: true,
+              name: 'Cindy Cached',
+              description: null,
+              avatar: null,
+              avatarColor: null,
+              status: 'active',
+              canonicalSessionId: 'sess-cindy',
+              canonicalThreadId: 'dev-1::sess-cindy',
+              sessionIds: ['sess-cindy'],
+              lastActivityAt: 2_000,
+              running: false,
+              needsYou: false,
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(didHydrate).toBe(true);
+    expect(agg.getCachedSnapshot('active')[0]?.title).toBe('Cached Task Title');
+    expect(agg.getCachedBuddies()[0]?.name).toBe('Cindy Cached');
+
+    // First live sync MUST attempt metadata revalidation (hydrated cache is NOT treated as TTL-fresh),
+    // and on transient failure it preserves the hydrated alias & Buddy as fallback without flickering.
+    const r1 = await agg.syncAll({ status: 'active' });
+    expect(aliasCalls).toBe(1);
+    expect(r1.threads.find((t) => t.sessionId === 'sess-1')?.title).toBe('Live Task Title');
+    expect(r1.threads.find((t) => t.sessionId === 'sess-1')?.projectName).toBe('Cached Alias');
+    expect(r1.buddies[0]?.name).toBe('Cindy Cached');
+
+    // Once metadata succeeds (after cooldown), fresh aliases & buddies replace hydrated values
+    aliasesShouldFail = false;
+    now = 30_000;
+    const r2 = await agg.syncAll({ status: 'active' });
+    expect(aliasCalls).toBe(2);
+    expect(r2.threads.find((t) => t.sessionId === 'sess-1')?.projectName).toBe('Fresh Alias');
+    expect(r2.buddies[0]?.name).toBe('Cindy Live');
+
+    // exportRunnerMeta produces serializable aliases, recentWorkdirs, and per-runner unmerged buddies
+    const exported = agg.exportRunnerMeta('dev-1');
+    expect(exported.projectAliases?.aliases).toEqual([['local:/Users/dev/cindy', 'Fresh Alias']]);
+    expect(exported.buddies.map((b) => b.id)).toEqual(['dev-1::cindy-default']);
+
+    // Late/stale hydration after live sync MUST NOT overwrite fresher live data
+    const lateHydrate = agg.hydrateFromCache({
+      threads: [
+        {
+          id: 'dev-1::sess-1',
+          sessionId: 'sess-1',
+          executorId: 'dev-1',
+          executorName: 'Mac Studio',
+          executorOnline: true,
+          title: 'Stale Overwrite Attempt',
+          preview: null,
+          workingDir: '/Users/dev/cindy',
+          projectDir: '/Users/dev/cindy',
+          projectName: 'Stale Alias',
+          agentKind: null,
+          model: null,
+          status: 'active',
+          pinned: false,
+          running: false,
+          needsYou: false,
+          waitingOn: 'none',
+          pendingInteractionCount: 0,
+          createdAt: 1_000,
+          updatedAt: 1_000,
+        },
+      ],
+      runnerMeta: [
+        {
+          deviceId: 'dev-1',
+          projectAliases: {
+            platform: 'darwin',
+            aliases: [['local:/Users/dev/cindy', 'Stale Alias']],
+          },
+        },
+      ],
+    });
+    expect(lateHydrate).toBe(false);
+    expect(agg.getCachedThread('dev-1::sess-1')?.title).toBe('Live Task Title');
+  });
+
+  // Basis: Codex review fixes #2 (in-flight sync isolation across account clear), #8 (per-status live sync tracking),
+  // and #9 (authoritative empty Buddy roster honored during hydration).
+  // Coverage gap: prior tests did not clear() mid-sync, hydrate archived rows after an active sync, or pass
+  // an authoritative empty runnerMeta.buddies alongside stale snapshot buddies.
+  // Minimal failing input: clearing aggregator while syncAll() is awaiting metadata, hydrating archived threads
+  // after active sync, or hydrating runnerMeta with buddies: [] while snapshot.buddies contains a deleted buddy.
+  // Tier: unit
+  it('drops in-flight syncAll mutations after clear(), tracks live sync per status, and honors authoritative empty Buddy rosters', async () => {
+    const runners = [makeRunner('dev-1', 'Mac Studio', true)];
+    let resolveAliases!: (val: unknown) => void;
+    const controller: ThreadControllerPort = {
+      listDevices: vi.fn(async () => runners),
+      ensureLink: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async (_deviceId, channel) => {
+        if (channel === 'local-db:sessions:list') {
+          return [{ id: 'sess-account-a', title: 'Account A Secret', updatedAt: 5000, createdAt: 4000 }];
+        }
+        if (channel === 'sidebar-settings:get-project-aliases') {
+          return new Promise((resolve) => {
+            resolveAliases = resolve;
+          });
+        }
+        return [];
+      }),
+    };
+
+    const agg = new BrowserThreadAggregator(controller, () => 10_000);
+    const inFlightSync = agg.syncAll({ status: 'active' });
+    // Wait a tick for listDevices & invoke to start, then clear (simulating logout/account switch)
+    await Promise.resolve();
+    await Promise.resolve();
+    agg.clear();
+
+    resolveAliases({ platform: 'darwin', aliases: [] });
+    const discarded = await inFlightSync;
+    expect(discarded.threads).toEqual([]);
+    expect(agg.getCachedSnapshot('active')).toEqual([]);
+
+    // Per-status live tracking (#8): after live active sync completes, slow IDB hydration
+    // skips active rows for dev-1 but STILL hydrates archived rows for dev-1.
+    const fastController: ThreadControllerPort = {
+      listDevices: vi.fn(async () => runners),
+      ensureLink: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async (_deviceId, channel) => {
+        if (channel === 'local-db:sessions:list') {
+          return [{ id: 'live-active', title: 'Live Active', updatedAt: 9000, createdAt: 8000 }];
+        }
+        return [];
+      }),
+    };
+    const agg2 = new BrowserThreadAggregator(fastController, () => 20_000);
+    await agg2.syncAll({ status: 'active' });
+
+    agg2.hydrateFromCache({
+      threads: [
+        {
+          id: 'dev-1::stale-active',
+          sessionId: 'stale-active',
+          executorId: 'dev-1',
+          executorName: 'Mac Studio',
+          executorOnline: true,
+          title: 'Stale Active',
+          preview: null,
+          workingDir: null,
+          projectDir: null,
+          projectName: null,
+          agentKind: null,
+          model: null,
+          status: 'active',
+          pinned: false,
+          running: false,
+          needsYou: false,
+          waitingOn: 'none',
+          pendingInteractionCount: 0,
+          createdAt: 1000,
+          updatedAt: 1000,
+        },
+        {
+          id: 'dev-1::cached-archived',
+          sessionId: 'cached-archived',
+          executorId: 'dev-1',
+          executorName: 'Mac Studio',
+          executorOnline: true,
+          title: 'Cached Archived',
+          preview: null,
+          workingDir: null,
+          projectDir: null,
+          projectName: null,
+          agentKind: null,
+          model: null,
+          status: 'archived',
+          pinned: false,
+          running: false,
+          needsYou: false,
+          waitingOn: 'none',
+          pendingInteractionCount: 0,
+          createdAt: 1000,
+          updatedAt: 1000,
+        },
+      ],
+    });
+    expect(agg2.getCachedSnapshot('active').map((t) => t.sessionId)).toEqual(['live-active']);
+    expect(agg2.getCachedSnapshot('archived').map((t) => t.sessionId)).toEqual(['cached-archived']);
+
+    // Authoritative empty Buddy roster (#9): runnerMeta.buddies=[] prevents stale snapshot buddies from resurrecting
+    const agg3 = new BrowserThreadAggregator(fastController, () => 20_000);
+    agg3.hydrateFromCache({
+      runnerMeta: [{ deviceId: 'dev-1', buddies: [] }],
+      buddies: [
+        {
+          id: 'dev-1::deleted-bot',
+          botId: 'deleted-bot',
+          executorId: 'dev-1',
+          executorName: 'Mac Studio',
+          executorOnline: false,
+          name: 'Deleted Buddy',
+          description: null,
+          avatar: null,
+          avatarColor: null,
+          status: 'active',
+          canonicalSessionId: null,
+          canonicalThreadId: null,
+          sessionIds: [],
+          lastActivityAt: 1000,
+          running: false,
+          needsYou: false,
+        },
+      ],
+    });
+    expect(agg3.getCachedBuddies()).toEqual([]);
+  });
+
+  // Basis: Codex pass-3 fixes #5 (per-field metadata live-sync tracking when bots/aliases fail),
+  // #6 (authoritative sync reporting when all runners fail), and #8 (clearing stale approval badges on hydration).
+  // Coverage gap: prior tests did not check failed-bots exportRunnerMeta omission, failed syncAllDetailed flag,
+  // or hydrated needsYou/pendingInteractionCount/waitingOn clearing.
+  // Minimal failing input: sessions:list succeeding while bots:list throws before hydration, all runners failing
+  // syncAllDetailed, or hydrating threads with needsYou=true/waitingOn='user' and waitingOn='schedule'.
+  // Tier: unit
+  it('preserves cached metadata when bots/aliases fail, flags non-authoritative failed syncs, and clears stale approval badges on hydration', async () => {
+    const runners = [makeRunner('dev-1', 'Mac Studio', true)];
+    let sessionsFail = false;
+
+    const controller: ThreadControllerPort = {
+      listDevices: vi.fn(async () => runners),
+      ensureLink: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async (_deviceId, channel) => {
+        if (channel === 'local-db:sessions:list') {
+          if (sessionsFail) throw new Error('runner timeout');
+          return [{ id: 's1', title: 'Live Task', updatedAt: 5000, createdAt: 4000 }];
+        }
+        if (channel === 'local-db:bots:list' || channel === 'sidebar-settings:get-project-aliases') {
+          throw new Error('transient metadata timeout');
+        }
+        return [];
+      }),
+    };
+
+    const agg = new BrowserThreadAggregator(controller, () => 10_000);
+    // Sync succeeds for sessions:list, but bots:list and aliases fail (#5)
+    const detailedOk = await agg.syncAllDetailed({ status: 'active' });
+    expect(detailedOk.hasAuthoritativeUpdate).toBe(true);
+    expect(detailedOk.authoritativeRunnerIds).toEqual(['dev-1']);
+    // exportRunnerMeta MUST omit failed buddies & aliases instead of exporting authoritative empty []
+    const exportedPartial = agg.exportRunnerMeta('dev-1');
+    expect(exportedPartial.buddies).toBeUndefined();
+    expect(exportedPartial.projectAliases).toBeUndefined();
+
+    // Slow IDB hydration arriving AFTER sessions:list succeeded must STILL hydrate persisted buddies & aliases,
+    // and clear stale interaction badges (#8) while keeping waitingOn: 'schedule'.
+    agg.hydrateFromCache({
+      threads: [
+        {
+          id: 'dev-1::arch-user-wait',
+          sessionId: 'arch-user-wait',
+          executorId: 'dev-1',
+          executorName: 'Mac Studio',
+          executorOnline: true,
+          title: 'Needs Approval Yesterday',
+          preview: null,
+          workingDir: null,
+          projectDir: null,
+          projectName: null,
+          agentKind: null,
+          model: null,
+          status: 'archived',
+          pinned: false,
+          running: true,
+          needsYou: true,
+          waitingOn: 'user',
+          pendingInteractionCount: 2,
+          createdAt: 1000,
+          updatedAt: 2000,
+        },
+        {
+          id: 'dev-1::arch-sched',
+          sessionId: 'arch-sched',
+          executorId: 'dev-1',
+          executorName: 'Mac Studio',
+          executorOnline: true,
+          title: 'Scheduled Routine',
+          preview: null,
+          workingDir: null,
+          projectDir: null,
+          projectName: null,
+          agentKind: null,
+          model: null,
+          status: 'archived',
+          pinned: false,
+          running: false,
+          needsYou: false,
+          waitingOn: 'schedule',
+          pendingInteractionCount: 0,
+          createdAt: 1000,
+          updatedAt: 1500,
+        },
+      ],
+      runnerMeta: [
+        {
+          deviceId: 'dev-1',
+          projectAliases: { platform: 'darwin', aliases: [['local:/work/cindy', 'Cached Cindy']] },
+          buddies: [
+            {
+              id: 'dev-1::bot-cindy',
+              botId: 'bot-cindy',
+              executorId: 'dev-1',
+              executorName: 'Mac Studio',
+              executorOnline: true,
+              name: 'Cindy',
+              description: null,
+              avatar: null,
+              avatarColor: null,
+              status: 'active',
+              canonicalSessionId: 'sess-cindy',
+              canonicalThreadId: 'dev-1::sess-cindy',
+              sessionIds: ['sess-cindy'],
+              lastActivityAt: 3000,
+              running: true,
+              needsYou: true,
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(agg.getCachedBuddies()).toHaveLength(1);
+    expect(agg.getCachedBuddies()[0]?.needsYou).toBe(false);
+    expect(agg.getCachedBuddies()[0]?.running).toBe(false);
+    const hydratedUserWait = agg.getCachedThread('dev-1::arch-user-wait');
+    expect(hydratedUserWait?.needsYou).toBe(false);
+    expect(hydratedUserWait?.pendingInteractionCount).toBe(0);
+    expect(hydratedUserWait?.waitingOn).toBe('none');
+    expect(agg.getCachedThread('dev-1::arch-sched')?.waitingOn).toBe('schedule');
+
+    // When all online runners fail syncAllDetailed, hasAuthoritativeUpdate MUST be false (#6)
+    sessionsFail = true;
+    const detailedFail = await agg.syncAllDetailed({ status: 'active', force: true });
+    expect(detailedFail.hasAuthoritativeUpdate).toBe(false);
+    expect(detailedFail.authoritativeRunnerIds).toEqual([]);
+  });
 });

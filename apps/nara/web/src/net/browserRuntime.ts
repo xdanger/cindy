@@ -7,12 +7,24 @@ import type { AuthRegion, ProviderConfig, SocialProvider } from '@cindy/auth-cli
 import { BrowserAuth } from './browserAuth';
 import { randomUuid } from './browserCrypto';
 import { BrowserNaraController, type BrowserControllerEvent } from './browserController';
+import {
+  DEFAULT_MAX_MESSAGES_PER_THREAD,
+  DEFAULT_MAX_THREAD_MESSAGES,
+  NaraLocalCache,
+  boundThreadMessagesResponse,
+  resolveAuthCacheScope,
+  type CacheInvalidationSnapshot,
+  type CachedThreadsSnapshotEntry,
+  type ThreadsSnapshotStatus,
+} from './localCache';
 import { TabConnectionLeader, type TabLeadershipState } from './tabLeader';
 import { BrowserThreadAggregator, makeThreadKey, parseThreadKey } from './threads';
+import { unwrapMessages } from '../messageOrder';
 import type {
   AppStateResponse,
   AuthState,
   PendingSsoLogin,
+  RawMessage,
   RunnerDevice,
   RunnerMetaResponse,
   SsoDiscovery,
@@ -23,7 +35,12 @@ import type {
 export type NaraRuntimeEvent =
   | { type: 'auth'; data: AuthState }
   | { type: 'tab-leadership'; data: TabLeadershipState }
+  | { type: 'cache-hydrated'; data: { scope: string } }
   | BrowserControllerEvent;
+
+export interface BrowserNaraRuntimeOptions {
+  localCache?: NaraLocalCache;
+}
 
 export type SupportedQueuedAgentKind = 'claude-code' | 'codex' | 'pi' | 'acp';
 
@@ -93,15 +110,130 @@ export function buildQueuedMessagePayload(opts: {
   };
 }
 
+function computeThreadsSnapshotFingerprint(data: ThreadsResponse): string {
+  const stableRunners = data.runners.map((r) => ({
+    deviceId: r.deviceId,
+    name: r.name,
+    online: r.online,
+    remoteControlEnabled: r.remoteControlEnabled,
+    busy: r.busy,
+    platform: r.platform,
+    appVersion: r.appVersion,
+    transport: r.transport,
+    linked: r.linked,
+    isSelf: r.isSelf,
+  }));
+  return JSON.stringify({
+    threads: data.threads,
+    buddies: data.buddies ?? [],
+    counts: data.counts,
+    runners: stableRunners,
+  });
+}
+
+function computeThreadMessagesFingerprint(data: ThreadMessagesResponse): string {
+  return JSON.stringify({
+    session: data.session ?? null,
+    messages: data.messages,
+  });
+}
+
+function hydrateOfflineRunner(runner: RunnerDevice): RunnerDevice {
+  return {
+    ...runner,
+    online: false,
+    busy: false,
+    linked: false,
+  };
+}
+
 export class BrowserNaraRuntime {
   readonly auth = new BrowserAuth();
   readonly controller = new BrowserNaraController(this.auth);
   readonly aggregator = new BrowserThreadAggregator(this.controller);
   readonly tabLeader = new TabConnectionLeader();
+  readonly localCache: NaraLocalCache;
   private listeners = new Set<(event: NaraRuntimeEvent) => void>();
   private initPromise: Promise<void> | null = null;
+  private activeScope: string | null = null;
+  private scopeGeneration = 0;
+  private hydrationPromise: Promise<void> | null = null;
+  private readonly hydratedStatuses = new Set<ThreadsSnapshotStatus>();
+  private cachedRunners: RunnerDevice[] = [];
+  private readonly runnerMetaMemCache = new Map<string, RunnerMetaResponse>();
+  private readonly runnerMetaLiveVersion = new Map<string, number>();
+  private readonly threadMessagesMemCache = new Map<string, ThreadMessagesResponse>();
+  private readonly threadMessagesLiveVersion = new Map<string, number>();
+  private readonly threadMessagesFetchSeq = new Map<string, number>();
+  private readonly activeThreadOps = new Map<string, number>();
+  private readonly inFlightFetchCount = new Map<string, number>();
+  private readonly inFlightPushedMessages = new Map<string, RawMessage[]>();
+  private readonly lastPersistedSnapshotFp = new Map<string, string>();
+  private readonly lastPersistedRunnerMetaFp = new Map<string, string>();
+  private readonly lastPersistedThreadMessagesFp = new Map<string, string>();
+  private isRestoringSession = false;
+  private restoreInvalidationSnapshot: CacheInvalidationSnapshot | null = null;
+  private readonly invalidatedDuringRestore = new Set<string>();
+  private invalidatedAllDuringRestore = false;
+  private flushListenersDispose: (() => void) | null = null;
+  private cacheInvalidationUnsub: (() => void) | null = null;
 
-  constructor() {
+  constructor(opts: BrowserNaraRuntimeOptions = {}) {
+    this.localCache = opts.localCache ?? new NaraLocalCache();
+
+    // Cross-tab logout/invalidation: immediately drop in-memory, aggregator, and local auth
+    // state when a sibling tab clears this account's cache, notifying the UI without issuing
+    // a second server logout. Also records invalidations arriving mid-`restoreSession()`.
+    this.cacheInvalidationUnsub = this.localCache.onScopeInvalidated((invalidatedScope) => {
+      if (this.isRestoringSession) {
+        if (invalidatedScope === null) {
+          this.invalidatedAllDuringRestore = true;
+        } else {
+          this.invalidatedDuringRestore.add(invalidatedScope);
+        }
+      }
+      const currentScope = this.activeScope ?? this.getCurrentScope();
+      if (invalidatedScope === null || (currentScope !== null && invalidatedScope === currentScope)) {
+        this.scopeGeneration += 1;
+        this.activeScope = null;
+        this.hydrationPromise = null;
+        this.tabLeader.dispose();
+        this.aggregator.clear();
+        this.clearMemoryCaches();
+        void this.controller.stop();
+        const emitted = this.auth.clearLocalSession();
+        if (!emitted) {
+          this.emit({
+            type: 'auth',
+            data: { ...this.auth.getState(), authenticated: false, user: null },
+          });
+        }
+      }
+    });
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      const onFlush = () => {
+        void this.localCache.flushPendingWrites();
+      };
+      const onVisibilityChange = () => {
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+          onFlush();
+        }
+      };
+      window.addEventListener('blur', onFlush);
+      window.addEventListener('pagehide', onFlush);
+      if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+        document.addEventListener('visibilitychange', onVisibilityChange);
+      }
+      this.flushListenersDispose = () => {
+        window.removeEventListener('blur', onFlush);
+        window.removeEventListener('pagehide', onFlush);
+        if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+          document.removeEventListener('visibilitychange', onVisibilityChange);
+        }
+      };
+    }
+
     this.tabLeader.onChange((leadership) => {
       this.emit({ type: 'tab-leadership', data: leadership });
       if (!this.auth.getState().authenticated) return;
@@ -113,6 +245,13 @@ export class BrowserNaraRuntime {
     });
 
     this.auth.onChange((state) => {
+      if (state.authenticated && this.isRestoringSession) {
+        const candidateScope = resolveAuthCacheScope(state);
+        if (this.wasRestoredScopeInvalidated(candidateScope)) {
+          this.auth.clearLocalSession();
+          return;
+        }
+      }
       this.emit({ type: 'auth', data: state });
       if (state.authenticated) {
         const leadership = this.tabLeader.start();
@@ -120,32 +259,402 @@ export class BrowserNaraRuntime {
         if (leadership === 'leader') {
           void this.controller.start();
         }
+        const nextScope = resolveAuthCacheScope(state);
+        if (nextScope && nextScope !== this.activeScope) {
+          void this.activateScope(nextScope);
+        }
       } else {
+        const prevScope = this.activeScope;
+        this.scopeGeneration += 1;
+        this.activeScope = null;
+        this.hydrationPromise = null;
         this.tabLeader.dispose();
         this.aggregator.clear();
+        this.clearMemoryCaches();
         void this.controller.stop();
+        if (prevScope) {
+          void this.localCache.clearScope(prevScope);
+        }
       }
     });
 
     this.controller.onEvent((ev) => {
       if (ev.type === 'remote-push' && ev.data && typeof ev.data === 'object') {
         const push = ev.data as { deviceId: string; channel: string; payload: unknown };
-        this.aggregator.applyRemotePush(push.deviceId, push.channel, push.payload);
+        const changed = this.aggregator.applyRemotePush(push.deviceId, push.channel, push.payload);
+        this.applyRemotePushToLocalCache(push.deviceId, push.channel, push.payload, changed);
       } else if (ev.type === 'presence' && ev.data && typeof ev.data === 'object') {
         const snap = ev.data as {
           deviceId?: string;
           online?: boolean;
           remoteControlEnabled?: boolean;
+          busy?: boolean;
           becameConnectable?: boolean;
         };
         if (snap.deviceId) {
           this.aggregator.markExecutorOnline(snap.deviceId, Boolean(snap.online && snap.remoteControlEnabled), {
             becameConnectable: Boolean(snap.becameConnectable),
           });
+          this.cachedRunners = this.cachedRunners.map((r) =>
+            r.deviceId === snap.deviceId
+              ? {
+                  ...r,
+                  online: Boolean(snap.online),
+                  remoteControlEnabled:
+                    typeof snap.remoteControlEnabled === 'boolean'
+                      ? snap.remoteControlEnabled
+                      : r.remoteControlEnabled,
+                  busy: typeof snap.busy === 'boolean' ? snap.busy : r.busy,
+                }
+              : r,
+          );
         }
       }
       this.emit(ev);
     });
+  }
+
+  private clearMemoryCaches(): void {
+    this.hydratedStatuses.clear();
+    this.cachedRunners = [];
+    this.runnerMetaMemCache.clear();
+    this.runnerMetaLiveVersion.clear();
+    this.threadMessagesMemCache.clear();
+    this.threadMessagesLiveVersion.clear();
+    this.threadMessagesFetchSeq.clear();
+    this.activeThreadOps.clear();
+    this.inFlightFetchCount.clear();
+    this.inFlightPushedMessages.clear();
+    this.lastPersistedSnapshotFp.clear();
+    this.lastPersistedRunnerMetaFp.clear();
+    this.lastPersistedThreadMessagesFp.clear();
+  }
+
+  private wasRestoredScopeInvalidated(scope: string | null): boolean {
+    if (this.invalidatedAllDuringRestore) return true;
+    if (!scope) return false;
+    if (this.invalidatedDuringRestore.has(scope)) return true;
+    if (
+      this.restoreInvalidationSnapshot &&
+      this.localCache.wasScopeInvalidatedSince(scope, this.restoreInvalidationSnapshot)
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  private getCurrentScope(): string | null {
+    return resolveAuthCacheScope(this.auth.getState());
+  }
+
+  private beginThreadOp(threadId: string): void {
+    this.activeThreadOps.set(threadId, (this.activeThreadOps.get(threadId) ?? 0) + 1);
+  }
+
+  private endThreadOp(threadId: string): void {
+    const next = (this.activeThreadOps.get(threadId) ?? 0) - 1;
+    if (next <= 0) {
+      this.activeThreadOps.delete(threadId);
+      if (!this.threadMessagesMemCache.has(threadId)) {
+        this.threadMessagesLiveVersion.delete(threadId);
+        this.threadMessagesFetchSeq.delete(threadId);
+        this.lastPersistedThreadMessagesFp.delete(threadId);
+      }
+    } else {
+      this.activeThreadOps.set(threadId, next);
+    }
+  }
+
+  private setMemThreadMessages(threadId: string, data: ThreadMessagesResponse): void {
+    const bounded = boundThreadMessagesResponse(data, DEFAULT_MAX_MESSAGES_PER_THREAD);
+    // Maintain bounded LRU order using Map insertion order.
+    if (this.threadMessagesMemCache.has(threadId)) {
+      this.threadMessagesMemCache.delete(threadId);
+    }
+    this.threadMessagesMemCache.set(threadId, bounded);
+    while (this.threadMessagesMemCache.size > DEFAULT_MAX_THREAD_MESSAGES) {
+      const oldestKey = this.threadMessagesMemCache.keys().next().value;
+      if (!oldestKey) break;
+      this.threadMessagesMemCache.delete(oldestKey);
+      if (!this.activeThreadOps.has(oldestKey)) {
+        this.threadMessagesLiveVersion.delete(oldestKey);
+        this.threadMessagesFetchSeq.delete(oldestKey);
+        this.lastPersistedThreadMessagesFp.delete(oldestKey);
+      }
+    }
+  }
+
+  private persistThreadMessagesIfChanged(
+    scope: string,
+    startGen: number,
+    threadId: string,
+    bounded: ThreadMessagesResponse,
+  ): void {
+    const nextFp = computeThreadMessagesFingerprint(bounded);
+    const scheduleWrite = () => {
+      this.localCache.scheduleThreadMessagesWrite(scope, threadId, bounded, undefined, (ok) => {
+        if (
+          ok &&
+          this.scopeGeneration === startGen &&
+          this.activeScope === scope &&
+          this.threadMessagesMemCache.has(threadId)
+        ) {
+          this.lastPersistedThreadMessagesFp.set(threadId, nextFp);
+        }
+      });
+    };
+
+    if (this.lastPersistedThreadMessagesFp.get(threadId) === nextFp) {
+      void this.localCache.touchThreadAccess(scope, threadId).then((exists) => {
+        if (
+          !exists &&
+          this.scopeGeneration === startGen &&
+          this.activeScope === scope &&
+          this.threadMessagesMemCache.has(threadId)
+        ) {
+          // Another tab evicted this transcript from IndexedDB: clear fingerprint and re-persist.
+          this.lastPersistedThreadMessagesFp.delete(threadId);
+          scheduleWrite();
+        }
+      });
+      return;
+    }
+    scheduleWrite();
+  }
+
+  private async activateScope(scope: string | null): Promise<void> {
+    if (scope === this.activeScope && (scope === null || this.hydrationPromise !== null)) {
+      await this.hydrationPromise;
+      return;
+    }
+    const prevScope = this.activeScope;
+    if (prevScope && prevScope !== scope) {
+      await this.localCache.flushPendingWrites(prevScope);
+      this.aggregator.clear();
+    }
+    this.scopeGeneration += 1;
+    const gen = this.scopeGeneration;
+    this.activeScope = scope;
+    this.clearMemoryCaches();
+    if (!scope) {
+      this.hydrationPromise = null;
+      return;
+    }
+    const promise = this.hydrateFromLocalCache(scope, gen);
+    this.hydrationPromise = promise;
+    await promise;
+  }
+
+  private async hydrateFromLocalCache(scope: string, gen: number): Promise<void> {
+    try {
+      const [activeSnap, archivedSnap, allRunnerMeta] = await Promise.all([
+        this.localCache.getThreadsSnapshot(scope, 'active'),
+        this.localCache.getThreadsSnapshot(scope, 'archived'),
+        this.localCache.getAllRunnerMeta(scope),
+      ]);
+      if (this.scopeGeneration !== gen || this.activeScope !== scope) return;
+
+      let hydratedAny = false;
+
+      if (activeSnap) {
+        this.hydratedStatuses.add('active');
+        this.lastPersistedSnapshotFp.set(
+          `${scope}::active`,
+          computeThreadsSnapshotFingerprint(activeSnap.data),
+        );
+      }
+      if (archivedSnap) {
+        this.hydratedStatuses.add('archived');
+        this.lastPersistedSnapshotFp.set(
+          `${scope}::archived`,
+          computeThreadsSnapshotFingerprint(archivedSnap.data),
+        );
+      }
+
+      for (const entry of allRunnerMeta) {
+        if (entry.projectAliases || entry.recentWorkdirs || entry.buddies) {
+          this.lastPersistedRunnerMetaFp.set(
+            `${scope}::${entry.deviceId}::agg`,
+            JSON.stringify({
+              projectAliases: entry.projectAliases ?? null,
+              recentWorkdirs: entry.recentWorkdirs ?? null,
+              buddies: entry.buddies ?? [],
+            }),
+          );
+        }
+        if (entry.meta && !entry.meta.agentsLoadError) {
+          this.lastPersistedRunnerMetaFp.set(
+            `${scope}::${entry.deviceId}::modal`,
+            JSON.stringify({
+              result: entry.meta,
+              preserveMetaWorkdirs: false,
+              preserveMetaProviders: false,
+            }),
+          );
+          if (
+            !this.runnerMetaMemCache.has(entry.deviceId) &&
+            (this.runnerMetaLiveVersion.get(entry.deviceId) ?? 0) === 0
+          ) {
+            this.runnerMetaMemCache.set(entry.deviceId, entry.meta);
+            hydratedAny = true;
+          }
+        }
+      }
+
+      // Order snapshots newest-first by `savedAt` so threads appearing in both Active and
+      // Archived snapshots (e.g. archived after the last active sync) resolve to the newest copy.
+      const snapshotsNewestFirst: CachedThreadsSnapshotEntry[] = [activeSnap, archivedSnap]
+        .filter((s): s is CachedThreadsSnapshotEntry => Boolean(s))
+        .sort((a, b) => b.savedAt - a.savedAt);
+
+      const mergedThreadsById = new Map<string, ThreadsResponse['threads'][number]>();
+      for (const snap of snapshotsNewestFirst) {
+        for (const thread of snap.data.threads) {
+          const existing = mergedThreadsById.get(thread.id);
+          if (!existing || (snap.savedAt === snapshotsNewestFirst[0]!.savedAt && thread.updatedAt > existing.updatedAt)) {
+            mergedThreadsById.set(thread.id, thread);
+          }
+        }
+      }
+      const combinedThreads = [...mergedThreadsById.values()];
+      const combinedBuddies = snapshotsNewestFirst.flatMap((s) => s.data.buddies ?? []);
+
+      if (
+        this.aggregator.hydrateFromCache({
+          threads: combinedThreads,
+          buddies: combinedBuddies,
+          runnerMeta: allRunnerMeta.map((rm) => ({
+            deviceId: rm.deviceId,
+            projectAliases: rm.projectAliases,
+            recentWorkdirs: rm.recentWorkdirs,
+            buddies: rm.buddies,
+          })),
+        })
+      ) {
+        hydratedAny = true;
+      }
+
+      if (this.cachedRunners.length === 0) {
+        const newestWithRunners = snapshotsNewestFirst.find((s) => s.data.runners.length > 0);
+        if (newestWithRunners) {
+          // Require live presence/directory before offering any hydrated runner as online.
+          this.cachedRunners = newestWithRunners.data.runners.map(hydrateOfflineRunner);
+          hydratedAny = true;
+        }
+      }
+
+      if (hydratedAny || this.hydratedStatuses.size > 0) {
+        this.emit({ type: 'cache-hydrated', data: { scope } });
+      }
+    } catch {
+      // ignore IndexedDB errors
+    }
+  }
+
+  private applyRemotePushToLocalCache(
+    deviceId: string,
+    channel: string,
+    payload: unknown,
+    aggregatorChanged: boolean,
+  ): void {
+    const scope = this.activeScope;
+    if (!scope || !payload || typeof payload !== 'object') return;
+    const p = payload as Record<string, unknown>;
+    const sessionId = typeof p.sessionId === 'string' ? p.sessionId : null;
+    const threadKey = sessionId ? makeThreadKey(deviceId, sessionId) : null;
+
+    if (
+      threadKey &&
+      this.activeThreadOps.has(threadKey) &&
+      (channel === 'local-db:messages:created' ||
+        channel === 'local-db:sessions:activity' ||
+        channel === 'maker:interaction-request' ||
+        channel === 'maker:interaction-dismissed')
+    ) {
+      this.threadMessagesLiveVersion.set(
+        threadKey,
+        (this.threadMessagesLiveVersion.get(threadKey) ?? 0) + 1,
+      );
+    }
+
+    if (channel === 'local-db:messages:created' && threadKey && p.message && typeof p.message === 'object') {
+      const msg = p.message as RawMessage;
+      // Buffer mid-flight message pushes for threads currently doing their first history fetch.
+      const inFlightBuf = this.inFlightPushedMessages.get(threadKey);
+      if (inFlightBuf) {
+        const dupInBuf = inFlightBuf.some(
+          (m) => (m.id && m.id === msg.id) || (m.clientId && m.clientId === msg.clientId),
+        );
+        if (!dupInBuf) {
+          inFlightBuf.push(msg);
+          if (inFlightBuf.length > DEFAULT_MAX_MESSAGES_PER_THREAD) {
+            inFlightBuf.splice(0, inFlightBuf.length - DEFAULT_MAX_MESSAGES_PER_THREAD);
+          }
+        }
+      }
+
+      const existing = this.threadMessagesMemCache.get(threadKey);
+      if (existing) {
+        const prevList = unwrapMessages(existing.messages);
+        const dup = prevList.some(
+          (m) => (m.id && m.id === msg.id) || (m.clientId && m.clientId === msg.clientId),
+        );
+        if (!dup) {
+          const updated = boundThreadMessagesResponse(
+            {
+              ...existing,
+              messages: [...prevList, msg],
+            },
+            DEFAULT_MAX_MESSAGES_PER_THREAD,
+          );
+          this.setMemThreadMessages(threadKey, updated);
+          this.persistThreadMessagesIfChanged(scope, this.scopeGeneration, threadKey, updated);
+        }
+      }
+    }
+
+    if (aggregatorChanged && this.cachedRunners.length > 0 && this.hydratedStatuses.has('active')) {
+      const snap = this.buildCachedThreadsSnapshot('active');
+      if (snap) {
+        const fpKey = `${scope}::active`;
+        const nextFp = computeThreadsSnapshotFingerprint(snap);
+        if (this.lastPersistedSnapshotFp.get(fpKey) !== nextFp) {
+          const startGen = this.scopeGeneration;
+          this.localCache.scheduleThreadsSnapshotWrite(scope, 'active', snap, undefined, (ok) => {
+            if (ok && this.scopeGeneration === startGen && this.activeScope === scope) {
+              this.lastPersistedSnapshotFp.set(fpKey, nextFp);
+            }
+          });
+        }
+      }
+    }
+  }
+
+  private buildCachedThreadsSnapshot(status: ThreadsSnapshotStatus): ThreadsResponse | null {
+    if (!this.hydratedStatuses.has(status)) return null;
+    const threads = this.aggregator.getCachedSnapshot(status);
+    const buddies = this.aggregator.getCachedBuddies();
+    const counts = {
+      total: threads.length,
+      running: threads.filter((t) => t.running).length,
+      needsYou: threads.filter((t) => t.needsYou).length,
+    };
+    return {
+      threads,
+      buddies,
+      counts,
+      runners: this.cachedRunners.map((r) => ({ ...r })),
+      errors: [],
+      unhealthyRunners: [],
+    };
+  }
+
+  dispose(): void {
+    this.cacheInvalidationUnsub?.();
+    this.cacheInvalidationUnsub = null;
+    this.flushListenersDispose?.();
+    this.flushListenersDispose = null;
+    this.localCache.dispose();
   }
 
   onEvent(listener: (event: NaraRuntimeEvent) => void): () => void {
@@ -168,20 +677,62 @@ export class BrowserNaraRuntime {
   async bootstrap(): Promise<AppStateResponse> {
     if (!this.initPromise) {
       this.initPromise = (async () => {
-        await this.auth.restoreSession();
+        this.isRestoringSession = true;
+        this.invalidatedAllDuringRestore = false;
+        this.invalidatedDuringRestore.clear();
+        this.restoreInvalidationSnapshot = this.localCache.snapshotInvalidationState();
+        try {
+          await this.auth.restoreSession();
+        } finally {
+          this.isRestoringSession = false;
+        }
         if (this.auth.getState().authenticated) {
+          const restoredScope = this.getCurrentScope();
+          if (this.wasRestoredScopeInvalidated(restoredScope)) {
+            this.invalidatedAllDuringRestore = false;
+            this.invalidatedDuringRestore.clear();
+            this.restoreInvalidationSnapshot = null;
+            this.tabLeader.dispose();
+            this.aggregator.clear();
+            this.clearMemoryCaches();
+            void this.controller.stop();
+            const emitted = this.auth.clearLocalSession();
+            if (!emitted) {
+              this.emit({
+                type: 'auth',
+                data: { ...this.auth.getState(), authenticated: false, user: null },
+              });
+            }
+            return;
+          }
+          this.restoreInvalidationSnapshot = null;
+          this.invalidatedAllDuringRestore = false;
+          this.invalidatedDuringRestore.clear();
           const leadership = this.tabLeader.start();
           this.emit({ type: 'tab-leadership', data: leadership });
           if (leadership === 'leader') {
             void this.controller.start();
           }
+          await this.activateScope(restoredScope);
+        } else {
+          this.restoreInvalidationSnapshot = null;
+          this.invalidatedAllDuringRestore = false;
+          this.invalidatedDuringRestore.clear();
         }
       })().catch((err) => {
+        this.isRestoringSession = false;
+        this.restoreInvalidationSnapshot = null;
+        this.invalidatedAllDuringRestore = false;
+        this.invalidatedDuringRestore.clear();
         this.initPromise = null;
         throw err;
       });
     }
     await this.initPromise;
+    const currentScope = this.getCurrentScope();
+    if (currentScope && currentScope !== this.activeScope) {
+      await this.activateScope(currentScope);
+    }
     return this.getStateSnapshot();
   }
 
@@ -210,11 +761,21 @@ export class BrowserNaraRuntime {
   }
 
   async setRegion(region: AuthRegion): Promise<AppStateResponse> {
+    if (this.activeScope) {
+      await this.localCache.flushPendingWrites(this.activeScope);
+    }
+    this.scopeGeneration += 1;
+    this.activeScope = null;
+    this.hydrationPromise = null;
     this.aggregator.clear();
+    this.clearMemoryCaches();
     await this.controller.stop();
     await this.auth.setRegion(region);
-    if (this.auth.getState().authenticated && this.tabLeader.getState() === 'leader') {
-      void this.controller.start();
+    if (this.auth.getState().authenticated) {
+      if (this.tabLeader.getState() === 'leader') {
+        void this.controller.start();
+      }
+      await this.activateScope(this.getCurrentScope());
     }
     return this.getStateSnapshot();
   }
@@ -262,17 +823,146 @@ export class BrowserNaraRuntime {
   }
 
   async logout(): Promise<void> {
+    const prevScope = this.activeScope ?? this.getCurrentScope();
+    this.scopeGeneration += 1;
+    this.activeScope = null;
+    this.hydrationPromise = null;
     this.aggregator.clear();
+    this.clearMemoryCaches();
+    if (prevScope) {
+      await this.localCache.clearScope(prevScope);
+    }
     await this.auth.logout();
   }
 
-  listThreads(
+  getCachedThreads(status: ThreadsSnapshotStatus = 'active'): ThreadsResponse | null {
+    return this.buildCachedThreadsSnapshot(status);
+  }
+
+  peekCachedThreadMessages(threadId: string): ThreadMessagesResponse | null {
+    const cached = this.threadMessagesMemCache.get(threadId);
+    if (!cached) return null;
+    // Touch both in-memory and IndexedDB LRU order so offline/standby views stay fresh.
+    this.setMemThreadMessages(threadId, cached);
+    if (this.activeScope) {
+      void this.localCache.touchThreadAccess(this.activeScope, threadId);
+    }
+    return cached;
+  }
+
+  async getCachedThreadMessages(threadId: string): Promise<ThreadMessagesResponse | null> {
+    const mem = this.peekCachedThreadMessages(threadId);
+    if (mem) return mem;
+
+    const scope = this.activeScope ?? this.getCurrentScope();
+    if (!scope) return null;
+    const startGen = this.scopeGeneration;
+    this.beginThreadOp(threadId);
+    const startVer = this.threadMessagesLiveVersion.get(threadId) ?? 0;
+
+    try {
+      const entry = await this.localCache.getThreadMessages(scope, threadId);
+      if (!entry) return null;
+      // SWR non-clobbering guard: discard if account/region changed or fresher network/push data arrived.
+      if (this.scopeGeneration !== startGen || this.activeScope !== scope) return null;
+      if ((this.threadMessagesLiveVersion.get(threadId) ?? 0) !== startVer) return null;
+      if (this.threadMessagesMemCache.has(threadId)) {
+        return this.threadMessagesMemCache.get(threadId) ?? null;
+      }
+      const sanitized = boundThreadMessagesResponse(entry.data, DEFAULT_MAX_MESSAGES_PER_THREAD);
+      this.setMemThreadMessages(threadId, sanitized);
+      this.lastPersistedThreadMessagesFp.set(
+        threadId,
+        computeThreadMessagesFingerprint(sanitized),
+      );
+      return sanitized;
+    } finally {
+      if (this.scopeGeneration === startGen) {
+        this.endThreadOp(threadId);
+      }
+    }
+  }
+
+  peekCachedRunnerMeta(deviceId: string): RunnerMetaResponse | null {
+    return this.runnerMetaMemCache.get(deviceId) ?? null;
+  }
+
+  async getCachedRunnerMeta(deviceId: string): Promise<RunnerMetaResponse | null> {
+    const mem = this.runnerMetaMemCache.get(deviceId);
+    if (mem) return mem;
+
+    const scope = this.activeScope ?? this.getCurrentScope();
+    if (!scope) return null;
+    const startGen = this.scopeGeneration;
+    const startVer = this.runnerMetaLiveVersion.get(deviceId) ?? 0;
+
+    const entry = await this.localCache.getRunnerMeta(scope, deviceId);
+    if (!entry?.meta || entry.meta.agentsLoadError) return null;
+    if (this.scopeGeneration !== startGen || this.activeScope !== scope) return null;
+    if ((this.runnerMetaLiveVersion.get(deviceId) ?? 0) !== startVer) return null;
+    if (this.runnerMetaMemCache.has(deviceId)) {
+      return this.runnerMetaMemCache.get(deviceId) ?? null;
+    }
+    this.runnerMetaMemCache.set(deviceId, entry.meta);
+    return entry.meta;
+  }
+
+  async flushCache(): Promise<void> {
+    await this.localCache.flushPendingWrites(this.activeScope ?? undefined);
+  }
+
+  async listThreads(
     status: 'active' | 'archived' = 'active',
     limit = 80,
     executorId?: string | null,
     force = false,
   ): Promise<ThreadsResponse> {
-    return this.aggregator.syncAll({ status, limitPerRunner: limit, executorId, force });
+    const startGen = this.scopeGeneration;
+    const startScope = this.activeScope ?? this.getCurrentScope();
+    const {
+      response: res,
+      authoritativeRunnerIds,
+      hasAuthoritativeUpdate,
+    } = await this.aggregator.syncAllDetailed({ status, limitPerRunner: limit, executorId, force });
+    if (startScope && this.scopeGeneration === startGen && this.activeScope === startScope && !executorId) {
+      this.cachedRunners = res.runners.map((r) => ({ ...r }));
+      if (hasAuthoritativeUpdate) {
+        this.hydratedStatuses.add(status);
+        const snapFpKey = `${startScope}::${status}`;
+        const snapFp = computeThreadsSnapshotFingerprint(res);
+        if (this.lastPersistedSnapshotFp.get(snapFpKey) !== snapFp) {
+          void this.localCache.putThreadsSnapshot(startScope, status, res).then((ok) => {
+            if (ok && this.scopeGeneration === startGen && this.activeScope === startScope) {
+              this.lastPersistedSnapshotFp.set(snapFpKey, snapFp);
+            }
+          });
+        }
+        for (const deviceId of authoritativeRunnerIds) {
+          const exported = this.aggregator.exportRunnerMeta(deviceId);
+          if (
+            exported.projectAliases === undefined &&
+            exported.recentWorkdirs === undefined &&
+            exported.buddies === undefined
+          ) {
+            continue;
+          }
+          const metaFpKey = `${startScope}::${deviceId}::agg`;
+          const metaFp = JSON.stringify({
+            projectAliases: exported.projectAliases ?? null,
+            recentWorkdirs: exported.recentWorkdirs ?? null,
+            buddies: exported.buddies ?? null,
+          });
+          if (this.lastPersistedRunnerMetaFp.get(metaFpKey) !== metaFp) {
+            void this.localCache.putRunnerMeta(startScope, deviceId, exported).then((ok) => {
+              if (ok && this.scopeGeneration === startGen && this.activeScope === startScope) {
+                this.lastPersistedRunnerMetaFp.set(metaFpKey, metaFp);
+              }
+            });
+          }
+        }
+      }
+    }
+    return { ...res, authoritative: hasAuthoritativeUpdate };
   }
 
   async createThread(payload: {
@@ -316,28 +1006,85 @@ export class BrowserNaraRuntime {
     const parsed = parseThreadKey(threadId);
     if (!parsed) throw new Error('Invalid thread id');
     const { executorId, sessionId } = parsed;
+    const startGen = this.scopeGeneration;
+    const startScope = this.activeScope ?? this.getCurrentScope();
+    this.beginThreadOp(threadId);
+    const fetchSeq = (this.threadMessagesFetchSeq.get(threadId) ?? 0) + 1;
+    this.threadMessagesFetchSeq.set(threadId, fetchSeq);
+    this.inFlightFetchCount.set(threadId, (this.inFlightFetchCount.get(threadId) ?? 0) + 1);
+    if (!this.inFlightPushedMessages.has(threadId)) {
+      this.inFlightPushedMessages.set(threadId, []);
+    }
     const opts = { limit: Math.min(Math.max(1, limit), 100) };
-    const [messages, session, pendingInteractions, inTurn] = await Promise.all([
-      this.controller.invoke(executorId, 'local-db:messages:list', [sessionId, opts]),
-      this.controller.invoke<Record<string, unknown> | null>(executorId, 'local-db:sessions:get', [sessionId]).catch(() => null),
-      this.controller.invoke<ThreadMessagesResponse['pendingInteractions']>(executorId, 'maker:get-pending-interactions', [sessionId]).catch(() => []),
-      this.controller.invoke<boolean>(executorId, 'maker:session-in-turn', [sessionId]).catch(() => false),
-    ]);
-    return {
-      threadId,
-      executorId,
-      sessionId,
-      session,
-      messages,
-      pendingInteractions,
-      inTurn,
-    };
+
+    try {
+      const [messages, session, pendingInteractions, inTurn] = await Promise.all([
+        this.controller.invoke(executorId, 'local-db:messages:list', [sessionId, opts]),
+        this.controller.invoke<Record<string, unknown> | null>(executorId, 'local-db:sessions:get', [sessionId]).catch(() => null),
+        this.controller.invoke<ThreadMessagesResponse['pendingInteractions']>(executorId, 'maker:get-pending-interactions', [sessionId]).catch(() => []),
+        this.controller.invoke<boolean>(executorId, 'maker:session-in-turn', [sessionId]).catch(() => false),
+      ]);
+      const baseList = unwrapMessages(messages);
+      const midFlightPushes = this.inFlightPushedMessages.get(threadId) ?? [];
+      const mergedList = [...baseList];
+      for (const pushed of midFlightPushes) {
+        const dup = mergedList.some(
+          (m) => (m.id && m.id === pushed.id) || (m.clientId && m.clientId === pushed.clientId),
+        );
+        if (!dup) mergedList.push(pushed);
+      }
+      const liveResult: ThreadMessagesResponse = {
+        threadId,
+        executorId,
+        sessionId,
+        session,
+        messages: midFlightPushes.length > 0 ? mergedList : messages,
+        pendingInteractions,
+        inTurn,
+      };
+      const isNewestFetch = this.threadMessagesFetchSeq.get(threadId) === fetchSeq;
+      if (this.scopeGeneration === startGen && isNewestFetch) {
+        this.threadMessagesLiveVersion.set(
+          threadId,
+          (this.threadMessagesLiveVersion.get(threadId) ?? 0) + 1,
+        );
+        const bounded = boundThreadMessagesResponse(
+          { ...liveResult, messages: mergedList },
+          DEFAULT_MAX_MESSAGES_PER_THREAD,
+        );
+        this.setMemThreadMessages(threadId, bounded);
+        if (startScope && this.activeScope === startScope) {
+          this.persistThreadMessagesIfChanged(startScope, startGen, threadId, bounded);
+        }
+      }
+      return liveResult;
+    } finally {
+      if (this.scopeGeneration === startGen) {
+        const rem = (this.inFlightFetchCount.get(threadId) ?? 0) - 1;
+        if (rem <= 0) {
+          this.inFlightFetchCount.delete(threadId);
+          this.inFlightPushedMessages.delete(threadId);
+        } else {
+          this.inFlightFetchCount.set(threadId, rem);
+        }
+        this.endThreadOp(threadId);
+      }
+    }
+  }
+
+  async unsubscribeThread(threadId: string): Promise<void> {
+    const parsed = parseThreadKey(threadId);
+    if (!parsed) return;
+    await this.controller
+      .unsubscribe(parsed.executorId, [`session:${parsed.sessionId}` as Topic])
+      .catch(() => undefined);
   }
 
   async subscribeThread(threadId: string, previousThreadId?: string | null): Promise<void> {
     const parsed = parseThreadKey(threadId);
     if (!parsed) throw new Error('Invalid thread id');
     if (previousThreadId && previousThreadId !== threadId) {
+      void this.localCache.flushPendingWrites(this.activeScope ?? undefined);
       const prevParsed = parseThreadKey(previousThreadId);
       if (prevParsed) {
         await this.controller
@@ -411,16 +1158,58 @@ export class BrowserNaraRuntime {
   }
 
   async getRunnerMeta(deviceId: string): Promise<RunnerMetaResponse> {
+    const startGen = this.scopeGeneration;
+    const startScope = this.activeScope ?? this.getCurrentScope();
+    const prevCached = this.runnerMetaMemCache.get(deviceId) ?? null;
+    let workdirsFailed = false;
     let agentsLoadError: string | null = null;
-    const [workdirs, agents, providers] = await Promise.all([
-      this.controller.invoke<unknown[]>(deviceId, 'local-db:recent-workdirs:list', []).catch(() => []),
+    let providersFailed = false;
+    const [rawWorkdirs, agents, rawProviders] = await Promise.all([
+      this.controller.invoke<unknown[]>(deviceId, 'local-db:recent-workdirs:list', []).catch(() => {
+        workdirsFailed = true;
+        return null;
+      }),
       this.controller.invoke<unknown[]>(deviceId, 'maker:list-available-agents', []).catch((err) => {
         agentsLoadError = err instanceof Error ? err.message : String(err);
         return [];
       }),
-      this.controller.invoke<unknown[]>(deviceId, 'maker:provider:list', []).catch(() => []),
+      this.controller.invoke<unknown[]>(deviceId, 'maker:provider:list', []).catch(() => {
+        providersFailed = true;
+        return null;
+      }),
     ]);
-    return { workdirs, agents, agentsLoadError, providers };
+    const workdirs = workdirsFailed ? (prevCached?.workdirs ?? []) : (rawWorkdirs ?? []);
+    const providers = providersFailed ? (prevCached?.providers ?? []) : (rawProviders ?? []);
+    const result: RunnerMetaResponse = { workdirs, agents, agentsLoadError, providers };
+    if (!agentsLoadError && this.scopeGeneration === startGen) {
+      this.runnerMetaLiveVersion.set(
+        deviceId,
+        (this.runnerMetaLiveVersion.get(deviceId) ?? 0) + 1,
+      );
+      this.runnerMetaMemCache.set(deviceId, result);
+      if (startScope && this.activeScope === startScope) {
+        const metaFpKey = `${startScope}::${deviceId}::modal`;
+        const metaFp = JSON.stringify({
+          result,
+          preserveMetaWorkdirs: workdirsFailed && !prevCached,
+          preserveMetaProviders: providersFailed && !prevCached,
+        });
+        if (this.lastPersistedRunnerMetaFp.get(metaFpKey) !== metaFp) {
+          void this.localCache
+            .putRunnerMeta(startScope, deviceId, {
+              meta: result,
+              preserveMetaWorkdirs: workdirsFailed && !prevCached,
+              preserveMetaProviders: providersFailed && !prevCached,
+            })
+            .then((ok) => {
+              if (ok && this.scopeGeneration === startGen && this.activeScope === startScope) {
+                this.lastPersistedRunnerMetaFp.set(metaFpKey, metaFp);
+              }
+            });
+        }
+      }
+    }
+    return result;
   }
 
   async resolveInteraction(executorId: string, requestId: string, decision: unknown): Promise<void> {
@@ -432,6 +1221,7 @@ const hotGlobal = globalThis as { __naraBrowserRuntime?: BrowserNaraRuntime };
 if (import.meta.hot && hotGlobal.__naraBrowserRuntime) {
   // Stop any previous HMR instance before starting a new one so two controllers
   // never fight over the same browser deviceId and trigger REPLACED reconnect storms.
+  hotGlobal.__naraBrowserRuntime.dispose();
   hotGlobal.__naraBrowserRuntime.tabLeader.dispose();
   void hotGlobal.__naraBrowserRuntime.controller.stop();
 }
@@ -441,6 +1231,7 @@ export const browserRuntime = new BrowserNaraRuntime();
 if (import.meta.hot) {
   hotGlobal.__naraBrowserRuntime = browserRuntime;
   import.meta.hot.dispose(() => {
+    browserRuntime.dispose();
     browserRuntime.tabLeader.dispose();
     void browserRuntime.controller.stop();
   });

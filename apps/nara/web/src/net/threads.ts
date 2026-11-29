@@ -25,8 +25,30 @@ import {
   projectComparisonKey,
   resolveRunnerProjectNames,
 } from './projectNaming';
+import type { CachedRunnerAliases } from './localCache';
 
 export { collapseWorktreeDir, extractProjectBasename as extractProjectName };
+
+export interface AggregatorRunnerMetaSnapshot {
+  deviceId: string;
+  projectAliases?: CachedRunnerAliases;
+  recentWorkdirs?: readonly string[];
+  buddies?: readonly BuddyProfile[];
+}
+
+export interface AggregatorCacheHydration {
+  threads?: readonly UnifiedThread[];
+  buddies?: readonly BuddyProfile[];
+  runnerMeta?: readonly AggregatorRunnerMetaSnapshot[];
+}
+
+export interface SyncAllDetailedResult {
+  response: ThreadsResponse;
+  /** Online runner IDs that returned an authoritative `sessions:list` in this sync. */
+  authoritativeRunnerIds: string[];
+  /** True when the sync received authoritative data (at least one runner synced, or all known runners are authoritatively offline with no errors). */
+  hasAuthoritativeUpdate: boolean;
+}
 
 export interface ThreadControllerPort {
   listDevices(): Promise<RunnerDevice[]>;
@@ -156,6 +178,12 @@ export class BrowserThreadAggregator {
   private readonly lastConnectable = new Map<string, boolean>();
   private readonly runnerAliasesCache = new Map<string, ReturnType<typeof parseHostProjectAliases>>();
   private readonly runnerRecentWorkdirsCache = new Map<string, string[]>();
+  private readonly liveSyncedStatuses = new Set<string>();
+  private readonly liveSyncedAliasRunners = new Set<string>();
+  private readonly liveSyncedWorkdirRunners = new Set<string>();
+  private readonly liveSyncedBuddyRunners = new Set<string>();
+  private readonly liveTouchedThreads = new Set<string>();
+  private generation = 0;
 
   constructor(
     private readonly controller: ThreadControllerPort,
@@ -169,6 +197,7 @@ export class BrowserThreadAggregator {
   }
 
   clear(): void {
+    this.generation += 1;
     this.cache.clear();
     this.buddyCache.clear();
     this.liveInteractions.clear();
@@ -179,6 +208,149 @@ export class BrowserThreadAggregator {
     this.lastConnectable.clear();
     this.runnerAliasesCache.clear();
     this.runnerRecentWorkdirsCache.clear();
+    this.liveSyncedStatuses.clear();
+    this.liveSyncedAliasRunners.clear();
+    this.liveSyncedWorkdirRunners.clear();
+    this.liveSyncedBuddyRunners.clear();
+    this.liveTouchedThreads.clear();
+  }
+
+  /**
+   * Hydrates persisted IndexedDB data for instant 0ms rendering before live relay sync finishes.
+   * Never clobbers threads/buddies/metadata already updated by a live sync or push, tracks
+   * active vs archived and each metadata kind independently per runner, honors authoritative empty
+   * Buddy rosters, clears stale approval/attention badges, and does NOT set `runnerMetaFreshUntil`.
+   */
+  hydrateFromCache(input: AggregatorCacheHydration): boolean {
+    let hydrated = false;
+
+    for (const thread of input.threads ?? []) {
+      if (!thread?.id || !thread.executorId) continue;
+      if (thread.isBuddyThread) {
+        if (this.liveSyncedBuddyRunners.has(thread.executorId)) continue;
+      } else if (this.liveSyncedStatuses.has(`${thread.executorId}::${thread.status}`)) {
+        continue;
+      }
+      if (this.liveTouchedThreads.has(thread.id) || this.cache.has(thread.id)) continue;
+      this.cache.set(thread.id, {
+        ...thread,
+        executorOnline: false,
+        running: false,
+        needsYou: false,
+        pendingInteractionCount: 0,
+        waitingOn: thread.waitingOn === 'user' ? 'none' : thread.waitingOn,
+      });
+      hydrated = true;
+    }
+
+    const runnersWithPersistedBuddyRoster = new Set<string>();
+    for (const rm of input.runnerMeta ?? []) {
+      if (!rm?.deviceId) continue;
+      if (Array.isArray(rm.buddies)) {
+        runnersWithPersistedBuddyRoster.add(rm.deviceId);
+      }
+      const metaUntouched = (this.runnerMetaVersion.get(rm.deviceId) ?? 0) === 0;
+      if (
+        metaUntouched &&
+        !this.liveSyncedAliasRunners.has(rm.deviceId) &&
+        rm.projectAliases &&
+        !this.runnerAliasesCache.has(rm.deviceId)
+      ) {
+        this.runnerAliasesCache.set(rm.deviceId, {
+          platform: rm.projectAliases.platform || 'darwin',
+          aliases: new Map(rm.projectAliases.aliases),
+        });
+        hydrated = true;
+      }
+      if (
+        metaUntouched &&
+        !this.liveSyncedWorkdirRunners.has(rm.deviceId) &&
+        Array.isArray(rm.recentWorkdirs) &&
+        !this.runnerRecentWorkdirsCache.has(rm.deviceId)
+      ) {
+        this.runnerRecentWorkdirsCache.set(rm.deviceId, [...rm.recentWorkdirs]);
+        hydrated = true;
+      }
+      if (!this.liveSyncedBuddyRunners.has(rm.deviceId)) {
+        for (const buddy of rm.buddies ?? []) {
+          if (!buddy?.executorId || !buddy.botId) continue;
+          if (this.liveSyncedBuddyRunners.has(buddy.executorId)) continue;
+          const bKey = makeBuddyKey(buddy.executorId, buddy.botId);
+          if (this.buddyCache.has(bKey)) continue;
+          this.buddyCache.set(bKey, {
+            ...buddy,
+            id: bKey,
+            executorOnline: false,
+            running: false,
+            needsYou: false,
+            sessionIds: [...buddy.sessionIds],
+          });
+          hydrated = true;
+        }
+      }
+    }
+
+    // Fallback: hydrate unmerged/single-runner buddies from snapshot ONLY for runners
+    // that have no persisted buddy roster in `runnerMeta` (respecting authoritative empty `[]`).
+    for (const buddy of input.buddies ?? []) {
+      if (!buddy?.executorId || !buddy.botId) continue;
+      if (this.liveSyncedBuddyRunners.has(buddy.executorId)) continue;
+      if (runnersWithPersistedBuddyRoster.has(buddy.executorId)) continue;
+      if (buddy.memberKeys && buddy.memberKeys.length > 1) continue;
+      const bKey = makeBuddyKey(buddy.executorId, buddy.botId);
+      if (this.buddyCache.has(bKey)) continue;
+      this.buddyCache.set(bKey, {
+        ...buddy,
+        id: bKey,
+        executorOnline: false,
+        running: false,
+        needsYou: false,
+        sessionIds: [...buddy.sessionIds],
+      });
+      hydrated = true;
+    }
+
+    return hydrated;
+  }
+
+  hasCachedData(): boolean {
+    return this.cache.size > 0 || this.buddyCache.size > 0;
+  }
+
+  getCachedBuddies(executorId?: string | null): BuddyProfile[] {
+    return mergeBuddiesAcrossRunners(
+      [...this.buddyCache.values()].filter((b) => !executorId || b.executorId === executorId),
+    );
+  }
+
+  exportRunnerMeta(deviceId: string): {
+    projectAliases?: CachedRunnerAliases;
+    recentWorkdirs?: string[];
+    buddies?: BuddyProfile[];
+  } {
+    const aliases = this.liveSyncedAliasRunners.has(deviceId)
+      ? this.runnerAliasesCache.get(deviceId)
+      : undefined;
+    const recentWorkdirs = this.liveSyncedWorkdirRunners.has(deviceId)
+      ? this.runnerRecentWorkdirsCache.get(deviceId)
+      : undefined;
+    const buddies = this.liveSyncedBuddyRunners.has(deviceId)
+      ? [...this.buddyCache.values()]
+          .filter((b) => b.executorId === deviceId)
+          .map((b) => ({ ...b, sessionIds: [...b.sessionIds] }))
+      : undefined;
+    return {
+      ...(aliases
+        ? {
+            projectAliases: {
+              platform: aliases.platform,
+              aliases: [...aliases.aliases.entries()],
+            },
+          }
+        : {}),
+      ...(recentWorkdirs ? { recentWorkdirs: [...recentWorkdirs] } : {}),
+      ...(buddies !== undefined ? { buddies } : {}),
+    };
   }
 
   applyRemotePush(deviceId: string, channel: string, payload: unknown): boolean {
@@ -229,6 +401,7 @@ export class BrowserThreadAggregator {
         }
       }
       thread.updatedAt = Math.max(thread.updatedAt, Date.now());
+      this.liveTouchedThreads.add(key);
       return true;
     }
 
@@ -249,6 +422,7 @@ export class BrowserThreadAggregator {
         thread.pendingInteractionCount = Math.max(1, this.liveInteractions.get(key)?.size ?? 1);
         thread.needsYou = true;
         thread.waitingOn = 'user';
+        this.liveTouchedThreads.add(key);
         return true;
       }
       return false;
@@ -267,6 +441,7 @@ export class BrowserThreadAggregator {
             if (!thread.needsYou && thread.waitingOn === 'user') {
               thread.waitingOn = 'none';
             }
+            this.liveTouchedThreads.add(key);
             changed = true;
           }
         }
@@ -286,6 +461,7 @@ export class BrowserThreadAggregator {
             thread.preview = cleaned.slice(0, 140);
           }
         }
+        this.liveTouchedThreads.add(key);
         return true;
       }
     }
@@ -334,12 +510,36 @@ export class BrowserThreadAggregator {
     executorId?: string | null;
     force?: boolean;
   } = {}): Promise<ThreadsResponse> {
+    return (await this.syncAllDetailed(opts)).response;
+  }
+
+  async syncAllDetailed(opts: {
+    status?: 'active' | 'archived';
+    limitPerRunner?: number;
+    executorId?: string | null;
+    force?: boolean;
+  } = {}): Promise<SyncAllDetailedResult> {
     const status = opts.status === 'archived' ? 'archived' : 'active';
     const limitPerRunner = Math.min(Math.max(1, opts.limitPerRunner ?? 80), 200);
     const targetExecutorId = opts.executorId ?? null;
     const force = opts.force === true;
+    const startGen = this.generation;
 
     const runners = await this.controller.listDevices();
+    if (this.generation !== startGen) {
+      return {
+        response: {
+          threads: [],
+          buddies: [],
+          counts: { total: 0, running: 0, needsYou: 0 },
+          runners: [],
+          errors: [],
+          unhealthyRunners: [],
+        },
+        authoritativeRunnerIds: [],
+        hasAuthoritativeUpdate: false,
+      };
+    }
     const runnerById = new Map(runners.map((r) => [r.deviceId, r]));
 
     // Clear failure cooldown for runners that are now offline or removed
@@ -391,6 +591,7 @@ export class BrowserThreadAggregator {
     );
     const errors: RunnerSyncError[] = [];
     const unhealthyRunners: RunnerSyncError[] = [];
+    const authoritativeRunnerIds: string[] = [];
     const now = this.nowFn();
 
     await Promise.all(
@@ -407,6 +608,7 @@ export class BrowserThreadAggregator {
         }
         try {
           await this.controller.ensureLink(runner.deviceId);
+          if (this.generation !== startGen) return;
 
           const metaVersionBeforeFetch = this.runnerMetaVersion.get(runner.deviceId) ?? 0;
           const existingMetaBackoff = this.runnerMetaBackoff.get(runner.deviceId);
@@ -415,6 +617,9 @@ export class BrowserThreadAggregator {
           const skipMeta = metaInCooldown || metaStillFresh;
           let metaTransientError = false;
 
+          let aliasesFetchOk = false;
+          let workdirsFetchOk = false;
+
           const fetchAliases = async (): Promise<ReturnType<typeof parseHostProjectAliases>> => {
             const fallbackCached =
               this.runnerAliasesCache.get(runner.deviceId) ??
@@ -422,17 +627,22 @@ export class BrowserThreadAggregator {
             if (skipMeta) return fallbackCached;
             try {
               const res = await this.controller.invoke(runner.deviceId, 'sidebar-settings:get-project-aliases', []);
+              if (this.generation !== startGen) return fallbackCached;
               const parsed = parseHostProjectAliases(res, runner.platform || 'darwin');
               this.runnerAliasesCache.set(runner.deviceId, parsed);
+              aliasesFetchOk = true;
               return parsed;
             } catch (err) {
+              if (this.generation !== startGen) return fallbackCached;
               // Only fall back to legacy channel when the host explicitly does not support the new one.
               // Transient timeouts preserve the last valid alias snapshot so project names do not flicker.
               if (isUnsupportedChannelError(err)) {
                 try {
                   const legacy = await this.controller.invoke(runner.deviceId, 'local-db:project-aliases:list', []);
+                  if (this.generation !== startGen) return fallbackCached;
                   const parsed = parseHostProjectAliases(legacy, runner.platform || 'darwin');
                   this.runnerAliasesCache.set(runner.deviceId, parsed);
+                  aliasesFetchOk = true;
                   return parsed;
                 } catch (legacyErr) {
                   if (!isUnsupportedChannelError(legacyErr)) {
@@ -451,8 +661,10 @@ export class BrowserThreadAggregator {
             if (skipMeta) return fallbackCached;
             try {
               const res = await this.controller.invoke(runner.deviceId, 'local-db:recent-workdirs:list', []);
+              if (this.generation !== startGen) return fallbackCached;
               const dirs = extractRecentWorkdirPaths(res);
               this.runnerRecentWorkdirsCache.set(runner.deviceId, dirs);
+              workdirsFetchOk = true;
               return dirs;
             } catch (err) {
               if (!isUnsupportedChannelError(err)) {
@@ -529,6 +741,8 @@ export class BrowserThreadAggregator {
                 ? fetchBuddySessionBatches(prefetchCachedBuddyIds)
                 : Promise.resolve(null),
             ]);
+
+          if (this.generation !== startGen) return;
 
           if (!skipMeta) {
             const invalidatedDuringFetch =
@@ -623,6 +837,7 @@ export class BrowserThreadAggregator {
             fetchedBuddyRows = botsFetchOk && missingBuddySessionIds.length === 0;
             if (missingBuddySessionIds.length > 0) {
               const hydrated = await fetchBuddySessionBatches(missingBuddySessionIds);
+              if (this.generation !== startGen) return;
               fetchedBuddyRows = botsFetchOk && hydrated.ok;
               if (!fetchedBuddyRows) {
                 this.runnerMetaFreshUntil.delete(runner.deviceId);
@@ -865,8 +1080,14 @@ export class BrowserThreadAggregator {
             }
           }
           this.runnerBackoff.delete(runner.deviceId);
+          this.liveSyncedStatuses.add(`${runner.deviceId}::${status}`);
+          if (aliasesFetchOk) this.liveSyncedAliasRunners.add(runner.deviceId);
+          if (workdirsFetchOk) this.liveSyncedWorkdirRunners.add(runner.deviceId);
+          if (botsFetchOk) this.liveSyncedBuddyRunners.add(runner.deviceId);
+          authoritativeRunnerIds.push(runner.deviceId);
           void runnerThreads;
         } catch (error) {
+          if (this.generation !== startGen) return;
           const message = error instanceof Error ? error.message : String(error);
           if (isLocalControllerNotReadyError(error)) {
             // Local relay socket is still connecting/reconnecting — do not lock out remote
@@ -895,6 +1116,21 @@ export class BrowserThreadAggregator {
       }),
     );
 
+    if (this.generation !== startGen) {
+      return {
+        response: {
+          threads: [],
+          buddies: [],
+          counts: { total: 0, running: 0, needsYou: 0 },
+          runners: [],
+          errors: [],
+          unhealthyRunners: [],
+        },
+        authoritativeRunnerIds: [],
+        hasAuthoritativeUpdate: false,
+      };
+    }
+
     const threads = this.getCachedSnapshot(status, targetExecutorId);
     const buddies = mergeBuddiesAcrossRunners(
       [...this.buddyCache.values()].filter((b) => !targetExecutorId || b.executorId === targetExecutorId),
@@ -905,6 +1141,17 @@ export class BrowserThreadAggregator {
       needsYou: threads.filter((t) => t.needsYou).length,
     };
 
-    return { threads, buddies, counts, runners, errors, unhealthyRunners };
+    const hasAuthoritativeUpdate =
+      authoritativeRunnerIds.length > 0 ||
+      (activeRunners.length === 0 &&
+        runners.length > 0 &&
+        errors.length === 0 &&
+        unhealthyRunners.length === 0);
+
+    return {
+      response: { threads, buddies, counts, runners, errors, unhealthyRunners },
+      authoritativeRunnerIds,
+      hasAuthoritativeUpdate,
+    };
   }
 }

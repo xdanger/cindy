@@ -157,6 +157,8 @@ export interface ThreadsResponse {
   errors: RunnerSyncError[];
   /** Currently unhealthy online runners (fresh failures + runners cooling down in backoff). */
   unhealthyRunners?: RunnerSyncError[];
+  /** True when the response reflects authoritative live runner data (not an all-failed sync). */
+  authoritative?: boolean;
 }
 
 export interface RawMessage {
