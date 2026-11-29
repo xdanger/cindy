@@ -33,6 +33,9 @@ export interface WorkerEnv {
 
 const HTTPS_COOKIE_NAME = '__Host-nara_ws_auth';
 const LOCAL_COOKIE_NAME = 'nara_ws_auth';
+const HTTPS_TICKET_PREFIX = '__Host-nara_wst_';
+const LOCAL_TICKET_PREFIX = 'nara_wst_';
+const TICKET_ID_RE = /^[a-z0-9]{8,24}$/;
 const MAX_AUTH_HEADER_BYTES = 4096;
 const ALLOWED_AUTH_PREFIXES = ['Bearer ', 'AgentNet ', 'AgentNetGuest '] as const;
 
@@ -43,6 +46,21 @@ function wsCookieName(isHttps: boolean, service?: WsTicketService): string {
   if (service === 'device-link') return `${base}_dl`;
   if (service === 'agent-net') return `${base}_an`;
   return base;
+}
+
+function wsTicketCookieName(isHttps: boolean, ticketId: string): string {
+  return `${isHttps ? HTTPS_TICKET_PREFIX : LOCAL_TICKET_PREFIX}${ticketId}`;
+}
+
+function generateTicketId(): string {
+  const bytes = new Uint8Array(9);
+  crypto.getRandomValues(bytes);
+  let out = '';
+  const alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  for (let i = 0; i < bytes.length; i += 1) {
+    out += alphabet[bytes[i]! % alphabet.length]!;
+  }
+  return out;
 }
 
 function isAuthAllowedForWsService(authHeader: string, service: WsTicketService): boolean {
@@ -190,12 +208,13 @@ export async function handleProxyRequest(
       return jsonResponse(400, { error: 'Authorization scheme does not match service' });
     }
     const isHttps = url.protocol === 'https:';
-    const cookieName = wsCookieName(isHttps, service);
+    const ticketId = service ? generateTicketId() : undefined;
+    const cookieName = ticketId ? wsTicketCookieName(isHttps, ticketId) : wsCookieName(isHttps);
     const encoded = encodeBase64Url(body.authorization);
     const cookieAttrs = isHttps
       ? `${cookieName}=${encoded}; Path=/; Max-Age=30; HttpOnly; Secure; SameSite=Strict`
       : `${cookieName}=${encoded}; Path=/proxy; Max-Age=30; HttpOnly; SameSite=Strict`;
-    return jsonResponse(200, { ok: true }, { 'set-cookie': cookieAttrs });
+    return jsonResponse(200, ticketId ? { ok: true, ticketId } : { ok: true }, { 'set-cookie': cookieAttrs });
   }
 
   const target = parseProxyTarget(url.pathname);
@@ -204,7 +223,15 @@ export async function handleProxyRequest(
   }
 
   const upstreamOrigin = UPSTREAM_ORIGINS[target.region][target.service];
-  const upstreamUrl = new URL(target.upstreamPath + url.search, upstreamOrigin);
+  const forwardedParams = new URLSearchParams(url.search);
+  const rawTicketId = forwardedParams.get('ws_ticket');
+  const ticketId = rawTicketId && TICKET_ID_RE.test(rawTicketId) ? rawTicketId : null;
+  forwardedParams.delete('ws_ticket');
+  const forwardedSearch = forwardedParams.toString();
+  const upstreamUrl = new URL(
+    target.upstreamPath + (forwardedSearch ? `?${forwardedSearch}` : ''),
+    upstreamOrigin,
+  );
   if (upstreamUrl.origin !== upstreamOrigin) {
     return jsonResponse(400, { error: 'Invalid upstream path' });
   }
@@ -218,23 +245,30 @@ export async function handleProxyRequest(
     const wsService: WsTicketService = target.service;
     const cookieHeader = request.headers.get('cookie');
     const isHttps = url.protocol === 'https:';
+    const ticketRawCookie = ticketId
+      ? (isHttps ? readCookie(cookieHeader, wsTicketCookieName(true, ticketId)) : null) ??
+        readCookie(cookieHeader, wsTicketCookieName(false, ticketId))
+      : null;
     const serviceRawCookie =
       (isHttps ? readCookie(cookieHeader, wsCookieName(true, wsService)) : null) ??
       readCookie(cookieHeader, wsCookieName(false, wsService));
     const legacyRawCookie =
       (isHttps ? readCookie(cookieHeader, HTTPS_COOKIE_NAME) : null) ??
       readCookie(cookieHeader, LOCAL_COOKIE_NAME);
+    const ticketAuth = ticketRawCookie ? decodeBase64Url(ticketRawCookie) : null;
     const serviceAuth = serviceRawCookie ? decodeBase64Url(serviceRawCookie) : null;
     const legacyAuth = legacyRawCookie ? decodeBase64Url(legacyRawCookie) : null;
     const directAuth = request.headers.get('authorization');
     const authHeader =
-      isValidAuthorizationHeader(serviceAuth) && isAuthAllowedForWsService(serviceAuth, wsService)
-        ? serviceAuth
+      isValidAuthorizationHeader(ticketAuth) && isAuthAllowedForWsService(ticketAuth, wsService)
+        ? ticketAuth
         : isValidAuthorizationHeader(legacyAuth) && isAuthAllowedForWsService(legacyAuth, wsService)
           ? legacyAuth
-          : isValidAuthorizationHeader(directAuth) && isAuthAllowedForWsService(directAuth, wsService)
-            ? directAuth
-            : null;
+          : isValidAuthorizationHeader(serviceAuth) && isAuthAllowedForWsService(serviceAuth, wsService)
+            ? serviceAuth
+            : isValidAuthorizationHeader(directAuth) && isAuthAllowedForWsService(directAuth, wsService)
+              ? directAuth
+              : null;
     if (!authHeader) {
       return jsonResponse(401, { error: 'Missing WebSocket auth ticket' });
     }

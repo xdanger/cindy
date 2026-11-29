@@ -111,8 +111,8 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
     expect(upstream).toHaveBeenCalledTimes(1);
   });
 
-  it('isolates device-link and agent-net ticket cookies so concurrent connects never overwrite each other', async () => {
-    const dlTicket = await handleProxyRequest(
+  it('isolates per-attempt ticket cookies across concurrent agent-net and device-link connects without leaking ws_ticket upstream', async () => {
+    const dlTicketRes = await handleProxyRequest(
       new Request('https://runcindy.com/proxy/ws-ticket', {
         method: 'POST',
         headers: {
@@ -124,7 +124,7 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
       }),
       {},
     );
-    const anTicket = await handleProxyRequest(
+    const anTicket1Res = await handleProxyRequest(
       new Request('https://runcindy.com/proxy/ws-ticket', {
         method: 'POST',
         headers: {
@@ -132,17 +132,37 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
           'sec-fetch-site': 'same-origin',
           'content-type': 'application/json',
         },
-        body: JSON.stringify({ authorization: 'AgentNet an-sig-456', service: 'agent-net' }),
+        body: JSON.stringify({ authorization: 'AgentNet nonce-1', service: 'agent-net' }),
+      }),
+      {},
+    );
+    const anTicket2Res = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/ws-ticket', {
+        method: 'POST',
+        headers: {
+          origin: 'https://runcindy.com',
+          'sec-fetch-site': 'same-origin',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ authorization: 'AgentNet nonce-2', service: 'agent-net' }),
       }),
       {},
     );
 
-    const dlCookie = (dlTicket.headers.get('set-cookie') ?? '').split(';')[0]!;
-    const anCookie = (anTicket.headers.get('set-cookie') ?? '').split(';')[0]!;
-    expect(dlCookie).toContain('__Host-nara_ws_auth_dl=');
-    expect(anCookie).toContain('__Host-nara_ws_auth_an=');
+    const dlJson = (await dlTicketRes.json()) as { ok: boolean; ticketId: string };
+    const an1Json = (await anTicket1Res.json()) as { ok: boolean; ticketId: string };
+    const an2Json = (await anTicket2Res.json()) as { ok: boolean; ticketId: string };
+    expect(dlJson.ticketId).toMatch(/^[a-z0-9]{8,24}$/);
+    expect(an1Json.ticketId).not.toBe(an2Json.ticketId);
 
-    const combinedCookie = `${dlCookie}; ${anCookie}`;
+    const dlCookie = (dlTicketRes.headers.get('set-cookie') ?? '').split(';')[0]!;
+    const an1Cookie = (anTicket1Res.headers.get('set-cookie') ?? '').split(';')[0]!;
+    const an2Cookie = (anTicket2Res.headers.get('set-cookie') ?? '').split(';')[0]!;
+    expect(dlCookie).toContain(`__Host-nara_wst_${dlJson.ticketId}=`);
+    expect(an1Cookie).toContain(`__Host-nara_wst_${an1Json.ticketId}=`);
+    expect(an2Cookie).toContain(`__Host-nara_wst_${an2Json.ticketId}=`);
+
+    const combinedCookie = `${dlCookie}; ${an1Cookie}; ${an2Cookie}`;
     const seen: Array<{ url: string; auth: string | null }> = [];
     const upstream = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       seen.push({ url: String(input), auth: new Headers(init?.headers).get('authorization') });
@@ -150,14 +170,21 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
     });
 
     await handleProxyRequest(
-      new Request('https://runcindy.com/proxy/cn/device-link/api/device-link/ws', {
+      new Request(`https://runcindy.com/proxy/cn/device-link/api/device-link/ws?ws_ticket=${dlJson.ticketId}`, {
         headers: { origin: 'https://runcindy.com', upgrade: 'websocket', cookie: combinedCookie },
       }),
       {},
       upstream as typeof fetch,
     );
     await handleProxyRequest(
-      new Request('https://runcindy.com/proxy/cn/agent-net/api/agent-net/ws', {
+      new Request(`https://runcindy.com/proxy/cn/agent-net/api/agent-net/ws?ws_ticket=${an1Json.ticketId}`, {
+        headers: { origin: 'https://runcindy.com', upgrade: 'websocket', cookie: combinedCookie },
+      }),
+      {},
+      upstream as typeof fetch,
+    );
+    await handleProxyRequest(
+      new Request(`https://runcindy.com/proxy/cn/agent-net/api/agent-net/ws?ws_ticket=${an2Json.ticketId}`, {
         headers: { origin: 'https://runcindy.com', upgrade: 'websocket', cookie: combinedCookie },
       }),
       {},
@@ -166,7 +193,8 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
 
     expect(seen).toEqual([
       { url: 'https://device-link.cindy.com.cn/api/device-link/ws', auth: 'Bearer dl-jwt-123' },
-      { url: 'https://agent-net.cindy.com.cn/api/agent-net/ws', auth: 'AgentNet an-sig-456' },
+      { url: 'https://agent-net.cindy.com.cn/api/agent-net/ws', auth: 'AgentNet nonce-1' },
+      { url: 'https://agent-net.cindy.com.cn/api/agent-net/ws', auth: 'AgentNet nonce-2' },
     ]);
   });
 

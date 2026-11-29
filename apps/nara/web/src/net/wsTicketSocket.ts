@@ -5,7 +5,10 @@
 import type { BinarySocket } from '@cindy/agent-net/portable';
 import type { WsLike } from '@cindy/device-link';
 
-async function plantWsTicket(authorization: string, service: 'device-link' | 'agent-net'): Promise<void> {
+async function plantWsTicket(
+  authorization: string,
+  service: 'device-link' | 'agent-net',
+): Promise<string | null> {
   const res = await fetch('/proxy/ws-ticket', {
     method: 'POST',
     credentials: 'same-origin',
@@ -14,6 +17,24 @@ async function plantWsTicket(authorization: string, service: 'device-link' | 'ag
   });
   if (!res.ok) {
     throw new Error(`WS_TICKET_${res.status}`);
+  }
+  try {
+    const data = (await res.json()) as { ticketId?: unknown };
+    return typeof data?.ticketId === 'string' && data.ticketId ? data.ticketId : null;
+  } catch {
+    return null;
+  }
+}
+
+function appendWsTicketQuery(wsUrl: string, ticketId: string | null): string {
+  if (!ticketId) return wsUrl;
+  try {
+    const u = new URL(wsUrl);
+    u.searchParams.set('ws_ticket', ticketId);
+    return u.toString();
+  } catch {
+    const sep = wsUrl.includes('?') ? '&' : '?';
+    return `${wsUrl}${sep}ws_ticket=${encodeURIComponent(ticketId)}`;
   }
 }
 
@@ -65,9 +86,9 @@ export function createProxiedBinarySocket(wsUrl: string, headers: Record<string,
   const authHeader = headers.authorization ?? headers.Authorization ?? '';
   void (async () => {
     try {
-      await plantWsTicket(authHeader, 'agent-net');
+      const ticketId = await plantWsTicket(authHeader, 'agent-net');
       if (closed) return;
-      const ws = new WebSocket(wsUrl);
+      const ws = new WebSocket(appendWsTicketQuery(wsUrl, ticketId));
       ws.binaryType = 'arraybuffer';
       inner = ws;
       ws.onopen = () => {
@@ -111,10 +132,11 @@ export async function openProxiedDeviceLinkWebSocket(
   headers?: Record<string, string>,
 ): Promise<WsLike> {
   const authHeader = headers?.authorization ?? headers?.Authorization ?? '';
+  let ticketId: string | null = null;
   if (authHeader) {
-    await plantWsTicket(authHeader, 'device-link');
+    ticketId = await plantWsTicket(authHeader, 'device-link');
   }
-  const ws = new WebSocket(wsUrl);
+  const ws = new WebSocket(appendWsTicketQuery(wsUrl, ticketId));
   const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
 
   const emit = (event: string, ...args: unknown[]) => {
