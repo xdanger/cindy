@@ -111,6 +111,65 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
     expect(upstream).toHaveBeenCalledTimes(1);
   });
 
+  it('isolates device-link and agent-net ticket cookies so concurrent connects never overwrite each other', async () => {
+    const dlTicket = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/ws-ticket', {
+        method: 'POST',
+        headers: {
+          origin: 'https://runcindy.com',
+          'sec-fetch-site': 'same-origin',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ authorization: 'Bearer dl-jwt-123', service: 'device-link' }),
+      }),
+      {},
+    );
+    const anTicket = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/ws-ticket', {
+        method: 'POST',
+        headers: {
+          origin: 'https://runcindy.com',
+          'sec-fetch-site': 'same-origin',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ authorization: 'AgentNet an-sig-456', service: 'agent-net' }),
+      }),
+      {},
+    );
+
+    const dlCookie = (dlTicket.headers.get('set-cookie') ?? '').split(';')[0]!;
+    const anCookie = (anTicket.headers.get('set-cookie') ?? '').split(';')[0]!;
+    expect(dlCookie).toContain('__Host-nara_ws_auth_dl=');
+    expect(anCookie).toContain('__Host-nara_ws_auth_an=');
+
+    const combinedCookie = `${dlCookie}; ${anCookie}`;
+    const seen: Array<{ url: string; auth: string | null }> = [];
+    const upstream = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      seen.push({ url: String(input), auth: new Headers(init?.headers).get('authorization') });
+      return new Response(null, { status: 200 });
+    });
+
+    await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/cn/device-link/api/device-link/ws', {
+        headers: { origin: 'https://runcindy.com', upgrade: 'websocket', cookie: combinedCookie },
+      }),
+      {},
+      upstream as typeof fetch,
+    );
+    await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/cn/agent-net/api/agent-net/ws', {
+        headers: { origin: 'https://runcindy.com', upgrade: 'websocket', cookie: combinedCookie },
+      }),
+      {},
+      upstream as typeof fetch,
+    );
+
+    expect(seen).toEqual([
+      { url: 'https://device-link.cindy.com.cn/api/device-link/ws', auth: 'Bearer dl-jwt-123' },
+      { url: 'https://agent-net.cindy.com.cn/api/agent-net/ws', auth: 'AgentNet an-sig-456' },
+    ]);
+  });
+
   it('rejects WebSocket upgrade without a valid ticket cookie', async () => {
     const upstream = vi.fn();
     const res = await handleProxyRequest(

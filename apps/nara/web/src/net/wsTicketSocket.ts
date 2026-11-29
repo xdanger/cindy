@@ -5,12 +5,12 @@
 import type { BinarySocket } from '@cindy/agent-net/portable';
 import type { WsLike } from '@cindy/device-link';
 
-async function plantWsTicket(authorization: string): Promise<void> {
+async function plantWsTicket(authorization: string, service: 'device-link' | 'agent-net'): Promise<void> {
   const res = await fetch('/proxy/ws-ticket', {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ authorization }),
+    body: JSON.stringify({ authorization, service }),
   });
   if (!res.ok) {
     throw new Error(`WS_TICKET_${res.status}`);
@@ -65,7 +65,7 @@ export function createProxiedBinarySocket(wsUrl: string, headers: Record<string,
   const authHeader = headers.authorization ?? headers.Authorization ?? '';
   void (async () => {
     try {
-      await plantWsTicket(authHeader);
+      await plantWsTicket(authHeader, 'agent-net');
       if (closed) return;
       const ws = new WebSocket(wsUrl);
       ws.binaryType = 'arraybuffer';
@@ -112,7 +112,7 @@ export async function openProxiedDeviceLinkWebSocket(
 ): Promise<WsLike> {
   const authHeader = headers?.authorization ?? headers?.Authorization ?? '';
   if (authHeader) {
-    await plantWsTicket(authHeader);
+    await plantWsTicket(authHeader, 'device-link');
   }
   const ws = new WebSocket(wsUrl);
   const listeners = new Map<string, Set<(...args: unknown[]) => void>>();

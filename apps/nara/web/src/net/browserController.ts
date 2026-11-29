@@ -493,11 +493,12 @@ export class BrowserNaraController {
       transferCodec: browserTransferCodec,
       path: (peer) => this.agentNetSocket?.pathTo(peer) ?? null,
       rttMs: (peer) => this.agentNetSocket?.peerSnapshot(peer)?.rttMs ?? null,
+      onRelayStall: () => this.agentNetSocket?.relayStalled(),
       connectedAt: (peer) => this.connectedAt.get(peer) ?? null,
       connect: (peer) => this.agentNetSocket?.connectSession(peer) ?? Promise.resolve(false),
       agentNetPeer: (peer) => {
         if (!this.agentNetSocket || !this.agentNetSocket.knowsPeer(peer)) return null;
-        return this.agentNetSocket.supports(peer) ? 'online' : 'offline';
+        return this.agentNetSocket.canConnectSession(peer) ? 'online' : 'offline';
       },
       log: {
         debug: () => undefined,
@@ -530,11 +531,28 @@ export class BrowserNaraController {
     });
 
     facade.onPresenceChanged((snap) => {
+      if (snap.deviceId === this.auth.deviceId) return;
+      const prev = this.presenceById.get(snap.deviceId);
+      const prevConnectable = Boolean(prev?.online && prev?.remoteControlEnabled);
+      const nextConnectable = Boolean(snap.online && snap.remoteControlEnabled);
+      const changed =
+        !prev ||
+        prev.online !== snap.online ||
+        prev.remoteControlEnabled !== snap.remoteControlEnabled ||
+        prev.busy !== snap.busy;
       this.presenceById.set(snap.deviceId, snap);
       if (!snap.online) {
         this.linkedDevices.delete(snap.deviceId);
       }
-      this.emit({ type: 'presence', data: snap });
+      if (!changed) return;
+      this.emit({
+        type: 'presence',
+        data: {
+          ...snap,
+          becameConnectable: !prevConnectable && nextConnectable,
+          connectivityChanged: prevConnectable !== nextConnectable,
+        },
+      });
     });
 
     facade.onFrame((env: Envelope) => {
@@ -744,6 +762,15 @@ export class BrowserNaraController {
 
   async subscribe(deviceId: string, topics: Topic[]): Promise<void> {
     if (topics.length === 0) return;
+    const client = this.requireClient();
+    const existing = this.linkedDevices.get(deviceId);
+    if (
+      existing &&
+      !client.needsLinkRecovery(deviceId) &&
+      topics.every((topic) => existing.topics.has(topic))
+    ) {
+      return;
+    }
     await this.invoke(deviceId, DL_SUBSCRIBE_CHANNEL, [
       {
         topics,

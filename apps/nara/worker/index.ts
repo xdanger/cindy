@@ -35,6 +35,20 @@ const HTTPS_COOKIE_NAME = '__Host-nara_ws_auth';
 const LOCAL_COOKIE_NAME = 'nara_ws_auth';
 const MAX_AUTH_HEADER_BYTES = 4096;
 const ALLOWED_AUTH_PREFIXES = ['Bearer ', 'AgentNet ', 'AgentNetGuest '] as const;
+
+type WsTicketService = 'device-link' | 'agent-net';
+
+function wsCookieName(isHttps: boolean, service?: WsTicketService): string {
+  const base = isHttps ? HTTPS_COOKIE_NAME : LOCAL_COOKIE_NAME;
+  if (service === 'device-link') return `${base}_dl`;
+  if (service === 'agent-net') return `${base}_an`;
+  return base;
+}
+
+function isAuthAllowedForWsService(authHeader: string, service: WsTicketService): boolean {
+  if (service === 'device-link') return authHeader.startsWith('Bearer ');
+  return authHeader.startsWith('AgentNet ') || authHeader.startsWith('AgentNetGuest ');
+}
 const FORWARDED_REQUEST_HEADERS = [
   'authorization',
   'content-type',
@@ -161,17 +175,22 @@ export async function handleProxyRequest(
     if (fetchSite && fetchSite !== 'same-origin' && !(isLocalhost(url.hostname) && fetchSite === 'same-site')) {
       return jsonResponse(403, { error: 'Cross-site ticket request rejected' });
     }
-    let body: { authorization?: unknown };
+    let body: { authorization?: unknown; service?: unknown };
     try {
-      body = (await request.json()) as { authorization?: unknown };
+      body = (await request.json()) as { authorization?: unknown; service?: unknown };
     } catch {
       return jsonResponse(400, { error: 'Invalid JSON body' });
     }
     if (!isValidAuthorizationHeader(body?.authorization)) {
       return jsonResponse(400, { error: 'Invalid authorization header' });
     }
+    const service: WsTicketService | undefined =
+      body.service === 'device-link' || body.service === 'agent-net' ? body.service : undefined;
+    if (service && !isAuthAllowedForWsService(body.authorization, service)) {
+      return jsonResponse(400, { error: 'Authorization scheme does not match service' });
+    }
     const isHttps = url.protocol === 'https:';
-    const cookieName = isHttps ? HTTPS_COOKIE_NAME : LOCAL_COOKIE_NAME;
+    const cookieName = wsCookieName(isHttps, service);
     const encoded = encodeBase64Url(body.authorization);
     const cookieAttrs = isHttps
       ? `${cookieName}=${encoded}; Path=/; Max-Age=30; HttpOnly; Secure; SameSite=Strict`
@@ -196,17 +215,26 @@ export async function handleProxyRequest(
     if (target.service === 'auth') {
       return jsonResponse(400, { error: 'WebSocket not supported on auth route' });
     }
+    const wsService: WsTicketService = target.service;
     const cookieHeader = request.headers.get('cookie');
-    const rawCookie =
-      (url.protocol === 'https:' ? readCookie(cookieHeader, HTTPS_COOKIE_NAME) : null) ??
+    const isHttps = url.protocol === 'https:';
+    const serviceRawCookie =
+      (isHttps ? readCookie(cookieHeader, wsCookieName(true, wsService)) : null) ??
+      readCookie(cookieHeader, wsCookieName(false, wsService));
+    const legacyRawCookie =
+      (isHttps ? readCookie(cookieHeader, HTTPS_COOKIE_NAME) : null) ??
       readCookie(cookieHeader, LOCAL_COOKIE_NAME);
-    const decodedAuth = rawCookie ? decodeBase64Url(rawCookie) : null;
+    const serviceAuth = serviceRawCookie ? decodeBase64Url(serviceRawCookie) : null;
+    const legacyAuth = legacyRawCookie ? decodeBase64Url(legacyRawCookie) : null;
     const directAuth = request.headers.get('authorization');
-    const authHeader = isValidAuthorizationHeader(decodedAuth)
-      ? decodedAuth
-      : isValidAuthorizationHeader(directAuth)
-        ? directAuth
-        : null;
+    const authHeader =
+      isValidAuthorizationHeader(serviceAuth) && isAuthAllowedForWsService(serviceAuth, wsService)
+        ? serviceAuth
+        : isValidAuthorizationHeader(legacyAuth) && isAuthAllowedForWsService(legacyAuth, wsService)
+          ? legacyAuth
+          : isValidAuthorizationHeader(directAuth) && isAuthAllowedForWsService(directAuth, wsService)
+            ? directAuth
+            : null;
     if (!authHeader) {
       return jsonResponse(401, { error: 'Missing WebSocket auth ticket' });
     }
