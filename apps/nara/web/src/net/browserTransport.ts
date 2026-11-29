@@ -4,9 +4,12 @@
  * over the WebSocket relay uplink.
  */
 import {
+  AGENT_NET_WEBRTC_CONTROL_MAX_BYTES,
+  AgentNetWebRtcOverlay,
   ChannelEvents,
   decodeUtf8,
   utf8,
+  type AgentNetRtcPeerPort,
   type PeerChannel,
   type RosterEntry,
   type Transport,
@@ -69,8 +72,21 @@ class BrowserCoreChannel implements PeerChannel {
   private readonly bodyStreams = new Map<BrowserSendStream, SessionLaneName>();
   private bodyHandler: ((key: number, bytes: Uint8Array | null) => void) | null = null;
   private earlyBodies: Array<[number, Uint8Array | null]> = [];
+  private readonly pathHandlers: Array<(path: 'direct' | 'relay' | null) => void> = [];
+  private webrtcPort: AgentNetRtcPeerPort | null = null;
+  private earlyRtcControls: Record<string, unknown>[] = [];
+  private peerPathPreference: 'auto' | 'direct' | 'relay' = 'auto';
+  private peerAutoRelay = false;
+  private peerPreferRelay = false;
+  private peerRelayVia: 'udp' | 'websocket' | 'webrtc' | null = null;
+  private announcedRelayVia: 'websocket' | 'webrtc' = 'websocket';
 
-  constructor(private readonly connection: BrowserWasmConnection) {
+  constructor(
+    private readonly connection: BrowserWasmConnection,
+    private readonly webrtcOverlay: AgentNetWebRtcOverlay | null = null,
+    private readonly webrtcDeviceId: string | null = null,
+    private readonly deliverWebRtcDatagram?: (datagram: Uint8Array) => void,
+  ) {
     this.remoteId = bytesToHex(connection.remotePublicKey);
     this.outbound = connection.openStream('normal');
     this.outbound.write(Uint8Array.of(DATA));
@@ -114,7 +130,7 @@ class BrowserCoreChannel implements PeerChannel {
           if (chunk.length) this.sessionData(lane, chunk);
           return;
         }
-        if (kind !== CONTROL || text.length + chunk.length > 8192) {
+        if (kind !== CONTROL || text.length + chunk.length > AGENT_NET_WEBRTC_CONTROL_MAX_BYTES) {
           this.close();
           return;
         }
@@ -132,18 +148,105 @@ class BrowserCoreChannel implements PeerChannel {
     });
 
     connection.on('close', () => {
+      if (this.webrtcDeviceId && this.webrtcPort) {
+        this.webrtcOverlay?.detachPeer(this.webrtcDeviceId, this.webrtcPort);
+        this.webrtcPort = null;
+      }
       this.events.close();
     });
   }
 
+  onAdopted(): void {
+    if (this.events.closed || this.webrtcPort || !this.webrtcOverlay || !this.webrtcDeviceId || !this.deliverWebRtcDatagram) {
+      return;
+    }
+    const deviceId = this.webrtcDeviceId;
+    const deliver = this.deliverWebRtcDatagram;
+    const port: AgentNetRtcPeerPort = {
+      sendControl: (message) => {
+        if (!this.events.closed) this.control.write(utf8(`${JSON.stringify(message)}\n`));
+      },
+      deliverDatagram: (datagram) => deliver(datagram),
+      relayRttMs: () => {
+        const srtt = this.stats()?.srttUs;
+        return typeof srtt === 'number' && srtt > 0 ? srtt / 1000 : null;
+      },
+      isRelayPreferred: () => this.peerPreferRelay,
+      isDirectPreferred: () => this.peerPathPreference === 'direct',
+      onActiveChanged: () => {
+        if (!this.events.closed) {
+          const nextRelayVia: 'websocket' | 'webrtc' =
+            this.webrtcOverlay?.webrtcRoute(deviceId) === 'turn' ? 'webrtc' : 'websocket';
+          if (nextRelayVia !== this.announcedRelayVia) {
+            this.announcedRelayVia = nextRelayVia;
+            this.control.write(utf8(`${JSON.stringify({ relayVia: nextRelayVia })}\n`));
+          }
+          const nextPath = this.path();
+          for (const handler of this.pathHandlers) handler(nextPath);
+        }
+      },
+    };
+    this.webrtcPort = port;
+    this.webrtcOverlay.attachPeer(deviceId, port);
+    for (const queued of this.earlyRtcControls.splice(0)) {
+      this.webrtcOverlay.onControl(deviceId, queued);
+    }
+  }
+
   private onControl(line: string): void {
-    let message: { session?: unknown };
+    let message: {
+      session?: unknown;
+      pathPreference?: unknown;
+      autoRelay?: unknown;
+      relayVia?: unknown;
+      rtc?: unknown;
+      rtcSignal?: unknown;
+    };
     try {
-      message = JSON.parse(line) as { session?: unknown };
+      message = JSON.parse(line) as {
+        session?: unknown;
+        pathPreference?: unknown;
+        autoRelay?: unknown;
+        relayVia?: unknown;
+        rtc?: unknown;
+        rtcSignal?: unknown;
+      };
     } catch {
       return;
     }
     if (!message || typeof message !== 'object') return;
+    if (message.relayVia === 'udp' || message.relayVia === 'websocket' || message.relayVia === 'webrtc') {
+      this.peerRelayVia = message.relayVia;
+    }
+    if (
+      message.pathPreference === 'auto' ||
+      message.pathPreference === 'direct' ||
+      message.pathPreference === 'relay'
+    ) {
+      this.peerPathPreference = message.pathPreference;
+    }
+    if (typeof message.autoRelay === 'boolean') {
+      this.peerAutoRelay = message.autoRelay;
+    }
+    const nextPreferRelay =
+      this.peerPathPreference === 'relay' ||
+      (this.peerPathPreference === 'auto' && this.peerAutoRelay);
+    if (nextPreferRelay !== this.peerPreferRelay) {
+      this.peerPreferRelay = nextPreferRelay;
+      if (this.webrtcDeviceId && this.webrtcPort) {
+        this.webrtcOverlay?.setRelayPreferred(this.webrtcDeviceId, nextPreferRelay);
+      }
+    }
+    if (this.webrtcDeviceId) {
+      const record = message as Record<string, unknown>;
+      if (record.rtc !== undefined || record.rtcSignal !== undefined) {
+        if (this.webrtcPort) {
+          this.webrtcOverlay?.onControl(this.webrtcDeviceId, record);
+        } else if (this.earlyRtcControls.length < 8) {
+          this.earlyRtcControls.push(record);
+        }
+      }
+    }
     if (Array.isArray(message.session) && message.session.includes(AGENT_NET_SESSION_V1) && !this.sessionCapable) {
       this.sessionCapable = true;
       this.peerSessionFeatures = message.session
@@ -302,16 +405,45 @@ class BrowserCoreChannel implements PeerChannel {
     return this.connection.closed ? null : (this.connection.stats() as unknown as Record<string, number> | null);
   }
 
-  addressKind(): 'relay' {
-    return 'relay';
+  addressKind(): 'relay' | 'public' {
+    return this.webrtcDeviceId && this.webrtcOverlay?.webrtcRoute(this.webrtcDeviceId) === 'direct'
+      ? 'public'
+      : 'relay';
   }
 
-  path(): 'relay' {
-    return 'relay';
+  path(): 'direct' | 'relay' {
+    return this.webrtcDeviceId && this.webrtcOverlay?.webrtcRoute(this.webrtcDeviceId) === 'direct'
+      ? 'direct'
+      : 'relay';
+  }
+
+  usesSharedRelay(): boolean {
+    return !(this.webrtcDeviceId && this.webrtcOverlay?.isActive(this.webrtcDeviceId));
+  }
+
+  onPathChange(handler: (path: 'direct' | 'relay' | null) => void): void {
+    this.pathHandlers.push(handler);
+  }
+
+  pathMetrics() {
+    const rtcRoute = this.webrtcDeviceId ? (this.webrtcOverlay?.webrtcRoute(this.webrtcDeviceId) ?? null) : null;
+    const rtcRtt = this.webrtcDeviceId ? this.webrtcOverlay?.rttMs(this.webrtcDeviceId) ?? null : null;
+    const srtt = this.stats()?.srttUs;
+    const srttMs = typeof srtt === 'number' && srtt > 0 ? Math.round(srtt / 1000) : null;
+    return {
+      directRttMs: rtcRoute === 'direct' ? (rtcRtt ?? srttMs) : null,
+      relayRttMs: rtcRoute === 'turn' ? (rtcRtt ?? srttMs) : rtcRoute === 'direct' ? null : srttMs,
+      preference: this.peerPathPreference,
+      peerRelayVia: rtcRoute === 'turn' ? ('webrtc' as const) : this.peerRelayVia,
+      ...(rtcRoute === 'direct' ? { directTransport: 'webrtc' as const } : {}),
+    };
   }
 
   close(options?: { drain?: boolean }): void {
     if (this.events.closed) return;
+    if (this.webrtcDeviceId && this.webrtcPort) {
+      this.webrtcOverlay?.detachPeer(this.webrtcDeviceId, this.webrtcPort);
+    }
     this.events.close();
     if (options?.drain === false) {
       this.connection.close();
@@ -335,6 +467,13 @@ export async function createBrowserCoreTransport(
   const relay = options.relay;
   const links = new Map<string, BrowserWasmLink>();
   const relayIdOf = new Map<number, string>();
+  const webrtcOverlay = options.webrtcRuntime
+    ? new AgentNetWebRtcOverlay({
+        runtime: options.webrtcRuntime,
+        role: options.webrtcRole ?? 'initiator',
+        onLog: options.onLog,
+      })
+    : null;
 
   const endpoint = new BrowserWasmEndpoint({
     identity: options.transportPrivateKey,
@@ -357,6 +496,7 @@ export async function createBrowserCoreTransport(
     let link = links.get(relayId);
     if (!link) {
       link = endpoint.createLink((datagram) => {
+        if (webrtcOverlay?.send(relayId, datagram)) return;
         relay?.uplink.send(relayId, datagram);
       }, 1);
       links.set(relayId, link);
@@ -371,8 +511,19 @@ export async function createBrowserCoreTransport(
     });
   }
 
+  const channelFor = (connection: BrowserWasmConnection): BrowserCoreChannel => {
+    const remoteId = bytesToHex(connection.remotePublicKey);
+    const peerDeviceId = relay ? (options.relayIdOf?.(remoteId) ?? null) : null;
+    return new BrowserCoreChannel(
+      connection,
+      webrtcOverlay,
+      peerDeviceId,
+      peerDeviceId ? (datagram) => linkFor(peerDeviceId).deliver(datagram) : undefined,
+    );
+  };
+
   endpoint.on('connection', (connection: BrowserWasmConnection) => {
-    options.onIncoming(new BrowserCoreChannel(connection));
+    options.onIncoming(channelFor(connection));
   });
 
   return {
@@ -384,7 +535,7 @@ export async function createBrowserCoreTransport(
       if (!relay || !target.relayId) throw new Error('no relay route for peer');
       const via = linkFor(target.relayId).address;
       const connection = endpoint.connect(hexToBytes(entry.id), via);
-      const channel = new BrowserCoreChannel(connection);
+      const channel = channelFor(connection);
       await new Promise<void>((resolve, reject) => {
         const timer = setTimeout(() => {
           connection.close();
@@ -401,10 +552,14 @@ export async function createBrowserCoreTransport(
       });
       return channel;
     },
+    networkChanged() {
+      webrtcOverlay?.networkChanged();
+    },
     relayRoute() {
       return relay ? { via: 'websocket', rttMs: null } : null;
     },
     async close() {
+      webrtcOverlay?.close();
       await endpoint.close();
       relay?.uplink.close();
     },

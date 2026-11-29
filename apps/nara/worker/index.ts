@@ -29,6 +29,151 @@ export interface WorkerEnv {
   ASSETS?: {
     fetch(request: Request): Promise<Response>;
   };
+  /** Cloudflare Workers native edge rate limiter binding (enforced across isolates per PoP). */
+  TURN_RATE_LIMITER?: {
+    limit(options: { key: string }): Promise<{ success: boolean }>;
+  };
+  /** Optional Cloudflare Realtime TURN Key ID (Phase 3 Anycast TURN). */
+  CF_TURN_TOKEN_ID?: string;
+  /** Optional Cloudflare Realtime TURN Key API Token (Phase 3 Anycast TURN). */
+  CF_TURN_API_TOKEN?: string;
+}
+
+const DEFAULT_STUN_ICE_SERVERS = [{ urls: ['stun:stun.cloudflare.com:3478'] }];
+const TURN_CREDENTIAL_TTL_SECONDS = 3600;
+const TURN_CACHE_MIN_REMAINING_SECONDS = 300;
+const TURN_MAX_MINTS_PER_HOUR = 6;
+const TURN_MINT_WINDOW_MS = 60 * 60 * 1000;
+const TURN_MAX_REQUESTS_PER_WINDOW = 20;
+const TURN_REQUEST_WINDOW_MS = 10 * 60 * 1000;
+const TURN_LIMITER_MAX_ENTRIES = 2_000;
+const CF_TURN_API_ORIGIN = 'https://rtc.live.cloudflare.com';
+
+export interface TurnCredentialLimiterOptions {
+  now?: () => number;
+  maxMintsPerWindow?: number;
+  mintWindowMs?: number;
+  maxRequestsPerWindow?: number;
+  requestWindowMs?: number;
+  maxEntries?: number;
+}
+
+export interface TurnCredentialLimiter {
+  checkRequest(tokenKey: string): { allowed: boolean; retryAfterSec?: number };
+  getCached(accountKey: string): { iceServers: unknown[]; ttlSeconds: number } | null;
+  tryConsumeMint(accountKey: string): { allowed: boolean; retryAfterSec?: number };
+  storeCached(accountKey: string, iceServers: unknown[], ttlSeconds: number): void;
+  /** Serializes / coalesces concurrent cache misses for the same verified account. */
+  coalesceMint<T>(accountKey: string, work: () => Promise<T>): Promise<T>;
+  clear(): void;
+}
+
+function setBoundedMap<K, V>(map: Map<K, V>, key: K, value: V, maxEntries: number): void {
+  if (map.has(key)) map.delete(key);
+  else if (map.size >= maxEntries) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
+}
+
+export function createTurnCredentialLimiter(options: TurnCredentialLimiterOptions = {}): TurnCredentialLimiter {
+  const now = options.now ?? (() => Date.now());
+  const maxMintsPerWindow = options.maxMintsPerWindow ?? TURN_MAX_MINTS_PER_HOUR;
+  const mintWindowMs = options.mintWindowMs ?? TURN_MINT_WINDOW_MS;
+  const maxRequestsPerWindow = options.maxRequestsPerWindow ?? TURN_MAX_REQUESTS_PER_WINDOW;
+  const requestWindowMs = options.requestWindowMs ?? TURN_REQUEST_WINDOW_MS;
+  const maxEntries = options.maxEntries ?? TURN_LIMITER_MAX_ENTRIES;
+
+  const requestBuckets = new Map<string, number[]>();
+  const mintBuckets = new Map<string, number[]>();
+  const cachedCredentials = new Map<string, { iceServers: unknown[]; expiresAtMs: number }>();
+  const inFlightMints = new Map<string, Promise<unknown>>();
+
+  const consumeWindow = (
+    map: Map<string, number[]>,
+    key: string,
+    limit: number,
+    windowMs: number,
+  ): { allowed: boolean; retryAfterSec?: number } => {
+    const t = now();
+    const cutoff = t - windowMs;
+    const recent = (map.get(key) ?? []).filter((ts) => ts > cutoff);
+    if (recent.length >= limit) {
+      setBoundedMap(map, key, recent, maxEntries);
+      const retryAfterSec = Math.max(1, Math.ceil((recent[0]! + windowMs - t) / 1000));
+      return { allowed: false, retryAfterSec };
+    }
+    recent.push(t);
+    setBoundedMap(map, key, recent, maxEntries);
+    return { allowed: true };
+  };
+
+  return {
+    checkRequest(tokenKey) {
+      return consumeWindow(requestBuckets, tokenKey, maxRequestsPerWindow, requestWindowMs);
+    },
+    getCached(accountKey) {
+      const entry = cachedCredentials.get(accountKey);
+      if (!entry) return null;
+      const remainingSec = Math.floor((entry.expiresAtMs - now()) / 1000);
+      if (remainingSec < TURN_CACHE_MIN_REMAINING_SECONDS) {
+        cachedCredentials.delete(accountKey);
+        return null;
+      }
+      // Touch for LRU ordering.
+      setBoundedMap(cachedCredentials, accountKey, entry, maxEntries);
+      return { iceServers: entry.iceServers, ttlSeconds: remainingSec };
+    },
+    tryConsumeMint(accountKey) {
+      return consumeWindow(mintBuckets, accountKey, maxMintsPerWindow, mintWindowMs);
+    },
+    storeCached(accountKey, iceServers, ttlSeconds) {
+      setBoundedMap(cachedCredentials, accountKey, { iceServers, expiresAtMs: now() + ttlSeconds * 1000 }, maxEntries);
+    },
+    coalesceMint<T>(accountKey: string, work: () => Promise<T>): Promise<T> {
+      const existing = inFlightMints.get(accountKey) as Promise<T> | undefined;
+      if (existing) return existing;
+      const promise = work().finally(() => {
+        if (inFlightMints.get(accountKey) === promise) inFlightMints.delete(accountKey);
+      });
+      inFlightMints.set(accountKey, promise);
+      return promise;
+    },
+    clear() {
+      requestBuckets.clear();
+      mintBuckets.clear();
+      cachedCredentials.clear();
+      inFlightMints.clear();
+    },
+  };
+}
+
+const defaultTurnLimiter = createTurnCredentialLimiter();
+
+async function sha256Hex(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+  let out = '';
+  for (const byte of new Uint8Array(digest)) out += byte.toString(16).padStart(2, '0');
+  return out;
+}
+
+/**
+ * Extracts the authoritative Cindy account ID from `GET /api/me` (`packages/auth-client/src/types.ts`
+ * `meResponseSchema`: `{ passportId, membership: { id, ... }, identities }`).
+ * Returns `null` when the payload does not establish a verified account identity.
+ */
+function extractVerifiedAccountId(payload: unknown): string | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const obj = payload as Record<string, unknown>;
+  const membership = obj.membership && typeof obj.membership === 'object'
+    ? (obj.membership as Record<string, unknown>)
+    : null;
+  const candidate = obj.passportId ?? membership?.passportId ?? membership?.id;
+  if (typeof candidate === 'string' && candidate.trim().length > 0 && candidate.length <= 256) {
+    return candidate.trim();
+  }
+  return null;
 }
 
 const HTTPS_COOKIE_NAME = '__Host-nara_ws_auth';
@@ -168,6 +313,7 @@ export async function handleProxyRequest(
   request: Request,
   env: WorkerEnv,
   upstreamFetch: typeof fetch = fetch,
+  turnLimiter: TurnCredentialLimiter = defaultTurnLimiter,
 ): Promise<Response> {
   const url = new URL(request.url);
 
@@ -215,6 +361,171 @@ export async function handleProxyRequest(
       ? `${cookieName}=${encoded}; Path=/; Max-Age=30; HttpOnly; Secure; SameSite=Strict`
       : `${cookieName}=${encoded}; Path=/proxy; Max-Age=30; HttpOnly; SameSite=Strict`;
     return jsonResponse(200, ticketId ? { ok: true, ticketId } : { ok: true }, { 'set-cookie': cookieAttrs });
+  }
+
+  // Dynamic short-lived ICE servers (free Cloudflare STUN + optional Cloudflare Realtime Anycast TURN).
+  if (url.pathname === '/proxy/turn-credentials') {
+    if (request.method !== 'POST') {
+      return jsonResponse(405, { error: 'Method not allowed' });
+    }
+    const fetchSite = request.headers.get('sec-fetch-site');
+    if (fetchSite && fetchSite !== 'same-origin' && !(isLocalhost(url.hostname) && fetchSite === 'same-site')) {
+      return jsonResponse(403, { error: 'Cross-site TURN request rejected' });
+    }
+    const turnTokenId = env.CF_TURN_TOKEN_ID?.trim();
+    const turnApiToken = env.CF_TURN_API_TOKEN?.trim();
+    if (!turnTokenId || !turnApiToken) {
+      return jsonResponse(200, {
+        iceServers: DEFAULT_STUN_ICE_SERVERS,
+        ttlSeconds: TURN_CREDENTIAL_TTL_SECONDS,
+        turnConfigured: false,
+      });
+    }
+    const authHeader = request.headers.get('authorization');
+    if (!isValidAuthorizationHeader(authHeader) || !authHeader.startsWith('Bearer ')) {
+      return jsonResponse(401, { error: 'Bearer authorization required for TURN credentials' });
+    }
+    let body: { region?: unknown } = {};
+    try {
+      const parsed = (await request.json()) as unknown;
+      if (parsed && typeof parsed === 'object') body = parsed as { region?: unknown };
+    } catch {
+      return jsonResponse(400, { error: 'Invalid JSON body' });
+    }
+    if (body.region !== 'cn' && body.region !== 'global') {
+      return jsonResponse(400, { error: 'Valid region ("cn" | "global") is required' });
+    }
+    const region: ProxyRegion = body.region;
+    const tokenKey = `${region}:${await sha256Hex(authHeader)}`;
+    const reqBudget = turnLimiter.checkRequest(tokenKey);
+    if (!reqBudget.allowed) {
+      return jsonResponse(
+        429,
+        { error: 'TURN credential request rate limit exceeded' },
+        { 'retry-after': String(reqBudget.retryAfterSec ?? 60) },
+      );
+    }
+
+    // Verify caller owns an active Cindy account session before minting metered TURN credentials.
+    let accountId: string | null = null;
+    try {
+      const verifyRes = await upstreamFetch(`${UPSTREAM_ORIGINS[region].auth}/api/me`, {
+        method: 'GET',
+        headers: { authorization: authHeader, accept: 'application/json' },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(5_000),
+      });
+      if (verifyRes.status === 401 || verifyRes.status === 403) {
+        return jsonResponse(401, { error: 'Invalid or expired account token' });
+      }
+      if (!verifyRes.ok) {
+        return jsonResponse(200, {
+          iceServers: DEFAULT_STUN_ICE_SERVERS,
+          ttlSeconds: 300,
+          turnConfigured: true,
+          degraded: true,
+        });
+      }
+      const mePayload = await verifyRes.json().catch(() => null);
+      accountId = extractVerifiedAccountId(mePayload);
+    } catch {
+      return jsonResponse(200, {
+        iceServers: DEFAULT_STUN_ICE_SERVERS,
+        ttlSeconds: 300,
+        turnConfigured: true,
+        degraded: true,
+      });
+    }
+
+    if (!accountId) {
+      return jsonResponse(200, {
+        iceServers: DEFAULT_STUN_ICE_SERVERS,
+        ttlSeconds: 300,
+        turnConfigured: true,
+        degraded: true,
+      });
+    }
+
+    const accountKey = `${region}:${turnTokenId}:${accountId}`;
+    const cached = turnLimiter.getCached(accountKey);
+    if (cached) {
+      return jsonResponse(200, {
+        iceServers: cached.iceServers,
+        ttlSeconds: cached.ttlSeconds,
+        turnConfigured: true,
+      });
+    }
+
+    const outcome = await turnLimiter.coalesceMint(accountKey, async () => {
+      // Re-check cache in case an earlier in-flight call just populated it.
+      const rechecked = turnLimiter.getCached(accountKey);
+      if (rechecked) {
+        return { status: 200 as const, body: { iceServers: rechecked.iceServers, ttlSeconds: rechecked.ttlSeconds, turnConfigured: true } };
+      }
+
+      if (env.TURN_RATE_LIMITER) {
+        try {
+          const edgeLimit = await env.TURN_RATE_LIMITER.limit({ key: `turn:${accountKey}` });
+          if (!edgeLimit.success) {
+            return {
+              status: 429 as const,
+              body: { error: 'TURN credential issuance rate limit exceeded' },
+              headers: { 'retry-after': '60' },
+            };
+          }
+        } catch {
+          // Edge limiter unavailable: fall through to isolate budget.
+        }
+      }
+
+      const mintBudget = turnLimiter.tryConsumeMint(accountKey);
+      if (!mintBudget.allowed) {
+        return {
+          status: 429 as const,
+          body: { error: 'TURN credential issuance budget exceeded' },
+          headers: { 'retry-after': String(mintBudget.retryAfterSec ?? 60) },
+        };
+      }
+
+      try {
+        const cfRes = await upstreamFetch(
+          `${CF_TURN_API_ORIGIN}/v1/turn/keys/${encodeURIComponent(turnTokenId)}/credentials/generate-ice-servers`,
+          {
+            method: 'POST',
+            headers: {
+              authorization: `Bearer ${turnApiToken}`,
+              'content-type': 'application/json',
+            },
+            body: JSON.stringify({ ttl: TURN_CREDENTIAL_TTL_SECONDS }),
+            signal: AbortSignal.timeout(5_000),
+          },
+        );
+        if (!cfRes.ok) {
+          return {
+            status: 200 as const,
+            body: { iceServers: DEFAULT_STUN_ICE_SERVERS, ttlSeconds: 300, turnConfigured: true, degraded: true },
+          };
+        }
+        const data = (await cfRes.json()) as { iceServers?: unknown };
+        if (!Array.isArray(data?.iceServers) || data.iceServers.length === 0) {
+          return {
+            status: 200 as const,
+            body: { iceServers: DEFAULT_STUN_ICE_SERVERS, ttlSeconds: 300, turnConfigured: true, degraded: true },
+          };
+        }
+        turnLimiter.storeCached(accountKey, data.iceServers, TURN_CREDENTIAL_TTL_SECONDS);
+        return {
+          status: 200 as const,
+          body: { iceServers: data.iceServers, ttlSeconds: TURN_CREDENTIAL_TTL_SECONDS, turnConfigured: true },
+        };
+      } catch {
+        return {
+          status: 200 as const,
+          body: { iceServers: DEFAULT_STUN_ICE_SERVERS, ttlSeconds: 300, turnConfigured: true, degraded: true },
+        };
+      }
+    });
+    return jsonResponse(outcome.status, outcome.body, outcome.headers);
   }
 
   const target = parseProxyTarget(url.pathname);

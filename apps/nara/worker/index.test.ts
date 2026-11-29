@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { handleProxyRequest } from './index.ts';
+import { createTurnCredentialLimiter, handleProxyRequest } from './index.ts';
 
 describe('Nara Cloudflare Worker thin edge proxy', () => {
   it('returns health check without touching upstream', async () => {
@@ -209,5 +209,297 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
     );
     expect(res.status).toBe(401);
     expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it('returns free Cloudflare STUN servers on /proxy/turn-credentials when TURN secrets are unset', async () => {
+    const upstream = vi.fn();
+    const res = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/turn-credentials', {
+        method: 'POST',
+        headers: {
+          origin: 'https://runcindy.com',
+          'sec-fetch-site': 'same-origin',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ region: 'cn' }),
+      }),
+      {},
+      upstream as typeof fetch,
+    );
+    expect(res.status).toBe(200);
+    expect(upstream).not.toHaveBeenCalled();
+    const data = (await res.json()) as { iceServers: Array<{ urls: string[] }>; turnConfigured: boolean };
+    expect(data.turnConfigured).toBe(false);
+    expect(data.iceServers).toEqual([{ urls: ['stun:stun.cloudflare.com:3478'] }]);
+  });
+
+  it('verifies account Bearer token via /api/me and mints Cloudflare Realtime TURN credentials when configured', async () => {
+    const calls: Array<{ url: string; method?: string; auth: string | null }> = [];
+    const upstream = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      calls.push({ url, method: init?.method, auth: new Headers(init?.headers).get('authorization') });
+      if (url === 'https://auth.cindy.com.cn/api/me') {
+        return new Response(JSON.stringify({ passportId: 'pp-user-1', membership: { id: 'm-1' }, identities: [] }), { status: 200 });
+      }
+      if (url === 'https://rtc.live.cloudflare.com/v1/turn/keys/key-abc/credentials/generate-ice-servers') {
+        return new Response(
+          JSON.stringify({
+            iceServers: [
+              { urls: ['stun:stun.cloudflare.com:3478'] },
+              {
+                urls: ['turn:turn.cloudflare.com:3478?transport=udp', 'turns:turn.cloudflare.com:443?transport=tcp'],
+                username: 'ephemeral-u',
+                credential: 'ephemeral-c',
+              },
+            ],
+          }),
+          { status: 201 },
+        );
+      }
+      throw new Error(`unexpected url ${url}`);
+    });
+
+    const res = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/turn-credentials', {
+        method: 'POST',
+        headers: {
+          origin: 'https://runcindy.com',
+          'sec-fetch-site': 'same-origin',
+          'content-type': 'application/json',
+          authorization: 'Bearer user-jwt-1',
+        },
+        body: JSON.stringify({ region: 'cn' }),
+      }),
+      { CF_TURN_TOKEN_ID: 'key-abc', CF_TURN_API_TOKEN: 'secret-tok' },
+      upstream as typeof fetch,
+      createTurnCredentialLimiter(),
+    );
+
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as { iceServers: unknown[]; turnConfigured: boolean };
+    expect(data.turnConfigured).toBe(true);
+    expect(data.iceServers).toHaveLength(2);
+    expect(calls).toEqual([
+      { url: 'https://auth.cindy.com.cn/api/me', method: 'GET', auth: 'Bearer user-jwt-1' },
+      {
+        url: 'https://rtc.live.cloudflare.com/v1/turn/keys/key-abc/credentials/generate-ice-servers',
+        method: 'POST',
+        auth: 'Bearer secret-tok',
+      },
+    ]);
+  });
+
+  it('rejects unauthenticated or invalid Bearer tokens when TURN is configured', async () => {
+    const upstream = vi.fn(async () => new Response('unauthorized', { status: 401 }));
+    const res = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/turn-credentials', {
+        method: 'POST',
+        headers: {
+          origin: 'https://runcindy.com',
+          'sec-fetch-site': 'same-origin',
+          'content-type': 'application/json',
+          authorization: 'Bearer expired-jwt',
+        },
+        body: JSON.stringify({ region: 'global' }),
+      }),
+      { CF_TURN_TOKEN_ID: 'key-abc', CF_TURN_API_TOKEN: 'secret-tok' },
+      upstream as typeof fetch,
+    );
+    expect(res.status).toBe(401);
+    expect(upstream).toHaveBeenCalledTimes(1);
+  });
+
+  it('degrades gracefully to free STUN when Cloudflare TURN API fails transiently', async () => {
+    const upstream = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).endsWith('/api/me')) {
+        return new Response(JSON.stringify({ passportId: 'pp-degrade', membership: { id: 'm-degrade' }, identities: [] }), { status: 200 });
+      }
+      return new Response('cf error', { status: 502 });
+    });
+    const res = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/turn-credentials', {
+        method: 'POST',
+        headers: {
+          origin: 'https://runcindy.com',
+          'sec-fetch-site': 'same-origin',
+          'content-type': 'application/json',
+          authorization: 'Bearer user-jwt-1',
+        },
+        body: JSON.stringify({ region: 'cn' }),
+      }),
+      { CF_TURN_TOKEN_ID: 'key-abc', CF_TURN_API_TOKEN: 'secret-tok' },
+      upstream as typeof fetch,
+      createTurnCredentialLimiter(),
+    );
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as { iceServers: Array<{ urls: string[] }>; degraded?: boolean };
+    expect(data.degraded).toBe(true);
+    expect(data.iceServers).toEqual([{ urls: ['stun:stun.cloudflare.com:3478'] }]);
+  });
+
+  it('reuses cached TURN credentials per account and enforces per-account mint rate limits', async () => {
+    let clock = 1_000_000;
+    const limiter = createTurnCredentialLimiter({
+      now: () => clock,
+      maxMintsPerWindow: 2,
+      mintWindowMs: 60 * 60 * 1000,
+    });
+    let mintCalls = 0;
+    const upstream = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/me')) {
+        return new Response(JSON.stringify({ passportId: 'pp-acct-42', membership: { id: 'm-42' }, identities: [] }), { status: 200 });
+      }
+      mintCalls += 1;
+      return new Response(
+        JSON.stringify({
+          iceServers: [
+            { urls: ['stun:stun.cloudflare.com:3478'] },
+            { urls: ['turns:turn.cloudflare.com:443?transport=tcp'], username: `u-${mintCalls}`, credential: 'c' },
+          ],
+        }),
+        { status: 201 },
+      );
+    });
+    const makeReq = () =>
+      handleProxyRequest(
+        new Request('https://runcindy.com/proxy/turn-credentials', {
+          method: 'POST',
+          headers: {
+            origin: 'https://runcindy.com',
+            'sec-fetch-site': 'same-origin',
+            'content-type': 'application/json',
+            authorization: 'Bearer jwt-acct-42',
+          },
+          body: JSON.stringify({ region: 'cn' }),
+        }),
+        { CF_TURN_TOKEN_ID: 'key-abc', CF_TURN_API_TOKEN: 'secret-tok' },
+        upstream as typeof fetch,
+        limiter,
+      );
+
+    // First call mints; second call within TTL reuses cached credential without minting again.
+    const r1 = await makeReq();
+    expect(r1.status).toBe(200);
+    expect(mintCalls).toBe(1);
+
+    clock += 60_000;
+    const r2 = await makeReq();
+    expect(r2.status).toBe(200);
+    expect(mintCalls).toBe(1);
+
+    // Advance past cache threshold (55 min) -> 2nd mint succeeds.
+    clock += 55 * 60 * 1000;
+    const r3 = await makeReq();
+    expect(r3.status).toBe(200);
+    expect(mintCalls).toBe(2);
+
+    // Clear only cache by expiring TTL inside the same mint window -> hits maxMintsPerWindow=2 -> 429.
+    const tightLimiter = createTurnCredentialLimiter({
+      now: () => clock,
+      maxMintsPerWindow: 1,
+      mintWindowMs: 4 * 60 * 60 * 1000,
+    });
+    const r4 = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/turn-credentials', {
+        method: 'POST',
+        headers: {
+          origin: 'https://runcindy.com',
+          'sec-fetch-site': 'same-origin',
+          'content-type': 'application/json',
+          authorization: 'Bearer jwt-acct-42',
+        },
+        body: JSON.stringify({ region: 'cn' }),
+      }),
+      { CF_TURN_TOKEN_ID: 'key-abc', CF_TURN_API_TOKEN: 'secret-tok' },
+      upstream as typeof fetch,
+      tightLimiter,
+    );
+    expect(r4.status).toBe(200);
+    clock += 56 * 60 * 1000;
+    const r5 = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/turn-credentials', {
+        method: 'POST',
+        headers: {
+          origin: 'https://runcindy.com',
+          'sec-fetch-site': 'same-origin',
+          'content-type': 'application/json',
+          authorization: 'Bearer jwt-acct-42',
+        },
+        body: JSON.stringify({ region: 'cn' }),
+      }),
+      { CF_TURN_TOKEN_ID: 'key-abc', CF_TURN_API_TOKEN: 'secret-tok' },
+      upstream as typeof fetch,
+      tightLimiter,
+    );
+    expect(r5.status).toBe(429);
+    expect(Number(r5.headers.get('retry-after'))).toBeGreaterThan(0);
+  });
+
+  it('coalesces concurrent TURN cache misses per verified passportId and enforces edge TURN_RATE_LIMITER', async () => {
+    const limiter = createTurnCredentialLimiter();
+    let mintCalls = 0;
+    const upstream = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/me')) {
+        return new Response(JSON.stringify({ passportId: 'pp-shared', membership: { id: 'm-shared' }, identities: [] }), { status: 200 });
+      }
+      mintCalls += 1;
+      return new Response(
+        JSON.stringify({
+          iceServers: [
+            { urls: ['stun:stun.cloudflare.com:3478'] },
+            { urls: ['turns:turn.cloudflare.com:443?transport=tcp'], username: 'u-shared', credential: 'c' },
+          ],
+        }),
+        { status: 201 },
+      );
+    });
+    const reqForToken = (token: string) =>
+      new Request('https://runcindy.com/proxy/turn-credentials', {
+        method: 'POST',
+        headers: {
+          origin: 'https://runcindy.com',
+          'sec-fetch-site': 'same-origin',
+          'content-type': 'application/json',
+          authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ region: 'cn' }),
+      });
+
+    // Two concurrent requests from different devices/tokens of the same passportId share ONE mint.
+    const [a, b] = await Promise.all([
+      handleProxyRequest(reqForToken('tok-device-a'), { CF_TURN_TOKEN_ID: 'key-abc', CF_TURN_API_TOKEN: 'secret-tok' }, upstream as typeof fetch, limiter),
+      handleProxyRequest(reqForToken('tok-device-b'), { CF_TURN_TOKEN_ID: 'key-abc', CF_TURN_API_TOKEN: 'secret-tok' }, upstream as typeof fetch, limiter),
+    ]);
+    expect(a.status).toBe(200);
+    expect(b.status).toBe(200);
+    expect(mintCalls).toBe(1);
+
+    // Edge TURN_RATE_LIMITER rejection returns 429 without minting.
+    const edgeDenied = await handleProxyRequest(
+      reqForToken('tok-device-c'),
+      {
+        CF_TURN_TOKEN_ID: 'key-abc',
+        CF_TURN_API_TOKEN: 'secret-tok',
+        TURN_RATE_LIMITER: { limit: async () => ({ success: false }) },
+      },
+      upstream as typeof fetch,
+      createTurnCredentialLimiter(),
+    );
+    expect(edgeDenied.status).toBe(429);
+    expect(mintCalls).toBe(1);
+
+    // Missing passportId & membership.id degrades safely to STUN without minting.
+    const missingIdUpstream = vi.fn(async () => new Response(JSON.stringify({ unexpected: true }), { status: 200 }));
+    const degraded = await handleProxyRequest(
+      reqForToken('tok-malformed'),
+      { CF_TURN_TOKEN_ID: 'key-abc', CF_TURN_API_TOKEN: 'secret-tok' },
+      missingIdUpstream as typeof fetch,
+      createTurnCredentialLimiter(),
+    );
+    expect(degraded.status).toBe(200);
+    expect((await degraded.json()) as { degraded?: boolean }).toMatchObject({ degraded: true });
+    expect(missingIdUpstream).toHaveBeenCalledTimes(1);
   });
 });
