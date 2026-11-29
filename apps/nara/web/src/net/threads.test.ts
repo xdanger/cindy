@@ -157,6 +157,8 @@ describe('BrowserThreadAggregator per-runner failure backoff', () => {
     let sessionsShouldFail = false;
     let aliasesShouldFail = false;
     let botsResponse: 'populated' | 'error' | 'empty' = 'populated';
+    let aliasName = 'Cindy Custom Name';
+    let buddyTitle = 'Clara Main';
     let aliasCalls = 0;
     let legacyAliasCalls = 0;
     let sessionCalls = 0;
@@ -184,7 +186,7 @@ describe('BrowserThreadAggregator per-runner failure backoff', () => {
           if (aliasesShouldFail) throw new Error('network timeout');
           return {
             platform: 'darwin',
-            aliases: [{ projectKey: 'local:/Users/dev/cindy', alias: 'Cindy Custom Name' }],
+            aliases: [{ projectKey: 'local:/Users/dev/cindy', alias: aliasName }],
           };
         }
         if (channel === 'local-db:project-aliases:list') {
@@ -209,7 +211,7 @@ describe('BrowserThreadAggregator per-runner failure backoff', () => {
           return [
             {
               id: 'sess-clara',
-              title: 'Clara Main',
+              title: buddyTitle,
               status: 'active',
               companion: { id: 'bot-a' },
               updatedAt: now,
@@ -233,10 +235,13 @@ describe('BrowserThreadAggregator per-runner failure backoff', () => {
     expect(aliasCalls).toBe(1);
     expect(legacyAliasCalls).toBe(0);
 
-    // Within metadata TTL (120s), normal background sync reuses cached metadata without re-fetching aliases/bots
+    // Within metadata TTL (120s), normal background sync reuses cached aliases/bots while
+    // still refreshing Buddy session rows in parallel via local-db:sessions:get-many.
+    buddyTitle = 'Clara Renamed';
     now = 45_000;
     const rCached = await agg.syncAll({ status: 'active' });
     expect(rCached.threads.find((t) => t.sessionId === 'sess-1')!.projectName).toBe('Cindy Custom Name');
+    expect(rCached.threads.find((t) => t.sessionId === 'sess-clara')!.title).toBe('Clara Renamed');
     expect(rCached.buddies[0]).toMatchObject({
       name: 'Clara',
       avatar: 'sparkles',
@@ -244,25 +249,33 @@ describe('BrowserThreadAggregator per-runner failure backoff', () => {
     });
     expect(aliasCalls).toBe(1);
 
+    // Metadata change push immediately invalidates the TTL cache so aliases re-fetch right away.
+    aliasName = 'Cindy Renamed';
+    agg.applyRemotePush('dev-1', 'local-db:project-aliases:changed', {});
+    now = 46_000;
+    const rInvalidated = await agg.syncAll({ status: 'active' });
+    expect(rInvalidated.threads.find((t) => t.sessionId === 'sess-1')!.projectName).toBe('Cindy Renamed');
+    expect(aliasCalls).toBe(2);
+
     // After metadata TTL expires, transient alias & bot failure preserves last valid alias & full Buddy profile
     aliasesShouldFail = true;
     botsResponse = 'error';
-    now = 160_000;
+    now = 180_000;
     const r2 = await agg.syncAll({ status: 'active' });
-    expect(r2.threads.find((t) => t.sessionId === 'sess-1')!.projectName).toBe('Cindy Custom Name');
+    expect(r2.threads.find((t) => t.sessionId === 'sess-1')!.projectName).toBe('Cindy Renamed');
     expect(r2.buddies).toHaveLength(1);
     expect(r2.buddies[0]).toMatchObject({
       name: 'Clara',
       avatar: 'sparkles',
       canonicalThreadId: 'dev-1::sess-clara',
     });
-    expect(aliasCalls).toBe(2);
+    expect(aliasCalls).toBe(3);
     expect(legacyAliasCalls).toBe(0);
 
     // Next sync within metadata cooldown skips failing metadata RPCs and still keeps full Buddy profile
-    now = 161_000;
+    now = 181_000;
     const r3 = await agg.syncAll({ status: 'active' });
-    expect(aliasCalls).toBe(2);
+    expect(aliasCalls).toBe(3);
     expect(r3.buddies[0]).toMatchObject({
       name: 'Clara',
       avatar: 'sparkles',
@@ -272,26 +285,26 @@ describe('BrowserThreadAggregator per-runner failure backoff', () => {
     // After metadata cooldown expires and bots returns authoritative [], stale buddy is pruned
     aliasesShouldFail = false;
     botsResponse = 'empty';
-    now = 180_000;
+    now = 200_000;
     const r4 = await agg.syncAll({ status: 'active' });
     expect(r4.buddies).toEqual([]);
 
     // Runner failure backoff is preserved across busy-only presence updates, cleared on becameConnectable
     sessionsShouldFail = true;
-    now = 190_000;
+    now = 210_000;
     await agg.syncAll({ status: 'active' });
     const callsAfterFail = sessionCalls;
 
     // Busy-only update (already online, becameConnectable: false) must NOT clear backoff
     agg.markExecutorOnline('dev-1', true, { becameConnectable: false });
-    now = 192_000;
+    now = 212_000;
     await agg.syncAll({ status: 'active' });
     expect(sessionCalls).toBe(callsAfterFail);
 
     // True reconnect (becameConnectable: true) clears backoff immediately
     sessionsShouldFail = false;
     agg.markExecutorOnline('dev-1', true, { becameConnectable: true });
-    now = 193_000;
+    now = 213_000;
     await agg.syncAll({ status: 'active' });
     expect(sessionCalls).toBe(callsAfterFail + 1);
   });

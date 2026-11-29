@@ -174,6 +174,17 @@ export class BrowserThreadAggregator {
   }
 
   applyRemotePush(deviceId: string, channel: string, payload: unknown): boolean {
+    if (
+      channel === 'local-db:project-aliases:changed' ||
+      channel === 'local-db:recent-workdirs:changed' ||
+      channel === 'sidebar-settings:project-aliases-changed' ||
+      channel.startsWith('local-db:bots:')
+    ) {
+      this.runnerMetaFreshUntil.delete(deviceId);
+      this.runnerMetaBackoff.delete(deviceId);
+      return true;
+    }
+
     if (!payload || typeof payload !== 'object') return false;
     const p = payload as Record<string, unknown>;
     const sessionId = typeof p.sessionId === 'string' ? p.sessionId : null;
@@ -449,24 +460,60 @@ export class BrowserThreadAggregator {
             }
           };
 
-          // Run `subscribe(['sessions'])` concurrently with list/metadata RPCs so first sync
-          // does not pay an extra sequential cross-border RTT before fetching sessions.
-          const [, rawSessions, rawActive, parsedAliases, persistentDirs, botsResult] = await Promise.all([
-            this.controller.subscribe(runner.deviceId, ['sessions']).catch(() => undefined),
-            this.controller.invoke(runner.deviceId, 'local-db:sessions:list', [
-              limitPerRunner,
-              status,
-              { includePinned: true },
-            ]),
-            status === 'active'
-              ? this.controller
-                  .invoke(runner.deviceId, 'maker:list-active', [{ summary: true, snapshotVersion: 2 }])
-                  .catch(() => [])
-              : Promise.resolve([]),
-            fetchAliases(),
-            fetchRecentWorkdirs(),
-            fetchBots(),
-          ]);
+          const cachedBotIdBySession = new Map<string, string>();
+          for (const cached of this.buddyCache.values()) {
+            if (cached.executorId !== runner.deviceId) continue;
+            if (cached.canonicalSessionId) cachedBotIdBySession.set(cached.canonicalSessionId, cached.botId);
+            for (const sid of cached.sessionIds) {
+              cachedBotIdBySession.set(sid, cached.botId);
+            }
+          }
+
+          const fetchBuddySessionBatches = async (
+            sessionIds: readonly string[],
+          ): Promise<{ ok: boolean; rows: Record<string, unknown>[] }> => {
+            if (sessionIds.length === 0) return { ok: true, rows: [] };
+            const batchSize = 32;
+            const chunks: string[][] = [];
+            for (let i = 0; i < sessionIds.length; i += batchSize) {
+              chunks.push(sessionIds.slice(i, i + batchSize));
+            }
+            const batchResults = await Promise.all(
+              chunks.map((chunk) =>
+                this.controller
+                  .invoke(runner.deviceId, 'local-db:sessions:get-many', [chunk])
+                  .then((res) => ({ ok: true as const, rows: unwrapArray(res) }))
+                  .catch(() => ({ ok: false as const, rows: [] as Record<string, unknown>[] })),
+              ),
+            );
+            const rows: Record<string, unknown>[] = [];
+            for (const batch of batchResults) rows.push(...batch.rows);
+            return { ok: batchResults.every((r) => r.ok), rows };
+          };
+
+          // Run `subscribe(['sessions'])` (and cached Buddy session refresh when metadata is fresh)
+          // concurrently with `sessions:list` so sync avoids extra sequential cross-border RTTs.
+          const prefetchCachedBuddyIds = metaStillFresh ? [...cachedBotIdBySession.keys()] : [];
+          const [, rawSessions, rawActive, parsedAliases, persistentDirs, botsResult, prefetchedBuddySessions] =
+            await Promise.all([
+              this.controller.subscribe(runner.deviceId, ['sessions']).catch(() => undefined),
+              this.controller.invoke(runner.deviceId, 'local-db:sessions:list', [
+                limitPerRunner,
+                status,
+                { includePinned: true },
+              ]),
+              status === 'active'
+                ? this.controller
+                    .invoke(runner.deviceId, 'maker:list-active', [{ summary: true, snapshotVersion: 2 }])
+                    .catch(() => [])
+                : Promise.resolve([]),
+              fetchAliases(),
+              fetchRecentWorkdirs(),
+              fetchBots(),
+              prefetchCachedBuddyIds.length > 0
+                ? fetchBuddySessionBatches(prefetchCachedBuddyIds)
+                : Promise.resolve(null),
+            ]);
 
           if (!skipMeta) {
             if (metaTransientError) {
@@ -512,7 +559,7 @@ export class BrowserThreadAggregator {
 
           const botsFetchOk = botsResult.ok;
           const remoteBots = botsResult.bots;
-          const botIdBySession = new Map<string, string>();
+          const botIdBySession = new Map<string, string>(botsFetchOk ? [] : cachedBotIdBySession);
           for (const bot of remoteBots) {
             for (const sid of bot.sessionIds) {
               botIdBySession.set(sid, bot.botId);
@@ -531,31 +578,35 @@ export class BrowserThreadAggregator {
 
           // `local-db:sessions:list` intentionally excludes Buddy canonical/history/thread
           // sessions; hydrate them in bounded batches of 32 via `local-db:sessions:get-many`
-          // so every Buddy conversation is discoverable in the Buddy sidebar.
-          const missingBuddySessionIds = [...botIdBySession.keys()].filter(
-            (sid) => !existingSessionIds.has(sid),
-          );
-          let fetchedBuddyRows = botsFetchOk && missingBuddySessionIds.length === 0;
-          if (missingBuddySessionIds.length > 0) {
-            const batchSize = 32;
-            const chunks: string[][] = [];
-            for (let i = 0; i < missingBuddySessionIds.length; i += batchSize) {
-              chunks.push(missingBuddySessionIds.slice(i, i + batchSize));
-            }
-            const batchResults = await Promise.all(
-              chunks.map((chunk) =>
-                this.controller
-                  .invoke(runner.deviceId, 'local-db:sessions:get-many', [chunk])
-                  .then((res) => ({ ok: true as const, rows: unwrapArray(res) }))
-                  .catch(() => ({ ok: false as const, rows: [] as Record<string, unknown>[] })),
-              ),
-            );
-            fetchedBuddyRows = botsFetchOk && batchResults.every((r) => r.ok);
+          // so every Buddy conversation is discoverable and stays fresh in the Buddy sidebar.
+          let fetchedBuddyRows = false;
+          if (prefetchedBuddySessions) {
+            fetchedBuddyRows = prefetchedBuddySessions.ok;
             if (!fetchedBuddyRows) {
               this.runnerMetaFreshUntil.delete(runner.deviceId);
             }
-            for (const batch of batchResults) {
-              for (const row of batch.rows) {
+            for (const row of prefetchedBuddySessions.rows) {
+              const sid =
+                (typeof row.id === 'string' && row.id) ||
+                (typeof row.sessionId === 'string' && row.sessionId) ||
+                null;
+              if (!sid || existingSessionIds.has(sid)) continue;
+              if (typeof row.status === 'string' && row.status === 'deleted') continue;
+              existingSessionIds.add(sid);
+              sessionRows.push(row);
+            }
+          } else {
+            const missingBuddySessionIds = [...botIdBySession.keys()].filter(
+              (sid) => !existingSessionIds.has(sid),
+            );
+            fetchedBuddyRows = botsFetchOk && missingBuddySessionIds.length === 0;
+            if (missingBuddySessionIds.length > 0) {
+              const hydrated = await fetchBuddySessionBatches(missingBuddySessionIds);
+              fetchedBuddyRows = botsFetchOk && hydrated.ok;
+              if (!fetchedBuddyRows) {
+                this.runnerMetaFreshUntil.delete(runner.deviceId);
+              }
+              for (const row of hydrated.rows) {
                 const sid =
                   (typeof row.id === 'string' && row.id) ||
                   (typeof row.sessionId === 'string' && row.sessionId) ||
