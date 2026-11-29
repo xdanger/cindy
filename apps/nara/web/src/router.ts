@@ -1,0 +1,262 @@
+/**
+ * Canonical URL router for RunCindy (Nara).
+ *
+ * Every top-level view, Buddy, thread/session, Status tab, and Settings section maps
+ * to a clean, shareable pathname so browser reload, Back/Forward, and pasted links
+ * all land on the exact screen and conversation.
+ */
+import { makeThreadKey, parseThreadKey } from './net/threads';
+import { BUILTIN_CINDY_BUDDY_ID } from './net/buddies';
+import type { BuddyProfile } from './types';
+
+export type StatusTab = 'devices' | 'sync' | 'push' | 'logs';
+export type SettingsSection = 'shortcuts' | 'general';
+
+export const STATUS_TABS: readonly StatusTab[] = ['devices', 'sync', 'push', 'logs'];
+export const SETTINGS_SECTIONS: readonly SettingsSection[] = ['shortcuts', 'general'];
+
+export type NaraRoute =
+  | { kind: 'root' }
+  | { kind: 'buddy'; buddyId: string; threadId?: string }
+  | { kind: 'threads'; statusMode: 'active' | 'archived'; threadId?: string }
+  | { kind: 'status'; tab: StatusTab }
+  | { kind: 'settings'; section: SettingsSection };
+
+function safeDecode(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+
+function encodeSeg(value: string): string {
+  return encodeURIComponent(value);
+}
+
+function isStatusTab(value: string): value is StatusTab {
+  return (STATUS_TABS as readonly string[]).includes(value);
+}
+
+function isSettingsSection(value: string): value is SettingsSection {
+  return (SETTINGS_SECTIONS as readonly string[]).includes(value);
+}
+
+/**
+ * Parses a URL pathname (+ optional search string) into a typed `NaraRoute`.
+ */
+export function parseNaraUrl(pathname: string, search = ''): NaraRoute {
+  const segments = pathname
+    .split('/')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map(safeDecode);
+
+  if (segments.length === 0) {
+    return { kind: 'root' };
+  }
+
+  const head = segments[0]!.toLowerCase();
+
+  // /buddies/cindy
+  // /buddies/cindy/threads/:executorId/:sessionId
+  // /buddies/:buddyExecutorId/:botId
+  // /buddies/:buddyExecutorId/:botId/threads/:executorId/:sessionId
+  if (head === 'buddies' || head === 'buddy') {
+    const rest = segments.slice(1);
+    if (rest.length === 0) {
+      return { kind: 'buddy', buddyId: BUILTIN_CINDY_BUDDY_ID };
+    }
+    if (rest[0] === 'cindy') {
+      if (rest[1] === 'threads' && rest[2] && rest[3]) {
+        return {
+          kind: 'buddy',
+          buddyId: BUILTIN_CINDY_BUDDY_ID,
+          threadId: makeThreadKey(rest[2], rest[3]),
+        };
+      }
+      return { kind: 'buddy', buddyId: BUILTIN_CINDY_BUDDY_ID };
+    }
+    if (rest.length >= 2) {
+      const buddyId = `${rest[0]}::${rest[1]}`;
+      if (rest[2] === 'threads' && rest[3] && rest[4]) {
+        return {
+          kind: 'buddy',
+          buddyId,
+          threadId: makeThreadKey(rest[3], rest[4]),
+        };
+      }
+      return { kind: 'buddy', buddyId };
+    }
+    return { kind: 'buddy', buddyId: rest[0]! };
+  }
+
+  // /threads
+  // /threads/archived
+  // /threads/:executorId/:sessionId
+  if (head === 'threads' || head === 'thread') {
+    const params = new URLSearchParams(search);
+    const archivedFromQuery = params.get('archived') === '1' || params.get('status') === 'archived';
+    const rest = segments.slice(1);
+    if (rest.length === 0) {
+      return { kind: 'threads', statusMode: archivedFromQuery ? 'archived' : 'active' };
+    }
+    if (rest.length === 1 && rest[0] === 'archived') {
+      return { kind: 'threads', statusMode: 'archived' };
+    }
+    if (rest.length >= 2 && rest[0] && rest[1]) {
+      return {
+        kind: 'threads',
+        statusMode: archivedFromQuery ? 'archived' : 'active',
+        threadId: makeThreadKey(rest[0], rest[1]),
+      };
+    }
+    return { kind: 'threads', statusMode: archivedFromQuery ? 'archived' : 'active' };
+  }
+
+  // /status | /status/:tab
+  if (head === 'status') {
+    const rawTab = (segments[1] ?? '').toLowerCase();
+    return {
+      kind: 'status',
+      tab: isStatusTab(rawTab) ? rawTab : 'devices',
+    };
+  }
+
+  // /settings | /settings/:section
+  if (head === 'settings') {
+    const rawSection = (segments[1] ?? '').toLowerCase();
+    return {
+      kind: 'settings',
+      section: isSettingsSection(rawSection) ? rawSection : 'shortcuts',
+    };
+  }
+
+  return { kind: 'root' };
+}
+
+/**
+ * Formats a `NaraRoute` back into its canonical pathname (+ preserved dev `?demo=` query).
+ */
+export function formatNaraUrl(route: NaraRoute, currentSearch = ''): string {
+  let pathname = '/';
+  const outParams = new URLSearchParams();
+
+  // Preserve dev demo query parameter across route navigations
+  if (currentSearch) {
+    const existing = new URLSearchParams(currentSearch);
+    const demo = existing.get('demo');
+    if (demo) outParams.set('demo', demo);
+  }
+
+  switch (route.kind) {
+    case 'root':
+      pathname = '/';
+      break;
+    case 'buddy': {
+      let base = '/buddies/cindy';
+      if (route.buddyId !== BUILTIN_CINDY_BUDDY_ID && route.buddyId !== 'cindy') {
+        const parsed = parseThreadKey(route.buddyId);
+        if (parsed) {
+          base = `/buddies/${encodeSeg(parsed.executorId)}/${encodeSeg(parsed.sessionId)}`;
+        } else {
+          base = `/buddies/${encodeSeg(route.buddyId)}`;
+        }
+      }
+      if (route.threadId) {
+        const parsedThread = parseThreadKey(route.threadId);
+        if (parsedThread) {
+          pathname = `${base}/threads/${encodeSeg(parsedThread.executorId)}/${encodeSeg(parsedThread.sessionId)}`;
+        } else {
+          pathname = base;
+        }
+      } else {
+        pathname = base;
+      }
+      break;
+    }
+    case 'threads': {
+      if (route.threadId) {
+        const parsed = parseThreadKey(route.threadId);
+        if (parsed) {
+          pathname = `/threads/${encodeSeg(parsed.executorId)}/${encodeSeg(parsed.sessionId)}`;
+          if (route.statusMode === 'archived') outParams.set('archived', '1');
+        } else {
+          pathname = route.statusMode === 'archived' ? '/threads/archived' : '/threads';
+        }
+      } else {
+        pathname = route.statusMode === 'archived' ? '/threads/archived' : '/threads';
+      }
+      break;
+    }
+    case 'status':
+      pathname = `/status/${route.tab}`;
+      break;
+    case 'settings':
+      pathname = `/settings/${route.section}`;
+      break;
+  }
+
+  const qs = outParams.toString();
+  return qs ? `${pathname}?${qs}` : pathname;
+}
+
+export function routesEqual(a: NaraRoute, b: NaraRoute): boolean {
+  if (a.kind !== b.kind) return false;
+  switch (a.kind) {
+    case 'root':
+      return true;
+    case 'buddy':
+      return (
+        b.kind === 'buddy' &&
+        a.buddyId === b.buddyId &&
+        (a.threadId ?? null) === (b.threadId ?? null)
+      );
+    case 'threads':
+      return (
+        b.kind === 'threads' &&
+        a.statusMode === b.statusMode &&
+        (a.threadId ?? null) === (b.threadId ?? null)
+      );
+    case 'status':
+      return b.kind === 'status' && a.tab === b.tab;
+    case 'settings':
+      return b.kind === 'settings' && a.section === b.section;
+  }
+}
+
+export function readCurrentRoute(): NaraRoute {
+  if (typeof window === 'undefined') return { kind: 'root' };
+  return parseNaraUrl(window.location.pathname, window.location.search);
+}
+
+export function writeRouteToHistory(route: NaraRoute, replace = false): void {
+  if (typeof window === 'undefined') return;
+  const target = formatNaraUrl(route, window.location.search);
+  const current = `${window.location.pathname}${window.location.search}`;
+  if (target === current) return;
+  if (replace) {
+    window.history.replaceState(null, '', target);
+  } else {
+    window.history.pushState(null, '', target);
+  }
+}
+
+export function resolveBuddyFromRoute(
+  buddyId: string,
+  buddies: readonly BuddyProfile[],
+): BuddyProfile | null {
+  if (buddies.length === 0) return null;
+  const exact = buddies.find((b) => b.id === buddyId);
+  if (exact) return exact;
+  if (buddyId === 'cindy' || buddyId === BUILTIN_CINDY_BUDDY_ID) {
+    return (
+      buddies.find((b) => b.id === BUILTIN_CINDY_BUDDY_ID || b.templateId === 'cindy') ?? null
+    );
+  }
+  return (
+    buddies.find((b) =>
+      b.memberKeys?.some((m) => `${m.executorId}::${m.botId}` === buddyId),
+    ) ?? null
+  );
+}

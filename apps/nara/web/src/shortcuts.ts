@@ -1,0 +1,302 @@
+/**
+ * Extensible keyboard shortcut registry, matcher, formatter, and override storage.
+ *
+ * New shortcuts only need a declarative entry in `SHORTCUT_DEFINITIONS`; the global
+ * dispatcher and `/settings/shortcuts` configuration UI pick them up automatically.
+ */
+import type { MessageKey } from './i18n';
+
+export type ShortcutCategory = 'navigation' | 'threads' | 'composer' | 'general';
+
+export type ShortcutActionId =
+  | 'toggleSidebar'
+  | 'goBuddy'
+  | 'goThreads'
+  | 'goStatus'
+  | 'openShortcuts'
+  | 'newThread'
+  | 'searchThreads'
+  | 'closeTab'
+  | 'sendMessage'
+  | 'cycleTheme';
+
+export interface ShortcutDefinition {
+  id: ShortcutActionId;
+  category: ShortcutCategory;
+  labelKey: MessageKey;
+  descKey: MessageKey;
+  defaultCombo: string;
+  /** Whether the global shortcut fires while focus is inside an input/textarea. */
+  allowInInput: boolean;
+  /** Whether users can rebind this shortcut in Settings. */
+  editable: boolean;
+}
+
+export const SHORTCUT_CATEGORIES: readonly ShortcutCategory[] = [
+  'navigation',
+  'threads',
+  'composer',
+  'general',
+];
+
+export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
+  {
+    id: 'toggleSidebar',
+    category: 'navigation',
+    labelKey: 'shortcuts.action.toggleSidebar.label',
+    descKey: 'shortcuts.action.toggleSidebar.desc',
+    defaultCombo: 'Mod+B',
+    allowInInput: true,
+    editable: true,
+  },
+  {
+    id: 'goBuddy',
+    category: 'navigation',
+    labelKey: 'shortcuts.action.goBuddy.label',
+    descKey: 'shortcuts.action.goBuddy.desc',
+    defaultCombo: 'Mod+1',
+    allowInInput: true,
+    editable: true,
+  },
+  {
+    id: 'goThreads',
+    category: 'navigation',
+    labelKey: 'shortcuts.action.goThreads.label',
+    descKey: 'shortcuts.action.goThreads.desc',
+    defaultCombo: 'Mod+2',
+    allowInInput: true,
+    editable: true,
+  },
+  {
+    id: 'goStatus',
+    category: 'navigation',
+    labelKey: 'shortcuts.action.goStatus.label',
+    descKey: 'shortcuts.action.goStatus.desc',
+    defaultCombo: 'Mod+3',
+    allowInInput: true,
+    editable: true,
+  },
+  {
+    id: 'openShortcuts',
+    category: 'navigation',
+    labelKey: 'shortcuts.action.openShortcuts.label',
+    descKey: 'shortcuts.action.openShortcuts.desc',
+    defaultCombo: 'Mod+/',
+    allowInInput: true,
+    editable: true,
+  },
+  {
+    id: 'newThread',
+    category: 'threads',
+    labelKey: 'shortcuts.action.newThread.label',
+    descKey: 'shortcuts.action.newThread.desc',
+    defaultCombo: 'Mod+K',
+    allowInInput: true,
+    editable: true,
+  },
+  {
+    id: 'searchThreads',
+    category: 'threads',
+    labelKey: 'shortcuts.action.searchThreads.label',
+    descKey: 'shortcuts.action.searchThreads.desc',
+    defaultCombo: 'Mod+Shift+F',
+    allowInInput: true,
+    editable: true,
+  },
+  {
+    id: 'closeTab',
+    category: 'threads',
+    labelKey: 'shortcuts.action.closeTab.label',
+    descKey: 'shortcuts.action.closeTab.desc',
+    defaultCombo: 'Alt+W',
+    allowInInput: false,
+    editable: true,
+  },
+  {
+    id: 'sendMessage',
+    category: 'composer',
+    labelKey: 'shortcuts.action.sendMessage.label',
+    descKey: 'shortcuts.action.sendMessage.desc',
+    defaultCombo: 'Mod+Enter',
+    allowInInput: true,
+    editable: false,
+  },
+  {
+    id: 'cycleTheme',
+    category: 'general',
+    labelKey: 'shortcuts.action.cycleTheme.label',
+    descKey: 'shortcuts.action.cycleTheme.desc',
+    defaultCombo: 'Mod+Shift+L',
+    allowInInput: true,
+    editable: true,
+  },
+];
+
+export type ShortcutBindings = Record<ShortcutActionId, string>;
+export type ShortcutOverrides = Partial<Record<ShortcutActionId, string>>;
+
+const STORAGE_KEY = 'nara_shortcuts_v1';
+const MODIFIER_KEYS = new Set(['Meta', 'Control', 'Alt', 'Shift']);
+
+export function detectIsMac(): boolean {
+  if (typeof navigator === 'undefined') return true;
+  return /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+}
+
+function normalizeMainKey(key: string): string | null {
+  if (!key || MODIFIER_KEYS.has(key)) return null;
+  if (key === ' ') return 'Space';
+  if (key.length === 1) return key.toUpperCase();
+  if (key === 'Esc') return 'Escape';
+  return key;
+}
+
+/**
+ * Converts a keyboard event into a canonical portable combo string (e.g. `Mod+Shift+F`).
+ * Returns `null` for bare modifier keys or unsupported plain characters without modifiers
+ * when `requireModifier` is true.
+ */
+export function eventToCombo(
+  event: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'>,
+  isMac: boolean,
+  requireModifier = false,
+): string | null {
+  const main = normalizeMainKey(event.key);
+  if (!main) return null;
+
+  const mod = isMac ? event.metaKey : event.ctrlKey;
+  const secondaryCtrl = isMac && event.ctrlKey;
+  const parts: string[] = [];
+  if (mod) parts.push('Mod');
+  if (secondaryCtrl) parts.push('Ctrl');
+  if (event.altKey) parts.push('Alt');
+  if (event.shiftKey && main !== '?') parts.push('Shift');
+
+  if (requireModifier && parts.length === 0) return null;
+  parts.push(main);
+  return parts.join('+');
+}
+
+export function normalizeCombo(combo: string): string {
+  const raw = combo
+    .split('+')
+    .map((p) => p.trim())
+    .filter(Boolean);
+  let mod = false;
+  let ctrl = false;
+  let alt = false;
+  let shift = false;
+  let key = '';
+  for (const token of raw) {
+    const lower = token.toLowerCase();
+    if (lower === 'mod' || lower === 'cmd' || lower === 'meta') mod = true;
+    else if (lower === 'ctrl' || lower === 'control') ctrl = true;
+    else if (lower === 'alt' || lower === 'option' || lower === 'opt') alt = true;
+    else if (lower === 'shift') shift = true;
+    else key = normalizeMainKey(token) ?? token;
+  }
+  const out: string[] = [];
+  if (mod) out.push('Mod');
+  if (ctrl) out.push('Ctrl');
+  if (alt) out.push('Alt');
+  if (shift) out.push('Shift');
+  if (key) out.push(key);
+  return out.join('+');
+}
+
+export function matchesShortcut(
+  event: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'>,
+  combo: string,
+  isMac: boolean,
+): boolean {
+  const actual = eventToCombo(event, isMac, false);
+  if (!actual) return false;
+  return actual === normalizeCombo(combo);
+}
+
+export function formatShortcutForDisplay(combo: string, isMac: boolean): string {
+  const normalized = normalizeCombo(combo);
+  if (!normalized) return '';
+  const parts = normalized.split('+');
+  if (isMac) {
+    return parts
+      .map((p) => {
+        if (p === 'Mod') return '⌘';
+        if (p === 'Ctrl') return '⌃';
+        if (p === 'Alt') return '⌥';
+        if (p === 'Shift') return '⇧';
+        if (p === 'Enter') return 'Enter';
+        return p;
+      })
+      .join('');
+  }
+  return parts
+    .map((p) => {
+      if (p === 'Mod') return 'Ctrl';
+      return p;
+    })
+    .join('+');
+}
+
+export function resolveShortcutBindings(overrides: ShortcutOverrides): ShortcutBindings {
+  const bindings = {} as ShortcutBindings;
+  for (const def of SHORTCUT_DEFINITIONS) {
+    const custom = def.editable ? overrides[def.id] : undefined;
+    bindings[def.id] = custom ? normalizeCombo(custom) : def.defaultCombo;
+  }
+  return bindings;
+}
+
+export function loadShortcutOverrides(): ShortcutOverrides {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const validIds = new Set(SHORTCUT_DEFINITIONS.filter((d) => d.editable).map((d) => d.id));
+    const out: ShortcutOverrides = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (validIds.has(k as ShortcutActionId) && typeof v === 'string' && v.trim()) {
+        out[k as ShortcutActionId] = normalizeCombo(v);
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function saveShortcutOverrides(overrides: ShortcutOverrides): void {
+  try {
+    const keys = Object.keys(overrides);
+    if (keys.length === 0) {
+      localStorage.removeItem(STORAGE_KEY);
+    } else {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(overrides));
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function findShortcutConflict(
+  bindings: ShortcutBindings,
+  actionId: ShortcutActionId,
+  candidateCombo: string,
+): ShortcutActionId | null {
+  const target = normalizeCombo(candidateCombo);
+  for (const def of SHORTCUT_DEFINITIONS) {
+    if (def.id === actionId) continue;
+    if (normalizeCombo(bindings[def.id]) === target) {
+      return def.id;
+    }
+  }
+  return null;
+}
+
+export function isEditableEventTarget(target: EventTarget | null): boolean {
+  if (!target || typeof (target as HTMLElement).tagName !== 'string') return false;
+  const el = target as HTMLElement;
+  const tag = el.tagName.toLowerCase();
+  return tag === 'input' || tag === 'textarea' || tag === 'select' || el.isContentEditable;
+}
