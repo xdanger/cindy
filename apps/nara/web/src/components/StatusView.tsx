@@ -126,14 +126,16 @@ export function StatusView({
         <div className="nara-page-head">
           <h1 className="nara-page-title">{t('status.kicker')}</h1>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-            <span className={`nara-badge ${controller?.primaryEncrypted ? 'ok' : ''}`}>
+            <span
+              className={`nara-badge ${controller?.status === 'online' ? 'ok' : ''}`}
+            >
               <ShieldCheck size={12} />
               <span>
-                {controller?.primaryEncrypted
-                  ? t('status.transport.e2ee')
-                  : controller?.status === 'online'
-                    ? t('status.transport.relay')
-                    : controller?.status ?? t('status.transport.offline')}
+                {controller?.status === 'online'
+                  ? controller.primaryEncrypted
+                    ? t('status.transport.e2ee')
+                    : t('status.transport.relay')
+                  : controller?.status ?? t('status.transport.offline')}
               </span>
             </span>
             <span className="nara-badge" title={t('status.keyStorage', { mode: keyStorageLabel })}>

@@ -116,6 +116,90 @@ async function loadCoreWasmModule(): Promise<WebAssembly.Module> {
   return compiledCorePromise;
 }
 
+interface PresenceCacheEntry {
+  snap: PresenceSnapshot;
+  epoch: number;
+}
+
+export interface DirectoryPresenceMergeInput {
+  byId: Map<string, RunnerDevice>;
+  freshDirectoryIds: ReadonlySet<string>;
+  presenceById: Map<string, PresenceCacheEntry>;
+  listEpoch: number;
+  selfId: string;
+  linkedDevices: ReadonlySet<string> | ReadonlyMap<string, unknown>;
+  getRouteSnapshot: (deviceId: string) => { path?: 'direct' | 'relay' | null; rttMs?: number | null } | null | undefined;
+  isAgentNetSupported: (deviceId: string) => boolean;
+}
+
+/**
+ * Reconciles fresh directory rows (`device-link` + `agent-net`) with cached live presence snapshots.
+ *
+ * Device-Link presence is an incremental stream and does not replay already-online devices after a
+ * reconnect. A cached `online: false` snapshot captured BEFORE this directory request started
+ * (`entry.epoch <= listEpoch`) must never clobber a fresh directory's `online: true`; stale entries
+ * are evicted so they cannot keep devices stuck offline. Only presence events that arrived AFTER
+ * the directory fetch started (`entry.epoch > listEpoch`), or devices absent from the directory,
+ * override directory liveness.
+ */
+export function overlayPresenceOnDirectory({
+  byId,
+  freshDirectoryIds,
+  presenceById,
+  listEpoch,
+  selfId,
+  linkedDevices,
+  getRouteSnapshot,
+  isAgentNetSupported,
+}: DirectoryPresenceMergeInput): void {
+  const isLinked = (id: string) => linkedDevices.has(id);
+  for (const [id, entry] of [...presenceById.entries()]) {
+    const { snap, epoch } = entry;
+    const existing = byId.get(id);
+    const hasFreshDirectory = freshDirectoryIds.has(id) && Boolean(existing);
+    const isNewerThanDirectory = epoch > listEpoch;
+    const routeSnap = getRouteSnapshot(id);
+    const isAnOnline = isAgentNetSupported(id);
+
+    if (hasFreshDirectory && existing && !isNewerThanDirectory) {
+      if (existing.online && !snap.online) {
+        // Stale offline snapshot from before this fresh directory read: evict it and keep online.
+        presenceById.delete(id);
+        continue;
+      }
+      if (!existing.online && snap.online) {
+        if (!isAnOnline) {
+          // Directory says offline and no active direct Agent-Net session exists: evict stale online.
+          presenceById.delete(id);
+          continue;
+        }
+        // Active E2EE peer channel is still live even if relay directory lagged.
+      }
+      if (!existing.online && !snap.online) {
+        continue;
+      }
+    }
+
+    byId.set(id, {
+      deviceId: id,
+      name: snap.selfName || snap.deviceName || existing?.name || id.slice(0, 8),
+      online: snap.online,
+      remoteControlEnabled: snap.online
+        ? snap.remoteControlEnabled
+        : existing?.remoteControlEnabled ?? snap.remoteControlEnabled,
+      busy: snap.online ? snap.busy : false,
+      platform: snap.platform || existing?.platform || 'unknown',
+      appVersion: snap.appVersion || existing?.appVersion || '',
+      lastSeenAt: snap.lastSeenAt || existing?.lastSeenAt || Date.now(),
+      transport: isAnOnline ? 'agent-net' : existing?.transport ?? 'device-link',
+      path: routeSnap?.path ?? existing?.path ?? null,
+      rttMs: routeSnap?.rttMs ?? existing?.rttMs ?? null,
+      linked: isLinked(id),
+      isSelf: id === selfId,
+    });
+  }
+}
+
 export class BrowserNaraController {
   private client: PeerLinks | null = null;
   private agentNetSocket: AgentNetSocket | null = null;
@@ -125,7 +209,8 @@ export class BrowserNaraController {
   private status: DeviceLinkStatus = 'stopped';
   private issue: DeviceLinkConnectionIssue | null = null;
   private primaryEncrypted = false;
-  private presenceById = new Map<string, PresenceSnapshot>();
+  private presenceById = new Map<string, PresenceCacheEntry>();
+  private presenceEpoch = 0;
   private linkedDevices = new Map<string, { accepted: LinkAcceptPayload; topics: Set<Topic> }>();
   private openingLinks = new Map<string, Promise<LinkAcceptPayload>>();
   private listeners = new Set<(event: BrowserControllerEvent) => void>();
@@ -164,7 +249,7 @@ export class BrowserNaraController {
   getStatusSnapshot(): ControllerStatus {
     return {
       status: this.status,
-      primaryEncrypted: this.primaryEncrypted,
+      primaryEncrypted: this.status === 'online' && this.primaryEncrypted,
       agentNetActive: Boolean(this.agentNetSocket && !this.agentNetRefused),
       issue: this.issue ? { kind: this.issue.kind, detail: this.issue.detail } : null,
       linkedDeviceIds: [...this.linkedDevices.keys()],
@@ -532,6 +617,8 @@ export class BrowserNaraController {
       this.log('info', `连接状态变更：${status}${this.primaryEncrypted ? ' (Agent-Net E2EE)' : ''}`);
       if (status !== 'online') {
         this.linkedDevices.clear();
+        // Clear cached presence on disconnect so stale offline snapshots never survive reconnect.
+        this.presenceById.clear();
       }
       this.emit({ type: 'status', data: this.getStatusSnapshot() });
     });
@@ -566,7 +653,7 @@ export class BrowserNaraController {
 
     facade.onPresenceChanged((snap) => {
       if (snap.deviceId === this.auth.deviceId) return;
-      const prev = this.presenceById.get(snap.deviceId);
+      const prev = this.presenceById.get(snap.deviceId)?.snap;
       const prevConnectable = Boolean(prev?.online && prev?.remoteControlEnabled);
       const nextConnectable = Boolean(snap.online && snap.remoteControlEnabled);
       const changed =
@@ -574,7 +661,7 @@ export class BrowserNaraController {
         prev.online !== snap.online ||
         prev.remoteControlEnabled !== snap.remoteControlEnabled ||
         prev.busy !== snap.busy;
-      this.presenceById.set(snap.deviceId, snap);
+      this.presenceById.set(snap.deviceId, { snap, epoch: ++this.presenceEpoch });
       if (!snap.online) {
         this.linkedDevices.delete(snap.deviceId);
       }
@@ -649,11 +736,14 @@ export class BrowserNaraController {
 
   async listDevices(): Promise<RunnerDevice[]> {
     const byId = new Map<string, RunnerDevice>();
+    const freshDirectoryIds = new Set<string>();
     const selfId = this.auth.deviceId;
+    const listEpoch = this.presenceEpoch;
 
-    // 1. Official Device-Link directory
-    try {
-      const listed = await this.officialFetch<{
+    // Fetch official Device-Link directory and Agent-Net signed directory in parallel
+    // to avoid paying two sequential cross-border RTTs on every sync.
+    const [dlResult, anResult] = await Promise.all([
+      this.officialFetch<{
         devices?: Array<{
           deviceId: string;
           name?: string | null;
@@ -666,9 +756,28 @@ export class BrowserNaraController {
           busy?: boolean;
           lastSeenAt?: number;
         }>;
-      }>('device-link', '/api/device-link/devices');
-      for (const d of listed?.devices ?? []) {
+      }>('device-link', '/api/device-link/devices')
+        .then((listed) => ({ ok: true as const, devices: listed?.devices ?? [] }))
+        .catch((error) => {
+          this.log('warn', `拉取设备目录失败：${error instanceof Error ? error.message : String(error)}`);
+          return { ok: false as const, devices: [] };
+        }),
+      this.agentNetApi && !this.agentNetRefused
+        ? this.agentNetApi
+            .directory(AbortSignal.timeout(8_000))
+            .then((directory) => ({ ok: true as const, directory }))
+            .catch((error) => {
+              this.log('warn', `拉取 Agent-Net 名册失败：${error instanceof Error ? error.message : String(error)}`);
+              return { ok: false as const, directory: [] };
+            })
+        : Promise.resolve({ ok: false as const, directory: [] }),
+    ]);
+
+    // 1. Official Device-Link directory
+    if (dlResult.ok) {
+      for (const d of dlResult.devices) {
         if (!d?.deviceId) continue;
+        freshDirectoryIds.add(d.deviceId);
         byId.set(d.deviceId, {
           deviceId: d.deviceId,
           name: d.name || d.selfName || d.deviceName || d.deviceId.slice(0, 8),
@@ -685,60 +794,44 @@ export class BrowserNaraController {
           isSelf: d.deviceId === selfId,
         });
       }
-    } catch (error) {
-      this.log('warn', `拉取设备目录失败：${error instanceof Error ? error.message : String(error)}`);
     }
 
     // 2. Agent-Net signed directory (authoritative for encrypted-only devices)
-    if (this.agentNetApi && !this.agentNetRefused) {
-      try {
-        const directory = await this.agentNetApi.directory(AbortSignal.timeout(8_000));
-        for (const entry of directory) {
-          const id = entry.certificate.deviceId;
-          const existing = byId.get(id);
-          const snap = this.agentNetSocket?.peerSnapshot(id);
-          byId.set(id, {
-            deviceId: id,
-            name: entry.name || existing?.name || id.slice(0, 8),
-            online: Boolean(entry.online) || Boolean(existing?.online),
-            remoteControlEnabled: Boolean(entry.remoteControlEnabled) || Boolean(existing?.remoteControlEnabled),
-            busy: existing?.busy ?? false,
-            platform: entry.platform || existing?.platform || 'desktop',
-            appVersion: entry.appVersion || existing?.appVersion || '',
-            lastSeenAt: entry.lastSeenAt ?? existing?.lastSeenAt ?? Date.now(),
-            transport: 'agent-net',
-            path: snap?.path ?? 'relay',
-            rttMs: snap?.rttMs ?? null,
-            linked: this.linkedDevices.has(id),
-            isSelf: id === selfId,
-          });
-        }
-      } catch (error) {
-        this.log('warn', `拉取 Agent-Net 名册失败：${error instanceof Error ? error.message : String(error)}`);
+    if (anResult.ok) {
+      for (const entry of anResult.directory) {
+        const id = entry.certificate.deviceId;
+        freshDirectoryIds.add(id);
+        const existing = byId.get(id);
+        const snap = this.agentNetSocket?.peerSnapshot(id);
+        byId.set(id, {
+          deviceId: id,
+          name: entry.name || existing?.name || id.slice(0, 8),
+          online: Boolean(entry.online) || Boolean(existing?.online),
+          remoteControlEnabled: Boolean(entry.remoteControlEnabled) || Boolean(existing?.remoteControlEnabled),
+          busy: existing?.busy ?? false,
+          platform: entry.platform || existing?.platform || 'desktop',
+          appVersion: entry.appVersion || existing?.appVersion || '',
+          lastSeenAt: entry.lastSeenAt ?? existing?.lastSeenAt ?? Date.now(),
+          transport: 'agent-net',
+          path: snap?.path ?? 'relay',
+          rttMs: snap?.rttMs ?? null,
+          linked: this.linkedDevices.has(id),
+          isSelf: id === selfId,
+        });
       }
     }
 
-    // 3. Overlay live presence snapshots
-    for (const [id, snap] of this.presenceById.entries()) {
-      const existing = byId.get(id);
-      const routeSnap = this.agentNetSocket?.peerSnapshot(id);
-      const isAnOnline = this.agentNetSocket?.supports(id) === true;
-      byId.set(id, {
-        deviceId: id,
-        name: snap.selfName || snap.deviceName || existing?.name || id.slice(0, 8),
-        online: snap.online,
-        remoteControlEnabled: snap.remoteControlEnabled,
-        busy: snap.busy,
-        platform: snap.platform || existing?.platform || 'unknown',
-        appVersion: snap.appVersion || existing?.appVersion || '',
-        lastSeenAt: snap.lastSeenAt || existing?.lastSeenAt || Date.now(),
-        transport: isAnOnline ? 'agent-net' : existing?.transport ?? 'device-link',
-        path: routeSnap?.path ?? existing?.path ?? null,
-        rttMs: routeSnap?.rttMs ?? existing?.rttMs ?? null,
-        linked: this.linkedDevices.has(id),
-        isSelf: id === selfId,
-      });
-    }
+    // 3. Reconcile live presence snapshots without letting stale offline presence clobber fresh directories
+    overlayPresenceOnDirectory({
+      byId,
+      freshDirectoryIds,
+      presenceById: this.presenceById,
+      listEpoch,
+      selfId,
+      linkedDevices: this.linkedDevices,
+      getRouteSnapshot: (id) => this.agentNetSocket?.peerSnapshot(id),
+      isAgentNetSupported: (id) => this.agentNetSocket?.supports(id) === true,
+    });
 
     return [...byId.values()]
       .filter((d) => !d.isSelf)
