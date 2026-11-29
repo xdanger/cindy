@@ -126,6 +126,7 @@ export interface RawMessage {
   id?: string;
   clientId?: string;
   rowid?: number;
+  toolUseId?: string | null;
   role: string;
   content: unknown;
   createdAt?: string | number;

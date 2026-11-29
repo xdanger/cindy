@@ -186,22 +186,69 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
         content: '可以，继续检查消息气泡、工具折叠卡和输入框的对齐细节。',
         createdAt: now - 2 * 60 * 1000,
       },
-    ],
-    liveStream: allOffline
-      ? undefined
-      : {
-          thinking: 'Comparing `.nara-composer` inner padding and `.nara-disclosure-trigger` vertical rhythm with Amp reference captures…',
-          tool: {
-            name: 'rg',
-            input: { pattern: 'nara-composer|nara-disclosure', path: 'apps/nara/web/src/styles.css' },
-          },
-          chunks: [
-            '正在逐项核对 `ThreadView` 的布局节奏：\n\n',
-            '- **消息区最大宽度**：当前为 `780px`，代码围栏在宽屏下阅读舒适，建议保留。\n',
-            '- **工具折叠行**：默认高度略紧凑，加 `1px` 上下内边距后与正文基线更协调。\n',
-            '- **底部输入框**：焦点环改用 `box-shadow` 柔和过渡，避免硬边框跳动。',
-          ],
+      {
+        id: 'm-stream-4',
+        toolUseId: 'demo-call-1',
+        role: 'tool_use',
+        content: {
+          toolName: 'Bash',
+          input: { command: 'eza -l --sort=modified apps/nara/web/src/components | tail -10' },
         },
+        createdAt: now - 90_000,
+      },
+      {
+        id: 'm-stream-5',
+        toolUseId: 'demo-call-1',
+        role: 'tool_result',
+        content: 'ThreadSidebar.tsx\nThreadView.tsx\nHomeView.tsx\nRunnersView.tsx',
+        createdAt: now - 88_000,
+      },
+      {
+        id: 'm-stream-6',
+        toolUseId: 'demo-call-2',
+        role: 'tool_use',
+        content: {
+          toolName: 'Grep',
+          input: { path: 'apps/nara/web/src', pattern: 'nara-activity|nara-composer' },
+        },
+        createdAt: now - 80_000,
+      },
+      {
+        id: 'm-stream-7',
+        toolUseId: 'demo-call-2',
+        role: 'tool_result',
+        content: 'styles.css:1150 .nara-activity-group\nstyles.css:1380 .nara-composer-box',
+        createdAt: now - 78_000,
+      },
+      {
+        id: 'm-stream-8',
+        toolUseId: 'demo-call-3',
+        role: 'tool_use',
+        content: {
+          toolName: 'Read',
+          input: { file_path: '/workspace/cindy/apps/nara/web/src/components/ThreadView.tsx' },
+        },
+        createdAt: now - 70_000,
+      },
+      {
+        id: 'm-stream-9',
+        toolUseId: 'demo-call-3',
+        role: 'tool_result',
+        content: 'Read 590 lines from ThreadView.tsx.',
+        createdAt: now - 68_000,
+      },
+      {
+        id: 'm-stream-10',
+        toolUseId: 'demo-call-4',
+        role: 'tool_use',
+        content: {
+          toolName: 'Bash',
+          input: { command: 'pnpm --filter @cindy/nara test -- transcriptModel && pnpm --filter @cindy/nara typecheck' },
+        },
+        createdAt: now - 10_000,
+      },
+    ],
+    liveStream: undefined,
   });
 
   // 2. Pinned + Needs You (Permission + Plan Review cards)
