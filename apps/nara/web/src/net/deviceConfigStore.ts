@@ -866,6 +866,7 @@ export class DeviceConfigSyncStore {
         state.pendingControlledPluginAllGen === 0 &&
         state.pendingControlledPluginSources.size === 0 &&
         state.staleRemotePluginSources.size === 0 &&
+        state.remoteSourcePluginInFlightGen.size === 0 &&
         allRemoteTrusted,
       hasStalePrimary,
       hasStaleWorkdirs: !state.workdirsLive || state.staleDomains.has('workdirs'),
@@ -1576,7 +1577,10 @@ export class DeviceConfigSyncStore {
               // If a targeted `remotePlugins:<peerId>` refresh is already in-flight (e.g. from a direct
               // `maker:plugin-engines:changed` push), join it instead of issuing a duplicate RPC.
               const readSiblingPlugins = async (): Promise<
-                { status: 'ok'; data: unknown } | { status: 'unsupported' } | { status: 'transient' }
+                { status: 'ok'; data: unknown }
+                | { status: 'unsupported' }
+                | { status: 'transient' }
+                | { status: 'deferred' }
               > => {
                 const slotKey = `${deviceId}::remotePlugins:${peerId}`;
                 const targetedSlot = this.slots.get(slotKey);
@@ -1586,10 +1590,10 @@ export class DeviceConfigSyncStore {
                   await targetedSlot.inFlight.catch(() => undefined);
                   if (!isStillWanted()) return { status: 'transient' };
                   // If a queued trailing targeted read already started right after the awaited
-                  // pass settled (e.g. after a transient timeout), let it own refreshing this
-                  // sibling and preserve the original cached timestamp/expiry via transient fallback.
+                  // pass settled, let it own refreshing this sibling without poisoning
+                  // `remoteCatalogsIncomplete` while still preserving cached expiry.
                   if (this.slots.get(slotKey)?.inFlight) {
-                    return { status: 'transient' };
+                    return { status: 'deferred' };
                   }
                 }
                 if (
@@ -1682,7 +1686,7 @@ export class DeviceConfigSyncStore {
               } else if (pluginsRes.status === 'unsupported') {
                 offeredPlugins = [];
               } else {
-                hadTransientFailure = true;
+                if (pluginsRes.status !== 'deferred') hadTransientFailure = true;
                 if (
                   prev &&
                   prev.pluginEngines.length > 0 &&
@@ -2073,6 +2077,7 @@ export class DeviceConfigSyncStore {
         const discoveryRead = this.discoverySiblingPluginReads.get(`${taskDeviceId}::${sourceDeviceId}`);
         state.remoteSourcePluginInFlightGen.set(sourceDeviceId, Number.POSITIVE_INFINITY);
         let raw: unknown;
+        let skipped = false;
         let readStartGen = 0;
         let startStaleVer = 0;
         try {
@@ -2091,9 +2096,17 @@ export class DeviceConfigSyncStore {
           try {
             raw = await this.withRemotePluginConcurrency(taskDeviceId, async () => {
               if (this.deps.getScopeGeneration() !== startGen || state.linkEpoch !== startLinkEpoch) {
+                if (checkFollowUpIfChanged) state.remotePluginFollowUpIfChanged.add(sourceDeviceId);
+                skipped = true;
+                return undefined;
+              }
+              if (!this.isDeviceActive(taskDeviceId)) {
+                this.markRemoteSourcePluginStale(state, sourceDeviceId);
+                skipped = true;
                 return undefined;
               }
               if (state.locationsKnown && !state.eligibleRemoteDevices.has(sourceDeviceId)) {
+                skipped = true;
                 return undefined;
               }
               startStaleVer = state.remoteSourcePluginStaleVersion.get(sourceDeviceId) ?? 0;
@@ -2123,6 +2136,7 @@ export class DeviceConfigSyncStore {
         } finally {
           state.remoteSourcePluginInFlightGen.delete(sourceDeviceId);
         }
+        if (skipped) return;
         if (this.deps.getScopeGeneration() !== startGen || state.linkEpoch !== startLinkEpoch) {
           if (checkFollowUpIfChanged) state.remotePluginFollowUpIfChanged.add(sourceDeviceId);
           return;
