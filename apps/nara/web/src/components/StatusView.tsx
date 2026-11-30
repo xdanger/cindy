@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -200,6 +200,7 @@ export function StatusView({
   logs,
   diag,
   canRename = true,
+  leadingControl,
   onRenameRunner,
   onForceSync,
   onClearSyncDiag,
@@ -212,6 +213,7 @@ export function StatusView({
   logs: LogEntry[];
   diag: SyncDiagnosticsState;
   canRename?: boolean;
+  leadingControl?: ReactNode;
   onRenameRunner: (deviceId: string, name: string) => Promise<void>;
   onForceSync: () => void;
   onClearSyncDiag: () => void;
@@ -409,7 +411,10 @@ export function StatusView({
     <div className="nara-page-scroll">
       <div className="nara-page-inner">
         <div className="nara-page-head">
-          <h1 className="nara-page-title">{t('status.kicker')}</h1>
+          <div className="nara-page-head-left">
+            {leadingControl}
+            <h1 className="nara-page-title">{t('status.kicker')}</h1>
+          </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
             <span
               className={`nara-badge ${controller?.status === 'online' ? 'ok' : ''}`}

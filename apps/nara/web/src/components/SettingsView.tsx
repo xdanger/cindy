@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Globe, Keyboard, RotateCcw, Search, Sliders, X } from 'lucide-react';
 import {
   LOCALE_DISPLAY_NAMES,
@@ -31,6 +31,7 @@ export function SettingsView({
   section,
   bindings,
   overrides,
+  leadingControl,
   onSectionChange,
   onUpdateShortcut,
   onResetShortcut,
@@ -40,6 +41,7 @@ export function SettingsView({
   section: SettingsSection;
   bindings: ShortcutBindings;
   overrides: ShortcutOverrides;
+  leadingControl?: ReactNode;
   onSectionChange: (next: SettingsSection) => void;
   onUpdateShortcut: (actionId: ShortcutActionId, combo: string) => void;
   onResetShortcut: (actionId: ShortcutActionId) => void;
@@ -118,7 +120,10 @@ export function SettingsView({
     <div className="nara-page-scroll">
       <div className="nara-page-inner">
         <div className="nara-page-head">
-          <h1 className="nara-page-title">{t('settings.title')}</h1>
+          <div className="nara-page-head-left">
+            {leadingControl}
+            <h1 className="nara-page-title">{t('settings.title')}</h1>
+          </div>
         </div>
 
         {/* Section tabs: General first, Shortcuts after (each mapped to /settings/:section) */}

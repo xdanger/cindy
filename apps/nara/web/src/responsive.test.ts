@@ -1,0 +1,76 @@
+import { describe, expect, it } from 'vitest';
+import {
+  MOBILE_BREAKPOINT_PX,
+  SIDEBAR_DEFAULT_WIDTH,
+  SIDEBAR_MAX_WIDTH,
+  SIDEBAR_MIN_WIDTH,
+  clampSidebarWidth,
+  classifyDrawerSwipe,
+  isMobileViewportWidth,
+  isNearScrollBottom,
+  shouldAutoOpenMobileDrawer,
+} from './responsive';
+
+describe('responsive helpers', () => {
+  it('aligns mobile viewport classification with the 767px breakpoint', () => {
+    expect(MOBILE_BREAKPOINT_PX).toBe(767);
+    expect(isMobileViewportWidth(390)).toBe(true);
+    expect(isMobileViewportWidth(677)).toBe(true);
+    expect(isMobileViewportWidth(767)).toBe(true);
+    expect(isMobileViewportWidth(768)).toBe(false);
+    expect(isMobileViewportWidth(1440)).toBe(false);
+    expect(isMobileViewportWidth(Number.NaN)).toBe(false);
+  });
+
+  it('clamps desktop sidebar widths cleanly and handles invalid numbers', () => {
+    expect(clampSidebarWidth(120)).toBe(SIDEBAR_MIN_WIDTH);
+    expect(clampSidebarWidth(310.6)).toBe(311);
+    expect(clampSidebarWidth(600)).toBe(SIDEBAR_MAX_WIDTH);
+    expect(clampSidebarWidth(Number.NaN)).toBe(SIDEBAR_DEFAULT_WIDTH);
+  });
+
+  it('auto-opens mobile drawer only on root or empty threads home', () => {
+    expect(shouldAutoOpenMobileDrawer({ kind: 'root' })).toBe(true);
+    expect(shouldAutoOpenMobileDrawer({ kind: 'threads', statusMode: 'active' })).toBe(true);
+    expect(
+      shouldAutoOpenMobileDrawer({
+        kind: 'threads',
+        statusMode: 'active',
+        threadId: 'exec::sess',
+      }),
+    ).toBe(false);
+    expect(shouldAutoOpenMobileDrawer({ kind: 'buddy', buddyId: 'buddy:cindy' })).toBe(false);
+    expect(shouldAutoOpenMobileDrawer({ kind: 'status', tab: 'devices' })).toBe(false);
+    expect(shouldAutoOpenMobileDrawer({ kind: 'settings', section: 'general' })).toBe(false);
+  });
+
+  it('classifies horizontal drawer swipes without triggering on vertical scrolls', () => {
+    // Left-edge swipe right opens closed drawer
+    expect(
+      classifyDrawerSwipe({ startX: 12, startY: 200, endX: 90, endY: 215, drawerOpen: false }),
+    ).toBe('open');
+    // Mid-screen swipe right does NOT open drawer (protects horizontal scroll containers)
+    expect(
+      classifyDrawerSwipe({ startX: 120, startY: 200, endX: 220, endY: 205, drawerOpen: false }),
+    ).toBeNull();
+    // Mostly vertical swipe near left edge does NOT open drawer
+    expect(
+      classifyDrawerSwipe({ startX: 10, startY: 200, endX: 65, endY: 290, drawerOpen: false }),
+    ).toBeNull();
+    // Swipe left closes open drawer
+    expect(
+      classifyDrawerSwipe({ startX: 260, startY: 300, endX: 170, endY: 310, drawerOpen: true }),
+    ).toBe('close');
+    // Short nudge left does NOT close open drawer
+    expect(
+      classifyDrawerSwipe({ startX: 260, startY: 300, endX: 230, endY: 302, drawerOpen: true }),
+    ).toBeNull();
+  });
+
+  it('detects whether a transcript scroll container is near the bottom', () => {
+    expect(isNearScrollBottom(0, 600, 500)).toBe(true);
+    expect(isNearScrollBottom(950, 600, 1600)).toBe(true);
+    expect(isNearScrollBottom(920, 600, 1600)).toBe(true);
+    expect(isNearScrollBottom(800, 600, 1600)).toBe(false);
+  });
+});

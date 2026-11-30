@@ -17,7 +17,10 @@ export const en = {
   'nav.settings': 'Preferences',
   'nav.shortcuts': 'Keyboard shortcuts',
   'nav.showSidebar': 'Show sidebar ({shortcut})',
+  'nav.showSidebarUnread': 'Show sidebar ({count} need you)',
   'nav.hideSidebar': 'Hide sidebar ({shortcut})',
+  'nav.closeDrawer': 'Close navigation',
+  'sidebar.resize': 'Drag to resize sidebar (double-click to reset)',
 
   // Account Menu
   'account.menu': 'Account menu',
@@ -44,8 +47,10 @@ export const en = {
   // Thread Sidebar & Filters
   'threads.title': 'Threads',
   'threads.search': 'Search threads ({shortcut})',
+  'threads.searchShort': 'Search',
   'threads.searchPlaceholder': 'Search title, preview, or project…',
   'threads.clearSearch': 'Clear search',
+  'threads.closeSearch': 'Close search',
   'threads.newThread': 'New thread ({shortcut})',
   'threads.noOnlineDevices': 'No online devices available',
   'threads.needYou': 'Need you',
@@ -122,6 +127,7 @@ export const en = {
   'thread.stopTitle': 'Stop current run',
   'thread.send': 'Send',
   'thread.sendTitle': 'Send ({shortcut})',
+  'thread.scrollToBottom': 'Scroll to bottom',
   'thread.activity.error': 'error',
   'thread.activity.input': 'Input',
   'thread.activity.output': 'Output',

@@ -273,7 +273,7 @@ export function ModelPicker({
 
   useEffect(() => {
     if (!open) return;
-    const onPointerDown = (event: MouseEvent) => {
+    const onPointerDown = (event: PointerEvent) => {
       if (anchorRef.current && !anchorRef.current.contains(event.target as Node)) {
         setOpen(false);
       }
@@ -300,10 +300,10 @@ export function ModelPicker({
         closeAndRestoreFocus();
       }
     };
-    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('pointerdown', onPointerDown);
     document.addEventListener('keydown', onKeyDown, true);
     return () => {
-      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('pointerdown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown, true);
     };
   }, [open, activeSubmenu, showOtherModels]);

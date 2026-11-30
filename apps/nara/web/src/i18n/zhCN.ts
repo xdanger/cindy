@@ -19,7 +19,10 @@ export const zhCN: Record<MessageKey, string> = {
   'nav.settings': '偏好设置',
   'nav.shortcuts': '快捷键',
   'nav.showSidebar': '展开侧栏 ({shortcut})',
+  'nav.showSidebarUnread': '展开侧栏（{count} 项待处理）',
   'nav.hideSidebar': '收起侧栏 ({shortcut})',
+  'nav.closeDrawer': '关闭导航',
+  'sidebar.resize': '拖拽调整侧栏宽度（双击恢复默认）',
 
   // Account Menu
   'account.menu': '账号菜单',
@@ -46,8 +49,10 @@ export const zhCN: Record<MessageKey, string> = {
   // Thread Sidebar & Filters
   'threads.title': '任务',
   'threads.search': '搜索任务 ({shortcut})',
+  'threads.searchShort': '搜索',
   'threads.searchPlaceholder': '搜索标题、摘要或项目…',
   'threads.clearSearch': '清空搜索',
+  'threads.closeSearch': '关闭搜索',
   'threads.newThread': '新建任务 ({shortcut})',
   'threads.noOnlineDevices': '暂无在线设备',
   'threads.needYou': '待处理',
@@ -124,6 +129,7 @@ export const zhCN: Record<MessageKey, string> = {
   'thread.stopTitle': '停止当前执行',
   'thread.send': '发送',
   'thread.sendTitle': '发送 ({shortcut})',
+  'thread.scrollToBottom': '回到底部',
   'thread.activity.error': '错误',
   'thread.activity.input': '输入',
   'thread.activity.output': '输出',

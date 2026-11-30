@@ -1,6 +1,11 @@
 import { Diamond, Loader2, MessageCircle, PanelLeftClose } from 'lucide-react';
 import { useI18n } from '../i18n';
 import type { BuddyProfile, UnifiedThread } from '../types';
+import {
+  MobileDrawerDock,
+  MobileDrawerHeader,
+  type MobileDrawerChromeProps,
+} from './MobileDrawerChrome';
 
 function isImageAvatar(avatar: string | null): boolean {
   if (!avatar) return false;
@@ -45,6 +50,8 @@ export function BuddySidebar({
   threads,
   selectedThreadId,
   toggleSidebarShortcut,
+  isMobile = false,
+  mobileChrome,
   onToggleSidebar,
   onSelectThread,
 }: {
@@ -52,6 +59,8 @@ export function BuddySidebar({
   threads: UnifiedThread[];
   selectedThreadId: string | null;
   toggleSidebarShortcut: string;
+  isMobile?: boolean;
+  mobileChrome?: MobileDrawerChromeProps;
   onToggleSidebar: () => void;
   onSelectThread: (thread: UnifiedThread) => void;
 }) {
@@ -59,27 +68,43 @@ export function BuddySidebar({
   const hideLabel = t('nav.hideSidebar', { shortcut: toggleSidebarShortcut });
 
   return (
-    <aside className="nara-sidebar" aria-label={t('buddy.ariaLabel', { name: buddy.name })}>
-      <div className="nara-sidebar-top">
-        <button
-          type="button"
-          className="nara-icon-btn"
-          onClick={onToggleSidebar}
-          title={hideLabel}
-          aria-label={hideLabel}
-        >
-          <PanelLeftClose size={16} />
-        </button>
-        <div className="nara-buddy-top-meta">
-          <span className={`nara-dot ${buddy.executorOnline ? 'online' : ''}`} />
-          <span className="nara-buddy-top-device">{buddy.executorName}</span>
+    <aside
+      className={`nara-sidebar ${isMobile ? 'is-mobile' : ''}`}
+      aria-label={t('buddy.ariaLabel', { name: buddy.name })}
+    >
+      {isMobile && mobileChrome ? (
+        <MobileDrawerHeader {...mobileChrome} title={buddy.name} />
+      ) : (
+        <div className="nara-sidebar-top">
+          <button
+            type="button"
+            className="nara-icon-btn"
+            onClick={onToggleSidebar}
+            title={hideLabel}
+            aria-label={hideLabel}
+          >
+            <PanelLeftClose size={16} />
+          </button>
+          <div className="nara-buddy-top-meta">
+            <span className={`nara-dot ${buddy.executorOnline ? 'online' : ''}`} />
+            <span className="nara-buddy-top-device">{buddy.executorName}</span>
+          </div>
         </div>
-      </div>
+      )}
 
       <div className="nara-buddy-card">
         <BuddyAvatar buddy={buddy} size={36} />
         <div className="nara-buddy-card-info">
-          <div className="nara-buddy-card-name">{buddy.name}</div>
+          <div className="nara-buddy-card-name">
+            {isMobile ? (
+              <span className="nara-buddy-top-meta">
+                <span className={`nara-dot ${buddy.executorOnline ? 'online' : ''}`} />
+                <span className="nara-buddy-top-device">{buddy.executorName}</span>
+              </span>
+            ) : (
+              buddy.name
+            )}
+          </div>
           {buddy.description && <div className="nara-buddy-card-desc">{buddy.description}</div>}
         </div>
       </div>
@@ -130,6 +155,8 @@ export function BuddySidebar({
           })
         )}
       </div>
+
+      {isMobile && mobileChrome && <MobileDrawerDock {...mobileChrome} />}
     </aside>
   );
 }
