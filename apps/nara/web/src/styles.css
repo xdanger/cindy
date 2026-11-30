@@ -2162,6 +2162,103 @@ button:disabled {
   flex-shrink: 0;
 }
 
+.nara-input-error-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.nara-input-error-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  word-break: break-word;
+}
+
+.nara-input-error-icon {
+  flex-shrink: 0;
+}
+
+.nara-input-error-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.nara-input-queue-strip {
+  margin-bottom: 8px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--nara-border);
+  background: var(--nara-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12.5px;
+}
+
+.nara-input-queue-strip.is-paused {
+  border-color: color-mix(in srgb, var(--nara-amber) 40%, var(--nara-border));
+}
+
+.nara-input-queue-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.nara-input-queue-label {
+  color: var(--nara-fg-muted);
+  font-weight: 500;
+}
+
+.nara-input-queue-items {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 112px;
+  overflow-y: auto;
+}
+
+.nara-input-queue-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--nara-fg);
+}
+
+.nara-input-queue-item-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-input-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--nara-fg-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.nara-input-icon-btn:hover {
+  background: var(--nara-hover);
+  color: var(--nara-fg);
+}
+
 .nara-composer-box {
   position: relative;
   border: 1px solid var(--nara-border-strong);
@@ -5401,6 +5498,9 @@ button:disabled {
   }
   .nara-composer-outer {
     padding: 0 10px max(10px, env(safe-area-inset-bottom));
+  }
+  .nara-input-queue-items {
+    max-height: 72px;
   }
   .nara-composer-box {
     padding: 10px 10px 8px 12px;

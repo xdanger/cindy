@@ -15,6 +15,8 @@ import {
   Loader2,
   Monitor,
   Paperclip,
+  Play,
+  RotateCcw,
   Square,
   SquarePen,
   Terminal,
@@ -26,6 +28,7 @@ import type {
   InteractionRequest,
   PendingInteractionEntry,
   RawMessage,
+  ThreadInputProjection,
   UnifiedThread,
 } from '../types';
 import {
@@ -341,6 +344,7 @@ export function ThreadView({
   messages,
   streaming,
   pendingInteractions,
+  inputProjection = null,
   inTurn,
   loadingMessages,
   shortcuts,
@@ -352,6 +356,10 @@ export function ThreadView({
   renderFeatureTab,
   onSend,
   onAbort,
+  onResumeQueue,
+  onRetryInputError,
+  onClearInputError,
+  onRemoveQueuedInput,
   onArchiveToggle,
   onResolveInteraction,
 }: {
@@ -361,6 +369,7 @@ export function ThreadView({
   messages: RawMessage[];
   streaming: StreamingState;
   pendingInteractions: PendingInteractionEntry[];
+  inputProjection?: ThreadInputProjection | null;
   inTurn: boolean;
   loadingMessages: boolean;
   shortcuts: {
@@ -381,6 +390,10 @@ export function ThreadView({
     opts?: { clientId?: string },
   ) => Promise<void>;
   onAbort: () => Promise<void>;
+  onResumeQueue?: () => Promise<void>;
+  onRetryInputError?: () => Promise<void>;
+  onClearInputError?: () => Promise<void>;
+  onRemoveQueuedInput?: (clientId: string) => Promise<void>;
   onArchiveToggle: () => Promise<void>;
   onResolveInteraction: (requestId: string, decision: unknown) => Promise<void>;
 }) {
@@ -561,12 +574,16 @@ export function ThreadView({
       scrollToBottom('auto');
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      const cancelledByStop =
+        err && typeof err === 'object' && (err as { code?: unknown }).code === 'CANCELLED_BY_STOP';
       const isUncertainTimeout = /timed?\s*out|timeout/i.test(msg);
       attachments.endSubmission(ready, {
         accepted: false,
         keepProtected: isUncertainTimeout,
       });
-      setSendError(msg);
+      if (!cancelledByStop) {
+        setSendError(msg);
+      }
     } finally {
       setSending(false);
     }
@@ -620,7 +637,16 @@ export function ThreadView({
       : null);
 
   const hasStreaming = Boolean(streaming.text || streaming.thinking || streaming.tools.length > 0);
-  const transcriptItems = buildTranscriptItems(messages, hasStreaming ? streaming : null, inTurn);
+  const activeErrorPersistId =
+    inputProjection?.error && inputProjection.errorPersistId ? inputProjection.errorPersistId : null;
+  const visibleMessages = activeErrorPersistId
+    ? messages.filter(
+        (m) =>
+          m.role !== 'error' ||
+          (m.id !== activeErrorPersistId && m.clientId !== activeErrorPersistId),
+      )
+    : messages;
+  const transcriptItems = buildTranscriptItems(visibleMessages, hasStreaming ? streaming : null, inTurn);
 
   const activeFeatureLabel = activeFeatureTab
     ? activeFeatureTab.title?.trim() || t(FEATURE_TAB_LABEL_KEYS[activeFeatureTab.kind])
@@ -928,6 +954,103 @@ export function ThreadView({
 
         {/* Floating Rounded Composer */}
         <div className="nara-composer-outer">
+          {inputProjection?.error && (
+            <div className="nara-msg-error nara-input-error-bar" role="alert">
+              <span className="nara-input-error-text">
+                <AlertCircle size={14} className="nara-input-error-icon" />
+                <span>{inputProjection.error}</span>
+              </span>
+              <span className="nara-input-error-actions">
+                {Boolean(inputProjection.errorRetryText) && onRetryInputError && activeThread.executorOnline && (
+                  <button
+                    type="button"
+                    className="nara-input-icon-btn"
+                    title={t('thread.inputRetry')}
+                    aria-label={t('thread.inputRetry')}
+                    onClick={() =>
+                      void onRetryInputError().catch((err) =>
+                        setSendError(err instanceof Error ? err.message : String(err)),
+                      )
+                    }
+                  >
+                    <RotateCcw size={13} />
+                  </button>
+                )}
+                {onClearInputError && activeThread.executorOnline && (
+                  <button
+                    type="button"
+                    className="nara-input-icon-btn"
+                    title={t('thread.inputDismiss')}
+                    aria-label={t('thread.inputDismiss')}
+                    onClick={() =>
+                      void onClearInputError().catch((err) =>
+                        setSendError(err instanceof Error ? err.message : String(err)),
+                      )
+                    }
+                  >
+                    <X size={13} />
+                  </button>
+                )}
+              </span>
+            </div>
+          )}
+          {inputProjection && (inputProjection.pendingQueue.length > 0 || inputProjection.queuePaused) && (
+            <div className={`nara-input-queue-strip ${inputProjection.queuePaused ? 'is-paused' : ''}`}>
+              <div className="nara-input-queue-header">
+                <span className="nara-input-queue-label">
+                  {inputProjection.queuePaused
+                    ? t('thread.queuePaused')
+                    : t('thread.queueCount', { count: inputProjection.pendingQueue.length })}
+                </span>
+                {inputProjection.queuePaused && onResumeQueue && activeThread.executorOnline && (
+                  <button
+                    type="button"
+                    className="nara-input-icon-btn"
+                    title={t('thread.queueResume')}
+                    aria-label={t('thread.queueResume')}
+                    onClick={() =>
+                      void onResumeQueue().catch((err) =>
+                        setSendError(err instanceof Error ? err.message : String(err)),
+                      )
+                    }
+                  >
+                    <Play size={12} fill="currentColor" />
+                  </button>
+                )}
+              </div>
+              {inputProjection.pendingQueue.length > 0 && (
+                <div className="nara-input-queue-items">
+                  {inputProjection.pendingQueue.map((item) => (
+                    <div key={item.clientId} className="nara-input-queue-item">
+                      <span className="nara-input-queue-item-text">
+                        {item.synthetic
+                          ? t('thread.queueAutoContinue')
+                          : item.text ||
+                            (item.filesCount
+                              ? t('thread.queueAttachmentCount', { count: item.filesCount })
+                              : '')}
+                      </span>
+                      {onRemoveQueuedInput && activeThread.executorOnline && (
+                        <button
+                          type="button"
+                          className="nara-input-icon-btn"
+                          title={t('thread.queueRemove')}
+                          aria-label={t('thread.queueRemove')}
+                          onClick={() =>
+                            void onRemoveQueuedInput(item.clientId).catch((err) =>
+                              setSendError(err instanceof Error ? err.message : String(err)),
+                            )
+                          }
+                        >
+                          <X size={12} />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
           {(sendError || attachments.notice) && (
             <div className="nara-msg-error" style={{ marginBottom: 8 }}>
               {sendError || attachments.notice}
@@ -1038,11 +1161,19 @@ export function ThreadView({
               </div>
 
               <div className="nara-composer-right">
-                {inTurn && (
+                {(inTurn ||
+                  Boolean(inputProjection?.turnInProgress) ||
+                  (inputProjection &&
+                    !inputProjection.queuePaused &&
+                    inputProjection.pendingQueue.length > 0)) && (
                   <button
                     type="button"
                     className="nara-stop-circle"
-                    onClick={() => void onAbort()}
+                    onClick={() =>
+                      void onAbort().catch((err) =>
+                        setSendError(err instanceof Error ? err.message : String(err)),
+                      )
+                    }
                     title={t('thread.stopTitle')}
                     aria-label={t('thread.stop')}
                   >

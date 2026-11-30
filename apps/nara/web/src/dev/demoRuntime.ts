@@ -1223,9 +1223,9 @@ export class DemoNaraRuntime {
     mode: 'send' | 'steer' | 'enqueue' = 'send',
     attachments: readonly NaraSerializedAttachment[] = [],
     opts?: { clientId?: string },
-  ): Promise<void> {
+  ): Promise<null> {
     const rec = this.records.get(threadId);
-    if (!rec) return;
+    if (!rec) return null;
     const now = Date.now();
     const persistedContent = stringifyPersistedUserContent(text.trim(), attachments);
     const userMsg: RawMessage = {
@@ -1363,11 +1363,12 @@ export class DemoNaraRuntime {
     );
 
     this.activeTimers.set(threadId, timers);
+    return null;
   }
 
-  async abortThread(threadId: string): Promise<void> {
+  async abortThread(threadId: string): Promise<null> {
     const rec = this.records.get(threadId);
-    if (!rec) return;
+    if (!rec) return null;
     this.clearThreadTimers(threadId);
     rec.thread.running = false;
     rec.inTurn = false;
@@ -1388,6 +1389,27 @@ export class DemoNaraRuntime {
         payload: { sessionId, resyncRequired: true },
       },
     });
+    return null;
+  }
+
+  async resumeThreadQueue(_threadId: string): Promise<null> {
+    return null;
+  }
+
+  async getThreadInputProjection(_threadId: string): Promise<null> {
+    return null;
+  }
+
+  async retryThreadInputError(_threadId: string): Promise<null> {
+    return null;
+  }
+
+  async clearThreadInputError(_threadId: string): Promise<null> {
+    return null;
+  }
+
+  async removeQueuedInput(_threadId: string, _clientId: string): Promise<null> {
+    return null;
   }
 
   async archiveThread(threadId: string, status: 'active' | 'archived' = 'archived'): Promise<void> {

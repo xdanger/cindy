@@ -15,6 +15,19 @@ let controller!: NaraController;
 let aggregator!: ThreadAggregator;
 
 const sseClients = new Set<http.ServerResponse>();
+const sessionMetaCache = new Map<string, Record<string, unknown>>();
+const threadStopGeneration = new Map<string, number>();
+const MAX_SESSION_META_CACHE = 200;
+
+function rememberSessionMeta(threadKey: string, session: Record<string, unknown> | null): void {
+  if (!session || typeof session !== 'object') return;
+  if (sessionMetaCache.has(threadKey)) sessionMetaCache.delete(threadKey);
+  sessionMetaCache.set(threadKey, session);
+  if (sessionMetaCache.size > MAX_SESSION_META_CACHE) {
+    const oldest = sessionMetaCache.keys().next().value;
+    if (oldest !== undefined) sessionMetaCache.delete(oldest);
+  }
+}
 
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -27,6 +40,81 @@ const MIME_TYPES: Record<string, string> = {
   '.ico': 'image/x-icon',
   '.woff2': 'font/woff2',
 };
+
+function buildServerQueuedMessage(opts: {
+  text: string;
+  clientId?: unknown;
+  agentKind?: unknown;
+  workingDir?: unknown;
+  projectDir?: unknown;
+  model?: unknown;
+  effort?: unknown;
+  permissionMode?: unknown;
+  fastMode?: unknown;
+  resumeSessionId?: unknown;
+  providerId?: unknown;
+  remoteHostId?: unknown;
+}) {
+  const clientId =
+    typeof opts.clientId === 'string' && opts.clientId.trim()
+      ? opts.clientId.trim()
+      : crypto.randomUUID();
+  // Match Mobile inputProjection / browserRuntime: clamp raw 'acp' away so Desktop
+  // INPUT_ENQUEUE does not reject ordinary ACP plugin sessions as Orca Worker Lead input.
+  const validAgentKind =
+    opts.agentKind === 'codex' || opts.agentKind === 'pi' ? opts.agentKind : 'claude-code';
+  const resolvedWorkingDir = typeof opts.workingDir === 'string' ? opts.workingDir : '';
+  const projectDir =
+    typeof opts.projectDir === 'string' && opts.projectDir.trim() ? opts.projectDir.trim() : undefined;
+  const resolvedModel = typeof opts.model === 'string' ? opts.model : '';
+  const effort = typeof opts.effort === 'string' ? opts.effort : '';
+  const permissionMode =
+    typeof opts.permissionMode === 'string' && opts.permissionMode.trim()
+      ? opts.permissionMode.trim()
+      : 'default';
+  const fastMode =
+    opts.fastMode === true || opts.fastMode === false || opts.fastMode === 'ultrafast'
+      ? opts.fastMode
+      : undefined;
+  const resumeSessionId =
+    typeof opts.resumeSessionId === 'string' && opts.resumeSessionId.trim()
+      ? opts.resumeSessionId.trim()
+      : undefined;
+  const providerId =
+    typeof opts.providerId === 'string' && opts.providerId.trim() ? opts.providerId.trim() : undefined;
+  const remoteHostId =
+    typeof opts.remoteHostId === 'string' && opts.remoteHostId.trim()
+      ? opts.remoteHostId.trim()
+      : undefined;
+  return {
+    durableDelivery: true as const,
+    clientId,
+    text: opts.text,
+    persistedContent: opts.text,
+    model: resolvedModel,
+    effort,
+    permissionMode,
+    workingDir: resolvedWorkingDir,
+    chatMessage: {
+      clientId,
+      role: 'user' as const,
+      content: opts.text,
+      createdAt: new Date().toISOString(),
+    },
+    createOpts: {
+      agentKind: validAgentKind,
+      workingDir: resolvedWorkingDir,
+      ...(projectDir ? { projectDir } : {}),
+      model: resolvedModel,
+      ...(effort ? { effort } : {}),
+      permissionMode,
+      ...(fastMode !== undefined ? { fastMode } : {}),
+      ...(resumeSessionId ? { resumeSessionId } : {}),
+      ...(providerId ? { providerId } : {}),
+      ...(remoteHostId ? { remoteHostId } : {}),
+    },
+  };
+}
 
 function broadcastSse(event: string, data: unknown): void {
   const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -278,9 +366,44 @@ const requestHandler: http.RequestListener = async (req, res) => {
         (typeof created?.sessionId === 'string' && created.sessionId) ||
         (typeof created?.id === 'string' && created.id) ||
         '';
+      if (sessionId) {
+        rememberSessionMeta(makeThreadKey(executorId, sessionId), {
+          agentKind,
+          workingDir:
+            workingDir || (typeof created?.workDir === 'string' ? created.workDir.trim() : ''),
+          ...(model ? { model } : {}),
+          ...(typeof body.providerId === 'string' && body.providerId.trim()
+            ? { providerId: body.providerId.trim() }
+            : {}),
+          ...(typeof body.effort === 'string' && body.effort.trim()
+            ? { effort: body.effort.trim() }
+            : {}),
+          ...(typeof body.permissionMode === 'string' && body.permissionMode.trim()
+            ? { permissionMode: body.permissionMode.trim() }
+            : {}),
+          ...(body.fastMode !== undefined ? { fastMode: body.fastMode } : {}),
+        });
+      }
       if (sessionId && firstPrompt) {
         await controller.subscribe(executorId, ['sessions', `session:${sessionId}` as Topic]).catch(() => undefined);
-        await controller.invoke(executorId, 'maker:send', [sessionId, firstPrompt]);
+        const resolvedWorkingDir =
+          workingDir || (typeof created?.workDir === 'string' ? created.workDir.trim() : '');
+        const queued = buildServerQueuedMessage({
+          text: firstPrompt,
+          clientId: body.clientId,
+          agentKind,
+          workingDir: resolvedWorkingDir,
+          model,
+          providerId: typeof body.providerId === 'string' ? body.providerId.trim() : undefined,
+          effort: typeof body.effort === 'string' ? body.effort.trim() : undefined,
+          permissionMode: typeof body.permissionMode === 'string' ? body.permissionMode.trim() : undefined,
+          fastMode: body.fastMode,
+        });
+        await controller.invoke(executorId, 'maker:input:enqueue', [
+          sessionId,
+          queued,
+          { sendAtMs: Date.now() },
+        ]);
       }
       sendJson(res, 200, {
         threadId: sessionId ? makeThreadKey(executorId, sessionId) : null,
@@ -312,10 +435,11 @@ const requestHandler: http.RequestListener = async (req, res) => {
         };
         const [messages, session, pendingInteractions, inTurn] = await Promise.all([
           controller.invoke(executorId, 'local-db:messages:list', [sessionId, opts]),
-          controller.invoke(executorId, 'local-db:sessions:get', [sessionId]).catch(() => null),
+          controller.invoke<Record<string, unknown> | null>(executorId, 'local-db:sessions:get', [sessionId]).catch(() => null),
           controller.invoke(executorId, 'maker:get-pending-interactions', [sessionId]).catch(() => []),
           controller.invoke(executorId, 'maker:session-in-turn', [sessionId]).catch(() => false),
         ]);
+        rememberSessionMeta(threadKey, session);
         sendJson(res, 200, {
           threadId: threadKey,
           executorId,
@@ -352,66 +476,90 @@ const requestHandler: http.RequestListener = async (req, res) => {
           return;
         }
         const mode = body.mode === 'steer' ? 'steer' : body.mode === 'enqueue' ? 'enqueue' : 'send';
-        if (mode === 'steer') {
-          const result = await controller.invoke(executorId, 'maker:steer', [sessionId, text]);
-          sendJson(res, 200, { ok: true, result });
-          return;
-        }
-        if (mode === 'enqueue') {
-          const cached = aggregator.getCachedThread(threadKey);
-          let agentKind: unknown = cached?.agentKind;
-          let workingDir: unknown = cached?.workingDir;
-          let model: unknown = cached?.model;
-          if (!cached || !agentKind) {
-            const session = await controller
-              .invoke<Record<string, unknown> | null>(executorId, 'local-db:sessions:get', [sessionId])
-              .catch(() => null);
-            if (session && typeof session === 'object') {
-              agentKind = agentKind ?? session.agentKind;
-              workingDir = workingDir ?? session.workingDir;
-              model = model ?? session.model;
-            }
+        const stopGen = threadStopGeneration.get(threadKey) ?? 0;
+        const assertNotStopped = () => {
+          if ((threadStopGeneration.get(threadKey) ?? 0) !== stopGen) {
+            throw Object.assign(new Error('Message cancelled by Stop'), { code: 'CANCELLED_BY_STOP' });
           }
-          const validAgentKind =
-            agentKind === 'claude-code' || agentKind === 'codex' || agentKind === 'pi' || agentKind === 'acp'
-              ? agentKind
-              : 'claude-code';
-          const resolvedWorkingDir = typeof workingDir === 'string' ? workingDir : '';
-          const resolvedModel = typeof model === 'string' ? model : '';
-          const clientId = crypto.randomUUID();
-          const queued = {
-            clientId,
-            text,
-            persistedContent: text,
-            model: resolvedModel,
-            effort: '',
-            permissionMode: 'default',
-            workingDir: resolvedWorkingDir,
-            chatMessage: {
-              clientId,
-              role: 'user',
-              content: text,
-              createdAt: new Date().toISOString(),
-            },
-            createOpts: {
-              agentKind: validAgentKind,
-              workingDir: resolvedWorkingDir,
-              model: resolvedModel,
-              permissionMode: 'default',
-            },
-          };
-          const result = await controller.invoke(executorId, 'maker:input:enqueue', [sessionId, queued]);
-          sendJson(res, 200, { ok: true, result });
-          return;
+        };
+        const cached = aggregator.getCachedThread(threadKey);
+        let session = sessionMetaCache.get(threadKey) ?? null;
+        if (!session) {
+          const fetched = await controller
+            .invoke<Record<string, unknown> | null>(executorId, 'local-db:sessions:get', [sessionId])
+            .catch(() => null);
+          if (fetched && typeof fetched === 'object') {
+            session = fetched;
+            rememberSessionMeta(threadKey, fetched);
+          }
         }
-        const result = await controller.invoke(executorId, 'maker:send', [sessionId, text]);
-        sendJson(res, 200, { ok: true, result });
+        try {
+          assertNotStopped();
+          const queued = buildServerQueuedMessage({
+            text,
+            clientId: body.clientId,
+            agentKind: session?.agentKind ?? cached?.agentKind,
+            workingDir: session?.workingDir ?? cached?.workingDir,
+            projectDir: session?.projectDir ?? cached?.projectDir,
+            model: session?.model ?? cached?.model,
+            effort: session?.effort,
+            permissionMode: session?.permissionMode,
+            fastMode: session?.fastMode,
+            resumeSessionId: session?.sdkSessionId,
+            providerId: session?.providerId,
+            remoteHostId: session?.remoteHostId,
+          });
+          if (mode === 'steer') {
+            const steered = await controller.invoke<boolean | undefined>(
+              executorId,
+              'maker:input:steer',
+              [sessionId, queued, { touchUserSend: true }],
+              { beforeDispatch: assertNotStopped },
+            );
+            if (steered === false) {
+              assertNotStopped();
+              const result = await controller.invoke(
+                executorId,
+                'maker:input:enqueue',
+                [sessionId, queued, { sendAtMs: Date.now() }],
+                { beforeDispatch: assertNotStopped },
+              );
+              sendJson(res, 200, { ok: true, result });
+              return;
+            }
+            sendJson(res, 200, { ok: true, result: steered });
+            return;
+          }
+          const result = await controller.invoke(
+            executorId,
+            'maker:input:enqueue',
+            [sessionId, queued, { sendAtMs: Date.now() }],
+            { beforeDispatch: assertNotStopped },
+          );
+          sendJson(res, 200, { ok: true, result });
+        } catch (err) {
+          if (err && typeof err === 'object' && (err as { code?: unknown }).code === 'CANCELLED_BY_STOP') {
+            sendJson(res, 409, { ok: false, cancelled: true, error: 'Message cancelled by Stop' });
+            return;
+          }
+          throw err;
+        }
         return;
       }
 
       if (method === 'POST' && action === 'abort') {
-        await controller.invoke(executorId, 'maker:abort-session', [sessionId]);
-        sendJson(res, 200, { ok: true });
+        threadStopGeneration.set(threadKey, (threadStopGeneration.get(threadKey) ?? 0) + 1);
+        const result = await controller.invoke(executorId, 'maker:input:stop', [
+          sessionId,
+          { keepQueue: true, pauseQueue: true, stopRequestId: crypto.randomUUID() },
+        ]);
+        sendJson(res, 200, { ok: true, result });
+        return;
+      }
+
+      if (method === 'POST' && action === 'resume') {
+        const result = await controller.invoke(executorId, 'maker:input:resume', [sessionId]);
+        sendJson(res, 200, { ok: true, result });
         return;
       }
 

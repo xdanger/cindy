@@ -2,7 +2,8 @@
  * Unified browser-direct runtime wiring `BrowserAuth`, `BrowserNaraController`,
  * and `BrowserThreadAggregator` into one event-emitting facade for the React UI.
  */
-import type { Topic } from '@cindy/device-link';
+import { projectionContainsInput, type Topic } from '@cindy/device-link';
+import { isSyntheticTriggerText, queueItemVisibleText } from '@cindy/maker-shared';
 import type { AuthRegion, ProviderConfig, SocialProvider } from '@cindy/auth-client';
 import {
   buildPersistFileRefs,
@@ -44,6 +45,7 @@ import type {
   RunnerMetaResponse,
   RunnerRemoteCatalogsResult,
   SsoDiscovery,
+  ThreadInputProjection,
   ThreadMessagesResponse,
   ThreadsResponse,
 } from '../types';
@@ -97,6 +99,7 @@ function isTimeoutInvokeError(error: unknown): boolean {
 }
 
 export interface QueuedMessagePayload {
+  durableDelivery: true;
   clientId: string;
   text: string;
   persistedContent: string;
@@ -125,6 +128,82 @@ export interface QueuedMessagePayload {
     providerId?: string;
     remoteHostId?: string;
   };
+}
+
+export function normalizeInputProjection(raw: unknown): ThreadInputProjection | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  const rawQueue = Array.isArray(rec.pendingQueue) ? rec.pendingQueue : [];
+  const pendingQueue = rawQueue
+    .map((entry) => {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
+      const item = entry as Record<string, unknown>;
+      const clientId = typeof item.clientId === 'string' ? item.clientId.trim() : '';
+      if (!clientId) return null;
+      const visible = queueItemVisibleText(item as Parameters<typeof queueItemVisibleText>[0]).trim();
+      const synthetic =
+        item.autoResume === true ||
+        item.isSyntheticTrigger === true ||
+        isSyntheticTriggerText(visible) ||
+        (typeof item.text === 'string' && isSyntheticTriggerText(item.text));
+      const filesCount = Array.isArray(item.files) ? item.files.length : 0;
+      return {
+        clientId,
+        text: synthetic ? '' : visible,
+        ...(filesCount > 0 ? { filesCount } : {}),
+        ...(synthetic ? { synthetic: true } : {}),
+      };
+    })
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+  const queuePaused = rec.queuePaused === true;
+  const turnInProgress = rec.turnInProgress === true;
+  const error = typeof rec.error === 'string' && rec.error.trim() ? rec.error.trim() : null;
+  const errorRetryText =
+    typeof rec.errorRetryText === 'string' && rec.errorRetryText.trim()
+      ? rec.errorRetryText.trim()
+      : null;
+  const errorPersistId =
+    typeof rec.errorPersistId === 'string' && rec.errorPersistId.trim()
+      ? rec.errorPersistId.trim()
+      : null;
+  const rawSnapshot =
+    rec.queueSnapshot && typeof rec.queueSnapshot === 'object' && !Array.isArray(rec.queueSnapshot)
+      ? (rec.queueSnapshot as Record<string, unknown>)
+      : null;
+  const queueSnapshot =
+    rawSnapshot &&
+    typeof rawSnapshot.host === 'string' &&
+    rawSnapshot.host.trim() &&
+    typeof rawSnapshot.sequence === 'number' &&
+    Number.isFinite(rawSnapshot.sequence)
+      ? { host: rawSnapshot.host.trim(), sequence: rawSnapshot.sequence }
+      : null;
+  return {
+    pendingQueue,
+    queuePaused,
+    ...(turnInProgress ? { turnInProgress: true } : {}),
+    error,
+    errorRetryText,
+    ...(errorPersistId ? { errorPersistId } : {}),
+    ...(queueSnapshot ? { queueSnapshot } : {}),
+  };
+}
+
+/**
+ * Enforces Desktop's `queueSnapshot` (host, sequence) ordering so stale reads or late
+ * action replies never overwrite a newer live `maker:input:projection` push.
+ */
+export function shouldAcceptInputProjection(
+  current: ThreadInputProjection | null,
+  next: ThreadInputProjection | null,
+): boolean {
+  if (!next) return false;
+  const curSnap = current?.queueSnapshot;
+  const nextSnap = next.queueSnapshot;
+  if (curSnap && nextSnap && curSnap.host === nextSnap.host && nextSnap.sequence <= curSnap.sequence) {
+    return false;
+  }
+  return true;
 }
 
 export function buildQueuedMessagePayload(opts: {
@@ -175,6 +254,7 @@ export function buildQueuedMessagePayload(opts: {
   const persistedContent = stringifyPersistedUserContent(trimmed, attachments);
 
   return {
+    durableDelivery: true,
     clientId,
     text: trimmed,
     persistedContent,
@@ -265,6 +345,12 @@ export class BrowserNaraRuntime {
   private readonly threadMessagesMemCache = new Map<string, ThreadMessagesResponse>();
   private readonly threadMessagesLiveVersion = new Map<string, number>();
   private readonly threadMessagesFetchSeq = new Map<string, number>();
+  private readonly threadStopGeneration = new Map<string, number>();
+  private readonly pendingTimedOutSteers = new Set<string>();
+  private readonly inFlightProjectionFetches = new Map<
+    string,
+    Promise<ThreadInputProjection | null>
+  >();
   private readonly activeThreadOps = new Map<string, number>();
   private readonly inFlightFetchCount = new Map<string, number>();
   private readonly inFlightPushedMessages = new Map<string, RawMessage[]>();
@@ -1222,43 +1308,42 @@ export class BrowserNaraRuntime {
       '';
     if (sessionId && (firstPrompt || attachments.length > 0)) {
       await this.controller.subscribe(executorId, ['sessions', `session:${sessionId}` as Topic]).catch(() => undefined);
-      if (attachments.length > 0) {
-        const queued = buildQueuedMessagePayload({
-          text: firstPrompt,
-          attachments,
-          agentKind,
-          workingDir,
-          model,
-          effort,
-          permissionMode,
-          fastMode,
-          providerId,
-          clientId: payload.clientId,
-        });
-        const timeoutMs = attachmentInvokeTimeoutMs(attachments);
-        try {
-          await this.controller.invoke(
+      const resolvedWorkingDir =
+        workingDir || (typeof created?.workDir === 'string' ? created.workDir.trim() : '');
+      const queued = buildQueuedMessagePayload({
+        text: firstPrompt,
+        attachments,
+        agentKind,
+        workingDir: resolvedWorkingDir,
+        model,
+        effort,
+        permissionMode,
+        fastMode,
+        providerId,
+        clientId: payload.clientId,
+      });
+      const invokeOpts =
+        attachments.length > 0 ? { timeoutMs: attachmentInvokeTimeoutMs(attachments) } : undefined;
+      try {
+        await this.controller.invoke(
+          executorId,
+          'maker:input:enqueue',
+          [sessionId, queued, { sendAtMs: Date.now() }],
+          invokeOpts,
+        );
+      } catch (err) {
+        const accepted =
+          isTimeoutInvokeError(err) &&
+          (await this.wasMessageAccepted(executorId, sessionId, queued.clientId));
+        if (!accepted) {
+          const wrapped = err instanceof Error ? err : new Error(String(err));
+          (wrapped as Error & { createdThread?: { threadId: string; executorId: string; sessionId: string } }).createdThread = {
+            threadId: makeThreadKey(executorId, sessionId),
             executorId,
-            'maker:input:enqueue',
-            [sessionId, queued, { sendAtMs: Date.now() }],
-            { timeoutMs },
-          );
-        } catch (err) {
-          const accepted =
-            isTimeoutInvokeError(err) &&
-            (await this.wasMessageAccepted(executorId, sessionId, queued.clientId));
-          if (!accepted) {
-            const wrapped = err instanceof Error ? err : new Error(String(err));
-            (wrapped as Error & { createdThread?: { threadId: string; executorId: string; sessionId: string } }).createdThread = {
-              threadId: makeThreadKey(executorId, sessionId),
-              executorId,
-              sessionId,
-            };
-            throw wrapped;
-          }
+            sessionId,
+          };
+          throw wrapped;
         }
-      } else {
-        await this.controller.invoke(executorId, 'maker:send', [sessionId, firstPrompt]);
       }
     }
     return {
@@ -1371,7 +1456,6 @@ export class BrowserNaraRuntime {
     threadId: string,
     executorId: string,
     sessionId: string,
-    needFullSession: boolean,
   ): Promise<{
     agentKind: unknown;
     workingDir: unknown;
@@ -1388,7 +1472,7 @@ export class BrowserNaraRuntime {
     const cachedSession = this.threadMessagesMemCache.get(threadId)?.session ?? null;
     let session: Record<string, unknown> | null =
       cachedSession && typeof cachedSession === 'object' ? cachedSession : null;
-    if (!session && (needFullSession || !cached || !cached.agentKind)) {
+    if (!session) {
       const fetched = await this.controller
         .invoke<Record<string, unknown> | null>(executorId, 'local-db:sessions:get', [sessionId])
         .catch(() => null);
@@ -1410,32 +1494,121 @@ export class BrowserNaraRuntime {
     };
   }
 
+  private async inspectSteerDelivery(
+    executorId: string,
+    sessionId: string,
+    clientId: string,
+  ): Promise<'accepted' | 'in-flight' | 'not-accepted' | 'unknown'> {
+    if (!clientId) return 'not-accepted';
+    let messagesOk = false;
+    let projectionOk = false;
+    try {
+      const [messages, projection] = await Promise.all([
+        this.controller
+          .invoke(executorId, 'local-db:messages:list', [sessionId, { limit: 15 }])
+          .then((res) => {
+            messagesOk = true;
+            return res;
+          })
+          .catch(() => null),
+        this.controller
+          .invoke<unknown>(executorId, 'maker:input:get-projection', [
+            sessionId,
+            { deliveryClientIds: [clientId] },
+          ])
+          .then((res) => {
+            projectionOk = true;
+            return res;
+          })
+          .catch(() => null),
+      ]);
+      const list = unwrapMessages(messages);
+      if (list.some((m) => m.clientId === clientId)) return 'accepted';
+      if (
+        projectionOk &&
+        projection &&
+        typeof projection === 'object' &&
+        !Array.isArray(projection) &&
+        Array.isArray((projection as { pendingQueue?: unknown }).pendingQueue)
+      ) {
+        const proj = projection as Parameters<typeof projectionContainsInput>[0];
+        const settledView: Parameters<typeof projectionContainsInput>[0] = {
+          ...proj,
+          steeringQueueClientIds: [],
+          queueSnapshot: proj.queueSnapshot
+            ? { ...proj.queueSnapshot, pendingSteerClientIds: [] }
+            : undefined,
+          deliveryReceipts: proj.deliveryReceipts?.filter((r) => r.state === 'accepted'),
+        };
+        if (projectionContainsInput(settledView, clientId)) return 'accepted';
+        const stillSteering = Boolean(
+          proj.steeringQueueClientIds?.includes(clientId) ||
+            proj.queueSnapshot?.pendingSteerClientIds?.includes(clientId),
+        );
+        if (stillSteering) return 'in-flight';
+        if (messagesOk) return 'not-accepted';
+      }
+    } catch {
+      // fall through to unknown
+    }
+    return 'unknown';
+  }
+
   private async wasMessageAccepted(
     executorId: string,
     sessionId: string,
     clientId: string,
+    opts?: { steer?: boolean },
   ): Promise<boolean> {
     if (!clientId) return false;
+    if (opts?.steer) {
+      return (await this.inspectSteerDelivery(executorId, sessionId, clientId)) === 'accepted';
+    }
     try {
       const [messages, projection] = await Promise.all([
         this.controller
           .invoke(executorId, 'local-db:messages:list', [sessionId, { limit: 15 }])
           .catch(() => null),
         this.controller
-          .invoke<{ pendingQueue?: Array<{ clientId?: string }> } | null>(
-            executorId,
-            'maker:input:get-projection',
-            [sessionId],
-          )
+          .invoke<unknown>(executorId, 'maker:input:get-projection', [
+            sessionId,
+            { deliveryClientIds: [clientId] },
+          ])
           .catch(() => null),
       ]);
       const list = unwrapMessages(messages);
       if (list.some((m) => m.clientId === clientId)) return true;
-      if (projection?.pendingQueue?.some((q) => q?.clientId === clientId)) return true;
+      if (
+        projection &&
+        typeof projection === 'object' &&
+        !Array.isArray(projection) &&
+        Array.isArray((projection as { pendingQueue?: unknown }).pendingQueue) &&
+        projectionContainsInput(projection as Parameters<typeof projectionContainsInput>[0], clientId)
+      ) {
+        return true;
+      }
     } catch {
       // ignore reconciliation failure
     }
     return false;
+  }
+
+  async getThreadInputProjection(threadId: string): Promise<ThreadInputProjection | null> {
+    const parsed = parseThreadKey(threadId);
+    if (!parsed) throw new Error('Invalid thread id');
+    const existing = this.inFlightProjectionFetches.get(threadId);
+    if (existing) return existing;
+    const promise = this.controller
+      .invoke<unknown>(parsed.executorId, 'maker:input:get-projection', [parsed.sessionId])
+      .then((raw) => normalizeInputProjection(raw))
+      .catch(() => null)
+      .finally(() => {
+        if (this.inFlightProjectionFetches.get(threadId) === promise) {
+          this.inFlightProjectionFetches.delete(threadId);
+        }
+      });
+    this.inFlightProjectionFetches.set(threadId, promise);
+    return promise;
   }
 
   async sendMessage(
@@ -1444,93 +1617,111 @@ export class BrowserNaraRuntime {
     mode: 'send' | 'steer' | 'enqueue' = 'send',
     attachments: readonly NaraSerializedAttachment[] = [],
     opts?: { clientId?: string },
-  ): Promise<void> {
+  ): Promise<ThreadInputProjection | null> {
     const parsed = parseThreadKey(threadId);
     if (!parsed) throw new Error('Invalid thread id');
     const trimmed = text.trim();
     const hasAttachments = attachments.length > 0;
     if (!trimmed && !hasAttachments) throw new Error('消息内容不能为空');
 
-    if (mode === 'steer') {
-      if (hasAttachments) {
-        const ctx = await this.hydrateQueuedContext(threadId, parsed.executorId, parsed.sessionId, true);
-        const queued = buildQueuedMessagePayload({
-          text: trimmed,
-          attachments,
-          clientId: opts?.clientId,
-          ...ctx,
-        });
-        const timeoutMs = attachmentInvokeTimeoutMs(attachments);
-        try {
-          const steered = await this.controller.invoke<boolean | undefined>(
-            parsed.executorId,
-            'maker:input:steer',
-            [parsed.sessionId, queued, { touchUserSend: true }],
-            { timeoutMs },
-          );
-          if (steered === false) {
-            await this.controller.invoke(
-              parsed.executorId,
-              'maker:input:enqueue',
-              [parsed.sessionId, queued, { sendAtMs: Date.now() }],
-              { timeoutMs },
-            );
-          }
-          return;
-        } catch (err) {
-          if (
-            isTimeoutInvokeError(err) &&
-            (await this.wasMessageAccepted(parsed.executorId, parsed.sessionId, queued.clientId))
-          ) {
-            return;
-          }
-          throw err;
-        }
+    const stopGen = this.threadStopGeneration.get(threadId) ?? 0;
+    const assertNotStopped = () => {
+      if ((this.threadStopGeneration.get(threadId) ?? 0) !== stopGen) {
+        throw Object.assign(new Error('Message cancelled by Stop'), { code: 'CANCELLED_BY_STOP' });
       }
-      await this.controller.invoke(parsed.executorId, 'maker:steer', [parsed.sessionId, trimmed]);
-      return;
-    }
+    };
 
-    if (mode === 'enqueue' || hasAttachments) {
-      const ctx = await this.hydrateQueuedContext(
-        threadId,
+    const ctx = await this.hydrateQueuedContext(threadId, parsed.executorId, parsed.sessionId);
+    assertNotStopped();
+    const queued = buildQueuedMessagePayload({
+      text: trimmed,
+      attachments,
+      clientId: opts?.clientId,
+      ...ctx,
+    });
+    const invokeOpts = {
+      ...(hasAttachments ? { timeoutMs: attachmentInvokeTimeoutMs(attachments) } : {}),
+      beforeDispatch: assertNotStopped,
+    };
+
+    const steerKey = `${threadId}::${queued.clientId}`;
+
+    if (this.pendingTimedOutSteers.has(steerKey)) {
+      // Before dispatching any retry (whether staying in steer mode or switching to queue/send),
+      // verify whether the timed-out steer settled. Otherwise Desktop's duplicate check on
+      // `steeringQueueClientIds` would return `true` or an unchanged projection without persisting
+      // or enqueueing, causing the UI to clear the draft if the original steer later settles false.
+      const state = await this.inspectSteerDelivery(
         parsed.executorId,
         parsed.sessionId,
-        hasAttachments,
+        queued.clientId,
       );
-      const queued = buildQueuedMessagePayload({
-        text: trimmed,
-        attachments,
-        clientId: opts?.clientId,
-        ...ctx,
-      });
-      if (hasAttachments) {
-        const timeoutMs = attachmentInvokeTimeoutMs(attachments);
-        try {
-          await this.controller.invoke(
+      if (state === 'accepted') {
+        this.pendingTimedOutSteers.delete(steerKey);
+        return null;
+      }
+      if (state !== 'not-accepted') {
+        throw Object.assign(
+          new Error('Previous steer delivery status is still uncertain; please wait and retry'),
+          { code: 'TIMEOUT' },
+        );
+      }
+      assertNotStopped();
+      this.pendingTimedOutSteers.delete(steerKey);
+    }
+
+    if (mode === 'steer') {
+      try {
+        const steered = await this.controller.invoke<boolean | undefined>(
+          parsed.executorId,
+          'maker:input:steer',
+          [parsed.sessionId, queued, { touchUserSend: true }],
+          invokeOpts,
+        );
+        if (steered === false) {
+          assertNotStopped();
+          const fallbackProj = await this.controller.invoke<unknown>(
             parsed.executorId,
             'maker:input:enqueue',
             [parsed.sessionId, queued, { sendAtMs: Date.now() }],
-            { timeoutMs },
+            invokeOpts,
           );
-        } catch (err) {
-          if (
-            isTimeoutInvokeError(err) &&
-            (await this.wasMessageAccepted(parsed.executorId, parsed.sessionId, queued.clientId))
-          ) {
-            return;
-          }
-          throw err;
+          return normalizeInputProjection(fallbackProj);
         }
-        return;
+        return null;
+      } catch (err) {
+        if (isTimeoutInvokeError(err)) {
+          const state = await this.inspectSteerDelivery(
+            parsed.executorId,
+            parsed.sessionId,
+            queued.clientId,
+          );
+          if (state === 'accepted') {
+            return null;
+          }
+          this.pendingTimedOutSteers.add(steerKey);
+        }
+        throw err;
       }
-      await this.controller.invoke(parsed.executorId, 'maker:input:enqueue', [
-        parsed.sessionId,
-        queued,
-      ]);
-      return;
     }
-    await this.controller.invoke(parsed.executorId, 'maker:send', [parsed.sessionId, trimmed]);
+
+    try {
+      const projection = await this.controller.invoke<unknown>(
+        parsed.executorId,
+        'maker:input:enqueue',
+        [parsed.sessionId, queued, { sendAtMs: Date.now() }],
+        invokeOpts,
+      );
+      return normalizeInputProjection(projection);
+    } catch (err) {
+      if (
+        isTimeoutInvokeError(err) &&
+        (await this.wasMessageAccepted(parsed.executorId, parsed.sessionId, queued.clientId))
+      ) {
+        return null;
+      }
+      throw err;
+    }
   }
 
   uploadAttachment(
@@ -1553,10 +1744,54 @@ export class BrowserNaraRuntime {
     return this.controller.fetchRemoteMedia(deviceId, url, opts);
   }
 
-  async abortThread(threadId: string): Promise<void> {
+  async abortThread(threadId: string): Promise<ThreadInputProjection | null> {
     const parsed = parseThreadKey(threadId);
     if (!parsed) throw new Error('Invalid thread id');
-    await this.controller.invoke(parsed.executorId, 'maker:abort-session', [parsed.sessionId]);
+    this.threadStopGeneration.set(threadId, (this.threadStopGeneration.get(threadId) ?? 0) + 1);
+    const raw = await this.controller.invoke<unknown>(parsed.executorId, 'maker:input:stop', [
+      parsed.sessionId,
+      { keepQueue: true, pauseQueue: true, stopRequestId: randomUuid() },
+    ]);
+    return normalizeInputProjection(raw);
+  }
+
+  async resumeThreadQueue(threadId: string): Promise<ThreadInputProjection | null> {
+    const parsed = parseThreadKey(threadId);
+    if (!parsed) throw new Error('Invalid thread id');
+    const raw = await this.controller.invoke<unknown>(parsed.executorId, 'maker:input:resume', [
+      parsed.sessionId,
+    ]);
+    return normalizeInputProjection(raw);
+  }
+
+  async retryThreadInputError(threadId: string): Promise<ThreadInputProjection | null> {
+    const parsed = parseThreadKey(threadId);
+    if (!parsed) throw new Error('Invalid thread id');
+    const raw = await this.controller.invoke<unknown>(
+      parsed.executorId,
+      'maker:input:retry-last-error',
+      [parsed.sessionId],
+    );
+    return normalizeInputProjection(raw);
+  }
+
+  async clearThreadInputError(threadId: string): Promise<ThreadInputProjection | null> {
+    const parsed = parseThreadKey(threadId);
+    if (!parsed) throw new Error('Invalid thread id');
+    const raw = await this.controller.invoke<unknown>(parsed.executorId, 'maker:input:clear-error', [
+      parsed.sessionId,
+    ]);
+    return normalizeInputProjection(raw);
+  }
+
+  async removeQueuedInput(threadId: string, clientId: string): Promise<ThreadInputProjection | null> {
+    const parsed = parseThreadKey(threadId);
+    if (!parsed) throw new Error('Invalid thread id');
+    const raw = await this.controller.invoke<unknown>(parsed.executorId, 'maker:input:remove', [
+      parsed.sessionId,
+      clientId,
+    ]);
+    return normalizeInputProjection(raw);
   }
 
   async archiveThread(threadId: string, status: 'active' | 'archived' = 'archived'): Promise<void> {

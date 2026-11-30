@@ -1200,16 +1200,22 @@ export class BrowserNaraController {
     deviceId: string,
     channel: string,
     args: unknown[] = [],
-    opts?: { timeoutMs?: number },
+    opts?: { timeoutMs?: number; beforeDispatch?: () => void },
   ): Promise<T> {
     const client = this.requireClient();
     await this.ensureLink(deviceId);
+    opts?.beforeDispatch?.();
     const defaultTimeoutMs = resolveRemoteInvokeTimeoutMs(channel, args, 'desktop');
     const timeoutMs =
       typeof opts?.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
         ? Math.max(defaultTimeoutMs ?? 0, opts.timeoutMs)
         : defaultTimeoutMs;
-    const result = await client.invoke(deviceId, { channel, args }, timeoutMs);
+    const result = await client.invoke(
+      deviceId,
+      { channel, args },
+      timeoutMs,
+      opts?.beforeDispatch ? { beforeDispatch: opts.beforeDispatch } : undefined,
+    );
     if (!result.ok) {
       const code = result.error?.code ?? 'REMOTE_ERROR';
       const message = result.error?.message ?? 'Remote invocation failed';

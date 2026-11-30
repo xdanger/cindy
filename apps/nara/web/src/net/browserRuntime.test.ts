@@ -64,7 +64,12 @@ vi.hoisted(() => {
   });
 });
 
-import { BrowserNaraRuntime, buildQueuedMessagePayload } from './browserRuntime';
+import {
+  BrowserNaraRuntime,
+  buildQueuedMessagePayload,
+  normalizeInputProjection,
+  shouldAcceptInputProjection,
+} from './browserRuntime';
 import { buildUploadedAttachment } from '../attachments';
 import { NaraLocalCache, type CachedThreadMessagesEntry } from './localCache';
 import { BrowserThreadAggregator, makeThreadKey, type ThreadControllerPort } from './threads';
@@ -140,6 +145,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
     });
 
     expect(payload).toEqual({
+      durableDelivery: true,
       clientId: 'cid-123',
       text: 'follow up prompt',
       persistedContent: 'follow up prompt',
@@ -361,8 +367,8 @@ describe('BrowserNaraRuntime & review regressions', () => {
       if (channel === 'maker:create-session') {
         return { sessionId: 'sess-new' };
       }
-      if (channel === 'maker:send') {
-        return { ok: true };
+      if (channel === 'maker:input:enqueue') {
+        return { pendingQueue: [] };
       }
       return [];
     });
@@ -406,6 +412,23 @@ describe('BrowserNaraRuntime & review regressions', () => {
         workspaceKind: 'project',
       },
     ]);
+    const enqueueCall = invokeSpy.mock.calls.find((call) => call[1] === 'maker:input:enqueue');
+    expect(enqueueCall).toBeDefined();
+    expect(enqueueCall?.[2]?.[0]).toBe('sess-new');
+    expect(enqueueCall?.[2]?.[1]).toMatchObject({
+      text: 'Hello Gemini',
+      persistedContent: 'Hello Gemini',
+      createOpts: {
+        agentKind: 'claude-code',
+        workingDir: '/work/cindy',
+        model: 'gemini-4-neon',
+        effort: 'high',
+        fastMode: false,
+        permissionMode: 'ask',
+        providerId: 'acp-plugin:antigravity:agy',
+      },
+    });
+    expect(invokeSpy.mock.calls.some((call) => call[1] === 'maker:send')).toBe(false);
     runtime.dispose();
   });
 
@@ -1668,7 +1691,350 @@ describe('BrowserNaraRuntime & review regressions', () => {
       });
       await expect(
         rt.sendMessage('dev-1::s1', 'hi', 'send', [img], { clientId: 'cid-timeout-1' }),
-      ).resolves.toBeUndefined();
+      ).resolves.toBeNull();
+
+      rt.dispose();
+    });
+
+    // Basis: Plain-text sends, steers, and initial prompts previously invoked raw maker:send / maker:steer
+    // without persistUserMessage, causing Desktop to dispatch turns without persisting the user message row
+    // in SQLite; abortThread also used maker:abort-session instead of queue-aware maker:input:stop.
+    // Coverage gap: prior attachment test only covered sends with files[]; text-only send/steer/createThread,
+    // durableDelivery, inputProjection hydration/actions, and maker:input:stop had no assertions.
+    // Minimal failing input: sendMessage('dev-1::s-acp', '你是谁？', 'send') and mode='steer' on an ACP session,
+    // abortThread during cold-start enqueue, and paused/error projections from Desktop.
+    // Tier: unit
+    it('routes plain-text send, steer (with enqueue fallback), createThread, stop, and queue controls through persistent input channels', async () => {
+      const sharedIdb = createSharedInMemoryIdb();
+      const rt = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'global' });
+
+      const calls: Array<{ channel: string; args: unknown[]; opts?: unknown }> = [];
+      let steerResult = false;
+      vi.spyOn(rt.controller, 'subscribe').mockResolvedValue(undefined);
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel, args = [], opts) => {
+        calls.push({ channel, args, opts });
+        if (channel === 'local-db:sessions:get') {
+          return {
+            id: 's-acp',
+            agentKind: 'acp',
+            workingDir: '/work/cindy',
+            projectDir: '/work/cindy',
+            model: 'gemini-4-neon',
+            effort: 'high',
+            permissionMode: 'auto',
+            sdkSessionId: 'sdk-acp-1',
+            providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+          };
+        }
+        if (channel === 'maker:input:steer') return steerResult;
+        if (channel === 'maker:input:enqueue') {
+          return {
+            pendingQueue: [{ clientId: 'cid-text-1', text: '你是谁？' }],
+            queuePaused: true,
+            error: null,
+            errorRetryText: null,
+          };
+        }
+        if (channel === 'maker:input:stop') {
+          return { pendingQueue: [], queuePaused: false, error: null, errorRetryText: null };
+        }
+        if (channel === 'maker:input:resume' || channel === 'maker:input:retry-last-error' || channel === 'maker:input:clear-error' || channel === 'maker:input:remove') {
+          return { pendingQueue: [], queuePaused: false, error: null, errorRetryText: null };
+        }
+        if (channel === 'maker:create-session') return { sessionId: 's-plain', workDir: '/work/dialogue' };
+        return null;
+      });
+
+      // 1. Plain-text normal send on an ACP session -> maker:input:enqueue (never raw maker:send),
+      //    durableDelivery: true, hydrating full session metadata, clamping createOpts.agentKind away from 'acp',
+      //    and returning normalized host projection so UI reflects paused/queued/error states.
+      const sendProj = await rt.sendMessage('dev-1::s-acp', '  你是谁？  ', 'send', [], {
+        clientId: 'cid-text-1',
+      });
+      expect(calls.map((c) => c.channel)).toEqual(['local-db:sessions:get', 'maker:input:enqueue']);
+      const sendArgs = calls[1]!.args;
+      expect(sendArgs[0]).toBe('s-acp');
+      expect(sendArgs[1]).toMatchObject({
+        durableDelivery: true,
+        clientId: 'cid-text-1',
+        text: '你是谁？',
+        persistedContent: '你是谁？',
+        model: 'gemini-4-neon',
+        effort: 'high',
+        permissionMode: 'auto',
+        workingDir: '/work/cindy',
+        chatMessage: {
+          clientId: 'cid-text-1',
+          role: 'user',
+          content: '你是谁？',
+        },
+        createOpts: {
+          agentKind: 'claude-code',
+          workingDir: '/work/cindy',
+          projectDir: '/work/cindy',
+          model: 'gemini-4-neon',
+          effort: 'high',
+          permissionMode: 'auto',
+          resumeSessionId: 'sdk-acp-1',
+          providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        },
+      });
+      expect(sendArgs[2]).toEqual({ sendAtMs: expect.any(Number) });
+      expect(calls[1]!.opts).toEqual({ beforeDispatch: expect.any(Function) });
+      expect(sendProj).toEqual({
+        pendingQueue: [{ clientId: 'cid-text-1', text: '你是谁？' }],
+        queuePaused: true,
+        error: null,
+        errorRetryText: null,
+      });
+
+      // 2. Plain-text steer -> maker:input:steer with touchUserSend, falling back to maker:input:enqueue on false
+      calls.length = 0;
+      steerResult = false;
+      await rt.sendMessage('dev-1::s-acp', '插话测试', 'steer', [], { clientId: 'cid-steer-1' });
+      expect(calls.map((c) => c.channel)).toEqual([
+        'local-db:sessions:get',
+        'maker:input:steer',
+        'maker:input:enqueue',
+      ]);
+      expect(calls[1]!.args[2]).toEqual({ touchUserSend: true });
+      expect(calls[2]!.args[2]).toEqual({ sendAtMs: expect.any(Number) });
+
+      // When steer is accepted, it does not fall back to enqueue
+      calls.length = 0;
+      steerResult = true;
+      await rt.sendMessage('dev-1::s-acp', '继续', 'steer', [], { clientId: 'cid-steer-2' });
+      expect(calls.map((c) => c.channel)).toEqual(['local-db:sessions:get', 'maker:input:steer']);
+
+      // 3. Plain-text createThread -> maker:input:enqueue with durableDelivery, clientId, and resolved workDir
+      calls.length = 0;
+      await rt.createThread({
+        executorId: 'dev-1',
+        agentKind: 'acp',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        model: 'gemini-4-neon',
+        prompt: '今天星期几？',
+        clientId: 'cid-create-1',
+      });
+      expect(calls.map((c) => c.channel)).toEqual(['maker:create-session', 'maker:input:enqueue']);
+      expect(calls[1]!.args[1]).toMatchObject({
+        durableDelivery: true,
+        clientId: 'cid-create-1',
+        text: '今天星期几？',
+        persistedContent: '今天星期几？',
+        workingDir: '/work/dialogue',
+        createOpts: {
+          agentKind: 'claude-code',
+          workingDir: '/work/dialogue',
+          providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        },
+      });
+      expect(calls[1]!.args[2]).toEqual({ sendAtMs: expect.any(Number) });
+      expect(calls.some((c) => c.channel === 'maker:send' || c.channel === 'maker:steer')).toBe(false);
+
+      // 4. abortThread routes through maker:input:stop with keepQueue + pauseQueue
+      //    (preserving queued work while cancelling the current run), and queue recovery controls work.
+      calls.length = 0;
+      const stoppedProj = await rt.abortThread('dev-1::s-acp');
+      expect(calls[0]!.channel).toBe('maker:input:stop');
+      expect(calls[0]!.args[0]).toBe('s-acp');
+      expect(calls[0]!.args[1]).toMatchObject({
+        keepQueue: true,
+        pauseQueue: true,
+        stopRequestId: expect.any(String),
+      });
+      expect(stoppedProj).toEqual({ pendingQueue: [], queuePaused: false, error: null, errorRetryText: null });
+
+      calls.length = 0;
+      await rt.resumeThreadQueue('dev-1::s-acp');
+      await rt.retryThreadInputError('dev-1::s-acp');
+      await rt.clearThreadInputError('dev-1::s-acp');
+      await rt.removeQueuedInput('dev-1::s-acp', 'cid-text-1');
+      expect(calls.map((c) => c.channel)).toEqual([
+        'maker:input:resume',
+        'maker:input:retry-last-error',
+        'maker:input:clear-error',
+        'maker:input:remove',
+      ]);
+
+      // 5. Stop during session hydration fences and cancels a prepared send before dispatch
+      let resolveSession!: (value: unknown) => void;
+      const dispatchSpy = vi.fn();
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel, args) => {
+        if (channel === 'local-db:sessions:get') {
+          return new Promise((resolve) => {
+            resolveSession = resolve;
+          });
+        }
+        if (channel === 'maker:input:stop') {
+          return { pendingQueue: [], queuePaused: true, error: null, errorRetryText: null };
+        }
+        dispatchSpy(channel, args);
+        return null;
+      });
+      const pendingSend = rt.sendMessage('dev-1::s-fence', 'stale follow-up', 'send');
+      await rt.abortThread('dev-1::s-fence');
+      resolveSession({ id: 's-fence', agentKind: 'claude-code' });
+      await expect(pendingSend).rejects.toMatchObject({ code: 'CANCELLED_BY_STOP' });
+      expect(dispatchSpy).not.toHaveBeenCalled();
+
+      // 6. Plain-text send timeout reconciles against Desktop projectionContainsInput
+      //    even after leaving pendingQueue (e.g., in-flight dispatchClientId before DB row write)
+      let projectionArgs: unknown[] | undefined;
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel, args = []) => {
+        if (channel === 'local-db:sessions:get') return { id: 's-acp', agentKind: 'acp' };
+        if (channel === 'maker:input:enqueue') {
+          throw Object.assign(new Error('Invoke timed out'), { code: 'TIMEOUT' });
+        }
+        if (channel === 'local-db:messages:list') return [];
+        if (channel === 'maker:input:get-projection') {
+          projectionArgs = args;
+          return {
+            pendingQueue: [],
+            queuePaused: false,
+            error: null,
+            errorRetryText: null,
+            queueSnapshot: { host: 'host-a', sequence: 5, dispatchClientId: 'cid-text-timeout' },
+          };
+        }
+        return null;
+      });
+      await expect(
+        rt.sendMessage('dev-1::s-acp', '你是谁？', 'send', [], { clientId: 'cid-text-timeout' }),
+      ).resolves.toBeNull();
+      expect(projectionArgs).toEqual(['s-acp', { deliveryClientIds: ['cid-text-timeout'] }]);
+
+      // 7. Timed-out steer with only pendingSteerClientIds (not yet accepted/persisted) must reject
+      //    so the UI preserves the user's draft instead of silently dropping it.
+      let steerRetryPhase: 'timeout' | 'in-flight-dup' | 'projection-error' | 'settled-false' = 'timeout';
+      let fallbackEnqueued = false;
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+        if (channel === 'local-db:sessions:get') return { id: 's-acp', agentKind: 'acp' };
+        if (channel === 'maker:input:steer') {
+          if (steerRetryPhase === 'timeout') {
+            throw Object.assign(new Error('Invoke timed out'), { code: 'TIMEOUT' });
+          }
+          // Desktop returns `true` for an in-flight duplicate clientId before the original finishes
+          return true;
+        }
+        if (channel === 'maker:input:enqueue') {
+          fallbackEnqueued = true;
+          return { pendingQueue: [], queuePaused: false, error: null, errorRetryText: null };
+        }
+        if (channel === 'local-db:messages:list') return [];
+        if (channel === 'maker:input:get-projection') {
+          if (steerRetryPhase === 'projection-error') {
+            throw new Error('DEVICE_LINK_UNAVAILABLE');
+          }
+          if (steerRetryPhase === 'settled-false') {
+            return {
+              pendingQueue: [],
+              steeringQueueClientIds: [],
+              queuePaused: false,
+              error: null,
+              errorRetryText: null,
+              queueSnapshot: { host: 'host-a', sequence: 7 },
+            };
+          }
+          return {
+            pendingQueue: [],
+            steeringQueueClientIds: ['cid-steer-timeout'],
+            queuePaused: false,
+            error: null,
+            errorRetryText: null,
+            queueSnapshot: { host: 'host-a', sequence: 6, pendingSteerClientIds: ['cid-steer-timeout'] },
+          };
+        }
+        return null;
+      });
+      await expect(
+        rt.sendMessage('dev-1::s-acp', '未确认插话', 'steer', [], { clientId: 'cid-steer-timeout' }),
+      ).rejects.toMatchObject({ code: 'TIMEOUT' });
+
+      // Retrying with the same clientId while Desktop still holds it in-flight must NOT trust
+      // a duplicate return — even if the user switches mode from steer to enqueue.
+      steerRetryPhase = 'in-flight-dup';
+      await expect(
+        rt.sendMessage('dev-1::s-acp', '未确认插话', 'steer', [], { clientId: 'cid-steer-timeout' }),
+      ).rejects.toMatchObject({ code: 'TIMEOUT' });
+      await expect(
+        rt.sendMessage('dev-1::s-acp', '未确认插话', 'enqueue', [], { clientId: 'cid-steer-timeout' }),
+      ).rejects.toMatchObject({ code: 'TIMEOUT' });
+      expect(fallbackEnqueued).toBe(false);
+
+      // If the projection query itself fails, delivery stays unknown and must NOT fall back or clear draft.
+      steerRetryPhase = 'projection-error';
+      await expect(
+        rt.sendMessage('dev-1::s-acp', '未确认插话', 'steer', [], { clientId: 'cid-steer-timeout' }),
+      ).rejects.toMatchObject({ code: 'TIMEOUT' });
+      expect(fallbackEnqueued).toBe(false);
+
+      // Once the original steer settled to false (no longer in-flight & not persisted), retry in enqueue mode succeeds.
+      steerRetryPhase = 'settled-false';
+      await rt.sendMessage('dev-1::s-acp', '未确认插话', 'enqueue', [], {
+        clientId: 'cid-steer-timeout',
+      });
+      expect(fallbackEnqueued).toBe(true);
+
+      // 8. Overlapping getThreadInputProjection reads coalesce into one RPC
+      let projCalls = 0;
+      let releaseProj!: (value: unknown) => void;
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+        if (channel === 'maker:input:get-projection') {
+          projCalls += 1;
+          return new Promise((resolve) => {
+            releaseProj = resolve;
+          });
+        }
+        return null;
+      });
+      const p1 = rt.getThreadInputProjection('dev-1::s-acp');
+      const p2 = rt.getThreadInputProjection('dev-1::s-acp');
+      releaseProj({
+        pendingQueue: [],
+        queuePaused: false,
+        turnInProgress: true,
+        error: 'Rate limit',
+        errorRetryText: 'retry',
+        errorPersistId: 'err-row-1',
+        queueSnapshot: { host: 'host-a', sequence: 11 },
+      });
+      const [r1, r2] = await Promise.all([p1, p2]);
+      expect(projCalls).toBe(1);
+      expect(r1).toEqual(r2);
+      expect(r1).toMatchObject({ turnInProgress: true, errorPersistId: 'err-row-1' });
+
+      // 9. normalizeInputProjection masks synthetic continuations & shouldAcceptInputProjection rejects stale snapshots
+      const newer = normalizeInputProjection({
+        pendingQueue: [
+          { clientId: 'c-auto', text: 'Continue internal prompt', autoResume: true },
+          { clientId: 'c-user', text: 'Real follow-up' },
+        ],
+        queuePaused: true,
+        error: null,
+        errorRetryText: null,
+        queueSnapshot: { host: 'host-a', sequence: 10 },
+      });
+      expect(newer?.pendingQueue).toEqual([
+        { clientId: 'c-auto', text: '', synthetic: true },
+        { clientId: 'c-user', text: 'Real follow-up' },
+      ]);
+      const stale = normalizeInputProjection({
+        pendingQueue: [{ clientId: 'c-old', text: 'Old' }],
+        queuePaused: false,
+        error: null,
+        errorRetryText: null,
+        queueSnapshot: { host: 'host-a', sequence: 9 },
+      });
+      const restartedHost = normalizeInputProjection({
+        pendingQueue: [],
+        queuePaused: false,
+        error: null,
+        errorRetryText: null,
+        queueSnapshot: { host: 'host-b', sequence: 1 },
+      });
+      expect(shouldAcceptInputProjection(newer, stale)).toBe(false);
+      expect(shouldAcceptInputProjection(newer, restartedHost)).toBe(true);
 
       rt.dispose();
     });
