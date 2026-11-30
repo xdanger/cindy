@@ -128,6 +128,8 @@ interface InternalDeviceState {
   remoteCatalogsConfirmed: boolean;
   /** True when the last remote discovery completed with at least one transient failure. */
   remoteCatalogsIncomplete: boolean;
+  /** False once the task runner explicitly rejected `maker:model-catalog:read` (Node Host / legacy). */
+  remoteCatalogsUnsupported: boolean;
   /** Last live confirmation epoch ms for local plugin engines (bounded TTL for non-forwarded pref changes). */
   pluginsFetchedAt: number;
   /** Live-only confirmation flags so delayed cache hydration never clobbers fresher live data. */
@@ -440,6 +442,7 @@ export class DeviceConfigSyncStore {
         pluginEnginesConfirmed: false,
         remoteCatalogsConfirmed: false,
         remoteCatalogsIncomplete: false,
+        remoteCatalogsUnsupported: false,
         pluginsFetchedAt: 0,
         workdirsLive: false,
         agentsLive: false,
@@ -963,6 +966,7 @@ export class DeviceConfigSyncStore {
               state.remoteCatalogsConfirmed = true;
               state.remoteCatalogsLive = true;
               state.remoteCatalogsIncomplete = false;
+              state.remoteCatalogsUnsupported = true;
               state.staleDomains.delete('remoteCatalogs');
               state.meta = {
                 ...state.meta,
@@ -1509,8 +1513,10 @@ export class DeviceConfigSyncStore {
         if (
           other.tracked &&
           other.deviceId !== deviceId &&
-          other.referencedRemoteDeviceIds.has(deviceId)
+          !other.remoteCatalogsUnsupported
         ) {
+          // A sibling that was offline during the previous discovery won't be in
+          // `referencedRemoteDeviceIds` yet, so invalidate all remote-capable task runners.
           if (this.isDeviceActive(other.deviceId)) {
             void this.refreshRemoteCatalogs(other.deviceId, { mode: 'trailing' }).catch(() => undefined);
           } else {
