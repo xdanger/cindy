@@ -396,7 +396,13 @@ export function ThreadView({
     if (!el) return;
     nearBottomRef.current = true;
     setShowScrollToBottom(false);
-    if (behavior === 'smooth' && typeof el.scrollTo === 'function') {
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const effectiveBehavior: ScrollBehavior =
+      behavior === 'smooth' && !reducedMotion ? 'smooth' : 'auto';
+    if (effectiveBehavior === 'smooth' && typeof el.scrollTo === 'function') {
       el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
     } else {
       el.scrollTop = el.scrollHeight;

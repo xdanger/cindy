@@ -83,6 +83,40 @@ export function classifyDrawerSwipe(input: HorizontalSwipeInput): 'open' | 'clos
   return null;
 }
 
+export function hasScrollableHorizontalOverflow(
+  scrollWidth: number,
+  clientWidth: number,
+  overflowX: string,
+): boolean {
+  if (scrollWidth <= clientWidth + 1) return false;
+  return overflowX === 'auto' || overflowX === 'scroll' || overflowX === 'overlay';
+}
+
+/**
+ * Checks whether a touch started inside a horizontally scrollable ancestor (e.g. Buddy strip,
+ * tables, code blocks, scrollable tab bars) so drawer swipe gestures do not hijack horizontal scrolling.
+ */
+export function isInsideHorizontalScroller(
+  target: EventTarget | null,
+  stopAt?: EventTarget | null,
+): boolean {
+  if (typeof window === 'undefined' || typeof HTMLElement === 'undefined') return false;
+  let node: HTMLElement | null =
+    target instanceof HTMLElement
+      ? target
+      : target instanceof Node
+        ? target.parentElement
+        : null;
+  while (node && node !== stopAt) {
+    const overflowX = window.getComputedStyle(node).overflowX;
+    if (hasScrollableHorizontalOverflow(node.scrollWidth, node.clientWidth, overflowX)) {
+      return true;
+    }
+    node = node.parentElement;
+  }
+  return false;
+}
+
 export function isNearScrollBottom(
   scrollTop: number,
   clientHeight: number,

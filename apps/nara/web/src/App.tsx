@@ -41,6 +41,7 @@ import {
   SIDEBAR_DEFAULT_WIDTH,
   clampSidebarWidth,
   classifyDrawerSwipe,
+  isInsideHorizontalScroller,
   loadSidebarWidth,
   saveSidebarWidth,
   shouldAutoOpenMobileDrawer,
@@ -484,15 +485,20 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isMobile, mobileDrawerOpen, newThreadOpen, accountOpen, searchOpen]);
 
-  // Move keyboard focus into the mobile drawer when opened and restore it when closed
+  // Move keyboard focus into the mobile drawer whenever it is mounted & open, and restore on close
   useEffect(() => {
     const wasOpen = prevMobileDrawerOpenRef.current;
     prevMobileDrawerOpenRef.current = mobileDrawerOpen;
-    if (!isMobile) return;
+    if (!isMobile || !auth?.authenticated) return;
 
-    if (mobileDrawerOpen && !wasOpen) {
+    if (mobileDrawerOpen) {
       const active = document.activeElement;
-      if (active instanceof HTMLElement && !mobileDrawerRef.current?.contains(active)) {
+      if (
+        !wasOpen &&
+        active instanceof HTMLElement &&
+        active !== document.body &&
+        !mobileDrawerRef.current?.contains(active)
+      ) {
         lastFocusedBeforeDrawerRef.current = active;
       }
       const raf = window.requestAnimationFrame(() => {
@@ -505,14 +511,14 @@ export function App() {
       return () => window.cancelAnimationFrame(raf);
     }
 
-    if (!mobileDrawerOpen && wasOpen) {
+    if (wasOpen) {
       const prev = lastFocusedBeforeDrawerRef.current;
       lastFocusedBeforeDrawerRef.current = null;
       if (prev && prev.isConnected) {
         window.requestAnimationFrame(() => prev.focus());
       }
     }
-  }, [isMobile, mobileDrawerOpen]);
+  }, [isMobile, mobileDrawerOpen, auth?.authenticated]);
 
   const startSidebarResize = useCallback(
     (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -548,7 +554,13 @@ export function App() {
 
   const handleShellTouchStart = useCallback(
     (e: ReactTouchEvent<HTMLDivElement>) => {
-      if (!isMobile || newThreadOpen || accountOpen || e.touches.length !== 1) {
+      if (
+        !isMobile ||
+        newThreadOpen ||
+        accountOpen ||
+        e.touches.length !== 1 ||
+        isInsideHorizontalScroller(e.target, e.currentTarget)
+      ) {
         touchStartRef.current = null;
         return;
       }

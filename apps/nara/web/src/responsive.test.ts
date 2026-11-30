@@ -6,6 +6,7 @@ import {
   SIDEBAR_MIN_WIDTH,
   clampSidebarWidth,
   classifyDrawerSwipe,
+  hasScrollableHorizontalOverflow,
   isMobileViewportWidth,
   isNearScrollBottom,
   shouldAutoOpenMobileDrawer,
@@ -72,5 +73,13 @@ describe('responsive helpers', () => {
     expect(isNearScrollBottom(950, 600, 1600)).toBe(true);
     expect(isNearScrollBottom(920, 600, 1600)).toBe(true);
     expect(isNearScrollBottom(800, 600, 1600)).toBe(false);
+  });
+
+  it('detects horizontally scrollable overflow to protect nested scrollers from drawer swipes', () => {
+    expect(hasScrollableHorizontalOverflow(320, 180, 'auto')).toBe(true);
+    expect(hasScrollableHorizontalOverflow(320, 180, 'scroll')).toBe(true);
+    expect(hasScrollableHorizontalOverflow(180, 180, 'auto')).toBe(false);
+    expect(hasScrollableHorizontalOverflow(320, 180, 'hidden')).toBe(false);
+    expect(hasScrollableHorizontalOverflow(320, 180, 'visible')).toBe(false);
   });
 });
