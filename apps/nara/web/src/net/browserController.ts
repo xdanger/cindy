@@ -7,6 +7,7 @@
  *   Device Link Relay for older non-Agent-Net peers, both routed through `/proxy/{region}/*`.
  */
 import {
+  AGENT_NET_DEVICE_NAME_MAX_LENGTH,
   CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
   CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1,
   CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2,
@@ -22,6 +23,7 @@ import {
   PROTOCOL_VERSION,
   RoutedDeviceLinkClient,
   expandMakerEventBatchPayload,
+  preservedLegacyCustomName,
   resolveRemoteInvokeTimeoutMs,
   type DeviceLinkClientOptions,
   type DeviceLinkConnectionIssue,
@@ -181,9 +183,18 @@ export function overlayPresenceOnDirectory({
       }
     }
 
+    const presenceDisplayName = snap.deviceName?.trim() || '';
+    const presenceSelfName = snap.selfName?.trim() || '';
+    // Fresh directory rows carry authoritative names merged across Device-Link and Agent-Net.
+    // Live presence updates can attach stale cached aliases from Agent-Net roster snapshots,
+    // so only use presence names as a fallback when no fresh directory row exists.
+    const resolvedName = hasFreshDirectory
+      ? existing?.name || presenceDisplayName || presenceSelfName || id.slice(0, 8)
+      : presenceDisplayName || existing?.name || presenceSelfName || id.slice(0, 8);
+
     byId.set(id, {
       deviceId: id,
-      name: snap.selfName || snap.deviceName || existing?.name || id.slice(0, 8),
+      name: resolvedName,
       online: snap.online,
       remoteControlEnabled: snap.online
         ? snap.remoteControlEnabled
@@ -212,6 +223,7 @@ export class BrowserNaraController {
   private primaryEncrypted = false;
   private presenceById = new Map<string, PresenceCacheEntry>();
   private presenceEpoch = 0;
+  private readonly partialV2Renames = new Map<string, string>();
   private linkedDevices = new Map<string, { accepted: LinkAcceptPayload; topics: Set<Topic> }>();
   private openingLinks = new Map<string, Promise<LinkAcceptPayload>>();
   private listeners = new Set<(event: BrowserControllerEvent) => void>();
@@ -265,11 +277,13 @@ export class BrowserNaraController {
   private async officialFetch<T>(
     service: 'device-link' | 'agent-net',
     apiPath: string,
-    opts: { method?: string; body?: unknown; timeoutMs?: number } = {},
+    opts: { method?: string; body?: unknown; timeoutMs?: number; assertCurrent?: () => void } = {},
   ): Promise<T> {
+    opts.assertCurrent?.();
     const baseUrl = this.proxyBase(service);
-    const makeRequest = async (token: string) =>
-      fetch(`${baseUrl}${apiPath}`, {
+    const makeRequest = async (token: string) => {
+      opts.assertCurrent?.();
+      return fetch(`${baseUrl}${apiPath}`, {
         method: opts.method ?? 'GET',
         credentials: 'same-origin',
         headers: {
@@ -279,14 +293,19 @@ export class BrowserNaraController {
         body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
         signal: AbortSignal.timeout(opts.timeoutMs ?? 12_000),
       });
+    };
 
     let token = await this.auth.getAccessToken();
-    if (!token) throw new Error('尚未登录');
+    opts.assertCurrent?.();
+    if (!token) throw Object.assign(new Error('尚未登录'), { code: 'UNAUTHORIZED', status: 401 });
     let response = await makeRequest(token);
+    opts.assertCurrent?.();
     if (response.status === 401) {
       token = await this.auth.refreshAccessToken();
-      if (!token) throw new Error('登录态已失效，请重新登录');
+      opts.assertCurrent?.();
+      if (!token) throw Object.assign(new Error('登录态已失效，请重新登录'), { code: 'UNAUTHORIZED', status: 401 });
       response = await makeRequest(token);
+      opts.assertCurrent?.();
     }
     const text = await response.text();
     let parsed: unknown = null;
@@ -337,6 +356,7 @@ export class BrowserNaraController {
       }
     }
     if (!record) {
+      assertCurrent();
       record = { version: 2, seed: toBase64Url(randomBytes(32)) };
       localStorage.setItem(key, JSON.stringify(record));
     }
@@ -371,6 +391,7 @@ export class BrowserNaraController {
           method: 'POST',
           body: { ...enrollReq, signature, reportRevocation: true },
           timeoutMs: 12_000,
+          assertCurrent,
         },
       );
       assertCurrent();
@@ -668,7 +689,8 @@ export class BrowserNaraController {
         !prev ||
         prev.online !== snap.online ||
         prev.remoteControlEnabled !== snap.remoteControlEnabled ||
-        prev.busy !== snap.busy;
+        prev.busy !== snap.busy ||
+        prev.deviceName !== snap.deviceName;
       this.presenceById.set(snap.deviceId, { snap, epoch: ++this.presenceEpoch });
       if (!snap.online) {
         this.linkedDevices.delete(snap.deviceId);
@@ -727,6 +749,7 @@ export class BrowserNaraController {
     this.linkedDevices.clear();
     this.openingLinks.clear();
     this.presenceById.clear();
+    this.partialV2Renames.clear();
     this.connectedAt.clear();
     this.client?.stop();
     this.client = null;
@@ -782,13 +805,19 @@ export class BrowserNaraController {
     ]);
 
     // 1. Official Device-Link directory
+    const legacyNameMetaById = new Map<string, { name: string; selfName?: string | null }>();
     if (dlResult.ok) {
       for (const d of dlResult.devices) {
         if (!d?.deviceId) continue;
         freshDirectoryIds.add(d.deviceId);
+        const name = d.name || d.deviceName || d.selfName || d.deviceId.slice(0, 8);
+        legacyNameMetaById.set(d.deviceId, {
+          name,
+          ...(Object.prototype.hasOwnProperty.call(d, 'selfName') ? { selfName: d.selfName ?? null } : {}),
+        });
         byId.set(d.deviceId, {
           deviceId: d.deviceId,
-          name: d.name || d.selfName || d.deviceName || d.deviceId.slice(0, 8),
+          name,
           online: Boolean(d.online),
           remoteControlEnabled: Boolean(d.remoteControlEnabled),
           busy: Boolean(d.busy),
@@ -811,9 +840,28 @@ export class BrowserNaraController {
         freshDirectoryIds.add(id);
         const existing = byId.get(id);
         const snap = this.agentNetSocket?.peerSnapshot(id);
+        const partialV2Name = this.partialV2Renames.get(id);
+        const entryName = entry.name ?? '';
+        const entrySelf = entry.selfName ?? null;
+        let skipLegacyPreserve = false;
+        if (partialV2Name !== undefined) {
+          if (entryName !== partialV2Name || existing?.name === partialV2Name) {
+            // Reconciled (both agree) or superseded by a newer rename from another device.
+            this.partialV2Renames.delete(id);
+          } else {
+            // Agent-Net still carries our confirmed partial rename (including hostname reset).
+            skipLegacyPreserve = true;
+          }
+        }
+        const preserved = skipLegacyPreserve
+          ? null
+          : preservedLegacyCustomName(legacyNameMetaById.get(id), {
+              name: entryName,
+              selfName: entrySelf,
+            });
         byId.set(id, {
           deviceId: id,
-          name: entry.name || existing?.name || id.slice(0, 8),
+          name: preserved || entryName || existing?.name || id.slice(0, 8),
           online: Boolean(entry.online) || Boolean(existing?.online),
           remoteControlEnabled: Boolean(entry.remoteControlEnabled) || Boolean(existing?.remoteControlEnabled),
           busy: existing?.busy ?? false,
@@ -849,6 +897,158 @@ export class BrowserNaraController {
           Number(b.remoteControlEnabled) - Number(a.remoteControlEnabled) ||
           b.lastSeenAt - a.lastSeenAt,
       );
+  }
+
+  async renameDevice(
+    deviceId: string,
+    name: string,
+    assertExternalCurrent?: () => void,
+  ): Promise<{ deviceId: string; name: string }> {
+    const id = deviceId.trim();
+    if (!id) throw Object.assign(new Error('deviceId is required'), { code: 'INVALID_PARAMS' });
+    const trimmed = name.trim();
+    if (!trimmed) throw Object.assign(new Error('Device name is required'), { code: 'DEVICE_NAME_REQUIRED' });
+    if (trimmed.length > AGENT_NET_DEVICE_NAME_MAX_LENGTH) {
+      throw Object.assign(
+        new Error(`Device name must be ${AGENT_NET_DEVICE_NAME_MAX_LENGTH} characters or fewer`),
+        { code: 'DEVICE_NAME_TOO_LONG' },
+      );
+    }
+    if (/[\r\n\0]/.test(trimmed)) {
+      throw Object.assign(new Error('Device name cannot contain control characters'), {
+        code: 'DEVICE_NAME_INVALID',
+      });
+    }
+
+    const startGen = this.startGeneration;
+    const startRegion = this.auth.getRegion();
+    const startUserId = this.auth.getUserId();
+    const assertAccountCurrent = () => {
+      assertExternalCurrent?.();
+      if (this.auth.getRegion() !== startRegion || this.auth.getUserId() !== startUserId) {
+        throw Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' });
+      }
+    };
+    const assertCurrent = () => {
+      assertAccountCurrent();
+      if (this.startGeneration !== startGen) {
+        throw Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' });
+      }
+    };
+    const isExplicitNotFound = (error: unknown): boolean => {
+      if (!error || typeof error !== 'object') return false;
+      const err = error as { status?: unknown; code?: unknown };
+      return err.status === 404 && err.code === 'NOT_FOUND';
+    };
+    const isDefinitiveClientRejection = (error: unknown): boolean => {
+      if (!error || typeof error !== 'object') return false;
+      const status = (error as { status?: unknown }).status;
+      return typeof status === 'number' && status >= 400 && status < 500;
+    };
+
+    assertCurrent();
+    let api = this.agentNetApi;
+    if (!api) {
+      if (!this.agentNetRefused && startUserId) {
+        try {
+          const member = await this.ensureAgentNetMember(startRegion, startUserId, assertCurrent);
+          assertCurrent();
+          api = member.api;
+        } catch (error) {
+          assertCurrent();
+          throw Object.assign(new Error('Agent-Net is unavailable'), {
+            code: 'AGENT_NET_UNAVAILABLE',
+            cause: error,
+          });
+        }
+      } else {
+        throw Object.assign(new Error('Agent-Net is unavailable'), {
+          code: 'AGENT_NET_UNAVAILABLE',
+        });
+      }
+    }
+
+    let v2Updated = false;
+    const directory = await api.directory(AbortSignal.timeout(8_000));
+    assertCurrent();
+    if (directory.some((entry) => entry.certificate.deviceId === id)) {
+      try {
+        await api.request('PATCH', `/devices/${encodeURIComponent(id)}`, { name: trimmed });
+        assertAccountCurrent();
+        v2Updated = true;
+      } catch (error) {
+        assertAccountCurrent();
+        if (!isDefinitiveClientRejection(error)) {
+          throw Object.assign(new Error('Agent-Net rename outcome uncertain'), {
+            code: 'RENAME_UNCERTAIN',
+            cause: error,
+          });
+        }
+        throw error;
+      }
+    }
+
+    let resolvedName = trimmed;
+    try {
+      const result = await this.officialFetch<{ deviceId?: string; name?: string }>(
+        'device-link',
+        `/api/device-link/devices/${encodeURIComponent(id)}`,
+        {
+          method: 'PATCH',
+          body: { name: trimmed },
+          assertCurrent: v2Updated ? assertAccountCurrent : assertCurrent,
+        },
+      );
+      assertAccountCurrent();
+      if (typeof result?.name === 'string' && result.name.trim()) {
+        resolvedName = result.name.trim();
+      }
+    } catch (error) {
+      assertAccountCurrent();
+      if (v2Updated && isExplicitNotFound(error)) {
+        // V2-only device confirmed absent from Device-Link directory: treat V2 rename as complete.
+      } else if (v2Updated) {
+        // Agent-Net already saved the new name while Device-Link failed, timed out, or lost tab leadership.
+        this.partialV2Renames.set(id, trimmed);
+        const existingPresence = this.presenceById.get(id);
+        if (existingPresence) {
+          this.presenceById.set(id, {
+            snap: { ...existingPresence.snap, deviceName: trimmed },
+            epoch: ++this.presenceEpoch,
+          });
+        }
+        throw Object.assign(new Error('Device renamed on Agent-Net, but Device Link sync failed'), {
+          code: 'RENAME_PARTIAL',
+          appliedName: trimmed,
+          cause: error,
+        });
+      } else if (
+        error &&
+        typeof error === 'object' &&
+        (error as { code?: unknown }).code === 'SESSION_CHANGED'
+      ) {
+        throw error;
+      } else if (!isDefinitiveClientRejection(error)) {
+        throw Object.assign(new Error('Device Link rename outcome uncertain'), {
+          code: 'RENAME_UNCERTAIN',
+          cause: error,
+        });
+      } else {
+        throw error;
+      }
+    }
+
+    assertAccountCurrent();
+    this.partialV2Renames.delete(id);
+    const existingPresence = this.presenceById.get(id);
+    if (existingPresence) {
+      this.presenceById.set(id, {
+        snap: { ...existingPresence.snap, deviceName: resolvedName },
+        epoch: ++this.presenceEpoch,
+      });
+    }
+
+    return { deviceId: id, name: resolvedName };
   }
 
   private requireClient(): PeerLinks {

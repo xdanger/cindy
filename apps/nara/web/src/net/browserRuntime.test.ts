@@ -1181,5 +1181,94 @@ describe('BrowserNaraRuntime & review regressions', () => {
       expect(inFlightPushes.has('dev-1::s1')).toBe(false);
       rt.dispose();
     });
+
+    it('rejects renameRunner in standby tabs, reconciles in-flight syncs, and restores renamed Buddy labels from cache', async () => {
+      const sharedIdb = createSharedInMemoryIdb();
+      const rt1 = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
+      let resolveSessions!: (val: unknown[]) => void;
+      let holdSessions = false;
+
+      vi.spyOn(rt1.controller, 'listDevices').mockResolvedValue([runner]);
+      vi.spyOn(rt1.controller, 'ensureLink').mockResolvedValue({} as never);
+      vi.spyOn(rt1.controller, 'subscribe').mockResolvedValue(undefined);
+      vi.spyOn(rt1.controller, 'renameDevice').mockResolvedValue({ deviceId: 'dev-1', name: 'Studio Renamed' });
+      vi.spyOn(rt1.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+        if (channel === 'local-db:sessions:list') {
+          if (holdSessions) {
+            return new Promise((resolve) => {
+              resolveSessions = resolve;
+            });
+          }
+          return [{ id: 's1', title: 'Task 1', workingDir: '/work/cindy', updatedAt: 5000, createdAt: 4000 }];
+        }
+        if (channel === 'local-db:bots:list') {
+          return [{ id: 'bot-1', name: 'Helper', status: 'active' }];
+        }
+        return [];
+      });
+
+      await rt1.bootstrap();
+
+      // Standby tab must reject rename before touching controller
+      vi.spyOn(rt1, 'getTabLeadership').mockReturnValueOnce('standby');
+      await expect(rt1.renameRunner('dev-1', 'Blocked')).rejects.toMatchObject({ code: 'STANDBY_TAB' });
+
+      // Concurrent rename on the same device must be serialized (RENAME_IN_PROGRESS)
+      let releaseFirstRename!: (val: { deviceId: string; name: string }) => void;
+      vi.spyOn(rt1.controller, 'renameDevice').mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            releaseFirstRename = resolve;
+          }),
+      );
+      const firstRename = rt1.renameRunner('dev-1', 'First');
+      await expect(rt1.renameRunner('dev-1', 'Second')).rejects.toMatchObject({
+        code: 'RENAME_IN_PROGRESS',
+      });
+      releaseFirstRename({ deviceId: 'dev-1', name: 'Mac Studio' });
+      await firstRename;
+
+      // Partial rename surfaces RENAME_PARTIAL and does NOT mask newer directory names from other devices
+      vi.spyOn(rt1.controller, 'renameDevice').mockRejectedValueOnce(
+        Object.assign(new Error('partial'), { code: 'RENAME_PARTIAL', appliedName: 'Mac Studio Partial' }),
+      );
+      await expect(rt1.renameRunner('dev-1', 'Mac Studio Partial')).rejects.toMatchObject({
+        code: 'RENAME_PARTIAL',
+      });
+      const freshAfterPartial = await rt1.listRunners();
+      expect(freshAfterPartial.runners[0]?.name).toBe('Mac Studio');
+
+      // Initial sync populates cached runner, thread, and per-runner Buddy roster
+      const initial = await rt1.listThreads('active', 80, undefined, true);
+      expect(initial.runners[0]?.name).toBe('Mac Studio');
+      expect(initial.buddies[0]?.executorName).toBe('Mac Studio');
+
+      // Start an in-flight sync that read the pre-rename directory ('Mac Studio')
+      holdSessions = true;
+      const inFlightSync = rt1.listThreads('active', 80, undefined, true);
+      await new Promise((r) => setTimeout(r, 10));
+
+      // Rename completes while sync is still waiting on sessions:list
+      await rt1.renameRunner('dev-1', 'Studio Renamed');
+
+      // In-flight sync resolves with stale runner name, but reconciliation preserves 'Studio Renamed'
+      resolveSessions([{ id: 's1', title: 'Task 1', workingDir: '/work/cindy', updatedAt: 5000, createdAt: 4000 }]);
+      const synced = await inFlightSync;
+      expect(synced.runners[0]?.name).toBe('Studio Renamed');
+      expect(synced.threads[0]?.executorName).toBe('Studio Renamed');
+      expect(synced.buddies[0]?.executorName).toBe('Studio Renamed');
+
+      await rt1.flushCache();
+      rt1.dispose();
+
+      // Reload into a fresh runtime: hydrated Buddy roster must show 'Studio Renamed' immediately
+      const rt2 = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
+      await rt2.bootstrap();
+      const hydrated = rt2.getCachedThreads('active');
+      expect(hydrated?.runners[0]?.name).toBe('Studio Renamed');
+      expect(hydrated?.threads[0]?.executorName).toBe('Studio Renamed');
+      expect(hydrated?.buddies[0]?.executorName).toBe('Studio Renamed');
+      rt2.dispose();
+    });
   });
 });

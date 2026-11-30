@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { PresenceSnapshot } from '@cindy/device-link-protocol';
 import type { RunnerDevice } from '../types';
-import { overlayPresenceOnDirectory } from './browserController';
+import { BrowserNaraController, overlayPresenceOnDirectory } from './browserController';
 
 function makeRunner(overrides: Partial<RunnerDevice> & { deviceId: string }): RunnerDevice {
   return {
@@ -108,5 +108,402 @@ describe('overlayPresenceOnDirectory', () => {
     expect(byId.get('siena')).toMatchObject({ online: true, transport: 'agent-net', rttMs: 95 });
     expect(byId.get('evora')?.online).toBe(false);
     expect(presenceById.has('evora')).toBe(false);
+  });
+
+  it('never clobbers a renamed directory name with presence selfName (hostname) or stale deviceName', () => {
+    const byId = new Map<string, RunnerDevice>([
+      ['siena-dev', makeRunner({ deviceId: 'siena-dev', name: 'Siena (dev)', online: true, remoteControlEnabled: true })],
+    ]);
+    const presenceById = new Map([
+      [
+        'siena-dev',
+        {
+          snap: makePresence({
+            deviceId: 'siena-dev',
+            deviceName: 'Siena',
+            selfName: 'Siena',
+            online: true,
+            remoteControlEnabled: true,
+          }),
+          epoch: 4,
+        },
+      ],
+    ]);
+
+    overlayPresenceOnDirectory({
+      byId,
+      freshDirectoryIds: new Set(['siena-dev']),
+      presenceById,
+      listEpoch: 5,
+      selfId: 'web-self',
+      linkedDevices: new Set(),
+      getRouteSnapshot: () => null,
+      isAgentNetSupported: () => true,
+    });
+
+    expect(byId.get('siena-dev')?.name).toBe('Siena (dev)');
+  });
+
+  it('keeps fresh directory name even when a newer presence event carries a stale alias', () => {
+    const byId = new Map<string, RunnerDevice>([
+      ['siena-dev', makeRunner({ deviceId: 'siena-dev', name: 'Siena (dev)', online: true, remoteControlEnabled: true })],
+    ]);
+    const presenceById = new Map([
+      [
+        'siena-dev',
+        {
+          snap: makePresence({
+            deviceId: 'siena-dev',
+            deviceName: 'Old Cached Alias',
+            selfName: 'Siena',
+            online: true,
+            remoteControlEnabled: true,
+            busy: true,
+          }),
+          epoch: 8,
+        },
+      ],
+    ]);
+
+    overlayPresenceOnDirectory({
+      byId,
+      freshDirectoryIds: new Set(['siena-dev']),
+      presenceById,
+      listEpoch: 5,
+      selfId: 'web-self',
+      linkedDevices: new Set(),
+      getRouteSnapshot: () => null,
+      isAgentNetSupported: () => true,
+    });
+    expect(byId.get('siena-dev')).toMatchObject({ name: 'Siena (dev)', busy: true });
+  });
+});
+
+describe('BrowserNaraController device naming & rename', () => {
+  function makeControllerHarness() {
+    let region: 'cn' | 'global' = 'cn';
+    let userId: string | null = 'user-a';
+    const auth = {
+      deviceId: 'web-self',
+      deviceName: 'Cindy Web',
+      getRegion: () => region,
+      getUserId: () => userId,
+      getAccessToken: vi.fn(async () => 'tok'),
+      refreshAccessToken: vi.fn(async () => 'tok'),
+    };
+    const controller = new BrowserNaraController(auth as never);
+    return {
+      controller,
+      setRegion: (next: 'cn' | 'global') => {
+        region = next;
+      },
+      setUserId: (next: string | null) => {
+        userId = next;
+      },
+    };
+  }
+
+  it('preserves Device-Link custom name when Agent-Net directory still reports default hostname', async () => {
+    const { controller } = makeControllerHarness();
+    const internal = controller as unknown as {
+      officialFetch: ReturnType<typeof vi.fn>;
+      agentNetApi: { directory: ReturnType<typeof vi.fn>; request: ReturnType<typeof vi.fn> };
+      presenceById: Map<string, { snap: PresenceSnapshot; epoch: number }>;
+    };
+    internal.officialFetch = vi.fn(async () => ({
+      devices: [
+        {
+          deviceId: 'siena-dev',
+          name: 'Siena (dev)',
+          selfName: 'Siena',
+          platform: 'darwin',
+          appVersion: '0.1.151',
+          online: true,
+          remoteControlEnabled: true,
+          lastSeenAt: 20_000,
+        },
+      ],
+    }));
+    internal.agentNetApi = {
+      directory: vi.fn(async () => [
+        {
+          certificate: { deviceId: 'siena-dev' },
+          name: 'Siena',
+          selfName: 'Siena',
+          platform: 'darwin',
+          appVersion: '0.1.151',
+          online: true,
+          remoteControlEnabled: true,
+          lastSeenAt: 20_000,
+        },
+      ]),
+      request: vi.fn(),
+    };
+    internal.presenceById.set('siena-dev', {
+      snap: makePresence({
+        deviceId: 'siena-dev',
+        deviceName: 'Siena (dev)',
+        selfName: 'Siena',
+        online: true,
+        remoteControlEnabled: true,
+      }),
+      epoch: 0,
+    });
+
+    const devices = await controller.listDevices();
+    expect(devices).toHaveLength(1);
+    expect(devices[0]?.name).toBe('Siena (dev)');
+  });
+
+  it('dual-writes renameDevice to Agent-Net and Device-Link when enrolled in Agent-Net, and updates cached presence', async () => {
+    const { controller } = makeControllerHarness();
+    const internal = controller as unknown as {
+      officialFetch: ReturnType<typeof vi.fn>;
+      agentNetApi: { directory: ReturnType<typeof vi.fn>; request: ReturnType<typeof vi.fn> };
+      presenceById: Map<string, { snap: PresenceSnapshot; epoch: number }>;
+    };
+    internal.agentNetApi = {
+      directory: vi.fn(async () => [{ certificate: { deviceId: 'siena-dev' } }]),
+      request: vi.fn(async () => ({ ok: true })),
+    };
+    internal.officialFetch = vi.fn(async () => ({ deviceId: 'siena-dev', name: 'Siena Dev' }));
+    internal.presenceById.set('siena-dev', {
+      snap: makePresence({
+        deviceId: 'siena-dev',
+        deviceName: 'Siena',
+        selfName: 'Siena',
+        online: true,
+        remoteControlEnabled: true,
+      }),
+      epoch: 1,
+    });
+
+    const result = await controller.renameDevice('siena-dev', '  Siena Dev  ');
+    expect(result).toEqual({ deviceId: 'siena-dev', name: 'Siena Dev' });
+    expect(internal.agentNetApi.directory).toHaveBeenCalledTimes(1);
+    expect(internal.agentNetApi.request).toHaveBeenCalledWith('PATCH', '/devices/siena-dev', { name: 'Siena Dev' });
+    expect(internal.officialFetch).toHaveBeenCalledWith(
+      'device-link',
+      '/api/device-link/devices/siena-dev',
+      expect.objectContaining({ method: 'PATCH', body: { name: 'Siena Dev' } }),
+    );
+    expect(internal.presenceById.get('siena-dev')?.snap.deviceName).toBe('Siena Dev');
+    expect(internal.presenceById.get('siena-dev')?.snap.selfName).toBe('Siena');
+  });
+
+  it('skips Agent-Net PATCH for Device Link-only devices absent from directory, and supports V2-only 404 on Device Link', async () => {
+    const { controller } = makeControllerHarness();
+    const internal = controller as unknown as {
+      officialFetch: ReturnType<typeof vi.fn>;
+      agentNetApi: { directory: ReturnType<typeof vi.fn>; request: ReturnType<typeof vi.fn> };
+    };
+
+    // Device Link-only device ('evora') is NOT in Agent-Net directory: must not call PATCH /devices/evora (relay returns 401 DEVICE_UNKNOWN).
+    internal.agentNetApi = {
+      directory: vi.fn(async () => [{ certificate: { deviceId: 'siena-dev' } }]),
+      request: vi.fn(async () => {
+        throw Object.assign(new Error('DEVICE_UNKNOWN'), { status: 401, code: 'DEVICE_UNKNOWN' });
+      }),
+    };
+    internal.officialFetch = vi.fn(async () => ({ deviceId: 'evora', name: 'Evora Mac' }));
+    await expect(controller.renameDevice('evora', 'Evora Mac')).resolves.toEqual({
+      deviceId: 'evora',
+      name: 'Evora Mac',
+    });
+    expect(internal.agentNetApi.request).not.toHaveBeenCalled();
+
+    // Agent-Net-only device ('v2-only') IS in Agent-Net directory, while Device Link returns 404.
+    internal.agentNetApi = {
+      directory: vi.fn(async () => [{ certificate: { deviceId: 'v2-only' } }]),
+      request: vi.fn(async () => ({ ok: true })),
+    };
+    internal.officialFetch = vi.fn(async () => {
+      throw Object.assign(new Error('NOT_FOUND'), { status: 404, code: 'NOT_FOUND' });
+    });
+    await expect(controller.renameDevice('v2-only', 'V2 Box')).resolves.toEqual({
+      deviceId: 'v2-only',
+      name: 'V2 Box',
+    });
+    expect(internal.agentNetApi.request).toHaveBeenCalledWith('PATCH', '/devices/v2-only', { name: 'V2 Box' });
+  });
+
+  it('surfaces RENAME_PARTIAL with appliedName when Agent-Net saves but Device Link fails', async () => {
+    const { controller } = makeControllerHarness();
+    const internal = controller as unknown as {
+      officialFetch: ReturnType<typeof vi.fn>;
+      agentNetApi: { directory: ReturnType<typeof vi.fn>; request: ReturnType<typeof vi.fn> };
+      presenceById: Map<string, { snap: PresenceSnapshot; epoch: number }>;
+    };
+    internal.agentNetApi = {
+      directory: vi.fn(async () => [{ certificate: { deviceId: 'siena-dev' } }]),
+      request: vi.fn(async () => ({ ok: true })),
+    };
+    internal.officialFetch = vi.fn(async () => {
+      throw Object.assign(new Error('HTTP_503'), { status: 503 });
+    });
+    internal.presenceById.set('siena-dev', {
+      snap: makePresence({ deviceId: 'siena-dev', deviceName: 'Siena', selfName: 'Siena', online: true }),
+      epoch: 1,
+    });
+
+    await expect(controller.renameDevice('siena-dev', 'Siena Dev')).rejects.toMatchObject({
+      code: 'RENAME_PARTIAL',
+      appliedName: 'Siena Dev',
+    });
+    expect(internal.presenceById.get('siena-dev')?.snap.deviceName).toBe('Siena Dev');
+
+    // Unstructured proxy/route 404 (without code === 'NOT_FOUND') must also surface RENAME_PARTIAL rather than treating V1 as absent.
+    internal.officialFetch = vi.fn(async () => {
+      throw Object.assign(new Error('HTTP_404'), { status: 404, code: 'HTTP_404' });
+    });
+    await expect(controller.renameDevice('siena-dev', 'Siena Dev')).rejects.toMatchObject({
+      code: 'RENAME_PARTIAL',
+      appliedName: 'Siena Dev',
+    });
+  });
+
+  it('rejects renameDevice with AGENT_NET_UNAVAILABLE instead of writing Device-Link-only when Agent-Net is unavailable', async () => {
+    const { controller } = makeControllerHarness();
+    const internal = controller as unknown as {
+      officialFetch: ReturnType<typeof vi.fn>;
+      agentNetApi: unknown;
+      agentNetRefused: boolean;
+    };
+    internal.agentNetApi = null;
+    internal.agentNetRefused = true;
+    internal.officialFetch = vi.fn();
+
+    await expect(controller.renameDevice('siena-dev', 'Siena Dev')).rejects.toMatchObject({
+      code: 'AGENT_NET_UNAVAILABLE',
+    });
+    expect(internal.officialFetch).not.toHaveBeenCalled();
+  });
+
+  it('marks Agent-Net and Device-Link-only transport failures as RENAME_UNCERTAIN', async () => {
+    const { controller } = makeControllerHarness();
+    const internal = controller as unknown as {
+      officialFetch: ReturnType<typeof vi.fn>;
+      agentNetApi: { directory: ReturnType<typeof vi.fn>; request: ReturnType<typeof vi.fn> };
+    };
+    internal.agentNetApi = {
+      directory: vi.fn(async () => [{ certificate: { deviceId: 'siena-dev' } }]),
+      request: vi.fn(async () => {
+        throw Object.assign(new Error('timeout'), { status: 0, code: 'AGENT_NET_REQUEST_TIMEOUT' });
+      }),
+    };
+    internal.officialFetch = vi.fn();
+
+    await expect(controller.renameDevice('siena-dev', 'Siena Dev')).rejects.toMatchObject({
+      code: 'RENAME_UNCERTAIN',
+    });
+    expect(internal.officialFetch).not.toHaveBeenCalled();
+
+    // Device-Link-only device timeout must also classify as RENAME_UNCERTAIN
+    internal.agentNetApi = {
+      directory: vi.fn(async () => []),
+      request: vi.fn(),
+    };
+    internal.officialFetch = vi.fn(async () => {
+      throw new Error('network timeout');
+    });
+    await expect(controller.renameDevice('evora', 'Evora Mac')).rejects.toMatchObject({
+      code: 'RENAME_UNCERTAIN',
+    });
+  });
+
+  it('preserves a confirmed partial Agent-Net hostname rename against stale Device-Link custom alias until reconciled', async () => {
+    const { controller } = makeControllerHarness();
+    const internal = controller as unknown as {
+      officialFetch: ReturnType<typeof vi.fn>;
+      agentNetApi: { directory: ReturnType<typeof vi.fn>; request: ReturnType<typeof vi.fn> };
+    };
+    internal.agentNetApi = {
+      directory: vi.fn(async () => [
+        {
+          certificate: { deviceId: 'siena-dev' },
+          name: 'Siena',
+          selfName: 'Siena',
+          platform: 'darwin',
+          appVersion: '0.1.151',
+          online: true,
+          remoteControlEnabled: true,
+          lastSeenAt: 20_000,
+        },
+      ]),
+      request: vi.fn(async () => ({ ok: true })),
+    };
+    internal.officialFetch = vi.fn(async (_service: string, _path: string, opts?: { method?: string }) => {
+      if (opts?.method === 'PATCH') {
+        throw Object.assign(new Error('HTTP_503'), { status: 503 });
+      }
+      return {
+        devices: [
+          {
+            deviceId: 'siena-dev',
+            name: 'Old Alias',
+            selfName: 'Siena',
+            platform: 'darwin',
+            appVersion: '0.1.151',
+            online: true,
+            remoteControlEnabled: true,
+            lastSeenAt: 20_000,
+          },
+        ],
+      };
+    });
+
+    await expect(controller.renameDevice('siena-dev', 'Siena')).rejects.toMatchObject({
+      code: 'RENAME_PARTIAL',
+      appliedName: 'Siena',
+    });
+
+    // Next directory read sees V2='Siena' (===selfName) and V1='Old Alias': must keep confirmed 'Siena'.
+    const listed = await controller.listDevices();
+    expect(listed[0]?.name).toBe('Siena');
+  });
+
+  it('aborts renameDevice with SESSION_CHANGED if account switches mid-flight before Device Link write', async () => {
+    const { controller, setUserId } = makeControllerHarness();
+    const internal = controller as unknown as {
+      officialFetch: ReturnType<typeof vi.fn>;
+      agentNetApi: { directory: ReturnType<typeof vi.fn>; request: ReturnType<typeof vi.fn> };
+    };
+    internal.agentNetApi = {
+      directory: vi.fn(async () => {
+        setUserId('user-b');
+        return [{ certificate: { deviceId: 'siena-dev' } }];
+      }),
+      request: vi.fn(),
+    };
+    internal.officialFetch = vi.fn();
+
+    await expect(controller.renameDevice('siena-dev', 'Siena Dev')).rejects.toMatchObject({
+      code: 'SESSION_CHANGED',
+    });
+    expect(internal.agentNetApi.request).not.toHaveBeenCalled();
+    expect(internal.officialFetch).not.toHaveBeenCalled();
+  });
+
+  it('rejects empty, oversized, or control-character device names before issuing requests', async () => {
+    const { controller } = makeControllerHarness();
+    const internal = controller as unknown as {
+      officialFetch: ReturnType<typeof vi.fn>;
+      agentNetApi: { directory: ReturnType<typeof vi.fn>; request: ReturnType<typeof vi.fn> };
+    };
+    internal.officialFetch = vi.fn();
+    internal.agentNetApi = { directory: vi.fn(), request: vi.fn() };
+
+    await expect(controller.renameDevice('siena-dev', '   ')).rejects.toMatchObject({
+      code: 'DEVICE_NAME_REQUIRED',
+    });
+    await expect(controller.renameDevice('siena-dev', 'a'.repeat(65))).rejects.toMatchObject({
+      code: 'DEVICE_NAME_TOO_LONG',
+    });
+    await expect(controller.renameDevice('siena-dev', 'bad\nname')).rejects.toMatchObject({
+      code: 'DEVICE_NAME_INVALID',
+    });
+    expect(internal.officialFetch).not.toHaveBeenCalled();
+    expect(internal.agentNetApi.directory).not.toHaveBeenCalled();
+    expect(internal.agentNetApi.request).not.toHaveBeenCalled();
   });
 });

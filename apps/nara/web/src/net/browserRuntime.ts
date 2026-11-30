@@ -160,6 +160,9 @@ export class BrowserNaraRuntime {
   private hydrationPromise: Promise<void> | null = null;
   private readonly hydratedStatuses = new Set<ThreadsSnapshotStatus>();
   private cachedRunners: RunnerDevice[] = [];
+  private renameEpoch = 0;
+  private readonly recentRenames = new Map<string, { name: string; epoch: number }>();
+  private readonly inFlightRenames = new Set<string>();
   private readonly runnerMetaMemCache = new Map<string, RunnerMetaResponse>();
   private readonly runnerMetaLiveVersion = new Map<string, number>();
   private readonly threadMessagesMemCache = new Map<string, ThreadMessagesResponse>();
@@ -317,6 +320,7 @@ export class BrowserNaraRuntime {
   private clearMemoryCaches(): void {
     this.hydratedStatuses.clear();
     this.cachedRunners = [];
+    this.recentRenames.clear();
     this.runnerMetaMemCache.clear();
     this.runnerMetaLiveVersion.clear();
     this.threadMessagesMemCache.clear();
@@ -518,11 +522,17 @@ export class BrowserNaraRuntime {
       }
       const combinedThreads = [...mergedThreadsById.values()];
       const combinedBuddies = snapshotsNewestFirst.flatMap((s) => s.data.buddies ?? []);
+      const newestWithRunners = snapshotsNewestFirst.find((s) => s.data.runners.length > 0);
+      const hydratedRunnerNames = new Map<string, string>();
+      for (const r of newestWithRunners?.data.runners ?? []) {
+        if (r?.deviceId && r.name) hydratedRunnerNames.set(r.deviceId, r.name);
+      }
 
       if (
         this.aggregator.hydrateFromCache({
           threads: combinedThreads,
           buddies: combinedBuddies,
+          runnerNames: hydratedRunnerNames,
           runnerMeta: allRunnerMeta.map((rm) => ({
             deviceId: rm.deviceId,
             projectAliases: rm.projectAliases,
@@ -534,13 +544,10 @@ export class BrowserNaraRuntime {
         hydratedAny = true;
       }
 
-      if (this.cachedRunners.length === 0) {
-        const newestWithRunners = snapshotsNewestFirst.find((s) => s.data.runners.length > 0);
-        if (newestWithRunners) {
-          // Require live presence/directory before offering any hydrated runner as online.
-          this.cachedRunners = newestWithRunners.data.runners.map(hydrateOfflineRunner);
-          hydratedAny = true;
-        }
+      if (this.cachedRunners.length === 0 && newestWithRunners) {
+        // Require live presence/directory before offering any hydrated runner as online.
+        this.cachedRunners = newestWithRunners.data.runners.map(hydrateOfflineRunner);
+        hydratedAny = true;
       }
 
       if (hydratedAny || this.hydratedStatuses.size > 0) {
@@ -911,6 +918,47 @@ export class BrowserNaraRuntime {
     await this.localCache.flushPendingWrites(this.activeScope ?? undefined);
   }
 
+  private collectRenameOverrides(sinceEpoch: number): Map<string, string> {
+    const overrides = new Map<string, string>();
+    if (this.renameEpoch !== sinceEpoch) {
+      for (const [id, entry] of this.recentRenames.entries()) {
+        if (entry.epoch > sinceEpoch) {
+          overrides.set(id, entry.name);
+        }
+      }
+    }
+    return overrides;
+  }
+
+  private applyRecentRenamesToThreadsResponse(
+    res: ThreadsResponse,
+    sinceEpoch: number,
+    executorId?: string | null,
+  ): ThreadsResponse {
+    const overrides = this.collectRenameOverrides(sinceEpoch);
+    if (overrides.size === 0) return res;
+    for (const [id, name] of overrides.entries()) {
+      this.aggregator.renameRunner(id, name);
+    }
+    const runners = res.runners.map((r) => {
+      const nextName = overrides.get(r.deviceId);
+      return nextName ? { ...r, name: nextName } : r;
+    });
+    const threads = res.threads.map((th) => {
+      const nextName = overrides.get(th.executorId);
+      return nextName ? { ...th, executorName: nextName } : th;
+    });
+    const buddies = executorId
+      ? (res.buddies ?? []).map((b) => {
+          const nextName = overrides.get(b.executorId);
+          if (!nextName) return b;
+          const extraCount = (b.memberKeys?.length ?? 1) - 1;
+          return { ...b, executorName: extraCount > 0 ? `${nextName} (+${extraCount})` : nextName };
+        })
+      : this.aggregator.getCachedBuddies();
+    return { ...res, runners, threads, buddies };
+  }
+
   async listThreads(
     status: 'active' | 'archived' = 'active',
     limit = 80,
@@ -919,11 +967,16 @@ export class BrowserNaraRuntime {
   ): Promise<ThreadsResponse> {
     const startGen = this.scopeGeneration;
     const startScope = this.activeScope ?? this.getCurrentScope();
+    const startRenameEpoch = this.renameEpoch;
     const {
-      response: res,
+      response: rawRes,
       authoritativeRunnerIds,
       hasAuthoritativeUpdate,
     } = await this.aggregator.syncAllDetailed({ status, limitPerRunner: limit, executorId, force });
+    const res =
+      this.scopeGeneration === startGen
+        ? this.applyRecentRenamesToThreadsResponse(rawRes, startRenameEpoch, executorId)
+        : rawRes;
     if (startScope && this.scopeGeneration === startGen && this.activeScope === startScope && !executorId) {
       this.cachedRunners = res.runners.map((r) => ({ ...r }));
       if (hasAuthoritativeUpdate) {
@@ -1153,8 +1206,100 @@ export class BrowserNaraRuntime {
   }
 
   async listRunners(): Promise<{ runners: RunnerDevice[] }> {
-    const runners = await this.controller.listDevices();
+    const startGen = this.scopeGeneration;
+    const startRenameEpoch = this.renameEpoch;
+    const rawRunners = await this.controller.listDevices();
+    if (this.scopeGeneration !== startGen) {
+      return { runners: rawRunners };
+    }
+    const overrides = this.collectRenameOverrides(startRenameEpoch);
+    if (overrides.size === 0) {
+      return { runners: rawRunners };
+    }
+    const runners = rawRunners.map((r) => {
+      const nextName = overrides.get(r.deviceId);
+      return nextName ? { ...r, name: nextName } : r;
+    });
     return { runners };
+  }
+
+  async renameRunner(deviceId: string, name: string): Promise<{ deviceId: string; name: string }> {
+    if (this.getTabLeadership() !== 'leader') {
+      throw Object.assign(new Error('Switch to the active tab to rename devices'), { code: 'STANDBY_TAB' });
+    }
+    const id = deviceId.trim();
+    if (id && this.inFlightRenames.has(id)) {
+      throw Object.assign(new Error('Rename already in progress for this device'), {
+        code: 'RENAME_IN_PROGRESS',
+      });
+    }
+    const startGen = this.scopeGeneration;
+    const startScope = this.activeScope ?? this.getCurrentScope();
+    const assertScopeCurrent = () => {
+      if (this.scopeGeneration !== startGen || (startScope && this.activeScope !== startScope)) {
+        throw Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' });
+      }
+    };
+    const applyLocalRename = (targetId: string, nextName: string) => {
+      if (this.scopeGeneration !== startGen || (startScope && this.activeScope !== startScope)) return;
+      this.recentRenames.set(targetId, { name: nextName, epoch: ++this.renameEpoch });
+      this.cachedRunners = this.cachedRunners.map((r) =>
+        r.deviceId === targetId ? { ...r, name: nextName } : r,
+      );
+      this.aggregator.renameRunner(targetId, nextName);
+      if (startScope && this.activeScope === startScope) {
+        for (const status of ['active', 'archived'] as const) {
+          const snap = this.buildCachedThreadsSnapshot(status);
+          if (!snap) continue;
+          const fpKey = `${startScope}::${status}`;
+          const nextFp = computeThreadsSnapshotFingerprint(snap);
+          if (this.lastPersistedSnapshotFp.get(fpKey) !== nextFp) {
+            void this.localCache.putThreadsSnapshot(startScope, status, snap).then((ok) => {
+              if (ok && this.scopeGeneration === startGen && this.activeScope === startScope) {
+                this.lastPersistedSnapshotFp.set(fpKey, nextFp);
+              }
+            });
+          }
+        }
+        const exported = this.aggregator.exportRunnerMeta(targetId);
+        if (exported.buddies !== undefined) {
+          const metaFpKey = `${startScope}::${targetId}::agg`;
+          const metaFp = JSON.stringify({
+            projectAliases: exported.projectAliases ?? null,
+            recentWorkdirs: exported.recentWorkdirs ?? null,
+            buddies: exported.buddies ?? null,
+          });
+          if (this.lastPersistedRunnerMetaFp.get(metaFpKey) !== metaFp) {
+            void this.localCache.putRunnerMeta(startScope, targetId, exported).then((ok) => {
+              if (ok && this.scopeGeneration === startGen && this.activeScope === startScope) {
+                this.lastPersistedRunnerMetaFp.set(metaFpKey, metaFp);
+              }
+            });
+          }
+        }
+      }
+    };
+
+    if (id) this.inFlightRenames.add(id);
+    try {
+      const renamed = await this.controller.renameDevice(deviceId, name, assertScopeCurrent);
+      assertScopeCurrent();
+      applyLocalRename(renamed.deviceId, renamed.name);
+      return renamed;
+    } catch (error) {
+      if (
+        error &&
+        typeof error === 'object' &&
+        (error as { code?: unknown }).code === 'RENAME_PARTIAL' &&
+        typeof (error as { appliedName?: unknown }).appliedName === 'string' &&
+        id
+      ) {
+        applyLocalRename(id, (error as { appliedName: string }).appliedName);
+      }
+      throw error;
+    } finally {
+      if (id) this.inFlightRenames.delete(id);
+    }
   }
 
   async getRunnerMeta(deviceId: string): Promise<RunnerMetaResponse> {

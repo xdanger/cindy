@@ -967,6 +967,8 @@ export class DemoNaraRuntime {
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .slice(0, limit);
 
+    const studioName =
+      this.runners.find((r) => r.deviceId === 'runner-studio')?.name ?? 'MacBook Pro · Studio';
     const buddies: BuddyProfile[] =
       this.scenario === 'empty' || this.scenario === 'login'
         ? []
@@ -975,7 +977,7 @@ export class DemoNaraRuntime {
               id: 'runner-studio::bot-cindy',
               botId: 'bot-cindy',
               executorId: 'runner-studio',
-              executorName: 'MacBook Pro · Studio',
+              executorName: studioName,
               executorOnline: this.scenario !== 'offline',
               name: 'Cindy',
               description: 'Personal AI Buddy',
@@ -994,7 +996,7 @@ export class DemoNaraRuntime {
               id: 'runner-studio::bot-clara',
               botId: 'bot-clara',
               executorId: 'runner-studio',
-              executorName: 'MacBook Pro · Studio',
+              executorName: studioName,
               executorOnline: this.scenario !== 'offline',
               name: 'Clara',
               description: 'Finance & Ops Buddy',
@@ -1366,6 +1368,20 @@ export class DemoNaraRuntime {
 
   async listRunners(): Promise<{ runners: RunnerDevice[] }> {
     return { runners: this.runners.map((r) => ({ ...r })) };
+  }
+
+  async renameRunner(deviceId: string, name: string): Promise<{ deviceId: string; name: string }> {
+    const trimmed = name.trim();
+    if (!trimmed) throw new Error('Device name is required');
+    const runner = this.runners.find((r) => r.deviceId === deviceId);
+    if (!runner) throw new Error('Device not found');
+    runner.name = trimmed;
+    for (const rec of this.records.values()) {
+      if (rec.thread.executorId === deviceId) {
+        rec.thread.executorName = trimmed;
+      }
+    }
+    return { deviceId, name: trimmed };
   }
 
   async getRunnerMeta(deviceId: string): Promise<RunnerMetaResponse> {
