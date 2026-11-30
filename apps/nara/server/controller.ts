@@ -19,6 +19,7 @@ import {
   PROTOCOL_VERSION,
   RoutedDeviceLinkClient,
   expandMakerEventBatchPayload,
+  preservedLegacyCustomName,
   resolveRemoteInvokeTimeoutMs,
   type DeviceLinkClientOptions,
   type DeviceLinkConnectionIssue,
@@ -454,6 +455,7 @@ export class NaraController {
     const byId = new Map<string, RunnerDevice>();
     const selfId = this.config.deviceId;
 
+    const legacyNameMetaById = new Map<string, { name: string; selfName?: string | null }>();
     try {
       const listed = await this.officialFetch<{
         devices?: Array<{
@@ -471,9 +473,14 @@ export class NaraController {
       }>(this.config.endpoints.deviceLinkApiBaseUrl, '/api/device-link/devices');
       for (const d of listed?.devices ?? []) {
         if (!d?.deviceId) continue;
+        const name = d.name || d.deviceName || d.selfName || d.deviceId.slice(0, 8);
+        legacyNameMetaById.set(d.deviceId, {
+          name,
+          ...(Object.prototype.hasOwnProperty.call(d, 'selfName') ? { selfName: d.selfName ?? null } : {}),
+        });
         byId.set(d.deviceId, {
           deviceId: d.deviceId,
-          name: d.name || d.selfName || d.deviceName || d.deviceId.slice(0, 8),
+          name,
           online: Boolean(d.online),
           remoteControlEnabled: Boolean(d.remoteControlEnabled),
           busy: Boolean(d.busy),
@@ -499,9 +506,13 @@ export class NaraController {
           const id = entry.certificate.deviceId;
           const existing = byId.get(id);
           const route = this.agentNet.route(id);
+          const preserved = preservedLegacyCustomName(legacyNameMetaById.get(id), {
+            name: entry.name ?? '',
+            selfName: entry.selfName ?? null,
+          });
           byId.set(id, {
             deviceId: id,
-            name: entry.name || existing?.name || id.slice(0, 8),
+            name: preserved || entry.name || existing?.name || id.slice(0, 8),
             online: Boolean(entry.online) || Boolean(existing?.online),
             remoteControlEnabled: Boolean(entry.remoteControlEnabled) || Boolean(existing?.remoteControlEnabled),
             busy: existing?.busy ?? false,
@@ -526,7 +537,7 @@ export class NaraController {
       const anPeer = this.agentNet?.agentNetPeer(id);
       byId.set(id, {
         deviceId: id,
-        name: snap.selfName || snap.deviceName || existing?.name || id.slice(0, 8),
+        name: existing?.name || snap.deviceName || snap.selfName || id.slice(0, 8),
         online: snap.online,
         remoteControlEnabled: snap.remoteControlEnabled,
         busy: snap.busy,

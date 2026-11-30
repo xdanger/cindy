@@ -39,6 +39,7 @@ export interface AggregatorRunnerMetaSnapshot {
 export interface AggregatorCacheHydration {
   threads?: readonly UnifiedThread[];
   buddies?: readonly BuddyProfile[];
+  runnerNames?: ReadonlyMap<string, string>;
   runnerMeta?: readonly AggregatorRunnerMetaSnapshot[];
 }
 
@@ -280,6 +281,7 @@ export class BrowserThreadAggregator {
           this.buddyCache.set(bKey, {
             ...buddy,
             id: bKey,
+            executorName: input.runnerNames?.get(buddy.executorId) ?? buddy.executorName,
             executorOnline: false,
             running: false,
             needsYou: false,
@@ -302,6 +304,7 @@ export class BrowserThreadAggregator {
       this.buddyCache.set(bKey, {
         ...buddy,
         id: bKey,
+        executorName: input.runnerNames?.get(buddy.executorId) ?? buddy.executorName,
         executorOnline: false,
         running: false,
         needsYou: false,
@@ -1153,5 +1156,18 @@ export class BrowserThreadAggregator {
       authoritativeRunnerIds,
       hasAuthoritativeUpdate,
     };
+  }
+
+  renameRunner(deviceId: string, name: string): void {
+    for (const thread of this.cache.values()) {
+      if (thread.executorId === deviceId) {
+        thread.executorName = name;
+      }
+    }
+    for (const buddy of this.buddyCache.values()) {
+      if (buddy.executorId === deviceId) {
+        buddy.executorName = name;
+      }
+    }
   }
 }

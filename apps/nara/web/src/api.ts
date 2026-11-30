@@ -126,6 +126,9 @@ export const api = {
 
   listRunners: (): Promise<{ runners: RunnerDevice[] }> => runtime.listRunners(),
 
+  renameRunner: (deviceId: string, name: string): Promise<{ deviceId: string; name: string }> =>
+    runtime.renameRunner(deviceId, name),
+
   getRunnerMeta: (deviceId: string): Promise<RunnerMetaResponse> => runtime.getRunnerMeta(deviceId),
 
   peekCachedRunnerMeta: (deviceId: string): RunnerMetaResponse | null =>
