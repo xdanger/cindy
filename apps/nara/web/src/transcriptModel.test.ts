@@ -165,4 +165,79 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
       expect(items[1].text).toContain('"result": 43');
     }
   });
+
+  // Basis: User messages persisted with images/files JSON envelopes or content-block arrays must render
+  // structured attachments instead of dropping them or dumping raw JSON when text is empty.
+  // Coverage gap: prior tests only exercised plain-text user strings and generic JSON arrays.
+  // Minimal failing input: user message with `{ text: '', images: [{ url, originalName }], files: [{ name, path }] }`.
+  // Tier: unit
+  it('extracts images and files from persisted user envelopes and attachment-only messages without dumping JSON', () => {
+    const items = buildTranscriptItems([
+      {
+        id: 'u-img-only',
+        role: 'user',
+        content: JSON.stringify({
+          text: '',
+          images: [
+            {
+              url: 'cindy-media://sha256/abc.png',
+              originalName: 'mockup.png',
+              mimeType: 'image/png',
+              size: 12000,
+              sha256: 'a'.repeat(64),
+            },
+          ],
+          files: [],
+        }),
+      },
+      {
+        id: 'u-mixed',
+        role: 'user',
+        content: JSON.stringify({
+          text: 'Check both files',
+          images: [{ url: 'xdt-image://img-1', name: 'legacy.jpg' }],
+          files: [{ name: 'report.pdf', path: '/tmp/report.pdf', size: 42000 }],
+        }),
+      },
+      {
+        id: 'u-blocks',
+        role: 'user',
+        content: [
+          { type: 'image', path: 'cindy-media://sha256/def.webp', originalName: 'shot.webp', mimeType: 'image/webp' },
+          { type: 'file', path: '/work/README.md', originalName: 'README.md' },
+          { type: 'text', text: 'From blocks' },
+        ],
+      },
+    ]);
+
+    expect(items).toHaveLength(3);
+    expect(items[0]).toEqual({
+      kind: 'user',
+      key: 'u-img-only',
+      text: '',
+      images: [
+        {
+          url: 'cindy-media://sha256/abc.png',
+          name: 'mockup.png',
+          mimeType: 'image/png',
+          size: 12000,
+          sha256: 'a'.repeat(64),
+        },
+      ],
+    });
+    expect(items[1]).toEqual({
+      kind: 'user',
+      key: 'u-mixed',
+      text: 'Check both files',
+      images: [{ url: 'xdt-image://img-1', name: 'legacy.jpg' }],
+      files: [{ name: 'report.pdf', path: '/tmp/report.pdf', size: 42000 }],
+    });
+    expect(items[2]).toEqual({
+      kind: 'user',
+      key: 'u-blocks',
+      text: 'From blocks',
+      images: [{ url: 'cindy-media://sha256/def.webp', name: 'shot.webp', mimeType: 'image/webp' }],
+      files: [{ name: 'README.md', path: '/work/README.md' }],
+    });
+  });
 });

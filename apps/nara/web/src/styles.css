@@ -2163,6 +2163,7 @@ button:disabled {
 }
 
 .nara-composer-box {
+  position: relative;
   border: 1px solid var(--nara-border-strong);
   border-radius: 16px;
   background: var(--nara-surface);
@@ -2175,6 +2176,445 @@ button:disabled {
 
 .nara-composer-box:focus-within {
   border-color: color-mix(in srgb, var(--nara-fg) 38%, transparent);
+}
+
+.nara-composer-box.is-drag-over,
+.nara-command-card.is-drag-over {
+  border-color: var(--nara-blue);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--nara-blue) 18%, transparent);
+}
+
+.nara-composer-drop-overlay {
+  position: absolute;
+  inset: 4px;
+  z-index: 6;
+  border-radius: 12px;
+  border: 1.5px dashed color-mix(in srgb, var(--nara-blue) 62%, transparent);
+  background: color-mix(in srgb, var(--nara-surface) 90%, var(--nara-blue) 10%);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--nara-fg);
+  pointer-events: none;
+}
+
+.nara-composer-drop-overlay.is-card {
+  inset: 6px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--nara-elevated) 92%, var(--nara-blue) 8%);
+}
+
+.nara-attach-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  color: var(--nara-fg-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.nara-attach-btn:hover:not(:disabled) {
+  background: var(--nara-hover);
+  color: var(--nara-fg);
+}
+
+.nara-attach-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.nara-attach-tray {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.nara-attach-thumb {
+  position: relative;
+  width: 54px;
+  height: 54px;
+  border-radius: 10px;
+  flex-shrink: 0;
+}
+
+.nara-attach-thumb-trigger {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--nara-border);
+  background: var(--nara-subtle);
+  display: block;
+  padding: 0;
+  cursor: pointer;
+  transition: border-color 0.12s ease, transform 0.12s ease;
+}
+
+.nara-attach-thumb-trigger:hover {
+  border-color: var(--nara-border-strong);
+}
+
+.nara-attach-thumb.is-error .nara-attach-thumb-trigger {
+  border-color: color-mix(in srgb, var(--nara-red) 72%, transparent);
+}
+
+.nara-attach-thumb-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.nara-attach-thumb.is-uploading .nara-attach-thumb-img {
+  opacity: 0.55;
+}
+
+.nara-attach-thumb.is-error .nara-attach-thumb-img {
+  opacity: 0.45;
+}
+
+.nara-attach-thumb-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(15, 13, 24, 0.36);
+  color: #ffffff;
+}
+
+.nara-attach-thumb-overlay.is-error {
+  background: color-mix(in srgb, var(--nara-red) 44%, rgba(15, 13, 24, 0.42));
+}
+
+.nara-attach-remove {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--nara-elevated);
+  border: 1px solid var(--nara-border-strong);
+  color: var(--nara-fg-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 2px 6px rgba(15, 13, 24, 0.18);
+  opacity: 0;
+  transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+
+.nara-attach-thumb:hover .nara-attach-remove,
+.nara-attach-thumb:focus-within .nara-attach-remove,
+.nara-attach-thumb.is-error .nara-attach-remove {
+  opacity: 1;
+}
+
+.nara-attach-remove:hover:not(:disabled) {
+  background: var(--nara-cta-bg);
+  border-color: var(--nara-cta-bg);
+  color: var(--nara-cta-fg);
+}
+
+.nara-attach-chip {
+  position: relative;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 38px;
+  max-width: 224px;
+  padding: 0 6px 0 9px;
+  border-radius: 10px;
+  border: 1px solid var(--nara-border);
+  background: var(--nara-subtle);
+  color: var(--nara-fg);
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.nara-attach-chip.is-error {
+  border-color: color-mix(in srgb, var(--nara-red) 60%, transparent);
+  background: color-mix(in srgb, var(--nara-red) 7%, var(--nara-subtle));
+}
+
+.nara-attach-chip-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--nara-fg-secondary);
+  flex-shrink: 0;
+}
+
+.nara-attach-chip.is-error .nara-attach-chip-icon {
+  color: var(--nara-red);
+}
+
+.nara-attach-chip-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.2;
+}
+
+.nara-attach-chip-name {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--nara-fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nara-attach-chip-sub {
+  font-size: 10.5px;
+  color: var(--nara-fg-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nara-attach-chip.is-error .nara-attach-chip-sub {
+  color: var(--nara-red);
+}
+
+.nara-attach-chip-action {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  color: var(--nara-fg-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.nara-attach-chip-action:hover:not(:disabled) {
+  background: var(--nara-hover);
+  color: var(--nara-fg);
+}
+
+.nara-attach-progress-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: color-mix(in srgb, var(--nara-fg) 10%, transparent);
+  pointer-events: none;
+}
+
+.nara-attach-progress-fill {
+  display: block;
+  height: 100%;
+  background: var(--nara-blue);
+  transition: width 0.16s ease;
+}
+
+/* ─── Transcript User Message Attachments & Lightbox ─────────────────────── */
+.nara-msg-user-bubble.has-attachments {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nara-msg-user-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.nara-msg-attachments {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nara-msg-images-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.nara-msg-image-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--nara-border);
+  background: var(--nara-subtle);
+  cursor: zoom-in;
+  max-width: 220px;
+  max-height: 180px;
+  transition: border-color 0.12s ease, opacity 0.12s ease;
+}
+
+.nara-msg-image-btn:hover {
+  border-color: var(--nara-border-strong);
+}
+
+.nara-msg-image-btn.is-loading {
+  width: 88px;
+  height: 72px;
+  cursor: default;
+}
+
+.nara-msg-image-img {
+  display: block;
+  max-width: 220px;
+  max-height: 180px;
+  width: auto;
+  height: auto;
+  object-fit: cover;
+}
+
+.nara-msg-image-skeleton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--nara-fg-muted);
+}
+
+.nara-msg-files-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.nara-msg-attach-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 240px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--nara-border);
+  background: color-mix(in srgb, var(--nara-surface) 72%, transparent);
+  font-size: 12px;
+  color: var(--nara-fg);
+}
+
+.nara-msg-image-slot {
+  display: inline-flex;
+  max-width: 100%;
+}
+
+.nara-msg-attach-chip.is-fallback {
+  color: var(--nara-fg-secondary);
+}
+
+.nara-msg-attach-chip.is-retryable {
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.nara-msg-attach-chip.is-retryable:hover {
+  background: var(--nara-hover);
+  border-color: var(--nara-border-strong);
+  color: var(--nara-fg);
+}
+
+.nara-msg-attach-chip-retry {
+  color: var(--nara-fg-muted);
+  flex-shrink: 0;
+}
+
+.nara-msg-attach-chip-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--nara-fg-secondary);
+  flex-shrink: 0;
+}
+
+.nara-msg-attach-chip-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nara-msg-attach-chip-size {
+  font-size: 11px;
+  color: var(--nara-fg-muted);
+  flex-shrink: 0;
+}
+
+.nara-lightbox-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: rgba(10, 9, 16, 0.84);
+  backdrop-filter: blur(8px);
+  display: flex;
+  flex-direction: column;
+}
+
+.nara-lightbox-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  color: rgba(255, 255, 255, 0.92);
+}
+
+.nara-lightbox-title {
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nara-lightbox-close {
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background 0.12s ease;
+}
+
+.nara-lightbox-close:hover {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+.nara-lightbox-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px 24px 28px;
+}
+
+.nara-lightbox-img {
+  max-width: min(92vw, 1280px);
+  max-height: 82vh;
+  border-radius: 10px;
+  object-fit: contain;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+}
+
+.nara-lightbox-status {
+  color: rgba(255, 255, 255, 0.8);
+  font-size: 13.5px;
 }
 
 .nara-composer-textarea {
@@ -2286,6 +2726,7 @@ button:disabled {
 }
 
 .nara-command-card {
+  position: relative;
   width: 100%;
   max-width: 680px;
   background: var(--nara-elevated);
@@ -2369,6 +2810,13 @@ button:disabled {
 .nara-command-footer .nara-send-circle {
   width: 32px;
   height: 32px;
+}
+
+.nara-command-footer-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .nara-command-pills {
@@ -5028,9 +5476,15 @@ button:disabled {
     display: none;
   }
   .nara-send-circle,
-  .nara-stop-circle {
+  .nara-stop-circle,
+  .nara-attach-btn {
     width: 34px;
     height: 34px;
+  }
+  .nara-attach-remove {
+    opacity: 1;
+    width: 20px;
+    height: 20px;
   }
 }
 
@@ -5038,7 +5492,12 @@ button:disabled {
   .nara-mobile-scrim,
   .nara-mobile-drawer,
   .nara-mobile-squircle,
-  .nara-scroll-bottom-btn {
+  .nara-scroll-bottom-btn,
+  .nara-attach-progress-fill,
+  .nara-attach-thumb-trigger,
+  .nara-attach-remove,
+  .nara-attach-btn,
+  .nara-msg-image-btn {
     transition: none;
   }
 }

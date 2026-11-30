@@ -2864,8 +2864,8 @@ export function App() {
                     }
                   : undefined
               }
-              onSend={async (text, mode) => {
-                await api.sendMessage(activeThread.id, text, mode);
+              onSend={async (text, mode, attachments, opts) => {
+                await api.sendMessage(activeThread.id, text, mode, attachments, opts);
                 liveStreamRevisionRef.current += 1;
                 setInTurn(true);
                 setTimeout(() => void loadMessagesForThread(activeThread.id, 'post-send', { silent: true }), 600);

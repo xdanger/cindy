@@ -69,8 +69,29 @@ export function formatActivityVerb(
   return step.verb;
 }
 
+export interface TranscriptUserImage {
+  url: string;
+  name: string;
+  mimeType?: string;
+  size?: number;
+  sha256?: string;
+}
+
+export interface TranscriptUserFile {
+  name: string;
+  path: string;
+  size?: number;
+  sha256?: string;
+}
+
 export type TranscriptItem =
-  | { kind: 'user'; key: string; text: string }
+  | {
+      kind: 'user';
+      key: string;
+      text: string;
+      images?: TranscriptUserImage[];
+      files?: TranscriptUserFile[];
+    }
   | { kind: 'assistant'; key: string; text: string }
   | { kind: 'error'; key: string; text: string }
   | { kind: 'activity'; key: string; steps: ActivityStep[]; running: boolean };
@@ -525,12 +546,62 @@ export function buildActivitySummary(
 }
 
 type FlatEvent =
-  | { kind: 'user'; key: string; text: string }
+  | {
+      kind: 'user';
+      key: string;
+      text: string;
+      images?: TranscriptUserImage[];
+      files?: TranscriptUserFile[];
+    }
   | { kind: 'assistant'; key: string; text: string }
   | { kind: 'error'; key: string; text: string }
   | { kind: 'thinking'; key: string; text: string; running?: boolean }
   | { kind: 'tool_use'; key: string; step: ActivityStep }
   | { kind: 'tool_result'; key: string; toolUseId?: string; outputText: string; isError: boolean };
+
+function parseTranscriptUserImages(raw: unknown): TranscriptUserImage[] {
+  if (!Array.isArray(raw)) return [];
+  const out: TranscriptUserImage[] = [];
+  for (const item of raw) {
+    const obj = asRecord(item);
+    if (!obj) continue;
+    const url = readString(obj.url) ?? readString(obj.path);
+    if (!url) continue;
+    const name = readString(obj.originalName) ?? readString(obj.name) ?? basenameOf(url);
+    const mimeType = readString(obj.mimeType) ?? undefined;
+    const size = typeof obj.size === 'number' && Number.isFinite(obj.size) && obj.size > 0 ? obj.size : undefined;
+    const sha256 = readString(obj.sha256) ?? undefined;
+    out.push({
+      url,
+      name,
+      ...(mimeType ? { mimeType } : {}),
+      ...(size !== undefined ? { size } : {}),
+      ...(sha256 ? { sha256 } : {}),
+    });
+  }
+  return out;
+}
+
+function parseTranscriptUserFiles(raw: unknown): TranscriptUserFile[] {
+  if (!Array.isArray(raw)) return [];
+  const out: TranscriptUserFile[] = [];
+  for (const item of raw) {
+    const obj = asRecord(item);
+    if (!obj) continue;
+    const path = readString(obj.path) ?? readString(obj.url) ?? '';
+    const name = readString(obj.name) ?? readString(obj.originalName) ?? (path ? basenameOf(path) : null);
+    if (!name) continue;
+    const size = typeof obj.size === 'number' && Number.isFinite(obj.size) && obj.size > 0 ? obj.size : undefined;
+    const sha256 = readString(obj.sha256) ?? undefined;
+    out.push({
+      name,
+      path,
+      ...(size !== undefined ? { size } : {}),
+      ...(sha256 ? { sha256 } : {}),
+    });
+  }
+  return out;
+}
 
 function flattenMessage(msg: RawMessage, idx: number): FlatEvent[] {
   const key = msg.id || msg.clientId || `msg-${idx}`;
@@ -545,12 +616,33 @@ function flattenMessage(msg: RawMessage, idx: number): FlatEvent[] {
     if (Array.isArray(parsed)) {
       const recognized: string[] = [];
       const unrecognized: string[] = [];
+      const images: TranscriptUserImage[] = [];
+      const files: TranscriptUserFile[] = [];
       for (const item of parsed) {
         if (typeof item === 'string') {
           if (item.trim()) recognized.push(item);
           continue;
         }
         const obj = asRecord(item);
+        if (obj?.type === 'image') {
+          const url = readString(obj.url) ?? readString(obj.path);
+          if (url) {
+            images.push({
+              url,
+              name: readString(obj.originalName) ?? readString(obj.name) ?? basenameOf(url),
+              ...(readString(obj.mimeType) ? { mimeType: readString(obj.mimeType)! } : {}),
+            });
+            continue;
+          }
+        }
+        if (obj?.type === 'file') {
+          const path = readString(obj.path) ?? readString(obj.url) ?? '';
+          const name = readString(obj.originalName) ?? readString(obj.name) ?? (path ? basenameOf(path) : null);
+          if (name) {
+            files.push({ name, path });
+            continue;
+          }
+        }
         const text = readString(obj?.text) ?? readString(obj?.content);
         if (text) {
           recognized.push(text);
@@ -559,15 +651,43 @@ function flattenMessage(msg: RawMessage, idx: number): FlatEvent[] {
           if (fallback) unrecognized.push(fallback);
         }
       }
-      if (recognized.length === 0 && parsed.length > 0) {
+      if (recognized.length === 0 && images.length === 0 && files.length === 0 && parsed.length > 0) {
         const fallback = formatJsonOrText(parsed);
         return fallback ? [{ kind: 'user', key, text: fallback }] : [];
       }
       const parts = [...recognized, ...unrecognized];
-      return parts.length > 0 ? [{ kind: 'user', key, text: parts.join('\n\n') }] : [];
+      const text = parts.join('\n\n');
+      if (!text && images.length === 0 && files.length === 0) return [];
+      return [
+        {
+          kind: 'user',
+          key,
+          text,
+          ...(images.length > 0 ? { images } : {}),
+          ...(files.length > 0 ? { files } : {}),
+        },
+      ];
     }
     const obj = asRecord(parsed);
-    const text = readString(obj?.text) ?? readString(obj?.content) ?? formatJsonOrText(parsed);
+    if (obj) {
+      const images = parseTranscriptUserImages(obj.images);
+      const files = parseTranscriptUserFiles(obj.files);
+      const rawText = typeof obj.text === 'string' ? obj.text : typeof obj.content === 'string' ? obj.content : null;
+      if (images.length > 0 || files.length > 0) {
+        return [
+          {
+            kind: 'user',
+            key,
+            text: rawText?.trim() ? rawText : '',
+            ...(images.length > 0 ? { images } : {}),
+            ...(files.length > 0 ? { files } : {}),
+          },
+        ];
+      }
+      const text = readString(obj.text) ?? readString(obj.content) ?? formatJsonOrText(parsed);
+      return text ? [{ kind: 'user', key, text }] : [];
+    }
+    const text = formatJsonOrText(parsed);
     return text ? [{ kind: 'user', key, text }] : [];
   }
 
@@ -771,7 +891,13 @@ export function buildTranscriptItems(
     if (ev.kind === 'user') {
       flushGroup();
       lastToolStep = null;
-      items.push({ kind: 'user', key: ev.key, text: ev.text });
+      items.push({
+        kind: 'user',
+        key: ev.key,
+        text: ev.text,
+        ...(ev.images ? { images: ev.images } : {}),
+        ...(ev.files ? { files: ev.files } : {}),
+      });
       continue;
     }
     if (ev.kind === 'assistant') {
