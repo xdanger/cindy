@@ -1685,6 +1685,26 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [auth?.authenticated, shortcutBindings, isMac, activeBuddy, buddies, selectBuddy, navigate, threadById, handleCloseTab]);
 
+  const authScopeKey = auth?.authenticated
+    ? `${auth.region}:${auth.user?.id ?? ''}:${auth.user?.orgId ?? ''}`
+    : '';
+  const authScopeKeyRef = useRef(authScopeKey);
+  authScopeKeyRef.current = authScopeKey;
+
+  const handleRefreshRunners = useCallback(() => {
+    const startScope = authScopeKeyRef.current;
+    if (!startScope) return;
+    void api
+      .listRunners()
+      .then((res) => {
+        if (authScopeKeyRef.current !== startScope) return;
+        if (Array.isArray(res.runners)) {
+          setRunners(res.runners);
+        }
+      })
+      .catch(() => undefined);
+  }, []);
+
   const handleThreadCreated = async (res: { threadId: string; executorId: string; sessionId: string }) => {
     setStatusMode('active');
     const refreshed = await api.listThreads('active', 80).catch(() => null);
@@ -2195,9 +2215,11 @@ export function App() {
       {/* Floating Amp-style New Thread Modal */}
       <NewThreadModal
         open={newThreadOpen}
+        accountScope={authScopeKey}
         runners={runners}
         preferredExecutorId={newThreadExecutorId}
         sendShortcut={displayShortcuts.sendMessage}
+        onRefreshRunners={handleRefreshRunners}
         onClose={() => {
           setNewThreadOpen(false);
           setNewThreadExecutorId(null);

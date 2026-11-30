@@ -210,11 +210,132 @@ export interface ThreadMessagesResponse {
   inTurn: boolean;
 }
 
+export interface NaraPluginEngineModel {
+  id: string;
+  displayName: string;
+  description?: string;
+  efforts: string[];
+  defaultEffort?: string;
+}
+
+export interface NaraPluginEngine {
+  key: string;
+  ghostId?: string;
+  providerId: string;
+  name: string;
+  description?: string;
+  iconDataUrl?: string;
+  availability: { state: 'available' | 'unavailable' | 'unknown'; message?: string };
+  remoteUse?: { supported: boolean; enabled: boolean; shareSupported?: boolean };
+  agentDeviceId?: string;
+  agentDeviceName?: string;
+  hidden?: true;
+  defaultModelAllowed?: false;
+  models: NaraPluginEngineModel[];
+  permissionModes: Array<{ id: string; displayName: string }>;
+  defaultPermissionMode: string;
+}
+
+export interface NaraProviderShareFavoriteSource {
+  shareId: string;
+  memberId: string;
+  providerId: string;
+  owner: { region: 'cn' | 'global' };
+}
+
+export interface NaraRemoteRunnerCatalog {
+  deviceId: string;
+  deviceName: string;
+  /** True when this catalog represents an accepted provider share (`share:<shareId>`). */
+  isShare?: boolean;
+  /** True when an active share's host computer is temporarily offline (visible, non-selectable). */
+  offline?: boolean;
+  /** Display label of the shared provider (used for offline share placeholders). */
+  providerLabel?: string;
+  /** Conservative epoch ms when this remote catalog was last confirmed live (used for bounded trust reuse). */
+  fetchedAt?: number;
+  /** Per-domain confirmation timestamp for `providers` so plugin reads never renew stale providers. */
+  providersFetchedAt?: number;
+  /** Per-domain confirmation timestamp for `pluginEngines` so provider reads never renew stale plugins. */
+  pluginsFetchedAt?: number;
+  /** Favorite identity wire metadata for accepted provider shares. */
+  favoriteSource?: NaraProviderShareFavoriteSource;
+  providers: unknown[];
+  providerOrder?: string[];
+  modelVisibilityOverrides?: Record<string, boolean>;
+  pluginEngines: NaraPluginEngine[];
+}
+
+export interface RunnerRemoteCatalogsResult {
+  remoteCatalogs: NaraRemoteRunnerCatalog[];
+}
+
+export interface NaraModelFavorite {
+  uid: string;
+  providerId: string;
+  modelId: string;
+  agent: 'cc' | 'codex' | 'pi';
+  effort?: string;
+  fast?: true | 'ultrafast';
+}
+
+export type ModelSpeed = false | true | 'ultrafast';
+
+export interface CreateThreadPayload {
+  executorId: string;
+  workingDir?: string;
+  agentKind?: string;
+  model?: string;
+  providerId?: string | null;
+  agentDeviceId?: string | null;
+  effort?: string;
+  fastMode?: ModelSpeed;
+  permissionMode?: string;
+  prompt?: string;
+}
+
+export interface NaraCapabilityModel {
+  id: string;
+  label: string;
+  description?: string;
+  efforts: string[];
+  defaultEffort?: string | null;
+  supportsFastMode?: boolean;
+  supportsUltrafastMode?: boolean;
+}
+
+export interface NaraAgentCapabilitySnapshot {
+  hasFastMode?: boolean;
+  availableModels?: NaraCapabilityModel[];
+}
+
+export interface NaraNewMakerDraftSnapshot {
+  [key: string]: unknown;
+}
+
+export interface NaraProjectOrderSnapshot {
+  projectOrder?: string;
+  manualProjectOrder?: string[];
+}
+
 export interface RunnerMetaResponse {
+  deviceId?: string;
   workdirs: unknown[];
   agents: unknown[];
   agentsLoadError?: string | null;
   providers: unknown[];
+  providersLoadError?: string | null;
+  providerOrder?: string[];
+  modelVisibilityOverrides?: Record<string, boolean>;
+  favorites?: NaraModelFavorite[];
+  favoritesLoaded?: boolean;
+  favoritesSourceDeviceId?: string;
+  pluginEngines?: NaraPluginEngine[];
+  remoteCatalogs?: NaraRemoteRunnerCatalog[];
+  newMakerDraft?: NaraNewMakerDraftSnapshot;
+  projectOrder?: NaraProjectOrderSnapshot;
+  agentFastModeCaps?: Partial<Record<'claude-code' | 'codex' | 'pi', boolean>>;
+  agentCapabilities?: Partial<Record<'claude-code' | 'codex' | 'pi', NaraAgentCapabilitySnapshot>>;
 }
 
 export interface RemotePushEvent {

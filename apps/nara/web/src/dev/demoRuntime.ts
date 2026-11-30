@@ -13,12 +13,14 @@ import type {
   AuthState,
   BuddyProfile,
   ControllerStatus,
+  CreateThreadPayload,
   LogEntry,
   PendingInteractionEntry,
   PendingSsoLogin,
   RawMessage,
   RunnerDevice,
   RunnerMetaResponse,
+  RunnerRemoteCatalogsResult,
   SsoDiscovery,
   ThreadMessagesResponse,
   ThreadsResponse,
@@ -1038,13 +1040,9 @@ export class DemoNaraRuntime {
     return this.buildThreadsSnapshotSync(status, limit, executorId);
   }
 
-  async createThread(payload: {
-    executorId: string;
-    workingDir?: string;
-    agentKind?: string;
-    model?: string;
-    prompt?: string;
-  }): Promise<{ threadId: string | null; executorId: string; sessionId: string }> {
+  async createThread(
+    payload: CreateThreadPayload,
+  ): Promise<{ threadId: string | null; executorId: string; sessionId: string }> {
     const runner = this.runners.find((r) => r.deviceId === payload.executorId) ?? this.runners[0];
     const sessionId = `sess-demo-${this.nextSeq++}`;
     const threadId = `${runner.deviceId}::${sessionId}`;
@@ -1384,7 +1382,11 @@ export class DemoNaraRuntime {
     return { deviceId, name: trimmed };
   }
 
-  async getRunnerMeta(deviceId: string): Promise<RunnerMetaResponse> {
+  async getRunnerMeta(
+    deviceId: string,
+    _opts?: { onlyStale?: boolean },
+  ): Promise<RunnerMetaResponse> {
+    const hasAntigravity = deviceId !== 'runner-linux';
     return {
       workdirs:
         deviceId === 'runner-linux'
@@ -1395,7 +1397,163 @@ export class DemoNaraRuntime {
         { id: 'codex', name: 'Codex' },
         { id: 'pi', name: 'Pi' },
       ],
-      providers: [],
+      providers: [
+        {
+          id: 'anthropic',
+          name: 'Claude',
+          connected: true,
+          agents: ['claude-code', 'codex', 'pi'],
+          routing: {
+            'claude-code': { wireProtocol: 'anthropic-messages' },
+            codex: { wireProtocol: 'anthropic-messages' },
+            pi: {},
+          },
+          models: {
+            'claude-code': [
+              {
+                id: 'claude-opus-5-5',
+                name: 'Opus 5.5',
+                description: 'Feature work, best at front-end',
+                group: 'anthropic',
+                efforts: ['low', 'medium', 'high', 'max'],
+                defaultEffort: 'medium',
+                supportsFastMode: true,
+                contextWindow: 200_000,
+              },
+              {
+                id: 'claude-sonnet-4-5',
+                name: 'Sonnet 4.5',
+                description: 'Fast everyday coding and reviews',
+                group: 'anthropic',
+                efforts: ['low', 'medium', 'high'],
+                defaultEffort: 'medium',
+                supportsFastMode: true,
+                contextWindow: 200_000,
+              },
+            ],
+            codex: [
+              {
+                id: 'claude-opus-5-5',
+                name: 'Opus 5.5',
+                description: 'Feature work, best at front-end',
+                group: 'anthropic',
+                efforts: ['low', 'medium', 'high'],
+                defaultEffort: 'medium',
+                supportsFastMode: false,
+                contextWindow: 200_000,
+              },
+            ],
+            pi: [
+              {
+                id: 'claude-opus-5-5',
+                name: 'Opus 5.5',
+                group: 'anthropic',
+                efforts: ['low', 'medium', 'high'],
+                defaultEffort: 'medium',
+                supportsFastMode: false,
+                contextWindow: 200_000,
+              },
+            ],
+          },
+        },
+        {
+          id: 'openai',
+          name: 'OpenAI',
+          connected: true,
+          agents: ['codex', 'claude-code', 'pi'],
+          routing: {
+            codex: { wireProtocol: 'openai-responses' },
+            'claude-code': { wireProtocol: 'openai-responses' },
+            pi: {},
+          },
+          models: {
+            codex: [
+              {
+                id: 'gpt-6.2-astra',
+                name: 'GPT-6.2 Astra',
+                description: 'Cross-service bugs, open problems',
+                group: 'gpt',
+                efforts: ['low', 'medium', 'high', 'xhigh'],
+                defaultEffort: 'high',
+                supportsFastMode: true,
+                supportsUltrafastMode: true,
+                contextWindow: 272_000,
+              },
+              {
+                id: 'gpt-6.2-sol',
+                name: 'GPT-6.2 Sol',
+                description: 'Bug fixes and feature work',
+                group: 'gpt',
+                efforts: ['low', 'medium', 'high'],
+                defaultEffort: 'medium',
+                supportsFastMode: true,
+                contextWindow: 272_000,
+              },
+            ],
+            'claude-code': [
+              {
+                id: 'chatgpt/gpt-6.2-astra',
+                name: 'GPT-6.2 Astra',
+                group: 'gpt',
+                efforts: ['low', 'medium', 'high'],
+                defaultEffort: 'high',
+                supportsFastMode: false,
+                contextWindow: 272_000,
+              },
+            ],
+          },
+        },
+      ],
+      providerOrder: ['anthropic', 'openai'],
+      favorites: [
+        {
+          uid: 'demo-fav-opus',
+          providerId: 'anthropic',
+          modelId: 'claude-opus-5-5',
+          agent: 'cc',
+          effort: 'medium',
+        },
+        {
+          uid: 'demo-fav-astra',
+          providerId: 'openai',
+          modelId: 'gpt-6.2-astra',
+          agent: 'codex',
+          effort: 'high',
+          fast: true,
+        },
+      ],
+      favoritesLoaded: true,
+      pluginEngines: hasAntigravity
+        ? [
+            {
+              key: '_ns__local__antigravity:agy',
+              ghostId: '_ns__local__antigravity',
+              providerId: 'acp-plugin:_ns__local__antigravity:agy',
+              name: 'Antigravity',
+              availability: { state: 'available' },
+              remoteUse: { supported: true, enabled: true },
+              models: [
+                {
+                  id: 'gemini-4-neon',
+                  displayName: 'Gemini 4 Neon',
+                  description: 'Repo debugging, tool-heavy tasks',
+                  efforts: ['low', 'medium', 'high'],
+                  defaultEffort: 'high',
+                },
+              ],
+              permissionModes: [
+                { id: 'ask', displayName: 'Default permissions' },
+                { id: 'bypassPermissions', displayName: 'Full access' },
+              ],
+              defaultPermissionMode: 'ask',
+            },
+          ]
+        : [],
+      agentFastModeCaps: {
+        'claude-code': true,
+        codex: true,
+        pi: false,
+      },
     };
   }
 
@@ -1414,6 +1572,29 @@ export class DemoNaraRuntime {
 
   peekCachedRunnerMeta(_deviceId: string): RunnerMetaResponse | null {
     return null;
+  }
+
+  getDeviceConfigSnapshot(_deviceId: string) {
+    return null;
+  }
+
+  retainDeviceConfig(_deviceId: string): () => void {
+    return () => {};
+  }
+
+  peekCachedRunnerWorkdirs(_deviceId: string): string[] | null {
+    return null;
+  }
+
+  async getRunnerWorkdirs(deviceId: string): Promise<string[]> {
+    const meta = await this.getRunnerMeta(deviceId);
+    return (Array.isArray(meta.workdirs) ? meta.workdirs : []).filter(
+      (d): d is string => typeof d === 'string' && d.trim().length > 0,
+    );
+  }
+
+  async getRunnerRemoteCatalogs(_deviceId: string): Promise<RunnerRemoteCatalogsResult> {
+    return { remoteCatalogs: [] };
   }
 
   async getCachedRunnerMeta(_deviceId: string): Promise<RunnerMetaResponse | null> {

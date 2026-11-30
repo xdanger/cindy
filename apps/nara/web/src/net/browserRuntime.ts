@@ -8,6 +8,12 @@ import { BrowserAuth } from './browserAuth';
 import { randomUuid } from './browserCrypto';
 import { BrowserNaraController, type BrowserControllerEvent } from './browserController';
 import {
+  DeviceConfigSyncStore,
+  extractVisibleWorkdirs,
+  type ConfigDomain,
+  type DeviceConfigSnapshot,
+} from './deviceConfigStore';
+import {
   DEFAULT_MAX_MESSAGES_PER_THREAD,
   DEFAULT_MAX_THREAD_MESSAGES,
   NaraLocalCache,
@@ -23,19 +29,24 @@ import { unwrapMessages } from '../messageOrder';
 import type {
   AppStateResponse,
   AuthState,
+  CreateThreadPayload,
   PendingSsoLogin,
   RawMessage,
   RunnerDevice,
   RunnerMetaResponse,
+  RunnerRemoteCatalogsResult,
   SsoDiscovery,
   ThreadMessagesResponse,
   ThreadsResponse,
 } from '../types';
 
+export { extractVisibleWorkdirs, type ConfigDomain, type DeviceConfigSnapshot };
+
 export type NaraRuntimeEvent =
   | { type: 'auth'; data: AuthState }
   | { type: 'tab-leadership'; data: TabLeadershipState }
   | { type: 'cache-hydrated'; data: { scope: string } }
+  | { type: 'device-config'; data: { deviceId: string; domains: readonly ConfigDomain[] } }
   | BrowserControllerEvent;
 
 export interface BrowserNaraRuntimeOptions {
@@ -153,6 +164,7 @@ export class BrowserNaraRuntime {
   readonly aggregator = new BrowserThreadAggregator(this.controller);
   readonly tabLeader = new TabConnectionLeader();
   readonly localCache: NaraLocalCache;
+  readonly deviceConfigs: DeviceConfigSyncStore;
   private listeners = new Set<(event: NaraRuntimeEvent) => void>();
   private initPromise: Promise<void> | null = null;
   private activeScope: string | null = null;
@@ -183,6 +195,24 @@ export class BrowserNaraRuntime {
 
   constructor(opts: BrowserNaraRuntimeOptions = {}) {
     this.localCache = opts.localCache ?? new NaraLocalCache();
+    this.deviceConfigs = new DeviceConfigSyncStore({
+      invoke: (deviceId, channel, args) => this.controller.invoke(deviceId, channel, args),
+      listRunners: () =>
+        typeof this.controller.listDevices === 'function'
+          ? this.controller.listDevices().catch(() => [])
+          : Promise.resolve([]),
+      getCachedRunners: () => this.cachedRunners,
+      getScopeGeneration: () => this.scopeGeneration,
+      recordLog: (level, message) => this.controller.recordLog(level, message),
+      onMetaUpdated: (deviceId, meta, preserve) => {
+        const startGen = this.scopeGeneration;
+        const startScope = this.activeScope ?? this.getCurrentScope();
+        this.persistRunnerMetaCache(startGen, startScope, deviceId, meta, preserve);
+      },
+      onChanged: (deviceId, domains) => {
+        this.emit({ type: 'device-config', data: { deviceId, domains } });
+      },
+    });
 
     // Cross-tab logout/invalidation: immediately drop in-memory, aggregator, and local auth
     // state when a sibling tab clears this account's cache, notifying the UI without issuing
@@ -286,6 +316,7 @@ export class BrowserNaraRuntime {
         const push = ev.data as { deviceId: string; channel: string; payload: unknown };
         const changed = this.aggregator.applyRemotePush(push.deviceId, push.channel, push.payload);
         this.applyRemotePushToLocalCache(push.deviceId, push.channel, push.payload, changed);
+        this.deviceConfigs.handleRemotePush(push.deviceId, push.channel, push.payload);
       } else if (ev.type === 'presence' && ev.data && typeof ev.data === 'object') {
         const snap = ev.data as {
           deviceId?: string;
@@ -295,9 +326,12 @@ export class BrowserNaraRuntime {
           becameConnectable?: boolean;
         };
         if (snap.deviceId) {
-          this.aggregator.markExecutorOnline(snap.deviceId, Boolean(snap.online && snap.remoteControlEnabled), {
-            becameConnectable: Boolean(snap.becameConnectable),
+          const connectable = Boolean(snap.online && snap.remoteControlEnabled);
+          const becameConnectable = Boolean(snap.becameConnectable);
+          this.aggregator.markExecutorOnline(snap.deviceId, connectable, {
+            becameConnectable,
           });
+          this.deviceConfigs.handleDevicePresence(snap.deviceId, connectable, becameConnectable);
           this.cachedRunners = this.cachedRunners.map((r) =>
             r.deviceId === snap.deviceId
               ? {
@@ -323,6 +357,7 @@ export class BrowserNaraRuntime {
     this.recentRenames.clear();
     this.runnerMetaMemCache.clear();
     this.runnerMetaLiveVersion.clear();
+    this.deviceConfigs.clear();
     this.threadMessagesMemCache.clear();
     this.threadMessagesLiveVersion.clear();
     this.threadMessagesFetchSeq.clear();
@@ -493,6 +528,8 @@ export class BrowserNaraRuntime {
               result: entry.meta,
               preserveMetaWorkdirs: false,
               preserveMetaProviders: false,
+              preserveMetaFavorites: false,
+              preserveMetaPluginEngines: false,
             }),
           );
           if (
@@ -500,6 +537,7 @@ export class BrowserNaraRuntime {
             (this.runnerMetaLiveVersion.get(entry.deviceId) ?? 0) === 0
           ) {
             this.runnerMetaMemCache.set(entry.deviceId, entry.meta);
+            this.deviceConfigs.hydrateFromCache(entry.deviceId, entry.meta);
             hydratedAny = true;
           }
         }
@@ -891,27 +929,51 @@ export class BrowserNaraRuntime {
   }
 
   peekCachedRunnerMeta(deviceId: string): RunnerMetaResponse | null {
-    return this.runnerMetaMemCache.get(deviceId) ?? null;
+    return this.deviceConfigs.peekMeta(deviceId) ?? this.runnerMetaMemCache.get(deviceId) ?? null;
+  }
+
+  getDeviceConfigSnapshot(deviceId: string): DeviceConfigSnapshot | null {
+    return this.deviceConfigs.getSnapshot(deviceId);
+  }
+
+  retainDeviceConfig(deviceId: string): () => void {
+    return this.deviceConfigs.retainDevice(deviceId);
+  }
+
+  peekCachedRunnerWorkdirs(deviceId: string): string[] | null {
+    const storeDirs = this.deviceConfigs.peekWorkdirs(deviceId);
+    if (storeDirs) return storeDirs;
+    const cachedMeta = this.runnerMetaMemCache.get(deviceId);
+    if (cachedMeta && Array.isArray(cachedMeta.workdirs)) {
+      return extractVisibleWorkdirs(cachedMeta.workdirs);
+    }
+    const exported = this.aggregator.exportRunnerMeta(deviceId);
+    if (Array.isArray(exported.recentWorkdirs)) {
+      return extractVisibleWorkdirs(exported.recentWorkdirs);
+    }
+    return null;
+  }
+
+  async getRunnerWorkdirs(deviceId: string): Promise<string[]> {
+    return this.deviceConfigs.refreshWorkdirs(deviceId);
   }
 
   async getCachedRunnerMeta(deviceId: string): Promise<RunnerMetaResponse | null> {
-    const mem = this.runnerMetaMemCache.get(deviceId);
-    if (mem) return mem;
-
     const scope = this.activeScope ?? this.getCurrentScope();
-    if (!scope) return null;
+    if (!scope) return this.peekCachedRunnerMeta(deviceId);
     const startGen = this.scopeGeneration;
-    const startVer = this.runnerMetaLiveVersion.get(deviceId) ?? 0;
 
     const entry = await this.localCache.getRunnerMeta(scope, deviceId);
-    if (!entry?.meta || entry.meta.agentsLoadError) return null;
     if (this.scopeGeneration !== startGen || this.activeScope !== scope) return null;
-    if ((this.runnerMetaLiveVersion.get(deviceId) ?? 0) !== startVer) return null;
-    if (this.runnerMetaMemCache.has(deviceId)) {
-      return this.runnerMetaMemCache.get(deviceId) ?? null;
+    if (entry?.meta && !entry.meta.agentsLoadError) {
+      // Backfill only unconfirmed domains so an early live workdir read never blocks
+      // hydrating previously cached providers, favorites, plugins, or remote catalogs.
+      this.deviceConfigs.hydrateFromCache(deviceId, entry.meta);
+      const merged = this.deviceConfigs.peekMeta(deviceId) ?? entry.meta;
+      this.runnerMetaMemCache.set(deviceId, merged);
+      return merged;
     }
-    this.runnerMetaMemCache.set(deviceId, entry.meta);
-    return entry.meta;
+    return this.peekCachedRunnerMeta(deviceId);
   }
 
   async flushCache(): Promise<void> {
@@ -1018,23 +1080,29 @@ export class BrowserNaraRuntime {
     return { ...res, authoritative: hasAuthoritativeUpdate };
   }
 
-  async createThread(payload: {
-    executorId: string;
-    workingDir?: string;
-    agentKind?: string;
-    model?: string;
-    prompt?: string;
-  }): Promise<{ threadId: string | null; executorId: string; sessionId: string }> {
+  async createThread(
+    payload: CreateThreadPayload,
+  ): Promise<{ threadId: string | null; executorId: string; sessionId: string }> {
     const executorId = payload.executorId.trim();
     if (!executorId) throw new Error('请选择要运行任务的设备');
     const workingDir = payload.workingDir?.trim() ?? '';
     const agentKind = payload.agentKind?.trim() || 'claude-code';
     const model = payload.model?.trim() || undefined;
+    const providerId = payload.providerId?.trim() || undefined;
+    const agentDeviceId = payload.agentDeviceId?.trim() || undefined;
+    const effort = payload.effort?.trim() || undefined;
+    const fastMode = payload.fastMode;
+    const permissionMode = payload.permissionMode?.trim() || undefined;
     const firstPrompt = payload.prompt?.trim() ?? '';
 
-    const createPayload = {
+    const createPayload: Record<string, unknown> = {
       agentKind,
       ...(model ? { model } : {}),
+      ...(providerId ? { providerId } : {}),
+      ...(agentDeviceId ? { agentDeviceId } : {}),
+      ...(effort ? { effort } : {}),
+      ...(fastMode !== undefined ? { fastMode } : {}),
+      ...(permissionMode ? { permissionMode } : {}),
       ...(workingDir ? { workingDir, workspaceKind: 'project' } : { workspaceKind: 'dialogue' }),
     };
     const created = (await this.controller.invoke<Record<string, unknown>>(executorId, 'maker:create-session', [
@@ -1210,7 +1278,7 @@ export class BrowserNaraRuntime {
     const startRenameEpoch = this.renameEpoch;
     const rawRunners = await this.controller.listDevices();
     if (this.scopeGeneration !== startGen) {
-      return { runners: rawRunners };
+      throw Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' });
     }
     const overrides = this.collectRenameOverrides(startRenameEpoch);
     if (overrides.size === 0) {
@@ -1302,59 +1370,65 @@ export class BrowserNaraRuntime {
     }
   }
 
-  async getRunnerMeta(deviceId: string): Promise<RunnerMetaResponse> {
-    const startGen = this.scopeGeneration;
-    const startScope = this.activeScope ?? this.getCurrentScope();
-    const prevCached = this.runnerMetaMemCache.get(deviceId) ?? null;
-    let workdirsFailed = false;
-    let agentsLoadError: string | null = null;
-    let providersFailed = false;
-    const [rawWorkdirs, agents, rawProviders] = await Promise.all([
-      this.controller.invoke<unknown[]>(deviceId, 'local-db:recent-workdirs:list', []).catch(() => {
-        workdirsFailed = true;
-        return null;
-      }),
-      this.controller.invoke<unknown[]>(deviceId, 'maker:list-available-agents', []).catch((err) => {
-        agentsLoadError = err instanceof Error ? err.message : String(err);
-        return [];
-      }),
-      this.controller.invoke<unknown[]>(deviceId, 'maker:provider:list', []).catch(() => {
-        providersFailed = true;
-        return null;
-      }),
-    ]);
-    const workdirs = workdirsFailed ? (prevCached?.workdirs ?? []) : (rawWorkdirs ?? []);
-    const providers = providersFailed ? (prevCached?.providers ?? []) : (rawProviders ?? []);
-    const result: RunnerMetaResponse = { workdirs, agents, agentsLoadError, providers };
-    if (!agentsLoadError && this.scopeGeneration === startGen) {
-      this.runnerMetaLiveVersion.set(
-        deviceId,
-        (this.runnerMetaLiveVersion.get(deviceId) ?? 0) + 1,
-      );
-      this.runnerMetaMemCache.set(deviceId, result);
-      if (startScope && this.activeScope === startScope) {
-        const metaFpKey = `${startScope}::${deviceId}::modal`;
-        const metaFp = JSON.stringify({
-          result,
-          preserveMetaWorkdirs: workdirsFailed && !prevCached,
-          preserveMetaProviders: providersFailed && !prevCached,
+  private persistRunnerMetaCache(
+    startGen: number,
+    startScope: string | null,
+    deviceId: string,
+    result: RunnerMetaResponse,
+    preserve: {
+      workdirs: boolean;
+      agents: boolean;
+      providers: boolean;
+      favorites: boolean;
+      pluginEngines: boolean;
+      remoteCatalogs: boolean;
+    },
+  ): void {
+    if (this.scopeGeneration !== startGen) return;
+    this.runnerMetaLiveVersion.set(
+      deviceId,
+      (this.runnerMetaLiveVersion.get(deviceId) ?? 0) + 1,
+    );
+    this.runnerMetaMemCache.set(deviceId, result);
+    if (!startScope || this.activeScope !== startScope) return;
+    const metaFpKey = `${startScope}::${deviceId}::modal`;
+    const metaFp = JSON.stringify({
+      result,
+      preserveMetaWorkdirs: preserve.workdirs,
+      preserveMetaAgents: preserve.agents,
+      preserveMetaProviders: preserve.providers,
+      preserveMetaFavorites: preserve.favorites,
+      preserveMetaPluginEngines: preserve.pluginEngines,
+      preserveMetaRemoteCatalogs: preserve.remoteCatalogs,
+    });
+    if (this.lastPersistedRunnerMetaFp.get(metaFpKey) !== metaFp) {
+      void this.localCache
+        .putRunnerMeta(startScope, deviceId, {
+          meta: result,
+          preserveMetaWorkdirs: preserve.workdirs,
+          preserveMetaAgents: preserve.agents,
+          preserveMetaProviders: preserve.providers,
+          preserveMetaFavorites: preserve.favorites,
+          preserveMetaPluginEngines: preserve.pluginEngines,
+          preserveMetaRemoteCatalogs: preserve.remoteCatalogs,
+        })
+        .then((ok) => {
+          if (ok && this.scopeGeneration === startGen && this.activeScope === startScope) {
+            this.lastPersistedRunnerMetaFp.set(metaFpKey, metaFp);
+          }
         });
-        if (this.lastPersistedRunnerMetaFp.get(metaFpKey) !== metaFp) {
-          void this.localCache
-            .putRunnerMeta(startScope, deviceId, {
-              meta: result,
-              preserveMetaWorkdirs: workdirsFailed && !prevCached,
-              preserveMetaProviders: providersFailed && !prevCached,
-            })
-            .then((ok) => {
-              if (ok && this.scopeGeneration === startGen && this.activeScope === startScope) {
-                this.lastPersistedRunnerMetaFp.set(metaFpKey, metaFp);
-              }
-            });
-        }
-      }
     }
-    return result;
+  }
+
+  async getRunnerMeta(
+    deviceId: string,
+    opts?: { onlyStale?: boolean },
+  ): Promise<RunnerMetaResponse> {
+    return this.deviceConfigs.loadPrimaryMeta(deviceId, opts);
+  }
+
+  async getRunnerRemoteCatalogs(deviceId: string): Promise<RunnerRemoteCatalogsResult> {
+    return this.deviceConfigs.refreshRemoteCatalogs(deviceId);
   }
 
   async resolveInteraction(executorId: string, requestId: string, decision: unknown): Promise<void> {

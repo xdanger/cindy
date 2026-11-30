@@ -1,11 +1,13 @@
 import type { AuthRegion, ProviderConfig, SocialProvider } from '@cindy/auth-client';
-import { browserRuntime, type NaraRuntimeEvent } from './net/browserRuntime';
+import { browserRuntime, type DeviceConfigSnapshot, type NaraRuntimeEvent } from './net/browserRuntime';
 import { createDemoRuntime, parseDemoScenario } from './dev/demoRuntime';
 import type {
   AppStateResponse,
+  CreateThreadPayload,
   PendingSsoLogin,
   RunnerDevice,
   RunnerMetaResponse,
+  RunnerRemoteCatalogsResult,
   SsoDiscovery,
   ThreadMessagesResponse,
   ThreadsResponse,
@@ -72,13 +74,9 @@ export const api = {
   getCachedThreads: (status: 'active' | 'archived' = 'active'): ThreadsResponse | null =>
     runtime.getCachedThreads(status),
 
-  createThread: (payload: {
-    executorId: string;
-    workingDir?: string;
-    agentKind?: string;
-    model?: string;
-    prompt?: string;
-  }): Promise<{ threadId: string | null; executorId: string; sessionId: string }> =>
+  createThread: (
+    payload: CreateThreadPayload,
+  ): Promise<{ threadId: string | null; executorId: string; sessionId: string }> =>
     runtime.createThread(payload),
 
   getThreadMessages: (threadId: string, limit = 80): Promise<ThreadMessagesResponse> =>
@@ -129,13 +127,31 @@ export const api = {
   renameRunner: (deviceId: string, name: string): Promise<{ deviceId: string; name: string }> =>
     runtime.renameRunner(deviceId, name),
 
-  getRunnerMeta: (deviceId: string): Promise<RunnerMetaResponse> => runtime.getRunnerMeta(deviceId),
+  getRunnerMeta: (
+    deviceId: string,
+    opts?: { onlyStale?: boolean },
+  ): Promise<RunnerMetaResponse> => runtime.getRunnerMeta(deviceId, opts),
 
   peekCachedRunnerMeta: (deviceId: string): RunnerMetaResponse | null =>
     runtime.peekCachedRunnerMeta(deviceId),
 
+  getDeviceConfigSnapshot: (deviceId: string): DeviceConfigSnapshot | null =>
+    runtime.getDeviceConfigSnapshot(deviceId),
+
+  retainDeviceConfig: (deviceId: string): (() => void) =>
+    runtime.retainDeviceConfig(deviceId),
+
   getCachedRunnerMeta: (deviceId: string): Promise<RunnerMetaResponse | null> =>
     runtime.getCachedRunnerMeta(deviceId),
+
+  peekCachedRunnerWorkdirs: (deviceId: string): string[] | null =>
+    runtime.peekCachedRunnerWorkdirs(deviceId),
+
+  getRunnerWorkdirs: (deviceId: string): Promise<string[]> =>
+    runtime.getRunnerWorkdirs(deviceId),
+
+  getRunnerRemoteCatalogs: (deviceId: string): Promise<RunnerRemoteCatalogsResult> =>
+    runtime.getRunnerRemoteCatalogs(deviceId),
 
   resolveInteraction: async (
     executorId: string,

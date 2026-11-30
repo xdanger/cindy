@@ -1,45 +1,111 @@
-import { useEffect, useRef, useState } from 'react';
-import { ArrowRight, Folder, Loader2, Monitor, Sparkles, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowRight, Loader2, X } from 'lucide-react';
 import { api } from '../api';
 import { useI18n } from '../i18n';
-import type { RunnerDevice } from '../types';
+import {
+  buildModelPickerCatalog,
+  reconcileModelSelection,
+  resolveSelectedModel,
+  type AgentOption,
+  type ModelPickerCatalog,
+  type ModelSelectionState,
+} from '../modelPicker';
+import { extractVisibleWorkdirs } from '../net/browserRuntime';
+import type { RunnerDevice, RunnerMetaResponse } from '../types';
+import { DevicePicker, WorkdirPicker, isImeComposing } from './ComposerPickers';
+import { ModelPicker } from './ModelPicker';
 
-export interface AgentOption {
-  id: string;
-  label: string;
-}
+type OpenComposerPicker = 'device' | 'workdir' | 'model' | null;
 
-const AGENT_LABELS: Record<string, string> = {
-  'claude-code': 'Claude Code',
-  codex: 'Codex',
-  pi: 'Pi',
-  acp: 'ACP',
+export type { AgentOption };
+
+const LAST_MODEL_STORAGE_PREFIX = 'nara_last_model_selection_v2:';
+
+const EMPTY_CATALOG: ModelPickerCatalog = {
+  primaryItems: [],
+  otherItems: [],
+  allItems: [],
+  hasPrimarySplit: false,
+  availableAgents: [],
 };
 
-const DEFAULT_AGENT_OPTIONS: AgentOption[] = [
-  { id: 'claude-code', label: 'Claude Code' },
-  { id: 'codex', label: 'Codex' },
-  { id: 'pi', label: 'Pi' },
-];
-
-export function reconcileAgentSelection(currentAgentKind: string, roster: readonly AgentOption[]): string {
+export function reconcileAgentSelection(
+  currentAgentKind: string,
+  roster: readonly AgentOption[],
+): string {
   if (roster.length === 0) return '';
   if (roster.some((a) => a.id === currentAgentKind)) return currentAgentKind;
   return roster[0]!.id;
 }
 
+function modelStorageKey(accountScope: string, executorId: string): string {
+  return `${LAST_MODEL_STORAGE_PREFIX}${accountScope}:${executorId}`;
+}
+
+function readSavedModelSelection(
+  accountScope: string,
+  executorId: string,
+): ModelSelectionState | null {
+  if (!accountScope || !executorId) return null;
+  try {
+    const raw = localStorage.getItem(modelStorageKey(accountScope, executorId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ModelSelectionState>;
+    if (
+      typeof parsed?.itemId === 'string' &&
+      (parsed.harness === 'claude-code' ||
+        parsed.harness === 'codex' ||
+        parsed.harness === 'pi' ||
+        parsed.harness === 'acp')
+    ) {
+      return {
+        itemId: parsed.itemId,
+        harness: parsed.harness,
+        effort: typeof parsed.effort === 'string' ? parsed.effort : '',
+        speed:
+          parsed.speed === true || parsed.speed === 'ultrafast'
+            ? parsed.speed
+            : false,
+      };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function writeSavedModelSelection(
+  accountScope: string,
+  executorId: string,
+  selection: ModelSelectionState,
+): void {
+  if (!accountScope || !executorId) return;
+  try {
+    localStorage.setItem(
+      modelStorageKey(accountScope, executorId),
+      JSON.stringify(selection),
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function NewThreadModal({
   open,
+  accountScope = '',
   runners,
   preferredExecutorId,
   sendShortcut,
+  onRefreshRunners,
   onClose,
   onCreated,
 }: {
   open: boolean;
+  accountScope?: string;
   runners: RunnerDevice[];
   preferredExecutorId?: string | null;
   sendShortcut: string;
+  onRefreshRunners?: () => void;
   onClose: () => void;
   onCreated: (result: { threadId: string; executorId: string; sessionId: string }) => void;
 }) {
@@ -53,17 +119,106 @@ export function NewThreadModal({
   const [prompt, setPrompt] = useState('');
   const [workingDir, setWorkingDir] = useState('');
   const [recentDirs, setRecentDirs] = useState<string[]>([]);
-  const [agentKind, setAgentKind] = useState('claude-code');
-  const [availableAgents, setAvailableAgents] = useState<AgentOption[]>(DEFAULT_AGENT_OPTIONS);
+  const [loadingWorkdirs, setLoadingWorkdirs] = useState(false);
+  const [runnerMeta, setRunnerMeta] = useState<RunnerMetaResponse | null>(null);
+  const [modelSelection, setModelSelection] = useState<ModelSelectionState | null>(null);
   const [loadingRoster, setLoadingRoster] = useState(false);
+  const [loadingRemoteCatalogs, setLoadingRemoteCatalogs] = useState(false);
   const [rosterLoadError, setRosterLoadError] = useState<string | null>(null);
   const [rosterReloadNonce, setRosterReloadNonce] = useState(0);
+  const [openPicker, setOpenPicker] = useState<OpenComposerPicker>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const prevExecutorIdRef = useRef<string>(executorId);
+  const activeExecutorIdRef = useRef<string>(executorId);
+  const loadingRosterRef = useRef<boolean>(loadingRoster);
+  const onRefreshRunnersRef = useRef(onRefreshRunners);
+  // Preserves the user's saved or explicitly picked model across stale cached previews
+  // and progressive live/remote catalog arrivals so an auto-fallback never overwrites user intent.
+  const desiredSelectionRef = useRef<ModelSelectionState | null>(null);
+  activeExecutorIdRef.current = executorId;
+  loadingRosterRef.current = loadingRoster;
+  onRefreshRunnersRef.current = onRefreshRunners;
+
+  const selectedRunner = useMemo(
+    () => onlineRunners.find((r) => r.deviceId === executorId) ?? null,
+    [onlineRunners, executorId],
+  );
+
+  const catalog = useMemo(
+    () => (runnerMeta ? buildModelPickerCatalog(runnerMeta) : EMPTY_CATALOG),
+    [runnerMeta],
+  );
+  const resolvedModel = useMemo(
+    () => resolveSelectedModel(modelSelection, catalog),
+    [modelSelection, catalog],
+  );
+
+  const applyMetaState = useCallback(
+    (meta: RunnerMetaResponse, targetExecutorId: string, opts: { isLive: boolean }) => {
+      if (activeExecutorIdRef.current !== targetExecutorId) return;
+      setRecentDirs(extractVisibleWorkdirs(meta.workdirs));
+
+      if (meta.agentsLoadError) {
+        setRosterLoadError(t('newThread.errLoadRoster', { error: meta.agentsLoadError }));
+        return;
+      }
+
+      setRunnerMeta(meta);
+      const nextCatalog = buildModelPickerCatalog(meta);
+      const desired =
+        desiredSelectionRef.current ?? readSavedModelSelection(accountScope, targetExecutorId);
+      // Only auto-pick a default model when the user has no saved/explicit route yet.
+      // Once a live draft acquires a usable default route, pin it in memory (without writing
+      // to localStorage) so later background/remote discovery adds choices without changing
+      // the route the open draft submits.
+      const nextSelection = reconcileModelSelection(desired, nextCatalog, {
+        allowFallback: desired === null,
+      });
+      if (opts.isLive && desired === null && nextSelection !== null) {
+        desiredSelectionRef.current = nextSelection;
+      }
+      setModelSelection(nextSelection);
+      if (nextCatalog.allItems.length === 0 && meta.providersLoadError) {
+        setRosterLoadError(t('newThread.errLoadRoster', { error: meta.providersLoadError }));
+      } else if (opts.isLive) {
+        setRosterLoadError(null);
+      }
+    },
+    [accountScope, t],
+  );
+
+  const triggerWorkdirRefresh = useCallback((targetExecutorId: string) => {
+    if (!targetExecutorId) return;
+    setLoadingWorkdirs(true);
+    void api
+      .getRunnerWorkdirs(targetExecutorId)
+      .then((dirs) => {
+        if (activeExecutorIdRef.current !== targetExecutorId) return;
+        setRecentDirs(dirs);
+      })
+      .catch(() => {
+        // Keep existing workdirs on transient error
+      })
+      .finally(() => {
+        if (activeExecutorIdRef.current === targetExecutorId) {
+          setLoadingWorkdirs(false);
+        }
+      });
+  }, []);
 
   useEffect(() => {
-    if (!open) return;
+    if (open) {
+      onRefreshRunnersRef.current?.();
+    }
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) {
+      setOpenPicker(null);
+      return;
+    }
     setError(null);
     const saved = localStorage.getItem('nara_last_executor_id');
     const preferred = preferredExecutorId
@@ -83,84 +238,179 @@ export function NewThreadModal({
   useEffect(() => {
     if (!open || !executorId) return;
     let active = true;
-    let liveArrived = false;
+    let liveSettled = false;
+    const releaseDevice = api.retainDeviceConfig(executorId);
 
-    const applyMeta = (meta: { workdirs: unknown[]; agents: unknown[]; agentsLoadError?: string | null }) => {
-      const dirs = (Array.isArray(meta.workdirs) ? meta.workdirs : [])
-        .map((item) => {
-          if (typeof item === 'string') return item;
-          if (item && typeof item === 'object') {
-            const obj = item as Record<string, unknown>;
-            return String(obj.path ?? obj.workingDir ?? '');
-          }
-          return '';
-        })
-        .filter(Boolean);
-      setRecentDirs(dirs);
+    if (prevExecutorIdRef.current && prevExecutorIdRef.current !== executorId) {
+      setWorkingDir('');
+    }
+    prevExecutorIdRef.current = executorId;
 
-      if (meta.agentsLoadError) {
-        setRosterLoadError(t('newThread.errLoadRoster', { error: meta.agentsLoadError }));
-        return;
-      }
-
-      if (Array.isArray(meta.agents)) {
-        const parsedAgents: AgentOption[] = [];
-        for (const item of meta.agents) {
-          if (typeof item === 'string') {
-            const id = item.trim();
-            if (id) parsedAgents.push({ id, label: AGENT_LABELS[id] ?? id });
-          } else if (item && typeof item === 'object') {
-            const obj = item as Record<string, unknown>;
-            const id = String(obj.id ?? obj.kind ?? obj.agentKind ?? '').trim();
-            if (id) {
-              parsedAgents.push({ id, label: String(obj.name ?? obj.label ?? AGENT_LABELS[id] ?? id) });
-            }
-          }
-        }
-        setAvailableAgents(parsedAgents);
-        setAgentKind((prev) => reconcileAgentSelection(prev, parsedAgents));
-      }
-    };
-
+    const savedSelection = readSavedModelSelection(accountScope, executorId);
+    desiredSelectionRef.current = savedSelection;
     setRosterLoadError(null);
     setError(null);
-    // Keep submission gated (`loadingRoster = true`) until the live runner roster confirms
-    // the selected engine is still available, while showing cached workdirs & agents in 0 ms.
-    setLoadingRoster(true);
+    setRunnerMeta(null);
+    setLoadingRemoteCatalogs(false);
+    setRecentDirs(api.peekCachedRunnerWorkdirs(executorId) ?? []);
+    setModelSelection(savedSelection);
 
-    const memCached = api.peekCachedRunnerMeta(executorId);
-    if (memCached && !memCached.agentsLoadError) {
-      applyMeta(memCached);
-    } else {
-      void api.getCachedRunnerMeta(executorId).then((cached) => {
-        if (!active || liveArrived || !cached || cached.agentsLoadError) return;
-        applyMeta(cached);
-      });
+    // If the persistent DeviceConfigSyncStore already holds a clean live primary snapshot for
+    // this runner (and this is not an explicit Retry), reuse it with 0 duplicate primary RPCs
+    // and independently refresh remote catalogs only if they are missing, stale, or expired.
+    const existingSnap = api.getDeviceConfigSnapshot(executorId);
+    const isExplicitRetry = rosterReloadNonce > 0;
+    const hasCleanPrimary = Boolean(
+      !isExplicitRetry &&
+        existingSnap &&
+        existingSnap.primaryLoaded &&
+        !existingSnap.hasStalePrimary &&
+        !existingSnap.meta.agentsLoadError,
+    );
+
+    if (hasCleanPrimary && existingSnap) {
+      liveSettled = true;
+      applyMetaState(existingSnap.meta, executorId, { isLive: true });
+      setLoadingRoster(false);
+      if (!existingSnap.remoteCatalogsFresh) {
+        setLoadingRemoteCatalogs(true);
+        void api
+          .getRunnerRemoteCatalogs(executorId)
+          .catch(() => undefined)
+          .finally(() => {
+            if (active) setLoadingRemoteCatalogs(false);
+          });
+      }
+      return () => {
+        active = false;
+        releaseDevice();
+      };
     }
 
+    if (
+      !isExplicitRetry &&
+      existingSnap &&
+      (existingSnap.primaryLoaded || existingSnap.coreReady) &&
+      !existingSnap.meta.agentsLoadError
+    ) {
+      applyMetaState(existingSnap.meta, executorId, { isLive: true });
+      setLoadingRoster(false);
+    } else {
+      setLoadingRoster(true);
+      const memCached = api.peekCachedRunnerMeta(executorId);
+      if (memCached && !memCached.agentsLoadError) {
+        applyMetaState(memCached, executorId, { isLive: false });
+      } else {
+        void api.getCachedRunnerMeta(executorId).then((cached) => {
+          if (!active || liveSettled || !cached || cached.agentsLoadError) return;
+          applyMetaState(cached, executorId, { isLive: false });
+        });
+      }
+    }
+
+    // Load missing or invalidated primary domains via DeviceConfigSyncStore (single-flight).
+    // Submission unlocks as soon as agents + providers answer; remote discovery runs only
+    // when stale, expired, or explicitly retried.
+    const needsRemote = isExplicitRetry || !existingSnap || !existingSnap.remoteCatalogsFresh;
     void api
-      .getRunnerMeta(executorId)
+      .getRunnerMeta(executorId, { onlyStale: !isExplicitRetry })
       .then((meta) => {
         if (!active) return;
-        liveArrived = true;
-        applyMeta(meta);
+        liveSettled = true;
+        applyMetaState(meta, executorId, { isLive: true });
+        if (!meta.agentsLoadError && needsRemote) {
+          setLoadingRemoteCatalogs(true);
+          void api
+            .getRunnerRemoteCatalogs(executorId)
+            .catch(() => undefined)
+            .finally(() => {
+              if (active) setLoadingRemoteCatalogs(false);
+            });
+        }
       })
       .catch((err) => {
         if (!active) return;
-        liveArrived = true;
+        liveSettled = true;
         setRosterLoadError(
-          t('newThread.errLoadRoster', { error: err instanceof Error ? err.message : String(err) }),
+          t('newThread.errLoadRoster', {
+            error: err instanceof Error ? err.message : String(err),
+          }),
         );
       })
       .finally(() => {
-        if (active) setLoadingRoster(false);
+        if (active) {
+          setLoadingRoster(false);
+        }
       });
+
+    return () => {
+      active = false;
+      releaseDevice();
+    };
+  }, [open, accountScope, executorId, rosterReloadNonce, applyMetaState, t]);
+
+  // Refresh the matching list when opening a popover only when stale/expired or not yet fresh,
+  // avoiding duplicate Device Link traffic while the store is already synced via live pushes.
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    if (openPicker === 'device') {
+      onRefreshRunnersRef.current?.();
+    } else if (openPicker === 'workdir' && executorId) {
+      triggerWorkdirRefresh(executorId);
+    } else if (openPicker === 'model' && executorId && !loadingRosterRef.current) {
+      const snap = api.getDeviceConfigSnapshot(executorId);
+      const needsPrimary = !snap || !snap.primaryLoaded || snap.hasStalePrimary;
+      const needsRemote = !snap || !snap.remoteCatalogsFresh;
+      if (needsPrimary) {
+        void api
+          .getRunnerMeta(executorId, { onlyStale: true })
+          .then((meta) => {
+            if (!active || meta.agentsLoadError || !needsRemote) return;
+            void api.getRunnerRemoteCatalogs(executorId).catch(() => undefined);
+          })
+          .catch(() => undefined);
+      } else if (needsRemote) {
+        void api.getRunnerRemoteCatalogs(executorId).catch(() => undefined);
+      }
+    }
     return () => {
       active = false;
     };
-  }, [open, executorId, rosterReloadNonce, t]);
+  }, [open, openPicker, executorId, triggerWorkdirRefresh]);
+
+  // Subscribe to real-time DeviceConfigSyncStore updates (driven by persistent `sessions`
+  // push channels: provider, agents, favorites, model-catalog, plugins, draft, workdirs).
+  useEffect(() => {
+    if (!open || !executorId) return;
+    return api.subscribeEvents((event) => {
+      if (event.type !== 'device-config' || event.data.deviceId !== executorId) return;
+      const snap = api.getDeviceConfigSnapshot(executorId);
+      if (!snap) return;
+      const isLiveReady = snap.primaryLoaded || snap.coreReady;
+      applyMetaState(snap.meta, executorId, { isLive: isLiveReady });
+      // Unlock submission as soon as agents + providers have answered live; slow optional
+      // reads (favorites/plugins/workdirs) continue in the background without blocking Send.
+      if (isLiveReady) {
+        setLoadingRoster(false);
+      }
+    });
+  }, [open, executorId, applyMetaState]);
 
   if (!open) return null;
+
+  const canSubmit =
+    Boolean(executorId) &&
+    !rosterLoadError &&
+    !loadingRoster &&
+    !submitting &&
+    Boolean(resolvedModel);
+
+  const handleSelectModel = (next: ModelSelectionState) => {
+    desiredSelectionRef.current = next;
+    setModelSelection(next);
+    if (executorId) writeSavedModelSelection(accountScope, executorId, next);
+  };
 
   const handleSubmit = async () => {
     if (!executorId || submitting || loadingRoster) return;
@@ -168,7 +418,7 @@ export function NewThreadModal({
       setError(t('newThread.errRetryRoster'));
       return;
     }
-    if (!agentKind || availableAgents.length === 0) {
+    if (!resolvedModel) {
       setError(t('newThread.errNoAgent'));
       return;
     }
@@ -179,13 +429,29 @@ export function NewThreadModal({
       const res = await api.createThread({
         executorId,
         workingDir: workingDir.trim() || undefined,
-        agentKind,
+        agentKind: resolvedModel.harness.id,
+        ...(resolvedModel.harness.wireModelId ? { model: resolvedModel.harness.wireModelId } : {}),
+        ...(resolvedModel.item.providerId ? { providerId: resolvedModel.item.providerId } : {}),
+        ...(resolvedModel.item.agentDeviceId
+          ? { agentDeviceId: resolvedModel.item.agentDeviceId }
+          : {}),
+        effort: resolvedModel.effort || undefined,
+        fastMode:
+          resolvedModel.item.kind === 'plugin' ? false : resolvedModel.speed,
+        ...(resolvedModel.item.kind === 'plugin' &&
+        resolvedModel.item.defaultPermissionMode
+          ? { permissionMode: resolvedModel.item.defaultPermissionMode }
+          : {}),
         prompt: prompt.trim() || undefined,
       });
       setPrompt('');
       onClose();
       if (res.threadId) {
-        onCreated({ threadId: res.threadId, executorId: res.executorId, sessionId: res.sessionId });
+        onCreated({
+          threadId: res.threadId,
+          executorId: res.executorId,
+          sessionId: res.sessionId,
+        });
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -203,122 +469,109 @@ export function NewThreadModal({
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
+      onKeyDown={(e) => {
+        if (isImeComposing(e)) return;
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          if (openPicker) {
+            setOpenPicker(null);
+          } else {
+            onClose();
+          }
+        }
+      }}
     >
       <div className="nara-command-card">
-        <div className="nara-command-head">
-          <button
-            type="button"
-            style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: 'var(--nara-fg-muted)' }}
-            onClick={onClose}
-          >
-            <X size={14} />
-            <span>{t('newThread.close')}</span>
-          </button>
-          <span>
-            <span className="nara-kbd">{sendShortcut}</span> {t('newThread.submitHint')}
-          </span>
-        </div>
-
-        <textarea
-          ref={textareaRef}
-          className="nara-command-textarea"
-          placeholder={t('newThread.promptPlaceholder')}
-          value={prompt}
-          onChange={(e) => setPrompt(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') {
-              e.preventDefault();
-              onClose();
-            } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-              e.preventDefault();
-              void handleSubmit();
-            }
-          }}
-        />
-
-        {rosterLoadError && (
-          <div
-            className="nara-msg-error"
-            style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}
-          >
-            <span>{rosterLoadError}</span>
+        <div className="nara-command-body">
+          <div className="nara-command-head">
             <button
               type="button"
-              className="nara-btn-secondary"
-              style={{ height: 24, padding: '0 8px', fontSize: 11.5, flexShrink: 0 }}
-              disabled={loadingRoster}
-              onClick={() => setRosterReloadNonce((n) => n + 1)}
+              className="nara-command-close"
+              onClick={onClose}
             >
-              {t('newThread.retry')}
+              <X size={14} aria-hidden="true" />
+              <span>{t('newThread.close')}</span>
             </button>
+            <span className="nara-command-shortcut">
+              <span className="nara-kbd">{sendShortcut}</span> {t('newThread.submitHint')}
+            </span>
           </div>
-        )}
 
-        {error && <div className="nara-msg-error">{error}</div>}
+          <textarea
+            ref={textareaRef}
+            className="nara-command-textarea"
+            placeholder={t('newThread.promptPlaceholder')}
+            value={prompt}
+            onChange={(e) => setPrompt(e.target.value)}
+            onKeyDown={(e) => {
+              if (isImeComposing(e)) return;
+              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                e.preventDefault();
+                void handleSubmit();
+              }
+            }}
+          />
+
+          {rosterLoadError && (
+            <div
+              className="nara-msg-error"
+              style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}
+            >
+              <span>{rosterLoadError}</span>
+              <button
+                type="button"
+                className="nara-btn-secondary"
+                style={{ height: 24, padding: '0 8px', fontSize: 11.5, flexShrink: 0 }}
+                disabled={loadingRoster}
+                onClick={() => setRosterReloadNonce((n) => n + 1)}
+              >
+                {t('newThread.retry')}
+              </button>
+            </div>
+          )}
+
+          {error && <div className="nara-msg-error">{error}</div>}
+        </div>
 
         <div className="nara-command-footer">
           <div className="nara-command-pills">
-            <label className="nara-picker-pill" title={t('newThread.deviceTitle')}>
-              <Monitor size={13} style={{ color: 'var(--nara-fg-muted)', flexShrink: 0 }} />
-              <select
-                value={executorId}
-                onChange={(e) => setExecutorId(e.target.value)}
-                disabled={onlineRunners.length === 0}
-                aria-label={t('newThread.deviceLabel')}
-              >
-                {onlineRunners.length === 0 ? (
-                  <option value="">{t('newThread.noOnlineDevice')}</option>
-                ) : (
-                  onlineRunners.map((r) => (
-                    <option key={r.deviceId} value={r.deviceId}>
-                      {r.name}
-                    </option>
-                  ))
-                )}
-              </select>
-            </label>
+            <DevicePicker
+              runners={onlineRunners}
+              value={executorId}
+              open={openPicker === 'device'}
+              onOpenChange={(next) => setOpenPicker(next ? 'device' : null)}
+              onSelect={(nextId) => {
+                setExecutorId(nextId);
+                localStorage.setItem('nara_last_executor_id', nextId);
+              }}
+            />
 
-            <label className="nara-picker-pill" title={t('newThread.workdirTitle')}>
-              <Folder size={13} style={{ color: 'var(--nara-fg-muted)', flexShrink: 0 }} />
-              <input
-                list="nara-recent-dirs"
-                placeholder={t('newThread.workdirPlaceholder')}
-                value={workingDir}
-                onChange={(e) => setWorkingDir(e.target.value)}
-                aria-label={t('newThread.workdirLabel')}
-              />
-              <datalist id="nara-recent-dirs">
-                {recentDirs.map((dir) => (
-                  <option key={dir} value={dir} />
-                ))}
-              </datalist>
-            </label>
+            <WorkdirPicker
+              value={workingDir}
+              recentDirs={recentDirs}
+              deviceName={selectedRunner?.name}
+              loading={loadingWorkdirs}
+              disabled={!executorId}
+              open={openPicker === 'workdir'}
+              onOpenChange={(next) => setOpenPicker(next ? 'workdir' : null)}
+              onSelect={setWorkingDir}
+            />
 
-            <label className="nara-picker-pill" title={t('newThread.agentTitle')}>
-              <Sparkles size={13} style={{ color: 'var(--nara-fg-muted)', flexShrink: 0 }} />
-              <select
-                value={agentKind}
-                onChange={(e) => setAgentKind(e.target.value)}
-                disabled={availableAgents.length === 0}
-                aria-label={t('newThread.agentLabel')}
-              >
-                {availableAgents.length === 0 ? (
-                  <option value="">{t('newThread.noAvailableAgent')}</option>
-                ) : (
-                  availableAgents.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.label}
-                    </option>
-                  ))
-                )}
-              </select>
-            </label>
+            <ModelPicker
+              catalog={catalog}
+              selection={modelSelection}
+              loading={loadingRoster || (loadingRemoteCatalogs && !resolvedModel)}
+              disabled={!executorId}
+              open={openPicker === 'model'}
+              onOpenChange={(next) => setOpenPicker(next ? 'model' : null)}
+              onSelect={handleSelectModel}
+            />
           </div>
 
           <button
             type="button"
             className="nara-send-circle"
-            disabled={!executorId || !agentKind || availableAgents.length === 0 || Boolean(rosterLoadError) || loadingRoster || submitting}
+            disabled={!canSubmit}
             onClick={() => void handleSubmit()}
             title={t('newThread.createTitle', { shortcut: sendShortcut })}
             aria-label={t('newThread.submitHint')}
