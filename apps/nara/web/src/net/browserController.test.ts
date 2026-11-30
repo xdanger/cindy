@@ -701,4 +701,33 @@ describe('BrowserNaraController device naming & rename', () => {
     expect(internal.agentNetApi.directory).not.toHaveBeenCalled();
     expect(internal.agentNetApi.request).not.toHaveBeenCalled();
   });
+
+  // Coverage gap: concurrent `subscribe(['sessions'])` calls during cold composer open
+  // previously sent duplicate `device-link:subscribe` invokes before the first resolved.
+  it('coalesces concurrent in-flight subscribe calls for overlapping topics on the same device', async () => {
+    const { controller } = makeControllerHarness();
+    let resolveInvoke!: () => void;
+    const invokeSpy = vi.spyOn(controller, 'invoke').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveInvoke = () => resolve(undefined);
+        }),
+    );
+    const internal = controller as unknown as {
+      client: { needsLinkRecovery: () => boolean };
+      linkedDevices: Map<string, { accepted: unknown; topics: Set<string> }>;
+    };
+    internal.client = { needsLinkRecovery: () => false };
+    internal.linkedDevices.set('siena-dev', { accepted: {}, topics: new Set() });
+
+    const p1 = controller.subscribe('siena-dev', ['sessions']);
+    const p2 = controller.subscribe('siena-dev', ['sessions']);
+    expect(invokeSpy).toHaveBeenCalledTimes(1);
+
+    resolveInvoke();
+    await Promise.all([p1, p2]);
+    // Already subscribed -> third call incurs 0 invokes
+    await controller.subscribe('siena-dev', ['sessions']);
+    expect(invokeSpy).toHaveBeenCalledTimes(1);
+  });
 });

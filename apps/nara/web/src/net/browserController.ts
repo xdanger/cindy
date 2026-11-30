@@ -237,6 +237,7 @@ export class BrowserNaraController {
   private readonly partialV2Renames = new Map<string, { name: string; epoch: number }>();
   private linkedDevices = new Map<string, { accepted: LinkAcceptPayload; topics: Set<Topic> }>();
   private openingLinks = new Map<string, Promise<LinkAcceptPayload>>();
+  private pendingSubscribes = new Map<string, Map<Topic, Promise<void>>>();
   private listeners = new Set<(event: BrowserControllerEvent) => void>();
   private startedScope: string | null = null;
   private startInFlight: Promise<void> | null = null;
@@ -737,6 +738,7 @@ export class BrowserNaraController {
         this.handleInboundPush(env.src, env.payload as PushPayload | undefined);
       } else if (env.kind === 'link-close' && env.src) {
         this.linkedDevices.delete(env.src);
+        this.pendingSubscribes.delete(env.src);
         this.emit({ type: 'link-closed', data: { deviceId: env.src, payload: env.payload } });
       }
     });
@@ -774,6 +776,7 @@ export class BrowserNaraController {
     this.startedScope = null;
     this.linkedDevices.clear();
     this.openingLinks.clear();
+    this.pendingSubscribes.clear();
     this.presenceById.clear();
     this.latestSeenAtByDevice.clear();
     this.partialV2Renames.clear();
@@ -1148,31 +1151,92 @@ export class BrowserNaraController {
 
   async subscribe(deviceId: string, topics: Topic[], opts?: { force?: boolean }): Promise<void> {
     if (topics.length === 0) return;
+    const uniqueTopics = [...new Set(topics)];
     const client = this.requireClient();
     const existing = this.linkedDevices.get(deviceId);
-    if (
-      !opts?.force &&
-      existing &&
-      !client.needsLinkRecovery(deviceId) &&
-      topics.every((topic) => existing.topics.has(topic))
-    ) {
-      return;
+    const linkHealthy = Boolean(existing && !client.needsLinkRecovery(deviceId));
+    const pendingForDevice = this.pendingSubscribes.get(deviceId);
+
+    if (!opts?.force) {
+      const waitPromises: Promise<void>[] = [];
+      const toSend: Topic[] = [];
+      for (const topic of uniqueTopics) {
+        if (linkHealthy && existing?.topics.has(topic)) continue;
+        const inFlight = pendingForDevice?.get(topic);
+        if (inFlight) {
+          waitPromises.push(inFlight);
+        } else {
+          toSend.push(topic);
+        }
+      }
+      if (toSend.length === 0) {
+        if (waitPromises.length > 0) {
+          await Promise.all([...new Set(waitPromises)]);
+        }
+        return;
+      }
+      if (toSend.length < uniqueTopics.length) {
+        await Promise.all([
+          ...new Set(waitPromises),
+          this.subscribeTopicsNow(deviceId, toSend),
+        ]);
+        return;
+      }
     }
-    await this.invoke(deviceId, DL_SUBSCRIBE_CHANNEL, [
-      {
-        topics,
-        controllerName: this.auth.deviceName,
-        capabilities: CONTROLLER_CAPABILITIES,
-      },
-    ]);
-    const entry = this.linkedDevices.get(deviceId);
-    if (entry) {
-      for (const topic of topics) entry.topics.add(topic);
+
+    await this.subscribeTopicsNow(deviceId, uniqueTopics);
+  }
+
+  private async subscribeTopicsNow(deviceId: string, topics: Topic[]): Promise<void> {
+    let devicePending = this.pendingSubscribes.get(deviceId);
+    if (!devicePending) {
+      devicePending = new Map();
+      this.pendingSubscribes.set(deviceId, devicePending);
     }
+    let run!: Promise<void>;
+    run = (async () => {
+      await this.invoke(deviceId, DL_SUBSCRIBE_CHANNEL, [
+        {
+          topics,
+          controllerName: this.auth.deviceName,
+          capabilities: CONTROLLER_CAPABILITIES,
+        },
+      ]);
+      // Only mark subscribed if this request was not invalidated by a link-close or unsubscribe.
+      const currentPending = this.pendingSubscribes.get(deviceId);
+      const entry = this.linkedDevices.get(deviceId);
+      if (entry && currentPending) {
+        for (const topic of topics) {
+          if (currentPending.get(topic) === run) {
+            entry.topics.add(topic);
+          }
+        }
+      }
+    })().finally(() => {
+      const currentPending = this.pendingSubscribes.get(deviceId);
+      if (!currentPending) return;
+      for (const topic of topics) {
+        if (currentPending.get(topic) === run) {
+          currentPending.delete(topic);
+        }
+      }
+      if (currentPending.size === 0) {
+        this.pendingSubscribes.delete(deviceId);
+      }
+    });
+    for (const topic of topics) {
+      devicePending.set(topic, run);
+    }
+    await run;
   }
 
   async unsubscribe(deviceId: string, topics: Topic[]): Promise<void> {
     if (topics.length === 0) return;
+    const pendingForDevice = this.pendingSubscribes.get(deviceId);
+    if (pendingForDevice) {
+      for (const topic of topics) pendingForDevice.delete(topic);
+      if (pendingForDevice.size === 0) this.pendingSubscribes.delete(deviceId);
+    }
     await this.invoke(deviceId, DL_UNSUBSCRIBE_CHANNEL, [
       {
         topics,
@@ -1189,6 +1253,7 @@ export class BrowserNaraController {
     const client = this.client;
     if (!client) return;
     this.linkedDevices.delete(deviceId);
+    this.pendingSubscribes.delete(deviceId);
     client.closeLink(deviceId, 'user', 'outbound');
   }
 }

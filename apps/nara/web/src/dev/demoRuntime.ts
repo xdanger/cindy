@@ -1581,6 +1581,14 @@ export class DemoNaraRuntime {
     return () => {};
   }
 
+  async refreshRunnerPluginsForPicker(_deviceId: string): Promise<void> {
+    // Demo runtime has static plugin engines
+  }
+
+  async refreshRunnerPluginsIfStale(_deviceId: string, _maxAgeMs?: number): Promise<void> {
+    // Demo runtime has static plugin engines
+  }
+
   peekCachedRunnerWorkdirs(_deviceId: string): string[] | null {
     return null;
   }

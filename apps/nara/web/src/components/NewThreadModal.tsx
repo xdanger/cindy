@@ -132,12 +132,14 @@ export function NewThreadModal({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const prevExecutorIdRef = useRef<string>(executorId);
   const activeExecutorIdRef = useRef<string>(executorId);
+  const openPickerRef = useRef<OpenComposerPicker>(openPicker);
   const loadingRosterRef = useRef<boolean>(loadingRoster);
   const onRefreshRunnersRef = useRef(onRefreshRunners);
   // Preserves the user's saved or explicitly picked model across stale cached previews
   // and progressive live/remote catalog arrivals so an auto-fallback never overwrites user intent.
   const desiredSelectionRef = useRef<ModelSelectionState | null>(null);
   activeExecutorIdRef.current = executorId;
+  openPickerRef.current = openPicker;
   loadingRosterRef.current = loadingRoster;
   onRefreshRunnersRef.current = onRefreshRunners;
 
@@ -362,6 +364,11 @@ export function NewThreadModal({
       const snap = api.getDeviceConfigSnapshot(executorId);
       const needsPrimary = !snap || !snap.primaryLoaded || snap.hasStalePrimary;
       const needsRemote = !snap || !snap.remoteCatalogsFresh;
+      // Cindy Desktop does not forward `maker:plugin-engines-changed` over Device Link
+      // (async `PUT /harnesses` model discovery and Settings → Model Providers toggles),
+      // so always trigger a lightweight single-flight plugin check (+ cooldown-gated
+      // `maker:refresh-plugin-engines`) when opening the model picker.
+      void api.refreshRunnerPluginsForPicker(executorId).catch(() => undefined);
       if (needsPrimary) {
         void api
           .getRunnerMeta(executorId, { onlyStale: true })
@@ -378,6 +385,44 @@ export function NewThreadModal({
       active = false;
     };
   }, [open, openPicker, executorId, triggerWorkdirRefresh]);
+
+  // Re-check plugin engines and any domains invalidated while backgrounded/link-closed
+  // when the user returns to an already-open modal (e.g. after installing a plugin or
+  // signing into an account in Cindy Desktop).
+  useEffect(() => {
+    if (!open || !executorId) return;
+    let active = true;
+    const onReturn = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const snap = api.getDeviceConfigSnapshot(executorId);
+      const needsPrimary = !snap || !snap.primaryLoaded || snap.hasStalePrimary;
+      const needsRemote = !snap || !snap.remoteCatalogsFresh;
+      if (needsPrimary) {
+        void api
+          .getRunnerMeta(executorId, { onlyStale: true })
+          .then((meta) => {
+            if (!active || meta.agentsLoadError || !needsRemote) return;
+            void api.getRunnerRemoteCatalogs(executorId).catch(() => undefined);
+          })
+          .catch(() => undefined);
+      } else {
+        void api.refreshRunnerPluginsIfStale(executorId, 2_000).catch(() => undefined);
+        if (openPickerRef.current === 'workdir' && (!snap || snap.hasStaleWorkdirs)) {
+          triggerWorkdirRefresh(executorId);
+        }
+        if (!loadingRosterRef.current && needsRemote) {
+          void api.getRunnerRemoteCatalogs(executorId).catch(() => undefined);
+        }
+      }
+    };
+    window.addEventListener('focus', onReturn);
+    document.addEventListener('visibilitychange', onReturn);
+    return () => {
+      active = false;
+      window.removeEventListener('focus', onReturn);
+      document.removeEventListener('visibilitychange', onReturn);
+    };
+  }, [open, executorId, triggerWorkdirRefresh]);
 
   // Subscribe to real-time DeviceConfigSyncStore updates (driven by persistent `sessions`
   // push channels: provider, agents, favorites, model-catalog, plugins, draft, workdirs).

@@ -330,4 +330,600 @@ describe('DeviceConfigSyncStore', () => {
     expect(invoke.mock.calls.length).toBe(callsBeforeOffline);
     expect(store.getSnapshot('dev-1')?.coreReady).toBe(false);
   });
+
+  // Coverage gap: prior tests did not cover `subscription-accounts:changed` pushes (plugin account
+  // login), async `PUT /harnesses` settle races after plugin install/login, `refreshPluginsForPicker`
+  // cooldown-gated `maker:refresh-plugin-engines`, `refreshPluginsIfStale`, or `handleLinkClosed`.
+  // Minimal failing input: Antigravity installed + account added while modal open without reload.
+  it('syncs plugin account logins, settles async PUT /harnesses via follow-up re-read, and ignores usage/load telemetry', async () => {
+    vi.useFakeTimers();
+    try {
+      let pluginState: 'empty' | 'installed_no_account' | 'available_neon' = 'empty';
+      let pluginCalls = 0;
+      let providerCalls = 0;
+
+      const invoke = vi.fn(async (_deviceId: string, channel: string) => {
+        if (channel === 'local-db:recent-workdirs:list') return [];
+        if (channel === 'maker:list-available-agents') return [{ id: 'claude-code', name: 'Claude Code' }];
+        if (channel === 'maker:provider:list') {
+          providerCalls += 1;
+          return { providers: [{ id: 'anthropic', name: 'Claude', connected: true, models: {} }] };
+        }
+        if (channel === 'maker:model-favorites:get') return [];
+        if (channel === 'maker:list-plugin-engines') {
+          pluginCalls += 1;
+          if (pluginState === 'empty') return [];
+          if (pluginState === 'installed_no_account') {
+            return [
+              {
+                key: 'antigravity:agy',
+                providerId: 'acp-plugin:antigravity:agy',
+                name: 'Antigravity',
+                availability: { state: 'unknown' },
+                models: [],
+              },
+            ];
+          }
+          return [
+            {
+              key: 'antigravity:agy',
+              providerId: 'acp-plugin:antigravity:agy',
+              name: 'Antigravity',
+              availability: { state: 'available' },
+              models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['high'] }],
+            },
+          ];
+        }
+        return null;
+      });
+
+      const store = new DeviceConfigSyncStore({
+        invoke,
+        listRunners: async () => [makeRunner('dev-1', 'siena nara')],
+        getCachedRunners: () => [makeRunner('dev-1', 'siena nara')],
+        getScopeGeneration: () => 1,
+        recordLog: () => undefined,
+        onMetaUpdated: () => undefined,
+        onChanged: () => undefined,
+      });
+
+      const release = store.retainDevice('dev-1');
+      await store.loadPrimaryMeta('dev-1');
+      expect(store.getSnapshot('dev-1')?.meta.pluginEngines).toEqual([]);
+      const callsAfterInit = pluginCalls;
+      const providerCallsAfterInit = providerCalls;
+
+      // High-frequency usage/load updates MUST be ignored (0 RPCs)
+      store.handleRemotePush('dev-1', 'subscription-accounts:changed', {
+        providerId: 'acp-plugin:antigravity:agy',
+        change: 'usage',
+      });
+      store.handleRemotePush('dev-1', 'subscription-accounts:changed', {
+        providerId: 'acp-plugin:antigravity:agy',
+        change: 'load',
+      });
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(pluginCalls).toBe(callsAfterInit);
+      expect(providerCalls).toBe(providerCallsAfterInit);
+
+      // Step 1: User installs Antigravity (before account login)
+      pluginState = 'installed_no_account';
+      store.handleRemotePush('dev-1', REMOTE_RESOURCE_CHANGED_CHANNEL, { collectionId: 'plugins' });
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      expect(pluginCalls).toBe(callsAfterInit + 1);
+      expect(store.getSnapshot('dev-1')?.meta.pluginEngines?.[0]?.availability.state).toBe('unknown');
+
+      // Step 2: User adds Antigravity account -> subscription-accounts:changed fires;
+      // immediate read still races ahead of PUT /harnesses, then 2.5s follow-up picks up Gemini 4 Neon.
+      store.handleRemotePush('dev-1', 'subscription-accounts:changed', {
+        providerId: 'acp-plugin:antigravity:agy',
+      });
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      expect(pluginCalls).toBe(callsAfterInit + 2);
+      expect(providerCalls).toBe(providerCallsAfterInit);
+
+      pluginState = 'available_neon';
+      await vi.advanceTimersByTimeAsync(2500);
+      expect(pluginCalls).toBe(callsAfterInit + 3);
+      const engines = store.getSnapshot('dev-1')?.meta.pluginEngines ?? [];
+      expect(engines).toHaveLength(1);
+      expect(engines[0]?.availability.state).toBe('available');
+      expect(engines[0]?.models.map((m) => m.id)).toEqual(['gemini-4-neon']);
+
+      // Built-in subscription account change refreshes providers, not plugins
+      store.handleRemotePush('dev-1', 'subscription-accounts:changed', { providerId: 'anthropic' });
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      expect(providerCalls).toBe(providerCallsAfterInit + 1);
+      expect(pluginCalls).toBe(callsAfterInit + 3);
+
+      // Closing the modal while a follow-up timer is pending cancels the timer and marks plugins stale
+      store.handleRemotePush('dev-1', 'subscription-accounts:changed', {
+        providerId: 'acp-plugin:antigravity:agy',
+      });
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      const callsBeforeRelease = pluginCalls;
+      release();
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(pluginCalls).toBe(callsBeforeRelease);
+      expect(store.getSnapshot('dev-1')?.hasStalePrimary).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('refreshes plugin engines on picker open with cooldown-gated harness refresh, supports focus re-check, discovers new remote sibling plugins, and invalidates on link-closed', async () => {
+    vi.useFakeTimers();
+    try {
+      let siblingHasRemotePlugin = false;
+      let listPluginCalls = 0;
+      let refreshHarnessCalls = 0;
+
+      const invoke = vi.fn(async (deviceId: string, channel: string, args: unknown[]) => {
+        if (deviceId === 'dev-1') {
+          if (channel === 'local-db:recent-workdirs:list') return [];
+          if (channel === 'maker:list-available-agents') return [{ id: 'claude-code', name: 'Claude Code' }];
+          if (channel === 'maker:provider:list') return { providers: [] };
+          if (channel === 'maker:model-favorites:get') return [];
+          if (channel === 'maker:list-plugin-engines') {
+            listPluginCalls += 1;
+            return [
+              {
+                key: 'antigravity:agy',
+                providerId: 'acp-plugin:antigravity:agy',
+                name: 'Antigravity',
+                availability: { state: 'available' },
+                models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['high'] }],
+              },
+            ];
+          }
+          if (channel === 'maker:refresh-plugin-engines') {
+            refreshHarnessCalls += 1;
+            return undefined;
+          }
+          if (channel === 'maker:model-catalog:read') {
+            const req = args[0] as { op?: string; agentDeviceId?: string; channel?: string } | undefined;
+            if (req?.op === 'locations') {
+              return { status: 'complete', locations: [{ agentDeviceId: 'dev-siena', name: 'siena' }] };
+            }
+            if (req?.op === 'read' && req.agentDeviceId === 'dev-siena' && req.channel === 'maker:list-plugin-engines') {
+              return siblingHasRemotePlugin
+                ? [
+                    {
+                      key: 'antigravity:agy',
+                      providerId: 'acp-plugin:antigravity:agy',
+                      name: 'Antigravity',
+                      availability: { state: 'available' },
+                      remoteUse: { supported: true, enabled: true },
+                      models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['high'] }],
+                    },
+                  ]
+                : [];
+            }
+          }
+        }
+        if (deviceId === 'dev-siena' && channel === 'maker:provider:list') {
+          return { providers: [] };
+        }
+        return null;
+      });
+
+      const store = new DeviceConfigSyncStore({
+        invoke,
+        listRunners: async () => [makeRunner('dev-1', 'siena nara'), makeRunner('dev-siena', 'siena')],
+        getCachedRunners: () => [makeRunner('dev-1', 'siena nara'), makeRunner('dev-siena', 'siena')],
+        getScopeGeneration: () => 1,
+        recordLog: () => undefined,
+        onMetaUpdated: () => undefined,
+        onChanged: () => undefined,
+      });
+
+      const release = store.retainDevice('dev-1');
+      await store.loadPrimaryMeta('dev-1');
+      await store.refreshRemoteCatalogs('dev-1');
+      expect(store.getSnapshot('dev-1')?.meta.remoteCatalogs).toEqual([]);
+
+      // Opening model picker triggers list + cooldown-gated maker:refresh-plugin-engines + 2.5s follow-up
+      await store.refreshPluginsForPicker('dev-1');
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      expect(refreshHarnessCalls).toBe(1);
+      const callsBeforeFollowUp = listPluginCalls;
+      await vi.advanceTimersByTimeAsync(2500);
+      expect(listPluginCalls).toBe(callsBeforeFollowUp + 1);
+
+      // Second immediate picker open still lists current engines, but respects 60s refresh-plugin-engines cooldown
+      await store.refreshPluginsForPicker('dev-1');
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      expect(refreshHarnessCalls).toBe(1);
+
+      // Focus re-check skips within 2s and refreshes once > 2s elapsed
+      const callsBeforeFocus = listPluginCalls;
+      await store.refreshPluginsIfStale('dev-1', 2000);
+      expect(listPluginCalls).toBe(callsBeforeFocus);
+      await vi.advanceTimersByTimeAsync(2100);
+      await store.refreshPluginsIfStale('dev-1', 2000);
+      expect(listPluginCalls).toBe(callsBeforeFocus + 1);
+
+      // Previously unreferenced sibling installs + logs into remote-enabled Antigravity -> dev-1 discovers it
+      siblingHasRemotePlugin = true;
+      store.handleRemotePush('dev-siena', 'subscription-accounts:changed', {
+        providerId: 'acp-plugin:antigravity:agy',
+      });
+      for (let i = 0; i < 16; i += 1) await Promise.resolve();
+      expect(store.getSnapshot('dev-1')?.meta.remoteCatalogs).toHaveLength(1);
+      expect(store.getSnapshot('dev-1')?.meta.remoteCatalogs?.[0]?.pluginEngines).toHaveLength(1);
+
+      // Link-closed marks all domains stale without issuing immediate RPCs
+      const callsBeforeLinkClose = invoke.mock.calls.length;
+      store.handleLinkClosed('dev-1');
+      expect(invoke.mock.calls.length).toBe(callsBeforeLinkClose);
+      expect(store.getSnapshot('dev-1')?.coreReady).toBe(false);
+      expect(store.getSnapshot('dev-1')?.hasStalePrimary).toBe(true);
+      expect(store.getSnapshot('dev-1')?.remoteCatalogsFresh).toBe(false);
+      release();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Coverage gap: Codex review P2 findings on sibling async PUT /harnesses follow-up,
+  // link-epoch fencing of in-flight remote catalog reads, ineligible-source filtering,
+  // post-RPC refresh timer start, and hidden-tab deferral.
+  it('fences pre-close catalog reads, filters ineligible sources, delays follow-up after refresh RPC, rechecks sibling plugins, and defers while tab hidden', async () => {
+    vi.useFakeTimers();
+    const originalDocument = globalThis.document;
+    try {
+      let siblingPluginReady = false;
+      let releaseRefreshRpc!: () => void;
+      let releasePendingSiblingProvider!: (v: unknown) => void;
+      let blockNextSiblingProvider = false;
+      let listPluginCalls = 0;
+
+      const invoke = vi.fn(async (deviceId: string, channel: string, args: unknown[]) => {
+        if (deviceId === 'dev-1') {
+          if (channel === 'local-db:recent-workdirs:list') return [];
+          if (channel === 'maker:list-available-agents') return [{ id: 'claude-code', name: 'Claude Code' }];
+          if (channel === 'maker:provider:list') return { providers: [] };
+          if (channel === 'maker:model-favorites:get') return [];
+          if (channel === 'maker:list-plugin-engines') {
+            listPluginCalls += 1;
+            return [
+              {
+                key: 'antigravity:agy',
+                providerId: 'acp-plugin:antigravity:agy',
+                name: 'Antigravity',
+                availability: { state: 'available' },
+                models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['high'] }],
+              },
+            ];
+          }
+          if (channel === 'maker:refresh-plugin-engines') {
+            return new Promise<void>((resolve) => {
+              releaseRefreshRpc = resolve;
+            });
+          }
+          if (channel === 'maker:model-catalog:read') {
+            const req = args[0] as { op?: string; agentDeviceId?: string; channel?: string } | undefined;
+            if (req?.op === 'locations') {
+              return { status: 'complete', locations: [{ agentDeviceId: 'dev-siena', name: 'siena' }] };
+            }
+            if (req?.op === 'read' && req.agentDeviceId === 'dev-siena' && req.channel === 'maker:list-plugin-engines') {
+              return siblingPluginReady
+                ? [
+                    {
+                      key: 'antigravity:agy',
+                      providerId: 'acp-plugin:antigravity:agy',
+                      name: 'Antigravity',
+                      availability: { state: 'available' },
+                      remoteUse: { supported: true, enabled: true },
+                      models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['high'] }],
+                    },
+                  ]
+                : [];
+            }
+          }
+        }
+        if (deviceId === 'dev-siena' && channel === 'maker:provider:list') {
+          if (blockNextSiblingProvider) {
+            blockNextSiblingProvider = false;
+            return new Promise((resolve) => {
+              releasePendingSiblingProvider = resolve;
+            });
+          }
+          return { providers: [] };
+        }
+        return null;
+      });
+
+      const store = new DeviceConfigSyncStore({
+        invoke,
+        listRunners: async () => [makeRunner('dev-1', 'siena nara'), makeRunner('dev-siena', 'siena')],
+        getCachedRunners: () => [makeRunner('dev-1', 'siena nara'), makeRunner('dev-siena', 'siena')],
+        getScopeGeneration: () => 1,
+        recordLog: () => undefined,
+        onMetaUpdated: () => undefined,
+        onChanged: () => undefined,
+      });
+
+      const release = store.retainDevice('dev-1');
+      await store.loadPrimaryMeta('dev-1');
+      await store.refreshRemoteCatalogs('dev-1');
+
+      // 1. Ineligible source device (not in confirmed locations) MUST NOT trigger remote refresh
+      const callsBeforeIneligible = invoke.mock.calls.length;
+      store.handleRemotePush('dev-unrelated', 'maker:provider:changed', {});
+      store.handleRemotePush('dev-unrelated', 'subscription-accounts:changed', {
+        providerId: 'acp-plugin:antigravity:agy',
+      });
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      expect(invoke.mock.calls.length).toBe(callsBeforeIneligible);
+
+      // 2. Sibling plugin account login schedules a 2.5s follow-up so async PUT /harnesses settles
+      store.handleRemotePush('dev-siena', 'subscription-accounts:changed', {
+        providerId: 'acp-plugin:antigravity:agy',
+      });
+      for (let i = 0; i < 8; i += 1) await Promise.resolve();
+      expect(store.getSnapshot('dev-1')?.meta.remoteCatalogs).toEqual([]);
+      siblingPluginReady = true;
+      await vi.advanceTimersByTimeAsync(2500);
+      expect(store.getSnapshot('dev-1')?.meta.remoteCatalogs).toHaveLength(1);
+      expect(store.getSnapshot('dev-1')?.meta.remoteCatalogs?.[0]?.pluginEngines).toHaveLength(1);
+
+      // 3. refreshPluginsForPicker waits until maker:refresh-plugin-engines resolves before starting 2.5s timer
+      await store.refreshPluginsForPicker('dev-1');
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      const callsWhileRefreshSlow = listPluginCalls;
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(listPluginCalls).toBe(callsWhileRefreshSlow);
+      releaseRefreshRpc();
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(2499);
+      expect(listPluginCalls).toBe(callsWhileRefreshSlow);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(listPluginCalls).toBe(callsWhileRefreshSlow + 1);
+
+      // 4. Pre-close in-flight remote catalog read MUST NOT clear handleLinkClosed invalidation
+      blockNextSiblingProvider = true;
+      const inFlightRemote = store.refreshRemoteCatalogs('dev-1', { mode: 'trailing' });
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      store.handleLinkClosed('dev-1');
+      releasePendingSiblingProvider({ providers: [] });
+      await inFlightRemote;
+      expect(store.getSnapshot('dev-1')?.remoteCatalogsFresh).toBe(false);
+
+      // 5. Hidden tab defers push refreshes and only marks affected domains stale
+      await store.loadPrimaryMeta('dev-1');
+      const callsBeforeHidden = invoke.mock.calls.length;
+      Object.defineProperty(globalThis, 'document', {
+        value: { visibilityState: 'hidden' },
+        configurable: true,
+        writable: true,
+      });
+      store.handleRemotePush('dev-1', 'subscription-accounts:changed', {
+        providerId: 'acp-plugin:antigravity:agy',
+      });
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(invoke.mock.calls.length).toBe(callsBeforeHidden);
+      expect(store.getSnapshot('dev-1')?.hasStalePrimary).toBe(true);
+      release();
+    } finally {
+      Object.defineProperty(globalThis, 'document', {
+        value: originalDocument,
+        configurable: true,
+        writable: true,
+      });
+      vi.useRealTimers();
+    }
+  });
+
+  // Coverage gap: round-2 Codex review findings — trailing read after reconnect during in-flight
+  // load, preserving mid-flight invalidations, carrying hidden-tab follow-up into visible read,
+  // targeted single-sibling plugin insertion without full fan-out, and `{ includeIcons: false }`.
+  it('queues trailing read on reconnect, preserves mid-flight invalidations, carries hidden-tab follow-ups, avoids sibling fan-out, and omits plugin icons', async () => {
+    vi.useFakeTimers();
+    const originalDocument = globalThis.document;
+    try {
+      let pluginArgsSeen: unknown[][] = [];
+      let releaseFirstPluginRead!: (v: unknown) => void;
+      let blockNextPluginRead = false;
+      let pluginPublished = false;
+      let siblingLocationsCalls = 0;
+      let otherSiblingCalls = 0;
+
+      const invoke = vi.fn(async (deviceId: string, channel: string, args: unknown[]) => {
+        if (deviceId === 'dev-1') {
+          if (channel === 'local-db:recent-workdirs:list') return [];
+          if (channel === 'maker:list-available-agents') return [{ id: 'claude-code', name: 'Claude Code' }];
+          if (channel === 'maker:provider:list') return { providers: [] };
+          if (channel === 'maker:model-favorites:get') return [];
+          if (channel === 'maker:list-plugin-engines') {
+            pluginArgsSeen.push(args);
+            if (blockNextPluginRead) {
+              blockNextPluginRead = false;
+              return new Promise((resolve) => {
+                releaseFirstPluginRead = resolve;
+              });
+            }
+            return pluginPublished
+              ? [
+                  {
+                    key: 'antigravity:agy',
+                    providerId: 'acp-plugin:antigravity:agy',
+                    name: 'Antigravity',
+                    availability: { state: 'available' },
+                    models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['high'] }],
+                  },
+                ]
+              : [];
+          }
+          if (channel === 'maker:model-catalog:read') {
+            const req = args[0] as { op?: string; agentDeviceId?: string; channel?: string } | undefined;
+            if (req?.op === 'locations') {
+              siblingLocationsCalls += 1;
+              return {
+                status: 'complete',
+                locations: [
+                  { agentDeviceId: 'dev-siena', name: 'siena' },
+                  { agentDeviceId: 'dev-other', name: 'other' },
+                ],
+              };
+            }
+            if (req?.op === 'read' && req.agentDeviceId === 'dev-other') {
+              otherSiblingCalls += 1;
+              return [];
+            }
+            if (req?.op === 'read' && req.agentDeviceId === 'dev-siena' && req.channel === 'maker:list-plugin-engines') {
+              return [];
+            }
+          }
+        }
+        if (deviceId === 'dev-other' && channel === 'maker:provider:list') {
+          otherSiblingCalls += 1;
+          return { providers: [] };
+        }
+        if (deviceId === 'dev-siena' && channel === 'maker:provider:list') {
+          return { providers: [] };
+        }
+        return null;
+      });
+
+      const store = new DeviceConfigSyncStore({
+        invoke,
+        listRunners: async () => [
+          makeRunner('dev-1', 'siena nara'),
+          makeRunner('dev-siena', 'siena'),
+          makeRunner('dev-other', 'other'),
+        ],
+        getCachedRunners: () => [
+          makeRunner('dev-1', 'siena nara'),
+          makeRunner('dev-siena', 'siena'),
+          makeRunner('dev-other', 'other'),
+        ],
+        getScopeGeneration: () => 1,
+        recordLog: () => undefined,
+        onMetaUpdated: () => undefined,
+        onChanged: () => undefined,
+      });
+
+      const release = store.retainDevice('dev-1');
+      await store.loadPrimaryMeta('dev-1');
+      await store.refreshRemoteCatalogs('dev-1');
+
+      // 1. Direct plugin reads omit unused icons
+      expect(pluginArgsSeen[0]).toEqual([{ includeIcons: false }]);
+
+      // 2. Sibling plugin push for eligible sibling with no entry does NOT fan out to locations or dev-other
+      const locBefore = siblingLocationsCalls;
+      const otherBefore = otherSiblingCalls;
+      store.handleRemotePush('dev-siena', 'subscription-accounts:changed', {
+        providerId: 'acp-plugin:antigravity:agy',
+      });
+      await vi.advanceTimersByTimeAsync(2600);
+      expect(siblingLocationsCalls).toBe(locBefore);
+      expect(otherSiblingCalls).toBe(otherBefore);
+
+      // 3. Reconnect during an in-flight primary read queues a fresh trailing pass for the new epoch
+      blockNextPluginRead = true;
+      pluginPublished = true;
+      const inflight = store.refreshPlugins('dev-1');
+      store.handleDevicePresence('dev-1', true, true);
+      releaseFirstPluginRead([]);
+      await inflight;
+      for (let i = 0; i < 8; i += 1) await Promise.resolve();
+      expect(store.getSnapshot('dev-1')?.meta.pluginEngines).toHaveLength(1);
+
+      // 4. Hidden-tab push arriving mid-flight is NOT cleared by the pre-push reply
+      pluginPublished = false;
+      await store.refreshPlugins('dev-1');
+      blockNextPluginRead = true;
+      const staleFlight = store.refreshPlugins('dev-1');
+      Object.defineProperty(globalThis, 'document', {
+        value: { visibilityState: 'hidden' },
+        configurable: true,
+        writable: true,
+      });
+      store.handleRemotePush('dev-1', 'subscription-accounts:changed', {
+        providerId: 'acp-plugin:antigravity:agy',
+      });
+      releaseFirstPluginRead([]);
+      await staleFlight;
+      expect(store.getSnapshot('dev-1')?.hasStalePrimary).toBe(true);
+
+      // 5. Returning to visible tab runs initial read (before PUT /harnesses), then deferred 2.5s follow-up catches publication
+      Object.defineProperty(globalThis, 'document', {
+        value: { visibilityState: 'visible' },
+        configurable: true,
+        writable: true,
+      });
+      await store.loadPrimaryMeta('dev-1', { onlyStale: true });
+      expect(store.getSnapshot('dev-1')?.meta.pluginEngines).toEqual([]);
+      pluginPublished = true;
+      await vi.advanceTimersByTimeAsync(2500);
+      expect(store.getSnapshot('dev-1')?.meta.pluginEngines).toHaveLength(1);
+      expect(store.getSnapshot('dev-1')?.meta.pluginEngines?.[0]?.models[0]?.id).toBe('gemini-4-neon');
+
+      // 6. Badge-only generic `plugins` resource push incurs only 1 immediate read (no 2.5s follow-up when list unchanged)
+      const pluginReadsBeforeBadge = pluginArgsSeen.length;
+      store.handleRemotePush('dev-1', REMOTE_RESOURCE_CHANGED_CHANNEL, { collectionId: 'plugins' });
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      expect(pluginArgsSeen.length).toBe(pluginReadsBeforeBadge + 1);
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(pluginArgsSeen.length).toBe(pluginReadsBeforeBadge + 1);
+
+      // 7. Quick modal close + reopen preserves bounded follow-up deadline so async PUT /harnesses still settles
+      pluginPublished = false;
+      await store.refreshPlugins('dev-1');
+      store.handleRemotePush('dev-1', 'subscription-accounts:changed', {
+        providerId: 'acp-plugin:antigravity:agy',
+      });
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      release();
+      const release2 = store.retainDevice('dev-1');
+      await store.loadPrimaryMeta('dev-1', { onlyStale: true });
+      pluginPublished = true;
+      await vi.advanceTimersByTimeAsync(2500);
+      expect(store.getSnapshot('dev-1')?.meta.pluginEngines).toHaveLength(1);
+
+      // 8. Joining an invalidated in-flight read on tab return automatically queues a replacement read
+      pluginPublished = false;
+      await store.refreshPlugins('dev-1');
+      blockNextPluginRead = true;
+      const preHideFlight = store.refreshPlugins('dev-1');
+      Object.defineProperty(globalThis, 'document', {
+        value: { visibilityState: 'hidden' },
+        configurable: true,
+        writable: true,
+      });
+      store.handleRemotePush('dev-1', 'subscription-accounts:changed', {
+        providerId: 'acp-plugin:antigravity:agy',
+      });
+      Object.defineProperty(globalThis, 'document', {
+        value: { visibilityState: 'visible' },
+        configurable: true,
+        writable: true,
+      });
+      pluginPublished = true;
+      const returnLoad = store.loadPrimaryMeta('dev-1', { onlyStale: true });
+      releaseFirstPluginRead([]);
+      await Promise.all([preHideFlight, returnLoad]);
+      for (let i = 0; i < 8; i += 1) await Promise.resolve();
+      expect(store.getSnapshot('dev-1')?.meta.pluginEngines).toHaveLength(1);
+
+      // 9. Workdir invalidation while hidden is surfaced via `hasStaleWorkdirs`
+      Object.defineProperty(globalThis, 'document', {
+        value: { visibilityState: 'hidden' },
+        configurable: true,
+        writable: true,
+      });
+      store.handleRemotePush('dev-1', 'local-db:recent-workdirs:changed', {});
+      expect(store.getSnapshot('dev-1')?.hasStaleWorkdirs).toBe(true);
+      release2();
+    } finally {
+      Object.defineProperty(globalThis, 'document', {
+        value: originalDocument,
+        configurable: true,
+        writable: true,
+      });
+      vi.useRealTimers();
+    }
+  });
 });
