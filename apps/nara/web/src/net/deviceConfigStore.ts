@@ -128,6 +128,8 @@ interface InternalDeviceState {
   remoteCatalogsConfirmed: boolean;
   /** True when the last remote discovery completed with at least one transient failure. */
   remoteCatalogsIncomplete: boolean;
+  /** Last live confirmation epoch ms for local plugin engines (bounded TTL for non-forwarded pref changes). */
+  pluginsFetchedAt: number;
   /** Live-only confirmation flags so delayed cache hydration never clobbers fresher live data. */
   workdirsLive: boolean;
   agentsLive: boolean;
@@ -220,6 +222,8 @@ function parseProjectOrder(raw: unknown): NaraProjectOrderSnapshot | undefined {
 
 /** Bounded reuse window for previously confirmed remote catalogs during transient failures. */
 const REMOTE_CATALOG_TRUST_TTL_MS = 5 * 60 * 1000;
+/** Bounded freshness TTL for local plugin engines (engine preference changes are not pushed on Device Link). */
+const PLUGINS_FRESH_TTL_MS = 60 * 1000;
 const REMOTE_CATALOG_CONCURRENCY = 4;
 
 function isDomainTimestampTrusted(
@@ -436,6 +440,7 @@ export class DeviceConfigSyncStore {
         pluginEnginesConfirmed: false,
         remoteCatalogsConfirmed: false,
         remoteCatalogsIncomplete: false,
+        pluginsFetchedAt: 0,
         workdirsLive: false,
         agentsLive: false,
         providersLive: false,
@@ -502,11 +507,24 @@ export class DeviceConfigSyncStore {
     state.meta = nextMeta;
   }
 
+  private isPluginsFresh(state: InternalDeviceState, now: number): boolean {
+    return (
+      state.pluginEnginesLive &&
+      !state.staleDomains.has('plugins') &&
+      state.pluginsFetchedAt > 0 &&
+      now - state.pluginsFetchedAt < PLUGINS_FRESH_TTL_MS
+    );
+  }
+
   getSnapshot(deviceId: string): DeviceConfigSnapshot | null {
     const state = this.devices.get(deviceId);
     if (!state || !state.tracked) return null;
     const now = Date.now();
     const hasStalePrimary =
+      !state.agentsLive ||
+      !state.providersLive ||
+      !state.favoritesLive ||
+      !this.isPluginsFresh(state, now) ||
       state.staleDomains.has('agents') ||
       state.staleDomains.has('providers') ||
       state.staleDomains.has('favorites') ||
@@ -817,7 +835,10 @@ export class DeviceConfigSyncStore {
         this.persistIfValid(state, startGen);
         this.emit(deviceId, ['favorites']);
       } catch {
-        // Keep previously confirmed/cached favorites on transient error.
+        // Keep previously confirmed/cached favorites on transient error, but leave domain stale to retry on reopen.
+        if (this.deps.getScopeGeneration() === startGen) {
+          state.staleDomains.add('favorites');
+        }
       }
     }, mode);
   }
@@ -833,12 +854,16 @@ export class DeviceConfigSyncStore {
         if (this.deps.getScopeGeneration() !== startGen) return;
         state.pluginEnginesConfirmed = true;
         state.pluginEnginesLive = true;
+        state.pluginsFetchedAt = Date.now();
         state.staleDomains.delete('plugins');
         state.meta = { ...state.meta, pluginEngines: engines };
         this.persistIfValid(state, startGen);
         this.emit(deviceId, ['plugins']);
       } catch {
-        // Keep previously confirmed/cached plugins on transient error.
+        // Keep previously confirmed/cached plugins on transient error, but leave domain stale to retry on reopen.
+        if (this.deps.getScopeGeneration() === startGen) {
+          state.staleDomains.add('plugins');
+        }
       }
     }, mode);
   }
@@ -856,6 +881,7 @@ export class DeviceConfigSyncStore {
     const state = this.getOrCreate(deviceId);
     state.tracked = true;
     const onlyStale = opts.onlyStale === true;
+    const now = Date.now();
     const tasks: Promise<unknown>[] = [];
     if (!onlyStale || !state.workdirsLive || state.staleDomains.has('workdirs')) {
       tasks.push(this.refreshWorkdirs(deviceId).catch(() => undefined));
@@ -869,7 +895,7 @@ export class DeviceConfigSyncStore {
     if (!onlyStale || !state.favoritesLive || state.staleDomains.has('favorites')) {
       tasks.push(this.refreshFavorites(deviceId));
     }
-    if (!onlyStale || !state.pluginEnginesLive || state.staleDomains.has('plugins')) {
+    if (!onlyStale || !this.isPluginsFresh(state, now)) {
       tasks.push(this.refreshPlugins(deviceId));
     }
     if (tasks.length === 0) {

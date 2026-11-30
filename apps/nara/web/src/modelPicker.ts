@@ -1050,9 +1050,11 @@ export function buildModelPickerCatalog(meta: RunnerMetaResponse): ModelPickerCa
     }
   }
 
-  // Fallback when `maker:provider:list` is unavailable or returned no provider models,
-  // but `maker:get-capabilities` provided per-agent available models.
-  if (allUnifiedEntries.length === 0 && meta.agentCapabilities) {
+  // Fallback ONLY when `maker:provider:list` is unavailable (failed or returned no providers),
+  // never when a populated provider catalog legitimately filtered all models out (hidden/disconnected).
+  const providerMetadataUnavailable =
+    Boolean(meta.providersLoadError) || orderedProviders.length === 0;
+  if (allUnifiedEntries.length === 0 && providerMetadataUnavailable && meta.agentCapabilities) {
     const capByModelId = new Map<
       string,
       {
