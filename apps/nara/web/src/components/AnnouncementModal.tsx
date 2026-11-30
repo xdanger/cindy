@@ -71,11 +71,19 @@ export function AnnouncementModal({ announcement, onClose }: AnnouncementModalPr
     return () => {
       window.removeEventListener('keydown', onKeyDown, true);
       const prev = prevFocusRef.current;
-      if (prev && prev.isConnected) {
-        prev.focus();
+      const isPrevVisible =
+        Boolean(prev && prev.isConnected) &&
+        prev!.closest('[aria-hidden="true"], [inert]') === null &&
+        prev!.offsetParent !== null;
+      if (isPrevVisible) {
+        prev!.focus();
       } else {
-        const fallback = document.querySelector<HTMLElement>(
-          '[data-testid="nara-announcement-stack"] button, [data-testid="nara-announcement-stack-collapsed"], .nara-sidebar button, .nara-rail button',
+        const fallback = [
+          ...document.querySelectorAll<HTMLElement>(
+            '[data-testid="nara-announcement-stack"] button, [data-testid="nara-announcement-stack-collapsed"], .nara-sidebar-toggle-btn, .nara-sidebar button, .nara-rail button',
+          ),
+        ].find(
+          (el) => el.closest('[aria-hidden="true"], [inert]') === null && el.offsetParent !== null,
         );
         fallback?.focus();
       }

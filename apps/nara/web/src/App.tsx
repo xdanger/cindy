@@ -355,6 +355,14 @@ export function App() {
   const newThreadDraftBusyRef = useRef(false);
   const activeAnnouncementRef = useRef(activeAnnouncement);
   activeAnnouncementRef.current = activeAnnouncement;
+  const inTurnRef = useRef(inTurn);
+  inTurnRef.current = inTurn;
+  const streamingRef = useRef(streaming);
+  streamingRef.current = streaming;
+  const pendingInteractionsRef = useRef(pendingInteractions);
+  pendingInteractionsRef.current = pendingInteractions;
+  const syncStatusKnownRef = useRef(false);
+  syncStatusKnownRef.current = syncDiag.lastThreadsSyncAt !== null && !loadingStatusSwitch;
 
   const updateThreadTabs = useCallback(
     (threadId: string, updater: (prev: ThreadTabsMap) => ThreadTabsMap) => {
@@ -625,8 +633,12 @@ export function App() {
     if (wasOpen) {
       const prev = lastFocusedBeforeDrawerRef.current;
       lastFocusedBeforeDrawerRef.current = null;
-      if (prev && prev.isConnected) {
-        window.requestAnimationFrame(() => prev.focus());
+      if (prev && prev.isConnected && activeAnnouncementRef.current === null && !newThreadOpenRef.current) {
+        window.requestAnimationFrame(() => {
+          if (activeAnnouncementRef.current === null && !newThreadOpenRef.current && prev.isConnected) {
+            prev.focus();
+          }
+        });
       }
     }
   }, [isMobile, mobileDrawerOpen, auth?.authenticated]);
@@ -2121,24 +2133,52 @@ export function App() {
       typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
     const previewUpdate = params?.get('preview-update') === '1';
 
-    const hasUnsentDraft = () => {
+    const hasUnsentFormOrModal = () => {
       if (typeof document === 'undefined') return false;
       if (document.querySelector('[data-composer-busy="true"]')) return true;
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return true;
       for (const el of document.querySelectorAll<HTMLTextAreaElement>('textarea')) {
+        if (el.value.trim().length > 0) return true;
+      }
+      for (const el of document.querySelectorAll<HTMLInputElement>('input')) {
+        if (
+          el.disabled ||
+          el.type === 'hidden' ||
+          el.type === 'checkbox' ||
+          el.type === 'radio' ||
+          el.type === 'search' ||
+          el.type === 'file' ||
+          el.classList.contains('nara-search-input') ||
+          el.classList.contains('nara-mobile-search-input') ||
+          el.classList.contains('nara-diag-filter-input')
+        ) {
+          continue;
+        }
         if (el.value.trim().length > 0) return true;
       }
       return false;
     };
 
+    const hasLiveStream = () => {
+      const s = streamingRef.current;
+      return Boolean(s.text || s.thinking || s.tools.length > 0);
+    };
+
     const controller = createVersionUpdateController({
       previewUpdate,
       isBusy: () =>
+        !authRef.current?.authenticated ||
+        !syncStatusKnownRef.current ||
         isRecordingShortcutRef.current ||
         newThreadOpenRef.current ||
         newThreadDraftBusyRef.current ||
         activeAnnouncementRef.current !== null ||
+        inTurnRef.current ||
+        hasLiveStream() ||
+        pendingInteractionsRef.current.length > 0 ||
+        buddiesRef.current.some((buddy) => buddy.running) ||
         threadsRef.current.some((thread) => thread.running) ||
-        hasUnsentDraft(),
+        hasUnsentFormOrModal(),
       onStateChange: (next) => setVersionUpdate(next),
     });
     versionControllerRef.current = controller;
@@ -2233,7 +2273,7 @@ export function App() {
   useEffect(() => {
     if (!auth?.authenticated) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (isRecordingShortcutRef.current) return;
+      if (isRecordingShortcutRef.current || activeAnnouncementRef.current !== null) return;
       const inInput = isEditableEventTarget(e.target);
       for (const def of SHORTCUT_DEFINITIONS) {
         if (def.id === 'sendMessage') continue;
