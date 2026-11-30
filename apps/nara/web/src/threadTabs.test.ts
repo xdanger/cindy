@@ -195,30 +195,32 @@ describe('per-thread feature tabs', () => {
       { id: 'terminal', kind: 'terminal', params: { cwd: '/repo' } },
       100,
     );
-    saveThreadTabsMap(scopeA, map);
+    expect(saveThreadTabsMap(scopeA, map)).toBe(true);
 
     expect(loadThreadTabsMap(scopeA)).toEqual(map);
     expect(loadThreadTabsMap(scopeB)).toEqual({});
 
     // Corrupt / unsupported entries in storage are dropped cleanly while valid ones survive.
+    localStorage.clear();
     localStorage.setItem(
-      threadTabsStorageKey(scopeA),
+      threadTabsStorageKey(scopeA, 'dev-1::t-valid'),
       JSON.stringify({
-        'dev-1::t-valid': {
-          tabs: [
-            { id: 'chat', kind: 'terminal' },
-            { id: 'bad', kind: 'unknown-kind' },
-            { id: 'files', kind: 'files', title: '  src  ' },
-            { id: 'files', kind: 'files', title: 'duplicate' },
-          ],
-          activeTabId: 'dangling-id',
-          updatedAt: 500,
-        },
-        'dev-1::t-empty': {
-          tabs: [],
-          activeTabId: 'chat',
-          updatedAt: 600,
-        },
+        tabs: [
+          { id: 'chat', kind: 'terminal' },
+          { id: 'bad', kind: 'unknown-kind' },
+          { id: 'files', kind: 'files', title: '  src  ' },
+          { id: 'files', kind: 'files', title: 'duplicate' },
+        ],
+        activeTabId: 'dangling-id',
+        updatedAt: 500,
+      }),
+    );
+    localStorage.setItem(
+      threadTabsStorageKey(scopeA, 'dev-1::t-empty'),
+      JSON.stringify({
+        tabs: [],
+        activeTabId: 'chat',
+        updatedAt: 600,
       }),
     );
     expect(loadThreadTabsMap(scopeA)).toEqual({
@@ -229,22 +231,55 @@ describe('per-thread feature tabs', () => {
       },
     });
 
-    // Saving an empty map removes the storage key completely.
-    saveThreadTabsMap(scopeA, {});
-    expect(localStorage.getItem(threadTabsStorageKey(scopeA))).toBeNull();
+    // Saving an empty map removes all storage keys for the account.
+    expect(saveThreadTabsMap(scopeA, {})).toBe(true);
+    expect(localStorage.getItem(threadTabsStorageKey(scopeA, 'dev-1::t-valid'))).toBeNull();
   });
 
-  it('merges single-thread updates without clobbering concurrent writes from sibling browser tabs', () => {
+  it('isolates per-thread storage keys so concurrent reads before writes across windows never clobber each other', () => {
     const scope = 'cn:user-a:org-1';
-    const tab1Map = openThreadFeatureTab({}, 'dev-1::t-a', { id: 'terminal', kind: 'terminal' }, 100);
-    persistThreadTabsEntry(scope, 'dev-1::t-a', tab1Map['dev-1::t-a']);
+    // Both windows read the same initial empty snapshot BEFORE either writes.
+    const win1Initial = loadThreadTabsMap(scope);
+    const win2Initial = loadThreadTabsMap(scope);
 
-    // Sibling browser tab had a stale empty in-memory map and writes thread B:
-    const tab2Map = openThreadFeatureTab({}, 'dev-1::t-b', { id: 'files', kind: 'files' }, 200);
-    const merged = persistThreadTabsEntry(scope, 'dev-1::t-b', tab2Map['dev-1::t-b']);
+    const win1Next = openThreadFeatureTab(
+      win1Initial,
+      'dev-1::t-a',
+      { id: 'terminal', kind: 'terminal' },
+      100,
+    );
+    const win2Next = openThreadFeatureTab(
+      win2Initial,
+      'dev-1::t-b',
+      { id: 'files', kind: 'files' },
+      200,
+    );
 
-    expect(merged['dev-1::t-a']?.tabs.map((t) => t.id)).toEqual(['terminal']);
-    expect(merged['dev-1::t-b']?.tabs.map((t) => t.id)).toEqual(['files']);
-    expect(loadThreadTabsMap(scope)).toEqual(merged);
+    // Both windows write after both reads completed.
+    expect(persistThreadTabsEntry(scope, 'dev-1::t-a', win1Next['dev-1::t-a'])).toBe(true);
+    expect(persistThreadTabsEntry(scope, 'dev-1::t-b', win2Next['dev-1::t-b'])).toBe(true);
+
+    const reloaded = loadThreadTabsMap(scope);
+    expect(reloaded['dev-1::t-a']?.tabs.map((t) => t.id)).toEqual(['terminal']);
+    expect(reloaded['dev-1::t-b']?.tabs.map((t) => t.id)).toEqual(['files']);
+  });
+
+  it('returns false without losing in-memory state when localStorage writes fail with QuotaExceededError', () => {
+    const scope = 'cn:user-a:org-1';
+    const initial = openThreadFeatureTab({}, 'dev-1::t-a', { id: 'portal', kind: 'portal' }, 100);
+    expect(saveThreadTabsMap(scope, initial)).toBe(true);
+
+    // Simulate quota exhaustion: reads still return the old snapshot while writes throw.
+    const setItemSpy = vi.spyOn(globalThis.localStorage, 'setItem').mockImplementation(() => {
+      throw new DOMException('Quota exceeded', 'QuotaExceededError');
+    });
+
+    const afterOpenB = openThreadFeatureTab(initial, 'dev-1::t-b', { id: 'terminal', kind: 'terminal' }, 300);
+    expect(persistThreadTabsEntry(scope, 'dev-1::t-b', afterOpenB['dev-1::t-b'])).toBe(false);
+    // In-memory state remains intact and previous persisted entry for thread A is untouched.
+    expect(afterOpenB['dev-1::t-a']?.tabs.map((t) => t.id)).toEqual(['portal']);
+    expect(afterOpenB['dev-1::t-b']?.tabs.map((t) => t.id)).toEqual(['terminal']);
+
+    setItemSpy.mockRestore();
   });
 });

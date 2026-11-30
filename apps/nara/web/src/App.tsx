@@ -60,13 +60,14 @@ import {
   THREAD_CHAT_TAB_ID,
   closeThreadFeatureTab,
   getThreadTabsState,
+  loadThreadTabsEntry,
   loadThreadTabsMap,
   openThreadFeatureTab,
   parseFeatureTabFromId,
+  parseThreadIdFromStorageKey,
   persistThreadTabsEntry,
   resolveActiveThreadTabId,
   selectThreadTab,
-  threadTabsStorageKey,
   type ThreadTabsMap,
 } from './threadTabs';
 import {
@@ -252,13 +253,13 @@ export function App() {
       const prev = threadTabsRef.current;
       const next = updater(prev);
       if (next === prev) return next;
+      threadTabsRef.current = next;
+      setThreadTabsByThread(next);
       const scope = authScopeKeyRef.current;
-      const merged = scope
-        ? persistThreadTabsEntry(scope, threadId, next[threadId])
-        : next;
-      threadTabsRef.current = merged;
-      setThreadTabsByThread(merged);
-      return merged;
+      if (scope) {
+        persistThreadTabsEntry(scope, threadId, next[threadId]);
+      }
+      return next;
     },
     [],
   );
@@ -304,17 +305,40 @@ export function App() {
     threadTabsRef.current = loaded;
     setThreadTabsByThread(loaded);
     if (!authScopeKey) return;
-    const expectedKey = threadTabsStorageKey(authScopeKey);
     const onStorage = (e: StorageEvent) => {
-      if (e.key !== null && e.key !== expectedKey) return;
-      const synced = loadThreadTabsMap(authScopeKey);
-      threadTabsRef.current = synced;
-      setThreadTabsByThread(synced);
+      if (e.key === null) {
+        const synced = loadThreadTabsMap(authScopeKey);
+        threadTabsRef.current = synced;
+        setThreadTabsByThread(synced);
+        const cur = routeRef.current;
+        if ((cur.kind === 'threads' || cur.kind === 'buddy') && cur.threadId && cur.tabId) {
+          const syncedState = getThreadTabsState(synced, cur.threadId);
+          if (!syncedState.tabs.some((t) => t.id === cur.tabId)) {
+            syncActiveThreadTabInUrl(cur.threadId, resolveActiveThreadTabId(syncedState), true);
+          }
+        }
+        return;
+      }
+      const changedThreadId = parseThreadIdFromStorageKey(authScopeKey, e.key);
+      if (!changedThreadId) return;
+      const updatedEntry = loadThreadTabsEntry(authScopeKey, changedThreadId);
+      const nextMap = { ...threadTabsRef.current };
+      if (updatedEntry) {
+        nextMap[changedThreadId] = updatedEntry;
+      } else {
+        delete nextMap[changedThreadId];
+      }
+      threadTabsRef.current = nextMap;
+      setThreadTabsByThread(nextMap);
       const cur = routeRef.current;
-      if ((cur.kind === 'threads' || cur.kind === 'buddy') && cur.threadId && cur.tabId) {
-        const syncedState = getThreadTabsState(synced, cur.threadId);
+      if (
+        (cur.kind === 'threads' || cur.kind === 'buddy') &&
+        cur.threadId === changedThreadId &&
+        cur.tabId
+      ) {
+        const syncedState = getThreadTabsState(nextMap, changedThreadId);
         if (!syncedState.tabs.some((t) => t.id === cur.tabId)) {
-          syncActiveThreadTabInUrl(cur.threadId, resolveActiveThreadTabId(syncedState), true);
+          syncActiveThreadTabInUrl(changedThreadId, resolveActiveThreadTabId(syncedState), true);
         }
       }
     };
@@ -1562,8 +1586,15 @@ export function App() {
       return;
     }
     const reconcileUrlTabForResolvedThread = (threadId: string, urlTabId?: string) => {
-      if (!urlTabId) return;
       const existing = getThreadTabsState(threadTabsRef.current, threadId);
+      if (!urlTabId) {
+        if (existing.tabs.length > 0 && existing.activeTabId !== THREAD_CHAT_TAB_ID) {
+          updateThreadTabs(threadId, (prev) =>
+            selectThreadTab(prev, threadId, THREAD_CHAT_TAB_ID),
+          );
+        }
+        return;
+      }
       if (existing.tabs.some((t) => t.id === urlTabId)) {
         if (existing.activeTabId !== urlTabId) {
           updateThreadTabs(threadId, (prev) => selectThreadTab(prev, threadId, urlTabId));
