@@ -1,6 +1,6 @@
 // Basis: Amp-style flat thread list merges threads across runners without grouping or filtering by runner.
-// Coverage gap: verifies cross-runner flattening, pinned+chronological sort, live Needs You / Running updates, and offline executor preservation.
-// Minimal failing input: two online runners returning interleaved timestamps where one runner later goes offline.
+// Coverage gap: verifies cross-runner flattening, reverse chronological sort (ignoring pinned), live Needs You / Running updates, and offline executor preservation.
+// Minimal failing input: two online runners returning interleaved timestamps (including an older pinned session) where one runner later goes offline.
 // Tier: unit
 import { describe, expect, it } from 'vitest';
 import type { RunnerDevice } from './controller.ts';
@@ -31,7 +31,7 @@ function makeRunner(overrides: Partial<RunnerDevice> & { deviceId: string; name:
 }
 
 describe('ThreadAggregator', () => {
-  it('merges threads from multiple runners into one flat pinned+chronological list', async () => {
+  it('merges threads from multiple runners into one flat reverse-chronological list', async () => {
     let runners: RunnerDevice[] = [
       makeRunner({ deviceId: 'dev-a', name: 'Siena' }),
       makeRunner({ deviceId: 'dev-b', name: 'Lucca' }),
@@ -66,14 +66,14 @@ describe('ThreadAggregator', () => {
     const agg = new ThreadAggregator(port);
     const result = await agg.syncAll();
 
-    // Pinned first, then interleaved newest-first across both runners (no runner grouping)
+    // Strictly newest-first across both runners (no runner grouping, pinned does not jump ahead of newer threads)
     expect(result.threads.map((t) => [t.executorName, t.title])).toEqual([
-      ['Siena', 'Pinned Siena task'],
       ['Lucca', 'Newest Lucca task'],
       ['Siena', 'Older Siena task'],
+      ['Siena', 'Pinned Siena task'],
     ]);
     expect(result.counts).toEqual({ total: 3, running: 1, needsYou: 1 });
-    expect(result.threads[1]?.preview).toBe('Done!');
+    expect(result.threads[0]?.preview).toBe('Done!');
 
     // Live interaction push flips Needs You on another thread without reloading
     const changed = agg.applyRemotePush('dev-a', 'maker:interaction-request', {
@@ -161,7 +161,7 @@ describe('ThreadAggregator', () => {
     expect(s1Running?.needsYou).toBe(false);
     expect(s1Running?.waitingOn).toBe('none');
 
-    // Activity push with phase='needs-interaction' sets needsYou again
+    // Activity push with phase='needs-interaction' sets needsYou again without advancing updatedAt
     agg.applyRemotePush('dev-a', 'local-db:sessions:activity', {
       sessionId: 's1',
       phase: 'needs-interaction',
@@ -172,5 +172,38 @@ describe('ThreadAggregator', () => {
     expect(s1Waiting?.running).toBe(false);
     expect(s1Waiting?.needsYou).toBe(true);
     expect(s1Waiting?.waitingOn).toBe('user');
+    expect(s1Waiting?.updatedAt).toBe(200);
+
+    // Replayed terminal clear and message pushes on s2 must not reorder it ahead of s1
+    agg.applyRemotePush('dev-a', 'local-db:sessions:activity', {
+      sessionId: 's2',
+      phase: 'completed',
+      attention: false,
+      compactDetail: '',
+    });
+    expect(
+      agg.applyRemotePush('dev-a', 'local-db:messages:created', {
+        sessionId: 's2',
+        message: { role: 'thinking', content: 'Internal thought', createdAt: 500 },
+      }),
+    ).toBe(false);
+    expect(
+      agg.applyRemotePush('dev-a', 'local-db:messages:created', {
+        sessionId: 's2',
+        message: { role: 'assistant', content: 'Running check...', createdAt: 600 },
+      }),
+    ).toBe(true);
+    expect(agg.getCachedThread(makeThreadKey('dev-a', 's2'))?.preview).toBe('Running check...');
+    expect(agg.getCachedThread(makeThreadKey('dev-a', 's2'))?.updatedAt).toBe(100);
+    expect(agg.getCachedSnapshot().map((t) => t.sessionId)).toEqual(['s1', 's2']);
+
+    // Host activity patch advances updatedAt and reorders s2 ahead of s1
+    expect(
+      agg.applyRemotePush('dev-a', 'local-db:sessions:patched', {
+        sessionId: 's2',
+        patch: { lastActivityAt: new Date(700).toISOString() },
+      }),
+    ).toBe(true);
+    expect(agg.getCachedSnapshot().map((t) => t.sessionId)).toEqual(['s2', 's1']);
   });
 });

@@ -177,15 +177,88 @@ function unwrapArray(value: unknown): Record<string, unknown>[] {
  * ordered list — mirroring Amp's design where threads are first-class and runners
  * are purely execution backends (never sidebar buckets/filters/folders).
  */
+const MAX_LIVE_PATCH_ENTRIES = 256;
+const LIVE_PATCH_TTL_MS = 60_000;
+
+interface LiveSessionPatch {
+  deviceId: string;
+  seq: number;
+  activityAt: number | null;
+  status: 'active' | 'archived' | 'deleted' | null;
+  recordedAtMs: number;
+}
+
 export class ThreadAggregator {
   private readonly cache = new Map<string, UnifiedThread>();
   private readonly liveInteractions = new Map<string, Set<string>>();
+  private readonly liveSessionPatches = new Map<string, LiveSessionPatch>();
+  private readonly inFlightRunnerSyncCounts = new Map<string, number>();
+  private patchPushSeq = 0;
+  private generation = 0;
 
   constructor(private readonly controller: ThreadControllerPort) {}
 
   clear(): void {
+    this.generation += 1;
     this.cache.clear();
     this.liveInteractions.clear();
+    this.liveSessionPatches.clear();
+    this.inFlightRunnerSyncCounts.clear();
+    this.patchPushSeq = 0;
+  }
+
+  private recordLivePatch(
+    deviceId: string,
+    key: string,
+    update: { activityAt?: number | null; status?: 'active' | 'archived' | 'deleted' | null },
+  ): void {
+    const prev = this.liveSessionPatches.get(key);
+    const nextStatus = update.status !== undefined ? update.status : (prev?.status ?? null);
+    const nextActivityAt =
+      nextStatus === 'deleted' || nextStatus === 'archived'
+        ? null
+        : Math.max(prev?.activityAt ?? 0, update.activityAt ?? 0) || null;
+    this.liveSessionPatches.delete(key);
+    this.liveSessionPatches.set(key, {
+      deviceId,
+      seq: ++this.patchPushSeq,
+      activityAt: nextActivityAt,
+      status: nextStatus,
+      recordedAtMs: Date.now(),
+    });
+    while (this.liveSessionPatches.size > MAX_LIVE_PATCH_ENTRIES) {
+      const oldestKey = this.liveSessionPatches.keys().next().value as string | undefined;
+      if (!oldestKey) break;
+      this.liveSessionPatches.delete(oldestKey);
+    }
+  }
+
+  private hasPendingPatchForRunner(deviceId: string, now: number): boolean {
+    for (const entry of this.liveSessionPatches.values()) {
+      if (entry.deviceId === deviceId && now - entry.recordedAtMs < LIVE_PATCH_TTL_MS) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private clearLivePatchesForRunner(deviceId: string): void {
+    for (const [key, entry] of this.liveSessionPatches.entries()) {
+      if (entry.deviceId === deviceId) {
+        this.liveSessionPatches.delete(key);
+      }
+    }
+  }
+
+  private pruneLivePatchesForRunner(deviceId: string, completedSeq: number, now: number): void {
+    for (const [key, entry] of this.liveSessionPatches.entries()) {
+      if (
+        (entry.deviceId === deviceId && entry.seq <= completedSeq) ||
+        now - entry.recordedAtMs >= LIVE_PATCH_TTL_MS
+      ) {
+        this.liveSessionPatches.delete(key);
+      }
+    }
   }
 
   /**
@@ -221,7 +294,6 @@ export class ThreadAggregator {
           thread.waitingOn = 'none';
         }
       }
-      thread.updatedAt = Math.max(thread.updatedAt, Date.now());
       return true;
     }
 
@@ -267,19 +339,49 @@ export class ThreadAggregator {
       return changed;
     }
 
+    if (channel === 'local-db:sessions:patched' && sessionId) {
+      const key = makeThreadKey(deviceId, sessionId);
+      const thread = this.cache.get(key);
+      const patch = p.patch && typeof p.patch === 'object' ? (p.patch as Record<string, unknown>) : null;
+      let changed = false;
+      const patchStatus =
+        patch?.status === 'deleted' || patch?.status === 'archived' || patch?.status === 'active'
+          ? patch.status
+          : null;
+      const activityTs = patch ? asTimestamp(patch.lastActivityAt ?? patch.userSendAt, 0) : 0;
+      if (patchStatus !== null || activityTs > 0) {
+        this.recordLivePatch(deviceId, key, {
+          ...(patchStatus !== null ? { status: patchStatus } : {}),
+          ...(activityTs > 0 ? { activityAt: activityTs } : {}),
+        });
+      }
+      if (patchStatus === 'deleted') {
+        return this.cache.delete(key);
+      }
+      if (patchStatus === 'archived' && thread && thread.status !== 'archived') {
+        thread.status = 'archived';
+        changed = true;
+      } else if (patchStatus === 'active' && thread && thread.status !== 'active') {
+        thread.status = 'active';
+        changed = true;
+      }
+      if (thread && activityTs > 0) {
+        thread.updatedAt = Math.max(thread.updatedAt, activityTs);
+        changed = true;
+      }
+      return changed;
+    }
+
     if (channel === 'local-db:messages:created' && sessionId) {
       const key = makeThreadKey(deviceId, sessionId);
       const thread = this.cache.get(key);
       const msg = p.message && typeof p.message === 'object' ? (p.message as Record<string, unknown>) : null;
-      if (thread && msg) {
-        thread.updatedAt = Math.max(thread.updatedAt, asTimestamp(msg.createdAt, Date.now()));
-        if (typeof msg.content === 'string') {
-          const cleaned = msg.content.replace(/\s+/g, ' ').trim();
-          if (cleaned && !cleaned.startsWith('{') && !cleaned.startsWith('[')) {
-            thread.preview = cleaned.slice(0, 140);
-          }
+      if (thread && msg && (msg.role === 'user' || msg.role === 'assistant') && typeof msg.content === 'string') {
+        const cleaned = msg.content.replace(/\s+/g, ' ').trim();
+        if (cleaned && !cleaned.startsWith('{') && !cleaned.startsWith('[')) {
+          thread.preview = cleaned.slice(0, 140);
+          return true;
         }
-        return true;
       }
     }
 
@@ -288,6 +390,9 @@ export class ThreadAggregator {
 
   /** Update cached executor online flags when presence changes. */
   markExecutorOnline(deviceId: string, online: boolean): void {
+    if (!online) {
+      this.clearLivePatchesForRunner(deviceId);
+    }
     for (const thread of this.cache.values()) {
       if (thread.executorId === deviceId) {
         thread.executorOnline = online;
@@ -337,17 +442,31 @@ export class ThreadAggregator {
     const activeRunners = runners.filter((r) => r.online && r.remoteControlEnabled);
     const errors: Array<{ executorId: string; executorName: string; error: string }> = [];
 
+    const startGen = this.generation;
     await Promise.all(
       activeRunners.map(async (runner) => {
+        let syncRegistered = false;
+        let hadPriorInFlightSync = false;
+        let patchSeqBeforeFetch = 0;
         try {
           await this.controller.ensureLink(runner.deviceId);
+          if (this.generation !== startGen) return;
+          const priorInFlight = this.inFlightRunnerSyncCounts.get(runner.deviceId) ?? 0;
+          hadPriorInFlightSync = priorInFlight > 0;
+          patchSeqBeforeFetch = this.patchPushSeq;
+          const needsFreshList = this.hasPendingPatchForRunner(runner.deviceId, Date.now());
+          this.inFlightRunnerSyncCounts.set(runner.deviceId, priorInFlight + 1);
+          syncRegistered = true;
           await this.controller.subscribe(runner.deviceId, ['sessions']).catch(() => undefined);
 
+          const listOptions = needsFreshList
+            ? { includePinned: true, fresh: true }
+            : { includePinned: true };
           const [rawSessions, rawActive] = await Promise.all([
             this.controller.invoke(runner.deviceId, 'local-db:sessions:list', [
               limitPerRunner,
               status,
-              { includePinned: true },
+              listOptions,
             ]),
             status === 'active'
               ? this.controller
@@ -355,6 +474,7 @@ export class ThreadAggregator {
                   .catch(() => [])
               : Promise.resolve([]),
           ]);
+          if (this.generation !== startGen) return;
 
           const activeBySession = new Map<
             string,
@@ -389,6 +509,8 @@ export class ThreadAggregator {
             });
           }
 
+          const reconcileNow = Date.now();
+          const isSoleRunnerSync = (this.inFlightRunnerSyncCounts.get(runner.deviceId) ?? 0) <= 1;
           const seenIds = new Set<string>();
           for (const row of unwrapArray(rawSessions)) {
             const sid =
@@ -399,14 +521,26 @@ export class ThreadAggregator {
             const key = makeThreadKey(runner.deviceId, sid);
             seenIds.add(key);
 
+            const livePatch = this.liveSessionPatches.get(key);
+            const livePatchActive =
+              livePatch != null && reconcileNow - livePatch.recordedAtMs < LIVE_PATCH_TTL_MS;
+            const mayPredatePatch =
+              livePatchActive && (livePatch.seq > patchSeqBeforeFetch || hadPriorInFlightSync);
+            if (mayPredatePatch) {
+              if (livePatch.status === 'deleted') continue;
+              if (livePatch.status !== null && livePatch.status !== status) continue;
+            }
             const prev = this.cache.get(key);
             const activeMeta = activeBySession.get(sid);
             const liveCount = this.liveInteractions.get(key)?.size ?? 0;
             const pendingInteractionCount = Math.max(activeMeta?.pendingCount ?? 0, liveCount);
-            const updatedAt = asTimestamp(
+            let updatedAt = asTimestamp(
               row.lastActivityAt ?? row.updatedAt ?? row.lastMessageAt ?? row.createdAt,
               prev?.updatedAt ?? 0,
             );
+            if (mayPredatePatch && livePatch.activityAt != null && updatedAt < livePatch.activityAt) {
+              updatedAt = livePatch.activityAt;
+            }
             const createdAt = asTimestamp(row.createdAt, prev?.createdAt ?? updatedAt);
             const workingDir =
               typeof row.workingDir === 'string' && row.workingDir.trim() ? row.workingDir.trim() : null;
@@ -449,8 +583,26 @@ export class ThreadAggregator {
           // Remove stale threads for this runner & status that no longer exist on the runner
           for (const [key, cached] of this.cache.entries()) {
             if (cached.executorId === runner.deviceId && cached.status === status && !seenIds.has(key)) {
+              const livePatch = this.liveSessionPatches.get(key);
+              const mayPredatePatch =
+                livePatch != null &&
+                reconcileNow - livePatch.recordedAtMs < LIVE_PATCH_TTL_MS &&
+                (livePatch.seq > patchSeqBeforeFetch || hadPriorInFlightSync);
+            const shouldPreservePatchedRow =
+              mayPredatePatch &&
+              (livePatch.status === status ||
+                (status === 'active' &&
+                  livePatch.activityAt != null &&
+                  livePatch.status !== 'archived' &&
+                  livePatch.status !== 'deleted'));
+            if (shouldPreservePatchedRow) {
+              continue;
+            }
               this.cache.delete(key);
             }
+          }
+          if (isSoleRunnerSync) {
+            this.pruneLivePatchesForRunner(runner.deviceId, patchSeqBeforeFetch, reconcileNow);
           }
         } catch (error) {
           errors.push({
@@ -458,6 +610,15 @@ export class ThreadAggregator {
             executorName: runner.name,
             error: error instanceof Error ? error.message : String(error),
           });
+        } finally {
+          if (syncRegistered && this.generation === startGen) {
+            const nextCount = (this.inFlightRunnerSyncCounts.get(runner.deviceId) ?? 1) - 1;
+            if (nextCount <= 0) {
+              this.inFlightRunnerSyncCounts.delete(runner.deviceId);
+            } else {
+              this.inFlightRunnerSyncCounts.set(runner.deviceId, nextCount);
+            }
+          }
         }
       }),
     );
@@ -476,9 +637,9 @@ export class ThreadAggregator {
 export function sortUnifiedThreads(threads: UnifiedThread[]): UnifiedThread[] {
   return [...threads].sort(
     (a, b) =>
-      Number(b.pinned) - Number(a.pinned) ||
-      b.updatedAt - a.updatedAt ||
-      b.createdAt - a.createdAt ||
+      (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0) ||
+      (b.updatedAt || 0) - (a.updatedAt || 0) ||
+      (b.createdAt || 0) - (a.createdAt || 0) ||
       a.id.localeCompare(b.id),
   );
 }

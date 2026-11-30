@@ -872,4 +872,261 @@ describe('BrowserThreadAggregator per-runner failure backoff', () => {
     expect(detailedFail.hasAuthoritativeUpdate).toBe(false);
     expect(detailedFail.authoritativeRunnerIds).toEqual([]);
   });
+
+  // Basis: Nara threads must always sort strictly by latest update time descending, even when remote hosts mark older sessions pinned,
+  // and must not jump ahead when replayed activity clears or internal history rows (thinking/tool_use) arrive.
+  // Coverage gap: prior BrowserThreadAggregator tests did not check pinned ordering, replayed activity clears, or internal message rows.
+  // Minimal failing input: older pinned session receiving a replayed completed activity clear or thinking/tool_use message row.
+  // Tier: unit
+  it('orders synced threads strictly by most recently updated descending and ignores activity replays and internal history rows for recency', async () => {
+    const runners = [makeRunner('dev-1', 'Mac Studio', true)];
+    const controller: ThreadControllerPort = {
+      listDevices: vi.fn(async () => runners),
+      ensureLink: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async (_deviceId, channel) => {
+        if (channel === 'local-db:sessions:list') {
+          return [
+            { id: 'older-pinned', title: 'Older Pinned', pinned: true, updatedAt: 1_000, createdAt: 1_000 },
+            { id: 'newer-unpinned', title: 'Newer Unpinned', pinned: false, updatedAt: 5_000, createdAt: 2_000 },
+            { id: 'middle-pinned', title: 'Middle Pinned', pinned: true, updatedAt: 3_000, createdAt: 1_500 },
+          ];
+        }
+        return [];
+      }),
+    };
+
+    const agg = new BrowserThreadAggregator(controller, () => 10_000);
+    const res = await agg.syncAll({ status: 'active' });
+    expect(res.threads.map((t) => t.sessionId)).toEqual([
+      'newer-unpinned',
+      'middle-pinned',
+      'older-pinned',
+    ]);
+
+    // Replayed terminal clear on an older thread must NOT stamp Date.now() or float it to the top.
+    agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 'older-pinned',
+      phase: 'completed',
+      compactDetail: '',
+      attention: false,
+    });
+    expect(agg.getCachedThread('dev-1::older-pinned')?.updatedAt).toBe(1_000);
+    expect(agg.getCachedSnapshot('active').map((t) => t.sessionId)).toEqual([
+      'newer-unpinned',
+      'middle-pinned',
+      'older-pinned',
+    ]);
+
+    // Message pushes (internal thinking rows or intermediate assistant text blocks before tool calls)
+    // must NOT advance recency; assistant text only refreshes preview while keeping host ordering.
+    expect(
+      agg.applyRemotePush('dev-1', 'local-db:messages:created', {
+        sessionId: 'older-pinned',
+        message: { role: 'thinking', content: 'Working...', createdAt: 9_000 },
+      }),
+    ).toBe(false);
+    expect(
+      agg.applyRemotePush('dev-1', 'local-db:messages:created', {
+        sessionId: 'older-pinned',
+        message: { role: 'assistant', content: 'Checking logs before tool call', createdAt: 9_200 },
+      }),
+    ).toBe(true);
+    expect(agg.getCachedThread('dev-1::older-pinned')?.updatedAt).toBe(1_000);
+    expect(agg.getCachedThread('dev-1::older-pinned')?.preview).toBe('Checking logs before tool call');
+    expect(agg.getCachedSnapshot('active').map((t) => t.sessionId)).toEqual([
+      'newer-unpinned',
+      'middle-pinned',
+      'older-pinned',
+    ]);
+
+    // An authoritative host activity patch (`local-db:sessions:patched` with `lastActivityAt`) DOES
+    // advance recency and float the thread to the top, matching the next `sessions:list` sync.
+    expect(
+      agg.applyRemotePush('dev-1', 'local-db:sessions:patched', {
+        sessionId: 'older-pinned',
+        patch: { lastActivityAt: new Date(9_500).toISOString(), updatedAt: new Date(9_500).toISOString() },
+      }),
+    ).toBe(true);
+    expect(agg.getCachedThread('dev-1::older-pinned')?.updatedAt).toBe(9_500);
+    expect(agg.getCachedSnapshot('active').map((t) => t.sessionId)).toEqual([
+      'older-pinned',
+      'newer-unpinned',
+      'middle-pinned',
+    ]);
+
+    // Dismissing an interrupted turn publishes `lastTurnEndedAt` without `lastActivityAt` and must NOT reorder threads.
+    expect(
+      agg.applyRemotePush('dev-1', 'local-db:sessions:patched', {
+        sessionId: 'middle-pinned',
+        patch: { lastTurnEndedAt: new Date(9_800).toISOString() },
+      }),
+    ).toBe(false);
+    expect(agg.getCachedSnapshot('active').map((t) => t.sessionId)).toEqual([
+      'older-pinned',
+      'newer-unpinned',
+      'middle-pinned',
+    ]);
+  });
+
+  // Basis: Late `sessions:list` responses must not overwrite a newer `local-db:sessions:patched`
+  // activity timestamp or evict a newly active cached thread that was omitted from a capped stale list.
+  // Coverage gap: prior tests only sent patches between sequential syncs, not mid-flight during `sessions:list`.
+  // Minimal failing input: `sessions:list` starts, a thread receives a `lastActivityAt` patch mid-flight,
+  // and the stale list resolves with an older timestamp or omits the patched thread.
+  // Tier: unit
+  it('preserves live activity patches and avoids evicting newly active threads when a stale sessions:list sync finishes', async () => {
+    const runners = [makeRunner('dev-1', 'Mac Studio', true)];
+    let resolveInFlightList!: (rows: unknown[]) => void;
+    let callCount = 0;
+
+    const controller: ThreadControllerPort = {
+      listDevices: vi.fn(async () => runners),
+      ensureLink: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async (_deviceId, channel) => {
+        if (channel === 'local-db:sessions:list') {
+          callCount += 1;
+          if (callCount === 1) {
+            return [
+              { id: 'older', title: 'Older', lastActivityAt: 1_000, createdAt: 1_000 },
+              { id: 'newer', title: 'Newer', lastActivityAt: 5_000, createdAt: 2_000 },
+            ];
+          }
+          return new Promise((resolve) => {
+            resolveInFlightList = resolve;
+          });
+        }
+        return [];
+      }),
+    };
+
+    const agg = new BrowserThreadAggregator(controller, () => 10_000);
+    await agg.syncAll({ status: 'active' });
+    expect(agg.getCachedSnapshot('active').map((t) => t.sessionId)).toEqual(['newer', 'older']);
+    expect((controller.invoke as ReturnType<typeof vi.fn>).mock.calls.find((c) => c[1] === 'local-db:sessions:list')?.[2]).toEqual([
+      80,
+      'active',
+      { includePinned: true },
+    ]);
+
+    // Start sync #2; while `sessions:list` is in flight, `older` gets a newer activity patch.
+    const inFlightSync = agg.syncAll({ status: 'active' });
+    await Promise.resolve();
+    await Promise.resolve();
+    agg.applyRemotePush('dev-1', 'local-db:sessions:patched', {
+      sessionId: 'older',
+      patch: { lastActivityAt: new Date(9_000).toISOString() },
+    });
+    expect(agg.getCachedSnapshot('active').map((t) => t.sessionId)).toEqual(['older', 'newer']);
+
+    // Stale sync #2 resolves without `older` (e.g., omitted by a pre-patch capped list); must NOT evict `older`.
+    resolveInFlightList([
+      { id: 'newer', title: 'Newer', lastActivityAt: 5_000, createdAt: 2_000 },
+    ]);
+    const synced = await inFlightSync;
+    expect(synced.threads.map((t) => [t.sessionId, t.updatedAt])).toEqual([
+      ['older', 9_000],
+      ['newer', 5_000],
+    ]);
+
+    // Overlapping syncs: sync #3 starts BEFORE the patch, and sync #4 starts AFTER the patch
+    // while sync #3 is still in flight (simulating a transport-coalesced pre-patch response).
+    // Both must preserve 9500 instead of regressing to 1000, and sync #4 requests `{ fresh: true }` without `includePinned`.
+    const pendingResolvers: Array<(rows: unknown[]) => void> = [];
+    const listArgCalls: unknown[][] = [];
+    const invokeMock = controller.invoke as ReturnType<typeof vi.fn>;
+    invokeMock.mockImplementation(async (_deviceId: string, channel: string, args?: unknown[]) => {
+      if (channel === 'local-db:sessions:list') {
+        listArgCalls.push(args ?? []);
+        return new Promise((resolve) => {
+          pendingResolvers.push(resolve);
+        });
+      }
+      return [];
+    });
+
+    const inFlightSync3 = agg.syncAll({ status: 'active' });
+    await Promise.resolve();
+    await Promise.resolve();
+    // Prior patch from sync #2 was unconfirmed, so sync #3 requests `{ includePinned: true, fresh: true }`.
+    expect(listArgCalls[0]).toEqual([80, 'active', { includePinned: true, fresh: true }]);
+    agg.applyRemotePush('dev-1', 'local-db:sessions:patched', {
+      sessionId: 'older',
+      patch: { lastActivityAt: new Date(9_500).toISOString() },
+    });
+    const inFlightSync4 = agg.syncAll({ status: 'active' });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(listArgCalls[1]).toEqual([80, 'active', { includePinned: true, fresh: true }]);
+
+    const staleRows = [
+      { id: 'older', title: 'Older', lastActivityAt: 1_000, createdAt: 1_000 },
+      { id: 'newer', title: 'Newer', lastActivityAt: 5_000, createdAt: 2_000 },
+    ];
+    pendingResolvers.shift()!(staleRows);
+    pendingResolvers.shift()!(staleRows);
+    const [synced3, synced4] = await Promise.all([inFlightSync3, inFlightSync4]);
+    expect(synced3.threads.map((t) => [t.sessionId, t.updatedAt])).toEqual([
+      ['older', 9_500],
+      ['newer', 5_000],
+    ]);
+    expect(synced4.threads.map((t) => [t.sessionId, t.updatedAt])).toEqual([
+      ['older', 9_500],
+      ['newer', 5_000],
+    ]);
+
+    // An in-flight active sync must NOT overwrite a newer archived status patch back to active.
+    const inFlightBeforeArchive = agg.syncAll({ status: 'active' });
+    await Promise.resolve();
+    await Promise.resolve();
+    agg.applyRemotePush('dev-1', 'local-db:sessions:patched', {
+      sessionId: 'newer',
+      patch: { status: 'archived' },
+    });
+    expect(agg.getCachedThread('dev-1::newer')?.status).toBe('archived');
+    pendingResolvers.shift()!([
+      { id: 'older', title: 'Older', status: 'active', lastActivityAt: 9_500, createdAt: 1_000 },
+      { id: 'newer', title: 'Newer', status: 'active', lastActivityAt: 5_000, createdAt: 2_000 },
+    ]);
+    await inFlightBeforeArchive;
+    expect(agg.getCachedThread('dev-1::newer')?.status).toBe('archived');
+    expect(agg.getCachedSnapshot('archived').map((t) => t.sessionId)).toEqual(['newer']);
+
+    // A fresh solo sync after reconnect (no earlier in-flight sync) MUST evict a thread removed
+    // while disconnected even if an activity patch arrived earlier within the 60s window.
+    agg.applyRemotePush('dev-1', 'local-db:sessions:patched', {
+      sessionId: 'older',
+      patch: { lastActivityAt: new Date(9_700).toISOString() },
+    });
+    agg.markExecutorOnline('dev-1', false);
+    agg.markExecutorOnline('dev-1', true, { becameConnectable: true });
+    const reconnectSync = agg.syncAll({ status: 'active' });
+    await Promise.resolve();
+    await Promise.resolve();
+    pendingResolvers.shift()!([]);
+    const reconnectResult = await reconnectSync;
+    expect(reconnectResult.threads).toEqual([]);
+
+    // When an archived thread receives activity (restored to active on host), an archived sync
+    // that omits it must evict it from the Archived list instead of pinning it there.
+    const restoreSeed = agg.syncAll({ status: 'archived' });
+    await Promise.resolve();
+    await Promise.resolve();
+    pendingResolvers.shift()!([
+      { id: 'arch-1', title: 'Archived', status: 'archived', lastActivityAt: 2_000, createdAt: 1_000 },
+    ]);
+    await restoreSeed;
+    expect(agg.getCachedSnapshot('archived').map((t) => t.sessionId)).toEqual(['arch-1']);
+    agg.applyRemotePush('dev-1', 'local-db:sessions:patched', {
+      sessionId: 'arch-1',
+      patch: { lastActivityAt: new Date(9_900).toISOString() },
+    });
+    const archivedSync = agg.syncAll({ status: 'archived' });
+    await Promise.resolve();
+    await Promise.resolve();
+    pendingResolvers.shift()!([]);
+    const archivedResult = await archivedSync;
+    expect(archivedResult.threads).toEqual([]);
+  });
 });

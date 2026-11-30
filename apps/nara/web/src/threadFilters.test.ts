@@ -1,6 +1,6 @@
-// Basis: Amp-style Filters (Time Range, Project, Waiting On, Group by Project) organize threads across all runners without runner buckets.
-// Coverage gap: verifies project facet sorting, cross-runner project merging, time-range & waiting-on filtering, and alphabetical grouping with trailing No Project.
-// Minimal failing input: threads across two runners sharing a project name plus a projectless thread and stale/scheduled threads.
+// Basis: Amp-style Filters (Time Range, Project, Waiting On, Group by Project) organize threads across all runners without runner buckets, always in reverse chronological order.
+// Coverage gap: verifies project facet sorting, cross-runner project merging, time-range & waiting-on filtering, flat recency sorting, and recency-ordered project grouping (both across groups and within each group, ignoring pinned).
+// Minimal failing input: unsorted threads across runners sharing a project name plus an older pinned thread, a projectless thread, and stale/scheduled threads.
 // Tier: unit
 import { describe, expect, it } from 'vitest';
 import type { UnifiedThread } from './types';
@@ -80,12 +80,70 @@ describe('threadFilters (Amp-style Filters & Group by Project)', () => {
     }),
   ];
 
-  it('merges same-named projects across different runners and orders groups alphabetically with No Project last', () => {
-    const groups = groupThreadsByProject(sampleThreads);
+  it('merges same-named projects across runners and orders both groups and intra-group threads by latest update descending', () => {
+    // Pass input out of order with an older pinned thread to ensure recency always wins.
+    const unsorted = [
+      { ...sampleThreads[3]! },
+      { ...sampleThreads[2]! },
+      { ...sampleThreads[1]!, pinned: true },
+      { ...sampleThreads[0]! },
+    ];
+    const groups = groupThreadsByProject(unsorted);
     expect(groups.map((g) => [g.label, g.threads.map((t) => t.id)])).toEqual([
-      ['@taptap', ['dev-a::t3']],
       ['cindy', ['dev-a::t1', 'dev-b::t2']],
+      ['@taptap', ['dev-a::t3']],
       ['No Project', ['dev-b::t4']],
+    ]);
+
+    // When another project (or No Project) gets the newest thread, that group floats to the top.
+    const withNewerTapTap = unsorted.map((t) =>
+      t.id === 'dev-a::t3' ? { ...t, updatedAt: NOW } : t,
+    );
+    expect(groupThreadsByProject(withNewerTapTap).map((g) => g.label)).toEqual([
+      '@taptap',
+      'cindy',
+      'No Project',
+    ]);
+
+    const withNewestNoProject = withNewerTapTap.map((t) =>
+      t.id === 'dev-b::t4' ? { ...t, updatedAt: NOW + 1_000 } : t,
+    );
+    expect(groupThreadsByProject(withNewestNoProject).map((g) => g.label)).toEqual([
+      'No Project',
+      '@taptap',
+      'cindy',
+    ]);
+  });
+
+  it('keeps flat filterThreads output in reverse chronological order and breaks equal-timestamp group ties deterministically', () => {
+    const unsortedFlat = [
+      makeThread({ id: 'dev-a::old-pinned', title: 'Old Pinned', projectName: 'beta', pinned: true, updatedAt: NOW - 10 * HOUR }),
+      makeThread({ id: 'dev-a::no-proj-tie', title: 'No Proj Tie', updatedAt: NOW - 1 * HOUR, createdAt: NOW - 1 * HOUR }),
+      makeThread({ id: 'dev-a::beta-tie', title: 'Beta Tie', projectName: 'beta', updatedAt: NOW - 1 * HOUR, createdAt: NOW - 1 * HOUR }),
+      makeThread({ id: 'dev-a::alpha-tie', title: 'Alpha Tie', projectName: 'alpha', updatedAt: NOW - 1 * HOUR, createdAt: NOW - 1 * HOUR }),
+      makeThread({ id: 'dev-a::newest', title: 'Newest', projectName: 'zeta', updatedAt: NOW }),
+    ];
+
+    expect(
+      filterThreads(unsortedFlat, {
+        statusFilter: 'all',
+        filters: DEFAULT_THREAD_FILTERS,
+        searchQuery: '',
+        now: NOW,
+      }).map((t) => t.id),
+    ).toEqual([
+      'dev-a::newest',
+      'dev-a::alpha-tie',
+      'dev-a::beta-tie',
+      'dev-a::no-proj-tie',
+      'dev-a::old-pinned',
+    ]);
+
+    expect(groupThreadsByProject(unsortedFlat).map((g) => [g.label, g.threads.map((t) => t.id)])).toEqual([
+      ['zeta', ['dev-a::newest']],
+      ['alpha', ['dev-a::alpha-tie']],
+      ['beta', ['dev-a::beta-tie', 'dev-a::old-pinned']],
+      ['No Project', ['dev-a::no-proj-tie']],
     ]);
   });
 
