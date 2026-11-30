@@ -547,7 +547,8 @@ export function NewThreadModal({
         res = await api.createThread({
           ...createConfig,
           prompt: prompt.trim() || undefined,
-          ...(readyAttachments.length > 0 ? { attachments: readyAttachments, clientId } : {}),
+          ...(prompt.trim() || readyAttachments.length > 0 ? { clientId } : {}),
+          ...(readyAttachments.length > 0 ? { attachments: readyAttachments } : {}),
         });
       }
       attachments.endSubmission(readyAttachments, { accepted: true });
