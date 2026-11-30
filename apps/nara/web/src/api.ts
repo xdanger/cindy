@@ -141,6 +141,12 @@ export const api = {
   retainDeviceConfig: (deviceId: string): (() => void) =>
     runtime.retainDeviceConfig(deviceId),
 
+  refreshRunnerPluginsForPicker: (deviceId: string): Promise<void> =>
+    runtime.refreshRunnerPluginsForPicker(deviceId),
+
+  refreshRunnerPluginsIfStale: (deviceId: string, maxAgeMs?: number): Promise<void> =>
+    runtime.refreshRunnerPluginsIfStale(deviceId, maxAgeMs),
+
   getCachedRunnerMeta: (deviceId: string): Promise<RunnerMetaResponse | null> =>
     runtime.getCachedRunnerMeta(deviceId),
 

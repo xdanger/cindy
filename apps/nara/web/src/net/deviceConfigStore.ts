@@ -5,8 +5,9 @@
  * `sessions` topic between Cindy Desktop clients (`maker:provider:changed`,
  * `maker:agents:changed`, `maker:model-favorites:changed`,
  * `maker:model-catalog:changed`, `maker:remote-resources:changed`,
- * `maker:new-maker-draft:changed`, `sidebar-settings:project-order-changed`,
- * `local-db:sessions:created`, `local-db:recent-workdirs:changed`).
+ * `subscription-accounts:changed`, `maker:new-maker-draft:changed`,
+ * `sidebar-settings:project-order-changed`, `local-db:sessions:created`,
+ * `local-db:recent-workdirs:changed`).
  *
  * Each `(deviceId, domain)` refresh is single-flight and coalesces concurrent
  * invalidations into at most one trailing refresh, preventing push storms while
@@ -58,6 +59,7 @@ export type ConfigDomain =
 interface CoalescedSlot<T> {
   inFlight: Promise<T> | null;
   dirty: boolean;
+  invalidatedInFlight: boolean;
 }
 
 interface ControlledLocationEntry {
@@ -103,6 +105,8 @@ export interface DeviceConfigSnapshot {
   remoteCatalogsFresh: boolean;
   /** True when any primary config domain was invalidated while closed or needs refresh. */
   hasStalePrimary: boolean;
+  /** True when recent workdirs were invalidated or have not yet answered live. */
+  hasStaleWorkdirs: boolean;
 }
 
 interface InternalDeviceState {
@@ -116,6 +120,20 @@ interface InternalDeviceState {
   tracked: boolean;
   /** Devices/shares currently referenced by this task runner's remoteCatalogs. */
   referencedRemoteDeviceIds: Set<string>;
+  /** Same-account sibling devices confirmed eligible by `maker:model-catalog:read { op: 'locations' }` (`deviceId -> name`). */
+  eligibleRemoteDevices: Map<string, string>;
+  /** True once a complete `locations` response has been observed for this task runner. */
+  locationsKnown: boolean;
+  /** Monotonic link/presence epoch so pre-close in-flight reads never clear post-close invalidation. */
+  linkEpoch: number;
+  /** Monotonic per-domain invalidation counters so in-flight reads never clear newer invalidations. */
+  domainVersions: Map<ConfigDomain, number>;
+  /** Deadline epoch ms until which a deferred post-install/post-login plugin follow-up should arm once visible. */
+  pluginFollowUpPendingUntil: number;
+  /** Per-sibling deadlines for deferred remote plugin follow-ups received while inactive/hidden. */
+  remotePluginFollowUpPendingUntil: Map<string, number>;
+  /** Monotonic per-sibling sequence bumped by targeted `refreshRemoteSourcePlugins` updates. */
+  remoteSourcePluginSeq: Map<string, number>;
   /** Domains invalidated while no active UI consumer was watching this device. */
   staleDomains: Set<ConfigDomain>;
   /** Local favorites read from this device itself (empty if none or failed). */
@@ -225,8 +243,14 @@ function parseProjectOrder(raw: unknown): NaraProjectOrderSnapshot | undefined {
 
 /** Bounded reuse window for previously confirmed remote catalogs during transient failures. */
 const REMOTE_CATALOG_TRUST_TTL_MS = 5 * 60 * 1000;
-/** Bounded freshness TTL for local plugin engines (engine preference changes are not pushed on Device Link). */
-const PLUGINS_FRESH_TTL_MS = 60 * 1000;
+/** Bounded freshness TTL for local plugin engines (PUT /harnesses and prefs edits are not pushed on Device Link). */
+const PLUGINS_FRESH_TTL_MS = 10 * 1000;
+/** Delayed re-read after plugin install, account login, or `maker:refresh-plugin-engines` so async `PUT /harnesses` settles. */
+const PLUGIN_REFRESH_REREAD_DELAY_MS = 2500;
+/** Max age for carrying a hidden-tab plugin install/login follow-up into the next visible read. */
+const PLUGIN_FOLLOW_UP_DEFER_WINDOW_MS = 30 * 1000;
+/** Per-device minimum interval between `maker:refresh-plugin-engines` prompts (Desktop also enforces a 10m per-plugin cooldown). */
+const PLUGIN_ENGINE_REFRESH_COOLDOWN_MS = 60 * 1000;
 const REMOTE_CATALOG_CONCURRENCY = 4;
 
 function isDomainTimestampTrusted(
@@ -410,15 +434,31 @@ function isExplicitUnsupportedError(err: unknown): boolean {
   );
 }
 
+function isDocumentVisible(): boolean {
+  return typeof document === 'undefined' || document.visibilityState !== 'hidden';
+}
+
 export class DeviceConfigSyncStore {
   private readonly devices = new Map<string, InternalDeviceState>();
   private readonly slots = new Map<string, CoalescedSlot<unknown>>();
   private readonly listeners = new Set<(deviceId: string, domains: readonly ConfigDomain[]) => void>();
   private readonly activeConsumers = new Map<string, number>();
+  private readonly pluginFollowUpTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly remotePluginFollowUpTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly lastPluginHarnessRefreshAt = new Map<string, number>();
 
   constructor(private readonly deps: DeviceConfigStoreDeps) {}
 
   clear(): void {
+    for (const timer of this.pluginFollowUpTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.pluginFollowUpTimers.clear();
+    for (const timer of this.remotePluginFollowUpTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.remotePluginFollowUpTimers.clear();
+    this.lastPluginHarnessRefreshAt.clear();
     this.devices.clear();
     this.slots.clear();
     this.activeConsumers.clear();
@@ -439,14 +479,135 @@ export class DeviceConfigSyncStore {
       const next = (this.activeConsumers.get(deviceId) ?? 0) - 1;
       if (next <= 0) {
         this.activeConsumers.delete(deviceId);
+        // If a delayed post-install / post-login plugin re-read was still pending when the modal
+        // closed, cancel it, mark affected domains stale, and preserve the bounded deadline so a
+        // quick reopen before `PUT /harnesses` completes still runs the follow-up once visible.
+        const now = Date.now();
+        const pendingTimer = this.pluginFollowUpTimers.get(deviceId);
+        if (pendingTimer !== undefined) {
+          clearTimeout(pendingTimer);
+          this.pluginFollowUpTimers.delete(deviceId);
+          const st = this.devices.get(deviceId);
+          if (st?.tracked) {
+            this.markStale(st, 'plugins');
+            st.pluginFollowUpPendingUntil = Math.max(
+              st.pluginFollowUpPendingUntil,
+              now + PLUGIN_FOLLOW_UP_DEFER_WINDOW_MS,
+            );
+          }
+        }
+        const canceledSources = this.cancelRemotePluginFollowUpsFor(deviceId);
+        if (canceledSources.length > 0) {
+          const st = this.devices.get(deviceId);
+          if (st?.tracked) {
+            this.markStale(st, 'remoteCatalogs');
+            for (const srcId of canceledSources) {
+              st.remotePluginFollowUpPendingUntil.set(
+                srcId,
+                Math.max(
+                  st.remotePluginFollowUpPendingUntil.get(srcId) ?? 0,
+                  now + PLUGIN_FOLLOW_UP_DEFER_WINDOW_MS,
+                ),
+              );
+            }
+          }
+        }
       } else {
         this.activeConsumers.set(deviceId, next);
       }
     };
   }
 
+  private cancelPluginFollowUp(deviceId: string): void {
+    const timer = this.pluginFollowUpTimers.get(deviceId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.pluginFollowUpTimers.delete(deviceId);
+    }
+  }
+
+  private cancelRemotePluginFollowUpsFor(taskDeviceId: string): string[] {
+    const prefix = `${taskDeviceId}::`;
+    const canceledSources: string[] = [];
+    for (const [key, timer] of [...this.remotePluginFollowUpTimers.entries()]) {
+      if (key.startsWith(prefix)) {
+        clearTimeout(timer);
+        this.remotePluginFollowUpTimers.delete(key);
+        canceledSources.push(key.slice(prefix.length));
+      }
+    }
+    return canceledSources;
+  }
+
+  /**
+   * Schedules a single deduplicated trailing plugin re-read so asynchronous `PUT /harnesses`
+   * model/availability updates (which Cindy Desktop broadcasts locally as `maker:plugin-engines-changed`
+   * without forwarding over Device Link) settle into the open composer without polling.
+   */
+  private schedulePluginFollowUpRefresh(deviceId: string): void {
+    if (!deviceId || !this.isDeviceActive(deviceId)) return;
+    this.cancelPluginFollowUp(deviceId);
+    const startGen = this.deps.getScopeGeneration();
+    const timer = setTimeout(() => {
+      if (this.pluginFollowUpTimers.get(deviceId) === timer) {
+        this.pluginFollowUpTimers.delete(deviceId);
+      }
+      if (this.deps.getScopeGeneration() !== startGen) return;
+      if (!this.isDeviceActive(deviceId)) {
+        const st = this.devices.get(deviceId);
+        if (st?.tracked) {
+          this.markStale(st, 'plugins');
+          st.pluginFollowUpPendingUntil = Math.max(
+            st.pluginFollowUpPendingUntil,
+            Date.now() + PLUGIN_FOLLOW_UP_DEFER_WINDOW_MS,
+          );
+        }
+        return;
+      }
+      void this.refreshPlugins(deviceId, 'trailing').catch(() => undefined);
+    }, PLUGIN_REFRESH_REREAD_DELAY_MS);
+    this.pluginFollowUpTimers.set(deviceId, timer);
+  }
+
+  /**
+   * Schedules a single deduplicated follow-up refresh for a remote sibling's plugin catalog
+   * on an actively viewed task runner so async `PUT /harnesses` on the sibling settles cleanly.
+   */
+  private scheduleRemotePluginFollowUpRefresh(taskDeviceId: string, sourceDeviceId: string): void {
+    if (!taskDeviceId || !sourceDeviceId || !this.isDeviceActive(taskDeviceId)) return;
+    const key = `${taskDeviceId}::${sourceDeviceId}`;
+    const existing = this.remotePluginFollowUpTimers.get(key);
+    if (existing !== undefined) {
+      clearTimeout(existing);
+      this.remotePluginFollowUpTimers.delete(key);
+    }
+    const startGen = this.deps.getScopeGeneration();
+    const timer = setTimeout(() => {
+      if (this.remotePluginFollowUpTimers.get(key) === timer) {
+        this.remotePluginFollowUpTimers.delete(key);
+      }
+      if (this.deps.getScopeGeneration() !== startGen) return;
+      const st = this.devices.get(taskDeviceId);
+      if (!st?.tracked || st.remoteCatalogsUnsupported) return;
+      if (!this.isDeviceActive(taskDeviceId)) {
+        this.markStale(st, 'remoteCatalogs');
+        st.remotePluginFollowUpPendingUntil.set(
+          sourceDeviceId,
+          Date.now() + PLUGIN_FOLLOW_UP_DEFER_WINDOW_MS,
+        );
+        return;
+      }
+      if (st.referencedRemoteDeviceIds.has(sourceDeviceId) || st.eligibleRemoteDevices.has(sourceDeviceId)) {
+        void this.refreshRemoteSourcePlugins(taskDeviceId, sourceDeviceId).catch(() => undefined);
+      } else {
+        void this.refreshRemoteCatalogs(taskDeviceId, { mode: 'trailing' }).catch(() => undefined);
+      }
+    }, PLUGIN_REFRESH_REREAD_DELAY_MS);
+    this.remotePluginFollowUpTimers.set(key, timer);
+  }
+
   private isDeviceActive(deviceId: string): boolean {
-    return (this.activeConsumers.get(deviceId) ?? 0) > 0;
+    return (this.activeConsumers.get(deviceId) ?? 0) > 0 && isDocumentVisible();
   }
 
   subscribe(listener: (deviceId: string, domains: readonly ConfigDomain[]) => void): () => void {
@@ -479,6 +640,13 @@ export class DeviceConfigSyncStore {
         remoteLoading: false,
         tracked: false,
         referencedRemoteDeviceIds: new Set<string>(),
+        eligibleRemoteDevices: new Map<string, string>(),
+        locationsKnown: false,
+        linkEpoch: 0,
+        domainVersions: new Map<ConfigDomain, number>(),
+        pluginFollowUpPendingUntil: 0,
+        remotePluginFollowUpPendingUntil: new Map<string, number>(),
+        remoteSourcePluginSeq: new Map<string, number>(),
         staleDomains: new Set<ConfigDomain>(),
         localFavorites: [],
         workdirsConfirmed: false,
@@ -600,6 +768,7 @@ export class DeviceConfigSyncStore {
         !state.staleDomains.has('remoteCatalogs') &&
         allRemoteTrusted,
       hasStalePrimary,
+      hasStaleWorkdirs: !state.workdirsLive || state.staleDomains.has('workdirs'),
     };
   }
 
@@ -623,11 +792,11 @@ export class DeviceConfigSyncStore {
     const key = `${deviceId}::${domain}`;
     let slot = this.slots.get(key) as CoalescedSlot<T> | undefined;
     if (!slot) {
-      slot = { inFlight: null, dirty: false };
+      slot = { inFlight: null, dirty: false, invalidatedInFlight: false };
       this.slots.set(key, slot as CoalescedSlot<unknown>);
     }
     if (slot.inFlight) {
-      if (mode === 'trailing') {
+      if (mode === 'trailing' || slot.invalidatedInFlight) {
         slot.dirty = true;
       }
       return slot.inFlight;
@@ -636,11 +805,13 @@ export class DeviceConfigSyncStore {
     const startGen = this.deps.getScopeGeneration();
     const runPass = (): Promise<T> => {
       slot!.dirty = false;
+      slot!.invalidatedInFlight = false;
       const promise = task().finally(() => {
         if (this.deps.getScopeGeneration() !== startGen) {
           if (slot!.inFlight === promise) {
             slot!.inFlight = null;
             slot!.dirty = false;
+            slot!.invalidatedInFlight = false;
           }
           return;
         }
@@ -652,6 +823,7 @@ export class DeviceConfigSyncStore {
             } else {
               slot!.inFlight = null;
               slot!.dirty = false;
+              slot!.invalidatedInFlight = false;
               const st = this.devices.get(deviceId);
               if (st) {
                 const staleDomain: ConfigDomain = domain.startsWith('remotePlugins:')
@@ -715,11 +887,31 @@ export class DeviceConfigSyncStore {
     });
   }
 
+  private getDomainVersion(state: InternalDeviceState, domain: ConfigDomain): number {
+    return state.domainVersions.get(domain) ?? 0;
+  }
+
+  private isReadStillCurrent(
+    state: InternalDeviceState,
+    startGen: number,
+    startLinkEpoch: number,
+    domain: ConfigDomain,
+    startDomainVersion: number,
+  ): boolean {
+    return (
+      this.deps.getScopeGeneration() === startGen &&
+      state.linkEpoch === startLinkEpoch &&
+      this.getDomainVersion(state, domain) === startDomainVersion
+    );
+  }
+
   refreshWorkdirs(deviceId: string, mode: 'join' | 'trailing' = 'join'): Promise<string[]> {
     const state = this.getOrCreate(deviceId);
     state.tracked = true;
     const startGen = this.deps.getScopeGeneration();
     return this.runCoalesced(deviceId, 'workdirs', async () => {
+      const startLinkEpoch = state.linkEpoch;
+      const startDomainVersion = this.getDomainVersion(state, 'workdirs');
       state.workdirsLoading = true;
       try {
         const raw = await this.deps.invoke<unknown[]>(
@@ -729,7 +921,7 @@ export class DeviceConfigSyncStore {
         );
         const safeRaw = Array.isArray(raw) ? raw : [];
         const dirs = extractVisibleWorkdirs(safeRaw);
-        if (this.deps.getScopeGeneration() === startGen) {
+        if (this.isReadStillCurrent(state, startGen, startLinkEpoch, 'workdirs', startDomainVersion)) {
           state.workdirsConfirmed = true;
           state.workdirsLive = true;
           state.staleDomains.delete('workdirs');
@@ -756,13 +948,15 @@ export class DeviceConfigSyncStore {
     state.tracked = true;
     const startGen = this.deps.getScopeGeneration();
     return this.runCoalesced(deviceId, 'agents', async () => {
+      const startLinkEpoch = state.linkEpoch;
+      const startDomainVersion = this.getDomainVersion(state, 'agents');
       try {
         const agents = await this.deps.invoke<unknown[]>(
           deviceId,
           'maker:list-available-agents',
           [],
         );
-        if (this.deps.getScopeGeneration() === startGen) {
+        if (this.isReadStillCurrent(state, startGen, startLinkEpoch, 'agents', startDomainVersion)) {
           state.agentsConfirmed = true;
           state.agentsLive = true;
           state.staleDomains.delete('agents');
@@ -775,7 +969,7 @@ export class DeviceConfigSyncStore {
           this.emit(deviceId, ['agents']);
         }
       } catch (err) {
-        if (this.deps.getScopeGeneration() === startGen) {
+        if (this.deps.getScopeGeneration() === startGen && state.linkEpoch === startLinkEpoch) {
           state.staleDomains.add('agents');
           state.meta = {
             ...state.meta,
@@ -793,6 +987,8 @@ export class DeviceConfigSyncStore {
     state.tracked = true;
     const startGen = this.deps.getScopeGeneration();
     return this.runCoalesced(deviceId, 'providers', async () => {
+      const startLinkEpoch = state.linkEpoch;
+      const startDomainVersion = this.getDomainVersion(state, 'providers');
       let providersLoadError: string | null = null;
       let providersFailed = false;
 
@@ -825,7 +1021,7 @@ export class DeviceConfigSyncStore {
         readCapabilities('pi'),
       ]);
 
-      if (this.deps.getScopeGeneration() !== startGen) return;
+      if (!this.isReadStillCurrent(state, startGen, startLinkEpoch, 'providers', startDomainVersion)) return;
 
       const parsedProviders = providersFailed ? null : parseProviderListPayload(rawProviders);
       if (!providersFailed && parsedProviders) {
@@ -877,10 +1073,12 @@ export class DeviceConfigSyncStore {
     state.tracked = true;
     const startGen = this.deps.getScopeGeneration();
     return this.runCoalesced(deviceId, 'favorites', async () => {
+      const startLinkEpoch = state.linkEpoch;
+      const startDomainVersion = this.getDomainVersion(state, 'favorites');
       try {
         const rawFavorites = await this.deps.invoke<unknown>(deviceId, MODEL_FAVORITES_GET, []);
         const parsed = parseModelFavorites(rawFavorites);
-        if (this.deps.getScopeGeneration() !== startGen) return;
+        if (!this.isReadStillCurrent(state, startGen, startLinkEpoch, 'favorites', startDomainVersion)) return;
         state.localFavorites = parsed;
         state.favoritesConfirmed = true;
         state.favoritesLive = true;
@@ -902,22 +1100,47 @@ export class DeviceConfigSyncStore {
     }, mode);
   }
 
-  refreshPlugins(deviceId: string, mode: 'join' | 'trailing' = 'join'): Promise<void> {
+  refreshPlugins(
+    deviceId: string,
+    mode: 'join' | 'trailing' = 'join',
+    opts: { followUpIfChanged?: boolean } = {},
+  ): Promise<void> {
     const state = this.getOrCreate(deviceId);
     state.tracked = true;
     const startGen = this.deps.getScopeGeneration();
     return this.runCoalesced(deviceId, 'plugins', async () => {
+      const startLinkEpoch = state.linkEpoch;
+      const startDomainVersion = this.getDomainVersion(state, 'plugins');
       try {
-        const raw = await this.deps.invoke<unknown>(deviceId, 'maker:list-plugin-engines', []);
+        // Omit up to 512 KiB of unused plugin icon data URLs; Nara renders brand icons from `iconKind`.
+        const raw = await this.deps.invoke<unknown>(deviceId, 'maker:list-plugin-engines', [
+          { includeIcons: false },
+        ]);
         const engines = normalizePluginEngines(raw);
-        if (this.deps.getScopeGeneration() !== startGen) return;
+        if (!this.isReadStillCurrent(state, startGen, startLinkEpoch, 'plugins', startDomainVersion)) return;
+        const prevFingerprint = JSON.stringify(state.meta.pluginEngines ?? []);
+        const nextFingerprint = JSON.stringify(engines);
+        const now = Date.now();
         state.pluginEnginesConfirmed = true;
         state.pluginEnginesLive = true;
-        state.pluginsFetchedAt = Date.now();
+        state.pluginsFetchedAt = now;
         state.staleDomains.delete('plugins');
         state.meta = { ...state.meta, pluginEngines: engines };
         this.persistIfValid(state, startGen);
         this.emit(deviceId, ['plugins']);
+        // Carry over a deferred post-install/post-login follow-up received while the tab was hidden
+        // or modal closed, OR arm one when a generic `plugins` resource push actually changed the engine list.
+        if (this.isDeviceActive(deviceId)) {
+          if (state.pluginFollowUpPendingUntil > 0) {
+            const deadline = state.pluginFollowUpPendingUntil;
+            state.pluginFollowUpPendingUntil = 0;
+            if (now <= deadline) {
+              this.schedulePluginFollowUpRefresh(deviceId);
+            }
+          } else if (opts.followUpIfChanged && nextFingerprint !== prevFingerprint) {
+            this.schedulePluginFollowUpRefresh(deviceId);
+          }
+        }
       } catch {
         // Keep previously confirmed/cached plugins on transient error, but leave domain stale to retry on reopen.
         if (this.deps.getScopeGeneration() === startGen) {
@@ -928,6 +1151,61 @@ export class DeviceConfigSyncStore {
   }
 
   /**
+   * Model-picker open refresh matching Cindy Mobile (`refreshPluginEnginesForPicker`):
+   * always reads current `maker:list-plugin-engines` (single-flight), and when at least
+   * one plugin engine is present and outside the 60s cooldown, asks Desktop plugins to
+   * republish models (`maker:refresh-plugin-engines`) and starts one delayed re-read
+   * after Desktop accepts the refresh request.
+   */
+  refreshPluginsForPicker(deviceId: string): Promise<void> {
+    if (!deviceId) return Promise.resolve();
+    const startGen = this.deps.getScopeGeneration();
+    const run = this.refreshPlugins(deviceId);
+    void run.then(() => {
+      if (this.deps.getScopeGeneration() !== startGen || !this.isDeviceActive(deviceId)) return;
+      const state = this.devices.get(deviceId);
+      if (!state || (state.meta.pluginEngines?.length ?? 0) === 0) return;
+      const now = Date.now();
+      const last = this.lastPluginHarnessRefreshAt.get(deviceId) ?? 0;
+      if (now - last < PLUGIN_ENGINE_REFRESH_COOLDOWN_MS) return;
+      this.lastPluginHarnessRefreshAt.set(deviceId, now);
+      const refreshEpoch = state.linkEpoch;
+      void this.deps
+        .invoke(deviceId, 'maker:refresh-plugin-engines', [])
+        .then(() => {
+          if (
+            this.deps.getScopeGeneration() !== startGen ||
+            state.linkEpoch !== refreshEpoch ||
+            !this.isDeviceActive(deviceId)
+          ) {
+            return;
+          }
+          this.schedulePluginFollowUpRefresh(deviceId);
+        })
+        .catch(() => undefined);
+    });
+    return run;
+  }
+
+  /**
+   * Event-driven plugin re-check used when returning focus/visibility to an already-open
+   * composer after editing plugins or accounts in Cindy Desktop.
+   */
+  refreshPluginsIfStale(deviceId: string, maxAgeMs = 2000): Promise<void> {
+    if (!deviceId) return Promise.resolve();
+    const state = this.devices.get(deviceId);
+    if (
+      !state?.tracked ||
+      !state.pluginEnginesLive ||
+      state.staleDomains.has('plugins') ||
+      Date.now() - state.pluginsFetchedAt >= maxAgeMs
+    ) {
+      return this.refreshPlugins(deviceId);
+    }
+    return Promise.resolve();
+  }
+
+  /**
    * Loads the primary device's own configuration (agents, providers, favorites,
    * plugins, workdirs) in parallel without waiting on unrelated sibling runners,
    * provider shares, or unused draft-defaults RPCs.
@@ -935,27 +1213,28 @@ export class DeviceConfigSyncStore {
    */
   async loadPrimaryMeta(
     deviceId: string,
-    opts: { onlyStale?: boolean } = {},
+    opts: { onlyStale?: boolean; mode?: 'join' | 'trailing' } = {},
   ): Promise<RunnerMetaResponse> {
     const state = this.getOrCreate(deviceId);
     state.tracked = true;
     const onlyStale = opts.onlyStale === true;
+    const mode = opts.mode ?? 'join';
     const now = Date.now();
     const tasks: Promise<unknown>[] = [];
     if (!onlyStale || !state.workdirsLive || state.staleDomains.has('workdirs')) {
-      tasks.push(this.refreshWorkdirs(deviceId).catch(() => undefined));
+      tasks.push(this.refreshWorkdirs(deviceId, mode).catch(() => undefined));
     }
     if (!onlyStale || !state.agentsLive || state.staleDomains.has('agents')) {
-      tasks.push(this.refreshAgents(deviceId));
+      tasks.push(this.refreshAgents(deviceId, mode));
     }
     if (!onlyStale || !state.providersLive || state.staleDomains.has('providers')) {
-      tasks.push(this.refreshProviders(deviceId));
+      tasks.push(this.refreshProviders(deviceId, mode));
     }
     if (!onlyStale || !state.favoritesLive || state.staleDomains.has('favorites')) {
-      tasks.push(this.refreshFavorites(deviceId));
+      tasks.push(this.refreshFavorites(deviceId, mode));
     }
     if (!onlyStale || !this.isPluginsFresh(state, now)) {
-      tasks.push(this.refreshPlugins(deviceId));
+      tasks.push(this.refreshPlugins(deviceId, mode));
     }
     if (tasks.length === 0) {
       state.primaryLoaded = true;
@@ -963,10 +1242,20 @@ export class DeviceConfigSyncStore {
     }
 
     const startGen = this.deps.getScopeGeneration();
+    const startLinkEpoch = state.linkEpoch;
     state.primaryLoading = true;
     try {
       await Promise.all(tasks);
-      if (this.deps.getScopeGeneration() === startGen) {
+      const hasPrimaryStale =
+        state.staleDomains.has('agents') ||
+        state.staleDomains.has('providers') ||
+        state.staleDomains.has('favorites') ||
+        state.staleDomains.has('plugins');
+      if (
+        this.deps.getScopeGeneration() === startGen &&
+        state.linkEpoch === startLinkEpoch &&
+        !hasPrimaryStale
+      ) {
         state.primaryLoaded = true;
         const m = state.meta;
         this.deps.recordLog(
@@ -998,10 +1287,14 @@ export class DeviceConfigSyncStore {
     const startGen = this.deps.getScopeGeneration();
 
     return this.runCoalesced(deviceId, 'remoteCatalogs', async () => {
+      const startLinkEpoch = state.linkEpoch;
+      const startDomainVersion = this.getDomainVersion(state, 'remoteCatalogs');
+      const startPluginSeqBySource = new Map(state.remoteSourcePluginSeq);
       state.remoteLoading = true;
       const startedWithConsumer = this.isDeviceActive(deviceId);
       const isStillWanted = (): boolean =>
         this.deps.getScopeGeneration() === startGen &&
+        state.linkEpoch === startLinkEpoch &&
         (!startedWithConsumer || this.isDeviceActive(deviceId));
       let hadTransientFailure = false;
       try {
@@ -1017,8 +1310,10 @@ export class DeviceConfigSyncStore {
         } catch (err) {
           if (isExplicitUnsupportedError(err)) {
             // Task runner (e.g. Node Host or legacy Desktop) explicitly does not support remote agentDeviceId.
-            if (this.deps.getScopeGeneration() === startGen) {
+            if (this.isReadStillCurrent(state, startGen, startLinkEpoch, 'remoteCatalogs', startDomainVersion)) {
               state.referencedRemoteDeviceIds.clear();
+              state.eligibleRemoteDevices.clear();
+              state.locationsKnown = true;
               state.remoteCatalogsConfirmed = true;
               state.remoteCatalogsLive = true;
               state.remoteCatalogsIncomplete = false;
@@ -1438,10 +1733,76 @@ export class DeviceConfigSyncStore {
           return { remoteCatalogs: trustedPrevCatalogs };
         }
 
-        const remoteCatalogs = [...siblingResult.catalogs, ...shareResult.catalogs];
+        const rawRemoteCatalogs = [...siblingResult.catalogs, ...shareResult.catalogs];
+        // Preserve any fresher per-sibling plugin updates committed by targeted
+        // `refreshRemoteSourcePlugins` while this slower full discovery pass was in flight.
+        const currentByDevice = new Map(
+          (state.meta.remoteCatalogs ?? [])
+            .filter((entry) => !entry.isShare)
+            .map((entry) => [entry.deviceId, entry]),
+        );
+        const mergedCatalogs: NaraRemoteRunnerCatalog[] = [];
+        const seenRemoteIds = new Set<string>();
+        for (const entry of rawRemoteCatalogs) {
+          seenRemoteIds.add(entry.deviceId);
+          const seqChanged =
+            !entry.isShare &&
+            (state.remoteSourcePluginSeq.get(entry.deviceId) ?? 0) !==
+              (startPluginSeqBySource.get(entry.deviceId) ?? 0);
+          if (!seqChanged) {
+            mergedCatalogs.push(entry);
+            continue;
+          }
+          const fresher = currentByDevice.get(entry.deviceId);
+          const fresherPlugins = fresher?.pluginEngines ?? [];
+          const fresherPluginsTs = fresher?.pluginsFetchedAt;
+          if (entry.providers.length === 0 && fresherPlugins.length === 0) {
+            continue;
+          }
+          const activeTimestamps: number[] = [];
+          if (entry.providers.length > 0 && (entry.providersFetchedAt ?? entry.fetchedAt) !== undefined) {
+            activeTimestamps.push((entry.providersFetchedAt ?? entry.fetchedAt)!);
+          }
+          if (fresherPlugins.length > 0 && fresherPluginsTs !== undefined) {
+            activeTimestamps.push(fresherPluginsTs);
+          }
+          mergedCatalogs.push({
+            ...entry,
+            pluginEngines: fresherPlugins,
+            ...(fresherPlugins.length > 0 && fresherPluginsTs !== undefined
+              ? { pluginsFetchedAt: fresherPluginsTs }
+              : { pluginsFetchedAt: undefined }),
+            fetchedAt: activeTimestamps.length > 0 ? Math.min(...activeTimestamps) : entry.fetchedAt,
+          });
+        }
+        for (const [srcId, seq] of state.remoteSourcePluginSeq.entries()) {
+          if (seenRemoteIds.has(srcId)) continue;
+          if (seq === (startPluginSeqBySource.get(srcId) ?? 0)) continue;
+          const fresher = currentByDevice.get(srcId);
+          if (fresher && fresher.pluginEngines.length > 0) {
+            mergedCatalogs.push(fresher);
+          }
+        }
+        const remoteCatalogs = mergedCatalogs;
         const result: RunnerRemoteCatalogsResult = { remoteCatalogs };
 
-        if (this.deps.getScopeGeneration() === startGen) {
+        if (this.isReadStillCurrent(state, startGen, startLinkEpoch, 'remoteCatalogs', startDomainVersion)) {
+          if (locationStatus === 'complete') {
+            state.eligibleRemoteDevices = new Map(
+              siblingLocations.map((loc) => [
+                loc.agentDeviceId,
+                onlineById.get(loc.agentDeviceId)?.name || loc.name,
+              ]),
+            );
+            state.locationsKnown = true;
+          } else {
+            for (const loc of siblingLocations) {
+              state.eligibleRemoteDevices.set(
+                loc.agentDeviceId,
+                onlineById.get(loc.agentDeviceId)?.name || loc.name,
+              );
+            }
+          }
           state.referencedRemoteDeviceIds = new Set(remoteCatalogs.map((c) => c.deviceId));
           state.remoteCatalogsConfirmed = true;
           state.remoteCatalogsLive = true;
@@ -1453,6 +1814,16 @@ export class DeviceConfigSyncStore {
           };
           this.persistIfValid(state, startGen);
           this.emit(deviceId, ['remoteCatalogs']);
+          if (state.remotePluginFollowUpPendingUntil.size > 0 && this.isDeviceActive(deviceId)) {
+            const pending = [...state.remotePluginFollowUpPendingUntil.entries()];
+            state.remotePluginFollowUpPendingUntil.clear();
+            const nowMs = Date.now();
+            for (const [srcId, deadline] of pending) {
+              if (nowMs <= deadline && this.isEligibleRemoteSource(state, srcId)) {
+                this.scheduleRemotePluginFollowUpRefresh(deviceId, srcId);
+              }
+            }
+          }
         }
         return result;
       } finally {
@@ -1464,10 +1835,15 @@ export class DeviceConfigSyncStore {
   }
 
   /**
-   * Targeted single-source plugin refresh used when a sibling notifies `plugins`
-   * resource changes, avoiding a full locations + multi-sibling + share fan-out.
+   * Targeted single-source plugin refresh used when an eligible sibling notifies `plugins`
+   * or plugin account changes, avoiding a full locations + multi-sibling + share fan-out.
+   * Can both update an existing catalog entry and insert the first entry for a known sibling.
    */
-  private refreshRemoteSourcePlugins(taskDeviceId: string, sourceDeviceId: string): Promise<void> {
+  private refreshRemoteSourcePlugins(
+    taskDeviceId: string,
+    sourceDeviceId: string,
+    opts: { followUpIfChanged?: boolean } = {},
+  ): Promise<void> {
     const state = this.devices.get(taskDeviceId);
     if (!state?.tracked) return Promise.resolve();
     const startGen = this.deps.getScopeGeneration();
@@ -1475,10 +1851,13 @@ export class DeviceConfigSyncStore {
       taskDeviceId,
       `remotePlugins:${sourceDeviceId}`,
       async () => {
+        const startLinkEpoch = state.linkEpoch;
         const existing = (state.meta.remoteCatalogs ?? []).find(
           (entry) => entry.deviceId === sourceDeviceId && !entry.isShare,
         );
-        if (!existing) return;
+        const eligibleName = state.eligibleRemoteDevices.get(sourceDeviceId);
+        const deviceName = existing?.deviceName ?? eligibleName;
+        if (!deviceName) return;
         let raw: unknown;
         try {
           raw = await this.deps.invoke<unknown>(taskDeviceId, 'maker:model-catalog:read', [
@@ -1493,7 +1872,7 @@ export class DeviceConfigSyncStore {
           if (!isExplicitUnsupportedError(err)) return;
           raw = [];
         }
-        if (this.deps.getScopeGeneration() !== startGen) return;
+        if (this.deps.getScopeGeneration() !== startGen || state.linkEpoch !== startLinkEpoch) return;
         const now = Date.now();
         const stamp = effectiveDomainFetchedAt(raw, now);
         if (stamp.stale) state.remoteCatalogsIncomplete = true;
@@ -1504,37 +1883,68 @@ export class DeviceConfigSyncStore {
               .map((engine) => ({
                 ...engine,
                 agentDeviceId: sourceDeviceId,
-                agentDeviceName: existing.deviceName,
+                agentDeviceName: deviceName,
               }));
+        const prevFingerprint = JSON.stringify(existing?.pluginEngines ?? []);
+        const nextFingerprint = JSON.stringify(offeredPlugins);
+        if (!existing && offeredPlugins.length === 0) {
+          return;
+        }
         const nextRemoteCatalogs: NaraRemoteRunnerCatalog[] = [];
+        let matched = false;
         for (const entry of state.meta.remoteCatalogs ?? []) {
           if (entry.deviceId !== sourceDeviceId) {
             nextRemoteCatalogs.push(entry);
-          } else if (entry.providers.length > 0 || offeredPlugins.length > 0) {
-            const providersTs = entry.providersFetchedAt ?? entry.fetchedAt;
-            const activeTimestamps: number[] = [];
-            if (entry.providers.length > 0 && providersTs !== undefined) {
-              activeTimestamps.push(providersTs);
+          } else {
+            matched = true;
+            if (entry.providers.length > 0 || offeredPlugins.length > 0) {
+              const providersTs = entry.providersFetchedAt ?? entry.fetchedAt;
+              const activeTimestamps: number[] = [];
+              if (entry.providers.length > 0 && providersTs !== undefined) {
+                activeTimestamps.push(providersTs);
+              }
+              if (offeredPlugins.length > 0) activeTimestamps.push(stamp.fetchedAt);
+              nextRemoteCatalogs.push({
+                ...entry,
+                pluginEngines: offeredPlugins,
+                ...(offeredPlugins.length > 0 ? { pluginsFetchedAt: stamp.fetchedAt } : { pluginsFetchedAt: undefined }),
+                fetchedAt: activeTimestamps.length > 0 ? Math.min(...activeTimestamps) : stamp.fetchedAt,
+              });
             }
-            if (offeredPlugins.length > 0) activeTimestamps.push(stamp.fetchedAt);
-            nextRemoteCatalogs.push({
-              ...entry,
-              pluginEngines: offeredPlugins,
-              ...(offeredPlugins.length > 0 ? { pluginsFetchedAt: stamp.fetchedAt } : { pluginsFetchedAt: undefined }),
-              fetchedAt: activeTimestamps.length > 0 ? Math.min(...activeTimestamps) : stamp.fetchedAt,
-            });
           }
         }
+        if (!matched && offeredPlugins.length > 0) {
+          nextRemoteCatalogs.push({
+            deviceId: sourceDeviceId,
+            deviceName,
+            fetchedAt: stamp.fetchedAt,
+            pluginsFetchedAt: stamp.fetchedAt,
+            providers: [],
+            pluginEngines: offeredPlugins,
+          });
+        }
+        state.remoteSourcePluginSeq.set(
+          sourceDeviceId,
+          (state.remoteSourcePluginSeq.get(sourceDeviceId) ?? 0) + 1,
+        );
         state.referencedRemoteDeviceIds = new Set(nextRemoteCatalogs.map((c) => c.deviceId));
         state.meta = { ...state.meta, remoteCatalogs: nextRemoteCatalogs };
         this.persistIfValid(state, startGen);
         this.emit(taskDeviceId, ['remoteCatalogs']);
+        if (opts.followUpIfChanged && nextFingerprint !== prevFingerprint && this.isDeviceActive(taskDeviceId)) {
+          this.scheduleRemotePluginFollowUpRefresh(taskDeviceId, sourceDeviceId);
+        }
       },
       'trailing',
     );
   }
 
   private markStale(state: InternalDeviceState, domain: ConfigDomain): void {
+    state.domainVersions.set(domain, (state.domainVersions.get(domain) ?? 0) + 1);
+    const slot = this.slots.get(`${state.deviceId}::${domain}`);
+    if (slot?.inFlight) {
+      slot.invalidatedInFlight = true;
+    }
     state.staleDomains.add(domain);
     if (
       domain === 'agents' ||
@@ -1569,7 +1979,10 @@ export class DeviceConfigSyncStore {
   ): void {
     const state = this.devices.get(deviceId);
     if (!connectable) {
+      this.cancelPluginFollowUp(deviceId);
+      this.cancelRemotePluginFollowUpsFor(deviceId);
       if (state?.tracked) {
+        state.linkEpoch += 1;
         this.markAllDomainsStale(state);
       }
       for (const other of this.devices.values()) {
@@ -1590,9 +2003,10 @@ export class DeviceConfigSyncStore {
 
     if (becameConnectable) {
       if (state?.tracked) {
+        state.linkEpoch += 1;
         this.markAllDomainsStale(state);
         if (this.isDeviceActive(deviceId)) {
-          void this.loadPrimaryMeta(deviceId, { onlyStale: true }).catch(() => undefined);
+          void this.loadPrimaryMeta(deviceId, { onlyStale: true, mode: 'trailing' }).catch(() => undefined);
           void this.refreshRemoteCatalogs(deviceId, { mode: 'trailing' }).catch(() => undefined);
         }
       }
@@ -1608,6 +2022,78 @@ export class DeviceConfigSyncStore {
             void this.refreshRemoteCatalogs(other.deviceId, { mode: 'trailing' }).catch(() => undefined);
           } else {
             this.markStale(other, 'remoteCatalogs');
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Marks a device's cached domains stale when its Device Link closes and bumps its
+   * link epoch so any in-flight reads from the previous link cannot clear invalidation.
+   */
+  handleLinkClosed(deviceId: string): void {
+    if (!deviceId) return;
+    this.cancelPluginFollowUp(deviceId);
+    this.cancelRemotePluginFollowUpsFor(deviceId);
+    const state = this.devices.get(deviceId);
+    if (state?.tracked) {
+      state.linkEpoch += 1;
+      this.markAllDomainsStale(state);
+    }
+  }
+
+  private isEligibleRemoteSource(state: InternalDeviceState, sourceDeviceId: string): boolean {
+    if (state.remoteCatalogsUnsupported) return false;
+    if (state.referencedRemoteDeviceIds.has(sourceDeviceId)) return true;
+    if (state.eligibleRemoteDevices.has(sourceDeviceId)) return true;
+    return !state.locationsKnown;
+  }
+
+  private invalidateRemoteProviderConsumers(sourceDeviceId: string): void {
+    for (const other of this.devices.values()) {
+      if (
+        other.tracked &&
+        other.deviceId !== sourceDeviceId &&
+        this.isEligibleRemoteSource(other, sourceDeviceId)
+      ) {
+        if (this.isDeviceActive(other.deviceId)) {
+          void this.refreshRemoteCatalogs(other.deviceId, { mode: 'trailing' });
+        } else {
+          this.markStale(other, 'remoteCatalogs');
+        }
+      }
+    }
+  }
+
+  private invalidateRemotePluginConsumers(
+    sourceDeviceId: string,
+    opts: { scheduleFollowUp: boolean },
+  ): void {
+    for (const other of this.devices.values()) {
+      if (
+        other.tracked &&
+        other.deviceId !== sourceDeviceId &&
+        this.isEligibleRemoteSource(other, sourceDeviceId)
+      ) {
+        if (this.isDeviceActive(other.deviceId)) {
+          if (other.referencedRemoteDeviceIds.has(sourceDeviceId) || other.eligibleRemoteDevices.has(sourceDeviceId)) {
+            void this.refreshRemoteSourcePlugins(other.deviceId, sourceDeviceId, {
+              followUpIfChanged: !opts.scheduleFollowUp,
+            });
+          } else {
+            void this.refreshRemoteCatalogs(other.deviceId, { mode: 'trailing' });
+          }
+          if (opts.scheduleFollowUp) {
+            this.scheduleRemotePluginFollowUpRefresh(other.deviceId, sourceDeviceId);
+          }
+        } else {
+          this.markStale(other, 'remoteCatalogs');
+          if (opts.scheduleFollowUp) {
+            other.remotePluginFollowUpPendingUntil.set(
+              sourceDeviceId,
+              Date.now() + PLUGIN_FOLLOW_UP_DEFER_WINDOW_MS,
+            );
           }
         }
       }
@@ -1633,19 +2119,7 @@ export class DeviceConfigSyncStore {
     if (channel === 'maker:provider:changed') {
       if (isActiveSource) void this.refreshProviders(sourceDeviceId, 'trailing');
       else if (isTrackedSource && state) this.markStale(state, 'providers');
-      for (const other of this.devices.values()) {
-        if (
-          other.tracked &&
-          other.deviceId !== sourceDeviceId &&
-          other.referencedRemoteDeviceIds.has(sourceDeviceId)
-        ) {
-          if (this.isDeviceActive(other.deviceId)) {
-            void this.refreshRemoteCatalogs(other.deviceId, { mode: 'trailing' });
-          } else {
-            this.markStale(other, 'remoteCatalogs');
-          }
-        }
-      }
+      this.invalidateRemoteProviderConsumers(sourceDeviceId);
       return;
     }
 
@@ -1667,21 +2141,46 @@ export class DeviceConfigSyncStore {
           ? (payload as { collectionId?: unknown }).collectionId
           : undefined;
       if (collectionId === 'plugins') {
-        if (isActiveSource) void this.refreshPlugins(sourceDeviceId, 'trailing');
-        else if (isTrackedSource && state) this.markStale(state, 'plugins');
-        for (const other of this.devices.values()) {
-          if (
-            other.tracked &&
-            other.deviceId !== sourceDeviceId &&
-            other.referencedRemoteDeviceIds.has(sourceDeviceId)
-          ) {
-            if (this.isDeviceActive(other.deviceId)) {
-              void this.refreshRemoteSourcePlugins(other.deviceId, sourceDeviceId);
-            } else {
-              this.markStale(other, 'remoteCatalogs');
-            }
-          }
+        // Generic `plugins` resource pushes also fire for unread badge updates, so only
+        // arm the delayed follow-up re-read when the immediate read observes an actual engine change.
+        if (isActiveSource) {
+          void this.refreshPlugins(sourceDeviceId, 'trailing', { followUpIfChanged: true });
+        } else if (isTrackedSource && state) {
+          this.markStale(state, 'plugins');
         }
+        this.invalidateRemotePluginConsumers(sourceDeviceId, { scheduleFollowUp: false });
+      }
+      return;
+    }
+
+    if (channel === 'subscription-accounts:changed') {
+      const obj =
+        payload && typeof payload === 'object' && !Array.isArray(payload)
+          ? (payload as Record<string, unknown>)
+          : null;
+      const change = typeof obj?.change === 'string' ? obj.change : undefined;
+      // Ignore high-frequency quota/load updates; only account add/remove/sign-in changes availability.
+      if (change === 'usage' || change === 'load') return;
+      const providerId = typeof obj?.providerId === 'string' ? obj.providerId : '';
+      const affectsPlugins = !providerId || isPluginEngineProviderId(providerId);
+      const affectsProviders = !providerId || !isPluginEngineProviderId(providerId);
+      if (affectsPlugins) {
+        if (isActiveSource) {
+          void this.refreshPlugins(sourceDeviceId, 'trailing');
+          this.schedulePluginFollowUpRefresh(sourceDeviceId);
+        } else if (isTrackedSource && state) {
+          this.markStale(state, 'plugins');
+          state.pluginFollowUpPendingUntil = Math.max(
+            state.pluginFollowUpPendingUntil,
+            Date.now() + PLUGIN_FOLLOW_UP_DEFER_WINDOW_MS,
+          );
+        }
+        this.invalidateRemotePluginConsumers(sourceDeviceId, { scheduleFollowUp: true });
+      }
+      if (affectsProviders) {
+        if (isActiveSource) void this.refreshProviders(sourceDeviceId, 'trailing');
+        else if (isTrackedSource && state) this.markStale(state, 'providers');
+        this.invalidateRemoteProviderConsumers(sourceDeviceId);
       }
       return;
     }

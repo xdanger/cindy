@@ -346,6 +346,11 @@ export class BrowserNaraRuntime {
               : r,
           );
         }
+      } else if (ev.type === 'link-closed' && ev.data && typeof ev.data === 'object') {
+        const closedDeviceId = (ev.data as { deviceId?: unknown }).deviceId;
+        if (typeof closedDeviceId === 'string' && closedDeviceId) {
+          this.deviceConfigs.handleLinkClosed(closedDeviceId);
+        }
       }
       this.emit(ev);
     });
@@ -937,7 +942,24 @@ export class BrowserNaraRuntime {
   }
 
   retainDeviceConfig(deviceId: string): () => void {
+    if (deviceId) {
+      void this.controller.subscribe?.(deviceId, ['sessions'])?.catch(() => undefined);
+    }
     return this.deviceConfigs.retainDevice(deviceId);
+  }
+
+  refreshRunnerPluginsForPicker(deviceId: string): Promise<void> {
+    if (deviceId) {
+      void this.controller.subscribe?.(deviceId, ['sessions'])?.catch(() => undefined);
+    }
+    return this.deviceConfigs.refreshPluginsForPicker(deviceId);
+  }
+
+  refreshRunnerPluginsIfStale(deviceId: string, maxAgeMs?: number): Promise<void> {
+    if (deviceId) {
+      void this.controller.subscribe?.(deviceId, ['sessions'])?.catch(() => undefined);
+    }
+    return this.deviceConfigs.refreshPluginsIfStale(deviceId, maxAgeMs);
   }
 
   peekCachedRunnerWorkdirs(deviceId: string): string[] | null {
@@ -1424,6 +1446,9 @@ export class BrowserNaraRuntime {
     deviceId: string,
     opts?: { onlyStale?: boolean },
   ): Promise<RunnerMetaResponse> {
+    if (deviceId) {
+      void this.controller.subscribe?.(deviceId, ['sessions'])?.catch(() => undefined);
+    }
     return this.deviceConfigs.loadPrimaryMeta(deviceId, opts);
   }
 
