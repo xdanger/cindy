@@ -1335,7 +1335,8 @@ button:disabled {
   background: var(--nara-green);
 }
 
-.nara-dot.busy {
+.nara-dot.busy,
+.nara-dot.warn {
   background: var(--nara-amber);
 }
 
@@ -2172,71 +2173,236 @@ button:disabled {
   color: var(--nara-fg-secondary);
 }
 
-.nara-runner-grid {
+/* ─── Surge-inspired Grouped Device Cards ─────────────────────────────────── */
+.nara-device-groups {
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--nara-border);
-  border-radius: 12px;
-  overflow: hidden;
-  background: var(--nara-surface);
+  gap: 24px;
 }
 
-.nara-runner-row {
+.nara-device-empty {
+  border: 1px solid var(--nara-border);
+  border-radius: 12px;
+  background: var(--nara-surface);
+  padding: 28px 16px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--nara-fg-muted);
+}
+
+.nara-device-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.nara-device-group-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 2px;
+}
+
+.nara-device-group-title {
+  margin: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--nara-fg-secondary);
+}
+
+.nara-device-group.is-online .nara-device-group-title {
+  color: var(--nara-fg);
+}
+
+.nara-device-group-count {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--nara-fg-muted);
+  background: var(--nara-subtle);
+  border: 1px solid var(--nara-border);
+  border-radius: 999px;
+  padding: 0 7px;
+  line-height: 18px;
+}
+
+.nara-device-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
+  gap: 10px;
+}
+
+.nara-device-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 98px;
+  padding: 10px 12px 11px;
+  border-radius: 11px;
+  border: 1px solid var(--nara-border);
+  background: var(--nara-elevated);
+  transition: border-color 0.14s ease, background 0.14s ease, opacity 0.14s ease;
+}
+
+.nara-device-card:hover,
+.nara-device-card:focus-within {
+  border-color: var(--nara-border-strong);
+}
+
+.nara-device-card.is-connected {
+  border-color: color-mix(in srgb, var(--nara-green) 28%, var(--nara-border));
+}
+
+.nara-device-card.is-connected:hover,
+.nara-device-card.is-connected:focus-within {
+  border-color: color-mix(in srgb, var(--nara-green) 48%, var(--nara-border-strong));
+}
+
+.nara-device-card.is-busy {
+  border-color: color-mix(in srgb, var(--nara-amber) 34%, var(--nara-border));
+}
+
+.nara-device-card.is-remote-off {
+  border-color: color-mix(in srgb, var(--nara-amber) 24%, var(--nara-border));
+}
+
+.nara-device-card.is-offline {
+  background: var(--nara-subtle);
+}
+
+.nara-device-card.is-offline:hover,
+.nara-device-card.is-offline:focus-within,
+.nara-device-card.is-offline.is-editing {
+  background: var(--nara-elevated);
+}
+
+.nara-device-card.is-editing {
+  border-color: var(--nara-border-strong);
+}
+
+.nara-device-card-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
-  padding: 13px 16px;
-  border-bottom: 1px solid var(--nara-border);
+  gap: 6px;
+  min-height: 22px;
 }
 
-.nara-runner-row.is-editing {
-  flex-wrap: wrap;
-  row-gap: 8px;
+.nara-device-route {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--nara-fg-secondary);
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.nara-runner-row:last-child {
-  border-bottom: none;
+.nara-device-route.is-direct svg {
+  color: var(--nara-green);
 }
 
-.nara-runner-info {
+.nara-device-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  margin-right: -4px;
+}
+
+.nara-device-action-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+}
+
+.nara-device-rename-trigger {
+  color: var(--nara-fg-secondary);
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.nara-device-card:hover .nara-device-rename-trigger,
+.nara-device-card:focus-within .nara-device-rename-trigger,
+.nara-device-rename-trigger:focus-visible {
+  color: var(--nara-fg);
+}
+
+.nara-device-card-hero {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.nara-device-platform-glyph {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: var(--nara-subtle);
+  color: var(--nara-fg-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.nara-device-card.is-connected .nara-device-platform-glyph {
+  color: var(--nara-fg);
+}
+
+.nara-device-card.is-offline .nara-device-platform-glyph {
+  color: var(--nara-fg-secondary);
+}
+
+.nara-device-card-name {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--nara-fg);
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+  padding-top: 2px;
+}
+
+.nara-device-card.is-offline .nara-device-card-name {
+  color: var(--nara-fg-secondary);
+}
+
+.nara-device-edit-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
   min-width: 0;
   flex: 1 1 auto;
 }
 
-.nara-runner-name {
-  font-size: 14px;
-  font-weight: 600;
-  display: flex;
+.nara-device-edit-actions {
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  min-width: 0;
+  gap: 2px;
+  flex-shrink: 0;
 }
 
 .nara-runner-rename-input {
   height: 26px;
   min-width: 0;
   flex: 1 1 0%;
-  max-width: 280px;
   width: 100%;
-  padding: 0 8px;
+  padding: 0 7px;
   border-radius: 6px;
   border: 1px solid var(--nara-border-strong);
   background: var(--nara-surface);
   color: var(--nara-fg);
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 500;
   outline: none;
-}
-
-@media (max-width: 520px) {
-  .nara-runner-row.is-editing > .nara-runner-info {
-    flex: 1 1 100%;
-  }
-
-  .nara-runner-rename-input {
-    max-width: 100%;
-  }
 }
 
 .nara-runner-rename-input:focus {
@@ -2244,19 +2410,73 @@ button:disabled {
 }
 
 .nara-runner-rename-error {
-  margin-top: 4px;
-  font-size: 11.5px;
+  font-size: 11px;
+  line-height: 1.35;
   color: var(--nara-red);
 }
 
-.nara-runner-meta {
-  font-size: 12px;
-  color: var(--nara-fg-muted);
+.nara-device-card-foot {
   display: flex;
   align-items: center;
-  gap: 10px;
-  margin-top: 3px;
-  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 18px;
+}
+
+.nara-device-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--nara-fg-secondary);
+}
+
+.nara-device-state.is-connected {
+  color: var(--nara-green);
+}
+
+.nara-device-state.is-ready {
+  color: var(--nara-fg-secondary);
+}
+
+.nara-device-state.is-busy,
+.nara-device-state.is-remote-off {
+  color: var(--nara-amber);
+}
+
+.nara-device-state-label {
+  color: var(--nara-fg-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nara-device-telemetry {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.nara-device-rtt {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--nara-fg-secondary);
+}
+
+.nara-device-version {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--nara-fg-secondary);
+}
+
+@media (max-width: 440px) {
+  .nara-device-card-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .nara-badge {

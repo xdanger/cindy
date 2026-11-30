@@ -549,6 +549,114 @@ describe('BrowserNaraController device naming & rename', () => {
     expect(nextListed[0]?.name).toBe('Siena');
   });
 
+  it('normalizes ISO string lastSeenAt values from the Device-Link REST directory to epoch ms', async () => {
+    const { controller } = makeControllerHarness();
+    const internal = controller as unknown as {
+      officialFetch: ReturnType<typeof vi.fn>;
+      agentNetApi: unknown;
+    };
+    const iso = '2026-11-29T12:00:00.000Z';
+    internal.agentNetApi = null;
+    internal.officialFetch = vi.fn(async () => ({
+      devices: [
+        {
+          deviceId: 'cloud-1',
+          name: 'Cloud Cindy',
+          platform: 'linux',
+          appVersion: '0.1.151',
+          online: false,
+          remoteControlEnabled: true,
+          lastSeenAt: iso,
+        },
+      ],
+    }));
+
+    const devices = await controller.listDevices();
+    expect(devices).toHaveLength(1);
+    expect(devices[0]?.lastSeenAt).toBe(Date.parse(iso));
+  });
+
+  it('keeps the newest lastSeenAt across Device-Link and Agent-Net and preserves Agent-Net busy flag', async () => {
+    const { controller } = makeControllerHarness();
+    const internal = controller as unknown as {
+      officialFetch: ReturnType<typeof vi.fn>;
+      agentNetApi: { directory: ReturnType<typeof vi.fn>; request: ReturnType<typeof vi.fn> };
+    };
+    const newerIso = '2026-11-29T18:00:00.000Z';
+    const olderMs = Date.parse('2026-11-29T12:00:00.000Z');
+    internal.officialFetch = vi.fn(async () => ({
+      devices: [
+        {
+          deviceId: 'siena-1',
+          name: 'Siena',
+          platform: 'darwin',
+          appVersion: '0.1.151',
+          online: true,
+          remoteControlEnabled: true,
+          busy: false,
+          lastSeenAt: newerIso,
+        },
+      ],
+    }));
+    internal.agentNetApi = {
+      directory: vi.fn(async () => [
+        {
+          certificate: { deviceId: 'siena-1' },
+          name: 'Siena',
+          selfName: 'Siena',
+          platform: 'darwin',
+          appVersion: '0.1.151',
+          online: true,
+          remoteControlEnabled: true,
+          busy: true,
+          lastSeenAt: olderMs,
+        },
+      ]),
+      request: vi.fn(),
+    };
+
+    const devices = await controller.listDevices();
+    expect(devices).toHaveLength(1);
+    expect(devices[0]?.lastSeenAt).toBe(Date.parse(newerIso));
+    expect(devices[0]?.busy).toBe(true);
+  });
+
+  it('never moves lastSeenAt backward when an offline presence event carries an older timestamp', () => {
+    const newerTs = Date.parse('2026-11-29T18:00:00.000Z');
+    const olderTs = Date.parse('2026-11-29T12:00:00.000Z');
+    const byId = new Map<string, RunnerDevice>([
+      ['siena', makeRunner({ deviceId: 'siena', online: true, lastSeenAt: newerTs })],
+    ]);
+    const presenceById = new Map([
+      [
+        'siena',
+        {
+          snap: makePresence({
+            deviceId: 'siena',
+            online: false,
+            remoteControlEnabled: false,
+            lastSeenAt: olderTs,
+          }),
+          epoch: 6,
+        },
+      ],
+    ]);
+
+    overlayPresenceOnDirectory({
+      byId,
+      freshDirectoryIds: new Set(['siena']),
+      presenceById,
+      listEpoch: 5,
+      selfId: 'web-self',
+      linkedDevices: new Set(),
+      getRouteSnapshot: () => null,
+      isAgentNetSupported: () => false,
+    });
+
+    expect(byId.get('siena')?.online).toBe(false);
+    expect(byId.get('siena')?.lastSeenAt).toBe(newerTs);
+  });
+
   it('aborts renameDevice with SESSION_CHANGED if account switches mid-flight before Device Link write', async () => {
     const { controller, setUserId } = makeControllerHarness();
     const internal = controller as unknown as {

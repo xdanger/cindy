@@ -468,11 +468,17 @@ export class NaraController {
           online?: boolean;
           remoteControlEnabled?: boolean;
           busy?: boolean;
-          lastSeenAt?: number;
+          lastSeenAt?: number | string | null;
         }>;
       }>(this.config.endpoints.deviceLinkApiBaseUrl, '/api/device-link/devices');
       for (const d of listed?.devices ?? []) {
         if (!d?.deviceId) continue;
+        const parsedLastSeen =
+          typeof d.lastSeenAt === 'number' && Number.isFinite(d.lastSeenAt)
+            ? d.lastSeenAt
+            : typeof d.lastSeenAt === 'string' && d.lastSeenAt.trim()
+              ? Date.parse(d.lastSeenAt) || 0
+              : 0;
         const name = d.name || d.deviceName || d.selfName || d.deviceId.slice(0, 8);
         legacyNameMetaById.set(d.deviceId, {
           name,
@@ -486,7 +492,7 @@ export class NaraController {
           busy: Boolean(d.busy),
           platform: d.platform ?? 'unknown',
           appVersion: d.appVersion ?? '',
-          lastSeenAt: d.lastSeenAt ?? 0,
+          lastSeenAt: parsedLastSeen,
           transport: 'device-link',
           path: null,
           rttMs: null,
@@ -515,10 +521,13 @@ export class NaraController {
             name: preserved || entry.name || existing?.name || id.slice(0, 8),
             online: Boolean(entry.online) || Boolean(existing?.online),
             remoteControlEnabled: Boolean(entry.remoteControlEnabled) || Boolean(existing?.remoteControlEnabled),
-            busy: existing?.busy ?? false,
+            busy: entry.busy === true || Boolean(existing?.busy),
             platform: existing?.platform ?? 'desktop',
             appVersion: existing?.appVersion ?? '',
-            lastSeenAt: existing?.lastSeenAt ?? Date.now(),
+            lastSeenAt: Math.max(
+              typeof entry.lastSeenAt === 'number' && Number.isFinite(entry.lastSeenAt) ? entry.lastSeenAt : 0,
+              existing?.lastSeenAt ?? 0,
+            ),
             transport: 'agent-net',
             path: route.path,
             rttMs: route.rttMs,
@@ -543,7 +552,11 @@ export class NaraController {
         busy: snap.busy,
         platform: snap.platform || existing?.platform || 'unknown',
         appVersion: snap.appVersion || existing?.appVersion || '',
-        lastSeenAt: snap.lastSeenAt || existing?.lastSeenAt || Date.now(),
+        lastSeenAt:
+          Math.max(
+            typeof snap.lastSeenAt === 'number' && Number.isFinite(snap.lastSeenAt) ? snap.lastSeenAt : 0,
+            existing?.lastSeenAt ?? 0,
+          ) || (snap.online ? Date.now() : 0),
         transport: anPeer === 'online' ? 'agent-net' : existing?.transport ?? 'device-link',
         path: route.path ?? existing?.path ?? null,
         rttMs: route.rttMs ?? existing?.rttMs ?? null,

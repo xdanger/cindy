@@ -145,6 +145,15 @@ export interface DirectoryPresenceMergeInput {
  * the directory fetch started (`entry.epoch > listEpoch`), or devices absent from the directory,
  * override directory liveness.
  */
+function normalizeLastSeenAt(value: unknown): number {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) return value;
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return 0;
+}
+
 export function overlayPresenceOnDirectory({
   byId,
   freshDirectoryIds,
@@ -202,7 +211,7 @@ export function overlayPresenceOnDirectory({
       busy: snap.online ? snap.busy : false,
       platform: snap.platform || existing?.platform || 'unknown',
       appVersion: snap.appVersion || existing?.appVersion || '',
-      lastSeenAt: snap.lastSeenAt || existing?.lastSeenAt || Date.now(),
+      lastSeenAt: Math.max(normalizeLastSeenAt(snap.lastSeenAt), existing?.lastSeenAt ?? 0) || (snap.online ? Date.now() : 0),
       transport: isAnOnline ? 'agent-net' : existing?.transport ?? 'device-link',
       path: routeSnap?.path ?? existing?.path ?? null,
       rttMs: routeSnap?.rttMs ?? existing?.rttMs ?? null,
@@ -223,6 +232,7 @@ export class BrowserNaraController {
   private primaryEncrypted = false;
   private presenceById = new Map<string, PresenceCacheEntry>();
   private presenceEpoch = 0;
+  private readonly latestSeenAtByDevice = new Map<string, number>();
   private partialV2RenameEpoch = 0;
   private readonly partialV2Renames = new Map<string, { name: string; epoch: number }>();
   private linkedDevices = new Map<string, { accepted: LinkAcceptPayload; topics: Set<Topic> }>();
@@ -686,21 +696,32 @@ export class BrowserNaraController {
       const prev = this.presenceById.get(snap.deviceId)?.snap;
       const prevConnectable = Boolean(prev?.online && prev?.remoteControlEnabled);
       const nextConnectable = Boolean(snap.online && snap.remoteControlEnabled);
+      const prevSeenAt = this.latestSeenAtByDevice.get(snap.deviceId) ?? 0;
+      const snapSeenAt = normalizeLastSeenAt(snap.lastSeenAt);
+      const disconnectFloor = prev?.online && !snap.online ? Date.now() : 0;
+      const monotonicLastSeenAt = Math.max(prevSeenAt, snapSeenAt, disconnectFloor);
+      if (monotonicLastSeenAt > 0) {
+        this.latestSeenAtByDevice.set(snap.deviceId, monotonicLastSeenAt);
+      }
+      const normalizedSnap =
+        monotonicLastSeenAt > 0 && monotonicLastSeenAt !== snap.lastSeenAt
+          ? { ...snap, lastSeenAt: monotonicLastSeenAt }
+          : snap;
       const changed =
         !prev ||
-        prev.online !== snap.online ||
-        prev.remoteControlEnabled !== snap.remoteControlEnabled ||
-        prev.busy !== snap.busy ||
-        prev.deviceName !== snap.deviceName;
-      this.presenceById.set(snap.deviceId, { snap, epoch: ++this.presenceEpoch });
-      if (!snap.online) {
-        this.linkedDevices.delete(snap.deviceId);
+        prev.online !== normalizedSnap.online ||
+        prev.remoteControlEnabled !== normalizedSnap.remoteControlEnabled ||
+        prev.busy !== normalizedSnap.busy ||
+        prev.deviceName !== normalizedSnap.deviceName;
+      this.presenceById.set(snap.deviceId, { snap: normalizedSnap, epoch: ++this.presenceEpoch });
+      if (!normalizedSnap.online) {
+        this.linkedDevices.delete(normalizedSnap.deviceId);
       }
       if (!changed) return;
       this.emit({
         type: 'presence',
         data: {
-          ...snap,
+          ...normalizedSnap,
           becameConnectable: !prevConnectable && nextConnectable,
           connectivityChanged: prevConnectable !== nextConnectable,
         },
@@ -750,6 +771,7 @@ export class BrowserNaraController {
     this.linkedDevices.clear();
     this.openingLinks.clear();
     this.presenceById.clear();
+    this.latestSeenAtByDevice.clear();
     this.partialV2Renames.clear();
     this.connectedAt.clear();
     this.client?.stop();
@@ -787,7 +809,7 @@ export class BrowserNaraController {
           online?: boolean;
           remoteControlEnabled?: boolean;
           busy?: boolean;
-          lastSeenAt?: number;
+          lastSeenAt?: number | string | null;
         }>;
       }>('device-link', '/api/device-link/devices')
         .then((listed) => ({ ok: true as const, devices: listed?.devices ?? [] }))
@@ -825,7 +847,7 @@ export class BrowserNaraController {
           busy: Boolean(d.busy),
           platform: d.platform ?? 'unknown',
           appVersion: d.appVersion ?? '',
-          lastSeenAt: d.lastSeenAt ?? 0,
+          lastSeenAt: normalizeLastSeenAt(d.lastSeenAt),
           transport: 'device-link',
           path: null,
           rttMs: null,
@@ -871,10 +893,10 @@ export class BrowserNaraController {
           name: partialOverrideName || preserved || entryName || existing?.name || id.slice(0, 8),
           online: Boolean(entry.online) || Boolean(existing?.online),
           remoteControlEnabled: Boolean(entry.remoteControlEnabled) || Boolean(existing?.remoteControlEnabled),
-          busy: existing?.busy ?? false,
+          busy: entry.busy === true || Boolean(existing?.busy),
           platform: entry.platform || existing?.platform || 'desktop',
           appVersion: entry.appVersion || existing?.appVersion || '',
-          lastSeenAt: entry.lastSeenAt ?? existing?.lastSeenAt ?? Date.now(),
+          lastSeenAt: Math.max(normalizeLastSeenAt(entry.lastSeenAt), existing?.lastSeenAt ?? 0),
           transport: 'agent-net',
           path: snap?.path ?? 'relay',
           rttMs: snap?.path === 'direct' ? (snap.directRttMs ?? snap.rttMs ?? null) : (snap?.rttMs ?? null),
@@ -895,6 +917,17 @@ export class BrowserNaraController {
       getRouteSnapshot: (id) => this.agentNetSocket?.peerSnapshot(id),
       isAgentNetSupported: (id) => this.agentNetSocket?.supports(id) === true,
     });
+
+    for (const [id, device] of byId.entries()) {
+      const floor = this.latestSeenAtByDevice.get(id) ?? 0;
+      const best = Math.max(device.lastSeenAt, floor);
+      if (best > floor) {
+        this.latestSeenAtByDevice.set(id, best);
+      }
+      if (best !== device.lastSeenAt) {
+        byId.set(id, { ...device, lastSeenAt: best });
+      }
+    }
 
     return [...byId.values()]
       .filter((d) => !d.isSelf)

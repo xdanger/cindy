@@ -1090,11 +1090,19 @@ export function App() {
               online?: boolean;
               remoteControlEnabled?: boolean;
               busy?: boolean;
+              lastSeenAt?: number | string | null;
               becameConnectable?: boolean;
               connectivityChanged?: boolean;
             }
           | undefined;
         if (snap?.deviceId) {
+          const parsedLastSeen =
+            typeof snap.lastSeenAt === 'number' && Number.isFinite(snap.lastSeenAt) && snap.lastSeenAt > 0
+              ? snap.lastSeenAt
+              : typeof snap.lastSeenAt === 'string' && snap.lastSeenAt.trim()
+                ? Date.parse(snap.lastSeenAt) || 0
+                : 0;
+          const fallbackOfflineAt = !snap.online ? Date.now() : 0;
           setRunners((prev) =>
             prev.map((r) =>
               r.deviceId === snap.deviceId
@@ -1106,6 +1114,11 @@ export function App() {
                         ? snap.remoteControlEnabled
                         : r.remoteControlEnabled,
                     busy: typeof snap.busy === 'boolean' ? snap.busy : r.busy,
+                    lastSeenAt: Math.max(
+                      r.lastSeenAt || 0,
+                      parsedLastSeen,
+                      r.online && !snap.online ? fallbackOfflineAt : 0,
+                    ),
                   }
                 : r,
             ),
