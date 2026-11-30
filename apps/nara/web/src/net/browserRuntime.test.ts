@@ -65,6 +65,7 @@ vi.hoisted(() => {
 });
 
 import { BrowserNaraRuntime, buildQueuedMessagePayload } from './browserRuntime';
+import { buildUploadedAttachment } from '../attachments';
 import { NaraLocalCache, type CachedThreadMessagesEntry } from './localCache';
 import { BrowserThreadAggregator, makeThreadKey, type ThreadControllerPort } from './threads';
 import type { AuthState, RunnerDevice } from '../types';
@@ -1546,6 +1547,129 @@ describe('BrowserNaraRuntime & review regressions', () => {
       expect(workdirCalls).toBe(2);
       expect(refreshed).toEqual(['/work/new-project', '/work/cindy']);
       expect(rt.peekCachedRunnerWorkdirs('dev-1')).toEqual(['/work/new-project', '/work/cindy']);
+      rt.dispose();
+    });
+
+    // Basis: Messages with attachments (send, steer with enqueue fallback, attachment-only, and createThread)
+    // must route through Desktop's maker:input:enqueue / maker:input:steer with serialized files[] and JSON
+    // persistedContent so Desktop materializes OSS/Agent-Net refs once for both agent and SQLite history.
+    // Coverage gap: existing send/create tests only cover plain-text payloads without attachments.
+    // Minimal failing input: calling sendMessage('dev-1::s1', '', 'send', [img]) or mode='steer' returning false.
+    // Tier: unit
+    it('routes attachment-bearing send, steer (with enqueue fallback), and createThread through Desktop input queue', async () => {
+      const sharedIdb = createSharedInMemoryIdb();
+      const rt = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'global' });
+      const img = buildUploadedAttachment({
+        ossKey: 'agent-net-v3/slot/img',
+        name: 'ui.png',
+        size: 2048,
+        sha256: 'b'.repeat(64),
+        mimeType: 'image/png',
+      });
+      const doc = buildUploadedAttachment({
+        ossKey: 'agent-net-v3/slot/doc',
+        name: 'notes.md',
+        size: 512,
+        sha256: 'c'.repeat(64),
+        mimeType: 'text/markdown',
+      });
+
+      const calls: Array<{ channel: string; args: unknown[] }> = [];
+      vi.spyOn(rt.controller, 'subscribe').mockResolvedValue(undefined);
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel, args = []) => {
+        calls.push({ channel, args });
+        if (channel === 'local-db:sessions:get') {
+          return {
+            id: 's1',
+            agentKind: 'codex',
+            workingDir: '/work/app',
+            model: 'gpt-5',
+            sdkSessionId: 'sdk-99',
+            providerId: 'openai',
+          };
+        }
+        if (channel === 'maker:input:steer') return false;
+        if (channel === 'maker:create-session') return { sessionId: 's-new' };
+        return null;
+      });
+
+      // 1. Attachment-only normal send -> maker:input:enqueue with persistedContent JSON + files[]
+      await rt.sendMessage('dev-1::s1', '', 'send', [img]);
+      const enqueueCall = calls.find((c) => c.channel === 'maker:input:enqueue');
+      expect(enqueueCall).toBeDefined();
+      const queued = enqueueCall!.args[1] as Record<string, unknown>;
+      expect(queued.text).toBe('');
+      expect(queued.files).toEqual([img]);
+      expect(JSON.parse(queued.persistedContent as string)).toEqual({
+        text: '',
+        images: [
+          {
+            url: img.path,
+            originalName: 'ui.png',
+            mimeType: 'image/png',
+            size: 2048,
+            sha256: 'b'.repeat(64),
+          },
+        ],
+        files: [],
+      });
+      expect(queued.createOpts).toMatchObject({
+        agentKind: 'codex',
+        workingDir: '/work/app',
+        model: 'gpt-5',
+        resumeSessionId: 'sdk-99',
+        providerId: 'openai',
+      });
+
+      // 2. Steer with attachment when turn already settled (steer returns false) -> falls back to enqueue
+      calls.length = 0;
+      await rt.sendMessage('dev-1::s1', 'follow up', 'steer', [doc]);
+      expect(calls.map((c) => c.channel)).toEqual([
+        'local-db:sessions:get',
+        'maker:input:steer',
+        'maker:input:enqueue',
+      ]);
+
+      // 3. createThread with ACP agent + attachment -> clamps createOpts.agentKind away from 'acp'
+      //    so Desktop INPUT_ENQUEUE admits ordinary ACP tasks (matching Mobile inputProjection.ts)
+      calls.length = 0;
+      await rt.createThread({
+        executorId: 'dev-1',
+        workingDir: '/work/app',
+        agentKind: 'acp',
+        providerId: 'acp-plugin:antigravity:agy',
+        model: 'gemini-4-neon',
+        prompt: '',
+        attachments: [img, doc],
+        clientId: 'cid-acp-1',
+      });
+      expect(calls.map((c) => c.channel)).toEqual(['maker:create-session', 'maker:input:enqueue']);
+      const createdQueued = calls[1]!.args[1] as Record<string, unknown>;
+      expect(createdQueued.clientId).toBe('cid-acp-1');
+      expect((createdQueued.createOpts as Record<string, unknown>).agentKind).toBe('claude-code');
+      expect((createdQueued.createOpts as Record<string, unknown>).providerId).toBe('acp-plugin:antigravity:agy');
+      expect(createdQueued.files).toEqual([img, doc]);
+      expect(JSON.parse(createdQueued.persistedContent as string)).toMatchObject({
+        text: '',
+        images: [{ url: img.path, originalName: 'ui.png' }],
+        files: [{ name: 'notes.md', path: doc.path }],
+      });
+
+      // 4. Timeout on attachment send reconciles against Desktop persistence by clientId
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+        if (channel === 'local-db:sessions:get') return { id: 's1', agentKind: 'claude-code' };
+        if (channel === 'maker:input:enqueue') {
+          throw Object.assign(new Error('Invoke timed out'), { code: 'TIMEOUT' });
+        }
+        if (channel === 'local-db:messages:list') {
+          return [{ id: 'm1', clientId: 'cid-timeout-1', role: 'user', content: 'hi' }];
+        }
+        return null;
+      });
+      await expect(
+        rt.sendMessage('dev-1::s1', 'hi', 'send', [img], { clientId: 'cid-timeout-1' }),
+      ).resolves.toBeUndefined();
+
       rt.dispose();
     });
   });

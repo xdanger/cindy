@@ -1,0 +1,1105 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  File as FileIcon,
+  FileCode,
+  FileSpreadsheet,
+  FileText,
+  Image as ImageIcon,
+  Loader2,
+  RotateCw,
+  X,
+} from 'lucide-react';
+import { api } from '../api';
+import {
+  MAX_ATTACHMENTS,
+  OSS_ATTACHMENT_MAX_BYTES,
+  categorizeAttachment,
+  formatAttachmentBytes,
+  isFetchableDesktopMediaUrl,
+  sanitizeAttachmentFilename,
+  type NaraAttachmentCategory,
+  type NaraSerializedAttachment,
+} from '../attachments';
+import { useI18n } from '../i18n';
+import { remoteMediaCache, sentMediaPreviewCache } from '../net/browserMedia';
+import type { TranscriptUserFile, TranscriptUserImage } from '../transcriptModel';
+
+const MAX_CONCURRENT_UPLOADS = 2;
+
+export type ComposerAttachmentStatus = 'queued' | 'uploading' | 'ready' | 'error';
+
+export interface ComposerAttachmentItem {
+  localId: string;
+  file: File;
+  name: string;
+  size: number;
+  category: NaraAttachmentCategory;
+  previewUrl: string | null;
+  status: ComposerAttachmentStatus;
+  progress: number;
+  error: string | null;
+  uploaded: NaraSerializedAttachment | null;
+  targetDeviceId: string;
+}
+
+export interface LightboxImageTarget {
+  url: string;
+  name: string;
+  executorId?: string;
+  sha256?: string;
+  isLocalPreview?: boolean;
+}
+
+let nextLocalAttachmentSeq = 1;
+
+function makeLocalAttachmentId(): string {
+  return `nara-att-${Date.now().toString(36)}-${nextLocalAttachmentSeq++}`;
+}
+
+export function extractClipboardFiles(dataTransfer: DataTransfer | null): File[] {
+  if (!dataTransfer) return [];
+  const files: File[] = [];
+  if (dataTransfer.items && dataTransfer.items.length > 0) {
+    for (let i = 0; i < dataTransfer.items.length; i += 1) {
+      const item = dataTransfer.items[i];
+      if (!item || item.kind !== 'file') continue;
+      const file = item.getAsFile();
+      if (file) files.push(file);
+    }
+  }
+  if (files.length === 0 && dataTransfer.files && dataTransfer.files.length > 0) {
+    for (let i = 0; i < dataTransfer.files.length; i += 1) {
+      const file = dataTransfer.files[i];
+      if (file) files.push(file);
+    }
+  }
+  return files;
+}
+
+export function hasDraggedFiles(dataTransfer: DataTransfer | null): boolean {
+  if (!dataTransfer) return false;
+  if (dataTransfer.types) {
+    for (let i = 0; i < dataTransfer.types.length; i += 1) {
+      if (dataTransfer.types[i] === 'Files') return true;
+    }
+  }
+  return Boolean(dataTransfer.files && dataTransfer.files.length > 0);
+}
+
+function AttachmentCategoryIcon({
+  category,
+  size = 14,
+}: {
+  category: NaraAttachmentCategory;
+  size?: number;
+}) {
+  switch (category) {
+    case 'image':
+      return <ImageIcon size={size} />;
+    case 'pdf':
+      return <FileText size={size} />;
+    case 'office':
+      return <FileSpreadsheet size={size} />;
+    case 'text':
+      return <FileCode size={size} />;
+    default:
+      return <FileIcon size={size} />;
+  }
+}
+
+export function useComposerAttachments({
+  executorId,
+  scopeKey,
+  enabled = true,
+}: {
+  executorId: string;
+  scopeKey: string;
+  enabled?: boolean;
+}) {
+  const { t } = useI18n();
+  const [items, setItems] = useState<ComposerAttachmentItem[]>([]);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const itemsRef = useRef<ComposerAttachmentItem[]>(items);
+  itemsRef.current = items;
+  const executorIdRef = useRef(executorId);
+  executorIdRef.current = executorId;
+  const enabledRef = useRef(enabled);
+  enabledRef.current = enabled;
+
+  const controllersRef = useRef<Map<string, { controller: AbortController; releaseSlot: () => void }>>(
+    new Map(),
+  );
+  const submittedPathsRef = useRef<Set<string>>(new Set());
+  const activeCountRef = useRef(0);
+  const queueRef = useRef<string[]>([]);
+  const prevScopeKeyRef = useRef(scopeKey);
+  const prevExecutorIdRef = useRef(executorId);
+  const generationRef = useRef(0);
+
+  const discardIfUnsubmitted = useCallback((uploaded: NaraSerializedAttachment | null) => {
+    if (!uploaded) return;
+    if (submittedPathsRef.current.has(uploaded.path)) return;
+    void api.discardUploadedAttachment(uploaded);
+  }, []);
+
+  const revokePreview = (url: string | null) => {
+    if (url && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      URL.revokeObjectURL(url);
+    }
+  };
+
+  const pumpQueueRef = useRef<() => void>(() => undefined);
+
+  const startUploadForItem = useCallback((localId: string) => {
+    const currentItem = itemsRef.current.find((item) => item.localId === localId);
+    if (!currentItem || currentItem.status !== 'queued') {
+      return;
+    }
+    const targetDeviceId = currentItem.targetDeviceId || executorIdRef.current;
+    if (!targetDeviceId || !enabledRef.current) {
+      setItems((prev) =>
+        prev.map((item) =>
+          item.localId === localId
+            ? { ...item, status: 'error', error: t('composer.attachErrFailed') }
+            : item,
+        ),
+      );
+      return;
+    }
+
+    const gen = generationRef.current;
+    const abortController = new AbortController();
+    let slotReleased = false;
+    const releaseSlot = () => {
+      if (slotReleased) return;
+      slotReleased = true;
+      activeCountRef.current = Math.max(0, activeCountRef.current - 1);
+    };
+    controllersRef.current.set(localId, { controller: abortController, releaseSlot });
+    activeCountRef.current += 1;
+
+    setItems((prev) =>
+      prev.map((item) =>
+        item.localId === localId
+          ? { ...item, status: 'uploading', progress: 0.04, error: null, targetDeviceId }
+          : item,
+      ),
+    );
+
+    void api
+      .uploadAttachment(targetDeviceId, currentItem.file, {
+        signal: abortController.signal,
+        onProgress: (loaded, total) => {
+          if (generationRef.current !== gen || abortController.signal.aborted) return;
+          const ratio = total > 0 ? Math.min(0.98, Math.max(0.05, loaded / total)) : 0.5;
+          setItems((prev) =>
+            prev.map((item) =>
+              item.localId === localId && item.status === 'uploading'
+                ? { ...item, progress: ratio }
+                : item,
+            ),
+          );
+        },
+      })
+      .then((uploaded) => {
+        const stillPresent =
+          generationRef.current === gen &&
+          !abortController.signal.aborted &&
+          itemsRef.current.some(
+            (item) => item.localId === localId && item.targetDeviceId === targetDeviceId,
+          );
+        if (!stillPresent) {
+          void api.discardUploadedAttachment(uploaded);
+          return;
+        }
+        setItems((prev) =>
+          prev.map((item) =>
+            item.localId === localId
+              ? { ...item, status: 'ready', progress: 1, error: null, uploaded }
+              : item,
+          ),
+        );
+      })
+      .catch((err) => {
+        if (generationRef.current !== gen || abortController.signal.aborted) return;
+        const msg = err instanceof Error && err.message ? err.message : t('composer.attachErrFailed');
+        setItems((prev) =>
+          prev.map((item) =>
+            item.localId === localId ? { ...item, status: 'error', progress: 0, error: msg } : item,
+          ),
+        );
+      })
+      .finally(() => {
+        if (controllersRef.current.get(localId)?.controller === abortController) {
+          controllersRef.current.delete(localId);
+        }
+        releaseSlot();
+        pumpQueueRef.current();
+      });
+  }, [t]);
+
+  const pumpQueue = useCallback(() => {
+    while (activeCountRef.current < MAX_CONCURRENT_UPLOADS && queueRef.current.length > 0) {
+      const nextId = queueRef.current.shift()!;
+      const exists = itemsRef.current.some(
+        (item) => item.localId === nextId && item.status === 'queued',
+      );
+      if (!exists) continue;
+      startUploadForItem(nextId);
+    }
+  }, [startUploadForItem]);
+
+  pumpQueueRef.current = pumpQueue;
+
+  const abortAllInFlight = () => {
+    for (const entry of controllersRef.current.values()) {
+      entry.controller.abort();
+      entry.releaseSlot();
+    }
+    controllersRef.current.clear();
+  };
+
+  const beginSubmission = useCallback((submitted: readonly NaraSerializedAttachment[]) => {
+    for (const item of submitted) {
+      submittedPathsRef.current.add(item.path);
+    }
+  }, []);
+
+  const endSubmission = useCallback(
+    (submitted: readonly NaraSerializedAttachment[], opts: { accepted: boolean; keepProtected?: boolean }) => {
+      if (opts.accepted || !opts.keepProtected) {
+        for (const item of submitted) {
+          submittedPathsRef.current.delete(item.path);
+        }
+      }
+    },
+    [],
+  );
+
+  /**
+   * Re-uploads retained ready items whose remote objects belonged to an uncertain submission
+   * (so Desktop may already have accepted and deleted them) before sending an edited draft
+   * under a fresh clientId. Leaves the old remote objects untouched.
+   */
+  const reuploadProtectedItems = useCallback(() => {
+    const protectedSet = submittedPathsRef.current;
+    if (protectedSet.size === 0) return;
+    const current = itemsRef.current;
+    const idsToQueue: string[] = [];
+    let changed = false;
+    const next = current.map((item) => {
+      if (item.status === 'ready' && item.uploaded && protectedSet.has(item.uploaded.path)) {
+        changed = true;
+        idsToQueue.push(item.localId);
+        return {
+          ...item,
+          status: executorIdRef.current ? ('queued' as const) : ('error' as const),
+          progress: 0,
+          error: executorIdRef.current ? null : t('composer.attachErrFailed'),
+          uploaded: null,
+          targetDeviceId: executorIdRef.current,
+        };
+      }
+      return item;
+    });
+    if (!changed) return;
+    itemsRef.current = next;
+    setItems(next);
+    if (executorIdRef.current && enabledRef.current) {
+      for (const id of idsToQueue) {
+        if (!queueRef.current.includes(id)) queueRef.current.push(id);
+      }
+      pumpQueueRef.current();
+    }
+  }, [t]);
+
+  const clearAll = useCallback(
+    (opts: { discardRemote?: boolean } = {}) => {
+      const discardRemote = opts.discardRemote !== false;
+      generationRef.current += 1;
+      queueRef.current = [];
+      abortAllInFlight();
+      const prevItems = itemsRef.current;
+      // Clear ref synchronously so no same-commit effect can observe stale draft items.
+      itemsRef.current = [];
+      for (const item of prevItems) {
+        revokePreview(item.previewUrl);
+        if (discardRemote) {
+          discardIfUnsubmitted(item.uploaded);
+        }
+      }
+      setItems([]);
+      setNotice(null);
+    },
+    [discardIfUnsubmitted],
+  );
+
+  // Reconcile scope resets (switching threads / closing modal) and same-scope executor switches
+  // in a single effect so a direct switch across threads on different Runners can never copy
+  // the previous thread's draft attachments into the new thread.
+  useEffect(() => {
+    const scopeChanged = prevScopeKeyRef.current !== scopeKey;
+    const prevExec = prevExecutorIdRef.current;
+    prevScopeKeyRef.current = scopeKey;
+    prevExecutorIdRef.current = executorId;
+
+    if (scopeChanged) {
+      clearAll({ discardRemote: true });
+      return;
+    }
+
+    if (!prevExec || prevExec === executorId) return;
+    const current = itemsRef.current;
+    if (current.length === 0) return;
+
+    generationRef.current += 1;
+    queueRef.current = [];
+    abortAllInFlight();
+
+    const reQueued: ComposerAttachmentItem[] = current.map((item) => {
+      discardIfUnsubmitted(item.uploaded);
+      return {
+        ...item,
+        status: executorId ? 'queued' : 'error',
+        progress: 0,
+        error: executorId ? null : t('composer.attachErrFailed'),
+        uploaded: null,
+        targetDeviceId: executorId,
+      };
+    });
+    itemsRef.current = reQueued;
+    setItems(reQueued);
+    if (executorId && enabledRef.current) {
+      queueRef.current = reQueued.map((item) => item.localId);
+      pumpQueueRef.current();
+    }
+  }, [scopeKey, executorId, t, clearAll, discardIfUnsubmitted]);
+
+  // Cleanup on unmount (never deletes attachments currently in flight to the Runner)
+  useEffect(() => {
+    return () => {
+      generationRef.current += 1;
+      queueRef.current = [];
+      abortAllInFlight();
+      const prevItems = itemsRef.current;
+      itemsRef.current = [];
+      for (const item of prevItems) {
+        revokePreview(item.previewUrl);
+        discardIfUnsubmitted(item.uploaded);
+      }
+    };
+  }, [discardIfUnsubmitted]);
+
+  const addFiles = useCallback(
+    (incoming: Iterable<File> | FileList | null) => {
+      if (!incoming || !enabledRef.current || !executorIdRef.current) return;
+      const list = Array.from(incoming);
+      if (list.length === 0) return;
+
+      const currentCount = itemsRef.current.length;
+      let remainingSlots = MAX_ATTACHMENTS - currentCount;
+      const accepted: ComposerAttachmentItem[] = [];
+      let nextNotice: string | null = null;
+
+      for (const file of list) {
+        const displayName = sanitizeAttachmentFilename(file.name, file.type || undefined);
+        if (!Number.isSafeInteger(file.size) || file.size <= 0) {
+          nextNotice = t('composer.attachErrEmpty', { name: displayName });
+          continue;
+        }
+        if (file.size > OSS_ATTACHMENT_MAX_BYTES) {
+          nextNotice = t('composer.attachErrTooLarge', { name: displayName });
+          continue;
+        }
+        if (remainingSlots <= 0) {
+          nextNotice = t('composer.attachErrLimit', { max: MAX_ATTACHMENTS });
+          break;
+        }
+        remainingSlots -= 1;
+        const category = categorizeAttachment(displayName, file.type || undefined);
+        const previewUrl =
+          category === 'image' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+            ? URL.createObjectURL(file)
+            : null;
+        accepted.push({
+          localId: makeLocalAttachmentId(),
+          file,
+          name: displayName,
+          size: file.size,
+          category,
+          previewUrl,
+          status: 'queued',
+          progress: 0,
+          error: null,
+          uploaded: null,
+          targetDeviceId: executorIdRef.current,
+        });
+      }
+
+      setNotice(nextNotice);
+      if (accepted.length === 0) return;
+
+      const nextItems = [...itemsRef.current, ...accepted];
+      itemsRef.current = nextItems;
+      setItems(nextItems);
+      queueRef.current.push(...accepted.map((item) => item.localId));
+      pumpQueue();
+    },
+    [pumpQueue, t],
+  );
+
+  const removeItem = useCallback((localId: string) => {
+    const target = itemsRef.current.find((item) => item.localId === localId);
+    queueRef.current = queueRef.current.filter((id) => id !== localId);
+    const entry = controllersRef.current.get(localId);
+    if (entry) {
+      entry.controller.abort();
+      entry.releaseSlot();
+      controllersRef.current.delete(localId);
+    }
+    if (target) {
+      revokePreview(target.previewUrl);
+      discardIfUnsubmitted(target.uploaded);
+    }
+    const next = itemsRef.current.filter((item) => item.localId !== localId);
+    itemsRef.current = next;
+    setItems(next);
+    if (next.length < MAX_ATTACHMENTS) {
+      setNotice(null);
+    }
+    pumpQueueRef.current();
+  }, []);
+
+  const retryItem = useCallback(
+    (localId: string) => {
+      const target = itemsRef.current.find((item) => item.localId === localId);
+      if (!target || target.status !== 'error') return;
+      const updated = itemsRef.current.map((item) =>
+        item.localId === localId
+          ? {
+              ...item,
+              status: 'queued' as const,
+              progress: 0,
+              error: null,
+              targetDeviceId: executorIdRef.current,
+            }
+          : item,
+      );
+      itemsRef.current = updated;
+      setItems(updated);
+      queueRef.current.push(localId);
+      pumpQueue();
+    },
+    [pumpQueue],
+  );
+
+  const hasUploading = items.some((item) => item.status === 'queued' || item.status === 'uploading');
+  const hasFailed = items.some((item) => item.status === 'error');
+  const readyAttachments: NaraSerializedAttachment[] = items
+    .map((item) => item.uploaded)
+    .filter((att): att is NaraSerializedAttachment => att !== null);
+
+  return {
+    items,
+    count: items.length,
+    notice,
+    clearNotice: () => setNotice(null),
+    hasUploading,
+    hasFailed,
+    readyAttachments,
+    addFiles,
+    removeItem,
+    retryItem,
+    beginSubmission,
+    endSubmission,
+    reuploadProtectedItems,
+    clearAll,
+  };
+}
+
+export function ComposerAttachmentTray({
+  items,
+  disabled = false,
+  onRemove,
+  onRetry,
+  onPreviewImage,
+}: {
+  items: readonly ComposerAttachmentItem[];
+  disabled?: boolean;
+  onRemove: (localId: string) => void;
+  onRetry: (localId: string) => void;
+  onPreviewImage?: (target: LightboxImageTarget) => void;
+}) {
+  const { t } = useI18n();
+  if (items.length === 0) return null;
+
+  return (
+    <div className="nara-attach-tray" role="list">
+      {items.map((item) => {
+        const isUploading = item.status === 'queued' || item.status === 'uploading';
+        const isError = item.status === 'error';
+        const progressPct = Math.round(item.progress * 100);
+
+        if (item.category === 'image' && item.previewUrl) {
+          return (
+            <div
+              key={item.localId}
+              className={`nara-attach-thumb ${isUploading ? 'is-uploading' : ''} ${isError ? 'is-error' : ''}`}
+              role="listitem"
+              title={isError && item.error ? `${item.name} — ${item.error}` : `${item.name} · ${formatAttachmentBytes(item.size)}`}
+            >
+              <button
+                type="button"
+                className="nara-attach-thumb-trigger"
+                onClick={() => {
+                  if (isError) {
+                    onRetry(item.localId);
+                  } else if (onPreviewImage && item.previewUrl) {
+                    onPreviewImage({
+                      url: item.previewUrl,
+                      name: item.name,
+                      isLocalPreview: true,
+                    });
+                  }
+                }}
+                aria-label={isError ? t('composer.attachRetry') : item.name}
+              >
+                <img src={item.previewUrl} alt={item.name} className="nara-attach-thumb-img" />
+                {isUploading && (
+                  <span className="nara-attach-thumb-overlay" aria-label={t('composer.attachUploading')}>
+                    <span className="nara-spin" aria-hidden="true">
+                      <Loader2 size={15} />
+                    </span>
+                  </span>
+                )}
+                {isError && (
+                  <span className="nara-attach-thumb-overlay is-error" aria-label={t('composer.attachRetry')}>
+                    <RotateCw size={14} />
+                  </span>
+                )}
+                {isUploading && (
+                  <span className="nara-attach-progress-track" aria-hidden="true">
+                    <span
+                      className="nara-attach-progress-fill"
+                      style={{ width: `${Math.max(10, progressPct)}%` }}
+                    />
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                className="nara-attach-remove"
+                disabled={disabled}
+                onClick={() => onRemove(item.localId)}
+                title={t('composer.attachRemove', { name: item.name })}
+                aria-label={t('composer.attachRemove', { name: item.name })}
+              >
+                <X size={10} />
+              </button>
+            </div>
+          );
+        }
+
+        return (
+          <div
+            key={item.localId}
+            className={`nara-attach-chip ${isUploading ? 'is-uploading' : ''} ${isError ? 'is-error' : ''}`}
+            role="listitem"
+            title={isError && item.error ? `${item.name} — ${item.error}` : `${item.name} · ${formatAttachmentBytes(item.size)}`}
+          >
+            <span className="nara-attach-chip-icon" aria-hidden="true">
+              {isUploading ? (
+                <span className="nara-spin">
+                  <Loader2 size={13} />
+                </span>
+              ) : isError ? (
+                <AlertCircle size={13} />
+              ) : (
+                <AttachmentCategoryIcon category={item.category} size={13} />
+              )}
+            </span>
+            <span className="nara-attach-chip-meta">
+              <span className="nara-attach-chip-name">{item.name}</span>
+              <span className="nara-attach-chip-sub">
+                {isError
+                  ? t('composer.attachErrFailed')
+                  : isUploading
+                    ? t('composer.attachUploading')
+                    : formatAttachmentBytes(item.size)}
+              </span>
+            </span>
+            {isError && (
+              <button
+                type="button"
+                className="nara-attach-chip-action"
+                disabled={disabled}
+                onClick={() => onRetry(item.localId)}
+                title={t('composer.attachRetry')}
+                aria-label={t('composer.attachRetry')}
+              >
+                <RotateCw size={12} />
+              </button>
+            )}
+            <button
+              type="button"
+              className="nara-attach-chip-action"
+              disabled={disabled}
+              onClick={() => onRemove(item.localId)}
+              title={t('composer.attachRemove', { name: item.name })}
+              aria-label={t('composer.attachRemove', { name: item.name })}
+            >
+              <X size={12} />
+            </button>
+            {isUploading && (
+              <span className="nara-attach-progress-track" aria-hidden="true">
+                <span
+                  className="nara-attach-progress-fill"
+                  style={{ width: `${Math.max(10, progressPct)}%` }}
+                />
+              </span>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function RemoteImageThumb({
+  image,
+  executorId,
+  executorOnline,
+  visible,
+  onOpen,
+}: {
+  image: TranscriptUserImage;
+  executorId: string;
+  executorOnline: boolean;
+  visible: boolean;
+  onOpen: (target: LightboxImageTarget) => void;
+}) {
+  const { t } = useI18n();
+  const hostRef = useRef<HTMLSpanElement | null>(null);
+  const [inView, setInView] = useState(
+    () => typeof IntersectionObserver === 'undefined',
+  );
+  const [retryNonce, setRetryNonce] = useState(0);
+  const [resolvedUrl, setResolvedUrl] = useState<string | null>(() => {
+    const cached = sentMediaPreviewCache.lookup(image.url, image.sha256);
+    if (cached) return cached.url;
+    const cachedRemote = remoteMediaCache.get(`${executorId}::thumb::${image.url}`);
+    if (cachedRemote) return cachedRemote.url;
+    if (/^(data:image\/|blob:|https?:\/\/)/i.test(image.url)) return image.url;
+    return null;
+  });
+  const resolvedForKeyRef = useRef<string | null>(
+    resolvedUrl ? `${executorId}::${image.url}` : null,
+  );
+  const [failed, setFailed] = useState(false);
+
+  // Track current viewport intersection while unresolved so offscreen rows do not fetch early
+  // or burst-refetch after switching feature tabs.
+  useEffect(() => {
+    if (!visible) {
+      if (typeof IntersectionObserver !== 'undefined') setInView(false);
+      return;
+    }
+    if (resolvedUrl && !failed) return;
+    if (typeof IntersectionObserver === 'undefined') {
+      setInView(true);
+      return;
+    }
+    const el = hostRef.current;
+    if (!el) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const latest = entries[entries.length - 1];
+        if (latest) {
+          setInView(latest.isIntersecting);
+        }
+      },
+      { rootMargin: '240px 0px' },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [visible, resolvedUrl, failed]);
+
+  useEffect(() => {
+    const currentKey = `${executorId}::${image.url}`;
+    const cached = sentMediaPreviewCache.lookup(image.url, image.sha256);
+    if (cached) {
+      resolvedForKeyRef.current = currentKey;
+      setResolvedUrl(cached.url);
+      setFailed(false);
+      return;
+    }
+    const cachedRemote = remoteMediaCache.get(`${executorId}::thumb::${image.url}`);
+    if (cachedRemote) {
+      resolvedForKeyRef.current = currentKey;
+      setResolvedUrl(cachedRemote.url);
+      setFailed(false);
+      return;
+    }
+    if (/^(data:image\/|blob:|https?:\/\/)/i.test(image.url)) {
+      resolvedForKeyRef.current = currentKey;
+      setResolvedUrl(image.url);
+      setFailed(false);
+      return;
+    }
+    if (resolvedForKeyRef.current === currentKey && !failed) {
+      return;
+    }
+    if (!isFetchableDesktopMediaUrl(image.url)) {
+      setFailed(true);
+      return;
+    }
+    if (!visible || !inView) {
+      return;
+    }
+    if (!executorOnline) {
+      // Wait for the Runner to reconnect instead of locking this image in a dead error state.
+      setFailed(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    let revoke: (() => void) | undefined;
+    let active = true;
+    setFailed(false);
+
+    void api
+      .fetchRemoteMedia(executorId, image.url, {
+        thumbnail: true,
+        sha256: image.sha256,
+        signal: controller.signal,
+      })
+      .then((res) => {
+        if (!active) {
+          res.revoke?.();
+          return;
+        }
+        revoke = res.revoke;
+        resolvedForKeyRef.current = currentKey;
+        setResolvedUrl(res.url);
+        setFailed(false);
+      })
+      .catch(() => {
+        if (active && !controller.signal.aborted) {
+          setFailed(true);
+        }
+      });
+
+    return () => {
+      active = false;
+      controller.abort();
+      revoke?.();
+    };
+  }, [executorId, executorOnline, visible, inView, image.url, image.sha256, retryNonce]);
+
+  if (failed) {
+    return (
+      <span ref={hostRef} className="nara-msg-image-slot">
+        <button
+          type="button"
+          className="nara-msg-attach-chip is-fallback is-retryable"
+          onClick={() => {
+            remoteMediaCache.delete(`${executorId}::thumb::${image.url}`);
+            resolvedForKeyRef.current = null;
+            setResolvedUrl(null);
+            setFailed(false);
+            setRetryNonce((n) => n + 1);
+          }}
+          title={`${image.name} — ${t('composer.attachRetry')}`}
+          aria-label={`${image.name} — ${t('composer.attachRetry')}`}
+        >
+          <ImageIcon size={13} aria-hidden="true" />
+          <span className="nara-msg-attach-chip-name">{image.name}</span>
+          <RotateCw size={11.5} className="nara-msg-attach-chip-retry" aria-hidden="true" />
+        </button>
+      </span>
+    );
+  }
+
+  return (
+    <span ref={hostRef} className="nara-msg-image-slot">
+      <button
+        type="button"
+        className={`nara-msg-image-btn ${resolvedUrl ? '' : 'is-loading'}`}
+        disabled={!resolvedUrl && !executorOnline}
+        onClick={() =>
+          onOpen({
+            url: resolvedUrl ?? image.url,
+            name: image.name,
+            executorId,
+            sha256: image.sha256,
+            isLocalPreview: Boolean(resolvedUrl) || !isFetchableDesktopMediaUrl(image.url),
+          })
+        }
+        title={image.name}
+        aria-label={image.name}
+      >
+        {resolvedUrl ? (
+          <img
+            src={resolvedUrl}
+            alt={image.name}
+            className="nara-msg-image-img"
+            loading="lazy"
+            onError={() => setFailed(true)}
+          />
+        ) : executorOnline ? (
+          <span className="nara-msg-image-skeleton" aria-label={t('composer.attachUploading')}>
+            <span className="nara-spin" aria-hidden="true">
+              <Loader2 size={14} />
+            </span>
+          </span>
+        ) : (
+          <span className="nara-msg-image-skeleton" aria-hidden="true">
+            <ImageIcon size={15} />
+          </span>
+        )}
+      </button>
+    </span>
+  );
+}
+
+export function UserMessageAttachments({
+  images,
+  files,
+  executorId,
+  executorOnline = true,
+  visible = true,
+  onPreviewImage,
+}: {
+  images?: readonly TranscriptUserImage[];
+  files?: readonly TranscriptUserFile[];
+  executorId: string;
+  executorOnline?: boolean;
+  visible?: boolean;
+  onPreviewImage: (target: LightboxImageTarget) => void;
+}) {
+  const hasImages = Boolean(images && images.length > 0);
+  const hasFiles = Boolean(files && files.length > 0);
+  if (!hasImages && !hasFiles) return null;
+
+  return (
+    <div className="nara-msg-attachments">
+      {hasImages && (
+        <div className="nara-msg-images-grid">
+          {images!.map((img, idx) => (
+            <RemoteImageThumb
+              key={`${img.url}-${idx}`}
+              image={img}
+              executorId={executorId}
+              executorOnline={executorOnline}
+              visible={visible}
+              onOpen={onPreviewImage}
+            />
+          ))}
+        </div>
+      )}
+      {hasFiles && (
+        <div className="nara-msg-files-row">
+          {files!.map((file, idx) => {
+            const category = categorizeAttachment(file.name);
+            return (
+              <div
+                key={`${file.path || file.name}-${idx}`}
+                className="nara-msg-attach-chip"
+                title={file.size ? `${file.name} · ${formatAttachmentBytes(file.size)}` : file.name}
+              >
+                <span className="nara-msg-attach-chip-icon" aria-hidden="true">
+                  <AttachmentCategoryIcon category={category} size={12.5} />
+                </span>
+                <span className="nara-msg-attach-chip-name">{file.name}</span>
+                {file.size ? (
+                  <span className="nara-msg-attach-chip-size">{formatAttachmentBytes(file.size)}</span>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function ImageLightbox({
+  target,
+  onClose,
+}: {
+  target: LightboxImageTarget | null;
+  onClose: () => void;
+}) {
+  const { t } = useI18n();
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const [src, setSrc] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    if (!target) {
+      setSrc(null);
+      setLoading(false);
+      setFailed(false);
+      return;
+    }
+
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    closeBtnRef.current?.focus();
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+        return;
+      }
+      if (e.key === 'Tab') {
+        const dialog = dialogRef.current;
+        if (!dialog) {
+          e.preventDefault();
+          return;
+        }
+        const focusables = Array.from(
+          dialog.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          ),
+        );
+        if (focusables.length === 0) {
+          e.preventDefault();
+          return;
+        }
+        const first = focusables[0]!;
+        const last = focusables[focusables.length - 1]!;
+        const active = document.activeElement as HTMLElement | null;
+        if (!active || !dialog.contains(active)) {
+          e.preventDefault();
+          (e.shiftKey ? last : first).focus();
+        } else if (e.shiftKey && active === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && active === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      if (opener && opener.isConnected) {
+        opener.focus();
+      }
+    };
+  }, [target, onClose]);
+
+  useEffect(() => {
+    if (!target) return;
+    if (target.isLocalPreview || /^(data:image\/|blob:|https?:\/\/)/i.test(target.url)) {
+      setSrc(target.url);
+      setLoading(false);
+      setFailed(false);
+      return;
+    }
+    const cached = sentMediaPreviewCache.lookup(target.url, target.sha256);
+    if (cached) {
+      setSrc(cached.url);
+      setLoading(false);
+      setFailed(false);
+      return;
+    }
+    if (!target.executorId || !isFetchableDesktopMediaUrl(target.url)) {
+      setSrc(null);
+      setLoading(false);
+      setFailed(true);
+      return;
+    }
+
+    const controller = new AbortController();
+    let revoke: (() => void) | undefined;
+    let active = true;
+    setLoading(true);
+    setFailed(false);
+
+    // Use inline E2EE thumbnail transport (up to 1024px WebP over the Noise session)
+    // so remote previews never trigger unencrypted legacy OSS uploads on Desktop.
+    // Locally uploaded images in this browser session already resolve from `sentMediaPreviewCache`
+    // above at full original resolution.
+    void api
+      .fetchRemoteMedia(target.executorId, target.url, {
+        thumbnail: true,
+        sha256: target.sha256,
+        signal: controller.signal,
+      })
+      .then((res) => {
+        if (!active) {
+          res.revoke?.();
+          return;
+        }
+        revoke = res.revoke;
+        setSrc(res.url);
+        setLoading(false);
+      })
+      .catch(() => {
+        if (active && !controller.signal.aborted) {
+          setLoading(false);
+          setFailed(true);
+        }
+      });
+
+    return () => {
+      active = false;
+      controller.abort();
+      revoke?.();
+    };
+  }, [target]);
+
+  if (!target) return null;
+
+  return (
+    <div
+      ref={dialogRef}
+      className="nara-lightbox-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label={target.name}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="nara-lightbox-header">
+        <span className="nara-lightbox-title">{target.name}</span>
+        <button
+          ref={closeBtnRef}
+          type="button"
+          className="nara-lightbox-close"
+          onClick={onClose}
+          title={t('composer.imagePreviewClose')}
+          aria-label={t('composer.imagePreviewClose')}
+        >
+          <X size={16} />
+        </button>
+      </div>
+      <div className="nara-lightbox-stage" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+        {loading ? (
+          <div className="nara-lightbox-status">
+            <span className="nara-spin" aria-hidden="true">
+              <Loader2 size={20} />
+            </span>
+          </div>
+        ) : failed || !src ? (
+          <div className="nara-lightbox-status">{t('composer.imageLoadFailed')}</div>
+        ) : (
+          <img
+            src={src}
+            alt={target.name}
+            className="nara-lightbox-img"
+            onError={() => setFailed(true)}
+          />
+        )}
+      </div>
+    </div>
+  );
+}

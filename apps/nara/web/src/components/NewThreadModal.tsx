@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, Loader2, X } from 'lucide-react';
+import { ArrowRight, Loader2, Paperclip, X } from 'lucide-react';
 import { api } from '../api';
 import { useI18n } from '../i18n';
 import {
@@ -11,7 +11,16 @@ import {
   type ModelSelectionState,
 } from '../modelPicker';
 import { extractVisibleWorkdirs } from '../net/browserRuntime';
+import { randomUuid } from '../net/browserCrypto';
 import type { RunnerDevice, RunnerMetaResponse } from '../types';
+import {
+  ComposerAttachmentTray,
+  ImageLightbox,
+  extractClipboardFiles,
+  hasDraggedFiles,
+  useComposerAttachments,
+  type LightboxImageTarget,
+} from './ComposerAttachments';
 import { DevicePicker, WorkdirPicker, isImeComposing } from './ComposerPickers';
 import { ModelPicker } from './ModelPicker';
 
@@ -129,9 +138,26 @@ export function NewThreadModal({
   const [openPicker, setOpenPicker] = useState<OpenComposerPicker>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [isDragOver, setIsDragOver] = useState(false);
+  const [lightboxImage, setLightboxImage] = useState<LightboxImageTarget | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const dragDepthRef = useRef(0);
+  const pendingSendClientIdRef = useRef<string | null>(null);
+  const pendingCreatedThreadRef = useRef<{
+    threadId: string;
+    executorId: string;
+    sessionId: string;
+    configKey: string;
+  } | null>(null);
   const prevExecutorIdRef = useRef<string>(executorId);
   const activeExecutorIdRef = useRef<string>(executorId);
+
+  const attachments = useComposerAttachments({
+    executorId,
+    scopeKey: open ? 'open' : 'closed',
+    enabled: open && Boolean(executorId),
+  });
   const openPickerRef = useRef<OpenComposerPicker>(openPicker);
   const loadingRosterRef = useRef<boolean>(loadingRoster);
   const onRefreshRunnersRef = useRef(onRefreshRunners);
@@ -219,6 +245,11 @@ export function NewThreadModal({
   useEffect(() => {
     if (!open) {
       setOpenPicker(null);
+      setIsDragOver(false);
+      dragDepthRef.current = 0;
+      pendingSendClientIdRef.current = null;
+      pendingCreatedThreadRef.current = null;
+      setLightboxImage(null);
       return;
     }
     setError(null);
@@ -449,16 +480,26 @@ export function NewThreadModal({
     !rosterLoadError &&
     !loadingRoster &&
     !submitting &&
+    !attachments.hasUploading &&
+    !attachments.hasFailed &&
     Boolean(resolvedModel);
+
+  const submitButtonTitle = attachments.hasUploading
+    ? t('composer.attachPendingSend')
+    : attachments.hasFailed
+      ? t('composer.attachFailedSend')
+      : t('newThread.createTitle', { shortcut: sendShortcut });
 
   const handleSelectModel = (next: ModelSelectionState) => {
     desiredSelectionRef.current = next;
+    pendingCreatedThreadRef.current = null;
     setModelSelection(next);
     if (executorId) writeSavedModelSelection(accountScope, executorId, next);
   };
 
   const handleSubmit = async () => {
     if (!executorId || submitting || loadingRoster) return;
+    if (attachments.hasUploading || attachments.hasFailed) return;
     if (rosterLoadError) {
       setError(t('newThread.errRetryRoster'));
       return;
@@ -470,26 +511,50 @@ export function NewThreadModal({
     setSubmitting(true);
     setError(null);
     localStorage.setItem('nara_last_executor_id', executorId);
+    const readyAttachments = attachments.readyAttachments;
+    const clientId = pendingSendClientIdRef.current ?? randomUuid();
+    pendingSendClientIdRef.current = clientId;
+    const createConfig = {
+      executorId,
+      workingDir: workingDir.trim() || undefined,
+      agentKind: resolvedModel.harness.id,
+      ...(resolvedModel.harness.wireModelId ? { model: resolvedModel.harness.wireModelId } : {}),
+      ...(resolvedModel.item.providerId ? { providerId: resolvedModel.item.providerId } : {}),
+      ...(resolvedModel.item.agentDeviceId
+        ? { agentDeviceId: resolvedModel.item.agentDeviceId }
+        : {}),
+      effort: resolvedModel.effort || undefined,
+      fastMode: resolvedModel.item.kind === 'plugin' ? false : resolvedModel.speed,
+      ...(resolvedModel.item.kind === 'plugin' && resolvedModel.item.defaultPermissionMode
+        ? { permissionMode: resolvedModel.item.defaultPermissionMode }
+        : {}),
+    };
+    const configKey = JSON.stringify(createConfig);
+    attachments.beginSubmission(readyAttachments);
     try {
-      const res = await api.createThread({
-        executorId,
-        workingDir: workingDir.trim() || undefined,
-        agentKind: resolvedModel.harness.id,
-        ...(resolvedModel.harness.wireModelId ? { model: resolvedModel.harness.wireModelId } : {}),
-        ...(resolvedModel.item.providerId ? { providerId: resolvedModel.item.providerId } : {}),
-        ...(resolvedModel.item.agentDeviceId
-          ? { agentDeviceId: resolvedModel.item.agentDeviceId }
-          : {}),
-        effort: resolvedModel.effort || undefined,
-        fastMode:
-          resolvedModel.item.kind === 'plugin' ? false : resolvedModel.speed,
-        ...(resolvedModel.item.kind === 'plugin' &&
-        resolvedModel.item.defaultPermissionMode
-          ? { permissionMode: resolvedModel.item.defaultPermissionMode }
-          : {}),
-        prompt: prompt.trim() || undefined,
-      });
+      let res: { threadId: string | null; executorId: string; sessionId: string };
+      const existingCreated = pendingCreatedThreadRef.current;
+      if (existingCreated && existingCreated.configKey === configKey) {
+        await api.sendMessage(
+          existingCreated.threadId,
+          prompt.trim(),
+          'send',
+          readyAttachments,
+          { clientId },
+        );
+        res = existingCreated;
+      } else {
+        res = await api.createThread({
+          ...createConfig,
+          prompt: prompt.trim() || undefined,
+          ...(readyAttachments.length > 0 ? { attachments: readyAttachments, clientId } : {}),
+        });
+      }
+      attachments.endSubmission(readyAttachments, { accepted: true });
+      pendingSendClientIdRef.current = null;
+      pendingCreatedThreadRef.current = null;
       setPrompt('');
+      attachments.clearAll({ discardRemote: false });
       onClose();
       if (res.threadId) {
         onCreated({
@@ -499,9 +564,64 @@ export function NewThreadModal({
         });
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      const isUncertainTimeout = /timed?\s*out|timeout/i.test(msg);
+      attachments.endSubmission(readyAttachments, {
+        accepted: false,
+        keepProtected: isUncertainTimeout,
+      });
+      const createdThread =
+        err && typeof err === 'object'
+          ? (err as { createdThread?: { threadId: string; executorId: string; sessionId: string } })
+              .createdThread
+          : undefined;
+      if (createdThread) {
+        pendingCreatedThreadRef.current = { ...createdThread, configKey };
+      }
+      setError(msg);
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!executorId || submitting || !hasDraggedFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    dragDepthRef.current += 1;
+    setIsDragOver(true);
+  };
+
+  const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!executorId || submitting || !hasDraggedFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+  };
+
+  const handleDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!hasDraggedFiles(e.dataTransfer)) return;
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setIsDragOver(false);
+    }
+  };
+
+  const invalidatePendingSend = () => {
+    if (pendingSendClientIdRef.current) {
+      pendingSendClientIdRef.current = null;
+      attachments.reuploadProtectedItems();
+    }
+  };
+
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!hasDraggedFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    dragDepthRef.current = 0;
+    setIsDragOver(false);
+    if (!executorId || submitting) return;
+    const dropped = e.dataTransfer.files;
+    if (dropped && dropped.length > 0) {
+      invalidatePendingSend();
+      attachments.addFiles(dropped);
     }
   };
 
@@ -518,7 +638,9 @@ export function NewThreadModal({
         if (isImeComposing(e)) return;
         if (e.key === 'Escape') {
           e.preventDefault();
-          if (openPicker) {
+          if (lightboxImage) {
+            setLightboxImage(null);
+          } else if (openPicker) {
             setOpenPicker(null);
           } else {
             onClose();
@@ -526,7 +648,19 @@ export function NewThreadModal({
         }
       }}
     >
-      <div className="nara-command-card">
+      <div
+        className={`nara-command-card ${isDragOver ? 'is-drag-over' : ''}`}
+        onDragEnter={handleDragEnter}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+      >
+        {isDragOver && (
+          <div className="nara-composer-drop-overlay is-card" aria-hidden="true">
+            <Paperclip size={16} />
+            <span>{t('composer.attachDropHint')}</span>
+          </div>
+        )}
         <div className="nara-command-body">
           <div className="nara-command-head">
             <button
@@ -542,12 +676,42 @@ export function NewThreadModal({
             </span>
           </div>
 
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            hidden
+            tabIndex={-1}
+            disabled={submitting}
+            onChange={(e) => {
+              if (!submitting && e.target.files && e.target.files.length > 0) {
+                invalidatePendingSend();
+                attachments.addFiles(e.target.files);
+              }
+              e.target.value = '';
+            }}
+          />
+
           <textarea
             ref={textareaRef}
             className="nara-command-textarea"
             placeholder={t('newThread.promptPlaceholder')}
             value={prompt}
-            onChange={(e) => setPrompt(e.target.value)}
+            disabled={submitting}
+            onChange={(e) => {
+              if (submitting) return;
+              invalidatePendingSend();
+              setPrompt(e.target.value);
+            }}
+            onPaste={(e) => {
+              if (submitting) return;
+              const files = extractClipboardFiles(e.clipboardData);
+              if (files.length === 0) return;
+              const hasText = Boolean(e.clipboardData?.getData('text/plain'));
+              if (!hasText) e.preventDefault();
+              invalidatePendingSend();
+              attachments.addFiles(files);
+            }}
             onKeyDown={(e) => {
               if (isImeComposing(e)) return;
               if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
@@ -555,6 +719,17 @@ export function NewThreadModal({
                 void handleSubmit();
               }
             }}
+          />
+
+          <ComposerAttachmentTray
+            items={attachments.items}
+            disabled={submitting}
+            onRemove={(id) => {
+              invalidatePendingSend();
+              attachments.removeItem(id);
+            }}
+            onRetry={attachments.retryItem}
+            onPreviewImage={setLightboxImage}
           />
 
           {rosterLoadError && (
@@ -575,7 +750,7 @@ export function NewThreadModal({
             </div>
           )}
 
-          {error && <div className="nara-msg-error">{error}</div>}
+          {(error || attachments.notice) && <div className="nara-msg-error">{error || attachments.notice}</div>}
         </div>
 
         <div className="nara-command-footer">
@@ -586,6 +761,10 @@ export function NewThreadModal({
               open={openPicker === 'device'}
               onOpenChange={(next) => setOpenPicker(next ? 'device' : null)}
               onSelect={(nextId) => {
+                if (nextId !== executorId) {
+                  pendingSendClientIdRef.current = null;
+                  pendingCreatedThreadRef.current = null;
+                }
                 setExecutorId(nextId);
                 localStorage.setItem('nara_last_executor_id', nextId);
               }}
@@ -599,7 +778,12 @@ export function NewThreadModal({
               disabled={!executorId}
               open={openPicker === 'workdir'}
               onOpenChange={(next) => setOpenPicker(next ? 'workdir' : null)}
-              onSelect={setWorkingDir}
+              onSelect={(nextDir) => {
+                if (nextDir !== workingDir) {
+                  pendingCreatedThreadRef.current = null;
+                }
+                setWorkingDir(nextDir);
+              }}
             />
 
             <ModelPicker
@@ -613,24 +797,38 @@ export function NewThreadModal({
             />
           </div>
 
-          <button
-            type="button"
-            className="nara-send-circle"
-            disabled={!canSubmit}
-            onClick={() => void handleSubmit()}
-            title={t('newThread.createTitle', { shortcut: sendShortcut })}
-            aria-label={t('newThread.submitHint')}
-          >
-            {submitting ? (
-              <span className="nara-spin" aria-hidden="true">
-                <Loader2 size={14} />
-              </span>
-            ) : (
-              <ArrowRight size={15} />
-            )}
-          </button>
+          <div className="nara-command-footer-actions">
+            <button
+              type="button"
+              className="nara-attach-btn"
+              disabled={!executorId || submitting}
+              onClick={() => fileInputRef.current?.click()}
+              title={t('composer.attach')}
+              aria-label={t('composer.attach')}
+            >
+              <Paperclip size={15} />
+            </button>
+            <button
+              type="button"
+              className="nara-send-circle"
+              disabled={!canSubmit}
+              onClick={() => void handleSubmit()}
+              title={submitButtonTitle}
+              aria-label={t('newThread.submitHint')}
+            >
+              {submitting ? (
+                <span className="nara-spin" aria-hidden="true">
+                  <Loader2 size={14} />
+                </span>
+              ) : (
+                <ArrowRight size={15} />
+              )}
+            </button>
+          </div>
         </div>
       </div>
+
+      <ImageLightbox target={lightboxImage} onClose={() => setLightboxImage(null)} />
     </div>
   );
 }

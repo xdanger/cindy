@@ -14,11 +14,14 @@ import {
   Layers,
   Loader2,
   Monitor,
+  Paperclip,
   Square,
   SquarePen,
   Terminal,
   X,
 } from 'lucide-react';
+import type { NaraSerializedAttachment } from '../attachments';
+import { randomUuid } from '../net/browserCrypto';
 import type {
   InteractionRequest,
   PendingInteractionEntry,
@@ -39,6 +42,15 @@ import {
 } from '../threadTabs';
 import { useI18n, type MessageKey } from '../i18n';
 import { isNearScrollBottom } from '../responsive';
+import {
+  ComposerAttachmentTray,
+  ImageLightbox,
+  UserMessageAttachments,
+  extractClipboardFiles,
+  hasDraggedFiles,
+  useComposerAttachments,
+  type LightboxImageTarget,
+} from './ComposerAttachments';
 import { isImeComposing } from './ComposerPickers';
 import { MarkdownProse } from './MarkdownProse';
 
@@ -362,7 +374,12 @@ export function ThreadView({
   onCloseTab: (tabId: string) => void;
   onNewThread?: () => void;
   renderFeatureTab?: (tab: ThreadFeatureTab, thread: UnifiedThread) => ReactNode;
-  onSend: (text: string, mode: 'send' | 'steer' | 'enqueue') => Promise<void>;
+  onSend: (
+    text: string,
+    mode: 'send' | 'steer' | 'enqueue',
+    attachments?: readonly NaraSerializedAttachment[],
+    opts?: { clientId?: string },
+  ) => Promise<void>;
   onAbort: () => Promise<void>;
   onArchiveToggle: () => Promise<void>;
   onResolveInteraction: (requestId: string, decision: unknown) => Promise<void>;
@@ -373,8 +390,13 @@ export function ThreadView({
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
+  const [isDragOver, setIsDragOver] = useState(false);
+  const [lightboxImage, setLightboxImage] = useState<LightboxImageTarget | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const dragDepthRef = useRef(0);
+  const pendingSendClientIdRef = useRef<string | null>(null);
   const tablistRef = useRef<HTMLDivElement | null>(null);
   const tabButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const hasScrolledThreadRef = useRef<string | null>(null);
@@ -382,6 +404,12 @@ export function ThreadView({
   const prevFeatureTabIdsRef = useRef<readonly string[]>(featureTabs.map((t) => t.id));
   const tablistHadFocusRef = useRef(false);
   const nearBottomRef = useRef(true);
+
+  const attachments = useComposerAttachments({
+    executorId: activeThread.executorId,
+    scopeKey: activeThread.id,
+    enabled: activeThread.executorOnline,
+  });
 
   const activeFeatureTab =
     activeTabId !== THREAD_CHAT_TAB_ID
@@ -417,10 +445,15 @@ export function ThreadView({
     setShowScrollToBottom(!near && el.scrollHeight - el.clientHeight > 120);
   }, []);
 
-  // Reset scroll anchor when switching threads
+  // Reset scroll anchor & composer transient state when switching threads
   useEffect(() => {
     nearBottomRef.current = true;
     setShowScrollToBottom(false);
+    setSendError(null);
+    setIsDragOver(false);
+    dragDepthRef.current = 0;
+    pendingSendClientIdRef.current = null;
+    setLightboxImage(null);
     if (!isChatTabActiveRef.current) return;
     const el = scrollRef.current;
     if (el) {
@@ -494,21 +527,89 @@ export function ThreadView({
     tabButtonRefs.current.get(nextId)?.focus();
   };
 
+  const canSubmit =
+    (Boolean(draft.trim()) || attachments.count > 0) &&
+    activeThread.executorOnline &&
+    !sending &&
+    !attachments.hasUploading &&
+    !attachments.hasFailed;
+
+  const sendButtonTitle = attachments.hasUploading
+    ? t('composer.attachPendingSend')
+    : attachments.hasFailed
+      ? t('composer.attachFailedSend')
+      : t('thread.sendTitle', { shortcut: shortcuts.sendMessage });
+
   const handleSubmit = async () => {
     const text = draft.trim();
-    if (!text || sending || !activeThread.executorOnline) return;
+    const ready = attachments.readyAttachments;
+    if ((!text && ready.length === 0) || sending || !activeThread.executorOnline) return;
+    if (attachments.hasUploading || attachments.hasFailed) return;
     const effectiveMode = inTurn ? (sendMode === 'send' ? 'steer' : sendMode) : 'send';
+    const clientId = pendingSendClientIdRef.current ?? randomUuid();
+    pendingSendClientIdRef.current = clientId;
     setSending(true);
     setSendError(null);
     nearBottomRef.current = true;
+    attachments.beginSubmission(ready);
     try {
-      await onSend(text, effectiveMode);
+      await onSend(text, effectiveMode, ready, { clientId });
+      attachments.endSubmission(ready, { accepted: true });
+      pendingSendClientIdRef.current = null;
       setDraft('');
+      attachments.clearAll({ discardRemote: false });
       scrollToBottom('auto');
     } catch (err) {
-      setSendError(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      const isUncertainTimeout = /timed?\s*out|timeout/i.test(msg);
+      attachments.endSubmission(ready, {
+        accepted: false,
+        keepProtected: isUncertainTimeout,
+      });
+      setSendError(msg);
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!activeThread.executorOnline || sending || !hasDraggedFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    dragDepthRef.current += 1;
+    setIsDragOver(true);
+  };
+
+  const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!activeThread.executorOnline || sending || !hasDraggedFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+  };
+
+  const handleDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!hasDraggedFiles(e.dataTransfer)) return;
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setIsDragOver(false);
+    }
+  };
+
+  const invalidatePendingSend = () => {
+    if (pendingSendClientIdRef.current) {
+      pendingSendClientIdRef.current = null;
+      attachments.reuploadProtectedItems();
+    }
+  };
+
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!hasDraggedFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    dragDepthRef.current = 0;
+    setIsDragOver(false);
+    if (!activeThread.executorOnline || sending) return;
+    const dropped = e.dataTransfer.files;
+    if (dropped && dropped.length > 0) {
+      invalidatePendingSend();
+      attachments.addFiles(dropped);
     }
   };
 
@@ -729,7 +830,15 @@ export function ThreadView({
         </div>
       )}
 
-      <div className="nara-chat-panel" role="tabpanel" hidden={!isChatTabActive}>
+      <div
+        className="nara-chat-panel"
+        role="tabpanel"
+        hidden={!isChatTabActive}
+        onDragEnter={handleDragEnter}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+      >
         {/* Centered Reading Column */}
         <div className="nara-thread-body-wrap">
           <div ref={scrollRef} className="nara-thread-scroll" onScroll={handleTranscriptScroll}>
@@ -746,9 +855,22 @@ export function ThreadView({
               ) : (
                 transcriptItems.map((item) => {
                   if (item.kind === 'user') {
+                    const hasAttachments = Boolean(item.images?.length || item.files?.length);
                     return (
                       <div key={item.key} className="nara-msg-user-row">
-                        <div className="nara-msg-user-bubble">{item.text}</div>
+                        <div className={`nara-msg-user-bubble ${hasAttachments ? 'has-attachments' : ''}`}>
+                          {hasAttachments && (
+                            <UserMessageAttachments
+                              images={item.images}
+                              files={item.files}
+                              executorId={activeThread.executorId}
+                              executorOnline={activeThread.executorOnline}
+                              visible={isChatTabActive}
+                              onPreviewImage={setLightboxImage}
+                            />
+                          )}
+                          {item.text && <div className="nara-msg-user-text">{item.text}</div>}
+                        </div>
                       </div>
                     );
                   }
@@ -806,12 +928,43 @@ export function ThreadView({
 
         {/* Floating Rounded Composer */}
         <div className="nara-composer-outer">
-          {sendError && (
+          {(sendError || attachments.notice) && (
             <div className="nara-msg-error" style={{ marginBottom: 8 }}>
-              {sendError}
+              {sendError || attachments.notice}
             </div>
           )}
-          <div className="nara-composer-box">
+          <div className={`nara-composer-box ${isDragOver ? 'is-drag-over' : ''}`}>
+            {isDragOver && (
+              <div className="nara-composer-drop-overlay" aria-hidden="true">
+                <Paperclip size={15} />
+                <span>{t('composer.attachDropHint')}</span>
+              </div>
+            )}
+            <ComposerAttachmentTray
+              items={attachments.items}
+              disabled={sending}
+              onRemove={(id) => {
+                invalidatePendingSend();
+                attachments.removeItem(id);
+              }}
+              onRetry={attachments.retryItem}
+              onPreviewImage={setLightboxImage}
+            />
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              hidden
+              tabIndex={-1}
+              disabled={sending}
+              onChange={(e) => {
+                if (!sending && e.target.files && e.target.files.length > 0) {
+                  invalidatePendingSend();
+                  attachments.addFiles(e.target.files);
+                }
+                e.target.value = '';
+              }}
+            />
             <textarea
               ref={textareaRef}
               className="nara-composer-textarea"
@@ -825,7 +978,20 @@ export function ThreadView({
               }
               value={draft}
               disabled={!activeThread.executorOnline || sending}
-              onChange={(e) => setDraft(e.target.value)}
+              onChange={(e) => {
+                invalidatePendingSend();
+                setDraft(e.target.value);
+              }}
+              onPaste={(e) => {
+                if (sending) return;
+                const files = extractClipboardFiles(e.clipboardData);
+                if (files.length === 0) return;
+                // Only block default text paste when clipboard carries files/images without plain text.
+                const hasText = Boolean(e.clipboardData?.getData('text/plain'));
+                if (!hasText) e.preventDefault();
+                invalidatePendingSend();
+                attachments.addFiles(files);
+              }}
               onKeyDown={(e) => {
                 if (isImeComposing(e)) return;
                 if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
@@ -836,6 +1002,16 @@ export function ThreadView({
             />
             <div className="nara-composer-bar">
               <div className="nara-composer-left">
+                <button
+                  type="button"
+                  className="nara-attach-btn"
+                  disabled={!activeThread.executorOnline || sending}
+                  onClick={() => fileInputRef.current?.click()}
+                  title={t('composer.attach')}
+                  aria-label={t('composer.attach')}
+                >
+                  <Paperclip size={15} />
+                </button>
                 {inTurn ? (
                   <>
                     <button
@@ -877,8 +1053,8 @@ export function ThreadView({
                   type="button"
                   className="nara-send-circle"
                   onClick={() => void handleSubmit()}
-                  disabled={!draft.trim() || !activeThread.executorOnline || sending}
-                  title={t('thread.sendTitle', { shortcut: shortcuts.sendMessage })}
+                  disabled={!canSubmit}
+                  title={sendButtonTitle}
                   aria-label={t('thread.send')}
                 >
                   {sending ? (
@@ -894,6 +1070,8 @@ export function ThreadView({
           </div>
         </div>
       </div>
+
+      <ImageLightbox target={lightboxImage} onClose={() => setLightboxImage(null)} />
     </>
   );
 }

@@ -730,4 +730,298 @@ describe('BrowserNaraController device naming & rename', () => {
     await controller.subscribe('siena-dev', ['sessions']);
     expect(invokeSpy).toHaveBeenCalledTimes(1);
   });
+
+  // Basis: Agent-Net peers must never silently downgrade remote image previews to plaintext legacy OSS.
+  // Coverage gap: prior tests did not exercise BrowserNaraController.fetchRemoteMedia encryption guard.
+  // Minimal failing input: Agent-Net peer returns a legacy ossKey without inlineBase64.
+  // Tier: unit
+  it('refuses legacy OSS fallback on Agent-Net peers and accepts inline E2EE thumbnails in fetchRemoteMedia', async () => {
+    const { controller } = makeControllerHarness();
+    const internal = controller as unknown as {
+      agentNetSocket: { knowsPeer: (id: string) => boolean };
+      officialFetch: ReturnType<typeof vi.fn>;
+    };
+    internal.agentNetSocket = { knowsPeer: (id: string) => id === 'an-peer' };
+    internal.officialFetch = vi.fn();
+
+    // 1. Inline thumbnail over E2EE Noise session succeeds with zero OSS calls and caches repeat reads
+    const invokeSpy = vi.spyOn(controller, 'invoke').mockResolvedValueOnce({
+      ossKey: '',
+      mimeType: 'image/webp',
+      size: 123,
+      inlineBase64: 'UklGRg==',
+    });
+    const [inline1, inline2] = await Promise.all([
+      controller.fetchRemoteMedia('an-peer', 'cindy-media://sha256/abc.png'),
+      controller.fetchRemoteMedia('an-peer', 'cindy-media://sha256/abc.png'),
+    ]);
+    const inline3 = await controller.fetchRemoteMedia('an-peer', 'cindy-media://sha256/abc.png');
+    expect(inline1.url).toBe('data:image/webp;base64,UklGRg==');
+    expect(inline2.url).toBe(inline1.url);
+    expect(inline3.url).toBe(inline1.url);
+    expect(invokeSpy).toHaveBeenCalledTimes(1);
+    expect(invokeSpy).toHaveBeenCalledWith('an-peer', 'device-link:media:fetch', [
+      { url: 'cindy-media://sha256/abc.png', thumbnail: true },
+    ]);
+    expect(internal.officialFetch).not.toHaveBeenCalled();
+
+    // 2. Non-Agent-Net ossKey on an Agent-Net peer fails closed without calling legacy presign-get
+    invokeSpy.mockResolvedValueOnce({
+      ossKey: 'legacy/plaintext/key.png',
+      mimeType: 'image/png',
+      size: 4096,
+    });
+    await expect(
+      controller.fetchRemoteMedia('an-peer', 'cindy-media://sha256/def.png'),
+    ).rejects.toThrow('AGENT_NET_ENCRYPTED_MEDIA_REQUIRED');
+    expect(internal.officialFetch).not.toHaveBeenCalled();
+  });
+
+  // Basis: A peer discovered via the signed Agent-Net directory must never downgrade uploads
+  // to plaintext legacy OSS when agentNetSocket is closed and certificate lookup fails.
+  // Coverage gap: prior tests only checked agentNetSocket.knowsPeer.
+  // Minimal failing input: listDevices records an Agent-Net peer, socket is null, directory() rejects during upload.
+  // Tier: unit
+  it('fails closed on attachment uploads for directory-discovered Agent-Net peers when socket is unavailable', async () => {
+    const { controller } = makeControllerHarness();
+    const internal = controller as unknown as {
+      officialFetch: ReturnType<typeof vi.fn>;
+      agentNetApi: { rootPublicKey: string; directory: ReturnType<typeof vi.fn> };
+      agentNetIdentity: { transportKey: string };
+      agentNetSocket: null;
+    };
+    internal.agentNetSocket = null;
+    internal.officialFetch = vi.fn(async () => ({ devices: [] }));
+    internal.agentNetApi = {
+      rootPublicKey: 'root-pub',
+      directory: vi.fn(async () => [
+        {
+          certificate: { deviceId: 'an-dir-only' },
+          name: 'Studio',
+          online: true,
+          remoteControlEnabled: true,
+        },
+      ]),
+    };
+    internal.agentNetIdentity = { transportKey: 'self-transport' };
+
+    await controller.listDevices();
+
+    // Subsequent directory fetch fails during upload; upload must fail closed, never call legacy presign-put
+    internal.agentNetApi.directory.mockRejectedValueOnce(new Error('DIRECTORY_OFFLINE'));
+    internal.officialFetch.mockClear();
+
+    const file = new File([new Uint8Array([1, 2, 3, 4])], 'secret.txt', { type: 'text/plain' });
+    await expect(controller.uploadAttachment('an-dir-only', file)).rejects.toThrow(
+      'AGENT_NET_MEDIA_PEER_UNAVAILABLE',
+    );
+    expect(internal.officialFetch).not.toHaveBeenCalled();
+  });
+
+  // Basis: Dropping multiple files for a non-Agent-Net legacy peer must share in-flight and
+  // batch-scoped directory discovery instead of sending N /directory requests.
+  // Coverage gap: prior tests did not assert single-flight / batch directory reuse across uploads.
+  // Minimal failing input: 2 concurrent + 1 follow-up legacy uploads with Agent-Net enabled.
+  // Tier: unit
+  it('shares directory discovery across concurrent and batch uploads to a legacy peer', async () => {
+    const { controller } = makeControllerHarness();
+    const internal = controller as unknown as {
+      officialFetch: ReturnType<typeof vi.fn>;
+      agentNetApi: { rootPublicKey: string; directory: ReturnType<typeof vi.fn> };
+      agentNetIdentity: { transportKey: string };
+      agentNetSocket: null;
+    };
+    internal.agentNetSocket = null;
+    internal.agentNetIdentity = { transportKey: 'self-transport' };
+    let resolveDir!: (value: unknown[]) => void;
+    internal.agentNetApi = {
+      rootPublicKey: 'root-pub',
+      directory: vi.fn(
+        () =>
+          new Promise<unknown[]>((resolve) => {
+            resolveDir = resolve;
+          }),
+      ),
+    };
+    let keySeq = 0;
+    internal.officialFetch = vi.fn(async (_service: string, path: string) => {
+      if (path === '/api/device-link/media/presign-put') {
+        keySeq += 1;
+        return { putUrl: `https://oss.example/put/${keySeq}`, key: `dl/legacy/file-${keySeq}.txt` };
+      }
+      return {};
+    });
+
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async () => new Response('', { status: 200 })) as unknown as typeof fetch;
+    try {
+      const f1 = new File([new Uint8Array([1, 2])], 'a.txt', { type: 'text/plain' });
+      const f2 = new File([new Uint8Array([3, 4])], 'b.txt', { type: 'text/plain' });
+      const p1 = controller.uploadAttachment('legacy-peer', f1);
+      const p2 = controller.uploadAttachment('legacy-peer', f2);
+      // Let both uploads reach directory lookup before resolving the single shared request.
+      await Promise.resolve();
+      await Promise.resolve();
+      resolveDir([]);
+      const [r1, r2] = await Promise.all([p1, p2]);
+      expect(r1.path).toMatch(/^xdt-oss-attach:\/\/m\//);
+      expect(r2.path).toMatch(/^xdt-oss-attach:\/\/m\//);
+
+      // Follow-up upload within the same batch reuses the fresh discovery result without another /directory call.
+      const f3 = new File([new Uint8Array([5, 6])], 'c.txt', { type: 'text/plain' });
+      const r3 = await controller.uploadAttachment('legacy-peer', f3);
+      expect(r3.path).toMatch(/^xdt-oss-attach:\/\/m\//);
+      expect(internal.agentNetApi.directory).toHaveBeenCalledTimes(1);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  // Basis: Aborting a legacy OSS upload after presign-put must attempt best-effort DELETE cleanup
+  // under the initiating session while rethrowing the original abort error.
+  // Coverage gap: prior tests did not cover cancellation cleanup for legacy presign-put uploads.
+  // Minimal failing input: caller aborts while PUT fetch is pending.
+  // Tier: unit
+  it('cleans up presigned legacy OSS object on upload cancellation and preserves the abort error', async () => {
+    const { controller } = makeControllerHarness();
+    const internal = controller as unknown as {
+      officialFetch: ReturnType<typeof vi.fn>;
+      agentNetApi: null;
+      agentNetIdentity: null;
+      agentNetSocket: null;
+    };
+    internal.agentNetApi = null;
+    internal.agentNetIdentity = null;
+    internal.agentNetSocket = null;
+    internal.officialFetch = vi.fn(async (_service: string, path: string, opts?: { method?: string }) => {
+      if (path === '/api/device-link/media/presign-put') {
+        return { putUrl: 'https://oss.example/put/cancel-me', key: 'dl/legacy/cancel-me.txt' };
+      }
+      if (path === '/api/device-link/media' && opts?.method === 'DELETE') {
+        return { deleted: true };
+      }
+      return {};
+    });
+
+    const ac = new AbortController();
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+        }),
+    ) as unknown as typeof fetch;
+
+    try {
+      const file = new File([new Uint8Array([9, 8, 7])], 'cancel.txt', { type: 'text/plain' });
+      const uploadPromise = controller.uploadAttachment('legacy-peer', file, { signal: ac.signal });
+      // Wait until PUT fetch has been invoked, then cancel.
+      await vi.waitFor(() => {
+        expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+      });
+      ac.abort();
+      await expect(uploadPromise).rejects.toMatchObject({ name: 'AbortError' });
+      expect(internal.officialFetch).toHaveBeenCalledWith(
+        'device-link',
+        '/api/device-link/media',
+        expect.objectContaining({
+          method: 'DELETE',
+          body: { key: 'dl/legacy/cancel-me.txt' },
+        }),
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  // Basis: fetchRemoteMedia must allow legacy OSS fallback for a historical Agent-Net peer only
+  // when that peer has authenticated disabled Agent-Net mode (not enabled or unknown).
+  // Coverage gap: prior tests only checked fail-closed when mode was unknown.
+  // Minimal failing input: historical Agent-Net peer authenticates disabled mode and returns legacy ossKey.
+  // Tier: unit
+  it('allows legacy media fallback only for peers with authenticated disabled Agent-Net mode', async () => {
+    const { controller } = makeControllerHarness();
+    const internal = controller as unknown as {
+      officialFetch: ReturnType<typeof vi.fn>;
+      agentNetSocket: { knowsPeer: (id: string) => boolean; supports: (id: string) => boolean };
+      authenticatedPeerAgentNetMode: Map<string, boolean>;
+    };
+    internal.agentNetSocket = {
+      knowsPeer: (id) => id === 'an-fallback-peer',
+      supports: () => false,
+    };
+    internal.officialFetch = vi.fn(async () => ({ getUrl: 'https://oss.example/signed/anim.gif' }));
+    const invokeSpy = vi.spyOn(controller, 'invoke').mockResolvedValue({
+      ossKey: 'legacy/anim.gif',
+      mimeType: 'image/gif',
+      size: 2048,
+    });
+
+    // Unknown mode stays fail-closed
+    await expect(
+      controller.fetchRemoteMedia('an-fallback-peer', 'cindy-media://sha256/anim.gif', { thumbnail: false }),
+    ).rejects.toThrow('AGENT_NET_ENCRYPTED_MEDIA_REQUIRED');
+
+    // Enabled mode stays fail-closed
+    internal.authenticatedPeerAgentNetMode.set('an-fallback-peer', true);
+    await expect(
+      controller.fetchRemoteMedia('an-fallback-peer', 'cindy-media://sha256/anim.gif', { thumbnail: false }),
+    ).rejects.toThrow('AGENT_NET_ENCRYPTED_MEDIA_REQUIRED');
+
+    // Authenticated disabled mode allows legitimate legacy media fallback
+    internal.authenticatedPeerAgentNetMode.set('an-fallback-peer', false);
+    const res = await controller.fetchRemoteMedia('an-fallback-peer', 'cindy-media://sha256/anim.gif', {
+      thumbnail: false,
+    });
+    expect(res.url).toBe('https://oss.example/signed/anim.gif');
+    expect(res.mimeType).toBe('image/gif');
+    expect(invokeSpy).toHaveBeenCalledTimes(3);
+  });
+
+  // Basis: Cached presign-get URLs for non-inline media (e.g., GIFs on legacy peers) must expire
+  // so reopening a thread after signature expiry requests a fresh signed URL instead of serving a stale one.
+  // Coverage gap: prior tests did not exercise expiresAt eviction in remoteMediaCache.
+  // Minimal failing input: thumbnail fetch returns legacy ossKey -> presign-get, clock advances 5+ min, re-fetched.
+  // Tier: unit
+  it('expires cached presigned media URLs after their TTL and fetches a fresh signed URL', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-11-30T12:00:00Z'));
+      const { controller } = makeControllerHarness();
+      const internal = controller as unknown as {
+        officialFetch: ReturnType<typeof vi.fn>;
+        agentNetSocket: null;
+      };
+      internal.agentNetSocket = null;
+      let signCount = 0;
+      internal.officialFetch = vi.fn(async () => {
+        signCount += 1;
+        return { getUrl: `https://oss.example/signed/gif-${signCount}` };
+      });
+      const invokeSpy = vi.spyOn(controller, 'invoke').mockResolvedValue({
+        ossKey: 'legacy/anim.gif',
+        mimeType: 'image/gif',
+        size: 1024,
+      });
+
+      const first = await controller.fetchRemoteMedia('legacy-gif-peer', 'cindy-media://sha256/gif-ttl.gif');
+      expect(first.url).toBe('https://oss.example/signed/gif-1');
+
+      // Within TTL: served from cache
+      vi.advanceTimersByTime(60_000);
+      const cached = await controller.fetchRemoteMedia('legacy-gif-peer', 'cindy-media://sha256/gif-ttl.gif');
+      expect(cached.url).toBe('https://oss.example/signed/gif-1');
+      expect(invokeSpy).toHaveBeenCalledTimes(1);
+
+      // Past 5-minute TTL: evicted and re-signed
+      vi.advanceTimersByTime(5 * 60_000);
+      const refreshed = await controller.fetchRemoteMedia('legacy-gif-peer', 'cindy-media://sha256/gif-ttl.gif');
+      expect(refreshed.url).toBe('https://oss.example/signed/gif-2');
+      expect(invokeSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
