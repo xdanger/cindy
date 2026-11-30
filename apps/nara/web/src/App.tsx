@@ -288,12 +288,21 @@ export function App() {
   const [messages, setMessages] = useState<RawMessage[]>([]);
   const [pendingInteractions, setPendingInteractions] = useState<PendingInteractionEntry[]>([]);
   const [inputProjection, setInputProjection] = useState<ThreadInputProjection | null>(null);
+  const inputProjectionRef = useRef<ThreadInputProjection | null>(null);
   const [inTurn, setInTurn] = useState(false);
 
+  const resetInputProjection = useCallback(() => {
+    inputProjectionRef.current = null;
+    setInputProjection(null);
+  }, []);
+
   const applyInputProjection = useCallback(
-    (targetThreadId: string, next: ThreadInputProjection | null) => {
-      if (activeThreadIdRef.current !== targetThreadId || !next) return;
-      setInputProjection((prev) => (shouldAcceptInputProjection(prev, next) ? next : prev));
+    (targetThreadId: string, next: ThreadInputProjection | null): boolean => {
+      if (activeThreadIdRef.current !== targetThreadId || !next) return false;
+      if (!shouldAcceptInputProjection(inputProjectionRef.current, next)) return false;
+      inputProjectionRef.current = next;
+      setInputProjection(next);
+      return true;
     },
     [],
   );
@@ -1040,14 +1049,14 @@ export function App() {
             setPendingInteractions(
               Array.isArray(memCached.pendingInteractions) ? memCached.pendingInteractions : [],
             );
-            setInputProjection(null);
+            resetInputProjection();
             setStreaming(EMPTY_STREAMING);
             setInTurn(Boolean(memCached.inTurn));
             setLoadingMessages(false);
           } else {
             setMessages([]);
             setPendingInteractions([]);
-            setInputProjection(null);
+            resetInputProjection();
             setStreaming(EMPTY_STREAMING);
             setInTurn(thread.running);
             if (isOfflineOrStandby) {
@@ -1091,7 +1100,7 @@ export function App() {
         } else {
           setMessages([]);
           setPendingInteractions([]);
-          setInputProjection(null);
+          resetInputProjection();
           setStreaming(EMPTY_STREAMING);
           setInTurn(thread.running);
         }
@@ -1246,7 +1255,7 @@ export function App() {
         setActiveThreadId(null);
         setMessages([]);
         setPendingInteractions([]);
-        setInputProjection(null);
+        resetInputProjection();
         setStreaming(EMPTY_STREAMING);
         setInTurn(false);
         setLoadingMessages(false);
@@ -1447,7 +1456,7 @@ export function App() {
           setActiveThreadId(null);
           setMessages([]);
           setPendingInteractions([]);
-          setInputProjection(null);
+          resetInputProjection();
           setStreaming(EMPTY_STREAMING);
           setInTurn(false);
           setLoadingMessages(false);
@@ -1980,7 +1989,7 @@ export function App() {
           setActiveThreadId(null);
           setMessages([]);
           setPendingInteractions([]);
-          setInputProjection(null);
+          resetInputProjection();
           setStreaming(EMPTY_STREAMING);
           setInTurn(false);
           setLoadingMessages(false);
@@ -1991,7 +2000,7 @@ export function App() {
         setActiveThreadId(null);
         setMessages([]);
         setPendingInteractions([]);
-        setInputProjection(null);
+        resetInputProjection();
         setStreaming(EMPTY_STREAMING);
         setInTurn(false);
         setLoadingMessages(false);
@@ -2095,7 +2104,7 @@ export function App() {
       setActiveThreadId(null);
       setMessages([]);
       setPendingInteractions([]);
-      setInputProjection(null);
+      resetInputProjection();
       setStreaming(EMPTY_STREAMING);
       setInTurn(false);
       setLoadingMessages(false);
@@ -2911,9 +2920,11 @@ export function App() {
                 const targetId = activeThread.id;
                 const res = await api.sendMessage(targetId, text, mode, attachments, opts);
                 liveStreamRevisionRef.current += 1;
-                applyInputProjection(targetId, res.inputProjection);
+                const accepted = res.inputProjection
+                  ? applyInputProjection(targetId, res.inputProjection)
+                  : activeThreadIdRef.current === targetId;
                 if (
-                  activeThreadIdRef.current === targetId &&
+                  accepted &&
                   (!res.inputProjection ||
                     (!res.inputProjection.queuePaused && !res.inputProjection.error))
                 ) {
@@ -2924,26 +2935,28 @@ export function App() {
               onAbort={async () => {
                 const targetId = activeThread.id;
                 const res = await api.abortThread(targetId);
-                if (activeThreadIdRef.current === targetId) {
-                  applyInputProjection(targetId, res.inputProjection);
-                  setInTurn(false);
+                const accepted = res.inputProjection
+                  ? applyInputProjection(targetId, res.inputProjection)
+                  : activeThreadIdRef.current === targetId;
+                if (accepted) {
+                  setInTurn(Boolean(res.inputProjection?.turnInProgress));
                 }
               }}
               onResumeQueue={async () => {
                 const targetId = activeThread.id;
                 const proj = await api.resumeThreadQueue(targetId);
-                if (activeThreadIdRef.current === targetId && proj) {
-                  applyInputProjection(targetId, proj);
-                  if (!proj.queuePaused && !proj.error) setInTurn(true);
+                const accepted = proj ? applyInputProjection(targetId, proj) : false;
+                if (accepted && proj && !proj.queuePaused && !proj.error) {
+                  setInTurn(true);
                 }
                 setTimeout(() => void loadMessagesForThread(targetId, 'queue-resume', { silent: true }), 600);
               }}
               onRetryInputError={async () => {
                 const targetId = activeThread.id;
                 const proj = await api.retryThreadInputError(targetId);
-                if (activeThreadIdRef.current === targetId && proj) {
-                  applyInputProjection(targetId, proj);
-                  if (!proj.queuePaused && !proj.error) setInTurn(true);
+                const accepted = proj ? applyInputProjection(targetId, proj) : false;
+                if (accepted && proj && !proj.queuePaused && !proj.error) {
+                  setInTurn(true);
                 }
                 setTimeout(() => void loadMessagesForThread(targetId, 'input-retry', { silent: true }), 600);
               }}

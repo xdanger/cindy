@@ -346,6 +346,7 @@ export class BrowserNaraRuntime {
   private readonly threadMessagesLiveVersion = new Map<string, number>();
   private readonly threadMessagesFetchSeq = new Map<string, number>();
   private readonly threadStopGeneration = new Map<string, number>();
+  private readonly pendingTimedOutSteers = new Set<string>();
   private readonly inFlightProjectionFetches = new Map<
     string,
     Promise<ThreadInputProjection | null>
@@ -1493,6 +1494,54 @@ export class BrowserNaraRuntime {
     };
   }
 
+  private async inspectSteerDelivery(
+    executorId: string,
+    sessionId: string,
+    clientId: string,
+  ): Promise<'accepted' | 'in-flight' | 'not-accepted'> {
+    if (!clientId) return 'not-accepted';
+    try {
+      const [messages, projection] = await Promise.all([
+        this.controller
+          .invoke(executorId, 'local-db:messages:list', [sessionId, { limit: 15 }])
+          .catch(() => null),
+        this.controller
+          .invoke<unknown>(executorId, 'maker:input:get-projection', [
+            sessionId,
+            { deliveryClientIds: [clientId] },
+          ])
+          .catch(() => null),
+      ]);
+      const list = unwrapMessages(messages);
+      if (list.some((m) => m.clientId === clientId)) return 'accepted';
+      if (
+        projection &&
+        typeof projection === 'object' &&
+        !Array.isArray(projection) &&
+        Array.isArray((projection as { pendingQueue?: unknown }).pendingQueue)
+      ) {
+        const proj = projection as Parameters<typeof projectionContainsInput>[0];
+        const settledView: Parameters<typeof projectionContainsInput>[0] = {
+          ...proj,
+          steeringQueueClientIds: [],
+          queueSnapshot: proj.queueSnapshot
+            ? { ...proj.queueSnapshot, pendingSteerClientIds: [] }
+            : undefined,
+          deliveryReceipts: proj.deliveryReceipts?.filter((r) => r.state === 'accepted'),
+        };
+        if (projectionContainsInput(settledView, clientId)) return 'accepted';
+        const stillSteering = Boolean(
+          proj.steeringQueueClientIds?.includes(clientId) ||
+            proj.queueSnapshot?.pendingSteerClientIds?.includes(clientId),
+        );
+        if (stillSteering) return 'in-flight';
+      }
+    } catch {
+      // ignore reconciliation failure
+    }
+    return 'not-accepted';
+  }
+
   private async wasMessageAccepted(
     executorId: string,
     sessionId: string,
@@ -1500,6 +1549,9 @@ export class BrowserNaraRuntime {
     opts?: { steer?: boolean },
   ): Promise<boolean> {
     if (!clientId) return false;
+    if (opts?.steer) {
+      return (await this.inspectSteerDelivery(executorId, sessionId, clientId)) === 'accepted';
+    }
     try {
       const [messages, projection] = await Promise.all([
         this.controller
@@ -1518,23 +1570,10 @@ export class BrowserNaraRuntime {
         projection &&
         typeof projection === 'object' &&
         !Array.isArray(projection) &&
-        Array.isArray((projection as { pendingQueue?: unknown }).pendingQueue)
+        Array.isArray((projection as { pendingQueue?: unknown }).pendingQueue) &&
+        projectionContainsInput(projection as Parameters<typeof projectionContainsInput>[0], clientId)
       ) {
-        const proj = projection as Parameters<typeof projectionContainsInput>[0];
-        if (opts?.steer) {
-          // A pending steer marker can still resolve to `false` if the turn ends before
-          // Desktop accepts the steer; only treat persisted/queued/dispatched evidence as accepted.
-          const settledView: Parameters<typeof projectionContainsInput>[0] = {
-            ...proj,
-            steeringQueueClientIds: [],
-            queueSnapshot: proj.queueSnapshot
-              ? { ...proj.queueSnapshot, pendingSteerClientIds: [] }
-              : undefined,
-            deliveryReceipts: proj.deliveryReceipts?.filter((r) => r.state === 'accepted'),
-          };
-          return projectionContainsInput(settledView, clientId);
-        }
-        if (projectionContainsInput(proj, clientId)) return true;
+        return true;
       }
     } catch {
       // ignore reconciliation failure
@@ -1593,7 +1632,10 @@ export class BrowserNaraRuntime {
       beforeDispatch: assertNotStopped,
     };
 
+    const steerKey = `${threadId}::${queued.clientId}`;
+
     if (mode === 'steer') {
+      const retryingUncertainSteer = this.pendingTimedOutSteers.has(steerKey);
       try {
         const steered = await this.controller.invoke<boolean | undefined>(
           parsed.executorId,
@@ -1609,17 +1651,52 @@ export class BrowserNaraRuntime {
             [parsed.sessionId, queued, { sendAtMs: Date.now() }],
             invokeOpts,
           );
+          this.pendingTimedOutSteers.delete(steerKey);
           return normalizeInputProjection(fallbackProj);
         }
+        if (retryingUncertainSteer) {
+          // Desktop returns `true` for duplicate in-flight steers without confirming delivery.
+          // Verify settled delivery before clearing the draft; if the original steer already
+          // settled to false (no longer in-flight and not accepted), fall back to enqueue.
+          const state = await this.inspectSteerDelivery(
+            parsed.executorId,
+            parsed.sessionId,
+            queued.clientId,
+          );
+          if (state === 'accepted') {
+            this.pendingTimedOutSteers.delete(steerKey);
+            return null;
+          }
+          if (state === 'in-flight') {
+            throw Object.assign(
+              new Error('Previous steer request is still in flight; please wait and retry'),
+              { code: 'TIMEOUT' },
+            );
+          }
+          assertNotStopped();
+          const fallbackProj = await this.controller.invoke<unknown>(
+            parsed.executorId,
+            'maker:input:enqueue',
+            [parsed.sessionId, queued, { sendAtMs: Date.now() }],
+            invokeOpts,
+          );
+          this.pendingTimedOutSteers.delete(steerKey);
+          return normalizeInputProjection(fallbackProj);
+        }
+        this.pendingTimedOutSteers.delete(steerKey);
         return null;
       } catch (err) {
-        if (
-          isTimeoutInvokeError(err) &&
-          (await this.wasMessageAccepted(parsed.executorId, parsed.sessionId, queued.clientId, {
-            steer: true,
-          }))
-        ) {
-          return null;
+        if (isTimeoutInvokeError(err)) {
+          const state = await this.inspectSteerDelivery(
+            parsed.executorId,
+            parsed.sessionId,
+            queued.clientId,
+          );
+          if (state === 'accepted') {
+            this.pendingTimedOutSteers.delete(steerKey);
+            return null;
+          }
+          this.pendingTimedOutSteers.add(steerKey);
         }
         throw err;
       }
@@ -1632,12 +1709,14 @@ export class BrowserNaraRuntime {
         [parsed.sessionId, queued, { sendAtMs: Date.now() }],
         invokeOpts,
       );
+      this.pendingTimedOutSteers.delete(steerKey);
       return normalizeInputProjection(projection);
     } catch (err) {
       if (
         isTimeoutInvokeError(err) &&
         (await this.wasMessageAccepted(parsed.executorId, parsed.sessionId, queued.clientId))
       ) {
+        this.pendingTimedOutSteers.delete(steerKey);
         return null;
       }
       throw err;

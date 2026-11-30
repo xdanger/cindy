@@ -1906,13 +1906,33 @@ describe('BrowserNaraRuntime & review regressions', () => {
 
       // 7. Timed-out steer with only pendingSteerClientIds (not yet accepted/persisted) must reject
       //    so the UI preserves the user's draft instead of silently dropping it.
+      let steerRetryPhase: 'timeout' | 'in-flight-dup' | 'settled-false' = 'timeout';
+      let fallbackEnqueued = false;
       vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
         if (channel === 'local-db:sessions:get') return { id: 's-acp', agentKind: 'acp' };
         if (channel === 'maker:input:steer') {
-          throw Object.assign(new Error('Invoke timed out'), { code: 'TIMEOUT' });
+          if (steerRetryPhase === 'timeout') {
+            throw Object.assign(new Error('Invoke timed out'), { code: 'TIMEOUT' });
+          }
+          // Desktop returns `true` for an in-flight duplicate clientId before the original finishes
+          return true;
+        }
+        if (channel === 'maker:input:enqueue') {
+          fallbackEnqueued = true;
+          return { pendingQueue: [], queuePaused: false, error: null, errorRetryText: null };
         }
         if (channel === 'local-db:messages:list') return [];
         if (channel === 'maker:input:get-projection') {
+          if (steerRetryPhase === 'settled-false') {
+            return {
+              pendingQueue: [],
+              steeringQueueClientIds: [],
+              queuePaused: false,
+              error: null,
+              errorRetryText: null,
+              queueSnapshot: { host: 'host-a', sequence: 7 },
+            };
+          }
           return {
             pendingQueue: [],
             steeringQueueClientIds: ['cid-steer-timeout'],
@@ -1927,6 +1947,21 @@ describe('BrowserNaraRuntime & review regressions', () => {
       await expect(
         rt.sendMessage('dev-1::s-acp', '未确认插话', 'steer', [], { clientId: 'cid-steer-timeout' }),
       ).rejects.toMatchObject({ code: 'TIMEOUT' });
+
+      // Retrying with the same clientId while Desktop still holds it in-flight must NOT trust
+      // the duplicate `true` return and must keep rejecting so the draft stays intact.
+      steerRetryPhase = 'in-flight-dup';
+      await expect(
+        rt.sendMessage('dev-1::s-acp', '未确认插话', 'steer', [], { clientId: 'cid-steer-timeout' }),
+      ).rejects.toMatchObject({ code: 'TIMEOUT' });
+      expect(fallbackEnqueued).toBe(false);
+
+      // Once the original steer settled to false (no longer in-flight & not persisted), retry falls back to enqueue.
+      steerRetryPhase = 'settled-false';
+      await rt.sendMessage('dev-1::s-acp', '未确认插话', 'steer', [], {
+        clientId: 'cid-steer-timeout',
+      });
+      expect(fallbackEnqueued).toBe(true);
 
       // 8. Overlapping getThreadInputProjection reads coalesce into one RPC
       let projCalls = 0;

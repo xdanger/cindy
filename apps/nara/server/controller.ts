@@ -616,11 +616,22 @@ export class NaraController {
     }
   }
 
-  async invoke<T = unknown>(deviceId: string, channel: string, args: unknown[] = []): Promise<T> {
+  async invoke<T = unknown>(
+    deviceId: string,
+    channel: string,
+    args: unknown[] = [],
+    opts?: { beforeDispatch?: () => void },
+  ): Promise<T> {
     const client = this.requireClient();
     await this.ensureLink(deviceId);
+    opts?.beforeDispatch?.();
     const timeoutMs = resolveRemoteInvokeTimeoutMs(channel, args, 'desktop');
-    const result = await client.invoke(deviceId, { channel, args }, timeoutMs);
+    const result = await client.invoke(
+      deviceId,
+      { channel, args },
+      timeoutMs,
+      opts?.beforeDispatch ? { beforeDispatch: opts.beforeDispatch } : undefined,
+    );
     if (!result.ok) {
       const code = result.error?.code ?? 'REMOTE_ERROR';
       const message = result.error?.message ?? 'Remote invocation failed';

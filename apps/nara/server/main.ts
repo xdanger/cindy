@@ -16,6 +16,7 @@ let aggregator!: ThreadAggregator;
 
 const sseClients = new Set<http.ServerResponse>();
 const sessionMetaCache = new Map<string, Record<string, unknown>>();
+const threadStopGeneration = new Map<string, number>();
 const MAX_SESSION_META_CACHE = 200;
 
 function rememberSessionMeta(threadKey: string, session: Record<string, unknown> | null): void {
@@ -475,6 +476,12 @@ const requestHandler: http.RequestListener = async (req, res) => {
           return;
         }
         const mode = body.mode === 'steer' ? 'steer' : body.mode === 'enqueue' ? 'enqueue' : 'send';
+        const stopGen = threadStopGeneration.get(threadKey) ?? 0;
+        const assertNotStopped = () => {
+          if ((threadStopGeneration.get(threadKey) ?? 0) !== stopGen) {
+            throw Object.assign(new Error('Message cancelled by Stop'), { code: 'CANCELLED_BY_STOP' });
+          }
+        };
         const cached = aggregator.getCachedThread(threadKey);
         let session = sessionMetaCache.get(threadKey) ?? null;
         if (!session) {
@@ -486,48 +493,62 @@ const requestHandler: http.RequestListener = async (req, res) => {
             rememberSessionMeta(threadKey, fetched);
           }
         }
-        const queued = buildServerQueuedMessage({
-          text,
-          clientId: body.clientId,
-          agentKind: session?.agentKind ?? cached?.agentKind,
-          workingDir: session?.workingDir ?? cached?.workingDir,
-          projectDir: session?.projectDir ?? cached?.projectDir,
-          model: session?.model ?? cached?.model,
-          effort: session?.effort,
-          permissionMode: session?.permissionMode,
-          fastMode: session?.fastMode,
-          resumeSessionId: session?.sdkSessionId,
-          providerId: session?.providerId,
-          remoteHostId: session?.remoteHostId,
-        });
-        if (mode === 'steer') {
-          const steered = await controller.invoke<boolean | undefined>(
-            executorId,
-            'maker:input:steer',
-            [sessionId, queued, { touchUserSend: true }],
-          );
-          if (steered === false) {
-            const result = await controller.invoke(executorId, 'maker:input:enqueue', [
-              sessionId,
-              queued,
-              { sendAtMs: Date.now() },
-            ]);
-            sendJson(res, 200, { ok: true, result });
+        try {
+          assertNotStopped();
+          const queued = buildServerQueuedMessage({
+            text,
+            clientId: body.clientId,
+            agentKind: session?.agentKind ?? cached?.agentKind,
+            workingDir: session?.workingDir ?? cached?.workingDir,
+            projectDir: session?.projectDir ?? cached?.projectDir,
+            model: session?.model ?? cached?.model,
+            effort: session?.effort,
+            permissionMode: session?.permissionMode,
+            fastMode: session?.fastMode,
+            resumeSessionId: session?.sdkSessionId,
+            providerId: session?.providerId,
+            remoteHostId: session?.remoteHostId,
+          });
+          if (mode === 'steer') {
+            const steered = await controller.invoke<boolean | undefined>(
+              executorId,
+              'maker:input:steer',
+              [sessionId, queued, { touchUserSend: true }],
+              { beforeDispatch: assertNotStopped },
+            );
+            if (steered === false) {
+              assertNotStopped();
+              const result = await controller.invoke(
+                executorId,
+                'maker:input:enqueue',
+                [sessionId, queued, { sendAtMs: Date.now() }],
+                { beforeDispatch: assertNotStopped },
+              );
+              sendJson(res, 200, { ok: true, result });
+              return;
+            }
+            sendJson(res, 200, { ok: true, result: steered });
             return;
           }
-          sendJson(res, 200, { ok: true, result: steered });
-          return;
+          const result = await controller.invoke(
+            executorId,
+            'maker:input:enqueue',
+            [sessionId, queued, { sendAtMs: Date.now() }],
+            { beforeDispatch: assertNotStopped },
+          );
+          sendJson(res, 200, { ok: true, result });
+        } catch (err) {
+          if (err && typeof err === 'object' && (err as { code?: unknown }).code === 'CANCELLED_BY_STOP') {
+            sendJson(res, 409, { ok: false, cancelled: true, error: 'Message cancelled by Stop' });
+            return;
+          }
+          throw err;
         }
-        const result = await controller.invoke(executorId, 'maker:input:enqueue', [
-          sessionId,
-          queued,
-          { sendAtMs: Date.now() },
-        ]);
-        sendJson(res, 200, { ok: true, result });
         return;
       }
 
       if (method === 'POST' && action === 'abort') {
+        threadStopGeneration.set(threadKey, (threadStopGeneration.get(threadKey) ?? 0) + 1);
         const result = await controller.invoke(executorId, 'maker:input:stop', [
           sessionId,
           { keepQueue: true, pauseQueue: true, stopRequestId: crypto.randomUUID() },
