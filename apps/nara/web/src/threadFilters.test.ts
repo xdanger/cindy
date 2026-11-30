@@ -118,9 +118,9 @@ describe('threadFilters (Amp-style Filters & Group by Project)', () => {
   it('keeps flat filterThreads output in reverse chronological order and breaks equal-timestamp group ties deterministically', () => {
     const unsortedFlat = [
       makeThread({ id: 'dev-a::old-pinned', title: 'Old Pinned', projectName: 'beta', pinned: true, updatedAt: NOW - 10 * HOUR }),
-      makeThread({ id: 'dev-a::no-proj-tie', title: 'No Proj Tie', updatedAt: NOW - 1 * HOUR, createdAt: NOW - 1 * HOUR }),
-      makeThread({ id: 'dev-a::beta-tie', title: 'Beta Tie', projectName: 'beta', updatedAt: NOW - 1 * HOUR, createdAt: NOW - 1 * HOUR }),
-      makeThread({ id: 'dev-a::alpha-tie', title: 'Alpha Tie', projectName: 'alpha', updatedAt: NOW - 1 * HOUR, createdAt: NOW - 1 * HOUR }),
+      makeThread({ id: 'dev-a::no-proj-tie', title: 'No Proj Tie', updatedAt: NOW - 1 * HOUR, createdAt: NOW - 30 * 60 * 1000 }),
+      makeThread({ id: 'dev-a::beta-tie', title: 'Beta Tie', projectName: 'beta', updatedAt: NOW - 1 * HOUR, createdAt: NOW - 45 * 60 * 1000 }),
+      makeThread({ id: 'dev-a::alpha-tie', title: 'Alpha Tie', projectName: 'alpha', updatedAt: NOW - 1 * HOUR, createdAt: NOW - 2 * HOUR }),
       makeThread({ id: 'dev-a::newest', title: 'Newest', projectName: 'zeta', updatedAt: NOW }),
     ];
 
@@ -133,9 +133,9 @@ describe('threadFilters (Amp-style Filters & Group by Project)', () => {
       }).map((t) => t.id),
     ).toEqual([
       'dev-a::newest',
-      'dev-a::alpha-tie',
-      'dev-a::beta-tie',
       'dev-a::no-proj-tie',
+      'dev-a::beta-tie',
+      'dev-a::alpha-tie',
       'dev-a::old-pinned',
     ]);
 

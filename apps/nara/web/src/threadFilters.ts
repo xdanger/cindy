@@ -285,10 +285,6 @@ export function groupThreadsByProject(threads: UnifiedThread[]): ThreadProjectGr
       (bLatest ? getThreadRecencyTimestamp(bLatest) : 0) -
       (aLatest ? getThreadRecencyTimestamp(aLatest) : 0);
     if (recencyDiff !== 0) return recencyDiff;
-    const updatedDiff = (bLatest?.updatedAt || 0) - (aLatest?.updatedAt || 0);
-    if (updatedDiff !== 0) return updatedDiff;
-    const createdDiff = (bLatest?.createdAt || 0) - (aLatest?.createdAt || 0);
-    if (createdDiff !== 0) return createdDiff;
     if (!a.hasProject && b.hasProject) return 1;
     if (a.hasProject && !b.hasProject) return -1;
     return a.label.localeCompare(b.label, undefined, { sensitivity: 'base' });
