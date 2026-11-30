@@ -1093,6 +1093,26 @@ describe('BrowserThreadAggregator per-runner failure backoff', () => {
     expect(agg.getCachedThread('dev-1::newer')?.status).toBe('archived');
     expect(agg.getCachedSnapshot('archived').map((t) => t.sessionId)).toEqual(['newer']);
 
+    // Re-archiving after an activity patch during an in-flight Archived sync must keep the newer updatedAt.
+    const inFlightArchived = agg.syncAll({ status: 'archived' });
+    await Promise.resolve();
+    await Promise.resolve();
+    agg.applyRemotePush('dev-1', 'local-db:sessions:patched', {
+      sessionId: 'newer',
+      patch: { status: 'active', lastActivityAt: new Date(9_600).toISOString() },
+    });
+    agg.applyRemotePush('dev-1', 'local-db:sessions:patched', {
+      sessionId: 'newer',
+      patch: { status: 'archived' },
+    });
+    pendingResolvers.shift()!([
+      { id: 'newer', title: 'Newer', status: 'archived', lastActivityAt: 5_000, createdAt: 2_000 },
+    ]);
+    const archivedReconciled = await inFlightArchived;
+    expect(archivedReconciled.threads.map((t) => [t.sessionId, t.updatedAt])).toEqual([
+      ['newer', 9_600],
+    ]);
+
     // A fresh solo sync after reconnect (no earlier in-flight sync) MUST evict a thread removed
     // while disconnected even if an activity patch arrived earlier within the 60s window.
     agg.applyRemotePush('dev-1', 'local-db:sessions:patched', {

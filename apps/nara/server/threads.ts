@@ -215,7 +215,7 @@ export class ThreadAggregator {
     const prev = this.liveSessionPatches.get(key);
     const nextStatus = update.status !== undefined ? update.status : (prev?.status ?? null);
     const nextActivityAt =
-      nextStatus === 'deleted' || nextStatus === 'archived'
+      nextStatus === 'deleted'
         ? null
         : Math.max(prev?.activityAt ?? 0, update.activityAt ?? 0) || null;
     this.liveSessionPatches.delete(key);
