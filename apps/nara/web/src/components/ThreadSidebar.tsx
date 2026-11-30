@@ -16,6 +16,12 @@ import {
 } from 'lucide-react';
 import type { UnifiedThread } from '../types';
 import { useI18n, type MessageKey } from '../i18n';
+import { isImeComposing } from './ComposerPickers';
+import {
+  MobileDrawerDock,
+  MobileDrawerHeader,
+  type MobileDrawerChromeProps,
+} from './MobileDrawerChrome';
 import {
   countWaitingOnFacets,
   DEFAULT_THREAD_FILTERS,
@@ -69,8 +75,11 @@ export function ThreadSidebar({
   canCreateThread,
   hasMoreOlder,
   shortcuts,
+  isMobile = false,
+  mobileChrome,
   onToggleSidebar,
   onToggleSearch,
+  onCloseSearch,
   onSearchChange,
   onFilterChange,
   onFiltersChange,
@@ -94,8 +103,11 @@ export function ThreadSidebar({
     searchThreads: string;
     newThread: string;
   };
+  isMobile?: boolean;
+  mobileChrome?: MobileDrawerChromeProps;
   onToggleSidebar: () => void;
   onToggleSearch: () => void;
+  onCloseSearch: () => void;
   onSearchChange: (q: string) => void;
   onFilterChange: (next: SidebarFilter) => void;
   onFiltersChange: (next: ThreadFiltersState) => void;
@@ -145,26 +157,28 @@ export function ThreadSidebar({
     }
   }, [searchOpen]);
 
-  // Close Filters popover on outside click or Escape
+  // Close Filters popover on outside pointer down or Escape (capture so Escape claims before mobile drawer)
   useEffect(() => {
     if (!menuOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
+    const onPointerDown = (e: PointerEvent) => {
       if (filterWrapRef.current && !filterWrapRef.current.contains(e.target as Node)) {
         setMenuOpen(false);
         setOpenSubmenu(null);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !isImeComposing(e)) {
+        e.preventDefault();
+        e.stopPropagation();
         setMenuOpen(false);
         setOpenSubmenu(null);
       }
     };
-    window.addEventListener('mousedown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown, true);
     return () => {
-      window.removeEventListener('mousedown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown, true);
     };
   }, [menuOpen]);
 
@@ -173,20 +187,36 @@ export function ThreadSidebar({
   const projectFacets = useMemo(() => listProjectFacets(threads), [threads]);
   const waitingCounts = useMemo(() => countWaitingOnFacets(threads), [threads]);
 
+  const effectiveSearchQuery = searchOpen ? searchQuery : '';
+
   const visibleThreads = useMemo(
     () =>
       filterThreads(threads, {
         statusFilter: filter,
         filters,
-        searchQuery,
+        searchQuery: effectiveSearchQuery,
       }),
-    [threads, filter, filters, searchQuery],
+    [threads, filter, filters, effectiveSearchQuery],
   );
 
   const groupedThreads = useMemo(
     () => (filters.groupByProject ? groupThreadsByProject(visibleThreads) : []),
     [visibleThreads, filters.groupByProject],
   );
+
+  const firstDisplayedThread = useMemo(() => {
+    if (filters.groupByProject) {
+      for (const group of groupedThreads) {
+        if (!collapsedGroups.has(`project:${group.key}`) && group.threads[0]) {
+          return group.threads[0];
+        }
+      }
+      return null;
+    }
+    const flatKey = statusMode === 'archived' ? 'section:archived' : 'section:threads';
+    if (collapsedGroups.has(flatKey)) return null;
+    return visibleThreads[0] ?? null;
+  }, [filters.groupByProject, groupedThreads, collapsedGroups, statusMode, visibleThreads]);
 
   const filtersActive = hasActiveFilters(filters);
   const filterBadge = useMemo(() => {
@@ -287,63 +317,93 @@ export function ThreadSidebar({
     : t('threads.noOnlineDevices');
 
   return (
-    <aside className="nara-sidebar" aria-label={t('threads.title')}>
-      <div className="nara-sidebar-top">
-        <button
-          type="button"
-          className="nara-icon-btn"
-          onClick={onToggleSidebar}
-          title={hideSidebarLabel}
-          aria-label={hideSidebarLabel}
-        >
-          <PanelLeftClose size={16} />
-        </button>
+    <aside className={`nara-sidebar ${isMobile ? 'is-mobile' : ''}`} aria-label={t('threads.title')}>
+      {isMobile && mobileChrome ? (
+        <MobileDrawerHeader {...mobileChrome} title={t('threads.title')} />
+      ) : (
+        <div className="nara-sidebar-top">
+          <button
+            type="button"
+            className="nara-icon-btn"
+            onClick={onToggleSidebar}
+            title={hideSidebarLabel}
+            aria-label={hideSidebarLabel}
+          >
+            <PanelLeftClose size={16} />
+          </button>
 
-        <div className="nara-sidebar-top-right">
-          <button
-            type="button"
-            className={`nara-icon-btn ${searchOpen ? 'active' : ''}`}
-            onClick={onToggleSearch}
-            title={searchThreadsLabel}
-            aria-label={searchThreadsLabel}
-          >
-            <Search size={15} />
-          </button>
-          <button
-            type="button"
-            className="nara-new-thread-circle"
-            onClick={onNewThread}
-            disabled={!canCreateThread}
-            title={newThreadLabel}
-            aria-label={newThreadLabel}
-          >
-            <SquarePen size={14} />
-          </button>
+          <div className="nara-sidebar-top-right">
+            <button
+              type="button"
+              className={`nara-icon-btn ${searchOpen ? 'active' : ''}`}
+              onClick={onToggleSearch}
+              title={searchThreadsLabel}
+              aria-label={searchThreadsLabel}
+            >
+              <Search size={15} />
+            </button>
+            <button
+              type="button"
+              className="nara-new-thread-circle"
+              onClick={onNewThread}
+              disabled={!canCreateThread}
+              title={newThreadLabel}
+              aria-label={newThreadLabel}
+            >
+              <SquarePen size={14} />
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
-      {searchOpen && (
+      {!isMobile && searchOpen && (
         <div className="nara-search-wrap">
-          <div className="nara-search-box">
-            <Search size={13} className="nara-search-icon" />
-            <input
-              ref={searchInputRef}
-              className="nara-search-input"
-              placeholder={t('threads.searchPlaceholder')}
-              value={searchQuery}
-              onChange={(e) => onSearchChange(e.target.value)}
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                className="nara-icon-btn"
-                style={{ position: 'absolute', right: 2, width: 24, height: 24 }}
-                onClick={() => onSearchChange('')}
-                aria-label={t('threads.clearSearch')}
-              >
-                <X size={12} />
-              </button>
-            )}
+          <div className="nara-search-row">
+            <div className="nara-search-box" style={{ flex: 1 }}>
+              <Search size={13} className="nara-search-icon" />
+              <input
+                ref={searchInputRef}
+                className="nara-search-input"
+                placeholder={t('threads.searchPlaceholder')}
+                value={searchQuery}
+                onChange={(e) => onSearchChange(e.target.value)}
+                onKeyDown={(e) => {
+                  if (isImeComposing(e)) return;
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (searchQuery) {
+                      onSearchChange('');
+                    } else {
+                      onCloseSearch();
+                    }
+                  } else if (e.key === 'Enter' && firstDisplayedThread) {
+                    e.preventDefault();
+                    onSelectThread(firstDisplayedThread);
+                  }
+                }}
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  className="nara-icon-btn"
+                  style={{ position: 'absolute', right: 2, width: 24, height: 24 }}
+                  onClick={() => onSearchChange('')}
+                  aria-label={t('threads.clearSearch')}
+                >
+                  <X size={12} />
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              className="nara-icon-btn nara-search-close-btn"
+              onClick={onCloseSearch}
+              title={t('threads.closeSearch')}
+              aria-label={t('threads.closeSearch')}
+            >
+              <X size={13} />
+            </button>
           </div>
         </div>
       )}
@@ -405,7 +465,9 @@ export function ThreadSidebar({
               {/* 1. Time Range */}
               <div
                 className="nara-filter-sub-anchor"
-                onMouseEnter={() => setOpenSubmenu('time')}
+                onMouseEnter={() => {
+                  if (!isMobile) setOpenSubmenu('time');
+                }}
               >
                 <button
                   type="button"
@@ -446,7 +508,9 @@ export function ThreadSidebar({
               {/* 2. Project */}
               <div
                 className="nara-filter-sub-anchor"
-                onMouseEnter={() => setOpenSubmenu('project')}
+                onMouseEnter={() => {
+                  if (!isMobile) setOpenSubmenu('project');
+                }}
               >
                 <button
                   type="button"
@@ -509,7 +573,9 @@ export function ThreadSidebar({
               {/* 3. Waiting On */}
               <div
                 className="nara-filter-sub-anchor"
-                onMouseEnter={() => setOpenSubmenu('waiting')}
+                onMouseEnter={() => {
+                  if (!isMobile) setOpenSubmenu('waiting');
+                }}
               >
                 <button
                   type="button"
@@ -600,7 +666,7 @@ export function ThreadSidebar({
           <div className="nara-empty-muted">
             {initialLoading
               ? t('threads.loading')
-              : filter !== 'all' || filtersActive || searchQuery
+              : filter !== 'all' || filtersActive || effectiveSearchQuery
                 ? t('threads.emptyFiltered')
                 : statusMode === 'archived'
                   ? t('threads.emptyArchived')
@@ -732,6 +798,16 @@ export function ThreadSidebar({
           <span>{statusMode === 'archived' ? t('threads.backToActive') : t('threads.recentlyArchived')}</span>
         </button>
       </div>
+
+      {isMobile && mobileChrome && (
+        <MobileDrawerDock
+          {...mobileChrome}
+          searchInputRef={searchInputRef}
+          onSubmitSearch={() => {
+            if (firstDisplayedThread) onSelectThread(firstDisplayedThread);
+          }}
+        />
+      )}
     </aside>
   );
 }

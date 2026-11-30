@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   AlertCircle,
   Archive,
   ArchiveRestore,
+  ArrowDown,
   ArrowUp,
   ChevronRight,
   ChevronDown,
@@ -14,6 +15,7 @@ import {
   Loader2,
   Monitor,
   Square,
+  SquarePen,
   Terminal,
   X,
 } from 'lucide-react';
@@ -36,6 +38,8 @@ import {
   type ThreadFeatureTabKind,
 } from '../threadTabs';
 import { useI18n, type MessageKey } from '../i18n';
+import { isNearScrollBottom } from '../responsive';
+import { isImeComposing } from './ComposerPickers';
 import { MarkdownProse } from './MarkdownProse';
 
 const FEATURE_TAB_LABEL_KEYS: Record<ThreadFeatureTabKind, MessageKey> = {
@@ -328,8 +332,11 @@ export function ThreadView({
   inTurn,
   loadingMessages,
   shortcuts,
+  isMobile = false,
+  leadingControl,
   onSelectTab,
   onCloseTab,
+  onNewThread,
   renderFeatureTab,
   onSend,
   onAbort,
@@ -345,11 +352,15 @@ export function ThreadView({
   inTurn: boolean;
   loadingMessages: boolean;
   shortcuts: {
+    newThread?: string;
     sendMessage: string;
     closeTab: string;
   };
+  isMobile?: boolean;
+  leadingControl?: ReactNode;
   onSelectTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
+  onNewThread?: () => void;
   renderFeatureTab?: (tab: ThreadFeatureTab, thread: UnifiedThread) => ReactNode;
   onSend: (text: string, mode: 'send' | 'steer' | 'enqueue') => Promise<void>;
   onAbort: () => Promise<void>;
@@ -361,6 +372,7 @@ export function ThreadView({
   const [sendMode, setSendMode] = useState<'send' | 'steer' | 'enqueue'>('send');
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const tablistRef = useRef<HTMLDivElement | null>(null);
@@ -369,6 +381,7 @@ export function ThreadView({
   const prevThreadIdRef = useRef<string>(activeThread.id);
   const prevFeatureTabIdsRef = useRef<readonly string[]>(featureTabs.map((t) => t.id));
   const tablistHadFocusRef = useRef(false);
+  const nearBottomRef = useRef(true);
 
   const activeFeatureTab =
     activeTabId !== THREAD_CHAT_TAB_ID
@@ -378,15 +391,53 @@ export function ThreadView({
   const isChatTabActiveRef = useRef(isChatTabActive);
   isChatTabActiveRef.current = isChatTabActive;
 
-  // Auto-scroll to bottom on new messages / streaming updates while chat is visible,
-  // and scroll once when Chat first becomes visible for a thread opened on a feature tab,
-  // while preserving the user's scroll position across subsequent tab switches.
+  const scrollToBottom = useCallback((behavior: ScrollBehavior = 'auto') => {
+    const el = scrollRef.current;
+    if (!el) return;
+    nearBottomRef.current = true;
+    setShowScrollToBottom(false);
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const effectiveBehavior: ScrollBehavior =
+      behavior === 'smooth' && !reducedMotion ? 'smooth' : 'auto';
+    if (effectiveBehavior === 'smooth' && typeof el.scrollTo === 'function') {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    } else {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, []);
+
+  const handleTranscriptScroll = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const near = isNearScrollBottom(el.scrollTop, el.clientHeight, el.scrollHeight);
+    nearBottomRef.current = near;
+    setShowScrollToBottom(!near && el.scrollHeight - el.clientHeight > 120);
+  }, []);
+
+  // Reset scroll anchor when switching threads
+  useEffect(() => {
+    nearBottomRef.current = true;
+    setShowScrollToBottom(false);
+    if (!isChatTabActiveRef.current) return;
+    const el = scrollRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+      hasScrolledThreadRef.current = activeThread.id;
+    }
+  }, [activeThread.id]);
+
+  // Auto-scroll to bottom on new messages / streaming updates while chat is visible and user is near bottom
   useEffect(() => {
     if (!isChatTabActiveRef.current) return;
     const el = scrollRef.current;
     if (!el) return;
-    el.scrollTop = el.scrollHeight;
-    hasScrolledThreadRef.current = activeThread.id;
+    if (nearBottomRef.current) {
+      el.scrollTop = el.scrollHeight;
+      hasScrolledThreadRef.current = activeThread.id;
+    }
   }, [activeThread.id, messages.length, streaming.text, streaming.thinking, streaming.tools.length]);
 
   useEffect(() => {
@@ -449,9 +500,11 @@ export function ThreadView({
     const effectiveMode = inTurn ? (sendMode === 'send' ? 'steer' : sendMode) : 'send';
     setSending(true);
     setSendError(null);
+    nearBottomRef.current = true;
     try {
       await onSend(text, effectiveMode);
       setDraft('');
+      scrollToBottom('auto');
     } catch (err) {
       setSendError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -475,118 +528,194 @@ export function ThreadView({
     ? renderFeatureTab?.(activeFeatureTab, activeThread)
     : null;
 
-  return (
-    <>
-      {/* Thread-scoped Top Tab Bar: current thread primary tab + this thread's feature tabs */}
-      <header className="nara-tabbar">
-        <div
-          ref={tablistRef}
-          className="nara-tabs"
-          role="tablist"
-          onFocus={() => {
-            tablistHadFocusRef.current = true;
+  const renderTablist = () => (
+    <div
+      ref={tablistRef}
+      className="nara-tabs"
+      role="tablist"
+      onFocus={() => {
+        tablistHadFocusRef.current = true;
+      }}
+      onBlur={(e) => {
+        const nextFocused = e.relatedTarget as Node | null;
+        if (nextFocused && !tablistRef.current?.contains(nextFocused)) {
+          tablistHadFocusRef.current = false;
+        }
+      }}
+    >
+      <div className={`nara-tab pinned ${isChatTabActive ? 'active' : ''}`}>
+        <button
+          ref={(el) => {
+            if (el) tabButtonRefs.current.set(THREAD_CHAT_TAB_ID, el);
+            else tabButtonRefs.current.delete(THREAD_CHAT_TAB_ID);
           }}
-          onBlur={(e) => {
-            const nextFocused = e.relatedTarget as Node | null;
-            if (nextFocused && !tablistRef.current?.contains(nextFocused)) {
-              tablistHadFocusRef.current = false;
-            }
-          }}
+          type="button"
+          role="tab"
+          aria-selected={isChatTabActive}
+          tabIndex={isChatTabActive ? 0 : -1}
+          className="nara-tab-trigger"
+          onClick={() => onSelectTab(THREAD_CHAT_TAB_ID)}
+          onKeyDown={(e) => handleTabKeyDown(e, THREAD_CHAT_TAB_ID)}
+          title={activeThread.title}
         >
-          <div className={`nara-tab pinned ${isChatTabActive ? 'active' : ''}`}>
+          {activeThread.running ? (
+            <span className="nara-spin" aria-hidden="true" style={{ color: 'var(--nara-green)', flexShrink: 0 }}>
+              <Loader2 size={12} />
+            </span>
+          ) : (
+            <Diamond size={12} style={{ color: 'var(--nara-fg-muted)', flexShrink: 0 }} />
+          )}
+          <span className="nara-tab-title">{activeThread.title}</span>
+          {activeThread.needsYou && <span className="nara-needs-dot" />}
+        </button>
+      </div>
+      {featureTabs.map((tab) => {
+        const isCurrent = activeFeatureTab?.id === tab.id;
+        const label = tab.title?.trim() || t(FEATURE_TAB_LABEL_KEYS[tab.kind]);
+        return (
+          <div key={tab.id} className={`nara-tab ${isCurrent ? 'active' : ''}`}>
             <button
               ref={(el) => {
-                if (el) tabButtonRefs.current.set(THREAD_CHAT_TAB_ID, el);
-                else tabButtonRefs.current.delete(THREAD_CHAT_TAB_ID);
+                if (el) tabButtonRefs.current.set(tab.id, el);
+                else tabButtonRefs.current.delete(tab.id);
               }}
               type="button"
               role="tab"
-              aria-selected={isChatTabActive}
-              tabIndex={isChatTabActive ? 0 : -1}
+              aria-selected={isCurrent}
+              tabIndex={isCurrent ? 0 : -1}
               className="nara-tab-trigger"
-              onClick={() => onSelectTab(THREAD_CHAT_TAB_ID)}
-              onKeyDown={(e) => handleTabKeyDown(e, THREAD_CHAT_TAB_ID)}
-              title={activeThread.title}
+              onClick={() => onSelectTab(tab.id)}
+              onKeyDown={(e) => handleTabKeyDown(e, tab.id)}
+              title={label}
             >
-              {activeThread.running ? (
-                <span className="nara-spin" aria-hidden="true" style={{ color: 'var(--nara-green)', flexShrink: 0 }}>
-                  <Loader2 size={12} />
-                </span>
-              ) : (
-                <Diamond size={12} style={{ color: 'var(--nara-fg-muted)', flexShrink: 0 }} />
-              )}
-              <span className="nara-tab-title">{activeThread.title}</span>
-              {activeThread.needsYou && <span className="nara-needs-dot" />}
+              <FeatureTabIcon kind={tab.kind} size={12} />
+              <span className="nara-tab-title">{label}</span>
+            </button>
+            <button
+              type="button"
+              className="nara-tab-close"
+              title={
+                isCurrent
+                  ? t('thread.closeTabWithShortcut', { title: label, shortcut: shortcuts.closeTab })
+                  : t('thread.closeTab', { title: label })
+              }
+              aria-label={t('thread.closeTab', { title: label })}
+              onClick={() => onCloseTab(tab.id)}
+            >
+              <X size={11} />
             </button>
           </div>
-          {featureTabs.map((tab) => {
-            const isCurrent = activeFeatureTab?.id === tab.id;
-            const label = tab.title?.trim() || t(FEATURE_TAB_LABEL_KEYS[tab.kind]);
-            return (
-              <div key={tab.id} className={`nara-tab ${isCurrent ? 'active' : ''}`}>
-                <button
-                  ref={(el) => {
-                    if (el) tabButtonRefs.current.set(tab.id, el);
-                    else tabButtonRefs.current.delete(tab.id);
-                  }}
-                  type="button"
-                  role="tab"
-                  aria-selected={isCurrent}
-                  tabIndex={isCurrent ? 0 : -1}
-                  className="nara-tab-trigger"
-                  onClick={() => onSelectTab(tab.id)}
-                  onKeyDown={(e) => handleTabKeyDown(e, tab.id)}
-                  title={label}
-                >
-                  <FeatureTabIcon kind={tab.kind} size={12} />
-                  <span className="nara-tab-title">{label}</span>
-                </button>
-                <button
-                  type="button"
-                  className="nara-tab-close"
-                  title={
-                    isCurrent
-                      ? t('thread.closeTabWithShortcut', { title: label, shortcut: shortcuts.closeTab })
-                      : t('thread.closeTab', { title: label })
-                  }
-                  aria-label={t('thread.closeTab', { title: label })}
-                  onClick={() => onCloseTab(tab.id)}
-                >
-                  <X size={11} />
-                </button>
-              </div>
-            );
-          })}
-        </div>
+        );
+      })}
+    </div>
+  );
 
-        {/* Quiet right-side context metadata */}
-        <div className="nara-tabbar-meta">
-          {projectBadgeLabel && (
-            <span className="nara-meta-chip" title={activeThread.workingDir ?? activeThread.projectDir ?? undefined}>
-              <Folder size={12} style={{ flexShrink: 0 }} />
+  return (
+    <>
+      {isMobile ? (
+        <>
+          {/* Amp-style Mobile Thread Header */}
+          <header className="nara-mobile-topbar">
+            <div className="nara-mobile-topbar-left">
+              {leadingControl}
+              <span className="nara-mobile-topbar-glyph" aria-hidden="true">
+                {activeThread.running ? (
+                  <span className="nara-spin" style={{ color: 'var(--nara-green)' }}>
+                    <Loader2 size={14} />
+                  </span>
+                ) : (
+                  <Diamond size={14} style={{ color: 'var(--nara-fg-secondary)' }} />
+                )}
+              </span>
+              <h1 className="nara-mobile-topbar-title" title={activeThread.title}>
+                {activeThread.title}
+              </h1>
+            </div>
+
+            <div className="nara-mobile-topbar-right">
+              <span
+                className={`nara-mobile-device-pill ${activeThread.executorOnline ? 'online' : ''}`}
+                title={`${t('thread.deviceMeta', { device: activeThread.executorName })}${activeThread.agentKind ? ` · ${activeThread.agentKind}` : ''}`}
+              >
+                <span className={`nara-dot ${activeThread.executorOnline ? 'online' : ''}`} />
+              </span>
+              <button
+                type="button"
+                className="nara-icon-btn nara-mobile-icon-btn"
+                onClick={() => void onArchiveToggle()}
+                title={activeThread.status === 'archived' ? t('thread.unarchive') : t('thread.archive')}
+                aria-label={activeThread.status === 'archived' ? t('thread.unarchive') : t('thread.archive')}
+              >
+                {activeThread.status === 'archived' ? <ArchiveRestore size={16} /> : <Archive size={16} />}
+              </button>
+              {onNewThread && (
+                <button
+                  type="button"
+                  className="nara-icon-btn nara-mobile-icon-btn"
+                  onClick={onNewThread}
+                  title={
+                    shortcuts.newThread
+                      ? t('threads.newThread', { shortcut: shortcuts.newThread })
+                      : t('newThread.title')
+                  }
+                  aria-label={t('newThread.title')}
+                >
+                  <SquarePen size={16} />
+                </button>
+              )}
+            </div>
+          </header>
+          {featureTabs.length > 0 && (
+            <div className="nara-mobile-subtabbar">{renderTablist()}</div>
+          )}
+        </>
+      ) : (
+        /* Thread-scoped Desktop Top Tab Bar: in-flow sidebar toggle + current thread primary tab + feature tabs */
+        <header className="nara-tabbar">
+          <div className="nara-tabbar-left">
+            {leadingControl && (
+              <div className="nara-tabbar-leading">
+                {leadingControl}
+                <span className="nara-tabbar-sep" aria-hidden="true" />
+              </div>
+            )}
+            {renderTablist()}
+          </div>
+
+          {/* Quiet right-side context metadata */}
+          <div className="nara-tabbar-meta">
+            {projectBadgeLabel && (
+              <span
+                className="nara-meta-chip nara-meta-project"
+                title={activeThread.workingDir ?? activeThread.projectDir ?? undefined}
+              >
+                <Folder size={12} style={{ flexShrink: 0 }} />
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {projectBadgeLabel}
+                </span>
+              </span>
+            )}
+            <span
+              className="nara-meta-chip bordered nara-meta-device"
+              title={`${t('thread.deviceMeta', { device: activeThread.executorName })}${activeThread.agentKind ? ` · ${activeThread.agentKind}` : ''}`}
+            >
+              <span className={`nara-dot ${activeThread.executorOnline ? 'online' : ''}`} />
               <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {projectBadgeLabel}
+                {activeThread.executorName}
               </span>
             </span>
-          )}
-          <span
-            className="nara-meta-chip bordered"
-            title={`${t('thread.deviceMeta', { device: activeThread.executorName })}${activeThread.agentKind ? ` · ${activeThread.agentKind}` : ''}`}
-          >
-            <span className={`nara-dot ${activeThread.executorOnline ? 'online' : ''}`} />
-            <span>{activeThread.executorName}</span>
-          </span>
-          <button
-            type="button"
-            className="nara-icon-btn"
-            onClick={() => void onArchiveToggle()}
-            title={activeThread.status === 'archived' ? t('thread.unarchive') : t('thread.archive')}
-            aria-label={activeThread.status === 'archived' ? t('thread.unarchive') : t('thread.archive')}
-          >
-            {activeThread.status === 'archived' ? <ArchiveRestore size={14} /> : <Archive size={14} />}
-          </button>
-        </div>
-      </header>
+            <button
+              type="button"
+              className="nara-icon-btn"
+              onClick={() => void onArchiveToggle()}
+              title={activeThread.status === 'archived' ? t('thread.unarchive') : t('thread.archive')}
+              aria-label={activeThread.status === 'archived' ? t('thread.unarchive') : t('thread.archive')}
+            >
+              {activeThread.status === 'archived' ? <ArchiveRestore size={14} /> : <Archive size={14} />}
+            </button>
+          </div>
+        </header>
+      )}
 
       {activeFeatureTab && (
         <div className="nara-feature-tab-panel" role="tabpanel" aria-label={activeFeatureLabel ?? undefined}>
@@ -602,7 +731,8 @@ export function ThreadView({
 
       <div className="nara-chat-panel" role="tabpanel" hidden={!isChatTabActive}>
         {/* Centered Reading Column */}
-          <div ref={scrollRef} className="nara-thread-scroll">
+        <div className="nara-thread-body-wrap">
+          <div ref={scrollRef} className="nara-thread-scroll" onScroll={handleTranscriptScroll}>
             <div className="nara-thread-column">
               {loadingMessages && transcriptItems.length === 0 ? (
                 <div className="nara-empty-muted" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
@@ -648,107 +778,121 @@ export function ThreadView({
             </div>
           </div>
 
-          {/* Pending Interactions (Needs You) */}
-          {pendingInteractions.length > 0 && (
-            <div className="nara-interactions-wrap">
-              {pendingInteractions.map((entry, idx) => (
-                <InteractionCard
-                  key={entry.request?.requestId ?? entry.requestId ?? `inter-${idx}`}
-                  entry={entry}
-                  onResolve={onResolveInteraction}
-                />
-              ))}
+          {showScrollToBottom && (
+            <button
+              type="button"
+              className="nara-scroll-bottom-btn"
+              onClick={() => scrollToBottom('smooth')}
+              title={t('thread.scrollToBottom')}
+              aria-label={t('thread.scrollToBottom')}
+            >
+              <ArrowDown size={15} />
+            </button>
+          )}
+        </div>
+
+        {/* Pending Interactions (Needs You) */}
+        {pendingInteractions.length > 0 && (
+          <div className="nara-interactions-wrap">
+            {pendingInteractions.map((entry, idx) => (
+              <InteractionCard
+                key={entry.request?.requestId ?? entry.requestId ?? `inter-${idx}`}
+                entry={entry}
+                onResolve={onResolveInteraction}
+              />
+            ))}
+          </div>
+        )}
+
+        {/* Floating Rounded Composer */}
+        <div className="nara-composer-outer">
+          {sendError && (
+            <div className="nara-msg-error" style={{ marginBottom: 8 }}>
+              {sendError}
             </div>
           )}
-
-          {/* Floating Rounded Composer */}
-          <div className="nara-composer-outer">
-            {sendError && (
-              <div className="nara-msg-error" style={{ marginBottom: 8 }}>
-                {sendError}
-              </div>
-            )}
-            <div className="nara-composer-box">
-              <textarea
-                ref={textareaRef}
-                className="nara-composer-textarea"
-                rows={1}
-                placeholder={
-                  activeThread.executorOnline
-                    ? inTurn
-                      ? t('thread.composerInTurnPlaceholder')
-                      : t('thread.composerPlaceholder')
-                    : t('thread.composerOfflinePlaceholder', { device: activeThread.executorName })
+          <div className="nara-composer-box">
+            <textarea
+              ref={textareaRef}
+              className="nara-composer-textarea"
+              rows={1}
+              placeholder={
+                activeThread.executorOnline
+                  ? inTurn
+                    ? t('thread.composerInTurnPlaceholder')
+                    : t('thread.composerPlaceholder')
+                  : t('thread.composerOfflinePlaceholder', { device: activeThread.executorName })
+              }
+              value={draft}
+              disabled={!activeThread.executorOnline || sending}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (isImeComposing(e)) return;
+                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                  e.preventDefault();
+                  void handleSubmit();
                 }
-                value={draft}
-                disabled={!activeThread.executorOnline || sending}
-                onChange={(e) => setDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                    e.preventDefault();
-                    void handleSubmit();
-                  }
-                }}
-              />
-              <div className="nara-composer-bar">
-                <div className="nara-composer-left">
-                  {inTurn ? (
-                    <>
-                      <button
-                        type="button"
-                        className={`nara-mode-pill ${sendMode !== 'enqueue' ? 'active' : ''}`}
-                        onClick={() => setSendMode('steer')}
-                      >
-                        {t('thread.modeSteer')}
-                      </button>
-                      <button
-                        type="button"
-                        className={`nara-mode-pill ${sendMode === 'enqueue' ? 'active' : ''}`}
-                        onClick={() => setSendMode('enqueue')}
-                      >
-                        {t('thread.modeQueue')}
-                      </button>
-                    </>
-                  ) : (
-                    <span className="nara-composer-hint">
-                      {[activeThread.agentKind, activeThread.model].filter(Boolean).join(' · ') ||
-                        t('thread.sendShortcutHint', { shortcut: shortcuts.sendMessage })}
-                    </span>
-                  )}
-                </div>
-
-                <div className="nara-composer-right">
-                  {inTurn && (
+              }}
+            />
+            <div className="nara-composer-bar">
+              <div className="nara-composer-left">
+                {inTurn ? (
+                  <>
                     <button
                       type="button"
-                      className="nara-stop-circle"
-                      onClick={() => void onAbort()}
-                      title={t('thread.stopTitle')}
-                      aria-label={t('thread.stop')}
+                      className={`nara-mode-pill ${sendMode !== 'enqueue' ? 'active' : ''}`}
+                      onClick={() => setSendMode('steer')}
                     >
-                      <Square size={12} fill="currentColor" />
+                      {t('thread.modeSteer')}
                     </button>
-                  )}
+                    <button
+                      type="button"
+                      className={`nara-mode-pill ${sendMode === 'enqueue' ? 'active' : ''}`}
+                      onClick={() => setSendMode('enqueue')}
+                    >
+                      {t('thread.modeQueue')}
+                    </button>
+                  </>
+                ) : (
+                  <span className="nara-composer-hint">
+                    {[activeThread.agentKind, activeThread.model].filter(Boolean).join(' · ') ||
+                      t('thread.sendShortcutHint', { shortcut: shortcuts.sendMessage })}
+                  </span>
+                )}
+              </div>
+
+              <div className="nara-composer-right">
+                {inTurn && (
                   <button
                     type="button"
-                    className="nara-send-circle"
-                    onClick={() => void handleSubmit()}
-                    disabled={!draft.trim() || !activeThread.executorOnline || sending}
-                    title={t('thread.sendTitle', { shortcut: shortcuts.sendMessage })}
-                    aria-label={t('thread.send')}
+                    className="nara-stop-circle"
+                    onClick={() => void onAbort()}
+                    title={t('thread.stopTitle')}
+                    aria-label={t('thread.stop')}
                   >
-                    {sending ? (
-                      <span className="nara-spin" aria-hidden="true">
-                        <Loader2 size={14} />
-                      </span>
-                    ) : (
-                      <ArrowUp size={15} />
-                    )}
+                    <Square size={12} fill="currentColor" />
                   </button>
-                </div>
+                )}
+                <button
+                  type="button"
+                  className="nara-send-circle"
+                  onClick={() => void handleSubmit()}
+                  disabled={!draft.trim() || !activeThread.executorOnline || sending}
+                  title={t('thread.sendTitle', { shortcut: shortcuts.sendMessage })}
+                  aria-label={t('thread.send')}
+                >
+                  {sending ? (
+                    <span className="nara-spin" aria-hidden="true">
+                      <Loader2 size={14} />
+                    </span>
+                  ) : (
+                    <ArrowUp size={15} />
+                  )}
+                </button>
               </div>
             </div>
           </div>
+        </div>
       </div>
     </>
   );

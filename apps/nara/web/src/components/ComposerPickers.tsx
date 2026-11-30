@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { useI18n } from '../i18n';
+import { MOBILE_BREAKPOINT_PX } from '../responsive';
 import type { RunnerDevice } from '../types';
 
 export function isImeComposing(event: {
@@ -70,7 +71,7 @@ export function usePopoverViewportLayout(
       const maxHeight = Math.max(180, Math.floor(availableHeight));
 
       let shiftX = 0;
-      if (window.innerWidth > 720) {
+      if (window.innerWidth > MOBILE_BREAKPOINT_PX) {
         const prevTransform = popover.style.transform;
         popover.style.transform = '';
         const popRect = popover.getBoundingClientRect();
@@ -183,7 +184,7 @@ export function DevicePicker({
 
   useEffect(() => {
     if (!open) return;
-    const onPointerDown = (event: MouseEvent) => {
+    const onPointerDown = (event: PointerEvent) => {
       if (anchorRef.current && !anchorRef.current.contains(event.target as Node)) {
         onOpenChange(false);
       }
@@ -194,10 +195,10 @@ export function DevicePicker({
       event.stopPropagation();
       closeAndRestoreFocus();
     };
-    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('pointerdown', onPointerDown);
     document.addEventListener('keydown', onKeyDown, true);
     return () => {
-      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('pointerdown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown, true);
     };
   }, [open, onOpenChange]);
@@ -411,7 +412,7 @@ export function WorkdirPicker({
 
   useEffect(() => {
     if (!open) return;
-    const onPointerDown = (event: MouseEvent) => {
+    const onPointerDown = (event: PointerEvent) => {
       if (anchorRef.current && !anchorRef.current.contains(event.target as Node)) {
         onOpenChange(false);
       }
@@ -422,10 +423,10 @@ export function WorkdirPicker({
       event.stopPropagation();
       closeAndRestoreFocus();
     };
-    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('pointerdown', onPointerDown);
     document.addEventListener('keydown', onKeyDown, true);
     return () => {
-      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('pointerdown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown, true);
     };
   }, [open, onOpenChange]);

@@ -1,4 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+  type TouchEvent as ReactTouchEvent,
+} from 'react';
 import { SESSION_SYNC_CHANNEL } from '@cindy/device-link';
 import {
   Activity,
@@ -7,7 +17,6 @@ import {
   LogOut,
   MessageSquare,
   Moon,
-  PanelLeftOpen,
   ShieldCheck,
   Sliders,
   SquarePen,
@@ -37,6 +46,21 @@ import { HomeView } from './components/HomeView';
 import { StatusView } from './components/StatusView';
 import { SettingsView } from './components/SettingsView';
 import { NewThreadModal } from './components/NewThreadModal';
+import { isImeComposing } from './components/ComposerPickers';
+import { SidebarToggleButton, type MobileDrawerChromeProps } from './components/MobileDrawerChrome';
+import {
+  SIDEBAR_DEFAULT_WIDTH,
+  SIDEBAR_MAX_WIDTH,
+  SIDEBAR_MIN_WIDTH,
+  clampSidebarWidth,
+  classifyDrawerSwipe,
+  computeNextSidebarWidthForKey,
+  isInsideHorizontalScroller,
+  loadSidebarWidth,
+  saveSidebarWidth,
+  shouldAutoOpenMobileDrawer,
+  useIsMobileViewport,
+} from './responsive';
 import {
   LAST_BUDDY_STORAGE_KEY,
   listThreadsForBuddy,
@@ -190,7 +214,38 @@ export function App() {
   const statusTab: StatusTab = route.kind === 'status' ? route.tab : 'devices';
   const settingsSection: SettingsSection = route.kind === 'settings' ? route.section : 'general';
 
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const isMobile = useIsMobileViewport();
+  const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true);
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(() =>
+    shouldAutoOpenMobileDrawer(readCurrentRoute()),
+  );
+  const [sidebarWidth, setSidebarWidth] = useState<number>(loadSidebarWidth);
+  const [resizingSidebar, setResizingSidebar] = useState(false);
+  const prevIsMobileRef = useRef<boolean>(isMobile);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+
+  const sidebarOpen = isMobile ? mobileDrawerOpen : desktopSidebarOpen;
+  const setSidebarOpen = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      if (isMobile) {
+        setMobileDrawerOpen(next);
+      } else {
+        setDesktopSidebarOpen(next);
+      }
+    },
+    [isMobile],
+  );
+
+  // When resizing across the 767px breakpoint into mobile, avoid leaving the drawer stuck over active content.
+  useEffect(() => {
+    const prev = prevIsMobileRef.current;
+    prevIsMobileRef.current = isMobile;
+    if (!prev && isMobile) {
+      setMobileDrawerOpen(shouldAutoOpenMobileDrawer(routeRef.current));
+      setAccountOpen(false);
+    }
+  }, [isMobile]);
+
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [filter, setFilter] = useState<SidebarFilter>('all');
@@ -240,6 +295,11 @@ export function App() {
   const [accountOpen, setAccountOpen] = useState(false);
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
   const accountTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const mobileAccountTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const mobileDrawerRef = useRef<HTMLDivElement | null>(null);
+  const lastFocusedBeforeDrawerRef = useRef<HTMLElement | null>(null);
+  const prevMobileDrawerOpenRef = useRef<boolean>(mobileDrawerOpen);
+  const prevAccountOpenRef = useRef<boolean>(false);
   const [theme, setTheme] = useState<ThemeMode>(() => {
     const saved = localStorage.getItem('nara_theme');
     return saved === 'light' || saved === 'dark' ? saved : 'system';
@@ -398,29 +458,214 @@ export function App() {
   const controllerStatusRef = useRef<string | null>(null);
   controllerStatusRef.current = controller?.status ?? null;
 
-  // Close Account menu on outside click or Escape
+  // Close Account menu on outside pointer down or Escape
   useEffect(() => {
     if (!accountOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
+    const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node;
       if (
         accountMenuRef.current?.contains(target) ||
-        accountTriggerRef.current?.contains(target)
+        accountTriggerRef.current?.contains(target) ||
+        mobileAccountTriggerRef.current?.contains(target)
       ) {
         return;
       }
       setAccountOpen(false);
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setAccountOpen(false);
+      if (isImeComposing(e)) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setAccountOpen(false);
+      }
     };
-    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('keydown', onKeyDown);
     return () => {
-      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [accountOpen]);
+
+  // Keep mobile account menu closed when the drawer closes
+  useEffect(() => {
+    if (isMobile && !mobileDrawerOpen) {
+      setAccountOpen(false);
+    }
+  }, [isMobile, mobileDrawerOpen]);
+
+  // Manage keyboard focus handoff when opening/closing the account menu
+  useEffect(() => {
+    const wasOpen = prevAccountOpenRef.current;
+    prevAccountOpenRef.current = accountOpen;
+    if (accountOpen) {
+      const raf = window.requestAnimationFrame(() => {
+        const menu = accountMenuRef.current;
+        if (!menu || menu.contains(document.activeElement)) return;
+        const firstFocusable = menu.querySelector<HTMLElement>(
+          'button:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        );
+        (firstFocusable ?? menu).focus();
+      });
+      return () => window.cancelAnimationFrame(raf);
+    }
+    if (wasOpen && (!isMobile || mobileDrawerOpen)) {
+      const trigger = isMobile ? mobileAccountTriggerRef.current : accountTriggerRef.current;
+      const raf = window.requestAnimationFrame(() => {
+        const active = document.activeElement;
+        if (
+          trigger &&
+          trigger.isConnected &&
+          (!active || active === document.body || active === mobileDrawerRef.current)
+        ) {
+          trigger.focus();
+        }
+      });
+      return () => window.cancelAnimationFrame(raf);
+    }
+  }, [accountOpen, isMobile, mobileDrawerOpen]);
+
+  // Close mobile drawer on Escape (when no higher-layer modal/menu/search is active)
+  useEffect(() => {
+    if (!isMobile || !mobileDrawerOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isImeComposing(e)) return;
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (newThreadOpen || accountOpen) return;
+      if (searchOpen) {
+        setSearchQuery('');
+        setSearchOpen(false);
+        return;
+      }
+      setMobileDrawerOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isMobile, mobileDrawerOpen, newThreadOpen, accountOpen, searchOpen]);
+
+  // Move keyboard focus into the mobile drawer whenever it is mounted & open, and restore on close
+  useEffect(() => {
+    const wasOpen = prevMobileDrawerOpenRef.current;
+    prevMobileDrawerOpenRef.current = mobileDrawerOpen;
+    if (!isMobile || !auth?.authenticated) return;
+
+    if (mobileDrawerOpen) {
+      const active = document.activeElement;
+      if (
+        !wasOpen &&
+        active instanceof HTMLElement &&
+        active !== document.body &&
+        !mobileDrawerRef.current?.contains(active)
+      ) {
+        lastFocusedBeforeDrawerRef.current = active;
+      }
+      const raf = window.requestAnimationFrame(() => {
+        const drawer = mobileDrawerRef.current;
+        if (!drawer) return;
+        const searchInput = drawer.querySelector<HTMLInputElement>('.nara-mobile-search-input');
+        if (searchInput) {
+          searchInput.focus();
+          return;
+        }
+        if (!drawer.contains(document.activeElement)) {
+          drawer.focus();
+        }
+      });
+      return () => window.cancelAnimationFrame(raf);
+    }
+
+    if (wasOpen) {
+      const prev = lastFocusedBeforeDrawerRef.current;
+      lastFocusedBeforeDrawerRef.current = null;
+      if (prev && prev.isConnected) {
+        window.requestAnimationFrame(() => prev.focus());
+      }
+    }
+  }, [isMobile, mobileDrawerOpen, auth?.authenticated]);
+
+  const startSidebarResize = useCallback(
+    (e: ReactPointerEvent<HTMLDivElement>) => {
+      if (isMobile) return;
+      e.preventDefault();
+      const startX = e.clientX;
+      const startWidth = sidebarWidth;
+      let latestWidth = startWidth;
+      setResizingSidebar(true);
+
+      const onMove = (ev: PointerEvent) => {
+        latestWidth = clampSidebarWidth(startWidth + (ev.clientX - startX));
+        setSidebarWidth(latestWidth);
+      };
+      const onUp = () => {
+        setResizingSidebar(false);
+        saveSidebarWidth(latestWidth);
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+    },
+    [isMobile, sidebarWidth],
+  );
+
+  const resetSidebarWidth = useCallback(() => {
+    setSidebarWidth(SIDEBAR_DEFAULT_WIDTH);
+    saveSidebarWidth(SIDEBAR_DEFAULT_WIDTH);
+  }, []);
+
+  const handleSidebarResizerKeyDown = useCallback(
+    (e: ReactKeyboardEvent<HTMLDivElement>) => {
+      if (isMobile) return;
+      const next = computeNextSidebarWidthForKey(sidebarWidth, e.key, e.shiftKey);
+      if (next === null) return;
+      e.preventDefault();
+      setSidebarWidth(next);
+      saveSidebarWidth(next);
+    },
+    [isMobile, sidebarWidth],
+  );
+
+  const handleShellTouchStart = useCallback(
+    (e: ReactTouchEvent<HTMLDivElement>) => {
+      if (
+        !isMobile ||
+        newThreadOpen ||
+        accountOpen ||
+        e.touches.length !== 1 ||
+        isInsideHorizontalScroller(e.target, e.currentTarget)
+      ) {
+        touchStartRef.current = null;
+        return;
+      }
+      const touch = e.touches[0]!;
+      touchStartRef.current = { x: touch.clientX, y: touch.clientY };
+    },
+    [isMobile, newThreadOpen, accountOpen],
+  );
+
+  const handleShellTouchEnd = useCallback(
+    (e: ReactTouchEvent<HTMLDivElement>) => {
+      const start = touchStartRef.current;
+      touchStartRef.current = null;
+      if (!isMobile || !start || e.changedTouches.length === 0) return;
+      const touch = e.changedTouches[0]!;
+      const action = classifyDrawerSwipe({
+        startX: start.x,
+        startY: start.y,
+        endX: touch.clientX,
+        endY: touch.clientY,
+        drawerOpen: mobileDrawerOpen,
+      });
+      if (action === 'open') {
+        setMobileDrawerOpen(true);
+      } else if (action === 'close') {
+        setMobileDrawerOpen(false);
+      }
+    },
+    [isMobile, mobileDrawerOpen],
+  );
 
   const handleFiltersChange = useCallback((next: ThreadFiltersState) => {
     setFilters(next);
@@ -1837,6 +2082,7 @@ export function App() {
             setSidebarOpen((v) => !v);
             break;
           case 'newThread':
+            if (isMobile) setMobileDrawerOpen(false);
             setNewThreadOpen((v) => !v);
             break;
           case 'searchThreads':
@@ -1845,10 +2091,18 @@ export function App() {
             }
             setSidebarOpen(true);
             setSearchOpen(true);
+            window.requestAnimationFrame(() => {
+              document
+                .querySelector<HTMLInputElement>('.nara-mobile-search-input, .nara-search-input')
+                ?.focus();
+            });
             break;
           case 'goBuddy': {
             const target = activeBuddy ?? pickDefaultBuddy(buddies, activeBuddyId);
-            if (target) selectBuddy(target);
+            if (target) {
+              selectBuddy(target);
+              if (isMobile) setMobileDrawerOpen(false);
+            }
             break;
           }
           case 'goThreads': {
@@ -1871,14 +2125,17 @@ export function App() {
           }
           case 'goStatus':
             setAccountOpen(false);
+            if (isMobile) setMobileDrawerOpen(false);
             navigate({ kind: 'status', tab: 'devices' });
             break;
           case 'openPreferences':
             setAccountOpen(false);
+            if (isMobile) setMobileDrawerOpen(false);
             navigate({ kind: 'settings', section: 'general' });
             break;
           case 'openShortcuts':
             setAccountOpen(false);
+            if (isMobile) setMobileDrawerOpen(false);
             navigate({ kind: 'settings', section: 'shortcuts' });
             break;
           case 'closeTab': {
@@ -1912,6 +2169,8 @@ export function App() {
     auth?.authenticated,
     shortcutBindings,
     isMac,
+    isMobile,
+    setSidebarOpen,
     activeBuddy,
     activeBuddyId,
     buddies,
@@ -1981,7 +2240,12 @@ export function App() {
 
   const initials = (auth.user?.displayName || auth.user?.email || 'N').slice(0, 2).toUpperCase();
   const activeSyncErrors = getActiveSyncErrorCount(syncDiag);
-  const hasConnectionAlert = controller?.status !== 'online' || activeSyncErrors > 0;
+  const connectionAlert: 'offline' | 'warn' | null =
+    controller?.status !== 'online' ? 'offline' : activeSyncErrors > 0 ? 'warn' : null;
+  const hasConnectionAlert = connectionAlert !== null;
+  const threadsNeedsYouCount = nonBuddyThreads.filter((th) => th.needsYou).length;
+  const buddiesNeedsYouCount = buddies.filter((b) => b.needsYou).length;
+  const totalNeedsYouCount = threadsNeedsYouCount + buddiesNeedsYouCount;
   const themeOptions: ReadonlyArray<{ mode: ThemeMode; label: string; icon: typeof Laptop }> = [
     { mode: 'system', label: t('account.theme.system'), icon: Laptop },
     { mode: 'light', label: t('account.theme.light'), icon: Sun },
@@ -2000,7 +2264,6 @@ export function App() {
     cycleTheme: formatShortcutForDisplay(shortcutBindings.cycleTheme, isMac),
     sendMessage: formatShortcutForDisplay(shortcutBindings.sendMessage, isMac),
   };
-  const showSidebarLabel = t('nav.showSidebar', { shortcut: displayShortcuts.toggleSidebar });
   const threadsRailTitle = t('nav.threadsWithShortcut', { shortcut: displayShortcuts.goThreads });
   const statusMenuTitle = `${t('nav.statusWithShortcut', { shortcut: displayShortcuts.goStatus })} · ${
     activeSyncErrors > 0
@@ -2017,278 +2280,451 @@ export function App() {
     !activeThread &&
     deepLinkUnavailableId !== routeTargetThreadId;
 
-  return (
-    <div className="nara-shell">
-      {/* Left Icon Rail (Amp-style: Buddies above Threads; clean single avatar at bottom) */}
-      <nav className="nara-rail" aria-label={t('nav.primary')}>
-        <div className="nara-rail-group">
-          {buddies.map((buddy, idx) => {
-            const isSelected = navSection === 'buddy' && activeBuddy?.id === buddy.id;
-            const shortcutSuffix =
-              (activeBuddy ? activeBuddy.id === buddy.id : idx === 0)
-                ? ` (${displayShortcuts.goBuddy})`
-                : '';
+  const sidebarToggleControl =
+    isMobile || !sidebarOpen ? (
+      <SidebarToggleButton
+        needsYouCount={totalNeedsYouCount}
+        shortcutLabel={displayShortcuts.toggleSidebar}
+        onClick={() => setSidebarOpen(true)}
+      />
+    ) : undefined;
+
+  const mobileChrome: MobileDrawerChromeProps = {
+    title: navSection === 'buddy' && activeBuddy ? activeBuddy.name : t('threads.title'),
+    navSection,
+    buddies,
+    activeBuddyId: activeBuddy?.id ?? null,
+    initials,
+    accountTitle: auth.user?.displayName || t('account.menu'),
+    accountOpen,
+    accountTriggerRef: mobileAccountTriggerRef,
+    connectionAlert,
+    threadsNeedsYouCount,
+    onlineRunnerCount,
+    canCreateThread: onlineRunnerCount > 0,
+    searchOpen,
+    searchQuery,
+    onSelectBuddy: (buddy) => {
+      setSearchQuery('');
+      setSearchOpen(false);
+      selectBuddy(buddy);
+      const buddyThreads = listThreadsForBuddy(threads, buddy);
+      if (buddyThreads.length <= 1) {
+        setMobileDrawerOpen(false);
+      }
+    },
+    onSelectThreads: () => {
+      const currentNonBuddyId =
+        activeThreadId && !threadById.get(activeThreadId)?.isBuddyThread
+          ? activeThreadId
+          : undefined;
+      const rememberedTabId = currentNonBuddyId
+        ? resolveActiveThreadTabId(getThreadTabsState(threadTabsRef.current, currentNonBuddyId))
+        : THREAD_CHAT_TAB_ID;
+      navigate({
+        kind: 'threads',
+        statusMode,
+        threadId: currentNonBuddyId,
+        ...(currentNonBuddyId && rememberedTabId !== THREAD_CHAT_TAB_ID
+          ? { tabId: rememberedTabId }
+          : {}),
+      });
+    },
+    onSelectStatus: () => {
+      setSearchQuery('');
+      setSearchOpen(false);
+      setAccountOpen(false);
+      setMobileDrawerOpen(false);
+      navigate({ kind: 'status', tab: statusTab });
+    },
+    onToggleAccount: () => setAccountOpen((v) => !v),
+    onCloseDrawer: () => {
+      setAccountOpen(false);
+      setMobileDrawerOpen(false);
+    },
+    onToggleSearch: () => {
+      if (navSection !== 'threads') {
+        navigate({ kind: 'threads', statusMode });
+      }
+      setSearchOpen((v) => {
+        if (v) setSearchQuery('');
+        return !v;
+      });
+    },
+    onSearchChange: setSearchQuery,
+    onCloseSearch: () => {
+      setSearchQuery('');
+      setSearchOpen(false);
+    },
+    onNewThread: () => {
+      setSearchQuery('');
+      setSearchOpen(false);
+      setMobileDrawerOpen(false);
+      setNewThreadExecutorId(null);
+      setNewThreadOpen(true);
+    },
+  };
+
+  const sidebarContent =
+    navSection === 'buddy' && activeBuddy ? (
+      <BuddySidebar
+        buddy={activeBuddy}
+        threads={activeBuddyThreads}
+        selectedThreadId={activeThreadId}
+        toggleSidebarShortcut={displayShortcuts.toggleSidebar}
+        isMobile={isMobile}
+        mobileChrome={isMobile ? mobileChrome : undefined}
+        onToggleSidebar={() => setSidebarOpen(false)}
+        onSelectThread={(thread) => {
+          void openThread(thread, 'buddy', { buddyId: activeBuddy.id });
+          if (isMobile) setMobileDrawerOpen(false);
+        }}
+      />
+    ) : (
+      <ThreadSidebar
+        threads={nonBuddyThreads}
+        selectedThreadId={navSection === 'threads' ? activeThreadId : null}
+        statusMode={statusMode}
+        filter={filter}
+        filters={filters}
+        searchOpen={searchOpen}
+        searchQuery={searchQuery}
+        initialLoading={
+          (syncDiag.lastThreadsSyncAt === null || loadingStatusSwitch) && syncDiag.inFlightThreads
+        }
+        canCreateThread={onlineRunnerCount > 0}
+        hasMoreOlder={limitPerRunner < 200 && nonBuddyThreads.length >= 20}
+        shortcuts={{
+          toggleSidebar: displayShortcuts.toggleSidebar,
+          searchThreads: displayShortcuts.searchThreads,
+          newThread: displayShortcuts.newThread,
+        }}
+        isMobile={isMobile}
+        mobileChrome={isMobile ? mobileChrome : undefined}
+        onToggleSidebar={() => setSidebarOpen(false)}
+        onToggleSearch={() =>
+          setSearchOpen((v) => {
+            if (v) setSearchQuery('');
+            return !v;
+          })
+        }
+        onCloseSearch={() => {
+          setSearchQuery('');
+          setSearchOpen(false);
+        }}
+        onSearchChange={setSearchQuery}
+        onFilterChange={setFilter}
+        onFiltersChange={handleFiltersChange}
+        onStatusModeChange={(nextMode) => {
+          setStatusMode(nextMode);
+          navigate({ kind: 'threads', statusMode: nextMode });
+        }}
+        onShowOlder={() => {
+          const nextLimit = 200;
+          setLimitPerRunner(nextLimit);
+          void runThreadsSyncNow('show-older', statusMode, nextLimit);
+        }}
+        onSelectThread={(thread) => {
+          void openThread(thread, 'threads');
+          if (isMobile) {
+            setSearchQuery('');
+            setSearchOpen(false);
+            setMobileDrawerOpen(false);
+          }
+        }}
+        onNewThread={() => {
+          if (isMobile) setMobileDrawerOpen(false);
+          setNewThreadExecutorId(null);
+          setNewThreadOpen(true);
+        }}
+      />
+    );
+
+  const accountMenuElement = accountOpen ? (
+    <div
+      ref={accountMenuRef}
+      tabIndex={-1}
+      className={`nara-account-menu ${isMobile ? 'is-mobile' : ''}`}
+      role="dialog"
+      aria-label={t('account.menu')}
+    >
+      <div className="nara-account-head">
+        <div className="nara-account-name">{auth.user?.displayName || 'User'}</div>
+        <div className="nara-account-sub">
+          {auth.user?.orgName || auth.user?.email || auth.region.toUpperCase()}
+        </div>
+        <div className="nara-account-e2ee">
+          <ShieldCheck
+            size={12}
+            style={{
+              color:
+                controller?.status === 'online' && controller?.primaryEncrypted
+                  ? 'var(--nara-green)'
+                  : 'var(--nara-fg-muted)',
+            }}
+          />
+          <span>
+            {controller?.status === 'online'
+              ? controller.primaryEncrypted
+                ? t('account.e2eeLabel')
+                : t('account.relayLabel')
+              : t('account.connecting')}
+          </span>
+        </div>
+      </div>
+
+      <div className="nara-account-divider" />
+
+      {/* Appearance: icon-only 3-mode selector (no outer border; extensible for future color palettes) */}
+      <div className="nara-account-section">
+        <div
+          className="nara-account-section-label"
+          title={t('account.appearanceWithShortcut', { shortcut: displayShortcuts.cycleTheme })}
+        >
+          {t('account.appearance')}
+        </div>
+        <div className="nara-theme-segment" role="radiogroup" aria-label={t('account.appearance')}>
+          {themeOptions.map(({ mode, label, icon: Icon }) => {
+            const selected = theme === mode;
             return (
               <button
-                key={buddy.id}
+                key={mode}
                 type="button"
-                className={`nara-rail-buddy-btn ${isSelected ? 'active' : ''}`}
-                onClick={() => selectBuddy(buddy)}
-                title={`${buddy.name}${buddy.executorOnline ? '' : t('buddy.offlineSuffix')}${shortcutSuffix}`}
-                aria-label={t('buddy.ariaLabel', { name: buddy.name })}
+                role="radio"
+                aria-checked={selected}
+                aria-label={label}
+                className={`nara-theme-option ${selected ? 'active' : ''}`}
+                onClick={() => setTheme(mode)}
+                title={`${label} (${displayShortcuts.cycleTheme})`}
               >
-                <BuddyAvatar buddy={buddy} size={32} />
-                {buddy.needsYou ? (
-                  <span className="nara-rail-buddy-dot needs" />
-                ) : buddy.running ? (
-                  <span className="nara-rail-buddy-dot running" />
-                ) : null}
+                <Icon size={15} />
               </button>
             );
           })}
-
-          {buddies.length > 0 && <div className="nara-rail-divider" aria-hidden="true" />}
-
-          <button
-            type="button"
-            className={`nara-rail-btn ${navSection === 'threads' ? 'active' : ''}`}
-            onClick={() => {
-              const currentNonBuddyId =
-                activeThreadId && !threadById.get(activeThreadId)?.isBuddyThread
-                  ? activeThreadId
-                  : undefined;
-              const rememberedTabId = currentNonBuddyId
-                ? resolveActiveThreadTabId(getThreadTabsState(threadTabsRef.current, currentNonBuddyId))
-                : THREAD_CHAT_TAB_ID;
-              navigate({
-                kind: 'threads',
-                statusMode,
-                threadId: currentNonBuddyId,
-                ...(currentNonBuddyId && rememberedTabId !== THREAD_CHAT_TAB_ID
-                  ? { tabId: rememberedTabId }
-                  : {}),
-              });
-            }}
-            title={threadsRailTitle}
-            aria-label={threadsRailTitle}
-          >
-            <MessageSquare size={18} />
-          </button>
-
-          <button
-            type="button"
-            className="nara-rail-btn"
-            disabled={onlineRunnerCount === 0}
-            onClick={() => {
-              setNewThreadExecutorId(null);
-              setNewThreadOpen(true);
-            }}
-            title={
-              onlineRunnerCount === 0
-                ? t('threads.noOnlineDevices')
-                : t('threads.newThread', { shortcut: displayShortcuts.newThread })
-            }
-            aria-label={t('newThread.title')}
-          >
-            <SquarePen size={17} />
-          </button>
         </div>
+      </div>
 
-        <div className="nara-rail-group">
-          <button
-            ref={accountTriggerRef}
-            type="button"
-            className={`nara-avatar-btn ${accountOpen ? 'active' : ''}`}
-            onClick={() => setAccountOpen((v) => !v)}
-            title={auth.user?.displayName || t('account.menu')}
-            aria-label={t('account.menu')}
-            aria-expanded={accountOpen}
-          >
-            <span>{initials}</span>
-            {hasConnectionAlert && (
-              <span
-                className={`nara-avatar-alert-dot ${
-                  controller?.status !== 'online' ? 'offline' : 'warn'
-                }`}
-              />
-            )}
-          </button>
-        </div>
-      </nav>
+      <div className="nara-account-divider" />
 
-      {/* Amp-style Account, Appearance & System Popover */}
-      {accountOpen && (
-        <div ref={accountMenuRef} className="nara-account-menu" role="dialog" aria-label={t('account.menu')}>
-          <div className="nara-account-head">
-            <div className="nara-account-name">{auth.user?.displayName || 'User'}</div>
-            <div className="nara-account-sub">
-              {auth.user?.orgName || auth.user?.email || auth.region.toUpperCase()}
-            </div>
-            <div className="nara-account-e2ee">
-              <ShieldCheck
-                size={12}
-                style={{
-                  color:
-                    controller?.status === 'online' && controller?.primaryEncrypted
-                      ? 'var(--nara-green)'
-                      : 'var(--nara-fg-muted)',
-                }}
-              />
-              <span>
-                {controller?.status === 'online'
-                  ? controller.primaryEncrypted
-                    ? t('account.e2eeLabel')
-                    : t('account.relayLabel')
-                  : t('account.connecting')}
-              </span>
-            </div>
-          </div>
+      {/* Unified Status + Preferences Entries */}
+      <div className="nara-account-list">
+        <button
+          type="button"
+          className={`nara-account-item ${navSection === 'status' ? 'active' : ''}`}
+          title={statusMenuTitle}
+          onClick={() => {
+            setAccountOpen(false);
+            if (isMobile) setMobileDrawerOpen(false);
+            navigate({ kind: 'status', tab: statusTab });
+          }}
+        >
+          <Activity size={14} />
+          <span className="nara-account-item-label">{t('nav.status')}</span>
+          {activeSyncErrors > 0 ? (
+            <span className="nara-account-item-badge err">{activeSyncErrors}</span>
+          ) : (
+            <span className={`nara-account-item-badge ${onlineRunnerCount > 0 ? 'ok' : ''}`}>
+              {onlineRunnerCount}
+            </span>
+          )}
+        </button>
 
-          <div className="nara-account-divider" />
+        <button
+          type="button"
+          className={`nara-account-item ${navSection === 'settings' ? 'active' : ''}`}
+          title={preferencesMenuTitle}
+          onClick={() => {
+            setAccountOpen(false);
+            if (isMobile) setMobileDrawerOpen(false);
+            navigate({ kind: 'settings', section: 'general' });
+          }}
+        >
+          <Sliders size={14} />
+          <span className="nara-account-item-label">{t('account.preferences')}</span>
+        </button>
+      </div>
 
-          {/* Appearance: icon-only 3-mode selector (no outer border; extensible for future color palettes) */}
-          <div className="nara-account-section">
-            <div
-              className="nara-account-section-label"
-              title={t('account.appearanceWithShortcut', { shortcut: displayShortcuts.cycleTheme })}
-            >
-              {t('account.appearance')}
-            </div>
-            <div className="nara-theme-segment" role="radiogroup" aria-label={t('account.appearance')}>
-              {themeOptions.map(({ mode, label, icon: Icon }) => {
-                const selected = theme === mode;
-                return (
-                  <button
-                    key={mode}
-                    type="button"
-                    role="radio"
-                    aria-checked={selected}
-                    aria-label={label}
-                    className={`nara-theme-option ${selected ? 'active' : ''}`}
-                    onClick={() => setTheme(mode)}
-                    title={`${label} (${displayShortcuts.cycleTheme})`}
-                  >
-                    <Icon size={15} />
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+      <div className="nara-account-divider" />
 
-          <div className="nara-account-divider" />
+      <div className="nara-account-list">
+        <button
+          type="button"
+          className="nara-account-item danger"
+          onClick={async () => {
+            setAccountOpen(false);
+            if (isMobile) setMobileDrawerOpen(false);
+            liveSyncedStatusesRef.current.clear();
+            subscribedThreadIdRef.current = null;
+            pendingSubscribeThreadIdRef.current = null;
+            await api.logout();
+            await bootstrap();
+          }}
+        >
+          <LogOut size={14} />
+          <span className="nara-account-item-label">{t('account.signOut')}</span>
+        </button>
+      </div>
+    </div>
+  ) : null;
 
-          {/* Unified Status + Preferences Entries */}
-          <div className="nara-account-list">
+  const shellStyle = !isMobile
+    ? ({ '--sidebar-width': `${sidebarWidth}px` } as CSSProperties)
+    : undefined;
+
+  return (
+    <div
+      className={`nara-shell ${isMobile ? 'is-mobile' : 'is-desktop'} ${resizingSidebar ? 'is-resizing' : ''}`}
+      style={shellStyle}
+      onTouchStart={handleShellTouchStart}
+      onTouchEnd={handleShellTouchEnd}
+    >
+      {/* Left Icon Rail (Desktop >= 768px only; hidden on mobile in favor of floating drawer chrome) */}
+      {!isMobile && (
+        <nav className="nara-rail" aria-label={t('nav.primary')}>
+          <div className="nara-rail-group">
+            {buddies.map((buddy, idx) => {
+              const isSelected = navSection === 'buddy' && activeBuddy?.id === buddy.id;
+              const shortcutSuffix =
+                (activeBuddy ? activeBuddy.id === buddy.id : idx === 0)
+                  ? ` (${displayShortcuts.goBuddy})`
+                  : '';
+              return (
+                <button
+                  key={buddy.id}
+                  type="button"
+                  className={`nara-rail-buddy-btn ${isSelected ? 'active' : ''}`}
+                  onClick={() => selectBuddy(buddy)}
+                  title={`${buddy.name}${buddy.executorOnline ? '' : t('buddy.offlineSuffix')}${shortcutSuffix}`}
+                  aria-label={t('buddy.ariaLabel', { name: buddy.name })}
+                >
+                  <BuddyAvatar buddy={buddy} size={32} />
+                  {buddy.needsYou ? (
+                    <span className="nara-rail-buddy-dot needs" />
+                  ) : buddy.running ? (
+                    <span className="nara-rail-buddy-dot running" />
+                  ) : null}
+                </button>
+              );
+            })}
+
+            {buddies.length > 0 && <div className="nara-rail-divider" aria-hidden="true" />}
+
             <button
               type="button"
-              className={`nara-account-item ${navSection === 'status' ? 'active' : ''}`}
-              title={statusMenuTitle}
+              className={`nara-rail-btn ${navSection === 'threads' ? 'active' : ''}`}
               onClick={() => {
-                setAccountOpen(false);
-                navigate({ kind: 'status', tab: statusTab });
+                const currentNonBuddyId =
+                  activeThreadId && !threadById.get(activeThreadId)?.isBuddyThread
+                    ? activeThreadId
+                    : undefined;
+                const rememberedTabId = currentNonBuddyId
+                  ? resolveActiveThreadTabId(getThreadTabsState(threadTabsRef.current, currentNonBuddyId))
+                  : THREAD_CHAT_TAB_ID;
+                navigate({
+                  kind: 'threads',
+                  statusMode,
+                  threadId: currentNonBuddyId,
+                  ...(currentNonBuddyId && rememberedTabId !== THREAD_CHAT_TAB_ID
+                    ? { tabId: rememberedTabId }
+                    : {}),
+                });
               }}
+              title={threadsRailTitle}
+              aria-label={threadsRailTitle}
             >
-              <Activity size={14} />
-              <span className="nara-account-item-label">{t('nav.status')}</span>
-              {activeSyncErrors > 0 ? (
-                <span className="nara-account-item-badge err">{activeSyncErrors}</span>
-              ) : (
-                <span className={`nara-account-item-badge ${onlineRunnerCount > 0 ? 'ok' : ''}`}>
-                  {onlineRunnerCount}
-                </span>
+              <MessageSquare size={18} />
+            </button>
+
+            <button
+              type="button"
+              className="nara-rail-btn"
+              disabled={onlineRunnerCount === 0}
+              onClick={() => {
+                setNewThreadExecutorId(null);
+                setNewThreadOpen(true);
+              }}
+              title={
+                onlineRunnerCount === 0
+                  ? t('threads.noOnlineDevices')
+                  : t('threads.newThread', { shortcut: displayShortcuts.newThread })
+              }
+              aria-label={t('newThread.title')}
+            >
+              <SquarePen size={17} />
+            </button>
+          </div>
+
+          <div className="nara-rail-group">
+            <button
+              ref={accountTriggerRef}
+              type="button"
+              className={`nara-avatar-btn ${accountOpen ? 'active' : ''}`}
+              onClick={() => setAccountOpen((v) => !v)}
+              title={auth.user?.displayName || t('account.menu')}
+              aria-label={t('account.menu')}
+              aria-expanded={accountOpen}
+            >
+              <span>{initials}</span>
+              {hasConnectionAlert && (
+                <span className={`nara-avatar-alert-dot ${connectionAlert}`} />
               )}
             </button>
-
-            <button
-              type="button"
-              className={`nara-account-item ${navSection === 'settings' ? 'active' : ''}`}
-              title={preferencesMenuTitle}
-              onClick={() => {
-                setAccountOpen(false);
-                navigate({ kind: 'settings', section: 'general' });
-              }}
-            >
-              <Sliders size={14} />
-              <span className="nara-account-item-label">{t('account.preferences')}</span>
-            </button>
           </div>
-
-          <div className="nara-account-divider" />
-
-          <div className="nara-account-list">
-            <button
-              type="button"
-              className="nara-account-item danger"
-              onClick={async () => {
-                setAccountOpen(false);
-                liveSyncedStatusesRef.current.clear();
-                subscribedThreadIdRef.current = null;
-                pendingSubscribeThreadIdRef.current = null;
-                await api.logout();
-                await bootstrap();
-              }}
-            >
-              <LogOut size={14} />
-              <span className="nara-account-item-label">{t('account.signOut')}</span>
-            </button>
-          </div>
-        </div>
+        </nav>
       )}
 
-      {/* Left Sidebar: Buddy Conversations when in Buddy view, otherwise Amp-style Project Threads */}
-      {sidebarOpen &&
-        (navSection === 'buddy' && activeBuddy ? (
-          <BuddySidebar
-            buddy={activeBuddy}
-            threads={activeBuddyThreads}
-            selectedThreadId={activeThreadId}
-            toggleSidebarShortcut={displayShortcuts.toggleSidebar}
-            onToggleSidebar={() => setSidebarOpen(false)}
-            onSelectThread={(thread) => void openThread(thread, 'buddy', { buddyId: activeBuddy.id })}
-          />
-        ) : (
-          <ThreadSidebar
-            threads={nonBuddyThreads}
-            selectedThreadId={navSection === 'threads' ? activeThreadId : null}
-            statusMode={statusMode}
-            filter={filter}
-            filters={filters}
-            searchOpen={searchOpen}
-            searchQuery={searchQuery}
-            initialLoading={
-              (syncDiag.lastThreadsSyncAt === null || loadingStatusSwitch) && syncDiag.inFlightThreads
-            }
-            canCreateThread={onlineRunnerCount > 0}
-            hasMoreOlder={limitPerRunner < 200 && nonBuddyThreads.length >= 20}
-            shortcuts={{
-              toggleSidebar: displayShortcuts.toggleSidebar,
-              searchThreads: displayShortcuts.searchThreads,
-              newThread: displayShortcuts.newThread,
-            }}
-            onToggleSidebar={() => setSidebarOpen(false)}
-            onToggleSearch={() => setSearchOpen((v) => !v)}
-            onSearchChange={setSearchQuery}
-            onFilterChange={setFilter}
-            onFiltersChange={handleFiltersChange}
-            onStatusModeChange={(nextMode) => {
-              setStatusMode(nextMode);
-              navigate({ kind: 'threads', statusMode: nextMode });
-            }}
-            onShowOlder={() => {
-              const nextLimit = 200;
-              setLimitPerRunner(nextLimit);
-              void runThreadsSyncNow('show-older', statusMode, nextLimit);
-            }}
-            onSelectThread={(thread) => void openThread(thread, 'threads')}
-            onNewThread={() => {
-              setNewThreadExecutorId(null);
-              setNewThreadOpen(true);
-            }}
-          />
-        ))}
+      {/* Amp-style Account, Appearance & System Popover (Desktop; mobile version renders inside drawer dialog) */}
+      {!isMobile && accountMenuElement}
 
-      {/* Main Inset Surface */}
-      <div className="nara-main-wrap">
+      {/* Left Sidebar: Desktop resizable column OR Mobile Amp-style floating slide-over drawer */}
+      {isMobile ? (
+        <>
+          <div
+            className={`nara-mobile-scrim ${mobileDrawerOpen ? 'is-open' : ''}`}
+            aria-hidden="true"
+            onClick={() => {
+              setAccountOpen(false);
+              setMobileDrawerOpen(false);
+            }}
+          />
+          <div
+            ref={mobileDrawerRef}
+            tabIndex={-1}
+            className={`nara-mobile-drawer ${mobileDrawerOpen ? 'is-open' : ''}`}
+            role="dialog"
+            aria-modal={mobileDrawerOpen}
+            aria-hidden={!mobileDrawerOpen}
+            aria-label={t('nav.primary')}
+            inert={!mobileDrawerOpen}
+          >
+            {sidebarContent}
+            {accountMenuElement}
+          </div>
+        </>
+      ) : (
+        desktopSidebarOpen && (
+          <div className="nara-desktop-sidebar-shell">
+            {sidebarContent}
+            <div
+              className={`nara-sidebar-resizer ${resizingSidebar ? 'is-active' : ''}`}
+              role="separator"
+              tabIndex={0}
+              aria-orientation="vertical"
+              aria-valuenow={sidebarWidth}
+              aria-valuemin={SIDEBAR_MIN_WIDTH}
+              aria-valuemax={SIDEBAR_MAX_WIDTH}
+              aria-label={t('sidebar.resize')}
+              title={t('sidebar.resize')}
+              onPointerDown={startSidebarResize}
+              onDoubleClick={resetSidebarWidth}
+              onKeyDown={handleSidebarResizerKeyDown}
+            />
+          </div>
+        )
+      )}
+
+      {/* Main Inset Surface (Desktop: rounded card; Mobile: full-bleed) */}
+      <div className="nara-main-wrap" inert={isMobile && mobileDrawerOpen}>
         <main className="nara-main-surface">
           {tabLeadership === 'standby' && (
             <div className="nara-standby-bar" role="status">
@@ -2304,22 +2740,11 @@ export function App() {
               </button>
             </div>
           )}
-          {!sidebarOpen && (
-            <button
-              type="button"
-              className="nara-icon-btn"
-              style={{ position: 'absolute', top: 6, left: 8, zIndex: 10 }}
-              onClick={() => setSidebarOpen(true)}
-              title={showSidebarLabel}
-              aria-label={showSidebarLabel}
-            >
-              <PanelLeftOpen size={16} />
-            </button>
-          )}
 
           {navSection === 'status' ? (
             <StatusView
               tab={statusTab}
+              leadingControl={sidebarToggleControl}
               onTabChange={(nextTab) => navigate({ kind: 'status', tab: nextTab })}
               runners={runners}
               controller={controller}
@@ -2376,6 +2801,7 @@ export function App() {
               section={settingsSection}
               bindings={shortcutBindings}
               overrides={shortcutOverrides}
+              leadingControl={sidebarToggleControl}
               onSectionChange={(nextSection) => navigate({ kind: 'settings', section: nextSection })}
               onUpdateShortcut={handleUpdateShortcut}
               onResetShortcut={handleResetShortcut}
@@ -2383,26 +2809,32 @@ export function App() {
               onRecordingChange={handleRecordingChange}
             />
           ) : isResolvingDeepLink ? (
-            <div className="nara-home">
-              <div className="nara-empty-muted">{t('route.loadingTarget')}</div>
+            <div className="nara-home-shell">
+              {sidebarToggleControl && <div className="nara-home-topbar">{sidebarToggleControl}</div>}
+              <div className="nara-home">
+                <div className="nara-empty-muted">{t('route.loadingTarget')}</div>
+              </div>
             </div>
           ) : deepLinkUnavailableId && deepLinkUnavailableId === routeTargetThreadId && !activeThread ? (
-            <div className="nara-home">
-              <div className="nara-route-fallback">
-                <AlertCircle size={18} style={{ color: 'var(--nara-amber)' }} />
-                <div className="nara-route-fallback-title">{t('route.threadUnavailableTitle')}</div>
-                <div className="nara-route-fallback-desc">{t('route.threadUnavailableDesc')}</div>
-                <button
-                  type="button"
-                  className="nara-btn-secondary"
-                  style={{ height: 32, padding: '0 12px', fontSize: 12.5, marginTop: 4 }}
-                  onClick={() => {
-                    setDeepLinkUnavailableId(null);
-                    navigate({ kind: 'threads', statusMode: 'active' });
-                  }}
-                >
-                  {t('route.backToThreads')}
-                </button>
+            <div className="nara-home-shell">
+              {sidebarToggleControl && <div className="nara-home-topbar">{sidebarToggleControl}</div>}
+              <div className="nara-home">
+                <div className="nara-route-fallback">
+                  <AlertCircle size={18} style={{ color: 'var(--nara-amber)' }} />
+                  <div className="nara-route-fallback-title">{t('route.threadUnavailableTitle')}</div>
+                  <div className="nara-route-fallback-desc">{t('route.threadUnavailableDesc')}</div>
+                  <button
+                    type="button"
+                    className="nara-btn-secondary"
+                    style={{ height: 32, padding: '0 12px', fontSize: 12.5, marginTop: 4 }}
+                    onClick={() => {
+                      setDeepLinkUnavailableId(null);
+                      navigate({ kind: 'threads', statusMode: 'active' });
+                    }}
+                  >
+                    {t('route.backToThreads')}
+                  </button>
+                </div>
               </div>
             </div>
           ) : activeThread ? (
@@ -2415,12 +2847,23 @@ export function App() {
               pendingInteractions={pendingInteractions}
               inTurn={inTurn}
               loadingMessages={loadingMessages}
+              isMobile={isMobile}
+              leadingControl={sidebarToggleControl}
               shortcuts={{
+                newThread: displayShortcuts.newThread,
                 sendMessage: displayShortcuts.sendMessage,
                 closeTab: displayShortcuts.closeTab,
               }}
               onSelectTab={handleSelectThreadTab}
               onCloseTab={handleCloseFeatureTab}
+              onNewThread={
+                onlineRunnerCount > 0
+                  ? () => {
+                      setNewThreadExecutorId(null);
+                      setNewThreadOpen(true);
+                    }
+                  : undefined
+              }
               onSend={async (text, mode) => {
                 await api.sendMessage(activeThread.id, text, mode);
                 liveStreamRevisionRef.current += 1;
@@ -2484,6 +2927,7 @@ export function App() {
             <HomeView
               onlineRunnerCount={onlineRunnerCount}
               newThreadShortcut={displayShortcuts.newThread}
+              leadingControl={sidebarToggleControl}
               onNewThread={() => {
                 setNewThreadExecutorId(null);
                 setNewThreadOpen(true);
