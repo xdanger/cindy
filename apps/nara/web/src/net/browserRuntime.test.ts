@@ -1952,10 +1952,13 @@ describe('BrowserNaraRuntime & review regressions', () => {
       ).rejects.toMatchObject({ code: 'TIMEOUT' });
 
       // Retrying with the same clientId while Desktop still holds it in-flight must NOT trust
-      // the duplicate `true` return and must keep rejecting so the draft stays intact.
+      // a duplicate return — even if the user switches mode from steer to enqueue.
       steerRetryPhase = 'in-flight-dup';
       await expect(
         rt.sendMessage('dev-1::s-acp', '未确认插话', 'steer', [], { clientId: 'cid-steer-timeout' }),
+      ).rejects.toMatchObject({ code: 'TIMEOUT' });
+      await expect(
+        rt.sendMessage('dev-1::s-acp', '未确认插话', 'enqueue', [], { clientId: 'cid-steer-timeout' }),
       ).rejects.toMatchObject({ code: 'TIMEOUT' });
       expect(fallbackEnqueued).toBe(false);
 
@@ -1966,9 +1969,9 @@ describe('BrowserNaraRuntime & review regressions', () => {
       ).rejects.toMatchObject({ code: 'TIMEOUT' });
       expect(fallbackEnqueued).toBe(false);
 
-      // Once the original steer settled to false (no longer in-flight & not persisted), retry falls back to enqueue.
+      // Once the original steer settled to false (no longer in-flight & not persisted), retry in enqueue mode succeeds.
       steerRetryPhase = 'settled-false';
-      await rt.sendMessage('dev-1::s-acp', '未确认插话', 'steer', [], {
+      await rt.sendMessage('dev-1::s-acp', '未确认插话', 'enqueue', [], {
         clientId: 'cid-steer-timeout',
       });
       expect(fallbackEnqueued).toBe(true);

@@ -1646,8 +1646,31 @@ export class BrowserNaraRuntime {
 
     const steerKey = `${threadId}::${queued.clientId}`;
 
+    if (this.pendingTimedOutSteers.has(steerKey)) {
+      // Before dispatching any retry (whether staying in steer mode or switching to queue/send),
+      // verify whether the timed-out steer settled. Otherwise Desktop's duplicate check on
+      // `steeringQueueClientIds` would return `true` or an unchanged projection without persisting
+      // or enqueueing, causing the UI to clear the draft if the original steer later settles false.
+      const state = await this.inspectSteerDelivery(
+        parsed.executorId,
+        parsed.sessionId,
+        queued.clientId,
+      );
+      if (state === 'accepted') {
+        this.pendingTimedOutSteers.delete(steerKey);
+        return null;
+      }
+      if (state !== 'not-accepted') {
+        throw Object.assign(
+          new Error('Previous steer delivery status is still uncertain; please wait and retry'),
+          { code: 'TIMEOUT' },
+        );
+      }
+      assertNotStopped();
+      this.pendingTimedOutSteers.delete(steerKey);
+    }
+
     if (mode === 'steer') {
-      const retryingUncertainSteer = this.pendingTimedOutSteers.has(steerKey);
       try {
         const steered = await this.controller.invoke<boolean | undefined>(
           parsed.executorId,
@@ -1663,39 +1686,8 @@ export class BrowserNaraRuntime {
             [parsed.sessionId, queued, { sendAtMs: Date.now() }],
             invokeOpts,
           );
-          this.pendingTimedOutSteers.delete(steerKey);
           return normalizeInputProjection(fallbackProj);
         }
-        if (retryingUncertainSteer) {
-          // Desktop returns `true` for duplicate in-flight steers without confirming delivery.
-          // Verify settled delivery before clearing the draft; if the original steer already
-          // settled to false (no longer in-flight and not accepted), fall back to enqueue.
-          const state = await this.inspectSteerDelivery(
-            parsed.executorId,
-            parsed.sessionId,
-            queued.clientId,
-          );
-          if (state === 'accepted') {
-            this.pendingTimedOutSteers.delete(steerKey);
-            return null;
-          }
-          if (state !== 'not-accepted') {
-            throw Object.assign(
-              new Error('Previous steer delivery status is still uncertain; please wait and retry'),
-              { code: 'TIMEOUT' },
-            );
-          }
-          assertNotStopped();
-          const fallbackProj = await this.controller.invoke<unknown>(
-            parsed.executorId,
-            'maker:input:enqueue',
-            [parsed.sessionId, queued, { sendAtMs: Date.now() }],
-            invokeOpts,
-          );
-          this.pendingTimedOutSteers.delete(steerKey);
-          return normalizeInputProjection(fallbackProj);
-        }
-        this.pendingTimedOutSteers.delete(steerKey);
         return null;
       } catch (err) {
         if (isTimeoutInvokeError(err)) {
@@ -1705,7 +1697,6 @@ export class BrowserNaraRuntime {
             queued.clientId,
           );
           if (state === 'accepted') {
-            this.pendingTimedOutSteers.delete(steerKey);
             return null;
           }
           this.pendingTimedOutSteers.add(steerKey);
@@ -1721,14 +1712,12 @@ export class BrowserNaraRuntime {
         [parsed.sessionId, queued, { sendAtMs: Date.now() }],
         invokeOpts,
       );
-      this.pendingTimedOutSteers.delete(steerKey);
       return normalizeInputProjection(projection);
     } catch (err) {
       if (
         isTimeoutInvokeError(err) &&
         (await this.wasMessageAccepted(parsed.executorId, parsed.sessionId, queued.clientId))
       ) {
-        this.pendingTimedOutSteers.delete(steerKey);
         return null;
       }
       throw err;
