@@ -18,3 +18,11 @@
 - **全站 URL 路由**：每个页面、Buddy、会话、Status Tab 与设置分区都必须对应独立可分享的 URL（[router.ts](web/src/router.ts)），刷新保持原位。
 - **多语言与术语一致**：所有 UI 文案通过 [i18n](web/src/i18n/index.tsx) 落地，默认匹配浏览器语言，未匹配回退英文（`en`），禁止中英混杂。
 - **可扩展快捷键**：所有全局快捷键统一在 [shortcuts.ts](web/src/shortcuts.ts) 声明并暴露到 `/settings/shortcuts`。
+
+## Branch and Merge Workflow
+
+- Keep `main` and `origin/main` as `--ff-only` mirrors of `upstream/main`; never commit directly.
+- Use `nara` / `origin/nara` (`.worktrees/nara`) as the long-lived dev trunk. Sync upstream via `git merge --signoff upstream/main` (prefer a sync PR into `origin/nara` with a merge commit so `nara-ci` runs before `nara-deploy` deploys production); never rebase or force-push `nara`.
+- Branch short-lived work off `origin/nara` in dedicated `.worktrees/<name>` worktrees and merge via PR into `origin/nara`.
+- Upstream shared changes (`apps/desktop`, `packages/*`) early from `upstream/main`; once confirmed landed and superseded upstream, take `--theirs` on those files during `nara` merges, otherwise reconcile both sides.
+- For graduation, run a final merge sync with `upstream/main`, then open an upstream PR either directly from `nara` (squash) or from a clean topic branch branched off `upstream/main`.
