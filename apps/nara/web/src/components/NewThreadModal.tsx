@@ -732,6 +732,19 @@ export function NewThreadModal({
             onPreviewImage={setLightboxImage}
           />
 
+          <div className="nara-command-body-tools">
+            <button
+              type="button"
+              className="nara-attach-btn nara-command-attach-btn"
+              disabled={!executorId || submitting}
+              onClick={() => fileInputRef.current?.click()}
+              title={t('composer.attach')}
+              aria-label={t('composer.attach')}
+            >
+              <Paperclip size={16} />
+            </button>
+          </div>
+
           {rosterLoadError && (
             <div
               className="nara-msg-error"
@@ -798,16 +811,6 @@ export function NewThreadModal({
           </div>
 
           <div className="nara-command-footer-actions">
-            <button
-              type="button"
-              className="nara-attach-btn"
-              disabled={!executorId || submitting}
-              onClick={() => fileInputRef.current?.click()}
-              title={t('composer.attach')}
-              aria-label={t('composer.attach')}
-            >
-              <Paperclip size={15} />
-            </button>
             <button
               type="button"
               className="nara-send-circle"

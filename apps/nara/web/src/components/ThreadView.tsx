@@ -8,7 +8,7 @@ import {
   ChevronRight,
   ChevronDown,
   Diamond,
-  Folder,
+  FolderClosed,
   FolderOpen,
   Globe,
   Layers,
@@ -790,7 +790,7 @@ export function ThreadView({
                 className="nara-meta-chip nara-meta-project"
                 title={activeThread.workingDir ?? activeThread.projectDir ?? undefined}
               >
-                <Folder size={12} style={{ flexShrink: 0 }} />
+                <FolderClosed size={12} style={{ flexShrink: 0 }} />
                 <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {projectBadgeLabel}
                 </span>
