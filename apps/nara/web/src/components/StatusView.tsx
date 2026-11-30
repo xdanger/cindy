@@ -1,12 +1,15 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Check,
+  Loader2,
+  Pencil,
   Play,
   ShieldCheck,
-  SquarePen,
   Trash2,
   Wifi,
   WifiOff,
+  X,
 } from 'lucide-react';
 import { useI18n } from '../i18n';
 import type { StatusTab } from '../router';
@@ -49,6 +52,23 @@ function LatencyBars({ rttMs, online }: { rttMs: number | null; online: boolean 
   );
 }
 
+function mapRenameErrorKey(error: unknown): string {
+  if (error && typeof error === 'object') {
+    const err = error as { code?: unknown; status?: unknown };
+    if (err.code === 'DEVICE_NAME_TOO_LONG') return 'status.devices.renameErrTooLong';
+    if (err.code === 'DEVICE_NAME_INVALID') return 'status.devices.renameErrInvalid';
+    if (err.code === 'STANDBY_TAB') return 'status.devices.renameErrStandby';
+    if (err.code === 'SESSION_CHANGED') return 'status.devices.renameErrSessionChanged';
+    if (err.code === 'RENAME_PARTIAL') return 'status.devices.renameErrPartial';
+    if (err.code === 'RENAME_UNCERTAIN') return 'status.devices.renameErrUncertain';
+    if (err.code === 'RENAME_IN_PROGRESS') return 'status.devices.renameErrInProgress';
+    if (err.code === 'AGENT_NET_UNAVAILABLE') return 'status.devices.renameErrAgentNetUnavailable';
+    if (err.code === 'NOT_FOUND' || err.status === 404) return 'status.devices.renameErrNotFound';
+    if (err.code === 'UNAUTHORIZED' || err.status === 401) return 'status.devices.renameErrUnauthorized';
+  }
+  return 'status.devices.renameFailed';
+}
+
 export function StatusView({
   tab,
   onTabChange,
@@ -57,7 +77,8 @@ export function StatusView({
   credentialStorageMode,
   logs,
   diag,
-  onNewThreadOnRunner,
+  canRename = true,
+  onRenameRunner,
   onForceSync,
   onClearSyncDiag,
 }: {
@@ -68,13 +89,76 @@ export function StatusView({
   credentialStorageMode: string;
   logs: LogEntry[];
   diag: SyncDiagnosticsState;
-  onNewThreadOnRunner: (deviceId: string) => void;
+  canRename?: boolean;
+  onRenameRunner: (deviceId: string, name: string) => Promise<void>;
   onForceSync: () => void;
   onClearSyncDiag: () => void;
 }) {
   const { t } = useI18n();
   const [logLevel, setLogLevel] = useState<LogLevelFilter>('all');
   const [pushFilter, setPushFilter] = useState('');
+  const [editingDeviceId, setEditingDeviceId] = useState<string | null>(null);
+  const [editingName, setEditingName] = useState('');
+  const [renaming, setRenaming] = useState(false);
+  const [renameError, setRenameError] = useState<string | null>(null);
+  const imeComposingRef = useRef(false);
+  const renameButtonRefs = useRef(new Map<string, HTMLButtonElement>());
+  const pendingFocusDeviceIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!canRename && !renaming && editingDeviceId && !renameError) {
+      setEditingDeviceId(null);
+      setEditingName('');
+      imeComposingRef.current = false;
+    }
+  }, [canRename, renaming, editingDeviceId, renameError]);
+
+  useEffect(() => {
+    if (editingDeviceId !== null) return;
+    const focusId = pendingFocusDeviceIdRef.current;
+    if (!focusId) return;
+    pendingFocusDeviceIdRef.current = null;
+    renameButtonRefs.current.get(focusId)?.focus();
+  }, [editingDeviceId]);
+
+  const startRename = (runner: RunnerDevice) => {
+    if (renaming || !canRename) return;
+    imeComposingRef.current = false;
+    pendingFocusDeviceIdRef.current = null;
+    setEditingDeviceId(runner.deviceId);
+    setEditingName(runner.name);
+    setRenameError(null);
+  };
+
+  const cancelRename = (restoreFocusForDeviceId?: string) => {
+    if (renaming) return;
+    imeComposingRef.current = false;
+    if (restoreFocusForDeviceId) {
+      pendingFocusDeviceIdRef.current = restoreFocusForDeviceId;
+    }
+    setEditingDeviceId(null);
+    setEditingName('');
+    setRenameError(null);
+  };
+
+  const commitRename = async (runner: RunnerDevice) => {
+    if (renaming || !canRename) return;
+    const trimmed = editingName.trim();
+    if (!trimmed) return;
+    setRenaming(true);
+    setRenameError(null);
+    try {
+      await onRenameRunner(runner.deviceId, trimmed);
+      imeComposingRef.current = false;
+      pendingFocusDeviceIdRef.current = runner.deviceId;
+      setEditingDeviceId(null);
+      setEditingName('');
+    } catch (error) {
+      setRenameError(t(mapRenameErrorKey(error) as Parameters<typeof t>[0]));
+    } finally {
+      setRenaming(false);
+    }
+  };
 
   const onlineRunnerCount = useMemo(
     () => runners.filter((r) => r.online && r.remoteControlEnabled).length,
@@ -207,7 +291,7 @@ export function StatusView({
               <div className="nara-empty-muted">{t('status.devices.empty')}</div>
             ) : (
               runners.map((r) => {
-                const canConnect = r.online && r.remoteControlEnabled;
+                const isEditing = editingDeviceId === r.deviceId;
                 const routeTag =
                   r.transport === 'agent-net'
                     ? `E2EE${r.path ? ` · ${r.path}` : ''}`
@@ -220,12 +304,55 @@ export function StatusView({
                   .filter(Boolean)
                   .join(' · ');
                 return (
-                  <div key={r.deviceId} className="nara-runner-row">
-                    <div style={{ minWidth: 0 }} title={detailTooltip}>
+                  <div key={r.deviceId} className={`nara-runner-row ${isEditing ? 'is-editing' : ''}`}>
+                    <div className="nara-runner-info" title={isEditing ? undefined : detailTooltip}>
                       <div className="nara-runner-name">
                         <span className={`nara-dot ${r.online ? (r.busy ? 'busy' : 'online') : ''}`} />
-                        <span>{r.name}</span>
+                        {isEditing ? (
+                          <input
+                            type="text"
+                            className="nara-runner-rename-input"
+                            value={editingName}
+                            maxLength={64}
+                            autoFocus
+                            disabled={renaming}
+                            placeholder={t('status.devices.renamePlaceholder')}
+                            aria-label={t('status.devices.rename')}
+                            onFocus={(e) => e.currentTarget.select()}
+                            onCompositionStart={() => {
+                              imeComposingRef.current = true;
+                            }}
+                            onCompositionEnd={() => {
+                              imeComposingRef.current = false;
+                            }}
+                            onChange={(e) => {
+                              setEditingName(e.target.value);
+                              if (renameError) setRenameError(null);
+                            }}
+                            onKeyDown={(e) => {
+                              if (imeComposingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) {
+                                return;
+                              }
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                void commitRename(r);
+                              } else if (e.key === 'Escape') {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                cancelRename(r.deviceId);
+                              }
+                            }}
+                          />
+                        ) : (
+                          <span>{r.name}</span>
+                        )}
                       </div>
+                      {isEditing && renameError && (
+                        <div className="nara-runner-rename-error" role="alert">
+                          {renameError}
+                        </div>
+                      )}
                       <div className="nara-runner-meta">
                         <LatencyBars rttMs={r.rttMs} online={r.online} />
                         <span>{routeTag}</span>
@@ -261,15 +388,50 @@ export function StatusView({
                           <WifiOff size={11} />
                         </span>
                       )}
-                      {canConnect && (
+                      {isEditing ? (
+                        <>
+                          <button
+                            type="button"
+                            className="nara-icon-btn"
+                            disabled={renaming || !editingName.trim()}
+                            aria-busy={renaming}
+                            onClick={() => void commitRename(r)}
+                            title={t('status.devices.renameConfirm')}
+                            aria-label={t('status.devices.renameConfirm')}
+                          >
+                            {renaming ? (
+                              <span className="nara-spin" aria-hidden="true">
+                                <Loader2 size={14} />
+                              </span>
+                            ) : (
+                              <Check size={14} />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            className="nara-icon-btn"
+                            disabled={renaming}
+                            onClick={() => cancelRename(r.deviceId)}
+                            title={t('status.devices.renameCancel')}
+                            aria-label={t('status.devices.renameCancel')}
+                          >
+                            <X size={14} />
+                          </button>
+                        </>
+                      ) : (
                         <button
+                          ref={(el) => {
+                            if (el) renameButtonRefs.current.set(r.deviceId, el);
+                            else renameButtonRefs.current.delete(r.deviceId);
+                          }}
                           type="button"
                           className="nara-icon-btn"
-                          onClick={() => onNewThreadOnRunner(r.deviceId)}
-                          title={t('status.devices.newThread')}
-                          aria-label={t('status.devices.newThread')}
+                          disabled={renaming || !canRename}
+                          onClick={() => startRename(r)}
+                          title={canRename ? t('status.devices.rename') : t('status.devices.renameStandby')}
+                          aria-label={canRename ? t('status.devices.rename') : t('status.devices.renameStandby')}
                         >
-                          <SquarePen size={14} />
+                          <Pencil size={14} />
                         </button>
                       )}
                     </div>

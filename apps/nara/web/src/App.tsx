@@ -2043,9 +2043,47 @@ export function App() {
               credentialStorageMode={credentialStorageMode}
               logs={logs}
               diag={syncDiag}
-              onNewThreadOnRunner={(deviceId) => {
-                setNewThreadExecutorId(deviceId);
-                setNewThreadOpen(true);
+              canRename={tabLeadership === 'leader'}
+              onRenameRunner={async (deviceId, name) => {
+                const applyRenamedToUi = (targetId: string, nextName: string) => {
+                  setRunners((prev) =>
+                    prev.map((r) => (r.deviceId === targetId ? { ...r, name: nextName } : r)),
+                  );
+                  setThreads((prev) =>
+                    prev.map((th) =>
+                      th.executorId === targetId ? { ...th, executorName: nextName } : th,
+                    ),
+                  );
+                  const cached = api.getCachedThreads(statusMode);
+                  if (cached?.buddies) {
+                    setBuddies(cached.buddies);
+                  } else {
+                    setBuddies((prev) =>
+                      prev.map((b) => {
+                        if (b.executorId !== targetId) return b;
+                        const extraCount = (b.memberKeys?.length ?? 1) - 1;
+                        return {
+                          ...b,
+                          executorName: extraCount > 0 ? `${nextName} (+${extraCount})` : nextName,
+                        };
+                      }),
+                    );
+                  }
+                };
+                try {
+                  const renamed = await api.renameRunner(deviceId, name);
+                  applyRenamedToUi(renamed.deviceId, renamed.name);
+                } catch (error) {
+                  if (
+                    error &&
+                    typeof error === 'object' &&
+                    (error as { code?: unknown }).code === 'RENAME_PARTIAL' &&
+                    typeof (error as { appliedName?: unknown }).appliedName === 'string'
+                  ) {
+                    applyRenamedToUi(deviceId, (error as { appliedName: string }).appliedName);
+                  }
+                  throw error;
+                }
               }}
               onForceSync={() => void runThreadsSyncNow('debug:manual', undefined, undefined, true)}
               onClearSyncDiag={() => setSyncDiag(INITIAL_SYNC_DIAGNOSTICS)}
