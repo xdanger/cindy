@@ -313,6 +313,30 @@ function filterTrustedRemoteCatalogs(
   return out;
 }
 
+function remoteCatalogsDiffer(
+  prev: readonly NaraRemoteRunnerCatalog[] | undefined,
+  next: readonly NaraRemoteRunnerCatalog[],
+): boolean {
+  const prevList = prev ?? [];
+  if (prevList.length !== next.length) return true;
+  for (let i = 0; i < prevList.length; i += 1) {
+    const a = prevList[i]!;
+    const b = next[i]!;
+    if (
+      a.deviceId !== b.deviceId ||
+      a.providers.length !== b.providers.length ||
+      a.pluginEngines.length !== b.pluginEngines.length ||
+      a.fetchedAt !== b.fetchedAt ||
+      a.providersFetchedAt !== b.providersFetchedAt ||
+      a.pluginsFetchedAt !== b.pluginsFetchedAt ||
+      a.offline !== b.offline
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 async function mapWithConcurrency<T, R>(
   items: readonly T[],
   limit: number,
@@ -1013,7 +1037,7 @@ export class DeviceConfigSyncStore {
           const trusted = filterTrustedRemoteCatalogs(state.meta.remoteCatalogs, now);
           if (this.deps.getScopeGeneration() === startGen) {
             state.remoteCatalogsIncomplete = true;
-            if (trusted.length !== (state.meta.remoteCatalogs?.length ?? 0)) {
+            if (remoteCatalogsDiffer(state.meta.remoteCatalogs, trusted)) {
               state.referencedRemoteDeviceIds = new Set(trusted.map((c) => c.deviceId));
               state.meta = { ...state.meta, remoteCatalogs: trusted };
               this.persistIfValid(state, startGen);
@@ -1032,10 +1056,16 @@ export class DeviceConfigSyncStore {
 
         const parsedLocations = parseControlledLocations(rawLocations);
         if (!parsedLocations) {
+          const trusted = filterTrustedRemoteCatalogs(state.meta.remoteCatalogs, now);
           if (this.deps.getScopeGeneration() === startGen) {
             state.remoteCatalogsIncomplete = true;
+            if (remoteCatalogsDiffer(state.meta.remoteCatalogs, trusted)) {
+              state.referencedRemoteDeviceIds = new Set(trusted.map((c) => c.deviceId));
+              state.meta = { ...state.meta, remoteCatalogs: trusted };
+              this.persistIfValid(state, startGen);
+              this.emit(deviceId, ['remoteCatalogs']);
+            }
           }
-          const trusted = filterTrustedRemoteCatalogs(state.meta.remoteCatalogs, now);
           return { remoteCatalogs: trusted };
         }
         const { status: locationStatus, locations: confirmedLocations } = parsedLocations;
