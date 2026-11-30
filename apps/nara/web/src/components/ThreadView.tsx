@@ -197,9 +197,12 @@ function InteractionCard({
     }
   };
 
+  const hasPendingDraft =
+    submitting || Object.values(answers).some((value) => value.trim().length > 0);
+
   if (req.kind === 'permission') {
     return (
-      <div className="nara-interaction-card">
+      <div className="nara-interaction-card" data-composer-busy={hasPendingDraft ? 'true' : undefined}>
         <div className="nara-interaction-title">
           <AlertCircle size={15} style={{ color: 'var(--nara-amber)' }} />
           <span>{t('thread.interaction.permissionTitle', { tool: req.displayName || req.toolName || 'Tool' })}</span>
@@ -232,7 +235,7 @@ function InteractionCard({
 
   if (req.kind === 'plan_review') {
     return (
-      <div className="nara-interaction-card">
+      <div className="nara-interaction-card" data-composer-busy={hasPendingDraft ? 'true' : undefined}>
         <div className="nara-interaction-title">
           <AlertCircle size={15} style={{ color: 'var(--nara-amber)' }} />
           <span>{t('thread.interaction.planTitle')}</span>
@@ -276,7 +279,7 @@ function InteractionCard({
 
   if (req.kind === 'ask_user_question' && Array.isArray(req.questions)) {
     return (
-      <div className="nara-interaction-card">
+      <div className="nara-interaction-card" data-composer-busy={hasPendingDraft ? 'true' : undefined}>
         <div className="nara-interaction-title">
           <AlertCircle size={15} style={{ color: 'var(--nara-blue)' }} />
           <span>{t('thread.interaction.questionTitle')}</span>

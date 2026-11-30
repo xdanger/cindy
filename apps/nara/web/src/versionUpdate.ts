@@ -536,12 +536,16 @@ export function createVersionUpdateController(
         ? new Promise<void>((resolve) => setTimeout(resolve, delayMs))
         : Promise.resolve();
 
-    await Promise.all([prewarmWithCap, visualDelay]);
+    const [prewarmOk] = await Promise.all([prewarmWithCap, visualDelay]);
     if (disposed) return;
 
-    // For automatic reloads, recheck busy state and intervening user activity right before
-    // committing navigation so typing or attaching files during a slow prewarm is never lost.
-    if (isAuto && (options.isBusy() || activitySeq !== startActivitySeq || !isDocumentVisible())) {
+    // For automatic reloads, require a confirmed asset prewarm AND recheck busy state /
+    // intervening user activity right before committing navigation so an offline reload
+    // never breaks a working page and typing/attachments during prewarm are never lost.
+    if (
+      isAuto &&
+      (!prewarmOk || options.isBusy() || activitySeq !== startActivitySeq || !isDocumentVisible())
+    ) {
       state = { ...state, updating: false };
       emit();
       idleScheduler?.activity();

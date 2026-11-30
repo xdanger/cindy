@@ -278,4 +278,37 @@ describe('versionUpdate', () => {
 
     controller.dispose();
   });
+
+  it('aborts automatic reload when asset prewarm fails so offline sessions stay usable', async () => {
+    let nowMs = 300_000_000;
+    const storage = createMemoryStorage();
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/version.json') {
+        return new Response(JSON.stringify({ version: 'build-v2' }), { status: 200 });
+      }
+      throw new Error('offline');
+    }) as unknown as typeof fetch;
+
+    const reloadFn = vi.fn();
+    const controller = createVersionUpdateController({
+      currentVersion: 'build-v1',
+      fetchImpl: fetchMock,
+      storage,
+      reloadFn,
+      now: () => nowMs,
+      isBusy: () => false,
+      onStateChange: () => {},
+    });
+
+    await controller.checkNow();
+    nowMs += 15 * 60 * 1000;
+    await vi.advanceTimersByTimeAsync(15 * 60 * 1000);
+
+    expect(reloadFn).not.toHaveBeenCalled();
+    expect(controller.getState().updating).toBe(false);
+    expect(storage.getItem(UPDATE_LAST_RELOAD_KEY)).toBeNull();
+
+    controller.dispose();
+  });
 });

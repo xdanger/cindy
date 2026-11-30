@@ -352,6 +352,7 @@ export function App() {
   const [activeAnnouncement, setActiveAnnouncement] = useState<NaraAnnouncement | null>(null);
   const newThreadOpenRef = useRef(newThreadOpen);
   newThreadOpenRef.current = newThreadOpen;
+  const newThreadDraftBusyRef = useRef(false);
   const activeAnnouncementRef = useRef(activeAnnouncement);
   activeAnnouncementRef.current = activeAnnouncement;
 
@@ -2134,6 +2135,7 @@ export function App() {
       isBusy: () =>
         isRecordingShortcutRef.current ||
         newThreadOpenRef.current ||
+        newThreadDraftBusyRef.current ||
         activeAnnouncementRef.current !== null ||
         threadsRef.current.some((thread) => thread.running) ||
         hasUnsentDraft(),
@@ -2199,6 +2201,14 @@ export function App() {
     },
     [isMobile],
   );
+
+  const handleCloseAnnouncement = useCallback(() => {
+    setActiveAnnouncement(null);
+  }, []);
+
+  const handleNewThreadDraftBusyChange = useCallback((busy: boolean) => {
+    newThreadDraftBusyRef.current = busy;
+  }, []);
 
   const handleCollapseAnnouncements = useCallback((topSlug: string) => {
     saveCollapsedTopSlug(typeof window !== 'undefined' ? window.localStorage : null, topSlug);
@@ -3140,6 +3150,7 @@ export function App() {
         preferredExecutorId={newThreadExecutorId}
         sendShortcut={displayShortcuts.sendMessage}
         onRefreshRunners={handleRefreshRunners}
+        onDraftBusyChange={handleNewThreadDraftBusyChange}
         onClose={() => {
           setNewThreadOpen(false);
           setNewThreadExecutorId(null);
@@ -3150,7 +3161,7 @@ export function App() {
       {/* Lightweight In-App Release Announcement Reader Modal */}
       <AnnouncementModal
         announcement={activeAnnouncement}
-        onClose={() => setActiveAnnouncement(null)}
+        onClose={handleCloseAnnouncement}
       />
     </div>
   );

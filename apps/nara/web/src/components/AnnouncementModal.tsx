@@ -24,13 +24,17 @@ export function AnnouncementModal({ announcement, onClose }: AnnouncementModalPr
   const modalRef = useRef<HTMLDivElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const prevFocusRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     setImageBroken(false);
   }, [announcement?.slug]);
 
+  const announcementSlug = announcement?.slug ?? null;
+
   useEffect(() => {
-    if (!announcement) return;
+    if (!announcementSlug) return;
     prevFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     closeBtnRef.current?.focus();
 
@@ -38,7 +42,7 @@ export function AnnouncementModal({ announcement, onClose }: AnnouncementModalPr
       if (e.key === 'Escape' && !isImeComposing(e)) {
         e.preventDefault();
         e.stopPropagation();
-        onClose();
+        onCloseRef.current();
         return;
       }
       if (e.key === 'Tab' && modalRef.current) {
@@ -76,7 +80,7 @@ export function AnnouncementModal({ announcement, onClose }: AnnouncementModalPr
         fallback?.focus();
       }
     };
-  }, [announcement, onClose]);
+  }, [announcementSlug]);
 
   if (!announcement) return null;
 
