@@ -46,6 +46,9 @@ import { HomeView } from './components/HomeView';
 import { StatusView } from './components/StatusView';
 import { SettingsView } from './components/SettingsView';
 import { NewThreadModal } from './components/NewThreadModal';
+import { UpdateNoticeButton } from './components/UpdateNoticeButton';
+import { AnnouncementStack } from './components/AnnouncementStack';
+import { AnnouncementModal } from './components/AnnouncementModal';
 import { isImeComposing } from './components/ComposerPickers';
 import { SidebarToggleButton, type MobileDrawerChromeProps } from './components/MobileDrawerChrome';
 import {
@@ -114,6 +117,24 @@ import {
   pushTraceEvent,
   type SyncDiagnosticsState,
 } from './syncDiagnostics';
+import {
+  createVersionUpdateController,
+  getCurrentBuildVersion,
+  type VersionUpdateController,
+  type VersionUpdateState,
+} from './versionUpdate';
+import {
+  ANNOUNCEMENTS_COLLAPSED_TOP_KEY,
+  ANNOUNCEMENTS_DISMISSED_KEY,
+  fetchAnnouncementsManifest,
+  filterUnreadAnnouncements,
+  isAnnouncementStackCollapsed,
+  loadCollapsedTopSlug,
+  loadDismissedAnnouncementSlugs,
+  persistDismissedAnnouncementSlug,
+  saveCollapsedTopSlug,
+  type NaraAnnouncement,
+} from './announcements';
 
 type NavSection = 'buddy' | 'threads' | 'status' | 'settings';
 type ThemeMode = 'system' | 'light' | 'dark';
@@ -307,6 +328,32 @@ export function App() {
   const [shortcutOverrides, setShortcutOverrides] = useState<ShortcutOverrides>(loadShortcutOverrides);
   const shortcutBindings = useMemo(() => resolveShortcutBindings(shortcutOverrides), [shortcutOverrides]);
   const isRecordingShortcutRef = useRef(false);
+
+  // Version update prompt & guarded idle auto-reload
+  const [versionUpdate, setVersionUpdate] = useState<VersionUpdateState>(() => ({
+    currentVersion: getCurrentBuildVersion(),
+    latestVersion: null,
+    updateAvailable: false,
+    noticeVisible: false,
+    updating: false,
+    prewarmed: false,
+    lastCheckedAt: null,
+  }));
+  const versionControllerRef = useRef<VersionUpdateController | null>(null);
+
+  // Unread release announcements stack & lightweight reader modal
+  const [allAnnouncements, setAllAnnouncements] = useState<NaraAnnouncement[]>([]);
+  const [dismissedAnnouncementSlugs, setDismissedAnnouncementSlugs] = useState<Set<string>>(() =>
+    loadDismissedAnnouncementSlugs(typeof window !== 'undefined' ? window.localStorage : null),
+  );
+  const [collapsedAnnouncementTopSlug, setCollapsedAnnouncementTopSlug] = useState<string | null>(() =>
+    loadCollapsedTopSlug(typeof window !== 'undefined' ? window.localStorage : null),
+  );
+  const [activeAnnouncement, setActiveAnnouncement] = useState<NaraAnnouncement | null>(null);
+  const newThreadOpenRef = useRef(newThreadOpen);
+  newThreadOpenRef.current = newThreadOpen;
+  const activeAnnouncementRef = useRef(activeAnnouncement);
+  activeAnnouncementRef.current = activeAnnouncement;
 
   const updateThreadTabs = useCallback(
     (threadId: string, updater: (prev: ThreadTabsMap) => ThreadTabsMap) => {
@@ -531,7 +578,7 @@ export function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (isImeComposing(e)) return;
       if (e.key !== 'Escape' || e.defaultPrevented) return;
-      if (newThreadOpen || accountOpen) return;
+      if (newThreadOpen || accountOpen || activeAnnouncement !== null) return;
       if (searchOpen) {
         setSearchQuery('');
         setSearchOpen(false);
@@ -541,7 +588,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isMobile, mobileDrawerOpen, newThreadOpen, accountOpen, searchOpen]);
+  }, [isMobile, mobileDrawerOpen, newThreadOpen, accountOpen, activeAnnouncement, searchOpen]);
 
   // Move keyboard focus into the mobile drawer whenever it is mounted & open, and restore on close
   useEffect(() => {
@@ -633,6 +680,7 @@ export function App() {
         !isMobile ||
         newThreadOpen ||
         accountOpen ||
+        activeAnnouncement !== null ||
         e.touches.length !== 1 ||
         isInsideHorizontalScroller(e.target, e.currentTarget)
       ) {
@@ -642,7 +690,7 @@ export function App() {
       const touch = e.touches[0]!;
       touchStartRef.current = { x: touch.clientX, y: touch.clientY };
     },
-    [isMobile, newThreadOpen, accountOpen],
+    [isMobile, newThreadOpen, accountOpen, activeAnnouncement],
   );
 
   const handleShellTouchEnd = useCallback(
@@ -2066,6 +2114,111 @@ export function App() {
     [navigate, openThread],
   );
 
+  // Version update polling, pre-warming, and guarded idle auto-reload
+  useEffect(() => {
+    const params =
+      typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+    const previewUpdate = params?.get('preview-update') === '1';
+
+    const hasUnsentDraft = () => {
+      if (typeof document === 'undefined') return false;
+      if (document.querySelector('[data-composer-busy="true"]')) return true;
+      for (const el of document.querySelectorAll<HTMLTextAreaElement>('textarea')) {
+        if (el.value.trim().length > 0) return true;
+      }
+      return false;
+    };
+
+    const controller = createVersionUpdateController({
+      previewUpdate,
+      isBusy: () =>
+        isRecordingShortcutRef.current ||
+        newThreadOpenRef.current ||
+        activeAnnouncementRef.current !== null ||
+        threadsRef.current.some((thread) => thread.running) ||
+        hasUnsentDraft(),
+      onStateChange: (next) => setVersionUpdate(next),
+    });
+    versionControllerRef.current = controller;
+    setVersionUpdate(controller.getState());
+    return () => {
+      controller.dispose();
+      if (versionControllerRef.current === controller) {
+        versionControllerRef.current = null;
+      }
+    };
+  }, []);
+
+  // Load release announcements manifest and keep dismissed/collapsed state synced across tabs
+  useEffect(() => {
+    if (!auth?.authenticated) return;
+    let cancelled = false;
+    void fetchAnnouncementsManifest().then((items) => {
+      if (!cancelled) setAllAnnouncements(items);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [auth?.authenticated]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === null || e.key === ANNOUNCEMENTS_DISMISSED_KEY) {
+        setDismissedAnnouncementSlugs(loadDismissedAnnouncementSlugs(window.localStorage));
+      }
+      if (e.key === null || e.key === ANNOUNCEMENTS_COLLAPSED_TOP_KEY) {
+        setCollapsedAnnouncementTopSlug(loadCollapsedTopSlug(window.localStorage));
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
+
+  const unreadAnnouncements = useMemo(
+    () => filterUnreadAnnouncements(allAnnouncements, dismissedAnnouncementSlugs),
+    [allAnnouncements, dismissedAnnouncementSlugs],
+  );
+  const announcementStackCollapsed = useMemo(
+    () => isAnnouncementStackCollapsed(unreadAnnouncements[0]?.slug, collapsedAnnouncementTopSlug),
+    [unreadAnnouncements, collapsedAnnouncementTopSlug],
+  );
+
+  const handleDismissAnnouncement = useCallback((slug: string) => {
+    const next = persistDismissedAnnouncementSlug(
+      typeof window !== 'undefined' ? window.localStorage : null,
+      slug,
+    );
+    setDismissedAnnouncementSlugs(next);
+  }, []);
+
+  const handleOpenAnnouncement = useCallback(
+    (card: NaraAnnouncement) => {
+      if (isMobile) setMobileDrawerOpen(false);
+      setActiveAnnouncement(card);
+    },
+    [isMobile],
+  );
+
+  const handleCollapseAnnouncements = useCallback((topSlug: string) => {
+    saveCollapsedTopSlug(typeof window !== 'undefined' ? window.localStorage : null, topSlug);
+    setCollapsedAnnouncementTopSlug(topSlug);
+  }, []);
+
+  const handleExpandAnnouncements = useCallback(() => {
+    saveCollapsedTopSlug(typeof window !== 'undefined' ? window.localStorage : null, null);
+    setCollapsedAnnouncementTopSlug(null);
+  }, []);
+
+  const reloadShortcutLabel = useMemo(() => {
+    const modRClaimed = Object.values(shortcutBindings).some((combo) => combo === 'Mod+R');
+    return modRClaimed ? '' : formatShortcutForDisplay('Mod+R', isMac);
+  }, [shortcutBindings, isMac]);
+
+  const handleTriggerReload = useCallback(() => {
+    void versionControllerRef.current?.triggerReload();
+  }, []);
+
   // Global keyboard shortcut dispatcher driven by the extensible shortcut registry
   useEffect(() => {
     if (!auth?.authenticated) return;
@@ -2161,6 +2314,13 @@ export function App() {
             break;
         }
         return;
+      }
+      if (
+        versionControllerRef.current?.getState().noticeVisible &&
+        matchesShortcut(e, 'Mod+R', isMac)
+      ) {
+        // Only reflect native browser reload when no app shortcut claimed Mod+R.
+        versionControllerRef.current.notifyNativeReloadShortcut();
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -2365,6 +2525,30 @@ export function App() {
     },
   };
 
+  const sidebarBottomSlot =
+    unreadAnnouncements.length > 0 || (isMobile && versionUpdate.noticeVisible) ? (
+      <div className="nara-sidebar-notice-slot">
+        {unreadAnnouncements.length > 0 && (
+          <AnnouncementStack
+            cards={unreadAnnouncements}
+            collapsed={announcementStackCollapsed}
+            onCollapse={handleCollapseAnnouncements}
+            onExpand={handleExpandAnnouncements}
+            onOpen={handleOpenAnnouncement}
+            onDismiss={handleDismissAnnouncement}
+          />
+        )}
+        {isMobile && versionUpdate.noticeVisible && (
+          <UpdateNoticeButton
+            variant="bar"
+            updating={versionUpdate.updating}
+            shortcutLabel={reloadShortcutLabel}
+            onTrigger={handleTriggerReload}
+          />
+        )}
+      </div>
+    ) : null;
+
   const sidebarContent =
     navSection === 'buddy' && activeBuddy ? (
       <BuddySidebar
@@ -2374,6 +2558,7 @@ export function App() {
         toggleSidebarShortcut={displayShortcuts.toggleSidebar}
         isMobile={isMobile}
         mobileChrome={isMobile ? mobileChrome : undefined}
+        sidebarBottomSlot={sidebarBottomSlot}
         onToggleSidebar={() => setSidebarOpen(false)}
         onSelectThread={(thread) => {
           void openThread(thread, 'buddy', { buddyId: activeBuddy.id });
@@ -2401,6 +2586,7 @@ export function App() {
         }}
         isMobile={isMobile}
         mobileChrome={isMobile ? mobileChrome : undefined}
+        sidebarBottomSlot={sidebarBottomSlot}
         onToggleSidebar={() => setSidebarOpen(false)}
         onToggleSearch={() =>
           setSearchOpen((v) => {
@@ -2655,6 +2841,14 @@ export function App() {
           </div>
 
           <div className="nara-rail-group">
+            {versionUpdate.noticeVisible && (
+              <UpdateNoticeButton
+                variant="rail"
+                updating={versionUpdate.updating}
+                shortcutLabel={reloadShortcutLabel}
+                onTrigger={handleTriggerReload}
+              />
+            )}
             <button
               ref={accountTriggerRef}
               type="button"
@@ -2951,6 +3145,12 @@ export function App() {
           setNewThreadExecutorId(null);
         }}
         onCreated={(res) => void handleThreadCreated(res)}
+      />
+
+      {/* Lightweight In-App Release Announcement Reader Modal */}
+      <AnnouncementModal
+        announcement={activeAnnouncement}
+        onClose={() => setActiveAnnouncement(null)}
       />
     </div>
   );

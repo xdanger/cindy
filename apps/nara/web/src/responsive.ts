@@ -131,6 +131,9 @@ export function isInsideHorizontalScroller(
         ? target.parentElement
         : null;
   while (node && node !== stopAt) {
+    if (node.hasAttribute('data-owns-horizontal-swipe')) {
+      return true;
+    }
     const overflowX = window.getComputedStyle(node).overflowX;
     if (hasScrollableHorizontalOverflow(node.scrollWidth, node.clientWidth, overflowX)) {
       return true;

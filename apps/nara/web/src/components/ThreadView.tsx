@@ -933,7 +933,12 @@ export function ThreadView({
               {sendError || attachments.notice}
             </div>
           )}
-          <div className={`nara-composer-box ${isDragOver ? 'is-drag-over' : ''}`}>
+          <div
+            className={`nara-composer-box ${isDragOver ? 'is-drag-over' : ''}`}
+            data-composer-busy={
+              sending || attachments.items.length > 0 || draft.trim().length > 0 ? 'true' : undefined
+            }
+          >
             {isDragOver && (
               <div className="nara-composer-drop-overlay" aria-hidden="true">
                 <Paperclip size={15} />

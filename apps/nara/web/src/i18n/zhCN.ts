@@ -415,4 +415,19 @@ export const zhCN: Record<MessageKey, string> = {
   'captcha.cancel': '取消',
   'captcha.invalidUrl': '认证服务地址无效，无法加载人机验证。',
   'captcha.embedHint': '若验证框无法嵌入加载，请确认认证服务已为当前域名开启嵌入支持。',
+
+  // Version Updates & Release Announcements
+  'update.reloadToUpdate': '刷新以更新',
+  'update.updating': '正在更新…',
+  'announcements.eyebrow': '更新公告',
+  'announcements.ageToday': '今天',
+  'announcements.ageOneDay': '1 天前',
+  'announcements.ageDaysAgo': '{count} 天前',
+  'announcements.collapse': '收起更新公告',
+  'announcements.dismiss': '忽略',
+  'announcements.expandCount': '展开更新公告（{count} 条）',
+  'announcements.openCard': '阅读《{title}》',
+  'announcements.close': '关闭',
+  'announcements.done': '知道了',
+  'announcements.learnMore': '查看详情',
 };
