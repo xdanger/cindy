@@ -363,9 +363,12 @@ export function ThreadView({
   const [sendError, setSendError] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const tablistRef = useRef<HTMLDivElement | null>(null);
   const tabButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const hasScrolledThreadRef = useRef<string | null>(null);
-  const pendingFocusTabIdRef = useRef<string | null>(null);
+  const prevThreadIdRef = useRef<string>(activeThread.id);
+  const prevFeatureTabIdsRef = useRef<readonly string[]>(featureTabs.map((t) => t.id));
+  const tablistHadFocusRef = useRef(false);
 
   const activeFeatureTab =
     activeTabId !== THREAD_CHAT_TAB_ID
@@ -394,13 +397,25 @@ export function ThreadView({
     hasScrolledThreadRef.current = activeThread.id;
   }, [activeThread.id, isChatTabActive]);
 
-  // Restore focus to the surviving tab after closing a feature tab via keyboard/click.
+  // Restore focus to the surviving active tab when a removed tab (via close button or
+  // global close-tab shortcut) previously held focus inside the tab strip.
   useEffect(() => {
-    const targetId = pendingFocusTabIdRef.current;
-    if (!targetId) return;
-    pendingFocusTabIdRef.current = null;
+    const sameThread = prevThreadIdRef.current === activeThread.id;
+    prevThreadIdRef.current = activeThread.id;
+    const prevIds = prevFeatureTabIdsRef.current;
+    const nextIds = featureTabs.map((t) => t.id);
+    prevFeatureTabIdsRef.current = nextIds;
+    if (!sameThread) return;
+    const removedAny = prevIds.some((id) => !nextIds.includes(id));
+    if (!removedAny || !tablistHadFocusRef.current) return;
+    const activeEl = document.activeElement;
+    if (activeEl && activeEl !== document.body && !tablistRef.current?.contains(activeEl)) {
+      tablistHadFocusRef.current = false;
+      return;
+    }
+    const targetId = activeFeatureTab?.id ?? THREAD_CHAT_TAB_ID;
     tabButtonRefs.current.get(targetId)?.focus();
-  }, [featureTabs, activeTabId]);
+  }, [activeThread.id, featureTabs, activeFeatureTab?.id]);
 
   // Auto-resize composer textarea
   useEffect(() => {
@@ -413,6 +428,7 @@ export function ThreadView({
 
   const tabOrderIds = [THREAD_CHAT_TAB_ID, ...featureTabs.map((tab) => tab.id)];
   const handleTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, currentId: string) => {
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     const idx = tabOrderIds.indexOf(currentId);
     if (idx < 0) return;
     let nextIdx: number | null = null;
@@ -463,7 +479,20 @@ export function ThreadView({
     <>
       {/* Thread-scoped Top Tab Bar: current thread primary tab + this thread's feature tabs */}
       <header className="nara-tabbar">
-        <div className="nara-tabs" role="tablist">
+        <div
+          ref={tablistRef}
+          className="nara-tabs"
+          role="tablist"
+          onFocus={() => {
+            tablistHadFocusRef.current = true;
+          }}
+          onBlur={(e) => {
+            const nextFocused = e.relatedTarget as Node | null;
+            if (nextFocused && !tablistRef.current?.contains(nextFocused)) {
+              tablistHadFocusRef.current = false;
+            }
+          }}
+        >
           <div className={`nara-tab pinned ${isChatTabActive ? 'active' : ''}`}>
             <button
               ref={(el) => {
@@ -490,7 +519,7 @@ export function ThreadView({
               {activeThread.needsYou && <span className="nara-needs-dot" />}
             </button>
           </div>
-          {featureTabs.map((tab, idx) => {
+          {featureTabs.map((tab) => {
             const isCurrent = activeFeatureTab?.id === tab.id;
             const label = tab.title?.trim() || t(FEATURE_TAB_LABEL_KEYS[tab.kind]);
             return (
@@ -521,15 +550,7 @@ export function ThreadView({
                       : t('thread.closeTab', { title: label })
                   }
                   aria-label={t('thread.closeTab', { title: label })}
-                  onClick={() => {
-                    const fallbackFocusId = isCurrent
-                      ? idx > 0
-                        ? featureTabs[idx - 1]!.id
-                        : THREAD_CHAT_TAB_ID
-                      : activeFeatureTab?.id ?? THREAD_CHAT_TAB_ID;
-                    pendingFocusTabIdRef.current = fallbackFocusId;
-                    onCloseTab(tab.id);
-                  }}
+                  onClick={() => onCloseTab(tab.id)}
                 >
                   <X size={11} />
                 </button>
