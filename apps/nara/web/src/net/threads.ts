@@ -26,6 +26,7 @@ import {
   resolveRunnerProjectNames,
 } from './projectNaming';
 import type { CachedRunnerAliases } from './localCache';
+import { sortThreadsByRecency } from '../threadFilters';
 
 export { collapseWorktreeDir, extractProjectBasename as extractProjectName };
 
@@ -82,6 +83,13 @@ function asTimestamp(value: unknown, fallback = 0): number {
   return fallback;
 }
 
+function extractSessionActivityTimestamp(row: Record<string, unknown>, fallback = 0): number {
+  return asTimestamp(
+    row.lastActivityAt ?? row.updatedAt ?? row.lastMessageAt ?? row.createdAt,
+    fallback,
+  );
+}
+
 function extractPreview(row: Record<string, unknown>): string | null {
   const candidates = [
     row.lastAssistantMessagePreview,
@@ -134,18 +142,22 @@ function unwrapArray(value: unknown): Record<string, unknown>[] {
 }
 
 export function sortUnifiedThreads(threads: UnifiedThread[]): UnifiedThread[] {
-  return [...threads].sort(
-    (a, b) =>
-      Number(b.pinned) - Number(a.pinned) ||
-      b.updatedAt - a.updatedAt ||
-      b.createdAt - a.createdAt ||
-      a.id.localeCompare(b.id),
-  );
+  return sortThreadsByRecency(threads);
 }
 
 const RUNNER_BACKOFF_BASE_MS = 15_000;
 const RUNNER_BACKOFF_MAX_MS = 120_000;
 const META_CACHE_TTL_MS = 120_000;
+const MAX_LIVE_PATCH_ENTRIES = 256;
+const LIVE_PATCH_TTL_MS = 60_000;
+
+interface LiveSessionPatch {
+  deviceId: string;
+  seq: number;
+  activityAt: number | null;
+  status: 'active' | 'archived' | 'deleted' | null;
+  recordedAtMs: number;
+}
 
 interface RunnerBackoffEntry {
   failures: number;
@@ -184,6 +196,9 @@ export class BrowserThreadAggregator {
   private readonly liveSyncedWorkdirRunners = new Set<string>();
   private readonly liveSyncedBuddyRunners = new Set<string>();
   private readonly liveTouchedThreads = new Set<string>();
+  private readonly liveSessionPatches = new Map<string, LiveSessionPatch>();
+  private readonly inFlightRunnerSyncCounts = new Map<string, number>();
+  private patchPushSeq = 0;
   private generation = 0;
 
   constructor(
@@ -214,6 +229,63 @@ export class BrowserThreadAggregator {
     this.liveSyncedWorkdirRunners.clear();
     this.liveSyncedBuddyRunners.clear();
     this.liveTouchedThreads.clear();
+    this.liveSessionPatches.clear();
+    this.inFlightRunnerSyncCounts.clear();
+    this.patchPushSeq = 0;
+  }
+
+  private recordLivePatch(
+    deviceId: string,
+    key: string,
+    update: { activityAt?: number | null; status?: 'active' | 'archived' | 'deleted' | null },
+  ): void {
+    const prev = this.liveSessionPatches.get(key);
+    const nextStatus = update.status !== undefined ? update.status : (prev?.status ?? null);
+    const nextActivityAt =
+      nextStatus === 'deleted'
+        ? null
+        : Math.max(prev?.activityAt ?? 0, update.activityAt ?? 0) || null;
+    this.liveSessionPatches.delete(key);
+    this.liveSessionPatches.set(key, {
+      deviceId,
+      seq: ++this.patchPushSeq,
+      activityAt: nextActivityAt,
+      status: nextStatus,
+      recordedAtMs: this.nowFn(),
+    });
+    while (this.liveSessionPatches.size > MAX_LIVE_PATCH_ENTRIES) {
+      const oldestKey = this.liveSessionPatches.keys().next().value as string | undefined;
+      if (!oldestKey) break;
+      this.liveSessionPatches.delete(oldestKey);
+    }
+  }
+
+  private hasPendingPatchForRunner(deviceId: string, now: number): boolean {
+    for (const entry of this.liveSessionPatches.values()) {
+      if (entry.deviceId === deviceId && now - entry.recordedAtMs < LIVE_PATCH_TTL_MS) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private clearLivePatchesForRunner(deviceId: string): void {
+    for (const [key, entry] of this.liveSessionPatches.entries()) {
+      if (entry.deviceId === deviceId) {
+        this.liveSessionPatches.delete(key);
+      }
+    }
+  }
+
+  private pruneLivePatchesForRunner(deviceId: string, completedSeq: number, now: number): void {
+    for (const [key, entry] of this.liveSessionPatches.entries()) {
+      if (
+        (entry.deviceId === deviceId && entry.seq <= completedSeq) ||
+        now - entry.recordedAtMs >= LIVE_PATCH_TTL_MS
+      ) {
+        this.liveSessionPatches.delete(key);
+      }
+    }
   }
 
   /**
@@ -403,7 +475,6 @@ export class BrowserThreadAggregator {
           thread.waitingOn = 'none';
         }
       }
-      thread.updatedAt = Math.max(thread.updatedAt, Date.now());
       this.liveTouchedThreads.add(key);
       return true;
     }
@@ -452,20 +523,57 @@ export class BrowserThreadAggregator {
       return changed;
     }
 
+    if (channel === 'local-db:sessions:patched' && sessionId) {
+      const key = makeThreadKey(deviceId, sessionId);
+      const thread = this.cache.get(key);
+      const patch = p.patch && typeof p.patch === 'object' ? (p.patch as Record<string, unknown>) : null;
+      let changed = false;
+      const patchStatus =
+        patch?.status === 'deleted' || patch?.status === 'archived' || patch?.status === 'active'
+          ? patch.status
+          : null;
+      const activityTs = patch ? asTimestamp(patch.lastActivityAt ?? patch.userSendAt, 0) : 0;
+      if (patchStatus !== null || activityTs > 0) {
+        this.recordLivePatch(deviceId, key, {
+          ...(patchStatus !== null ? { status: patchStatus } : {}),
+          ...(activityTs > 0 ? { activityAt: activityTs } : {}),
+        });
+      }
+      if (patchStatus === 'deleted') {
+        if (this.cache.delete(key)) {
+          this.liveTouchedThreads.add(key);
+          changed = true;
+        }
+        return changed;
+      }
+      if (patchStatus === 'archived' && thread && thread.status !== 'archived') {
+        thread.status = 'archived';
+        this.liveTouchedThreads.add(key);
+        changed = true;
+      } else if (patchStatus === 'active' && thread && thread.status !== 'active') {
+        thread.status = 'active';
+        this.liveTouchedThreads.add(key);
+        changed = true;
+      }
+      if (thread && activityTs > 0) {
+        thread.updatedAt = Math.max(thread.updatedAt, activityTs);
+        this.liveTouchedThreads.add(key);
+        changed = true;
+      }
+      return changed;
+    }
+
     if (channel === 'local-db:messages:created' && sessionId) {
       const key = makeThreadKey(deviceId, sessionId);
       const thread = this.cache.get(key);
       const msg = p.message && typeof p.message === 'object' ? (p.message as Record<string, unknown>) : null;
-      if (thread && msg) {
-        thread.updatedAt = Math.max(thread.updatedAt, asTimestamp(msg.createdAt, Date.now()));
-        if (typeof msg.content === 'string') {
-          const cleaned = msg.content.replace(/\s+/g, ' ').trim();
-          if (cleaned && !cleaned.startsWith('{') && !cleaned.startsWith('[')) {
-            thread.preview = cleaned.slice(0, 140);
-          }
+      if (thread && msg && (msg.role === 'user' || msg.role === 'assistant') && typeof msg.content === 'string') {
+        const cleaned = msg.content.replace(/\s+/g, ' ').trim();
+        if (cleaned && !cleaned.startsWith('{') && !cleaned.startsWith('[')) {
+          thread.preview = cleaned.slice(0, 140);
+          this.liveTouchedThreads.add(key);
+          return true;
         }
-        this.liveTouchedThreads.add(key);
-        return true;
       }
     }
 
@@ -480,6 +588,7 @@ export class BrowserThreadAggregator {
     if (!online || opts?.becameConnectable === true || (prevOnline === false && online)) {
       this.runnerBackoff.delete(deviceId);
       this.invalidateRunnerMeta(deviceId);
+      this.clearLivePatchesForRunner(deviceId);
     }
     for (const thread of this.cache.values()) {
       if (thread.executorId === deviceId) {
@@ -609,9 +718,18 @@ export class BrowserThreadAggregator {
           });
           return;
         }
+        let syncRegistered = false;
+        let hadPriorInFlightSync = false;
+        let patchSeqBeforeFetch = 0;
         try {
           await this.controller.ensureLink(runner.deviceId);
           if (this.generation !== startGen) return;
+          const priorInFlight = this.inFlightRunnerSyncCounts.get(runner.deviceId) ?? 0;
+          hadPriorInFlightSync = priorInFlight > 0;
+          patchSeqBeforeFetch = this.patchPushSeq;
+          const needsFreshList = force || this.hasPendingPatchForRunner(runner.deviceId, now);
+          this.inFlightRunnerSyncCounts.set(runner.deviceId, priorInFlight + 1);
+          syncRegistered = true;
 
           const metaVersionBeforeFetch = this.runnerMetaVersion.get(runner.deviceId) ?? 0;
           const existingMetaBackoff = this.runnerMetaBackoff.get(runner.deviceId);
@@ -724,13 +842,16 @@ export class BrowserThreadAggregator {
           // Run `subscribe(['sessions'])` (and cached Buddy session refresh when metadata is fresh)
           // concurrently with `sessions:list` so sync avoids extra sequential cross-border RTTs.
           const prefetchCachedBuddyIds = metaStillFresh ? [...cachedBotIdBySession.keys()] : [];
+          const listOptions = needsFreshList
+            ? { includePinned: true, fresh: true }
+            : { includePinned: true };
           const [, rawSessions, rawActive, parsedAliases, persistentDirs, botsResult, prefetchedBuddySessions] =
             await Promise.all([
               this.controller.subscribe(runner.deviceId, ['sessions']).catch(() => undefined),
               this.controller.invoke(runner.deviceId, 'local-db:sessions:list', [
                 limitPerRunner,
                 status,
-                { includePinned: true },
+                listOptions,
               ]),
               status === 'active'
                 ? this.controller
@@ -858,6 +979,8 @@ export class BrowserThreadAggregator {
             }
           }
 
+          const reconcileNow = this.nowFn();
+          const isSoleRunnerSync = (this.inFlightRunnerSyncCounts.get(runner.deviceId) ?? 0) <= 1;
           const preparedSessions = sessionRows
             .map((row) => {
               const sid =
@@ -867,10 +990,16 @@ export class BrowserThreadAggregator {
               if (!sid) return null;
               const key = makeThreadKey(runner.deviceId, sid);
               const prev = this.cache.get(key);
-              const updatedAt = asTimestamp(
-                row.lastActivityAt ?? row.updatedAt ?? row.lastMessageAt ?? row.createdAt,
-                prev?.updatedAt ?? 0,
-              );
+              const livePatch = this.liveSessionPatches.get(key);
+              const livePatchActive =
+                livePatch != null && reconcileNow - livePatch.recordedAtMs < LIVE_PATCH_TTL_MS;
+              const mayPredatePatch =
+                livePatchActive && (livePatch.seq > patchSeqBeforeFetch || hadPriorInFlightSync);
+              if (mayPredatePatch && livePatch.status === 'deleted') return null;
+              let updatedAt = extractSessionActivityTimestamp(row, prev?.updatedAt ?? 0);
+              if (mayPredatePatch && livePatch.activityAt != null && updatedAt < livePatch.activityAt) {
+                updatedAt = livePatch.activityAt;
+              }
               const createdAt = asTimestamp(row.createdAt, prev?.createdAt ?? updatedAt);
               const workingDir =
                 typeof row.workingDir === 'string' && row.workingDir.trim() ? row.workingDir.trim() : null;
@@ -885,6 +1014,8 @@ export class BrowserThreadAggregator {
               const isBuddyThread =
                 Boolean(companionId) ||
                 (typeof row.source === 'string' && row.source.toLowerCase() === 'bot');
+              const patchedStatus = mayPredatePatch ? livePatch.status : null;
+              if (!isBuddyThread && patchedStatus !== null && patchedStatus !== status) return null;
               const rawProjectDir =
                 (typeof row.projectDir === 'string' && row.projectDir.trim()) ||
                 (typeof companion?.taskProjectDir === 'string' && companion.taskProjectDir.trim()) ||
@@ -906,6 +1037,7 @@ export class BrowserThreadAggregator {
                 remoteHostId,
                 companionId,
                 isBuddyThread,
+                patchedStatus,
               };
             })
             .filter((item): item is NonNullable<typeof item> => item !== null);
@@ -935,6 +1067,7 @@ export class BrowserThreadAggregator {
             remoteHostId,
             companionId,
             isBuddyThread,
+            patchedStatus,
           } of preparedSessions) {
             seenIds.add(key);
 
@@ -964,11 +1097,13 @@ export class BrowserThreadAggregator {
               agentKind: typeof row.agentKind === 'string' && row.agentKind.trim() ? row.agentKind : null,
               model: typeof row.model === 'string' && row.model.trim() ? row.model : null,
               status:
-                typeof row.status === 'string' && row.status === 'archived'
-                  ? 'archived'
-                  : isBuddyThread
-                    ? 'active'
-                    : status,
+                patchedStatus === 'archived' || patchedStatus === 'active'
+                  ? patchedStatus
+                  : typeof row.status === 'string' && row.status === 'archived'
+                    ? 'archived'
+                    : isBuddyThread
+                      ? 'active'
+                      : status,
               pinned: Boolean(row.pinned ?? row.isPinned ?? row.pinnedAt),
               running: activeMeta?.running ?? false,
               needsYou,
@@ -983,11 +1118,31 @@ export class BrowserThreadAggregator {
 
           for (const [key, cached] of this.cache.entries()) {
             if (cached.executorId !== runner.deviceId || seenIds.has(key)) continue;
+            const livePatch = this.liveSessionPatches.get(key);
+            const mayPredatePatch =
+              livePatch != null &&
+              reconcileNow - livePatch.recordedAtMs < LIVE_PATCH_TTL_MS &&
+              (livePatch.seq > patchSeqBeforeFetch || hadPriorInFlightSync);
+            const shouldPreservePatchedRow =
+              mayPredatePatch &&
+              (livePatch.status === status ||
+                (status === 'active' &&
+                  livePatch.activityAt != null &&
+                  livePatch.status !== 'archived' &&
+                  livePatch.status !== 'deleted'));
+            if (shouldPreservePatchedRow) {
+              continue;
+            }
             if (cached.isBuddyThread) {
-              if (fetchedBuddyRows) this.cache.delete(key);
+              if (fetchedBuddyRows) {
+                this.cache.delete(key);
+              }
             } else if (cached.status === status) {
               this.cache.delete(key);
             }
+          }
+          if (isSoleRunnerSync) {
+            this.pruneLivePatchesForRunner(runner.deviceId, patchSeqBeforeFetch, reconcileNow);
           }
 
           // Reconcile Buddies for this runner (authoritative `local-db:bots:list` + fallback from companion sessions)
@@ -1115,6 +1270,15 @@ export class BrowserThreadAggregator {
           };
           errors.push(entry);
           unhealthyRunners.push(entry);
+        } finally {
+          if (syncRegistered && this.generation === startGen) {
+            const nextCount = (this.inFlightRunnerSyncCounts.get(runner.deviceId) ?? 1) - 1;
+            if (nextCount <= 0) {
+              this.inFlightRunnerSyncCounts.delete(runner.deviceId);
+            } else {
+              this.inFlightRunnerSyncCounts.set(runner.deviceId, nextCount);
+            }
+          }
         }
       }),
     );

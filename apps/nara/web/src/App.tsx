@@ -1327,6 +1327,22 @@ export function App() {
           channel === 'sidebar-settings:project-aliases-changed' ||
           (channel === 'maker:remote-resources:changed' && payload.collectionId === 'teammates')
         ) {
+          if (channel === 'local-db:sessions:patched' && threadKey) {
+            const patch =
+              payload.patch && typeof payload.patch === 'object'
+                ? (payload.patch as Record<string, unknown>)
+                : null;
+            const activityTs = parseMessageTimestamp(patch?.lastActivityAt ?? patch?.userSendAt);
+            if (activityTs != null) {
+              setThreads((prev) =>
+                prev.map((t) =>
+                  t.id === threadKey
+                    ? { ...t, updatedAt: Math.max(t.updatedAt, activityTs) }
+                    : t,
+                ),
+              );
+            }
+          }
           scheduleThreadsSync(`push:${channel}`);
           return;
         }
@@ -1361,7 +1377,6 @@ export function App() {
                       : phase === 'running' || phase === 'completed' || phase === 'error'
                         ? 0
                         : t.pendingInteractionCount,
-                    updatedAt: Math.max(t.updatedAt, Date.now()),
                   }
                 : t,
             ),
@@ -1435,16 +1450,12 @@ export function App() {
 
         if (channel === 'local-db:messages:created' && threadKey && payload.message) {
           const msg = payload.message as RawMessage;
-          if (typeof msg.content === 'string') {
+          if ((msg.role === 'user' || msg.role === 'assistant') && typeof msg.content === 'string') {
             const preview = msg.content.replace(/\s+/g, ' ').trim();
             if (preview && !preview.startsWith('{') && !preview.startsWith('[')) {
-              const msgTs = parseMessageTimestamp(msg.createdAt) ?? Date.now();
+              const nextPreview = preview.slice(0, 140);
               setThreads((prev) =>
-                prev.map((t) =>
-                  t.id === threadKey
-                    ? { ...t, preview: preview.slice(0, 140), updatedAt: Math.max(t.updatedAt, msgTs) }
-                    : t,
-                ),
+                prev.map((t) => (t.id === threadKey ? { ...t, preview: nextPreview } : t)),
               );
             }
           }

@@ -194,6 +194,23 @@ export function listProjectFacets(threads: UnifiedThread[]): ProjectFacet[] {
   });
 }
 
+export function getThreadRecencyTimestamp(thread: UnifiedThread): number {
+  return thread.updatedAt || thread.createdAt || 0;
+}
+
+export function compareThreadsByRecency(a: UnifiedThread, b: UnifiedThread): number {
+  return (
+    getThreadRecencyTimestamp(b) - getThreadRecencyTimestamp(a) ||
+    (b.updatedAt || 0) - (a.updatedAt || 0) ||
+    (b.createdAt || 0) - (a.createdAt || 0) ||
+    a.id.localeCompare(b.id)
+  );
+}
+
+export function sortThreadsByRecency(threads: readonly UnifiedThread[]): UnifiedThread[] {
+  return [...threads].sort(compareThreadsByRecency);
+}
+
 export function filterThreads(
   threads: UnifiedThread[],
   opts: {
@@ -208,42 +225,44 @@ export function filterThreads(
   const cutoff = rangeMs == null ? null : now - rangeMs;
   const q = opts.searchQuery.trim().toLowerCase();
 
-  return threads.filter((t) => {
-    if (opts.statusFilter === 'needs_you' && !t.needsYou) return false;
-    if (opts.statusFilter === 'running' && !t.running) return false;
+  return threads
+    .filter((t) => {
+      if (opts.statusFilter === 'needs_you' && !t.needsYou) return false;
+      if (opts.statusFilter === 'running' && !t.running) return false;
 
-    if (cutoff != null) {
-      const ts = t.updatedAt || t.createdAt || 0;
-      if (ts < cutoff) return false;
-    }
+      if (cutoff != null) {
+        const ts = getThreadRecencyTimestamp(t);
+        if (ts < cutoff) return false;
+      }
 
-    if (opts.filters.project !== 'all') {
-      const proj = deriveThreadProject(t);
-      if (proj.key !== opts.filters.project) return false;
-    }
+      if (opts.filters.project !== 'all') {
+        const proj = deriveThreadProject(t);
+        if (proj.key !== opts.filters.project) return false;
+      }
 
-    if (!matchesWaitingOn(t, opts.filters.waitingOn)) return false;
+      if (!matchesWaitingOn(t, opts.filters.waitingOn)) return false;
 
-    if (q) {
-      const proj = deriveThreadProject(t);
-      const hay = `${t.title} ${t.preview ?? ''} ${proj.label} ${t.workingDir ?? ''}`.toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
+      if (q) {
+        const proj = deriveThreadProject(t);
+        const hay = `${t.title} ${t.preview ?? ''} ${proj.label} ${t.workingDir ?? ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
 
-    return true;
-  });
+      return true;
+    })
+    .sort(compareThreadsByRecency);
 }
 
 /**
- * Group threads by project (Amp "Group by Project" mode).
+ * Group threads by project ("Group by Project" mode).
  * - Runner-agnostic: threads from different runners in the same project merge into one group.
- * - Groups ordered alphabetically (case-insensitive), matching Amp (@-prefixed first, then A-Z).
- * - Threads without a project are placed in a trailing `No Project` group.
- * - Preserves chronological/pinned order within each group.
+ * - Threads within each group are always ordered newest-updated first.
+ * - Groups are ordered by their most recently updated thread first, with named projects
+ *   ahead of `No Project` and alphabetical label order as deterministic tie-breakers.
  */
 export function groupThreadsByProject(threads: UnifiedThread[]): ThreadProjectGroup[] {
   const map = new Map<string, ThreadProjectGroup>();
-  for (const thread of threads) {
+  for (const thread of sortThreadsByRecency(threads)) {
     const proj = deriveThreadProject(thread);
     let group = map.get(proj.key);
     if (!group) {
@@ -260,6 +279,12 @@ export function groupThreadsByProject(threads: UnifiedThread[]): ThreadProjectGr
   }
 
   return [...map.values()].sort((a, b) => {
+    const aLatest = a.threads[0];
+    const bLatest = b.threads[0];
+    const recencyDiff =
+      (bLatest ? getThreadRecencyTimestamp(bLatest) : 0) -
+      (aLatest ? getThreadRecencyTimestamp(aLatest) : 0);
+    if (recencyDiff !== 0) return recencyDiff;
     if (!a.hasProject && b.hasProject) return 1;
     if (a.hasProject && !b.hasProject) return -1;
     return a.label.localeCompare(b.label, undefined, { sensitivity: 'base' });

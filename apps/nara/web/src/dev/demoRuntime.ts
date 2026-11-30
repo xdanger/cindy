@@ -8,6 +8,7 @@
 import type { AuthRegion, ProviderConfig, SocialProvider } from '@cindy/auth-client';
 import { SESSION_SYNC_CHANNEL } from '@cindy/device-link';
 import type { NaraRuntimeEvent } from '../net/browserRuntime';
+import { compareThreadsByRecency } from '../threadFilters';
 import type {
   AppStateResponse,
   AuthState,
@@ -965,7 +966,7 @@ export class DemoNaraRuntime {
       .map((r) => ({ ...r.thread }))
       .filter((t) => t.status === status)
       .filter((t) => !executorId || t.executorId === executorId)
-      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .sort(compareThreadsByRecency)
       .slice(0, limit);
 
     const studioName =
@@ -1227,6 +1228,15 @@ export class DemoNaraRuntime {
     rec.inTurn = true;
 
     const { executorId, sessionId } = rec.thread;
+    const isoNow = new Date(now).toISOString();
+    this.emit({
+      type: 'remote-push',
+      data: {
+        deviceId: executorId,
+        channel: 'local-db:sessions:patched',
+        payload: { sessionId, patch: { lastActivityAt: isoNow, userSendAt: isoNow, updatedAt: isoNow } },
+      },
+    });
     this.emit({
       type: 'remote-push',
       data: {
@@ -1290,17 +1300,27 @@ export class DemoNaraRuntime {
 
     timers.push(
       window.setTimeout(() => {
+        const completedAt = Date.now();
         const finalMsg: RawMessage = {
           id: persistId,
           clientId: persistId,
           role: 'assistant',
           content: replyChunks.join(''),
-          createdAt: Date.now(),
+          createdAt: completedAt,
         };
         rec.messages.push(finalMsg);
         rec.thread.running = false;
-        rec.thread.updatedAt = Date.now();
+        rec.thread.updatedAt = completedAt;
         rec.inTurn = false;
+        const isoCompleted = new Date(completedAt).toISOString();
+        this.emit({
+          type: 'remote-push',
+          data: {
+            deviceId: executorId,
+            channel: 'local-db:sessions:patched',
+            payload: { sessionId, patch: { lastActivityAt: isoCompleted, updatedAt: isoCompleted } },
+          },
+        });
         this.emit({
           type: 'remote-push',
           data: {
