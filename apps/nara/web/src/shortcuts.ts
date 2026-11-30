@@ -95,12 +95,13 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     allowInInput: true,
     editable: true,
   },
+  // Reserve Mod+K for the upcoming command palette and full-text search.
   {
     id: 'newThread',
     category: 'threads',
     labelKey: 'shortcuts.action.newThread.label',
     descKey: 'shortcuts.action.newThread.desc',
-    defaultCombo: 'Mod+K',
+    defaultCombo: 'Mod+Shift+O',
     allowInInput: true,
     editable: true,
   },
@@ -109,7 +110,7 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     category: 'threads',
     labelKey: 'shortcuts.action.searchThreads.label',
     descKey: 'shortcuts.action.searchThreads.desc',
-    defaultCombo: 'Mod+Shift+F',
+    defaultCombo: 'Mod+Shift+K',
     allowInInput: true,
     editable: true,
   },

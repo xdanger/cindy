@@ -10,32 +10,39 @@ import {
 
 describe('Nara keyboard shortcuts registry', () => {
   it('converts and matches keyboard events across macOS and Windows/Linux', () => {
-    const macCmdK = { key: 'k', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false };
-    const winCtrlK = { key: 'k', metaKey: false, ctrlKey: true, altKey: false, shiftKey: false };
-    const macShiftF = { key: 'f', metaKey: true, ctrlKey: false, altKey: false, shiftKey: true };
+    const macCmdShiftO = { key: 'O', code: 'KeyO', metaKey: true, ctrlKey: false, altKey: false, shiftKey: true };
+    const winCtrlShiftO = { key: 'O', code: 'KeyO', metaKey: false, ctrlKey: true, altKey: false, shiftKey: true };
+    const macCmdShiftK = { key: 'K', code: 'KeyK', metaKey: true, ctrlKey: false, altKey: false, shiftKey: true };
     const bareShift = { key: 'Shift', metaKey: false, ctrlKey: false, altKey: false, shiftKey: true };
 
-    expect(eventToCombo(macCmdK, true, true)).toBe('Mod+K');
-    expect(eventToCombo(winCtrlK, false, true)).toBe('Mod+K');
-    expect(eventToCombo(macShiftF, true, true)).toBe('Mod+Shift+F');
+    expect(eventToCombo(macCmdShiftO, true, true)).toBe('Mod+Shift+O');
+    expect(eventToCombo(winCtrlShiftO, false, true)).toBe('Mod+Shift+O');
+    expect(eventToCombo(macCmdShiftK, true, true)).toBe('Mod+Shift+K');
     expect(eventToCombo(bareShift, true, true)).toBeNull();
 
-    expect(matchesShortcut(macCmdK, 'Mod+K', true)).toBe(true);
-    expect(matchesShortcut(winCtrlK, 'Mod+K', false)).toBe(true);
-    expect(matchesShortcut(winCtrlK, 'Mod+K', true)).toBe(false);
+    expect(matchesShortcut(macCmdShiftO, 'Mod+Shift+O', true)).toBe(true);
+    expect(matchesShortcut(winCtrlShiftO, 'Mod+Shift+O', false)).toBe(true);
+    expect(matchesShortcut(winCtrlShiftO, 'Mod+Shift+O', true)).toBe(false);
+    expect(matchesShortcut(macCmdShiftK, 'Mod+Shift+K', true)).toBe(true);
   });
 
   it('formats combos cleanly per platform', () => {
     expect(formatShortcutForDisplay('Mod+K', true)).toBe('⌘K');
-    expect(formatShortcutForDisplay('Mod+Shift+F', true)).toBe('⌘⇧F');
+    expect(formatShortcutForDisplay('Mod+Shift+O', true)).toBe('⌘⇧O');
+    expect(formatShortcutForDisplay('Mod+Shift+K', true)).toBe('⌘⇧K');
     expect(formatShortcutForDisplay('Alt+W', true)).toBe('⌥W');
-    expect(formatShortcutForDisplay('Mod+Shift+F', false)).toBe('Ctrl+Shift+F');
+    expect(formatShortcutForDisplay('Mod+Shift+O', false)).toBe('Ctrl+Shift+O');
+    expect(formatShortcutForDisplay('Mod+Shift+K', false)).toBe('Ctrl+Shift+K');
   });
 
-  it('resolves overrides and detects binding conflicts', () => {
+  it('resolves overrides, keeps Mod+K reserved, and detects binding conflicts', () => {
     const defaults = resolveShortcutBindings({});
-    expect(defaults.newThread).toBe('Mod+K');
-    expect(findShortcutConflict(defaults, 'toggleSidebar', 'Mod+K')).toBe('newThread');
+    expect(defaults.newThread).toBe('Mod+Shift+O');
+    expect(defaults.searchThreads).toBe('Mod+Shift+K');
+    expect(Object.values(defaults)).not.toContain('Mod+K');
+    expect(findShortcutConflict(defaults, 'toggleSidebar', 'Mod+Shift+O')).toBe('newThread');
+    expect(findShortcutConflict(defaults, 'toggleSidebar', 'Mod+Shift+K')).toBe('searchThreads');
+    expect(findShortcutConflict(defaults, 'toggleSidebar', 'Mod+K')).toBeNull();
     expect(findShortcutConflict(defaults, 'toggleSidebar', 'Mod+Shift+B')).toBeNull();
 
     const overridden = resolveShortcutBindings({
