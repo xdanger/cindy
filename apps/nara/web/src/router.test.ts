@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { BUILTIN_CINDY_BUDDY_ID } from './net/buddies';
-import { formatNaraUrl, parseNaraUrl, routesEqual, type NaraRoute } from './router';
+import {
+  formatNaraUrl,
+  parseNaraUrl,
+  resolveDefaultHomeRoute,
+  routesEqual,
+  type NaraRoute,
+} from './router';
 
 describe('Nara URL router', () => {
   it('round-trips every canonical route cleanly without leaking encoded :: separators', () => {
@@ -14,6 +20,15 @@ describe('Nara URL router', () => {
           threadId: 'dev-1::sess-cindy',
         },
         expected: '/buddies/cindy/threads/dev-1/sess-cindy',
+      },
+      {
+        route: {
+          kind: 'buddy',
+          buddyId: BUILTIN_CINDY_BUDDY_ID,
+          threadId: 'dev-1::sess-cindy',
+          tabId: 'terminal',
+        },
+        expected: '/buddies/cindy/threads/dev-1/sess-cindy?tab=terminal',
       },
       {
         route: { kind: 'buddy', buddyId: 'dev-2::bot-clara' },
@@ -34,8 +49,26 @@ describe('Nara URL router', () => {
         expected: '/threads/dev-mac/sess-42',
       },
       {
+        route: {
+          kind: 'threads',
+          statusMode: 'active',
+          threadId: 'dev-mac::sess-42',
+          tabId: 'files',
+        },
+        expected: '/threads/dev-mac/sess-42?tab=files',
+      },
+      {
         route: { kind: 'threads', statusMode: 'archived', threadId: 'dev-mac::sess-old' },
         expected: '/threads/dev-mac/sess-old?archived=1',
+      },
+      {
+        route: {
+          kind: 'threads',
+          statusMode: 'archived',
+          threadId: 'dev-mac::sess-old',
+          tabId: 'artifacts',
+        },
+        expected: '/threads/dev-mac/sess-old?archived=1&tab=artifacts',
       },
       { route: { kind: 'status', tab: 'devices' }, expected: '/status/devices' },
       { route: { kind: 'status', tab: 'sync' }, expected: '/status/sync' },
@@ -62,5 +95,30 @@ describe('Nara URL router', () => {
     expect(parseNaraUrl('/status')).toEqual({ kind: 'status', tab: 'devices' });
     expect(parseNaraUrl('/settings')).toEqual({ kind: 'settings', section: 'general' });
     expect(parseNaraUrl('/unknown/path')).toEqual({ kind: 'root' });
+  });
+
+  it('resolves the default home route to the threads list and omits primary chat ?tab= params', () => {
+    expect(resolveDefaultHomeRoute()).toEqual({ kind: 'threads', statusMode: 'active' });
+    expect(resolveDefaultHomeRoute('archived')).toEqual({
+      kind: 'threads',
+      statusMode: 'archived',
+    });
+    expect(
+      formatNaraUrl({
+        kind: 'threads',
+        statusMode: 'active',
+        threadId: 'dev-mac::sess-42',
+        tabId: 'chat',
+      }),
+    ).toBe('/threads/dev-mac/sess-42');
+    expect(parseNaraUrl('/threads/dev-mac/sess-42', '?tab=chat')).toEqual({
+      kind: 'threads',
+      statusMode: 'active',
+      threadId: 'dev-mac::sess-42',
+    });
+    expect(parseNaraUrl('/threads', '?tab=terminal')).toEqual({
+      kind: 'threads',
+      statusMode: 'active',
+    });
   });
 });
