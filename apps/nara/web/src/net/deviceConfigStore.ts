@@ -126,6 +126,8 @@ interface InternalDeviceState {
   favoritesConfirmed: boolean;
   pluginEnginesConfirmed: boolean;
   remoteCatalogsConfirmed: boolean;
+  /** True when the last remote discovery completed with at least one transient failure. */
+  remoteCatalogsIncomplete: boolean;
   /** Live-only confirmation flags so delayed cache hydration never clobbers fresher live data. */
   workdirsLive: boolean;
   agentsLive: boolean;
@@ -220,8 +222,32 @@ function parseProjectOrder(raw: unknown): NaraProjectOrderSnapshot | undefined {
 const REMOTE_CATALOG_TRUST_TTL_MS = 5 * 60 * 1000;
 const REMOTE_CATALOG_CONCURRENCY = 4;
 
+function isDomainTimestampTrusted(
+  domainTs: number | undefined,
+  fallbackTs: number | undefined,
+  now: number,
+): boolean {
+  const effective = domainTs ?? fallbackTs;
+  return typeof effective === 'number' && now - effective < REMOTE_CATALOG_TRUST_TTL_MS;
+}
+
 function isRemoteCatalogTrusted(entry: NaraRemoteRunnerCatalog, now: number): boolean {
-  return typeof entry.fetchedAt === 'number' && now - entry.fetchedAt < REMOTE_CATALOG_TRUST_TTL_MS;
+  if (typeof entry.fetchedAt !== 'number' || now - entry.fetchedAt >= REMOTE_CATALOG_TRUST_TTL_MS) {
+    return false;
+  }
+  if (
+    entry.providers.length > 0 &&
+    !isDomainTimestampTrusted(entry.providersFetchedAt, entry.fetchedAt, now)
+  ) {
+    return false;
+  }
+  if (
+    entry.pluginEngines.length > 0 &&
+    !isDomainTimestampTrusted(entry.pluginsFetchedAt, entry.fetchedAt, now)
+  ) {
+    return false;
+  }
+  return true;
 }
 
 function filterTrustedRemoteCatalogs(
@@ -229,28 +255,61 @@ function filterTrustedRemoteCatalogs(
   now: number,
 ): NaraRemoteRunnerCatalog[] {
   if (!Array.isArray(entries)) return [];
-  return entries.filter((entry) => isRemoteCatalogTrusted(entry, now));
+  const out: NaraRemoteRunnerCatalog[] = [];
+  for (const entry of entries) {
+    if (entry.offline) {
+      if (typeof entry.fetchedAt === 'number' && now - entry.fetchedAt < REMOTE_CATALOG_TRUST_TTL_MS) {
+        out.push(entry);
+      }
+      continue;
+    }
+    const keepProviders =
+      entry.providers.length > 0 &&
+      isDomainTimestampTrusted(entry.providersFetchedAt, entry.fetchedAt, now);
+    const keepPlugins =
+      entry.pluginEngines.length > 0 &&
+      isDomainTimestampTrusted(entry.pluginsFetchedAt, entry.fetchedAt, now);
+    if (!keepProviders && !keepPlugins) continue;
+    const timestamps: number[] = [];
+    if (keepProviders) timestamps.push((entry.providersFetchedAt ?? entry.fetchedAt)!);
+    if (keepPlugins) timestamps.push((entry.pluginsFetchedAt ?? entry.fetchedAt)!);
+    out.push({
+      ...entry,
+      providers: keepProviders ? entry.providers : [],
+      pluginEngines: keepPlugins ? entry.pluginEngines : [],
+      fetchedAt: Math.min(...timestamps),
+      ...(keepProviders ? { providersFetchedAt: entry.providersFetchedAt ?? entry.fetchedAt } : { providersFetchedAt: undefined }),
+      ...(keepPlugins ? { pluginsFetchedAt: entry.pluginsFetchedAt ?? entry.fetchedAt } : { pluginsFetchedAt: undefined }),
+    });
+  }
+  return out;
 }
 
 async function mapWithConcurrency<T, R>(
   items: readonly T[],
   limit: number,
   worker: (item: T) => Promise<R>,
-): Promise<R[]> {
-  if (items.length === 0) return [];
+  shouldContinue?: () => boolean,
+): Promise<{ results: R[]; aborted: boolean }> {
+  if (items.length === 0) return { results: [], aborted: false };
   const results = new Array<R>(items.length);
   let nextIndex = 0;
+  let aborted = false;
   const workerCount = Math.min(Math.max(1, limit), items.length);
   await Promise.all(
     Array.from({ length: workerCount }, async () => {
       while (nextIndex < items.length) {
+        if (shouldContinue && !shouldContinue()) {
+          aborted = true;
+          return;
+        }
         const index = nextIndex;
         nextIndex += 1;
         results[index] = await worker(items[index]!);
       }
     }),
   );
-  return results;
+  return { results, aborted };
 }
 
 function parseControlledLocations(raw: unknown): {
@@ -376,6 +435,7 @@ export class DeviceConfigSyncStore {
         favoritesConfirmed: false,
         pluginEnginesConfirmed: false,
         remoteCatalogsConfirmed: false,
+        remoteCatalogsIncomplete: false,
         workdirsLive: false,
         agentsLive: false,
         providersLive: false,
@@ -445,20 +505,33 @@ export class DeviceConfigSyncStore {
   getSnapshot(deviceId: string): DeviceConfigSnapshot | null {
     const state = this.devices.get(deviceId);
     if (!state || !state.tracked) return null;
+    const now = Date.now();
     const hasStalePrimary =
       state.staleDomains.has('agents') ||
       state.staleDomains.has('providers') ||
       state.staleDomains.has('favorites') ||
       state.staleDomains.has('plugins');
+    const allRemoteTrusted = (state.meta.remoteCatalogs ?? []).every((entry) =>
+      isRemoteCatalogTrusted(entry, now),
+    );
     return {
       deviceId: state.deviceId,
       meta: state.meta,
       primaryLoaded: state.primaryLoaded,
-      coreReady: state.agentsLive && state.providersLive && !state.meta.agentsLoadError,
+      coreReady:
+        state.agentsLive &&
+        state.providersLive &&
+        !state.staleDomains.has('agents') &&
+        !state.staleDomains.has('providers') &&
+        !state.meta.agentsLoadError,
       primaryLoading: state.primaryLoading,
       workdirsLoading: state.workdirsLoading,
       remoteLoading: state.remoteLoading,
-      remoteCatalogsFresh: state.remoteCatalogsLive && !state.staleDomains.has('remoteCatalogs'),
+      remoteCatalogsFresh:
+        state.remoteCatalogsLive &&
+        !state.remoteCatalogsIncomplete &&
+        !state.staleDomains.has('remoteCatalogs') &&
+        allRemoteTrusted,
       hasStalePrimary,
     };
   }
@@ -774,20 +847,40 @@ export class DeviceConfigSyncStore {
    * Loads the primary device's own configuration (agents, providers, favorites,
    * plugins, workdirs) in parallel without waiting on unrelated sibling runners,
    * provider shares, or unused draft-defaults RPCs.
+   * When `onlyStale` is true, skips domains that are already live and not invalidated.
    */
-  async loadPrimaryMeta(deviceId: string): Promise<RunnerMetaResponse> {
+  async loadPrimaryMeta(
+    deviceId: string,
+    opts: { onlyStale?: boolean } = {},
+  ): Promise<RunnerMetaResponse> {
     const state = this.getOrCreate(deviceId);
     state.tracked = true;
+    const onlyStale = opts.onlyStale === true;
+    const tasks: Promise<unknown>[] = [];
+    if (!onlyStale || !state.workdirsLive || state.staleDomains.has('workdirs')) {
+      tasks.push(this.refreshWorkdirs(deviceId).catch(() => undefined));
+    }
+    if (!onlyStale || !state.agentsLive || state.staleDomains.has('agents')) {
+      tasks.push(this.refreshAgents(deviceId));
+    }
+    if (!onlyStale || !state.providersLive || state.staleDomains.has('providers')) {
+      tasks.push(this.refreshProviders(deviceId));
+    }
+    if (!onlyStale || !state.favoritesLive || state.staleDomains.has('favorites')) {
+      tasks.push(this.refreshFavorites(deviceId));
+    }
+    if (!onlyStale || !state.pluginEnginesLive || state.staleDomains.has('plugins')) {
+      tasks.push(this.refreshPlugins(deviceId));
+    }
+    if (tasks.length === 0) {
+      state.primaryLoaded = true;
+      return state.meta;
+    }
+
     const startGen = this.deps.getScopeGeneration();
     state.primaryLoading = true;
     try {
-      await Promise.all([
-        this.refreshWorkdirs(deviceId).catch(() => undefined),
-        this.refreshAgents(deviceId),
-        this.refreshProviders(deviceId),
-        this.refreshFavorites(deviceId),
-        this.refreshPlugins(deviceId),
-      ]);
+      await Promise.all(tasks);
       if (this.deps.getScopeGeneration() === startGen) {
         state.primaryLoaded = true;
         const m = state.meta;
@@ -821,6 +914,11 @@ export class DeviceConfigSyncStore {
 
     return this.runCoalesced(deviceId, 'remoteCatalogs', async () => {
       state.remoteLoading = true;
+      const startedWithConsumer = this.isDeviceActive(deviceId);
+      const isStillWanted = (): boolean =>
+        this.deps.getScopeGeneration() === startGen &&
+        (!startedWithConsumer || this.isDeviceActive(deviceId));
+      let hadTransientFailure = false;
       try {
         const now = Date.now();
         // Gate remote model discovery through the task runner's own catalog capability.
@@ -838,6 +936,7 @@ export class DeviceConfigSyncStore {
               state.referencedRemoteDeviceIds.clear();
               state.remoteCatalogsConfirmed = true;
               state.remoteCatalogsLive = true;
+              state.remoteCatalogsIncomplete = false;
               state.staleDomains.delete('remoteCatalogs');
               state.meta = {
                 ...state.meta,
@@ -850,24 +949,35 @@ export class DeviceConfigSyncStore {
           }
           // Transient timeout / link error: retain only unexpired confirmed catalogs (bounded trust window).
           const trusted = filterTrustedRemoteCatalogs(state.meta.remoteCatalogs, now);
-          if (
-            this.deps.getScopeGeneration() === startGen &&
-            trusted.length !== (state.meta.remoteCatalogs?.length ?? 0)
-          ) {
-            state.referencedRemoteDeviceIds = new Set(trusted.map((c) => c.deviceId));
-            state.meta = { ...state.meta, remoteCatalogs: trusted };
-            this.persistIfValid(state, startGen);
-            this.emit(deviceId, ['remoteCatalogs']);
+          if (this.deps.getScopeGeneration() === startGen) {
+            state.remoteCatalogsIncomplete = true;
+            if (trusted.length !== (state.meta.remoteCatalogs?.length ?? 0)) {
+              state.referencedRemoteDeviceIds = new Set(trusted.map((c) => c.deviceId));
+              state.meta = { ...state.meta, remoteCatalogs: trusted };
+              this.persistIfValid(state, startGen);
+              this.emit(deviceId, ['remoteCatalogs']);
+            }
           }
           return { remoteCatalogs: trusted };
         }
 
+        if (!isStillWanted()) {
+          if (this.deps.getScopeGeneration() === startGen) {
+            this.markStale(state, 'remoteCatalogs');
+          }
+          return { remoteCatalogs: filterTrustedRemoteCatalogs(state.meta.remoteCatalogs, now) };
+        }
+
         const parsedLocations = parseControlledLocations(rawLocations);
         if (!parsedLocations) {
+          if (this.deps.getScopeGeneration() === startGen) {
+            state.remoteCatalogsIncomplete = true;
+          }
           const trusted = filterTrustedRemoteCatalogs(state.meta.remoteCatalogs, now);
           return { remoteCatalogs: trusted };
         }
         const { status: locationStatus, locations: confirmedLocations } = parsedLocations;
+        if (locationStatus === 'degraded') hadTransientFailure = true;
 
         const trustedPrevCatalogs = filterTrustedRemoteCatalogs(state.meta.remoteCatalogs, now);
         const prevRemoteById = new Map(
@@ -877,6 +987,12 @@ export class DeviceConfigSyncStore {
         let roster = this.deps.getCachedRunners();
         if (roster.length === 0) {
           roster = await this.deps.listRunners().catch(() => []);
+        }
+        if (!isStillWanted()) {
+          if (this.deps.getScopeGeneration() === startGen) {
+            this.markStale(state, 'remoteCatalogs');
+          }
+          return { remoteCatalogs: trustedPrevCatalogs };
         }
         const onlineById = new Map(
           roster
@@ -908,8 +1024,11 @@ export class DeviceConfigSyncStore {
           }
         };
 
-        const fetchSiblingCatalogs = async (): Promise<NaraRemoteRunnerCatalog[]> => {
-          const entries = await mapWithConcurrency(
+        const fetchSiblingCatalogs = async (): Promise<{
+          catalogs: NaraRemoteRunnerCatalog[];
+          aborted: boolean;
+        }> => {
+          const { results: entries, aborted } = await mapWithConcurrency(
             siblingLocations,
             REMOTE_CATALOG_CONCURRENCY,
             async (loc): Promise<NaraRemoteRunnerCatalog | null> => {
@@ -946,6 +1065,7 @@ export class DeviceConfigSyncStore {
               let remoteProviders: unknown[];
               let providerOrder: string[] | undefined;
               let modelVisibilityOverrides: Record<string, boolean> | undefined;
+              let providersFetchedAt: number | undefined;
               if (providersRes.status === 'ok') {
                 const parsedPeer = providersRes.data
                   ? parseProviderListPayload(providersRes.data)
@@ -955,15 +1075,25 @@ export class DeviceConfigSyncStore {
                   : [];
                 providerOrder = parsedPeer?.providerOrder;
                 modelVisibilityOverrides = parsedPeer?.modelVisibilityOverrides;
-              } else if (prev) {
-                remoteProviders = prev.providers;
-                providerOrder = prev.providerOrder;
-                modelVisibilityOverrides = prev.modelVisibilityOverrides;
+                providersFetchedAt = now;
               } else {
-                remoteProviders = [];
+                hadTransientFailure = true;
+                if (
+                  prev &&
+                  prev.providers.length > 0 &&
+                  isDomainTimestampTrusted(prev.providersFetchedAt, prev.fetchedAt, now)
+                ) {
+                  remoteProviders = prev.providers;
+                  providerOrder = prev.providerOrder;
+                  modelVisibilityOverrides = prev.modelVisibilityOverrides;
+                  providersFetchedAt = prev.providersFetchedAt ?? prev.fetchedAt;
+                } else {
+                  remoteProviders = [];
+                }
               }
 
               let offeredPlugins: NaraPluginEngine[];
+              let pluginsFetchedAt: number | undefined;
               if (pluginsRes.status === 'ok') {
                 offeredPlugins = normalizePluginEngines(pluginsRes.data)
                   .filter(isPluginEngineOfferedRemotely)
@@ -972,25 +1102,47 @@ export class DeviceConfigSyncStore {
                     agentDeviceId: peerId,
                     agentDeviceName: peerName,
                   }));
+                pluginsFetchedAt = now;
               } else if (pluginsRes.status === 'unsupported') {
                 offeredPlugins = [];
               } else {
-                offeredPlugins = prev?.pluginEngines ?? [];
+                hadTransientFailure = true;
+                if (
+                  prev &&
+                  prev.pluginEngines.length > 0 &&
+                  isDomainTimestampTrusted(prev.pluginsFetchedAt, prev.fetchedAt, now)
+                ) {
+                  offeredPlugins = prev.pluginEngines;
+                  pluginsFetchedAt = prev.pluginsFetchedAt ?? prev.fetchedAt;
+                } else {
+                  offeredPlugins = [];
+                }
               }
 
               if (remoteProviders.length === 0 && offeredPlugins.length === 0) return null;
-              const anyLiveOk =
-                providersRes.status === 'ok' || pluginsRes.status === 'ok';
+              // Never renew one failed domain's trust TTL using the other domain's success.
+              const activeTimestamps: number[] = [];
+              if (remoteProviders.length > 0 && providersFetchedAt !== undefined) {
+                activeTimestamps.push(providersFetchedAt);
+              }
+              if (offeredPlugins.length > 0 && pluginsFetchedAt !== undefined) {
+                activeTimestamps.push(pluginsFetchedAt);
+              }
+              const fetchedAt =
+                activeTimestamps.length > 0 ? Math.min(...activeTimestamps) : now;
               return {
                 deviceId: peerId,
                 deviceName: peerName,
-                fetchedAt: anyLiveOk ? now : (prev?.fetchedAt ?? now),
+                fetchedAt,
+                ...(providersFetchedAt !== undefined ? { providersFetchedAt } : {}),
+                ...(pluginsFetchedAt !== undefined ? { pluginsFetchedAt } : {}),
                 providers: remoteProviders,
                 ...(providerOrder !== undefined ? { providerOrder } : {}),
                 ...(modelVisibilityOverrides !== undefined ? { modelVisibilityOverrides } : {}),
                 pluginEngines: offeredPlugins,
               };
             },
+            isStillWanted,
           );
           const fresh = entries.filter((entry): entry is NaraRemoteRunnerCatalog => entry !== null);
           if (locationStatus === 'degraded') {
@@ -1003,11 +1155,14 @@ export class DeviceConfigSyncStore {
               }
             }
           }
-          return fresh;
+          return { catalogs: fresh, aborted };
         };
 
-        const fetchAcceptedShares = async (): Promise<NaraRemoteRunnerCatalog[]> => {
-          if (shareLocationIds.size === 0) return [];
+        const fetchAcceptedShares = async (): Promise<{
+          catalogs: NaraRemoteRunnerCatalog[];
+          aborted: boolean;
+        }> => {
+          if (shareLocationIds.size === 0) return { catalogs: [], aborted: false };
           let rawShares: unknown;
           try {
             rawShares = await this.deps.invoke<unknown>(
@@ -1016,17 +1171,21 @@ export class DeviceConfigSyncStore {
               [{ capabilities: [CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2] }],
             );
           } catch (err) {
-            if (isExplicitUnsupportedError(err)) return [];
+            if (isExplicitUnsupportedError(err)) return { catalogs: [], aborted: false };
+            hadTransientFailure = true;
             // Preserve previously confirmed unexpired share catalogs for locations still reported by the task runner.
-            return trustedPrevCatalogs.filter(
-              (entry) => entry.isShare && shareLocationIds.has(entry.deviceId),
-            );
+            return {
+              catalogs: trustedPrevCatalogs.filter(
+                (entry) => entry.isShare && shareLocationIds.has(entry.deviceId),
+              ),
+              aborted: false,
+            };
           }
           const shares = parseProviderShareReceivedCatalogs(rawShares).filter((share) =>
             shareLocationIds.has(share.agentDeviceId),
           );
-          if (shares.length === 0) return [];
-          const entries = await mapWithConcurrency(
+          if (shares.length === 0) return { catalogs: [], aborted: false };
+          const { results: entries, aborted } = await mapWithConcurrency(
             shares,
             REMOTE_CATALOG_CONCURRENCY,
             async (share): Promise<NaraRemoteRunnerCatalog | null> => {
@@ -1053,6 +1212,7 @@ export class DeviceConfigSyncStore {
                   [],
                 );
                 let engines: NaraPluginEngine[];
+                let pluginsFetchedAt: number | undefined;
                 if (enginesRes.status === 'ok') {
                   engines = normalizePluginEngines(enginesRes.data)
                     .filter((engine) => engine.availability.state !== 'unavailable')
@@ -1061,10 +1221,21 @@ export class DeviceConfigSyncStore {
                       agentDeviceId: share.agentDeviceId,
                       agentDeviceName: share.owner.displayName,
                     }));
+                  pluginsFetchedAt = now;
                 } else if (enginesRes.status === 'unsupported') {
                   engines = [];
                 } else {
-                  engines = prev?.pluginEngines ?? [];
+                  hadTransientFailure = true;
+                  if (
+                    prev &&
+                    prev.pluginEngines.length > 0 &&
+                    isDomainTimestampTrusted(prev.pluginsFetchedAt, prev.fetchedAt, now)
+                  ) {
+                    engines = prev.pluginEngines;
+                    pluginsFetchedAt = prev.pluginsFetchedAt ?? prev.fetchedAt;
+                  } else {
+                    engines = [];
+                  }
                 }
                 if (engines.length === 0) return null;
                 return {
@@ -1072,7 +1243,8 @@ export class DeviceConfigSyncStore {
                   deviceName: share.owner.displayName,
                   isShare: true,
                   providerLabel: share.providerLabel,
-                  fetchedAt: enginesRes.status === 'ok' ? now : (prev?.fetchedAt ?? now),
+                  fetchedAt: pluginsFetchedAt ?? now,
+                  ...(pluginsFetchedAt !== undefined ? { pluginsFetchedAt } : {}),
                   ...(share.favoriteSource ? { favoriteSource: share.favoriteSource } : {}),
                   providers: [],
                   pluginEngines: engines,
@@ -1081,6 +1253,7 @@ export class DeviceConfigSyncStore {
               // Explicit denial sentinel `{ denied: true }` clears the share; `catalog: null`
               // on an active online share indicates a transient timeout, so preserve unexpired prev.
               if (share.catalog === null) {
+                hadTransientFailure = true;
                 return prev && !prev.offline && prev.providers.length > 0 ? prev : null;
               }
               if (
@@ -1100,6 +1273,7 @@ export class DeviceConfigSyncStore {
                 isShare: true,
                 providerLabel: share.providerLabel,
                 fetchedAt: now,
+                providersFetchedAt: now,
                 ...(share.favoriteSource ? { favoriteSource: share.favoriteSource } : {}),
                 providers,
                 ...(parsedCatalog?.providerOrder !== undefined
@@ -1111,33 +1285,54 @@ export class DeviceConfigSyncStore {
                 pluginEngines: [],
               };
             },
+            isStillWanted,
           );
-          return entries.filter((entry): entry is NaraRemoteRunnerCatalog => entry !== null);
+          return {
+            catalogs: entries.filter((entry): entry is NaraRemoteRunnerCatalog => entry !== null),
+            aborted,
+          };
         };
 
-        const [siblingCatalogs, shareCatalogs] = await Promise.all([
-          fetchSiblingCatalogs().catch(() =>
-            trustedPrevCatalogs.filter(
-              (entry) =>
-                !entry.isShare &&
-                (locationStatus === 'degraded' ||
-                  siblingLocations.some((loc) => loc.agentDeviceId === entry.deviceId)),
-            ),
-          ),
-          fetchAcceptedShares().catch(() =>
-            trustedPrevCatalogs.filter(
-              (entry) => entry.isShare && shareLocationIds.has(entry.deviceId),
-            ),
-          ),
+        const [siblingResult, shareResult] = await Promise.all([
+          fetchSiblingCatalogs().catch(() => {
+            hadTransientFailure = true;
+            return {
+              catalogs: trustedPrevCatalogs.filter(
+                (entry) =>
+                  !entry.isShare &&
+                  (locationStatus === 'degraded' ||
+                    siblingLocations.some((loc) => loc.agentDeviceId === entry.deviceId)),
+              ),
+              aborted: false,
+            };
+          }),
+          fetchAcceptedShares().catch(() => {
+            hadTransientFailure = true;
+            return {
+              catalogs: trustedPrevCatalogs.filter(
+                (entry) => entry.isShare && shareLocationIds.has(entry.deviceId),
+              ),
+              aborted: false,
+            };
+          }),
         ]);
 
-        const remoteCatalogs = [...siblingCatalogs, ...shareCatalogs];
+        if (siblingResult.aborted || shareResult.aborted || !isStillWanted()) {
+          // Consumer closed or account switched mid-discovery: keep last valid snapshot and mark stale.
+          if (this.deps.getScopeGeneration() === startGen) {
+            this.markStale(state, 'remoteCatalogs');
+          }
+          return { remoteCatalogs: trustedPrevCatalogs };
+        }
+
+        const remoteCatalogs = [...siblingResult.catalogs, ...shareResult.catalogs];
         const result: RunnerRemoteCatalogsResult = { remoteCatalogs };
 
         if (this.deps.getScopeGeneration() === startGen) {
           state.referencedRemoteDeviceIds = new Set(remoteCatalogs.map((c) => c.deviceId));
           state.remoteCatalogsConfirmed = true;
           state.remoteCatalogsLive = true;
+          state.remoteCatalogsIncomplete = hadTransientFailure;
           state.staleDomains.delete('remoteCatalogs');
           state.meta = {
             ...state.meta,
@@ -1193,12 +1388,24 @@ export class DeviceConfigSyncStore {
             agentDeviceId: sourceDeviceId,
             agentDeviceName: existing.deviceName,
           }));
+        const now = Date.now();
         const nextRemoteCatalogs: NaraRemoteRunnerCatalog[] = [];
         for (const entry of state.meta.remoteCatalogs ?? []) {
           if (entry.deviceId !== sourceDeviceId) {
             nextRemoteCatalogs.push(entry);
           } else if (entry.providers.length > 0 || offeredPlugins.length > 0) {
-            nextRemoteCatalogs.push({ ...entry, pluginEngines: offeredPlugins });
+            const providersTs = entry.providersFetchedAt ?? entry.fetchedAt;
+            const activeTimestamps: number[] = [];
+            if (entry.providers.length > 0 && providersTs !== undefined) {
+              activeTimestamps.push(providersTs);
+            }
+            if (offeredPlugins.length > 0) activeTimestamps.push(now);
+            nextRemoteCatalogs.push({
+              ...entry,
+              pluginEngines: offeredPlugins,
+              pluginsFetchedAt: now,
+              fetchedAt: activeTimestamps.length > 0 ? Math.min(...activeTimestamps) : now,
+            });
           }
         }
         state.referencedRemoteDeviceIds = new Set(nextRemoteCatalogs.map((c) => c.deviceId));
@@ -1219,6 +1426,72 @@ export class DeviceConfigSyncStore {
       domain === 'plugins'
     ) {
       state.primaryLoaded = false;
+    }
+  }
+
+  private markAllDomainsStale(state: InternalDeviceState): void {
+    this.markStale(state, 'agents');
+    this.markStale(state, 'providers');
+    this.markStale(state, 'favorites');
+    this.markStale(state, 'plugins');
+    this.markStale(state, 'workdirs');
+    this.markStale(state, 'remoteCatalogs');
+  }
+
+  /**
+   * Synchronizes cached device config with live Device Link presence transitions:
+   * - Offline: marks the offline device stale without sending reads, and immediately refreshes
+   *   any actively viewed task runner that referenced it so offline models do not stay selectable.
+   * - Reconnected: invalidates potentially missed pushes and performs a single coalesced refresh
+   *   when an active UI consumer is open for the device or a runner referencing it.
+   */
+  handleDevicePresence(
+    deviceId: string,
+    connectable: boolean,
+    becameConnectable: boolean,
+  ): void {
+    const state = this.devices.get(deviceId);
+    if (!connectable) {
+      if (state?.tracked) {
+        this.markAllDomainsStale(state);
+      }
+      for (const other of this.devices.values()) {
+        if (
+          other.tracked &&
+          other.deviceId !== deviceId &&
+          other.referencedRemoteDeviceIds.has(deviceId)
+        ) {
+          if (this.isDeviceActive(other.deviceId)) {
+            void this.refreshRemoteCatalogs(other.deviceId, { mode: 'trailing' });
+          } else {
+            this.markStale(other, 'remoteCatalogs');
+          }
+        }
+      }
+      return;
+    }
+
+    if (becameConnectable) {
+      if (state?.tracked) {
+        this.markAllDomainsStale(state);
+        if (this.isDeviceActive(deviceId)) {
+          void this.loadPrimaryMeta(deviceId, { onlyStale: true }).catch(() => undefined);
+          void this.refreshRemoteCatalogs(deviceId, { mode: 'trailing' }).catch(() => undefined);
+        }
+      }
+      for (const other of this.devices.values()) {
+        if (
+          other.tracked &&
+          other.deviceId !== deviceId &&
+          other.referencedRemoteDeviceIds.has(deviceId)
+        ) {
+          if (this.isDeviceActive(other.deviceId)) {
+            void this.refreshRemoteCatalogs(other.deviceId, { mode: 'trailing' }).catch(() => undefined);
+          } else {
+            this.markStale(other, 'remoteCatalogs');
+          }
+        }
+      }
     }
   }
 

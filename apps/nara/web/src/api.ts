@@ -127,7 +127,10 @@ export const api = {
   renameRunner: (deviceId: string, name: string): Promise<{ deviceId: string; name: string }> =>
     runtime.renameRunner(deviceId, name),
 
-  getRunnerMeta: (deviceId: string): Promise<RunnerMetaResponse> => runtime.getRunnerMeta(deviceId),
+  getRunnerMeta: (
+    deviceId: string,
+    opts?: { onlyStale?: boolean },
+  ): Promise<RunnerMetaResponse> => runtime.getRunnerMeta(deviceId, opts),
 
   peekCachedRunnerMeta: (deviceId: string): RunnerMetaResponse | null =>
     runtime.peekCachedRunnerMeta(deviceId),

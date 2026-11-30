@@ -217,10 +217,33 @@ export function ModelPicker({
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
+  const harnessBtnRef = useRef<HTMLButtonElement | null>(null);
+  const effortBtnRef = useRef<HTMLButtonElement | null>(null);
+  const speedBtnRef = useRef<HTMLButtonElement | null>(null);
+  // Tracks submenus opened via mouse hover so a subsequent click keeps them open instead of closing.
+  const hoverOpenedSubmenuRef = useRef<ActiveSubmenu>(null);
 
   const closeAndRestoreFocus = () => {
     setOpen(false);
     window.requestAnimationFrame(() => triggerRef.current?.focus());
+  };
+
+  const openSubmenuOnHover = (submenu: Exclude<ActiveSubmenu, null>, pointerType: string) => {
+    if (pointerType !== 'mouse') return;
+    if (activeSubmenu !== submenu) {
+      hoverOpenedSubmenuRef.current = submenu;
+      setActiveSubmenu(submenu);
+    }
+  };
+
+  const toggleSubmenuOnClick = (submenu: Exclude<ActiveSubmenu, null>) => {
+    if (activeSubmenu === submenu && hoverOpenedSubmenuRef.current === submenu) {
+      // Hover already opened this submenu; clicking pins it open rather than immediately closing.
+      hoverOpenedSubmenuRef.current = null;
+      return;
+    }
+    hoverOpenedSubmenuRef.current = null;
+    setActiveSubmenu((prev) => (prev === submenu ? null : submenu));
   };
 
   const resolved = useMemo(
@@ -260,7 +283,16 @@ export function ModelPicker({
       event.preventDefault();
       event.stopPropagation();
       if (activeSubmenu) {
+        const closing = activeSubmenu;
+        hoverOpenedSubmenuRef.current = null;
         setActiveSubmenu(null);
+        const btn =
+          closing === 'harness'
+            ? harnessBtnRef.current
+            : closing === 'effort'
+              ? effortBtnRef.current
+              : speedBtnRef.current;
+        window.requestAnimationFrame(() => btn?.focus());
       } else if (showOtherModels) {
         setShowOtherModels(false);
         setQuery('');
@@ -655,13 +687,12 @@ export function ModelPicker({
                           <div className="nara-model-option-wrap">
                             {canSwitchHarness ? (
                               <button
+                                ref={harnessBtnRef}
                                 type="button"
                                 className={`nara-model-option-row${activeSubmenu === 'harness' ? ' is-active' : ''}`}
                                 aria-expanded={activeSubmenu === 'harness'}
-                                onMouseEnter={() => setActiveSubmenu('harness')}
-                                onClick={() =>
-                                  setActiveSubmenu((prev) => (prev === 'harness' ? null : 'harness'))
-                                }
+                                onPointerEnter={(e) => openSubmenuOnHover('harness', e.pointerType)}
+                                onClick={() => toggleSubmenuOnClick('harness')}
                               >
                                 <span className="nara-model-option-label">
                                   {t('newThread.optionHarness')}
@@ -695,13 +726,12 @@ export function ModelPicker({
                         {resolved && hasEffortOptions && (
                           <div className="nara-model-option-wrap">
                             <button
+                              ref={effortBtnRef}
                               type="button"
                               className={`nara-model-option-row${activeSubmenu === 'effort' ? ' is-active' : ''}`}
                               aria-expanded={activeSubmenu === 'effort'}
-                              onMouseEnter={() => setActiveSubmenu('effort')}
-                              onClick={() =>
-                                setActiveSubmenu((prev) => (prev === 'effort' ? null : 'effort'))
-                              }
+                              onPointerEnter={(e) => openSubmenuOnHover('effort', e.pointerType)}
+                              onClick={() => toggleSubmenuOnClick('effort')}
                             >
                               <span className="nara-model-option-label">
                                 {t('newThread.optionEffort')}
@@ -722,13 +752,12 @@ export function ModelPicker({
                         {resolved && hasSpeedOptions && (
                           <div className="nara-model-option-wrap">
                             <button
+                              ref={speedBtnRef}
                               type="button"
                               className={`nara-model-option-row${activeSubmenu === 'speed' ? ' is-active' : ''}`}
                               aria-expanded={activeSubmenu === 'speed'}
-                              onMouseEnter={() => setActiveSubmenu('speed')}
-                              onClick={() =>
-                                setActiveSubmenu((prev) => (prev === 'speed' ? null : 'speed'))
-                              }
+                              onPointerEnter={(e) => openSubmenuOnHover('speed', e.pointerType)}
+                              onClick={() => toggleSubmenuOnClick('speed')}
                             >
                               <span className="nara-model-option-label">
                                 {t('newThread.optionSpeed')}

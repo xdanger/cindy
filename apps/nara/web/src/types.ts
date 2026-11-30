@@ -252,8 +252,12 @@ export interface NaraRemoteRunnerCatalog {
   offline?: boolean;
   /** Display label of the shared provider (used for offline share placeholders). */
   providerLabel?: string;
-  /** Epoch ms when this remote catalog was last confirmed live (used for bounded trust reuse). */
+  /** Conservative epoch ms when this remote catalog was last confirmed live (used for bounded trust reuse). */
   fetchedAt?: number;
+  /** Per-domain confirmation timestamp for `providers` so plugin reads never renew stale providers. */
+  providersFetchedAt?: number;
+  /** Per-domain confirmation timestamp for `pluginEngines` so provider reads never renew stale plugins. */
+  pluginsFetchedAt?: number;
   /** Favorite identity wire metadata for accepted provider shares. */
   favoriteSource?: NaraProviderShareFavoriteSource;
   providers: unknown[];

@@ -527,8 +527,9 @@ export function buildModelPickerCatalog(meta: RunnerMetaResponse): ModelPickerCa
   const availableBuiltinAgents = UNIFIED_AGENT_PRIORITY.filter((agent) =>
     availableAgents.some((a) => a.id === agent),
   );
-  const remoteBuiltinAgents: BuiltinAgentKind[] =
-    availableBuiltinAgents.length > 0 ? availableBuiltinAgents : [...UNIFIED_AGENT_PRIORITY];
+  // Remote models run on the remote source computer, not on the task computer,
+  // so their candidate harnesses must NOT be restricted by the task computer's local roster.
+  const remoteBuiltinAgents: BuiltinAgentKind[] = [...UNIFIED_AGENT_PRIORITY];
 
   // Support both unpacked RunnerMetaResponse (`providers: ProviderView[]`, `providerOrder`, `modelVisibilityOverrides`)
   // and raw `maker:provider:list` response objects if cached directly.
@@ -757,7 +758,11 @@ export function buildModelPickerCatalog(meta: RunnerMetaResponse): ModelPickerCa
   ): ModelPickerItem | null => {
     const entry = resolveStoredModelEntry(entries, providerId, fav.modelId);
     if (!entry) return null;
-    const harnesses = buildBuiltinHarnesses(entry, meta.agentFastModeCaps);
+    // Do not apply the task computer's local agentFastModeCaps to remote sources.
+    const harnesses = buildBuiltinHarnesses(
+      entry,
+      remoteDevice ? undefined : meta.agentFastModeCaps,
+    );
     if (harnesses.length === 0) return null;
     const favAgent = favoriteAgentToBuiltin(fav.agent);
     const activeHarness = harnesses.find((h) => h.id === favAgent);
@@ -1005,7 +1010,9 @@ export function buildModelPickerCatalog(meta: RunnerMetaResponse): ModelPickerCa
       continue;
     }
     for (const entry of remote.unifiedEntries) {
-      const harnesses = buildBuiltinHarnesses(entry, meta.agentFastModeCaps);
+      // Remote models execute on the source computer; use the remote provider's own
+      // fast-mode metadata rather than the task computer's local CLI capabilities.
+      const harnesses = buildBuiltinHarnesses(entry, undefined);
       if (harnesses.length === 0) continue;
       const defaultHarness = harnesses.some((h) => h.id === entry.recommended)
         ? entry.recommended

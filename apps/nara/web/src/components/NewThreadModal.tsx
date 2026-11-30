@@ -255,10 +255,44 @@ export function NewThreadModal({
     setRecentDirs(api.peekCachedRunnerWorkdirs(executorId) ?? []);
     setModelSelection(savedSelection);
 
-    // If the persistent DeviceConfigSyncStore already holds a live primary snapshot for
-    // this runner, render it immediately without locking submission while refreshing cleanly.
+    // If the persistent DeviceConfigSyncStore already holds a clean live primary snapshot for
+    // this runner (and this is not an explicit Retry), reuse it with 0 duplicate primary RPCs
+    // and independently refresh remote catalogs only if they are missing, stale, or expired.
     const existingSnap = api.getDeviceConfigSnapshot(executorId);
-    if (existingSnap && (existingSnap.primaryLoaded || existingSnap.coreReady) && !existingSnap.meta.agentsLoadError) {
+    const isExplicitRetry = rosterReloadNonce > 0;
+    const hasCleanPrimary = Boolean(
+      !isExplicitRetry &&
+        existingSnap &&
+        existingSnap.primaryLoaded &&
+        !existingSnap.hasStalePrimary &&
+        !existingSnap.meta.agentsLoadError,
+    );
+
+    if (hasCleanPrimary && existingSnap) {
+      liveSettled = true;
+      applyMetaState(existingSnap.meta, executorId, { isLive: true });
+      setLoadingRoster(false);
+      if (!existingSnap.remoteCatalogsFresh) {
+        setLoadingRemoteCatalogs(true);
+        void api
+          .getRunnerRemoteCatalogs(executorId)
+          .catch(() => undefined)
+          .finally(() => {
+            if (active) setLoadingRemoteCatalogs(false);
+          });
+      }
+      return () => {
+        active = false;
+        releaseDevice();
+      };
+    }
+
+    if (
+      !isExplicitRetry &&
+      existingSnap &&
+      (existingSnap.primaryLoaded || existingSnap.coreReady) &&
+      !existingSnap.meta.agentsLoadError
+    ) {
       applyMetaState(existingSnap.meta, executorId, { isLive: true });
       setLoadingRoster(false);
     } else {
@@ -274,16 +308,17 @@ export function NewThreadModal({
       }
     }
 
-    // Load primary runner config via DeviceConfigSyncStore (single-flight, coalesced).
-    // Submission unlocks as soon as primary runner responds; remote/share discovery runs
-    // asynchronously in the background without blocking healthy primary tasks.
+    // Load missing or invalidated primary domains via DeviceConfigSyncStore (single-flight).
+    // Submission unlocks as soon as agents + providers answer; remote discovery runs only
+    // when stale, expired, or explicitly retried.
+    const needsRemote = isExplicitRetry || !existingSnap || !existingSnap.remoteCatalogsFresh;
     void api
-      .getRunnerMeta(executorId)
+      .getRunnerMeta(executorId, { onlyStale: !isExplicitRetry })
       .then((meta) => {
         if (!active) return;
         liveSettled = true;
         applyMetaState(meta, executorId, { isLive: true });
-        if (!meta.agentsLoadError) {
+        if (!meta.agentsLoadError && needsRemote) {
           setLoadingRemoteCatalogs(true);
           void api
             .getRunnerRemoteCatalogs(executorId)
@@ -314,7 +349,7 @@ export function NewThreadModal({
     };
   }, [open, accountScope, executorId, rosterReloadNonce, applyMetaState, t]);
 
-  // Refresh the matching list when opening a popover only when stale or not yet fresh,
+  // Refresh the matching list when opening a popover only when stale/expired or not yet fresh,
   // avoiding duplicate Device Link traffic while the store is already synced via live pushes.
   useEffect(() => {
     if (!open) return;
@@ -329,7 +364,7 @@ export function NewThreadModal({
       const needsRemote = !snap || !snap.remoteCatalogsFresh;
       if (needsPrimary) {
         void api
-          .getRunnerMeta(executorId)
+          .getRunnerMeta(executorId, { onlyStale: true })
           .then((meta) => {
             if (!active || meta.agentsLoadError || !needsRemote) return;
             void api.getRunnerRemoteCatalogs(executorId).catch(() => undefined);

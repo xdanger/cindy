@@ -1382,7 +1382,10 @@ export class DemoNaraRuntime {
     return { deviceId, name: trimmed };
   }
 
-  async getRunnerMeta(deviceId: string): Promise<RunnerMetaResponse> {
+  async getRunnerMeta(
+    deviceId: string,
+    _opts?: { onlyStale?: boolean },
+  ): Promise<RunnerMetaResponse> {
     const hasAntigravity = deviceId !== 'runner-linux';
     return {
       workdirs:

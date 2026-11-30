@@ -845,5 +845,29 @@ describe('modelPicker catalog & selection', () => {
     expect(resolveSelectedModel(resolvedAfterRemote, catalogWithRemote)?.item.agentDeviceId).toBe(
       'dev-siena',
     );
+
+    // Remote Codex models remain selectable even when the task computer only has claude-code installed.
+    const localClaudeOnlyWithRemoteCodex = buildModelPickerCatalog(
+      makeBaseMeta({
+        deviceId: 'dev-local',
+        agents: [{ id: 'claude-code', name: 'Claude Code' }],
+        favorites: [],
+        remoteCatalogs: [
+          {
+            deviceId: 'dev-siena',
+            deviceName: 'siena',
+            providers: base.providers.map((p) => ({
+              ...(p as Record<string, unknown>),
+              remoteInvocationEnabled: true,
+            })),
+            pluginEngines: [],
+          },
+        ],
+      }),
+    );
+    const remoteAstra = localClaudeOnlyWithRemoteCodex.otherItems.find(
+      (i) => i.agentDeviceId === 'dev-siena' && i.modelId === 'gpt-6.2-astra',
+    );
+    expect(remoteAstra?.harnesses.some((h) => h.id === 'codex')).toBe(true);
   });
 });

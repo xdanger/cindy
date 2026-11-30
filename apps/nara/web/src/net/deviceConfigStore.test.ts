@@ -103,6 +103,7 @@ describe('DeviceConfigSyncStore', () => {
     expect(store.getSnapshot('dev-1')?.meta.providers).toHaveLength(1);
 
     // Once the composer closes (consumer releases), pushes mark stale with 0 background RPCs
+    // and clear coreReady so reopening waits for core domains before unlocking Send.
     release();
     store.handleRemotePush('dev-1', 'maker:provider:changed', { revision: 6 });
     store.handleRemotePush('dev-1', 'local-db:sessions:created', { sessionId: 's-1' });
@@ -110,6 +111,18 @@ describe('DeviceConfigSyncStore', () => {
     expect(providerCalls).toBe(2);
     expect(workdirCalls).toBe(1);
     expect(store.getSnapshot('dev-1')?.primaryLoaded).toBe(false);
+    expect(store.getSnapshot('dev-1')?.coreReady).toBe(false);
+    expect(store.getSnapshot('dev-1')?.hasStalePrimary).toBe(true);
+
+    // Reopening with onlyStale=true re-reads only the stale domains (providers + workdirs)
+    await store.loadPrimaryMeta('dev-1', { onlyStale: true });
+    expect(providerCalls).toBe(3);
+    expect(workdirCalls).toBe(2);
+    expect(store.getSnapshot('dev-1')?.coreReady).toBe(true);
+    // Clean reopen with onlyStale=true incurs 0 RPCs
+    await store.loadPrimaryMeta('dev-1', { onlyStale: true });
+    expect(providerCalls).toBe(3);
+    expect(workdirCalls).toBe(2);
   });
 
   it('suppresses remote catalogs on Node Host / legacy runners that reject maker:model-catalog:read', async () => {
@@ -309,5 +322,12 @@ describe('DeviceConfigSyncStore', () => {
     const afterSourceTimeout = await store.refreshRemoteCatalogs('dev-1');
     expect(afterSourceTimeout.remoteCatalogs).toHaveLength(1);
     expect(afterSourceTimeout.remoteCatalogs[0]?.pluginEngines).toHaveLength(1);
+    // Transient source failure marks remote catalogs incomplete so reopen retries
+    expect(store.getSnapshot('dev-1')?.remoteCatalogsFresh).toBe(false);
+    // Presence offline event marks tracked device stale without issuing background reads when inactive
+    const callsBeforeOffline = invoke.mock.calls.length;
+    store.handleDevicePresence('dev-1', false, false);
+    expect(invoke.mock.calls.length).toBe(callsBeforeOffline);
+    expect(store.getSnapshot('dev-1')?.coreReady).toBe(false);
   });
 });

@@ -326,9 +326,12 @@ export class BrowserNaraRuntime {
           becameConnectable?: boolean;
         };
         if (snap.deviceId) {
-          this.aggregator.markExecutorOnline(snap.deviceId, Boolean(snap.online && snap.remoteControlEnabled), {
-            becameConnectable: Boolean(snap.becameConnectable),
+          const connectable = Boolean(snap.online && snap.remoteControlEnabled);
+          const becameConnectable = Boolean(snap.becameConnectable);
+          this.aggregator.markExecutorOnline(snap.deviceId, connectable, {
+            becameConnectable,
           });
+          this.deviceConfigs.handleDevicePresence(snap.deviceId, connectable, becameConnectable);
           this.cachedRunners = this.cachedRunners.map((r) =>
             r.deviceId === snap.deviceId
               ? {
@@ -1417,8 +1420,11 @@ export class BrowserNaraRuntime {
     }
   }
 
-  async getRunnerMeta(deviceId: string): Promise<RunnerMetaResponse> {
-    return this.deviceConfigs.loadPrimaryMeta(deviceId);
+  async getRunnerMeta(
+    deviceId: string,
+    opts?: { onlyStale?: boolean },
+  ): Promise<RunnerMetaResponse> {
+    return this.deviceConfigs.loadPrimaryMeta(deviceId, opts);
   }
 
   async getRunnerRemoteCatalogs(deviceId: string): Promise<RunnerRemoteCatalogsResult> {
