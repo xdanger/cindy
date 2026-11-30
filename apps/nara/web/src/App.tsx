@@ -915,7 +915,15 @@ export function App() {
         }),
       );
       try {
-        if (reason === 'open' || reason === 'resync' || reason === 'session-sync') {
+        if (
+          reason === 'open' ||
+          reason === 'visibility' ||
+          reason === 'sync:subscribe' ||
+          reason === 'leader:resubscribe' ||
+          reason === 'status:resubscribe' ||
+          reason === 'presence:subscribe' ||
+          reason === 'session-sync:resync'
+        ) {
           void api
             .getThreadInputProjection(threadId)
             .then((proj) => applyInputProjection(threadId, proj))
