@@ -6,7 +6,7 @@ import {
   ChevronRight,
   Clock,
   Diamond,
-  Folder,
+  FolderClosed,
   ListFilter,
   Loader2,
   PanelLeftClose,
@@ -453,7 +453,7 @@ export function ThreadSidebar({
             <ListFilter size={14} />
             {filterBadge.active && (
               <>
-                {filterBadge.kind === 'project' && <Folder size={12} />}
+                {filterBadge.kind === 'project' && <FolderClosed size={12} />}
                 {filterBadge.kind === 'time' && <Clock size={12} />}
                 <span className="nara-filter-badge-label">{filterBadge.label}</span>
               </>
@@ -558,7 +558,7 @@ export function ThreadSidebar({
                             {filters.project === proj.key ? (
                               <span className="nara-filter-radio-dot" />
                             ) : (
-                              <Folder size={13} className="nara-filter-folder-icon" />
+                              <FolderClosed size={13} className="nara-filter-folder-icon" />
                             )}
                           </span>
                           <span className="nara-filter-sub-text">{projLabel}</span>
@@ -692,7 +692,7 @@ export function ThreadSidebar({
                   title={group.fullPath ?? groupLabel}
                 >
                   <span className="nara-group-title-wrap">
-                    {group.hasProject && <Folder size={13} className="nara-group-folder-icon" />}
+                    {group.hasProject && <FolderClosed size={13} className="nara-group-folder-icon" />}
                     <span className="nara-group-label">{groupLabel}</span>
                   </span>
 

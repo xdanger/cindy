@@ -2738,10 +2738,23 @@ button:disabled {
 }
 
 .nara-command-body {
-  padding: 15px 18px 12px;
+  padding: 15px 18px 8px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
+}
+
+.nara-command-body-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.nara-command-attach-btn {
+  width: 30px;
+  height: 30px;
+  margin-left: -6px;
+  color: var(--nara-fg-secondary);
 }
 
 .nara-command-head {
@@ -2922,6 +2935,7 @@ button:disabled {
   box-shadow: var(--nara-shadow-popover);
   border: 1px solid var(--nara-border-strong);
   z-index: 80;
+  outline: none;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -3380,6 +3394,7 @@ button:disabled {
 .nara-model-detail-chip {
   display: inline-flex;
   align-items: center;
+  gap: 4px;
   height: 22px;
   padding: 0 8px;
   border-radius: 9999px;
@@ -3388,6 +3403,32 @@ button:disabled {
   color: var(--nara-fg-secondary);
   background: var(--nara-elevated);
   border: 1px solid var(--nara-border);
+}
+
+.nara-model-pill-speed {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-left: -1px;
+  color: var(--nara-fg-secondary);
+}
+
+.nara-model-pill.is-open .nara-model-pill-speed,
+.nara-model-pill-speed.is-ultrafast {
+  color: var(--nara-fg);
+}
+
+.nara-model-speed-icon {
+  display: block;
+  flex-shrink: 0;
+}
+
+.nara-model-subrow-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
 }
 
 .nara-model-detail-submenu {
@@ -5397,7 +5438,7 @@ button:disabled {
     max-height: calc(100dvh - 24px);
   }
   .nara-command-body {
-    padding: 12px 14px 10px;
+    padding: 12px 14px 8px;
   }
   .nara-command-textarea {
     min-height: 84px;

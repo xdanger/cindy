@@ -9,7 +9,7 @@ import {
 } from 'react';
 import {
   Check,
-  Folder,
+  FolderClosed,
   FolderPlus,
   Loader2,
   MessageSquare,
@@ -89,7 +89,16 @@ export function usePopoverViewportLayout(
     };
     update();
     window.addEventListener('resize', update);
-    return () => window.removeEventListener('resize', update);
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => update()) : null;
+    if (resizeObserver) {
+      if (anchorRef.current) resizeObserver.observe(anchorRef.current);
+      if (anchorRef.current?.parentElement) resizeObserver.observe(anchorRef.current.parentElement);
+    }
+    return () => {
+      window.removeEventListener('resize', update);
+      resizeObserver?.disconnect();
+    };
   }, [open, anchorRef, popoverRef, depsKey]);
 
   const style: CSSProperties | undefined =
@@ -447,7 +456,7 @@ export function WorkdirPicker({
         title={value.trim() || t('newThread.workdirTitle')}
         onClick={() => onOpenChange(!open)}
       >
-        <Folder size={14} className="nara-composer-pill-icon" aria-hidden="true" />
+        <FolderClosed size={14} className="nara-composer-pill-icon" aria-hidden="true" />
         <span className="nara-composer-pill-label">{pillLabel}</span>
       </button>
 
@@ -573,7 +582,7 @@ export function WorkdirPicker({
                       }}
                     >
                       <span className="nara-popover-row-icon">
-                        <Folder size={15} aria-hidden="true" />
+                        <FolderClosed size={15} aria-hidden="true" />
                       </span>
                       <span className="nara-popover-row-body">
                         <span className="nara-popover-row-title">{basename}</span>

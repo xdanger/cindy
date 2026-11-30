@@ -6,6 +6,8 @@ import {
   Loader2,
   Sparkles,
   X,
+  Zap,
+  ZapOff,
 } from 'lucide-react';
 import { ANTIGRAVITY_MARK_PATH } from '@cindy/maker-shared/branding';
 import { useI18n, type MessageKey } from '../i18n';
@@ -115,6 +117,41 @@ function AntigravityBadgeIcon({ size = 13 }: { size?: number }) {
   );
 }
 
+/** Keeps Fast (single bolt) and Ultrafast (double bolt) distinct even in monochrome text. */
+function ModelSpeedIcon({
+  mode,
+  size = 13,
+  className = 'nara-model-speed-icon',
+}: {
+  mode: ModelSpeed;
+  size?: number;
+  className?: string;
+}) {
+  if (mode === false) {
+    return <ZapOff size={size} className={className} aria-hidden="true" />;
+  }
+  if (mode === 'ultrafast') {
+    return (
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        className={className}
+        aria-hidden="true"
+      >
+        <path d="M11.5 2 2 13h5l-2 9L15.5 10h-5l1-8Z" fill="currentColor" stroke="none" />
+        <path d="m16 3-1 5h6L10 21" />
+      </svg>
+    );
+  }
+  return <Zap size={size} className={className} aria-hidden="true" />;
+}
+
 function effortLabel(effort: string, t: (key: MessageKey) => string): string {
   switch (effort) {
     case 'minimal':
@@ -220,8 +257,10 @@ export function ModelPicker({
   const harnessBtnRef = useRef<HTMLButtonElement | null>(null);
   const effortBtnRef = useRef<HTMLButtonElement | null>(null);
   const speedBtnRef = useRef<HTMLButtonElement | null>(null);
+  const otherModelsBtnRef = useRef<HTMLButtonElement | null>(null);
   // Tracks submenus opened via mouse hover so a subsequent click keeps them open instead of closing.
   const hoverOpenedSubmenuRef = useRef<ActiveSubmenu>(null);
+  const skipNextSearchAutoFocusRef = useRef(false);
 
   const closeAndRestoreFocus = () => {
     setOpen(false);
@@ -252,19 +291,25 @@ export function ModelPicker({
   );
 
   const hasModels = catalog.allItems.length > 0;
+  const layoutDepsKey = `${showOtherModels ? 'other' : 'main'}:${resolved?.item.id ?? ''}:${String(resolved?.speed ?? false)}`;
   const { openUpward, style: popoverStyle } = usePopoverViewportLayout(
     open && hasModels,
     anchorRef,
     popoverRef,
-    showOtherModels ? 'other' : 'main',
+    layoutDepsKey,
   );
 
   useEffect(() => {
     if (!open) {
+      skipNextSearchAutoFocusRef.current = false;
       setQuery('');
       setShowOtherModels(false);
       setActiveSubmenu(null);
       setPreviewItemId(null);
+      return;
+    }
+    if (skipNextSearchAutoFocusRef.current) {
+      skipNextSearchAutoFocusRef.current = false;
       return;
     }
     const timer = window.setTimeout(() => searchRef.current?.focus(), 10);
@@ -340,23 +385,62 @@ export function ModelPicker({
 
   const handleChooseModel = (item: ModelPickerItem) => {
     if (item.offline) return;
+    const shouldMoveFocus = showOtherModels || query.trim().length > 0 || document.activeElement === searchRef.current;
     onSelect(selectionForItem(item));
-    closeAndRestoreFocus();
+    setPreviewItemId(item.id);
+    setActiveSubmenu(null);
+    hoverOpenedSubmenuRef.current = null;
+    if (showOtherModels) {
+      skipNextSearchAutoFocusRef.current = true;
+      setShowOtherModels(false);
+    }
+    if (query) {
+      setQuery('');
+    }
+    if (shouldMoveFocus) {
+      window.requestAnimationFrame(() => {
+        const selectedOption = popoverRef.current?.querySelector<HTMLButtonElement>(
+          '[role="option"][aria-selected="true"]',
+        );
+        const fallbackTarget =
+          selectedOption ??
+          effortBtnRef.current ??
+          speedBtnRef.current ??
+          harnessBtnRef.current ??
+          otherModelsBtnRef.current ??
+          popoverRef.current;
+        fallbackTarget?.focus();
+      });
+    }
+  };
+
+  const currentSelectionBase = (): ModelSelectionState | null => {
+    if (selection) return selection;
+    if (!resolved) return null;
+    return {
+      itemId: resolved.item.id,
+      harness: resolved.harness.id,
+      effort: resolved.effort,
+      speed: resolved.speed,
+    };
   };
 
   const handleSelectHarness = (harnessId: PickerHarnessId) => {
-    if (!resolved || !selection) return;
-    onSelect(switchSelectionHarness(resolved.item, selection, harnessId));
+    const base = currentSelectionBase();
+    if (!resolved || !base) return;
+    onSelect(switchSelectionHarness(resolved.item, base, harnessId));
   };
 
   const handleSelectEffort = (nextEffort: string) => {
-    if (!selection) return;
-    onSelect({ ...selection, effort: nextEffort });
+    const base = currentSelectionBase();
+    if (!base) return;
+    onSelect({ ...base, effort: nextEffort });
   };
 
   const handleSelectSpeed = (nextSpeed: ModelSpeed) => {
-    if (!selection) return;
-    onSelect({ ...selection, speed: nextSpeed });
+    const base = currentSelectionBase();
+    if (!base) return;
+    onSelect({ ...base, speed: nextSpeed });
   };
 
   const renderModelRow = (item: ModelPickerItem, opts?: { showSource?: boolean }) => {
@@ -473,7 +557,10 @@ export function ModelPicker({
           className={`nara-model-subrow${selected ? ' is-selected' : ''}`}
           onClick={() => handleSelectSpeed(mode)}
         >
-          <span>{speedLabel(mode, t)}</span>
+          <span className="nara-model-subrow-label">
+            <ModelSpeedIcon mode={mode} size={14} />
+            <span>{speedLabel(mode, t)}</span>
+          </span>
           {selected && <Check size={14} className="nara-popover-check" aria-hidden="true" />}
         </button>
       );
@@ -528,7 +615,10 @@ export function ModelPicker({
             <span className="nara-model-detail-chip">{effortLabel(activeEffort, t)}</span>
           )}
           {activeSpeed !== false && (
-            <span className="nara-model-detail-chip">{speedLabel(activeSpeed, t)}</span>
+            <span className="nara-model-detail-chip">
+              <ModelSpeedIcon mode={activeSpeed} size={11} />
+              <span>{speedLabel(activeSpeed, t)}</span>
+            </span>
           )}
         </div>
       </div>
@@ -544,8 +634,16 @@ export function ModelPicker({
         disabled={disabled || (!hasModels && !loading)}
         aria-haspopup="dialog"
         aria-expanded={open}
-        aria-label={t('newThread.modelLabel')}
-        title={t('newThread.modelTitle')}
+        aria-label={
+          resolved && resolved.speed !== false
+            ? `${t('newThread.modelLabel')}: ${resolved.item.displayName}, ${speedLabel(resolved.speed, t)}`
+            : t('newThread.modelLabel')
+        }
+        title={
+          resolved && resolved.speed !== false
+            ? `${resolved.item.displayName} · ${speedLabel(resolved.speed, t)}`
+            : t('newThread.modelTitle')
+        }
         onClick={() => {
           if (!hasModels) return;
           setOpen(!open);
@@ -567,11 +665,20 @@ export function ModelPicker({
               ? t('newThread.modelTitle')
               : t('newThread.noAvailableModel')}
         </span>
+        {resolved && resolved.speed !== false && (
+          <span
+            className={`nara-model-pill-speed${resolved.speed === 'ultrafast' ? ' is-ultrafast' : ''}`}
+            aria-hidden="true"
+          >
+            <ModelSpeedIcon mode={resolved.speed} size={13} />
+          </span>
+        )}
       </button>
 
       {open && hasModels && (
         <div
           ref={popoverRef}
+          tabIndex={-1}
           className={`nara-composer-popover nara-model-popover${openUpward ? ' is-upward' : ''}`}
           style={popoverStyle}
           role="dialog"
@@ -612,6 +719,10 @@ export function ModelPicker({
               onKeyDown={(e) => {
                 if (isImeComposing(e)) return;
                 if (e.key === 'Enter') {
+                  if (e.repeat) {
+                    e.preventDefault();
+                    return;
+                  }
                   const first = showOtherModels
                     ? filteredOtherItems.find((item) => !item.offline)
                     : (filteredMainItems.find((item) => !item.offline) ??
@@ -764,6 +875,9 @@ export function ModelPicker({
                               </span>
                               <span className="nara-model-option-value">
                                 <span>{speedLabel(resolved.speed, t)}</span>
+                                {resolved.speed !== false && (
+                                  <ModelSpeedIcon mode={resolved.speed} size={13} />
+                                )}
                                 <ChevronRight size={13} aria-hidden="true" />
                               </span>
                             </button>
@@ -777,6 +891,7 @@ export function ModelPicker({
 
                         {hasOtherModelsRow && (
                           <button
+                            ref={otherModelsBtnRef}
                             type="button"
                             className="nara-model-option-row"
                             onMouseEnter={() => setActiveSubmenu(null)}
