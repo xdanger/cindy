@@ -1,4 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type TouchEvent as ReactTouchEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+  type TouchEvent as ReactTouchEvent,
+} from 'react';
 import { SESSION_SYNC_CHANNEL } from '@cindy/device-link';
 import {
   Activity,
@@ -36,11 +46,15 @@ import { HomeView } from './components/HomeView';
 import { StatusView } from './components/StatusView';
 import { SettingsView } from './components/SettingsView';
 import { NewThreadModal } from './components/NewThreadModal';
+import { isImeComposing } from './components/ComposerPickers';
 import { SidebarToggleButton, type MobileDrawerChromeProps } from './components/MobileDrawerChrome';
 import {
   SIDEBAR_DEFAULT_WIDTH,
+  SIDEBAR_MAX_WIDTH,
+  SIDEBAR_MIN_WIDTH,
   clampSidebarWidth,
   classifyDrawerSwipe,
+  computeNextSidebarWidthForKey,
   isInsideHorizontalScroller,
   loadSidebarWidth,
   saveSidebarWidth,
@@ -285,6 +299,7 @@ export function App() {
   const mobileDrawerRef = useRef<HTMLDivElement | null>(null);
   const lastFocusedBeforeDrawerRef = useRef<HTMLElement | null>(null);
   const prevMobileDrawerOpenRef = useRef<boolean>(mobileDrawerOpen);
+  const prevAccountOpenRef = useRef<boolean>(false);
   const [theme, setTheme] = useState<ThemeMode>(() => {
     const saved = localStorage.getItem('nara_theme');
     return saved === 'light' || saved === 'dark' ? saved : 'system';
@@ -458,7 +473,11 @@ export function App() {
       setAccountOpen(false);
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setAccountOpen(false);
+      if (isImeComposing(e)) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setAccountOpen(false);
+      }
     };
     window.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('keydown', onKeyDown);
@@ -468,10 +487,49 @@ export function App() {
     };
   }, [accountOpen]);
 
+  // Keep mobile account menu closed when the drawer closes
+  useEffect(() => {
+    if (isMobile && !mobileDrawerOpen) {
+      setAccountOpen(false);
+    }
+  }, [isMobile, mobileDrawerOpen]);
+
+  // Manage keyboard focus handoff when opening/closing the account menu
+  useEffect(() => {
+    const wasOpen = prevAccountOpenRef.current;
+    prevAccountOpenRef.current = accountOpen;
+    if (accountOpen) {
+      const raf = window.requestAnimationFrame(() => {
+        const menu = accountMenuRef.current;
+        if (!menu || menu.contains(document.activeElement)) return;
+        const firstFocusable = menu.querySelector<HTMLElement>(
+          'button:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        );
+        (firstFocusable ?? menu).focus();
+      });
+      return () => window.cancelAnimationFrame(raf);
+    }
+    if (wasOpen && (!isMobile || mobileDrawerOpen)) {
+      const trigger = isMobile ? mobileAccountTriggerRef.current : accountTriggerRef.current;
+      const raf = window.requestAnimationFrame(() => {
+        const active = document.activeElement;
+        if (
+          trigger &&
+          trigger.isConnected &&
+          (!active || active === document.body || active === mobileDrawerRef.current)
+        ) {
+          trigger.focus();
+        }
+      });
+      return () => window.cancelAnimationFrame(raf);
+    }
+  }, [accountOpen, isMobile, mobileDrawerOpen]);
+
   // Close mobile drawer on Escape (when no higher-layer modal/menu/search is active)
   useEffect(() => {
     if (!isMobile || !mobileDrawerOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (isImeComposing(e)) return;
       if (e.key !== 'Escape' || e.defaultPrevented) return;
       if (newThreadOpen || accountOpen) return;
       if (searchOpen) {
@@ -504,6 +562,11 @@ export function App() {
       const raf = window.requestAnimationFrame(() => {
         const drawer = mobileDrawerRef.current;
         if (!drawer) return;
+        const searchInput = drawer.querySelector<HTMLInputElement>('.nara-mobile-search-input');
+        if (searchInput) {
+          searchInput.focus();
+          return;
+        }
         if (!drawer.contains(document.activeElement)) {
           drawer.focus();
         }
@@ -551,6 +614,18 @@ export function App() {
     setSidebarWidth(SIDEBAR_DEFAULT_WIDTH);
     saveSidebarWidth(SIDEBAR_DEFAULT_WIDTH);
   }, []);
+
+  const handleSidebarResizerKeyDown = useCallback(
+    (e: ReactKeyboardEvent<HTMLDivElement>) => {
+      if (isMobile) return;
+      const next = computeNextSidebarWidthForKey(sidebarWidth, e.key, e.shiftKey);
+      if (next === null) return;
+      e.preventDefault();
+      setSidebarWidth(next);
+      saveSidebarWidth(next);
+    },
+    [isMobile, sidebarWidth],
+  );
 
   const handleShellTouchStart = useCallback(
     (e: ReactTouchEvent<HTMLDivElement>) => {
@@ -2016,6 +2091,11 @@ export function App() {
             }
             setSidebarOpen(true);
             setSearchOpen(true);
+            window.requestAnimationFrame(() => {
+              document
+                .querySelector<HTMLInputElement>('.nara-mobile-search-input, .nara-search-input')
+                ?.focus();
+            });
             break;
           case 'goBuddy': {
             const target = activeBuddy ?? pickDefaultBuddy(buddies, activeBuddyId);
@@ -2258,6 +2338,10 @@ export function App() {
       navigate({ kind: 'status', tab: statusTab });
     },
     onToggleAccount: () => setAccountOpen((v) => !v),
+    onCloseDrawer: () => {
+      setAccountOpen(false);
+      setMobileDrawerOpen(false);
+    },
     onToggleSearch: () => {
       if (navSection !== 'threads') {
         navigate({ kind: 'threads', statusMode });
@@ -2355,6 +2439,133 @@ export function App() {
         }}
       />
     );
+
+  const accountMenuElement = accountOpen ? (
+    <div
+      ref={accountMenuRef}
+      tabIndex={-1}
+      className={`nara-account-menu ${isMobile ? 'is-mobile' : ''}`}
+      role="dialog"
+      aria-label={t('account.menu')}
+    >
+      <div className="nara-account-head">
+        <div className="nara-account-name">{auth.user?.displayName || 'User'}</div>
+        <div className="nara-account-sub">
+          {auth.user?.orgName || auth.user?.email || auth.region.toUpperCase()}
+        </div>
+        <div className="nara-account-e2ee">
+          <ShieldCheck
+            size={12}
+            style={{
+              color:
+                controller?.status === 'online' && controller?.primaryEncrypted
+                  ? 'var(--nara-green)'
+                  : 'var(--nara-fg-muted)',
+            }}
+          />
+          <span>
+            {controller?.status === 'online'
+              ? controller.primaryEncrypted
+                ? t('account.e2eeLabel')
+                : t('account.relayLabel')
+              : t('account.connecting')}
+          </span>
+        </div>
+      </div>
+
+      <div className="nara-account-divider" />
+
+      {/* Appearance: icon-only 3-mode selector (no outer border; extensible for future color palettes) */}
+      <div className="nara-account-section">
+        <div
+          className="nara-account-section-label"
+          title={t('account.appearanceWithShortcut', { shortcut: displayShortcuts.cycleTheme })}
+        >
+          {t('account.appearance')}
+        </div>
+        <div className="nara-theme-segment" role="radiogroup" aria-label={t('account.appearance')}>
+          {themeOptions.map(({ mode, label, icon: Icon }) => {
+            const selected = theme === mode;
+            return (
+              <button
+                key={mode}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                aria-label={label}
+                className={`nara-theme-option ${selected ? 'active' : ''}`}
+                onClick={() => setTheme(mode)}
+                title={`${label} (${displayShortcuts.cycleTheme})`}
+              >
+                <Icon size={15} />
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="nara-account-divider" />
+
+      {/* Unified Status + Preferences Entries */}
+      <div className="nara-account-list">
+        <button
+          type="button"
+          className={`nara-account-item ${navSection === 'status' ? 'active' : ''}`}
+          title={statusMenuTitle}
+          onClick={() => {
+            setAccountOpen(false);
+            if (isMobile) setMobileDrawerOpen(false);
+            navigate({ kind: 'status', tab: statusTab });
+          }}
+        >
+          <Activity size={14} />
+          <span className="nara-account-item-label">{t('nav.status')}</span>
+          {activeSyncErrors > 0 ? (
+            <span className="nara-account-item-badge err">{activeSyncErrors}</span>
+          ) : (
+            <span className={`nara-account-item-badge ${onlineRunnerCount > 0 ? 'ok' : ''}`}>
+              {onlineRunnerCount}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          className={`nara-account-item ${navSection === 'settings' ? 'active' : ''}`}
+          title={preferencesMenuTitle}
+          onClick={() => {
+            setAccountOpen(false);
+            if (isMobile) setMobileDrawerOpen(false);
+            navigate({ kind: 'settings', section: 'general' });
+          }}
+        >
+          <Sliders size={14} />
+          <span className="nara-account-item-label">{t('account.preferences')}</span>
+        </button>
+      </div>
+
+      <div className="nara-account-divider" />
+
+      <div className="nara-account-list">
+        <button
+          type="button"
+          className="nara-account-item danger"
+          onClick={async () => {
+            setAccountOpen(false);
+            if (isMobile) setMobileDrawerOpen(false);
+            liveSyncedStatusesRef.current.clear();
+            subscribedThreadIdRef.current = null;
+            pendingSubscribeThreadIdRef.current = null;
+            await api.logout();
+            await bootstrap();
+          }}
+        >
+          <LogOut size={14} />
+          <span className="nara-account-item-label">{t('account.signOut')}</span>
+        </button>
+      </div>
+    </div>
+  ) : null;
 
   const shellStyle = !isMobile
     ? ({ '--sidebar-width': `${sidebarWidth}px` } as CSSProperties)
@@ -2462,132 +2673,8 @@ export function App() {
         </nav>
       )}
 
-      {/* Amp-style Account, Appearance & System Popover */}
-      {accountOpen && (
-        <div
-          ref={accountMenuRef}
-          className={`nara-account-menu ${isMobile ? 'is-mobile' : ''}`}
-          role="dialog"
-          aria-label={t('account.menu')}
-        >
-          <div className="nara-account-head">
-            <div className="nara-account-name">{auth.user?.displayName || 'User'}</div>
-            <div className="nara-account-sub">
-              {auth.user?.orgName || auth.user?.email || auth.region.toUpperCase()}
-            </div>
-            <div className="nara-account-e2ee">
-              <ShieldCheck
-                size={12}
-                style={{
-                  color:
-                    controller?.status === 'online' && controller?.primaryEncrypted
-                      ? 'var(--nara-green)'
-                      : 'var(--nara-fg-muted)',
-                }}
-              />
-              <span>
-                {controller?.status === 'online'
-                  ? controller.primaryEncrypted
-                    ? t('account.e2eeLabel')
-                    : t('account.relayLabel')
-                  : t('account.connecting')}
-              </span>
-            </div>
-          </div>
-
-          <div className="nara-account-divider" />
-
-          {/* Appearance: icon-only 3-mode selector (no outer border; extensible for future color palettes) */}
-          <div className="nara-account-section">
-            <div
-              className="nara-account-section-label"
-              title={t('account.appearanceWithShortcut', { shortcut: displayShortcuts.cycleTheme })}
-            >
-              {t('account.appearance')}
-            </div>
-            <div className="nara-theme-segment" role="radiogroup" aria-label={t('account.appearance')}>
-              {themeOptions.map(({ mode, label, icon: Icon }) => {
-                const selected = theme === mode;
-                return (
-                  <button
-                    key={mode}
-                    type="button"
-                    role="radio"
-                    aria-checked={selected}
-                    aria-label={label}
-                    className={`nara-theme-option ${selected ? 'active' : ''}`}
-                    onClick={() => setTheme(mode)}
-                    title={`${label} (${displayShortcuts.cycleTheme})`}
-                  >
-                    <Icon size={15} />
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="nara-account-divider" />
-
-          {/* Unified Status + Preferences Entries */}
-          <div className="nara-account-list">
-            <button
-              type="button"
-              className={`nara-account-item ${navSection === 'status' ? 'active' : ''}`}
-              title={statusMenuTitle}
-              onClick={() => {
-                setAccountOpen(false);
-                if (isMobile) setMobileDrawerOpen(false);
-                navigate({ kind: 'status', tab: statusTab });
-              }}
-            >
-              <Activity size={14} />
-              <span className="nara-account-item-label">{t('nav.status')}</span>
-              {activeSyncErrors > 0 ? (
-                <span className="nara-account-item-badge err">{activeSyncErrors}</span>
-              ) : (
-                <span className={`nara-account-item-badge ${onlineRunnerCount > 0 ? 'ok' : ''}`}>
-                  {onlineRunnerCount}
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              className={`nara-account-item ${navSection === 'settings' ? 'active' : ''}`}
-              title={preferencesMenuTitle}
-              onClick={() => {
-                setAccountOpen(false);
-                if (isMobile) setMobileDrawerOpen(false);
-                navigate({ kind: 'settings', section: 'general' });
-              }}
-            >
-              <Sliders size={14} />
-              <span className="nara-account-item-label">{t('account.preferences')}</span>
-            </button>
-          </div>
-
-          <div className="nara-account-divider" />
-
-          <div className="nara-account-list">
-            <button
-              type="button"
-              className="nara-account-item danger"
-              onClick={async () => {
-                setAccountOpen(false);
-                if (isMobile) setMobileDrawerOpen(false);
-                liveSyncedStatusesRef.current.clear();
-                subscribedThreadIdRef.current = null;
-                pendingSubscribeThreadIdRef.current = null;
-                await api.logout();
-                await bootstrap();
-              }}
-            >
-              <LogOut size={14} />
-              <span className="nara-account-item-label">{t('account.signOut')}</span>
-            </button>
-          </div>
-        </div>
-      )}
+      {/* Amp-style Account, Appearance & System Popover (Desktop; mobile version renders inside drawer dialog) */}
+      {!isMobile && accountMenuElement}
 
       {/* Left Sidebar: Desktop resizable column OR Mobile Amp-style floating slide-over drawer */}
       {isMobile ? (
@@ -2611,6 +2698,7 @@ export function App() {
             inert={!mobileDrawerOpen}
           >
             {sidebarContent}
+            {accountMenuElement}
           </div>
         </>
       ) : (
@@ -2620,11 +2708,16 @@ export function App() {
             <div
               className={`nara-sidebar-resizer ${resizingSidebar ? 'is-active' : ''}`}
               role="separator"
+              tabIndex={0}
               aria-orientation="vertical"
+              aria-valuenow={sidebarWidth}
+              aria-valuemin={SIDEBAR_MIN_WIDTH}
+              aria-valuemax={SIDEBAR_MAX_WIDTH}
               aria-label={t('sidebar.resize')}
               title={t('sidebar.resize')}
               onPointerDown={startSidebarResize}
               onDoubleClick={resetSidebarWidth}
+              onKeyDown={handleSidebarResizerKeyDown}
             />
           </div>
         )

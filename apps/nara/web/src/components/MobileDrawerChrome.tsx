@@ -53,6 +53,7 @@ export interface MobileDrawerChromeProps {
   onSelectThreads: () => void;
   onSelectStatus: () => void;
   onToggleAccount: () => void;
+  onCloseDrawer: () => void;
   onToggleSearch: () => void;
   onSearchChange: (q: string) => void;
   onCloseSearch: () => void;
@@ -71,6 +72,7 @@ export function MobileDrawerHeader({
   connectionAlert,
   onSelectBuddy,
   onToggleAccount,
+  onCloseDrawer,
 }: Pick<
   MobileDrawerChromeProps,
   | 'title'
@@ -84,6 +86,7 @@ export function MobileDrawerHeader({
   | 'connectionAlert'
   | 'onSelectBuddy'
   | 'onToggleAccount'
+  | 'onCloseDrawer'
 >) {
   const { t } = useI18n();
 
@@ -128,6 +131,16 @@ export function MobileDrawerHeader({
         >
           <span>{initials}</span>
           {connectionAlert && <span className={`nara-avatar-alert-dot ${connectionAlert}`} />}
+        </button>
+
+        <button
+          type="button"
+          className="nara-icon-btn nara-mobile-drawer-close"
+          onClick={onCloseDrawer}
+          title={t('nav.closeDrawer')}
+          aria-label={t('nav.closeDrawer')}
+        >
+          <X size={16} />
         </button>
       </div>
     </div>

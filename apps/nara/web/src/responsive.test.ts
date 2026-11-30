@@ -6,6 +6,7 @@ import {
   SIDEBAR_MIN_WIDTH,
   clampSidebarWidth,
   classifyDrawerSwipe,
+  computeNextSidebarWidthForKey,
   hasScrollableHorizontalOverflow,
   isMobileViewportWidth,
   isNearScrollBottom,
@@ -28,6 +29,19 @@ describe('responsive helpers', () => {
     expect(clampSidebarWidth(310.6)).toBe(311);
     expect(clampSidebarWidth(600)).toBe(SIDEBAR_MAX_WIDTH);
     expect(clampSidebarWidth(Number.NaN)).toBe(SIDEBAR_DEFAULT_WIDTH);
+  });
+
+  it('computes keyboard sidebar resize steps and resets within bounds', () => {
+    expect(computeNextSidebarWidthForKey(268, 'ArrowRight')).toBe(284);
+    expect(computeNextSidebarWidthForKey(268, 'ArrowLeft')).toBe(252);
+    expect(computeNextSidebarWidthForKey(268, 'ArrowRight', true)).toBe(300);
+    expect(computeNextSidebarWidthForKey(SIDEBAR_MIN_WIDTH, 'ArrowLeft')).toBe(SIDEBAR_MIN_WIDTH);
+    expect(computeNextSidebarWidthForKey(SIDEBAR_MAX_WIDTH, 'ArrowRight')).toBe(SIDEBAR_MAX_WIDTH);
+    expect(computeNextSidebarWidthForKey(340, 'Home')).toBe(SIDEBAR_MIN_WIDTH);
+    expect(computeNextSidebarWidthForKey(240, 'End')).toBe(SIDEBAR_MAX_WIDTH);
+    expect(computeNextSidebarWidthForKey(340, 'Enter')).toBe(SIDEBAR_DEFAULT_WIDTH);
+    expect(computeNextSidebarWidthForKey(340, '0')).toBe(SIDEBAR_DEFAULT_WIDTH);
+    expect(computeNextSidebarWidthForKey(268, 'Tab')).toBeNull();
   });
 
   it('auto-opens mobile drawer only on root or empty threads home', () => {

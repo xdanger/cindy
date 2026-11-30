@@ -208,6 +208,15 @@ button:disabled {
   background: var(--nara-border-strong);
 }
 
+.nara-sidebar-resizer:focus-visible {
+  outline: none;
+}
+
+.nara-sidebar-resizer:focus-visible::after {
+  width: 3px;
+  background: var(--nara-accent);
+}
+
 .nara-sidebar-toggle-btn {
   position: relative;
   flex-shrink: 0;
@@ -4501,10 +4510,18 @@ button:disabled {
 .nara-mobile-drawer-actions {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex: 0 1 auto;
   min-width: 0;
-  max-width: calc(100% - 76px);
+  max-width: calc(100% - 72px);
+}
+
+.nara-mobile-drawer-close {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  color: var(--nara-fg-muted);
 }
 
 .nara-mobile-buddy-pill {
@@ -4863,18 +4880,13 @@ button:disabled {
     right: 6px;
   }
   .nara-account-menu.is-mobile {
-    top: calc(max(8px, env(safe-area-inset-top)) + 56px);
-    left: max(
-      16px,
-      calc(
-        max(8px, env(safe-area-inset-left)) + min(calc(100vw - 56px), 384px) -
-          min(276px, calc(100vw - 32px)) - 8px
-      )
-    );
-    right: auto;
+    position: absolute;
+    top: 52px;
+    right: 12px;
+    left: auto;
     bottom: auto;
-    width: min(276px, calc(100vw - 32px));
-    max-height: calc(100dvh - max(8px, env(safe-area-inset-top)) - max(8px, env(safe-area-inset-bottom)) - 68px);
+    width: min(276px, calc(100% - 24px));
+    max-height: calc(100% - 64px);
     overflow-y: auto;
     overscroll-behavior: contain;
     -webkit-overflow-scrolling: touch;

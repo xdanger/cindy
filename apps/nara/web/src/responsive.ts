@@ -23,6 +23,29 @@ export function clampSidebarWidth(width: number): number {
   return Math.round(Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, width)));
 }
 
+export function computeNextSidebarWidthForKey(
+  currentWidth: number,
+  key: string,
+  shiftKey = false,
+): number | null {
+  const step = shiftKey ? 32 : 16;
+  switch (key) {
+    case 'ArrowLeft':
+      return clampSidebarWidth(currentWidth - step);
+    case 'ArrowRight':
+      return clampSidebarWidth(currentWidth + step);
+    case 'Home':
+      return SIDEBAR_MIN_WIDTH;
+    case 'End':
+      return SIDEBAR_MAX_WIDTH;
+    case 'Enter':
+    case '0':
+      return SIDEBAR_DEFAULT_WIDTH;
+    default:
+      return null;
+  }
+}
+
 export function loadSidebarWidth(): number {
   if (typeof window === 'undefined') return SIDEBAR_DEFAULT_WIDTH;
   try {
