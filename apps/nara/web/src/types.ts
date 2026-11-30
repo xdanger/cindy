@@ -200,6 +200,23 @@ export interface PendingInteractionEntry {
   kind?: string;
 }
 
+export interface QueuedInputItem {
+  clientId: string;
+  text: string;
+  filesCount?: number;
+  synthetic?: boolean;
+}
+
+export interface ThreadInputProjection {
+  pendingQueue: QueuedInputItem[];
+  queuePaused: boolean;
+  turnInProgress?: boolean;
+  error: string | null;
+  errorRetryText: string | null;
+  errorPersistId?: string | null;
+  queueSnapshot?: { host: string; sequence: number } | null;
+}
+
 export interface ThreadMessagesResponse {
   threadId: string;
   executorId: string;

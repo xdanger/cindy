@@ -10,6 +10,7 @@ import type {
   RunnerMetaResponse,
   RunnerRemoteCatalogsResult,
   SsoDiscovery,
+  ThreadInputProjection,
   ThreadMessagesResponse,
   ThreadsResponse,
 } from './types';
@@ -83,6 +84,9 @@ export const api = {
   getThreadMessages: (threadId: string, limit = 80): Promise<ThreadMessagesResponse> =>
     runtime.getThreadMessages(threadId, limit),
 
+  getThreadInputProjection: (threadId: string): Promise<ThreadInputProjection | null> =>
+    runtime.getThreadInputProjection(threadId),
+
   peekCachedThreadMessages: (threadId: string): ThreadMessagesResponse | null =>
     runtime.peekCachedThreadMessages(threadId),
 
@@ -107,9 +111,9 @@ export const api = {
     mode: 'send' | 'steer' | 'enqueue' = 'send',
     attachments: readonly NaraSerializedAttachment[] = [],
     opts?: { clientId?: string },
-  ): Promise<{ ok: boolean }> => {
-    await runtime.sendMessage(threadId, text, mode, attachments, opts);
-    return { ok: true };
+  ): Promise<{ ok: boolean; inputProjection: ThreadInputProjection | null }> => {
+    const inputProjection = await runtime.sendMessage(threadId, text, mode, attachments, opts);
+    return { ok: true, inputProjection };
   },
 
   uploadAttachment: (
@@ -128,10 +132,24 @@ export const api = {
   ): Promise<{ url: string; mimeType: string; size: number; revoke?: () => void }> =>
     runtime.fetchRemoteMedia(deviceId, url, opts),
 
-  abortThread: async (threadId: string): Promise<{ ok: boolean }> => {
-    await runtime.abortThread(threadId);
-    return { ok: true };
+  abortThread: async (
+    threadId: string,
+  ): Promise<{ ok: boolean; inputProjection: ThreadInputProjection | null }> => {
+    const inputProjection = await runtime.abortThread(threadId);
+    return { ok: true, inputProjection };
   },
+
+  resumeThreadQueue: (threadId: string): Promise<ThreadInputProjection | null> =>
+    runtime.resumeThreadQueue(threadId),
+
+  retryThreadInputError: (threadId: string): Promise<ThreadInputProjection | null> =>
+    runtime.retryThreadInputError(threadId),
+
+  clearThreadInputError: (threadId: string): Promise<ThreadInputProjection | null> =>
+    runtime.clearThreadInputError(threadId),
+
+  removeQueuedInput: (threadId: string, clientId: string): Promise<ThreadInputProjection | null> =>
+    runtime.removeQueuedInput(threadId, clientId),
 
   archiveThread: async (
     threadId: string,
