@@ -1607,18 +1607,22 @@ export class DeviceConfigSyncStore {
                   return { status: 'ok', data: latestEntry?.pluginEngines ?? [] };
                 }
                 if (!isStillWanted()) return { status: 'transient' };
-                discoveryPluginReadSeq.set(peerId, state.remoteSourcePluginSeq.get(peerId) ?? 0);
-                discoveryPluginReadGen.set(peerId, this.currentRemoteSourcePluginInvalidationGen(state, peerId));
-                const startStaleVer = state.remoteSourcePluginStaleVersion.get(peerId) ?? 0;
                 const readKey = `${deviceId}::${peerId}`;
-                const readPromise = readViaTaskRunner<unknown>(peerId, 'maker:list-plugin-engines', []);
-                this.discoverySiblingPluginReads.set(readKey, readPromise);
-                try {
-                  const res = await readPromise;
+                const readPromise = this.withRemotePluginConcurrency(deviceId, async () => {
+                  if (!isStillWanted()) return { status: 'transient' as const };
+                  if (this.slots.get(slotKey)?.inFlight) return { status: 'deferred' as const };
+                  discoveryPluginReadSeq.set(peerId, state.remoteSourcePluginSeq.get(peerId) ?? 0);
+                  discoveryPluginReadGen.set(peerId, this.currentRemoteSourcePluginInvalidationGen(state, peerId));
+                  const startStaleVer = state.remoteSourcePluginStaleVersion.get(peerId) ?? 0;
+                  const res = await readViaTaskRunner<unknown>(peerId, 'maker:list-plugin-engines', []);
                   if (res.status === 'ok' || res.status === 'unsupported') {
                     discoveryPluginClearedStaleVer.set(peerId, startStaleVer);
                   }
                   return res;
+                });
+                this.discoverySiblingPluginReads.set(readKey, readPromise);
+                try {
+                  return await readPromise;
                 } finally {
                   if (this.discoverySiblingPluginReads.get(readKey) === readPromise) {
                     this.discoverySiblingPluginReads.delete(readKey);
