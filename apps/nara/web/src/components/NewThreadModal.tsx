@@ -148,6 +148,7 @@ export function NewThreadModal({
     threadId: string;
     executorId: string;
     sessionId: string;
+    configKey: string;
   } | null>(null);
   const prevExecutorIdRef = useRef<string>(executorId);
   const activeExecutorIdRef = useRef<string>(executorId);
@@ -491,6 +492,7 @@ export function NewThreadModal({
 
   const handleSelectModel = (next: ModelSelectionState) => {
     desiredSelectionRef.current = next;
+    pendingCreatedThreadRef.current = null;
     setModelSelection(next);
     if (executorId) writeSavedModelSelection(accountScope, executorId, next);
   };
@@ -512,11 +514,27 @@ export function NewThreadModal({
     const readyAttachments = attachments.readyAttachments;
     const clientId = pendingSendClientIdRef.current ?? randomUuid();
     pendingSendClientIdRef.current = clientId;
+    const createConfig = {
+      executorId,
+      workingDir: workingDir.trim() || undefined,
+      agentKind: resolvedModel.harness.id,
+      ...(resolvedModel.harness.wireModelId ? { model: resolvedModel.harness.wireModelId } : {}),
+      ...(resolvedModel.item.providerId ? { providerId: resolvedModel.item.providerId } : {}),
+      ...(resolvedModel.item.agentDeviceId
+        ? { agentDeviceId: resolvedModel.item.agentDeviceId }
+        : {}),
+      effort: resolvedModel.effort || undefined,
+      fastMode: resolvedModel.item.kind === 'plugin' ? false : resolvedModel.speed,
+      ...(resolvedModel.item.kind === 'plugin' && resolvedModel.item.defaultPermissionMode
+        ? { permissionMode: resolvedModel.item.defaultPermissionMode }
+        : {}),
+    };
+    const configKey = JSON.stringify(createConfig);
     attachments.beginSubmission(readyAttachments);
     try {
       let res: { threadId: string | null; executorId: string; sessionId: string };
       const existingCreated = pendingCreatedThreadRef.current;
-      if (existingCreated && existingCreated.executorId === executorId) {
+      if (existingCreated && existingCreated.configKey === configKey) {
         await api.sendMessage(
           existingCreated.threadId,
           prompt.trim(),
@@ -527,21 +545,7 @@ export function NewThreadModal({
         res = existingCreated;
       } else {
         res = await api.createThread({
-          executorId,
-          workingDir: workingDir.trim() || undefined,
-          agentKind: resolvedModel.harness.id,
-          ...(resolvedModel.harness.wireModelId ? { model: resolvedModel.harness.wireModelId } : {}),
-          ...(resolvedModel.item.providerId ? { providerId: resolvedModel.item.providerId } : {}),
-          ...(resolvedModel.item.agentDeviceId
-            ? { agentDeviceId: resolvedModel.item.agentDeviceId }
-            : {}),
-          effort: resolvedModel.effort || undefined,
-          fastMode:
-            resolvedModel.item.kind === 'plugin' ? false : resolvedModel.speed,
-          ...(resolvedModel.item.kind === 'plugin' &&
-          resolvedModel.item.defaultPermissionMode
-            ? { permissionMode: resolvedModel.item.defaultPermissionMode }
-            : {}),
+          ...createConfig,
           prompt: prompt.trim() || undefined,
           ...(readyAttachments.length > 0 ? { attachments: readyAttachments, clientId } : {}),
         });
@@ -572,7 +576,7 @@ export function NewThreadModal({
               .createdThread
           : undefined;
       if (createdThread) {
-        pendingCreatedThreadRef.current = createdThread;
+        pendingCreatedThreadRef.current = { ...createdThread, configKey };
       }
       setError(msg);
     } finally {
@@ -609,6 +613,7 @@ export function NewThreadModal({
     if (!executorId || submitting) return;
     const dropped = e.dataTransfer.files;
     if (dropped && dropped.length > 0) {
+      pendingSendClientIdRef.current = null;
       attachments.addFiles(dropped);
     }
   };
@@ -672,6 +677,7 @@ export function NewThreadModal({
             tabIndex={-1}
             onChange={(e) => {
               if (e.target.files && e.target.files.length > 0) {
+                pendingSendClientIdRef.current = null;
                 attachments.addFiles(e.target.files);
               }
               e.target.value = '';
@@ -761,7 +767,12 @@ export function NewThreadModal({
               disabled={!executorId}
               open={openPicker === 'workdir'}
               onOpenChange={(next) => setOpenPicker(next ? 'workdir' : null)}
-              onSelect={setWorkingDir}
+              onSelect={(nextDir) => {
+                if (nextDir !== workingDir) {
+                  pendingCreatedThreadRef.current = null;
+                }
+                setWorkingDir(nextDir);
+              }}
             />
 
             <ModelPicker

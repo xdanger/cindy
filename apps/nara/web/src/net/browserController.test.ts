@@ -744,15 +744,22 @@ describe('BrowserNaraController device naming & rename', () => {
     internal.agentNetSocket = { knowsPeer: (id: string) => id === 'an-peer' };
     internal.officialFetch = vi.fn();
 
-    // 1. Inline thumbnail over E2EE Noise session succeeds with zero OSS calls
+    // 1. Inline thumbnail over E2EE Noise session succeeds with zero OSS calls and caches repeat reads
     const invokeSpy = vi.spyOn(controller, 'invoke').mockResolvedValueOnce({
       ossKey: '',
       mimeType: 'image/webp',
       size: 123,
       inlineBase64: 'UklGRg==',
     });
-    const inline = await controller.fetchRemoteMedia('an-peer', 'cindy-media://sha256/abc.png');
-    expect(inline.url).toBe('data:image/webp;base64,UklGRg==');
+    const [inline1, inline2] = await Promise.all([
+      controller.fetchRemoteMedia('an-peer', 'cindy-media://sha256/abc.png'),
+      controller.fetchRemoteMedia('an-peer', 'cindy-media://sha256/abc.png'),
+    ]);
+    const inline3 = await controller.fetchRemoteMedia('an-peer', 'cindy-media://sha256/abc.png');
+    expect(inline1.url).toBe('data:image/webp;base64,UklGRg==');
+    expect(inline2.url).toBe(inline1.url);
+    expect(inline3.url).toBe(inline1.url);
+    expect(invokeSpy).toHaveBeenCalledTimes(1);
     expect(invokeSpy).toHaveBeenCalledWith('an-peer', 'device-link:media:fetch', [
       { url: 'cindy-media://sha256/abc.png', thumbnail: true },
     ]);
@@ -767,6 +774,47 @@ describe('BrowserNaraController device naming & rename', () => {
     await expect(
       controller.fetchRemoteMedia('an-peer', 'cindy-media://sha256/def.png'),
     ).rejects.toThrow('AGENT_NET_ENCRYPTED_MEDIA_REQUIRED');
+    expect(internal.officialFetch).not.toHaveBeenCalled();
+  });
+
+  // Basis: A peer discovered via the signed Agent-Net directory must never downgrade uploads
+  // to plaintext legacy OSS when agentNetSocket is closed and certificate lookup fails.
+  // Coverage gap: prior tests only checked agentNetSocket.knowsPeer.
+  // Minimal failing input: listDevices records an Agent-Net peer, socket is null, directory() rejects during upload.
+  // Tier: unit
+  it('fails closed on attachment uploads for directory-discovered Agent-Net peers when socket is unavailable', async () => {
+    const { controller } = makeControllerHarness();
+    const internal = controller as unknown as {
+      officialFetch: ReturnType<typeof vi.fn>;
+      agentNetApi: { rootPublicKey: string; directory: ReturnType<typeof vi.fn> };
+      agentNetIdentity: { transportKey: string };
+      agentNetSocket: null;
+    };
+    internal.agentNetSocket = null;
+    internal.officialFetch = vi.fn(async () => ({ devices: [] }));
+    internal.agentNetApi = {
+      rootPublicKey: 'root-pub',
+      directory: vi.fn(async () => [
+        {
+          certificate: { deviceId: 'an-dir-only' },
+          name: 'Studio',
+          online: true,
+          remoteControlEnabled: true,
+        },
+      ]),
+    };
+    internal.agentNetIdentity = { transportKey: 'self-transport' };
+
+    await controller.listDevices();
+
+    // Subsequent directory fetch fails during upload; upload must fail closed, never call legacy presign-put
+    internal.agentNetApi.directory.mockRejectedValueOnce(new Error('DIRECTORY_OFFLINE'));
+    internal.officialFetch.mockClear();
+
+    const file = new File([new Uint8Array([1, 2, 3, 4])], 'secret.txt', { type: 'text/plain' });
+    await expect(controller.uploadAttachment('an-dir-only', file)).rejects.toThrow(
+      'AGENT_NET_MEDIA_PEER_UNAVAILABLE',
+    );
     expect(internal.officialFetch).not.toHaveBeenCalled();
   });
 });

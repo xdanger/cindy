@@ -22,7 +22,7 @@ import {
   type NaraSerializedAttachment,
 } from '../attachments';
 import { useI18n } from '../i18n';
-import { sentMediaPreviewCache } from '../net/browserMedia';
+import { remoteMediaCache, sentMediaPreviewCache } from '../net/browserMedia';
 import type { TranscriptUserFile, TranscriptUserImage } from '../transcriptModel';
 
 const MAX_CONCURRENT_UPLOADS = 2;
@@ -651,9 +651,14 @@ function RemoteImageThumb({
   const [resolvedUrl, setResolvedUrl] = useState<string | null>(() => {
     const cached = sentMediaPreviewCache.lookup(image.url, image.sha256);
     if (cached) return cached.url;
+    const cachedRemote = remoteMediaCache.get(`${executorId}::thumb::${image.url}`);
+    if (cachedRemote) return cachedRemote.url;
     if (/^(data:image\/|blob:|https?:\/\/)/i.test(image.url)) return image.url;
     return null;
   });
+  const resolvedForKeyRef = useRef<string | null>(
+    resolvedUrl ? `${executorId}::${image.url}` : null,
+  );
   const [failed, setFailed] = useState(false);
 
   // Observe viewport intersection so offscreen rows do not fire media:fetch RPCs early.
@@ -679,15 +684,28 @@ function RemoteImageThumb({
   }, [inView, visible]);
 
   useEffect(() => {
+    const currentKey = `${executorId}::${image.url}`;
     const cached = sentMediaPreviewCache.lookup(image.url, image.sha256);
     if (cached) {
+      resolvedForKeyRef.current = currentKey;
       setResolvedUrl(cached.url);
       setFailed(false);
       return;
     }
+    const cachedRemote = remoteMediaCache.get(`${executorId}::thumb::${image.url}`);
+    if (cachedRemote) {
+      resolvedForKeyRef.current = currentKey;
+      setResolvedUrl(cachedRemote.url);
+      setFailed(false);
+      return;
+    }
     if (/^(data:image\/|blob:|https?:\/\/)/i.test(image.url)) {
+      resolvedForKeyRef.current = currentKey;
       setResolvedUrl(image.url);
       setFailed(false);
+      return;
+    }
+    if (resolvedForKeyRef.current === currentKey && !failed) {
       return;
     }
     if (!isFetchableDesktopMediaUrl(image.url)) {
@@ -720,6 +738,7 @@ function RemoteImageThumb({
           return;
         }
         revoke = res.revoke;
+        resolvedForKeyRef.current = currentKey;
         setResolvedUrl(res.url);
       })
       .catch(() => {
@@ -764,11 +783,11 @@ function RemoteImageThumb({
         disabled={!resolvedUrl && !executorOnline}
         onClick={() =>
           onOpen({
-            url: resolvedUrl && !isFetchableDesktopMediaUrl(image.url) ? resolvedUrl : image.url,
+            url: resolvedUrl ?? image.url,
             name: image.name,
             executorId,
             sha256: image.sha256,
-            isLocalPreview: !isFetchableDesktopMediaUrl(image.url),
+            isLocalPreview: Boolean(resolvedUrl) || !isFetchableDesktopMediaUrl(image.url),
           })
         }
         title={image.name}

@@ -503,3 +503,88 @@ export class SentMediaPreviewCache {
 }
 
 export const sentMediaPreviewCache = new SentMediaPreviewCache();
+
+export interface CachedRemoteMediaEntry {
+  url: string;
+  mimeType: string;
+  size: number;
+  revoke?: () => void;
+}
+
+const MAX_REMOTE_THUMB_CACHE_ENTRIES = 128;
+
+/**
+ * Bounded LRU cache + single-flight coalescer for remote media thumbnails.
+ * Prevents repeated `device-link:media:fetch` RPCs when switching tabs or opening the lightbox.
+ */
+export class RemoteMediaCache {
+  private readonly entries = new Map<string, CachedRemoteMediaEntry>();
+  private readonly inFlight = new Map<string, Promise<CachedRemoteMediaEntry>>();
+  private generation = 0;
+
+  get(key: string): CachedRemoteMediaEntry | null {
+    const hit = this.entries.get(key);
+    if (!hit) return null;
+    // Touch LRU order
+    this.entries.delete(key);
+    this.entries.set(key, hit);
+    return hit;
+  }
+
+  async getOrLoad(
+    key: string,
+    load: () => Promise<CachedRemoteMediaEntry>,
+  ): Promise<CachedRemoteMediaEntry> {
+    const cached = this.get(key);
+    if (cached) return cached;
+
+    const existing = this.inFlight.get(key);
+    if (existing) return existing;
+
+    const gen = this.generation;
+    const work = load()
+      .then((entry) => {
+        if (this.generation !== gen) {
+          entry.revoke?.();
+          return entry;
+        }
+        this.set(key, entry);
+        return entry;
+      })
+      .finally(() => {
+        if (this.inFlight.get(key) === work) {
+          this.inFlight.delete(key);
+        }
+      });
+
+    this.inFlight.set(key, work);
+    return work;
+  }
+
+  private set(key: string, entry: CachedRemoteMediaEntry): void {
+    const prev = this.entries.get(key);
+    if (prev && prev.url !== entry.url) {
+      prev.revoke?.();
+    }
+    this.entries.delete(key);
+    this.entries.set(key, entry);
+    while (this.entries.size > MAX_REMOTE_THUMB_CACHE_ENTRIES) {
+      const oldestKey = this.entries.keys().next().value as string | undefined;
+      if (!oldestKey) break;
+      const oldest = this.entries.get(oldestKey);
+      this.entries.delete(oldestKey);
+      oldest?.revoke?.();
+    }
+  }
+
+  clear(): void {
+    this.generation += 1;
+    this.inFlight.clear();
+    for (const entry of this.entries.values()) {
+      entry.revoke?.();
+    }
+    this.entries.clear();
+  }
+}
+
+export const remoteMediaCache = new RemoteMediaCache();

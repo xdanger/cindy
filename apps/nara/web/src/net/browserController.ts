@@ -63,6 +63,7 @@ import type { BrowserAuth } from './browserAuth';
 import {
   computeOfficialAgentNetSlot,
   openBrowserEncryptedMedia,
+  remoteMediaCache,
   sentMediaPreviewCache,
   sha256BlobHex,
   uploadBrowserEncryptedMedia,
@@ -252,6 +253,7 @@ export class BrowserNaraController {
   private presenceById = new Map<string, PresenceCacheEntry>();
   private presenceEpoch = 0;
   private readonly latestSeenAtByDevice = new Map<string, number>();
+  private readonly knownAgentNetPeers = new Map<string, DeviceCertificate>();
   private partialV2RenameEpoch = 0;
   private readonly partialV2Renames = new Map<string, { name: string; epoch: number }>();
   private linkedDevices = new Map<string, { accepted: LinkAcceptPayload; topics: Set<Topic> }>();
@@ -800,7 +802,9 @@ export class BrowserNaraController {
     this.latestSeenAtByDevice.clear();
     this.partialV2Renames.clear();
     this.connectedAt.clear();
+    this.knownAgentNetPeers.clear();
     sentMediaPreviewCache.clear();
+    remoteMediaCache.clear();
     this.client?.stop();
     this.client = null;
     this.agentNetSocket?.close();
@@ -888,6 +892,7 @@ export class BrowserNaraController {
     if (anResult.ok) {
       for (const entry of anResult.directory) {
         const id = entry.certificate.deviceId;
+        this.knownAgentNetPeers.set(id, entry.certificate);
         freshDirectoryIds.add(id);
         const existing = byId.get(id);
         const snap = this.agentNetSocket?.peerSnapshot(id);
@@ -1286,28 +1291,42 @@ export class BrowserNaraController {
     client.closeLink(deviceId, 'user', 'outbound');
   }
 
+  private isKnownAgentNetPeer(deviceId: string): boolean {
+    if (this.agentNetRefused) return false;
+    return Boolean(this.agentNetSocket?.knowsPeer(deviceId) || this.knownAgentNetPeers.has(deviceId));
+  }
+
   private async resolvePeerAgentNetCertificate(
     deviceId: string,
     assertCurrent: () => void,
     signal?: AbortSignal,
-  ): Promise<DeviceCertificate | null> {
-    if (!this.agentNetApi || !this.agentNetIdentity || this.agentNetRefused) return null;
-    const cached = this.agentNetSocket?.certificateFor(deviceId);
-    if (cached && verifyAgentNetCertificate(this.agentNetApi.rootPublicKey, cached)) {
-      return cached;
+  ): Promise<{ cert: DeviceCertificate | null; directoryUnavailable: boolean }> {
+    if (!this.agentNetApi || !this.agentNetIdentity || this.agentNetRefused) {
+      return { cert: null, directoryUnavailable: false };
+    }
+    const rootKey = this.agentNetApi.rootPublicKey;
+    const cached = this.agentNetSocket?.certificateFor(deviceId) ?? this.knownAgentNetPeers.get(deviceId);
+    if (cached && verifyAgentNetCertificate(rootKey, cached)) {
+      this.knownAgentNetPeers.set(deviceId, cached);
+      return { cert: cached, directoryUnavailable: false };
     }
     // Fall back to a fresh signed directory lookup when the peer certificate is not yet cached locally.
     try {
       const directory = await this.agentNetApi.directory(signal ?? AbortSignal.timeout(8_000));
       assertCurrent();
-      const match = directory.find((entry) => entry.certificate.deviceId === deviceId)?.certificate;
-      if (match && verifyAgentNetCertificate(this.agentNetApi.rootPublicKey, match)) {
-        return match;
+      let matched: DeviceCertificate | null = null;
+      for (const entry of directory) {
+        if (verifyAgentNetCertificate(rootKey, entry.certificate)) {
+          this.knownAgentNetPeers.set(entry.certificate.deviceId, entry.certificate);
+          if (entry.certificate.deviceId === deviceId) {
+            matched = entry.certificate;
+          }
+        }
       }
+      return { cert: matched, directoryUnavailable: false };
     } catch {
-      // If directory lookup fails and the peer is unknown, caller may fall back to legacy OSS.
+      return { cert: null, directoryUnavailable: true };
     }
-    return null;
   }
 
   async uploadAttachment(
@@ -1340,10 +1359,17 @@ export class BrowserNaraController {
 
     assertCurrent();
     const contentType = effectiveUploadMimeType(file.type || undefined);
-    const peerCert = await this.resolvePeerAgentNetCertificate(targetId, assertCurrent, opts?.signal);
+    const { cert: peerCert, directoryUnavailable } = await this.resolvePeerAgentNetCertificate(
+      targetId,
+      assertCurrent,
+      opts?.signal,
+    );
     assertCurrent();
 
-    if (!peerCert && this.agentNetSocket?.knowsPeer(targetId) && !this.agentNetRefused) {
+    // Fail closed whenever the peer is known to be an Agent-Net device (via socket or prior
+    // signed directory) or when Agent-Net is active and the directory lookup failed, so
+    // encrypted-capable uploads can never silently downgrade to plaintext legacy OSS.
+    if (!peerCert && !this.agentNetRefused && (this.isKnownAgentNetPeer(targetId) || directoryUnavailable)) {
       throw new Error('AGENT_NET_MEDIA_PEER_UNAVAILABLE');
     }
 
@@ -1499,17 +1525,29 @@ export class BrowserNaraController {
       throw new Error('Media URL cannot be fetched remotely');
     }
 
+    const useThumbnail = opts?.thumbnail !== false;
+    const cacheKey = useThumbnail ? `${deviceId}::thumb::${url}` : null;
+    if (cacheKey) {
+      const cachedThumb = remoteMediaCache.get(cacheKey);
+      if (cachedThumb) {
+        return {
+          url: cachedThumb.url,
+          mimeType: cachedThumb.mimeType,
+          size: cachedThumb.size,
+        };
+      }
+    }
+
     const startGen = this.startGeneration;
-    const assertCurrent = () => {
-      opts?.signal?.throwIfAborted();
+    const assertCurrent = (signal?: AbortSignal) => {
+      signal?.throwIfAborted();
       if (this.startGeneration !== startGen) {
         throw Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' });
       }
     };
 
-    const fetchOnce = async (skipCache: boolean) => {
-      assertCurrent();
-      const useThumbnail = opts?.thumbnail !== false;
+    const fetchOnce = async (skipCache: boolean, signal?: AbortSignal) => {
+      assertCurrent(signal);
       const fetched = await this.invoke<{
         ossKey?: string;
         mimeType?: string;
@@ -1522,7 +1560,7 @@ export class BrowserNaraController {
           ...(skipCache ? { skipCache: true } : {}),
         },
       ]);
-      assertCurrent();
+      assertCurrent(signal);
 
       if (typeof fetched?.inlineBase64 === 'string' && fetched.inlineBase64.length > 0) {
         const mimeType = fetched.mimeType || 'image/webp';
@@ -1546,10 +1584,10 @@ export class BrowserNaraController {
           api: this.agentNetApi,
           identity: this.agentNetIdentity,
           key: ossKey,
-          signal: opts?.signal,
-          assertCurrent,
+          signal,
+          assertCurrent: () => assertCurrent(signal),
         });
-        assertCurrent();
+        assertCurrent(signal);
         const blobBytes = new Uint8Array(opened.bytes.byteLength);
         blobBytes.set(opened.bytes);
         const blob = new Blob([blobBytes], {
@@ -1565,7 +1603,7 @@ export class BrowserNaraController {
       }
 
       // Never downgrade an Agent-Net peer to plaintext legacy OSS when fetching remote media.
-      if (this.agentNetSocket?.knowsPeer(deviceId) && !this.agentNetRefused) {
+      if (this.isKnownAgentNetPeer(deviceId)) {
         throw new Error('AGENT_NET_ENCRYPTED_MEDIA_REQUIRED');
       }
 
@@ -1576,7 +1614,7 @@ export class BrowserNaraController {
           method: 'POST',
           body: { key: ossKey },
           timeoutMs: 12_000,
-          assertCurrent,
+          assertCurrent: () => assertCurrent(signal),
         },
       );
       if (!signed?.getUrl) {
@@ -1589,17 +1627,32 @@ export class BrowserNaraController {
       };
     };
 
-    try {
-      return await fetchOnce(false);
-    } catch (error) {
-      const status =
-        error && typeof error === 'object' ? (error as { status?: unknown }).status : undefined;
-      const code =
-        error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
-      if (status === 404 || code === 'NOT_FOUND') {
-        return fetchOnce(true);
+    const runWithRetry = async (signal?: AbortSignal) => {
+      try {
+        return await fetchOnce(false, signal);
+      } catch (error) {
+        const status =
+          error && typeof error === 'object' ? (error as { status?: unknown }).status : undefined;
+        const code =
+          error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+        if (status === 404 || code === 'NOT_FOUND') {
+          return fetchOnce(true, signal);
+        }
+        throw error;
       }
-      throw error;
+    };
+
+    if (cacheKey) {
+      // Cache owns the lifecycle of shared thumbnail fetches; do not tie shared work to one caller's abort signal.
+      const entry = await remoteMediaCache.getOrLoad(cacheKey, () => runWithRetry(undefined));
+      assertCurrent(opts?.signal);
+      return {
+        url: entry.url,
+        mimeType: entry.mimeType,
+        size: entry.size,
+      };
     }
+
+    return runWithRetry(opts?.signal);
   }
 }
