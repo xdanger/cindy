@@ -3,11 +3,11 @@
  *
  * Subscribes to the same account-level push channels carried over the existing
  * `sessions` topic between Cindy Desktop clients (`maker:provider:changed`,
- * `maker:agents:changed`, `maker:model-favorites:changed`,
- * `maker:model-catalog:changed`, `maker:remote-resources:changed`,
- * `subscription-accounts:changed`, `maker:new-maker-draft:changed`,
- * `sidebar-settings:project-order-changed`, `local-db:sessions:created`,
- * `local-db:recent-workdirs:changed`).
+ * `provider-group:changed`, `maker:agents:changed`, `maker:plugin-engines:changed`,
+ * `maker:model-favorites:changed`, `maker:model-catalog:changed`,
+ * `maker:remote-resources:changed`, `subscription-accounts:changed`,
+ * `maker:new-maker-draft:changed`, `sidebar-settings:project-order-changed`,
+ * `local-db:sessions:created`, `local-db:recent-workdirs:changed`).
  *
  * Each `(deviceId, domain)` refresh is single-flight and coalesces concurrent
  * invalidations into at most one trailing refresh, preventing push storms while
@@ -138,6 +138,18 @@ interface InternalDeviceState {
   remotePluginFollowUpIfChanged: Set<string>;
   /** Monotonic per-sibling sequence bumped by targeted `refreshRemoteSourcePlugins` updates. */
   remoteSourcePluginSeq: Map<string, number>;
+  /** Sibling sources whose targeted plugin refresh failed or was invalidated while inactive. */
+  staleRemotePluginSources: Set<string>;
+  /** Monotonic per-sibling stale version so older discovery passes cannot clear newer targeted failures. */
+  remoteSourcePluginStaleVersion: Map<string, number>;
+  /** Monotonic invalidation generations (host-wide & per-sibling), in-flight read gen, and highest completed gen. */
+  remotePluginHostInvalidationGen: number;
+  remoteSourcePluginInvalidationGen: Map<string, number>;
+  remoteSourcePluginInFlightGen: Map<string, number>;
+  remoteSourcePluginCoveredGen: Map<string, number>;
+  /** Pending relayed plugin invalidations received while discovery was in flight (target generation per source or host-wide). */
+  pendingControlledPluginAllGen: number;
+  pendingControlledPluginSources: Map<string, number>;
   /** Domains invalidated while no active UI consumer was watching this device. */
   staleDomains: Set<ConfigDomain>;
   /** Local favorites read from this device itself (empty if none or failed). */
@@ -247,7 +259,14 @@ function parseProjectOrder(raw: unknown): NaraProjectOrderSnapshot | undefined {
 
 /** Bounded reuse window for previously confirmed remote catalogs during transient failures. */
 const REMOTE_CATALOG_TRUST_TTL_MS = 5 * 60 * 1000;
-/** Bounded freshness TTL for local plugin engines (PUT /harnesses and prefs edits are not pushed on Device Link). */
+/**
+ * Empty invalidation channels emitted by newer Cindy Desktop / Node Host versions over the
+ * persistent `sessions` topic. Defined locally so Nara stays decoupled from branch merge order.
+ */
+const PLUGIN_ENGINES_CHANGED_CHANNEL = 'maker:plugin-engines:changed';
+const CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL = 'maker:controlled-plugin-engines:changed';
+const PROVIDER_GROUP_CHANGED_CHANNEL = 'provider-group:changed';
+/** Bounded freshness TTL for local plugin engines (fallback for older Desktops without `maker:plugin-engines:changed`). */
 const PLUGINS_FRESH_TTL_MS = 10 * 1000;
 /** Delayed re-read after plugin install, account login, or `maker:refresh-plugin-engines` so async `PUT /harnesses` settles. */
 const PLUGIN_REFRESH_REREAD_DELAY_MS = 2500;
@@ -255,6 +274,8 @@ const PLUGIN_REFRESH_REREAD_DELAY_MS = 2500;
 const PLUGIN_FOLLOW_UP_DEFER_WINDOW_MS = 30 * 1000;
 /** Per-device minimum interval between `maker:refresh-plugin-engines` prompts (Desktop also enforces a 10m per-plugin cooldown). */
 const PLUGIN_ENGINE_REFRESH_COOLDOWN_MS = 60 * 1000;
+/** Bounded first-deadline coalescing window deduplicating direct + relayed copies of one sibling plugin change. */
+const REMOTE_PLUGIN_PUSH_COALESCE_MS = 100;
 const REMOTE_CATALOG_CONCURRENCY = 4;
 
 function isDomainTimestampTrusted(
@@ -449,6 +470,10 @@ export class DeviceConfigSyncStore {
   private readonly activeConsumers = new Map<string, number>();
   private readonly pluginFollowUpTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly remotePluginFollowUpTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly remotePluginPushCoalesceTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly discoverySiblingPluginReads = new Map<string, Promise<unknown>>();
+  private readonly remotePluginConcurrencyActive = new Map<string, number>();
+  private readonly remotePluginConcurrencyQueue = new Map<string, Array<() => void>>();
   private readonly lastPluginHarnessRefreshAt = new Map<string, number>();
 
   constructor(private readonly deps: DeviceConfigStoreDeps) {}
@@ -462,6 +487,13 @@ export class DeviceConfigSyncStore {
       clearTimeout(timer);
     }
     this.remotePluginFollowUpTimers.clear();
+    for (const timer of this.remotePluginPushCoalesceTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.remotePluginPushCoalesceTimers.clear();
+    this.discoverySiblingPluginReads.clear();
+    this.remotePluginConcurrencyActive.clear();
+    this.remotePluginConcurrencyQueue.clear();
     this.lastPluginHarnessRefreshAt.clear();
     this.devices.clear();
     this.slots.clear();
@@ -516,6 +548,15 @@ export class DeviceConfigSyncStore {
             }
           }
         }
+        const canceledCoalesced = this.cancelRemotePluginPushCoalesceFor(deviceId);
+        if (canceledCoalesced.length > 0) {
+          const st = this.devices.get(deviceId);
+          if (st?.tracked) {
+            for (const srcId of canceledCoalesced) {
+              this.markRemoteSourcePluginStale(st, srcId);
+            }
+          }
+        }
       } else {
         this.activeConsumers.set(deviceId, next);
       }
@@ -541,6 +582,48 @@ export class DeviceConfigSyncStore {
       }
     }
     return canceledSources;
+  }
+
+  private cancelRemotePluginPushCoalesceFor(taskDeviceId: string): string[] {
+    const prefix = `${taskDeviceId}::`;
+    const canceledSources: string[] = [];
+    for (const [key, timer] of [...this.remotePluginPushCoalesceTimers.entries()]) {
+      if (key.startsWith(prefix)) {
+        clearTimeout(timer);
+        this.remotePluginPushCoalesceTimers.delete(key);
+        canceledSources.push(key.slice(prefix.length));
+      }
+    }
+    return canceledSources;
+  }
+
+  /**
+   * Coalesces back-to-back direct (`maker:plugin-engines:changed`) and relayed
+   * (`maker:controlled-plugin-engines:changed`) notifications for the same `(taskDeviceId, sourceDeviceId)`
+   * within a bounded first-deadline window before issuing one targeted read, while still
+   * queuing a trailing read via `runCoalesced(..., 'trailing')` if a change arrives after the read starts.
+   */
+  private scheduleCoalescedRemoteSourcePluginRefresh(taskDeviceId: string, sourceDeviceId: string): void {
+    if (!taskDeviceId || !sourceDeviceId) return;
+    const key = `${taskDeviceId}::${sourceDeviceId}`;
+    if (this.remotePluginPushCoalesceTimers.has(key)) return;
+    const startGen = this.deps.getScopeGeneration();
+    const timer = setTimeout(() => {
+      if (this.remotePluginPushCoalesceTimers.get(key) === timer) {
+        this.remotePluginPushCoalesceTimers.delete(key);
+      }
+      if (this.deps.getScopeGeneration() !== startGen) return;
+      const st = this.devices.get(taskDeviceId);
+      if (!st?.tracked || st.remoteCatalogsUnsupported) return;
+      if (!this.isDeviceActive(taskDeviceId)) {
+        this.markRemoteSourcePluginStale(st, sourceDeviceId);
+        return;
+      }
+      void this.refreshRemoteSourcePlugins(taskDeviceId, sourceDeviceId, {
+        followUpIfChanged: false,
+      }).catch(() => undefined);
+    }, REMOTE_PLUGIN_PUSH_COALESCE_MS);
+    this.remotePluginPushCoalesceTimers.set(key, timer);
   }
 
   /**
@@ -653,6 +736,14 @@ export class DeviceConfigSyncStore {
         remotePluginFollowUpPendingUntil: new Map<string, number>(),
         remotePluginFollowUpIfChanged: new Set<string>(),
         remoteSourcePluginSeq: new Map<string, number>(),
+        staleRemotePluginSources: new Set<string>(),
+        remoteSourcePluginStaleVersion: new Map<string, number>(),
+        remotePluginHostInvalidationGen: 0,
+        remoteSourcePluginInvalidationGen: new Map<string, number>(),
+        remoteSourcePluginInFlightGen: new Map<string, number>(),
+        remoteSourcePluginCoveredGen: new Map<string, number>(),
+        pendingControlledPluginAllGen: 0,
+        pendingControlledPluginSources: new Map<string, number>(),
         staleDomains: new Set<ConfigDomain>(),
         localFavorites: [],
         workdirsConfirmed: false,
@@ -772,6 +863,10 @@ export class DeviceConfigSyncStore {
         state.remoteCatalogsLive &&
         !state.remoteCatalogsIncomplete &&
         !state.staleDomains.has('remoteCatalogs') &&
+        state.pendingControlledPluginAllGen === 0 &&
+        state.pendingControlledPluginSources.size === 0 &&
+        state.staleRemotePluginSources.size === 0 &&
+        state.remoteSourcePluginInFlightGen.size === 0 &&
         allRemoteTrusted,
       hasStalePrimary,
       hasStaleWorkdirs: !state.workdirsLive || state.staleDomains.has('workdirs'),
@@ -1312,6 +1407,9 @@ export class DeviceConfigSyncStore {
       const startLinkEpoch = state.linkEpoch;
       const startDomainVersion = this.getDomainVersion(state, 'remoteCatalogs');
       const startPluginSeqBySource = new Map(state.remoteSourcePluginSeq);
+      const discoveryPluginReadSeq = new Map<string, number>();
+      const discoveryPluginReadGen = new Map<string, number>();
+      const discoveryPluginClearedStaleVer = new Map<string, number>();
       state.remoteLoading = true;
       const startedWithConsumer = this.isDeviceActive(deviceId);
       const isStillWanted = (): boolean =>
@@ -1333,8 +1431,12 @@ export class DeviceConfigSyncStore {
           if (isExplicitUnsupportedError(err)) {
             // Task runner (e.g. Node Host or legacy Desktop) explicitly does not support remote agentDeviceId.
             if (this.isReadStillCurrent(state, startGen, startLinkEpoch, 'remoteCatalogs', startDomainVersion)) {
+              this.cancelRemotePluginPushCoalesceFor(deviceId);
               state.referencedRemoteDeviceIds.clear();
               state.eligibleRemoteDevices.clear();
+              state.staleRemotePluginSources.clear();
+              state.pendingControlledPluginAllGen = 0;
+              state.pendingControlledPluginSources.clear();
               state.locationsKnown = true;
               state.remoteCatalogsConfirmed = true;
               state.remoteCatalogsLive = true;
@@ -1360,6 +1462,9 @@ export class DeviceConfigSyncStore {
               this.persistIfValid(state, startGen);
               this.emit(deviceId, ['remoteCatalogs']);
             }
+            if (state.linkEpoch === startLinkEpoch) {
+              this.drainPendingControlledPluginInvalidation(state);
+            }
           }
           return { remoteCatalogs: trusted };
         }
@@ -1381,6 +1486,9 @@ export class DeviceConfigSyncStore {
               state.meta = { ...state.meta, remoteCatalogs: trusted };
               this.persistIfValid(state, startGen);
               this.emit(deviceId, ['remoteCatalogs']);
+            }
+            if (state.linkEpoch === startLinkEpoch) {
+              this.drainPendingControlledPluginInvalidation(state);
             }
           }
           return { remoteCatalogs: trusted };
@@ -1466,9 +1574,64 @@ export class DeviceConfigSyncStore {
 
               // Always read sibling plugin engines through the task runner's `maker:model-catalog:read`
               // so older task runners that reject plugin-engine forwarding degrade safely to local-only.
+              // If a targeted `remotePlugins:<peerId>` refresh is already in-flight (e.g. from a direct
+              // `maker:plugin-engines:changed` push), join it instead of issuing a duplicate RPC.
+              const readSiblingPlugins = async (): Promise<
+                { status: 'ok'; data: unknown }
+                | { status: 'unsupported' }
+                | { status: 'transient' }
+                | { status: 'deferred' }
+              > => {
+                const slotKey = `${deviceId}::remotePlugins:${peerId}`;
+                const targetedSlot = this.slots.get(slotKey);
+                if (targetedSlot?.inFlight) {
+                  // Bound the wait to the single currently in-flight targeted read so a busy
+                  // sibling cannot starve discovery from publishing other siblings' catalogs.
+                  await targetedSlot.inFlight.catch(() => undefined);
+                  if (!isStillWanted()) return { status: 'transient' };
+                  // If a queued trailing targeted read already started right after the awaited
+                  // pass settled, let it own refreshing this sibling without poisoning
+                  // `remoteCatalogsIncomplete` while still preserving cached expiry.
+                  if (this.slots.get(slotKey)?.inFlight) {
+                    return { status: 'deferred' };
+                  }
+                }
+                if (
+                  (state.remoteSourcePluginSeq.get(peerId) ?? 0) !==
+                  (startPluginSeqBySource.get(peerId) ?? 0) &&
+                  !state.staleRemotePluginSources.has(peerId)
+                ) {
+                  const latestEntry = (state.meta.remoteCatalogs ?? []).find(
+                    (entry) => entry.deviceId === peerId && !entry.isShare,
+                  );
+                  return { status: 'ok', data: latestEntry?.pluginEngines ?? [] };
+                }
+                if (!isStillWanted()) return { status: 'transient' };
+                const readKey = `${deviceId}::${peerId}`;
+                const readPromise = this.withRemotePluginConcurrency(deviceId, async () => {
+                  if (!isStillWanted()) return { status: 'transient' as const };
+                  if (this.slots.get(slotKey)?.inFlight) return { status: 'deferred' as const };
+                  discoveryPluginReadSeq.set(peerId, state.remoteSourcePluginSeq.get(peerId) ?? 0);
+                  discoveryPluginReadGen.set(peerId, this.currentRemoteSourcePluginInvalidationGen(state, peerId));
+                  const startStaleVer = state.remoteSourcePluginStaleVersion.get(peerId) ?? 0;
+                  const res = await readViaTaskRunner<unknown>(peerId, 'maker:list-plugin-engines', []);
+                  if (res.status === 'ok' || res.status === 'unsupported') {
+                    discoveryPluginClearedStaleVer.set(peerId, startStaleVer);
+                  }
+                  return res;
+                });
+                this.discoverySiblingPluginReads.set(readKey, readPromise);
+                try {
+                  return await readPromise;
+                } finally {
+                  if (this.discoverySiblingPluginReads.get(readKey) === readPromise) {
+                    this.discoverySiblingPluginReads.delete(readKey);
+                  }
+                }
+              };
               const [providersRes, pluginsRes] = await Promise.all([
                 readProviders(),
-                readViaTaskRunner<unknown>(peerId, 'maker:list-plugin-engines', []),
+                readSiblingPlugins(),
               ]);
 
               let remoteProviders: unknown[];
@@ -1527,7 +1690,7 @@ export class DeviceConfigSyncStore {
               } else if (pluginsRes.status === 'unsupported') {
                 offeredPlugins = [];
               } else {
-                hadTransientFailure = true;
+                if (pluginsRes.status !== 'deferred') hadTransientFailure = true;
                 if (
                   prev &&
                   prev.pluginEngines.length > 0 &&
@@ -1767,10 +1930,12 @@ export class DeviceConfigSyncStore {
         const seenRemoteIds = new Set<string>();
         for (const entry of rawRemoteCatalogs) {
           seenRemoteIds.add(entry.deviceId);
+          const baselineSeq =
+            discoveryPluginReadSeq.get(entry.deviceId) ??
+            (startPluginSeqBySource.get(entry.deviceId) ?? 0);
           const seqChanged =
             !entry.isShare &&
-            (state.remoteSourcePluginSeq.get(entry.deviceId) ?? 0) !==
-              (startPluginSeqBySource.get(entry.deviceId) ?? 0);
+            (state.remoteSourcePluginSeq.get(entry.deviceId) ?? 0) !== baselineSeq;
           if (!seqChanged) {
             mergedCatalogs.push(entry);
             continue;
@@ -1797,9 +1962,16 @@ export class DeviceConfigSyncStore {
             fetchedAt: activeTimestamps.length > 0 ? Math.min(...activeTimestamps) : entry.fetchedAt,
           });
         }
+        const completeSiblingIds =
+          locationStatus === 'complete'
+            ? new Set(siblingLocations.map((loc) => loc.agentDeviceId))
+            : null;
         for (const [srcId, seq] of state.remoteSourcePluginSeq.entries()) {
           if (seenRemoteIds.has(srcId)) continue;
-          if (seq === (startPluginSeqBySource.get(srcId) ?? 0)) continue;
+          if (completeSiblingIds && !completeSiblingIds.has(srcId)) continue;
+          const baselineSeq =
+            discoveryPluginReadSeq.get(srcId) ?? (startPluginSeqBySource.get(srcId) ?? 0);
+          if (seq === baselineSeq) continue;
           const fresher = currentByDevice.get(srcId);
           if (fresher && fresher.pluginEngines.length > 0) {
             mergedCatalogs.push(fresher);
@@ -1809,6 +1981,22 @@ export class DeviceConfigSyncStore {
         const result: RunnerRemoteCatalogsResult = { remoteCatalogs };
 
         if (this.isReadStillCurrent(state, startGen, startLinkEpoch, 'remoteCatalogs', startDomainVersion)) {
+          // Clear per-sibling staleness only for siblings whose discovery plugin read actually won
+          // the merge and saw no newer invalidation since that read began.
+          for (const [peerId, clearedStaleVer] of discoveryPluginClearedStaleVer.entries()) {
+            const baselineSeq =
+              discoveryPluginReadSeq.get(peerId) ?? (startPluginSeqBySource.get(peerId) ?? 0);
+            if ((state.remoteSourcePluginSeq.get(peerId) ?? 0) === baselineSeq) {
+              const readGen = discoveryPluginReadGen.get(peerId) ?? 0;
+              state.remoteSourcePluginCoveredGen.set(
+                peerId,
+                Math.max(state.remoteSourcePluginCoveredGen.get(peerId) ?? 0, readGen),
+              );
+              if ((state.remoteSourcePluginStaleVersion.get(peerId) ?? 0) === clearedStaleVer) {
+                state.staleRemotePluginSources.delete(peerId);
+              }
+            }
+          }
           if (locationStatus === 'complete') {
             state.eligibleRemoteDevices = new Map(
               siblingLocations.map((loc) => [
@@ -1817,6 +2005,11 @@ export class DeviceConfigSyncStore {
               ]),
             );
             state.locationsKnown = true;
+            for (const staleSrcId of [...state.staleRemotePluginSources]) {
+              if (!state.eligibleRemoteDevices.has(staleSrcId)) {
+                state.staleRemotePluginSources.delete(staleSrcId);
+              }
+            }
           } else {
             for (const loc of siblingLocations) {
               state.eligibleRemoteDevices.set(
@@ -1836,6 +2029,7 @@ export class DeviceConfigSyncStore {
           };
           this.persistIfValid(state, startGen);
           this.emit(deviceId, ['remoteCatalogs']);
+          this.drainPendingControlledPluginInvalidation(state);
           if (state.remotePluginFollowUpPendingUntil.size > 0 && this.isDeviceActive(deviceId)) {
             const pending = [...state.remotePluginFollowUpPendingUntil.entries()];
             state.remotePluginFollowUpPendingUntil.clear();
@@ -1884,26 +2078,80 @@ export class DeviceConfigSyncStore {
         const eligibleName = state.eligibleRemoteDevices.get(sourceDeviceId);
         const deviceName = existing?.deviceName ?? eligibleName;
         if (!deviceName) return;
+        const discoveryRead = this.discoverySiblingPluginReads.get(`${taskDeviceId}::${sourceDeviceId}`);
+        state.remoteSourcePluginInFlightGen.set(sourceDeviceId, Number.POSITIVE_INFINITY);
         let raw: unknown;
+        let skipped = false;
+        let readStartGen = 0;
+        let startStaleVer = 0;
         try {
-          raw = await this.deps.invoke<unknown>(taskDeviceId, 'maker:model-catalog:read', [
-            {
-              op: 'read',
-              agentDeviceId: sourceDeviceId,
-              channel: 'maker:list-plugin-engines',
-              args: [],
-            },
-          ]);
-        } catch (err) {
-          if (!isExplicitUnsupportedError(err)) {
-            if (checkFollowUpIfChanged) state.remotePluginFollowUpIfChanged.add(sourceDeviceId);
-            return;
+          if (discoveryRead) {
+            await discoveryRead.catch(() => undefined);
+            if (this.deps.getScopeGeneration() !== startGen || state.linkEpoch !== startLinkEpoch) {
+              if (checkFollowUpIfChanged) state.remotePluginFollowUpIfChanged.add(sourceDeviceId);
+              return;
+            }
+            if (!this.isDeviceActive(taskDeviceId)) {
+              this.markRemoteSourcePluginStale(state, sourceDeviceId);
+              return;
+            }
+            if (state.locationsKnown && !state.eligibleRemoteDevices.has(sourceDeviceId)) return;
           }
-          raw = [];
+          try {
+            raw = await this.withRemotePluginConcurrency(taskDeviceId, async () => {
+              if (this.deps.getScopeGeneration() !== startGen || state.linkEpoch !== startLinkEpoch) {
+                if (checkFollowUpIfChanged) state.remotePluginFollowUpIfChanged.add(sourceDeviceId);
+                skipped = true;
+                return undefined;
+              }
+              if (!this.isDeviceActive(taskDeviceId)) {
+                this.markRemoteSourcePluginStale(state, sourceDeviceId);
+                skipped = true;
+                return undefined;
+              }
+              if (state.locationsKnown && !state.eligibleRemoteDevices.has(sourceDeviceId)) {
+                skipped = true;
+                return undefined;
+              }
+              startStaleVer = state.remoteSourcePluginStaleVersion.get(sourceDeviceId) ?? 0;
+              readStartGen = this.currentRemoteSourcePluginInvalidationGen(state, sourceDeviceId);
+              state.remoteSourcePluginInFlightGen.set(sourceDeviceId, readStartGen);
+              return this.deps.invoke<unknown>(taskDeviceId, 'maker:model-catalog:read', [
+                {
+                  op: 'read',
+                  agentDeviceId: sourceDeviceId,
+                  channel: 'maker:list-plugin-engines',
+                  args: [],
+                },
+              ]);
+            });
+          } catch (err) {
+            if (!isExplicitUnsupportedError(err)) {
+              if (checkFollowUpIfChanged) state.remotePluginFollowUpIfChanged.add(sourceDeviceId);
+              if (this.deps.getScopeGeneration() === startGen) {
+                // Retain the last confirmed catalog for display and mark only this sibling stale
+                // with a monotonic version so an older full discovery pass cannot clear it.
+                this.markRemoteSourcePluginStale(state, sourceDeviceId);
+              }
+              return;
+            }
+            raw = [];
+          }
+        } finally {
+          state.remoteSourcePluginInFlightGen.delete(sourceDeviceId);
         }
+        if (skipped) return;
         if (this.deps.getScopeGeneration() !== startGen || state.linkEpoch !== startLinkEpoch) {
           if (checkFollowUpIfChanged) state.remotePluginFollowUpIfChanged.add(sourceDeviceId);
           return;
+        }
+        if (state.locationsKnown && !state.eligibleRemoteDevices.has(sourceDeviceId)) return;
+        state.remoteSourcePluginCoveredGen.set(
+          sourceDeviceId,
+          Math.max(state.remoteSourcePluginCoveredGen.get(sourceDeviceId) ?? 0, readStartGen),
+        );
+        if ((state.remoteSourcePluginStaleVersion.get(sourceDeviceId) ?? 0) === startStaleVer) {
+          state.staleRemotePluginSources.delete(sourceDeviceId);
         }
         const now = Date.now();
         const stamp = effectiveDomainFetchedAt(raw, now);
@@ -1977,6 +2225,123 @@ export class DeviceConfigSyncStore {
     );
   }
 
+  private async withRemotePluginConcurrency<T>(
+    taskDeviceId: string,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    const active = this.remotePluginConcurrencyActive.get(taskDeviceId) ?? 0;
+    if (active >= REMOTE_CATALOG_CONCURRENCY) {
+      await new Promise<void>((resolve) => {
+        let queue = this.remotePluginConcurrencyQueue.get(taskDeviceId);
+        if (!queue) {
+          queue = [];
+          this.remotePluginConcurrencyQueue.set(taskDeviceId, queue);
+        }
+        queue.push(resolve);
+      });
+    }
+    this.remotePluginConcurrencyActive.set(
+      taskDeviceId,
+      (this.remotePluginConcurrencyActive.get(taskDeviceId) ?? 0) + 1,
+    );
+    try {
+      return await fn();
+    } finally {
+      const nextActive = Math.max(0, (this.remotePluginConcurrencyActive.get(taskDeviceId) ?? 1) - 1);
+      if (nextActive === 0) this.remotePluginConcurrencyActive.delete(taskDeviceId);
+      else this.remotePluginConcurrencyActive.set(taskDeviceId, nextActive);
+      const queue = this.remotePluginConcurrencyQueue.get(taskDeviceId);
+      const next = queue?.shift();
+      if (queue && queue.length === 0) this.remotePluginConcurrencyQueue.delete(taskDeviceId);
+      next?.();
+    }
+  }
+
+  private currentRemoteSourcePluginInvalidationGen(state: InternalDeviceState, sourceDeviceId: string): number {
+    return Math.max(
+      state.remotePluginHostInvalidationGen,
+      state.remoteSourcePluginInvalidationGen.get(sourceDeviceId) ?? 0,
+    );
+  }
+
+  private bumpRemoteSourcePluginInvalidationGen(state: InternalDeviceState, sourceDeviceId: string): number {
+    const next = this.currentRemoteSourcePluginInvalidationGen(state, sourceDeviceId) + 1;
+    state.remoteSourcePluginInvalidationGen.set(sourceDeviceId, next);
+    return next;
+  }
+
+  private bumpRemoteHostPluginInvalidationGen(state: InternalDeviceState): number {
+    let maxGen = state.remotePluginHostInvalidationGen;
+    for (const gen of state.remoteSourcePluginInvalidationGen.values()) {
+      if (gen > maxGen) maxGen = gen;
+    }
+    const next = maxGen + 1;
+    state.remotePluginHostInvalidationGen = next;
+    return next;
+  }
+
+  private drainPendingControlledPluginInvalidation(state: InternalDeviceState): void {
+    const allGen = state.pendingControlledPluginAllGen;
+    const sources = new Map(state.pendingControlledPluginSources);
+    if (allGen === 0 && sources.size === 0) return;
+    state.pendingControlledPluginAllGen = 0;
+    state.pendingControlledPluginSources.clear();
+    const knownSiblings = new Set<string>(state.eligibleRemoteDevices.keys());
+    for (const entry of state.meta.remoteCatalogs ?? []) {
+      if (!entry.isShare) knownSiblings.add(entry.deviceId);
+    }
+    const targets = new Map<string, number>();
+    if (allGen > 0) {
+      for (const siblingId of knownSiblings) {
+        if (siblingId !== state.deviceId) targets.set(siblingId, allGen);
+      }
+    }
+    let hasUnknownSource = false;
+    for (const [siblingId, requiredGen] of sources.entries()) {
+      if (siblingId === state.deviceId) continue;
+      if (!knownSiblings.has(siblingId)) {
+        hasUnknownSource = true;
+        continue;
+      }
+      targets.set(siblingId, Math.max(targets.get(siblingId) ?? 0, requiredGen));
+    }
+    if (hasUnknownSource) {
+      if (this.isDeviceActive(state.deviceId)) {
+        void this.refreshRemoteCatalogs(state.deviceId, { mode: 'trailing' });
+      } else {
+        this.markStale(state, 'remoteCatalogs');
+      }
+    }
+    for (const [siblingId, requiredGen] of targets.entries()) {
+      // Skip siblings only when a read that STARTED at or after `requiredGen` already
+      // succeeded (or is currently in-flight waiting/fetching at >= `requiredGen`) and
+      // no newer stale failure is pending.
+      const coveredOrInFlightGen = Math.max(
+        state.remoteSourcePluginCoveredGen.get(siblingId) ?? 0,
+        state.remoteSourcePluginInFlightGen.get(siblingId) ?? 0,
+      );
+      if (
+        coveredOrInFlightGen >= requiredGen &&
+        !state.staleRemotePluginSources.has(siblingId)
+      ) {
+        continue;
+      }
+      if (this.isDeviceActive(state.deviceId)) {
+        this.scheduleCoalescedRemoteSourcePluginRefresh(state.deviceId, siblingId);
+      } else {
+        this.markRemoteSourcePluginStale(state, siblingId);
+      }
+    }
+  }
+
+  private markRemoteSourcePluginStale(state: InternalDeviceState, sourceDeviceId: string): void {
+    state.remoteSourcePluginStaleVersion.set(
+      sourceDeviceId,
+      (state.remoteSourcePluginStaleVersion.get(sourceDeviceId) ?? 0) + 1,
+    );
+    state.staleRemotePluginSources.add(sourceDeviceId);
+  }
+
   private markStale(state: InternalDeviceState, domain: ConfigDomain): void {
     state.domainVersions.set(domain, (state.domainVersions.get(domain) ?? 0) + 1);
     const slot = this.slots.get(`${state.deviceId}::${domain}`);
@@ -2019,8 +2384,11 @@ export class DeviceConfigSyncStore {
     if (!connectable) {
       this.cancelPluginFollowUp(deviceId);
       this.cancelRemotePluginFollowUpsFor(deviceId);
+      this.cancelRemotePluginPushCoalesceFor(deviceId);
       if (state?.tracked) {
         state.linkEpoch += 1;
+        state.pendingControlledPluginAllGen = 0;
+        state.pendingControlledPluginSources.clear();
         this.markAllDomainsStale(state);
       }
       for (const other of this.devices.values()) {
@@ -2074,9 +2442,12 @@ export class DeviceConfigSyncStore {
     if (!deviceId) return;
     this.cancelPluginFollowUp(deviceId);
     this.cancelRemotePluginFollowUpsFor(deviceId);
+    this.cancelRemotePluginPushCoalesceFor(deviceId);
     const state = this.devices.get(deviceId);
     if (state?.tracked) {
       state.linkEpoch += 1;
+      state.pendingControlledPluginAllGen = 0;
+      state.pendingControlledPluginSources.clear();
       this.markAllDomainsStale(state);
     }
   }
@@ -2106,7 +2477,7 @@ export class DeviceConfigSyncStore {
 
   private invalidateRemotePluginConsumers(
     sourceDeviceId: string,
-    opts: { scheduleFollowUp: boolean },
+    opts: { followUp: 'always' | 'if-changed' | 'none' },
   ): void {
     for (const other of this.devices.values()) {
       if (
@@ -2116,18 +2487,22 @@ export class DeviceConfigSyncStore {
       ) {
         if (this.isDeviceActive(other.deviceId)) {
           if (other.referencedRemoteDeviceIds.has(sourceDeviceId) || other.eligibleRemoteDevices.has(sourceDeviceId)) {
-            void this.refreshRemoteSourcePlugins(other.deviceId, sourceDeviceId, {
-              followUpIfChanged: !opts.scheduleFollowUp,
-            });
+            if (opts.followUp === 'none') {
+              this.scheduleCoalescedRemoteSourcePluginRefresh(other.deviceId, sourceDeviceId);
+            } else {
+              void this.refreshRemoteSourcePlugins(other.deviceId, sourceDeviceId, {
+                followUpIfChanged: opts.followUp === 'if-changed',
+              });
+            }
           } else {
             void this.refreshRemoteCatalogs(other.deviceId, { mode: 'trailing' });
           }
-          if (opts.scheduleFollowUp) {
+          if (opts.followUp === 'always') {
             this.scheduleRemotePluginFollowUpRefresh(other.deviceId, sourceDeviceId);
           }
         } else {
           this.markStale(other, 'remoteCatalogs');
-          if (opts.scheduleFollowUp) {
+          if (opts.followUp === 'always') {
             other.remotePluginFollowUpPendingUntil.set(
               sourceDeviceId,
               Date.now() + PLUGIN_FOLLOW_UP_DEFER_WINDOW_MS,
@@ -2154,10 +2529,86 @@ export class DeviceConfigSyncStore {
       return;
     }
 
-    if (channel === 'maker:provider:changed') {
+    // Structural provider-group changes also arrive as `maker:provider:changed` on links
+    // without `orca-catalog-invalidations-v1`; accept `provider-group:changed` directly too.
+    if (channel === 'maker:provider:changed' || channel === PROVIDER_GROUP_CHANGED_CHANNEL) {
       if (isActiveSource) void this.refreshProviders(sourceDeviceId, 'trailing');
       else if (isTrackedSource && state) this.markStale(state, 'providers');
       this.invalidateRemoteProviderConsumers(sourceDeviceId);
+      return;
+    }
+
+    if (channel === PLUGIN_ENGINES_CHANGED_CHANNEL) {
+      if (isActiveSource) {
+        void this.refreshPlugins(sourceDeviceId, 'trailing');
+      } else if (isTrackedSource && state) {
+        this.markStale(state, 'plugins');
+      }
+      this.invalidateRemotePluginConsumers(sourceDeviceId, { followUp: 'none' });
+      return;
+    }
+
+    if (channel === CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL) {
+      if (isTrackedSource && state && !state.remoteCatalogsUnsupported) {
+        const relayedSourceId =
+          payload &&
+          typeof payload === 'object' &&
+          typeof (payload as { sourceDeviceId?: unknown }).sourceDeviceId === 'string' &&
+          (payload as { sourceDeviceId: string }).sourceDeviceId.trim().length > 0
+            ? (payload as { sourceDeviceId: string }).sourceDeviceId.trim()
+            : undefined;
+        if (state.remoteLoading) {
+          // Discovery is already in flight and may have read pre-change sibling plugins before
+          // publishing locations; record required invalidation generation so only reads started
+          // at or after this push can satisfy it.
+          if (relayedSourceId) {
+            const nextGen = this.bumpRemoteSourcePluginInvalidationGen(state, relayedSourceId);
+            state.pendingControlledPluginSources.set(relayedSourceId, nextGen);
+          } else {
+            state.pendingControlledPluginAllGen = this.bumpRemoteHostPluginInvalidationGen(state);
+          }
+          return;
+        }
+        if (relayedSourceId) {
+          this.bumpRemoteSourcePluginInvalidationGen(state, relayedSourceId);
+        } else {
+          this.bumpRemoteHostPluginInvalidationGen(state);
+        }
+        if (!state.locationsKnown) {
+          if (isActiveSource) void this.refreshRemoteCatalogs(sourceDeviceId, { mode: 'trailing' });
+          else this.markStale(state, 'remoteCatalogs');
+          return;
+        }
+        const routedSiblings = new Set<string>(state.eligibleRemoteDevices.keys());
+        for (const entry of state.meta.remoteCatalogs ?? []) {
+          if (!entry.isShare) routedSiblings.add(entry.deviceId);
+        }
+        if (relayedSourceId) {
+          if (relayedSourceId === sourceDeviceId) return;
+          if (!routedSiblings.has(relayedSourceId)) {
+            if (isActiveSource) void this.refreshRemoteCatalogs(sourceDeviceId, { mode: 'trailing' });
+            else this.markStale(state, 'remoteCatalogs');
+            return;
+          }
+          if (isActiveSource) {
+            this.scheduleCoalescedRemoteSourcePluginRefresh(sourceDeviceId, relayedSourceId);
+          } else {
+            this.markRemoteSourcePluginStale(state, relayedSourceId);
+          }
+          return;
+        }
+        if (isActiveSource) {
+          for (const siblingId of routedSiblings) {
+            if (siblingId !== sourceDeviceId) {
+              this.scheduleCoalescedRemoteSourcePluginRefresh(sourceDeviceId, siblingId);
+            }
+          }
+        } else {
+          for (const siblingId of routedSiblings) {
+            if (siblingId !== sourceDeviceId) this.markRemoteSourcePluginStale(state, siblingId);
+          }
+        }
+      }
       return;
     }
 
@@ -2186,7 +2637,7 @@ export class DeviceConfigSyncStore {
         } else if (isTrackedSource && state) {
           this.markStale(state, 'plugins');
         }
-        this.invalidateRemotePluginConsumers(sourceDeviceId, { scheduleFollowUp: false });
+        this.invalidateRemotePluginConsumers(sourceDeviceId, { followUp: 'if-changed' });
       }
       return;
     }
@@ -2213,7 +2664,7 @@ export class DeviceConfigSyncStore {
             Date.now() + PLUGIN_FOLLOW_UP_DEFER_WINDOW_MS,
           );
         }
-        this.invalidateRemotePluginConsumers(sourceDeviceId, { scheduleFollowUp: true });
+        this.invalidateRemotePluginConsumers(sourceDeviceId, { followUp: 'always' });
       }
       if (affectsProviders) {
         if (isActiveSource) void this.refreshProviders(sourceDeviceId, 'trailing');
