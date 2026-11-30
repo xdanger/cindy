@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { Diamond, Loader2, MessageCircle, PanelLeftClose } from 'lucide-react';
 import { useI18n } from '../i18n';
 import type { BuddyProfile, UnifiedThread } from '../types';
@@ -52,6 +53,7 @@ export function BuddySidebar({
   toggleSidebarShortcut,
   isMobile = false,
   mobileChrome,
+  sidebarBottomSlot,
   onToggleSidebar,
   onSelectThread,
 }: {
@@ -61,6 +63,7 @@ export function BuddySidebar({
   toggleSidebarShortcut: string;
   isMobile?: boolean;
   mobileChrome?: MobileDrawerChromeProps;
+  sidebarBottomSlot?: ReactNode;
   onToggleSidebar: () => void;
   onSelectThread: (thread: UnifiedThread) => void;
 }) {
@@ -155,6 +158,8 @@ export function BuddySidebar({
           })
         )}
       </div>
+
+      {sidebarBottomSlot}
 
       {isMobile && mobileChrome && <MobileDrawerDock {...mobileChrome} />}
     </aside>

@@ -106,6 +106,7 @@ export function NewThreadModal({
   preferredExecutorId,
   sendShortcut,
   onRefreshRunners,
+  onDraftBusyChange,
   onClose,
   onCreated,
 }: {
@@ -115,6 +116,7 @@ export function NewThreadModal({
   preferredExecutorId?: string | null;
   sendShortcut: string;
   onRefreshRunners?: () => void;
+  onDraftBusyChange?: (busy: boolean) => void;
   onClose: () => void;
   onCreated: (result: { threadId: string; executorId: string; sessionId: string }) => void;
 }) {
@@ -161,6 +163,7 @@ export function NewThreadModal({
   const openPickerRef = useRef<OpenComposerPicker>(openPicker);
   const loadingRosterRef = useRef<boolean>(loadingRoster);
   const onRefreshRunnersRef = useRef(onRefreshRunners);
+  const onDraftBusyChangeRef = useRef(onDraftBusyChange);
   // Preserves the user's saved or explicitly picked model across stale cached previews
   // and progressive live/remote catalog arrivals so an auto-fallback never overwrites user intent.
   const desiredSelectionRef = useRef<ModelSelectionState | null>(null);
@@ -168,6 +171,18 @@ export function NewThreadModal({
   openPickerRef.current = openPicker;
   loadingRosterRef.current = loadingRoster;
   onRefreshRunnersRef.current = onRefreshRunners;
+  onDraftBusyChangeRef.current = onDraftBusyChange;
+
+  const hasPreservedDraft = submitting || prompt.trim().length > 0 || attachments.items.length > 0;
+  useEffect(() => {
+    onDraftBusyChangeRef.current?.(hasPreservedDraft);
+  }, [hasPreservedDraft]);
+
+  useEffect(() => {
+    return () => {
+      onDraftBusyChangeRef.current?.(false);
+    };
+  }, []);
 
   const selectedRunner = useMemo(
     () => onlineRunners.find((r) => r.deviceId === executorId) ?? null,

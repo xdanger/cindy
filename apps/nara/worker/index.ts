@@ -322,7 +322,24 @@ export async function handleProxyRequest(
   }
 
   if (!url.pathname.startsWith('/proxy/')) {
-    if (env.ASSETS) return env.ASSETS.fetch(request);
+    if (env.ASSETS) {
+      const assetRes = await env.ASSETS.fetch(request);
+      if (url.pathname === '/version.json' || url.pathname === '/announcements.json') {
+        const headers = new Headers(assetRes.headers);
+        headers.set(
+          'cache-control',
+          url.pathname === '/version.json'
+            ? 'no-cache, no-store, must-revalidate'
+            : 'no-cache, must-revalidate',
+        );
+        return new Response(assetRes.body, {
+          status: assetRes.status,
+          statusText: assetRes.statusText,
+          headers,
+        });
+      }
+      return assetRes;
+    }
     return jsonResponse(404, { error: 'Not found' });
   }
 

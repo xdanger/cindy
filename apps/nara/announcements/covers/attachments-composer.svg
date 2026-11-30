@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 240" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="640" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E1B3A"/>
+      <stop offset="52%" stop-color="#31295E"/>
+      <stop offset="100%" stop-color="#1B2A4A"/>
+    </linearGradient>
+    <radialGradient id="glowA" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(175 118) rotate(20) scale(210 130)">
+      <stop offset="0%" stop-color="#E8A16D" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#E8A16D" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowB" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(475 110) rotate(-18) scale(220 140)">
+      <stop offset="0%" stop-color="#8EC7E4" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="#8EC7E4" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="cardSurface" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="640" height="240" fill="url(#bg)"/>
+  <rect width="640" height="240" fill="url(#glowA)"/>
+  <rect width="640" height="240" fill="url(#glowB)"/>
+
+  <!-- Subtle architectural grid -->
+  <g stroke="#FFFFFF" stroke-opacity="0.06" stroke-width="1">
+    <path d="M0 60H640M0 120H640M0 180H640"/>
+    <path d="M128 0V240M256 0V240M384 0V240M512 0V240"/>
+  </g>
+
+  <!-- Floating composer card -->
+  <rect x="92" y="54" width="320" height="132" rx="18" fill="url(#cardSurface)" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="1.25"/>
+  <!-- Attachment chip 1 (image preview) -->
+  <rect x="114" y="74" width="112" height="54" rx="11" fill="#171521" fill-opacity="0.62" stroke="#E8A16D" stroke-opacity="0.45" stroke-width="1.2"/>
+  <circle cx="136" cy="95" r="7" fill="#E8A16D" fill-opacity="0.88"/>
+  <path d="M122 120L148 98L168 113L186 100L218 120H122Z" fill="#8EC7E4" fill-opacity="0.48"/>
+  <!-- Attachment chip 2 (file pill) -->
+  <rect x="238" y="74" width="152" height="54" rx="11" fill="#171521" fill-opacity="0.56" stroke="#8EC7E4" stroke-opacity="0.4" stroke-width="1.2"/>
+  <rect x="254" y="90" width="22" height="22" rx="6" fill="#8EC7E4" fill-opacity="0.22" stroke="#8EC7E4" stroke-opacity="0.7"/>
+  <path d="M261 97H269M261 102H269M261 107H266" stroke="#8EC7E4" stroke-width="1.5" stroke-linecap="round"/>
+  <rect x="286" y="92" width="76" height="7" rx="3.5" fill="#F0EEF7" fill-opacity="0.72"/>
+  <rect x="286" y="105" width="48" height="6" rx="3" fill="#B6B0CA" fill-opacity="0.45"/>
+
+  <!-- Composer input line -->
+  <rect x="114" y="146" width="210" height="12" rx="6" fill="#F0EEF7" fill-opacity="0.24"/>
+  <rect x="356" y="140" width="34" height="24" rx="12" fill="#E8A16D" fill-opacity="0.92"/>
+  <path d="M369 152H377M374 148L378 152L374 156" stroke="#171521" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Sparkle badge on the right -->
+  <g transform="translate(498 118)">
+    <circle r="44" fill="#FFFFFF" fill-opacity="0.08" stroke="#FFFFFF" stroke-opacity="0.2" stroke-width="1.25"/>
+    <circle r="31" fill="#E8A16D" fill-opacity="0.16" stroke="#E8A16D" stroke-opacity="0.48" stroke-width="1.2"/>
+    <path d="M0 -18C1.2 -7 7 -1.2 18 0C7 1.2 1.2 7 0 18C-1.2 7 -7 1.2 -18 0C-7 -1.2 -1.2 -7 0 -18Z" fill="#E8A16D"/>
+    <circle cx="20" cy="-18" r="3.5" fill="#8EC7E4"/>
+    <circle cx="-19" cy="18" r="3" fill="#E6CB8A"/>
+  </g>
+</svg>

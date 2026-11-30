@@ -421,6 +421,21 @@ export const en = {
   'captcha.cancel': 'Cancel',
   'captcha.invalidUrl': 'Invalid auth server URL; unable to load verification.',
   'captcha.embedHint': 'If verification fails to load, confirm the auth server allows embedding for this origin.',
+
+  // Version Updates & Release Announcements
+  'update.reloadToUpdate': 'Reload to Update',
+  'update.updating': 'Updating…',
+  'announcements.eyebrow': "What's New",
+  'announcements.ageToday': 'Today',
+  'announcements.ageOneDay': '1 day ago',
+  'announcements.ageDaysAgo': '{count} days ago',
+  'announcements.collapse': 'Collapse announcements',
+  'announcements.dismiss': 'Dismiss',
+  'announcements.expandCount': "Expand What's New ({count})",
+  'announcements.openCard': 'Read “{title}”',
+  'announcements.close': 'Close',
+  'announcements.done': 'Got it',
+  'announcements.learnMore': 'Learn more',
 } as const;
 
 export type MessageKey = keyof typeof en;

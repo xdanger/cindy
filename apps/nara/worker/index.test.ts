@@ -502,4 +502,32 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
     expect((await degraded.json()) as { degraded?: boolean }).toMatchObject({ degraded: true });
     expect(missingIdUpstream).toHaveBeenCalledTimes(1);
   });
+
+  it('enforces no-cache headers on /version.json and /announcements.json asset responses', async () => {
+    const assetsFetch = vi.fn(async (req: Request) => {
+      const { pathname } = new URL(req.url);
+      if (pathname === '/version.json') {
+        return new Response(JSON.stringify({ version: 'v1' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json', 'cache-control': 'public, max-age=3600' },
+        });
+      }
+      return new Response(JSON.stringify({ announcements: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json', 'cache-control': 'public, max-age=3600' },
+      });
+    });
+
+    const versionRes = await handleProxyRequest(
+      new Request('https://runcindy.com/version.json'),
+      { ASSETS: { fetch: assetsFetch } },
+    );
+    expect(versionRes.headers.get('cache-control')).toBe('no-cache, no-store, must-revalidate');
+
+    const announcementsRes = await handleProxyRequest(
+      new Request('https://runcindy.com/announcements.json'),
+      { ASSETS: { fetch: assetsFetch } },
+    );
+    expect(announcementsRes.headers.get('cache-control')).toBe('no-cache, must-revalidate');
+  });
 });

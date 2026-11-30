@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   Archive,
   Check,
@@ -77,6 +77,7 @@ export function ThreadSidebar({
   shortcuts,
   isMobile = false,
   mobileChrome,
+  sidebarBottomSlot,
   onToggleSidebar,
   onToggleSearch,
   onCloseSearch,
@@ -105,6 +106,7 @@ export function ThreadSidebar({
   };
   isMobile?: boolean;
   mobileChrome?: MobileDrawerChromeProps;
+  sidebarBottomSlot?: ReactNode;
   onToggleSidebar: () => void;
   onToggleSearch: () => void;
   onCloseSearch: () => void;
@@ -778,6 +780,8 @@ export function ThreadSidebar({
           })()
         )}
       </div>
+
+      {sidebarBottomSlot}
 
       <div className="nara-sidebar-footer">
         {hasMoreOlder && (
