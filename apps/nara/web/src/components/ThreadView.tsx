@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   AlertCircle,
   Archive,
@@ -8,9 +8,13 @@ import {
   ChevronDown,
   Diamond,
   Folder,
+  FolderOpen,
+  Globe,
+  Layers,
   Loader2,
-  Plus,
+  Monitor,
   Square,
+  Terminal,
   X,
 } from 'lucide-react';
 import type {
@@ -26,8 +30,37 @@ import {
   type ActivityStep,
   type LiveStreamingTool,
 } from '../transcriptModel';
-import { useI18n } from '../i18n';
+import {
+  THREAD_CHAT_TAB_ID,
+  type ThreadFeatureTab,
+  type ThreadFeatureTabKind,
+} from '../threadTabs';
+import { useI18n, type MessageKey } from '../i18n';
 import { MarkdownProse } from './MarkdownProse';
+
+const FEATURE_TAB_LABEL_KEYS: Record<ThreadFeatureTabKind, MessageKey> = {
+  portal: 'thread.tab.portal',
+  terminal: 'thread.tab.terminal',
+  files: 'thread.tab.files',
+  'remote-desktop': 'thread.tab.remoteDesktop',
+  artifacts: 'thread.tab.artifacts',
+};
+
+function FeatureTabIcon({ kind, size = 12 }: { kind: ThreadFeatureTabKind; size?: number }) {
+  const style = { color: 'var(--nara-fg-muted)', flexShrink: 0 } as const;
+  switch (kind) {
+    case 'portal':
+      return <Globe size={size} style={style} />;
+    case 'terminal':
+      return <Terminal size={size} style={style} />;
+    case 'files':
+      return <FolderOpen size={size} style={style} />;
+    case 'remote-desktop':
+      return <Monitor size={size} style={style} />;
+    case 'artifacts':
+      return <Layers size={size} style={style} />;
+  }
+}
 
 export interface StreamingState {
   text: string;
@@ -286,7 +319,8 @@ function InteractionCard({
 }
 
 export function ThreadView({
-  openTabs,
+  featureTabs,
+  activeTabId,
   activeThread,
   messages,
   streaming,
@@ -296,13 +330,14 @@ export function ThreadView({
   shortcuts,
   onSelectTab,
   onCloseTab,
-  onNewThread,
+  renderFeatureTab,
   onSend,
   onAbort,
   onArchiveToggle,
   onResolveInteraction,
 }: {
-  openTabs: UnifiedThread[];
+  featureTabs: readonly ThreadFeatureTab[];
+  activeTabId: string;
   activeThread: UnifiedThread;
   messages: RawMessage[];
   streaming: StreamingState;
@@ -310,13 +345,12 @@ export function ThreadView({
   inTurn: boolean;
   loadingMessages: boolean;
   shortcuts: {
-    newThread: string;
     sendMessage: string;
     closeTab: string;
   };
-  onSelectTab: (thread: UnifiedThread) => void;
-  onCloseTab: (threadId: string) => void;
-  onNewThread: () => void;
+  onSelectTab: (tabId: string) => void;
+  onCloseTab: (tabId: string) => void;
+  renderFeatureTab?: (tab: ThreadFeatureTab, thread: UnifiedThread) => ReactNode;
   onSend: (text: string, mode: 'send' | 'steer' | 'enqueue') => Promise<void>;
   onAbort: () => Promise<void>;
   onArchiveToggle: () => Promise<void>;
@@ -329,21 +363,69 @@ export function ThreadView({
   const [sendError, setSendError] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const tabButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const hasScrolledThreadRef = useRef<string | null>(null);
+  const pendingFocusTabIdRef = useRef<string | null>(null);
 
-  // Auto-scroll to bottom on new messages / streaming updates
+  const activeFeatureTab =
+    activeTabId !== THREAD_CHAT_TAB_ID
+      ? featureTabs.find((tab) => tab.id === activeTabId) ?? null
+      : null;
+  const isChatTabActive = activeFeatureTab === null;
+  const isChatTabActiveRef = useRef(isChatTabActive);
+  isChatTabActiveRef.current = isChatTabActive;
+
+  // Auto-scroll to bottom on new messages / streaming updates while chat is visible,
+  // and scroll once when Chat first becomes visible for a thread opened on a feature tab,
+  // while preserving the user's scroll position across subsequent tab switches.
   useEffect(() => {
+    if (!isChatTabActiveRef.current) return;
     const el = scrollRef.current;
     if (!el) return;
     el.scrollTop = el.scrollHeight;
+    hasScrolledThreadRef.current = activeThread.id;
   }, [activeThread.id, messages.length, streaming.text, streaming.thinking, streaming.tools.length]);
+
+  useEffect(() => {
+    if (!isChatTabActive || hasScrolledThreadRef.current === activeThread.id) return;
+    const el = scrollRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    hasScrolledThreadRef.current = activeThread.id;
+  }, [activeThread.id, isChatTabActive]);
+
+  // Restore focus to the surviving tab after closing a feature tab via keyboard/click.
+  useEffect(() => {
+    const targetId = pendingFocusTabIdRef.current;
+    if (!targetId) return;
+    pendingFocusTabIdRef.current = null;
+    tabButtonRefs.current.get(targetId)?.focus();
+  }, [featureTabs, activeTabId]);
 
   // Auto-resize composer textarea
   useEffect(() => {
+    if (!isChatTabActive) return;
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = '24px';
     el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
-  }, [draft]);
+  }, [draft, isChatTabActive]);
+
+  const tabOrderIds = [THREAD_CHAT_TAB_ID, ...featureTabs.map((tab) => tab.id)];
+  const handleTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, currentId: string) => {
+    const idx = tabOrderIds.indexOf(currentId);
+    if (idx < 0) return;
+    let nextIdx: number | null = null;
+    if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabOrderIds.length;
+    else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabOrderIds.length) % tabOrderIds.length;
+    else if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = tabOrderIds.length - 1;
+    if (nextIdx === null) return;
+    e.preventDefault();
+    const nextId = tabOrderIds[nextIdx]!;
+    onSelectTab(nextId);
+    tabButtonRefs.current.get(nextId)?.focus();
+  };
 
   const handleSubmit = async () => {
     const text = draft.trim();
@@ -370,42 +452,82 @@ export function ThreadView({
   const hasStreaming = Boolean(streaming.text || streaming.thinking || streaming.tools.length > 0);
   const transcriptItems = buildTranscriptItems(messages, hasStreaming ? streaming : null, inTurn);
 
+  const activeFeatureLabel = activeFeatureTab
+    ? activeFeatureTab.title?.trim() || t(FEATURE_TAB_LABEL_KEYS[activeFeatureTab.kind])
+    : null;
+  const renderedFeaturePanel = activeFeatureTab
+    ? renderFeatureTab?.(activeFeatureTab, activeThread)
+    : null;
+
   return (
     <>
-      {/* Amp-style Top Tab Bar */}
+      {/* Thread-scoped Top Tab Bar: current thread primary tab + this thread's feature tabs */}
       <header className="nara-tabbar">
         <div className="nara-tabs" role="tablist">
-          {openTabs.map((tab) => {
-            const isCurrent = tab.id === activeThread.id;
+          <div className={`nara-tab pinned ${isChatTabActive ? 'active' : ''}`}>
+            <button
+              ref={(el) => {
+                if (el) tabButtonRefs.current.set(THREAD_CHAT_TAB_ID, el);
+                else tabButtonRefs.current.delete(THREAD_CHAT_TAB_ID);
+              }}
+              type="button"
+              role="tab"
+              aria-selected={isChatTabActive}
+              tabIndex={isChatTabActive ? 0 : -1}
+              className="nara-tab-trigger"
+              onClick={() => onSelectTab(THREAD_CHAT_TAB_ID)}
+              onKeyDown={(e) => handleTabKeyDown(e, THREAD_CHAT_TAB_ID)}
+              title={activeThread.title}
+            >
+              {activeThread.running ? (
+                <span className="nara-spin" aria-hidden="true" style={{ color: 'var(--nara-green)', flexShrink: 0 }}>
+                  <Loader2 size={12} />
+                </span>
+              ) : (
+                <Diamond size={12} style={{ color: 'var(--nara-fg-muted)', flexShrink: 0 }} />
+              )}
+              <span className="nara-tab-title">{activeThread.title}</span>
+              {activeThread.needsYou && <span className="nara-needs-dot" />}
+            </button>
+          </div>
+          {featureTabs.map((tab, idx) => {
+            const isCurrent = activeFeatureTab?.id === tab.id;
+            const label = tab.title?.trim() || t(FEATURE_TAB_LABEL_KEYS[tab.kind]);
             return (
-              <div
-                key={tab.id}
-                role="tab"
-                aria-selected={isCurrent}
-                className={`nara-tab ${isCurrent ? 'active' : ''}`}
-                onClick={() => onSelectTab(tab)}
-                style={{ cursor: 'pointer' }}
-              >
-                {tab.running ? (
-                  <span className="nara-spin" aria-hidden="true" style={{ color: 'var(--nara-green)', flexShrink: 0 }}>
-                    <Loader2 size={12} />
-                  </span>
-                ) : (
-                  <Diamond size={12} style={{ color: 'var(--nara-fg-muted)', flexShrink: 0 }} />
-                )}
-                <span className="nara-tab-title">{tab.title}</span>
-                {tab.needsYou && <span className="nara-needs-dot" />}
+              <div key={tab.id} className={`nara-tab ${isCurrent ? 'active' : ''}`}>
+                <button
+                  ref={(el) => {
+                    if (el) tabButtonRefs.current.set(tab.id, el);
+                    else tabButtonRefs.current.delete(tab.id);
+                  }}
+                  type="button"
+                  role="tab"
+                  aria-selected={isCurrent}
+                  tabIndex={isCurrent ? 0 : -1}
+                  className="nara-tab-trigger"
+                  onClick={() => onSelectTab(tab.id)}
+                  onKeyDown={(e) => handleTabKeyDown(e, tab.id)}
+                  title={label}
+                >
+                  <FeatureTabIcon kind={tab.kind} size={12} />
+                  <span className="nara-tab-title">{label}</span>
+                </button>
                 <button
                   type="button"
                   className="nara-tab-close"
                   title={
                     isCurrent
-                      ? t('thread.closeTabWithShortcut', { title: tab.title, shortcut: shortcuts.closeTab })
-                      : t('thread.closeTab', { title: tab.title })
+                      ? t('thread.closeTabWithShortcut', { title: label, shortcut: shortcuts.closeTab })
+                      : t('thread.closeTab', { title: label })
                   }
-                  aria-label={t('thread.closeTab', { title: tab.title })}
-                  onClick={(e) => {
-                    e.stopPropagation();
+                  aria-label={t('thread.closeTab', { title: label })}
+                  onClick={() => {
+                    const fallbackFocusId = isCurrent
+                      ? idx > 0
+                        ? featureTabs[idx - 1]!.id
+                        : THREAD_CHAT_TAB_ID
+                      : activeFeatureTab?.id ?? THREAD_CHAT_TAB_ID;
+                    pendingFocusTabIdRef.current = fallbackFocusId;
                     onCloseTab(tab.id);
                   }}
                 >
@@ -414,16 +536,6 @@ export function ThreadView({
               </div>
             );
           })}
-          <button
-            type="button"
-            className="nara-icon-btn"
-            style={{ width: 26, height: 26 }}
-            onClick={onNewThread}
-            title={t('threads.newThread', { shortcut: shortcuts.newThread })}
-            aria-label={t('newThread.title')}
-          >
-            <Plus size={14} />
-          </button>
         </div>
 
         {/* Quiet right-side context metadata */}
@@ -455,153 +567,167 @@ export function ThreadView({
         </div>
       </header>
 
-      {/* Centered Reading Column */}
-      <div ref={scrollRef} className="nara-thread-scroll">
-        <div className="nara-thread-column">
-          {loadingMessages && transcriptItems.length === 0 ? (
-            <div className="nara-empty-muted" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
-              <span className="nara-spin" aria-hidden="true">
-                <Loader2 size={14} />
-              </span>
-              <span>{t('thread.loadingMessages')}</span>
-            </div>
-          ) : transcriptItems.length === 0 && !inTurn ? (
-            <div className="nara-empty-muted">{t('thread.emptyMessages')}</div>
-          ) : (
-            transcriptItems.map((item) => {
-              if (item.kind === 'user') {
-                return (
-                  <div key={item.key} className="nara-msg-user-row">
-                    <div className="nara-msg-user-bubble">{item.text}</div>
-                  </div>
-                );
-              }
-              if (item.kind === 'activity') {
-                return <ActivityGroup key={item.key} steps={item.steps} running={item.running} />;
-              }
-              if (item.kind === 'error') {
-                return (
-                  <div key={item.key} className="nara-msg-error">
-                    {item.text}
-                  </div>
-                );
-              }
-              return (
-                <div key={item.key} className="nara-msg-assistant">
-                  <MarkdownProse text={item.text} />
-                </div>
-              );
-            })
-          )}
-
-          {inTurn && (
-            <div className="nara-turn-pulse" aria-label={t('thread.runningLabel')}>
-              <span className="nara-turn-pulse-dot" />
+      {activeFeatureTab && (
+        <div className="nara-feature-tab-panel" role="tabpanel" aria-label={activeFeatureLabel ?? undefined}>
+          {renderedFeaturePanel ?? (
+            <div className="nara-feature-tab-empty">
+              <FeatureTabIcon kind={activeFeatureTab.kind} size={20} />
+              <div style={{ fontWeight: 500, color: 'var(--nara-fg)' }}>{activeFeatureLabel}</div>
+              <div>{t('thread.tab.unavailable')}</div>
             </div>
           )}
-        </div>
-      </div>
-
-      {/* Pending Interactions (Needs You) */}
-      {pendingInteractions.length > 0 && (
-        <div className="nara-interactions-wrap">
-          {pendingInteractions.map((entry, idx) => (
-            <InteractionCard
-              key={entry.request?.requestId ?? entry.requestId ?? `inter-${idx}`}
-              entry={entry}
-              onResolve={onResolveInteraction}
-            />
-          ))}
         </div>
       )}
 
-      {/* Floating Rounded Composer */}
-      <div className="nara-composer-outer">
-        {sendError && (
-          <div className="nara-msg-error" style={{ marginBottom: 8 }}>
-            {sendError}
-          </div>
-        )}
-        <div className="nara-composer-box">
-          <textarea
-            ref={textareaRef}
-            className="nara-composer-textarea"
-            rows={1}
-            placeholder={
-              activeThread.executorOnline
-                ? inTurn
-                  ? t('thread.composerInTurnPlaceholder')
-                  : t('thread.composerPlaceholder')
-                : t('thread.composerOfflinePlaceholder', { device: activeThread.executorName })
-            }
-            value={draft}
-            disabled={!activeThread.executorOnline || sending}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                e.preventDefault();
-                void handleSubmit();
-              }
-            }}
-          />
-          <div className="nara-composer-bar">
-            <div className="nara-composer-left">
-              {inTurn ? (
-                <>
-                  <button
-                    type="button"
-                    className={`nara-mode-pill ${sendMode !== 'enqueue' ? 'active' : ''}`}
-                    onClick={() => setSendMode('steer')}
-                  >
-                    {t('thread.modeSteer')}
-                  </button>
-                  <button
-                    type="button"
-                    className={`nara-mode-pill ${sendMode === 'enqueue' ? 'active' : ''}`}
-                    onClick={() => setSendMode('enqueue')}
-                  >
-                    {t('thread.modeQueue')}
-                  </button>
-                </>
-              ) : (
-                <span className="nara-composer-hint">
-                  {[activeThread.agentKind, activeThread.model].filter(Boolean).join(' · ') ||
-                    t('thread.sendShortcutHint', { shortcut: shortcuts.sendMessage })}
-                </span>
-              )}
-            </div>
-
-            <div className="nara-composer-right">
-              {inTurn && (
-                <button
-                  type="button"
-                  className="nara-stop-circle"
-                  onClick={() => void onAbort()}
-                  title={t('thread.stopTitle')}
-                  aria-label={t('thread.stop')}
-                >
-                  <Square size={12} fill="currentColor" />
-                </button>
-              )}
-              <button
-                type="button"
-                className="nara-send-circle"
-                onClick={() => void handleSubmit()}
-                disabled={!draft.trim() || !activeThread.executorOnline || sending}
-                title={t('thread.sendTitle', { shortcut: shortcuts.sendMessage })}
-                aria-label={t('thread.send')}
-              >
-                {sending ? (
+      <div className="nara-chat-panel" role="tabpanel" hidden={!isChatTabActive}>
+        {/* Centered Reading Column */}
+          <div ref={scrollRef} className="nara-thread-scroll">
+            <div className="nara-thread-column">
+              {loadingMessages && transcriptItems.length === 0 ? (
+                <div className="nara-empty-muted" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
                   <span className="nara-spin" aria-hidden="true">
                     <Loader2 size={14} />
                   </span>
-                ) : (
-                  <ArrowUp size={15} />
-                )}
-              </button>
+                  <span>{t('thread.loadingMessages')}</span>
+                </div>
+              ) : transcriptItems.length === 0 && !inTurn ? (
+                <div className="nara-empty-muted">{t('thread.emptyMessages')}</div>
+              ) : (
+                transcriptItems.map((item) => {
+                  if (item.kind === 'user') {
+                    return (
+                      <div key={item.key} className="nara-msg-user-row">
+                        <div className="nara-msg-user-bubble">{item.text}</div>
+                      </div>
+                    );
+                  }
+                  if (item.kind === 'activity') {
+                    return <ActivityGroup key={item.key} steps={item.steps} running={item.running} />;
+                  }
+                  if (item.kind === 'error') {
+                    return (
+                      <div key={item.key} className="nara-msg-error">
+                        {item.text}
+                      </div>
+                    );
+                  }
+                  return (
+                    <div key={item.key} className="nara-msg-assistant">
+                      <MarkdownProse text={item.text} />
+                    </div>
+                  );
+                })
+              )}
+
+              {inTurn && (
+                <div className="nara-turn-pulse" aria-label={t('thread.runningLabel')}>
+                  <span className="nara-turn-pulse-dot" />
+                </div>
+              )}
             </div>
           </div>
-        </div>
+
+          {/* Pending Interactions (Needs You) */}
+          {pendingInteractions.length > 0 && (
+            <div className="nara-interactions-wrap">
+              {pendingInteractions.map((entry, idx) => (
+                <InteractionCard
+                  key={entry.request?.requestId ?? entry.requestId ?? `inter-${idx}`}
+                  entry={entry}
+                  onResolve={onResolveInteraction}
+                />
+              ))}
+            </div>
+          )}
+
+          {/* Floating Rounded Composer */}
+          <div className="nara-composer-outer">
+            {sendError && (
+              <div className="nara-msg-error" style={{ marginBottom: 8 }}>
+                {sendError}
+              </div>
+            )}
+            <div className="nara-composer-box">
+              <textarea
+                ref={textareaRef}
+                className="nara-composer-textarea"
+                rows={1}
+                placeholder={
+                  activeThread.executorOnline
+                    ? inTurn
+                      ? t('thread.composerInTurnPlaceholder')
+                      : t('thread.composerPlaceholder')
+                    : t('thread.composerOfflinePlaceholder', { device: activeThread.executorName })
+                }
+                value={draft}
+                disabled={!activeThread.executorOnline || sending}
+                onChange={(e) => setDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleSubmit();
+                  }
+                }}
+              />
+              <div className="nara-composer-bar">
+                <div className="nara-composer-left">
+                  {inTurn ? (
+                    <>
+                      <button
+                        type="button"
+                        className={`nara-mode-pill ${sendMode !== 'enqueue' ? 'active' : ''}`}
+                        onClick={() => setSendMode('steer')}
+                      >
+                        {t('thread.modeSteer')}
+                      </button>
+                      <button
+                        type="button"
+                        className={`nara-mode-pill ${sendMode === 'enqueue' ? 'active' : ''}`}
+                        onClick={() => setSendMode('enqueue')}
+                      >
+                        {t('thread.modeQueue')}
+                      </button>
+                    </>
+                  ) : (
+                    <span className="nara-composer-hint">
+                      {[activeThread.agentKind, activeThread.model].filter(Boolean).join(' · ') ||
+                        t('thread.sendShortcutHint', { shortcut: shortcuts.sendMessage })}
+                    </span>
+                  )}
+                </div>
+
+                <div className="nara-composer-right">
+                  {inTurn && (
+                    <button
+                      type="button"
+                      className="nara-stop-circle"
+                      onClick={() => void onAbort()}
+                      title={t('thread.stopTitle')}
+                      aria-label={t('thread.stop')}
+                    >
+                      <Square size={12} fill="currentColor" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="nara-send-circle"
+                    onClick={() => void handleSubmit()}
+                    disabled={!draft.trim() || !activeThread.executorOnline || sending}
+                    title={t('thread.sendTitle', { shortcut: shortcuts.sendMessage })}
+                    aria-label={t('thread.send')}
+                  >
+                    {sending ? (
+                      <span className="nara-spin" aria-hidden="true">
+                        <Loader2 size={14} />
+                      </span>
+                    ) : (
+                      <ArrowUp size={15} />
+                    )}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
       </div>
     </>
   );

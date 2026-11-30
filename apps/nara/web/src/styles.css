@@ -1255,15 +1255,42 @@ button:disabled {
 .nara-tab {
   height: 28px;
   max-width: 220px;
-  padding: 0 8px 0 10px;
+  padding: 0 6px 0 0;
   border-radius: 7px;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 2px;
   font-size: 12.5px;
   color: var(--nara-fg-secondary);
   flex-shrink: 0;
   transition: background 0.12s ease, color 0.12s ease;
+}
+
+.nara-tab.pinned {
+  padding: 0;
+}
+
+.nara-tab-trigger {
+  height: 100%;
+  min-width: 0;
+  padding: 0 4px 0 10px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.nara-tab.pinned .nara-tab-trigger {
+  padding: 0 10px;
+}
+
+.nara-tab-trigger:focus-visible,
+.nara-tab-close:focus-visible {
+  outline: 2px solid var(--nara-blue);
+  outline-offset: -2px;
 }
 
 .nara-tab:hover {
@@ -1275,6 +1302,38 @@ button:disabled {
   background: var(--nara-selected);
   color: var(--nara-fg);
   font-weight: 500;
+}
+
+.nara-chat-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.nara-chat-panel[hidden] {
+  display: none;
+}
+
+.nara-feature-tab-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.nara-feature-tab-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  color: var(--nara-fg-muted);
+  font-size: 13px;
 }
 
 .nara-tab-title {

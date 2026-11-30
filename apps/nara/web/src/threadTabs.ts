@@ -1,0 +1,359 @@
+/**
+ * Per-thread top tab bar state & persistence for Nara.
+ *
+ * The top tab bar belongs exclusively to the active thread: its pinned primary
+ * tab (`chat`) is always shown first, followed by feature tabs tied to that
+ * thread (portal, terminal, files, remote desktop, artifacts, ...). Switching
+ * threads swaps the tab bar to the target thread's own tabs while remembering
+ * each thread's opened feature tabs and active tab across switches and reloads.
+ */
+
+export const THREAD_CHAT_TAB_ID = 'chat' as const;
+
+export const THREAD_FEATURE_TAB_KINDS = [
+  'portal',
+  'terminal',
+  'files',
+  'remote-desktop',
+  'artifacts',
+] as const;
+
+export type ThreadFeatureTabKind = (typeof THREAD_FEATURE_TAB_KINDS)[number];
+export type ThreadTabKind = 'chat' | ThreadFeatureTabKind;
+
+export interface ThreadFeatureTab {
+  /** Stable per-thread unique tab ID (e.g. 'terminal', 'terminal:2', 'files', 'portal:3000'). */
+  id: string;
+  kind: ThreadFeatureTabKind;
+  /** Optional custom label; falls back to the localized label for `kind`. */
+  title?: string;
+  /** Optional serializable kind-specific metadata (e.g. path, port, artifactId). */
+  params?: Record<string, string>;
+}
+
+export interface ThreadTabsState {
+  tabs: readonly ThreadFeatureTab[];
+  activeTabId: string;
+  updatedAt: number;
+}
+
+export type ThreadTabsMap = Readonly<Record<string, ThreadTabsState>>;
+
+export const EMPTY_THREAD_TABS_STATE: ThreadTabsState = Object.freeze({
+  tabs: Object.freeze([]),
+  activeTabId: THREAD_CHAT_TAB_ID,
+  updatedAt: 0,
+});
+
+const STORAGE_PREFIX = 'nara_thread_tabs_v1:';
+const MAX_PERSISTED_THREADS = 200;
+
+export function isThreadFeatureTabKind(value: unknown): value is ThreadFeatureTabKind {
+  return (
+    typeof value === 'string' &&
+    (THREAD_FEATURE_TAB_KINDS as readonly string[]).includes(value)
+  );
+}
+
+/**
+ * Parses a URL/route `tabId` into a `ThreadFeatureTab` descriptor when it matches a
+ * supported feature tab kind (`<kind>` or `<kind>:<instance>`), so shareable feature-tab
+ * URLs (e.g. `?tab=files`, `?tab=terminal:2`) work in a fresh browser with no localStorage.
+ */
+export function parseFeatureTabFromId(rawTabId: string): ThreadFeatureTab | null {
+  const id = rawTabId.trim();
+  if (!id || id === THREAD_CHAT_TAB_ID) return null;
+  if (isThreadFeatureTabKind(id)) {
+    return { id, kind: id };
+  }
+  const sep = id.indexOf(':');
+  if (sep > 0 && sep < id.length - 1) {
+    const kind = id.slice(0, sep);
+    const suffix = id.slice(sep + 1).trim();
+    if (suffix && isThreadFeatureTabKind(kind)) {
+      return { id, kind };
+    }
+  }
+  return null;
+}
+
+export function threadTabsStorageKey(accountScope: string): string {
+  return `${STORAGE_PREFIX}${accountScope}`;
+}
+
+function sanitizeParams(raw: unknown): Record<string, string> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Record<string, string> = {};
+  let count = 0;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (k && typeof v === 'string') {
+      out[k] = v;
+      count += 1;
+    }
+  }
+  return count > 0 ? out : undefined;
+}
+
+function normalizeFeatureTab(raw: unknown): ThreadFeatureTab | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const candidate = raw as Record<string, unknown>;
+  const id = typeof candidate.id === 'string' ? candidate.id.trim() : '';
+  if (!id || id === THREAD_CHAT_TAB_ID) return null;
+  if (!isThreadFeatureTabKind(candidate.kind)) return null;
+
+  const title =
+    typeof candidate.title === 'string' && candidate.title.trim()
+      ? candidate.title.trim()
+      : undefined;
+  const params = sanitizeParams(candidate.params);
+
+  const tab: ThreadFeatureTab = { id, kind: candidate.kind };
+  if (title !== undefined) tab.title = title;
+  if (params !== undefined) tab.params = params;
+  return tab;
+}
+
+function normalizeThreadTabsState(raw: unknown): ThreadTabsState | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const candidate = raw as Record<string, unknown>;
+  if (!Array.isArray(candidate.tabs)) return null;
+
+  const seenIds = new Set<string>();
+  const tabs: ThreadFeatureTab[] = [];
+  for (const item of candidate.tabs) {
+    const normalized = normalizeFeatureTab(item);
+    if (!normalized || seenIds.has(normalized.id)) continue;
+    seenIds.add(normalized.id);
+    tabs.push(normalized);
+  }
+  if (tabs.length === 0) return null;
+
+  const rawActive =
+    typeof candidate.activeTabId === 'string' ? candidate.activeTabId.trim() : '';
+  const activeTabId =
+    rawActive && (rawActive === THREAD_CHAT_TAB_ID || seenIds.has(rawActive))
+      ? rawActive
+      : THREAD_CHAT_TAB_ID;
+  const updatedAt =
+    typeof candidate.updatedAt === 'number' && Number.isFinite(candidate.updatedAt) && candidate.updatedAt > 0
+      ? candidate.updatedAt
+      : 0;
+
+  return { tabs, activeTabId, updatedAt };
+}
+
+export function getThreadTabsState(map: ThreadTabsMap, threadId: string): ThreadTabsState {
+  return map[threadId] ?? EMPTY_THREAD_TABS_STATE;
+}
+
+/**
+ * Resolves the effective active tab ID for a thread.
+ * - When `requestedTabId` is omitted (`undefined`), returns the thread's remembered `activeTabId`
+ *   (falling back to `chat` if that tab is no longer open).
+ * - When `requestedTabId` is explicitly specified (e.g. from URL), returns it if it is `chat` or
+ *   matches an open feature tab in `state.tabs`; otherwise falls back to `chat`.
+ */
+export function resolveActiveThreadTabId(
+  state: ThreadTabsState,
+  requestedTabId?: string | null,
+): string {
+  if (requestedTabId !== undefined && requestedTabId !== null) {
+    const trimmed = requestedTabId.trim();
+    if (!trimmed || trimmed === THREAD_CHAT_TAB_ID) return THREAD_CHAT_TAB_ID;
+    return state.tabs.some((t) => t.id === trimmed) ? trimmed : THREAD_CHAT_TAB_ID;
+  }
+  if (
+    state.activeTabId !== THREAD_CHAT_TAB_ID &&
+    state.tabs.some((t) => t.id === state.activeTabId)
+  ) {
+    return state.activeTabId;
+  }
+  return THREAD_CHAT_TAB_ID;
+}
+
+/**
+ * Opens (or focuses & updates) a feature tab scoped to `threadId`.
+ * Other threads' remembered tabs remain completely isolated and untouched.
+ */
+export function openThreadFeatureTab(
+  map: ThreadTabsMap,
+  threadId: string,
+  rawTab: ThreadFeatureTab,
+  now = Date.now(),
+): ThreadTabsMap {
+  if (!threadId) return map;
+  const tab = normalizeFeatureTab(rawTab);
+  if (!tab) return map;
+
+  const current = map[threadId];
+  const existingIndex = current ? current.tabs.findIndex((t) => t.id === tab.id) : -1;
+  let nextTabs: ThreadFeatureTab[];
+  if (existingIndex >= 0 && current) {
+    nextTabs = current.tabs.map((existing, idx) =>
+      idx === existingIndex
+        ? {
+            id: existing.id,
+            kind: tab.kind,
+            ...(tab.title !== undefined
+              ? { title: tab.title }
+              : existing.title !== undefined
+                ? { title: existing.title }
+                : {}),
+            ...(tab.params !== undefined
+              ? { params: tab.params }
+              : existing.params !== undefined
+                ? { params: existing.params }
+                : {}),
+          }
+        : existing,
+    );
+  } else {
+    nextTabs = [...(current?.tabs ?? []), tab];
+  }
+
+  return {
+    ...map,
+    [threadId]: {
+      tabs: nextTabs,
+      activeTabId: tab.id,
+      updatedAt: now,
+    },
+  };
+}
+
+/**
+ * Selects an open tab (`chat` or an existing feature tab) within `threadId`.
+ */
+export function selectThreadTab(
+  map: ThreadTabsMap,
+  threadId: string,
+  tabId: string,
+  now = Date.now(),
+): ThreadTabsMap {
+  if (!threadId) return map;
+  const current = map[threadId];
+  if (!current || current.tabs.length === 0) return map;
+
+  const target = tabId.trim();
+  if (target !== THREAD_CHAT_TAB_ID && !current.tabs.some((t) => t.id === target)) {
+    return map;
+  }
+  if (current.activeTabId === target) return map;
+
+  return {
+    ...map,
+    [threadId]: {
+      tabs: current.tabs,
+      activeTabId: target,
+      updatedAt: now,
+    },
+  };
+}
+
+/**
+ * Closes a feature tab within `threadId`. The primary `chat` tab is pinned and cannot be closed.
+ * If the closed tab was active (using `currentActiveTabId` when provided, e.g. from the URL),
+ * falls back to its immediate left neighbor (`chat` when index 0).
+ */
+export function closeThreadFeatureTab(
+  map: ThreadTabsMap,
+  threadId: string,
+  tabId: string,
+  now = Date.now(),
+  currentActiveTabId?: string,
+): ThreadTabsMap {
+  if (!threadId || tabId === THREAD_CHAT_TAB_ID) return map;
+  const current = map[threadId];
+  if (!current) return map;
+
+  const closedIdx = current.tabs.findIndex((t) => t.id === tabId);
+  if (closedIdx < 0) return map;
+
+  const nextTabs = current.tabs.filter((t) => t.id !== tabId);
+  if (nextTabs.length === 0) {
+    const rest = { ...map };
+    delete rest[threadId];
+    return rest;
+  }
+
+  const effectiveActive = resolveActiveThreadTabId(current, currentActiveTabId);
+  const nextActiveTabId =
+    effectiveActive === tabId
+      ? closedIdx > 0
+        ? nextTabs[closedIdx - 1]!.id
+        : THREAD_CHAT_TAB_ID
+      : effectiveActive;
+
+  return {
+    ...map,
+    [threadId]: {
+      tabs: nextTabs,
+      activeTabId: nextActiveTabId,
+      updatedAt: now,
+    },
+  };
+}
+
+export function loadThreadTabsMap(accountScope: string): ThreadTabsMap {
+  if (!accountScope || typeof localStorage === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(threadTabsStorageKey(accountScope));
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+
+    const out: Record<string, ThreadTabsState> = {};
+    for (const [threadId, entry] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!threadId.trim()) continue;
+      const normalized = normalizeThreadTabsState(entry);
+      if (normalized) {
+        out[threadId] = normalized;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function saveThreadTabsMap(accountScope: string, map: ThreadTabsMap): void {
+  if (!accountScope || typeof localStorage === 'undefined') return;
+  const key = threadTabsStorageKey(accountScope);
+  try {
+    const entries = Object.entries(map).filter(([, state]) => state.tabs.length > 0);
+    if (entries.length === 0) {
+      localStorage.removeItem(key);
+      return;
+    }
+    entries.sort((a, b) => b[1].updatedAt - a[1].updatedAt);
+    const bounded = entries.slice(0, MAX_PERSISTED_THREADS);
+    const serialized: Record<string, ThreadTabsState> = {};
+    for (const [threadId, state] of bounded) {
+      serialized[threadId] = state;
+    }
+    localStorage.setItem(key, JSON.stringify(serialized));
+  } catch {
+    // Ignore storage quota or private-mode errors
+  }
+}
+
+/**
+ * Reconciles and persists a single thread's tab entry against the latest `localStorage`
+ * snapshot so concurrent Nara browser tabs updating different threads never overwrite
+ * each other's saved feature tabs. Returns the merged map.
+ */
+export function persistThreadTabsEntry(
+  accountScope: string,
+  threadId: string,
+  nextState: ThreadTabsState | undefined,
+): ThreadTabsMap {
+  if (!accountScope || !threadId) return {};
+  const latest = { ...loadThreadTabsMap(accountScope) };
+  if (nextState && nextState.tabs.length > 0) {
+    latest[threadId] = nextState;
+  } else {
+    delete latest[threadId];
+  }
+  saveThreadTabsMap(accountScope, latest);
+  return latest;
+}

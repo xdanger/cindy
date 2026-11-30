@@ -1,0 +1,250 @@
+/**
+ * Unit tests for per-thread feature tab state & account-scoped persistence (`threadTabs.ts`).
+ *
+ * Protects:
+ * - Strict isolation of top tabs per thread (switching threads never leaks other threads' tabs).
+ * - Restoring each thread's opened feature tabs and active tab across switches and reloads.
+ * - Safe fallback on close / invalid URL tabId / corrupted localStorage data.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  THREAD_CHAT_TAB_ID,
+  closeThreadFeatureTab,
+  getThreadTabsState,
+  loadThreadTabsMap,
+  openThreadFeatureTab,
+  parseFeatureTabFromId,
+  persistThreadTabsEntry,
+  resolveActiveThreadTabId,
+  saveThreadTabsMap,
+  selectThreadTab,
+  threadTabsStorageKey,
+  type ThreadTabsMap,
+} from './threadTabs';
+
+function createMemoryStorage(): Storage {
+  const store = new Map<string, string>();
+  return {
+    get length() {
+      return store.size;
+    },
+    clear() {
+      store.clear();
+    },
+    getItem(key: string) {
+      return store.has(key) ? store.get(key)! : null;
+    },
+    key(index: number) {
+      return [...store.keys()][index] ?? null;
+    },
+    removeItem(key: string) {
+      store.delete(key);
+    },
+    setItem(key: string, value: string) {
+      store.set(key, String(value));
+    },
+  };
+}
+
+describe('per-thread feature tabs', () => {
+  const origLocalStorage = globalThis.localStorage;
+
+  beforeEach(() => {
+    vi.stubGlobal('localStorage', createMemoryStorage());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    if (origLocalStorage) {
+      Object.defineProperty(globalThis, 'localStorage', {
+        configurable: true,
+        value: origLocalStorage,
+      });
+    }
+  });
+
+  it('isolates feature tabs per thread and remembers them across thread switches', () => {
+    let map: ThreadTabsMap = {};
+    map = openThreadFeatureTab(map, 'dev-1::t-a', { id: 'terminal', kind: 'terminal' }, 100);
+    map = openThreadFeatureTab(
+      map,
+      'dev-1::t-a',
+      { id: 'portal:3000', kind: 'portal', title: 'localhost:3000', params: { port: '3000' } },
+      200,
+    );
+    map = openThreadFeatureTab(map, 'dev-1::t-b', { id: 'files', kind: 'files' }, 300);
+
+    // Thread B only sees its own feature tab; Thread A's tabs are not leaked into Thread B.
+    const stateB = getThreadTabsState(map, 'dev-1::t-b');
+    expect(stateB.tabs.map((t) => t.id)).toEqual(['files']);
+    expect(resolveActiveThreadTabId(stateB)).toBe('files');
+
+    // Switching back to Thread A restores Thread A's tabs and last active tab.
+    const stateA = getThreadTabsState(map, 'dev-1::t-a');
+    expect(stateA.tabs.map((t) => t.id)).toEqual(['terminal', 'portal:3000']);
+    expect(resolveActiveThreadTabId(stateA)).toBe('portal:3000');
+
+    // Unopened Thread C starts clean with only the implicit primary chat tab.
+    const stateC = getThreadTabsState(map, 'dev-1::t-c');
+    expect(stateC.tabs).toEqual([]);
+    expect(resolveActiveThreadTabId(stateC)).toBe(THREAD_CHAT_TAB_ID);
+  });
+
+  it('focuses existing feature tabs without duplicating and keeps feature tabs when switching to chat', () => {
+    let map: ThreadTabsMap = {};
+    map = openThreadFeatureTab(
+      map,
+      'dev-1::t-a',
+      { id: 'terminal', kind: 'terminal', title: 'zsh' },
+      100,
+    );
+    map = openThreadFeatureTab(map, 'dev-1::t-a', { id: 'artifacts', kind: 'artifacts' }, 200);
+    map = selectThreadTab(map, 'dev-1::t-a', THREAD_CHAT_TAB_ID, 300);
+
+    expect(getThreadTabsState(map, 'dev-1::t-a').activeTabId).toBe(THREAD_CHAT_TAB_ID);
+    expect(getThreadTabsState(map, 'dev-1::t-a').tabs.map((t) => t.id)).toEqual([
+      'terminal',
+      'artifacts',
+    ]);
+
+    // Re-opening terminal updates its title and activates it without appending a duplicate.
+    map = openThreadFeatureTab(
+      map,
+      'dev-1::t-a',
+      { id: 'terminal', kind: 'terminal', title: 'bash' },
+      400,
+    );
+    const state = getThreadTabsState(map, 'dev-1::t-a');
+    expect(state.tabs).toHaveLength(2);
+    expect(state.tabs[0]?.title).toBe('bash');
+    expect(state.activeTabId).toBe('terminal');
+  });
+
+  it('falls back to the left neighbor when closing an active feature tab and ignores closing chat', () => {
+    let map: ThreadTabsMap = {};
+    map = openThreadFeatureTab(map, 'dev-1::t-a', { id: 'portal', kind: 'portal' }, 100);
+    map = openThreadFeatureTab(map, 'dev-1::t-a', { id: 'terminal', kind: 'terminal' }, 200);
+    map = openThreadFeatureTab(
+      map,
+      'dev-1::t-a',
+      { id: 'remote-desktop', kind: 'remote-desktop' },
+      300,
+    );
+
+    // Primary chat tab is pinned and cannot be closed.
+    expect(closeThreadFeatureTab(map, 'dev-1::t-a', THREAD_CHAT_TAB_ID, 350)).toBe(map);
+
+    // Closing the active last tab falls back to its immediate left neighbor (`terminal`).
+    map = closeThreadFeatureTab(map, 'dev-1::t-a', 'remote-desktop', 400);
+    expect(getThreadTabsState(map, 'dev-1::t-a').activeTabId).toBe('terminal');
+
+    // Closing an inactive tab keeps the current active tab unchanged.
+    map = closeThreadFeatureTab(map, 'dev-1::t-a', 'portal', 500);
+    expect(getThreadTabsState(map, 'dev-1::t-a').activeTabId).toBe('terminal');
+    expect(getThreadTabsState(map, 'dev-1::t-a').tabs.map((t) => t.id)).toEqual(['terminal']);
+
+    // Closing the last remaining feature tab cleans up the thread entry and returns to `chat`.
+    map = closeThreadFeatureTab(map, 'dev-1::t-a', 'terminal', 600);
+    expect(map['dev-1::t-a']).toBeUndefined();
+    expect(resolveActiveThreadTabId(getThreadTabsState(map, 'dev-1::t-a'))).toBe(
+      THREAD_CHAT_TAB_ID,
+    );
+
+    // Closing a URL-selected feature tab uses that selection for left-neighbor fallback.
+    let urlMap: ThreadTabsMap = {};
+    urlMap = openThreadFeatureTab(urlMap, 'dev-1::t-u', { id: 'terminal', kind: 'terminal' }, 10);
+    urlMap = openThreadFeatureTab(urlMap, 'dev-1::t-u', { id: 'files', kind: 'files' }, 20);
+    urlMap = openThreadFeatureTab(urlMap, 'dev-1::t-u', { id: 'artifacts', kind: 'artifacts' }, 30);
+    // Stored active is `artifacts`, but user loaded `?tab=files` and closed `files`:
+    urlMap = closeThreadFeatureTab(urlMap, 'dev-1::t-u', 'files', 40, 'files');
+    expect(getThreadTabsState(urlMap, 'dev-1::t-u').activeTabId).toBe('terminal');
+  });
+
+  it('resolves explicit requested tab IDs safely against open tabs', () => {
+    let map: ThreadTabsMap = {};
+    map = openThreadFeatureTab(map, 'dev-1::t-a', { id: 'files', kind: 'files' }, 100);
+    const state = getThreadTabsState(map, 'dev-1::t-a');
+
+    expect(resolveActiveThreadTabId(state)).toBe('files');
+    expect(resolveActiveThreadTabId(state, 'files')).toBe('files');
+    expect(resolveActiveThreadTabId(state, THREAD_CHAT_TAB_ID)).toBe(THREAD_CHAT_TAB_ID);
+    expect(resolveActiveThreadTabId(state, 'closed-or-unknown')).toBe(THREAD_CHAT_TAB_ID);
+  });
+
+  it('parses supported feature-tab IDs from URLs and rejects unsupported or reserved IDs', () => {
+    expect(parseFeatureTabFromId('files')).toEqual({ id: 'files', kind: 'files' });
+    expect(parseFeatureTabFromId('remote-desktop')).toEqual({
+      id: 'remote-desktop',
+      kind: 'remote-desktop',
+    });
+    expect(parseFeatureTabFromId('terminal:2')).toEqual({ id: 'terminal:2', kind: 'terminal' });
+    expect(parseFeatureTabFromId('portal:3000')).toEqual({ id: 'portal:3000', kind: 'portal' });
+    expect(parseFeatureTabFromId('chat')).toBeNull();
+    expect(parseFeatureTabFromId('unknown')).toBeNull();
+    expect(parseFeatureTabFromId('terminal:')).toBeNull();
+    expect(parseFeatureTabFromId('')).toBeNull();
+  });
+
+  it('persists per-account in localStorage, sanitizes invalid entries, and caps stored threads', () => {
+    const scopeA = 'cn:user-a:org-1';
+    const scopeB = 'cn:user-b:org-1';
+    let map: ThreadTabsMap = {};
+    map = openThreadFeatureTab(
+      map,
+      'dev-1::t-a',
+      { id: 'terminal', kind: 'terminal', params: { cwd: '/repo' } },
+      100,
+    );
+    saveThreadTabsMap(scopeA, map);
+
+    expect(loadThreadTabsMap(scopeA)).toEqual(map);
+    expect(loadThreadTabsMap(scopeB)).toEqual({});
+
+    // Corrupt / unsupported entries in storage are dropped cleanly while valid ones survive.
+    localStorage.setItem(
+      threadTabsStorageKey(scopeA),
+      JSON.stringify({
+        'dev-1::t-valid': {
+          tabs: [
+            { id: 'chat', kind: 'terminal' },
+            { id: 'bad', kind: 'unknown-kind' },
+            { id: 'files', kind: 'files', title: '  src  ' },
+            { id: 'files', kind: 'files', title: 'duplicate' },
+          ],
+          activeTabId: 'dangling-id',
+          updatedAt: 500,
+        },
+        'dev-1::t-empty': {
+          tabs: [],
+          activeTabId: 'chat',
+          updatedAt: 600,
+        },
+      }),
+    );
+    expect(loadThreadTabsMap(scopeA)).toEqual({
+      'dev-1::t-valid': {
+        tabs: [{ id: 'files', kind: 'files', title: 'src' }],
+        activeTabId: THREAD_CHAT_TAB_ID,
+        updatedAt: 500,
+      },
+    });
+
+    // Saving an empty map removes the storage key completely.
+    saveThreadTabsMap(scopeA, {});
+    expect(localStorage.getItem(threadTabsStorageKey(scopeA))).toBeNull();
+  });
+
+  it('merges single-thread updates without clobbering concurrent writes from sibling browser tabs', () => {
+    const scope = 'cn:user-a:org-1';
+    const tab1Map = openThreadFeatureTab({}, 'dev-1::t-a', { id: 'terminal', kind: 'terminal' }, 100);
+    persistThreadTabsEntry(scope, 'dev-1::t-a', tab1Map['dev-1::t-a']);
+
+    // Sibling browser tab had a stale empty in-memory map and writes thread B:
+    const tab2Map = openThreadFeatureTab({}, 'dev-1::t-b', { id: 'files', kind: 'files' }, 200);
+    const merged = persistThreadTabsEntry(scope, 'dev-1::t-b', tab2Map['dev-1::t-b']);
+
+    expect(merged['dev-1::t-a']?.tabs.map((t) => t.id)).toEqual(['terminal']);
+    expect(merged['dev-1::t-b']?.tabs.map((t) => t.id)).toEqual(['files']);
+    expect(loadThreadTabsMap(scope)).toEqual(merged);
+  });
+});

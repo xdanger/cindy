@@ -7,6 +7,7 @@
  */
 import { makeThreadKey, parseThreadKey } from './net/threads';
 import { BUILTIN_CINDY_BUDDY_ID } from './net/buddies';
+import { THREAD_CHAT_TAB_ID } from './threadTabs';
 import type { BuddyProfile } from './types';
 
 export type StatusTab = 'devices' | 'sync' | 'push' | 'logs';
@@ -17,10 +18,26 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = ['general', 'shortc
 
 export type NaraRoute =
   | { kind: 'root' }
-  | { kind: 'buddy'; buddyId: string; threadId?: string }
-  | { kind: 'threads'; statusMode: 'active' | 'archived'; threadId?: string }
+  | { kind: 'buddy'; buddyId: string; threadId?: string; tabId?: string }
+  | { kind: 'threads'; statusMode: 'active' | 'archived'; threadId?: string; tabId?: string }
   | { kind: 'status'; tab: StatusTab }
   | { kind: 'settings'; section: SettingsSection };
+
+/**
+ * Default landing route for authenticated sessions visiting `/` (or unknown paths).
+ * Always lands on the Threads list view rather than auto-opening a Buddy conversation.
+ */
+export function resolveDefaultHomeRoute(
+  statusMode: 'active' | 'archived' = 'active',
+): Extract<NaraRoute, { kind: 'threads' }> {
+  return { kind: 'threads', statusMode };
+}
+
+function parseTabQuery(params: URLSearchParams): string | undefined {
+  const raw = params.get('tab')?.trim();
+  if (!raw || raw === THREAD_CHAT_TAB_ID) return undefined;
+  return raw;
+}
 
 function safeDecode(segment: string): string {
   try {
@@ -63,6 +80,8 @@ export function parseNaraUrl(pathname: string, search = ''): NaraRoute {
   // /buddies/:buddyExecutorId/:botId
   // /buddies/:buddyExecutorId/:botId/threads/:executorId/:sessionId
   if (head === 'buddies' || head === 'buddy') {
+    const params = new URLSearchParams(search);
+    const tabId = parseTabQuery(params);
     const rest = segments.slice(1);
     if (rest.length === 0) {
       return { kind: 'buddy', buddyId: BUILTIN_CINDY_BUDDY_ID };
@@ -73,6 +92,7 @@ export function parseNaraUrl(pathname: string, search = ''): NaraRoute {
           kind: 'buddy',
           buddyId: BUILTIN_CINDY_BUDDY_ID,
           threadId: makeThreadKey(rest[2], rest[3]),
+          ...(tabId ? { tabId } : {}),
         };
       }
       return { kind: 'buddy', buddyId: BUILTIN_CINDY_BUDDY_ID };
@@ -84,6 +104,7 @@ export function parseNaraUrl(pathname: string, search = ''): NaraRoute {
           kind: 'buddy',
           buddyId,
           threadId: makeThreadKey(rest[3], rest[4]),
+          ...(tabId ? { tabId } : {}),
         };
       }
       return { kind: 'buddy', buddyId };
@@ -97,6 +118,7 @@ export function parseNaraUrl(pathname: string, search = ''): NaraRoute {
   if (head === 'threads' || head === 'thread') {
     const params = new URLSearchParams(search);
     const archivedFromQuery = params.get('archived') === '1' || params.get('status') === 'archived';
+    const tabId = parseTabQuery(params);
     const rest = segments.slice(1);
     if (rest.length === 0) {
       return { kind: 'threads', statusMode: archivedFromQuery ? 'archived' : 'active' };
@@ -109,6 +131,7 @@ export function parseNaraUrl(pathname: string, search = ''): NaraRoute {
         kind: 'threads',
         statusMode: archivedFromQuery ? 'archived' : 'active',
         threadId: makeThreadKey(rest[0], rest[1]),
+        ...(tabId ? { tabId } : {}),
       };
     }
     return { kind: 'threads', statusMode: archivedFromQuery ? 'archived' : 'active' };
@@ -167,6 +190,10 @@ export function formatNaraUrl(route: NaraRoute, currentSearch = ''): string {
         const parsedThread = parseThreadKey(route.threadId);
         if (parsedThread) {
           pathname = `${base}/threads/${encodeSeg(parsedThread.executorId)}/${encodeSeg(parsedThread.sessionId)}`;
+          const normalizedTab = route.tabId?.trim();
+          if (normalizedTab && normalizedTab !== THREAD_CHAT_TAB_ID) {
+            outParams.set('tab', normalizedTab);
+          }
         } else {
           pathname = base;
         }
@@ -181,6 +208,10 @@ export function formatNaraUrl(route: NaraRoute, currentSearch = ''): string {
         if (parsed) {
           pathname = `/threads/${encodeSeg(parsed.executorId)}/${encodeSeg(parsed.sessionId)}`;
           if (route.statusMode === 'archived') outParams.set('archived', '1');
+          const normalizedTab = route.tabId?.trim();
+          if (normalizedTab && normalizedTab !== THREAD_CHAT_TAB_ID) {
+            outParams.set('tab', normalizedTab);
+          }
         } else {
           pathname = route.statusMode === 'archived' ? '/threads/archived' : '/threads';
         }
@@ -210,13 +241,15 @@ export function routesEqual(a: NaraRoute, b: NaraRoute): boolean {
       return (
         b.kind === 'buddy' &&
         a.buddyId === b.buddyId &&
-        (a.threadId ?? null) === (b.threadId ?? null)
+        (a.threadId ?? null) === (b.threadId ?? null) &&
+        (a.tabId ?? null) === (b.tabId ?? null)
       );
     case 'threads':
       return (
         b.kind === 'threads' &&
         a.statusMode === b.statusMode &&
-        (a.threadId ?? null) === (b.threadId ?? null)
+        (a.threadId ?? null) === (b.threadId ?? null) &&
+        (a.tabId ?? null) === (b.tabId ?? null)
       );
     case 'status':
       return b.kind === 'status' && a.tab === b.tab;
