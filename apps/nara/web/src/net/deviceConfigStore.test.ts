@@ -16,7 +16,12 @@
  * - tier：unit（纯内存依赖注入，零网络/定时器等待，耗时 < 20ms）。
  */
 import { describe, expect, it, vi } from 'vitest';
-import { MODEL_FAVORITES_CHANGED, REMOTE_RESOURCE_CHANGED_CHANNEL } from '@cindy/device-link';
+import {
+  MODEL_FAVORITES_CHANGED,
+  MODEL_FAVORITES_GET,
+  PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL,
+  REMOTE_RESOURCE_CHANGED_CHANNEL,
+} from '@cindy/device-link';
 import { DeviceConfigSyncStore } from './deviceConfigStore';
 import type { RunnerDevice } from '../types';
 
@@ -923,6 +928,188 @@ describe('DeviceConfigSyncStore', () => {
         configurable: true,
         writable: true,
       });
+      vi.useRealTimers();
+    }
+  });
+
+  // Coverage gap: direct `maker:plugin-engines:changed` and `provider-group:changed` invalidations
+  // emitted by newer Desktop / Node Host versions must refresh immediately without scheduling
+  // redundant 2.5s follow-up timers, and mark stale without RPCs when inactive.
+  // Minimal failing input: active runner + sibling consumer receiving `maker:plugin-engines:changed`
+  // and `provider-group:changed`, plus inactive runner marking stale only.
+  // Tier: unit (fake timers, in-memory invoke stub).
+  it('handles direct maker:plugin-engines:changed and provider-group:changed pushes without redundant follow-up timers', async () => {
+    vi.useFakeTimers();
+    try {
+      let localModel = 'gemini-4-neon';
+      let siblingModel = 'deepseek-v4';
+      let providerLabel = 'OpenAI v1';
+      let localPluginReads = 0;
+      let localProviderReads = 0;
+      let siblingPluginReads = 0;
+      let siblingProviderReads = 0;
+
+      let failNextSiblingPluginRead = false;
+      const store = new DeviceConfigSyncStore({
+        invoke: async <T,>(deviceId: string, channel: string, args: unknown[]) => {
+          if (channel === 'maker:list-plugin-engines') {
+            localPluginReads += 1;
+            return [
+              {
+                key: 'antigravity:agy',
+                providerId: 'acp-plugin:antigravity:agy',
+                name: 'Antigravity',
+                availability: { state: 'available' },
+                models: [{ id: localModel, displayName: localModel, efforts: ['high'], defaultEffort: 'high' }],
+                permissionModes: [{ id: 'ask', displayName: 'Ask' }],
+                defaultPermissionMode: 'ask',
+              },
+            ] as T;
+          }
+          if (channel === 'maker:provider:list') {
+            if (deviceId === 'dev-1') {
+              localProviderReads += 1;
+              return {
+                providers: [
+                  {
+                    id: 'openai',
+                    name: providerLabel,
+                    connected: true,
+                    models: { codex: [{ id: 'gpt-5', label: 'GPT-5' }] },
+                  },
+                ],
+              } as T;
+            }
+            siblingProviderReads += 1;
+            return { providers: [] } as T;
+          }
+          if (channel === 'maker:get-capabilities') return { availableModels: [] } as T;
+          if (channel === 'maker:list-available-agents') return [{ kind: 'codex', available: true }] as T;
+          if (channel === MODEL_FAVORITES_GET) return [] as T;
+          if (channel === 'local-db:recent-workdirs:list') return [] as T;
+          if (channel === PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL) return { shares: [] } as T;
+          if (channel === 'maker:model-catalog:read') {
+            const req = args[0] as { op?: string; agentDeviceId?: string; channel?: string };
+            if (req.op === 'locations') {
+              return { status: 'complete', locations: [{ agentDeviceId: 'dev-sibling', name: 'Sibling' }] } as T;
+            }
+            if (req.op === 'read' && req.agentDeviceId === 'dev-sibling') {
+              if (req.channel === 'maker:list-plugin-engines') {
+                siblingPluginReads += 1;
+                if (failNextSiblingPluginRead) {
+                  failNextSiblingPluginRead = false;
+                  throw new Error('timeout');
+                }
+                return [
+                  {
+                    key: 'dsh:dsh',
+                    providerId: 'acp-plugin:dsh:dsh',
+                    name: 'DeepSeek Harness',
+                    availability: { state: 'available' },
+                    remoteUse: { supported: true, enabled: true },
+                    models: [{ id: siblingModel, displayName: siblingModel }],
+                    permissionModes: [{ id: 'ask', displayName: 'Ask' }],
+                    defaultPermissionMode: 'ask',
+                  },
+                ] as T;
+              }
+              if (req.channel === 'maker:provider:list') {
+                siblingProviderReads += 1;
+                return { providers: [] } as T;
+              }
+            }
+          }
+          return null as T;
+        },
+        listRunners: async () => [makeRunner('dev-1', 'Primary'), makeRunner('dev-sibling', 'Sibling')],
+        getCachedRunners: () => [makeRunner('dev-1', 'Primary'), makeRunner('dev-sibling', 'Sibling')],
+        getScopeGeneration: () => 1,
+        recordLog: () => undefined,
+        onMetaUpdated: () => undefined,
+        onChanged: () => undefined,
+      });
+
+      const release = store.retainDevice('dev-1');
+      await store.loadPrimaryMeta('dev-1');
+      await store.refreshRemoteCatalogs('dev-1');
+      expect(store.getSnapshot('dev-1')?.meta.pluginEngines?.[0]?.models[0]?.id).toBe('gemini-4-neon');
+      expect(store.getSnapshot('dev-1')?.meta.remoteCatalogs?.[0]?.pluginEngines[0]?.models[0]?.id).toBe('deepseek-v4');
+
+      // 1. Direct `maker:plugin-engines:changed` on active device refreshes immediately with zero follow-up timer
+      const localReadsBefore = localPluginReads;
+      const providerReadsBefore = localProviderReads;
+      localModel = 'gemini-4-pro';
+      store.handleRemotePush('dev-1', 'maker:plugin-engines:changed', {});
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      expect(localPluginReads).toBe(localReadsBefore + 1);
+      expect(localProviderReads).toBe(providerReadsBefore);
+      expect(store.getSnapshot('dev-1')?.meta.pluginEngines?.[0]?.models[0]?.id).toBe('gemini-4-pro');
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(localPluginReads).toBe(localReadsBefore + 1);
+
+      // 2. Direct `maker:plugin-engines:changed` + relayed `maker:controlled-plugin-engines:changed`
+      // arriving back-to-back coalesce into a single routed sibling plugin read (no 2.5s timer)
+      const siblingPluginBefore = siblingPluginReads;
+      const siblingProviderBefore = siblingProviderReads;
+      siblingModel = 'deepseek-v5';
+      store.handleRemotePush('dev-sibling', 'maker:plugin-engines:changed', {});
+      store.handleRemotePush('dev-1', 'maker:controlled-plugin-engines:changed', {});
+      await vi.advanceTimersByTimeAsync(100);
+      expect(siblingPluginReads).toBe(siblingPluginBefore + 1);
+      expect(siblingProviderReads).toBe(siblingProviderBefore);
+      expect(store.getSnapshot('dev-1')?.meta.remoteCatalogs?.[0]?.pluginEngines[0]?.models[0]?.id).toBe('deepseek-v5');
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(siblingPluginReads).toBe(siblingPluginBefore + 1);
+
+      // 2b. Standalone relayed `maker:controlled-plugin-engines:changed` from task runner updates routed sibling plugins without re-reading local plugins
+      const localBeforeRelayed = localPluginReads;
+      const siblingBeforeRelayed = siblingPluginReads;
+      siblingModel = 'deepseek-v5-relayed';
+      store.handleRemotePush('dev-1', 'maker:controlled-plugin-engines:changed', {});
+      await vi.advanceTimersByTimeAsync(100);
+      expect(localPluginReads).toBe(localBeforeRelayed);
+      expect(siblingPluginReads).toBe(siblingBeforeRelayed + 1);
+      expect(store.getSnapshot('dev-1')?.meta.remoteCatalogs?.[0]?.pluginEngines[0]?.models[0]?.id).toBe('deepseek-v5-relayed');
+
+      // 3. Transient sibling plugin refresh failure retains display catalog and marks only that sibling stale,
+      // then a subsequent successful targeted refresh clears that stale marker without a full discovery pass
+      failNextSiblingPluginRead = true;
+      store.handleRemotePush('dev-sibling', 'maker:plugin-engines:changed', {});
+      await vi.advanceTimersByTimeAsync(100);
+      expect(store.getSnapshot('dev-1')?.meta.remoteCatalogs?.[0]?.pluginEngines[0]?.models[0]?.id).toBe('deepseek-v5-relayed');
+      expect(store.getSnapshot('dev-1')?.remoteCatalogsFresh).toBe(false);
+      siblingModel = 'deepseek-v6';
+      store.handleRemotePush('dev-sibling', 'maker:plugin-engines:changed', {});
+      await vi.advanceTimersByTimeAsync(100);
+      expect(store.getSnapshot('dev-1')?.meta.remoteCatalogs?.[0]?.pluginEngines[0]?.models[0]?.id).toBe('deepseek-v6');
+      expect(store.getSnapshot('dev-1')?.remoteCatalogsFresh).toBe(true);
+
+      // 4. `provider-group:changed` on active device refreshes providers
+      providerLabel = 'OpenAI Group Updated';
+      const provBefore = localProviderReads;
+      store.handleRemotePush('dev-1', 'provider-group:changed', {});
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      expect(localProviderReads).toBe(provBefore + 1);
+      expect(store.getSnapshot('dev-1')?.meta.providers[0]?.name).toBe('OpenAI Group Updated');
+
+      // 5. Inactive device marks stale with 0 RPCs BEFORE the 10s plugin TTL expires (tested separately per channel)
+      await store.loadPrimaryMeta('dev-1');
+      expect(store.getSnapshot('dev-1')?.hasStalePrimary).toBe(false);
+      release();
+      const readsBeforePluginInactive = localPluginReads + localProviderReads;
+      store.handleRemotePush('dev-1', 'maker:plugin-engines:changed', {});
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      expect(localPluginReads + localProviderReads).toBe(readsBeforePluginInactive);
+      expect(store.getSnapshot('dev-1')?.hasStalePrimary).toBe(true);
+
+      await store.loadPrimaryMeta('dev-1');
+      expect(store.getSnapshot('dev-1')?.hasStalePrimary).toBe(false);
+      const readsBeforeGroupInactive = localPluginReads + localProviderReads;
+      store.handleRemotePush('dev-1', 'provider-group:changed', {});
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      expect(localPluginReads + localProviderReads).toBe(readsBeforeGroupInactive);
+      expect(store.getSnapshot('dev-1')?.hasStalePrimary).toBe(true);
+    } finally {
       vi.useRealTimers();
     }
   });
