@@ -3,12 +3,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+import { naraReleaseArtifactsPlugin, resolveNaraBuildVersion } from './buildPlugins';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..', '..', '..');
 const prebuiltCoreWasm = path.join(repoRoot, 'packages', 'agent-net-core', 'prebuilt', 'core.wasm');
 const distCoreWasm = path.join(repoRoot, 'packages', 'agent-net-core', 'dist', 'core.wasm');
 const outDir = path.resolve(__dirname, '..', 'dist', 'web');
+const announcementsDir = path.resolve(__dirname, '..', 'announcements');
 const workerOrigin = process.env.NARA_WORKER_ORIGIN || 'http://127.0.0.1:8787';
 // Vite allows localhost and raw LAN/Tailscale IP addresses by default without disabling host checks.
 // Extra custom hostnames (e.g. Tailscale MagicDNS `.ts.net`) can be opted in via NARA_ALLOWED_HOSTS.
@@ -51,26 +53,37 @@ function agentNetCoreWasmPlugin(): Plugin {
   };
 }
 
-export default defineConfig({
-  root: __dirname,
-  plugins: [react(), agentNetCoreWasmPlugin()],
-  server: {
-    port: 5179,
-    host: true,
-    ...(extraAllowedHosts.length > 0 ? { allowedHosts: extraAllowedHosts } : {}),
-    proxy: {
-      '/proxy': {
-        target: workerOrigin,
-        // Preserve the client Host header for local wrangler dev so worker same-origin checks
-        // pass when accessed from remote laptops over Tailscale / LAN IPs or MagicDNS.
-        changeOrigin: !isLoopbackOrigin(workerOrigin),
-        ws: true,
+export default defineConfig(({ mode }) => {
+  const buildVersion = resolveNaraBuildVersion(mode, repoRoot);
+
+  return {
+    root: __dirname,
+    define: {
+      __NARA_BUILD_VERSION__: JSON.stringify(buildVersion),
+    },
+    plugins: [
+      react(),
+      agentNetCoreWasmPlugin(),
+      naraReleaseArtifactsPlugin({ announcementsDir, outDir, buildVersion }),
+    ],
+    server: {
+      port: 5179,
+      host: true,
+      ...(extraAllowedHosts.length > 0 ? { allowedHosts: extraAllowedHosts } : {}),
+      proxy: {
+        '/proxy': {
+          target: workerOrigin,
+          // Preserve the client Host header for local wrangler dev so worker same-origin checks
+          // pass when accessed from remote laptops over Tailscale / LAN IPs or MagicDNS.
+          changeOrigin: !isLoopbackOrigin(workerOrigin),
+          ws: true,
+        },
       },
     },
-  },
-  build: {
-    outDir,
-    emptyOutDir: true,
-    sourcemap: false,
-  },
+    build: {
+      outDir,
+      emptyOutDir: true,
+      sourcemap: false,
+    },
+  };
 });
