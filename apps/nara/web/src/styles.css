@@ -3212,9 +3212,10 @@ button:disabled {
 .nara-login-shell {
   height: 100%;
   width: 100%;
+  overflow-y: auto;
   background: var(--nara-shell);
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
   padding: 24px;
 }
@@ -3222,6 +3223,8 @@ button:disabled {
 .nara-login-card {
   width: 100%;
   max-width: 420px;
+  margin: auto;
+  flex-shrink: 0;
   background: var(--nara-surface);
   border: 1px solid var(--nara-border);
   border-radius: 16px;
@@ -3236,6 +3239,163 @@ button:disabled {
   font-size: 20px;
   font-weight: 650;
   letter-spacing: -0.02em;
+}
+
+.nara-login-header {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nara-login-methods {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.nara-login-region-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border-bottom: 1px solid var(--nara-border);
+}
+
+.nara-login-region-tab {
+  height: 36px;
+  padding: 0 12px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  background: transparent;
+  color: var(--nara-fg-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.12s ease, border-color 0.12s ease;
+}
+
+.nara-login-region-tab:focus-visible {
+  outline: 2px solid var(--nara-fg);
+  outline-offset: -2px;
+  border-radius: 6px;
+}
+
+.nara-login-region-tab:hover:not(:disabled) {
+  color: var(--nara-fg);
+}
+
+.nara-login-region-tab.active {
+  color: var(--nara-fg);
+  font-weight: 600;
+  border-bottom-color: var(--nara-fg);
+}
+
+.nara-login-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.nara-login-social-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nara-login-social-btn {
+  width: 100%;
+  height: 40px;
+  justify-content: center;
+  gap: 9px;
+  font-size: 13.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.nara-login-social-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+
+.nara-login-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 11.5px;
+  color: var(--nara-fg-muted);
+}
+
+.nara-login-divider-line {
+  flex: 1;
+  height: 1px;
+  background: var(--nara-border);
+}
+
+.nara-login-method-tabs {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--nara-subtle);
+}
+
+.nara-login-method-tab {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--nara-fg-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.nara-login-method-tab:focus-visible {
+  outline: 2px solid var(--nara-fg);
+  outline-offset: -2px;
+}
+
+.nara-login-method-tab:hover:not(:disabled) {
+  color: var(--nara-fg);
+}
+
+.nara-login-method-tab.active {
+  background: var(--nara-surface);
+  color: var(--nara-fg);
+  border-color: var(--nara-border);
+}
+
+.nara-login-footer {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--nara-fg-muted);
+  padding-top: 12px;
+  border-top: 1px solid var(--nara-border);
+}
+
+.nara-login-footer-icon {
+  flex-shrink: 0;
+  margin-top: 2px;
 }
 
 .nara-input {

@@ -346,11 +346,11 @@ export const en = {
   'shortcuts.action.sendMessage.desc': 'Send the message in the composer',
 
   // Login View
-  'login.kicker': 'RunCindy · E2EE Web',
+  'login.kicker': 'RunCindy · Web',
   'login.title': 'Sign in to Cindy',
+  'login.regionTabsAria': 'Sign-in region',
   'login.regionCn': 'CN',
   'login.regionGlobal': 'Global',
-  'login.subtitle': 'Keys stay strictly in your browser and connect to your running Cindy devices via end-to-end encrypted WASM.',
   'login.social.google': 'Continue with Google',
   'login.social.apple': 'Continue with Apple',
   'login.social.wechat': 'Continue with WeChat',
@@ -381,7 +381,7 @@ export const en = {
   'login.errEnterOrg': 'Enter an organization name or domain',
   'login.errBindingRequired': 'This account is not bound to a Cindy account yet. Complete binding in Cindy Desktop first.',
   'login.errCaptcha': 'Verification incomplete ({code}). You can also try Google, Apple, or WeChat sign-in above.',
-  'login.e2eeFooter': 'Zero-knowledge E2EE: servers never store keys or decrypt conversation content.',
+  'login.e2eeFooter': 'End-to-end encrypted. Keys stay in your browser; servers never read your messages.',
 
   // Captcha Modal
   'captcha.title': 'Security verification',
