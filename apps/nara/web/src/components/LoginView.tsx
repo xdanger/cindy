@@ -382,10 +382,10 @@ export function LoginView({
               tabIndex={region === 'cn' ? 0 : -1}
               aria-selected={region === 'cn'}
               aria-controls="nara-login-tabpanel"
+              aria-disabled={busy || undefined}
               className={`nara-login-region-tab ${region === 'cn' ? 'active' : ''}`}
               onClick={() => void handleSwitchRegion('cn')}
               onKeyDown={handleRegionTabKeyDown}
-              disabled={busy}
             >
               <span>{t('login.regionCn')}</span>
             </button>
@@ -397,10 +397,10 @@ export function LoginView({
               tabIndex={region === 'global' ? 0 : -1}
               aria-selected={region === 'global'}
               aria-controls="nara-login-tabpanel"
+              aria-disabled={busy || undefined}
               className={`nara-login-region-tab ${region === 'global' ? 'active' : ''}`}
               onClick={() => void handleSwitchRegion('global')}
               onKeyDown={handleRegionTabKeyDown}
-              disabled={busy}
             >
               <Globe size={13} aria-hidden="true" />
               <span>{t('login.regionGlobal')}</span>

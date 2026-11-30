@@ -3284,8 +3284,13 @@ button:disabled {
   border-radius: 6px;
 }
 
-.nara-login-region-tab:hover:not(:disabled) {
+.nara-login-region-tab:hover:not([aria-disabled="true"]) {
   color: var(--nara-fg);
+}
+
+.nara-login-region-tab[aria-disabled="true"] {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .nara-login-region-tab.active {
