@@ -675,8 +675,9 @@ export function NewThreadModal({
             multiple
             hidden
             tabIndex={-1}
+            disabled={submitting}
             onChange={(e) => {
-              if (e.target.files && e.target.files.length > 0) {
+              if (!submitting && e.target.files && e.target.files.length > 0) {
                 pendingSendClientIdRef.current = null;
                 attachments.addFiles(e.target.files);
               }
@@ -689,11 +690,14 @@ export function NewThreadModal({
             className="nara-command-textarea"
             placeholder={t('newThread.promptPlaceholder')}
             value={prompt}
+            disabled={submitting}
             onChange={(e) => {
+              if (submitting) return;
               pendingSendClientIdRef.current = null;
               setPrompt(e.target.value);
             }}
             onPaste={(e) => {
+              if (submitting) return;
               const files = extractClipboardFiles(e.clipboardData);
               if (files.length === 0) return;
               const hasText = Boolean(e.clipboardData?.getData('text/plain'));

@@ -78,6 +78,7 @@ import {
   signText,
   verifyAgentNetCertificate,
   verifyAgentNetDelegation,
+  verifyBrowserTransportModeProof,
   type BrowserAgentNetIdentity,
 } from './browserCrypto';
 import { createBrowserCoreTransport } from './browserTransport';
@@ -254,6 +255,9 @@ export class BrowserNaraController {
   private presenceEpoch = 0;
   private readonly latestSeenAtByDevice = new Map<string, number>();
   private readonly knownAgentNetPeers = new Map<string, DeviceCertificate>();
+  private readonly authenticatedPeerAgentNetMode = new Map<string, boolean>();
+  private directoryDiscoveryInFlight: Promise<boolean> | null = null;
+  private lastDirectorySuccessAt = 0;
   private partialV2RenameEpoch = 0;
   private readonly partialV2Renames = new Map<string, { name: string; epoch: number }>();
   private linkedDevices = new Map<string, { accepted: LinkAcceptPayload; topics: Set<Topic> }>();
@@ -612,12 +616,39 @@ export class BrowserNaraController {
       );
     };
 
+    const verifyPeerTransportAttestation = (peer: string, requestId: string, proof: unknown): boolean => {
+      if (!isCurrent()) return false;
+      if (!this.isKnownAgentNetPeer(peer)) return true;
+      const rootKey = this.agentNetApi?.rootPublicKey;
+      const localDeviceId = this.agentNetIdentity?.deviceId ?? this.auth.deviceId;
+      const cert = this.agentNetSocket?.certificateFor(peer) ?? this.knownAgentNetPeers.get(peer);
+      if (!rootKey || !cert) return false;
+      if (!verifyBrowserTransportModeProof(cert, localDeviceId, requestId, proof)) return false;
+      const issuedAt = cert.issuedAt;
+      if (verifyAgentNetCertificate(rootKey, cert)) {
+        this.authenticatedPeerAgentNetMode.set(peer, proof.enabled);
+        return true;
+      }
+      // Expired certificate: accept only a signed "off" statement valid at certificate issue time.
+      if (proof.enabled === false && verifyAgentNetCertificate(rootKey, cert, issuedAt)) {
+        this.authenticatedPeerAgentNetMode.set(peer, false);
+        return true;
+      }
+      return false;
+    };
+
     const routed = new RoutedDeviceLinkClient(
       {
         ...relayOptions,
         reliablePeerTransport: () => encrypted,
         transportAttestation,
-        verifyTransportAttestation: () => true,
+        verifyTransportAttestation: (peer, requestId, proof) => {
+          if (encrypted) {
+            this.authenticatedPeerAgentNetMode.set(peer, true);
+            return true;
+          }
+          return verifyPeerTransportAttestation(peer, requestId, proof);
+        },
         getToken: async () => (this.agentNetSocket && !this.agentNetRefused ? 'agent-net-browser-node' : relayOptions.getToken()),
         createWebSocket: async (url, headers) => {
           encrypted = false;
@@ -649,7 +680,7 @@ export class BrowserNaraController {
           ...relayOptions,
           transportCapabilities: () => (this.agentNetSocket && !this.agentNetRefused ? ['agent-net-node-v2'] : []),
           transportAttestation,
-          verifyTransportAttestation: () => true,
+          verifyTransportAttestation: verifyPeerTransportAttestation,
         },
       },
     );
@@ -803,6 +834,9 @@ export class BrowserNaraController {
     this.partialV2Renames.clear();
     this.connectedAt.clear();
     this.knownAgentNetPeers.clear();
+    this.authenticatedPeerAgentNetMode.clear();
+    this.directoryDiscoveryInFlight = null;
+    this.lastDirectorySuccessAt = 0;
     sentMediaPreviewCache.clear();
     remoteMediaCache.clear();
     this.client?.stop();
@@ -890,6 +924,7 @@ export class BrowserNaraController {
 
     // 2. Agent-Net signed directory (authoritative for encrypted-only devices)
     if (anResult.ok) {
+      this.lastDirectorySuccessAt = Date.now();
       for (const entry of anResult.directory) {
         const id = entry.certificate.deviceId;
         this.knownAgentNetPeers.set(id, entry.certificate);
@@ -1288,12 +1323,26 @@ export class BrowserNaraController {
     if (!client) return;
     this.linkedDevices.delete(deviceId);
     this.pendingSubscribes.delete(deviceId);
+    this.authenticatedPeerAgentNetMode.delete(deviceId);
     client.closeLink(deviceId, 'user', 'outbound');
   }
 
   private isKnownAgentNetPeer(deviceId: string): boolean {
     if (this.agentNetRefused) return false;
     return Boolean(this.agentNetSocket?.knowsPeer(deviceId) || this.knownAgentNetPeers.has(deviceId));
+  }
+
+  /**
+   * True only when the peer explicitly authenticated Agent-Net disabled mode over Device-Link
+   * fallback (or Agent-Net itself was refused for this session), and is not currently active on
+   * Agent-Net. Unknown or enabled modes stay fail-closed.
+   */
+  private isPeerAgentNetFallbackAuthenticated(deviceId: string): boolean {
+    if (this.agentNetRefused) return true;
+    return (
+      this.authenticatedPeerAgentNetMode.get(deviceId) === false &&
+      this.agentNetSocket?.supports(deviceId) !== true
+    );
   }
 
   private async resolvePeerAgentNetCertificate(
@@ -1310,23 +1359,69 @@ export class BrowserNaraController {
       this.knownAgentNetPeers.set(deviceId, cached);
       return { cert: cached, directoryUnavailable: false };
     }
-    // Fall back to a fresh signed directory lookup when the peer certificate is not yet cached locally.
-    try {
-      const directory = await this.agentNetApi.directory(signal ?? AbortSignal.timeout(8_000));
-      assertCurrent();
-      let matched: DeviceCertificate | null = null;
-      for (const entry of directory) {
-        if (verifyAgentNetCertificate(rootKey, entry.certificate)) {
-          this.knownAgentNetPeers.set(entry.certificate.deviceId, entry.certificate);
-          if (entry.certificate.deviceId === deviceId) {
-            matched = entry.certificate;
+    // Reuse a recent successful directory discovery within the same upload batch so dropping
+    // multiple files for a legacy non-Agent-Net peer does not fan out N `/directory` requests.
+    const DIRECTORY_DISCOVERY_TTL_MS = 10_000;
+    if (this.lastDirectorySuccessAt > 0 && Date.now() - this.lastDirectorySuccessAt < DIRECTORY_DISCOVERY_TTL_MS) {
+      return { cert: null, directoryUnavailable: false };
+    }
+    // Share in-flight directory discovery across concurrent upload slots without letting one
+    // caller's abort cancel sibling uploads; failures are never cached.
+    const api = this.agentNetApi;
+    const startGen = this.startGeneration;
+    let work = this.directoryDiscoveryInFlight;
+    if (!work) {
+      const nextWork = api
+        .directory(AbortSignal.timeout(8_000))
+        .then((directory) => {
+          if (this.startGeneration !== startGen) return false;
+          for (const entry of directory) {
+            if (verifyAgentNetCertificate(rootKey, entry.certificate)) {
+              this.knownAgentNetPeers.set(entry.certificate.deviceId, entry.certificate);
+            }
           }
-        }
-      }
-      return { cert: matched, directoryUnavailable: false };
-    } catch {
+          this.lastDirectorySuccessAt = Date.now();
+          return true;
+        })
+        .catch(() => false)
+        .finally(() => {
+          if (this.directoryDiscoveryInFlight === nextWork) {
+            this.directoryDiscoveryInFlight = null;
+          }
+        });
+      this.directoryDiscoveryInFlight = nextWork;
+      work = nextWork;
+    }
+
+    const ok = await (signal
+      ? new Promise<boolean>((resolve, reject) => {
+          if (signal.aborted) {
+            reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+            return;
+          }
+          const onAbort = () => reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+          signal.addEventListener('abort', onAbort, { once: true });
+          work.then(
+            (value) => {
+              signal.removeEventListener('abort', onAbort);
+              resolve(value);
+            },
+            (err) => {
+              signal.removeEventListener('abort', onAbort);
+              reject(err);
+            },
+          );
+        })
+      : work);
+    assertCurrent();
+    if (!ok) {
       return { cert: null, directoryUnavailable: true };
     }
+    const discovered = this.knownAgentNetPeers.get(deviceId);
+    if (discovered && verifyAgentNetCertificate(rootKey, discovered)) {
+      return { cert: discovered, directoryUnavailable: false };
+    }
+    return { cert: null, directoryUnavailable: false };
   }
 
   async uploadAttachment(
@@ -1346,8 +1441,7 @@ export class BrowserNaraController {
     const startGen = this.startGeneration;
     const startRegion = this.auth.getRegion();
     const startUserId = this.auth.getUserId();
-    const assertCurrent = () => {
-      opts?.signal?.throwIfAborted();
+    const assertSameSession = () => {
       if (
         this.startGeneration !== startGen ||
         this.auth.getRegion() !== startRegion ||
@@ -1356,20 +1450,28 @@ export class BrowserNaraController {
         throw Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' });
       }
     };
+    const assertCurrent = () => {
+      opts?.signal?.throwIfAborted();
+      assertSameSession();
+    };
 
     assertCurrent();
     const contentType = effectiveUploadMimeType(file.type || undefined);
-    const { cert: peerCert, directoryUnavailable } = await this.resolvePeerAgentNetCertificate(
-      targetId,
-      assertCurrent,
-      opts?.signal,
-    );
+    const peerFallbackAuthenticated = this.isPeerAgentNetFallbackAuthenticated(targetId);
+    const { cert: peerCert, directoryUnavailable } = peerFallbackAuthenticated
+      ? { cert: null, directoryUnavailable: false }
+      : await this.resolvePeerAgentNetCertificate(targetId, assertCurrent, opts?.signal);
     assertCurrent();
 
     // Fail closed whenever the peer is known to be an Agent-Net device (via socket or prior
-    // signed directory) or when Agent-Net is active and the directory lookup failed, so
-    // encrypted-capable uploads can never silently downgrade to plaintext legacy OSS.
-    if (!peerCert && !this.agentNetRefused && (this.isKnownAgentNetPeer(targetId) || directoryUnavailable)) {
+    // signed directory) without an authenticated fallback mode, or when Agent-Net is active and
+    // the directory lookup failed, so encrypted-capable uploads can never silently downgrade.
+    if (
+      !peerCert &&
+      !peerFallbackAuthenticated &&
+      !this.agentNetRefused &&
+      (this.isKnownAgentNetPeer(targetId) || directoryUnavailable)
+    ) {
       throw new Error('AGENT_NET_MEDIA_PEER_UNAVAILABLE');
     }
 
@@ -1410,7 +1512,7 @@ export class BrowserNaraController {
       return attachment;
     }
 
-    // Legacy Device-Link OSS presign-put fallback for non-Agent-Net peers.
+    // Legacy Device-Link OSS presign-put fallback for non-Agent-Net peers (or authenticated fallback).
     const sha256 = await sha256BlobHex(file, { signal: opts?.signal });
     assertCurrent();
     const presigned = await this.officialFetch<{
@@ -1435,60 +1537,70 @@ export class BrowserNaraController {
       'Content-Type': contentType,
       'x-oss-object-acl': 'private',
     };
-    let uploadedOk = false;
-    let lastError: unknown;
+    const cleanupPresignedObject = async () => {
+      await this.officialFetch('device-link', '/api/device-link/media', {
+        method: 'DELETE',
+        body: { key: presigned.key },
+        timeoutMs: 5_000,
+        // Keep cleanup bound to the initiating account/region while still running after caller abort.
+        assertCurrent: assertSameSession,
+      }).catch(() => undefined);
+    };
     const urls = [
       presigned.putUrl,
       ...(presigned.accelerateUrl && presigned.accelerateUrl !== presigned.putUrl
         ? [presigned.accelerateUrl]
         : [presigned.putUrl]),
     ];
-    for (let attempt = 0; attempt < urls.length; attempt += 1) {
-      assertCurrent();
-      try {
-        const res = await fetch(urls[attempt]!, {
-          method: 'PUT',
-          headers,
-          body: file,
-          signal: opts?.signal,
-        });
-        assertCurrent();
-        if (res.ok) {
-          uploadedOk = true;
-          opts?.onProgress?.(file.size, file.size);
-          break;
-        }
-        lastError = new Error(`Attachment upload failed (HTTP ${res.status})`);
-        if (res.status !== 408 && res.status !== 429 && res.status < 500) break;
-      } catch (err) {
-        if (opts?.signal?.aborted) throw err;
-        lastError = err;
-      }
-    }
-    if (!uploadedOk) {
-      await this.officialFetch('device-link', '/api/device-link/media', {
-        method: 'DELETE',
-        body: { key: presigned.key },
-        timeoutMs: 5_000,
-      }).catch(() => undefined);
-      throw lastError instanceof Error ? lastError : new Error('Attachment upload failed');
-    }
 
-    const attachment = buildUploadedAttachment({
-      ossKey: presigned.key,
-      name: file.name,
-      size: file.size,
-      sha256,
-      mimeType: contentType,
-    });
-    if (attachment.category === 'image') {
-      sentMediaPreviewCache.register(
-        [attachment.url ?? attachment.path, `sha256:${attachment.sha256}`],
-        file,
-        attachment.mimeType,
-      );
+    try {
+      let uploadedOk = false;
+      let lastError: unknown;
+      for (let attempt = 0; attempt < urls.length; attempt += 1) {
+        assertCurrent();
+        try {
+          const res = await fetch(urls[attempt]!, {
+            method: 'PUT',
+            headers,
+            body: file,
+            signal: opts?.signal,
+          });
+          assertCurrent();
+          if (res.ok) {
+            uploadedOk = true;
+            opts?.onProgress?.(file.size, file.size);
+            break;
+          }
+          lastError = new Error(`Attachment upload failed (HTTP ${res.status})`);
+          if (res.status !== 408 && res.status !== 429 && res.status < 500) break;
+        } catch (err) {
+          if (opts?.signal?.aborted) throw err;
+          lastError = err;
+        }
+      }
+      if (!uploadedOk) {
+        throw lastError instanceof Error ? lastError : new Error('Attachment upload failed');
+      }
+
+      const attachment = buildUploadedAttachment({
+        ossKey: presigned.key,
+        name: file.name,
+        size: file.size,
+        sha256,
+        mimeType: contentType,
+      });
+      if (attachment.category === 'image') {
+        sentMediaPreviewCache.register(
+          [attachment.url ?? attachment.path, `sha256:${attachment.sha256}`],
+          file,
+          attachment.mimeType,
+        );
+      }
+      return attachment;
+    } catch (err) {
+      await cleanupPresignedObject();
+      throw err;
     }
-    return attachment;
   }
 
   async discardUploadedAttachment(attachment: { path: string }): Promise<void> {
@@ -1602,8 +1714,9 @@ export class BrowserNaraController {
         };
       }
 
-      // Never downgrade an Agent-Net peer to plaintext legacy OSS when fetching remote media.
-      if (this.isKnownAgentNetPeer(deviceId)) {
+      // Never downgrade an Agent-Net peer to plaintext legacy OSS when fetching remote media,
+      // unless the peer explicitly authenticated Agent-Net disabled mode over Device-Link fallback.
+      if (this.isKnownAgentNetPeer(deviceId) && !this.isPeerAgentNetFallbackAuthenticated(deviceId)) {
         throw new Error('AGENT_NET_ENCRYPTED_MEDIA_REQUIRED');
       }
 

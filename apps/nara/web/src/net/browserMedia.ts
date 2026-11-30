@@ -577,6 +577,13 @@ export class RemoteMediaCache {
     }
   }
 
+  delete(key: string): void {
+    const existing = this.entries.get(key);
+    if (!existing) return;
+    this.entries.delete(key);
+    existing.revoke?.();
+  }
+
   clear(): void {
     this.generation += 1;
     this.inFlight.clear();

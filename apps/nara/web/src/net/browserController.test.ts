@@ -817,4 +817,166 @@ describe('BrowserNaraController device naming & rename', () => {
     );
     expect(internal.officialFetch).not.toHaveBeenCalled();
   });
+
+  // Basis: Dropping multiple files for a non-Agent-Net legacy peer must share in-flight and
+  // batch-scoped directory discovery instead of sending N /directory requests.
+  // Coverage gap: prior tests did not assert single-flight / batch directory reuse across uploads.
+  // Minimal failing input: 2 concurrent + 1 follow-up legacy uploads with Agent-Net enabled.
+  // Tier: unit
+  it('shares directory discovery across concurrent and batch uploads to a legacy peer', async () => {
+    const { controller } = makeControllerHarness();
+    const internal = controller as unknown as {
+      officialFetch: ReturnType<typeof vi.fn>;
+      agentNetApi: { rootPublicKey: string; directory: ReturnType<typeof vi.fn> };
+      agentNetIdentity: { transportKey: string };
+      agentNetSocket: null;
+    };
+    internal.agentNetSocket = null;
+    internal.agentNetIdentity = { transportKey: 'self-transport' };
+    let resolveDir!: (value: unknown[]) => void;
+    internal.agentNetApi = {
+      rootPublicKey: 'root-pub',
+      directory: vi.fn(
+        () =>
+          new Promise<unknown[]>((resolve) => {
+            resolveDir = resolve;
+          }),
+      ),
+    };
+    let keySeq = 0;
+    internal.officialFetch = vi.fn(async (_service: string, path: string) => {
+      if (path === '/api/device-link/media/presign-put') {
+        keySeq += 1;
+        return { putUrl: `https://oss.example/put/${keySeq}`, key: `dl/legacy/file-${keySeq}.txt` };
+      }
+      return {};
+    });
+
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async () => new Response('', { status: 200 })) as unknown as typeof fetch;
+    try {
+      const f1 = new File([new Uint8Array([1, 2])], 'a.txt', { type: 'text/plain' });
+      const f2 = new File([new Uint8Array([3, 4])], 'b.txt', { type: 'text/plain' });
+      const p1 = controller.uploadAttachment('legacy-peer', f1);
+      const p2 = controller.uploadAttachment('legacy-peer', f2);
+      // Let both uploads reach directory lookup before resolving the single shared request.
+      await Promise.resolve();
+      await Promise.resolve();
+      resolveDir([]);
+      const [r1, r2] = await Promise.all([p1, p2]);
+      expect(r1.path).toMatch(/^xdt-oss-attach:\/\/m\//);
+      expect(r2.path).toMatch(/^xdt-oss-attach:\/\/m\//);
+
+      // Follow-up upload within the same batch reuses the fresh discovery result without another /directory call.
+      const f3 = new File([new Uint8Array([5, 6])], 'c.txt', { type: 'text/plain' });
+      const r3 = await controller.uploadAttachment('legacy-peer', f3);
+      expect(r3.path).toMatch(/^xdt-oss-attach:\/\/m\//);
+      expect(internal.agentNetApi.directory).toHaveBeenCalledTimes(1);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  // Basis: Aborting a legacy OSS upload after presign-put must attempt best-effort DELETE cleanup
+  // under the initiating session while rethrowing the original abort error.
+  // Coverage gap: prior tests did not cover cancellation cleanup for legacy presign-put uploads.
+  // Minimal failing input: caller aborts while PUT fetch is pending.
+  // Tier: unit
+  it('cleans up presigned legacy OSS object on upload cancellation and preserves the abort error', async () => {
+    const { controller } = makeControllerHarness();
+    const internal = controller as unknown as {
+      officialFetch: ReturnType<typeof vi.fn>;
+      agentNetApi: null;
+      agentNetIdentity: null;
+      agentNetSocket: null;
+    };
+    internal.agentNetApi = null;
+    internal.agentNetIdentity = null;
+    internal.agentNetSocket = null;
+    internal.officialFetch = vi.fn(async (_service: string, path: string, opts?: { method?: string }) => {
+      if (path === '/api/device-link/media/presign-put') {
+        return { putUrl: 'https://oss.example/put/cancel-me', key: 'dl/legacy/cancel-me.txt' };
+      }
+      if (path === '/api/device-link/media' && opts?.method === 'DELETE') {
+        return { deleted: true };
+      }
+      return {};
+    });
+
+    const ac = new AbortController();
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+        }),
+    ) as unknown as typeof fetch;
+
+    try {
+      const file = new File([new Uint8Array([9, 8, 7])], 'cancel.txt', { type: 'text/plain' });
+      const uploadPromise = controller.uploadAttachment('legacy-peer', file, { signal: ac.signal });
+      // Wait until PUT fetch has been invoked, then cancel.
+      await vi.waitFor(() => {
+        expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+      });
+      ac.abort();
+      await expect(uploadPromise).rejects.toMatchObject({ name: 'AbortError' });
+      expect(internal.officialFetch).toHaveBeenCalledWith(
+        'device-link',
+        '/api/device-link/media',
+        expect.objectContaining({
+          method: 'DELETE',
+          body: { key: 'dl/legacy/cancel-me.txt' },
+        }),
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  // Basis: fetchRemoteMedia must allow legacy OSS fallback for a historical Agent-Net peer only
+  // when that peer has authenticated disabled Agent-Net mode (not enabled or unknown).
+  // Coverage gap: prior tests only checked fail-closed when mode was unknown.
+  // Minimal failing input: historical Agent-Net peer authenticates disabled mode and returns legacy ossKey.
+  // Tier: unit
+  it('allows legacy media fallback only for peers with authenticated disabled Agent-Net mode', async () => {
+    const { controller } = makeControllerHarness();
+    const internal = controller as unknown as {
+      officialFetch: ReturnType<typeof vi.fn>;
+      agentNetSocket: { knowsPeer: (id: string) => boolean; supports: (id: string) => boolean };
+      authenticatedPeerAgentNetMode: Map<string, boolean>;
+    };
+    internal.agentNetSocket = {
+      knowsPeer: (id) => id === 'an-fallback-peer',
+      supports: () => false,
+    };
+    internal.officialFetch = vi.fn(async () => ({ getUrl: 'https://oss.example/signed/anim.gif' }));
+    const invokeSpy = vi.spyOn(controller, 'invoke').mockResolvedValue({
+      ossKey: 'legacy/anim.gif',
+      mimeType: 'image/gif',
+      size: 2048,
+    });
+
+    // Unknown mode stays fail-closed
+    await expect(
+      controller.fetchRemoteMedia('an-fallback-peer', 'cindy-media://sha256/anim.gif', { thumbnail: false }),
+    ).rejects.toThrow('AGENT_NET_ENCRYPTED_MEDIA_REQUIRED');
+
+    // Enabled mode stays fail-closed
+    internal.authenticatedPeerAgentNetMode.set('an-fallback-peer', true);
+    await expect(
+      controller.fetchRemoteMedia('an-fallback-peer', 'cindy-media://sha256/anim.gif', { thumbnail: false }),
+    ).rejects.toThrow('AGENT_NET_ENCRYPTED_MEDIA_REQUIRED');
+
+    // Authenticated disabled mode allows legitimate legacy media fallback
+    internal.authenticatedPeerAgentNetMode.set('an-fallback-peer', false);
+    const res = await controller.fetchRemoteMedia('an-fallback-peer', 'cindy-media://sha256/anim.gif', {
+      thumbnail: false,
+    });
+    expect(res.url).toBe('https://oss.example/signed/anim.gif');
+    expect(res.mimeType).toBe('image/gif');
+    expect(invokeSpy).toHaveBeenCalledTimes(3);
+  });
 });

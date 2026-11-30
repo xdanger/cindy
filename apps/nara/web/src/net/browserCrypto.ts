@@ -231,6 +231,31 @@ export function createBrowserTransportModeProof(
   };
 }
 
+export function verifyBrowserTransportModeProof(
+  certificate: DeviceCertificate,
+  localDeviceId: string,
+  requestId: string,
+  value: unknown,
+  now = Date.now(),
+): value is TransportModeProof {
+  if (!value || typeof value !== 'object') return false;
+  const proof = value as TransportModeProof;
+  if (
+    Object.keys(proof).length !== 7 ||
+    proof.v !== 2 ||
+    proof.deviceId !== certificate.deviceId ||
+    proof.to !== localDeviceId ||
+    proof.requestId !== requestId ||
+    typeof proof.enabled !== 'boolean' ||
+    !Number.isSafeInteger(proof.at) ||
+    Math.abs(now - proof.at) > 90_000 ||
+    typeof proof.signature !== 'string'
+  ) {
+    return false;
+  }
+  return verifyEd25519Signature(certificate.signingKey, transportModePayload(proof), proof.signature);
+}
+
 export function uint8ArrayToBase64(bytes: Uint8Array): string {
   let binary = '';
   const chunkSize = 0x8000;

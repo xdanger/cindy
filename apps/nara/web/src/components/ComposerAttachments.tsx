@@ -661,9 +661,14 @@ function RemoteImageThumb({
   );
   const [failed, setFailed] = useState(false);
 
-  // Observe viewport intersection so offscreen rows do not fire media:fetch RPCs early.
+  // Track current viewport intersection while unresolved so offscreen rows do not fetch early
+  // or burst-refetch after switching feature tabs.
   useEffect(() => {
-    if (inView || !visible) return;
+    if (!visible) {
+      if (typeof IntersectionObserver !== 'undefined') setInView(false);
+      return;
+    }
+    if (resolvedUrl && !failed) return;
     if (typeof IntersectionObserver === 'undefined') {
       setInView(true);
       return;
@@ -672,16 +677,16 @@ function RemoteImageThumb({
     if (!el) return;
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          setInView(true);
-          observer.disconnect();
+        const latest = entries[entries.length - 1];
+        if (latest) {
+          setInView(latest.isIntersecting);
         }
       },
       { rootMargin: '240px 0px' },
     );
     observer.observe(el);
     return () => observer.disconnect();
-  }, [inView, visible]);
+  }, [visible, resolvedUrl, failed]);
 
   useEffect(() => {
     const currentKey = `${executorId}::${image.url}`;
@@ -740,6 +745,7 @@ function RemoteImageThumb({
         revoke = res.revoke;
         resolvedForKeyRef.current = currentKey;
         setResolvedUrl(res.url);
+        setFailed(false);
       })
       .catch(() => {
         if (active && !controller.signal.aborted) {
@@ -761,6 +767,9 @@ function RemoteImageThumb({
           type="button"
           className="nara-msg-attach-chip is-fallback is-retryable"
           onClick={() => {
+            remoteMediaCache.delete(`${executorId}::thumb::${image.url}`);
+            resolvedForKeyRef.current = null;
+            setResolvedUrl(null);
             setFailed(false);
             setRetryNonce((n) => n + 1);
           }}
@@ -886,6 +895,8 @@ export function ImageLightbox({
   onClose: () => void;
 }) {
   const { t } = useI18n();
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const [src, setSrc] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -898,14 +909,52 @@ export function ImageLightbox({
       return;
     }
 
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    closeBtnRef.current?.focus();
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         onClose();
+        return;
+      }
+      if (e.key === 'Tab') {
+        const dialog = dialogRef.current;
+        if (!dialog) {
+          e.preventDefault();
+          return;
+        }
+        const focusables = Array.from(
+          dialog.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          ),
+        );
+        if (focusables.length === 0) {
+          e.preventDefault();
+          return;
+        }
+        const first = focusables[0]!;
+        const last = focusables[focusables.length - 1]!;
+        const active = document.activeElement as HTMLElement | null;
+        if (!active || !dialog.contains(active)) {
+          e.preventDefault();
+          (e.shiftKey ? last : first).focus();
+        } else if (e.shiftKey && active === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && active === last) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      if (opener && opener.isConnected) {
+        opener.focus();
+      }
+    };
   }, [target, onClose]);
 
   useEffect(() => {
@@ -973,6 +1022,7 @@ export function ImageLightbox({
 
   return (
     <div
+      ref={dialogRef}
       className="nara-lightbox-backdrop"
       role="dialog"
       aria-modal="true"
@@ -984,6 +1034,7 @@ export function ImageLightbox({
       <div className="nara-lightbox-header">
         <span className="nara-lightbox-title">{target.name}</span>
         <button
+          ref={closeBtnRef}
           type="button"
           className="nara-lightbox-close"
           onClick={onClose}
