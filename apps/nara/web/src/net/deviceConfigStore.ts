@@ -692,6 +692,11 @@ export class DeviceConfigSyncStore {
           this.emit(deviceId, ['workdirs']);
         }
         return dirs;
+      } catch (err) {
+        if (this.deps.getScopeGeneration() === startGen) {
+          state.staleDomains.add('workdirs');
+        }
+        throw err;
       } finally {
         if (this.deps.getScopeGeneration() === startGen) {
           state.workdirsLoading = false;
@@ -725,6 +730,7 @@ export class DeviceConfigSyncStore {
         }
       } catch (err) {
         if (this.deps.getScopeGeneration() === startGen) {
+          state.staleDomains.add('agents');
           state.meta = {
             ...state.meta,
             agents: [],
@@ -780,6 +786,10 @@ export class DeviceConfigSyncStore {
         state.providersConfirmed = true;
         state.providersLive = true;
         state.staleDomains.delete('providers');
+      } else {
+        // Retain prior providers for display on transient failure, but mark stale so the next
+        // reopen or model-picker open retries instead of serving stale disabled/hidden models.
+        state.staleDomains.add('providers');
       }
       const providers = parsedProviders ? parsedProviders.providers : state.meta.providers;
       const providerOrder = parsedProviders
