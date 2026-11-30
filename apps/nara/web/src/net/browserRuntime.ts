@@ -4,6 +4,14 @@
  */
 import type { Topic } from '@cindy/device-link';
 import type { AuthRegion, ProviderConfig, SocialProvider } from '@cindy/auth-client';
+import {
+  buildPersistFileRefs,
+  buildPersistImageRefs,
+  stringifyPersistedUserContent,
+  type NaraPersistFileRef,
+  type NaraPersistImageRef,
+  type NaraSerializedAttachment,
+} from '../attachments';
 import { BrowserAuth } from './browserAuth';
 import { randomUuid } from './browserCrypto';
 import { BrowserNaraController, type BrowserControllerEvent } from './browserController';
@@ -53,19 +61,46 @@ export interface BrowserNaraRuntimeOptions {
   localCache?: NaraLocalCache;
 }
 
-export type SupportedQueuedAgentKind = 'claude-code' | 'codex' | 'pi' | 'acp';
+export type SupportedQueuedAgentKind = 'claude-code' | 'codex' | 'pi';
 
+/**
+ * Matches Mobile `inputProjection.ts`: Desktop's `INPUT_ENQUEUE` handler reserves the
+ * raw `'acp'` tag on owner links for Orca Worker Lead admission and rejects ordinary ACP
+ * tasks that carry `createOpts.agentKind === 'acp'`. Ordinary ACP tasks already store
+ * their authoritative `agentKind`/`providerId`/`agentDeviceId` on the session row.
+ */
 export function normalizeQueuedAgentKind(raw: unknown): SupportedQueuedAgentKind {
-  if (raw === 'claude-code' || raw === 'codex' || raw === 'pi' || raw === 'acp') {
+  if (raw === 'codex' || raw === 'pi') {
     return raw;
   }
   return 'claude-code';
+}
+
+export function attachmentInvokeTimeoutMs(
+  attachments: readonly Pick<NaraSerializedAttachment, 'size'>[],
+): number {
+  const totalBytes = attachments.reduce(
+    (sum, item) => sum + (Number.isFinite(item.size) && item.size > 0 ? item.size : 0),
+    0,
+  );
+  // Allow 60s baseline plus ~2s per MiB (capped at 5 min) so Desktop can download, verify,
+  // and ingest large attachments before acknowledging `maker:input:enqueue` / `maker:input:steer`.
+  return Math.min(300_000, Math.max(60_000, 30_000 + Math.ceil(totalBytes / (512 * 1024)) * 1_000));
+}
+
+function isTimeoutInvokeError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const code = (error as { code?: unknown }).code;
+  if (code === 'TIMEOUT' || code === 'INVOKE_TIMEOUT' || code === 'REQUEST_TIMEOUT') return true;
+  const message = error instanceof Error ? error.message : String(error);
+  return /timed?\s*out|timeout/i.test(message);
 }
 
 export interface QueuedMessagePayload {
   clientId: string;
   text: string;
   persistedContent: string;
+  files?: NaraSerializedAttachment[];
   model: string;
   effort: string;
   permissionMode: string;
@@ -74,49 +109,99 @@ export interface QueuedMessagePayload {
     clientId: string;
     role: 'user';
     content: string;
+    images?: NaraPersistImageRef[];
+    files?: NaraPersistFileRef[];
     createdAt: string;
   };
   createOpts: {
     agentKind: SupportedQueuedAgentKind;
     workingDir: string;
+    projectDir?: string;
     model: string;
+    effort?: string;
     permissionMode: string;
+    fastMode?: boolean | 'ultrafast';
+    resumeSessionId?: string;
+    providerId?: string;
+    remoteHostId?: string;
   };
 }
 
 export function buildQueuedMessagePayload(opts: {
   text: string;
+  attachments?: readonly NaraSerializedAttachment[];
   agentKind?: unknown;
   workingDir?: unknown;
+  projectDir?: unknown;
   model?: unknown;
+  effort?: unknown;
+  permissionMode?: unknown;
+  fastMode?: unknown;
+  resumeSessionId?: unknown;
+  providerId?: unknown;
+  remoteHostId?: unknown;
   clientId?: string;
   createdAt?: string;
 }): QueuedMessagePayload {
   const trimmed = opts.text.trim();
+  const attachments = opts.attachments ? [...opts.attachments] : [];
   const clientId = opts.clientId && opts.clientId.trim() ? opts.clientId.trim() : randomUuid();
   const agentKind = normalizeQueuedAgentKind(opts.agentKind);
   const workingDir = typeof opts.workingDir === 'string' ? opts.workingDir : '';
+  const projectDir = typeof opts.projectDir === 'string' && opts.projectDir.trim() ? opts.projectDir.trim() : undefined;
   const model = typeof opts.model === 'string' ? opts.model : '';
+  const effort = typeof opts.effort === 'string' ? opts.effort : '';
+  const permissionMode =
+    typeof opts.permissionMode === 'string' && opts.permissionMode.trim()
+      ? opts.permissionMode.trim()
+      : 'default';
+  const fastMode =
+    opts.fastMode === true || opts.fastMode === false || opts.fastMode === 'ultrafast'
+      ? opts.fastMode
+      : undefined;
+  const resumeSessionId =
+    typeof opts.resumeSessionId === 'string' && opts.resumeSessionId.trim()
+      ? opts.resumeSessionId.trim()
+      : undefined;
+  const providerId =
+    typeof opts.providerId === 'string' && opts.providerId.trim() ? opts.providerId.trim() : undefined;
+  const remoteHostId =
+    typeof opts.remoteHostId === 'string' && opts.remoteHostId.trim()
+      ? opts.remoteHostId.trim()
+      : undefined;
   const createdAt = opts.createdAt ?? new Date().toISOString();
+  const persistedImages = buildPersistImageRefs(attachments);
+  const persistedFiles = buildPersistFileRefs(attachments);
+  const persistedContent = stringifyPersistedUserContent(trimmed, attachments);
+
   return {
     clientId,
     text: trimmed,
-    persistedContent: trimmed,
+    persistedContent,
+    ...(attachments.length > 0 ? { files: attachments } : {}),
     model,
-    effort: '',
-    permissionMode: 'default',
+    effort,
+    permissionMode,
     workingDir,
     chatMessage: {
       clientId,
       role: 'user',
       content: trimmed,
+      ...(persistedImages.length > 0 ? { images: persistedImages } : {}),
+      ...(persistedFiles.length > 0 ? { files: persistedFiles } : {}),
       createdAt,
     },
     createOpts: {
       agentKind,
       workingDir,
+      ...(projectDir ? { projectDir } : {}),
       model,
-      permissionMode: 'default',
+      ...(effort ? { effort } : {}),
+      permissionMode,
+      ...(fastMode !== undefined ? { fastMode } : {}),
+      ...(resumeSessionId ? { resumeSessionId } : {}),
+      ...(providerId ? { providerId } : {}),
+      ...(remoteHostId ? { remoteHostId } : {}),
     },
   };
 }
@@ -1116,6 +1201,7 @@ export class BrowserNaraRuntime {
     const fastMode = payload.fastMode;
     const permissionMode = payload.permissionMode?.trim() || undefined;
     const firstPrompt = payload.prompt?.trim() ?? '';
+    const attachments = payload.attachments ? [...payload.attachments] : [];
 
     const createPayload: Record<string, unknown> = {
       agentKind,
@@ -1134,9 +1220,46 @@ export class BrowserNaraRuntime {
       (typeof created?.sessionId === 'string' && created.sessionId) ||
       (typeof created?.id === 'string' && created.id) ||
       '';
-    if (sessionId && firstPrompt) {
+    if (sessionId && (firstPrompt || attachments.length > 0)) {
       await this.controller.subscribe(executorId, ['sessions', `session:${sessionId}` as Topic]).catch(() => undefined);
-      await this.controller.invoke(executorId, 'maker:send', [sessionId, firstPrompt]);
+      if (attachments.length > 0) {
+        const queued = buildQueuedMessagePayload({
+          text: firstPrompt,
+          attachments,
+          agentKind,
+          workingDir,
+          model,
+          effort,
+          permissionMode,
+          fastMode,
+          providerId,
+          clientId: payload.clientId,
+        });
+        const timeoutMs = attachmentInvokeTimeoutMs(attachments);
+        try {
+          await this.controller.invoke(
+            executorId,
+            'maker:input:enqueue',
+            [sessionId, queued, { sendAtMs: Date.now() }],
+            { timeoutMs },
+          );
+        } catch (err) {
+          const accepted =
+            isTimeoutInvokeError(err) &&
+            (await this.wasMessageAccepted(executorId, sessionId, queued.clientId));
+          if (!accepted) {
+            const wrapped = err instanceof Error ? err : new Error(String(err));
+            (wrapped as Error & { createdThread?: { threadId: string; executorId: string; sessionId: string } }).createdThread = {
+              threadId: makeThreadKey(executorId, sessionId),
+              executorId,
+              sessionId,
+            };
+            throw wrapped;
+          }
+        }
+      } else {
+        await this.controller.invoke(executorId, 'maker:send', [sessionId, firstPrompt]);
+      }
     }
     return {
       threadId: sessionId ? makeThreadKey(executorId, sessionId) : null,
@@ -1244,36 +1367,163 @@ export class BrowserNaraRuntime {
     );
   }
 
-  async sendMessage(threadId: string, text: string, mode: 'send' | 'steer' | 'enqueue' = 'send'): Promise<void> {
+  private async hydrateQueuedContext(
+    threadId: string,
+    executorId: string,
+    sessionId: string,
+    needFullSession: boolean,
+  ): Promise<{
+    agentKind: unknown;
+    workingDir: unknown;
+    projectDir: unknown;
+    model: unknown;
+    effort: unknown;
+    permissionMode: unknown;
+    fastMode: unknown;
+    resumeSessionId: unknown;
+    providerId: unknown;
+    remoteHostId: unknown;
+  }> {
+    const cached = this.aggregator.getCachedThread(threadId);
+    const cachedSession = this.threadMessagesMemCache.get(threadId)?.session ?? null;
+    let session: Record<string, unknown> | null =
+      cachedSession && typeof cachedSession === 'object' ? cachedSession : null;
+    if (!session && (needFullSession || !cached || !cached.agentKind)) {
+      const fetched = await this.controller
+        .invoke<Record<string, unknown> | null>(executorId, 'local-db:sessions:get', [sessionId])
+        .catch(() => null);
+      if (fetched && typeof fetched === 'object') {
+        session = fetched;
+      }
+    }
+    return {
+      agentKind: session?.agentKind ?? cached?.agentKind,
+      workingDir: session?.workingDir ?? cached?.workingDir,
+      projectDir: session?.projectDir ?? cached?.projectDir,
+      model: session?.model ?? cached?.model,
+      effort: session?.effort,
+      permissionMode: session?.permissionMode,
+      fastMode: session?.fastMode,
+      resumeSessionId: session?.sdkSessionId,
+      providerId: session?.providerId,
+      remoteHostId: session?.remoteHostId,
+    };
+  }
+
+  private async wasMessageAccepted(
+    executorId: string,
+    sessionId: string,
+    clientId: string,
+  ): Promise<boolean> {
+    if (!clientId) return false;
+    try {
+      const [messages, projection] = await Promise.all([
+        this.controller
+          .invoke(executorId, 'local-db:messages:list', [sessionId, { limit: 15 }])
+          .catch(() => null),
+        this.controller
+          .invoke<{ pendingQueue?: Array<{ clientId?: string }> } | null>(
+            executorId,
+            'maker:input:get-projection',
+            [sessionId],
+          )
+          .catch(() => null),
+      ]);
+      const list = unwrapMessages(messages);
+      if (list.some((m) => m.clientId === clientId)) return true;
+      if (projection?.pendingQueue?.some((q) => q?.clientId === clientId)) return true;
+    } catch {
+      // ignore reconciliation failure
+    }
+    return false;
+  }
+
+  async sendMessage(
+    threadId: string,
+    text: string,
+    mode: 'send' | 'steer' | 'enqueue' = 'send',
+    attachments: readonly NaraSerializedAttachment[] = [],
+    opts?: { clientId?: string },
+  ): Promise<void> {
     const parsed = parseThreadKey(threadId);
     if (!parsed) throw new Error('Invalid thread id');
     const trimmed = text.trim();
-    if (!trimmed) throw new Error('消息内容不能为空');
+    const hasAttachments = attachments.length > 0;
+    if (!trimmed && !hasAttachments) throw new Error('消息内容不能为空');
+
     if (mode === 'steer') {
+      if (hasAttachments) {
+        const ctx = await this.hydrateQueuedContext(threadId, parsed.executorId, parsed.sessionId, true);
+        const queued = buildQueuedMessagePayload({
+          text: trimmed,
+          attachments,
+          clientId: opts?.clientId,
+          ...ctx,
+        });
+        const timeoutMs = attachmentInvokeTimeoutMs(attachments);
+        try {
+          const steered = await this.controller.invoke<boolean | undefined>(
+            parsed.executorId,
+            'maker:input:steer',
+            [parsed.sessionId, queued, { touchUserSend: true }],
+            { timeoutMs },
+          );
+          if (steered === false) {
+            await this.controller.invoke(
+              parsed.executorId,
+              'maker:input:enqueue',
+              [parsed.sessionId, queued, { sendAtMs: Date.now() }],
+              { timeoutMs },
+            );
+          }
+          return;
+        } catch (err) {
+          if (
+            isTimeoutInvokeError(err) &&
+            (await this.wasMessageAccepted(parsed.executorId, parsed.sessionId, queued.clientId))
+          ) {
+            return;
+          }
+          throw err;
+        }
+      }
       await this.controller.invoke(parsed.executorId, 'maker:steer', [parsed.sessionId, trimmed]);
       return;
     }
-    if (mode === 'enqueue') {
-      const cached = this.aggregator.getCachedThread(threadId);
-      let agentKind: unknown = cached?.agentKind;
-      let workingDir: unknown = cached?.workingDir;
-      let model: unknown = cached?.model;
-      if (!cached || !agentKind) {
-        const session = await this.controller
-          .invoke<Record<string, unknown> | null>(parsed.executorId, 'local-db:sessions:get', [parsed.sessionId])
-          .catch(() => null);
-        if (session && typeof session === 'object') {
-          agentKind = agentKind ?? session.agentKind;
-          workingDir = workingDir ?? session.workingDir;
-          model = model ?? session.model;
-        }
-      }
+
+    if (mode === 'enqueue' || hasAttachments) {
+      const ctx = await this.hydrateQueuedContext(
+        threadId,
+        parsed.executorId,
+        parsed.sessionId,
+        hasAttachments,
+      );
       const queued = buildQueuedMessagePayload({
         text: trimmed,
-        agentKind,
-        workingDir,
-        model,
+        attachments,
+        clientId: opts?.clientId,
+        ...ctx,
       });
+      if (hasAttachments) {
+        const timeoutMs = attachmentInvokeTimeoutMs(attachments);
+        try {
+          await this.controller.invoke(
+            parsed.executorId,
+            'maker:input:enqueue',
+            [parsed.sessionId, queued, { sendAtMs: Date.now() }],
+            { timeoutMs },
+          );
+        } catch (err) {
+          if (
+            isTimeoutInvokeError(err) &&
+            (await this.wasMessageAccepted(parsed.executorId, parsed.sessionId, queued.clientId))
+          ) {
+            return;
+          }
+          throw err;
+        }
+        return;
+      }
       await this.controller.invoke(parsed.executorId, 'maker:input:enqueue', [
         parsed.sessionId,
         queued,
@@ -1281,6 +1531,26 @@ export class BrowserNaraRuntime {
       return;
     }
     await this.controller.invoke(parsed.executorId, 'maker:send', [parsed.sessionId, trimmed]);
+  }
+
+  uploadAttachment(
+    deviceId: string,
+    file: File,
+    opts?: { signal?: AbortSignal; onProgress?: (loadedBytes: number, totalBytes: number) => void },
+  ): Promise<NaraSerializedAttachment> {
+    return this.controller.uploadAttachment(deviceId, file, opts);
+  }
+
+  discardUploadedAttachment(attachment: { path: string }): Promise<void> {
+    return this.controller.discardUploadedAttachment(attachment);
+  }
+
+  fetchRemoteMedia(
+    deviceId: string,
+    url: string,
+    opts?: { thumbnail?: boolean; sha256?: string; signal?: AbortSignal },
+  ): Promise<{ url: string; mimeType: string; size: number; revoke?: () => void }> {
+    return this.controller.fetchRemoteMedia(deviceId, url, opts);
   }
 
   async abortThread(threadId: string): Promise<void> {

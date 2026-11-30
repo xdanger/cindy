@@ -17,9 +17,11 @@ import {
   CONTROLLER_CAPABILITY_TOOL_RESULT_EVENT_TEXT_OPTIONAL_V1,
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
   DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+  DL_MEDIA_FETCH_CHANNEL,
   DL_SUBSCRIBE_CHANNEL,
   DL_UNSUBSCRIBE_CHANNEL,
   MAKER_EVENT_BATCH_CHANNEL,
+  OSS_ATTACHMENT_MAX_BYTES,
   PROTOCOL_VERSION,
   RoutedDeviceLinkClient,
   expandMakerEventBatchPayload,
@@ -45,9 +47,26 @@ import {
 } from '@cindy/agent-net/portable';
 import {
   enrollmentPayload,
+  isAgentNetMediaReference,
+  parseAgentNetMediaKey,
   type DeviceCertificate,
 } from '@cindy/agent-net-protocol';
+import {
+  buildUploadedAttachment,
+  effectiveUploadMimeType,
+  extractAttachmentOssKey,
+  isFetchableDesktopMediaUrl,
+  uploadExtForName,
+  type NaraSerializedAttachment,
+} from '../attachments';
 import type { BrowserAuth } from './browserAuth';
+import {
+  computeOfficialAgentNetSlot,
+  openBrowserEncryptedMedia,
+  sentMediaPreviewCache,
+  sha256BlobHex,
+  uploadBrowserEncryptedMedia,
+} from './browserMedia';
 import {
   browserTransferCodec,
   createBrowserSigner,
@@ -781,6 +800,7 @@ export class BrowserNaraController {
     this.latestSeenAtByDevice.clear();
     this.partialV2Renames.clear();
     this.connectedAt.clear();
+    sentMediaPreviewCache.clear();
     this.client?.stop();
     this.client = null;
     this.agentNetSocket?.close();
@@ -1136,10 +1156,19 @@ export class BrowserNaraController {
     }
   }
 
-  async invoke<T = unknown>(deviceId: string, channel: string, args: unknown[] = []): Promise<T> {
+  async invoke<T = unknown>(
+    deviceId: string,
+    channel: string,
+    args: unknown[] = [],
+    opts?: { timeoutMs?: number },
+  ): Promise<T> {
     const client = this.requireClient();
     await this.ensureLink(deviceId);
-    const timeoutMs = resolveRemoteInvokeTimeoutMs(channel, args, 'desktop');
+    const defaultTimeoutMs = resolveRemoteInvokeTimeoutMs(channel, args, 'desktop');
+    const timeoutMs =
+      typeof opts?.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
+        ? Math.max(defaultTimeoutMs ?? 0, opts.timeoutMs)
+        : defaultTimeoutMs;
     const result = await client.invoke(deviceId, { channel, args }, timeoutMs);
     if (!result.ok) {
       const code = result.error?.code ?? 'REMOTE_ERROR';
@@ -1255,5 +1284,322 @@ export class BrowserNaraController {
     this.linkedDevices.delete(deviceId);
     this.pendingSubscribes.delete(deviceId);
     client.closeLink(deviceId, 'user', 'outbound');
+  }
+
+  private async resolvePeerAgentNetCertificate(
+    deviceId: string,
+    assertCurrent: () => void,
+    signal?: AbortSignal,
+  ): Promise<DeviceCertificate | null> {
+    if (!this.agentNetApi || !this.agentNetIdentity || this.agentNetRefused) return null;
+    const cached = this.agentNetSocket?.certificateFor(deviceId);
+    if (cached && verifyAgentNetCertificate(this.agentNetApi.rootPublicKey, cached)) {
+      return cached;
+    }
+    // Fall back to a fresh signed directory lookup when the peer certificate is not yet cached locally.
+    try {
+      const directory = await this.agentNetApi.directory(signal ?? AbortSignal.timeout(8_000));
+      assertCurrent();
+      const match = directory.find((entry) => entry.certificate.deviceId === deviceId)?.certificate;
+      if (match && verifyAgentNetCertificate(this.agentNetApi.rootPublicKey, match)) {
+        return match;
+      }
+    } catch {
+      // If directory lookup fails and the peer is unknown, caller may fall back to legacy OSS.
+    }
+    return null;
+  }
+
+  async uploadAttachment(
+    deviceId: string,
+    file: File,
+    opts?: { signal?: AbortSignal; onProgress?: (loadedBytes: number, totalBytes: number) => void },
+  ): Promise<NaraSerializedAttachment> {
+    const targetId = deviceId.trim();
+    if (!targetId) throw new Error('Target device is required');
+    if (!Number.isSafeInteger(file.size) || file.size <= 0) {
+      throw new Error('Cannot upload an empty file');
+    }
+    if (file.size > OSS_ATTACHMENT_MAX_BYTES) {
+      throw new Error('File exceeds the 2 GB attachment limit');
+    }
+
+    const startGen = this.startGeneration;
+    const startRegion = this.auth.getRegion();
+    const startUserId = this.auth.getUserId();
+    const assertCurrent = () => {
+      opts?.signal?.throwIfAborted();
+      if (
+        this.startGeneration !== startGen ||
+        this.auth.getRegion() !== startRegion ||
+        this.auth.getUserId() !== startUserId
+      ) {
+        throw Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' });
+      }
+    };
+
+    assertCurrent();
+    const contentType = effectiveUploadMimeType(file.type || undefined);
+    const peerCert = await this.resolvePeerAgentNetCertificate(targetId, assertCurrent, opts?.signal);
+    assertCurrent();
+
+    if (!peerCert && this.agentNetSocket?.knowsPeer(targetId) && !this.agentNetRefused) {
+      throw new Error('AGENT_NET_MEDIA_PEER_UNAVAILABLE');
+    }
+
+    if (peerCert && this.agentNetApi && this.agentNetIdentity) {
+      const slot = computeOfficialAgentNetSlot(
+        startRegion,
+        this.auth.getPublicEndpoints().agentNetApiBaseUrl,
+      );
+      const uploaded = await uploadBrowserEncryptedMedia({
+        api: this.agentNetApi,
+        identity: this.agentNetIdentity,
+        slot,
+        recipientDeviceId: targetId,
+        recipientTransportKey: peerCert.transportKey,
+        size: file.size,
+        contentType,
+        read: async (offset, length) =>
+          new Uint8Array(await file.slice(offset, offset + length).arrayBuffer()),
+        signal: opts?.signal,
+        onProgress: (loaded) => opts?.onProgress?.(loaded, file.size),
+        assertCurrent,
+      });
+      assertCurrent();
+      const attachment = buildUploadedAttachment({
+        ossKey: uploaded.key,
+        name: file.name,
+        size: file.size,
+        sha256: uploaded.sha256,
+        mimeType: contentType,
+      });
+      if (attachment.category === 'image') {
+        sentMediaPreviewCache.register(
+          [attachment.url ?? attachment.path, `sha256:${attachment.sha256}`],
+          file,
+          attachment.mimeType,
+        );
+      }
+      return attachment;
+    }
+
+    // Legacy Device-Link OSS presign-put fallback for non-Agent-Net peers.
+    const sha256 = await sha256BlobHex(file, { signal: opts?.signal });
+    assertCurrent();
+    const presigned = await this.officialFetch<{
+      putUrl?: string;
+      key?: string;
+      accelerateUrl?: string;
+    }>('device-link', '/api/device-link/media/presign-put', {
+      method: 'POST',
+      body: {
+        size: file.size,
+        contentType,
+        ext: uploadExtForName(file.name, file.type || undefined),
+      },
+      timeoutMs: 12_000,
+      assertCurrent,
+    });
+    if (!presigned?.putUrl || !presigned?.key) {
+      throw new Error('Invalid attachment upload URL');
+    }
+
+    const headers: Record<string, string> = {
+      'Content-Type': contentType,
+      'x-oss-object-acl': 'private',
+    };
+    let uploadedOk = false;
+    let lastError: unknown;
+    const urls = [
+      presigned.putUrl,
+      ...(presigned.accelerateUrl && presigned.accelerateUrl !== presigned.putUrl
+        ? [presigned.accelerateUrl]
+        : [presigned.putUrl]),
+    ];
+    for (let attempt = 0; attempt < urls.length; attempt += 1) {
+      assertCurrent();
+      try {
+        const res = await fetch(urls[attempt]!, {
+          method: 'PUT',
+          headers,
+          body: file,
+          signal: opts?.signal,
+        });
+        assertCurrent();
+        if (res.ok) {
+          uploadedOk = true;
+          opts?.onProgress?.(file.size, file.size);
+          break;
+        }
+        lastError = new Error(`Attachment upload failed (HTTP ${res.status})`);
+        if (res.status !== 408 && res.status !== 429 && res.status < 500) break;
+      } catch (err) {
+        if (opts?.signal?.aborted) throw err;
+        lastError = err;
+      }
+    }
+    if (!uploadedOk) {
+      await this.officialFetch('device-link', '/api/device-link/media', {
+        method: 'DELETE',
+        body: { key: presigned.key },
+        timeoutMs: 5_000,
+      }).catch(() => undefined);
+      throw lastError instanceof Error ? lastError : new Error('Attachment upload failed');
+    }
+
+    const attachment = buildUploadedAttachment({
+      ossKey: presigned.key,
+      name: file.name,
+      size: file.size,
+      sha256,
+      mimeType: contentType,
+    });
+    if (attachment.category === 'image') {
+      sentMediaPreviewCache.register(
+        [attachment.url ?? attachment.path, `sha256:${attachment.sha256}`],
+        file,
+        attachment.mimeType,
+      );
+    }
+    return attachment;
+  }
+
+  async discardUploadedAttachment(attachment: { path: string }): Promise<void> {
+    const ossKey = extractAttachmentOssKey(attachment.path);
+    if (!ossKey) return;
+    if (isAgentNetMediaReference(ossKey)) {
+      const parsed = parseAgentNetMediaKey(ossKey);
+      if (parsed && this.agentNetApi) {
+        await this.agentNetApi
+          .request('DELETE', `/media/${encodeURIComponent(parsed.id)}`, undefined, {
+            signal: AbortSignal.timeout(3_000),
+          })
+          .catch(() => undefined);
+      }
+      return;
+    }
+    await this.officialFetch('device-link', '/api/device-link/media', {
+      method: 'DELETE',
+      body: { key: ossKey },
+      timeoutMs: 5_000,
+    }).catch(() => undefined);
+  }
+
+  async fetchRemoteMedia(
+    deviceId: string,
+    url: string,
+    opts?: { thumbnail?: boolean; sha256?: string; signal?: AbortSignal },
+  ): Promise<{ url: string; mimeType: string; size: number; revoke?: () => void }> {
+    const localHit = sentMediaPreviewCache.lookup(url, opts?.sha256);
+    if (localHit) {
+      return { url: localHit.url, mimeType: localHit.mimeType, size: localHit.size };
+    }
+    if (!isFetchableDesktopMediaUrl(url)) {
+      throw new Error('Media URL cannot be fetched remotely');
+    }
+
+    const startGen = this.startGeneration;
+    const assertCurrent = () => {
+      opts?.signal?.throwIfAborted();
+      if (this.startGeneration !== startGen) {
+        throw Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' });
+      }
+    };
+
+    const fetchOnce = async (skipCache: boolean) => {
+      assertCurrent();
+      const useThumbnail = opts?.thumbnail !== false;
+      const fetched = await this.invoke<{
+        ossKey?: string;
+        mimeType?: string;
+        size?: number;
+        inlineBase64?: string;
+      }>(deviceId, DL_MEDIA_FETCH_CHANNEL, [
+        {
+          url,
+          ...(useThumbnail ? { thumbnail: true } : {}),
+          ...(skipCache ? { skipCache: true } : {}),
+        },
+      ]);
+      assertCurrent();
+
+      if (typeof fetched?.inlineBase64 === 'string' && fetched.inlineBase64.length > 0) {
+        const mimeType = fetched.mimeType || 'image/webp';
+        return {
+          url: `data:${mimeType};base64,${fetched.inlineBase64}`,
+          mimeType,
+          size: typeof fetched.size === 'number' ? fetched.size : 0,
+        };
+      }
+
+      const ossKey = typeof fetched?.ossKey === 'string' ? fetched.ossKey : '';
+      if (!ossKey) {
+        throw new Error('Remote media fetch returned empty key');
+      }
+
+      if (isAgentNetMediaReference(ossKey)) {
+        if (!this.agentNetApi || !this.agentNetIdentity) {
+          throw new Error('Agent-Net is unavailable for encrypted media');
+        }
+        const opened = await openBrowserEncryptedMedia({
+          api: this.agentNetApi,
+          identity: this.agentNetIdentity,
+          key: ossKey,
+          signal: opts?.signal,
+          assertCurrent,
+        });
+        assertCurrent();
+        const blobBytes = new Uint8Array(opened.bytes.byteLength);
+        blobBytes.set(opened.bytes);
+        const blob = new Blob([blobBytes], {
+          type: opened.contentType || fetched.mimeType || 'application/octet-stream',
+        });
+        const objectUrl = URL.createObjectURL(blob);
+        return {
+          url: objectUrl,
+          mimeType: blob.type,
+          size: opened.size,
+          revoke: () => URL.revokeObjectURL(objectUrl),
+        };
+      }
+
+      // Never downgrade an Agent-Net peer to plaintext legacy OSS when fetching remote media.
+      if (this.agentNetSocket?.knowsPeer(deviceId) && !this.agentNetRefused) {
+        throw new Error('AGENT_NET_ENCRYPTED_MEDIA_REQUIRED');
+      }
+
+      const signed = await this.officialFetch<{ getUrl?: string }>(
+        'device-link',
+        '/api/device-link/media/presign-get',
+        {
+          method: 'POST',
+          body: { key: ossKey },
+          timeoutMs: 12_000,
+          assertCurrent,
+        },
+      );
+      if (!signed?.getUrl) {
+        throw new Error('Invalid remote media URL');
+      }
+      return {
+        url: signed.getUrl,
+        mimeType: fetched.mimeType || 'application/octet-stream',
+        size: typeof fetched.size === 'number' ? fetched.size : 0,
+      };
+    };
+
+    try {
+      return await fetchOnce(false);
+    } catch (error) {
+      const status =
+        error && typeof error === 'object' ? (error as { status?: unknown }).status : undefined;
+      const code =
+        error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+      if (status === 404 || code === 'NOT_FOUND') {
+        return fetchOnce(true);
+      }
+      throw error;
+    }
   }
 }

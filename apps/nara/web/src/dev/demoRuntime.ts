@@ -7,6 +7,13 @@
  */
 import type { AuthRegion, ProviderConfig, SocialProvider } from '@cindy/auth-client';
 import { SESSION_SYNC_CHANNEL } from '@cindy/device-link';
+import {
+  buildUploadedAttachment,
+  effectiveUploadMimeType,
+  stringifyPersistedUserContent,
+  type NaraSerializedAttachment,
+} from '../attachments';
+import { sentMediaPreviewCache, sha256BlobHex } from '../net/browserMedia';
 import type { NaraRuntimeEvent } from '../net/browserRuntime';
 import { compareThreadsByRecency } from '../threadFilters';
 import type {
@@ -1049,7 +1056,10 @@ export class DemoNaraRuntime {
     const now = Date.now();
     const workingDir = payload.workingDir?.trim() || '/workspace/cindy';
     const projectName = workingDir.split(/[\\/]/).filter(Boolean).pop() ?? 'cindy';
-    const prompt = payload.prompt?.trim() || 'New demo thread';
+    const prompt = payload.prompt?.trim() ?? '';
+    const attachments = payload.attachments ? [...payload.attachments] : [];
+    const fallbackTitle = prompt || attachments[0]?.name || 'New demo thread';
+    const persistedContent = stringifyPersistedUserContent(prompt, attachments);
 
     const rec: DemoThreadRecord = {
       thread: {
@@ -1058,8 +1068,8 @@ export class DemoNaraRuntime {
         executorId: runner.deviceId,
         executorName: runner.name,
         executorOnline: runner.online,
-        title: prompt.slice(0, 64),
-        preview: prompt.slice(0, 140),
+        title: fallbackTitle.slice(0, 64),
+        preview: fallbackTitle.slice(0, 140),
         workingDir,
         projectDir: workingDir,
         projectName,
@@ -1078,13 +1088,13 @@ export class DemoNaraRuntime {
         {
           id: `msg-user-${this.nextSeq++}`,
           role: 'user',
-          content: prompt,
+          content: persistedContent,
           createdAt: now,
         },
         {
           id: `msg-asst-${this.nextSeq++}`,
           role: 'assistant',
-          content: `已在 **Demo 模式** 下创建会话 \`${sessionId}\`（目录：\`${workingDir}\`，引擎：\`${payload.agentKind || 'claude-code'}\`）。你可以继续发送消息体验流式输出效果。`,
+          content: `已在 **Demo 模式** 下创建会话 \`${sessionId}\`（目录：\`${workingDir}\`，引擎：\`${payload.agentKind || 'claude-code'}\`${attachments.length > 0 ? `，附件：${attachments.length} 个` : ''}）。你可以继续发送消息体验流式输出效果。`,
           createdAt: now + 500,
         },
       ],
@@ -1211,18 +1221,22 @@ export class DemoNaraRuntime {
     threadId: string,
     text: string,
     mode: 'send' | 'steer' | 'enqueue' = 'send',
+    attachments: readonly NaraSerializedAttachment[] = [],
+    opts?: { clientId?: string },
   ): Promise<void> {
     const rec = this.records.get(threadId);
     if (!rec) return;
     const now = Date.now();
+    const persistedContent = stringifyPersistedUserContent(text.trim(), attachments);
     const userMsg: RawMessage = {
       id: `msg-user-${this.nextSeq++}`,
+      ...(opts?.clientId ? { clientId: opts.clientId } : {}),
       role: 'user',
-      content: text,
+      content: persistedContent,
       createdAt: now,
     };
     rec.messages.push(userMsg);
-    rec.thread.preview = text.slice(0, 140);
+    rec.thread.preview = (text.trim() || attachments.map((a) => a.name).join(', ')).slice(0, 140);
     rec.thread.updatedAt = now;
     rec.thread.running = true;
     rec.inTurn = true;
@@ -1664,6 +1678,50 @@ export class DemoNaraRuntime {
         });
       }
     }
+  }
+
+  async uploadAttachment(
+    _deviceId: string,
+    file: File,
+    opts?: { signal?: AbortSignal; onProgress?: (loadedBytes: number, totalBytes: number) => void },
+  ): Promise<NaraSerializedAttachment> {
+    opts?.signal?.throwIfAborted();
+    if (file.size <= 0) throw new Error('Cannot upload an empty file');
+    opts?.onProgress?.(Math.floor(file.size / 2), file.size);
+    const sha256 = await sha256BlobHex(file, { signal: opts?.signal });
+    opts?.onProgress?.(file.size, file.size);
+    const mimeType = effectiveUploadMimeType(file.type || undefined);
+    const attachment = buildUploadedAttachment({
+      ossKey: `demo/uploads/${this.nextSeq++}-${file.name}`,
+      name: file.name,
+      size: file.size,
+      sha256,
+      mimeType,
+    });
+    if (attachment.category === 'image') {
+      sentMediaPreviewCache.register(
+        [attachment.url ?? attachment.path, `sha256:${attachment.sha256}`],
+        file,
+        attachment.mimeType,
+      );
+    }
+    return attachment;
+  }
+
+  async discardUploadedAttachment(_attachment: { path: string }): Promise<void> {
+    // Demo mode keeps no remote objects.
+  }
+
+  async fetchRemoteMedia(
+    _deviceId: string,
+    url: string,
+    opts?: { thumbnail?: boolean; sha256?: string; signal?: AbortSignal },
+  ): Promise<{ url: string; mimeType: string; size: number; revoke?: () => void }> {
+    const localHit = sentMediaPreviewCache.lookup(url, opts?.sha256);
+    if (localHit) {
+      return { url: localHit.url, mimeType: localHit.mimeType, size: localHit.size };
+    }
+    throw new Error('Demo remote media unavailable');
   }
 
   onEvent(listener: (event: NaraRuntimeEvent) => void): () => void {

@@ -1,4 +1,5 @@
 import type { AuthRegion, ProviderConfig, SocialProvider } from '@cindy/auth-client';
+import type { NaraSerializedAttachment } from './attachments';
 import { browserRuntime, type DeviceConfigSnapshot, type NaraRuntimeEvent } from './net/browserRuntime';
 import { createDemoRuntime, parseDemoScenario } from './dev/demoRuntime';
 import type {
@@ -104,10 +105,28 @@ export const api = {
     threadId: string,
     text: string,
     mode: 'send' | 'steer' | 'enqueue' = 'send',
+    attachments: readonly NaraSerializedAttachment[] = [],
+    opts?: { clientId?: string },
   ): Promise<{ ok: boolean }> => {
-    await runtime.sendMessage(threadId, text, mode);
+    await runtime.sendMessage(threadId, text, mode, attachments, opts);
     return { ok: true };
   },
+
+  uploadAttachment: (
+    deviceId: string,
+    file: File,
+    opts?: { signal?: AbortSignal; onProgress?: (loadedBytes: number, totalBytes: number) => void },
+  ): Promise<NaraSerializedAttachment> => runtime.uploadAttachment(deviceId, file, opts),
+
+  discardUploadedAttachment: (attachment: { path: string }): Promise<void> =>
+    runtime.discardUploadedAttachment(attachment),
+
+  fetchRemoteMedia: (
+    deviceId: string,
+    url: string,
+    opts?: { thumbnail?: boolean; sha256?: string; signal?: AbortSignal },
+  ): Promise<{ url: string; mimeType: string; size: number; revoke?: () => void }> =>
+    runtime.fetchRemoteMedia(deviceId, url, opts),
 
   abortThread: async (threadId: string): Promise<{ ok: boolean }> => {
     await runtime.abortThread(threadId);

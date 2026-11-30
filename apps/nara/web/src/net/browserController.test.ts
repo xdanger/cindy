@@ -730,4 +730,43 @@ describe('BrowserNaraController device naming & rename', () => {
     await controller.subscribe('siena-dev', ['sessions']);
     expect(invokeSpy).toHaveBeenCalledTimes(1);
   });
+
+  // Basis: Agent-Net peers must never silently downgrade remote image previews to plaintext legacy OSS.
+  // Coverage gap: prior tests did not exercise BrowserNaraController.fetchRemoteMedia encryption guard.
+  // Minimal failing input: Agent-Net peer returns a legacy ossKey without inlineBase64.
+  // Tier: unit
+  it('refuses legacy OSS fallback on Agent-Net peers and accepts inline E2EE thumbnails in fetchRemoteMedia', async () => {
+    const { controller } = makeControllerHarness();
+    const internal = controller as unknown as {
+      agentNetSocket: { knowsPeer: (id: string) => boolean };
+      officialFetch: ReturnType<typeof vi.fn>;
+    };
+    internal.agentNetSocket = { knowsPeer: (id: string) => id === 'an-peer' };
+    internal.officialFetch = vi.fn();
+
+    // 1. Inline thumbnail over E2EE Noise session succeeds with zero OSS calls
+    const invokeSpy = vi.spyOn(controller, 'invoke').mockResolvedValueOnce({
+      ossKey: '',
+      mimeType: 'image/webp',
+      size: 123,
+      inlineBase64: 'UklGRg==',
+    });
+    const inline = await controller.fetchRemoteMedia('an-peer', 'cindy-media://sha256/abc.png');
+    expect(inline.url).toBe('data:image/webp;base64,UklGRg==');
+    expect(invokeSpy).toHaveBeenCalledWith('an-peer', 'device-link:media:fetch', [
+      { url: 'cindy-media://sha256/abc.png', thumbnail: true },
+    ]);
+    expect(internal.officialFetch).not.toHaveBeenCalled();
+
+    // 2. Non-Agent-Net ossKey on an Agent-Net peer fails closed without calling legacy presign-get
+    invokeSpy.mockResolvedValueOnce({
+      ossKey: 'legacy/plaintext/key.png',
+      mimeType: 'image/png',
+      size: 4096,
+    });
+    await expect(
+      controller.fetchRemoteMedia('an-peer', 'cindy-media://sha256/def.png'),
+    ).rejects.toThrow('AGENT_NET_ENCRYPTED_MEDIA_REQUIRED');
+    expect(internal.officialFetch).not.toHaveBeenCalled();
+  });
 });

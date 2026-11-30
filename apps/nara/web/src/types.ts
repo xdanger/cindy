@@ -292,6 +292,8 @@ export interface CreateThreadPayload {
   fastMode?: ModelSpeed;
   permissionMode?: string;
   prompt?: string;
+  attachments?: readonly import('./attachments').NaraSerializedAttachment[];
+  clientId?: string;
 }
 
 export interface NaraCapabilityModel {
