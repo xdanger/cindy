@@ -2240,24 +2240,6 @@ button:disabled {
   white-space: nowrap;
 }
 
-.nara-input-action-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px 8px;
-  border-radius: 6px;
-  border: 1px solid var(--nara-border);
-  background: var(--nara-surface);
-  color: var(--nara-fg);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.nara-input-action-btn:hover {
-  background: var(--nara-hover);
-}
-
 .nara-input-icon-btn {
   display: inline-flex;
   align-items: center;

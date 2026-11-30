@@ -964,15 +964,16 @@ export function ThreadView({
                 {Boolean(inputProjection.errorRetryText) && onRetryInputError && activeThread.executorOnline && (
                   <button
                     type="button"
-                    className="nara-input-action-btn"
+                    className="nara-input-icon-btn"
+                    title={t('thread.inputRetry')}
+                    aria-label={t('thread.inputRetry')}
                     onClick={() =>
                       void onRetryInputError().catch((err) =>
                         setSendError(err instanceof Error ? err.message : String(err)),
                       )
                     }
                   >
-                    <RotateCcw size={12} />
-                    <span>{t('thread.inputRetry')}</span>
+                    <RotateCcw size={13} />
                   </button>
                 )}
                 {onClearInputError && activeThread.executorOnline && (
@@ -1004,15 +1005,16 @@ export function ThreadView({
                 {inputProjection.queuePaused && onResumeQueue && activeThread.executorOnline && (
                   <button
                     type="button"
-                    className="nara-input-action-btn"
+                    className="nara-input-icon-btn"
+                    title={t('thread.queueResume')}
+                    aria-label={t('thread.queueResume')}
                     onClick={() =>
                       void onResumeQueue().catch((err) =>
                         setSendError(err instanceof Error ? err.message : String(err)),
                       )
                     }
                   >
-                    <Play size={11} fill="currentColor" />
-                    <span>{t('thread.queueResume')}</span>
+                    <Play size={12} fill="currentColor" />
                   </button>
                 )}
               </div>

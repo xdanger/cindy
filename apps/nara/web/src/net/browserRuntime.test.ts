@@ -1906,7 +1906,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
 
       // 7. Timed-out steer with only pendingSteerClientIds (not yet accepted/persisted) must reject
       //    so the UI preserves the user's draft instead of silently dropping it.
-      let steerRetryPhase: 'timeout' | 'in-flight-dup' | 'settled-false' = 'timeout';
+      let steerRetryPhase: 'timeout' | 'in-flight-dup' | 'projection-error' | 'settled-false' = 'timeout';
       let fallbackEnqueued = false;
       vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
         if (channel === 'local-db:sessions:get') return { id: 's-acp', agentKind: 'acp' };
@@ -1923,6 +1923,9 @@ describe('BrowserNaraRuntime & review regressions', () => {
         }
         if (channel === 'local-db:messages:list') return [];
         if (channel === 'maker:input:get-projection') {
+          if (steerRetryPhase === 'projection-error') {
+            throw new Error('DEVICE_LINK_UNAVAILABLE');
+          }
           if (steerRetryPhase === 'settled-false') {
             return {
               pendingQueue: [],
@@ -1951,6 +1954,13 @@ describe('BrowserNaraRuntime & review regressions', () => {
       // Retrying with the same clientId while Desktop still holds it in-flight must NOT trust
       // the duplicate `true` return and must keep rejecting so the draft stays intact.
       steerRetryPhase = 'in-flight-dup';
+      await expect(
+        rt.sendMessage('dev-1::s-acp', '未确认插话', 'steer', [], { clientId: 'cid-steer-timeout' }),
+      ).rejects.toMatchObject({ code: 'TIMEOUT' });
+      expect(fallbackEnqueued).toBe(false);
+
+      // If the projection query itself fails, delivery stays unknown and must NOT fall back or clear draft.
+      steerRetryPhase = 'projection-error';
       await expect(
         rt.sendMessage('dev-1::s-acp', '未确认插话', 'steer', [], { clientId: 'cid-steer-timeout' }),
       ).rejects.toMatchObject({ code: 'TIMEOUT' });

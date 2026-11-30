@@ -1498,23 +1498,34 @@ export class BrowserNaraRuntime {
     executorId: string,
     sessionId: string,
     clientId: string,
-  ): Promise<'accepted' | 'in-flight' | 'not-accepted'> {
+  ): Promise<'accepted' | 'in-flight' | 'not-accepted' | 'unknown'> {
     if (!clientId) return 'not-accepted';
+    let messagesOk = false;
+    let projectionOk = false;
     try {
       const [messages, projection] = await Promise.all([
         this.controller
           .invoke(executorId, 'local-db:messages:list', [sessionId, { limit: 15 }])
+          .then((res) => {
+            messagesOk = true;
+            return res;
+          })
           .catch(() => null),
         this.controller
           .invoke<unknown>(executorId, 'maker:input:get-projection', [
             sessionId,
             { deliveryClientIds: [clientId] },
           ])
+          .then((res) => {
+            projectionOk = true;
+            return res;
+          })
           .catch(() => null),
       ]);
       const list = unwrapMessages(messages);
       if (list.some((m) => m.clientId === clientId)) return 'accepted';
       if (
+        projectionOk &&
         projection &&
         typeof projection === 'object' &&
         !Array.isArray(projection) &&
@@ -1535,11 +1546,12 @@ export class BrowserNaraRuntime {
             proj.queueSnapshot?.pendingSteerClientIds?.includes(clientId),
         );
         if (stillSteering) return 'in-flight';
+        if (messagesOk) return 'not-accepted';
       }
     } catch {
-      // ignore reconciliation failure
+      // fall through to unknown
     }
-    return 'not-accepted';
+    return 'unknown';
   }
 
   private async wasMessageAccepted(
@@ -1667,9 +1679,9 @@ export class BrowserNaraRuntime {
             this.pendingTimedOutSteers.delete(steerKey);
             return null;
           }
-          if (state === 'in-flight') {
+          if (state !== 'not-accepted') {
             throw Object.assign(
-              new Error('Previous steer request is still in flight; please wait and retry'),
+              new Error('Previous steer delivery status is still uncertain; please wait and retry'),
               { code: 'TIMEOUT' },
             );
           }
