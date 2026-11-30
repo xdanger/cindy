@@ -263,6 +263,10 @@ export class BrowserNaraController {
     }
   }
 
+  recordLog(level: 'info' | 'warn' | 'error', message: string): void {
+    this.log(level, message);
+  }
+
   private log(level: 'info' | 'warn' | 'error', message: string): void {
     const entry: LogEntry = { at: Date.now(), level, message };
     this.recentLogs.push(entry);

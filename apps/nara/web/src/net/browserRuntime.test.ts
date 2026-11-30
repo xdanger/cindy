@@ -303,6 +303,111 @@ describe('BrowserNaraRuntime & review regressions', () => {
     expect(empty.agentsLoadError).toBeNull();
   });
 
+  // Basis: New Thread model-first picker requires fetching providers, user favorites, plugin engines
+  // (e.g. Antigravity), and agent fast-mode capabilities, and forwarding providerId/effort/fastMode/
+  // permissionMode on maker:create-session.
+  // Coverage gap: prior tests only checked workdirs and agent-list error handling in getRunnerMeta.
+  // Minimal failing input: object-shaped maker:provider:list, valid favorites + Antigravity plugin
+  // engine, transient favorites error preserving cached favorites, and acp/builtin createThread payloads.
+  // Tier: unit
+  it('fetches providers, favorites, plugin engines, and fast-mode caps in getRunnerMeta and forwards model options in createThread', async () => {
+    const runtime = new BrowserNaraRuntime();
+    const invokeSpy = vi.spyOn(runtime.controller, 'invoke');
+    vi.spyOn(runtime.controller, 'subscribe').mockResolvedValue(undefined);
+
+    let failFavorites = false;
+    invokeSpy.mockImplementation(async (_deviceId, channel, args) => {
+      if (channel === 'local-db:recent-workdirs:list') return ['/work/cindy'];
+      if (channel === 'maker:list-available-agents') {
+        return [{ id: 'claude-code', name: 'Claude Code' }, { id: 'codex', name: 'Codex' }];
+      }
+      if (channel === 'maker:provider:list') {
+        return {
+          providers: [
+            { id: 'anthropic', name: 'Claude', connected: true, agents: ['claude-code'], models: { 'claude-code': [] } },
+          ],
+          providerOrder: ['anthropic'],
+          modelVisibilityOverrides: { 'claude-code:anthropic:claude-opus-5-5': true },
+        };
+      }
+      if (channel === 'maker:model-favorites:get') {
+        if (failFavorites) throw new Error('DEVICE_LINK_UNAVAILABLE');
+        return [
+          {
+            uid: 'fav-1',
+            providerId: 'anthropic',
+            modelId: 'claude-opus-5-5',
+            agent: 'cc',
+            effort: 'high',
+            fast: true,
+          },
+        ];
+      }
+      if (channel === 'maker:list-plugin-engines') {
+        return [
+          {
+            providerId: 'acp-plugin:antigravity:agy',
+            name: 'Antigravity',
+            availability: { state: 'available' },
+            models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['high'], defaultEffort: 'high' }],
+          },
+        ];
+      }
+      if (channel === 'maker:get-capabilities') {
+        const agent = Array.isArray(args) ? args[0] : undefined;
+        return { hasFastMode: agent === 'claude-code' || agent === 'codex' };
+      }
+      if (channel === 'maker:create-session') {
+        return { sessionId: 'sess-new' };
+      }
+      if (channel === 'maker:send') {
+        return { ok: true };
+      }
+      return [];
+    });
+
+    const meta = await runtime.getRunnerMeta('dev-1');
+    expect(meta.providers).toHaveLength(1);
+    expect(meta.providerOrder).toEqual(['anthropic']);
+    expect(meta.modelVisibilityOverrides).toEqual({ 'claude-code:anthropic:claude-opus-5-5': true });
+    expect(meta.favorites).toHaveLength(1);
+    expect(meta.favoritesLoaded).toBe(true);
+    expect(meta.pluginEngines).toHaveLength(1);
+    expect(meta.pluginEngines?.[0]?.models[0]?.id).toBe('gemini-4-neon');
+    expect(meta.agentFastModeCaps).toEqual({ 'claude-code': true, codex: true, pi: false });
+
+    // Transient favorites read error preserves cached favorites instead of wiping them
+    failFavorites = true;
+    const metaAfterTransient = await runtime.getRunnerMeta('dev-1');
+    expect(metaAfterTransient.favorites).toHaveLength(1);
+
+    await runtime.createThread({
+      executorId: 'dev-1',
+      workingDir: '/work/cindy',
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:antigravity:agy',
+      effort: 'high',
+      fastMode: false,
+      permissionMode: 'ask',
+      prompt: 'Hello Gemini',
+    });
+
+    expect(invokeSpy).toHaveBeenCalledWith('dev-1', 'maker:create-session', [
+      {
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        providerId: 'acp-plugin:antigravity:agy',
+        effort: 'high',
+        fastMode: false,
+        permissionMode: 'ask',
+        workingDir: '/work/cindy',
+        workspaceKind: 'project',
+      },
+    ]);
+    runtime.dispose();
+  });
+
   // Basis: Phase 1 Browser-side IndexedDB SWR cache integration in BrowserNaraRuntime and codex review
   // fixes — 0ms reload hydration with offline-by-default runners, newest-by-savedAt snapshot merge,
   // empty vs missing snapshot distinction, stale history fetch rejection, bounded push history,
@@ -1269,6 +1374,179 @@ describe('BrowserNaraRuntime & review regressions', () => {
       expect(hydrated?.threads[0]?.executorName).toBe('Studio Renamed');
       expect(hydrated?.buddies[0]?.executorName).toBe('Studio Renamed');
       rt2.dispose();
+    });
+
+    it('resolves primary getRunnerMeta without waiting on slow sibling runners, loads sibling & shared catalogs via getRunnerRemoteCatalogs, and forwards agentDeviceId on createThread', async () => {
+      const sharedIdb = createSharedInMemoryIdb();
+      const rt = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
+      const siblingRunner: RunnerDevice = {
+        ...runner,
+        deviceId: 'dev-siena',
+        name: 'siena',
+      };
+      vi.spyOn(rt.controller, 'listDevices').mockResolvedValue([runner, siblingRunner]);
+      const invokeSpy = vi.spyOn(rt.controller, 'invoke').mockImplementation(async (deviceId, channel, args) => {
+        if (deviceId === 'dev-1') {
+          if (channel === 'local-db:recent-workdirs:list') return ['/work/cindy'];
+          if (channel === 'maker:list-available-agents') return [{ id: 'claude-code', name: 'Claude Code' }];
+          if (channel === 'maker:provider:list') return { providers: [] };
+          if (channel === 'maker:model-favorites:get') return [];
+          if (channel === 'maker:list-plugin-engines') return [];
+          if (channel === 'maker:model-catalog:read') {
+            const req = args?.[0] as { op?: string; agentDeviceId?: string; channel?: string } | undefined;
+            if (req?.op === 'locations') {
+              return {
+                status: 'complete',
+                locations: [
+                  { agentDeviceId: 'dev-siena', name: 'siena' },
+                  { agentDeviceId: 'share:sh-1', name: 'Alice' },
+                ],
+              };
+            }
+            if (req?.op === 'read' && req.agentDeviceId === 'dev-siena' && req.channel === 'maker:list-plugin-engines') {
+              return [
+                {
+                  key: 'antigravity:agy',
+                  providerId: 'acp-plugin:antigravity:agy',
+                  name: 'Antigravity',
+                  availability: { state: 'available' },
+                  remoteUse: { supported: true, enabled: true },
+                  models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['high'], defaultEffort: 'high' }],
+                },
+              ];
+            }
+          }
+          if (channel === 'maker:provider-share:received-catalogs') {
+            return {
+              shares: [
+                {
+                  agentDeviceId: 'share:sh-1',
+                  shareId: 'sh-1',
+                  providerId: 'anthropic',
+                  providerLabel: 'Claude',
+                  deviceName: 'Cindy',
+                  owner: { displayName: 'Alice', avatarUrl: null },
+                  status: 'active',
+                  hostOnline: true,
+                  catalog: {
+                    providers: [
+                      {
+                        id: 'anthropic',
+                        name: 'Claude',
+                        connected: true,
+                        agents: ['claude-code'],
+                        models: { 'claude-code': [] },
+                      },
+                    ],
+                  },
+                },
+              ],
+            };
+          }
+          if (channel === 'maker:create-session') return { sessionId: 'sess-remote-1' };
+          return null;
+        }
+        if (deviceId === 'dev-siena') {
+          if (channel === 'maker:provider:list') return { providers: [] };
+          if (channel === 'maker:model-favorites:get') {
+            return [{ uid: 'f1', providerId: 'anthropic', modelId: 'claude-opus-5-5', agent: 'cc', effort: 'high' }];
+          }
+          if (channel === 'maker:list-plugin-engines') {
+            return [
+              {
+                key: 'antigravity:agy',
+                providerId: 'acp-plugin:antigravity:agy',
+                name: 'Antigravity',
+                availability: { state: 'available' },
+                remoteUse: { supported: true, enabled: true },
+                models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['high'], defaultEffort: 'high' }],
+              },
+            ];
+          }
+        }
+        return null;
+      });
+
+      await rt.bootstrap();
+      const meta = await rt.getRunnerMeta('dev-1');
+      expect(meta.deviceId).toBe('dev-1');
+      // Primary getRunnerMeta MUST NOT query sibling runners or block on them
+      expect(invokeSpy.mock.calls.some(([d]) => d === 'dev-siena')).toBe(false);
+
+      const remote = await rt.getRunnerRemoteCatalogs('dev-1');
+      // Favorites stay strictly scoped to the task computer; sibling favorites are never borrowed.
+      expect(invokeSpy.mock.calls.some(([d, ch]) => d === 'dev-siena' && ch === 'maker:model-favorites:get')).toBe(false);
+      expect(remote.remoteCatalogs).toHaveLength(2);
+      expect(remote.remoteCatalogs[0]?.deviceId).toBe('dev-siena');
+      expect(remote.remoteCatalogs[0]?.pluginEngines[0]?.models[0]?.id).toBe('gemini-4-neon');
+      expect(remote.remoteCatalogs[1]).toMatchObject({
+        deviceId: 'share:sh-1',
+        deviceName: 'Alice',
+        isShare: true,
+      });
+
+      await rt.createThread({
+        executorId: 'dev-1',
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        providerId: 'acp-plugin:antigravity:agy',
+        agentDeviceId: 'dev-siena',
+        effort: 'high',
+        fastMode: false,
+      });
+      expect(invokeSpy).toHaveBeenCalledWith('dev-1', 'maker:create-session', [
+        expect.objectContaining({
+          agentKind: 'acp',
+          model: 'gemini-4-neon',
+          providerId: 'acp-plugin:antigravity:agy',
+          agentDeviceId: 'dev-siena',
+          effort: 'high',
+          fastMode: false,
+        }),
+      ]);
+      rt.dispose();
+    });
+
+    it('shares one single-flight workdirs read across concurrent getRunnerWorkdirs and getRunnerMeta, filters non-existent dirs, and updates cached meta', async () => {
+      const sharedIdb = createSharedInMemoryIdb();
+      const rt = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
+      vi.spyOn(rt.controller, 'listDevices').mockResolvedValue([runner]);
+      let workdirCalls = 0;
+      let workdirList: unknown[] = [
+        { path: '/work/cindy', exists: true },
+        { path: '/work/deleted-dir', exists: false },
+      ];
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+        if (channel === 'local-db:recent-workdirs:list') {
+          workdirCalls += 1;
+          await new Promise((r) => setTimeout(r, 10));
+          return workdirList;
+        }
+        if (channel === 'maker:list-available-agents') return [{ id: 'claude-code', name: 'Claude Code' }];
+        if (channel === 'maker:provider:list') return { providers: [] };
+        if (channel === 'maker:model-favorites:get') return [];
+        if (channel === 'maker:list-plugin-engines') return [];
+        return null;
+      });
+
+      await rt.bootstrap();
+      const [dirs1] = await Promise.all([
+        rt.getRunnerWorkdirs('dev-1'),
+        rt.getRunnerMeta('dev-1'),
+      ]);
+      expect(workdirCalls).toBe(1);
+      expect(dirs1).toEqual(['/work/cindy']);
+      expect(rt.peekCachedRunnerWorkdirs('dev-1')).toEqual(['/work/cindy']);
+
+      workdirList = [
+        { path: '/work/new-project', exists: true },
+        { path: '/work/cindy', exists: true },
+      ];
+      const refreshed = await rt.getRunnerWorkdirs('dev-1');
+      expect(workdirCalls).toBe(2);
+      expect(refreshed).toEqual(['/work/new-project', '/work/cindy']);
+      expect(rt.peekCachedRunnerWorkdirs('dev-1')).toEqual(['/work/new-project', '/work/cindy']);
+      rt.dispose();
     });
   });
 });

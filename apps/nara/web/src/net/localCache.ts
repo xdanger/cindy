@@ -72,8 +72,16 @@ export interface RunnerMetaCachePatch {
   meta?: RunnerMetaResponse;
   /** When true, keep any previously persisted `meta.workdirs` instead of overwriting with `[]`. */
   preserveMetaWorkdirs?: boolean;
+  /** When true, keep any previously persisted `meta.agents` instead of overwriting with `[]`. */
+  preserveMetaAgents?: boolean;
   /** When true, keep any previously persisted `meta.providers` instead of overwriting with `[]`. */
   preserveMetaProviders?: boolean;
+  /** When true, keep any previously persisted `meta.favorites` instead of overwriting with `[]`. */
+  preserveMetaFavorites?: boolean;
+  /** When true, keep any previously persisted `meta.pluginEngines` instead of overwriting with `[]`. */
+  preserveMetaPluginEngines?: boolean;
+  /** When true, keep any previously persisted `meta.remoteCatalogs` instead of overwriting with `[]`. */
+  preserveMetaRemoteCatalogs?: boolean;
   projectAliases?: CachedRunnerAliases;
   recentWorkdirs?: string[];
   buddies?: BuddyProfile[];
@@ -864,16 +872,48 @@ export class NaraLocalCache {
 
         let nextMeta: RunnerMetaResponse | undefined = existingValid?.meta;
         if (patch.meta !== undefined) {
+          const keepAgents = patch.preserveMetaAgents && existingValid?.meta;
+          const keepProviders = patch.preserveMetaProviders && existingValid?.meta;
+          const keepFavorites = patch.preserveMetaFavorites && existingValid?.meta;
+          const keepPluginEngines = patch.preserveMetaPluginEngines && existingValid?.meta;
+          const keepRemoteCatalogs = patch.preserveMetaRemoteCatalogs && existingValid?.meta;
           nextMeta = {
             ...patch.meta,
             workdirs:
               patch.preserveMetaWorkdirs && existingValid?.meta?.workdirs
                 ? existingValid.meta.workdirs
                 : patch.meta.workdirs,
-            providers:
-              patch.preserveMetaProviders && existingValid?.meta?.providers
-                ? existingValid.meta.providers
-                : patch.meta.providers,
+            agents: keepAgents ? existingValid.meta!.agents : patch.meta.agents,
+            providers: keepProviders
+              ? existingValid.meta!.providers
+              : patch.meta.providers,
+            ...(keepProviders && existingValid.meta!.providerOrder !== undefined
+              ? { providerOrder: existingValid.meta!.providerOrder }
+              : {}),
+            ...(keepProviders && existingValid.meta!.modelVisibilityOverrides !== undefined
+              ? { modelVisibilityOverrides: existingValid.meta!.modelVisibilityOverrides }
+              : {}),
+            ...(keepProviders && existingValid.meta!.agentFastModeCaps !== undefined
+              ? { agentFastModeCaps: existingValid.meta!.agentFastModeCaps }
+              : {}),
+            ...(keepProviders && existingValid.meta!.agentCapabilities !== undefined
+              ? { agentCapabilities: existingValid.meta!.agentCapabilities }
+              : {}),
+            ...(keepFavorites && existingValid.meta!.favorites !== undefined
+              ? {
+                  favorites: existingValid.meta!.favorites,
+                  favoritesLoaded: existingValid.meta!.favoritesLoaded,
+                  ...(existingValid.meta!.favoritesSourceDeviceId !== undefined
+                    ? { favoritesSourceDeviceId: existingValid.meta!.favoritesSourceDeviceId }
+                    : {}),
+                }
+              : {}),
+            ...(keepPluginEngines && existingValid.meta!.pluginEngines !== undefined
+              ? { pluginEngines: existingValid.meta!.pluginEngines }
+              : {}),
+            ...(keepRemoteCatalogs && existingValid.meta!.remoteCatalogs !== undefined
+              ? { remoteCatalogs: existingValid.meta!.remoteCatalogs }
+              : {}),
           };
         }
 

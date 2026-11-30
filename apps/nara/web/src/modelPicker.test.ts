@@ -1,0 +1,849 @@
+/**
+ * Tests for the Amp-style New Thread model picker catalog and selection logic.
+ *
+ * 测试价值
+ * - 生产入口与可观察结果：通过公开入口 `buildModelPickerCatalog`、`selectionForItem`、
+ *   `switchSelectionHarness`、`reconcileModelSelection`、`resolveSelectedModel` 验证模型列表分栏
+ *   （仅收藏模型 + Antigravity 启用 Gemini 模型在主列表，其余归入 Other Models）、Harness/Effort/Speed
+ *   随模型和引擎切换的联动，以及最终发往 `maker:create-session` 的 wireModelId/providerId。
+ * - Bug／规则依据：runcindy.com 网页版新建任务模型优先选择器需求（仅选模型不选 Harness；主列表仅展示
+ *   收藏 + 检测 Antigravity 插件已启用 Gemini 模型；下方按模型动态提供 Harness/Effort/Speed/Other Models）。
+ * - 现有覆盖缺口：此前 Nara 仅有 `reconcileAgentSelection`，无 provider/favorites/plugin-engine 解析覆盖。
+ * - 最小失败输入：包含重复收藏、bridge 前缀 wireModelId（`chatgpt/gpt-6.2-astra`）、Antigravity 插件启用
+ *   单模型 `gemini-4-neon` + 不可用/隐藏插件、以及跨设备复合收藏键的 RunnerMetaResponse。
+ * - tier：unit（纯函数，零网络/DOM 依赖，单文件耗时 < 10ms）。
+ */
+import { describe, expect, it } from 'vitest';
+import {
+  buildModelPickerCatalog,
+  filterModelItems,
+  normalizePluginEngines,
+  parseProviderListPayload,
+  reconcileModelSelection,
+  resolveSelectedModel,
+  selectionForItem,
+  switchSelectionHarness,
+} from './modelPicker';
+import type { RunnerMetaResponse } from './types';
+
+function makeBaseMeta(overrides: Partial<RunnerMetaResponse> = {}): RunnerMetaResponse {
+  return {
+    workdirs: ['/workspace/cindy'],
+    agents: [
+      { id: 'claude-code', name: 'Claude Code' },
+      { id: 'codex', name: 'Codex' },
+      { id: 'pi', name: 'Pi' },
+    ],
+    providers: [
+      {
+        id: 'anthropic',
+        name: 'Claude',
+        connected: true,
+        agents: ['claude-code', 'codex', 'pi'],
+        routing: {
+          'claude-code': { wireProtocol: 'anthropic-messages' },
+          codex: { wireProtocol: 'anthropic-messages' },
+          pi: {},
+        },
+        models: {
+          'claude-code': [
+            {
+              id: 'claude-opus-5-5',
+              name: 'Opus 5.5',
+              description: 'Feature work, best at front-end',
+              group: 'anthropic',
+              efforts: ['low', 'medium', 'high', 'max'],
+              defaultEffort: 'medium',
+              supportsFastMode: true,
+              contextWindow: 200_000,
+            },
+            {
+              id: 'claude-sonnet-4-5',
+              name: 'Sonnet 4.5',
+              group: 'anthropic',
+              efforts: ['low', 'medium', 'high'],
+              defaultEffort: 'medium',
+              supportsFastMode: true,
+              contextWindow: 200_000,
+            },
+          ],
+          codex: [
+            {
+              id: 'claude-opus-5-5',
+              name: 'Opus 5.5',
+              group: 'anthropic',
+              efforts: ['low', 'medium', 'high'],
+              defaultEffort: 'medium',
+              supportsFastMode: false,
+              contextWindow: 200_000,
+            },
+          ],
+          pi: [
+            {
+              id: 'claude-opus-5-5',
+              name: 'Opus 5.5',
+              group: 'anthropic',
+              efforts: ['low', 'medium', 'high'],
+              defaultEffort: 'medium',
+              supportsFastMode: false,
+              contextWindow: 200_000,
+            },
+          ],
+        },
+      },
+      {
+        id: 'openai',
+        name: 'OpenAI',
+        connected: true,
+        agents: ['codex', 'claude-code'],
+        routing: {
+          codex: { wireProtocol: 'openai-responses' },
+          'claude-code': { wireProtocol: 'openai-responses' },
+        },
+        models: {
+          codex: [
+            {
+              id: 'gpt-6.2-astra',
+              name: 'GPT-6.2 Astra',
+              group: 'gpt',
+              efforts: ['low', 'medium', 'high', 'xhigh'],
+              defaultEffort: 'high',
+              supportsFastMode: true,
+              supportsUltrafastMode: true,
+              contextWindow: 272_000,
+            },
+            {
+              id: 'gpt-6.2-sol',
+              name: 'GPT-6.2 Sol',
+              group: 'gpt',
+              efforts: ['low', 'medium', 'high'],
+              defaultEffort: 'medium',
+              supportsFastMode: true,
+              contextWindow: 272_000,
+            },
+          ],
+          'claude-code': [
+            {
+              id: 'chatgpt/gpt-6.2-astra',
+              name: 'GPT-6.2 Astra',
+              group: 'gpt',
+              efforts: ['low', 'medium', 'high'],
+              defaultEffort: 'high',
+              supportsFastMode: false,
+              contextWindow: 272_000,
+            },
+          ],
+        },
+      },
+    ],
+    providerOrder: ['anthropic', 'openai'],
+    favorites: [
+      {
+        uid: 'fav-opus',
+        providerId: 'anthropic',
+        modelId: 'claude-opus-5-5',
+        agent: 'cc',
+        effort: 'high',
+        fast: true,
+      },
+      {
+        uid: 'fav-astra',
+        providerId: 'openai',
+        modelId: 'gpt-6.2-astra',
+        agent: 'codex',
+        effort: 'xhigh',
+        fast: 'ultrafast',
+      },
+    ],
+    favoritesLoaded: true,
+    pluginEngines: [],
+    agentFastModeCaps: {
+      'claude-code': true,
+      codex: true,
+      pi: false,
+    },
+    ...overrides,
+  };
+}
+
+describe('modelPicker catalog & selection', () => {
+  it('shows only user favorites in primary list and keeps full provider rows in Other Models', () => {
+    const catalog = buildModelPickerCatalog(makeBaseMeta());
+    expect(catalog.hasPrimarySplit).toBe(true);
+    expect(catalog.primaryItems.map((i) => i.displayName)).toEqual(['Opus 5.5', 'GPT-6.2 Astra']);
+    // Base model rows remain in Other Models alongside favorite presets so favoriting a selected model
+    // never breaks its saved `model:` ID.
+    expect(catalog.otherItems.map((i) => i.displayName)).toEqual([
+      'Opus 5.5',
+      'Sonnet 4.5',
+      'GPT-6.2 Astra',
+      'GPT-6.2 Sol',
+    ]);
+
+    const opus = catalog.primaryItems[0]!;
+    expect(opus.defaultHarness).toBe('claude-code');
+    expect(opus.defaultEffort).toBe('high');
+    expect(opus.defaultSpeed).toBe(true);
+    expect(opus.harnesses.map((h) => h.id)).toEqual(['claude-code', 'codex', 'pi']);
+
+    const astra = catalog.primaryItems[1]!;
+    expect(astra.defaultHarness).toBe('codex');
+    expect(astra.defaultEffort).toBe('xhigh');
+    expect(astra.defaultSpeed).toBe('ultrafast');
+  });
+
+  it('appends enabled Antigravity Gemini model(s) at the bottom of the primary list and puts non-Gemini plugin models in Other Models', () => {
+    const catalog = buildModelPickerCatalog(
+      makeBaseMeta({
+        pluginEngines: [
+          {
+            key: '_ns__local__cindy-antigravity-acp:agy',
+            ghostId: '_ns__local__cindy-antigravity-acp',
+            providerId: 'acp-plugin:_ns__local__cindy-antigravity-acp:agy',
+            name: 'Antigravity',
+            availability: { state: 'available' },
+            models: [
+              {
+                id: 'gemini-4-neon',
+                displayName: 'Gemini 4 Neon',
+                efforts: ['low', 'medium', 'high'],
+                defaultEffort: 'high',
+              },
+              {
+                id: 'claude-via-agy',
+                displayName: 'Claude via Antigravity',
+                efforts: ['medium', 'high'],
+                defaultEffort: 'medium',
+              },
+            ],
+            permissionModes: [{ id: 'ask', displayName: 'Ask' }],
+            defaultPermissionMode: 'ask',
+          },
+          {
+            key: '_ns__local__other-plugin:eng',
+            ghostId: '_ns__local__other-plugin',
+            providerId: 'acp-plugin:_ns__local__other-plugin:eng',
+            name: 'Other Plugin',
+            availability: { state: 'available' },
+            models: [
+              {
+                id: 'gemini-other',
+                displayName: 'Gemini Other',
+                efforts: ['medium'],
+                defaultEffort: 'medium',
+              },
+            ],
+            permissionModes: [{ id: 'ask', displayName: 'Ask' }],
+            defaultPermissionMode: 'ask',
+          },
+        ],
+      }),
+    );
+
+    expect(catalog.primaryItems.map((i) => ({ name: i.displayName, section: i.section }))).toEqual([
+      { name: 'Opus 5.5', section: 'favorite' },
+      { name: 'GPT-6.2 Astra', section: 'favorite' },
+      { name: 'Gemini 4 Neon', section: 'antigravity' },
+    ]);
+
+    const neon = catalog.primaryItems[2]!;
+    expect(neon.kind).toBe('plugin');
+    expect(neon.defaultHarness).toBe('acp');
+    expect(neon.harnesses).toHaveLength(1);
+    expect(neon.harnesses[0]!.wireModelId).toBe('gemini-4-neon');
+    expect(neon.harnesses[0]!.supportsFastMode).toBe(false);
+    expect(neon.defaultEffort).toBe('high');
+    expect(neon.defaultPermissionMode).toBe('ask');
+
+    expect(catalog.otherItems.map((i) => i.displayName)).toContain('Claude via Antigravity');
+    expect(catalog.otherItems.map((i) => i.displayName)).toContain('Gemini Other');
+    expect(catalog.otherItems.map((i) => i.displayName)).not.toContain('Gemini 4 Neon');
+  });
+
+  it('skips unavailable or hidden Antigravity plugins and deduplicates favorited Antigravity models', () => {
+    const unavailable = buildModelPickerCatalog(
+      makeBaseMeta({
+        pluginEngines: [
+          {
+            key: 'antigravity:agy',
+            providerId: 'acp-plugin:antigravity:agy',
+            name: 'Antigravity',
+            availability: { state: 'unavailable' },
+            models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['high'] }],
+            permissionModes: [{ id: 'ask', displayName: 'Ask' }],
+            defaultPermissionMode: 'ask',
+          },
+        ],
+      }),
+    );
+    expect(unavailable.primaryItems.some((i) => i.modelId === 'gemini-4-neon')).toBe(false);
+
+    const hidden = buildModelPickerCatalog(
+      makeBaseMeta({
+        pluginEngines: [
+          {
+            key: 'antigravity:agy',
+            providerId: 'acp-plugin:antigravity:agy',
+            name: 'Antigravity',
+            availability: { state: 'available' },
+            hidden: true,
+            models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['high'] }],
+            permissionModes: [{ id: 'ask', displayName: 'Ask' }],
+            defaultPermissionMode: 'ask',
+          },
+        ],
+      }),
+    );
+    expect(hidden.primaryItems.some((i) => i.modelId === 'gemini-4-neon')).toBe(false);
+
+    const alreadyFavorited = buildModelPickerCatalog(
+      makeBaseMeta({
+        favorites: [
+          {
+            uid: 'fav-agy-neon',
+            providerId: 'acp-plugin:antigravity:agy',
+            modelId: 'gemini-4-neon',
+            agent: 'cc',
+            effort: 'low',
+          },
+        ],
+        pluginEngines: [
+          {
+            key: 'antigravity:agy',
+            providerId: 'acp-plugin:antigravity:agy',
+            name: 'Antigravity',
+            availability: { state: 'available' },
+            models: [
+              {
+                id: 'gemini-4-neon',
+                displayName: 'Gemini 4 Neon',
+                efforts: ['low', 'high'],
+                defaultEffort: 'high',
+              },
+            ],
+            permissionModes: [{ id: 'ask', displayName: 'Ask' }],
+            defaultPermissionMode: 'ask',
+          },
+        ],
+      }),
+    );
+    expect(alreadyFavorited.primaryItems.filter((i) => i.modelId === 'gemini-4-neon')).toHaveLength(1);
+    expect(alreadyFavorited.primaryItems[0]!.defaultEffort).toBe('low');
+  });
+
+  it('reconciles wireModelId, effort, and speed when switching harnesses on a model', () => {
+    const catalog = buildModelPickerCatalog(makeBaseMeta());
+    const astra = catalog.primaryItems.find((i) => i.modelId === 'gpt-6.2-astra')!;
+    const initial = selectionForItem(astra);
+
+    const resolvedCodex = resolveSelectedModel(initial, catalog)!;
+    expect(resolvedCodex.harness.id).toBe('codex');
+    expect(resolvedCodex.harness.wireModelId).toBe('gpt-6.2-astra');
+    expect(resolvedCodex.effort).toBe('xhigh');
+    expect(resolvedCodex.speed).toBe('ultrafast');
+
+    const switched = switchSelectionHarness(astra, initial, 'claude-code');
+    const resolvedCc = resolveSelectedModel(switched, catalog)!;
+    expect(resolvedCc.harness.id).toBe('claude-code');
+    expect(resolvedCc.harness.wireModelId).toBe('chatgpt/gpt-6.2-astra');
+    // Claude Code bridge only supports up to 'high' and has supportsFastMode: false
+    expect(resolvedCc.effort).toBe('high');
+    expect(resolvedCc.speed).toBe(false);
+  });
+
+  it('marks duplicate favorite display names for localized disambiguation and ignores unknown remote composite favorites', () => {
+    const catalog = buildModelPickerCatalog(
+      makeBaseMeta({
+        favorites: [
+          {
+            uid: 'fav-1',
+            providerId: 'anthropic',
+            modelId: 'claude-opus-5-5',
+            agent: 'cc',
+            effort: 'low',
+          },
+          {
+            uid: 'fav-2',
+            providerId: 'anthropic',
+            modelId: 'claude-opus-5-5',
+            agent: 'cc',
+            effort: 'max',
+            fast: true,
+          },
+          {
+            uid: 'fav-remote',
+            providerId: 'agent-device-favorite:["other-mac","anthropic"]',
+            modelId: 'claude-opus-5-5',
+            agent: 'cc',
+          },
+        ],
+      }),
+    );
+    expect(catalog.primaryItems).toHaveLength(2);
+    expect(catalog.primaryItems[0]!.needsDisambiguation).toBe(true);
+    expect(catalog.primaryItems[0]!.defaultEffort).toBe('low');
+    expect(catalog.primaryItems[1]!.needsDisambiguation).toBe(true);
+    expect(catalog.primaryItems[1]!.defaultEffort).toBe('max');
+    expect(catalog.primaryItems[1]!.defaultSpeed).toBe(true);
+  });
+
+  it('falls back cleanly when user has no favorites and respects visibility overrides and search', () => {
+    const catalog = buildModelPickerCatalog(
+      makeBaseMeta({
+        favorites: [],
+        modelVisibilityOverrides: {
+          'claude-code:anthropic:claude-sonnet-4-5': false,
+        },
+      }),
+    );
+    expect(catalog.hasPrimarySplit).toBe(false);
+    expect(catalog.primaryItems).toEqual([]);
+    expect(catalog.otherItems.map((i) => i.displayName)).toEqual([
+      'Opus 5.5',
+      'GPT-6.2 Astra',
+      'GPT-6.2 Sol',
+    ]);
+
+    const reconciled = reconcileModelSelection(
+      { itemId: 'deleted-item', harness: 'codex', effort: 'high', speed: false },
+      catalog,
+    );
+    expect(reconciled?.itemId).toBe(catalog.otherItems[0]!.id);
+    expect(filterModelItems(catalog.otherItems, 'astra').map((i) => i.displayName)).toEqual([
+      'GPT-6.2 Astra',
+    ]);
+  });
+
+  it('parses provider-list object payloads with custom providerOrder and normalizes raw plugin engine payloads defensively', () => {
+    const parsed = parseProviderListPayload({
+      providers: [
+        { id: 'openai', name: 'OpenAI', connected: true, agents: ['codex'], models: { codex: [] } },
+        { id: 'anthropic', name: 'Claude', connected: true, agents: ['claude-code'], models: { 'claude-code': [] } },
+      ],
+      providerOrder: ['anthropic', 'openai'],
+      modelVisibilityOverrides: { 'codex:openai:gpt-6.2-sol': false, invalid: 'nope' },
+    });
+    expect(parsed.providers.map((p) => p.id)).toEqual(['anthropic', 'openai']);
+    expect(parsed.modelVisibilityOverrides).toEqual({ 'codex:openai:gpt-6.2-sol': false });
+
+    const engines = normalizePluginEngines([
+      {
+        providerId: 'not-a-plugin',
+        name: 'Bad',
+      },
+      {
+        providerId: 'acp-plugin:antigravity:agy',
+        name: 'Antigravity',
+        availability: { state: 'available' },
+        remoteUse: { supported: true, enabled: true },
+        models: [
+          {
+            id: 'gemini-4-neon',
+            displayName: 'Gemini 4 Neon',
+            efforts: ['low', 'invalid-tier', 'high'],
+            defaultEffort: 'high',
+          },
+        ],
+      },
+    ]);
+    expect(engines).toHaveLength(1);
+    expect(engines[0]!.models[0]!.efforts).toEqual(['low', 'high']);
+    expect(engines[0]!.remoteUse).toEqual({ supported: true, enabled: true });
+    expect(engines[0]!.iconDataUrl).toContain('data:image/svg+xml');
+  });
+
+  it('resolves cross-device agent-device-favorite entries, sibling fallback favorites, and remote Antigravity Gemini 4 Neon', () => {
+    const catalog = buildModelPickerCatalog(
+      makeBaseMeta({
+        deviceId: 'siena-nara',
+        favorites: [
+          {
+            uid: 'fav-local',
+            providerId: 'anthropic',
+            modelId: 'claude-opus-5-5',
+            agent: 'cc',
+            effort: 'medium',
+          },
+          {
+            uid: 'fav-remote-openai',
+            providerId: 'agent-device-favorite:["siena","openai-remote"]',
+            modelId: 'gpt-6.2-astra',
+            agent: 'codex',
+            effort: 'high',
+          },
+        ],
+        pluginEngines: [],
+        remoteCatalogs: [
+          {
+            deviceId: 'siena',
+            deviceName: 'siena',
+            providers: [
+              {
+                id: 'openai-remote',
+                name: 'OpenAI (siena)',
+                connected: true,
+                remoteInvocationEnabled: true,
+                agents: ['codex'],
+                routing: { codex: { wireProtocol: 'openai-responses' } },
+                models: {
+                  codex: [
+                    {
+                      id: 'gpt-6.2-astra',
+                      name: 'GPT-6.2 Astra',
+                      group: 'gpt',
+                      efforts: ['low', 'medium', 'high'],
+                      defaultEffort: 'high',
+                      supportsFastMode: true,
+                      contextWindow: 272_000,
+                    },
+                  ],
+                },
+              },
+            ],
+            pluginEngines: [
+              {
+                key: '_ns__local__antigravity:agy',
+                ghostId: '_ns__local__antigravity',
+                providerId: 'acp-plugin:_ns__local__antigravity:agy',
+                name: 'Antigravity',
+                availability: { state: 'available' },
+                remoteUse: { supported: true, enabled: true },
+                models: [
+                  {
+                    id: 'gemini-4-neon',
+                    displayName: 'Gemini 4 Neon',
+                    efforts: ['low', 'medium', 'high'],
+                    defaultEffort: 'high',
+                  },
+                ],
+                permissionModes: [{ id: 'ask', displayName: 'Ask' }],
+                defaultPermissionMode: 'ask',
+              },
+            ],
+          },
+        ],
+      }),
+    );
+
+    expect(catalog.hasPrimarySplit).toBe(true);
+    expect(
+      catalog.primaryItems.map((i) => ({
+        name: i.displayName,
+        section: i.section,
+        agentDeviceId: i.agentDeviceId,
+      })),
+    ).toEqual([
+      { name: 'Opus 5.5', section: 'favorite', agentDeviceId: undefined },
+      { name: 'GPT-6.2 Astra', section: 'favorite', agentDeviceId: 'siena' },
+      { name: 'Gemini 4 Neon', section: 'antigravity', agentDeviceId: 'siena' },
+    ]);
+
+    // Antigravity with availability.state === 'unknown' (no active Google AI subscription) is NOT promoted
+    const unsubscribed = buildModelPickerCatalog(
+      makeBaseMeta({
+        deviceId: 'siena-nara',
+        favorites: [],
+        pluginEngines: [
+          {
+            key: 'antigravity:agy',
+            providerId: 'acp-plugin:antigravity:agy',
+            name: 'Antigravity',
+            availability: { state: 'unknown' },
+            models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['high'] }],
+            permissionModes: [{ id: 'ask', displayName: 'Ask' }],
+            defaultPermissionMode: 'ask',
+          },
+        ],
+      }),
+    );
+    expect(unsubscribed.primaryItems).toEqual([]);
+  });
+
+  it('keeps unavailable local plugin favorites unbound, offers default model for empty-catalog plugins, and resolves accepted provider shares', () => {
+    const shareFavoriteSource = {
+      shareId: 'sh-1',
+      memberId: 'mem-1',
+      providerId: 'anthropic',
+      owner: { region: 'global' as const },
+    };
+    const shareFavKey = `provider-share-favorite:${JSON.stringify([
+      shareFavoriteSource.shareId,
+      shareFavoriteSource.memberId,
+      shareFavoriteSource.providerId,
+      shareFavoriteSource.owner.region,
+    ])}`;
+
+    const catalog = buildModelPickerCatalog(
+      makeBaseMeta({
+        deviceId: 'local-mac',
+        favorites: [
+          // Local plugin favorite whose local engine is unavailable must NOT silently rebind to sibling
+          {
+            uid: 'fav-local-plugin',
+            providerId: 'acp-plugin:sample:eng',
+            modelId: 'custom-model',
+            agent: 'cc',
+          },
+          // Accepted provider share favorite
+          {
+            uid: 'fav-shared-opus',
+            providerId: shareFavKey,
+            modelId: 'claude-opus-5-5',
+            agent: 'cc',
+            effort: 'high',
+          },
+        ],
+        pluginEngines: [
+          {
+            key: 'sample:eng',
+            providerId: 'acp-plugin:sample:eng',
+            name: 'Sample Plugin',
+            availability: { state: 'unavailable' },
+            models: [{ id: 'custom-model', displayName: 'Custom Model', efforts: [] }],
+            permissionModes: [{ id: 'ask', displayName: 'Ask' }],
+            defaultPermissionMode: 'ask',
+          },
+          // Empty catalog plugin with defaultModelAllowed (implicit true) -> should emit 'default' row
+          {
+            key: 'minimal:eng',
+            providerId: 'acp-plugin:minimal:eng',
+            name: 'Minimal Engine',
+            availability: { state: 'available' },
+            models: [],
+            permissionModes: [{ id: 'ask', displayName: 'Ask' }],
+            defaultPermissionMode: 'ask',
+          },
+          // Empty catalog plugin with defaultModelAllowed: false -> must NOT emit 'default' row
+          {
+            key: 'blocked:eng',
+            providerId: 'acp-plugin:blocked:eng',
+            name: 'Blocked Engine',
+            availability: { state: 'available' },
+            defaultModelAllowed: false,
+            models: [],
+            permissionModes: [{ id: 'ask', displayName: 'Ask' }],
+            defaultPermissionMode: 'ask',
+          },
+        ],
+        remoteCatalogs: [
+          {
+            deviceId: 'sibling-mac',
+            deviceName: 'Sibling Mac',
+            providers: [],
+            pluginEngines: [
+              {
+                key: 'sample:eng',
+                providerId: 'acp-plugin:sample:eng',
+                name: 'Sample Plugin',
+                availability: { state: 'available' },
+                remoteUse: { supported: true, enabled: true },
+                models: [{ id: 'custom-model', displayName: 'Custom Model', efforts: [] }],
+                permissionModes: [{ id: 'ask', displayName: 'Ask' }],
+                defaultPermissionMode: 'ask',
+              },
+            ],
+          },
+          {
+            deviceId: 'share:sh-1',
+            deviceName: 'Alice',
+            isShare: true,
+            favoriteSource: shareFavoriteSource,
+            providers: [
+              {
+                id: 'anthropic',
+                name: 'Claude',
+                connected: true,
+                agents: ['claude-code'],
+                routing: { 'claude-code': { wireProtocol: 'anthropic-messages' } },
+                models: {
+                  'claude-code': [
+                    {
+                      id: 'claude-opus-5-5',
+                      name: 'Opus 5.5',
+                      group: 'anthropic',
+                      efforts: ['medium', 'high'],
+                      defaultEffort: 'medium',
+                      supportsFastMode: true,
+                      contextWindow: 200_000,
+                    },
+                  ],
+                },
+              },
+            ],
+            pluginEngines: [],
+          },
+        ],
+      }),
+    );
+
+    // Local unavailable plugin favorite was NOT silently rebound to sibling-mac
+    expect(catalog.primaryItems.some((i) => i.favoriteUid === 'fav-local-plugin')).toBe(false);
+    // Shared favorite resolved to share:sh-1
+    expect(catalog.primaryItems).toHaveLength(1);
+    expect(catalog.primaryItems[0]).toMatchObject({
+      favoriteUid: 'fav-shared-opus',
+      agentDeviceId: 'share:sh-1',
+      agentDeviceName: 'Alice',
+      modelId: 'claude-opus-5-5',
+    });
+    // Empty catalog plugin with defaultModelAllowed emits default row; disallowed one does not
+    expect(
+      catalog.otherItems.some(
+        (i) => i.providerId === 'acp-plugin:minimal:eng' && i.modelId === 'default',
+      ),
+    ).toBe(true);
+    expect(catalog.otherItems.some((i) => i.providerId === 'acp-plugin:blocked:eng')).toBe(false);
+  });
+
+  it('scopes favorite item IDs by owner device and avoids emitting empty-model engine fallbacks', () => {
+    const devA = buildModelPickerCatalog(
+      makeBaseMeta({
+        deviceId: 'dev-a',
+        favorites: [
+          { uid: 'fav-1', providerId: 'anthropic', modelId: 'claude-opus-5-5', agent: 'cc' },
+        ],
+      }),
+    );
+    const devB = buildModelPickerCatalog(
+      makeBaseMeta({
+        deviceId: 'dev-b',
+        favorites: [
+          { uid: 'fav-1', providerId: 'openai', modelId: 'gpt-6.2-astra', agent: 'codex' },
+        ],
+      }),
+    );
+    expect(devA.primaryItems[0]!.id).not.toBe(devB.primaryItems[0]!.id);
+
+    // Provider list failed/empty and capabilities empty -> do NOT emit empty-wireModelId rows
+    // that `maker:create-session` rejects, so providersLoadError surfaces cleanly.
+    const engineOnly = buildModelPickerCatalog({
+      deviceId: 'legacy-mac',
+      workdirs: [],
+      agents: [
+        { id: 'claude-code', name: 'Claude Code' },
+        { id: 'codex', name: 'Codex' },
+      ],
+      providers: [],
+      providersLoadError: '[CHANNEL_NOT_ALLOWED] maker:provider:list',
+      favorites: [],
+      pluginEngines: [],
+    });
+    expect(engineOnly.allItems).toEqual([]);
+  });
+
+  it('keeps favorites task-scoped, excludes hidden local plugins, shows offline shares as disabled, and refuses silent model/harness substitution', () => {
+    const base = makeBaseMeta();
+    const catalogWithRemote = buildModelPickerCatalog(
+      makeBaseMeta({
+        deviceId: 'dev-local',
+        favorites: [
+          // Explicit remote favorite targeting dev-siena
+          {
+            uid: 'fav-sib',
+            providerId: 'agent-device-favorite:["dev-siena","anthropic"]',
+            modelId: 'claude-opus-5-5',
+            agent: 'codex',
+          },
+          // Local favorite targeting a hidden plugin engine MUST be excluded from new drafts
+          {
+            uid: 'fav-hidden-plugin',
+            providerId: 'acp-plugin:hidden-eng:main',
+            modelId: 'hidden-model',
+            agent: 'cc',
+          },
+        ],
+        pluginEngines: [
+          {
+            key: 'hidden-eng:main',
+            providerId: 'acp-plugin:hidden-eng:main',
+            name: 'Hidden Engine',
+            availability: { state: 'available' },
+            hidden: true,
+            models: [{ id: 'hidden-model', displayName: 'Hidden Model', efforts: ['high'] }],
+            permissionModes: [{ id: 'ask', displayName: 'Ask' }],
+            defaultPermissionMode: 'ask',
+          },
+        ],
+        remoteCatalogs: [
+          {
+            deviceId: 'dev-siena',
+            deviceName: 'siena',
+            providers: base.providers.map((p) => ({
+              ...(p as Record<string, unknown>),
+              remoteInvocationEnabled: true,
+            })),
+            pluginEngines: [],
+          },
+          {
+            deviceId: 'share:offline-1',
+            deviceName: 'Bob',
+            isShare: true,
+            offline: true,
+            providerLabel: 'Claude Max',
+            providers: [],
+            pluginEngines: [],
+          },
+        ],
+      }),
+    );
+
+    expect(catalogWithRemote.primaryItems).toHaveLength(1);
+    expect(catalogWithRemote.primaryItems[0]).toMatchObject({
+      favoriteUid: 'fav-sib',
+      agentDeviceId: 'dev-siena',
+      agentDeviceName: 'siena',
+      providerId: 'anthropic',
+      modelId: 'claude-opus-5-5',
+      defaultHarness: 'codex',
+    });
+    // Hidden local plugin excluded
+    expect(catalogWithRemote.allItems.some((i) => i.providerId === 'acp-plugin:hidden-eng:main')).toBe(false);
+    // Offline share stays visible as non-selectable
+    const offlineRow = catalogWithRemote.otherItems.find((i) => i.id === 'share-offline:share:offline-1');
+    expect(offlineRow?.offline).toBe(true);
+    expect(resolveSelectedModel({ itemId: offlineRow!.id, harness: 'claude-code', effort: '', speed: false }, catalogWithRemote)).toBeNull();
+
+    // Before remote discovery completes, allowFallback: false keeps the saved remote route pending
+    const savedRemoteSelection = selectionForItem(catalogWithRemote.primaryItems[0]!);
+    const primaryOnly = buildModelPickerCatalog(
+      makeBaseMeta({
+        deviceId: 'dev-local',
+        favorites: [],
+      }),
+    );
+    const pending = reconcileModelSelection(savedRemoteSelection, primaryOnly, {
+      allowFallback: false,
+    });
+    expect(pending?.itemId).toBe(savedRemoteSelection.itemId);
+    expect(resolveSelectedModel(pending, primaryOnly)).toBeNull();
+
+    // If the selected harness (`codex`) disappears from an available model, allowFallback: false
+    // must NOT silently switch to `claude-code`.
+    const claudeOnlyCatalog = buildModelPickerCatalog(
+      makeBaseMeta({
+        deviceId: 'dev-local',
+        agents: [{ id: 'claude-code', name: 'Claude Code' }],
+        favorites: [],
+      }),
+    );
+    const savedCodexOnOpus = {
+      itemId: 'model:anthropic:claude-opus-5-5',
+      harness: 'codex' as const,
+      effort: 'high',
+      speed: false as const,
+    };
+    const unreconciledHarness = reconcileModelSelection(savedCodexOnOpus, claudeOnlyCatalog, {
+      allowFallback: false,
+    });
+    expect(unreconciledHarness?.harness).toBe('codex');
+    expect(resolveSelectedModel(unreconciledHarness, claudeOnlyCatalog)).toBeNull();
+
+    // Once remote discovery arrives, the exact saved remote route resolves immediately.
+    const resolvedAfterRemote = reconcileModelSelection(pending, catalogWithRemote, {
+      allowFallback: false,
+    });
+    expect(resolveSelectedModel(resolvedAfterRemote, catalogWithRemote)?.item.agentDeviceId).toBe(
+      'dev-siena',
+    );
+  });
+});
