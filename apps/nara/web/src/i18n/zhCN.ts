@@ -348,11 +348,11 @@ export const zhCN: Record<MessageKey, string> = {
   'shortcuts.action.sendMessage.desc': '在输入框中发送当前消息',
 
   // Login View
-  'login.kicker': 'RunCindy · 端到端加密网页版',
+  'login.kicker': 'RunCindy · 网页版',
   'login.title': '登录 Cindy 账号',
+  'login.regionTabsAria': '登录区域',
   'login.regionCn': '中国区',
   'login.regionGlobal': '国际区',
-  'login.subtitle': '密钥仅保留在当前浏览器内，通过 WASM 端到端加密直连你账号下运行中的 Cindy 设备。',
   'login.social.google': '使用 Google 登录',
   'login.social.apple': '使用 Apple 登录',
   'login.social.wechat': '使用微信登录',
@@ -383,7 +383,7 @@ export const zhCN: Record<MessageKey, string> = {
   'login.errEnterOrg': '请输入企业标识（例如 xd 或企业域名）',
   'login.errBindingRequired': '该账号尚未绑定 Cindy 账号，请先在 Cindy 桌面端完成绑定后再登录。',
   'login.errCaptcha': '人机验证未完成（{code}），可改用上方 Google / Apple / 微信快捷登录。',
-  'login.e2eeFooter': '零知识端到端加密：服务端不保存密钥，也不解密任何对话内容。',
+  'login.e2eeFooter': '端到端加密，密钥仅保存在浏览器中，服务端无法读取对话内容。',
 
   // Captcha Modal
   'captcha.title': '安全验证',
