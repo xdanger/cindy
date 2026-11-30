@@ -883,12 +883,11 @@ export class DemoNaraRuntime {
   async getProviders(): Promise<ProviderConfig> {
     return {
       region: this.region,
-      emailCode: true,
-      phoneCode: this.region === 'cn',
-      sso: true,
-      socialProviders: this.region === 'cn' ? ['wechat', 'apple'] : ['google', 'apple'],
-      captcha: { required: false, provider: null, siteKey: null },
-    } as unknown as ProviderConfig;
+      attribution: this.region === 'cn' ? 'phone' : 'email',
+      email: this.region !== 'cn',
+      phone: this.region === 'cn',
+      social: this.region === 'cn' ? ['wechat', 'apple'] : ['google', 'apple'],
+    };
   }
 
   async startSocial(_provider: SocialProvider): Promise<PendingSsoLogin> {
