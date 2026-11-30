@@ -605,6 +605,13 @@ export function NewThreadModal({
     }
   };
 
+  const invalidatePendingSend = () => {
+    if (pendingSendClientIdRef.current) {
+      pendingSendClientIdRef.current = null;
+      attachments.reuploadProtectedItems();
+    }
+  };
+
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
     if (!hasDraggedFiles(e.dataTransfer)) return;
     e.preventDefault();
@@ -613,7 +620,7 @@ export function NewThreadModal({
     if (!executorId || submitting) return;
     const dropped = e.dataTransfer.files;
     if (dropped && dropped.length > 0) {
-      pendingSendClientIdRef.current = null;
+      invalidatePendingSend();
       attachments.addFiles(dropped);
     }
   };
@@ -678,7 +685,7 @@ export function NewThreadModal({
             disabled={submitting}
             onChange={(e) => {
               if (!submitting && e.target.files && e.target.files.length > 0) {
-                pendingSendClientIdRef.current = null;
+                invalidatePendingSend();
                 attachments.addFiles(e.target.files);
               }
               e.target.value = '';
@@ -693,7 +700,7 @@ export function NewThreadModal({
             disabled={submitting}
             onChange={(e) => {
               if (submitting) return;
-              pendingSendClientIdRef.current = null;
+              invalidatePendingSend();
               setPrompt(e.target.value);
             }}
             onPaste={(e) => {
@@ -702,7 +709,7 @@ export function NewThreadModal({
               if (files.length === 0) return;
               const hasText = Boolean(e.clipboardData?.getData('text/plain'));
               if (!hasText) e.preventDefault();
-              pendingSendClientIdRef.current = null;
+              invalidatePendingSend();
               attachments.addFiles(files);
             }}
             onKeyDown={(e) => {
@@ -718,7 +725,7 @@ export function NewThreadModal({
             items={attachments.items}
             disabled={submitting}
             onRemove={(id) => {
-              pendingSendClientIdRef.current = null;
+              invalidatePendingSend();
               attachments.removeItem(id);
             }}
             onRetry={attachments.retryItem}

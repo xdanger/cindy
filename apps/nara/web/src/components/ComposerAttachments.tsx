@@ -278,6 +278,43 @@ export function useComposerAttachments({
     [],
   );
 
+  /**
+   * Re-uploads retained ready items whose remote objects belonged to an uncertain submission
+   * (so Desktop may already have accepted and deleted them) before sending an edited draft
+   * under a fresh clientId. Leaves the old remote objects untouched.
+   */
+  const reuploadProtectedItems = useCallback(() => {
+    const protectedSet = submittedPathsRef.current;
+    if (protectedSet.size === 0) return;
+    const current = itemsRef.current;
+    const idsToQueue: string[] = [];
+    let changed = false;
+    const next = current.map((item) => {
+      if (item.status === 'ready' && item.uploaded && protectedSet.has(item.uploaded.path)) {
+        changed = true;
+        idsToQueue.push(item.localId);
+        return {
+          ...item,
+          status: executorIdRef.current ? ('queued' as const) : ('error' as const),
+          progress: 0,
+          error: executorIdRef.current ? null : t('composer.attachErrFailed'),
+          uploaded: null,
+          targetDeviceId: executorIdRef.current,
+        };
+      }
+      return item;
+    });
+    if (!changed) return;
+    itemsRef.current = next;
+    setItems(next);
+    if (executorIdRef.current && enabledRef.current) {
+      for (const id of idsToQueue) {
+        if (!queueRef.current.includes(id)) queueRef.current.push(id);
+      }
+      pumpQueueRef.current();
+    }
+  }, [t]);
+
   const clearAll = useCallback(
     (opts: { discardRemote?: boolean } = {}) => {
       const discardRemote = opts.discardRemote !== false;
@@ -477,6 +514,7 @@ export function useComposerAttachments({
     retryItem,
     beginSubmission,
     endSubmission,
+    reuploadProtectedItems,
     clearAll,
   };
 }

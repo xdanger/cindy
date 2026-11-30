@@ -509,6 +509,7 @@ export interface CachedRemoteMediaEntry {
   mimeType: string;
   size: number;
   revoke?: () => void;
+  expiresAt?: number;
 }
 
 const MAX_REMOTE_THUMB_CACHE_ENTRIES = 128;
@@ -525,6 +526,11 @@ export class RemoteMediaCache {
   get(key: string): CachedRemoteMediaEntry | null {
     const hit = this.entries.get(key);
     if (!hit) return null;
+    if (hit.expiresAt !== undefined && Date.now() >= hit.expiresAt) {
+      this.entries.delete(key);
+      hit.revoke?.();
+      return null;
+    }
     // Touch LRU order
     this.entries.delete(key);
     this.entries.set(key, hit);

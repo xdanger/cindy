@@ -979,4 +979,49 @@ describe('BrowserNaraController device naming & rename', () => {
     expect(res.mimeType).toBe('image/gif');
     expect(invokeSpy).toHaveBeenCalledTimes(3);
   });
+
+  // Basis: Cached presign-get URLs for non-inline media (e.g., GIFs on legacy peers) must expire
+  // so reopening a thread after signature expiry requests a fresh signed URL instead of serving a stale one.
+  // Coverage gap: prior tests did not exercise expiresAt eviction in remoteMediaCache.
+  // Minimal failing input: thumbnail fetch returns legacy ossKey -> presign-get, clock advances 5+ min, re-fetched.
+  // Tier: unit
+  it('expires cached presigned media URLs after their TTL and fetches a fresh signed URL', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-11-30T12:00:00Z'));
+      const { controller } = makeControllerHarness();
+      const internal = controller as unknown as {
+        officialFetch: ReturnType<typeof vi.fn>;
+        agentNetSocket: null;
+      };
+      internal.agentNetSocket = null;
+      let signCount = 0;
+      internal.officialFetch = vi.fn(async () => {
+        signCount += 1;
+        return { getUrl: `https://oss.example/signed/gif-${signCount}` };
+      });
+      const invokeSpy = vi.spyOn(controller, 'invoke').mockResolvedValue({
+        ossKey: 'legacy/anim.gif',
+        mimeType: 'image/gif',
+        size: 1024,
+      });
+
+      const first = await controller.fetchRemoteMedia('legacy-gif-peer', 'cindy-media://sha256/gif-ttl.gif');
+      expect(first.url).toBe('https://oss.example/signed/gif-1');
+
+      // Within TTL: served from cache
+      vi.advanceTimersByTime(60_000);
+      const cached = await controller.fetchRemoteMedia('legacy-gif-peer', 'cindy-media://sha256/gif-ttl.gif');
+      expect(cached.url).toBe('https://oss.example/signed/gif-1');
+      expect(invokeSpy).toHaveBeenCalledTimes(1);
+
+      // Past 5-minute TTL: evicted and re-signed
+      vi.advanceTimersByTime(5 * 60_000);
+      const refreshed = await controller.fetchRemoteMedia('legacy-gif-peer', 'cindy-media://sha256/gif-ttl.gif');
+      expect(refreshed.url).toBe('https://oss.example/signed/gif-2');
+      expect(invokeSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

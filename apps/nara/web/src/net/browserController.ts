@@ -1737,6 +1737,8 @@ export class BrowserNaraController {
         url: signed.getUrl,
         mimeType: fetched.mimeType || 'application/octet-stream',
         size: typeof fetched.size === 'number' ? fetched.size : 0,
+        // Presigned OSS URLs expire; bound cache lifetime so reopening a thread refreshes them.
+        expiresAt: Date.now() + 5 * 60_000,
       };
     };
 

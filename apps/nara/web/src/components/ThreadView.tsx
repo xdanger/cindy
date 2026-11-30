@@ -593,6 +593,13 @@ export function ThreadView({
     }
   };
 
+  const invalidatePendingSend = () => {
+    if (pendingSendClientIdRef.current) {
+      pendingSendClientIdRef.current = null;
+      attachments.reuploadProtectedItems();
+    }
+  };
+
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
     if (!hasDraggedFiles(e.dataTransfer)) return;
     e.preventDefault();
@@ -601,7 +608,7 @@ export function ThreadView({
     if (!activeThread.executorOnline || sending) return;
     const dropped = e.dataTransfer.files;
     if (dropped && dropped.length > 0) {
-      pendingSendClientIdRef.current = null;
+      invalidatePendingSend();
       attachments.addFiles(dropped);
     }
   };
@@ -937,7 +944,7 @@ export function ThreadView({
               items={attachments.items}
               disabled={sending}
               onRemove={(id) => {
-                pendingSendClientIdRef.current = null;
+                invalidatePendingSend();
                 attachments.removeItem(id);
               }}
               onRetry={attachments.retryItem}
@@ -949,9 +956,10 @@ export function ThreadView({
               multiple
               hidden
               tabIndex={-1}
+              disabled={sending}
               onChange={(e) => {
-                if (e.target.files && e.target.files.length > 0) {
-                  pendingSendClientIdRef.current = null;
+                if (!sending && e.target.files && e.target.files.length > 0) {
+                  invalidatePendingSend();
                   attachments.addFiles(e.target.files);
                 }
                 e.target.value = '';
@@ -971,16 +979,17 @@ export function ThreadView({
               value={draft}
               disabled={!activeThread.executorOnline || sending}
               onChange={(e) => {
-                pendingSendClientIdRef.current = null;
+                invalidatePendingSend();
                 setDraft(e.target.value);
               }}
               onPaste={(e) => {
+                if (sending) return;
                 const files = extractClipboardFiles(e.clipboardData);
                 if (files.length === 0) return;
                 // Only block default text paste when clipboard carries files/images without plain text.
                 const hasText = Boolean(e.clipboardData?.getData('text/plain'));
                 if (!hasText) e.preventDefault();
-                pendingSendClientIdRef.current = null;
+                invalidatePendingSend();
                 attachments.addFiles(files);
               }}
               onKeyDown={(e) => {
