@@ -23,6 +23,7 @@ import {
   parseProviderShareReceivedCatalogs,
   providerPickerListArgs,
   providerSharePickerState,
+  readProviderMetadataContinuity,
 } from '@cindy/device-link';
 import {
   filterRemoteEnabledProviders,
@@ -235,6 +236,27 @@ function isDomainTimestampTrusted(
 ): boolean {
   const effective = domainTs ?? fallbackTs;
   return typeof effective === 'number' && now - effective < REMOTE_CATALOG_TRUST_TTL_MS;
+}
+
+/**
+ * Inherits any host-supplied `providerContinuity.remainingMs` budget so a cached
+ * snapshot forwarded by the task host never resets its trust lifetime to a full 5 minutes.
+ */
+function effectiveDomainFetchedAt(
+  payload: unknown,
+  now: number,
+): { fetchedAt: number; expired: boolean; stale: boolean } {
+  const continuity = readProviderMetadataContinuity(payload);
+  if (!continuity) return { fetchedAt: now, expired: false, stale: false };
+  if (continuity.remainingMs <= 0) {
+    return { fetchedAt: now - REMOTE_CATALOG_TRUST_TTL_MS, expired: true, stale: true };
+  }
+  const budgetMs = Math.min(REMOTE_CATALOG_TRUST_TTL_MS, continuity.remainingMs);
+  return {
+    fetchedAt: now - (REMOTE_CATALOG_TRUST_TTL_MS - budgetMs),
+    expired: false,
+    stale: continuity.stale,
+  };
 }
 
 function isRemoteCatalogTrusted(entry: NaraRemoteRunnerCatalog, now: number): boolean {
@@ -1107,15 +1129,21 @@ export class DeviceConfigSyncStore {
               let modelVisibilityOverrides: Record<string, boolean> | undefined;
               let providersFetchedAt: number | undefined;
               if (providersRes.status === 'ok') {
-                const parsedPeer = providersRes.data
-                  ? parseProviderListPayload(providersRes.data)
-                  : null;
-                remoteProviders = parsedPeer
-                  ? filterRemoteEnabledProviders(parsedPeer.providers)
-                  : [];
-                providerOrder = parsedPeer?.providerOrder;
-                modelVisibilityOverrides = parsedPeer?.modelVisibilityOverrides;
-                providersFetchedAt = now;
+                const stamp = effectiveDomainFetchedAt(providersRes.data, now);
+                if (stamp.stale) hadTransientFailure = true;
+                if (stamp.expired) {
+                  remoteProviders = [];
+                } else {
+                  const parsedPeer = providersRes.data
+                    ? parseProviderListPayload(providersRes.data)
+                    : null;
+                  remoteProviders = parsedPeer
+                    ? filterRemoteEnabledProviders(parsedPeer.providers)
+                    : [];
+                  providerOrder = parsedPeer?.providerOrder;
+                  modelVisibilityOverrides = parsedPeer?.modelVisibilityOverrides;
+                  providersFetchedAt = stamp.fetchedAt;
+                }
               } else {
                 hadTransientFailure = true;
                 if (
@@ -1135,14 +1163,20 @@ export class DeviceConfigSyncStore {
               let offeredPlugins: NaraPluginEngine[];
               let pluginsFetchedAt: number | undefined;
               if (pluginsRes.status === 'ok') {
-                offeredPlugins = normalizePluginEngines(pluginsRes.data)
-                  .filter(isPluginEngineOfferedRemotely)
-                  .map((engine) => ({
-                    ...engine,
-                    agentDeviceId: peerId,
-                    agentDeviceName: peerName,
-                  }));
-                pluginsFetchedAt = now;
+                const stamp = effectiveDomainFetchedAt(pluginsRes.data, now);
+                if (stamp.stale) hadTransientFailure = true;
+                if (stamp.expired) {
+                  offeredPlugins = [];
+                } else {
+                  offeredPlugins = normalizePluginEngines(pluginsRes.data)
+                    .filter(isPluginEngineOfferedRemotely)
+                    .map((engine) => ({
+                      ...engine,
+                      agentDeviceId: peerId,
+                      agentDeviceName: peerName,
+                    }));
+                  pluginsFetchedAt = stamp.fetchedAt;
+                }
               } else if (pluginsRes.status === 'unsupported') {
                 offeredPlugins = [];
               } else {
@@ -1254,14 +1288,20 @@ export class DeviceConfigSyncStore {
                 let engines: NaraPluginEngine[];
                 let pluginsFetchedAt: number | undefined;
                 if (enginesRes.status === 'ok') {
-                  engines = normalizePluginEngines(enginesRes.data)
-                    .filter((engine) => engine.availability.state !== 'unavailable')
-                    .map((engine) => ({
-                      ...engine,
-                      agentDeviceId: share.agentDeviceId,
-                      agentDeviceName: share.owner.displayName,
-                    }));
-                  pluginsFetchedAt = now;
+                  const stamp = effectiveDomainFetchedAt(enginesRes.data, now);
+                  if (stamp.stale) hadTransientFailure = true;
+                  if (stamp.expired) {
+                    engines = [];
+                  } else {
+                    engines = normalizePluginEngines(enginesRes.data)
+                      .filter((engine) => engine.availability.state !== 'unavailable')
+                      .map((engine) => ({
+                        ...engine,
+                        agentDeviceId: share.agentDeviceId,
+                        agentDeviceName: share.owner.displayName,
+                      }));
+                    pluginsFetchedAt = stamp.fetchedAt;
+                  }
                 } else if (enginesRes.status === 'unsupported') {
                   engines = [];
                 } else {
@@ -1304,6 +1344,9 @@ export class DeviceConfigSyncStore {
               ) {
                 return null;
               }
+              const catalogStamp = effectiveDomainFetchedAt(share.catalog, now);
+              if (catalogStamp.stale) hadTransientFailure = true;
+              if (catalogStamp.expired) return null;
               const parsedCatalog = share.catalog ? parseProviderListPayload(share.catalog) : null;
               const providers = parsedCatalog?.providers ?? [];
               if (providers.length === 0) return null;
@@ -1312,8 +1355,8 @@ export class DeviceConfigSyncStore {
                 deviceName: share.owner.displayName,
                 isShare: true,
                 providerLabel: share.providerLabel,
-                fetchedAt: now,
-                providersFetchedAt: now,
+                fetchedAt: catalogStamp.fetchedAt,
+                providersFetchedAt: catalogStamp.fetchedAt,
                 ...(share.favoriteSource ? { favoriteSource: share.favoriteSource } : {}),
                 providers,
                 ...(parsedCatalog?.providerOrder !== undefined
@@ -1421,14 +1464,18 @@ export class DeviceConfigSyncStore {
           raw = [];
         }
         if (this.deps.getScopeGeneration() !== startGen) return;
-        const offeredPlugins = normalizePluginEngines(raw)
-          .filter(isPluginEngineOfferedRemotely)
-          .map((engine) => ({
-            ...engine,
-            agentDeviceId: sourceDeviceId,
-            agentDeviceName: existing.deviceName,
-          }));
         const now = Date.now();
+        const stamp = effectiveDomainFetchedAt(raw, now);
+        if (stamp.stale) state.remoteCatalogsIncomplete = true;
+        const offeredPlugins = stamp.expired
+          ? []
+          : normalizePluginEngines(raw)
+              .filter(isPluginEngineOfferedRemotely)
+              .map((engine) => ({
+                ...engine,
+                agentDeviceId: sourceDeviceId,
+                agentDeviceName: existing.deviceName,
+              }));
         const nextRemoteCatalogs: NaraRemoteRunnerCatalog[] = [];
         for (const entry of state.meta.remoteCatalogs ?? []) {
           if (entry.deviceId !== sourceDeviceId) {
@@ -1439,12 +1486,12 @@ export class DeviceConfigSyncStore {
             if (entry.providers.length > 0 && providersTs !== undefined) {
               activeTimestamps.push(providersTs);
             }
-            if (offeredPlugins.length > 0) activeTimestamps.push(now);
+            if (offeredPlugins.length > 0) activeTimestamps.push(stamp.fetchedAt);
             nextRemoteCatalogs.push({
               ...entry,
               pluginEngines: offeredPlugins,
-              pluginsFetchedAt: now,
-              fetchedAt: activeTimestamps.length > 0 ? Math.min(...activeTimestamps) : now,
+              ...(offeredPlugins.length > 0 ? { pluginsFetchedAt: stamp.fetchedAt } : { pluginsFetchedAt: undefined }),
+              fetchedAt: activeTimestamps.length > 0 ? Math.min(...activeTimestamps) : stamp.fetchedAt,
             });
           }
         }
