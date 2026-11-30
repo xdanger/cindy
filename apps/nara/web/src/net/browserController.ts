@@ -145,6 +145,15 @@ export interface DirectoryPresenceMergeInput {
  * the directory fetch started (`entry.epoch > listEpoch`), or devices absent from the directory,
  * override directory liveness.
  */
+function normalizeLastSeenAt(value: unknown): number {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) return value;
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return 0;
+}
+
 export function overlayPresenceOnDirectory({
   byId,
   freshDirectoryIds,
@@ -787,7 +796,7 @@ export class BrowserNaraController {
           online?: boolean;
           remoteControlEnabled?: boolean;
           busy?: boolean;
-          lastSeenAt?: number;
+          lastSeenAt?: number | string | null;
         }>;
       }>('device-link', '/api/device-link/devices')
         .then((listed) => ({ ok: true as const, devices: listed?.devices ?? [] }))
@@ -825,7 +834,7 @@ export class BrowserNaraController {
           busy: Boolean(d.busy),
           platform: d.platform ?? 'unknown',
           appVersion: d.appVersion ?? '',
-          lastSeenAt: d.lastSeenAt ?? 0,
+          lastSeenAt: normalizeLastSeenAt(d.lastSeenAt),
           transport: 'device-link',
           path: null,
           rttMs: null,
@@ -871,10 +880,10 @@ export class BrowserNaraController {
           name: partialOverrideName || preserved || entryName || existing?.name || id.slice(0, 8),
           online: Boolean(entry.online) || Boolean(existing?.online),
           remoteControlEnabled: Boolean(entry.remoteControlEnabled) || Boolean(existing?.remoteControlEnabled),
-          busy: existing?.busy ?? false,
+          busy: entry.busy === true || Boolean(existing?.busy),
           platform: entry.platform || existing?.platform || 'desktop',
           appVersion: entry.appVersion || existing?.appVersion || '',
-          lastSeenAt: entry.lastSeenAt ?? existing?.lastSeenAt ?? Date.now(),
+          lastSeenAt: Math.max(normalizeLastSeenAt(entry.lastSeenAt), existing?.lastSeenAt ?? 0),
           transport: 'agent-net',
           path: snap?.path ?? 'relay',
           rttMs: snap?.path === 'direct' ? (snap.directRttMs ?? snap.rttMs ?? null) : (snap?.rttMs ?? null),
