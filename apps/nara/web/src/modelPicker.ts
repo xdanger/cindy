@@ -428,7 +428,7 @@ function buildBuiltinHarnesses(
     const cap = entry.capabilities[agent];
     if (!cap) continue;
     const explicitCap = agentFastModeCaps?.[agent];
-    const fastCapable = typeof explicitCap === 'boolean' ? explicitCap : agent !== 'pi';
+    const fastCapable = typeof explicitCap === 'boolean' ? explicitCap : true;
     const efforts = [...cap.efforts];
     const defaultEffort =
       cap.defaultEffort && efforts.includes(cap.defaultEffort)
@@ -563,9 +563,8 @@ export function buildModelPickerCatalog(meta: RunnerMetaResponse): ModelPickerCa
           agents: availableBuiltinAgents,
           scope: 'draft',
           isVisible: (providerId, model, agent) =>
-            visibilityOverrides === undefined ||
             isModelVisible(
-              visibilityOverrides[`${agent}:${providerId}:${model.id}`],
+              visibilityOverrides?.[`${agent}:${providerId}:${model.id}`],
               model.defaultEnabled,
             ),
           includeHiddenProviders: true,
@@ -616,9 +615,8 @@ export function buildModelPickerCatalog(meta: RunnerMetaResponse): ModelPickerCa
             agents: remoteBuiltinAgents,
             scope: 'draft',
             isVisible: (providerId, model, agent) =>
-              remoteVisibility === undefined ||
               isModelVisible(
-                remoteVisibility[`${agent}:${providerId}:${model.id}`],
+                remoteVisibility?.[`${agent}:${providerId}:${model.id}`],
                 model.defaultEnabled,
               ),
             includeHiddenProviders: true,
