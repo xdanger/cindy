@@ -130,8 +130,12 @@ interface InternalDeviceState {
   domainVersions: Map<ConfigDomain, number>;
   /** Deadline epoch ms until which a deferred post-install/post-login plugin follow-up should arm once visible. */
   pluginFollowUpPendingUntil: number;
+  /** Coalesced intent for trailing `refreshPlugins` passes to arm a follow-up if the engine list changed. */
+  pluginFollowUpIfChanged: boolean;
   /** Per-sibling deadlines for deferred remote plugin follow-ups received while inactive/hidden. */
   remotePluginFollowUpPendingUntil: Map<string, number>;
+  /** Coalesced per-sibling intent for trailing `refreshRemoteSourcePlugins` passes to follow up on change. */
+  remotePluginFollowUpIfChanged: Set<string>;
   /** Monotonic per-sibling sequence bumped by targeted `refreshRemoteSourcePlugins` updates. */
   remoteSourcePluginSeq: Map<string, number>;
   /** Domains invalidated while no active UI consumer was watching this device. */
@@ -645,7 +649,9 @@ export class DeviceConfigSyncStore {
         linkEpoch: 0,
         domainVersions: new Map<ConfigDomain, number>(),
         pluginFollowUpPendingUntil: 0,
+        pluginFollowUpIfChanged: false,
         remotePluginFollowUpPendingUntil: new Map<string, number>(),
+        remotePluginFollowUpIfChanged: new Set<string>(),
         remoteSourcePluginSeq: new Map<string, number>(),
         staleDomains: new Set<ConfigDomain>(),
         localFavorites: [],
@@ -1107,17 +1113,25 @@ export class DeviceConfigSyncStore {
   ): Promise<void> {
     const state = this.getOrCreate(deviceId);
     state.tracked = true;
+    if (opts.followUpIfChanged) {
+      state.pluginFollowUpIfChanged = true;
+    }
     const startGen = this.deps.getScopeGeneration();
     return this.runCoalesced(deviceId, 'plugins', async () => {
       const startLinkEpoch = state.linkEpoch;
       const startDomainVersion = this.getDomainVersion(state, 'plugins');
+      const checkFollowUpIfChanged = state.pluginFollowUpIfChanged;
+      state.pluginFollowUpIfChanged = false;
       try {
         // Omit up to 512 KiB of unused plugin icon data URLs; Nara renders brand icons from `iconKind`.
         const raw = await this.deps.invoke<unknown>(deviceId, 'maker:list-plugin-engines', [
           { includeIcons: false },
         ]);
         const engines = normalizePluginEngines(raw);
-        if (!this.isReadStillCurrent(state, startGen, startLinkEpoch, 'plugins', startDomainVersion)) return;
+        if (!this.isReadStillCurrent(state, startGen, startLinkEpoch, 'plugins', startDomainVersion)) {
+          if (checkFollowUpIfChanged) state.pluginFollowUpIfChanged = true;
+          return;
+        }
         const prevFingerprint = JSON.stringify(state.meta.pluginEngines ?? []);
         const nextFingerprint = JSON.stringify(engines);
         const now = Date.now();
@@ -1137,13 +1151,14 @@ export class DeviceConfigSyncStore {
             if (now <= deadline) {
               this.schedulePluginFollowUpRefresh(deviceId);
             }
-          } else if (opts.followUpIfChanged && nextFingerprint !== prevFingerprint) {
+          } else if (checkFollowUpIfChanged && nextFingerprint !== prevFingerprint) {
             this.schedulePluginFollowUpRefresh(deviceId);
           }
         }
       } catch {
         // Keep previously confirmed/cached plugins on transient error, but leave domain stale to retry on reopen.
         if (this.deps.getScopeGeneration() === startGen) {
+          if (checkFollowUpIfChanged) state.pluginFollowUpIfChanged = true;
           state.staleDomains.add('plugins');
         }
       }
@@ -1175,9 +1190,16 @@ export class DeviceConfigSyncStore {
         .then(() => {
           if (
             this.deps.getScopeGeneration() !== startGen ||
-            state.linkEpoch !== refreshEpoch ||
-            !this.isDeviceActive(deviceId)
+            state.linkEpoch !== refreshEpoch
           ) {
+            return;
+          }
+          if (!this.isDeviceActive(deviceId)) {
+            this.markStale(state, 'plugins');
+            state.pluginFollowUpPendingUntil = Math.max(
+              state.pluginFollowUpPendingUntil,
+              Date.now() + PLUGIN_FOLLOW_UP_DEFER_WINDOW_MS,
+            );
             return;
           }
           this.schedulePluginFollowUpRefresh(deviceId);
@@ -1846,12 +1868,16 @@ export class DeviceConfigSyncStore {
   ): Promise<void> {
     const state = this.devices.get(taskDeviceId);
     if (!state?.tracked) return Promise.resolve();
+    if (opts.followUpIfChanged) {
+      state.remotePluginFollowUpIfChanged.add(sourceDeviceId);
+    }
     const startGen = this.deps.getScopeGeneration();
     return this.runCoalesced(
       taskDeviceId,
       `remotePlugins:${sourceDeviceId}`,
       async () => {
         const startLinkEpoch = state.linkEpoch;
+        const checkFollowUpIfChanged = state.remotePluginFollowUpIfChanged.delete(sourceDeviceId);
         const existing = (state.meta.remoteCatalogs ?? []).find(
           (entry) => entry.deviceId === sourceDeviceId && !entry.isShare,
         );
@@ -1869,10 +1895,16 @@ export class DeviceConfigSyncStore {
             },
           ]);
         } catch (err) {
-          if (!isExplicitUnsupportedError(err)) return;
+          if (!isExplicitUnsupportedError(err)) {
+            if (checkFollowUpIfChanged) state.remotePluginFollowUpIfChanged.add(sourceDeviceId);
+            return;
+          }
           raw = [];
         }
-        if (this.deps.getScopeGeneration() !== startGen || state.linkEpoch !== startLinkEpoch) return;
+        if (this.deps.getScopeGeneration() !== startGen || state.linkEpoch !== startLinkEpoch) {
+          if (checkFollowUpIfChanged) state.remotePluginFollowUpIfChanged.add(sourceDeviceId);
+          return;
+        }
         const now = Date.now();
         const stamp = effectiveDomainFetchedAt(raw, now);
         if (stamp.stale) state.remoteCatalogsIncomplete = true;
@@ -1888,6 +1920,12 @@ export class DeviceConfigSyncStore {
         const prevFingerprint = JSON.stringify(existing?.pluginEngines ?? []);
         const nextFingerprint = JSON.stringify(offeredPlugins);
         if (!existing && offeredPlugins.length === 0) {
+          // Still advance per-source sequence so an older in-flight full discovery pass
+          // cannot commit stale removed/unshared plugins for this sibling.
+          state.remoteSourcePluginSeq.set(
+            sourceDeviceId,
+            (state.remoteSourcePluginSeq.get(sourceDeviceId) ?? 0) + 1,
+          );
           return;
         }
         const nextRemoteCatalogs: NaraRemoteRunnerCatalog[] = [];
@@ -1931,7 +1969,7 @@ export class DeviceConfigSyncStore {
         state.meta = { ...state.meta, remoteCatalogs: nextRemoteCatalogs };
         this.persistIfValid(state, startGen);
         this.emit(taskDeviceId, ['remoteCatalogs']);
-        if (opts.followUpIfChanged && nextFingerprint !== prevFingerprint && this.isDeviceActive(taskDeviceId)) {
+        if (checkFollowUpIfChanged && nextFingerprint !== prevFingerprint && this.isDeviceActive(taskDeviceId)) {
           this.scheduleRemotePluginFollowUpRefresh(taskDeviceId, sourceDeviceId);
         }
       },

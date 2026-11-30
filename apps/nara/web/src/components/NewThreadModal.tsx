@@ -394,7 +394,6 @@ export function NewThreadModal({
     let active = true;
     const onReturn = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      if (loadingRosterRef.current) return;
       const snap = api.getDeviceConfigSnapshot(executorId);
       const needsPrimary = !snap || !snap.primaryLoaded || snap.hasStalePrimary;
       const needsRemote = !snap || !snap.remoteCatalogsFresh;
@@ -411,7 +410,7 @@ export function NewThreadModal({
         if (openPickerRef.current === 'workdir' && (!snap || snap.hasStaleWorkdirs)) {
           triggerWorkdirRefresh(executorId);
         }
-        if (needsRemote) {
+        if (!loadingRosterRef.current && needsRemote) {
           void api.getRunnerRemoteCatalogs(executorId).catch(() => undefined);
         }
       }
