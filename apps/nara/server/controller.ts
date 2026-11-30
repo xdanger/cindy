@@ -552,7 +552,11 @@ export class NaraController {
         busy: snap.busy,
         platform: snap.platform || existing?.platform || 'unknown',
         appVersion: snap.appVersion || existing?.appVersion || '',
-        lastSeenAt: snap.lastSeenAt || existing?.lastSeenAt || Date.now(),
+        lastSeenAt:
+          Math.max(
+            typeof snap.lastSeenAt === 'number' && Number.isFinite(snap.lastSeenAt) ? snap.lastSeenAt : 0,
+            existing?.lastSeenAt ?? 0,
+          ) || (snap.online ? Date.now() : 0),
         transport: anPeer === 'online' ? 'agent-net' : existing?.transport ?? 'device-link',
         path: route.path ?? existing?.path ?? null,
         rttMs: route.rttMs ?? existing?.rttMs ?? null,

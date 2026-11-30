@@ -227,8 +227,30 @@ export function StatusView({
   const [nowMs, setNowMs] = useState(() => Date.now());
   const imeComposingRef = useRef(false);
   const renameButtonRefs = useRef(new Map<string, HTMLButtonElement>());
+  const renameButtonRefCallbacks = useRef(
+    new Map<string, (el: HTMLButtonElement | null) => void>(),
+  );
   const pendingFocusDeviceIdRef = useRef<string | null>(null);
   const regroupFocusDeviceIdRef = useRef<string | null>(null);
+
+  const getRenameButtonRef = (deviceId: string) => {
+    let cb = renameButtonRefCallbacks.current.get(deviceId);
+    if (!cb) {
+      cb = (el: HTMLButtonElement | null) => {
+        if (el) {
+          renameButtonRefs.current.set(deviceId, el);
+        } else {
+          const prev = renameButtonRefs.current.get(deviceId);
+          if (prev && document.activeElement === prev) {
+            regroupFocusDeviceIdRef.current = deviceId;
+          }
+          renameButtonRefs.current.delete(deviceId);
+        }
+      };
+      renameButtonRefCallbacks.current.set(deviceId, cb);
+    }
+    return cb;
+  };
 
   useEffect(() => {
     if (!canRename && !renaming && editingDeviceId && !renameError) {
@@ -308,7 +330,9 @@ export function StatusView({
     const restoreId = regroupFocusDeviceIdRef.current;
     if (!restoreId) return;
     regroupFocusDeviceIdRef.current = null;
-    renameButtonRefs.current.get(restoreId)?.focus();
+    if (document.activeElement === document.body || document.activeElement === null) {
+      renameButtonRefs.current.get(restoreId)?.focus();
+    }
   }, [onlineRunners, offlineRunners, editingDeviceId]);
 
   useEffect(() => {
@@ -579,17 +603,7 @@ export function StatusView({
                               {!isEditing && (
                                 <div className="nara-device-card-actions">
                                   <button
-                                    ref={(el) => {
-                                      if (el) {
-                                        renameButtonRefs.current.set(r.deviceId, el);
-                                      } else {
-                                        const prev = renameButtonRefs.current.get(r.deviceId);
-                                        if (prev && document.activeElement === prev) {
-                                          regroupFocusDeviceIdRef.current = r.deviceId;
-                                        }
-                                        renameButtonRefs.current.delete(r.deviceId);
-                                      }
-                                    }}
+                                    ref={getRenameButtonRef(r.deviceId)}
                                     type="button"
                                     className="nara-icon-btn nara-device-action-btn nara-device-rename-trigger"
                                     disabled={renaming || !canRename}

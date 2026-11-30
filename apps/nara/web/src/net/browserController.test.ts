@@ -621,6 +621,42 @@ describe('BrowserNaraController device naming & rename', () => {
     expect(devices[0]?.busy).toBe(true);
   });
 
+  it('never moves lastSeenAt backward when an offline presence event carries an older timestamp', () => {
+    const newerTs = Date.parse('2026-11-29T18:00:00.000Z');
+    const olderTs = Date.parse('2026-11-29T12:00:00.000Z');
+    const byId = new Map<string, RunnerDevice>([
+      ['siena', makeRunner({ deviceId: 'siena', online: true, lastSeenAt: newerTs })],
+    ]);
+    const presenceById = new Map([
+      [
+        'siena',
+        {
+          snap: makePresence({
+            deviceId: 'siena',
+            online: false,
+            remoteControlEnabled: false,
+            lastSeenAt: olderTs,
+          }),
+          epoch: 6,
+        },
+      ],
+    ]);
+
+    overlayPresenceOnDirectory({
+      byId,
+      freshDirectoryIds: new Set(['siena']),
+      presenceById,
+      listEpoch: 5,
+      selfId: 'web-self',
+      linkedDevices: new Set(),
+      getRouteSnapshot: () => null,
+      isAgentNetSupported: () => false,
+    });
+
+    expect(byId.get('siena')?.online).toBe(false);
+    expect(byId.get('siena')?.lastSeenAt).toBe(newerTs);
+  });
+
   it('aborts renameDevice with SESSION_CHANGED if account switches mid-flight before Device Link write', async () => {
     const { controller, setUserId } = makeControllerHarness();
     const internal = controller as unknown as {
