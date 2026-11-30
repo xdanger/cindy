@@ -1,0 +1,604 @@
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type RefObject,
+} from 'react';
+import {
+  Check,
+  Folder,
+  FolderPlus,
+  Loader2,
+  MessageSquare,
+  Monitor,
+  X,
+} from 'lucide-react';
+import { useI18n } from '../i18n';
+import type { RunnerDevice } from '../types';
+
+export function isImeComposing(event: {
+  isComposing?: boolean;
+  keyCode?: number;
+  nativeEvent?: { isComposing?: boolean; keyCode?: number };
+}): boolean {
+  return Boolean(
+    event.isComposing ||
+      event.keyCode === 229 ||
+      event.nativeEvent?.isComposing ||
+      event.nativeEvent?.keyCode === 229,
+  );
+}
+
+/**
+ * Computes viewport-safe popover placement relative to its anchor:
+ * - Caps popover max-height to remaining viewport space so bottom controls stay reachable
+ * - Flips upward automatically when space below is tight and space above is larger
+ * - Horizontally clamps desktop popovers inside the viewport (narrow screens use CSS full-width)
+ */
+export function usePopoverViewportLayout(
+  open: boolean,
+  anchorRef: RefObject<HTMLElement | null>,
+  popoverRef: RefObject<HTMLElement | null>,
+  depsKey = '',
+): { openUpward: boolean; style: CSSProperties | undefined } {
+  const [layout, setLayout] = useState<{
+    openUpward: boolean;
+    maxHeight: number | null;
+    shiftX: number;
+  }>({ openUpward: false, maxHeight: null, shiftX: 0 });
+
+  useLayoutEffect(() => {
+    if (!open || typeof window === 'undefined') {
+      setLayout({ openUpward: false, maxHeight: null, shiftX: 0 });
+      return;
+    }
+    const update = () => {
+      const anchor = anchorRef.current;
+      const popover = popoverRef.current;
+      if (!anchor || !popover) return;
+
+      const pad = 16;
+      const gap = 12;
+      const anchorRect = anchor.getBoundingClientRect();
+      const spaceBelow = Math.max(0, window.innerHeight - anchorRect.bottom - gap - pad);
+      const spaceAbove = Math.max(0, anchorRect.top - gap - pad);
+      const openUpward = spaceBelow < 320 && spaceAbove > spaceBelow;
+      const availableHeight = openUpward ? spaceAbove : spaceBelow;
+      const maxHeight = Math.max(180, Math.floor(availableHeight));
+
+      let shiftX = 0;
+      if (window.innerWidth > 720) {
+        const prevTransform = popover.style.transform;
+        popover.style.transform = '';
+        const popRect = popover.getBoundingClientRect();
+        popover.style.transform = prevTransform;
+        if (popRect.right > window.innerWidth - pad) {
+          shiftX = window.innerWidth - pad - popRect.right;
+        }
+        if (popRect.left + shiftX < pad) {
+          shiftX += pad - (popRect.left + shiftX);
+        }
+        shiftX = Math.round(shiftX);
+      }
+
+      setLayout({ openUpward, maxHeight, shiftX });
+    };
+    update();
+    window.addEventListener('resize', update);
+    return () => window.removeEventListener('resize', update);
+  }, [open, anchorRef, popoverRef, depsKey]);
+
+  const style: CSSProperties | undefined =
+    layout.maxHeight !== null || layout.shiftX !== 0
+      ? {
+          ...(layout.maxHeight !== null ? { maxHeight: `${layout.maxHeight}px` } : {}),
+          ...(layout.shiftX !== 0 ? { transform: `translateX(${layout.shiftX}px)` } : {}),
+        }
+      : undefined;
+
+  return { openUpward: layout.openUpward, style };
+}
+
+function formatPlatform(platform: string): string {
+  const lower = platform.trim().toLowerCase();
+  if (lower === 'darwin' || lower === 'macos' || lower === 'mac') return 'macOS';
+  if (lower === 'win32' || lower === 'windows') return 'Windows';
+  if (lower === 'linux') return 'Linux';
+  return platform.trim();
+}
+
+export function formatWorkdirDisplay(rawPath: string): {
+  basename: string;
+  shortPath: string;
+} {
+  const normalized = rawPath.trim().replace(/[\\/]+$/, '');
+  if (!normalized) return { basename: '', shortPath: '' };
+  const segments = normalized.split(/[\\/]/).filter(Boolean);
+  const basename = segments[segments.length - 1] ?? normalized;
+  const shortPath = normalized
+    .replace(/^\/Users\/[^/]+(?=\/|$)/, '~')
+    .replace(/^\/home\/[^/]+(?=\/|$)/, '~')
+    .replace(/^[A-Za-z]:\\Users\\[^\\]+(?=\\|$)/, '~');
+  return { basename, shortPath };
+}
+
+export function DevicePicker({
+  runners,
+  value,
+  open,
+  onOpenChange,
+  onSelect,
+}: {
+  runners: readonly RunnerDevice[];
+  value: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onSelect: (deviceId: string) => void;
+}) {
+  const { t } = useI18n();
+  const [query, setQuery] = useState('');
+  const anchorRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const searchRef = useRef<HTMLInputElement | null>(null);
+
+  const closeAndRestoreFocus = () => {
+    onOpenChange(false);
+    window.requestAnimationFrame(() => triggerRef.current?.focus());
+  };
+
+  const selected = useMemo(
+    () => runners.find((r) => r.deviceId === value) ?? null,
+    [runners, value],
+  );
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return runners;
+    return runners.filter(
+      (r) =>
+        r.name.toLowerCase().includes(q) ||
+        r.platform.toLowerCase().includes(q) ||
+        r.deviceId.toLowerCase().includes(q),
+    );
+  }, [runners, query]);
+
+  const { openUpward, style: popoverStyle } = usePopoverViewportLayout(
+    open && runners.length > 0,
+    anchorRef,
+    popoverRef,
+  );
+
+  useEffect(() => {
+    if (!open) {
+      setQuery('');
+      return;
+    }
+    const timer = window.setTimeout(() => searchRef.current?.focus(), 10);
+    return () => window.clearTimeout(timer);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (anchorRef.current && !anchorRef.current.contains(event.target as Node)) {
+        onOpenChange(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || isImeComposing(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeAndRestoreFocus();
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [open, onOpenChange]);
+
+  const formatRunnerMeta = (runner: RunnerDevice): string => {
+    const parts: string[] = [];
+    const platform = formatPlatform(runner.platform);
+    if (platform) parts.push(platform);
+    if (runner.path && /direct|p2p/i.test(runner.path)) {
+      parts.push(t('newThread.deviceRouteDirect'));
+    } else if (runner.transport === 'agent-net' || runner.transport === 'device-link') {
+      parts.push(t('newThread.deviceRouteRelay'));
+    }
+    if (typeof runner.rttMs === 'number' && Number.isFinite(runner.rttMs)) {
+      parts.push(`${Math.round(runner.rttMs)} ms`);
+    }
+    parts.push(runner.busy ? t('newThread.deviceStatusBusy') : t('newThread.deviceStatusReady'));
+    return parts.join(' · ');
+  };
+
+  return (
+    <div className="nara-composer-picker-anchor" ref={anchorRef}>
+      <button
+        ref={triggerRef}
+        type="button"
+        className={`nara-composer-pill${open ? ' is-open' : ''}${!selected ? ' is-muted' : ''}`}
+        disabled={runners.length === 0}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-label={t('newThread.deviceLabel')}
+        title={t('newThread.deviceTitle')}
+        onClick={() => onOpenChange(!open)}
+      >
+        <Monitor size={14} className="nara-composer-pill-icon" aria-hidden="true" />
+        <span className="nara-composer-pill-label">
+          {selected ? selected.name : t('newThread.noOnlineDevice')}
+        </span>
+      </button>
+
+      {open && runners.length > 0 && (
+        <div
+          ref={popoverRef}
+          className={`nara-composer-popover nara-device-popover${openUpward ? ' is-upward' : ''}`}
+          style={popoverStyle}
+          role="dialog"
+          aria-label={t('newThread.deviceTitle')}
+        >
+          <div className="nara-popover-search-wrap">
+            <input
+              ref={searchRef}
+              type="text"
+              className="nara-popover-search-input"
+              placeholder={t('newThread.deviceSearchPlaceholder')}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (isImeComposing(e)) return;
+                if (e.key === 'Enter' && filtered[0]) {
+                  e.preventDefault();
+                  onSelect(filtered[0].deviceId);
+                  closeAndRestoreFocus();
+                }
+              }}
+            />
+            {query && (
+              <button
+                type="button"
+                className="nara-popover-search-clear"
+                aria-label={t('threads.clearSearch')}
+                onClick={() => setQuery('')}
+              >
+                <X size={12} />
+              </button>
+            )}
+          </div>
+
+          <div className="nara-popover-scroll" role="listbox">
+            {filtered.length === 0 ? (
+              <div className="nara-popover-empty">{t('newThread.noMatchingDevices')}</div>
+            ) : (
+              <div className="nara-popover-section">
+                <div className="nara-popover-section-label">
+                  {t('newThread.deviceGroupOnline')}
+                </div>
+                {filtered.map((runner) => {
+                  const isSelected = runner.deviceId === value;
+                  return (
+                    <button
+                      key={runner.deviceId}
+                      type="button"
+                      role="option"
+                      aria-selected={isSelected}
+                      className={`nara-popover-row${isSelected ? ' is-selected' : ''}`}
+                      onClick={() => {
+                        onSelect(runner.deviceId);
+                        closeAndRestoreFocus();
+                      }}
+                    >
+                      <span className="nara-popover-row-body">
+                        <span className="nara-popover-row-title">{runner.name}</span>
+                        <span className="nara-popover-row-sub">
+                          {formatRunnerMeta(runner)}
+                        </span>
+                      </span>
+                      {isSelected && (
+                        <Check size={14} className="nara-popover-check" aria-hidden="true" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function WorkdirPicker({
+  value,
+  recentDirs,
+  deviceName,
+  loading,
+  disabled,
+  open,
+  onOpenChange,
+  onSelect,
+}: {
+  value: string;
+  recentDirs: readonly string[];
+  deviceName?: string;
+  loading?: boolean;
+  disabled?: boolean;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onSelect: (dir: string) => void;
+}) {
+  const { t } = useI18n();
+  const [query, setQuery] = useState('');
+  const anchorRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const searchRef = useRef<HTMLInputElement | null>(null);
+
+  const closeAndRestoreFocus = () => {
+    onOpenChange(false);
+    window.requestAnimationFrame(() => triggerRef.current?.focus());
+  };
+
+  const uniqueDirs = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    if (value.trim()) {
+      seen.add(value.trim());
+      list.push(value.trim());
+    }
+    for (const dir of recentDirs) {
+      const trimmed = dir.trim();
+      if (!trimmed || seen.has(trimmed)) continue;
+      seen.add(trimmed);
+      list.push(trimmed);
+    }
+    return list;
+  }, [value, recentDirs]);
+
+  const trimmedQuery = query.trim();
+  const filteredDirs = useMemo(() => {
+    const q = trimmedQuery.toLowerCase();
+    if (!q) return uniqueDirs;
+    const matches = uniqueDirs.filter((dir) => {
+      const { basename, shortPath } = formatWorkdirDisplay(dir);
+      return (
+        dir.toLowerCase().includes(q) ||
+        basename.toLowerCase().includes(q) ||
+        shortPath.toLowerCase().includes(q)
+      );
+    });
+    // Keep an exact path match at the top so Enter and click target the same first row.
+    const exactIndex = matches.findIndex((dir) => dir === trimmedQuery);
+    if (exactIndex > 0) {
+      const [exact] = matches.splice(exactIndex, 1);
+      matches.unshift(exact!);
+    }
+    return matches;
+  }, [uniqueDirs, trimmedQuery]);
+
+  const exactMatch = useMemo(
+    () => Boolean(trimmedQuery && uniqueDirs.some((d) => d === trimmedQuery)),
+    [trimmedQuery, uniqueDirs],
+  );
+  const showCustomRow = Boolean(trimmedQuery && !exactMatch);
+  const showNoDirRow =
+    !trimmedQuery ||
+    t('newThread.workdirNone').toLowerCase().includes(trimmedQuery.toLowerCase());
+
+  const { openUpward, style: popoverStyle } = usePopoverViewportLayout(
+    open,
+    anchorRef,
+    popoverRef,
+  );
+
+  useEffect(() => {
+    if (!open) {
+      setQuery('');
+      return;
+    }
+    const timer = window.setTimeout(() => searchRef.current?.focus(), 10);
+    return () => window.clearTimeout(timer);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (anchorRef.current && !anchorRef.current.contains(event.target as Node)) {
+        onOpenChange(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || isImeComposing(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeAndRestoreFocus();
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [open, onOpenChange]);
+
+  const selectedDisplay = formatWorkdirDisplay(value);
+  const pillLabel = selectedDisplay.basename || t('newThread.workdirPillEmpty');
+
+  return (
+    <div className="nara-composer-picker-anchor" ref={anchorRef}>
+      <button
+        ref={triggerRef}
+        type="button"
+        className={`nara-composer-pill${open ? ' is-open' : ''}${!value.trim() ? ' is-muted' : ''}`}
+        disabled={disabled}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-label={t('newThread.workdirLabel')}
+        title={value.trim() || t('newThread.workdirTitle')}
+        onClick={() => onOpenChange(!open)}
+      >
+        <Folder size={14} className="nara-composer-pill-icon" aria-hidden="true" />
+        <span className="nara-composer-pill-label">{pillLabel}</span>
+      </button>
+
+      {open && (
+        <div
+          ref={popoverRef}
+          className={`nara-composer-popover nara-workdir-popover${openUpward ? ' is-upward' : ''}`}
+          style={popoverStyle}
+          role="dialog"
+          aria-label={t('newThread.workdirLabel')}
+        >
+          <div className="nara-popover-search-wrap">
+            <input
+              ref={searchRef}
+              type="text"
+              className="nara-popover-search-input"
+              placeholder={
+                deviceName
+                  ? t('newThread.workdirSearchPlaceholder', { device: deviceName })
+                  : t('newThread.workdirSearchPlaceholderGeneric')
+              }
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (isImeComposing(e)) return;
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  if (showCustomRow) {
+                    onSelect(trimmedQuery);
+                    closeAndRestoreFocus();
+                  } else if (showNoDirRow && !trimmedQuery) {
+                    onSelect('');
+                    closeAndRestoreFocus();
+                  } else if (filteredDirs[0]) {
+                    onSelect(filteredDirs[0]);
+                    closeAndRestoreFocus();
+                  } else if (showNoDirRow) {
+                    onSelect('');
+                    closeAndRestoreFocus();
+                  }
+                }
+              }}
+            />
+            {query && (
+              <button
+                type="button"
+                className="nara-popover-search-clear"
+                aria-label={t('threads.clearSearch')}
+                onClick={() => setQuery('')}
+              >
+                <X size={12} />
+              </button>
+            )}
+          </div>
+
+          <div className="nara-popover-scroll" role="listbox">
+            {showCustomRow && (
+              <button
+                type="button"
+                role="option"
+                aria-selected={false}
+                className="nara-popover-row nara-workdir-row"
+                onClick={() => {
+                  onSelect(trimmedQuery);
+                  closeAndRestoreFocus();
+                }}
+              >
+                <span className="nara-popover-row-icon">
+                  <FolderPlus size={15} aria-hidden="true" />
+                </span>
+                <span className="nara-popover-row-body">
+                  <span className="nara-popover-row-title">
+                    {t('newThread.workdirUseCustom', { path: trimmedQuery })}
+                  </span>
+                </span>
+              </button>
+            )}
+
+            {showNoDirRow && (
+              <button
+                type="button"
+                role="option"
+                aria-selected={!value.trim()}
+                className={`nara-popover-row nara-workdir-row${!value.trim() ? ' is-selected' : ''}`}
+                onClick={() => {
+                  onSelect('');
+                  closeAndRestoreFocus();
+                }}
+              >
+                <span className="nara-popover-row-icon">
+                  <MessageSquare size={14} aria-hidden="true" />
+                </span>
+                <span className="nara-popover-row-body">
+                  <span className="nara-popover-row-title">{t('newThread.workdirNone')}</span>
+                  <span className="nara-popover-row-sub">{t('newThread.workdirNoneDesc')}</span>
+                </span>
+                {!value.trim() && (
+                  <Check size={14} className="nara-popover-check" aria-hidden="true" />
+                )}
+              </button>
+            )}
+
+            {filteredDirs.length > 0 ? (
+              <div className="nara-popover-section">
+                {!trimmedQuery && (
+                  <div className="nara-popover-section-label">
+                    {t('newThread.workdirGroupRecent')}
+                  </div>
+                )}
+                {filteredDirs.map((dir) => {
+                  const isSelected = dir === value.trim();
+                  const { basename, shortPath } = formatWorkdirDisplay(dir);
+                  return (
+                    <button
+                      key={dir}
+                      type="button"
+                      role="option"
+                      aria-selected={isSelected}
+                      className={`nara-popover-row nara-workdir-row${isSelected ? ' is-selected' : ''}`}
+                      onClick={() => {
+                        onSelect(dir);
+                        closeAndRestoreFocus();
+                      }}
+                    >
+                      <span className="nara-popover-row-icon">
+                        <Folder size={15} aria-hidden="true" />
+                      </span>
+                      <span className="nara-popover-row-body">
+                        <span className="nara-popover-row-title">{basename}</span>
+                        <span className="nara-popover-row-sub" title={dir}>
+                          {shortPath}
+                        </span>
+                      </span>
+                      {isSelected && (
+                        <Check size={14} className="nara-popover-check" aria-hidden="true" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : loading && !trimmedQuery ? (
+              <div className="nara-popover-empty" aria-busy="true">
+                <span className="nara-spin" style={{ display: 'inline-flex' }} aria-hidden="true">
+                  <Loader2 size={14} />
+                </span>
+              </div>
+            ) : !showCustomRow && !showNoDirRow ? (
+              <div className="nara-popover-empty">{t('newThread.noMatchingWorkdirs')}</div>
+            ) : null}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
