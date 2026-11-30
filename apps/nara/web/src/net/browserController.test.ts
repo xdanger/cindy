@@ -462,6 +462,93 @@ describe('BrowserNaraController device naming & rename', () => {
     expect(listed[0]?.name).toBe('Siena');
   });
 
+  it('does not let an in-flight pre-rename listDevices clear partialV2Renames protection', async () => {
+    const { controller } = makeControllerHarness();
+    const internal = controller as unknown as {
+      officialFetch: ReturnType<typeof vi.fn>;
+      agentNetApi: { directory: ReturnType<typeof vi.fn>; request: ReturnType<typeof vi.fn> };
+    };
+    let resolveStaleDl!: (value: unknown) => void;
+    let agentNetName = 'Old Alias';
+
+    internal.agentNetApi = {
+      directory: vi.fn(async () => [
+        {
+          certificate: { deviceId: 'siena-dev' },
+          name: agentNetName,
+          selfName: 'Siena',
+          platform: 'darwin',
+          appVersion: '0.1.151',
+          online: true,
+          remoteControlEnabled: true,
+          lastSeenAt: 20_000,
+        },
+      ]),
+      request: vi.fn(async (_method: string, _path: string, body: { name: string }) => {
+        agentNetName = body.name;
+        return { ok: true };
+      }),
+    };
+    let getCount = 0;
+    internal.officialFetch = vi.fn(async (_service: string, _path: string, opts?: { method?: string }) => {
+      if (opts?.method === 'PATCH') {
+        throw Object.assign(new Error('HTTP_503'), { status: 503 });
+      }
+      getCount += 1;
+      if (getCount === 1) {
+        return new Promise((resolve) => {
+          resolveStaleDl = resolve;
+        });
+      }
+      return {
+        devices: [
+          {
+            deviceId: 'siena-dev',
+            name: 'Old Alias',
+            selfName: 'Siena',
+            platform: 'darwin',
+            appVersion: '0.1.151',
+            online: true,
+            remoteControlEnabled: true,
+            lastSeenAt: 20_000,
+          },
+        ],
+      };
+    });
+
+    // Start listDevices BEFORE rename (captures stale V2='Old Alias')
+    const staleListPromise = controller.listDevices();
+    await new Promise((r) => setTimeout(r, 5));
+
+    // Rename back to hostname 'Siena' succeeds on Agent-Net, fails on Device Link
+    await expect(controller.renameDevice('siena-dev', 'Siena')).rejects.toMatchObject({
+      code: 'RENAME_PARTIAL',
+      appliedName: 'Siena',
+    });
+
+    // Resolve the pre-rename directory read: must NOT clear partialV2Renames
+    resolveStaleDl({
+      devices: [
+        {
+          deviceId: 'siena-dev',
+          name: 'Old Alias',
+          selfName: 'Siena',
+          platform: 'darwin',
+          appVersion: '0.1.151',
+          online: true,
+          remoteControlEnabled: true,
+          lastSeenAt: 20_000,
+        },
+      ],
+    });
+    const staleListed = await staleListPromise;
+    expect(staleListed[0]?.name).toBe('Siena');
+
+    // Subsequent directory read must still protect 'Siena' against stale Device-Link 'Old Alias'
+    const nextListed = await controller.listDevices();
+    expect(nextListed[0]?.name).toBe('Siena');
+  });
+
   it('aborts renameDevice with SESSION_CHANGED if account switches mid-flight before Device Link write', async () => {
     const { controller, setUserId } = makeControllerHarness();
     const internal = controller as unknown as {

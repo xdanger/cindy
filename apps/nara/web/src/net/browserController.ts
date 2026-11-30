@@ -223,7 +223,8 @@ export class BrowserNaraController {
   private primaryEncrypted = false;
   private presenceById = new Map<string, PresenceCacheEntry>();
   private presenceEpoch = 0;
-  private readonly partialV2Renames = new Map<string, string>();
+  private partialV2RenameEpoch = 0;
+  private readonly partialV2Renames = new Map<string, { name: string; epoch: number }>();
   private linkedDevices = new Map<string, { accepted: LinkAcceptPayload; topics: Set<Topic> }>();
   private openingLinks = new Map<string, Promise<LinkAcceptPayload>>();
   private listeners = new Set<(event: BrowserControllerEvent) => void>();
@@ -770,6 +771,7 @@ export class BrowserNaraController {
     const freshDirectoryIds = new Set<string>();
     const selfId = this.auth.deviceId;
     const listEpoch = this.presenceEpoch;
+    const listPartialRenameEpoch = this.partialV2RenameEpoch;
 
     // Fetch official Device-Link directory and Agent-Net signed directory in parallel
     // to avoid paying two sequential cross-border RTTs on every sync.
@@ -840,12 +842,17 @@ export class BrowserNaraController {
         freshDirectoryIds.add(id);
         const existing = byId.get(id);
         const snap = this.agentNetSocket?.peerSnapshot(id);
-        const partialV2Name = this.partialV2Renames.get(id);
+        const partialV2 = this.partialV2Renames.get(id);
         const entryName = entry.name ?? '';
         const entrySelf = entry.selfName ?? null;
         let skipLegacyPreserve = false;
-        if (partialV2Name !== undefined) {
-          if (entryName !== partialV2Name || existing?.name === partialV2Name) {
+        let partialOverrideName: string | null = null;
+        if (partialV2 !== undefined) {
+          if (partialV2.epoch > listPartialRenameEpoch) {
+            // Partial rename happened AFTER this directory read began: do not let a stale read clear it.
+            skipLegacyPreserve = true;
+            partialOverrideName = partialV2.name;
+          } else if (entryName !== partialV2.name || existing?.name === partialV2.name) {
             // Reconciled (both agree) or superseded by a newer rename from another device.
             this.partialV2Renames.delete(id);
           } else {
@@ -861,7 +868,7 @@ export class BrowserNaraController {
             });
         byId.set(id, {
           deviceId: id,
-          name: preserved || entryName || existing?.name || id.slice(0, 8),
+          name: partialOverrideName || preserved || entryName || existing?.name || id.slice(0, 8),
           online: Boolean(entry.online) || Boolean(existing?.online),
           remoteControlEnabled: Boolean(entry.remoteControlEnabled) || Boolean(existing?.remoteControlEnabled),
           busy: existing?.busy ?? false,
@@ -1009,7 +1016,7 @@ export class BrowserNaraController {
         // V2-only device confirmed absent from Device-Link directory: treat V2 rename as complete.
       } else if (v2Updated) {
         // Agent-Net already saved the new name while Device-Link failed, timed out, or lost tab leadership.
-        this.partialV2Renames.set(id, trimmed);
+        this.partialV2Renames.set(id, { name: trimmed, epoch: ++this.partialV2RenameEpoch });
         const existingPresence = this.presenceById.get(id);
         if (existingPresence) {
           this.presenceById.set(id, {
