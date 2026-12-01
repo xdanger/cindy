@@ -819,4 +819,24 @@ export const zhCN: Record<MessageKey, string> = {
   'automations.unavailableTitle': '无法打开此自动化',
   'automations.unavailableDesc': '该自动化可能已被删除，或所在设备已离线。',
   'automations.backToList': '返回自动化列表',
+
+  'commandPalette.ariaLabel': '斜杠命令',
+  'commandPalette.noMatchingCommands': '没有匹配的命令',
+  'commandPalette.official': '官方',
+  'commandPalette.officialDetail': '由 Cindy 随应用提供并维护。',
+  'commandPalette.source.user': '用户',
+  'commandPalette.source.skill': '技能',
+  'commandPalette.source.agentCmd': '命令',
+  'commandPalette.projectSkillNotLoaded':
+    '当前 Pi 任务尚未加载此项目 Skill，新任务会自动尝试加载',
+  'commandPalette.buddyNewHint':
+    '在桌面端伙伴设置中重启可重建工作上下文并保留历史消息。',
+  'commandPalette.builtIn.skillCreator':
+    '创建或更新 Cindy 技能，并编写清晰的说明和所需支持资源。',
+  'commandPalette.builtIn.learn':
+    '从当前任务、描述的工作流或 SkillHub 技能中提炼可复用技能，并通过 Cindy 的审查流程保存。',
+  'commandPalette.builtIn.pluginCreator':
+    '创建、修改、调试和打包 Cindy 插件，也可按需发布。',
+  'commandPalette.builtIn.themeCreator':
+    '制作并验证 Cindy 的配色、素材和外观设置。',
 };

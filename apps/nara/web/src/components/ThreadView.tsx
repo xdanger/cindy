@@ -45,6 +45,7 @@ import {
 import {
   filterCatalogForThread,
   formatFallbackModelDisplay,
+  isPluginEngineProviderId,
   matchThreadModelSelection,
   normalizeAgentKindToHarness,
   resolveSelectedModel,
@@ -123,6 +124,9 @@ import {
 } from './MarkdownComposer';
 import { MarkdownProse, UserMessageMarkdown } from './MarkdownProse';
 import { ModelPicker } from './ModelPicker';
+import { SlashCommandPalette } from './SlashCommandPalette';
+import type { SlashCommandRange } from '../slashCommands';
+import { useSlashCommands } from '../useSlashCommands';
 
 const FEATURE_TAB_LABEL_KEYS: Record<ThreadFeatureTabKind, MessageKey> = {
   portal: 'thread.tab.portal',
@@ -491,7 +495,7 @@ export function ThreadView({
     text: string,
     mode: 'send' | 'steer' | 'enqueue',
     attachments?: readonly NaraSerializedAttachment[],
-    opts?: { clientId?: string },
+    opts?: { clientId?: string; slashCommandRanges?: readonly SlashCommandRange[] },
   ) => Promise<void>;
   onAbort: () => Promise<void>;
   onResumeQueue?: () => Promise<void>;
@@ -507,6 +511,7 @@ export function ThreadView({
     clientId: string,
     text: string,
     attachments?: readonly NaraSerializedAttachment[],
+    slashCommandRanges?: readonly SlashCommandRange[],
   ) => Promise<boolean>;
   onSteerQueuedInput?: (item: QueuedInputItem) => Promise<boolean>;
   onEditPendingCreation?: () => void;
@@ -591,6 +596,7 @@ export function ThreadView({
   const [lightboxImage, setLightboxImage] = useState<LightboxImageTarget | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<MarkdownComposerHandle | null>(null);
+  const composerBoxRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const queueMenuRef = useRef<HTMLDivElement | null>(null);
   const activeThreadIdRef = useRef<string>(activeThread.id);
@@ -1428,6 +1434,22 @@ export function ThreadView({
     return committedModelRoute;
   }, [modelSwitchIntent, committedModelRoute, activeThread.agentDeviceId]);
 
+  const slashPluginEngineActive =
+    isPluginEngineProviderId(effectiveModelRoute.providerId) ||
+    effectiveModelRoute.agentKind === 'acp';
+  const slash = useSlashCommands({
+    enabled: !covered && activeThread.executorOnline && !creationPending && isChatTabActive,
+    accountScope,
+    executorId: activeThread.executorId,
+    agentKind: effectiveModelRoute.agentKind,
+    workingDir: activeThread.workingDir,
+    sessionId: activeThread.sessionId,
+    remoteHostId: activeThread.remoteHostId,
+    pluginEngineActive: slashPluginEngineActive,
+    agentDeviceId: effectiveModelRoute.agentDeviceId,
+    composerRef,
+  });
+
   const switchingModel = switchingModelThreads.has(activeThread.id);
   const optimisticModelSelection = optimisticModelByThread[activeThread.id] ?? null;
   const matchedModelSelection = useMemo(
@@ -1791,9 +1813,9 @@ export function ThreadView({
   const handleSubmit = async () => {
     if (switchingModel || inFlightModelSwitchThreadsRef.current.has(activeThread.id)) return;
     if (actionButton.kind !== 'send' || actionButton.disabled) return;
-    const text = draft.trim();
+    const rawText = draft.trim();
     const ready = attachments.readyAttachments;
-    if (!text && ready.length === 0) return;
+    if (!rawText && ready.length === 0) return;
     const targetThreadId = activeThread.id;
     const targetExecutorId = activeThread.executorId;
     const submittedScope = accountScopeRef.current;
@@ -1816,8 +1838,15 @@ export function ThreadView({
     nearBottomRef.current = true;
     attachments.beginSubmission(ready);
     try {
+      const resolvedSend = rawText ? await slash.resolveSendPayload(rawText) : { text: '' };
+      const text = resolvedSend.text;
       if (editingTarget && onUpdateQueuedInput) {
-        const updated = await onUpdateQueuedInput(editingTarget.clientId, text, ready);
+        const updated = await onUpdateQueuedInput(
+          editingTarget.clientId,
+          text,
+          ready,
+          resolvedSend.slashCommandRanges,
+        );
         if (!updated) {
           if (editingQueuedItemRef.current?.clientId === editingTarget.clientId) {
             editingQueuedItemRef.current = null;
@@ -1834,7 +1863,10 @@ export function ThreadView({
           setEditingQueuedItem(null);
         }
       } else {
-        await onSend(text, effectiveMode, ready, { clientId });
+        await onSend(text, effectiveMode, ready, {
+          clientId,
+          ...(resolvedSend.slashCommandRanges ? { slashCommandRanges: resolvedSend.slashCommandRanges } : {}),
+        });
       }
       attachments.endSubmission(ready, { accepted: true });
       pendingSendClientIdRef.current = null;
@@ -2976,6 +3008,7 @@ export function ThreadView({
             </div>
           )}
           <div
+            ref={composerBoxRef}
             className={`nara-composer-box nara-command-card is-inline ${isDragOver ? 'is-drag-over' : ''}`}
             data-composer-busy={
               composerLocked ||
@@ -2987,6 +3020,19 @@ export function ThreadView({
                 : undefined
             }
           >
+            {slash.open && slash.trigger.kind === 'slash' && (
+              <SlashCommandPalette
+                query={slash.trigger.query}
+                commands={slash.filteredCommands}
+                loading={slash.loading}
+                showBuddyNewHint={Boolean(activeThread.isBuddyThread)}
+                focusedIndex={slash.focusedIndex}
+                onFocusedIndexChange={slash.setFocusedIndex}
+                onSelect={slash.onSelectCommand}
+                onClose={slash.onClosePalette}
+                composerContainerRef={composerBoxRef}
+              />
+            )}
             {isDragOver && (
               <div className="nara-composer-drop-overlay is-card" aria-hidden="true">
                 <Paperclip size={15} />
@@ -3040,6 +3086,9 @@ export function ThreadView({
                 disabled={!activeThread.executorOnline || composerLocked}
                 sendMode={sendMode}
                 hasAttachments={attachments.readyAttachments.length > 0}
+                slashCommands={slash.availableCommands}
+                onSlashTriggerChange={slash.onTriggerChange}
+                onKeyDownIntercept={slash.onKeyDownIntercept}
                 onChange={(nextValue) => {
                   invalidatePendingSend();
                   setDraft(nextValue);

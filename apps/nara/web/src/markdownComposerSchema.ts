@@ -42,6 +42,7 @@ import {
   type ComposerSendMode,
   type ShortcutOverrides,
 } from './shortcuts';
+import { SlashCommandDecoration } from './slashCommandEditor';
 
 export function isClaimedByGlobalInputShortcut(
   combo: string,
@@ -937,6 +938,7 @@ export function createMarkdownComposerExtensions(
       emptyEditorClass: 'is-editor-empty',
       showOnlyWhenEditable: false,
     }),
+    SlashCommandDecoration,
   ];
 }
 

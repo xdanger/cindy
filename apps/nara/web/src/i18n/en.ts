@@ -817,6 +817,26 @@ export const en = {
   'automations.unavailableTitle': 'Automation unavailable',
   'automations.unavailableDesc': 'This automation may have been deleted or its device is offline.',
   'automations.backToList': 'Back to automations',
+
+  'commandPalette.ariaLabel': 'Slash commands',
+  'commandPalette.noMatchingCommands': 'No matching commands',
+  'commandPalette.official': 'Official',
+  'commandPalette.officialDetail': 'Included and maintained by Cindy.',
+  'commandPalette.source.user': 'User',
+  'commandPalette.source.skill': 'Skill',
+  'commandPalette.source.agentCmd': 'Command',
+  'commandPalette.projectSkillNotLoaded':
+    "This Pi task hasn't loaded this project Skill. New tasks will automatically try to load it.",
+  'commandPalette.buddyNewHint':
+    'Restart the Buddy in desktop settings to rebuild its working context while keeping history.',
+  'commandPalette.builtIn.skillCreator':
+    'Create or update a Cindy Skill with clear instructions and supporting resources.',
+  'commandPalette.builtIn.learn':
+    "Distill a reusable Skill from this task, a described workflow, or a SkillHub Skill through Cindy's review flow.",
+  'commandPalette.builtIn.pluginCreator':
+    'Create, edit, debug, and package Cindy plugins, or publish them when requested.',
+  'commandPalette.builtIn.themeCreator':
+    'Create and verify Cindy colors, visual assets, and appearance settings.',
 } as const;
 
 export type MessageKey = keyof typeof en;
