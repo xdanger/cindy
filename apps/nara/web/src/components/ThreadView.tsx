@@ -70,7 +70,11 @@ import {
   type LightboxImageTarget,
 } from './ComposerAttachments';
 import { isImeComposing } from './ComposerPickers';
-import { MarkdownComposer, type MarkdownComposerHandle } from './MarkdownComposer';
+import {
+  MarkdownComposer,
+  useVirtualKeyboardActive,
+  type MarkdownComposerHandle,
+} from './MarkdownComposer';
 import { MarkdownProse } from './MarkdownProse';
 
 const FEATURE_TAB_LABEL_KEYS: Record<ThreadFeatureTabKind, MessageKey> = {
@@ -473,6 +477,8 @@ export function ThreadView({
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
     return window.matchMedia('(hover: none), (pointer: coarse)').matches;
   });
+  const [plainEnterSends, setPlainEnterSends] = useState(true);
+  const isTouchOnly = useVirtualKeyboardActive();
   const [sendError, setSendError] = useState<string | null>(null);
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
@@ -782,6 +788,9 @@ export function ThreadView({
     hasFailedAttachments: attachments.hasFailed,
   });
 
+  const activeSendShortcut =
+    !plainEnterSends || isTouchOnly ? shortcuts.sendMessage : 'Enter';
+
   const sendButtonTitle = attachments.hasUploading
     ? t('composer.attachPendingSend')
     : attachments.hasFailed
@@ -789,8 +798,8 @@ export function ThreadView({
       : !isStreaming && awaitingTurnStart && !activeEditingQueued
         ? t('thread.awaitingStartTitle')
         : actionButton.mode === 'enqueue'
-          ? t('thread.queueSendTitle', { shortcut: shortcuts.sendMessage })
-          : t('thread.sendTitle', { shortcut: shortcuts.sendMessage });
+          ? t('thread.queueSendTitle', { shortcut: activeSendShortcut })
+          : t('thread.sendTitle', { shortcut: activeSendShortcut });
 
   const focusComposerEnd = useCallback(() => {
     window.requestAnimationFrame(() => {
@@ -1967,10 +1976,12 @@ export function ThreadView({
               }
               value={draft}
               disabled={!activeThread.executorOnline || composerLocked}
+              hasAttachments={attachments.readyAttachments.length > 0}
               onChange={(nextValue) => {
                 invalidatePendingSend();
                 setDraft(nextValue);
               }}
+              onPlainEnterSendChange={setPlainEnterSends}
               onPasteFiles={(files) => {
                 if (composerLocked) return;
                 invalidatePendingSend();
@@ -1994,7 +2005,7 @@ export function ThreadView({
                 </button>
                 <span className="nara-composer-hint">
                   {[activeThread.agentKind, activeThread.model].filter(Boolean).join(' · ') ||
-                    t('thread.sendShortcutHint', { shortcut: shortcuts.sendMessage })}
+                    t('thread.sendShortcutHint', { shortcut: activeSendShortcut })}
                 </span>
               </div>
 

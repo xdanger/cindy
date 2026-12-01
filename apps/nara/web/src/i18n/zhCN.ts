@@ -411,7 +411,7 @@ export const zhCN: Record<MessageKey, string> = {
   'shortcuts.action.cycleTheme.label': '切换外观主题',
   'shortcuts.action.cycleTheme.desc': '在跟随系统、亮色和暗色之间切换',
   'shortcuts.action.sendMessage.label': '发送消息',
-  'shortcuts.action.sendMessage.desc': '在输入框中发送当前消息',
+  'shortcuts.action.sendMessage.desc': '桌面端单行按 Enter 发送；多行按 Enter 换行，此键发送',
 
   // Login View
   'login.kicker': 'RunCindy · 网页版',
