@@ -6,7 +6,7 @@ import type { MessageKey } from './en';
  */
 export const zhCN: Record<MessageKey, string> = {
   // App & Navigation
-  'app.title': 'RunCindy · Cindy 网页版',
+  'app.title': 'Cindy',
   'app.loading': '正在连接 Cindy…',
   'nav.primary': '主导航',
   'nav.buddies': '伙伴',
