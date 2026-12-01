@@ -408,10 +408,14 @@ export function ThreadContextMenu({
   }, []);
 
   // Reset per-thread state when right-clicking a different thread while open.
-  useEffect(() => {
+  // Run in useLayoutEffect before positioning and skip initial mount so positioned never gets stuck false.
+  const prevTargetKeyRef = useRef(`${authScopeKey}\0${thread.id}`);
+  useLayoutEffect(() => {
+    const nextKey = `${authScopeKey}\0${thread.id}`;
+    if (prevTargetKeyRef.current === nextKey) return;
+    prevTargetKeyRef.current = nextKey;
     didInitialFocusRef.current = false;
     focusSubmenuPendingRef.current = false;
-    setPositioned(false);
     setOpenSubmenu(null);
     setSubmenuCoords(null);
     setTags(getCachedTagCatalog(authScopeKey, thread.executorId));
@@ -523,7 +527,7 @@ export function ThreadContextMenu({
     );
     setCoords(next);
     setPositioned(true);
-  }, [position, tags.length, tagsUnavailable, sharingState]);
+  }, [thread.id, position, tags.length, tagsUnavailable, sharingState]);
 
   // Position active flyout submenu beside its trigger.
   useLayoutEffect(() => {
@@ -571,7 +575,7 @@ export function ThreadContextMenu({
     } else {
       menuEl.focus();
     }
-  }, [positioned]);
+  }, [positioned, thread.id]);
 
   // Focus the first enabled item in an opened submenu once it is visible and positioned.
   useEffect(() => {
