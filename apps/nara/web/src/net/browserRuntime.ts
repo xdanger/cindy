@@ -3365,19 +3365,6 @@ export class BrowserNaraRuntime {
         ) {
           return;
         }
-        this.markOlderAnchorValidated(params.threadId, {
-          scope: params.scope,
-          executorId: params.executorId,
-          sessionId: params.sessionId,
-          beforeId: params.beforeId,
-          beforeTs: params.beforeTs,
-          beforeRowid: params.beforeRowid,
-          pageSize: params.pageSize,
-          clearedAt: params.clearedAt,
-          cachedMessages: remote.messages,
-          cachedHasMoreOlder: remote.hasMoreOlder,
-        });
-
         // Align replacement scope strictly to the interval actually verified by `remote`
         // so rows strictly older than the remote page window are never treated as deleted.
         const remoteOldest = remote.messages[0];
@@ -3422,6 +3409,57 @@ export class BrowserNaraRuntime {
           coveredCached.push(...params.cachedMessages);
         }
 
+        const splitAnchorId = remoteOldest?.id?.trim();
+        const canSplitUncovered =
+          uncoveredCached.length > 0 &&
+          uncoveredCached.length < params.cachedMessages.length &&
+          Boolean(splitAnchorId) &&
+          splitAnchorId !== params.beforeId;
+
+        this.markOlderAnchorValidated(params.threadId, {
+          scope: params.scope,
+          executorId: params.executorId,
+          sessionId: params.sessionId,
+          beforeId: params.beforeId,
+          beforeTs: params.beforeTs,
+          beforeRowid: params.beforeRowid,
+          pageSize: params.pageSize,
+          clearedAt: params.clearedAt,
+          cachedMessages: canSplitUncovered
+            ? remote.messages
+            : [...uncoveredCached, ...remote.messages],
+          cachedHasMoreOlder: canSplitUncovered
+            ? remote.hasMoreOlder
+            : uncoveredCached.length > 0
+              ? params.cachedHasMoreOlder
+              : remote.hasMoreOlder,
+        });
+
+        // If transport compaction (`remoteRowsTrimmed`) returned a shorter page than what was
+        // previously cached at `beforeId`, independently revalidate (and track) the uncovered
+        // older prefix anchored at `splitAnchorId` so its rows stay validated across reconnects.
+        if (
+          canSplitUncovered &&
+          splitAnchorId &&
+          !this.validatedOlderAnchors.get(params.threadId)?.has(splitAnchorId)
+        ) {
+          this.scheduleOlderAnchorRevalidation({
+            scope: params.scope,
+            startGen: params.startGen,
+            startHistoryGen: params.startHistoryGen,
+            threadId: params.threadId,
+            executorId: params.executorId,
+            sessionId: params.sessionId,
+            beforeId: splitAnchorId,
+            beforeTs: remoteOldestTs ?? undefined,
+            beforeRowid: remoteOldestRowid ?? undefined,
+            pageSize: Math.min(Math.max(1, uncoveredCached.length), 100),
+            clearedAt: params.clearedAt,
+            cachedMessages: uncoveredCached,
+            cachedHasMoreOlder: params.cachedHasMoreOlder,
+          });
+        }
+
         const coversAllCached = uncoveredCached.length === 0;
         const sameHasMore = !coversAllCached || remote.hasMoreOlder === params.cachedHasMoreOlder;
         const sameLength = remote.messages.length === coveredCached.length;
@@ -3440,11 +3478,8 @@ export class BrowserNaraRuntime {
 
         if (samePayload) return;
 
-        // If transport compaction (`remoteRowsTrimmed`) returned a shorter page than what was
-        // previously cached at `beforeId`, preserve the uncovered older prefix as a linked
-        // chunk anchored at `remoteOldest.id` before overwriting `beforeId` so offline history
-        // never loses previously cached rows.
-        const splitAnchorId = remoteOldest?.id?.trim();
+        // Preserve the uncovered older prefix as a linked chunk anchored at `splitAnchorId`
+        // before overwriting `beforeId` so offline history never loses previously cached rows.
         if (uncoveredCached.length > 0 && splitAnchorId) {
           void this.localCache.putOlderThreadHistoryPage(params.scope, params.threadId, {
             anchorId: splitAnchorId,

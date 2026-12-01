@@ -2980,9 +2980,9 @@ describe('BrowserNaraRuntime & review regressions', () => {
       unsubHot();
 
       // 7. Short-page revalidation (`remoteRowsTrimmed`) that modifies covered rows MUST preserve
-      //    the uncovered older prefix in IndexedDB anchored at `remoteOldest.id` so offline scroll
-      //    chain continuity is never broken.
-      const trimmedRows = Array.from({ length: 6 }, (_, i) => ({
+      //    the uncovered older prefix in IndexedDB anchored at `remoteOldest.id` AND retain its
+      //    revalidation metadata so a later disconnect/reconnect also detects deletions inside it.
+      let trimmedRows = Array.from({ length: 6 }, (_, i) => ({
         id: `tr-${i + 1}`,
         rowid: i + 1,
         role: 'user',
@@ -2995,8 +2995,12 @@ describe('BrowserNaraRuntime & review regressions', () => {
         reachedStart: true,
         clearedAt: null,
       });
-      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel, args) => {
         if (channel === 'local-db:messages:list') {
+          const opts = (args?.[1] ?? {}) as { before?: string };
+          if (opts.before === 'tr-5') {
+            return trimmedRows.filter((r) => r.rowid < 5).reverse();
+          }
           // Simulate transport compaction returning only the newest 2 rows (tr-5, tr-6 updated)
           return [
             { ...trimmedRows[5]!, content: 'updated-6', agentMeta: { remoteRowsTrimmed: true } },
@@ -3004,6 +3008,15 @@ describe('BrowserNaraRuntime & review regressions', () => {
           ];
         }
         return null;
+      });
+      const trimRevals: Array<{ anchorId: string; ids: string[] }> = [];
+      const unsubTrim = rt.onEvent((ev) => {
+        if (ev.type === 'thread-history-revalidated' && ev.data.threadId === 'dev-1::s-trim') {
+          trimRevals.push({
+            anchorId: ev.data.anchorId,
+            ids: ev.data.messages.map((m) => m.id ?? ''),
+          });
+        }
       });
       const trimHit = await rt.loadOlderThreadMessages('dev-1::s-trim', {
         beforeId: 'tr-7',
@@ -3031,6 +3044,23 @@ describe('BrowserNaraRuntime & review regressions', () => {
         expect(tailChunk?.messages.map((m) => m.id)).toEqual(['tr-1', 'tr-2', 'tr-3', 'tr-4']);
         expect(tailChunk?.hasMoreOlder).toBe(false);
       });
+      // Disconnect, delete `tr-2` inside the uncovered prefix, and reconnect:
+      // the split anchor `tr-5` MUST revalidate and remove `tr-2`.
+      emitCtrlEvent({ type: 'link-closed', data: { deviceId: 'dev-1' } });
+      trimmedRows = trimmedRows.filter((r) => r.id !== 'tr-2');
+      emitCtrlEvent({
+        type: 'presence',
+        data: {
+          deviceId: 'dev-1',
+          online: true,
+          remoteControlEnabled: true,
+          becameConnectable: true,
+        },
+      });
+      await vi.waitFor(() => {
+        expect(trimRevals).toContainEqual({ anchorId: 'tr-5', ids: ['tr-1', 'tr-3', 'tr-4'] });
+      });
+      unsubTrim();
 
       rt.dispose();
     });
