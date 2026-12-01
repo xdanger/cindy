@@ -119,6 +119,7 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
     piRuntimeStatus: NaraPiRuntimeCommandStatus | null;
     loading: boolean;
     settled: boolean;
+    refreshTick: number;
   }>(() => {
     if (!cacheKey) {
       return {
@@ -127,6 +128,7 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
         piRuntimeStatus: null,
         loading: false,
         settled: false,
+        refreshTick: 0,
       };
     }
     const cached = readSlashCommandCache(cacheKey);
@@ -137,6 +139,7 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
           piRuntimeStatus: cached.piRuntimeStatus ?? null,
           loading: false,
           settled: true,
+          refreshTick: 0,
         }
       : {
           key: cacheKey,
@@ -144,6 +147,7 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
           piRuntimeStatus: null,
           loading: true,
           settled: false,
+          refreshTick: 0,
         };
   });
 
@@ -188,6 +192,7 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
           piRuntimeStatus: null,
           loading: false,
           settled: false,
+          refreshTick: 0,
         });
         return Promise.resolve(EMPTY_SLASH_COMMANDS);
       }
@@ -211,6 +216,7 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
             piRuntimeStatus: cached.piRuntimeStatus ?? null,
             loading: false,
             settled: true,
+            refreshTick: prev.key === cacheKey ? prev.refreshTick : 0,
           };
         }
         return {
@@ -219,6 +225,7 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
           piRuntimeStatus: null,
           loading: true,
           settled: false,
+          refreshTick: prev.key === cacheKey ? prev.refreshTick : 0,
         };
       });
 
@@ -248,13 +255,14 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
           if (anySucceeded) {
             writeSlashCommandCache(cacheKey, reconciled, cacheGen);
           }
-          setRosterState({
+          setRosterState((prev) => ({
             key: cacheKey,
             commands: reconciled.commands,
             piRuntimeStatus: reconciled.piRuntimeStatus ?? null,
             loading: false,
             settled: true,
-          });
+            refreshTick: (prev.key === cacheKey ? prev.refreshTick : 0) + 1,
+          }));
           return reconciled.commands;
         })
         .catch(() => {
@@ -267,13 +275,14 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
           const fallback = readSlashCommandCache(cacheKey)?.commands ?? EMPTY_SLASH_COMMANDS;
           setRosterState((prev) =>
             prev.key === cacheKey
-              ? { ...prev, loading: false, settled: true }
+              ? { ...prev, loading: false, settled: true, refreshTick: prev.refreshTick + 1 }
               : {
                   key: cacheKey,
                   commands: fallback,
                   piRuntimeStatus: null,
                   loading: false,
                   settled: true,
+                  refreshTick: 1,
                 },
           );
           return fallback;
@@ -303,6 +312,7 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
   const commands = rosterState.key === cacheKey ? rosterState.commands : EMPTY_SLASH_COMMANDS;
   const loading = rosterState.key === cacheKey ? rosterState.loading : contextReady;
   const piRuntimeStatus = rosterState.key === cacheKey ? rosterState.piRuntimeStatus : null;
+  const refreshTick = rosterState.key === cacheKey ? rosterState.refreshTick : 0;
 
   const availableCommands = useMemo(
     () => commands.filter((command) => !isSlashCommandUnavailable(command)),
@@ -355,13 +365,15 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
     void reloadCommands({ forceReload: true, coalesceInFlight: true });
   }, [open, reloadCommands]);
 
-  // Retry while Pi runtime capabilities or project skills are still loading.
+  // Retry while Pi runtime capabilities or project skills are still loading, advancing
+  // on every settled refresh tick even when a failed refresh preserves the prior snapshot.
   useEffect(() => {
     if (!open) {
       piRetryAttemptRef.current = 0;
       return;
     }
     if (effectiveAgentKind !== 'pi' || !sessionId) return;
+    if (inFlightRef.current?.key === cacheKey) return;
     const waitingForRuntime = piRuntimeStatus === 'pending';
     const waitingForProjectSkills = hasUnavailableProjectSkillPreview(commands);
     if (!waitingForRuntime && !waitingForProjectSkills) return;
@@ -372,7 +384,16 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
       void reloadCommands({ forceReload: true, coalesceInFlight: true });
     }, PI_RUNTIME_SKILL_RETRY_DELAYS_MS[attempt]);
     return () => window.clearTimeout(timer);
-  }, [open, effectiveAgentKind, sessionId, piRuntimeStatus, commands, reloadCommands]);
+  }, [
+    open,
+    cacheKey,
+    effectiveAgentKind,
+    sessionId,
+    piRuntimeStatus,
+    commands,
+    refreshTick,
+    reloadCommands,
+  ]);
 
   const onClosePalette = useCallback(() => {
     if (trigger.kind === 'slash') {

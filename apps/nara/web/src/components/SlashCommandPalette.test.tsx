@@ -35,6 +35,7 @@ import { api } from '../api';
 import { I18nProvider } from '../i18n';
 import { newThreadDraftStore } from '../newThreadDraftStore';
 import { resetSlashCommandCache, type NaraSlashCommand } from '../slashCommands';
+import { useSlashCommands } from '../useSlashCommands';
 import { NewThreadModal } from './NewThreadModal';
 
 function installJsdomPolyfills(): void {
@@ -467,5 +468,66 @@ describe('SlashCommandPalette in NewThreadModal', () => {
     resolveCold({ commands: SAMPLE_COMMANDS });
     await flushUi();
     expect(onSubmitDraft).not.toHaveBeenCalled();
+  });
+
+  it('continues bounded Pi runtime retries after a failed refresh preserves the prior snapshot', async () => {
+    const unloaded: NaraSlashCommand = {
+      kind: 'agent-skill',
+      name: 'repo-pi',
+      source: 'skill',
+      scope: 'repo',
+      runtimeStatus: 'discovered',
+      runtimeCommandName: 'skill:repo-pi',
+    };
+    const loaded: NaraSlashCommand = {
+      ...unloaded,
+      runtimeStatus: 'loaded',
+    };
+    let calls = 0;
+    vi.spyOn(api, 'listSlashCommands').mockImplementation(async () => {
+      calls += 1;
+      if (calls === 1) {
+        return { commands: [unloaded], piRuntimeStatus: 'pending', builtinOk: true, skillOk: true };
+      }
+      if (calls === 2) {
+        // Palette-open refresh fails completely; prior snapshot object is preserved unchanged.
+        return { commands: [], builtinOk: false, skillOk: false };
+      }
+      return { commands: [loaded], piRuntimeStatus: 'loaded', builtinOk: true, skillOk: true };
+    });
+
+    const latest: { current: ReturnType<typeof useSlashCommands> | null } = { current: null };
+    function PiHarness() {
+      const composerRef = React.useRef(null);
+      const state = useSlashCommands({
+        enabled: true,
+        accountScope: 'acct-pi',
+        executorId: 'dev-1',
+        agentKind: 'pi',
+        workingDir: '/repo',
+        sessionId: 'sess-pi-1',
+        composerRef,
+      });
+      latest.current = state;
+      return null;
+    }
+
+    root.render(<PiHarness />);
+    await flushUi();
+    expect(calls).toBe(1);
+    expect(latest.current?.commands[0]?.kind === 'agent-skill' && latest.current.commands[0].runtimeStatus).toBe(
+      'discovered',
+    );
+
+    // Open palette -> triggers call #2 (which fails), then retry timer (100ms) must still fire call #3
+    latest.current!.onTriggerChange({ kind: 'slash', query: '', from: 1 });
+    await vi.waitFor(
+      () => {
+        expect(calls).toBeGreaterThanOrEqual(3);
+        const cmd = latest.current?.commands[0];
+        expect(cmd?.kind === 'agent-skill' && cmd.runtimeStatus).toBe('loaded');
+      },
+      { timeout: 1500 },
+    );
   });
 });
