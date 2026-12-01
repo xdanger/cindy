@@ -319,6 +319,8 @@ export interface ThreadModelSwitchIntent {
   effort?: string;
   fastMode?: ModelSpeed;
   agentDeviceId?: string | null;
+  preparation?: 'preparing' | 'failed';
+  preparationError?: string;
 }
 
 export interface SwitchThreadModelPayload {

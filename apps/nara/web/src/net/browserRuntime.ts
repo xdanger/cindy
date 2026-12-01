@@ -196,6 +196,8 @@ function normalizeQueuedFileRef(raw: unknown, idx: number): NaraSerializedAttach
   };
 }
 
+export const CONTEXT_WINDOW_CONFIRMATION_ERROR_CODE = 'CONTEXT_WINDOW_CONFIRMATION_REQUIRED';
+
 export function normalizeThreadModelSwitchIntent(raw: unknown): ThreadModelSwitchIntent | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const rec = raw as Record<string, unknown>;
@@ -213,6 +215,14 @@ export function normalizeThreadModelSwitchIntent(raw: unknown): ThreadModelSwitc
     typeof rec.agentDeviceId === 'string' && rec.agentDeviceId.trim()
       ? rec.agentDeviceId.trim()
       : null;
+  const preparation =
+    rec.preparation === 'preparing' || rec.preparation === 'failed'
+      ? rec.preparation
+      : undefined;
+  const preparationError =
+    typeof rec.preparationError === 'string' && rec.preparationError.trim()
+      ? rec.preparationError.trim().slice(0, 4000)
+      : undefined;
   return {
     targetAgentKind,
     model,
@@ -220,6 +230,8 @@ export function normalizeThreadModelSwitchIntent(raw: unknown): ThreadModelSwitc
     ...(effort ? { effort } : {}),
     ...(hasFastMode ? { fastMode: normalizeModelSpeed(rec.fastMode) } : {}),
     ...(hasAgentDeviceId ? { agentDeviceId } : {}),
+    ...(preparation ? { preparation } : {}),
+    ...(preparationError ? { preparationError } : {}),
   };
 }
 
@@ -488,6 +500,11 @@ export class BrowserNaraRuntime {
   private readonly threadMessagesLiveVersion = new Map<string, number>();
   private readonly threadMessagesFetchSeq = new Map<string, number>();
   private readonly sessionModelPatchVersion = new Map<string, number>();
+  private readonly sessionModelMutationSeq = new Map<string, number>();
+  private readonly sessionModelFieldVersions = new Map<
+    string,
+    Map<string, { version: number; value: unknown }>
+  >();
   private readonly threadStopGeneration = new Map<string, number>();
   private readonly pendingEnqueueClientIds = new Map<string, Set<string>>();
   private readonly cancelledEnqueueClientIds = new Set<string>();
@@ -698,6 +715,8 @@ export class BrowserNaraRuntime {
     this.threadMessagesLiveVersion.clear();
     this.threadMessagesFetchSeq.clear();
     this.sessionModelPatchVersion.clear();
+    this.sessionModelMutationSeq.clear();
+    this.sessionModelFieldVersions.clear();
     this.activeThreadOps.clear();
     this.inFlightFetchCount.clear();
     this.inFlightPushedMessages.clear();
@@ -939,41 +958,14 @@ export class BrowserNaraRuntime {
     payload: unknown,
     aggregatorChanged: boolean,
   ): void {
-    const scope = this.activeScope;
-    if (!scope || !payload || typeof payload !== 'object') return;
+    if (!payload || typeof payload !== 'object') return;
     const p = payload as Record<string, unknown>;
     const sessionId = typeof p.sessionId === 'string' ? p.sessionId : null;
     const threadKey = sessionId ? makeThreadKey(deviceId, sessionId) : null;
 
-    if (
-      threadKey &&
-      this.activeThreadOps.has(threadKey) &&
-      (channel === 'local-db:messages:created' ||
-        channel === 'local-db:sessions:activity' ||
-        channel === 'maker:interaction-request' ||
-        channel === 'maker:interaction-dismissed')
-    ) {
-      this.threadMessagesLiveVersion.set(
-        threadKey,
-        (this.threadMessagesLiveVersion.get(threadKey) ?? 0) + 1,
-      );
-    }
-
     if (channel === 'local-db:sessions:patched' && threadKey && p.patch && typeof p.patch === 'object') {
       const patch = p.patch as Record<string, unknown>;
-      const hasModelField =
-        'agentKind' in patch ||
-        'model' in patch ||
-        'providerId' in patch ||
-        'agentDeviceId' in patch ||
-        'effort' in patch ||
-        'fastMode' in patch;
-      if (hasModelField) {
-        this.sessionModelPatchVersion.set(
-          threadKey,
-          (this.sessionModelPatchVersion.get(threadKey) ?? 0) + 1,
-        );
-      }
+      this.recordSessionModelFields(threadKey, patch, { fromHost: true });
       const existing = this.threadMessagesMemCache.get(threadKey);
       if (existing?.session && typeof existing.session === 'object') {
         let sessionChanged = false;
@@ -987,9 +979,29 @@ export class BrowserNaraRuntime {
         if (sessionChanged) {
           const updated = { ...existing, session: nextSession };
           this.setMemThreadMessages(threadKey, updated);
-          this.persistThreadMessagesIfChanged(scope, this.scopeGeneration, threadKey, updated);
+          const activeScope = this.activeScope;
+          if (activeScope) {
+            this.persistThreadMessagesIfChanged(activeScope, this.scopeGeneration, threadKey, updated);
+          }
         }
       }
+    }
+
+    const scope = this.activeScope;
+    if (!scope) return;
+
+    if (
+      threadKey &&
+      this.activeThreadOps.has(threadKey) &&
+      (channel === 'local-db:messages:created' ||
+        channel === 'local-db:sessions:activity' ||
+        channel === 'maker:interaction-request' ||
+        channel === 'maker:interaction-dismissed')
+    ) {
+      this.threadMessagesLiveVersion.set(
+        threadKey,
+        (this.threadMessagesLiveVersion.get(threadKey) ?? 0) + 1,
+      );
     }
 
     if (channel === 'local-db:messages:created' && threadKey && p.message && typeof p.message === 'object') {
@@ -1602,6 +1614,7 @@ export class BrowserNaraRuntime {
     const { executorId, sessionId } = parsed;
     const startGen = this.scopeGeneration;
     const startScope = this.activeScope ?? this.getCurrentScope();
+    const startModelMutationSeq = this.sessionModelMutationSeq.get(threadId) ?? 0;
     this.beginThreadOp(threadId);
     const fetchSeq = (this.threadMessagesFetchSeq.get(threadId) ?? 0) + 1;
     this.threadMessagesFetchSeq.set(threadId, fetchSeq);
@@ -1612,12 +1625,17 @@ export class BrowserNaraRuntime {
     const opts = { limit: Math.min(Math.max(1, limit), 100) };
 
     try {
-      const [messages, session, pendingInteractions, inTurn] = await Promise.all([
+      const [messages, rawSession, pendingInteractions, inTurn] = await Promise.all([
         this.controller.invoke(executorId, 'local-db:messages:list', [sessionId, opts]),
         this.controller.invoke<Record<string, unknown> | null>(executorId, 'local-db:sessions:get', [sessionId]).catch(() => null),
         this.controller.invoke<ThreadMessagesResponse['pendingInteractions']>(executorId, 'maker:get-pending-interactions', [sessionId]).catch(() => []),
         this.controller.invoke<boolean>(executorId, 'maker:session-in-turn', [sessionId]).catch(() => false),
       ]);
+      const session = this.mergeNewerModelFieldsIntoSession(
+        threadId,
+        rawSession,
+        startModelMutationSeq,
+      );
       const baseList = unwrapMessages(messages);
       const midFlightPushes = this.inFlightPushedMessages.get(threadId) ?? [];
       const mergedList = [...baseList];
@@ -2355,6 +2373,53 @@ export class BrowserNaraRuntime {
     }
   }
 
+  private recordSessionModelFields(
+    threadId: string,
+    patch: Record<string, unknown>,
+    opts?: { fromHost?: boolean },
+  ): void {
+    const modelFields = ['agentKind', 'model', 'providerId', 'agentDeviceId', 'effort', 'fastMode'] as const;
+    const presentFields = modelFields.filter((field) => field in patch && patch[field] !== undefined);
+    if (presentFields.length === 0) return;
+    const nextSeq = (this.sessionModelMutationSeq.get(threadId) ?? 0) + 1;
+    this.sessionModelMutationSeq.set(threadId, nextSeq);
+    if (opts?.fromHost) {
+      this.sessionModelPatchVersion.set(
+        threadId,
+        (this.sessionModelPatchVersion.get(threadId) ?? 0) + 1,
+      );
+    }
+    let fieldMap = this.sessionModelFieldVersions.get(threadId);
+    if (!fieldMap) {
+      fieldMap = new Map();
+      this.sessionModelFieldVersions.set(threadId, fieldMap);
+    }
+    for (const field of presentFields) {
+      fieldMap.set(field, { version: nextSeq, value: patch[field] });
+    }
+  }
+
+  private mergeNewerModelFieldsIntoSession(
+    threadId: string,
+    session: Record<string, unknown> | null,
+    startModelMutationSeq: number,
+  ): Record<string, unknown> | null {
+    if (!session || typeof session !== 'object') return session;
+    if ((this.sessionModelMutationSeq.get(threadId) ?? 0) === startModelMutationSeq) {
+      return session;
+    }
+    const fieldMap = this.sessionModelFieldVersions.get(threadId);
+    if (!fieldMap || fieldMap.size === 0) return session;
+    let merged: Record<string, unknown> | null = null;
+    for (const [field, entry] of fieldMap.entries()) {
+      if (entry.version > startModelMutationSeq) {
+        if (!merged) merged = { ...session };
+        merged[field] = entry.value;
+      }
+    }
+    return merged ?? session;
+  }
+
   private applyCommittedThreadModelLocally(
     threadId: string,
     patch: {
@@ -2368,6 +2433,7 @@ export class BrowserNaraRuntime {
   ): void {
     const parsed = parseThreadKey(threadId);
     if (!parsed) return;
+    this.recordSessionModelFields(threadId, patch);
     const cachedThread = this.aggregator.getCachedThread(threadId);
     if (cachedThread) {
       if (patch.agentKind !== undefined) cachedThread.agentKind = patch.agentKind;
@@ -2407,37 +2473,58 @@ export class BrowserNaraRuntime {
     if (!parsed) throw new Error('Invalid thread id');
     const cachedThread = this.aggregator.getCachedThread(threadId);
     const cachedSession = this.threadMessagesMemCache.get(threadId)?.session ?? null;
+    const liveFields = this.sessionModelFieldVersions.get(threadId);
+    const readLiveString = (field: 'agentKind' | 'model' | 'providerId' | 'agentDeviceId' | 'effort') => {
+      if (!liveFields?.has(field)) return { present: false as const, value: null };
+      const raw = liveFields.get(field)?.value;
+      return {
+        present: true as const,
+        value: typeof raw === 'string' && raw.trim() ? raw.trim() : null,
+      };
+    };
+    const liveAgentKind = readLiveString('agentKind');
+    const liveModel = readLiveString('model');
+    const liveProviderId = readLiveString('providerId');
+    const liveAgentDeviceId = readLiveString('agentDeviceId');
+    const liveEffort = readLiveString('effort');
+    const hasLiveFastMode = Boolean(liveFields?.has('fastMode'));
     const committed: ThreadModelRoute = {
       agentKind:
+        (liveAgentKind.present ? liveAgentKind.value : undefined) ??
         opts?.current?.agentKind ??
         (typeof cachedSession?.agentKind === 'string' ? cachedSession.agentKind : null) ??
         cachedThread?.agentKind ??
         null,
       model:
+        (liveModel.present ? liveModel.value : undefined) ??
         opts?.current?.model ??
         (typeof cachedSession?.model === 'string' ? cachedSession.model : null) ??
         cachedThread?.model ??
         null,
-      providerId:
-        opts?.current?.providerId !== undefined
+      providerId: liveProviderId.present
+        ? liveProviderId.value
+        : opts?.current?.providerId !== undefined
           ? opts.current.providerId
           : typeof cachedSession?.providerId === 'string'
             ? cachedSession.providerId
             : (cachedThread?.providerId ?? null),
-      agentDeviceId:
-        opts?.current?.agentDeviceId !== undefined
+      agentDeviceId: liveAgentDeviceId.present
+        ? liveAgentDeviceId.value
+        : opts?.current?.agentDeviceId !== undefined
           ? opts.current.agentDeviceId
           : typeof cachedSession?.agentDeviceId === 'string'
             ? cachedSession.agentDeviceId
             : (cachedThread?.agentDeviceId ?? null),
-      effort:
-        opts?.current?.effort !== undefined
+      effort: liveEffort.present
+        ? liveEffort.value
+        : opts?.current?.effort !== undefined
           ? opts.current.effort
           : typeof cachedSession?.effort === 'string'
             ? cachedSession.effort
             : (cachedThread?.effort ?? null),
-      fastMode:
-        opts?.current?.fastMode !== undefined
+      fastMode: hasLiveFastMode
+        ? normalizeModelSpeed(liveFields!.get('fastMode')!.value)
+        : opts?.current?.fastMode !== undefined
           ? opts.current.fastMode
           : cachedSession && 'fastMode' in cachedSession
             ? normalizeModelSpeed(cachedSession.fastMode)
@@ -2467,6 +2554,7 @@ export class BrowserNaraRuntime {
       await this.controller.invoke(parsed.executorId, 'maker:set-effort', [
         parsed.sessionId,
         plan.effort!,
+        { taskChoice: true },
       ]);
       const patched = hostPatched();
       if (!patched) {
@@ -2542,10 +2630,8 @@ export class BrowserNaraRuntime {
         ('contextWindowConfirmationRequired' in result || 'contextTokensForConfirmation' in result)
       ) {
         throw Object.assign(
-          new Error(
-            'Switching to a smaller context window requires confirmation on the host device.',
-          ),
-          { code: 'PRECONDITION_FAILED' },
+          new Error(CONTEXT_WINDOW_CONFIRMATION_ERROR_CODE),
+          { code: CONTEXT_WINDOW_CONFIRMATION_ERROR_CODE },
         );
       }
       if (result && typeof result === 'object' && result.superseded === true) {
@@ -2608,6 +2694,8 @@ export class BrowserNaraRuntime {
         switched?: boolean;
         deferred?: boolean;
         sameEngineSuperseded?: boolean;
+        preparation?: 'preparing' | 'failed';
+        preparationError?: string;
       } | null
     >(parsed.executorId, 'maker:switch-session-agent', switchArgs);
     if (result?.sameEngineSuperseded === true) {
@@ -2620,6 +2708,14 @@ export class BrowserNaraRuntime {
     }
     const deferred = result?.deferred !== false && result?.switched !== true;
     if (deferred) {
+      const preparation =
+        result?.preparation === 'preparing' || result?.preparation === 'failed'
+          ? result.preparation
+          : undefined;
+      const preparationError =
+        typeof result?.preparationError === 'string' && result.preparationError.trim()
+          ? result.preparationError.trim().slice(0, 4000)
+          : undefined;
       return {
         deferred: true,
         hostPatchedDuringSwitch: hostPatched(),
@@ -2631,6 +2727,8 @@ export class BrowserNaraRuntime {
           ...(plan.effort ? { effort: plan.effort } : {}),
           fastMode: plan.fastMode,
           ...(plan.relocateAgentDevice ? { agentDeviceId: plan.agentDeviceId } : {}),
+          ...(preparation ? { preparation } : {}),
+          ...(preparationError ? { preparationError } : {}),
         },
       };
     }

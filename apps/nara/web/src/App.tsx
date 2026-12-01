@@ -346,6 +346,8 @@ export function App() {
   threadTabsRef.current = threadTabsByThread;
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [deepLinkThread, setDeepLinkThread] = useState<UnifiedThread | null>(null);
+  const deepLinkThreadRef = useRef<UnifiedThread | null>(null);
+  deepLinkThreadRef.current = deepLinkThread;
   const [deepLinkUnavailableId, setDeepLinkUnavailableId] = useState<string | null>(null);
   const deepLinkInFlightRef = useRef<Set<string>>(new Set());
   const deepLinkFailedKeyRef = useRef<Map<string, string>>(new Map());
@@ -357,8 +359,10 @@ export function App() {
   const [modelSwitchIntent, setModelSwitchIntent] = useState<ThreadModelSwitchIntent | null>(null);
   const modelSwitchIntentRef = useRef<ThreadModelSwitchIntent | null>(null);
   modelSwitchIntentRef.current = modelSwitchIntent;
+  const modelSwitchIntentsByThreadRef = useRef<Map<string, ThreadModelSwitchIntent | null>>(new Map());
   const modelIntentRevisionRef = useRef(0);
   const sessionModelPatchRevRef = useRef<Map<string, number>>(new Map());
+  const sessionModelFieldRevRef = useRef<Map<string, Map<string, number>>>(new Map());
   const activeThreadRef = useRef<UnifiedThread | null>(null);
   const [inTurn, setInTurn] = useState(false);
   const [awaitingTurnStart, setAwaitingTurnStart] = useState(false);
@@ -397,30 +401,46 @@ export function App() {
     (
       targetThreadId: string,
       patch: Record<string, unknown> | null | undefined,
-      opts?: { authoritative?: boolean },
+      opts?: { authoritative?: boolean; readStartedAtRev?: number },
     ) => {
       if (!patch || typeof patch !== 'object') return;
-      const hasAnyModelField =
-        'agentKind' in patch ||
-        'model' in patch ||
-        'providerId' in patch ||
-        'agentDeviceId' in patch ||
-        'effort' in patch ||
-        'fastMode' in patch ||
-        'remoteHostId' in patch ||
-        'source' in patch;
-      if (!hasAnyModelField) return;
+      const modelFields = [
+        'agentKind',
+        'model',
+        'providerId',
+        'agentDeviceId',
+        'effort',
+        'fastMode',
+        'remoteHostId',
+        'source',
+      ] as const;
+      const presentFields = modelFields.filter((field) => field in patch);
+      if (presentFields.length === 0) return;
+
+      let fieldRevs = sessionModelFieldRevRef.current.get(targetThreadId);
       if (opts?.authoritative) {
-        sessionModelPatchRevRef.current.set(
-          targetThreadId,
-          (sessionModelPatchRevRef.current.get(targetThreadId) ?? 0) + 1,
-        );
+        const nextRev = (sessionModelPatchRevRef.current.get(targetThreadId) ?? 0) + 1;
+        sessionModelPatchRevRef.current.set(targetThreadId, nextRev);
+        if (!fieldRevs) {
+          fieldRevs = new Map();
+          sessionModelFieldRevRef.current.set(targetThreadId, fieldRevs);
+        }
+        for (const field of presentFields) {
+          fieldRevs.set(field, nextRev);
+        }
       }
+
+      const canApplyField = (field: (typeof modelFields)[number]): boolean => {
+        if (!(field in patch)) return false;
+        if (opts?.readStartedAtRev === undefined || !fieldRevs) return true;
+        return (fieldRevs.get(field) ?? 0) <= opts.readStartedAtRev;
+      };
+
       const patchThread = (t: UnifiedThread): UnifiedThread => {
         if (t.id !== targetThreadId) return t;
         const next: UnifiedThread = { ...t };
         let changed = false;
-        if ('agentKind' in patch) {
+        if (canApplyField('agentKind')) {
           const val =
             typeof patch.agentKind === 'string' && patch.agentKind.trim()
               ? patch.agentKind.trim()
@@ -430,7 +450,7 @@ export function App() {
             changed = true;
           }
         }
-        if ('model' in patch) {
+        if (canApplyField('model')) {
           const val =
             typeof patch.model === 'string' && patch.model.trim() ? patch.model.trim() : null;
           if (next.model !== val) {
@@ -438,7 +458,7 @@ export function App() {
             changed = true;
           }
         }
-        if ('providerId' in patch) {
+        if (canApplyField('providerId')) {
           const val =
             typeof patch.providerId === 'string' && patch.providerId.trim()
               ? patch.providerId.trim()
@@ -448,7 +468,7 @@ export function App() {
             changed = true;
           }
         }
-        if ('agentDeviceId' in patch) {
+        if (canApplyField('agentDeviceId')) {
           const val =
             typeof patch.agentDeviceId === 'string' && patch.agentDeviceId.trim()
               ? patch.agentDeviceId.trim()
@@ -458,7 +478,7 @@ export function App() {
             changed = true;
           }
         }
-        if ('effort' in patch) {
+        if (canApplyField('effort')) {
           const val =
             typeof patch.effort === 'string' && patch.effort.trim() ? patch.effort.trim() : null;
           if ((next.effort ?? null) !== val) {
@@ -466,7 +486,7 @@ export function App() {
             changed = true;
           }
         }
-        if ('fastMode' in patch) {
+        if (canApplyField('fastMode')) {
           const val =
             patch.fastMode === true || patch.fastMode === 'ultrafast' ? patch.fastMode : false;
           if ((next.fastMode ?? false) !== val) {
@@ -474,7 +494,7 @@ export function App() {
             changed = true;
           }
         }
-        if ('remoteHostId' in patch) {
+        if (canApplyField('remoteHostId')) {
           const val =
             typeof patch.remoteHostId === 'string' && patch.remoteHostId.trim()
               ? patch.remoteHostId.trim()
@@ -484,7 +504,7 @@ export function App() {
             changed = true;
           }
         }
-        if ('source' in patch) {
+        if (canApplyField('source')) {
           const val =
             typeof patch.source === 'string' && patch.source.trim() ? patch.source.trim() : null;
           if ((next.source ?? null) !== val) {
@@ -494,6 +514,15 @@ export function App() {
         }
         return changed ? next : t;
       };
+      // Synchronously update refs so queued model switches drained before React commits
+      // never plan against a stale pre-switch snapshot.
+      threadsRef.current = threadsRef.current.map((item) => patchThread(item));
+      if (deepLinkThreadRef.current && deepLinkThreadRef.current.id === targetThreadId) {
+        deepLinkThreadRef.current = patchThread(deepLinkThreadRef.current);
+      }
+      if (activeThreadRef.current && activeThreadRef.current.id === targetThreadId) {
+        activeThreadRef.current = patchThread(activeThreadRef.current);
+      }
       setThreads((prev) => {
         let anyChanged = false;
         const next = prev.map((item) => {
@@ -1492,12 +1521,14 @@ export function App() {
                 activeThreadIdRef.current === threadId &&
                 modelIntentRevisionRef.current === startIntentRev
               ) {
+                modelSwitchIntentsByThreadRef.current.set(threadId, intent);
                 modelSwitchIntentRef.current = intent;
                 setModelSwitchIntent(intent);
               }
             })
             .catch(() => undefined);
         }
+        const startModelPatchRev = sessionModelPatchRevRef.current.get(threadId) ?? 0;
         const data = await api.getThreadMessages(threadId, 80);
         const finishedAt = Date.now();
         if (activeThreadIdRef.current !== threadId || loadSeq !== messageLoadSeqRef.current) {
@@ -1540,7 +1571,9 @@ export function App() {
           Boolean(pendingNow && pendingNow.status !== 'error' && pendingNow.optimisticMessage);
         threadFreshRevisionRef.current += 1;
         if (data.session) {
-          applySessionModelFieldsToThread(threadId, data.session);
+          applySessionModelFieldsToThread(threadId, data.session, {
+            readStartedAtRev: startModelPatchRev,
+          });
         }
         setMessages(nextMessages);
         setPendingInteractions(Array.isArray(data.pendingInteractions) ? data.pendingInteractions : []);
@@ -1629,6 +1662,7 @@ export function App() {
         replaceHistory?: boolean;
         buddyId?: string;
         prefetchedData?: Awaited<ReturnType<typeof api.getThreadMessages>>;
+        prefetchedModelPatchRev?: number;
       },
     ) => {
       const prevId = activeThreadIdRef.current;
@@ -1811,7 +1845,9 @@ export function App() {
       if (opts?.prefetchedData) {
         threadFreshRevisionRef.current += 1;
         if (opts.prefetchedData.session) {
-          applySessionModelFieldsToThread(thread.id, opts.prefetchedData.session);
+          applySessionModelFieldsToThread(thread.id, opts.prefetchedData.session, {
+            readStartedAtRev: opts.prefetchedModelPatchRev,
+          });
         }
         const nextMessages = unwrapMessages(opts.prefetchedData.messages);
         const nextInTurn = Boolean(opts.prefetchedData.inTurn);
@@ -1831,6 +1867,7 @@ export function App() {
               activeThreadIdRef.current === thread.id &&
               modelIntentRevisionRef.current === startIntentRev
             ) {
+              modelSwitchIntentsByThreadRef.current.set(thread.id, intent);
               modelSwitchIntentRef.current = intent;
               setModelSwitchIntent(intent);
             }
@@ -2293,11 +2330,14 @@ export function App() {
                 : null;
             if (patch) {
               applySessionModelFieldsToThread(threadKey, patch, { authoritative: true });
-              if (threadKey === activeThreadIdRef.current && 'agentSwitchIntent' in patch) {
-                modelIntentRevisionRef.current += 1;
+              if ('agentSwitchIntent' in patch) {
                 const nextIntent = normalizeThreadModelSwitchIntent(patch.agentSwitchIntent);
-                modelSwitchIntentRef.current = nextIntent;
-                setModelSwitchIntent(nextIntent);
+                modelSwitchIntentsByThreadRef.current.set(threadKey, nextIntent);
+                if (threadKey === activeThreadIdRef.current) {
+                  modelIntentRevisionRef.current += 1;
+                  modelSwitchIntentRef.current = nextIntent;
+                  setModelSwitchIntent(nextIntent);
+                }
               }
             }
             const activityTs = parseMessageTimestamp(patch?.lastActivityAt ?? patch?.userSendAt);
@@ -2805,6 +2845,7 @@ export function App() {
       deepLinkInFlightRef.current.add(targetId);
       setDeepLinkUnavailableId(null);
       setLoadingMessages(true);
+      const startModelPatchRev = sessionModelPatchRevRef.current.get(targetId) ?? 0;
       void api
         .getThreadMessages(targetId, 80)
         .then((data) => {
@@ -2822,7 +2863,11 @@ export function App() {
           if (navKind === 'buddy') synth.isBuddyThread = true;
           setDeepLinkThread(synth);
           reconcileUrlTabForResolvedThread(targetId, cur.tabId);
-          void openThread(synth, navKind, { syncUrl: false, prefetchedData: data });
+          void openThread(synth, navKind, {
+            syncUrl: false,
+            prefetchedData: data,
+            prefetchedModelPatchRev: startModelPatchRev,
+          });
         })
         .catch(() => {
           deepLinkInFlightRef.current.delete(targetId);
@@ -4435,21 +4480,31 @@ export function App() {
                     }
                   : undefined
               }
-              onSwitchModel={async (payload: SwitchThreadModelPayload) => {
-                const targetId = activeThreadRef.current?.id ?? activeThread.id;
-                const currentSnapshot = activeThreadRef.current ?? activeThread;
+              onSwitchModel={async (targetId: string, payload: SwitchThreadModelPayload) => {
+                const currentSnapshot =
+                  (activeThreadRef.current?.id === targetId ? activeThreadRef.current : null) ??
+                  threadsRef.current.find((item) => item.id === targetId) ??
+                  (deepLinkThreadRef.current?.id === targetId ? deepLinkThreadRef.current : null) ??
+                  (activeThread.id === targetId ? activeThread : undefined);
                 const startPatchRev = sessionModelPatchRevRef.current.get(targetId) ?? 0;
-                const startIntentRev = ++modelIntentRevisionRef.current;
+                const isActiveAtStart = activeThreadIdRef.current === targetId;
+                const startIntentRev = isActiveAtStart
+                  ? ++modelIntentRevisionRef.current
+                  : modelIntentRevisionRef.current;
+                const pendingIntent =
+                  modelSwitchIntentsByThreadRef.current.get(targetId) ??
+                  (isActiveAtStart ? modelSwitchIntentRef.current : null);
                 const res = await api.switchThreadModel(targetId, payload, {
                   current: currentSnapshot,
-                  pendingIntent: modelSwitchIntentRef.current,
+                  pendingIntent,
                 });
                 if (res.superseded) {
                   return res;
                 }
+                modelSwitchIntentsByThreadRef.current.set(targetId, res.intent);
                 if (
                   activeThreadIdRef.current === targetId &&
-                  modelIntentRevisionRef.current === startIntentRev
+                  (!isActiveAtStart || modelIntentRevisionRef.current === startIntentRev)
                 ) {
                   modelSwitchIntentRef.current = res.intent;
                   setModelSwitchIntent(res.intent);
@@ -4458,25 +4513,29 @@ export function App() {
                   res.hostPatchedDuringSwitch === true ||
                   (sessionModelPatchRevRef.current.get(targetId) ?? 0) !== startPatchRev;
                 if (!res.deferred && res.kind !== 'noop' && !hostAlreadyPatched) {
-                  applySessionModelFieldsToThread(targetId, {
-                    ...(res.kind === 'set-effort'
-                      ? { effort: payload.effort ?? null }
-                      : res.kind === 'set-fast-mode'
-                        ? { fastMode: payload.fastMode ?? false }
-                        : {
-                            agentKind:
-                              payload.targetAgentKind === 'claude-code'
-                                ? 'cc'
-                                : payload.targetAgentKind,
-                            model: payload.model,
-                            providerId: payload.providerId ?? null,
-                            ...(res.kind === 'switch-agent' && payload.agentDeviceId !== undefined
-                              ? { agentDeviceId: payload.agentDeviceId }
-                              : {}),
-                            effort: payload.effort ?? null,
-                            fastMode: payload.fastMode ?? false,
-                          }),
-                  });
+                  applySessionModelFieldsToThread(
+                    targetId,
+                    {
+                      ...(res.kind === 'set-effort'
+                        ? { effort: payload.effort ?? null }
+                        : res.kind === 'set-fast-mode'
+                          ? { fastMode: payload.fastMode ?? false }
+                          : {
+                              agentKind:
+                                payload.targetAgentKind === 'claude-code'
+                                  ? 'cc'
+                                  : payload.targetAgentKind,
+                              model: payload.model,
+                              providerId: payload.providerId ?? null,
+                              ...(res.kind === 'switch-agent' && payload.agentDeviceId !== undefined
+                                ? { agentDeviceId: payload.agentDeviceId }
+                                : {}),
+                              effort: payload.effort ?? null,
+                              fastMode: payload.fastMode ?? false,
+                            }),
+                    },
+                    { authoritative: true },
+                  );
                 }
                 return res;
               }}

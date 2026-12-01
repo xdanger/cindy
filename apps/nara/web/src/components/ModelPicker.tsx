@@ -3,6 +3,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  CircleAlert,
   Loader2,
   Sparkles,
   X,
@@ -226,6 +227,9 @@ export function ModelPicker({
   catalog,
   selection,
   fallbackDisplay = null,
+  committedDisplay = null,
+  preparationStatus,
+  preparationError = null,
   loading,
   switching = false,
   disabled,
@@ -237,6 +241,9 @@ export function ModelPicker({
   catalog: ModelPickerCatalog;
   selection: ModelSelectionState | null;
   fallbackDisplay?: FallbackModelDisplay | null;
+  committedDisplay?: FallbackModelDisplay | null;
+  preparationStatus?: 'preparing' | 'failed';
+  preparationError?: string | null;
   loading: boolean;
   switching?: boolean;
   disabled: boolean;
@@ -651,39 +658,93 @@ export function ModelPicker({
     : (fallbackDisplay?.speed ?? false);
   const hasDisplayModel = Boolean(resolved || fallbackDisplay);
 
-  const pillTooltipParts: string[] = [];
+  const formatModelSummary = (
+    name: string,
+    effort: string,
+    speed: ModelSpeed,
+  ): string => {
+    const parts = [name];
+    if (effort) parts.push(effortLabel(effort, t));
+    if (speed !== false) parts.push(speedLabel(speed, t));
+    return parts.join(' · ');
+  };
+
+  const targetSummary = hasDisplayModel
+    ? formatModelSummary(displayName, displayEffort, displaySpeed)
+    : t('newThread.modelTitle');
+  const committedSummary = committedDisplay
+    ? formatModelSummary(
+        committedDisplay.displayName,
+        committedDisplay.effort ?? '',
+        committedDisplay.speed ?? false,
+      )
+    : null;
+  const showPreparationBadge =
+    !switching && (preparationStatus === 'preparing' || preparationStatus === 'failed');
+  const preparationLabel =
+    preparationStatus === 'preparing'
+      ? t('thread.modelSwitchPreparing')
+      : preparationStatus === 'failed'
+        ? t('thread.modelSwitchFailed')
+        : null;
+
+  const pillTooltipLines: string[] = [];
   if (disabled && disabledTitle) {
-    pillTooltipParts.push(disabledTitle);
-  } else if (hasDisplayModel) {
-    pillTooltipParts.push(displayName);
-    if (displayEffort) pillTooltipParts.push(effortLabel(displayEffort, t));
-    if (displaySpeed !== false) pillTooltipParts.push(speedLabel(displaySpeed, t));
+    pillTooltipLines.push(disabledTitle);
+  } else if (committedSummary || showPreparationBadge) {
+    if (committedSummary) {
+      pillTooltipLines.push(t('thread.modelSwitchCurrent', { model: committedSummary }));
+    }
+    if (hasDisplayModel) {
+      pillTooltipLines.push(t('thread.modelSwitchTarget', { model: targetSummary }));
+    }
+    if (preparationLabel) {
+      pillTooltipLines.push(
+        preparationStatus === 'failed' && preparationError
+          ? `${preparationLabel}: ${preparationError}`
+          : preparationLabel,
+      );
+    }
   } else {
-    pillTooltipParts.push(t('newThread.modelTitle'));
+    pillTooltipLines.push(targetSummary);
   }
-  const pillTitle = pillTooltipParts.join(' · ');
+  const pillTitle = pillTooltipLines.join('\n');
+  const pillAriaLabel = hasDisplayModel || committedSummary
+    ? `${t('newThread.modelLabel')}: ${pillTooltipLines.join(' · ')}`
+    : t('newThread.modelLabel');
 
   return (
     <div className="nara-composer-picker-anchor nara-model-picker-anchor" ref={anchorRef}>
       <button
         ref={triggerRef}
         type="button"
-        className={`nara-composer-pill nara-model-pill${open ? ' is-open' : ''}${!hasDisplayModel ? ' is-muted' : ''}`}
+        className={`nara-composer-pill nara-model-pill${open ? ' is-open' : ''}${!hasDisplayModel ? ' is-muted' : ''}${showPreparationBadge ? ' has-status' : ''}${preparationStatus === 'failed' && !switching ? ' is-preparation-failed' : ''}`}
         disabled={disabled || (!hasModels && !loading)}
         aria-haspopup="dialog"
         aria-expanded={open}
-        aria-busy={switching || undefined}
-        aria-label={
-          hasDisplayModel
-            ? `${t('newThread.modelLabel')}: ${pillTooltipParts.join(', ')}`
-            : t('newThread.modelLabel')
-        }
+        aria-busy={switching || preparationStatus === 'preparing' || undefined}
+        aria-label={pillAriaLabel}
         title={pillTitle}
         onClick={() => {
           if (!hasModels) return;
           setOpen(!open);
         }}
       >
+        {showPreparationBadge && preparationLabel && (
+          <span
+            className={`nara-model-pill-status${preparationStatus === 'failed' ? ' is-failed' : ''}`}
+            role="status"
+          >
+            {preparationStatus === 'preparing' ? (
+              <span className="nara-spin nara-model-pill-status-icon" aria-hidden="true">
+                <Loader2 size={12} />
+              </span>
+            ) : (
+              <CircleAlert size={12} className="nara-model-pill-status-icon" aria-hidden="true" />
+            )}
+            <span>{preparationLabel}</span>
+          </span>
+        )}
         {switching || (loading && !hasDisplayModel) ? (
           <span className="nara-spin nara-composer-pill-icon" aria-hidden="true">
             <Loader2 size={14} />

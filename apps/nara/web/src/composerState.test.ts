@@ -213,6 +213,48 @@ describe('resolveComposerActionButton', () => {
       loading: false,
     });
   });
+
+  it('blocks sending while switching models without hiding Stop during an active turn', () => {
+    expect(
+      resolveComposerActionButton({
+        ...BASE_INPUT,
+        isStreaming: true,
+        hasText: false,
+        switchingModel: true,
+      }),
+    ).toEqual({
+      kind: 'stop',
+      mode: 'stop',
+      disabled: false,
+      loading: false,
+    });
+    expect(
+      resolveComposerActionButton({
+        ...BASE_INPUT,
+        isStreaming: true,
+        hasText: true,
+        switchingModel: true,
+      }),
+    ).toEqual({
+      kind: 'send',
+      mode: 'enqueue',
+      disabled: true,
+      loading: false,
+    });
+    expect(
+      resolveComposerActionButton({
+        ...BASE_INPUT,
+        isStreaming: false,
+        hasText: true,
+        switchingModel: true,
+      }),
+    ).toEqual({
+      kind: 'send',
+      mode: 'send',
+      disabled: true,
+      loading: false,
+    });
+  });
 });
 
 describe('stashed composer drafts', () => {

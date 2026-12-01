@@ -42,10 +42,13 @@ import {
   formatFallbackModelDisplay,
   matchThreadModelSelection,
   resolveSelectedModel,
+  type FallbackModelDisplay,
+  type ModelPickerCatalog,
   type ModelSelectionState,
   type ThreadModelRoute,
 } from '../modelPicker';
 import { randomUuid } from '../net/browserCrypto';
+import { CONTEXT_WINDOW_CONFIRMATION_ERROR_CODE } from '../net/browserRuntime';
 import type { PendingThreadCreation } from '../pendingThreadCreation';
 import type {
   InteractionRequest,
@@ -433,7 +436,10 @@ export function ThreadView({
   onSelectTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
   onNewThread?: () => void;
-  onSwitchModel?: (payload: SwitchThreadModelPayload) => Promise<SwitchThreadModelResult>;
+  onSwitchModel?: (
+    threadId: string,
+    payload: SwitchThreadModelPayload,
+  ) => Promise<SwitchThreadModelResult>;
   renderFeatureTab?: (tab: ThreadFeatureTab, thread: UnifiedThread) => ReactNode;
   onSend: (
     text: string,
@@ -498,16 +504,20 @@ export function ThreadView({
   const isTouchOnly = useVirtualKeyboardActive();
   const [sendError, setSendError] = useState<string | null>(null);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
-  const [switchingModel, setSwitchingModel] = useState(false);
-  const [optimisticModelSelection, setOptimisticModelSelection] =
-    useState<ModelSelectionState | null>(null);
-  const modelSwitchInFlightRef = useRef(false);
-  const queuedModelSwitchRef = useRef<{
-    threadId: string;
-    selection: ModelSelectionState;
-  } | null>(null);
+  const [switchingModelThreads, setSwitchingModelThreads] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [optimisticModelByThread, setOptimisticModelByThread] = useState<
+    Record<string, ModelSelectionState>
+  >({});
+  const inFlightModelSwitchThreadsRef = useRef<Set<string>>(new Set());
+  const queuedModelSwitchesRef = useRef<
+    Map<string, { selection: ModelSelectionState; catalog: ModelPickerCatalog }>
+  >(new Map());
   const onSwitchModelRef = useRef(onSwitchModel);
   onSwitchModelRef.current = onSwitchModel;
+  const tRef = useRef(t);
+  tRef.current = t;
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<LightboxImageTarget | null>(null);
@@ -715,9 +725,6 @@ export function ThreadView({
     setShowScrollToBottom(false);
     setSendError(null);
     setModelPickerOpen(false);
-    setSwitchingModel(false);
-    setOptimisticModelSelection(null);
-    queuedModelSwitchRef.current = null;
     setIsDragOver(false);
     setAborting(false);
     setLockingEditClientId(null);
@@ -797,8 +804,8 @@ export function ThreadView({
 
   const { catalog: rawModelCatalog, loading: loadingModelCatalog } = useRunnerModelCatalog({
     executorId: activeThread.executorId,
-    enabled: activeThread.executorOnline && !creationPending,
-    pickerOpen: modelPickerOpen,
+    enabled: activeThread.executorOnline && !creationPending && isChatTabActive,
+    pickerOpen: modelPickerOpen && isChatTabActive,
   });
 
   const modelCatalog = useMemo(
@@ -811,6 +818,25 @@ export function ThreadView({
   );
   const modelCatalogRef = useRef(modelCatalog);
   modelCatalogRef.current = modelCatalog;
+
+  const committedModelRoute = useMemo<ThreadModelRoute>(
+    () => ({
+      agentKind: activeThread.agentKind,
+      model: activeThread.model,
+      providerId: activeThread.providerId ?? null,
+      agentDeviceId: activeThread.agentDeviceId ?? null,
+      effort: activeThread.effort ?? null,
+      fastMode: activeThread.fastMode ?? false,
+    }),
+    [
+      activeThread.agentKind,
+      activeThread.model,
+      activeThread.providerId,
+      activeThread.agentDeviceId,
+      activeThread.effort,
+      activeThread.fastMode,
+    ],
+  );
 
   const effectiveModelRoute = useMemo<ThreadModelRoute>(() => {
     if (modelSwitchIntent) {
@@ -826,24 +852,11 @@ export function ThreadView({
         fastMode: modelSwitchIntent.fastMode ?? false,
       };
     }
-    return {
-      agentKind: activeThread.agentKind,
-      model: activeThread.model,
-      providerId: activeThread.providerId ?? null,
-      agentDeviceId: activeThread.agentDeviceId ?? null,
-      effort: activeThread.effort ?? null,
-      fastMode: activeThread.fastMode ?? false,
-    };
-  }, [
-    modelSwitchIntent,
-    activeThread.agentKind,
-    activeThread.model,
-    activeThread.providerId,
-    activeThread.agentDeviceId,
-    activeThread.effort,
-    activeThread.fastMode,
-  ]);
+    return committedModelRoute;
+  }, [modelSwitchIntent, committedModelRoute, activeThread.agentDeviceId]);
 
+  const switchingModel = switchingModelThreads.has(activeThread.id);
+  const optimisticModelSelection = optimisticModelByThread[activeThread.id] ?? null;
   const matchedModelSelection = useMemo(
     () =>
       matchThreadModelSelection(effectiveModelRoute, modelCatalog, {
@@ -856,70 +869,121 @@ export function ThreadView({
     () => formatFallbackModelDisplay(effectiveModelRoute),
     [effectiveModelRoute],
   );
+  const committedModelDisplay = useMemo<FallbackModelDisplay | null>(() => {
+    if (!modelSwitchIntent || optimisticModelSelection) return null;
+    const matchedCommitted = matchThreadModelSelection(committedModelRoute, modelCatalog, {
+      localDeviceId: activeThread.executorId,
+    });
+    const resolvedCommitted = resolveSelectedModel(matchedCommitted, modelCatalog);
+    if (resolvedCommitted) {
+      return {
+        displayName: resolvedCommitted.item.displayName,
+        iconKind: resolvedCommitted.item.iconKind,
+        effort:
+          resolvedCommitted.harness.efforts.length > 0 ? resolvedCommitted.effort : '',
+        speed: resolvedCommitted.speed,
+      };
+    }
+    return formatFallbackModelDisplay(committedModelRoute);
+  }, [
+    modelSwitchIntent,
+    optimisticModelSelection,
+    committedModelRoute,
+    modelCatalog,
+    activeThread.executorId,
+  ]);
 
-  const drainModelSwitchQueue = useCallback(() => {
-    if (modelSwitchInFlightRef.current) return;
-    const queued = queuedModelSwitchRef.current;
-    if (!queued) return;
-    queuedModelSwitchRef.current = null;
-    if (!mountedRef.current || activeThreadIdRef.current !== queued.threadId) {
-      if (mountedRef.current) {
-        setOptimisticModelSelection(null);
-        setSwitchingModel(false);
-      }
-      return;
-    }
-    const resolved = resolveSelectedModel(queued.selection, modelCatalogRef.current);
-    const switchFn = onSwitchModelRef.current;
-    if (!resolved || !switchFn) {
-      setOptimisticModelSelection(null);
-      setSwitchingModel(false);
-      return;
-    }
-    modelSwitchInFlightRef.current = true;
-    setSwitchingModel(true);
-    setSendError(null);
-    void switchFn({
-      targetAgentKind: resolved.harness.id,
-      model: resolved.harness.wireModelId || resolved.item.modelId,
-      providerId: resolved.item.providerId || null,
-      agentDeviceId: resolved.item.agentDeviceId ?? null,
-      effort: resolved.effort || null,
-      fastMode: resolved.item.kind === 'plugin' ? false : resolved.speed,
-    })
-      .catch((err) => {
-        if (mountedRef.current && activeThreadIdRef.current === queued.threadId) {
-          setSendError(err instanceof Error ? err.message : String(err));
-        }
-      })
-      .finally(() => {
-        modelSwitchInFlightRef.current = false;
-        if (!mountedRef.current) return;
-        if (
-          queuedModelSwitchRef.current &&
-          queuedModelSwitchRef.current.threadId === activeThreadIdRef.current
-        ) {
-          drainModelSwitchQueue();
-        } else {
-          queuedModelSwitchRef.current = null;
-          if (activeThreadIdRef.current === queued.threadId) {
-            setOptimisticModelSelection(null);
-            setSwitchingModel(false);
-          }
-        }
-      });
+  const clearThreadModelSwitchUi = useCallback((targetThreadId: string) => {
+    setOptimisticModelByThread((prev) => {
+      if (!(targetThreadId in prev)) return prev;
+      const next = { ...prev };
+      delete next[targetThreadId];
+      return next;
+    });
+    setSwitchingModelThreads((prev) => {
+      if (!prev.has(targetThreadId)) return prev;
+      const next = new Set(prev);
+      next.delete(targetThreadId);
+      return next;
+    });
   }, []);
+
+  const drainModelSwitchQueue = useCallback(
+    (targetThreadId: string) => {
+      if (inFlightModelSwitchThreadsRef.current.has(targetThreadId)) return;
+      const queued = queuedModelSwitchesRef.current.get(targetThreadId);
+      if (!queued) return;
+      queuedModelSwitchesRef.current.delete(targetThreadId);
+      if (!mountedRef.current) return;
+      const resolved = resolveSelectedModel(queued.selection, queued.catalog);
+      const switchFn = onSwitchModelRef.current;
+      if (!resolved || !switchFn) {
+        clearThreadModelSwitchUi(targetThreadId);
+        return;
+      }
+      inFlightModelSwitchThreadsRef.current.add(targetThreadId);
+      setSwitchingModelThreads((prev) => {
+        if (prev.has(targetThreadId)) return prev;
+        const next = new Set(prev);
+        next.add(targetThreadId);
+        return next;
+      });
+      if (activeThreadIdRef.current === targetThreadId) {
+        setSendError(null);
+      }
+      void switchFn(targetThreadId, {
+        targetAgentKind: resolved.harness.id,
+        model: resolved.harness.wireModelId || resolved.item.modelId,
+        providerId: resolved.item.providerId || null,
+        agentDeviceId: resolved.item.agentDeviceId ?? null,
+        effort: resolved.effort || null,
+        fastMode: resolved.item.kind === 'plugin' ? false : resolved.speed,
+      })
+        .catch((err) => {
+          if (mountedRef.current && activeThreadIdRef.current === targetThreadId) {
+            const errCode = (err as { code?: unknown } | null)?.code;
+            setSendError(
+              errCode === CONTEXT_WINDOW_CONFIRMATION_ERROR_CODE
+                ? tRef.current('thread.modelSwitchContextWindowConfirm')
+                : err instanceof Error
+                  ? err.message
+                  : String(err),
+            );
+          }
+        })
+        .finally(() => {
+          inFlightModelSwitchThreadsRef.current.delete(targetThreadId);
+          if (!mountedRef.current) return;
+          if (queuedModelSwitchesRef.current.has(targetThreadId)) {
+            drainModelSwitchQueue(targetThreadId);
+          } else {
+            clearThreadModelSwitchUi(targetThreadId);
+          }
+        });
+    },
+    [clearThreadModelSwitchUi],
+  );
 
   const handleSelectModel = useCallback(
     (next: ModelSelectionState) => {
       if (!canSwitchModel || !onSwitchModelRef.current) return;
-      if (!resolveSelectedModel(next, modelCatalogRef.current)) return;
-      setOptimisticModelSelection(next);
-      queuedModelSwitchRef.current = { threadId: activeThread.id, selection: next };
-      if (!modelSwitchInFlightRef.current) {
-        drainModelSwitchQueue();
+      const catalogSnapshot = modelCatalogRef.current;
+      if (!resolveSelectedModel(next, catalogSnapshot)) return;
+      const targetThreadId = activeThread.id;
+      setOptimisticModelByThread((prev) => ({ ...prev, [targetThreadId]: next }));
+      queuedModelSwitchesRef.current.set(targetThreadId, {
+        selection: next,
+        catalog: catalogSnapshot,
+      });
+      if (!inFlightModelSwitchThreadsRef.current.has(targetThreadId)) {
+        drainModelSwitchQueue(targetThreadId);
       } else {
-        setSwitchingModel(true);
+        setSwitchingModelThreads((prev) => {
+          if (prev.has(targetThreadId)) return prev;
+          const nextSet = new Set(prev);
+          nextSet.add(targetThreadId);
+          return nextSet;
+        });
       }
     },
     [activeThread.id, canSwitchModel, drainModelSwitchQueue],
@@ -942,7 +1006,8 @@ export function ThreadView({
   const actionButton = resolveComposerActionButton({
     executorOnline: activeThread.executorOnline,
     creationPending,
-    sending: sending || switchingModel,
+    sending,
+    switchingModel,
     aborting,
     awaitingTurnStart,
     isStreaming,
@@ -1000,7 +1065,7 @@ export function ThreadView({
   );
 
   const handleSubmit = async () => {
-    if (switchingModel || modelSwitchInFlightRef.current) return;
+    if (switchingModel || inFlightModelSwitchThreadsRef.current.has(activeThread.id)) return;
     if (actionButton.kind !== 'send' || actionButton.disabled) return;
     const text = draft.trim();
     const ready = attachments.readyAttachments;
@@ -2176,6 +2241,15 @@ export function ThreadView({
                   catalog={modelCatalog}
                   selection={displayedModelSelection}
                   fallbackDisplay={fallbackModelDisplay}
+                  committedDisplay={committedModelDisplay}
+                  preparationStatus={
+                    optimisticModelSelection ? undefined : modelSwitchIntent?.preparation
+                  }
+                  preparationError={
+                    optimisticModelSelection
+                      ? null
+                      : (modelSwitchIntent?.preparationError ?? null)
+                  }
                   loading={loadingModelCatalog}
                   switching={switchingModel}
                   disabled={!canSwitchModel}
