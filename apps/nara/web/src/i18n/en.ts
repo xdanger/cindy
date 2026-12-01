@@ -4,7 +4,7 @@
  */
 export const en = {
   // App & Navigation
-  'app.title': 'RunCindy · Cindy Web',
+  'app.title': 'Cindy',
   'app.loading': 'Connecting to Cindy…',
   'nav.primary': 'Primary navigation',
   'nav.buddies': 'Buddies',
