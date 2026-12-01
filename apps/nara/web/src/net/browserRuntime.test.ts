@@ -3728,6 +3728,21 @@ describe('BrowserNaraRuntime & review regressions', () => {
       expect(rt2.getLastScopePrefs()?.lastExecutorId).toBe('dev-1');
       expect(rt2.getLastExecutorComposerPrefs('dev-1')?.lastWorkingDir).toBe('/Users/dev/cindy');
 
+      // 5. Cross-tab user-prefs events from a different account scope are ignored by receiving tabs
+      (rt2 as unknown as { handleRemoteHubEvent: (ev: unknown) => void }).handleRemoteHubEvent({
+        type: 'user-prefs',
+        data: {
+          scope: `${region}:other-user`,
+          scopePrefs: { lastExecutorId: 'dev-other', updatedAt: Date.now() },
+          executorPrefs: {
+            deviceId: 'dev-1',
+            prefs: { lastWorkingDir: '/wrong/tab/dir', updatedAt: Date.now() },
+          },
+        },
+      });
+      expect(rt2.getLastScopePrefs()?.lastExecutorId).toBe('dev-1');
+      expect(rt2.getLastExecutorComposerPrefs('dev-1')?.lastWorkingDir).toBe('/Users/dev/cindy');
+
       rt2.dispose();
     });
   });

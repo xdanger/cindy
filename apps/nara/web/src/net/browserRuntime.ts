@@ -110,6 +110,7 @@ export type NaraRuntimeEvent =
   | {
       type: 'user-prefs';
       data: {
+        scope: string;
         scopePrefs?: CachedScopePrefs | null;
         executorPrefs?: { deviceId: string; prefs: CachedExecutorComposerPrefs };
       };
@@ -1369,6 +1370,10 @@ export class BrowserNaraRuntime {
         r.deviceId === ev.data.deviceId ? { ...r, name: ev.data.name } : r,
       );
     } else if (ev.type === 'user-prefs') {
+      const currentScope = this.activeScope ?? this.getCurrentScope();
+      if (!ev.data.scope || !currentScope || ev.data.scope !== currentScope) {
+        return;
+      }
       if (ev.data.scopePrefs !== undefined) {
         this.cachedScopePrefs = ev.data.scopePrefs ? { ...ev.data.scopePrefs } : null;
       }
@@ -2624,13 +2629,20 @@ export class BrowserNaraRuntime {
     }
 
     const persistOnLeader = async () => {
+      const startGen = this.scopeGeneration;
       const activeScope = this.activeScope ?? this.getCurrentScope();
       if (!activeScope || activeScope !== originScope) return;
       const next = buildNextScopePrefs();
       this.scopePrefsTouched = true;
       this.cachedScopePrefs = next;
       await this.localCache.putScopePrefs(originScope, patch);
-      this.emit({ type: 'user-prefs', data: { scopePrefs: { ...next } } });
+      if (
+        this.scopeGeneration !== startGen ||
+        (this.activeScope ?? this.getCurrentScope()) !== originScope
+      ) {
+        return;
+      }
+      this.emit({ type: 'user-prefs', data: { scope: originScope, scopePrefs: { ...next } } });
     };
 
     try {
@@ -2688,15 +2700,22 @@ export class BrowserNaraRuntime {
     }
 
     const persistOnLeader = async () => {
+      const startGen = this.scopeGeneration;
       const activeScope = this.activeScope ?? this.getCurrentScope();
       if (!activeScope || activeScope !== originScope) return;
       const next = buildNextExecutorPrefs();
       this.executorPrefsTouched.add(trimmed);
       this.cachedExecutorPrefs.set(trimmed, next);
       await this.localCache.putExecutorComposerPrefs(originScope, trimmed, patch);
+      if (
+        this.scopeGeneration !== startGen ||
+        (this.activeScope ?? this.getCurrentScope()) !== originScope
+      ) {
+        return;
+      }
       this.emit({
         type: 'user-prefs',
-        data: { executorPrefs: { deviceId: trimmed, prefs: { ...next } } },
+        data: { scope: originScope, executorPrefs: { deviceId: trimmed, prefs: { ...next } } },
       });
     };
 
