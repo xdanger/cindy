@@ -5440,10 +5440,7 @@ button:disabled {
 
 @media (prefers-reduced-motion: reduce) {
   .nara-switch,
-  .nara-switch-thumb,
-  .nara-appearance-segment-btn,
-  .nara-palette-swatch,
-  .nara-checkbox-box {
+  .nara-switch-thumb {
     transition: none;
   }
 }
@@ -5673,6 +5670,18 @@ button:disabled {
 
 .nara-colorblind-bar.add {
   background: var(--nara-green);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-appearance-segment-btn,
+  .nara-palette-swatch,
+  .nara-checkbox-box {
+    transition: none;
+  }
+
+  .nara-palette-swatch:hover {
+    transform: none;
+  }
 }
 
 .nara-route-fallback {
