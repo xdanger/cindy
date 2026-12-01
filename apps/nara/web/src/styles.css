@@ -130,6 +130,7 @@ body,
   height: 100%;
   width: 100%;
   overflow: hidden;
+  overscroll-behavior: none;
   background: var(--nara-shell);
   color: var(--nara-fg);
   font-family: var(--font-sans);
@@ -4309,7 +4310,8 @@ button:disabled {
   display: flex;
   align-items: flex-start;
   justify-content: center;
-  padding: 24px;
+  padding: max(24px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right))
+    max(24px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left));
 }
 
 .nara-login-card {
@@ -5184,6 +5186,82 @@ button:disabled {
 
 .nara-settings-select:focus {
   border-color: var(--nara-blue);
+}
+
+.nara-settings-control-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.nara-settings-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--nara-border);
+  background: var(--nara-subtle);
+  color: var(--nara-fg-secondary);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.nara-settings-pill.ok {
+  border-color: color-mix(in srgb, var(--nara-green) 42%, var(--nara-border));
+  background: color-mix(in srgb, var(--nara-green) 10%, var(--nara-subtle));
+  color: var(--nara-fg);
+}
+
+.nara-settings-pill.ok svg {
+  color: var(--nara-green);
+}
+
+.nara-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 38px;
+  height: 22px;
+  padding: 2px;
+  border-radius: 999px;
+  border: 1px solid var(--nara-border-strong);
+  background: var(--nara-subtle);
+  transition: background 0.16s ease, border-color 0.16s ease;
+  flex-shrink: 0;
+}
+
+.nara-switch.on {
+  background: var(--nara-cta-bg);
+  border-color: var(--nara-cta-bg);
+}
+
+.nara-switch:focus-visible {
+  outline: 2px solid var(--nara-blue);
+  outline-offset: 2px;
+}
+
+.nara-switch-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--nara-fg-muted);
+  transform: translateX(0);
+  transition: transform 0.16s ease, background 0.16s ease;
+}
+
+.nara-switch.on .nara-switch-thumb {
+  background: var(--nara-cta-fg);
+  transform: translateX(16px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-switch,
+  .nara-switch-thumb {
+    transition: none;
+  }
 }
 
 .nara-route-fallback {

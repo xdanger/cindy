@@ -41,6 +41,7 @@ import type {
   AuthState,
   BuddyProfile,
   ControllerStatus,
+  InteractionRequest,
   LogEntry,
   PendingInteractionEntry,
   RawMessage,
@@ -86,6 +87,7 @@ import {
 } from './net/buddies';
 import { makeThreadKey, parseThreadKey } from './net/threads';
 import {
+  formatNaraUrl,
   parseNaraUrl,
   readCurrentRoute,
   resolveBuddyFromRoute,
@@ -96,6 +98,31 @@ import {
   type SettingsSection,
   type StatusTab,
 } from './router';
+import {
+  NOTIFICATIONS_ENABLED_KEY,
+  ThreadNotificationTracker,
+  classifyActivityPhase,
+  closeAllNotifications,
+  closeThreadNotifications,
+  detectPwaEnvironment,
+  getDeferredInstallPrompt,
+  getNotificationCapability,
+  readNotificationsEnabled,
+  registerNaraServiceWorker,
+  requestAndEnableNotifications,
+  resolveInstallHintKind,
+  showNaraNotification,
+  subscribeInstallPrompt,
+  syncThemeColorMeta,
+  triggerPwaInstall,
+  updateAppBadge,
+  writeNotificationsEnabled,
+  type NotificationCapability,
+  type NotificationDispatchContext,
+  type NotificationOpenPayload,
+  type PwaEnvironment,
+  type ThemeMode,
+} from './pwa';
 import {
   EMPTY_THREAD_TABS_STATE,
   THREAD_CHAT_TAB_ID,
@@ -151,7 +178,6 @@ import {
 } from './announcements';
 
 type NavSection = 'buddy' | 'threads' | 'status' | 'settings';
-type ThemeMode = 'system' | 'light' | 'dark';
 
 function buildBuddyCanonicalStub(buddy: BuddyProfile): UnifiedThread | null {
   if (!buddy.canonicalThreadId || !buddy.canonicalSessionId) return null;
@@ -391,6 +417,21 @@ export function App() {
     const saved = localStorage.getItem('nara_theme');
     return saved === 'light' || saved === 'dark' ? saved : 'system';
   });
+  const [pwaEnv, setPwaEnv] = useState<PwaEnvironment>(() => detectPwaEnvironment());
+  const [hasInstallPrompt, setHasInstallPrompt] = useState<boolean>(() => Boolean(getDeferredInstallPrompt()));
+  const [notificationsEnabled, setNotificationsEnabled] = useState<boolean>(() => readNotificationsEnabled());
+  const [notificationCapability, setNotificationCapability] = useState<NotificationCapability>(() =>
+    getNotificationCapability(detectPwaEnvironment()),
+  );
+  const notificationsEnabledRef = useRef(notificationsEnabled);
+  notificationsEnabledRef.current = notificationsEnabled;
+  const notificationCapabilityRef = useRef(notificationCapability);
+  notificationCapabilityRef.current = notificationCapability;
+  const notificationTrackerRef = useRef<ThreadNotificationTracker>(new ThreadNotificationTracker());
+  const activeAttentionThreadIdsRef = useRef<Set<string>>(new Set());
+  const [activeAttentionCount, setActiveAttentionCount] = useState(0);
+  const tRef = useRef(t);
+  tRef.current = t;
   const [shortcutOverrides, setShortcutOverrides] = useState<ShortcutOverrides>(loadShortcutOverrides);
   const shortcutBindings = useMemo(() => resolveShortcutBindings(shortcutOverrides), [shortcutOverrides]);
   const isRecordingShortcutRef = useRef(false);
@@ -436,9 +477,20 @@ export function App() {
     },
     [],
   );
+  const prevAuthScopeKeyRef = useRef<string>(authScopeKey);
   useEffect(() => {
+    const prevScope = prevAuthScopeKeyRef.current;
+    prevAuthScopeKeyRef.current = authScopeKey;
     pendingCreationsRef.current = {};
     setPendingCreationsById({});
+    notificationTrackerRef.current.clear();
+    activeAttentionThreadIdsRef.current.clear();
+    setActiveAttentionCount(0);
+    // Only retire shared SW notifications when an established signed-in account is actually left.
+    if (prevScope && prevScope !== authScopeKey) {
+      void closeAllNotifications();
+      updateAppBadge(0);
+    }
   }, [authScopeKey]);
   const activeAnnouncementRef = useRef(activeAnnouncement);
   activeAnnouncementRef.current = activeAnnouncement;
@@ -829,7 +881,222 @@ export function App() {
       root.setAttribute('data-theme', theme);
       localStorage.setItem('nara_theme', theme);
     }
+    syncThemeColorMeta(theme);
   }, [theme]);
+
+  const getViewedThreadId = useCallback((): string | null => {
+    const cur = routeRef.current;
+    let candidateId: string | null = null;
+    if (cur.kind === 'threads') {
+      if (cur.tabId && cur.tabId !== THREAD_CHAT_TAB_ID) return null;
+      candidateId = cur.threadId ?? null;
+    } else if (cur.kind === 'buddy') {
+      if (cur.tabId && cur.tabId !== THREAD_CHAT_TAB_ID) return null;
+      candidateId = cur.threadId ?? activeThreadIdRef.current ?? null;
+    }
+    if (!candidateId) return null;
+    const tabsEntry = threadTabsRef.current[candidateId];
+    if (tabsEntry && tabsEntry.activeTabId !== THREAD_CHAT_TAB_ID) return null;
+    return candidateId;
+  }, []);
+
+  const syncActiveAttentionSnapshot = useCallback(
+    (items: readonly UnifiedThread[], buddyList?: readonly BuddyProfile[]) => {
+      const next = new Set<string>();
+      for (const item of items) {
+        if (!item.isBuddyThread && item.needsYou) {
+          next.add(item.id);
+        }
+      }
+      for (const buddy of buddyList ?? buddiesRef.current) {
+        if (buddy.needsYou) {
+          next.add(buddy.canonicalThreadId ?? `buddy:${buddy.id}`);
+        }
+      }
+      activeAttentionThreadIdsRef.current = next;
+      setActiveAttentionCount(next.size);
+    },
+    [],
+  );
+
+  const setThreadActiveAttention = useCallback((threadKey: string, needsAttention: boolean) => {
+    const set = activeAttentionThreadIdsRef.current;
+    const had = set.has(threadKey);
+    if (needsAttention && !had) {
+      set.add(threadKey);
+      setActiveAttentionCount(set.size);
+    } else if (!needsAttention && had) {
+      set.delete(threadKey);
+      setActiveAttentionCount(set.size);
+    }
+  }, []);
+
+  const handleOpenNotification = useCallback(
+    (payload: NotificationOpenPayload) => {
+      if (payload.accountScope && payload.accountScope !== authScopeKeyRef.current) {
+        return;
+      }
+      try {
+        const parsedUrl = new URL(payload.url, window.location.origin);
+        const nextRoute = parseNaraUrl(parsedUrl.pathname, parsedUrl.search);
+        setAccountOpen(false);
+        setMobileDrawerOpen(false);
+        navigate(nextRoute);
+      } catch {
+        // Ignore malformed notification URLs
+      }
+      if (payload.threadId) {
+        void closeThreadNotifications(payload.threadId);
+      }
+    },
+    [navigate],
+  );
+
+  const handleOpenNotificationRef = useRef(handleOpenNotification);
+  handleOpenNotificationRef.current = handleOpenNotification;
+
+  useEffect(() => {
+    const refreshPwaState = () => {
+      const nextEnv = detectPwaEnvironment();
+      setPwaEnv(nextEnv);
+      setHasInstallPrompt(Boolean(getDeferredInstallPrompt()));
+      const nextCap = getNotificationCapability(nextEnv);
+      setNotificationCapability(nextCap);
+      if (nextCap === 'denied') {
+        writeNotificationsEnabled(false);
+        setNotificationsEnabled(false);
+      }
+    };
+
+    const unregisterSw = registerNaraServiceWorker((payload) => {
+      handleOpenNotificationRef.current(payload);
+    });
+    const unsubscribeInstall = subscribeInstallPrompt(refreshPwaState);
+
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === NOTIFICATIONS_ENABLED_KEY) {
+        setNotificationsEnabled(readNotificationsEnabled());
+      }
+    };
+    const onFocusOrVisible = () => {
+      refreshPwaState();
+      const viewedId = getViewedThreadId();
+      if (document.visibilityState === 'visible' && viewedId) {
+        void closeThreadNotifications(viewedId);
+      }
+    };
+
+    window.addEventListener('storage', onStorage);
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+
+    return () => {
+      unregisterSw();
+      unsubscribeInstall();
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
+  }, [getViewedThreadId]);
+
+  useEffect(() => {
+    const viewedId = getViewedThreadId();
+    if (viewedId && typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      void closeThreadNotifications(viewedId);
+    }
+  }, [route, activeThreadId, threadTabsByThread, getViewedThreadId]);
+
+  const handleToggleNotifications = useCallback(async (next: boolean) => {
+    const env = detectPwaEnvironment();
+    setPwaEnv(env);
+    if (!next) {
+      writeNotificationsEnabled(false);
+      setNotificationsEnabled(false);
+      setNotificationCapability(getNotificationCapability(env));
+      void closeAllNotifications();
+      updateAppBadge(0);
+      return;
+    }
+    const result = await requestAndEnableNotifications(env);
+    setNotificationsEnabled(result.enabled);
+    setNotificationCapability(result.capability);
+  }, []);
+
+  const handleTestNotification = useCallback(async () => {
+    const scope = authScopeKeyRef.current;
+    await showNaraNotification(
+      {
+        kind: 'test',
+        threadId: 'test',
+        url: '/settings/general',
+        title: tRef.current('settings.general.notificationsTestTitle'),
+        body: tRef.current('settings.general.notificationsTestBody'),
+        tag: 'nara-test-notification',
+        requireInteraction: false,
+        accountScope: scope || null,
+      },
+      (payload) => handleOpenNotificationRef.current(payload),
+      () => authScopeKeyRef.current === scope && notificationsEnabledRef.current,
+    );
+  }, []);
+
+  const handleInstallApp = useCallback(async () => {
+    await triggerPwaInstall();
+    const nextEnv = detectPwaEnvironment();
+    setPwaEnv(nextEnv);
+    setHasInstallPrompt(Boolean(getDeferredInstallPrompt()));
+    setNotificationCapability(getNotificationCapability(nextEnv));
+  }, []);
+
+  const getNotificationContext = useCallback((): NotificationDispatchContext => {
+    const env = detectPwaEnvironment();
+    const permission = getNotificationCapability(env);
+    return {
+      enabled: notificationsEnabledRef.current,
+      permission,
+      tabLeadership: tabLeadershipRef.current,
+      isVisible: typeof document === 'undefined' ? true : document.visibilityState === 'visible',
+      hasFocus: typeof document === 'undefined' ? true : document.hasFocus(),
+      viewedThreadId: getViewedThreadId(),
+    };
+  }, [getViewedThreadId]);
+
+  const resolveThreadNotificationMeta = useCallback((threadKey: string) => {
+    const thread = threadsRef.current.find((item) => item.id === threadKey);
+    const buddy =
+      buddiesRef.current.find((b) => b.canonicalThreadId === threadKey) ??
+      (thread?.isBuddyThread && thread.companionId
+        ? buddiesRef.current.find(
+            (b) => b.botId === thread.companionId || b.id === `${thread.executorId}::${thread.companionId}`,
+          )
+        : undefined);
+    const title =
+      thread?.title?.trim() ||
+      buddy?.name?.trim() ||
+      tRef.current('notifications.fallbackThreadTitle');
+    const url = buddy
+      ? formatNaraUrl({ kind: 'buddy', buddyId: buddy.id, threadId: threadKey })
+      : formatNaraUrl({ kind: 'threads', statusMode: 'active', threadId: threadKey });
+    return { title, url };
+  }, []);
+
+  const formatInteractionNotificationBody = useCallback((request: InteractionRequest): string => {
+    const tr = tRef.current;
+    if (request.kind === 'permission') {
+      const tool = request.displayName || request.toolName || 'tool';
+      const head = tr('thread.interaction.permissionTitle', { tool });
+      const detail = request.description?.trim();
+      return detail ? `${head} — ${detail.slice(0, 120)}` : head;
+    }
+    if (request.kind === 'plan_review') {
+      return tr('thread.interaction.planTitle');
+    }
+    if (request.kind === 'ask_user_question') {
+      const firstQ = request.questions?.find((q) => typeof q?.question === 'string' && q.question.trim())?.question?.trim();
+      return firstQ ? firstQ.slice(0, 140) : tr('thread.interaction.questionTitle');
+    }
+    return tr('notifications.interactionBody');
+  }, []);
 
   const appendLog = useCallback((entry: LogEntry) => {
     setLogs((prev) => [...prev.slice(-149), entry]);
@@ -910,6 +1177,18 @@ export function App() {
         setRunners(res.runners);
         const nextBuddies = res.buddies ?? [];
         setBuddies(nextBuddies);
+        if (targetMode === 'active') {
+          syncActiveAttentionSnapshot(res.threads, nextBuddies);
+        } else {
+          const cachedActive = api.getCachedThreads('active');
+          syncActiveAttentionSnapshot(cachedActive?.threads ?? [], nextBuddies);
+        }
+        notificationTrackerRef.current.seedThreads([
+          ...res.threads,
+          ...nextBuddies
+            .filter((b): b is BuddyProfile & { canonicalThreadId: string } => Boolean(b.canonicalThreadId))
+            .map((b) => ({ id: b.canonicalThreadId, running: b.running, needsYou: b.needsYou })),
+        ]);
         const pendingSubId = pendingSubscribeThreadIdRef.current;
         if (
           pendingSubId &&
@@ -981,7 +1260,7 @@ export function App() {
         );
       }
     },
-    [appendLog, subscribeActiveThread],
+    [appendLog, subscribeActiveThread, syncActiveAttentionSnapshot],
   );
 
   useEffect(() => {
@@ -1490,9 +1769,22 @@ export function App() {
     }
     setThreads(cached.threads);
     setRunners(cached.runners);
-    setBuddies(cached.buddies ?? []);
+    const cachedBuddies = cached.buddies ?? [];
+    setBuddies(cachedBuddies);
+    if (mode === 'active') {
+      syncActiveAttentionSnapshot(cached.threads, cachedBuddies);
+    } else {
+      const cachedActive = api.getCachedThreads('active');
+      syncActiveAttentionSnapshot(cachedActive?.threads ?? [], cachedBuddies);
+    }
+    notificationTrackerRef.current.seedThreads([
+      ...cached.threads,
+      ...cachedBuddies
+        .filter((b): b is BuddyProfile & { canonicalThreadId: string } => Boolean(b.canonicalThreadId))
+        .map((b) => ({ id: b.canonicalThreadId, running: b.running, needsYou: b.needsYou })),
+    ]);
     return true;
-  }, []);
+  }, [syncActiveAttentionSnapshot]);
 
   const bootstrap = useCallback(async () => {
     try {
@@ -1854,38 +2146,106 @@ export function App() {
 
         if (channel === 'local-db:sessions:activity' && threadKey) {
           const phase = typeof payload.phase === 'string' ? payload.phase : '';
-          const running = phase === 'running';
-          const needsInteraction =
-            phase === 'needs-interaction' ||
-            Boolean(payload.attention) ||
-            phase === 'waiting_approval' ||
-            phase === 'waiting_input' ||
-            phase === 'needs_input';
-          setThreads((prev) =>
-            prev.map((t) =>
-              t.id === threadKey
-                ? {
-                    ...t,
-                    running,
-                    needsYou: needsInteraction
-                      ? true
-                      : phase === 'running' || phase === 'completed' || phase === 'error'
-                        ? false
-                        : t.needsYou,
-                    waitingOn: needsInteraction
-                      ? 'user'
-                      : (phase === 'running' || phase === 'completed' || phase === 'error') && t.waitingOn === 'user'
-                        ? 'none'
-                        : t.waitingOn,
-                    pendingInteractionCount: needsInteraction
-                      ? Math.max(1, t.pendingInteractionCount)
-                      : phase === 'running' || phase === 'completed' || phase === 'error'
-                        ? 0
-                        : t.pendingInteractionCount,
-                  }
-                : t,
-            ),
+          const classified = classifyActivityPhase(phase);
+          const running = classified === 'running';
+          const needsInteraction = classified === 'interaction';
+          const attention = typeof payload.attention === 'boolean' ? payload.attention : undefined;
+          const compactDetail =
+            typeof payload.compactDetail === 'string' ? payload.compactDetail.trim() : '';
+          const completionNotification =
+            typeof payload.completionNotification === 'string'
+              ? payload.completionNotification
+              : undefined;
+          const completionToken =
+            typeof payload.completionToken === 'string' && payload.completionToken.trim()
+              ? payload.completionToken.trim()
+              : undefined;
+          const capturedScope = authScopeKeyRef.current;
+          const meta = resolveThreadNotificationMeta(threadKey);
+          const outcome = notificationTrackerRef.current.recordActivityPhase({
+            threadId: threadKey,
+            phase,
+            attention,
+            completionNotification,
+            completionToken,
+            title: meta.title,
+            completedBody: compactDetail || tRef.current('notifications.completedBody'),
+            errorBody: compactDetail || tRef.current('notifications.errorBody'),
+            interactionBody: compactDetail || tRef.current('notifications.interactionBody'),
+            url: meta.url,
+            accountScope: capturedScope || null,
+            context: getNotificationContext(),
+          });
+          if (outcome.shouldCloseExisting) {
+            void closeThreadNotifications(threadKey);
+          }
+          if (outcome.descriptor) {
+            void showNaraNotification(
+              outcome.descriptor,
+              (openPayload) => handleOpenNotificationRef.current(openPayload),
+              () => Boolean(capturedScope) && authScopeKeyRef.current === capturedScope && notificationsEnabledRef.current,
+            );
+          }
+          const listNeedsAttention = needsInteraction || attention === true;
+          if (listNeedsAttention) {
+            setThreadActiveAttention(threadKey, true);
+          } else if (
+            attention === false ||
+            classified === 'running' ||
+            classified === 'completed' ||
+            classified === 'error'
+          ) {
+            setThreadActiveAttention(threadKey, false);
+          }
+          const nextThreads = threadsRef.current.map((t) =>
+            t.id === threadKey
+              ? {
+                  ...t,
+                  running,
+                  needsYou: listNeedsAttention
+                    ? true
+                    : classified === 'running' || classified === 'completed' || classified === 'error'
+                      ? false
+                      : t.needsYou,
+                  waitingOn: needsInteraction
+                    ? 'user'
+                    : (classified === 'running' || classified === 'completed' || classified === 'error') &&
+                        t.waitingOn === 'user'
+                      ? 'none'
+                      : t.waitingOn,
+                  pendingInteractionCount: needsInteraction
+                    ? Math.max(1, t.pendingInteractionCount)
+                    : classified === 'running' || classified === 'completed' || classified === 'error'
+                      ? 0
+                      : t.pendingInteractionCount,
+                }
+              : t,
           );
+          threadsRef.current = nextThreads;
+          setThreads(nextThreads);
+          setBuddies((prev) => {
+            let changed = false;
+            const next = prev.map((b) => {
+              const members =
+                statusModeRef.current === 'active' ? listThreadsForBuddy(nextThreads, b) : [];
+              const belongs =
+                b.canonicalThreadId === threadKey || members.some((t) => t.id === threadKey);
+              if (!belongs) return b;
+              let nextRunning = b.running;
+              let nextNeedsYou = b.needsYou;
+              if (members.length > 0) {
+                nextRunning = members.some((t) => t.running);
+                nextNeedsYou = members.some((t) => t.needsYou);
+              } else {
+                if (running) nextRunning = true;
+                if (listNeedsAttention) nextNeedsYou = true;
+              }
+              if (nextRunning === b.running && nextNeedsYou === b.needsYou) return b;
+              changed = true;
+              return { ...b, running: nextRunning, needsYou: nextNeedsYou };
+            });
+            return changed ? next : prev;
+          });
           if (threadKey === activeThreadIdRef.current) {
             liveStreamRevisionRef.current += 1;
             threadFreshRevisionRef.current += 1;
@@ -1936,20 +2296,60 @@ export function App() {
         }
 
         if (channel === 'maker:interaction-request' && threadKey && payload.request) {
-          setThreads((prev) =>
-            prev.map((t) =>
-              t.id === threadKey
-                ? { ...t, needsYou: true, waitingOn: 'user', pendingInteractionCount: t.pendingInteractionCount + 1 }
-                : t,
-            ),
+          const req = payload.request as InteractionRequest;
+          const capturedScope = authScopeKeyRef.current;
+          const meta = resolveThreadNotificationMeta(threadKey);
+          const notificationDescriptor = notificationTrackerRef.current.recordInteractionRequest({
+            threadId: threadKey,
+            requestId: typeof req.requestId === 'string' ? req.requestId : null,
+            title: meta.title,
+            body: formatInteractionNotificationBody(req),
+            url: meta.url,
+            accountScope: capturedScope || null,
+            context: getNotificationContext(),
+          });
+          if (notificationDescriptor) {
+            void showNaraNotification(
+              notificationDescriptor,
+              (openPayload) => handleOpenNotificationRef.current(openPayload),
+              () => Boolean(capturedScope) && authScopeKeyRef.current === capturedScope && notificationsEnabledRef.current,
+            );
+          }
+          setThreadActiveAttention(threadKey, true);
+          const nextThreads = threadsRef.current.map((t) =>
+            t.id === threadKey
+              ? { ...t, needsYou: true, waitingOn: 'user' as const, pendingInteractionCount: t.pendingInteractionCount + 1 }
+              : t,
           );
+          threadsRef.current = nextThreads;
+          setThreads(nextThreads);
+          setBuddies((prev) => {
+            let changed = false;
+            const next = prev.map((b) => {
+              const belongs =
+                b.canonicalThreadId === threadKey ||
+                (statusModeRef.current === 'active' &&
+                  listThreadsForBuddy(nextThreads, b).some((t) => t.id === threadKey));
+              if (!belongs || b.needsYou) return b;
+              changed = true;
+              return { ...b, needsYou: true };
+            });
+            return changed ? next : prev;
+          });
           if (threadKey === activeThreadIdRef.current) {
             threadFreshRevisionRef.current += 1;
-            const req = payload.request as { requestId?: string };
-            setPendingInteractions((prev) => {
-              if (prev.some((x) => (x.request?.requestId ?? x.requestId) === req.requestId)) return prev;
-              return [...prev, { request: payload.request as PendingInteractionEntry['request'] }];
-            });
+            const exists = pendingInteractionsRef.current.some(
+              (x) => (x.request?.requestId ?? x.requestId) === req.requestId,
+            );
+            if (!exists) {
+              const nextPending = [...pendingInteractionsRef.current, { request: req }];
+              pendingInteractionsRef.current = nextPending;
+              setPendingInteractions((prev) =>
+                prev.some((x) => (x.request?.requestId ?? x.requestId) === req.requestId)
+                  ? prev
+                  : [...prev, { request: req }],
+              );
+            }
           }
           return;
         }
@@ -1967,7 +2367,39 @@ export function App() {
         if (channel === 'maker:interaction-dismissed' && typeof payload.requestId === 'string') {
           const reqId = payload.requestId;
           threadFreshRevisionRef.current += 1;
-          setPendingInteractions((prev) => prev.filter((x) => (x.request?.requestId ?? x.requestId) !== reqId));
+          const dismissedThreadId = threadKey ?? activeThreadIdRef.current;
+          const nextPending = pendingInteractionsRef.current.filter(
+            (x) => (x.request?.requestId ?? x.requestId) !== reqId,
+          );
+          pendingInteractionsRef.current = nextPending;
+          setPendingInteractions((prev) =>
+            prev.filter((x) => (x.request?.requestId ?? x.requestId) !== reqId),
+          );
+          let remainingCount = 0;
+          if (dismissedThreadId && dismissedThreadId === activeThreadIdRef.current) {
+            remainingCount = nextPending.length;
+          } else if (dismissedThreadId) {
+            const target = threadsRef.current.find((t) => t.id === dismissedThreadId);
+            remainingCount = Math.max(0, (target?.pendingInteractionCount ?? 1) - 1);
+            if (target) {
+              const updatedThreads = threadsRef.current.map((t) =>
+                t.id === dismissedThreadId
+                  ? { ...t, pendingInteractionCount: remainingCount }
+                  : t,
+              );
+              threadsRef.current = updatedThreads;
+              setThreads(updatedThreads);
+            }
+          }
+          if (dismissedThreadId) {
+            notificationTrackerRef.current.recordInteractionDismissed(dismissedThreadId, remainingCount);
+            if (remainingCount === 0) {
+              setThreadActiveAttention(dismissedThreadId, false);
+              void closeThreadNotifications(dismissedThreadId);
+            } else {
+              void closeThreadNotifications(dismissedThreadId, reqId);
+            }
+          }
           scheduleThreadsSync('push:interaction-dismissed');
           return;
         }
@@ -2082,9 +2514,13 @@ export function App() {
     applyHydratedThreadsSnapshot,
     applyInputProjection,
     clearAwaitingTurnStart,
+    formatInteractionNotificationBody,
+    getNotificationContext,
     loadMessagesForThread,
     markInputProjectionTurnIdle,
+    resolveThreadNotificationMeta,
     scheduleThreadsSync,
+    setThreadActiveAttention,
     subscribeActiveThread,
     updatePendingCreations,
   ]);
@@ -3002,6 +3438,9 @@ export function App() {
       resetInputProjection();
       setStreaming(EMPTY_STREAMING);
       setInTurn(Boolean(optimisticMessage));
+      if (optimisticMessage) {
+        notificationTrackerRef.current.markRunning(threadId);
+      }
       setLoadingMessages(false);
       navigate({ kind: 'threads', statusMode: 'active', threadId });
 
@@ -3087,6 +3526,30 @@ export function App() {
     }
   };
 
+  const threadsNeedsYouCount = nonBuddyThreads.filter((th) => th.needsYou).length;
+  const buddiesNeedsYouCount = buddies.filter((b) => b.needsYou).length;
+  const totalNeedsYouCount = threadsNeedsYouCount + buddiesNeedsYouCount;
+
+  useEffect(() => {
+    if (!bootstrapped || tabLeadership !== 'leader') return;
+    if (
+      auth?.authenticated &&
+      notificationsEnabled &&
+      notificationCapability === 'granted'
+    ) {
+      updateAppBadge(activeAttentionCount);
+    } else {
+      updateAppBadge(0);
+    }
+  }, [
+    bootstrapped,
+    tabLeadership,
+    auth?.authenticated,
+    notificationsEnabled,
+    notificationCapability,
+    activeAttentionCount,
+  ]);
+
   if (!bootstrapped) {
     return (
       <div className="nara-login-shell">
@@ -3115,9 +3578,7 @@ export function App() {
   const connectionAlert: 'offline' | 'warn' | null =
     controller?.status !== 'online' ? 'offline' : activeSyncErrors > 0 ? 'warn' : null;
   const hasConnectionAlert = connectionAlert !== null;
-  const threadsNeedsYouCount = nonBuddyThreads.filter((th) => th.needsYou).length;
-  const buddiesNeedsYouCount = buddies.filter((b) => b.needsYou).length;
-  const totalNeedsYouCount = threadsNeedsYouCount + buddiesNeedsYouCount;
+  const installHintKind = resolveInstallHintKind(pwaEnv, hasInstallPrompt);
   const themeOptions: ReadonlyArray<{ mode: ThemeMode; label: string; icon: typeof Laptop }> = [
     { mode: 'system', label: t('account.theme.system'), icon: Laptop },
     { mode: 'light', label: t('account.theme.light'), icon: Sun },
@@ -3708,6 +4169,12 @@ export function App() {
               bindings={shortcutBindings}
               overrides={shortcutOverrides}
               leadingControl={sidebarToggleControl}
+              notificationsEnabled={notificationsEnabled}
+              notificationCapability={notificationCapability}
+              installHintKind={installHintKind}
+              onToggleNotifications={handleToggleNotifications}
+              onTestNotification={handleTestNotification}
+              onInstallApp={handleInstallApp}
               onSectionChange={(nextSection) => navigate({ kind: 'settings', section: nextSection })}
               onUpdateShortcut={handleUpdateShortcut}
               onResetShortcut={handleResetShortcut}
@@ -3804,8 +4271,11 @@ export function App() {
                   );
                   if (rejectedOrPaused) {
                     clearAwaitingTurnStart();
-                  } else if (!wasInTurn && !inTurnRef.current && !liveEventArrivedDuringSend) {
-                    armAwaitingTurnStart(targetId);
+                  } else {
+                    notificationTrackerRef.current.markRunning(targetId);
+                    if (!wasInTurn && !inTurnRef.current && !liveEventArrivedDuringSend) {
+                      armAwaitingTurnStart(targetId);
+                    }
                   }
                 }
                 setTimeout(() => void loadMessagesForThread(targetId, 'post-send', { silent: true }), 600);

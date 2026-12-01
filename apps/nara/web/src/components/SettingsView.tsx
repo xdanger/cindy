@@ -1,11 +1,23 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { Globe, Keyboard, RotateCcw, Search, Sliders, X } from 'lucide-react';
+import {
+  AppWindow,
+  Bell,
+  Check,
+  Download,
+  Globe,
+  Keyboard,
+  RotateCcw,
+  Search,
+  Sliders,
+  X,
+} from 'lucide-react';
 import {
   LOCALE_DISPLAY_NAMES,
   useI18n,
   type LocalePreference,
   type MessageKey,
 } from '../i18n';
+import type { InstallHintKind, NotificationCapability } from '../pwa';
 import type { SettingsSection } from '../router';
 import {
   SHORTCUT_CATEGORIES,
@@ -32,6 +44,12 @@ export function SettingsView({
   bindings,
   overrides,
   leadingControl,
+  notificationsEnabled,
+  notificationCapability,
+  installHintKind,
+  onToggleNotifications,
+  onTestNotification,
+  onInstallApp,
   onSectionChange,
   onUpdateShortcut,
   onResetShortcut,
@@ -42,6 +60,12 @@ export function SettingsView({
   bindings: ShortcutBindings;
   overrides: ShortcutOverrides;
   leadingControl?: ReactNode;
+  notificationsEnabled: boolean;
+  notificationCapability: NotificationCapability;
+  installHintKind: InstallHintKind;
+  onToggleNotifications: (next: boolean) => void | Promise<void>;
+  onTestNotification: () => void | Promise<void>;
+  onInstallApp: () => void | Promise<void>;
   onSectionChange: (next: SettingsSection) => void;
   onUpdateShortcut: (actionId: ShortcutActionId, combo: string) => void;
   onResetShortcut: (actionId: ShortcutActionId) => void;
@@ -185,6 +209,89 @@ export function SettingsView({
                     </option>
                   ))}
                 </select>
+              </div>
+
+              <div className="nara-settings-row">
+                <div className="nara-shortcut-info">
+                  <div className="nara-shortcut-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <Bell size={14} />
+                    <span>{t('settings.general.notificationsTitle')}</span>
+                  </div>
+                  <div className="nara-shortcut-desc">
+                    {notificationCapability === 'ios-install-required'
+                      ? t('settings.general.notificationsIosInstall')
+                      : notificationCapability === 'denied'
+                        ? t('settings.general.notificationsDenied')
+                        : notificationCapability === 'unsupported'
+                          ? t('settings.general.notificationsUnsupported')
+                          : t('settings.general.notificationsDesc')}
+                  </div>
+                </div>
+                <div className="nara-settings-control-group">
+                  {notificationsEnabled && notificationCapability === 'granted' && (
+                    <button
+                      type="button"
+                      className="nara-btn-secondary"
+                      style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                      onClick={() => void onTestNotification()}
+                    >
+                      {t('settings.general.notificationsTest')}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={notificationsEnabled && notificationCapability === 'granted'}
+                    aria-label={t('settings.general.notificationsTitle')}
+                    className={`nara-switch ${notificationsEnabled && notificationCapability === 'granted' ? 'on' : ''}`}
+                    disabled={
+                      notificationCapability === 'unsupported' ||
+                      notificationCapability === 'ios-install-required' ||
+                      notificationCapability === 'denied'
+                    }
+                    onClick={() =>
+                      void onToggleNotifications(!(notificationsEnabled && notificationCapability === 'granted'))
+                    }
+                  >
+                    <span className="nara-switch-thumb" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="nara-settings-row">
+                <div className="nara-shortcut-info">
+                  <div className="nara-shortcut-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <AppWindow size={14} />
+                    <span>{t('settings.general.installTitle')}</span>
+                  </div>
+                  <div className="nara-shortcut-desc">{t('settings.general.installDesc')}</div>
+                </div>
+                <div className="nara-settings-control-group">
+                  {installHintKind === 'installed' ? (
+                    <span className="nara-settings-pill ok">
+                      <Check size={12} />
+                      <span>{t('settings.general.installInstalled')}</span>
+                    </span>
+                  ) : installHintKind === 'prompt' ? (
+                    <button
+                      type="button"
+                      className="nara-btn-primary"
+                      style={{ height: 30, padding: '0 12px', fontSize: 12.5 }}
+                      onClick={() => void onInstallApp()}
+                    >
+                      <Download size={13} />
+                      <span>{t('settings.general.installButton')}</span>
+                    </button>
+                  ) : (
+                    <span className="nara-settings-pill">
+                      {installHintKind === 'macos-safari'
+                        ? t('settings.general.installHintMacSafari')
+                        : installHintKind === 'ios-safari'
+                          ? t('settings.general.installHintIosSafari')
+                          : t('settings.general.installHintBrowser')}
+                    </span>
+                  )}
+                </div>
               </div>
             </section>
           </div>
