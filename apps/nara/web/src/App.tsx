@@ -102,6 +102,7 @@ import {
   isDirtyWorktreePreflight,
 } from './threadContextMenuModel';
 import { DEFAULT_THREAD_FILTERS, type ThreadFiltersState } from './threadFilters';
+import { formatInteractionNotificationSummary } from './components/InteractionCard';
 import { ThreadView, type StreamingState } from './components/ThreadView';
 import {
   applyStreamingText,
@@ -508,6 +509,7 @@ export function App() {
     captureScrollAnchorRef.current = fn;
   }, []);
   const [pendingInteractions, setPendingInteractions] = useState<PendingInteractionEntry[]>([]);
+  const [pendingInteractionsKnown, setPendingInteractionsKnown] = useState(false);
   const [inputProjection, setInputProjection] = useState<ThreadInputProjection | null>(null);
   const inputProjectionRef = useRef<ThreadInputProjection | null>(null);
   const [modelSwitchIntent, setModelSwitchIntent] = useState<ThreadModelSwitchIntent | null>(null);
@@ -1531,21 +1533,7 @@ export function App() {
   }, []);
 
   const formatInteractionNotificationBody = useCallback((request: InteractionRequest): string => {
-    const tr = tRef.current;
-    if (request.kind === 'permission') {
-      const tool = request.displayName || request.toolName || 'tool';
-      const head = tr('thread.interaction.permissionTitle', { tool });
-      const detail = request.description?.trim();
-      return detail ? `${head} — ${detail.slice(0, 120)}` : head;
-    }
-    if (request.kind === 'plan_review') {
-      return tr('thread.interaction.planTitle');
-    }
-    if (request.kind === 'ask_user_question') {
-      const firstQ = request.questions?.find((q) => typeof q?.question === 'string' && q.question.trim())?.question?.trim();
-      return firstQ ? firstQ.slice(0, 140) : tr('thread.interaction.questionTitle');
-    }
-    return tr('notifications.interactionBody');
+    return formatInteractionNotificationSummary(request, tRef.current);
   }, []);
 
   const appendLog = useCallback((entry: LogEntry) => {
@@ -2080,6 +2068,7 @@ export function App() {
         }
         setMessages(nextMessages);
         setPendingInteractions(Array.isArray(data.pendingInteractions) ? data.pendingInteractions : []);
+        setPendingInteractionsKnown(data.pendingInteractionsKnown !== false);
         if (liveStreamRevisionRef.current === startRev) {
           setInTurn(nextInTurn);
           if (nextInTurn) {
@@ -2315,6 +2304,7 @@ export function App() {
       const pendingForThread = pendingCreationsRef.current[thread.id];
       const liveSnapshot = api.peekThreadLiveState(thread.id);
       if (!sameThread) {
+        setPendingInteractionsKnown(false);
         if (!opts?.prefetchedData) {
           const memCached = api.peekCachedThreadMessages(thread.id);
           if (pendingForThread && !memCached) {
@@ -2526,6 +2516,7 @@ export function App() {
         setPendingInteractions(
           Array.isArray(opts.prefetchedData.pendingInteractions) ? opts.prefetchedData.pendingInteractions : [],
         );
+        setPendingInteractionsKnown(opts.prefetchedData.pendingInteractionsKnown !== false);
         void api
           .getThreadInputProjection(thread.id)
           .then((proj) => applyInputProjection(thread.id, proj))
@@ -3598,15 +3589,20 @@ export function App() {
             const exists = pendingInteractionsRef.current.some(
               (x) => (x.request?.requestId ?? x.requestId) === req.requestId,
             );
-            if (!exists) {
-              const nextPending = [...pendingInteractionsRef.current, { request: req }];
-              pendingInteractionsRef.current = nextPending;
-              setPendingInteractions((prev) =>
-                prev.some((x) => (x.request?.requestId ?? x.requestId) === req.requestId)
-                  ? prev
-                  : [...prev, { request: req }],
-              );
-            }
+            const nextPending = exists
+              ? pendingInteractionsRef.current.map((x) =>
+                  (x.request?.requestId ?? x.requestId) === req.requestId ? { request: req } : x,
+                )
+              : [...pendingInteractionsRef.current, { request: req }];
+            pendingInteractionsRef.current = nextPending;
+            setPendingInteractions((prev) =>
+              prev.some((x) => (x.request?.requestId ?? x.requestId) === req.requestId)
+                ? prev.map((x) =>
+                    (x.request?.requestId ?? x.requestId) === req.requestId ? { request: req } : x,
+                  )
+                : [...prev, { request: req }],
+            );
+            setPendingInteractionsKnown(true);
           }
           return;
         }
@@ -6255,6 +6251,7 @@ export function App() {
               messages={messages}
               streaming={streaming}
               pendingInteractions={pendingInteractions}
+              pendingInteractionsKnown={pendingInteractionsKnown}
               inputProjection={inputProjection}
               modelSwitchIntent={modelSwitchIntent}
               pendingCreation={pendingCreationsById[activeThread.id] ?? null}
@@ -6488,9 +6485,15 @@ export function App() {
               }}
               onResolveInteraction={async (requestId, decision) => {
                 await api.resolveInteraction(activeThread.executorId, requestId, decision);
-                setPendingInteractions((prev) =>
-                  prev.filter((e) => (e.request?.requestId ?? e.requestId) !== requestId),
-                );
+                const decisionKind =
+                  decision && typeof decision === 'object' && !Array.isArray(decision)
+                    ? (decision as { kind?: unknown }).kind
+                    : undefined;
+                if (decisionKind !== 'plugin_setup') {
+                  setPendingInteractions((prev) =>
+                    prev.filter((e) => (e.request?.requestId ?? e.requestId) !== requestId),
+                  );
+                }
                 scheduleThreadsSync('interaction-resolved', true);
               }}
               threadSchedules={activeThreadSchedules}
