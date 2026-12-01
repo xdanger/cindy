@@ -432,16 +432,24 @@ export class ThreadLiveStateStore {
     if (channel === 'maker:interaction-request' && payload.request) {
       const entry = this.getOrCreate(threadId);
       const req = payload.request as InteractionRequest;
-      const exists = entry.pendingInteractions.some(
+      const existing = entry.pendingInteractions.find(
         (x) => (x.request?.requestId ?? x.requestId) === req.requestId,
       );
-      if (!exists) {
+      if (existing) {
+        const prevRev = existing.request?.revision;
+        const nextRev = req.revision;
+        if (typeof prevRev === 'number' && typeof nextRev === 'number' && nextRev < prevRev) {
+          return null;
+        }
+        entry.pendingInteractions = entry.pendingInteractions.map((x) =>
+          (x.request?.requestId ?? x.requestId) === req.requestId ? { request: req } : x,
+        );
+      } else {
         entry.pendingInteractions = [...entry.pendingInteractions, { request: req }];
-        entry.updatedAt = Date.now();
-        this.bumpEventSeq(threadId);
-        return cloneSnapshot(entry);
       }
-      return null;
+      entry.updatedAt = Date.now();
+      this.bumpEventSeq(threadId);
+      return cloneSnapshot(entry);
     }
 
     if (channel === 'maker:input:projection') {

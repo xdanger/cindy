@@ -86,9 +86,10 @@ function ownGet<T>(record: Record<string, T>, key: string): T | undefined {
   return Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;
 }
 
-const PLUGIN_SOURCE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-const PLUGIN_SOURCE_REPO_RE = /^(https?:\/\/[^\s"'<>]+|[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)$/;
-const PLUGIN_SOURCE_REF_RE = /^[A-Za-z0-9._/-]{1,128}$/;
+const PLUGIN_SOURCE_ID_RE = /^[A-Za-z0-9_-]{22}$/;
+const PLUGIN_SOURCE_REPO_RE =
+  /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*(?:\/[A-Za-z0-9_][A-Za-z0-9._-]{0,99}){2,4}$/;
+const PLUGIN_SOURCE_REF_RE = /^(?!-)[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/;
 
 type VerifiedPluginMarketSource =
   | { kind: 'local'; sourceId: string }
@@ -522,6 +523,15 @@ function PermissionInteractionCard({
   );
 }
 
+function setOwnKey<T>(prev: Record<string, T>, key: string, value: T): Record<string, T> {
+  const next = Object.create(null) as Record<string, T>;
+  for (const [k, v] of Object.entries(prev)) {
+    next[k] = v;
+  }
+  next[key] = value;
+  return next;
+}
+
 function AskUserInteractionCard({
   req,
   submitting,
@@ -535,12 +545,16 @@ function AskUserInteractionCard({
 }) {
   const { t } = useI18n();
   const questions = useMemo(() => (Array.isArray(req.questions) ? req.questions : []), [req.questions]);
-  const [selectedOptions, setSelectedOptions] = useState<Record<string, string[]>>({});
-  const [customTexts, setCustomTexts] = useState<Record<string, string>>({});
+  const [selectedOptions, setSelectedOptions] = useState<Record<string, string[]>>(
+    () => Object.create(null) as Record<string, string[]>,
+  );
+  const [customTexts, setCustomTexts] = useState<Record<string, string>>(
+    () => Object.create(null) as Record<string, string>,
+  );
 
   useEffect(() => {
-    setSelectedOptions({});
-    setCustomTexts({});
+    setSelectedOptions(Object.create(null) as Record<string, string[]>);
+    setCustomTexts(Object.create(null) as Record<string, string>);
   }, [req.requestId]);
 
   const questionKeys = useMemo(
@@ -549,7 +563,7 @@ function AskUserInteractionCard({
   );
 
   const builtAnswers = useMemo(() => {
-    const out: Record<string, string> = {};
+    const out = Object.create(null) as Record<string, string>;
     questions.forEach((q, idx) => {
       const key = questionKeys[idx]!;
       const picked = ownGet(selectedOptions, key) ?? [];
@@ -585,14 +599,13 @@ function AskUserInteractionCard({
         const next = current.includes(label)
           ? current.filter((item) => item !== label)
           : [...current, label];
-        return { ...prev, [key]: next };
+        return setOwnKey(prev, key, next);
       });
     } else {
-      setSelectedOptions((prev) => ({
-        ...prev,
-        [key]: ownGet(prev, key)?.[0] === label ? [] : [label],
-      }));
-      setCustomTexts((prev) => (ownGet(prev, key) ? { ...prev, [key]: '' } : prev));
+      setSelectedOptions((prev) =>
+        setOwnKey(prev, key, ownGet(prev, key)?.[0] === label ? [] : [label]),
+      );
+      setCustomTexts((prev) => (ownGet(prev, key) ? setOwnKey(prev, key, '') : prev));
     }
   };
 
@@ -723,10 +736,10 @@ function AskUserInteractionCard({
                 value={customVal}
                 onChange={(e) => {
                   const nextValue = e.target.value;
-                  setCustomTexts((prev) => ({ ...prev, [key]: nextValue }));
+                  setCustomTexts((prev) => setOwnKey(prev, key, nextValue));
                   if (!isMulti && nextValue.trim()) {
                     setSelectedOptions((prev) =>
-                      ownGet(prev, key)?.length ? { ...prev, [key]: [] } : prev,
+                      ownGet(prev, key)?.length ? setOwnKey(prev, key, []) : prev,
                     );
                   }
                 }}

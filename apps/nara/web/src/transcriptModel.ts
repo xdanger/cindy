@@ -797,7 +797,7 @@ function parseTranscriptUserFiles(raw: unknown): TranscriptUserFile[] {
 function readStringRecord(raw: unknown): Record<string, string> | undefined {
   const obj = asRecord(raw);
   if (!obj) return undefined;
-  const out: Record<string, string> = {};
+  const out = Object.create(null) as Record<string, string>;
   let count = 0;
   for (const [k, v] of Object.entries(obj)) {
     if (typeof v === 'string') {
@@ -1014,10 +1014,7 @@ function flattenMessage(
       return [];
     }
     const status: TranscriptPlanReviewStatus =
-      rawStatus === 'approved' ||
-      rawStatus === 'revised' ||
-      rawStatus === 'cancelled' ||
-      rawStatus === 'pending'
+      rawStatus === 'approved' || rawStatus === 'revised' || rawStatus === 'cancelled'
         ? rawStatus
         : 'expired';
     const plan = readString(obj.plan) ?? '';

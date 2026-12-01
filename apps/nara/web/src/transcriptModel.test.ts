@@ -1366,7 +1366,8 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
       );
     }
 
-    // Without an ID, answer lookup relies on the original stored question text.
+    // Without an ID, answer lookup relies on the original stored question text, and __proto__ keys survive.
+    const protoAnswers = JSON.parse('{"__proto__":"Yes"}') as Record<string, string>;
     const textKeyed = buildTranscriptItems([
       {
         id: 'ask-text-keyed',
@@ -1378,11 +1379,26 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
           answers: { 'The agent has a question.\n\nDeploy now?': 'Yes' },
         },
       },
+      {
+        id: 'ask-proto-keyed',
+        role: 'ask_user',
+        content: {
+          requestId: 'acp-proto-keyed',
+          questions: [{ id: '__proto__', question: 'Proto field?' }],
+          status: 'answered',
+          answers: protoAnswers,
+        },
+      },
     ]);
     expect(textKeyed[0]?.kind).toBe('ask_user');
     if (textKeyed[0]?.kind === 'ask_user') {
       expect(textKeyed[0].classification.kind).toBe('answered');
       expect(textKeyed[0].classification.items[0]?.answerItems).toEqual(['Yes']);
+    }
+    expect(textKeyed[1]?.kind).toBe('ask_user');
+    if (textKeyed[1]?.kind === 'ask_user') {
+      expect(textKeyed[1].classification.kind).toBe('answered');
+      expect(textKeyed[1].classification.items[0]?.answerItems).toEqual(['Yes']);
     }
   });
 });

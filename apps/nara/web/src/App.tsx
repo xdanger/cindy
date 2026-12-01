@@ -3586,22 +3586,38 @@ export function App() {
           });
           if (threadKey === activeThreadIdRef.current) {
             threadFreshRevisionRef.current += 1;
-            const exists = pendingInteractionsRef.current.some(
+            const existing = pendingInteractionsRef.current.find(
               (x) => (x.request?.requestId ?? x.requestId) === req.requestId,
             );
-            const nextPending = exists
-              ? pendingInteractionsRef.current.map((x) =>
-                  (x.request?.requestId ?? x.requestId) === req.requestId ? { request: req } : x,
-                )
-              : [...pendingInteractionsRef.current, { request: req }];
-            pendingInteractionsRef.current = nextPending;
-            setPendingInteractions((prev) =>
-              prev.some((x) => (x.request?.requestId ?? x.requestId) === req.requestId)
-                ? prev.map((x) =>
+            const isStaleRevision =
+              existing !== undefined &&
+              typeof existing.request?.revision === 'number' &&
+              typeof req.revision === 'number' &&
+              req.revision < existing.request.revision;
+            if (!isStaleRevision) {
+              const nextPending = existing
+                ? pendingInteractionsRef.current.map((x) =>
                     (x.request?.requestId ?? x.requestId) === req.requestId ? { request: req } : x,
                   )
-                : [...prev, { request: req }],
-            );
+                : [...pendingInteractionsRef.current, { request: req }];
+              pendingInteractionsRef.current = nextPending;
+              setPendingInteractions((prev) => {
+                const prevMatch = prev.find(
+                  (x) => (x.request?.requestId ?? x.requestId) === req.requestId,
+                );
+                if (!prevMatch) return [...prev, { request: req }];
+                if (
+                  typeof prevMatch.request?.revision === 'number' &&
+                  typeof req.revision === 'number' &&
+                  req.revision < prevMatch.request.revision
+                ) {
+                  return prev;
+                }
+                return prev.map((x) =>
+                  (x.request?.requestId ?? x.requestId) === req.requestId ? { request: req } : x,
+                );
+              });
+            }
             setPendingInteractionsKnown(true);
           }
           return;

@@ -24,6 +24,7 @@ vi.hoisted(() => {
 });
 
 import { I18nProvider } from '../i18n';
+import { ThreadLiveStateStore } from '../net/threadLiveState';
 import type { PendingInteractionEntry } from '../types';
 import {
   InteractionCard,
@@ -329,19 +330,79 @@ describe('InteractionCard and transcript history cards', () => {
     expect(buttons.some((label) => label?.includes('Allow'))).toBe(false);
   });
 
-  it('handles prototype-named question IDs safely and sends explicit skippedKeys on Skip', async () => {
+  it('allows custom-market plugin installs when host provides a valid host/owner/repo source identity', async () => {
+    const onResolve = vi.fn(async () => {});
+    const entry: PendingInteractionEntry = {
+      request: {
+        kind: 'permission',
+        requestId: 'perm-plugin-verified',
+        toolName: 'cindy.plugin.install',
+        input: {
+          ghost_id: 'custom-helper',
+          version: '1.2.0',
+          operation: 'install',
+          origin: 'custom-market',
+          source: {
+            kind: 'git',
+            repository: 'github.com/acme/plugins',
+            ref: 'main',
+            sourceId: '_abcDEF0123456789-xyzA',
+          },
+        },
+      },
+    };
+    renderNode(<InteractionCard entry={entry} onResolve={onResolve} />);
+
+    expect(container.textContent).toContain('github.com/acme/plugins (main)');
+    const allowBtn = [...container.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Allow'),
+    );
+    expect(allowBtn).toBeDefined();
+    await act(async () => {
+      allowBtn!.click();
+    });
+    expect(onResolve).toHaveBeenCalledWith(
+      'perm-plugin-verified',
+      expect.objectContaining({ kind: 'permission', behavior: 'allow' }),
+    );
+  });
+
+  it('handles prototype-named and __proto__ question IDs safely when submitting and skipping', async () => {
     const onResolve = vi.fn(async () => {});
     const entry: PendingInteractionEntry = {
       request: {
         kind: 'ask_user_question',
         requestId: 'acp-proto-1',
         questions: [
+          { id: '__proto__', question: 'Proto field?' },
           { id: 'constructor', question: 'Constructor name?' },
           { id: 'toString', question: 'Format?' },
         ],
       },
     };
     renderNode(<InteractionCard entry={entry} onResolve={onResolve} />);
+
+    const inputs = [...container.querySelectorAll('input[type="text"]')] as HTMLInputElement[];
+    expect(inputs).toHaveLength(3);
+    act(() => {
+      setNativeInputValue(inputs[0]!, 'proto-answer');
+    });
+
+    const submitBtn = [...container.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Submit'),
+    ) as HTMLButtonElement;
+    expect(submitBtn.disabled).toBe(false);
+    await act(async () => {
+      submitBtn.click();
+    });
+    expect(onResolve).toHaveBeenCalledTimes(1);
+    const [, submittedDecision] = onResolve.mock.calls[0] as unknown as [
+      string,
+      { kind: string; answers: Record<string, string> },
+    ];
+    expect(submittedDecision.kind).toBe('ask_user_question');
+    expect(Object.prototype.hasOwnProperty.call(submittedDecision.answers, '__proto__')).toBe(true);
+    expect(submittedDecision.answers['__proto__']).toBe('proto-answer');
 
     const skipBtn = [...container.querySelectorAll('button')].find((b) =>
       b.textContent?.includes('Skip'),
@@ -350,10 +411,24 @@ describe('InteractionCard and transcript history cards', () => {
     await act(async () => {
       skipBtn!.click();
     });
-    expect(onResolve).toHaveBeenCalledWith('acp-proto-1', {
+    expect(onResolve).toHaveBeenLastCalledWith('acp-proto-1', {
       kind: 'ask_user_question',
       answers: {},
-      skippedKeys: ['constructor', 'toString'],
+      skippedKeys: ['__proto__', 'constructor', 'toString'],
     });
+  });
+
+  it('updates same-requestId plugin_setup revisions in ThreadLiveStateStore instead of keeping revision 1', () => {
+    const store = new ThreadLiveStateStore();
+    store.applyRemotePush('dev-1', 'maker:interaction-request', {
+      sessionId: 'sess-1',
+      request: { kind: 'plugin_setup', requestId: 'setup-1', revision: 1 },
+    });
+    const updated = store.applyRemotePush('dev-1', 'maker:interaction-request', {
+      sessionId: 'sess-1',
+      request: { kind: 'plugin_setup', requestId: 'setup-1', revision: 2 },
+    });
+    expect(updated?.pendingInteractions).toHaveLength(1);
+    expect(updated?.pendingInteractions[0]?.request?.revision).toBe(2);
   });
 });
