@@ -2,11 +2,18 @@ import { describe, expect, it, vi } from 'vitest';
 import { PROTOCOL_VERSION, RoutedDeviceLinkClient } from '@cindy/device-link';
 import type { PresenceSnapshot } from '@cindy/device-link-protocol';
 import { certificatePayload } from '@cindy/agent-net-protocol';
-import { AgentNetSocket, toBase64Url } from '@cindy/agent-net/portable';
+import { AgentNetSocket, toBase64Url, type PeerChannel, type TransportOptions } from '@cindy/agent-net/portable';
 import { ed25519 } from '@noble/curves/ed25519';
 import type { RunnerDevice } from '../types';
 import { BrowserNaraController, overlayPresenceOnDirectory } from './browserController';
 import { deriveIdentityFromSeed, signText } from './browserCrypto';
+import { createBrowserCoreTransport } from './browserTransport';
+
+// Pass-through by default; a test swaps in an in-memory transport to hand over Agent-Net connections.
+vi.mock('./browserTransport', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./browserTransport')>();
+  return { ...actual, createBrowserCoreTransport: vi.fn(actual.createBrowserCoreTransport) };
+});
 
 function makeRunner(overrides: Partial<RunnerDevice> & { deviceId: string }): RunnerDevice {
   return {
@@ -1415,6 +1422,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
     const hostLinkOpenCounts = new Map<string, number>();
     const hostSubscribedTopics = new Map<string, Set<string>>();
     let hostDroppedBeforeLinkCount = 0;
+    let lostLinkOpens = 0;
 
     const wrapTarget = (target: EventTarget, counts: Map<string, number>) => ({
       addEventListener: (
@@ -1514,6 +1522,10 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
           this.pings += 1;
           this.deliver({ v: PROTOCOL_VERSION, kind: 'pong' });
         } else if (env.kind === 'link-open' && env.id && env.dst) {
+          if (lostLinkOpens > 0) {
+            lostLinkOpens -= 1;
+            return;
+          }
           hostLinkReady.add(env.dst);
           hostLinkOpenCounts.set(env.dst, (hostLinkOpenCounts.get(env.dst) ?? 0) + 1);
           this.deliver({
@@ -1624,6 +1636,10 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
         hostLinkReady.delete(deviceId);
         hostSubscribedTopics.delete(deviceId);
       },
+      /** The next link-opens never reach the host, as when written to a connection it already dropped. */
+      loseNextLinkOpens(count: number) {
+        lostLinkOpens = count;
+      },
       deliverServerFrame(socketIndex: number, envelope: Record<string, unknown>) {
         const sock = sockets[socketIndex];
         if (!sock || sock.closed) return;
@@ -1696,6 +1712,112 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       getPublicEndpoints: () => ({ agentNetApiBaseUrl: 'https://agent-net.cindy.com.cn' }),
     };
     return new BrowserNaraController(auth as never);
+  }
+
+  /**
+   * Agent-Net primary whose Device Link frames reach the in-memory host. `createTransport` creates
+   * the Agent-Net transport the way AgentNetSocket does; `connected` reports a connection to a peer
+   * and `connectFromHost` hands over one the peer dialed, which the socket adopts (reporting its
+   * path, as AgentNetSocket.adopt does) or refuses.
+   */
+  function installFakeAgentNetPrimary(
+    env: ReturnType<typeof installInMemoryRelayEnv>,
+    controller: BrowserNaraController,
+  ) {
+      const fakeAnWs = env.createSocket('wss://agent-net.local/primary');
+      const wsListeners = new Map<string, Set<(...args: unknown[]) => void>>();
+      const emitWs = (event: string, ...args: unknown[]) => {
+        for (const fn of [...(wsListeners.get(event) ?? [])]) fn(...args);
+      };
+      fakeAnWs.onopen = () => emitWs('open');
+      fakeAnWs.onmessage = (ev) => emitWs('message', ev.data);
+      fakeAnWs.onerror = (err) => emitWs('error', err);
+      fakeAnWs.onclose = (ev) => emitWs('close', ev.code, ev.reason);
+      const fakeAnSocket = Object.assign(fakeAnWs, {
+        on(event: string, fn: (...args: unknown[]) => void) {
+          let set = wsListeners.get(event);
+          if (!set) {
+            set = new Set();
+            wsListeners.set(event, set);
+          }
+          set.add(fn);
+          return fakeAnSocket;
+        },
+        off(event: string, fn: (...args: unknown[]) => void) {
+          wsListeners.get(event)?.delete(fn);
+          return fakeAnSocket;
+        },
+        removeAllListeners() {
+          wsListeners.clear();
+          return fakeAnSocket;
+        },
+        terminate() {
+          fakeAnWs.close(1006, 'terminated');
+        },
+        useSessions: vi.fn(),
+        relayConnected: vi.fn(() => true),
+        networkChanged: vi.fn(),
+        relayStalled: vi.fn(),
+        replaceRelayConnection: vi.fn(),
+        setDuplicateIdentityCooldown: vi.fn(),
+        connectSession: vi.fn(async () => true),
+        pathTo: vi.fn(() => 'direct' as const),
+        session: vi.fn(() => null),
+        knowsPeer: vi.fn(() => true),
+        supports: vi.fn(() => true),
+        canConnectSession: vi.fn(() => false),
+        peerSnapshot: vi.fn(() => null),
+        certificateFor: vi.fn(() => undefined),
+      });
+    let openOptions: Parameters<typeof AgentNetSocket.openWithBindings>[0] | undefined;
+    const openBindingsSpy = vi.spyOn(AgentNetSocket, 'openWithBindings').mockImplementation(async (options) => {
+      openOptions = options;
+      return fakeAnSocket as unknown as AgentNetSocket;
+    });
+    (controller as unknown as { ensureAgentNetMember: unknown }).ensureAgentNetMember = vi.fn(async () => ({
+      api: { certificate: { expiresAt: Date.now() + 72 * 60 * 60_000 } },
+      identity: { deviceId: 'web-self', transportPrivateKey: new Uint8Array(32) },
+    }));
+    return {
+      fakeAnSocket,
+      openBindingsSpy,
+      async createTransport() {
+        let transportOptions: TransportOptions | undefined;
+        vi.mocked(createBrowserCoreTransport).mockImplementationOnce(async (options) => {
+          transportOptions = options;
+          return {
+            id: 'web-self-key',
+            dial: {},
+            connect: async () => {
+              throw new Error('this browser does not dial in these tests');
+            },
+            close: async () => undefined,
+          };
+        });
+        const deviceIdOf = (key: string) => key.replace(/-key$/, '');
+        let refuseNextDial = false;
+        await openOptions!.bindings.createTransport({
+          admit: () => true,
+          onIncoming: (channel) => {
+            if (refuseNextDial) {
+              refuseNextDial = false;
+              return;
+            }
+            openOptions!.onPathChanged?.(deviceIdOf(channel.remoteId), 'relay');
+          },
+          relayIdOf: deviceIdOf,
+        });
+        return {
+          connected(deviceId: string) {
+            openOptions!.onPathChanged?.(deviceId, 'direct');
+          },
+          connectFromHost(deviceId: string, opts?: { refused?: boolean }) {
+            refuseNextDial = opts?.refused === true;
+            transportOptions!.onIncoming({ remoteId: `${deviceId}-key` } as PeerChannel);
+          },
+        };
+      },
+    };
   }
 
   // Basis: Healthy background tabs (even hidden > 20s while JS timers keep running) must probe
@@ -2086,62 +2208,8 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
     });
     const restartPrimarySpy = vi.spyOn(RoutedDeviceLinkClient.prototype, 'restartConnection');
     const controller = makeLiveController();
-    const fakeAnWs = env.createSocket('wss://agent-net.local/primary');
-    const wsListeners = new Map<string, Set<(...args: unknown[]) => void>>();
-    const emitWs = (event: string, ...args: unknown[]) => {
-      for (const fn of [...(wsListeners.get(event) ?? [])]) fn(...args);
-    };
-    fakeAnWs.onopen = () => emitWs('open');
-    fakeAnWs.onmessage = (ev) => emitWs('message', ev.data);
-    fakeAnWs.onerror = (err) => emitWs('error', err);
-    fakeAnWs.onclose = (ev) => emitWs('close', ev.code, ev.reason);
-    const fakeAnSocket = Object.assign(fakeAnWs, {
-      on(event: string, fn: (...args: unknown[]) => void) {
-        let set = wsListeners.get(event);
-        if (!set) {
-          set = new Set();
-          wsListeners.set(event, set);
-        }
-        set.add(fn);
-        return fakeAnSocket;
-      },
-      off(event: string, fn: (...args: unknown[]) => void) {
-        wsListeners.get(event)?.delete(fn);
-        return fakeAnSocket;
-      },
-      removeAllListeners() {
-        wsListeners.clear();
-        return fakeAnSocket;
-      },
-      terminate() {
-        fakeAnWs.close(1006, 'terminated');
-      },
-      useSessions: vi.fn(),
-      relayConnected: vi.fn(() => true),
-      networkChanged: vi.fn(),
-      relayStalled: vi.fn(),
-      replaceRelayConnection: vi.fn(),
-      setDuplicateIdentityCooldown: vi.fn(),
-      connectSession: vi.fn(async () => true),
-      pathTo: vi.fn(() => 'direct' as const),
-      session: vi.fn(() => null),
-      knowsPeer: vi.fn(() => true),
-      supports: vi.fn(() => true),
-      canConnectSession: vi.fn(() => false),
-      peerSnapshot: vi.fn(() => null),
-      certificateFor: vi.fn(() => undefined),
-    });
+    const { fakeAnSocket, openBindingsSpy } = installFakeAgentNetPrimary(env, controller);
     const closeSpy = vi.spyOn(fakeAnSocket, 'close');
-    const openBindingsSpy = vi
-      .spyOn(AgentNetSocket, 'openWithBindings')
-      .mockResolvedValue(fakeAnSocket as unknown as AgentNetSocket);
-    const internal = controller as unknown as {
-      ensureAgentNetMember: ReturnType<typeof vi.fn>;
-    };
-    internal.ensureAgentNetMember = vi.fn(async () => ({
-      api: { certificate: { expiresAt: Date.now() + 72 * 60 * 60_000 } },
-      identity: { deviceId: 'web-self', transportPrivateKey: new Uint8Array(32) },
-    }));
     try {
       vi.setSystemTime(new Date('2026-12-01T16:38:00.000Z'));
       await controller.start();
@@ -2308,65 +2376,13 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       enableCoreWasm: true,
     });
     const controller = makeLiveController();
-    const fakeAnWs = env.createSocket('wss://agent-net.local/primary');
-    const wsListeners = new Map<string, Set<(...args: unknown[]) => void>>();
-    const emitWs = (event: string, ...args: unknown[]) => {
-      for (const fn of [...(wsListeners.get(event) ?? [])]) fn(...args);
-    };
-    fakeAnWs.onopen = () => emitWs('open');
-    fakeAnWs.onmessage = (ev) => emitWs('message', ev.data);
-    fakeAnWs.onerror = (err) => emitWs('error', err);
-    fakeAnWs.onclose = (ev) => emitWs('close', ev.code, ev.reason);
-    const fakeAnSocket = Object.assign(fakeAnWs, {
-      on(event: string, fn: (...args: unknown[]) => void) {
-        let set = wsListeners.get(event);
-        if (!set) {
-          set = new Set();
-          wsListeners.set(event, set);
-        }
-        set.add(fn);
-        return fakeAnSocket;
-      },
-      off(event: string, fn: (...args: unknown[]) => void) {
-        wsListeners.get(event)?.delete(fn);
-        return fakeAnSocket;
-      },
-      removeAllListeners() {
-        wsListeners.clear();
-        return fakeAnSocket;
-      },
-      terminate() {
-        fakeAnWs.close(1006, 'terminated');
-      },
-      useSessions: vi.fn(),
-      relayConnected: vi.fn(() => true),
-      networkChanged: vi.fn(),
-      relayStalled: vi.fn(),
-      replaceRelayConnection: vi.fn(),
-      setDuplicateIdentityCooldown: vi.fn(),
-      connectSession: vi.fn(async () => true),
-      pathTo: vi.fn(() => 'direct' as const),
-      session: vi.fn(() => null),
-      knowsPeer: vi.fn(() => true),
-      supports: vi.fn(() => true),
-      canConnectSession: vi.fn(() => false),
-      peerSnapshot: vi.fn(() => null),
-      certificateFor: vi.fn(() => undefined),
-    });
-    const openBindingsSpy = vi
-      .spyOn(AgentNetSocket, 'openWithBindings')
-      .mockResolvedValue(fakeAnSocket as unknown as AgentNetSocket);
+    const { fakeAnSocket, openBindingsSpy } = installFakeAgentNetPrimary(env, controller);
     const internal = controller as unknown as {
-      ensureAgentNetMember: ReturnType<typeof vi.fn>;
       client: {
         needsLinkRecovery: (id: string) => boolean;
         invoke: (...args: unknown[]) => Promise<unknown>;
       };
     };
-    internal.ensureAgentNetMember = vi.fn(async () => ({
-      api: { certificate: { expiresAt: Date.now() + 72 * 60 * 60_000 } },
-      identity: { deviceId: 'web-self', transportPrivateKey: new Uint8Array(32) },
-    }));
     try {
       vi.setSystemTime(new Date('2026-12-01T16:45:00.000Z'));
       await controller.start();
@@ -2533,6 +2549,86 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       await expect(subPromise).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
       await env.flushMicrotasks();
       expect(env.getHostSubscribedTopics('siena')).toEqual([]);
+    } finally {
+      await controller.stop();
+      openBindingsSpy.mockRestore();
+      env.restore();
+      vi.useRealTimers();
+    }
+  });
+
+  // Basis: production 2026-12-01T21:42Z (build d40ee05cb4, already with #64): after an iPhone
+  // Safari resume, the fresh link-open went out on the Agent-Net connection Desktop had dropped while
+  // the tab was suspended. Desktop re-dialed, received only reliable frames (34 x "dropping reliable
+  // payload before link is ready" over 28s) and no link-open until the 30s request timed out, so the
+  // sync failed with SYNC_TIMEOUT.
+  // Coverage gap: the #64 tests deliver every link-open; none loses one with its connection.
+  // Minimal failing input: the first link-open after resume is lost; the host then re-dials and
+  // its connection replaces ours while the controller waits for the link-accept.
+  // Tier: unit
+  it('re-sends an unanswered link-open only when the peer replaces the Agent-Net connection it went out on', async () => {
+    // Connection age (performance.now) follows the fake clock, as it follows real time in production.
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'setImmediate', 'clearImmediate', 'Date', 'performance'],
+    });
+    const env = installInMemoryRelayEnv('visible', {
+      requireLinkReadyForInvoke: true,
+      enableCoreWasm: true,
+    });
+    const controller = makeLiveController();
+    const { fakeAnSocket, openBindingsSpy, createTransport } = installFakeAgentNetPrimary(env, controller);
+    try {
+      vi.setSystemTime(new Date('2026-12-01T21:40:00.000Z'));
+      await controller.start();
+      await env.flushMicrotasks();
+      expect(controller.getStatusSnapshot().primaryEncrypted).toBe(true);
+      const transport = await createTransport();
+      await controller.invoke('siena', 'local-db:sessions:list', []);
+      expect(env.getHostLinkOpenCount('siena')).toBe(1);
+      transport.connected('siena');
+      // The connection has been up for a while before the tab is suspended.
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      env.setVisibility('hidden');
+      vi.setSystemTime(Date.now() + 90_000);
+      env.resetHostPeer('siena');
+      env.setVisibility('visible');
+      env.loseNextLinkOpens(1);
+      let settled: { channel: string } | Error | undefined;
+      void controller
+        .invoke<{ channel: string }>('siena', 'local-db:sessions:list', [])
+        .then((value) => (settled = value), (error: Error) => (settled = error));
+      // Covers the wait for an Agent-Net session on a fresh connection before the link-open goes out.
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(settled).toBeUndefined();
+
+      // Neither a dial the socket refuses nor another peer's connection replaces this one.
+      transport.connectFromHost('siena', { refused: true });
+      transport.connectFromHost('other-runner');
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(settled).toBeUndefined();
+      expect(env.getHostLinkOpenCount('siena')).toBe(1);
+
+      transport.connectFromHost('siena');
+      await vi.advanceTimersByTimeAsync(2_000);
+      // Well inside the 30s link-open request timeout.
+      expect(settled).toMatchObject({ channel: 'local-db:sessions:list' });
+      expect(env.getHostLinkOpenCount('siena')).toBe(2);
+      expect(env.getHostDroppedBeforeLinkCount()).toBe(0);
+
+      // On a connection younger than the session grace the link-open waits for routing and goes out
+      // on whichever connection is current, so replacing that one sends no second handshake.
+      env.setVisibility('hidden');
+      vi.setSystemTime(Date.now() + 90_000);
+      env.resetHostPeer('siena');
+      env.setVisibility('visible');
+      fakeAnSocket.pathTo.mockReturnValue('relay' as 'direct');
+      const onFreshConnection = controller.invoke<{ channel: string }>('siena', 'local-db:sessions:list', []);
+      await vi.advanceTimersByTimeAsync(100);
+      transport.connectFromHost('siena');
+      await vi.advanceTimersByTimeAsync(5_000);
+      await expect(onFreshConnection).resolves.toMatchObject({ channel: 'local-db:sessions:list' });
+      expect(env.getHostLinkOpenCount('siena')).toBe(3);
     } finally {
       await controller.stop();
       openBindingsSpy.mockRestore();
