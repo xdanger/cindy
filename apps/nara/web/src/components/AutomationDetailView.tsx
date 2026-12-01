@@ -143,9 +143,22 @@ export function AutomationDetailView({
   }, [scheduleId, executorOnline, lastFiredAt, latestRunStatus, isRunning, onLatestRunLoaded]);
 
   useEffect(() => {
-    if (allowMarkRead && schedule && executorOnline && unreadCount > 0) {
-      void onMarkRead(schedule).catch(() => {});
-    }
+    if (!allowMarkRead || !schedule || !executorOnline || unreadCount <= 0) return;
+    let acknowledged = false;
+    const acknowledgeIfVisible = () => {
+      if (acknowledged) return;
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      acknowledged = true;
+      void onMarkRead(schedule).catch(() => {
+        acknowledged = false;
+      });
+    };
+    acknowledgeIfVisible();
+    if (typeof document === 'undefined') return;
+    document.addEventListener('visibilitychange', acknowledgeIfVisible);
+    return () => {
+      document.removeEventListener('visibilitychange', acknowledgeIfVisible);
+    };
   }, [allowMarkRead, schedule, executorOnline, unreadCount, onMarkRead]);
 
   if (!schedule) {
