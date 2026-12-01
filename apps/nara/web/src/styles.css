@@ -186,7 +186,6 @@ body,
   color: var(--nara-fg);
   font-family: var(--font-sans);
   line-height: 1.5;
-  -webkit-font-smoothing: antialiased;
 }
 
 body,
@@ -4402,8 +4401,7 @@ button:disabled {
   outline: none;
   resize: none;
   background: transparent;
-  font-size: 1.03125rem;
-  font-weight: 500;
+  font-size: 0.90625rem;
   line-height: 1.55;
   min-height: 44px;
   max-height: 220px;
@@ -4457,7 +4455,7 @@ button:disabled {
 
 .nara-md-editor h1 {
   font-size: 1.22em;
-  font-weight: 700;
+  font-weight: 650;
   line-height: 1.35;
   letter-spacing: -0.014em;
   margin: 4px 0 2px;
@@ -4465,7 +4463,7 @@ button:disabled {
 
 .nara-md-editor h2 {
   font-size: 1.12em;
-  font-weight: 700;
+  font-weight: 650;
   line-height: 1.38;
   letter-spacing: -0.01em;
   margin: 4px 0 2px;
@@ -4473,7 +4471,7 @@ button:disabled {
 
 .nara-md-editor h3 {
   font-size: 1.04em;
-  font-weight: 650;
+  font-weight: 600;
   line-height: 1.4;
   margin: 3px 0 1px;
 }
@@ -4522,7 +4520,6 @@ button:disabled {
 .nara-md-editor code {
   font-family: var(--font-mono);
   font-size: 0.9em;
-  font-weight: 400;
   padding: 1px 5px;
   border-radius: 5px;
   background: var(--nara-inline-code-bg);
@@ -4539,7 +4536,6 @@ button:disabled {
   border: 1px solid var(--nara-border);
   font-family: var(--font-mono);
   font-size: 0.88em;
-  font-weight: 400;
   line-height: 1.55;
   overflow-x: auto;
   white-space: pre-wrap;
@@ -4573,7 +4569,7 @@ button:disabled {
 }
 
 .nara-md-editor strong {
-  font-weight: 700;
+  font-weight: 650;
 }
 
 .nara-md-editor em {
@@ -4838,8 +4834,7 @@ button:disabled {
   outline: none;
   resize: none;
   background: transparent;
-  font-size: 1.09375rem;
-  font-weight: 500;
+  font-size: 1.0625rem;
   line-height: 1.55;
   min-height: 102px;
   max-height: 260px;
@@ -7996,11 +7991,11 @@ button:disabled {
     }
   }
   .nara-composer-textarea {
-    font-size: max(16px, 1.03125rem);
+    font-size: max(16px, 1rem);
     min-height: 36px;
   }
   .nara-command-textarea {
-    font-size: max(16px, 1.09375rem);
+    font-size: max(16px, 1.0625rem);
   }
   .nara-interactions-wrap {
     padding: 0 max(10px, env(safe-area-inset-right)) 8px max(10px, env(safe-area-inset-left));
@@ -8186,6 +8181,15 @@ button:disabled {
     opacity: 1;
     width: 20px;
     height: 20px;
+  }
+}
+
+@media (pointer: coarse) {
+  .nara-composer-textarea {
+    font-size: max(16px, 1rem);
+  }
+  .nara-command-textarea {
+    font-size: max(16px, 1.0625rem);
   }
 }
 
