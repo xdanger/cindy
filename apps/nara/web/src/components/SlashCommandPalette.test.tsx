@@ -357,4 +357,56 @@ describe('SlashCommandPalette in NewThreadModal', () => {
       slashCommandRanges: [{ start: 0, end: 12 }],
     });
   });
+
+  it('submits immediately using warm cache without blocking on an in-flight background palette refresh', async () => {
+    let callCount = 0;
+    let resolveStalledRefresh: ((value: { commands: NaraSlashCommand[] }) => void) | null = null;
+    vi.spyOn(api, 'listSlashCommands').mockImplementation(() => {
+      callCount += 1;
+      if (callCount === 1) {
+        return Promise.resolve({ commands: SAMPLE_COMMANDS });
+      }
+      // Second call (background refresh on palette open) stays pending indefinitely.
+      return new Promise((resolve) => {
+        resolveStalledRefresh = resolve;
+      });
+    });
+    const onSubmitDraft = vi.fn();
+
+    root.render(
+      <I18nProvider>
+        <NewThreadModal
+          open={true}
+          accountScope="acct-warm"
+          runners={runners}
+          sendShortcut="⌘Enter"
+          onClose={() => undefined}
+          onSubmitDraft={onSubmitDraft}
+        />
+      </I18nProvider>,
+    );
+
+    await flushUi();
+    const editorEl = container.querySelector('.ProseMirror') as (HTMLElement & { editor?: any }) | null;
+    expect(editorEl?.editor).toBeTruthy();
+
+    // Open palette (triggers stalled background refresh), pick `/learn`, and submit immediately
+    editorEl!.editor.commands.insertContent('/');
+    await flushUi();
+    expect(callCount).toBe(2);
+    expect(resolveStalledRefresh).not.toBeNull();
+
+    editorEl!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await flushUi();
+    editorEl!.editor.commands.insertContent('fast send');
+    await flushUi();
+    editorEl!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await flushUi();
+
+    expect(onSubmitDraft).toHaveBeenCalledTimes(1);
+    expect(onSubmitDraft.mock.calls[0]![0]).toMatchObject({
+      prompt: '/cindy:learn fast send',
+      slashCommandRanges: [{ start: 0, end: 12 }],
+    });
+  });
 });

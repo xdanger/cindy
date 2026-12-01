@@ -418,17 +418,33 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
 
   const resolveSendPayload = useCallback(
     async (text: string, opts?: { isNewThread?: boolean }) => {
-      if (!leadingSlashInvocation(text)) {
+      const leading = leadingSlashInvocation(text);
+      if (!leading) {
         return { text };
       }
-      let effectiveCommands =
-        rosterStateRef.current.key === cacheKey
-          ? rosterStateRef.current.commands
-          : EMPTY_SLASH_COMMANDS;
-      if (contextReady && cacheKey) {
+      const sameContext = rosterStateRef.current.key === cacheKey;
+      let effectiveCommands = sameContext
+        ? rosterStateRef.current.commands
+        : EMPTY_SLASH_COMMANDS;
+      const lower = leading.name.toLowerCase();
+      const matchedInCache = effectiveCommands.find(
+        (command) =>
+          command.name.toLowerCase() === lower ||
+          (command.kind === 'agent-skill' &&
+            command.runtimeCommandName?.toLowerCase() === lower),
+      );
+      // Use the warm settled catalog immediately when it already resolves the command so a slow
+      // background refresh opened by `/` never stalls message submission. Only wait when the
+      // catalog is cold or the cached snapshot cannot resolve the leading command yet.
+      const canUseCachedImmediately =
+        sameContext &&
+        rosterStateRef.current.settled &&
+        matchedInCache !== undefined &&
+        !isSlashCommandUnavailable(matchedInCache);
+      if (!canUseCachedImmediately && contextReady && cacheKey) {
         if (inFlightRef.current?.key === cacheKey) {
           effectiveCommands = await inFlightRef.current.promise;
-        } else if (rosterStateRef.current.key !== cacheKey || !rosterStateRef.current.settled) {
+        } else if (!sameContext || !rosterStateRef.current.settled) {
           effectiveCommands = await reloadCommands({ coalesceInFlight: true });
         }
       }

@@ -122,6 +122,7 @@ import {
   useVirtualKeyboardActive,
   type MarkdownComposerHandle,
 } from './MarkdownComposer';
+import { projectSlashCommandsInText } from '@cindy/maker-shared/composer-palette';
 import { MarkdownProse, UserMessageMarkdown } from './MarkdownProse';
 import { ModelPicker } from './ModelPicker';
 import { SlashCommandPalette } from './SlashCommandPalette';
@@ -2801,7 +2802,9 @@ export function ThreadView({
                             <span className="nara-input-queue-item-text">
                               {item.synthetic
                                 ? t('thread.queueAutoContinue')
-                                : item.text ||
+                                : (item.slashCommandRanges?.length
+                                    ? projectSlashCommandsInText(item.text, item.slashCommandRanges)
+                                    : item.text) ||
                                   (item.filesCount
                                     ? t('thread.queueAttachmentCount', { count: item.filesCount })
                                     : '')}
