@@ -436,6 +436,7 @@ export function ThreadView({
   canLoadOlderRemote = false,
   onLoadOlder,
   onTrimToRecentWindow,
+  onRegisterScrollAnchorCapture,
   shortcuts,
   isMobile = false,
   leadingControl,
@@ -479,6 +480,7 @@ export function ThreadView({
     failed?: boolean;
   }>;
   onTrimToRecentWindow?: () => void;
+  onRegisterScrollAnchorCapture?: (capture: (() => void) | null) => void;
   shortcuts: {
     newThread?: string;
     sendMessage: string;
@@ -906,7 +908,26 @@ export function ThreadView({
     }
   }, [activeThread.id]);
 
-  // Restore exact viewport scroll position before paint when older messages are prepended.
+  // Register pre-mutation scroll anchor capture so external history mutations (e.g. SWR
+  // revalidation replacing/removing rows above the viewport) preserve exact reading position.
+  useEffect(() => {
+    if (!onRegisterScrollAnchorCapture) return;
+    onRegisterScrollAnchorCapture(() => {
+      const currentEl = scrollRef.current;
+      if (!currentEl || !isChatTabActiveRef.current) return;
+      pendingPrependAnchorRef.current = {
+        threadId: activeThreadIdRef.current,
+        prevScrollHeight: currentEl.scrollHeight,
+        prevScrollTop: currentEl.scrollTop,
+        wasNearBottom: nearBottomRef.current,
+      };
+    });
+    return () => {
+      onRegisterScrollAnchorCapture(null);
+    };
+  }, [onRegisterScrollAnchorCapture]);
+
+  // Restore exact viewport scroll position before paint when older messages are prepended or revalidated.
   useLayoutEffect(() => {
     const anchor = pendingPrependAnchorRef.current;
     if (!anchor) return;
@@ -921,8 +942,8 @@ export function ThreadView({
       nearBottomRef.current = true;
     } else {
       const delta = el.scrollHeight - anchor.prevScrollHeight;
-      if (delta > 0) {
-        nextTop = anchor.prevScrollTop + delta;
+      if (delta !== 0) {
+        nextTop = Math.max(0, anchor.prevScrollTop + delta);
       }
       nearBottomRef.current = isNearScrollBottom(nextTop, el.clientHeight, el.scrollHeight);
     }

@@ -2762,6 +2762,25 @@ describe('BrowserNaraRuntime & review regressions', () => {
           { anchorId: 'm-6', ids: ['m-1', 'm-2', 'm-4', 'm-5'] },
         ]);
       });
+
+      // 3b. Offline cache hit (`cacheOnly: true`) registers a pending revalidation that
+      //     flushes automatically once connectivity returns (e.g. next live `getThreadMessages`).
+      await rt.unsubscribeThread('dev-1::s-swr');
+      remoteRows = remoteRows.filter((r) => r.id !== 'm-2');
+      const offlineHit = await rt.loadOlderThreadMessages('dev-1::s-swr', {
+        beforeId: 'm-6',
+        limit: 5,
+        cacheOnly: true,
+      });
+      expect(offlineHit.source).toBe('cache');
+      expect(offlineHit.hasMoreOlder).toBe(false);
+      expect(offlineHit.messages.map((m) => m.id)).toEqual(['m-1', 'm-2', 'm-4', 'm-5']);
+      // Now come back online -> latest-page refresh flushes pending offline revalidation!
+      await rt.getThreadMessages('dev-1::s-swr', 5);
+      await vi.waitFor(() => {
+        expect(revalidatedEvents).toHaveLength(2);
+        expect(revalidatedEvents[1]).toEqual({ anchorId: 'm-6', ids: ['m-1', 'm-4', 'm-5'] });
+      });
       unsub();
 
       // 4. `local-db:sessions:patched` with a newer `clearedAt` invalidates cached older pages immediately

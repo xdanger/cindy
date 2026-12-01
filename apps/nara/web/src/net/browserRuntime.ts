@@ -475,6 +475,24 @@ export class BrowserNaraRuntime {
   private readonly threadHistoryGeneration = new Map<string, number>();
   private readonly validatedOlderAnchors = new Map<string, Set<string>>();
   private readonly inFlightOlderRevalidations = new Set<string>();
+  private readonly pendingOfflineRevalidations = new Map<
+    string,
+    Map<
+      string,
+      {
+        scope: string;
+        executorId: string;
+        sessionId: string;
+        beforeId: string;
+        beforeTs?: number;
+        beforeRowid?: number;
+        pageSize: number;
+        clearedAt: number | null;
+        cachedMessages: RawMessage[];
+        cachedHasMoreOlder: boolean;
+      }
+    >
+  >();
   private readonly threadStopGeneration = new Map<string, number>();
   private readonly pendingEnqueueClientIds = new Map<string, Set<string>>();
   private readonly cancelledEnqueueClientIds = new Set<string>();
@@ -652,6 +670,8 @@ export class BrowserNaraRuntime {
           this.deviceConfigs.handleDevicePresence(snap.deviceId, connectable, becameConnectable);
           if (!connectable) {
             this.clearValidatedAnchorsForDevice(snap.deviceId);
+          } else if (becameConnectable) {
+            this.flushPendingOfflineRevalidationsForDevice(snap.deviceId);
           }
           this.cachedRunners = this.cachedRunners.map((r) =>
             r.deviceId === snap.deviceId
@@ -696,6 +716,34 @@ export class BrowserNaraRuntime {
     set.add(anchorId);
   }
 
+  private flushPendingOfflineRevalidationsForThread(threadId: string): void {
+    const entries = this.pendingOfflineRevalidations.get(threadId);
+    if (!entries || entries.size === 0) return;
+    this.pendingOfflineRevalidations.delete(threadId);
+    const currentScope = this.activeScope;
+    const currentGen = this.scopeGeneration;
+    const currentHistoryGen = this.threadHistoryGeneration.get(threadId) ?? 0;
+    for (const item of entries.values()) {
+      if (!currentScope || item.scope !== currentScope) continue;
+      if (this.validatedOlderAnchors.get(threadId)?.has(item.beforeId)) continue;
+      this.scheduleOlderAnchorRevalidation({
+        ...item,
+        startGen: currentGen,
+        startHistoryGen: currentHistoryGen,
+        threadId,
+      });
+    }
+  }
+
+  private flushPendingOfflineRevalidationsForDevice(deviceId: string): void {
+    const prefix = `${deviceId}::`;
+    for (const threadId of [...this.pendingOfflineRevalidations.keys()]) {
+      if (threadId.startsWith(prefix)) {
+        this.flushPendingOfflineRevalidationsForThread(threadId);
+      }
+    }
+  }
+
   private clearMemoryCaches(): void {
     this.hydratedStatuses.clear();
     this.cachedRunners = [];
@@ -709,6 +757,7 @@ export class BrowserNaraRuntime {
     this.threadHistoryGeneration.clear();
     this.validatedOlderAnchors.clear();
     this.inFlightOlderRevalidations.clear();
+    this.pendingOfflineRevalidations.clear();
     this.activeThreadOps.clear();
     this.inFlightFetchCount.clear();
     this.inFlightPushedMessages.clear();
@@ -981,6 +1030,7 @@ export class BrowserNaraRuntime {
         );
       }
       this.validatedOlderAnchors.delete(threadKey);
+      this.pendingOfflineRevalidations.delete(threadKey);
       void this.localCache.clearThreadHistoryPages(scope, threadKey);
       const deletedIds = extractDeletedMessageIds(p);
       const inFlightBuf = this.inFlightPushedMessages.get(threadKey);
@@ -1025,6 +1075,7 @@ export class BrowserNaraRuntime {
             );
           }
           this.validatedOlderAnchors.delete(threadKey);
+          this.pendingOfflineRevalidations.delete(threadKey);
           void this.localCache.clearThreadHistoryPages(scope, threadKey);
           if (existing) {
             const prevList = unwrapMessages(existing.messages);
@@ -1101,6 +1152,7 @@ export class BrowserNaraRuntime {
               // with `prevOldestId` and must never overwrite an existing history page there.
               // Invalidate cached older chunks so upward scroll fetches a true contiguous page.
               this.validatedOlderAnchors.delete(threadKey);
+              this.pendingOfflineRevalidations.delete(threadKey);
               void this.localCache.clearThreadHistoryPages(scope, threadKey);
             } else if (overflow.length > 0) {
               void this.localCache.putOlderThreadHistoryPage(scope, threadKey, {
@@ -1754,7 +1806,12 @@ export class BrowserNaraRuntime {
           (!hasMoreOlder || clearedBoundaryChanged)
         ) {
           this.validatedOlderAnchors.delete(threadId);
+          this.pendingOfflineRevalidations.delete(threadId);
           void this.localCache.clearThreadHistoryPages(startScope, threadId);
+        } else if (startScope && this.activeScope === startScope && !sessionFetchFailed) {
+          // Live refresh succeeded on a still-valid history window: revalidate any cached
+          // pages that were served while offline before connectivity returned.
+          this.flushPendingOfflineRevalidationsForThread(threadId);
         }
 
         let cacheCandidateMessages = mergedList;
@@ -1881,13 +1938,37 @@ export class BrowserNaraRuntime {
         if (cached !== null) {
           // Stale-While-Revalidate: serve cached history instantaneously, and when online
           // after a subscription gap silently revalidate once against the runner so turns
-          // deleted while disconnected cannot stay visible.
+          // deleted while disconnected cannot stay visible. When offline (`cacheOnly`),
+          // record the unvalidated anchor so reconnecting flushes revalidation even if the
+          // user already paged to the start (`hasMoreOlder: false`).
           if (!opts.cacheOnly && !this.validatedOlderAnchors.get(threadId)?.has(beforeId)) {
             this.scheduleOlderAnchorRevalidation({
               scope: startScope,
               startGen,
               startHistoryGen,
               threadId,
+              executorId,
+              sessionId,
+              beforeId,
+              beforeTs,
+              beforeRowid,
+              pageSize,
+              clearedAt,
+              cachedMessages: cached.messages,
+              cachedHasMoreOlder: cached.hasMoreOlder,
+            });
+          } else if (opts.cacheOnly && !this.validatedOlderAnchors.get(threadId)?.has(beforeId)) {
+            let pending = this.pendingOfflineRevalidations.get(threadId);
+            if (!pending) {
+              pending = new Map();
+              this.pendingOfflineRevalidations.set(threadId, pending);
+            }
+            if (pending.size >= 20 && !pending.has(beforeId)) {
+              const oldestAnchor = pending.keys().next().value;
+              if (oldestAnchor) pending.delete(oldestAnchor);
+            }
+            pending.set(beforeId, {
+              scope: startScope,
               executorId,
               sessionId,
               beforeId,
@@ -2130,6 +2211,7 @@ export class BrowserNaraRuntime {
 
   async unsubscribeThread(threadId: string): Promise<void> {
     this.validatedOlderAnchors.delete(threadId);
+    this.pendingOfflineRevalidations.delete(threadId);
     const parsed = parseThreadKey(threadId);
     if (!parsed) return;
     await this.controller
@@ -2142,6 +2224,7 @@ export class BrowserNaraRuntime {
     if (!parsed) throw new Error('Invalid thread id');
     if (previousThreadId && previousThreadId !== threadId) {
       this.validatedOlderAnchors.delete(previousThreadId);
+      this.pendingOfflineRevalidations.delete(previousThreadId);
       void this.localCache.flushPendingWrites(this.activeScope ?? undefined);
       const prevParsed = parseThreadKey(previousThreadId);
       if (prevParsed) {

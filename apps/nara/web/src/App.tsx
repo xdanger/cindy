@@ -373,6 +373,10 @@ export function App() {
   const olderLoadSeqRef = useRef(0);
   const olderSpinnerTimerRef = useRef<number | null>(null);
   const activeSessionClearedAtRef = useRef<number | null>(null);
+  const captureScrollAnchorRef = useRef<(() => void) | null>(null);
+  const registerScrollAnchorCapture = useCallback((fn: (() => void) | null) => {
+    captureScrollAnchorRef.current = fn;
+  }, []);
   const [pendingInteractions, setPendingInteractions] = useState<PendingInteractionEntry[]>([]);
   const [inputProjection, setInputProjection] = useState<ThreadInputProjection | null>(null);
   const inputProjectionRef = useRef<ThreadInputProjection | null>(null);
@@ -2351,16 +2355,26 @@ export function App() {
         const keptBefore = beforeAnchor.filter(
           (m) => !(m.id && prevIdSet.has(m.id)) && !(m.clientId && prevIdSet.has(m.clientId)),
         );
-        const fromAnchorIds = new Set<string>();
+        // Deduplicate against BOTH `fromAnchor` and `keptBefore` so a shifted remote window
+        // (e.g. a deleted row causing an older row already in `keptBefore` to enter the page)
+        // never produces duplicate messages.
+        const existingIds = new Set<string>();
         for (const m of fromAnchor) {
-          if (m.id) fromAnchorIds.add(m.id);
-          if (m.clientId) fromAnchorIds.add(m.clientId);
+          if (m.id) existingIds.add(m.id);
+          if (m.clientId) existingIds.add(m.clientId);
+        }
+        for (const m of keptBefore) {
+          if (m.id) existingIds.add(m.id);
+          if (m.clientId) existingIds.add(m.clientId);
         }
         const replacementSlice = reval.messages.filter(
-          (m) => !(m.id && fromAnchorIds.has(m.id)) && !(m.clientId && fromAnchorIds.has(m.clientId)),
+          (m) => !(m.id && existingIds.has(m.id)) && !(m.clientId && existingIds.has(m.clientId)),
         );
         const nextPrefix = unwrapMessages([...keptBefore, ...replacementSlice]);
         const nextMessages = [...nextPrefix, ...fromAnchor];
+        // Capture current scroll height/offset before mutating so ThreadView compensates
+        // seamlessly for both insertions and deletions above the viewport.
+        captureScrollAnchorRef.current?.();
         messagesRef.current = nextMessages;
         setMessages(nextMessages);
         // If this revalidated slice was the oldest loaded segment, sync `hasMoreOlder` too.
@@ -4555,6 +4569,7 @@ export function App() {
               }
               onLoadOlder={handleLoadOlderMessages}
               onTrimToRecentWindow={handleTrimToRecentWindow}
+              onRegisterScrollAnchorCapture={registerScrollAnchorCapture}
               isMobile={isMobile}
               leadingControl={sidebarToggleControl}
               shortcuts={{
