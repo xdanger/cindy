@@ -15,3 +15,6 @@
 
 /announcements.json
   Cache-Control: no-cache, must-revalidate
+
+/announcements/*.json
+  Cache-Control: no-cache, must-revalidate

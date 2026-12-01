@@ -4283,5 +4283,74 @@ describe('BrowserNaraRuntime & review regressions', () => {
         vi.useRealTimers();
       }
     });
+
+    // Basis: When the leader tab temporarily switches to the peer region during cross-region SSO with skipSessionRestore,
+    // a follower promoted to leader before SSO completes must preserve skipSessionRestore and must NOT auto-restore a dormant account in that region.
+    // Coverage gap: Prior failover tests only covered authenticated or persisted region transitions, not temporary skipSessionRestore auth events.
+    // Minimal failing input: Dormant CN session in localStorage while leader emits unauthenticated auth event { region: 'cn', skipSessionRestore: true } and follower is promoted.
+    // Tier: unit
+    it('preserves skipSessionRestore across follower auth sync and leader promotion so dormant peer sessions never activate', async () => {
+      const sharedIdb = createSharedInMemoryIdb();
+      const rt = new BrowserNaraRuntime({
+        localCache: new NaraLocalCache({ indexedDBFactory: sharedIdb, writeDebounceMs: 0 }),
+      });
+      localStorage.setItem('nara_region_v1', 'global');
+      localStorage.setItem(
+        'nara_auth_session_v1_cn',
+        JSON.stringify({
+          version: 1,
+          region: 'cn',
+          deviceId: rt.auth.deviceId,
+          refreshToken: 'rt-dormant-cn',
+          membership: {
+            id: 'user-dormant-cn',
+            displayName: 'Dormant CN User',
+            email: 'dormant@cn.example',
+            kind: 'personal',
+            orgId: null,
+            orgName: null,
+            role: 'owner',
+          },
+        }),
+      );
+
+      const fetchSpy = vi.fn(async () => new Response('{}', { status: 200 }));
+      vi.stubGlobal('fetch', fetchSpy);
+
+      const intern = rt as unknown as {
+        mirroredAppState: ReturnType<BrowserNaraRuntime['getStateSnapshot']> | null;
+        tabLeader: { getState: () => 'leader' | 'standby' };
+        handleRemoteHubEvent: (ev: { type: 'auth'; data: ReturnType<BrowserNaraRuntime['auth']['getState']> }) => void;
+        handlePromotedToLeader: () => Promise<void>;
+      };
+
+      // Follower mirrors initial unauthenticated global state from leader, then receives temporary CN switch event.
+      intern.mirroredAppState = rt.getStateSnapshot();
+      intern.handleRemoteHubEvent({
+        type: 'auth',
+        data: {
+          authenticated: false,
+          region: 'cn',
+          skipSessionRestore: true,
+          deviceId: rt.auth.deviceId,
+          deviceName: rt.auth.deviceName,
+          user: null,
+          error: null,
+        },
+      });
+      expect(rt.auth.getRegion()).toBe('cn');
+      expect(rt.auth.getState().skipSessionRestore).toBe(true);
+
+      // Leader tab closes and follower is promoted to leader before SSO finishes.
+      vi.spyOn(intern.tabLeader, 'getState').mockReturnValue('leader');
+      await intern.handlePromotedToLeader();
+
+      expect(rt.auth.getRegion()).toBe('cn');
+      expect(rt.auth.getState().authenticated).toBe(false);
+      expect(rt.auth.getState().skipSessionRestore).toBe(true);
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      rt.dispose();
+    });
   });
 });

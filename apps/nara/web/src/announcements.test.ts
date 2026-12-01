@@ -5,6 +5,7 @@ import {
   filterUnreadAnnouncements,
   isAnnouncementStackCollapsed,
   loadDismissedAnnouncementSlugs,
+  localizeAnnouncement,
   persistDismissedAnnouncementSlug,
   sortAnnouncements,
   type NaraAnnouncement,
@@ -36,9 +37,9 @@ describe('announcements', () => {
   it('prioritizes announcements with cover images ahead of newer plain-text announcements, then sorts newest-first', () => {
     const items: NaraAnnouncement[] = [
       makeAnnouncement({ slug: 'plain-newest', publishedAt: '2026-11-30' }),
-      makeAnnouncement({ slug: 'cover-older', publishedAt: '2026-11-20', imageUrl: '/announcements/covers/a.svg' }),
+      makeAnnouncement({ slug: 'cover-older', publishedAt: '2026-11-20', imageUrl: '/announcements/cover-older/cover.svg' }),
       makeAnnouncement({ slug: 'plain-older', publishedAt: '2026-11-25' }),
-      makeAnnouncement({ slug: 'cover-newer', publishedAt: '2026-11-28', imageUrl: '/announcements/covers/b.svg' }),
+      makeAnnouncement({ slug: 'cover-newer', publishedAt: '2026-11-28', imageUrl: '/announcements/cover-newer/cover.svg' }),
       makeAnnouncement({ slug: 'featured-text', publishedAt: '2026-11-26', featured: true }),
     ];
 
@@ -55,7 +56,7 @@ describe('announcements', () => {
   it('filters out dismissed, expired, and stale announcements while capping stack length', () => {
     const now = Date.UTC(2026, 10, 30, 12, 0, 0); // 2026-11-30
     const items: NaraAnnouncement[] = [
-      makeAnnouncement({ slug: 'active-cover', publishedAt: '2026-11-28', imageUrl: '/announcements/covers/a.svg' }),
+      makeAnnouncement({ slug: 'active-cover', publishedAt: '2026-11-28', imageUrl: '/announcements/active-cover/cover.svg' }),
       makeAnnouncement({ slug: 'dismissed-item', publishedAt: '2026-11-29' }),
       makeAnnouncement({ slug: 'expired-item', publishedAt: '2026-11-25', expiresAt: '2026-11-29' }),
       makeAnnouncement({ slug: 'too-old', publishedAt: '2026-08-01' }),
@@ -69,6 +70,48 @@ describe('announcements', () => {
       maxVisible: 2,
     });
     expect(unread.map((i) => i.slug)).toEqual(['active-cover', 'active-plain-1']);
+  });
+
+  it('localizes both flat per-locale strings and multi-locale maps without mixing languages', () => {
+    const flatItem: NaraAnnouncement = {
+      slug: 'flat',
+      publishedAt: '2026-12-01',
+      featured: false,
+      title: 'Flat Title',
+      summary: 'Flat Summary',
+      body: 'Flat Body',
+    };
+    expect(localizeAnnouncement(flatItem, 'zh-CN')).toEqual({
+      title: 'Flat Title',
+      summary: 'Flat Summary',
+      body: 'Flat Body',
+    });
+
+    const mapItem: NaraAnnouncement = {
+      slug: 'multi',
+      publishedAt: '2026-12-01',
+      featured: false,
+      title: { en: 'English Title', 'zh-CN': '中文标题', ja: '日本語タイトル' },
+      summary: { en: 'English Summary', 'zh-CN': '中文摘要', ja: '日本語サマリー' },
+      body: { en: 'English Body', 'zh-CN': '中文正文' },
+    };
+    expect(localizeAnnouncement(mapItem, 'zh-TW')).toEqual({
+      title: '中文标题',
+      summary: '中文摘要',
+      body: '中文正文',
+    });
+    // ja matched ja title/summary and intentionally has no body -> must stay null, not fall back to English body.
+    expect(localizeAnnouncement(mapItem, 'ja')).toEqual({
+      title: '日本語タイトル',
+      summary: '日本語サマリー',
+      body: null,
+    });
+    // Unsupported locale falls back completely to en.
+    expect(localizeAnnouncement(mapItem, 'de')).toEqual({
+      title: 'English Title',
+      summary: 'English Summary',
+      body: 'English Body',
+    });
   });
 
   it('auto-re-expands a collapsed stack when a newer or higher-priority announcement takes the front slot', () => {
@@ -119,5 +162,42 @@ describe('announcements', () => {
     expect(loaded[0]!.slug).toBe('valid-post');
     expect(loaded[0]!.imageUrl).toBeUndefined();
     expect(loaded[0]!.href).toBeUndefined();
+  });
+
+  it('fetches per-locale manifest and falls back past SPA HTML or 404 to en.json', async () => {
+    const requestedUrls: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url === '/announcements/ja.json') {
+        // Simulate Cloudflare SPA fallback returning index.html for an unbuilt locale
+        return new Response('<!doctype html><html></html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html' },
+        });
+      }
+      if (url === '/announcements/en.json') {
+        return new Response(
+          JSON.stringify({
+            announcements: [
+              {
+                slug: 'en-fallback',
+                publishedAt: '2026-12-01',
+                featured: false,
+                title: 'English Fallback',
+                summary: 'Fallback summary',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response('Not found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const loaded = await fetchAnnouncementsManifest(fetchMock, { locale: 'ja' });
+    expect(requestedUrls).toEqual(['/announcements/ja.json', '/announcements/en.json']);
+    expect(loaded).toHaveLength(1);
+    expect(loaded[0]!.title).toBe('English Fallback');
   });
 });

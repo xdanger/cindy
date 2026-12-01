@@ -38,7 +38,11 @@ import {
 } from '../attachments';
 import { BrowserAuth, REGION_PUBLIC_ENDPOINTS } from './browserAuth';
 import { randomUuid } from './browserCrypto';
-import { BrowserNaraController, type BrowserControllerEvent } from './browserController';
+import {
+  BrowserNaraController,
+  getDeviceListSnapshotMeta,
+  type BrowserControllerEvent,
+} from './browserController';
 import {
   DeviceConfigSyncStore,
   extractVisibleWorkdirs,
@@ -1183,7 +1187,10 @@ export class BrowserNaraRuntime {
       try {
         // Reconcile the latest persisted/mirrored region before restoring session so a
         // follower opened before a region switch never reconnects to the stale region.
-        this.auth.syncRegionFromStorage(this.mirroredAppState?.auth.region);
+        this.auth.syncRegionFromStorage(
+          this.mirroredAppState?.auth.region,
+          this.mirroredAppState?.auth.skipSessionRestore ? { skipSessionRestore: true } : undefined,
+        );
         let startedBgRestore = false;
         if (!this.auth.getState().authenticated) {
           this.invalidatedAllDuringRestore = false;
@@ -1386,7 +1393,10 @@ export class BrowserNaraRuntime {
         }
       } else {
         this.authInvalidationGen += 1;
-        this.auth.syncRegionFromStorage(ev.data.region);
+        this.auth.syncRegionFromStorage(
+          ev.data.region,
+          ev.data.skipSessionRestore ? { skipSessionRestore: true } : undefined,
+        );
         const definitiveLogout = !this.auth.hasPersistedSession();
         if (definitiveLogout) {
           this.scopeGeneration += 1;
@@ -1433,6 +1443,11 @@ export class BrowserNaraRuntime {
               }
             : r,
         );
+      }
+    } else if (ev.type === 'devices' && ev.data && typeof ev.data === 'object') {
+      const snap = ev.data as { runners?: RunnerDevice[]; directoryConfirmed?: boolean };
+      if (Array.isArray(snap.runners) && (snap.directoryConfirmed !== false || snap.runners.length > 0)) {
+        this.cachedRunners = snap.runners.map((r) => ({ ...r }));
       }
     } else if (ev.type === 'device-config') {
       if (ev.data.snapshot) {
@@ -1548,7 +1563,10 @@ export class BrowserNaraRuntime {
         return payload;
       }
       case 'setRegion':
-        return this.setRegion(args[0] as AuthRegion);
+        return this.setRegion(
+          args[0] as AuthRegion,
+          args[1] as { skipSessionRestore?: boolean } | undefined,
+        );
       case 'getDiagnosticsAuthContext':
         return this.getDiagnosticsAuthContext(args[0] as { forceRefresh?: boolean } | undefined);
       case 'getProviders':
@@ -1558,7 +1576,11 @@ export class BrowserNaraRuntime {
       case 'discoverSso':
         return this.discoverSso(args[0] as string);
       case 'startSso':
-        return this.startSso(args[0] as string, args[1] as string | undefined);
+        return this.startSso(
+          args[0] as string,
+          args[1] as string | undefined,
+          args[2] as SsoDiscovery | undefined,
+        );
       case 'getSsoStatus':
         return this.getSsoStatus(args[0] as string);
       case 'requestCode':
@@ -2761,8 +2783,11 @@ export class BrowserNaraRuntime {
     };
   }
 
-  async setRegion(region: AuthRegion): Promise<AppStateResponse> {
-    return this.runOrProxy('setRegion', [region], async () => {
+  async setRegion(
+    region: AuthRegion,
+    opts?: { skipSessionRestore?: boolean },
+  ): Promise<AppStateResponse> {
+    return this.runOrProxy('setRegion', [region, opts], async () => {
       this.clearBackgroundAuthRetry(true);
       if (this.activeScope) {
         await this.localCache.flushPendingWrites(this.activeScope);
@@ -2774,7 +2799,7 @@ export class BrowserNaraRuntime {
       this.controller.clearLogs();
       this.clearMemoryCaches();
       await this.controller.stop();
-      await this.auth.setRegion(region);
+      await this.auth.setRegion(region, opts);
       if (this.auth.getState().authenticated) {
         if (this.tabLeader.getState() === 'leader') {
           void this.controller.start();
@@ -2801,9 +2826,13 @@ export class BrowserNaraRuntime {
     });
   }
 
-  startSso(org: string, connectionId?: string): Promise<PendingSsoLogin> {
-    return this.runOrProxy('startSso', [org, connectionId], () =>
-      this.auth.startSsoLogin({ org, connectionId }),
+  startSso(
+    org: string,
+    connectionId?: string,
+    discovery?: SsoDiscovery,
+  ): Promise<PendingSsoLogin> {
+    return this.runOrProxy('startSso', [org, connectionId, discovery], () =>
+      this.auth.startSsoLogin({ org, connectionId, discovery }),
     );
   }
 
@@ -2872,7 +2901,10 @@ export class BrowserNaraRuntime {
     // `localCache.clearScope` fails with VersionError, ensure this v6 tab purges the
     // persisted IndexedDB records before logout resolves.
     if (followerScope) {
-      this.auth.syncRegionFromStorage(this.mirroredAppState?.auth.region);
+      this.auth.syncRegionFromStorage(
+        this.mirroredAppState?.auth.region,
+        this.mirroredAppState?.auth.skipSessionRestore ? { skipSessionRestore: true } : undefined,
+      );
       if (!this.auth.hasPersistedSession()) {
         if (this.activeScope === followerScope) {
           this.scopeGeneration += 1;
@@ -3641,6 +3673,7 @@ export class BrowserNaraRuntime {
     work = (async () => {
       try {
         let sessionFetchFailed = false;
+        let pendingFetchFailed = false;
         const [messages, rawSession, pendingInteractions, inTurn] = await Promise.all([
           this.controller.invoke(executorId, 'local-db:messages:list', [sessionId, opts]),
           this.controller
@@ -3649,7 +3682,16 @@ export class BrowserNaraRuntime {
               sessionFetchFailed = true;
               return null;
             }),
-          this.controller.invoke<ThreadMessagesResponse['pendingInteractions']>(executorId, 'maker:get-pending-interactions', [sessionId]).catch(() => []),
+          this.controller
+            .invoke<ThreadMessagesResponse['pendingInteractions']>(
+              executorId,
+              'maker:get-pending-interactions',
+              [sessionId],
+            )
+            .catch(() => {
+              pendingFetchFailed = true;
+              return [];
+            }),
           this.controller.invoke<boolean>(executorId, 'maker:session-in-turn', [sessionId]).catch(() => false),
         ]);
         const prevCached = this.threadMessagesMemCache.get(threadId);
@@ -3675,6 +3717,7 @@ export class BrowserNaraRuntime {
           session,
           messages: mergedList,
           pendingInteractions,
+          pendingInteractionsKnown: !pendingFetchFailed,
           inTurn,
           hasMoreOlder,
         };
@@ -5763,7 +5806,7 @@ export class BrowserNaraRuntime {
     });
   }
 
-  async listRunners(): Promise<{ runners: RunnerDevice[] }> {
+  async listRunners(): Promise<{ runners: RunnerDevice[]; directoryConfirmed?: boolean }> {
     return this.runOrProxy(
       'listRunners',
       [],
@@ -5771,18 +5814,19 @@ export class BrowserNaraRuntime {
         const startGen = this.scopeGeneration;
         const startRenameEpoch = this.renameEpoch;
         const rawRunners = await this.controller.listDevices();
+        const directoryConfirmed = getDeviceListSnapshotMeta(rawRunners)?.directoryConfirmed ?? true;
         if (this.scopeGeneration !== startGen) {
           throw Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' });
         }
         const overrides = this.collectRenameOverrides(startRenameEpoch);
         if (overrides.size === 0) {
-          return { runners: rawRunners };
+          return { runners: rawRunners, directoryConfirmed };
         }
         const runners = rawRunners.map((r) => {
           const nextName = overrides.get(r.deviceId);
           return nextName ? { ...r, name: nextName } : r;
         });
-        return { runners };
+        return { runners, directoryConfirmed };
       },
       { retryOnFailover: true },
     );
@@ -5986,7 +6030,13 @@ export class BrowserNaraRuntime {
     return this.runOrProxy('resolveInteraction', [executorId, requestId, decision], async () => {
       const sessionId = this.liveThreads.findSessionIdForInteraction(executorId, requestId);
       await this.controller.invoke(executorId, 'maker:resolve-interaction', [requestId, decision]);
-      if (sessionId) {
+      const decisionKind =
+        decision && typeof decision === 'object' && !Array.isArray(decision)
+          ? (decision as { kind?: unknown }).kind
+          : undefined;
+      // Plugin setup cancellation is revision-gated on the host; wait for the host's
+      // real dismissal push instead of synthesizing a local dismissal.
+      if (sessionId && decisionKind !== 'plugin_setup') {
         const dismissedPayload = { requestId, sessionId };
         const liveSnap = this.liveThreads.applyRemotePush(
           executorId,

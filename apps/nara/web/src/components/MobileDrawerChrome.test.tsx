@@ -59,6 +59,8 @@ function makeDockProps(overrides: Partial<MobileDrawerChromeProps> = {}): Mobile
     accountOpen: false,
     accountTriggerRef: { current: null },
     connectionAlert: null,
+    serverConnectionState: 'connected',
+    onlineRunnerCount: 1,
     threadsNeedsYouCount: 0,
     automationsAlertCount: 0,
     automationsRunningCount: 0,

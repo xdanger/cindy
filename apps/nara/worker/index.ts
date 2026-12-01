@@ -1101,16 +1101,19 @@ export async function handleProxyRequest(
   if (!url.pathname.startsWith('/proxy/')) {
     if (env.ASSETS) {
       const assetRes = await env.ASSETS.fetch(request);
+      const isAnnouncementsManifest =
+        url.pathname === '/announcements.json' ||
+        /^\/announcements\/[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8})*\.json$/.test(url.pathname);
       if (
         url.pathname === '/version.json' ||
-        url.pathname === '/announcements.json' ||
+        isAnnouncementsManifest ||
         url.pathname === '/site.webmanifest' ||
         url.pathname === '/sw.js'
       ) {
         const headers = new Headers(assetRes.headers);
         if (url.pathname === '/version.json') {
           headers.set('cache-control', 'no-cache, no-store, must-revalidate');
-        } else if (url.pathname === '/announcements.json') {
+        } else if (isAnnouncementsManifest) {
           headers.set('cache-control', 'no-cache, must-revalidate');
         } else if (url.pathname === '/site.webmanifest') {
           headers.set('content-type', 'application/manifest+json; charset=utf-8');

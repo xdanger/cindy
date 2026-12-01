@@ -1306,6 +1306,78 @@ describe('BrowserNaraController device naming & rename', () => {
     expect(internal.ensureAgentNetMember).toHaveBeenCalledTimes(1);
     expect(result).toBe(renewed);
   });
+
+  // Basis: Emitting `devices` snapshots directly from `listDevices()` must not overwrite a
+  // device rename that succeeded while that directory read was still in flight.
+  // Coverage gap: Prior tests only verified rename override reconciliation inside runtime wrappers,
+  // not on controller-emitted `devices` events or direct `listDevices()` callers.
+  // Minimal failing input: Start `listDevices()` while online, complete `renameDevice()` before
+  // the stale directory response resolves, and inspect both the emitted `devices` event and result.
+  // Tier: unit
+  it('preserves mid-flight device renames in listDevices results and emitted devices snapshots', async () => {
+    const { controller } = makeControllerHarness();
+    const internal = controller as unknown as {
+      status: string;
+      officialFetch: ReturnType<typeof vi.fn>;
+      agentNetApi: {
+        directory: ReturnType<typeof vi.fn>;
+        request: ReturnType<typeof vi.fn>;
+      };
+    };
+    internal.status = 'online';
+
+    let releaseStaleDir!: (value: { devices: Array<Record<string, unknown>> }) => void;
+    internal.officialFetch = vi.fn((_service: string, path: string, opts?: { method?: string }) => {
+      if (opts?.method === 'PATCH') {
+        return Promise.resolve({ deviceId: 'dev-1', name: 'Studio Renamed' });
+      }
+      if (path === '/api/device-link/devices') {
+        return new Promise((resolve) => {
+          releaseStaleDir = resolve;
+        });
+      }
+      return Promise.resolve({ devices: [] });
+    });
+    internal.agentNetApi = {
+      directory: vi.fn(async () => [
+        {
+          certificate: { deviceId: 'dev-1' },
+          name: 'Old Name',
+          online: true,
+          remoteControlEnabled: true,
+        },
+      ]),
+      request: vi.fn(async () => ({})),
+    };
+
+    const emitted: Array<{ runners: Array<{ deviceId: string; name: string }>; directoryConfirmed: boolean }> = [];
+    controller.onEvent((ev) => {
+      if (ev.type === 'devices') {
+        emitted.push(
+          ev.data as { runners: Array<{ deviceId: string; name: string }>; directoryConfirmed: boolean },
+        );
+      }
+    });
+
+    const pendingList = controller.listDevices();
+    await controller.renameDevice('dev-1', 'Studio Renamed');
+    releaseStaleDir({
+      devices: [
+        {
+          deviceId: 'dev-1',
+          name: 'Old Name',
+          online: true,
+          remoteControlEnabled: true,
+        },
+      ],
+    });
+
+    const devices = await pendingList;
+    expect(devices[0]?.name).toBe('Studio Renamed');
+    expect(emitted).toHaveLength(1);
+    expect(emitted[0]?.directoryConfirmed).toBe(true);
+    expect(emitted[0]?.runners[0]?.name).toBe('Studio Renamed');
+  });
 });
 
 describe('BrowserNaraController foreground resume & network recovery', () => {

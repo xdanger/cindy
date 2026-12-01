@@ -2,11 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execSync } from 'node:child_process';
 import type { Plugin } from 'vite';
+import { DEFAULT_LOCALE, SUPPORTED_LOCALES, resolveLocaleMatch } from './src/i18n/locales';
 
-export interface LocalizedAnnouncementText {
-  en: string;
-  'zh-CN': string;
-}
+export type LocalizedAnnouncementText = Record<string, string>;
 
 export interface CompiledAnnouncement {
   slug: string;
@@ -20,13 +18,28 @@ export interface CompiledAnnouncement {
   body?: LocalizedAnnouncementText;
 }
 
+export interface ResolvedCompiledAnnouncement {
+  slug: string;
+  publishedAt: string;
+  expiresAt?: string;
+  imageUrl?: string;
+  featured: boolean;
+  href?: string;
+  title: string;
+  summary: string;
+  body?: string;
+}
+
 export interface CompiledAnnouncementsBundle {
   announcements: CompiledAnnouncement[];
-  /** Relative asset paths (e.g. `covers/foo.svg`) to absolute source paths on disk. */
+  /** Pre-resolved per-locale announcement lists emitted to `/announcements/<locale>.json`. */
+  byLocale: Record<string, ResolvedCompiledAnnouncement[]>;
+  /** Relative asset paths (e.g. `<slug>/cover.svg`) to absolute source paths on disk. */
   assetFiles: Array<{ relativePath: string; sourcePath: string }>;
 }
 
 const SLUG_RE = /^[a-z0-9][a-z0-9-]*$/;
+const LOCALE_TAG_RE = /^[a-z]{2,3}(?:-[A-Za-z0-9]{1,8})*$/i;
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const SAFE_EXTERNAL_URL_RE = /^https?:\/\//i;
 const MIME_BY_EXT: Readonly<Record<string, string>> = {
@@ -75,7 +88,7 @@ function unquoteYamlScalar(raw: string): string {
 
 type FrontmatterMap = Record<string, string | Record<string, string>>;
 
-function parseSimpleFrontmatter(block: string, filename: string): FrontmatterMap {
+function parseSimpleYaml(block: string, filename: string): FrontmatterMap {
   const result: FrontmatterMap = {};
   const lines = block.replace(/\r\n/g, '\n').split('\n');
   let activeParent: string | null = null;
@@ -87,7 +100,7 @@ function parseSimpleFrontmatter(block: string, filename: string): FrontmatterMap
     const indentedMatch = /^[ \t]+([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(line);
     if (indentedMatch) {
       if (!activeParent) {
-        throw new Error(`${filename}: unexpected indented frontmatter line ${i + 1}`);
+        throw new Error(`${filename}: unexpected indented YAML line ${i + 1}`);
       }
       const childKey = indentedMatch[1]!;
       const childVal = unquoteYamlScalar(indentedMatch[2]!);
@@ -101,7 +114,7 @@ function parseSimpleFrontmatter(block: string, filename: string): FrontmatterMap
 
     const topMatch = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(line);
     if (!topMatch) {
-      throw new Error(`${filename}: invalid frontmatter syntax at line ${i + 1}: ${line}`);
+      throw new Error(`${filename}: invalid YAML syntax at line ${i + 1}: ${line}`);
     }
     const key = topMatch[1]!;
     const rest = topMatch[2]!.trim();
@@ -117,100 +130,84 @@ function parseSimpleFrontmatter(block: string, filename: string): FrontmatterMap
   return result;
 }
 
-function parseLocalizedBody(markdownBody: string): LocalizedAnnouncementText | undefined {
-  const trimmed = markdownBody.trim();
-  if (!trimmed) return undefined;
-
-  const markerRe = /^<!--\s*lang:\s*(en|zh-CN)\s*-->$/gm;
-  const matches = [...trimmed.matchAll(markerRe)];
-  if (matches.length === 0) {
-    return { en: trimmed, 'zh-CN': trimmed };
-  }
-
-  const sections: Partial<LocalizedAnnouncementText> = {};
-  for (let i = 0; i < matches.length; i += 1) {
-    const cur = matches[i]!;
-    const lang = cur[1] as 'en' | 'zh-CN';
-    const contentStart = (cur.index ?? 0) + cur[0].length;
-    const contentEnd = i + 1 < matches.length ? (matches[i + 1]!.index ?? trimmed.length) : trimmed.length;
-    const content = trimmed.slice(contentStart, contentEnd).trim();
-    if (content) {
-      sections[lang] = content;
-    }
-  }
-
-  if (!sections.en && !sections['zh-CN']) return undefined;
-  return {
-    en: sections.en ?? sections['zh-CN']!,
-    'zh-CN': sections['zh-CN'] ?? sections.en!,
-  };
+function isPathWithinDirectory(baseDir: string, targetPath: string): boolean {
+  const resolvedBase = path.resolve(baseDir);
+  const resolvedTarget = path.resolve(targetPath);
+  if (!resolvedTarget.startsWith(resolvedBase + path.sep)) return false;
+  if (!fs.existsSync(resolvedBase) || !fs.existsSync(resolvedTarget)) return false;
+  const realBase = fs.realpathSync(resolvedBase);
+  const realTarget = fs.realpathSync(resolvedTarget);
+  return realTarget.startsWith(realBase + path.sep);
 }
 
-function requireLocalizedField(
-  fm: FrontmatterMap,
-  field: 'title' | 'summary',
-  filename: string,
-): LocalizedAnnouncementText {
-  const raw = fm[field];
-  if (!raw || typeof raw === 'string') {
-    throw new Error(`${filename}: frontmatter "${field}" must define "en" and "zh-CN"`);
-  }
-  const en = raw.en?.trim() ?? '';
-  const zhCN = raw['zh-CN']?.trim() ?? '';
-  if (!en || !zhCN) {
-    throw new Error(`${filename}: frontmatter "${field}" requires both non-empty "en" and "zh-CN"`);
-  }
-  return { en, 'zh-CN': zhCN };
-}
-
-function normalizeImageReference(
+function normalizeAnnouncementImageReference(
   rawImage: string,
-  announcementsDir: string | null,
+  slug: string,
+  slugDir: string | null,
   filename: string,
 ): { imageUrl: string; assetFile?: { relativePath: string; sourcePath: string } } {
   const value = rawImage.trim();
   if (SAFE_EXTERNAL_URL_RE.test(value)) {
     return { imageUrl: value };
   }
+  const slugPrefix = `/announcements/${slug}/`;
   let relativeCandidate = value;
-  if (value.startsWith('/announcements/')) {
-    relativeCandidate = value.slice('/announcements/'.length);
+  if (value.startsWith(slugPrefix)) {
+    relativeCandidate = value.slice(slugPrefix.length);
   } else if (value.startsWith('/')) {
-    throw new Error(`${filename}: absolute image path must start with "/announcements/" or be relative`);
+    throw new Error(
+      `${filename}: absolute image path must start with "${slugPrefix}" or be relative to the announcement folder`,
+    );
   }
   const normalized = path.posix.normalize(relativeCandidate.replace(/\\/g, '/').replace(/^\.\//, ''));
   if (!normalized || normalized === '.' || normalized.startsWith('..') || normalized.includes('../')) {
     throw new Error(`${filename}: invalid relative image path "${rawImage}"`);
   }
-  if (announcementsDir) {
-    const resolvedBase = path.resolve(announcementsDir);
-    const resolvedFile = path.resolve(announcementsDir, normalized);
-    if (!resolvedFile.startsWith(resolvedBase + path.sep) || !fs.existsSync(resolvedFile)) {
+  const relativeAssetPath = `${slug}/${normalized}`;
+  if (slugDir) {
+    const resolvedFile = path.resolve(slugDir, normalized);
+    if (!isPathWithinDirectory(slugDir, resolvedFile) || !fs.statSync(resolvedFile).isFile()) {
       throw new Error(`${filename}: cover image not found at "${resolvedFile}"`);
     }
     return {
-      imageUrl: `/announcements/${normalized}`,
-      assetFile: { relativePath: normalized, sourcePath: resolvedFile },
+      imageUrl: `/announcements/${relativeAssetPath}`,
+      assetFile: { relativePath: relativeAssetPath, sourcePath: resolvedFile },
     };
   }
-  return { imageUrl: `/announcements/${normalized}` };
+  return { imageUrl: `/announcements/${relativeAssetPath}` };
 }
 
-export function parseAnnouncementMarkdown(
+export interface ParsedAnnouncementMeta {
+  slug: string;
+  publishedAt: string;
+  expiresAt?: string;
+  imageUrl?: string;
+  featured: boolean;
+  href?: string;
+  assetFile?: { relativePath: string; sourcePath: string };
+}
+
+export function parseAnnouncementMetaYaml(
   raw: string,
-  filename: string,
-  announcementsDir: string | null = null,
-): { announcement: CompiledAnnouncement; assetFile?: { relativePath: string; sourcePath: string } } {
-  const normalized = raw.replace(/\r\n/g, '\n');
-  const match = /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/.exec(normalized);
-  if (!match) {
-    throw new Error(`${filename}: missing YAML frontmatter delimited by "---"`);
+  slug: string,
+  slugDir: string | null = null,
+  filename = `${slug}/meta.yaml`,
+): ParsedAnnouncementMeta {
+  if (!slug || !SLUG_RE.test(slug)) {
+    throw new Error(`${filename}: invalid announcement slug "${slug}" (expected lowercase kebab-case)`);
   }
 
-  const fm = parseSimpleFrontmatter(match[1]!, filename);
-  const slug = typeof fm.slug === 'string' ? fm.slug.trim() : '';
-  if (!slug || !SLUG_RE.test(slug)) {
-    throw new Error(`${filename}: invalid or missing "slug" (expected lowercase kebab-case)`);
+  const normalized = raw.replace(/\r\n/g, '\n').trim();
+  const unwrapped = /^---\n([\s\S]*?)\n---$/.exec(normalized)?.[1] ?? normalized;
+  const fm = parseSimpleYaml(unwrapped, filename);
+
+  if (fm.title !== undefined || fm.summary !== undefined) {
+    throw new Error(`${filename}: "title" and "summary" belong in "<locale>.md", not meta.yaml`);
+  }
+
+  const declaredSlug = typeof fm.slug === 'string' ? fm.slug.trim() : '';
+  if (declaredSlug && declaredSlug !== slug) {
+    throw new Error(`${filename}: meta.yaml slug "${declaredSlug}" must match directory name "${slug}"`);
   }
 
   const publishedAt = typeof fm.publishedAt === 'string' ? fm.publishedAt.trim() : '';
@@ -228,31 +225,60 @@ export function parseAnnouncementMarkdown(
     throw new Error(`${filename}: invalid "href" (must be http(s):// or root-relative "/")`);
   }
 
-  const title = requireLocalizedField(fm, 'title', filename);
-  const summary = requireLocalizedField(fm, 'summary', filename);
-
   const imageRaw = typeof fm.image === 'string' ? fm.image.trim() : '';
-  const imageResolved = imageRaw ? normalizeImageReference(imageRaw, announcementsDir, filename) : null;
+  const imageResolved = imageRaw
+    ? normalizeAnnouncementImageReference(imageRaw, slug, slugDir, filename)
+    : null;
 
   const featuredRaw = typeof fm.featured === 'string' ? fm.featured.trim().toLowerCase() : '';
+  if (featuredRaw && featuredRaw !== 'true' && featuredRaw !== 'false') {
+    throw new Error(`${filename}: invalid "featured" value "${fm.featured}" (expected true or false)`);
+  }
   const featured =
     featuredRaw === 'true' ? true : featuredRaw === 'false' ? false : Boolean(imageResolved?.imageUrl);
 
-  const body = parseLocalizedBody(match[2] ?? '');
-
   return {
-    announcement: {
-      slug,
-      publishedAt,
-      ...(expiresAtRaw ? { expiresAt: expiresAtRaw } : {}),
-      ...(imageResolved ? { imageUrl: imageResolved.imageUrl } : {}),
-      featured,
-      ...(hrefRaw ? { href: hrefRaw } : {}),
-      title,
-      summary,
-      ...(body ? { body } : {}),
-    },
+    slug,
+    publishedAt,
+    ...(expiresAtRaw ? { expiresAt: expiresAtRaw } : {}),
+    ...(imageResolved ? { imageUrl: imageResolved.imageUrl } : {}),
+    featured,
+    ...(hrefRaw ? { href: hrefRaw } : {}),
     ...(imageResolved?.assetFile ? { assetFile: imageResolved.assetFile } : {}),
+  };
+}
+
+export interface ParsedLocaleMarkdown {
+  title: string;
+  summary: string;
+  body?: string;
+}
+
+export function parseAnnouncementLocaleMarkdown(
+  raw: string,
+  filename: string,
+): ParsedLocaleMarkdown {
+  const normalized = raw.replace(/\r\n/g, '\n');
+  const match = /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/.exec(normalized);
+  if (!match) {
+    throw new Error(`${filename}: missing YAML frontmatter delimited by "---"`);
+  }
+
+  const fm = parseSimpleYaml(match[1]!, filename);
+  const title = typeof fm.title === 'string' ? fm.title.trim() : '';
+  if (!title) {
+    throw new Error(`${filename}: frontmatter requires a non-empty string "title"`);
+  }
+  const summary = typeof fm.summary === 'string' ? fm.summary.trim() : '';
+  if (!summary) {
+    throw new Error(`${filename}: frontmatter requires a non-empty string "summary"`);
+  }
+
+  const body = (match[2] ?? '').trim();
+  return {
+    title,
+    summary,
+    ...(body ? { body } : {}),
   };
 }
 
@@ -264,47 +290,189 @@ export function compareCompiledAnnouncements(a: CompiledAnnouncement, b: Compile
   return b.slug.localeCompare(a.slug);
 }
 
-export function compileAnnouncementsDirectory(announcementsDir: string): CompiledAnnouncementsBundle {
+export function buildLegacyAnnouncementsManifest(
+  announcements: readonly CompiledAnnouncement[],
+): CompiledAnnouncement[] {
+  const legacyRequiredLocales = ['en', 'zh-CN'] as const;
+  return announcements.map((item) => {
+    const available = Object.keys(item.title);
+    const title: LocalizedAnnouncementText = { ...item.title };
+    const summary: LocalizedAnnouncementText = { ...item.summary };
+    const body: LocalizedAnnouncementText | undefined = item.body ? { ...item.body } : undefined;
+    for (const loc of legacyRequiredLocales) {
+      const matched = resolveLocaleMatch(loc, available, DEFAULT_LOCALE) ?? DEFAULT_LOCALE;
+      if (!title[loc]) {
+        title[loc] = item.title[matched] ?? item.title[DEFAULT_LOCALE] ?? '';
+      }
+      if (!summary[loc]) {
+        summary[loc] = item.summary[matched] ?? item.summary[DEFAULT_LOCALE] ?? '';
+      }
+      if (body && body[loc] === undefined) {
+        body[loc] = item.body?.[matched] ?? '';
+      }
+    }
+    return {
+      ...item,
+      title,
+      summary,
+      ...(body ? { body } : {}),
+    };
+  });
+}
+
+export function resolveAnnouncementsForLocale(
+  announcements: readonly CompiledAnnouncement[],
+  locale: string,
+): ResolvedCompiledAnnouncement[] {
+  return announcements.map((item) => {
+    const availableLocales = Object.keys(item.title);
+    const matched = resolveLocaleMatch(locale, availableLocales, DEFAULT_LOCALE) ?? DEFAULT_LOCALE;
+    const title = item.title[matched] ?? item.title[DEFAULT_LOCALE] ?? Object.values(item.title)[0] ?? '';
+    const summary =
+      item.summary[matched] ?? item.summary[DEFAULT_LOCALE] ?? Object.values(item.summary)[0] ?? '';
+    const body = item.body?.[matched];
+    return {
+      slug: item.slug,
+      publishedAt: item.publishedAt,
+      ...(item.expiresAt ? { expiresAt: item.expiresAt } : {}),
+      ...(item.imageUrl ? { imageUrl: item.imageUrl } : {}),
+      featured: item.featured,
+      ...(item.href ? { href: item.href } : {}),
+      title,
+      summary,
+      ...(body ? { body } : {}),
+    };
+  });
+}
+
+export function compileAnnouncementsDirectory(
+  announcementsDir: string,
+  targetLocales: readonly string[] = SUPPORTED_LOCALES,
+): CompiledAnnouncementsBundle {
   if (!fs.existsSync(announcementsDir)) {
-    return { announcements: [], assetFiles: [] };
+    const byLocale: Record<string, ResolvedCompiledAnnouncement[]> = {};
+    for (const locale of targetLocales) {
+      byLocale[locale] = [];
+    }
+    return { announcements: [], byLocale, assetFiles: [] };
   }
 
-  const entries = fs
+  const rootEntries = fs
     .readdirSync(announcementsDir, { withFileTypes: true })
-    .filter(
-      (entry) =>
-        entry.isFile() &&
-        entry.name.endsWith('.md') &&
-        entry.name.toLowerCase() !== 'readme.md' &&
-        !entry.name.startsWith('_'),
-    )
     .sort((a, b) => a.name.localeCompare(b.name));
 
-  const seenSlugs = new Set<string>();
   const announcements: CompiledAnnouncement[] = [];
   const assetMap = new Map<string, string>();
+  const discoveredLocales = new Set<string>(targetLocales);
 
-  for (const entry of entries) {
-    const filePath = path.join(announcementsDir, entry.name);
-    const raw = fs.readFileSync(filePath, 'utf8');
-    const parsed = parseAnnouncementMarkdown(raw, entry.name, announcementsDir);
-    if (seenSlugs.has(parsed.announcement.slug)) {
-      throw new Error(`Duplicate announcement slug "${parsed.announcement.slug}" in ${entry.name}`);
+  for (const entry of rootEntries) {
+    if (entry.name.startsWith('.') || entry.name.startsWith('_')) continue;
+
+    if (entry.isFile()) {
+      if (entry.name.toLowerCase() === 'readme.md') continue;
+      if (entry.name.endsWith('.md')) {
+        throw new Error(
+          `Unexpected top-level announcement file "${entry.name}": place each announcement in its own "<slug>/" directory with "meta.yaml" and "en.md"`,
+        );
+      }
+      continue;
     }
-    seenSlugs.add(parsed.announcement.slug);
-    announcements.push(parsed.announcement);
-    if (parsed.assetFile) {
-      assetMap.set(parsed.assetFile.relativePath, parsed.assetFile.sourcePath);
+
+    if (!entry.isDirectory()) continue;
+
+    const slug = entry.name;
+    if (!SLUG_RE.test(slug)) {
+      throw new Error(`Invalid announcement directory "${slug}" (expected lowercase kebab-case)`);
+    }
+
+    const slugDir = path.join(announcementsDir, slug);
+    const metaPath = path.join(slugDir, 'meta.yaml');
+    if (!fs.existsSync(metaPath) || !fs.statSync(metaPath).isFile()) {
+      throw new Error(`${slug}: missing required "meta.yaml"`);
+    }
+
+    const meta = parseAnnouncementMetaYaml(
+      fs.readFileSync(metaPath, 'utf8'),
+      slug,
+      slugDir,
+      `${slug}/meta.yaml`,
+    );
+
+    const localeEntries = fs
+      .readdirSync(slugDir, { withFileTypes: true })
+      .filter(
+        (child) =>
+          child.isFile() &&
+          child.name.endsWith('.md') &&
+          child.name.toLowerCase() !== 'readme.md' &&
+          !child.name.startsWith('_'),
+      )
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+    const titleMap: LocalizedAnnouncementText = {};
+    const summaryMap: LocalizedAnnouncementText = {};
+    const bodyMap: LocalizedAnnouncementText = {};
+    const seenLowerLocales = new Set<string>();
+
+    for (const localeEntry of localeEntries) {
+      const locale = localeEntry.name.slice(0, -'.md'.length);
+      if (!LOCALE_TAG_RE.test(locale)) {
+        throw new Error(
+          `${slug}/${localeEntry.name}: invalid locale filename (expected BCP-47 tag like "en.md" or "zh-CN.md")`,
+        );
+      }
+      const lower = locale.toLowerCase();
+      if (seenLowerLocales.has(lower)) {
+        throw new Error(`${slug}: duplicate locale file for "${locale}"`);
+      }
+      seenLowerLocales.add(lower);
+
+      const parsedLocale = parseAnnouncementLocaleMarkdown(
+        fs.readFileSync(path.join(slugDir, localeEntry.name), 'utf8'),
+        `${slug}/${localeEntry.name}`,
+      );
+      titleMap[locale] = parsedLocale.title;
+      summaryMap[locale] = parsedLocale.summary;
+      if (parsedLocale.body) {
+        bodyMap[locale] = parsedLocale.body;
+      }
+      discoveredLocales.add(locale);
+    }
+
+    if (!titleMap[DEFAULT_LOCALE]) {
+      throw new Error(`${slug}: missing required fallback locale "${DEFAULT_LOCALE}.md"`);
+    }
+
+    announcements.push({
+      slug: meta.slug,
+      publishedAt: meta.publishedAt,
+      ...(meta.expiresAt ? { expiresAt: meta.expiresAt } : {}),
+      ...(meta.imageUrl ? { imageUrl: meta.imageUrl } : {}),
+      featured: meta.featured,
+      ...(meta.href ? { href: meta.href } : {}),
+      title: titleMap,
+      summary: summaryMap,
+      ...(Object.keys(bodyMap).length > 0 ? { body: bodyMap } : {}),
+    });
+
+    if (meta.assetFile) {
+      assetMap.set(meta.assetFile.relativePath, meta.assetFile.sourcePath);
     }
   }
 
   announcements.sort(compareCompiledAnnouncements);
+
+  const byLocale: Record<string, ResolvedCompiledAnnouncement[]> = {};
+  for (const locale of discoveredLocales) {
+    byLocale[locale] = resolveAnnouncementsForLocale(announcements, locale);
+  }
+
   const assetFiles = [...assetMap.entries()].map(([relativePath, sourcePath]) => ({
     relativePath,
     sourcePath,
   }));
 
-  return { announcements, assetFiles };
+  return { announcements, byLocale, assetFiles };
 }
 
 export function resolveNaraBuildVersion(mode: string, cwd: string): string {
@@ -329,8 +497,9 @@ export function naraReleaseArtifactsPlugin(options: {
   announcementsDir: string;
   outDir: string;
   buildVersion: string;
+  locales?: readonly string[];
 }): Plugin {
-  const { announcementsDir, outDir, buildVersion } = options;
+  const { announcementsDir, outDir, buildVersion, locales = SUPPORTED_LOCALES } = options;
 
   return {
     name: 'nara-release-artifacts',
@@ -360,11 +529,36 @@ export function naraReleaseArtifactsPlugin(options: {
 
         if (reqPath === '/announcements.json') {
           try {
-            const compiled = compileAnnouncementsDirectory(announcementsDir);
+            const compiled = compileAnnouncementsDirectory(announcementsDir, locales);
             res.statusCode = 200;
             res.setHeader('content-type', 'application/json; charset=utf-8');
             res.setHeader('cache-control', 'no-cache, must-revalidate');
-            res.end(JSON.stringify({ announcements: compiled.announcements }));
+            res.end(JSON.stringify({ announcements: buildLegacyAnnouncementsManifest(compiled.announcements) }));
+          } catch (error) {
+            res.statusCode = 500;
+            res.setHeader('content-type', 'application/json; charset=utf-8');
+            res.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
+          }
+          return;
+        }
+
+        const localeManifestMatch = /^\/announcements\/([A-Za-z0-9-]+)\.json$/.exec(reqPath);
+        if (localeManifestMatch) {
+          const requestedLocale = localeManifestMatch[1]!;
+          if (!LOCALE_TAG_RE.test(requestedLocale)) {
+            res.statusCode = 404;
+            res.end();
+            return;
+          }
+          try {
+            const compiled = compileAnnouncementsDirectory(announcementsDir, locales);
+            const resolved =
+              compiled.byLocale[requestedLocale] ??
+              resolveAnnouncementsForLocale(compiled.announcements, requestedLocale);
+            res.statusCode = 200;
+            res.setHeader('content-type', 'application/json; charset=utf-8');
+            res.setHeader('cache-control', 'no-cache, must-revalidate');
+            res.end(JSON.stringify({ announcements: resolved }));
           } catch (error) {
             res.statusCode = 500;
             res.setHeader('content-type', 'application/json; charset=utf-8');
@@ -375,11 +569,9 @@ export function naraReleaseArtifactsPlugin(options: {
 
         if (reqPath.startsWith('/announcements/')) {
           const rel = decodeURIComponent(reqPath.slice('/announcements/'.length));
-          const resolvedBase = path.resolve(announcementsDir);
           const resolvedFile = path.resolve(announcementsDir, rel);
           if (
-            resolvedFile.startsWith(resolvedBase + path.sep) &&
-            fs.existsSync(resolvedFile) &&
+            isPathWithinDirectory(announcementsDir, resolvedFile) &&
             fs.statSync(resolvedFile).isFile()
           ) {
             const ext = path.extname(resolvedFile).toLowerCase();
@@ -404,15 +596,24 @@ export function naraReleaseArtifactsPlugin(options: {
       };
       fs.writeFileSync(path.join(outDir, 'version.json'), JSON.stringify(versionPayload, null, 2) + '\n', 'utf8');
 
-      // 2. Compile and emit /announcements.json + cover assets
-      const compiled = compileAnnouncementsDirectory(announcementsDir);
+      // 2. Compile and emit /announcements.json (legacy compat), /announcements/<locale>.json, and cover assets
+      const compiled = compileAnnouncementsDirectory(announcementsDir, locales);
       fs.writeFileSync(
         path.join(outDir, 'announcements.json'),
-        JSON.stringify({ announcements: compiled.announcements }, null, 2) + '\n',
+        JSON.stringify({ announcements: buildLegacyAnnouncementsManifest(compiled.announcements) }, null, 2) + '\n',
         'utf8',
       );
+      const announcementsOutDir = path.join(outDir, 'announcements');
+      fs.mkdirSync(announcementsOutDir, { recursive: true });
+      for (const [locale, resolved] of Object.entries(compiled.byLocale)) {
+        fs.writeFileSync(
+          path.join(announcementsOutDir, `${locale}.json`),
+          JSON.stringify({ announcements: resolved }, null, 2) + '\n',
+          'utf8',
+        );
+      }
       for (const asset of compiled.assetFiles) {
-        const dest = path.join(outDir, 'announcements', asset.relativePath);
+        const dest = path.join(announcementsOutDir, asset.relativePath);
         fs.mkdirSync(path.dirname(dest), { recursive: true });
         fs.copyFileSync(asset.sourcePath, dest);
       }

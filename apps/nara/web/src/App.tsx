@@ -48,7 +48,7 @@ import {
   type NewThreadDraftSubmission,
   type PendingThreadCreation,
 } from './pendingThreadCreation';
-import { useI18n } from './i18n';
+import { useI18n, type SupportedLocale } from './i18n';
 import type {
   AuthState,
   BuddyProfile,
@@ -74,6 +74,12 @@ import {
   getSchedulesForThread,
 } from './schedules';
 import { LoginView } from './components/LoginView';
+import {
+  AccountAvatarButton,
+  reconcileRunnersWithNewerPresence,
+  resolveServerConnectionState,
+  type RecentPresenceSnapshot,
+} from './components/AccountAvatarButton';
 import { ThreadSidebar, type SidebarFilter } from './components/ThreadSidebar';
 import { AutomationsSidebar } from './components/AutomationsSidebar';
 import { AutomationDetailView } from './components/AutomationDetailView';
@@ -96,6 +102,7 @@ import {
   isDirtyWorktreePreflight,
 } from './threadContextMenuModel';
 import { DEFAULT_THREAD_FILTERS, type ThreadFiltersState } from './threadFilters';
+import { formatInteractionNotificationSummary } from './components/InteractionCard';
 import { ThreadView, type StreamingState } from './components/ThreadView';
 import {
   applyStreamingText,
@@ -258,6 +265,8 @@ import {
 import {
   createVersionUpdateController,
   getCurrentBuildVersion,
+  readAutoReloadOnUpdate,
+  writeAutoReloadOnUpdate,
   type VersionUpdateController,
   type VersionUpdateState,
 } from './versionUpdate';
@@ -361,7 +370,7 @@ function synthesizeDeepLinkThread(
 }
 
 export function App() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const isMac = useMemo(detectIsMac, []);
   const [bootstrapped, setBootstrapped] = useState(false);
   const [auth, setAuth] = useState<AuthState | null>(null);
@@ -464,6 +473,11 @@ export function App() {
     return saved && saved.trim() ? saved.trim() : null;
   });
   const [runners, setRunners] = useState<RunnerDevice[]>([]);
+  const [runnersFresh, setRunnersFresh] = useState(false);
+  const [liveOnlineDeviceIds, setLiveOnlineDeviceIds] = useState<Set<string>>(() => new Set());
+  const onlineEpochRef = useRef(0);
+  const presenceEpochRef = useRef(0);
+  const recentPresenceByDeviceRef = useRef<Map<string, RecentPresenceSnapshot>>(new Map());
   const [syncDiag, setSyncDiag] = useState<SyncDiagnosticsState>(INITIAL_SYNC_DIAGNOSTICS);
   const [tabLeadership, setTabLeadership] = useState<'leader' | 'standby'>(() => api.getTabLeadership());
   const tabLeadershipRef = useRef<'leader' | 'standby'>(tabLeadership);
@@ -497,6 +511,7 @@ export function App() {
     captureScrollAnchorRef.current = fn;
   }, []);
   const [pendingInteractions, setPendingInteractions] = useState<PendingInteractionEntry[]>([]);
+  const [pendingInteractionsKnown, setPendingInteractionsKnown] = useState(false);
   const [inputProjection, setInputProjection] = useState<ThreadInputProjection | null>(null);
   const inputProjectionRef = useRef<ThreadInputProjection | null>(null);
   const [modelSwitchIntent, setModelSwitchIntent] = useState<ThreadModelSwitchIntent | null>(null);
@@ -768,7 +783,7 @@ export function App() {
   const [sendMode, setSendMode] = useState<ComposerSendMode>(loadComposerSendMode);
   const isRecordingShortcutRef = useRef(false);
 
-  // Version update prompt & guarded idle auto-reload
+  // Version update prompt & opt-in guarded auto-reload
   const [versionUpdate, setVersionUpdate] = useState<VersionUpdateState>(() => ({
     currentVersion: getCurrentBuildVersion(),
     latestVersion: null,
@@ -777,18 +792,34 @@ export function App() {
     updating: false,
     prewarmed: false,
     lastCheckedAt: null,
+    autoReloadEnabled: readAutoReloadOnUpdate(
+      typeof window !== 'undefined' ? window.localStorage : null,
+    ),
   }));
   const versionControllerRef = useRef<VersionUpdateController | null>(null);
 
-  // Unread release announcements stack & lightweight reader modal
-  const [allAnnouncements, setAllAnnouncements] = useState<NaraAnnouncement[]>([]);
+  // Unread release announcements stack & lightweight reader modal (keyed by locale so stale copy never mixes on switch)
+  const [announcementsByLocale, setAnnouncementsByLocale] = useState<
+    Partial<Record<SupportedLocale, NaraAnnouncement[]>>
+  >({});
+  const allAnnouncements = useMemo(
+    () => announcementsByLocale[locale] ?? [],
+    [announcementsByLocale, locale],
+  );
   const [dismissedAnnouncementSlugs, setDismissedAnnouncementSlugs] = useState<Set<string>>(() =>
     loadDismissedAnnouncementSlugs(typeof window !== 'undefined' ? window.localStorage : null),
   );
   const [collapsedAnnouncementTopSlug, setCollapsedAnnouncementTopSlug] = useState<string | null>(() =>
     loadCollapsedTopSlug(typeof window !== 'undefined' ? window.localStorage : null),
   );
-  const [activeAnnouncement, setActiveAnnouncement] = useState<NaraAnnouncement | null>(null);
+  const [activeAnnouncementSlug, setActiveAnnouncementSlug] = useState<string | null>(null);
+  const activeAnnouncement = useMemo(
+    () =>
+      activeAnnouncementSlug
+        ? (allAnnouncements.find((item) => item.slug === activeAnnouncementSlug) ?? null)
+        : null,
+    [activeAnnouncementSlug, allAnnouncements],
+  );
   const newThreadOpenRef = useRef(newThreadOpen);
   newThreadOpenRef.current = newThreadOpen;
   const newThreadDraftBusyRef = useRef(false);
@@ -1520,21 +1551,7 @@ export function App() {
   }, []);
 
   const formatInteractionNotificationBody = useCallback((request: InteractionRequest): string => {
-    const tr = tRef.current;
-    if (request.kind === 'permission') {
-      const tool = request.displayName || request.toolName || 'tool';
-      const head = tr('thread.interaction.permissionTitle', { tool });
-      const detail = request.description?.trim();
-      return detail ? `${head} — ${detail.slice(0, 120)}` : head;
-    }
-    if (request.kind === 'plan_review') {
-      return tr('thread.interaction.planTitle');
-    }
-    if (request.kind === 'ask_user_question') {
-      const firstQ = request.questions?.find((q) => typeof q?.question === 'string' && q.question.trim())?.question?.trim();
-      return firstQ ? firstQ.slice(0, 140) : tr('thread.interaction.questionTitle');
-    }
-    return tr('notifications.interactionBody');
+    return formatInteractionNotificationSummary(request, tRef.current);
   }, []);
 
   const appendLog = useCallback((entry: LogEntry) => {
@@ -1575,6 +1592,8 @@ export function App() {
       const targetLimit = limit ?? limitPerRunnerRef.current;
       const runId = diagSeqRef.current++;
       const seq = ++threadsSyncSeqRef.current;
+      const syncOnlineEpoch = onlineEpochRef.current;
+      const syncPresenceEpoch = presenceEpochRef.current;
       const startedAt = Date.now();
       setSyncDiag((prev) =>
         pushSyncRun(prev, {
@@ -1613,7 +1632,24 @@ export function App() {
         }
         setLoadingStatusSwitch(false);
         setThreads(res.threads);
-        setRunners(res.runners);
+        if (onlineEpochRef.current === syncOnlineEpoch) {
+          const reconciledRunners = reconcileRunnersWithNewerPresence(
+            res.runners,
+            recentPresenceByDeviceRef.current,
+            syncPresenceEpoch,
+          );
+          const reconciledOnlineCount = reconciledRunners.filter(
+            (r) => r.online && r.remoteControlEnabled,
+          ).length;
+          setRunners(reconciledRunners);
+          if (
+            controllerStatusRef.current === 'online' &&
+            (res.directoryConfirmed !== false || reconciledOnlineCount > 0)
+          ) {
+            setRunnersFresh(true);
+            setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
+          }
+        }
         const nextBuddies = res.buddies ?? [];
         setBuddies(nextBuddies);
         if (targetMode === 'active') {
@@ -2050,6 +2086,7 @@ export function App() {
         }
         setMessages(nextMessages);
         setPendingInteractions(Array.isArray(data.pendingInteractions) ? data.pendingInteractions : []);
+        setPendingInteractionsKnown(data.pendingInteractionsKnown !== false);
         if (liveStreamRevisionRef.current === startRev) {
           setInTurn(nextInTurn);
           if (nextInTurn) {
@@ -2285,6 +2322,7 @@ export function App() {
       const pendingForThread = pendingCreationsRef.current[thread.id];
       const liveSnapshot = api.peekThreadLiveState(thread.id);
       if (!sameThread) {
+        setPendingInteractionsKnown(false);
         if (!opts?.prefetchedData) {
           const memCached = api.peekCachedThreadMessages(thread.id);
           if (pendingForThread && !memCached) {
@@ -2496,6 +2534,7 @@ export function App() {
         setPendingInteractions(
           Array.isArray(opts.prefetchedData.pendingInteractions) ? opts.prefetchedData.pendingInteractions : [],
         );
+        setPendingInteractionsKnown(opts.prefetchedData.pendingInteractionsKnown !== false);
         void api
           .getThreadInputProjection(thread.id)
           .then((proj) => applyInputProjection(thread.id, proj))
@@ -2979,6 +3018,10 @@ export function App() {
           setFailedScheduleRunnerIds(new Set());
           setBuddies([]);
           setRunners([]);
+          onlineEpochRef.current += 1;
+          recentPresenceByDeviceRef.current.clear();
+          setRunnersFresh(false);
+          setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
           setThreadTabsByThread({});
           setActiveThreadId(null);
           resetOlderMessagesState(false, null);
@@ -3014,6 +3057,10 @@ export function App() {
         }
         lastControllerIssueSigRef.current = issueSig;
         if (next.status !== 'online') {
+          onlineEpochRef.current += 1;
+          recentPresenceByDeviceRef.current.clear();
+          setRunnersFresh(false);
+          setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
           needsThreadResubscribeRef.current = true;
         } else {
           scheduleThreadsSync('status:online', true);
@@ -3025,6 +3072,23 @@ export function App() {
               void subscribeActiveThread(curId);
               void loadMessagesForThread(curId, 'status:resubscribe', { silent: true });
             }
+          }
+        }
+        return;
+      }
+
+      if (event.type === 'devices') {
+        const snap = event.data as
+          | { runners?: RunnerDevice[]; directoryConfirmed?: boolean }
+          | undefined;
+        if (controllerStatusRef.current === 'online' && Array.isArray(snap?.runners)) {
+          const snapshotOnlineCount = snap.runners.filter(
+            (r) => r.online && r.remoteControlEnabled,
+          ).length;
+          if (snap.directoryConfirmed !== false || snapshotOnlineCount > 0) {
+            setRunners(snap.runners);
+            setRunnersFresh(true);
+            setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
           }
         }
         return;
@@ -3050,6 +3114,37 @@ export function App() {
                 ? Date.parse(snap.lastSeenAt) || 0
                 : 0;
           const fallbackOfflineAt = !snap.online ? Date.now() : 0;
+          const presenceEpoch = ++presenceEpochRef.current;
+          recentPresenceByDeviceRef.current.set(snap.deviceId, {
+            epoch: presenceEpoch,
+            online: Boolean(snap.online),
+            remoteControlEnabled:
+              typeof snap.remoteControlEnabled === 'boolean'
+                ? snap.remoteControlEnabled
+                : undefined,
+            busy: typeof snap.busy === 'boolean' ? snap.busy : undefined,
+            lastSeenAt: Math.max(parsedLastSeen, fallbackOfflineAt),
+          });
+          const deviceId = snap.deviceId;
+          if (
+            controllerStatusRef.current === 'online' &&
+            snap.online &&
+            snap.remoteControlEnabled !== false
+          ) {
+            setLiveOnlineDeviceIds((prev) => {
+              if (prev.has(deviceId)) return prev;
+              const next = new Set(prev);
+              next.add(deviceId);
+              return next;
+            });
+          } else if (!snap.online || snap.remoteControlEnabled === false) {
+            setLiveOnlineDeviceIds((prev) => {
+              if (!prev.has(deviceId)) return prev;
+              const next = new Set(prev);
+              next.delete(deviceId);
+              return next;
+            });
+          }
           setRunners((prev) =>
             prev.map((r) =>
               r.deviceId === snap.deviceId
@@ -3509,18 +3604,39 @@ export function App() {
           });
           if (threadKey === activeThreadIdRef.current) {
             threadFreshRevisionRef.current += 1;
-            const exists = pendingInteractionsRef.current.some(
+            const existing = pendingInteractionsRef.current.find(
               (x) => (x.request?.requestId ?? x.requestId) === req.requestId,
             );
-            if (!exists) {
-              const nextPending = [...pendingInteractionsRef.current, { request: req }];
+            const isStaleRevision =
+              existing !== undefined &&
+              typeof existing.request?.revision === 'number' &&
+              typeof req.revision === 'number' &&
+              req.revision < existing.request.revision;
+            if (!isStaleRevision) {
+              const nextPending = existing
+                ? pendingInteractionsRef.current.map((x) =>
+                    (x.request?.requestId ?? x.requestId) === req.requestId ? { request: req } : x,
+                  )
+                : [...pendingInteractionsRef.current, { request: req }];
               pendingInteractionsRef.current = nextPending;
-              setPendingInteractions((prev) =>
-                prev.some((x) => (x.request?.requestId ?? x.requestId) === req.requestId)
-                  ? prev
-                  : [...prev, { request: req }],
-              );
+              setPendingInteractions((prev) => {
+                const prevMatch = prev.find(
+                  (x) => (x.request?.requestId ?? x.requestId) === req.requestId,
+                );
+                if (!prevMatch) return [...prev, { request: req }];
+                if (
+                  typeof prevMatch.request?.revision === 'number' &&
+                  typeof req.revision === 'number' &&
+                  req.revision < prevMatch.request.revision
+                ) {
+                  return prev;
+                }
+                return prev.map((x) =>
+                  (x.request?.requestId ?? x.requestId) === req.requestId ? { request: req } : x,
+                );
+              });
             }
+            setPendingInteractionsKnown(true);
           }
           return;
         }
@@ -4214,17 +4330,19 @@ export function App() {
     };
   }, []);
 
-  // Load release announcements manifest and keep dismissed/collapsed state synced across tabs
+  // Load release announcements manifest for the active locale and keep dismissed/collapsed state synced across tabs
   useEffect(() => {
     if (!auth?.authenticated) return;
     let cancelled = false;
-    void fetchAnnouncementsManifest().then((items) => {
-      if (!cancelled) setAllAnnouncements(items);
+    void fetchAnnouncementsManifest(fetch, { locale }).then((items) => {
+      if (!cancelled) {
+        setAnnouncementsByLocale((prev) => ({ ...prev, [locale]: items }));
+      }
     });
     return () => {
       cancelled = true;
     };
-  }, [auth?.authenticated]);
+  }, [auth?.authenticated, locale]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -4260,13 +4378,13 @@ export function App() {
   const handleOpenAnnouncement = useCallback(
     (card: NaraAnnouncement) => {
       if (isMobile) setMobileDrawerOpen(false);
-      setActiveAnnouncement(card);
+      setActiveAnnouncementSlug(card.slug);
     },
     [isMobile],
   );
 
   const handleCloseAnnouncement = useCallback(() => {
-    setActiveAnnouncement(null);
+    setActiveAnnouncementSlug(null);
   }, []);
 
   const handleNewThreadDraftBusyChange = useCallback((busy: boolean) => {
@@ -4290,6 +4408,15 @@ export function App() {
 
   const handleTriggerReload = useCallback(() => {
     void versionControllerRef.current?.triggerReload();
+  }, []);
+
+  const handleToggleAutoReload = useCallback((next: boolean) => {
+    if (versionControllerRef.current) {
+      versionControllerRef.current.setAutoReloadEnabled(next);
+      return;
+    }
+    writeAutoReloadOnUpdate(next, typeof window !== 'undefined' ? window.localStorage : null);
+    setVersionUpdate((prev) => ({ ...prev, autoReloadEnabled: next }));
   }, []);
 
   const allowPwaShortcutAliases = supportsStandaloneWindowShortcuts(pwaEnv);
@@ -4446,12 +4573,30 @@ export function App() {
   const handleRefreshRunners = useCallback(() => {
     const startScope = authScopeKeyRef.current;
     if (!startScope) return;
+    const syncOnlineEpoch = onlineEpochRef.current;
+    const syncPresenceEpoch = presenceEpochRef.current;
     void api
       .listRunners()
       .then((res) => {
         if (authScopeKeyRef.current !== startScope) return;
+        if (onlineEpochRef.current !== syncOnlineEpoch) return;
         if (Array.isArray(res.runners)) {
-          setRunners(res.runners);
+          const reconciledRunners = reconcileRunnersWithNewerPresence(
+            res.runners,
+            recentPresenceByDeviceRef.current,
+            syncPresenceEpoch,
+          );
+          const reconciledOnlineCount = reconciledRunners.filter(
+            (r) => r.online && r.remoteControlEnabled,
+          ).length;
+          setRunners(reconciledRunners);
+          if (
+            controllerStatusRef.current === 'online' &&
+            (res.directoryConfirmed !== false || reconciledOnlineCount > 0)
+          ) {
+            setRunnersFresh(true);
+            setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
+          }
         }
       })
       .catch(() => undefined);
@@ -4861,10 +5006,29 @@ export function App() {
 
   const handleThreadCreated = async (res: { threadId: string; executorId: string; sessionId: string }) => {
     setStatusMode('active');
+    const syncOnlineEpoch = onlineEpochRef.current;
+    const syncPresenceEpoch = presenceEpochRef.current;
     const refreshed = await api.listThreads('active', 80).catch(() => null);
     if (refreshed) {
       setThreads(refreshed.threads);
-      setRunners(refreshed.runners);
+      if (onlineEpochRef.current === syncOnlineEpoch) {
+        const reconciledRunners = reconcileRunnersWithNewerPresence(
+          refreshed.runners,
+          recentPresenceByDeviceRef.current,
+          syncPresenceEpoch,
+        );
+        const reconciledOnlineCount = reconciledRunners.filter(
+          (r) => r.online && r.remoteControlEnabled,
+        ).length;
+        setRunners(reconciledRunners);
+        if (
+          controllerStatusRef.current === 'online' &&
+          (refreshed.directoryConfirmed !== false || reconciledOnlineCount > 0)
+        ) {
+          setRunnersFresh(true);
+          setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
+        }
+      }
       const created = refreshed.threads.find((t) => t.id === res.threadId);
       if (created) {
         await openThread(created, 'threads');
@@ -5457,9 +5621,9 @@ export function App() {
     return (
       <LoginView
         region={auth?.region ?? 'global'}
-        onRegionChange={async (next) => {
+        onRegionChange={async (next, opts) => {
           liveSyncedStatusesRef.current.clear();
-          const state = await api.setRegion(next);
+          const state = await api.setRegion(next, opts);
           setAuth(state.auth);
           setController(state.controller);
         }}
@@ -5472,7 +5636,12 @@ export function App() {
   const activeSyncErrors = getActiveSyncErrorCount(syncDiag);
   const connectionAlert: 'offline' | 'warn' | null =
     controller?.status !== 'online' ? 'offline' : activeSyncErrors > 0 ? 'warn' : null;
-  const hasConnectionAlert = connectionAlert !== null;
+  const avatarOnlineRunnerCount = runnersFresh ? onlineRunnerCount : liveOnlineDeviceIds.size;
+  const serverConnectionState = resolveServerConnectionState(
+    controller?.status,
+    avatarOnlineRunnerCount,
+    runnersFresh || liveOnlineDeviceIds.size > 0,
+  );
   const installHintKind = resolveInstallHintKind(pwaEnv, hasInstallPrompt);
   const themeOptions: ReadonlyArray<{ mode: ThemeMode; label: string; icon: typeof Laptop }> = [
     { mode: 'system', label: t('account.theme.system'), icon: Laptop },
@@ -5536,6 +5705,8 @@ export function App() {
     accountOpen,
     accountTriggerRef: mobileAccountTriggerRef,
     connectionAlert,
+    serverConnectionState,
+    onlineRunnerCount: avatarOnlineRunnerCount,
     threadsNeedsYouCount,
     automationsAlertCount,
     automationsRunningCount,
@@ -6003,20 +6174,16 @@ export function App() {
                 onTrigger={handleTriggerReload}
               />
             )}
-            <button
-              ref={accountTriggerRef}
-              type="button"
-              className={`nara-avatar-btn ${accountOpen ? 'active' : ''}`}
+            <AccountAvatarButton
+              buttonRef={accountTriggerRef}
+              initials={initials}
+              displayName={auth.user?.displayName || t('account.menu')}
+              accountOpen={accountOpen}
+              connectionState={serverConnectionState}
+              onlineRunnerCount={avatarOnlineRunnerCount}
+              partialSyncWarning={connectionAlert === 'warn'}
               onClick={() => setAccountOpen((v) => !v)}
-              title={auth.user?.displayName || t('account.menu')}
-              aria-label={t('account.menu')}
-              aria-expanded={accountOpen}
-            >
-              <span>{initials}</span>
-              {hasConnectionAlert && (
-                <span className={`nara-avatar-alert-dot ${connectionAlert}`} />
-              )}
-            </button>
+            />
           </div>
         </nav>
       )}
@@ -6129,6 +6296,7 @@ export function App() {
               messages={messages}
               streaming={streaming}
               pendingInteractions={pendingInteractions}
+              pendingInteractionsKnown={pendingInteractionsKnown}
               inputProjection={inputProjection}
               modelSwitchIntent={modelSwitchIntent}
               pendingCreation={pendingCreationsById[activeThread.id] ?? null}
@@ -6362,9 +6530,15 @@ export function App() {
               }}
               onResolveInteraction={async (requestId, decision) => {
                 await api.resolveInteraction(activeThread.executorId, requestId, decision);
-                setPendingInteractions((prev) =>
-                  prev.filter((e) => (e.request?.requestId ?? e.requestId) !== requestId),
-                );
+                const decisionKind =
+                  decision && typeof decision === 'object' && !Array.isArray(decision)
+                    ? (decision as { kind?: unknown }).kind
+                    : undefined;
+                if (decisionKind !== 'plugin_setup') {
+                  setPendingInteractions((prev) =>
+                    prev.filter((e) => (e.request?.requestId ?? e.requestId) !== requestId),
+                  );
+                }
                 scheduleThreadsSync('interaction-resolved', true);
               }}
               threadSchedules={activeThreadSchedules}
@@ -6477,6 +6651,7 @@ export function App() {
           sendMode={sendMode}
           notificationsEnabled={notificationsEnabled}
           notificationCapability={notificationCapability}
+          autoReloadOnUpdate={versionUpdate.autoReloadEnabled}
           diagnosticsEnabled={diagnosticsStatus.enabled}
           installHintKind={installHintKind}
           onChangeSendMode={handleChangeSendMode}
@@ -6486,6 +6661,7 @@ export function App() {
           onColorBlindChange={handleColorBlindChange}
           onToggleNotifications={handleToggleNotifications}
           onTestNotification={handleTestNotification}
+          onToggleAutoReload={handleToggleAutoReload}
           onToggleDiagnostics={(next) => diagnosticsReporter.setEnabled(next)}
           onInstallApp={handleInstallApp}
           onSectionChange={(nextSection) => navigate({ kind: 'settings', section: nextSection })}
