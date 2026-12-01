@@ -353,6 +353,11 @@ export const en = {
   'settings.general.languageTitle': 'Language',
   'settings.general.languageDesc': 'Follows browser language by default, falling back to English.',
   'settings.general.languageAuto': 'Browser default ({resolved})',
+  'settings.general.sendShortcutTitle': 'Send shortcut',
+  'settings.general.sendShortcutDesc': 'Choose when Enter sends a prompt on desktop (on-screen keyboards always insert a new line).',
+  'settings.general.sendShortcutEnter': 'Enter',
+  'settings.general.sendShortcutMultiline': '{mod} + Enter for multiline prompts',
+  'settings.general.sendShortcutModAlways': '{mod} + Enter always',
   'settings.general.appearanceTitle': 'Appearance',
   'settings.general.appearanceDesc': 'Choose light, dark, or follow your system theme.',
   'settings.general.urlHintTitle': 'Shareable URLs',
@@ -410,6 +415,8 @@ export const en = {
   'shortcuts.action.cycleTheme.desc': 'Cycle between system, light, and dark themes',
   'shortcuts.action.sendMessage.label': 'Send message',
   'shortcuts.action.sendMessage.desc': 'Enter sends single-line messages on desktop; multiline uses this shortcut',
+  'shortcuts.action.sendMessage.descEnter': 'Enter sends on desktop; Shift+Enter inserts a new line',
+  'shortcuts.action.sendMessage.descModAlways': 'Always use this shortcut to send; Enter inserts a new line',
 
   // Login View
   'login.kicker': 'RunCindy · Web',

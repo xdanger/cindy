@@ -27,6 +27,12 @@ import {
 } from './ComposerAttachments';
 import { DevicePicker, WorkdirPicker, isImeComposing } from './ComposerPickers';
 import {
+  DEFAULT_COMPOSER_SEND_MODE,
+  detectIsMac,
+  formatShortcutForAria,
+  type ComposerSendMode,
+} from '../shortcuts';
+import {
   MarkdownComposer,
   useVirtualKeyboardActive,
   type MarkdownComposerHandle,
@@ -115,6 +121,7 @@ export function NewThreadModal({
   preferredExecutorId,
   restoreDraft,
   sendShortcut,
+  sendMode = DEFAULT_COMPOSER_SEND_MODE,
   onRefreshRunners,
   onDraftBusyChange,
   onConsumeRestoreDraft,
@@ -128,6 +135,7 @@ export function NewThreadModal({
   preferredExecutorId?: string | null;
   restoreDraft?: NewThreadDraftRestore | null;
   sendShortcut: string;
+  sendMode?: ComposerSendMode;
   onRefreshRunners?: () => void;
   onDraftBusyChange?: (busy: boolean) => void;
   onConsumeRestoreDraft?: () => void;
@@ -143,7 +151,7 @@ export function NewThreadModal({
     return onlineRunners[0]?.deviceId ?? '';
   });
   const [prompt, setPrompt] = useState('');
-  const [plainEnterSends, setPlainEnterSends] = useState(true);
+  const [plainEnterSends, setPlainEnterSends] = useState(() => sendMode !== 'mod-enter');
   const isTouchOnly = useVirtualKeyboardActive();
   const [workingDir, setWorkingDir] = useState('');
   const [recentDirs, setRecentDirs] = useState<string[]>([]);
@@ -604,14 +612,22 @@ export function NewThreadModal({
     Boolean(resolvedModel);
 
   const hasSendableInput = Boolean(prompt.trim()) || attachments.readyAttachments.length > 0;
-  const activeSendShortcut =
-    !plainEnterSends || isTouchOnly || !hasSendableInput ? sendShortcut : 'Enter';
+  const useModEnterShortcut = !plainEnterSends || isTouchOnly || !hasSendableInput;
+  const activeSendShortcut = useModEnterShortcut ? sendShortcut : 'Enter';
+  const activeSendAriaShortcut = useModEnterShortcut
+    ? formatShortcutForAria('Mod+Enter', detectIsMac())
+    : 'Enter';
 
-  const submitButtonTitle = attachments.hasUploading
-    ? t('composer.attachPendingSend')
-    : attachments.hasFailed
-      ? t('composer.attachFailedSend')
-      : t('newThread.createTitle', { shortcut: activeSendShortcut });
+  const submitTooltip: { label: string; shortcut: string | null; ariaShortcut: string | null } =
+    attachments.hasUploading
+      ? { label: t('composer.attachPendingSend'), shortcut: null, ariaShortcut: null }
+      : attachments.hasFailed
+        ? { label: t('composer.attachFailedSend'), shortcut: null, ariaShortcut: null }
+        : {
+            label: t('newThread.submitHint'),
+            shortcut: activeSendShortcut,
+            ariaShortcut: activeSendAriaShortcut,
+          };
 
   const handleSelectModel = (next: ModelSelectionState) => {
     desiredSelectionRef.current = next;
@@ -854,6 +870,7 @@ export function NewThreadModal({
             ariaLabel={t('newThread.promptPlaceholder')}
             value={prompt}
             disabled={submitting}
+            sendMode={sendMode}
             hasAttachments={attachments.readyAttachments.length > 0}
             onChange={(nextValue) => {
               if (submitting) return;
@@ -961,22 +978,30 @@ export function NewThreadModal({
           </div>
 
           <div className="nara-command-footer-actions">
-            <button
-              type="button"
-              className="nara-send-circle"
-              disabled={!canSubmit}
-              onClick={() => void handleSubmit()}
-              title={submitButtonTitle}
-              aria-label={t('newThread.submitHint')}
-            >
-              {submitting ? (
-                <span className="nara-spin" aria-hidden="true">
-                  <Loader2 size={14} />
-                </span>
-              ) : (
-                <ArrowRight size={15} />
-              )}
-            </button>
+            <div className="nara-send-tooltip-wrap">
+              <button
+                type="button"
+                className="nara-send-circle"
+                disabled={!canSubmit}
+                onClick={() => void handleSubmit()}
+                aria-label={t('newThread.submitHint')}
+                aria-keyshortcuts={submitTooltip.ariaShortcut ?? undefined}
+              >
+                {submitting ? (
+                  <span className="nara-spin" aria-hidden="true">
+                    <Loader2 size={14} />
+                  </span>
+                ) : (
+                  <ArrowRight size={15} />
+                )}
+              </button>
+              <div className="nara-send-tooltip" role="tooltip" aria-hidden="true">
+                <span>{submitTooltip.label}</span>
+                {submitTooltip.shortcut && (
+                  <kbd className="nara-update-kbd">{submitTooltip.shortcut}</kbd>
+                )}
+              </div>
+            </div>
           </div>
         </div>
       </div>

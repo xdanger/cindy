@@ -25,10 +25,12 @@ import {
 import { liftListItem, sinkListItem, splitListItem } from '@tiptap/pm/schema-list';
 import { TextSelection, type EditorState } from '@tiptap/pm/state';
 import {
+  DEFAULT_COMPOSER_SEND_MODE,
   SHORTCUT_DEFINITIONS,
   loadShortcutOverrides,
   normalizeCombo,
   resolveShortcutBindings,
+  type ComposerSendMode,
   type ShortcutOverrides,
 } from './shortcuts';
 
@@ -1611,24 +1613,23 @@ export interface ComposerEnterKeyEvent {
 }
 
 export interface ComposerEnterOptions {
+  sendMode?: ComposerSendMode;
   hasAttachments?: boolean;
   touchOnly?: boolean;
 }
 
-function isOpeningCodeFenceParagraph(doc: PMNode): boolean {
-  if (doc.childCount !== 1) return false;
-  const only = doc.firstChild;
-  if (!only || only.type.name !== 'paragraph' || only.childCount === 0) return false;
+function isParagraphOpeningCodeFence(paragraph: PMNode): boolean {
+  if (paragraph.type.name !== 'paragraph' || paragraph.childCount === 0) return false;
   // Exclude literal inline-code spans (e.g. `` `~~~` is a fence ``), while still recognizing
   // fence openers typed with non-code formatting like bold or italic.
   let hasInlineCode = false;
-  only.forEach((child) => {
+  paragraph.forEach((child) => {
     if (child.marks.some((mark) => mark.type.name === 'code')) {
       hasInlineCode = true;
     }
   });
   if (hasInlineCode) return false;
-  return matchFenceOpening(only.textContent) !== null;
+  return matchFenceOpening(paragraph.textContent) !== null;
 }
 
 export function isComposerDocMultiline(doc: PMNode): boolean {
@@ -1658,7 +1659,24 @@ export function isComposerDocMultiline(doc: PMNode): boolean {
 }
 
 export function canPlainEnterSendDoc(doc: PMNode): boolean {
-  return !isComposerDocMultiline(doc) && !isOpeningCodeFenceParagraph(doc);
+  if (isComposerDocMultiline(doc)) return false;
+  const only = doc.firstChild;
+  return Boolean(only && !isParagraphOpeningCodeFence(only));
+}
+
+export function canPlainEnterSendState(
+  state: EditorState,
+  sendMode: ComposerSendMode = DEFAULT_COMPOSER_SEND_MODE,
+): boolean {
+  if (sendMode === 'mod-enter') return false;
+  const parent = state.selection.$from.parent;
+  // Inside a fenced code block or on an unfinished fence-opener paragraph,
+  // plain Enter always stays on the editing path regardless of send mode.
+  if (parent.type.spec.code || isParagraphOpeningCodeFence(parent)) {
+    return false;
+  }
+  if (sendMode === 'enter') return true;
+  return !isComposerDocMultiline(state.doc);
 }
 
 export function resolveComposerEnterAction(
@@ -1679,13 +1697,12 @@ export function resolveComposerEnterAction(
     return 'passthrough';
   }
 
-  // Multiline content, structured blocks, or unfinished code-fence openers (``` / ~~~ / ````):
-  // Enter continues editing; Cmd/Ctrl+Enter sends.
-  if (!canPlainEnterSendDoc(state.doc)) {
+  const sendMode = options.sendMode ?? DEFAULT_COMPOSER_SEND_MODE;
+  if (!canPlainEnterSendState(state, sendMode)) {
     return 'passthrough';
   }
 
-  // Single-line plain paragraph: Enter sends when there is sendable text or attachments.
+  // Plain Enter sends when there is sendable text or attachments.
   if (event.repeat) {
     return 'ignore';
   }

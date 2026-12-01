@@ -71,6 +71,12 @@ import {
 } from './ComposerAttachments';
 import { isImeComposing } from './ComposerPickers';
 import {
+  DEFAULT_COMPOSER_SEND_MODE,
+  detectIsMac,
+  formatShortcutForAria,
+  type ComposerSendMode,
+} from '../shortcuts';
+import {
   MarkdownComposer,
   useVirtualKeyboardActive,
   type MarkdownComposerHandle,
@@ -375,6 +381,7 @@ export function ThreadView({
   awaitingTurnStart = false,
   loadingMessages,
   shortcuts,
+  sendMode = DEFAULT_COMPOSER_SEND_MODE,
   isMobile = false,
   leadingControl,
   onSelectTab,
@@ -412,6 +419,7 @@ export function ThreadView({
     sendMessage: string;
     closeTab: string;
   };
+  sendMode?: ComposerSendMode;
   isMobile?: boolean;
   leadingControl?: ReactNode;
   onSelectTab: (tabId: string) => void;
@@ -477,7 +485,7 @@ export function ThreadView({
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
     return window.matchMedia('(hover: none), (pointer: coarse)').matches;
   });
-  const [plainEnterSends, setPlainEnterSends] = useState(true);
+  const [plainEnterSends, setPlainEnterSends] = useState(() => sendMode !== 'mod-enter');
   const isTouchOnly = useVirtualKeyboardActive();
   const [sendError, setSendError] = useState<string | null>(null);
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
@@ -788,18 +796,30 @@ export function ThreadView({
     hasFailedAttachments: attachments.hasFailed,
   });
 
-  const activeSendShortcut =
-    !plainEnterSends || isTouchOnly ? shortcuts.sendMessage : 'Enter';
+  const useModEnterShortcut = !plainEnterSends || isTouchOnly;
+  const activeSendShortcut = useModEnterShortcut ? shortcuts.sendMessage : 'Enter';
+  const activeSendAriaShortcut = useModEnterShortcut
+    ? formatShortcutForAria('Mod+Enter', detectIsMac())
+    : 'Enter';
 
-  const sendButtonTitle = attachments.hasUploading
-    ? t('composer.attachPendingSend')
-    : attachments.hasFailed
-      ? t('composer.attachFailedSend')
-      : !isStreaming && awaitingTurnStart && !activeEditingQueued
-        ? t('thread.awaitingStartTitle')
-        : actionButton.mode === 'enqueue'
-          ? t('thread.queueSendTitle', { shortcut: activeSendShortcut })
-          : t('thread.sendTitle', { shortcut: activeSendShortcut });
+  const sendTooltip: { label: string; shortcut: string | null; ariaShortcut: string | null } =
+    attachments.hasUploading
+      ? { label: t('composer.attachPendingSend'), shortcut: null, ariaShortcut: null }
+      : attachments.hasFailed
+        ? { label: t('composer.attachFailedSend'), shortcut: null, ariaShortcut: null }
+        : !isStreaming && awaitingTurnStart && !activeEditingQueued
+          ? { label: t('thread.awaitingStartTitle'), shortcut: null, ariaShortcut: null }
+          : actionButton.mode === 'enqueue'
+            ? {
+                label: t('thread.queueSend'),
+                shortcut: activeSendShortcut,
+                ariaShortcut: activeSendAriaShortcut,
+              }
+            : {
+                label: t('thread.send'),
+                shortcut: activeSendShortcut,
+                ariaShortcut: activeSendAriaShortcut,
+              };
 
   const focusComposerEnd = useCallback(() => {
     window.requestAnimationFrame(() => {
@@ -1976,6 +1996,7 @@ export function ThreadView({
               }
               value={draft}
               disabled={!activeThread.executorOnline || composerLocked}
+              sendMode={sendMode}
               hasAttachments={attachments.readyAttachments.length > 0}
               onChange={(nextValue) => {
                 invalidatePendingSend();
@@ -2028,24 +2049,32 @@ export function ThreadView({
                     )}
                   </button>
                 ) : (
-                  <button
-                    type="button"
-                    className="nara-send-circle"
-                    onClick={() => void handleSubmit()}
-                    disabled={actionButton.disabled}
-                    title={sendButtonTitle}
-                    aria-label={
-                      actionButton.mode === 'enqueue' ? t('thread.queueSend') : t('thread.send')
-                    }
-                  >
-                    {actionButton.loading ? (
-                      <span className="nara-spin" aria-hidden="true">
-                        <Loader2 size={14} />
-                      </span>
-                    ) : (
-                      <ArrowUp size={15} />
-                    )}
-                  </button>
+                  <div className="nara-send-tooltip-wrap">
+                    <button
+                      type="button"
+                      className="nara-send-circle"
+                      onClick={() => void handleSubmit()}
+                      disabled={actionButton.disabled}
+                      aria-label={
+                        actionButton.mode === 'enqueue' ? t('thread.queueSend') : t('thread.send')
+                      }
+                      aria-keyshortcuts={sendTooltip.ariaShortcut ?? undefined}
+                    >
+                      {actionButton.loading ? (
+                        <span className="nara-spin" aria-hidden="true">
+                          <Loader2 size={14} />
+                        </span>
+                      ) : (
+                        <ArrowUp size={15} />
+                      )}
+                    </button>
+                    <div className="nara-send-tooltip" role="tooltip" aria-hidden="true">
+                      <span>{sendTooltip.label}</span>
+                      {sendTooltip.shortcut && (
+                        <kbd className="nara-update-kbd">{sendTooltip.shortcut}</kbd>
+                      )}
+                    </div>
+                  </div>
                 )}
               </div>
             </div>
