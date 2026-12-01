@@ -150,6 +150,7 @@ export interface RunnerSyncError {
   executorId: string;
   executorName: string;
   error: string;
+  errorCode?: string;
   retryAt?: number;
 }
 

@@ -1149,4 +1149,82 @@ describe('BrowserThreadAggregator per-runner failure backoff', () => {
     const archivedResult = await archivedSync;
     expect(archivedResult.threads).toEqual([]);
   });
+
+  // Test value (§3.2):
+  // - Entry & observable behavior: `BrowserThreadAggregator.syncAll()` surfaces structured `errorCode`
+  //   on `RunnerSyncError` in both `errors` and `unhealthyRunners` (including cooldown ticks and
+  //   local-not-ready errors), omitting blank/non-string codes.
+  // - Bug basis: Production Nara diagnostics dropped `DeviceLinkError.code` (e.g. `INVOKE_TIMEOUT`,
+  //   `BACKPRESSURE`, `NOT_CONNECTED`) in `threads.ts`, collapsing sync failures to `SYNC_FAILED`.
+  // - Coverage gap: Prior backoff tests threw plain `new Error(...)` and never asserted `errorCode`.
+  // - Minimal failing input: Throwing `Object.assign(new Error('no invoke-result within 12000ms after first socket write'), { code: 'INVOKE_TIMEOUT' })`.
+  // - Tier: unit (in-memory controller fake, <10ms).
+  it('preserves structured errorCode on RunnerSyncError across immediate failures, backoff cooldown, and local not-ready errors', async () => {
+    let now = 100_000;
+    const runners = [makeRunner('dev-1', 'Mac Studio', true)];
+    let nextFailure: unknown = Object.assign(
+      new Error('no invoke-result within 12000ms after first socket write'),
+      { code: 'INVOKE_TIMEOUT' },
+    );
+
+    const controller: ThreadControllerPort = {
+      listDevices: vi.fn(async () => runners),
+      ensureLink: vi.fn(async () => {
+        if (nextFailure) throw nextFailure;
+      }),
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async () => []),
+    };
+
+    const agg = new BrowserThreadAggregator(controller, () => now);
+
+    // 1. Immediate backoff-eligible failure retains errorCode in both errors & unhealthyRunners.
+    const r1 = await agg.syncAll({ status: 'active' });
+    expect(r1.errors).toEqual([
+      {
+        executorId: 'dev-1',
+        executorName: 'Mac Studio',
+        error: 'no invoke-result within 12000ms after first socket write',
+        errorCode: 'INVOKE_TIMEOUT',
+        retryAt: 115_000,
+      },
+    ]);
+    expect(r1.unhealthyRunners).toEqual(r1.errors);
+
+    // 2. Subsequent sync during cooldown still exposes the saved errorCode on unhealthyRunners.
+    now = 105_000;
+    const r2 = await agg.syncAll({ status: 'active' });
+    expect(r2.errors).toEqual([]);
+    expect(r2.unhealthyRunners).toEqual([
+      {
+        executorId: 'dev-1',
+        executorName: 'Mac Studio',
+        error: 'no invoke-result within 12000ms after first socket write',
+        errorCode: 'INVOKE_TIMEOUT',
+        retryAt: 115_000,
+      },
+    ]);
+
+    // 3. Local controller not-ready failure preserves errorCode without entering unhealthy backoff.
+    now = 120_000;
+    nextFailure = Object.assign(new Error('not connected to relay'), { code: 'NOT_CONNECTED' });
+    const r3 = await agg.syncAll({ status: 'active' });
+    expect(r3.errors).toEqual([
+      {
+        executorId: 'dev-1',
+        executorName: 'Mac Studio',
+        error: 'not connected to relay',
+        errorCode: 'NOT_CONNECTED',
+      },
+    ]);
+    expect(r3.unhealthyRunners).toEqual([]);
+
+    // 4. Blank or non-string code is omitted cleanly (no empty errorCode property).
+    now = 125_000;
+    nextFailure = Object.assign(new Error('plain failure'), { code: '   ' });
+    const r4 = await agg.syncAll({ status: 'active' });
+    expect(r4.errors).toHaveLength(1);
+    expect(r4.errors[0]!.errorCode).toBeUndefined();
+    expect('errorCode' in r4.errors[0]!).toBe(false);
+  });
 });

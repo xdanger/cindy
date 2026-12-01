@@ -163,6 +163,15 @@ interface RunnerBackoffEntry {
   failures: number;
   nextRetryAt: number;
   lastError: string;
+  lastErrorCode?: string;
+}
+
+function extractErrorCode(error: unknown): string | undefined {
+  if (!error || typeof error !== 'object') return undefined;
+  const code = (error as { code?: unknown }).code;
+  if (typeof code !== 'string') return undefined;
+  const trimmed = code.trim();
+  return trimmed ? trimmed : undefined;
 }
 
 interface RunnerMetaBackoffEntry {
@@ -768,6 +777,7 @@ export class BrowserThreadAggregator {
             executorId: runner.deviceId,
             executorName: runner.name,
             error: existingBackoff.lastError,
+            ...(existingBackoff.lastErrorCode ? { errorCode: existingBackoff.lastErrorCode } : {}),
             retryAt: existingBackoff.nextRetryAt,
           });
           return;
@@ -1316,6 +1326,7 @@ export class BrowserThreadAggregator {
         } catch (error) {
           if (this.generation !== startGen) return;
           const message = error instanceof Error ? error.message : String(error);
+          const errorCode = extractErrorCode(error);
           if (isLocalControllerNotReadyError(error)) {
             // Local relay socket is still connecting/reconnecting — do not lock out remote
             // runners for 15s; let the upcoming `status:online` event sync them immediately.
@@ -1323,6 +1334,7 @@ export class BrowserThreadAggregator {
               executorId: runner.deviceId,
               executorName: runner.name,
               error: message,
+              ...(errorCode ? { errorCode } : {}),
             });
             return;
           }
@@ -1330,11 +1342,17 @@ export class BrowserThreadAggregator {
           const failures = prevFailures + 1;
           const delayMs = Math.min(RUNNER_BACKOFF_BASE_MS * 2 ** (failures - 1), RUNNER_BACKOFF_MAX_MS);
           const retryAt = this.nowFn() + delayMs;
-          this.runnerBackoff.set(runner.deviceId, { failures, nextRetryAt: retryAt, lastError: message });
+          this.runnerBackoff.set(runner.deviceId, {
+            failures,
+            nextRetryAt: retryAt,
+            lastError: message,
+            ...(errorCode ? { lastErrorCode: errorCode } : {}),
+          });
           const entry: RunnerSyncError = {
             executorId: runner.deviceId,
             executorName: runner.name,
             error: message,
+            ...(errorCode ? { errorCode } : {}),
             retryAt,
           };
           errors.push(entry);

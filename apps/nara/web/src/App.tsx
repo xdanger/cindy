@@ -1543,7 +1543,7 @@ export function App() {
         );
         if (res.errors && res.errors.length > 0) {
           for (const runnerErr of res.errors) {
-            const errorCode = classifySyncErrorCode(runnerErr.error);
+            const errorCode = classifySyncErrorCode(runnerErr.error, runnerErr.errorCode);
             diagnosticsReporter.record({
               ts: finishedAt,
               level: 'error',
@@ -1564,7 +1564,11 @@ export function App() {
         }
         const finishedAt = Date.now();
         const message = err instanceof Error ? err.message : String(err);
-        const errorCode = classifySyncErrorCode(message);
+        const rawCode =
+          err && typeof err === 'object' && typeof (err as { code?: unknown }).code === 'string'
+            ? (err as { code: string }).code
+            : undefined;
+        const errorCode = classifySyncErrorCode(message, rawCode);
         appendLog({ at: finishedAt, level: 'error', message: `同步 Thread 失败 (${reason}): ${message}` });
         diagnosticsReporter.record({
           ts: finishedAt,
