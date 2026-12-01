@@ -209,13 +209,30 @@ export function normalizeInputProjection(raw: unknown): ThreadInputProjection | 
         (Array.isArray(item.sessionRefs) && item.sessionRefs.length > 0) ||
         (Array.isArray(item.agentReferences) && item.agentReferences.length > 0) ||
         (Array.isArray(item.mentions) && item.mentions.length > 0);
-      const nonEditable = synthetic || answeredQuestion || autoSent || orcaOrigin || hasStructuredRefs;
-      const nonSteerable = synthetic || answeredQuestion || autoSent;
       const rawFiles = Array.isArray(item.files) ? item.files : [];
       const filesCount = rawFiles.length;
       const files = rawFiles
         .map((f, idx) => normalizeQueuedFileRef(f, idx))
         .filter((f): f is NaraSerializedAttachment => f !== null);
+      const hasNonRoundTripAttachments =
+        files.length !== filesCount ||
+        rawFiles.some((f) => {
+          if (!f || typeof f !== 'object' || Array.isArray(f)) return true;
+          const rec = f as Record<string, unknown>;
+          return (
+            Boolean(rec.base64) ||
+            rec.annotated === true ||
+            (Array.isArray(rec.annotationRegions) && rec.annotationRegions.length > 0)
+          );
+        });
+      const nonEditable =
+        synthetic ||
+        answeredQuestion ||
+        autoSent ||
+        orcaOrigin ||
+        hasStructuredRefs ||
+        hasNonRoundTripAttachments;
+      const nonSteerable = synthetic || answeredQuestion || autoSent;
       return {
         clientId,
         text: synthetic ? '' : visible,

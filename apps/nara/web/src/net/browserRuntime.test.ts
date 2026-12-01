@@ -2212,6 +2212,17 @@ describe('BrowserNaraRuntime & review regressions', () => {
             text: 'Check linked session',
             sessionRefs: [{ sessionId: 's-other' }],
           },
+          {
+            clientId: 'c-annotated',
+            text: 'See callout',
+            files: [
+              {
+                name: 'annotated.png',
+                path: '/Users/demo/annotated.png',
+                annotated: true,
+              },
+            ],
+          },
         ],
         queuePaused: false,
         turnInProgress: false,
@@ -2258,6 +2269,11 @@ describe('BrowserNaraRuntime & review regressions', () => {
         nonEditable: true,
       });
       expect(idleWithFiles?.pendingQueue[3]?.nonSteerable).toBeUndefined();
+      expect(idleWithFiles?.pendingQueue[4]).toMatchObject({
+        clientId: 'c-annotated',
+        nonEditable: true,
+      });
+      expect(idleWithFiles?.pendingQueue[4]?.nonSteerable).toBeUndefined();
 
       // 11. steerQueuedInput sends a full Desktop-compatible AgentInputQueuedMessage payload to maker:input:steer
       const steerCalls: unknown[][] = [];

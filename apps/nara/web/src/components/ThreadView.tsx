@@ -895,6 +895,10 @@ export function ThreadView({
       setSendError(t('composer.attachPendingSend'));
       return;
     }
+    if (attachments.hasFailed) {
+      setSendError(t('composer.attachFailedSend'));
+      return;
+    }
     const targetThreadId = activeThread.id;
     const targetExecutorId = activeThread.executorId;
     const pendingToken = { threadId: targetThreadId, clientId: item.clientId };
@@ -1043,7 +1047,8 @@ export function ThreadView({
       sending ||
       lockingEditClientId !== null ||
       editingQueuedItemRef.current !== null ||
-      attachments.hasUploading
+      attachments.hasUploading ||
+      attachments.hasFailed
     ) {
       return;
     }
@@ -1623,7 +1628,8 @@ export function ThreadView({
                         lockingEditClientId !== null ||
                         activeEditingQueued !== null ||
                         steeringClientId !== null ||
-                        attachments.hasUploading;
+                        attachments.hasUploading ||
+                        attachments.hasFailed;
                       const isMenuOpen = openQueueMenu?.clientId === item.clientId;
 
                       return (
@@ -1773,7 +1779,8 @@ export function ThreadView({
                       disabled={
                         composerLocked ||
                         activeEditingQueued !== null ||
-                        attachments.hasUploading
+                        attachments.hasUploading ||
+                        attachments.hasFailed
                       }
                       onClick={() => handleRestoreStashedDraft(stashed)}
                       title={t('thread.draftRestore')}
@@ -2001,7 +2008,8 @@ export function ThreadView({
           lockingEditClientId !== null ||
           activeEditingQueued !== null ||
           steeringClientId !== null ||
-          attachments.hasUploading;
+          attachments.hasUploading ||
+          attachments.hasFailed;
         return (
           <div
             ref={queueMenuRef}
