@@ -25,12 +25,29 @@ export const UPSTREAM_ORIGINS: Readonly<Record<ProxyRegion, Readonly<Record<Prox
   },
 };
 
+export interface DiagnosticsR2Bucket {
+  put(
+    key: string,
+    value: string | ArrayBuffer | ArrayBufferView | ReadableStream,
+    options?: {
+      httpMetadata?: { contentType?: string };
+      customMetadata?: Record<string, string>;
+    },
+  ): Promise<unknown>;
+}
+
 export interface WorkerEnv {
   ASSETS?: {
     fetch(request: Request): Promise<Response>;
   };
+  /** R2 bucket storing opt-in redacted web diagnostics NDJSON batches (`nara-diagnostics`). */
+  DIAGNOSTICS_BUCKET?: DiagnosticsR2Bucket;
   /** Cloudflare Workers native edge rate limiter binding (enforced across isolates per PoP). */
   TURN_RATE_LIMITER?: {
+    limit(options: { key: string }): Promise<{ success: boolean }>;
+  };
+  /** Edge rate limiter for opt-in web diagnostics ingestion. */
+  DIAGNOSTICS_RATE_LIMITER?: {
     limit(options: { key: string }): Promise<{ success: boolean }>;
   };
   /** Optional Cloudflare Realtime TURN Key ID (Phase 3 Anycast TURN). */
@@ -150,6 +167,354 @@ export function createTurnCredentialLimiter(options: TurnCredentialLimiterOption
 }
 
 const defaultTurnLimiter = createTurnCredentialLimiter();
+
+const DIAGNOSTICS_MAX_BODY_BYTES = 32 * 1024;
+const DIAGNOSTICS_MAX_EVENTS_PER_BATCH = 100;
+const DIAGNOSTICS_MAX_REQUESTS_PER_WINDOW = 30;
+const DIAGNOSTICS_MAX_UNVERIFIED_PER_WINDOW = 20;
+const DIAGNOSTICS_REQUEST_WINDOW_MS = 60 * 1000;
+const DIAGNOSTICS_AUTH_CACHE_TTL_MS = 5 * 60 * 1000;
+const DIAGNOSTICS_OPAQUE_AUTH_CACHE_TTL_MS = 30 * 1000;
+const DIAGNOSTICS_LIMITER_MAX_ENTRIES = 2_000;
+const DIAGNOSTICS_MIN_TS_MS = Date.UTC(2020, 0, 1);
+const DIAGNOSTICS_MAX_FUTURE_SKEW_MS = 24 * 60 * 60 * 1000;
+
+const ALLOWED_DIAGNOSTIC_LEVELS = new Set(['info', 'warn', 'error']);
+const ALLOWED_DIAGNOSTIC_CATEGORIES = new Set([
+  'runtime-error',
+  'unhandled-rejection',
+  'react-error',
+  'sync-error',
+  'transport-issue',
+  'manual-snapshot',
+]);
+
+function parseBearerJwtExpMs(authHeader: string): number | null {
+  if (!authHeader.startsWith('Bearer ')) return null;
+  const token = authHeader.slice('Bearer '.length).trim();
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const decoded = decodeBase64Url(parts[1]!);
+  if (!decoded) return null;
+  try {
+    const payload = JSON.parse(decoded) as { exp?: unknown };
+    if (typeof payload?.exp === 'number' && Number.isFinite(payload.exp) && payload.exp > 0) {
+      return Math.floor(payload.exp * 1000);
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function normalizeDiagnosticTimestamp(value: unknown, nowMs: number): number {
+  if (
+    typeof value === 'number' &&
+    Number.isFinite(value) &&
+    value >= DIAGNOSTICS_MIN_TS_MS &&
+    value <= nowMs + DIAGNOSTICS_MAX_FUTURE_SKEW_MS
+  ) {
+    return Math.floor(value);
+  }
+  return nowMs;
+}
+
+const SERVER_SCRUB_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [
+    /\b(authorization|auth|token|access[_-]?token|refresh[_-]?token|secret|api[_-]?key)\s*[:=]\s*(?:Bearer|Basic|AgentNetGuest|AgentNet)\s+[^\r\n"',;}\]]+/gi,
+    '$1=[REDACTED]',
+  ],
+  [
+    /(['"])([A-Za-z0-9_.-]*(?:token|secret|password|passwd|pwd|api[_-]?key|private[_-]?key|signing[_-]?key|session[_-]?key|authorization|cookie|credential|ws[_-]?ticket)[A-Za-z0-9_.-]*|auth)\1\s*:\s*(['"])(?:\\.|[^\\])*?\3/gi,
+    '$1$2$1:$3[REDACTED]$3',
+  ],
+  [
+    /(\\+['"])([A-Za-z0-9_.-]*(?:token|secret|password|passwd|pwd|api[_-]?key|private[_-]?key|signing[_-]?key|session[_-]?key|authorization|cookie|credential|ws[_-]?ticket)[A-Za-z0-9_.-]*|auth)\1\s*:\s*\1(?:(?!\1).)*?\1/gi,
+    '$1$2$1:$1[REDACTED]$1',
+  ],
+  [
+    /\b([A-Za-z0-9_.-]*(?:token|secret|password|passwd|pwd|api[_-]?key|private[_-]?key|signing[_-]?key|session[_-]?key|ws[_-]?ticket|authorization|cookie|credential)[A-Za-z0-9_.-]*|auth)\s*[:=]\s*(['"])(?:\\.|[^\\])*?\2/gi,
+    '$1=$2[REDACTED]$2',
+  ],
+  [
+    /\b([A-Za-z0-9_.-]*(?:token|secret|password|passwd|pwd|api[_-]?key|private[_-]?key|signing[_-]?key|session[_-]?key|ws[_-]?ticket|authorization|cookie|credential)[A-Za-z0-9_.-]*|auth)\s*[:=]\s*[^\s&"',;}\]]+/gi,
+    '$1=[REDACTED]',
+  ],
+  [/\b(Bearer|AgentNetGuest|AgentNet)\s+[A-Za-z0-9._~+/=-]{8,}/g, '$1 [REDACTED]'],
+  [/\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, '[REDACTED_JWT]'],
+  [/\b(?:sk-[A-Za-z0-9_-]{12,}|pk_(?:live|test)_[A-Za-z0-9]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|xox[baprs]-[A-Za-z0-9-]{12,})\b/g, '[REDACTED_KEY]'],
+];
+
+function scrubServerText(value: unknown, maxChars: number): string {
+  if (typeof value !== 'string') return '';
+  let out = value.replace(/\0/g, '').trim();
+  for (const [pattern, replacement] of SERVER_SCRUB_RULES) {
+    out = out.replace(pattern, replacement);
+  }
+  return out.length > maxChars ? `${out.slice(0, Math.max(0, maxChars - 1))}…` : out;
+}
+
+function sanitizeAccountPathSegment(accountId: string): string {
+  const cleaned = accountId.replace(/[^A-Za-z0-9._-]/g, '_').replace(/\.{2,}/g, '_').slice(0, 96);
+  return cleaned || 'unknown';
+}
+
+export interface DiagnosticsIngestLimiterOptions {
+  now?: () => number;
+  maxRequestsPerWindow?: number;
+  maxUnverifiedPerWindow?: number;
+  requestWindowMs?: number;
+  authCacheTtlMs?: number;
+  opaqueAuthCacheTtlMs?: number;
+  maxEntries?: number;
+}
+
+export interface DiagnosticsIngestLimiter {
+  checkUnverifiedAdmission(admissionKey: string): { allowed: boolean; retryAfterSec?: number };
+  checkRequest(accountKey: string): { allowed: boolean; retryAfterSec?: number };
+  getCachedAccount(tokenKey: string): string | null;
+  storeCachedAccount(tokenKey: string, accountId: string, tokenExpMs?: number | null): void;
+  clear(): void;
+}
+
+export function createDiagnosticsIngestLimiter(
+  options: DiagnosticsIngestLimiterOptions = {},
+): DiagnosticsIngestLimiter {
+  const now = options.now ?? (() => Date.now());
+  const maxRequestsPerWindow = options.maxRequestsPerWindow ?? DIAGNOSTICS_MAX_REQUESTS_PER_WINDOW;
+  const maxUnverifiedPerWindow = options.maxUnverifiedPerWindow ?? DIAGNOSTICS_MAX_UNVERIFIED_PER_WINDOW;
+  const requestWindowMs = options.requestWindowMs ?? DIAGNOSTICS_REQUEST_WINDOW_MS;
+  const authCacheTtlMs = options.authCacheTtlMs ?? DIAGNOSTICS_AUTH_CACHE_TTL_MS;
+  const opaqueAuthCacheTtlMs = options.opaqueAuthCacheTtlMs ?? DIAGNOSTICS_OPAQUE_AUTH_CACHE_TTL_MS;
+  const maxEntries = options.maxEntries ?? DIAGNOSTICS_LIMITER_MAX_ENTRIES;
+
+  const admissionBuckets = new Map<string, number[]>();
+  const requestBuckets = new Map<string, number[]>();
+  const accountCache = new Map<string, { accountId: string; expiresAtMs: number }>();
+
+  const consume = (
+    map: Map<string, number[]>,
+    key: string,
+    limit: number,
+  ): { allowed: boolean; retryAfterSec?: number } => {
+    const t = now();
+    const cutoff = t - requestWindowMs;
+    const recent = (map.get(key) ?? []).filter((ts) => ts > cutoff);
+    if (recent.length >= limit) {
+      setBoundedMap(map, key, recent, maxEntries);
+      const retryAfterSec = Math.max(1, Math.ceil((recent[0]! + requestWindowMs - t) / 1000));
+      return { allowed: false, retryAfterSec };
+    }
+    recent.push(t);
+    setBoundedMap(map, key, recent, maxEntries);
+    return { allowed: true };
+  };
+
+  return {
+    checkUnverifiedAdmission(admissionKey) {
+      return consume(admissionBuckets, admissionKey, maxUnverifiedPerWindow);
+    },
+    checkRequest(accountKey) {
+      return consume(requestBuckets, accountKey, maxRequestsPerWindow);
+    },
+    getCachedAccount(tokenKey) {
+      const entry = accountCache.get(tokenKey);
+      if (!entry) return null;
+      if (entry.expiresAtMs <= now()) {
+        accountCache.delete(tokenKey);
+        return null;
+      }
+      setBoundedMap(accountCache, tokenKey, entry, maxEntries);
+      return entry.accountId;
+    },
+    storeCachedAccount(tokenKey, accountId, tokenExpMs = null) {
+      const t = now();
+      const maxExpires =
+        typeof tokenExpMs === 'number' && Number.isFinite(tokenExpMs)
+          ? Math.min(t + authCacheTtlMs, tokenExpMs)
+          : t + opaqueAuthCacheTtlMs;
+      if (maxExpires <= t) {
+        accountCache.delete(tokenKey);
+        return;
+      }
+      setBoundedMap(accountCache, tokenKey, { accountId, expiresAtMs: maxExpires }, maxEntries);
+    },
+    clear() {
+      admissionBuckets.clear();
+      requestBuckets.clear();
+      accountCache.clear();
+    },
+  };
+}
+
+const defaultDiagnosticsLimiter = createDiagnosticsIngestLimiter();
+
+async function readTextWithByteLimit(
+  request: Request,
+  maxBytes: number,
+): Promise<{ ok: true; text: string } | { ok: false; reason: 'too-large' | 'read-error' }> {
+  const declaredLength = Number(request.headers.get('content-length'));
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+    return { ok: false, reason: 'too-large' };
+  }
+  if (!request.body) {
+    try {
+      const text = await request.text();
+      if (new TextEncoder().encode(text).byteLength > maxBytes) {
+        return { ok: false, reason: 'too-large' };
+      }
+      return { ok: true, text };
+    } catch {
+      return { ok: false, reason: 'read-error' };
+    }
+  }
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return { ok: false, reason: 'too-large' };
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return { ok: false, reason: 'read-error' };
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { ok: true, text: new TextDecoder().decode(merged) };
+}
+
+interface SanitizedDiagnosticEvent {
+  ts: number;
+  level: 'info' | 'warn' | 'error';
+  category: string;
+  code?: string;
+  message: string;
+  stack?: string;
+  route?: string;
+  runnerId?: string;
+  meta?: Record<string, string | number | boolean | null>;
+}
+
+interface SanitizedDiagnosticBatch {
+  region: ProxyRegion;
+  clientSessionId: string;
+  buildVersion: string;
+  userAgent: string;
+  locale: string;
+  online: boolean;
+  sentAt: number;
+  events: SanitizedDiagnosticEvent[];
+}
+
+function parseAndSanitizeDiagnosticsBatch(raw: unknown, nowMs: number): SanitizedDiagnosticBatch | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  if (obj.schemaVersion !== 1) return null;
+  if (obj.region !== 'cn' && obj.region !== 'global') return null;
+  if (!Array.isArray(obj.events) || obj.events.length === 0 || obj.events.length > DIAGNOSTICS_MAX_EVENTS_PER_BATCH) {
+    return null;
+  }
+
+  const events: SanitizedDiagnosticEvent[] = [];
+  for (const item of obj.events) {
+    if (!item || typeof item !== 'object') continue;
+    const ev = item as Record<string, unknown>;
+    const level = typeof ev.level === 'string' && ALLOWED_DIAGNOSTIC_LEVELS.has(ev.level)
+      ? (ev.level as 'info' | 'warn' | 'error')
+      : null;
+    const category = typeof ev.category === 'string' && ALLOWED_DIAGNOSTIC_CATEGORIES.has(ev.category)
+      ? ev.category
+      : null;
+    const message = scrubServerText(ev.message, 600);
+    if (!level || !category || !message) continue;
+
+    const ts = normalizeDiagnosticTimestamp(ev.ts, nowMs);
+    const stack = typeof ev.stack === 'string' ? scrubServerText(ev.stack, 1800) || undefined : undefined;
+    const code =
+      typeof ev.code === 'string'
+        ? ev.code.replace(/[^A-Za-z0-9_.:/-]/g, '_').slice(0, 64) || undefined
+        : undefined;
+    const route =
+      typeof ev.route === 'string' ? scrubServerText(ev.route.split(/[?#]/, 1)[0] ?? '', 120) || undefined : undefined;
+    const runnerId =
+      typeof ev.runnerId === 'string'
+        ? ev.runnerId.trim().replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64) || undefined
+        : undefined;
+
+    let meta: Record<string, string | number | boolean | null> | undefined;
+    if (ev.meta && typeof ev.meta === 'object' && !Array.isArray(ev.meta)) {
+      const cleanedMeta: Record<string, string | number | boolean | null> = {};
+      let count = 0;
+      for (const [k, v] of Object.entries(ev.meta as Record<string, unknown>)) {
+        if (count >= 12) break;
+        const safeKey = k.replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 40);
+        if (!safeKey) continue;
+        if (v === null || typeof v === 'boolean') {
+          cleanedMeta[safeKey] = v;
+          count += 1;
+        } else if (typeof v === 'number' && Number.isFinite(v)) {
+          cleanedMeta[safeKey] = v;
+          count += 1;
+        } else if (typeof v === 'string') {
+          cleanedMeta[safeKey] = scrubServerText(v, 160);
+          count += 1;
+        }
+      }
+      if (count > 0) meta = cleanedMeta;
+    }
+
+    events.push({
+      ts,
+      level,
+      category,
+      ...(code ? { code } : {}),
+      message,
+      ...(stack ? { stack } : {}),
+      ...(route ? { route } : {}),
+      ...(runnerId ? { runnerId } : {}),
+      ...(meta ? { meta } : {}),
+    });
+  }
+
+  if (events.length === 0) return null;
+
+  const clientSessionId =
+    typeof obj.clientSessionId === 'string'
+      ? obj.clientSessionId.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 48) || 'unknown'
+      : 'unknown';
+  const buildVersion =
+    typeof obj.buildVersion === 'string'
+      ? obj.buildVersion.replace(/[^A-Za-z0-9._-]/g, '').slice(0, 64) || 'unknown'
+      : 'unknown';
+  const userAgent = scrubServerText(obj.userAgent, 200);
+  const locale =
+    typeof obj.locale === 'string' ? obj.locale.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32) || 'unknown' : 'unknown';
+  const online = typeof obj.online === 'boolean' ? obj.online : true;
+  const sentAt = normalizeDiagnosticTimestamp(obj.sentAt, nowMs);
+
+  return {
+    region: obj.region,
+    clientSessionId,
+    buildVersion,
+    userAgent,
+    locale,
+    online,
+    sentAt,
+    events,
+  };
+}
 
 async function sha256Hex(value: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
@@ -314,6 +679,7 @@ export async function handleProxyRequest(
   env: WorkerEnv,
   upstreamFetch: typeof fetch = fetch,
   turnLimiter: TurnCredentialLimiter = defaultTurnLimiter,
+  diagnosticsLimiter: DiagnosticsIngestLimiter = defaultDiagnosticsLimiter,
 ): Promise<Response> {
   const url = new URL(request.url);
 
@@ -554,6 +920,172 @@ export async function handleProxyRequest(
       }
     });
     return jsonResponse(outcome.status, outcome.body, outcome.headers);
+  }
+
+  // Opt-in redacted web diagnostics ingestion -> Cloudflare R2 (`nara-diagnostics`).
+  if (url.pathname === '/proxy/diagnostics') {
+    if (request.method !== 'POST') {
+      return jsonResponse(405, { error: 'Method not allowed' });
+    }
+    const fetchSite = request.headers.get('sec-fetch-site');
+    if (fetchSite && fetchSite !== 'same-origin' && !(isLocalhost(url.hostname) && fetchSite === 'same-site')) {
+      return jsonResponse(403, { error: 'Cross-site diagnostics request rejected' });
+    }
+    if (!env.DIAGNOSTICS_BUCKET) {
+      return jsonResponse(503, { error: 'Diagnostics storage not configured' });
+    }
+    const authHeader = request.headers.get('authorization');
+    if (!isValidAuthorizationHeader(authHeader) || !authHeader.startsWith('Bearer ')) {
+      return jsonResponse(401, { error: 'Bearer authorization required for diagnostics' });
+    }
+    const bodyRead = await readTextWithByteLimit(request, DIAGNOSTICS_MAX_BODY_BYTES);
+    if (!bodyRead.ok) {
+      return bodyRead.reason === 'too-large'
+        ? jsonResponse(413, { error: 'Diagnostics payload exceeds 32 KiB limit' })
+        : jsonResponse(400, { error: 'Failed to read request body' });
+    }
+    let parsedRaw: unknown;
+    try {
+      parsedRaw = JSON.parse(bodyRead.text);
+    } catch {
+      return jsonResponse(400, { error: 'Invalid JSON body' });
+    }
+    const nowMs = Date.now();
+    const batch = parseAndSanitizeDiagnosticsBatch(parsedRaw, nowMs);
+    if (!batch) {
+      return jsonResponse(400, { error: 'Invalid diagnostics batch schema' });
+    }
+
+    const tokenExpMs = parseBearerJwtExpMs(authHeader);
+    if (tokenExpMs !== null && tokenExpMs <= nowMs) {
+      return jsonResponse(401, { error: 'Expired account token' });
+    }
+
+    const tokenKey = `${batch.region}:${await sha256Hex(authHeader)}`;
+    let accountId = diagnosticsLimiter.getCachedAccount(tokenKey);
+    if (!accountId) {
+      // Bound unverified /api/me probes independently of caller-supplied credentials.
+      const clientIp = request.headers.get('cf-connecting-ip')?.trim() || 'anonymous';
+      const admissionKey = `auth:${batch.region}:${clientIp}`;
+      if (env.DIAGNOSTICS_RATE_LIMITER) {
+        try {
+          const edgeAuthLimit = await env.DIAGNOSTICS_RATE_LIMITER.limit({ key: `diag-${admissionKey}` });
+          if (!edgeAuthLimit.success) {
+            return jsonResponse(
+              429,
+              { error: 'Diagnostics authentication rate limit exceeded' },
+              { 'retry-after': '60' },
+            );
+          }
+        } catch {
+          // Edge limiter unavailable: fall through to isolate admission budget.
+        }
+      }
+      const preVerifyBudget = diagnosticsLimiter.checkUnverifiedAdmission(admissionKey);
+      if (!preVerifyBudget.allowed) {
+        return jsonResponse(
+          429,
+          { error: 'Diagnostics authentication rate limit exceeded' },
+          { 'retry-after': String(preVerifyBudget.retryAfterSec ?? 60) },
+        );
+      }
+      try {
+        const verifyRes = await upstreamFetch(`${UPSTREAM_ORIGINS[batch.region].auth}/api/me`, {
+          method: 'GET',
+          headers: { authorization: authHeader, accept: 'application/json' },
+          redirect: 'manual',
+          signal: AbortSignal.timeout(5_000),
+        });
+        if (verifyRes.status === 401 || verifyRes.status === 403) {
+          return jsonResponse(401, { error: 'Invalid or expired account token' });
+        }
+        if (!verifyRes.ok) {
+          return jsonResponse(503, { error: 'Account verification temporarily unavailable' });
+        }
+        const mePayload = await verifyRes.json().catch(() => null);
+        accountId = extractVerifiedAccountId(mePayload);
+      } catch {
+        return jsonResponse(503, { error: 'Account verification temporarily unavailable' });
+      }
+      if (!accountId) {
+        return jsonResponse(401, { error: 'Unable to establish verified account identity' });
+      }
+      diagnosticsLimiter.storeCachedAccount(tokenKey, accountId, tokenExpMs);
+    }
+
+    const accountKey = `${batch.region}:${accountId}`;
+    if (env.DIAGNOSTICS_RATE_LIMITER) {
+      try {
+        const edgeLimit = await env.DIAGNOSTICS_RATE_LIMITER.limit({ key: `diag:${accountKey}` });
+        if (!edgeLimit.success) {
+          return jsonResponse(
+            429,
+            { error: 'Diagnostics ingestion rate limit exceeded' },
+            { 'retry-after': '60' },
+          );
+        }
+      } catch {
+        // Edge limiter unavailable: fall through to isolate budget.
+      }
+    }
+    const budget = diagnosticsLimiter.checkRequest(accountKey);
+    if (!budget.allowed) {
+      return jsonResponse(
+        429,
+        { error: 'Diagnostics ingestion rate limit exceeded' },
+        { 'retry-after': String(budget.retryAfterSec ?? 60) },
+      );
+    }
+
+    const receivedAt = new Date(nowMs).toISOString();
+    const datePrefix = receivedAt.slice(0, 10);
+    const safeAccount = sanitizeAccountPathSegment(accountId);
+    const batchId = generateTicketId();
+    const objectKey = `v1/${datePrefix}/${batch.region}/${safeAccount}/${nowMs}-${batchId}.ndjson`;
+    const cfRay = request.headers.get('cf-ray') ?? undefined;
+    const cfMeta = (request as Request & { cf?: { country?: unknown } }).cf;
+    const country = typeof cfMeta?.country === 'string' ? cfMeta.country.slice(0, 8) : undefined;
+
+    let errorCount = 0;
+    const lines = batch.events.map((ev) => {
+      if (ev.level === 'error') errorCount += 1;
+      return JSON.stringify({
+        receivedAt,
+        batchId,
+        accountId: safeAccount,
+        region: batch.region,
+        buildVersion: batch.buildVersion,
+        clientSessionId: batch.clientSessionId,
+        locale: batch.locale,
+        userAgent: batch.userAgent,
+        online: batch.online,
+        sentAt: batch.sentAt,
+        ...(cfRay ? { cfRay } : {}),
+        ...(country ? { country } : {}),
+        ...ev,
+      });
+    });
+
+    try {
+      await env.DIAGNOSTICS_BUCKET.put(`${objectKey}`, `${lines.join('\n')}\n`, {
+        httpMetadata: { contentType: 'application/x-ndjson; charset=utf-8' },
+        customMetadata: {
+          accountId: safeAccount,
+          region: batch.region,
+          buildVersion: batch.buildVersion,
+          eventCount: String(batch.events.length),
+          errorCount: String(errorCount),
+        },
+      });
+    } catch {
+      return jsonResponse(503, { error: 'Failed to persist diagnostics batch' });
+    }
+
+    return jsonResponse(202, {
+      ok: true,
+      batchId,
+      stored: batch.events.length,
+    });
   }
 
   const target = parseProxyTarget(url.pathname);

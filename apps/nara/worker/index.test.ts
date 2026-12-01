@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createTurnCredentialLimiter, handleProxyRequest } from './index.ts';
+import {
+  createDiagnosticsIngestLimiter,
+  createTurnCredentialLimiter,
+  handleProxyRequest,
+  type DiagnosticsR2Bucket,
+} from './index.ts';
 
 describe('Nara Cloudflare Worker thin edge proxy', () => {
   it('returns health check without touching upstream', async () => {
@@ -668,5 +673,238 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
         g.FixedLengthStream = originalFixedLengthStream;
       }
     }
+  });
+
+  it('ingests authenticated web diagnostics into R2 as scrubbed NDJSON and caches /api/me', async () => {
+    const stored = new Map<string, { value: string; customMetadata?: Record<string, string> }>();
+    const bucket: DiagnosticsR2Bucket = {
+      put: vi.fn(async (key, value, options) => {
+        stored.set(key, { value: String(value), customMetadata: options?.customMetadata });
+      }),
+    };
+    const upstream = vi.fn(async (input: RequestInfo | URL) => {
+      expect(String(input)).toBe('https://auth.cindy.com.cn/api/me');
+      return new Response(JSON.stringify({ passportId: 'pp_xdanger_01' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    const limiter = createDiagnosticsIngestLimiter({ maxRequestsPerWindow: 5 });
+
+    const makeReq = () =>
+      new Request('https://runcindy.com/proxy/diagnostics', {
+        method: 'POST',
+        headers: {
+          origin: 'https://runcindy.com',
+          'sec-fetch-site': 'same-origin',
+          authorization: 'Bearer valid-access-token',
+          'content-type': 'application/json',
+          'cf-ray': 'ray-123',
+        },
+        body: JSON.stringify({
+          schemaVersion: 1,
+          region: 'cn',
+          clientSessionId: 'tab-abc123',
+          buildVersion: '20261201-test',
+          userAgent: 'Mozilla/5.0 Test',
+          locale: 'zh-CN',
+          online: true,
+          sentAt: 1700000000000,
+          events: [
+            {
+              ts: 1700000000000,
+              level: 'error',
+              category: 'runtime-error',
+              code: 'WINDOW_ERROR',
+              message: 'Failed with Bearer leaked-token-99999999, sk-live-secret-1234567890, and {\\"access_token\\":\\"escaped_worker_secret_123\\"}',
+              route: '/threads/:id',
+              runnerId: 'dev_mac_01',
+              meta: { repeatCount: 2, ok: false },
+            },
+          ],
+        }),
+      });
+
+    const first = await handleProxyRequest(
+      makeReq(),
+      { DIAGNOSTICS_BUCKET: bucket },
+      upstream as typeof fetch,
+      undefined,
+      limiter,
+    );
+    expect(first.status).toBe(202);
+    const firstJson = (await first.json()) as { ok: boolean; stored: number; batchId: string };
+    expect(firstJson.ok).toBe(true);
+    expect(firstJson.stored).toBe(1);
+    expect(upstream).toHaveBeenCalledTimes(1);
+    expect(stored.size).toBe(1);
+
+    const [[key, obj]] = [...stored.entries()];
+    expect(key).toMatch(/^v1\/\d{4}-\d{2}-\d{2}\/cn\/pp_xdanger_01\/\d+-[a-z0-9]+\.ndjson$/);
+    expect(obj.customMetadata).toMatchObject({
+      accountId: 'pp_xdanger_01',
+      region: 'cn',
+      buildVersion: '20261201-test',
+      eventCount: '1',
+      errorCount: '1',
+    });
+    const parsedLine = JSON.parse(obj.value.trim()) as Record<string, unknown>;
+    expect(parsedLine.accountId).toBe('pp_xdanger_01');
+    expect(parsedLine.cfRay).toBe('ray-123');
+    expect(parsedLine.runnerId).toBe('dev_mac_01');
+    expect(String(parsedLine.message)).not.toContain('leaked-token-99999999');
+    expect(String(parsedLine.message)).not.toContain('sk-live-secret-1234567890');
+    expect(String(parsedLine.message)).not.toContain('escaped_worker_secret_123');
+
+    // Second batch with the same token hits the account cache instead of calling /api/me again.
+    const second = await handleProxyRequest(
+      makeReq(),
+      { DIAGNOSTICS_BUCKET: bucket },
+      upstream as typeof fetch,
+      undefined,
+      limiter,
+    );
+    expect(second.status).toBe(202);
+    expect(upstream).toHaveBeenCalledTimes(1);
+    expect(stored.size).toBe(2);
+  });
+
+  it('rejects diagnostics requests that fail auth, storage, size, schema, or rate-limit guards', async () => {
+    const bucket: DiagnosticsR2Bucket = { put: vi.fn(async () => undefined) };
+    const upstream = vi.fn(async () => new Response(JSON.stringify({ passportId: 'pp_user_2' }), { status: 200 }));
+
+    // Unconfigured bucket -> 503
+    const noBucket = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/diagnostics', {
+        method: 'POST',
+        headers: { origin: 'https://runcindy.com', authorization: 'Bearer tok' },
+        body: '{}',
+      }),
+      {},
+      upstream as typeof fetch,
+    );
+    expect(noBucket.status).toBe(503);
+
+    // Missing auth -> 401
+    const noAuth = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/diagnostics', {
+        method: 'POST',
+        headers: { origin: 'https://runcindy.com' },
+        body: '{}',
+      }),
+      { DIAGNOSTICS_BUCKET: bucket },
+      upstream as typeof fetch,
+    );
+    expect(noAuth.status).toBe(401);
+
+    // Oversized body (> 32 KiB) -> 413
+    const oversized = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/diagnostics', {
+        method: 'POST',
+        headers: { origin: 'https://runcindy.com', authorization: 'Bearer tok' },
+        body: 'x'.repeat(33 * 1024),
+      }),
+      { DIAGNOSTICS_BUCKET: bucket },
+      upstream as typeof fetch,
+    );
+    expect(oversized.status).toBe(413);
+
+    // Invalid schema -> 400
+    const badSchema = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/diagnostics', {
+        method: 'POST',
+        headers: { origin: 'https://runcindy.com', authorization: 'Bearer tok' },
+        body: JSON.stringify({ schemaVersion: 1, region: 'cn', events: [] }),
+      }),
+      { DIAGNOSTICS_BUCKET: bucket },
+      upstream as typeof fetch,
+    );
+    expect(badSchema.status).toBe(400);
+
+    // Rate limit -> 429
+    const tightLimiter = createDiagnosticsIngestLimiter({ maxRequestsPerWindow: 1 });
+    const makeValid = () =>
+      new Request('https://runcindy.com/proxy/diagnostics', {
+        method: 'POST',
+        headers: { origin: 'https://runcindy.com', authorization: 'Bearer tok-rate' },
+        body: JSON.stringify({
+          schemaVersion: 1,
+          region: 'global',
+          events: [{ level: 'warn', category: 'transport-issue', message: 'Controller issue: OFFLINE' }],
+        }),
+      });
+    const okRes = await handleProxyRequest(
+      makeValid(),
+      { DIAGNOSTICS_BUCKET: bucket },
+      upstream as typeof fetch,
+      undefined,
+      tightLimiter,
+    );
+    expect(okRes.status).toBe(202);
+    const limitedRes = await handleProxyRequest(
+      makeValid(),
+      { DIAGNOSTICS_BUCKET: bucket },
+      upstream as typeof fetch,
+      undefined,
+      tightLimiter,
+    );
+    expect(limitedRes.status).toBe(429);
+    expect(bucket.put).toHaveBeenCalledTimes(1);
+
+    // Unverified admission rate limit bounds /api/me calls independently of distinct tokens from same IP.
+    const unverifiedLimiter = createDiagnosticsIngestLimiter({ maxUnverifiedPerWindow: 1 });
+    const invalidUpstream = vi.fn(async () => new Response('Unauthorized', { status: 401 }));
+    const makeUnverified = (tok: string) =>
+      new Request('https://runcindy.com/proxy/diagnostics', {
+        method: 'POST',
+        headers: {
+          origin: 'https://runcindy.com',
+          authorization: `Bearer ${tok}`,
+          'cf-connecting-ip': '203.0.113.10',
+        },
+        body: JSON.stringify({
+          schemaVersion: 1,
+          region: 'global',
+          events: [{ level: 'error', category: 'runtime-error', message: 'boom' }],
+        }),
+      });
+    const probe1 = await handleProxyRequest(
+      makeUnverified('fake-token-a'),
+      { DIAGNOSTICS_BUCKET: bucket },
+      invalidUpstream as typeof fetch,
+      undefined,
+      unverifiedLimiter,
+    );
+    expect(probe1.status).toBe(401);
+    const probe2 = await handleProxyRequest(
+      makeUnverified('fake-token-b'),
+      { DIAGNOSTICS_BUCKET: bucket },
+      invalidUpstream as typeof fetch,
+      undefined,
+      unverifiedLimiter,
+    );
+    expect(probe2.status).toBe(429);
+    expect(invalidUpstream).toHaveBeenCalledTimes(1);
+
+    // Expired JWT is rejected before consulting cache or /api/me, and out-of-range timestamps clamp to now.
+    const encodeSeg = (obj: unknown) =>
+      btoa(JSON.stringify(obj)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const expiredJwt = `${encodeSeg({ alg: 'HS256' })}.${encodeSeg({ exp: 1000 })}.sig`;
+    const expiredRes = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/diagnostics', {
+        method: 'POST',
+        headers: { origin: 'https://runcindy.com', authorization: `Bearer ${expiredJwt}` },
+        body: JSON.stringify({
+          schemaVersion: 1,
+          region: 'cn',
+          events: [{ ts: 9e18, level: 'error', category: 'runtime-error', message: 'bad ts' }],
+        }),
+      }),
+      { DIAGNOSTICS_BUCKET: bucket },
+      invalidUpstream as typeof fetch,
+      undefined,
+      createDiagnosticsIngestLimiter(),
+    );
+    expect(expiredRes.status).toBe(401);
   });
 });

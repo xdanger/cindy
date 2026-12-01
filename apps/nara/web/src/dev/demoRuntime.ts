@@ -2144,6 +2144,12 @@ export class DemoNaraRuntime {
     this.tabLeader.claim();
   }
 
+  async getDiagnosticsAuthContext(_opts?: {
+    forceRefresh?: boolean;
+  }): Promise<{ token: string; region: 'cn' | 'global'; accountScope: string | null } | null> {
+    return null;
+  }
+
   async resolveInteraction(executorId: string, requestId: string, decision: unknown): Promise<void> {
     if (this.isFollowerProxy()) {
       return this.tabHub.callRpc('resolveInteraction', [executorId, requestId, decision]);

@@ -1213,6 +1213,8 @@ export class BrowserNaraRuntime {
       }
       case 'setRegion':
         return this.setRegion(args[0] as AuthRegion);
+      case 'getDiagnosticsAuthContext':
+        return this.getDiagnosticsAuthContext(args[0] as { forceRefresh?: boolean } | undefined);
       case 'getProviders':
         return this.getProviders();
       case 'startSocial':
@@ -1944,6 +1946,32 @@ export class BrowserNaraRuntime {
     this.tabLeader.claim();
   }
 
+  async getDiagnosticsAuthContext(opts?: {
+    forceRefresh?: boolean;
+  }): Promise<{ token: string; region: 'cn' | 'global'; accountScope: string | null } | null> {
+    if (!this.isFollowerProxy() && !this.auth.getState().authenticated) {
+      await this.bootstrap().catch(() => undefined);
+    }
+    return this.runOrProxy(
+      'getDiagnosticsAuthContext',
+      [opts],
+      async () => {
+        if (!this.auth.getState().authenticated) {
+          await this.bootstrap().catch(() => undefined);
+        }
+        if (!this.auth.getState().authenticated) return null;
+        const region = this.auth.getRegion();
+        if (region !== 'cn' && region !== 'global') return null;
+        const token = opts?.forceRefresh
+          ? await this.auth.refreshAccessToken()
+          : await this.auth.getAccessToken();
+        if (!token || !this.auth.getState().authenticated) return null;
+        return { token, region, accountScope: this.getCurrentScope() };
+      },
+      { retryOnFailover: true },
+    );
+  }
+
   getStateSnapshot(): AppStateResponse {
     if (this.mirroredAppState && this.isFollowerProxy()) {
       return this.mirroredAppState;
@@ -1971,6 +1999,7 @@ export class BrowserNaraRuntime {
       this.activeScope = null;
       this.hydrationPromise = null;
       this.aggregator.clear();
+      this.controller.clearLogs();
       this.clearMemoryCaches();
       await this.controller.stop();
       await this.auth.setRegion(region);
@@ -2053,6 +2082,7 @@ export class BrowserNaraRuntime {
       this.mirroredAppState = null;
       this.releaseAllLeaderConfigRetainers();
       this.aggregator.clear();
+      this.controller.clearLogs();
       this.clearMemoryCaches();
       if (prevScope) {
         threadDraftSync.clearScope(prevScope);

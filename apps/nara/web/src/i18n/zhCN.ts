@@ -360,6 +360,14 @@ export const zhCN: Record<MessageKey, string> = {
   'status.logs.warn': '警告',
   'status.logs.error': '错误',
   'status.logs.empty': '暂无匹配的连接日志。',
+  'status.logs.reportNow': '立即上报诊断快照',
+  'status.logs.reporting': '上报中…',
+  'status.logs.reportedAt': '{time} 已上报',
+  'status.logs.reportQueued': '{count} 条待上报',
+  'status.logs.reportFailed': '上报失败',
+  'errorBoundary.title': '页面出现异常',
+  'errorBoundary.desc': '界面渲染遇到意外错误，请重新加载恢复。',
+  'errorBoundary.reload': '重新加载',
 
   // Settings & Keyboard Shortcuts
   'settings.kicker': '偏好设置',
@@ -414,6 +422,8 @@ export const zhCN: Record<MessageKey, string> = {
   'settings.general.notificationsTest': '测试',
   'settings.general.notificationsTestTitle': 'Cindy',
   'settings.general.notificationsTestBody': '通知已开启。',
+  'settings.general.diagnosticsTitle': '诊断上报',
+  'settings.general.diagnosticsDesc': '自动上报脱敏后的网页错误与连接诊断，用于排查问题。',
   'settings.general.installTitle': '桌面应用',
   'settings.general.installDesc': '添加到桌面或主屏幕，以独立应用打开。',
   'settings.general.installButton': '安装应用',

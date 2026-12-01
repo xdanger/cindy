@@ -252,6 +252,11 @@ export const api = {
 
   claimTabLeadership: (): void => runtime.claimTabLeadership(),
 
+  getDiagnosticsAuthContext: (opts?: {
+    forceRefresh?: boolean;
+  }): Promise<{ token: string; region: 'cn' | 'global'; accountScope: string | null } | null> =>
+    runtime.getDiagnosticsAuthContext(opts),
+
   peekThreadLiveState: (threadId: string): ThreadLiveSnapshot | null =>
     runtime.peekThreadLiveState(threadId),
 

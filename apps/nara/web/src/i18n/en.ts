@@ -358,6 +358,14 @@ export const en = {
   'status.logs.warn': 'Warn',
   'status.logs.error': 'Error',
   'status.logs.empty': 'No matching connection logs.',
+  'status.logs.reportNow': 'Send diagnostic snapshot',
+  'status.logs.reporting': 'Sending…',
+  'status.logs.reportedAt': 'Sent {time}',
+  'status.logs.reportQueued': '{count} queued',
+  'status.logs.reportFailed': 'Upload failed',
+  'errorBoundary.title': 'Something went wrong',
+  'errorBoundary.desc': 'The interface hit an unexpected render error. Reload to recover.',
+  'errorBoundary.reload': 'Reload',
 
   // Settings & Keyboard Shortcuts
   'settings.kicker': 'Preferences',
@@ -412,6 +420,8 @@ export const en = {
   'settings.general.notificationsTest': 'Test',
   'settings.general.notificationsTestTitle': 'Cindy',
   'settings.general.notificationsTestBody': 'Notifications are active.',
+  'settings.general.diagnosticsTitle': 'Diagnostics',
+  'settings.general.diagnosticsDesc': 'Send redacted web errors and connection diagnostics to help troubleshoot issues.',
   'settings.general.installTitle': 'App',
   'settings.general.installDesc': 'Install Cindy as a standalone desktop or mobile app.',
   'settings.general.installButton': 'Install',
