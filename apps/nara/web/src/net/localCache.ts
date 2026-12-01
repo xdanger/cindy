@@ -1796,6 +1796,90 @@ export class NaraLocalCache {
     }
   }
 
+  private async deleteScopeFromDb(
+    db: IDBDatabase,
+    scope: string,
+    shouldDelete?: () => boolean,
+  ): Promise<void> {
+    const storeNames = [
+      STORE_THREADS_SNAPSHOT,
+      STORE_RUNNER_META,
+      STORE_THREAD_MESSAGES,
+      STORE_THREAD_ACCESS,
+      STORE_THREAD_HISTORY,
+      STORE_USER_PREFS,
+    ].filter((name) => db.objectStoreNames.contains(name));
+    if (storeNames.length === 0) return;
+    try {
+      if (shouldDelete && !shouldDelete()) return;
+      const tx = db.transaction([...storeNames], 'readwrite');
+      for (const name of storeNames) {
+        const store = tx.objectStore(name);
+        const keysReq = store.index(INDEX_BY_SCOPE).getAllKeys(scope) as IDBRequest<IDBValidKey[]>;
+        keysReq.onsuccess = () => {
+          if (shouldDelete && !shouldDelete()) return;
+          const keys = keysReq.result;
+          if (!Array.isArray(keys)) return;
+          for (const key of keys) {
+            store.delete(key);
+          }
+        };
+      }
+      await waitForTransaction(tx);
+    } catch {
+      // silently degrade on storage failure
+    }
+  }
+
+  private async clearAllFromDb(
+    db: IDBDatabase,
+    shouldDelete?: () => boolean,
+  ): Promise<void> {
+    const storeNames = [
+      STORE_THREADS_SNAPSHOT,
+      STORE_RUNNER_META,
+      STORE_THREAD_MESSAGES,
+      STORE_THREAD_ACCESS,
+      STORE_THREAD_HISTORY,
+      STORE_USER_PREFS,
+    ].filter((name) => db.objectStoreNames.contains(name));
+    if (storeNames.length === 0) return;
+    try {
+      if (shouldDelete && !shouldDelete()) return;
+      const tx = db.transaction([...storeNames], 'readwrite');
+      for (const name of storeNames) {
+        tx.objectStore(name).clear();
+      }
+      await waitForTransaction(tx);
+    } catch {
+      // silently degrade on storage failure
+    }
+  }
+
+  /**
+   * Deletes persisted IndexedDB entries for `scope` without emitting another
+   * cross-tab invalidation broadcast. Used by newer-schema tabs during rolling
+   * upgrades when an older leader tab cannot open the upgraded database.
+   */
+  async purgeScopeFromStorage(scope: string, shouldDelete?: () => boolean): Promise<void> {
+    if (!scope) return;
+    if (shouldDelete && !shouldDelete()) return;
+    const db = await this.openDb();
+    if (!db) return;
+    await this.deleteScopeFromDb(db, scope, shouldDelete);
+  }
+
+  /**
+   * Clears all persisted IndexedDB stores without emitting another cross-tab
+   * invalidation broadcast.
+   */
+  async purgeAllFromStorage(shouldDelete?: () => boolean): Promise<void> {
+    if (shouldDelete && !shouldDelete()) return;
+    const db = await this.openDb();
+    if (!db) return;
+    await this.clearAllFromDb(db, shouldDelete);
+  }
+
   async clearScope(scope: string): Promise<void> {
     if (!scope) return;
     this.scopeEpochs.set(scope, (this.scopeEpochs.get(scope) ?? 0) + 1);
@@ -1810,32 +1894,7 @@ export class NaraLocalCache {
 
     const db = await this.openDb();
     if (!db) return;
-
-    const storeNames = [
-      STORE_THREADS_SNAPSHOT,
-      STORE_RUNNER_META,
-      STORE_THREAD_MESSAGES,
-      STORE_THREAD_ACCESS,
-      STORE_THREAD_HISTORY,
-      STORE_USER_PREFS,
-    ].filter((name) => db.objectStoreNames.contains(name));
-    try {
-      const tx = db.transaction([...storeNames], 'readwrite');
-      for (const name of storeNames) {
-        const store = tx.objectStore(name);
-        const keysReq = store.index(INDEX_BY_SCOPE).getAllKeys(scope) as IDBRequest<IDBValidKey[]>;
-        keysReq.onsuccess = () => {
-          const keys = keysReq.result;
-          if (!Array.isArray(keys)) return;
-          for (const key of keys) {
-            store.delete(key);
-          }
-        };
-      }
-      await waitForTransaction(tx);
-    } catch {
-      // silently degrade on storage failure
-    }
+    await this.deleteScopeFromDb(db, scope);
   }
 
   async clearAll(): Promise<void> {
@@ -1854,24 +1913,7 @@ export class NaraLocalCache {
 
     const db = await this.openDb();
     if (!db) return;
-
-    const storeNames = [
-      STORE_THREADS_SNAPSHOT,
-      STORE_RUNNER_META,
-      STORE_THREAD_MESSAGES,
-      STORE_THREAD_ACCESS,
-      STORE_THREAD_HISTORY,
-      STORE_USER_PREFS,
-    ].filter((name) => db.objectStoreNames.contains(name));
-    try {
-      const tx = db.transaction([...storeNames], 'readwrite');
-      for (const name of storeNames) {
-        tx.objectStore(name).clear();
-      }
-      await waitForTransaction(tx);
-    } catch {
-      // silently degrade on storage failure
-    }
+    await this.clearAllFromDb(db);
   }
 
   dispose(): void {

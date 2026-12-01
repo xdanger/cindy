@@ -3745,5 +3745,97 @@ describe('BrowserNaraRuntime & review regressions', () => {
 
       rt2.dispose();
     });
+
+    // Basis: During a rolling upgrade from IndexedDB v5 to v6, an older leader tab hits VersionError
+    // on clearScope() during logout, so v6 follower tabs must purge persisted records directly.
+    // Coverage gap: Prior logout tests assumed leader and follower shared the same IndexedDB schema version.
+    // Minimal failing input: v6 follower proxying logout() to a leader that leaves v6 IndexedDB populated.
+    // Tier: unit
+    it('purges persisted v6 IndexedDB records when logout is handled by a pre-v6 leader tab', async () => {
+      const dbName = `nara_test_v6_logout_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const region = 'cn';
+      const scope = `${region}:user-rolling`;
+      const threadId = 'dev-1::sess-rolling';
+      const sharedIdb = createSharedInMemoryIdb();
+
+      const cache = new NaraLocalCache({
+        dbName,
+        indexedDBFactory: sharedIdb,
+        writeDebounceMs: 0,
+      });
+      await cache.putThreadsSnapshot(scope, 'active', {
+        threads: [
+          {
+            id: threadId,
+            sessionId: 'sess-rolling',
+            executorId: 'dev-1',
+            executorName: 'MacBook',
+            executorOnline: true,
+            title: 'Rolling Upgrade Thread',
+            preview: 'Sensitive preview',
+            workingDir: '/Users/dev/secret',
+            projectDir: '/Users/dev/secret',
+            projectName: 'secret',
+            agentKind: 'codex',
+            model: 'gpt-5',
+            status: 'active',
+            pinned: false,
+            running: false,
+            needsYou: false,
+            waitingOn: 'none',
+            pendingInteractionCount: 0,
+            createdAt: 1000,
+            updatedAt: 2000,
+          },
+        ],
+        runners: [],
+      });
+      await cache.putThreadMessages(scope, threadId, {
+        threadId,
+        session: { id: 'sess-rolling', title: 'Rolling Upgrade Thread' },
+        messages: [{ id: 'm1', role: 'user', content: 'secret message', createdAt: 1000 }],
+        inTurn: false,
+        pendingInteractions: [],
+      });
+      await cache.putScopePrefs(scope, { lastExecutorId: 'dev-1' });
+      await cache.putExecutorComposerPrefs(scope, 'dev-1', { lastWorkingDir: '/Users/dev/secret' });
+
+      // Simulate a v6 follower runtime whose logout RPC is proxied to an old v5 leader
+      // that clears localStorage auth but cannot delete from v6 IndexedDB (VersionError).
+      const rt = new BrowserNaraRuntime({ localCache: cache });
+      const intern = rt as unknown as {
+        activeScope: string | null;
+        tabLeader: { getState: () => 'leader' | 'standby' };
+        tabHub: {
+          hasChannel: () => boolean;
+          callRpc: (method: string, args: unknown[]) => Promise<unknown>;
+        };
+        auth: {
+          hasPersistedSession: () => boolean;
+          syncRegionFromStorage: (region?: string) => void;
+        };
+      };
+      intern.activeScope = scope;
+      vi.spyOn(intern.tabLeader, 'getState').mockReturnValue('standby');
+      vi.spyOn(intern.tabHub, 'hasChannel').mockReturnValue(true);
+      vi.spyOn(intern.auth, 'hasPersistedSession').mockReturnValue(false);
+      const rpcSpy = vi.spyOn(intern.tabHub, 'callRpc').mockImplementation(async (method: string) => {
+        if (method === 'logout') {
+          // Old v5 leader clears auth token but leaves v6 IndexedDB intact due to VersionError.
+          return undefined;
+        }
+        return undefined;
+      });
+
+      await rt.logout();
+      expect(rpcSpy).toHaveBeenCalledWith('logout', [], undefined);
+
+      expect(await cache.getThreadsSnapshot(scope, 'active')).toBeNull();
+      expect(await cache.getThreadMessages(scope, threadId)).toBeNull();
+      const prefsAfter = await cache.getAllUserPrefs(scope);
+      expect(prefsAfter).toEqual([]);
+
+      rt.dispose();
+    });
   });
 });

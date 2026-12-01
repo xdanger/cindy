@@ -789,6 +789,17 @@ export class BrowserNaraRuntime {
           });
         }
       }
+      // Rolling upgrade safeguard: if an older-schema leader tab initiated invalidation,
+      // its IndexedDB open fails with VersionError, so perform the persisted deletion here
+      // without re-broadcasting.
+      if (invalidatedScope === null) {
+        void this.localCache.purgeAllFromStorage(() => this.activeScope === null);
+      } else {
+        void this.localCache.purgeScopeFromStorage(
+          invalidatedScope,
+          () => this.activeScope !== invalidatedScope,
+        );
+      }
     });
 
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
@@ -1311,6 +1322,10 @@ export class BrowserNaraRuntime {
           this.clearMemoryCaches();
           if (prevScope) {
             threadDraftSync.clearScope(prevScope);
+            void this.localCache.purgeScopeFromStorage(
+              prevScope,
+              () => !this.auth.hasPersistedSession() && this.activeScope !== prevScope,
+            );
           }
         }
       }
@@ -2564,7 +2579,10 @@ export class BrowserNaraRuntime {
   }
 
   async logout(): Promise<void> {
-    return this.runOrProxy('logout', [], async () => {
+    const followerScope = this.isFollowerProxy()
+      ? (this.activeScope ?? this.getCurrentScope())
+      : null;
+    await this.runOrProxy('logout', [], async () => {
       const prevScope = this.activeScope ?? this.getCurrentScope();
       this.scopeGeneration += 1;
       this.activeScope = null;
@@ -2580,6 +2598,26 @@ export class BrowserNaraRuntime {
       }
       await this.auth.logout();
     });
+    // Rolling upgrade safeguard: if logout was proxied to a pre-v6 leader tab whose
+    // `localCache.clearScope` fails with VersionError, ensure this v6 tab purges the
+    // persisted IndexedDB records before logout resolves.
+    if (followerScope) {
+      this.auth.syncRegionFromStorage(this.mirroredAppState?.auth.region);
+      if (!this.auth.hasPersistedSession()) {
+        if (this.activeScope === followerScope) {
+          this.scopeGeneration += 1;
+          this.activeScope = null;
+          this.hydrationPromise = null;
+          this.aggregator.clear();
+          this.clearMemoryCaches();
+          threadDraftSync.clearScope(followerScope);
+        }
+        await this.localCache.purgeScopeFromStorage(
+          followerScope,
+          () => !this.auth.hasPersistedSession() && this.activeScope !== followerScope,
+        );
+      }
+    }
   }
 
   getCachedThreads(status: ThreadsSnapshotStatus = 'active'): ThreadsResponse | null {
