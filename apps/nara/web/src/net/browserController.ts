@@ -63,6 +63,8 @@ import type { BrowserAuth } from './browserAuth';
 import {
   compressBrowserImageForUpload,
   computeOfficialAgentNetSlot,
+  formatMediaUploadError,
+  isTransientAgentNetMediaError,
   openBrowserEncryptedMedia,
   remoteMediaCache,
   sentMediaPreviewCache,
@@ -102,6 +104,52 @@ interface StoredAgentNetIdentity {
 const AGENT_NET_STORAGE_PREFIX = 'nara_agent_net_id_v2_';
 const RENEWAL_MARGIN_MS = 24 * 60 * 60_000;
 const APP_VERSION = '0.9.0-web';
+const DEFAULT_MEDIA_RETRY_DELAY_MS = 500;
+
+function raceWithAbort<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return work;
+  if (signal.aborted) {
+    return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    work.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
+function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) {
+    if (signal?.aborted) {
+      return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+    }
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal!.reason ?? new DOMException('Aborted', 'AbortError'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
 
 const CONTROLLER_CAPABILITIES = [
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
@@ -248,7 +296,9 @@ export class BrowserNaraController {
   private agentNetSocket: AgentNetSocket | null = null;
   private agentNetApi: PortableAgentNetClient | null = null;
   private agentNetIdentity: BrowserAgentNetIdentity | null = null;
+  private agentNetMemberInFlight: Promise<{ api: PortableAgentNetClient; identity: BrowserAgentNetIdentity }> | null = null;
   private agentNetRefused = false;
+  private mediaRetryDelayMs = DEFAULT_MEDIA_RETRY_DELAY_MS;
   private status: DeviceLinkStatus = 'stopped';
   private issue: DeviceLinkConnectionIssue | null = null;
   private primaryEncrypted = false;
@@ -257,7 +307,7 @@ export class BrowserNaraController {
   private readonly latestSeenAtByDevice = new Map<string, number>();
   private readonly knownAgentNetPeers = new Map<string, DeviceCertificate>();
   private readonly authenticatedPeerAgentNetMode = new Map<string, boolean>();
-  private directoryDiscoveryInFlight: Promise<boolean> | null = null;
+  private directoryDiscoveryInFlight: { work: Promise<boolean>; waiters: number } | null = null;
   private lastDirectorySuccessAt = 0;
   private partialV2RenameEpoch = 0;
   private readonly partialV2Renames = new Map<string, { name: string; epoch: number }>();
@@ -477,6 +527,40 @@ export class BrowserNaraController {
     return { api, identity };
   }
 
+  private ensureAgentNetMemberSingleFlight(
+    region: string,
+    userId: string,
+    generation: number,
+  ): Promise<{ api: PortableAgentNetClient; identity: BrowserAgentNetIdentity }> {
+    if (
+      this.agentNetApi &&
+      this.agentNetIdentity &&
+      this.startGeneration === generation &&
+      this.agentNetApi.certificate.expiresAt - Date.now() > RENEWAL_MARGIN_MS
+    ) {
+      return Promise.resolve({ api: this.agentNetApi, identity: this.agentNetIdentity });
+    }
+    if (this.agentNetMemberInFlight && this.startGeneration === generation) {
+      return this.agentNetMemberInFlight;
+    }
+    const assertCurrent = () => {
+      if (
+        this.startGeneration !== generation ||
+        this.auth.getRegion() !== region ||
+        this.auth.getUserId() !== userId
+      ) {
+        throw new Error('AGENT_NET_OWNER_CHANGED');
+      }
+    };
+    const work = this.ensureAgentNetMember(region, userId, assertCurrent).finally(() => {
+      if (this.agentNetMemberInFlight === work) {
+        this.agentNetMemberInFlight = null;
+      }
+    });
+    this.agentNetMemberInFlight = work;
+    return work;
+  }
+
   async start(): Promise<void> {
     const userId = this.auth.getUserId();
     if (!userId) return;
@@ -550,7 +634,7 @@ export class BrowserNaraController {
       if (this.agentNetRefused || !isCurrent()) return null;
       try {
         const [{ api, identity }, coreModule] = await Promise.all([
-          this.ensureAgentNetMember(region, userId, assertCurrent),
+          this.ensureAgentNetMemberSingleFlight(region, userId, generation),
           loadCoreWasmModule(),
         ]);
         assertCurrent();
@@ -846,6 +930,7 @@ export class BrowserNaraController {
     this.agentNetSocket = null;
     this.agentNetApi = null;
     this.agentNetIdentity = null;
+    this.agentNetMemberInFlight = null;
     this.status = 'stopped';
     this.primaryEncrypted = false;
     this.issue = null;
@@ -1059,7 +1144,7 @@ export class BrowserNaraController {
     if (!api) {
       if (!this.agentNetRefused && startUserId) {
         try {
-          const member = await this.ensureAgentNetMember(startRegion, startUserId, assertCurrent);
+          const member = await this.ensureAgentNetMemberSingleFlight(startRegion, startUserId, startGen);
           assertCurrent();
           api = member.api;
         } catch (error) {
@@ -1376,50 +1461,60 @@ export class BrowserNaraController {
     // caller's abort cancel sibling uploads; failures are never cached.
     const api = this.agentNetApi;
     const startGen = this.startGeneration;
-    let work = this.directoryDiscoveryInFlight;
-    if (!work) {
-      const nextWork = api
-        .directory(AbortSignal.timeout(8_000))
-        .then((directory) => {
-          if (this.startGeneration !== startGen) return false;
-          for (const entry of directory) {
-            if (verifyAgentNetCertificate(rootKey, entry.certificate)) {
-              this.knownAgentNetPeers.set(entry.certificate.deviceId, entry.certificate);
-            }
+    let flight = this.directoryDiscoveryInFlight;
+    if (!flight) {
+      const runDirectoryOnce = async (): Promise<boolean> => {
+        const directory = await api.directory(AbortSignal.timeout(8_000));
+        if (this.startGeneration !== startGen) return false;
+        for (const entry of directory) {
+          if (verifyAgentNetCertificate(rootKey, entry.certificate)) {
+            this.knownAgentNetPeers.set(entry.certificate.deviceId, entry.certificate);
           }
-          this.lastDirectorySuccessAt = Date.now();
-          return true;
-        })
-        .catch(() => false)
-        .finally(() => {
-          if (this.directoryDiscoveryInFlight === nextWork) {
-            this.directoryDiscoveryInFlight = null;
+        }
+        this.lastDirectorySuccessAt = Date.now();
+        return true;
+      };
+      const nextFlight: { work: Promise<boolean>; waiters: number } = {
+        work: Promise.resolve(false),
+        waiters: 0,
+      };
+      nextFlight.work = (async () => {
+        try {
+          return await runDirectoryOnce();
+        } catch (err) {
+          if (
+            this.startGeneration !== startGen ||
+            nextFlight.waiters <= 0 ||
+            !isTransientAgentNetMediaError(err, { treatUnabortedAbortAsTimeout: true })
+          ) {
+            return false;
           }
-        });
-      this.directoryDiscoveryInFlight = nextWork;
-      work = nextWork;
+          await sleepWithAbort(this.mediaRetryDelayMs);
+          if (this.startGeneration !== startGen || nextFlight.waiters <= 0) {
+            return false;
+          }
+          try {
+            return await runDirectoryOnce();
+          } catch {
+            return false;
+          }
+        }
+      })().finally(() => {
+        if (this.directoryDiscoveryInFlight === nextFlight) {
+          this.directoryDiscoveryInFlight = null;
+        }
+      });
+      this.directoryDiscoveryInFlight = nextFlight;
+      flight = nextFlight;
     }
 
-    const ok = await (signal
-      ? new Promise<boolean>((resolve, reject) => {
-          if (signal.aborted) {
-            reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
-            return;
-          }
-          const onAbort = () => reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
-          signal.addEventListener('abort', onAbort, { once: true });
-          work.then(
-            (value) => {
-              signal.removeEventListener('abort', onAbort);
-              resolve(value);
-            },
-            (err) => {
-              signal.removeEventListener('abort', onAbort);
-              reject(err);
-            },
-          );
-        })
-      : work);
+    flight.waiters += 1;
+    let ok: boolean;
+    try {
+      ok = await raceWithAbort(flight.work, signal);
+    } finally {
+      flight.waiters = Math.max(0, flight.waiters - 1);
+    }
     assertCurrent();
     if (!ok) {
       return { cert: null, directoryUnavailable: true };
@@ -1445,6 +1540,8 @@ export class BrowserNaraController {
       throw new Error('File exceeds the 2 GB attachment limit');
     }
 
+    let transportTag: 'init' | 'agent-net' | 'legacy-oss' = 'init';
+
     const startGen = this.startGeneration;
     const startRegion = this.auth.getRegion();
     const startUserId = this.auth.getUserId();
@@ -1462,156 +1559,208 @@ export class BrowserNaraController {
       assertSameSession();
     };
 
-    assertCurrent();
-    const inferredMime = resolveUploadMimeType(file.name, file.type || undefined);
-    const compressed = await compressBrowserImageForUpload(file, inferredMime, {
-      signal: opts?.signal,
-    });
-    assertCurrent();
-    const uploadBlob: Blob = compressed?.blob ?? file;
-    const contentType = compressed?.mimeType ?? inferredMime;
-    const peerFallbackAuthenticated = this.isPeerAgentNetFallbackAuthenticated(targetId);
-    const { cert: peerCert, directoryUnavailable } = peerFallbackAuthenticated
-      ? { cert: null, directoryUnavailable: false }
-      : await this.resolvePeerAgentNetCertificate(targetId, assertCurrent, opts?.signal);
-    assertCurrent();
-
-    // Fail closed whenever the peer is known to be an Agent-Net device (via socket or prior
-    // signed directory) without an authenticated fallback mode, or when Agent-Net is active and
-    // the directory lookup failed, so encrypted-capable uploads can never silently downgrade.
-    if (
-      !peerCert &&
-      !peerFallbackAuthenticated &&
-      !this.agentNetRefused &&
-      (this.isKnownAgentNetPeer(targetId) || directoryUnavailable)
-    ) {
-      throw new Error('AGENT_NET_MEDIA_PEER_UNAVAILABLE');
-    }
-
-    if (peerCert && this.agentNetApi && this.agentNetIdentity) {
-      const slot = computeOfficialAgentNetSlot(
-        startRegion,
-        this.auth.getPublicEndpoints().agentNetApiBaseUrl,
-      );
-      const uploaded = await uploadBrowserEncryptedMedia({
-        api: this.agentNetApi,
-        identity: this.agentNetIdentity,
-        slot,
-        recipientDeviceId: targetId,
-        recipientTransportKey: peerCert.transportKey,
-        size: uploadBlob.size,
-        contentType,
-        read: async (offset, length) =>
-          new Uint8Array(await uploadBlob.slice(offset, offset + length).arrayBuffer()),
+    try {
+      assertCurrent();
+      if (this.startInFlight) {
+        await raceWithAbort(this.startInFlight.catch(() => undefined), opts?.signal);
+      }
+      assertCurrent();
+      const inferredMime = resolveUploadMimeType(file.name, file.type || undefined);
+      const compressed = await compressBrowserImageForUpload(file, inferredMime, {
         signal: opts?.signal,
-        onProgress: (loaded) => opts?.onProgress?.(loaded, uploadBlob.size),
-        assertCurrent,
       });
       assertCurrent();
-      const attachment = buildUploadedAttachment({
-        ossKey: uploaded.key,
-        name: file.name,
-        size: uploadBlob.size,
-        sha256: uploaded.sha256,
-        mimeType: contentType,
-      });
-      if (attachment.category === 'image') {
-        sentMediaPreviewCache.register(
-          [attachment.url ?? attachment.path, `sha256:${attachment.sha256}`],
-          uploadBlob,
-          attachment.mimeType,
-        );
-      }
-      return attachment;
-    }
+      const uploadBlob: Blob = compressed?.blob ?? file;
+      const contentType = compressed?.mimeType ?? inferredMime;
+      const peerFallbackAuthenticated = this.isPeerAgentNetFallbackAuthenticated(targetId);
 
-    // Legacy Device-Link OSS presign-put fallback for non-Agent-Net peers (or authenticated fallback).
-    const sha256 = await sha256BlobHex(uploadBlob, { signal: opts?.signal });
-    assertCurrent();
-    const presigned = await this.officialFetch<{
-      putUrl?: string;
-      key?: string;
-      accelerateUrl?: string;
-    }>('device-link', '/api/device-link/media/presign-put', {
-      method: 'POST',
-      body: {
-        size: uploadBlob.size,
-        contentType,
-        ext: uploadExtForName(file.name, contentType),
-      },
-      timeoutMs: 12_000,
-      assertCurrent,
-    });
-    if (!presigned?.putUrl || !presigned?.key) {
-      throw new Error('Invalid attachment upload URL');
-    }
-
-    const headers: Record<string, string> = {
-      'Content-Type': contentType,
-      'x-oss-object-acl': 'private',
-    };
-    const cleanupPresignedObject = async () => {
-      await this.officialFetch('device-link', '/api/device-link/media', {
-        method: 'DELETE',
-        body: { key: presigned.key },
-        timeoutMs: 5_000,
-        // Keep cleanup bound to the initiating account/region while still running after caller abort.
-        assertCurrent: assertSameSession,
-      }).catch(() => undefined);
-    };
-    const urls = [
-      presigned.putUrl,
-      ...(presigned.accelerateUrl && presigned.accelerateUrl !== presigned.putUrl
-        ? [presigned.accelerateUrl]
-        : [presigned.putUrl]),
-    ];
-
-    try {
-      let uploadedOk = false;
-      let lastError: unknown;
-      for (let attempt = 0; attempt < urls.length; attempt += 1) {
-        assertCurrent();
+      // Avoid racing ahead of Agent-Net member initialization right after page reload or
+      // standby-to-leader startup, which would otherwise fall through to legacy OSS (CORS).
+      if (
+        !peerFallbackAuthenticated &&
+        !this.agentNetRefused &&
+        (!this.agentNetApi || !this.agentNetIdentity) &&
+        startUserId &&
+        (this.agentNetMemberInFlight !== null || this.client !== null)
+      ) {
         try {
-          const res = await fetch(urls[attempt]!, {
-            method: 'PUT',
-            headers,
-            body: uploadBlob,
-            signal: opts?.signal,
-          });
-          assertCurrent();
-          if (res.ok) {
-            uploadedOk = true;
-            opts?.onProgress?.(uploadBlob.size, uploadBlob.size);
-            break;
-          }
-          lastError = new Error(`Attachment upload failed (HTTP ${res.status})`);
-          if (res.status !== 408 && res.status !== 429 && res.status < 500) break;
+          await raceWithAbort(
+            this.ensureAgentNetMemberSingleFlight(startRegion, startUserId, startGen),
+            opts?.signal,
+          );
         } catch (err) {
           if (opts?.signal?.aborted) throw err;
-          lastError = err;
+          assertSameSession();
+          const msg = err instanceof Error ? err.message : String(err);
+          if (/401|403|DEVICE_REENROLLMENT_REQUIRES_APPROVAL/.test(msg)) {
+            this.agentNetRefused = true;
+            this.log('warn', `Agent-Net 拒绝此设备 (${msg})，附件上传回退到 Device Link`);
+          } else {
+            throw err;
+          }
         }
-      }
-      if (!uploadedOk) {
-        throw lastError instanceof Error ? lastError : new Error('Attachment upload failed');
+        assertCurrent();
       }
 
-      const attachment = buildUploadedAttachment({
-        ossKey: presigned.key,
-        name: file.name,
-        size: uploadBlob.size,
-        sha256,
-        mimeType: contentType,
+      const { cert: peerCert, directoryUnavailable } = peerFallbackAuthenticated
+        ? { cert: null, directoryUnavailable: false }
+        : await this.resolvePeerAgentNetCertificate(targetId, assertCurrent, opts?.signal);
+      assertCurrent();
+
+      // Fail closed whenever the peer is known to be an Agent-Net device (via socket or prior
+      // signed directory) without an authenticated fallback mode, or when Agent-Net is active and
+      // the directory lookup failed, so encrypted-capable uploads can never silently downgrade.
+      if (
+        !peerCert &&
+        !peerFallbackAuthenticated &&
+        !this.agentNetRefused &&
+        (this.isKnownAgentNetPeer(targetId) || directoryUnavailable)
+      ) {
+        throw new Error('AGENT_NET_MEDIA_PEER_UNAVAILABLE');
+      }
+
+      if (peerCert && this.agentNetApi && this.agentNetIdentity) {
+        transportTag = 'agent-net';
+        const slot = computeOfficialAgentNetSlot(
+          startRegion,
+          this.auth.getPublicEndpoints().agentNetApiBaseUrl,
+        );
+        const uploaded = await uploadBrowserEncryptedMedia({
+          api: this.agentNetApi,
+          identity: this.agentNetIdentity,
+          slot,
+          recipientDeviceId: targetId,
+          recipientTransportKey: peerCert.transportKey,
+          size: uploadBlob.size,
+          contentType,
+          read: async (offset, length) =>
+            new Uint8Array(await uploadBlob.slice(offset, offset + length).arrayBuffer()),
+          signal: opts?.signal,
+          onProgress: (loaded) => opts?.onProgress?.(loaded, uploadBlob.size),
+          assertCurrent,
+          chunkRetryDelayMs: this.mediaRetryDelayMs,
+          onChunkRetry: (err) => {
+            this.log(
+              'warn',
+              `附件分片上传瞬时失败，正在重试 [agent-net]（${uploadBlob.size} B，peer=${targetId.slice(0, 8)}）：${formatMediaUploadError(err)}`,
+            );
+          },
+        });
+        assertCurrent();
+        const attachment = buildUploadedAttachment({
+          ossKey: uploaded.key,
+          name: file.name,
+          size: uploadBlob.size,
+          sha256: uploaded.sha256,
+          mimeType: contentType,
+        });
+        if (attachment.category === 'image') {
+          sentMediaPreviewCache.register(
+            [attachment.url ?? attachment.path, `sha256:${attachment.sha256}`],
+            uploadBlob,
+            attachment.mimeType,
+          );
+        }
+        return attachment;
+      }
+
+      // Legacy Device-Link OSS presign-put fallback for non-Agent-Net peers (or authenticated fallback).
+      transportTag = 'legacy-oss';
+      const sha256 = await sha256BlobHex(uploadBlob, { signal: opts?.signal });
+      assertCurrent();
+      const presigned = await this.officialFetch<{
+        putUrl?: string;
+        key?: string;
+        accelerateUrl?: string;
+      }>('device-link', '/api/device-link/media/presign-put', {
+        method: 'POST',
+        body: {
+          size: uploadBlob.size,
+          contentType,
+          ext: uploadExtForName(file.name, contentType),
+        },
+        timeoutMs: 12_000,
+        assertCurrent,
       });
-      if (attachment.category === 'image') {
-        sentMediaPreviewCache.register(
-          [attachment.url ?? attachment.path, `sha256:${attachment.sha256}`],
-          uploadBlob,
-          attachment.mimeType,
+      if (!presigned?.putUrl || !presigned?.key) {
+        throw new Error('Invalid attachment upload URL');
+      }
+
+      const headers: Record<string, string> = {
+        'Content-Type': contentType,
+        'x-oss-object-acl': 'private',
+      };
+      const cleanupPresignedObject = async () => {
+        await this.officialFetch('device-link', '/api/device-link/media', {
+          method: 'DELETE',
+          body: { key: presigned.key },
+          timeoutMs: 5_000,
+          // Keep cleanup bound to the initiating account/region while still running after caller abort.
+          assertCurrent: assertSameSession,
+        }).catch(() => undefined);
+      };
+      const urls = [
+        presigned.putUrl,
+        ...(presigned.accelerateUrl && presigned.accelerateUrl !== presigned.putUrl
+          ? [presigned.accelerateUrl]
+          : [presigned.putUrl]),
+      ];
+
+      try {
+        let uploadedOk = false;
+        let lastError: unknown;
+        for (let attempt = 0; attempt < urls.length; attempt += 1) {
+          assertCurrent();
+          try {
+            const res = await fetch(urls[attempt]!, {
+              method: 'PUT',
+              headers,
+              body: uploadBlob,
+              signal: opts?.signal,
+            });
+            assertCurrent();
+            if (res.ok) {
+              uploadedOk = true;
+              opts?.onProgress?.(uploadBlob.size, uploadBlob.size);
+              break;
+            }
+            lastError = new Error(`Attachment upload failed (HTTP ${res.status})`);
+            if (res.status !== 408 && res.status !== 429 && res.status < 500) break;
+          } catch (err) {
+            if (opts?.signal?.aborted) throw err;
+            lastError = err;
+          }
+        }
+        if (!uploadedOk) {
+          throw lastError instanceof Error ? lastError : new Error('Attachment upload failed');
+        }
+
+        const attachment = buildUploadedAttachment({
+          ossKey: presigned.key,
+          name: file.name,
+          size: uploadBlob.size,
+          sha256,
+          mimeType: contentType,
+        });
+        if (attachment.category === 'image') {
+          sentMediaPreviewCache.register(
+            [attachment.url ?? attachment.path, `sha256:${attachment.sha256}`],
+            uploadBlob,
+            attachment.mimeType,
+          );
+        }
+        return attachment;
+      } catch (err) {
+        await cleanupPresignedObject();
+        throw err;
+      }
+    } catch (err) {
+      if (!opts?.signal?.aborted) {
+        this.log(
+          'warn',
+          `附件上传失败 [${transportTag}]（${file.size} B，peer=${targetId.slice(0, 8)}）：${formatMediaUploadError(err)}`,
         );
       }
-      return attachment;
-    } catch (err) {
-      await cleanupPresignedObject();
       throw err;
     }
   }
@@ -1702,6 +1851,20 @@ export class BrowserNaraController {
       }
 
       if (isAgentNetMediaReference(ossKey)) {
+        if (
+          (!this.agentNetApi || !this.agentNetIdentity) &&
+          !this.agentNetRefused &&
+          (this.agentNetMemberInFlight !== null || this.client !== null)
+        ) {
+          const userId = this.auth.getUserId();
+          if (userId) {
+            await raceWithAbort(
+              this.ensureAgentNetMemberSingleFlight(this.auth.getRegion(), userId, startGen),
+              signal,
+            ).catch(() => undefined);
+            assertCurrent(signal);
+          }
+        }
         if (!this.agentNetApi || !this.agentNetIdentity) {
           throw new Error('Agent-Net is unavailable for encrypted media');
         }

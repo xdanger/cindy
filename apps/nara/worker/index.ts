@@ -636,10 +636,32 @@ export async function handleProxyRequest(
   }
 
   const hasBody = request.method !== 'GET' && request.method !== 'HEAD';
+  let outgoingBody: BodyInit | null | undefined = hasBody ? request.body : undefined;
+  const rawContentLength =
+    hasBody && request.body && !request.headers.has('content-encoding')
+      ? request.headers.get('content-length')?.trim()
+      : undefined;
+  if (rawContentLength && /^\d+$/.test(rawContentLength)) {
+    const expectedLength = Number(rawContentLength);
+    if (Number.isSafeInteger(expectedLength) && expectedLength === 0) {
+      outgoingBody = new Uint8Array(0);
+    } else if (Number.isSafeInteger(expectedLength) && expectedLength > 0) {
+      const FixedLengthStreamCtor = (
+        globalThis as unknown as {
+          FixedLengthStream?: new (length: number) => TransformStream<Uint8Array, Uint8Array>;
+        }
+      ).FixedLengthStream;
+      if (typeof FixedLengthStreamCtor === 'function') {
+        const fixedStream = new FixedLengthStreamCtor(expectedLength);
+        void request.body!.pipeTo(fixedStream.writable).catch(() => undefined);
+        outgoingBody = fixedStream.readable;
+      }
+    }
+  }
   const upstreamRes = await upstreamFetch(upstreamUrl.toString(), {
     method: request.method,
     headers: upstreamHeaders,
-    body: hasBody ? request.body : undefined,
+    body: outgoingBody,
     redirect: 'manual',
   });
 

@@ -11,10 +11,14 @@ import type {
   RunnerMetaResponse,
   RunnerRemoteCatalogsResult,
   SsoDiscovery,
+  SwitchThreadModelPayload,
+  SwitchThreadModelResult,
   ThreadInputProjection,
   ThreadMessagesResponse,
+  ThreadModelSwitchIntent,
   ThreadsResponse,
 } from './types';
+import type { ThreadModelRoute } from './modelPicker';
 
 export type { NaraRuntimeEvent };
 
@@ -238,6 +242,18 @@ export const api = {
     await runtime.resolveInteraction(executorId, requestId, decision);
     return { ok: true };
   },
+
+  getThreadModelSwitchIntent: (threadId: string): Promise<ThreadModelSwitchIntent | null> =>
+    runtime.getThreadModelSwitchIntent(threadId),
+
+  switchThreadModel: (
+    threadId: string,
+    payload: SwitchThreadModelPayload,
+    opts?: {
+      current?: ThreadModelRoute;
+      pendingIntent?: ThreadModelSwitchIntent | null;
+    },
+  ): Promise<SwitchThreadModelResult> => runtime.switchThreadModel(threadId, payload, opts),
 
   getTabLeadership: (): 'leader' | 'standby' => runtime.getTabLeadership(),
 

@@ -15,6 +15,7 @@ import {
 } from '../attachments';
 import { sentMediaPreviewCache, sha256BlobHex } from '../net/browserMedia';
 import type { NaraRuntimeEvent } from '../net/browserRuntime';
+import { planThreadModelSwitch, type ThreadModelRoute } from '../modelPicker';
 import { compareThreadsByRecency } from '../threadFilters';
 import type {
   AppStateResponse,
@@ -30,7 +31,10 @@ import type {
   RunnerMetaResponse,
   RunnerRemoteCatalogsResult,
   SsoDiscovery,
+  SwitchThreadModelPayload,
+  SwitchThreadModelResult,
   ThreadMessagesResponse,
+  ThreadModelSwitchIntent,
   ThreadsResponse,
   UnifiedThread,
 } from '../types';
@@ -51,6 +55,7 @@ interface DemoThreadRecord {
   thread: UnifiedThread;
   messages: RawMessage[];
   pendingInteractions: PendingInteractionEntry[];
+  pendingModelIntent?: ThreadModelSwitchIntent | null;
   inTurn: boolean;
   liveStream?: {
     thinking: string;
@@ -148,7 +153,10 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
       projectDir: '/workspace/cindy',
       projectName: 'cindy',
       agentKind: 'claude-code',
-      model: 'claude-sonnet-4-5',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      effort: 'medium',
+      fastMode: false,
       status: 'active',
       pinned: true,
       running: !allOffline,
@@ -276,7 +284,10 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
       projectDir: '/workspace/cindy',
       projectName: 'cindy',
       agentKind: 'codex',
-      model: 'gpt-5.4',
+      model: 'gpt-6.2-astra',
+      providerId: 'openai',
+      effort: 'high',
+      fastMode: true,
       status: 'active',
       pinned: true,
       running: false,
@@ -339,7 +350,10 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
       projectDir: '/workspace/cindy',
       projectName: 'cindy',
       agentKind: 'claude-code',
-      model: 'claude-sonnet-4-5',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      effort: 'medium',
+      fastMode: false,
       status: 'active',
       pinned: false,
       running: false,
@@ -463,7 +477,10 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
       projectDir: '/workspace/runcindy-docs',
       projectName: 'runcindy-docs',
       agentKind: 'codex',
-      model: 'gpt-5.4',
+      model: 'gpt-6.2-astra',
+      providerId: 'openai',
+      effort: 'high',
+      fastMode: true,
       status: 'active',
       pinned: false,
       running: false,
@@ -505,7 +522,10 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
       projectDir: '/workspace/runcindy-docs',
       projectName: 'runcindy-docs',
       agentKind: 'claude-code',
-      model: 'claude-sonnet-4-5',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      effort: 'medium',
+      fastMode: false,
       status: 'active',
       pinned: false,
       running: false,
@@ -547,7 +567,10 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
       projectDir: '/workspace/design-system',
       projectName: 'design-system',
       agentKind: 'claude-code',
-      model: 'claude-sonnet-4-5',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      effort: 'medium',
+      fastMode: false,
       status: 'active',
       pinned: false,
       running: false,
@@ -589,7 +612,10 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
       projectDir: null,
       projectName: null,
       agentKind: 'claude-code',
-      model: 'claude-sonnet-4-5',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      effort: 'medium',
+      fastMode: false,
       status: 'active',
       pinned: false,
       running: false,
@@ -675,7 +701,10 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
       companionId: 'bot-cindy',
       isBuddyThread: true,
       agentKind: 'claude-code',
-      model: 'claude-sonnet-4-5',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      effort: 'medium',
+      fastMode: false,
       status: 'active',
       pinned: false,
       running: false,
@@ -718,7 +747,10 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
       companionId: 'bot-cindy',
       isBuddyThread: true,
       agentKind: 'claude-code',
-      model: 'claude-sonnet-4-5',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      effort: 'medium',
+      fastMode: false,
       status: 'active',
       pinned: false,
       running: false,
@@ -762,7 +794,10 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
       companionId: 'bot-clara',
       isBuddyThread: true,
       agentKind: 'claude-code',
-      model: 'claude-sonnet-4-5',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      effort: 'medium',
+      fastMode: false,
       status: 'active',
       pinned: false,
       running: false,
@@ -1133,6 +1168,12 @@ export class DemoNaraRuntime {
         id: rec.thread.sessionId,
         title: rec.thread.title,
         workingDir: rec.thread.workingDir,
+        agentKind: rec.thread.agentKind,
+        model: rec.thread.model,
+        providerId: rec.thread.providerId ?? null,
+        agentDeviceId: rec.thread.agentDeviceId ?? null,
+        effort: rec.thread.effort ?? null,
+        fastMode: rec.thread.fastMode ?? false,
       },
       // Mirror Cindy Desktop/Host `local-db:messages:list`: newest-first with ISO-8601 `createdAt` + `rowid`.
       messages: [...page].reverse(),
@@ -1297,12 +1338,42 @@ export class DemoNaraRuntime {
 
     const { executorId, sessionId } = rec.thread;
     const isoNow = new Date(now).toISOString();
+    const appliedIntent = rec.pendingModelIntent ?? null;
+    if (appliedIntent) {
+      rec.pendingModelIntent = null;
+      rec.thread.agentKind =
+        appliedIntent.targetAgentKind === 'claude-code' ? 'cc' : appliedIntent.targetAgentKind;
+      rec.thread.model = appliedIntent.model;
+      rec.thread.providerId = appliedIntent.providerId;
+      rec.thread.effort = appliedIntent.effort ?? null;
+      rec.thread.fastMode = appliedIntent.fastMode ?? false;
+      if (appliedIntent.agentDeviceId !== undefined) {
+        rec.thread.agentDeviceId = appliedIntent.agentDeviceId;
+      }
+    }
     this.emit({
       type: 'remote-push',
       data: {
         deviceId: executorId,
         channel: 'local-db:sessions:patched',
-        payload: { sessionId, patch: { lastActivityAt: isoNow, userSendAt: isoNow, updatedAt: isoNow } },
+        payload: {
+          sessionId,
+          patch: {
+            lastActivityAt: isoNow,
+            userSendAt: isoNow,
+            updatedAt: isoNow,
+            ...(appliedIntent
+              ? {
+                  agentKind: rec.thread.agentKind,
+                  model: rec.thread.model,
+                  providerId: rec.thread.providerId ?? null,
+                  effort: rec.thread.effort ?? null,
+                  fastMode: rec.thread.fastMode ?? false,
+                  agentSwitchIntent: null,
+                }
+              : {}),
+          },
+        },
       },
     });
     this.emit({
@@ -1822,6 +1893,92 @@ export class DemoNaraRuntime {
       return { url: localHit.url, mimeType: localHit.mimeType, size: localHit.size };
     }
     throw new Error('Demo remote media unavailable');
+  }
+
+  async getThreadModelSwitchIntent(threadId: string): Promise<ThreadModelSwitchIntent | null> {
+    return this.records.get(threadId)?.pendingModelIntent ?? null;
+  }
+
+  async switchThreadModel(
+    threadId: string,
+    payload: SwitchThreadModelPayload,
+    opts?: {
+      current?: ThreadModelRoute;
+      pendingIntent?: ThreadModelSwitchIntent | null;
+    },
+  ): Promise<SwitchThreadModelResult> {
+    const rec = this.records.get(threadId);
+    if (!rec) throw new Error('Thread not found');
+    const committed: ThreadModelRoute = {
+      agentKind: opts?.current?.agentKind ?? rec.thread.agentKind,
+      model: opts?.current?.model ?? rec.thread.model,
+      providerId: opts?.current?.providerId ?? rec.thread.providerId ?? null,
+      agentDeviceId: opts?.current?.agentDeviceId ?? rec.thread.agentDeviceId ?? null,
+      effort: opts?.current?.effort ?? rec.thread.effort ?? null,
+      fastMode: opts?.current?.fastMode ?? rec.thread.fastMode ?? false,
+    };
+    const plan = planThreadModelSwitch({
+      committed,
+      pendingIntent: opts?.pendingIntent ?? rec.pendingModelIntent ?? null,
+      target: payload,
+      localDeviceId: rec.thread.executorId,
+    });
+    if (plan.kind === 'noop') {
+      return { deferred: false, kind: 'noop', intent: rec.pendingModelIntent ?? null };
+    }
+    const { executorId, sessionId } = rec.thread;
+    if (plan.kind === 'switch-agent') {
+      const intent: ThreadModelSwitchIntent = {
+        targetAgentKind: plan.targetAgentKind,
+        model: plan.model,
+        providerId: plan.providerId,
+        ...(plan.effort ? { effort: plan.effort } : {}),
+        fastMode: plan.fastMode,
+        ...(plan.relocateAgentDevice ? { agentDeviceId: plan.agentDeviceId } : {}),
+      };
+      rec.pendingModelIntent = intent;
+      this.emit({
+        type: 'remote-push',
+        data: {
+          deviceId: executorId,
+          channel: 'local-db:sessions:patched',
+          payload: { sessionId, patch: { agentSwitchIntent: intent } },
+        },
+      });
+      return { deferred: true, hostPatchedDuringSwitch: true, kind: 'switch-agent', intent };
+    }
+    rec.pendingModelIntent = null;
+    if (plan.kind === 'set-effort') {
+      rec.thread.effort = plan.effort;
+    } else if (plan.kind === 'set-fast-mode') {
+      rec.thread.fastMode = plan.fastMode;
+    } else if (!plan.sameCommittedAcpRoute) {
+      rec.thread.agentKind =
+        plan.targetAgentKind === 'claude-code' ? 'cc' : plan.targetAgentKind;
+      rec.thread.model = plan.model;
+      rec.thread.providerId = plan.providerId;
+      rec.thread.effort = plan.effort;
+      rec.thread.fastMode = plan.fastMode;
+    }
+    this.emit({
+      type: 'remote-push',
+      data: {
+        deviceId: executorId,
+        channel: 'local-db:sessions:patched',
+        payload: {
+          sessionId,
+          patch: {
+            agentKind: rec.thread.agentKind,
+            model: rec.thread.model,
+            providerId: rec.thread.providerId ?? null,
+            effort: rec.thread.effort ?? null,
+            fastMode: rec.thread.fastMode ?? false,
+            agentSwitchIntent: null,
+          },
+        },
+      },
+    });
+    return { deferred: false, hostPatchedDuringSwitch: true, kind: plan.kind, intent: null };
   }
 
   onEvent(listener: (event: NaraRuntimeEvent) => void): () => void {

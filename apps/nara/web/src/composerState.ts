@@ -8,6 +8,7 @@ export interface ComposerActionButtonInput {
   executorOnline: boolean;
   creationPending: boolean;
   sending: boolean;
+  switchingModel?: boolean;
   aborting: boolean;
   awaitingTurnStart: boolean;
   isStreaming: boolean;
@@ -93,6 +94,7 @@ export function resolveComposerActionButton(
       kind: 'send',
       mode: 'enqueue',
       disabled:
+        Boolean(input.switchingModel) ||
         !input.executorOnline ||
         !hasSubmittableContent ||
         input.hasUploadingAttachments ||
@@ -107,6 +109,7 @@ export function resolveComposerActionButton(
         kind: 'send',
         mode: 'enqueue',
         disabled:
+          Boolean(input.switchingModel) ||
           !input.executorOnline ||
           !hasSubmittableContent ||
           input.hasUploadingAttachments ||
@@ -135,6 +138,7 @@ export function resolveComposerActionButton(
     kind: 'send',
     mode: 'send',
     disabled:
+      Boolean(input.switchingModel) ||
       !input.executorOnline ||
       !hasSubmittableContent ||
       input.hasUploadingAttachments ||

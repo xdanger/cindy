@@ -26,6 +26,7 @@ import type {
   NaraPluginEngine,
   NaraPluginEngineModel,
   RunnerMetaResponse,
+  ThreadModelSwitchIntent,
 } from './types';
 
 export const PLUGIN_ENGINE_PROVIDER_PREFIX = 'acp-plugin:';
@@ -1234,4 +1235,325 @@ export function filterModelItems(
       (item.agentDeviceName?.toLowerCase().includes(q) ?? false) ||
       (item.description?.toLowerCase().includes(q) ?? false),
   );
+}
+
+export interface ThreadModelRoute {
+  agentKind: string | null | undefined;
+  model: string | null | undefined;
+  providerId?: string | null;
+  agentDeviceId?: string | null;
+  effort?: string | null;
+  fastMode?: ModelSpeed | null;
+}
+
+export interface ThreadModelSwitchPlan {
+  kind: 'noop' | 'set-model' | 'set-effort' | 'set-fast-mode' | 'switch-agent';
+  /** True when returning to the committed ACP plugin engine while a cross-engine intent is staged. */
+  cancelPendingIntentFirst?: boolean;
+  /** True when the committed ACP route already matches the target model/effort after intent cancellation. */
+  sameCommittedAcpRoute?: boolean;
+  targetAgentKind: PickerHarnessId;
+  model: string;
+  providerId: string | null;
+  agentDeviceId: string | null;
+  relocateAgentDevice: boolean;
+  effort: string | null;
+  fastMode: ModelSpeed;
+}
+
+export interface FallbackModelDisplay {
+  displayName: string;
+  iconKind: ModelIconKind;
+  effort?: string;
+  speed?: ModelSpeed;
+}
+
+export function normalizeAgentKindToHarness(
+  raw: string | null | undefined,
+): PickerHarnessId | null {
+  const value = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (value === 'cc' || value === 'claude-code') return 'claude-code';
+  if (value === 'codex') return 'codex';
+  if (value === 'pi') return 'pi';
+  if (value === 'acp') return 'acp';
+  return null;
+}
+
+export function normalizeModelSpeed(raw: unknown): ModelSpeed {
+  if (raw === 'ultrafast') return 'ultrafast';
+  return raw === true ? true : false;
+}
+
+export function normalizeAgentDeviceId(
+  raw: string | null | undefined,
+  localDeviceId?: string | null,
+): string | null {
+  const trimmed = typeof raw === 'string' ? raw.trim() : '';
+  if (!trimmed) return null;
+  if (localDeviceId && trimmed === localDeviceId.trim()) return null;
+  return trimmed;
+}
+
+export function matchThreadModelSelection(
+  route: ThreadModelRoute | null | undefined,
+  catalog: ModelPickerCatalog,
+  opts?: { localDeviceId?: string | null },
+): ModelSelectionState | null {
+  if (!route || catalog.allItems.length === 0) return null;
+  const harnessId = normalizeAgentKindToHarness(route.agentKind);
+  const model = typeof route.model === 'string' ? route.model.trim() : '';
+  if (!harnessId || !model) return null;
+
+  const providerId =
+    typeof route.providerId === 'string' && route.providerId.trim()
+      ? route.providerId.trim()
+      : null;
+  const agentDeviceId = normalizeAgentDeviceId(route.agentDeviceId, opts?.localDeviceId);
+  const effort = typeof route.effort === 'string' ? route.effort.trim() : '';
+  const speed = normalizeModelSpeed(route.fastMode);
+
+  let best: { item: ModelPickerItem; harness: PickerHarnessOption; score: number } | null = null;
+  for (const item of catalog.allItems) {
+    if (item.offline) continue;
+    const itemDeviceId = normalizeAgentDeviceId(item.agentDeviceId, opts?.localDeviceId);
+    if (itemDeviceId !== agentDeviceId) continue;
+
+    const harness = item.harnesses.find((h) => h.id === harnessId);
+    if (!harness) continue;
+
+    const modelMatches = item.modelId === model || harness.wireModelId === model;
+    if (!modelMatches) continue;
+
+    const exactProvider = providerId !== null && item.providerId === providerId;
+    if (harnessId === 'acp' && providerId !== null && !exactProvider) continue;
+    if (providerId !== null && !exactProvider && item.providerId) continue;
+
+    let score = 0;
+    if (exactProvider) score += 100;
+    if (item.section !== 'other') score += 40;
+    if (effort && item.defaultEffort === effort) score += 12;
+    if (item.defaultSpeed === speed) score += 10;
+    if (item.defaultHarness === harnessId) score += 5;
+    if (harness.wireModelId === model) score += 2;
+
+    if (!best || score > best.score) {
+      best = { item, harness, score };
+    }
+  }
+
+  if (!best) return null;
+  return {
+    itemId: best.item.id,
+    harness: best.harness.id,
+    effort: reconcileEffortForHarness(effort || undefined, best.harness),
+    speed: reconcileSpeedForHarness(speed, best.harness),
+  };
+}
+
+export function planThreadModelSwitch(opts: {
+  committed: ThreadModelRoute;
+  pendingIntent: ThreadModelSwitchIntent | null;
+  target: {
+    targetAgentKind: PickerHarnessId;
+    model: string;
+    providerId?: string | null;
+    agentDeviceId?: string | null;
+    effort?: string | null;
+    fastMode?: ModelSpeed;
+  };
+  localDeviceId?: string | null;
+}): ThreadModelSwitchPlan {
+  const { committed, pendingIntent, target, localDeviceId } = opts;
+
+  const committedHarness = normalizeAgentKindToHarness(committed.agentKind);
+  const committedModel = typeof committed.model === 'string' ? committed.model.trim() : '';
+  const committedProviderId =
+    typeof committed.providerId === 'string' && committed.providerId.trim()
+      ? committed.providerId.trim()
+      : null;
+  const committedAgentDeviceId = normalizeAgentDeviceId(committed.agentDeviceId, localDeviceId);
+  const committedEffort =
+    typeof committed.effort === 'string' && committed.effort.trim()
+      ? committed.effort.trim()
+      : null;
+  const committedFastMode = normalizeModelSpeed(committed.fastMode);
+
+  const effectiveHarness = pendingIntent
+    ? normalizeAgentKindToHarness(pendingIntent.targetAgentKind)
+    : committedHarness;
+  const effectiveModel = pendingIntent ? pendingIntent.model.trim() : committedModel;
+  const effectiveProviderId = pendingIntent
+    ? pendingIntent.providerId?.trim() || null
+    : committedProviderId;
+  const effectiveAgentDeviceId = pendingIntent
+    ? pendingIntent.agentDeviceId !== undefined
+      ? normalizeAgentDeviceId(pendingIntent.agentDeviceId, localDeviceId)
+      : committedAgentDeviceId
+    : committedAgentDeviceId;
+  const effectiveEffort = pendingIntent
+    ? pendingIntent.effort?.trim() || null
+    : committedEffort;
+  const effectiveFastMode = pendingIntent
+    ? normalizeModelSpeed(pendingIntent.fastMode)
+    : committedFastMode;
+
+  const targetAgentKind = target.targetAgentKind;
+  const targetModel = target.model.trim();
+  const targetProviderId =
+    typeof target.providerId === 'string' && target.providerId.trim()
+      ? target.providerId.trim()
+      : null;
+  const targetAgentDeviceId = normalizeAgentDeviceId(target.agentDeviceId, localDeviceId);
+  const targetEffort =
+    typeof target.effort === 'string' && target.effort.trim() ? target.effort.trim() : null;
+  const targetFastMode: ModelSpeed =
+    targetAgentKind === 'acp' ? false : normalizeModelSpeed(target.fastMode);
+
+  const relocateAgentDevice =
+    targetAgentDeviceId !== committedAgentDeviceId ||
+    targetAgentDeviceId !== effectiveAgentDeviceId;
+
+  const base = {
+    targetAgentKind,
+    model: targetModel,
+    providerId: targetProviderId,
+    agentDeviceId: targetAgentDeviceId,
+    relocateAgentDevice,
+    effort: targetEffort,
+    fastMode: targetFastMode,
+  };
+
+  if (
+    effectiveHarness === targetAgentKind &&
+    effectiveModel === targetModel &&
+    effectiveProviderId === targetProviderId &&
+    effectiveAgentDeviceId === targetAgentDeviceId &&
+    effectiveEffort === targetEffort &&
+    effectiveFastMode === targetFastMode
+  ) {
+    return { ...base, kind: 'noop' };
+  }
+
+  const sameCommittedEngine =
+    committedHarness !== null &&
+    committedHarness === targetAgentKind &&
+    committedAgentDeviceId === targetAgentDeviceId &&
+    (targetAgentKind !== 'acp' || committedProviderId === targetProviderId);
+
+  if (!sameCommittedEngine) {
+    return { ...base, kind: 'switch-agent' };
+  }
+
+  if (pendingIntent !== null) {
+    if (committedHarness === 'acp' && targetAgentKind === 'acp') {
+      const sameCommittedAcpRoute =
+        committedModel === targetModel &&
+        committedProviderId === targetProviderId &&
+        committedEffort === targetEffort;
+      return {
+        ...base,
+        kind: 'set-model',
+        cancelPendingIntentFirst: true,
+        sameCommittedAcpRoute,
+      };
+    }
+    return { ...base, kind: 'set-model' };
+  }
+
+  const sameModelAndProvider =
+    committedModel === targetModel && committedProviderId === targetProviderId;
+
+  if (
+    sameModelAndProvider &&
+    committedFastMode === targetFastMode &&
+    committedEffort !== targetEffort &&
+    targetEffort !== null
+  ) {
+    return { ...base, kind: 'set-effort' };
+  }
+
+  if (
+    sameModelAndProvider &&
+    committedEffort === targetEffort &&
+    committedFastMode !== targetFastMode
+  ) {
+    return { ...base, kind: 'set-fast-mode' };
+  }
+
+  return { ...base, kind: 'set-model' };
+}
+
+export function formatFallbackModelDisplay(
+  route: ThreadModelRoute | null | undefined,
+): FallbackModelDisplay | null {
+  if (!route) return null;
+  const model = typeof route.model === 'string' ? route.model.trim() : '';
+  const harness = normalizeAgentKindToHarness(route.agentKind);
+  const providerId = typeof route.providerId === 'string' ? route.providerId.trim() : '';
+  if (!model && !harness) return null;
+
+  const displayName = model || (harness ? (HARNESS_LABELS[harness] ?? harness) : '');
+  const isAg = isAntigravityEngine({ providerId, name: providerId });
+  const iconKind: ModelIconKind = isGeminiModel({ id: model, displayName })
+    ? 'gemini'
+    : isAg
+      ? 'antigravity'
+      : inferModelIconKind(model, displayName, providerId);
+
+  const effort = typeof route.effort === 'string' && route.effort.trim() ? route.effort.trim() : undefined;
+  const speed = normalizeModelSpeed(route.fastMode);
+
+  return {
+    displayName,
+    iconKind,
+    ...(effort ? { effort } : {}),
+    ...(speed !== false ? { speed } : {}),
+  };
+}
+
+/**
+ * Restricts a runner's model catalog for threads with host-enforced routing constraints.
+ * SSH sessions (`remoteHostId` set) cannot switch harnesses or relocate to another computer,
+ * so cross-engine and cross-device entries are omitted while same-engine choices remain usable.
+ */
+export function filterCatalogForThread(
+  catalog: ModelPickerCatalog,
+  thread: { remoteHostId?: string | null; agentKind?: string | null },
+): ModelPickerCatalog {
+  if (!thread.remoteHostId) return catalog;
+  const committedHarness = normalizeAgentKindToHarness(thread.agentKind);
+  if (!committedHarness) return catalog;
+
+  const filterItem = (item: ModelPickerItem): ModelPickerItem | null => {
+    if (item.offline || item.agentDeviceId) return null;
+    if (item.section === 'favorite' && item.defaultHarness !== committedHarness) return null;
+    const matchingHarnesses = item.harnesses.filter((h) => h.id === committedHarness);
+    if (matchingHarnesses.length === 0) return null;
+    if (matchingHarnesses.length === item.harnesses.length && item.defaultHarness === committedHarness) {
+      return item;
+    }
+    const targetHarness = matchingHarnesses[0]!;
+    return {
+      ...item,
+      harnesses: matchingHarnesses,
+      defaultHarness: targetHarness.id,
+      defaultEffort: reconcileEffortForHarness(item.defaultEffort, targetHarness),
+      defaultSpeed: reconcileSpeedForHarness(item.defaultSpeed, targetHarness),
+    };
+  };
+
+  const primaryItems = catalog.primaryItems
+    .map(filterItem)
+    .filter((item): item is ModelPickerItem => item !== null);
+  const otherItems = catalog.otherItems
+    .map(filterItem)
+    .filter((item): item is ModelPickerItem => item !== null);
+
+  return {
+    primaryItems,
+    otherItems,
+    allItems: [...primaryItems, ...otherItems],
+    hasPrimarySplit: primaryItems.length > 0,
+    availableAgents: catalog.availableAgents.filter((a) => a.id === committedHarness),
+  };
 }

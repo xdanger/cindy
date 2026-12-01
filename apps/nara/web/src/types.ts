@@ -130,6 +130,12 @@ export interface UnifiedThread {
   isBuddyThread?: boolean;
   agentKind: string | null;
   model: string | null;
+  providerId?: string | null;
+  agentDeviceId?: string | null;
+  effort?: string | null;
+  fastMode?: ModelSpeed;
+  remoteHostId?: string | null;
+  source?: string | null;
   status: 'active' | 'archived';
   pinned: boolean;
   running: boolean;
@@ -315,6 +321,34 @@ export interface NaraModelFavorite {
 }
 
 export type ModelSpeed = false | true | 'ultrafast';
+
+export interface ThreadModelSwitchIntent {
+  targetAgentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
+  model: string;
+  providerId: string | null;
+  effort?: string;
+  fastMode?: ModelSpeed;
+  agentDeviceId?: string | null;
+  preparation?: 'preparing' | 'failed';
+  preparationError?: string;
+}
+
+export interface SwitchThreadModelPayload {
+  targetAgentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
+  model: string;
+  providerId?: string | null;
+  agentDeviceId?: string | null;
+  effort?: string | null;
+  fastMode?: ModelSpeed;
+}
+
+export interface SwitchThreadModelResult {
+  deferred: boolean;
+  superseded?: boolean;
+  hostPatchedDuringSwitch?: boolean;
+  kind: 'noop' | 'set-model' | 'set-effort' | 'set-fast-mode' | 'switch-agent';
+  intent: ThreadModelSwitchIntent | null;
+}
 
 export interface CreateThreadPayload {
   executorId: string;
