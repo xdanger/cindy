@@ -6,6 +6,7 @@ import type { Topic } from '@cindy/device-link';
 import { normalizeTaskTags, reconcileTaskTags, type TaskTag } from '@cindy/maker-shared';
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
+import { getDeviceListSnapshotMeta } from './browserController';
 import type {
   BuddyProfile,
   RunnerDevice,
@@ -59,7 +60,10 @@ export interface SyncAllDetailedResult {
 
 export interface ThreadControllerPort {
   listDevices(): Promise<RunnerDevice[]>;
-  wasLastListDevicesConfirmed?(): boolean;
+  reconcileDevicesWithLivePresence?(
+    devices: readonly RunnerDevice[],
+    sinceEpoch: number,
+  ): RunnerDevice[];
   ensureLink(deviceId: string): Promise<unknown>;
   subscribe(deviceId: string, topics: Topic[]): Promise<void>;
   invoke<T = unknown>(deviceId: string, channel: string, args?: unknown[]): Promise<T>;
@@ -947,7 +951,9 @@ export class BrowserThreadAggregator {
     const startGen = this.generation;
 
     const runners = await this.controller.listDevices();
-    const directoryConfirmed = this.controller.wasLastListDevicesConfirmed?.() ?? true;
+    const listMeta = getDeviceListSnapshotMeta(runners);
+    const directoryConfirmed = listMeta?.directoryConfirmed ?? true;
+    const listPresenceEpoch = listMeta?.presenceEpoch ?? 0;
     if (this.generation !== startGen) {
       return {
         response: {
@@ -1763,8 +1769,19 @@ export class BrowserThreadAggregator {
         errors.length === 0 &&
         unhealthyRunners.length === 0);
 
+    const latestRunners =
+      this.controller.reconcileDevicesWithLivePresence?.(runners, listPresenceEpoch) ?? runners;
+
     return {
-      response: { threads, buddies, counts, runners, errors, unhealthyRunners, directoryConfirmed },
+      response: {
+        threads,
+        buddies,
+        counts,
+        runners: latestRunners,
+        errors,
+        unhealthyRunners,
+        directoryConfirmed,
+      },
       authoritativeRunnerIds,
       hasAuthoritativeUpdate,
     };

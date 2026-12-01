@@ -24,6 +24,7 @@ vi.hoisted(() => {
 
 import { I18nProvider } from '../i18n';
 import type { RunnerDevice } from '../types';
+import { attachDeviceListSnapshotMeta } from '../net/browserController';
 import { BrowserThreadAggregator, type ThreadControllerPort } from '../net/threads';
 import {
   AVATAR_CONNECT_PUNCH_MS,
@@ -104,21 +105,49 @@ describe('resolveServerConnectionState', () => {
     expect(resolveServerConnectionState('online', onlineCount, true)).toBe('no-devices');
   });
 
-  it('propagates directoryConfirmed=false from BrowserThreadAggregator when directory reads fail', async () => {
-    const controller: ThreadControllerPort = {
-      listDevices: async () => [],
-      wasLastListDevicesConfirmed: () => false,
+  it('propagates per-call directoryConfirmed=false and reconciles mid-sync offline presence before returning shared results', async () => {
+    const failedController: ThreadControllerPort = {
+      listDevices: async () =>
+        attachDeviceListSnapshotMeta([], {
+          directoryConfirmed: false,
+          presenceEpoch: 1,
+        }),
       ensureLink: async () => undefined,
       subscribe: async () => undefined,
       invoke: async <T,>() => [] as unknown as T,
     };
-    const aggregator = new BrowserThreadAggregator(controller);
-    const result = await aggregator.syncAllDetailed({ status: 'active' });
-    expect(result.response.runners).toEqual([]);
-    expect(result.response.directoryConfirmed).toBe(false);
-    // Keeping runnersFresh=false when directoryConfirmed===false prevents false "no-devices" status
-    const runnersFresh = result.response.directoryConfirmed !== false;
-    expect(resolveServerConnectionState('online', 0, runnersFresh)).toBe('connecting');
+    const failedAgg = new BrowserThreadAggregator(failedController);
+    const failedRes = await failedAgg.syncAllDetailed({ status: 'active' });
+    expect(failedRes.response.runners).toEqual([]);
+    expect(failedRes.response.directoryConfirmed).toBe(false);
+    expect(
+      resolveServerConnectionState('online', 0, failedRes.response.directoryConfirmed !== false),
+    ).toBe('connecting');
+
+    // Simulate a runner going offline while sessions:list is in flight; shared sync result must return offline
+    let midSyncOffline = false;
+    const racingController: ThreadControllerPort = {
+      listDevices: async () =>
+        attachDeviceListSnapshotMeta([makeRunner({ deviceId: 'mac-1', online: true })], {
+          directoryConfirmed: true,
+          presenceEpoch: 4,
+        }),
+      reconcileDevicesWithLivePresence: (devices, sinceEpoch) => {
+        expect(sinceEpoch).toBe(4);
+        if (!midSyncOffline) return [...devices];
+        return devices.map((d) => (d.deviceId === 'mac-1' ? { ...d, online: false, busy: false } : d));
+      },
+      ensureLink: async () => undefined,
+      subscribe: async () => undefined,
+      invoke: async <T,>() => {
+        midSyncOffline = true;
+        return [] as unknown as T;
+      },
+    };
+    const racingAgg = new BrowserThreadAggregator(racingController);
+    const racingRes = await racingAgg.syncAllDetailed({ status: 'active' });
+    expect(racingRes.response.directoryConfirmed).toBe(true);
+    expect(racingRes.response.runners[0]?.online).toBe(false);
   });
 });
 

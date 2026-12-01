@@ -471,6 +471,7 @@ export function App() {
   });
   const [runners, setRunners] = useState<RunnerDevice[]>([]);
   const [runnersFresh, setRunnersFresh] = useState(false);
+  const [liveOnlineDeviceIds, setLiveOnlineDeviceIds] = useState<Set<string>>(() => new Set());
   const onlineEpochRef = useRef(0);
   const presenceEpochRef = useRef(0);
   const recentPresenceByDeviceRef = useRef<Map<string, RecentPresenceSnapshot>>(new Map());
@@ -1640,6 +1641,7 @@ export function App() {
             (res.directoryConfirmed !== false || reconciledOnlineCount > 0)
           ) {
             setRunnersFresh(true);
+            setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
           }
         }
         const nextBuddies = res.buddies ?? [];
@@ -3010,6 +3012,7 @@ export function App() {
           onlineEpochRef.current += 1;
           recentPresenceByDeviceRef.current.clear();
           setRunnersFresh(false);
+          setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
           setThreadTabsByThread({});
           setActiveThreadId(null);
           resetOlderMessagesState(false, null);
@@ -3048,6 +3051,7 @@ export function App() {
           onlineEpochRef.current += 1;
           recentPresenceByDeviceRef.current.clear();
           setRunnersFresh(false);
+          setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
           needsThreadResubscribeRef.current = true;
         } else {
           scheduleThreadsSync('status:online', true);
@@ -3059,6 +3063,23 @@ export function App() {
               void subscribeActiveThread(curId);
               void loadMessagesForThread(curId, 'status:resubscribe', { silent: true });
             }
+          }
+        }
+        return;
+      }
+
+      if (event.type === 'devices') {
+        const snap = event.data as
+          | { runners?: RunnerDevice[]; directoryConfirmed?: boolean }
+          | undefined;
+        if (controllerStatusRef.current === 'online' && Array.isArray(snap?.runners)) {
+          const snapshotOnlineCount = snap.runners.filter(
+            (r) => r.online && r.remoteControlEnabled,
+          ).length;
+          if (snap.directoryConfirmed !== false || snapshotOnlineCount > 0) {
+            setRunners(snap.runners);
+            setRunnersFresh(true);
+            setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
           }
         }
         return;
@@ -3095,6 +3116,26 @@ export function App() {
             busy: typeof snap.busy === 'boolean' ? snap.busy : undefined,
             lastSeenAt: Math.max(parsedLastSeen, fallbackOfflineAt),
           });
+          const deviceId = snap.deviceId;
+          if (
+            controllerStatusRef.current === 'online' &&
+            snap.online &&
+            snap.remoteControlEnabled !== false
+          ) {
+            setLiveOnlineDeviceIds((prev) => {
+              if (prev.has(deviceId)) return prev;
+              const next = new Set(prev);
+              next.add(deviceId);
+              return next;
+            });
+          } else if (!snap.online || snap.remoteControlEnabled === false) {
+            setLiveOnlineDeviceIds((prev) => {
+              if (!prev.has(deviceId)) return prev;
+              const next = new Set(prev);
+              next.delete(deviceId);
+              return next;
+            });
+          }
           setRunners((prev) =>
             prev.map((r) =>
               r.deviceId === snap.deviceId
@@ -4513,6 +4554,7 @@ export function App() {
             (res.directoryConfirmed !== false || reconciledOnlineCount > 0)
           ) {
             setRunnersFresh(true);
+            setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
           }
         }
       })
@@ -4943,6 +4985,7 @@ export function App() {
           (refreshed.directoryConfirmed !== false || reconciledOnlineCount > 0)
         ) {
           setRunnersFresh(true);
+          setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
         }
       }
       const created = refreshed.threads.find((t) => t.id === res.threadId);
@@ -5552,10 +5595,11 @@ export function App() {
   const activeSyncErrors = getActiveSyncErrorCount(syncDiag);
   const connectionAlert: 'offline' | 'warn' | null =
     controller?.status !== 'online' ? 'offline' : activeSyncErrors > 0 ? 'warn' : null;
+  const avatarOnlineRunnerCount = runnersFresh ? onlineRunnerCount : liveOnlineDeviceIds.size;
   const serverConnectionState = resolveServerConnectionState(
     controller?.status,
-    onlineRunnerCount,
-    runnersFresh,
+    avatarOnlineRunnerCount,
+    runnersFresh || liveOnlineDeviceIds.size > 0,
   );
   const installHintKind = resolveInstallHintKind(pwaEnv, hasInstallPrompt);
   const themeOptions: ReadonlyArray<{ mode: ThemeMode; label: string; icon: typeof Laptop }> = [
@@ -5621,7 +5665,7 @@ export function App() {
     accountTriggerRef: mobileAccountTriggerRef,
     connectionAlert,
     serverConnectionState,
-    onlineRunnerCount,
+    onlineRunnerCount: avatarOnlineRunnerCount,
     threadsNeedsYouCount,
     automationsAlertCount,
     automationsRunningCount,
@@ -6095,7 +6139,7 @@ export function App() {
               displayName={auth.user?.displayName || t('account.menu')}
               accountOpen={accountOpen}
               connectionState={serverConnectionState}
-              onlineRunnerCount={onlineRunnerCount}
+              onlineRunnerCount={avatarOnlineRunnerCount}
               partialSyncWarning={connectionAlert === 'warn'}
               onClick={() => setAccountOpen((v) => !v)}
             />

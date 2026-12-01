@@ -90,8 +90,29 @@ import { createProxiedBinarySocket, openProxiedDeviceLinkWebSocket } from './wsT
 import type { ControllerStatus, LogEntry, RunnerDevice } from '../types';
 
 export interface BrowserControllerEvent {
-  type: 'status' | 'issue' | 'presence' | 'remote-push' | 'link-closed' | 'log';
+  type: 'status' | 'issue' | 'presence' | 'devices' | 'remote-push' | 'link-closed' | 'log';
   data: unknown;
+}
+
+export interface DeviceListSnapshotMeta {
+  directoryConfirmed: boolean;
+  presenceEpoch: number;
+}
+
+const deviceListMetaByResult = new WeakMap<readonly RunnerDevice[], DeviceListSnapshotMeta>();
+
+export function attachDeviceListSnapshotMeta<T extends readonly RunnerDevice[]>(
+  devices: T,
+  meta: DeviceListSnapshotMeta,
+): T {
+  deviceListMetaByResult.set(devices, meta);
+  return devices;
+}
+
+export function getDeviceListSnapshotMeta(
+  devices: readonly RunnerDevice[],
+): DeviceListSnapshotMeta | undefined {
+  return deviceListMetaByResult.get(devices);
 }
 
 interface StoredAgentNetIdentity {
@@ -308,7 +329,7 @@ export class BrowserNaraController {
   private primaryEncrypted = false;
   private presenceById = new Map<string, PresenceCacheEntry>();
   private presenceEpoch = 0;
-  private lastListDevicesConfirmed = false;
+  private statusOnlineEpoch = 0;
   private readonly latestSeenAtByDevice = new Map<string, number>();
   private readonly knownAgentNetPeers = new Map<string, DeviceCertificate>();
   private readonly authenticatedPeerAgentNetMode = new Map<string, boolean>();
@@ -368,8 +389,44 @@ export class BrowserNaraController {
     this.emit({ type: 'log', data: entry });
   }
 
-  wasLastListDevicesConfirmed(): boolean {
-    return this.lastListDevicesConfirmed;
+  reconcileDevicesWithLivePresence(
+    devices: readonly RunnerDevice[],
+    sinceEpoch: number,
+  ): RunnerDevice[] {
+    let changed = false;
+    const next = devices.map((device) => {
+      const entry = this.presenceById.get(device.deviceId);
+      if (!entry || entry.epoch <= sinceEpoch) {
+        return device;
+      }
+      const { snap } = entry;
+      const nextOnline = Boolean(snap.online);
+      const nextRemote = nextOnline
+        ? snap.remoteControlEnabled
+        : device.remoteControlEnabled;
+      const nextBusy = nextOnline ? Boolean(snap.busy) : false;
+      const nextLastSeenAt = Math.max(
+        device.lastSeenAt || 0,
+        normalizeLastSeenAt(snap.lastSeenAt),
+      );
+      if (
+        device.online === nextOnline &&
+        device.remoteControlEnabled === nextRemote &&
+        device.busy === nextBusy &&
+        device.lastSeenAt === nextLastSeenAt
+      ) {
+        return device;
+      }
+      changed = true;
+      return {
+        ...device,
+        online: nextOnline,
+        remoteControlEnabled: nextRemote,
+        busy: nextBusy,
+        lastSeenAt: nextLastSeenAt,
+      };
+    });
+    return changed ? next : [...devices];
   }
 
   getStatusSnapshot(): ControllerStatus {
@@ -831,6 +888,7 @@ export class BrowserNaraController {
       this.status = status;
       this.log('info', `连接状态变更：${status}${this.primaryEncrypted ? ' (Agent-Net E2EE)' : ''}`);
       if (status !== 'online') {
+        this.statusOnlineEpoch += 1;
         this.linkedDevices.clear();
         // Clear cached presence on disconnect so stale offline snapshots never survive reconnect.
         this.presenceById.clear();
@@ -1197,6 +1255,7 @@ export class BrowserNaraController {
   }
 
   private async stopInternal(emitStatus: boolean): Promise<void> {
+    this.statusOnlineEpoch += 1;
     this.disposeLifecycleListeners();
     this.startedScope = null;
     this.linkedDevices.clear();
@@ -1233,6 +1292,7 @@ export class BrowserNaraController {
     const freshDirectoryIds = new Set<string>();
     const selfId = this.auth.deviceId;
     const listEpoch = this.presenceEpoch;
+    const listOnlineEpoch = this.statusOnlineEpoch;
     const listPartialRenameEpoch = this.partialV2RenameEpoch;
 
     // Fetch official Device-Link directory and Agent-Net signed directory in parallel
@@ -1268,7 +1328,7 @@ export class BrowserNaraController {
         : Promise.resolve({ ok: false as const, directory: [] }),
     ]);
 
-    this.lastListDevicesConfirmed = dlResult.ok || anResult.ok;
+    const directoryConfirmed = dlResult.ok || anResult.ok;
 
     // 1. Official Device-Link directory
     const legacyNameMetaById = new Map<string, { name: string; selfName?: string | null }>();
@@ -1373,7 +1433,7 @@ export class BrowserNaraController {
       }
     }
 
-    return [...byId.values()]
+    const devices = [...byId.values()]
       .filter((d) => !d.isSelf)
       .sort(
         (a, b) =>
@@ -1381,6 +1441,17 @@ export class BrowserNaraController {
           Number(b.remoteControlEnabled) - Number(a.remoteControlEnabled) ||
           b.lastSeenAt - a.lastSeenAt,
       );
+    const snapshotPresenceEpoch = this.presenceEpoch;
+    if (this.status === 'online' && this.statusOnlineEpoch === listOnlineEpoch) {
+      this.emit({
+        type: 'devices',
+        data: { runners: devices, directoryConfirmed },
+      });
+    }
+    return attachDeviceListSnapshotMeta(devices, {
+      directoryConfirmed,
+      presenceEpoch: snapshotPresenceEpoch,
+    });
   }
 
   async renameDevice(

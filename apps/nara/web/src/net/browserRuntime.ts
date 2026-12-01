@@ -38,7 +38,11 @@ import {
 } from '../attachments';
 import { BrowserAuth, REGION_PUBLIC_ENDPOINTS } from './browserAuth';
 import { randomUuid } from './browserCrypto';
-import { BrowserNaraController, type BrowserControllerEvent } from './browserController';
+import {
+  BrowserNaraController,
+  getDeviceListSnapshotMeta,
+  type BrowserControllerEvent,
+} from './browserController';
 import {
   DeviceConfigSyncStore,
   extractVisibleWorkdirs,
@@ -1426,6 +1430,11 @@ export class BrowserNaraRuntime {
               }
             : r,
         );
+      }
+    } else if (ev.type === 'devices' && ev.data && typeof ev.data === 'object') {
+      const snap = ev.data as { runners?: RunnerDevice[]; directoryConfirmed?: boolean };
+      if (Array.isArray(snap.runners) && (snap.directoryConfirmed !== false || snap.runners.length > 0)) {
+        this.cachedRunners = snap.runners.map((r) => ({ ...r }));
       }
     } else if (ev.type === 'device-config') {
       if (ev.data.snapshot) {
@@ -5743,7 +5752,7 @@ export class BrowserNaraRuntime {
         const startGen = this.scopeGeneration;
         const startRenameEpoch = this.renameEpoch;
         const rawRunners = await this.controller.listDevices();
-        const directoryConfirmed = this.controller.wasLastListDevicesConfirmed();
+        const directoryConfirmed = getDeviceListSnapshotMeta(rawRunners)?.directoryConfirmed ?? true;
         if (this.scopeGeneration !== startGen) {
           throw Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' });
         }
