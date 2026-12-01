@@ -1717,8 +1717,10 @@ export async function handleProxyRequest(
       if (isDraftsNewThreadRoute && request.method === 'DELETE') {
         const expectedServerRev = url.searchParams.get('expectedServerRev');
         const blobIds = url.searchParams.get('blobIds');
+        const updatedAt = url.searchParams.get('updatedAt');
         if (expectedServerRev !== null) internalParams.set('expectedServerRev', expectedServerRev);
         if (blobIds !== null) internalParams.set('blobIds', blobIds);
+        if (updatedAt !== null) internalParams.set('updatedAt', updatedAt);
       }
       const qs = internalParams.toString();
       const doUrl = `https://draft-sync.internal${internalPath}${qs ? `?${qs}` : ''}`;
@@ -2033,6 +2035,20 @@ export async function handleProxyRequest(
       return jsonResponse(200, { ok: true, draft: existing });
     }
 
+    const rawDeleteUpdatedAt = url.searchParams.get('updatedAt');
+    let normalizedDeleteUpdatedAt = nowMs;
+    if (rawDeleteUpdatedAt !== null && rawDeleteUpdatedAt !== '') {
+      const parsedTs = Number(rawDeleteUpdatedAt);
+      if (Number.isFinite(parsedTs)) {
+        const floored = Math.floor(parsedTs);
+        const maxPast = nowMs - 30 * 24 * 60 * 60 * 1000;
+        const maxFuture = nowMs + 5 * 60 * 1000;
+        if (floored >= maxPast && floored <= maxFuture) {
+          normalizedDeleteUpdatedAt = floored;
+        }
+      }
+    }
+
     const tombstone: CloudNewThreadDraft = {
       schemaVersion: 1,
       incarnationId: existing?.incarnationId ?? crypto.randomUUID(),
@@ -2042,7 +2058,7 @@ export async function handleProxyRequest(
       modelSelection: null,
       attachments: [],
       serverRev: (existing?.serverRev ?? 0) + 1,
-      updatedAt: nowMs,
+      updatedAt: normalizedDeleteUpdatedAt,
       cleared: true,
     };
     const deleteOnlyIf: DraftsR2Conditional | undefined = !hasExpectedRev

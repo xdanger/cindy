@@ -1060,5 +1060,42 @@ describe('DraftSyncHub Durable Object & Worker live draft sync routes', () => {
     expect(((await recoveredGet.json()) as { draft: { prompt: string } }).draft.prompt).toBe(
       'Must not be masked by failed migration',
     );
+
+    // 9. HTTP DELETE /new-thread honors client updatedAt query param (normalized & monotonic) instead of stamping arrival time
+    const deleteHarness = createFakeDoHarness({ now: () => now });
+    const putDraftRes = await deleteHarness.hub.fetch(
+      new Request('https://draft-sync.internal/new-thread', {
+        method: 'PUT',
+        headers: {
+          'x-nara-region': 'cn',
+          'x-nara-account': 'u-del',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          schemaVersion: 1,
+          prompt: 'To clear',
+          executorId: '',
+          workingDir: '',
+          modelSelection: null,
+          attachments: [],
+          updatedAt: now - 5_000,
+          expectedServerRev: 0,
+        }),
+      }),
+    );
+    expect(putDraftRes.status).toBe(200);
+    const delRes = await deleteHarness.hub.fetch(
+      new Request(
+        `https://draft-sync.internal/new-thread?expectedServerRev=1&updatedAt=${now - 2_000}`,
+        {
+          method: 'DELETE',
+          headers: { 'x-nara-region': 'cn', 'x-nara-account': 'u-del' },
+        },
+      ),
+    );
+    expect(delRes.status).toBe(200);
+    const delBody = (await delRes.json()) as { draft: { cleared: boolean; updatedAt: number } };
+    expect(delBody.draft.cleared).toBe(true);
+    expect(delBody.draft.updatedAt).toBe(now - 2_000);
   });
 });

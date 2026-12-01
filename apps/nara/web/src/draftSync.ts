@@ -447,9 +447,18 @@ export class ThreadDraftSyncStore {
     if (!scope || !threadId) return cloneDraft(EMPTY_SYNCED_DRAFT);
     this.ensureStarted();
     const k = mapKey(scope, threadId);
-    const prev = this.cache.get(k) ?? this.readFromStorage(scope, threadId) ?? EMPTY_SYNCED_DRAFT;
+    const cachedPrev = this.cache.get(k);
+    const prev = cachedPrev ?? this.readFromStorage(scope, threadId) ?? EMPTY_SYNCED_DRAFT;
     const prevFields = getFieldStamps(prev);
-    const now = this.nowFn();
+    const prevMaxUpdatedAt = Math.max(
+      prev.updatedAt,
+      prevFields.text.updatedAt,
+      prevFields.attachments.updatedAt,
+      prevFields.stashedDrafts.updatedAt,
+    );
+    const preserveMonotonicFloor =
+      prevMaxUpdatedAt > 0 && (cachedPrev !== undefined || prev.dirty === false);
+    const now = Math.max(this.nowFn(), preserveMonotonicFloor ? prevMaxUpdatedAt + 1 : 0);
     const floor = this.readScopeRevFloor(scope);
     const nextRev = Math.max(prev.rev, floor) + 1;
     const nextStamp = (prevStamp: DraftFieldStamp): DraftFieldStamp => ({
@@ -569,7 +578,8 @@ export class ThreadDraftSyncStore {
     const cached = this.cache.get(k);
     if (!cached) return;
 
-    const fullyAcked = ackedRev === undefined || cached.rev <= ackedRev;
+    const fullyAcked =
+      ackedRev !== undefined ? cached.rev <= ackedRev : cached.dirty === false;
     let nextDraft = cached;
     let changed = false;
     let contentChanged = false;
@@ -578,6 +588,7 @@ export class ThreadDraftSyncStore {
       const curF = getFieldStamps(cached);
       const srvF = getFieldStamps(serverDraft);
       const shouldAdoptField = (cur: DraftFieldStamp, srv: DraftFieldStamp): boolean => {
+        if (ackedRev === undefined && cached.dirty !== false) return false;
         if (ackedRev !== undefined && cur.rev > ackedRev) return false;
         if (srv.updatedAt === 0 && srv.rev === 0 && (cur.updatedAt > 0 || cur.rev > 0)) return false;
         return true;
@@ -1043,8 +1054,18 @@ export class ThreadDraftSyncStore {
       if (useCloudMerge) {
         if (localBeatCloud && current.dirty !== true) {
           this.cache.set(k, { ...current, dirty: true });
-        } else if (!localBeatCloud && incoming.dirty === false && current.dirty !== false) {
-          this.cache.set(k, { ...current, dirty: false });
+        } else if (!localBeatCloud && current.dirty !== false) {
+          const exactContentMatch =
+            incoming.text === current.text &&
+            JSON.stringify(incoming.attachments) === JSON.stringify(current.attachments) &&
+            JSON.stringify(incoming.stashedDrafts) === JSON.stringify(current.stashedDrafts);
+          if (incoming.dirty === false || (rebroadcastCloud && exactContentMatch)) {
+            const settled = { ...current, dirty: false };
+            this.cache.set(k, settled);
+            if (rebroadcastCloud && !this.persistTimers.has(k)) {
+              this.writeToStorage(scope, threadId, settled);
+            }
+          }
         }
       }
       return null;

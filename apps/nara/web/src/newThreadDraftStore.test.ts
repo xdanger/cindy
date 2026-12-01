@@ -1034,5 +1034,51 @@ describe('NewThreadDraftStore', () => {
       expect(parsed.prompt).toBe('');
       expect(raceStore.getDraft('global:u2:').dirty).toBe(false);
     });
+
+    // 7. Legacy local draft without incarnationId (high serverRev) reconciles downward against a fresh DO incarnation
+    //    and a same-millisecond cloud tombstone never wipes an active dirty local draft with content.
+    let legacyNow = Date.UTC(2026, 11, 1, 15, 0, 0);
+    const legacyScope = 'global:u-legacy:';
+    localStorage.setItem(
+      `nara_new_thread_draft_v1::${encodeURIComponent(legacyScope)}`,
+      JSON.stringify({
+        prompt: 'Active legacy draft',
+        executorId: '',
+        workingDir: '',
+        modelSelection: null,
+        attachments: [],
+        rev: 12,
+        serverRev: 10,
+        cleared: false,
+        updatedAt: legacyNow,
+        dirty: true,
+      }),
+    );
+    const legacyStore = new NewThreadDraftStore({
+      tabId: 'legacy-incarnation-tab',
+      channelName: 'test-legacy-incarnation',
+      now: () => legacyNow,
+      disableIndexedDb: true,
+    });
+    storesToDispose.push(legacyStore);
+
+    // Same-millisecond tombstone from a fresh incarnation (serverRev: 1 < local serverRev: 10, local has no incarnationId)
+    legacyStore.applyCloudDraft(legacyScope, {
+      schemaVersion: 1,
+      incarnationId: 'fresh-do-inc',
+      prompt: '',
+      executorId: '',
+      workingDir: '',
+      modelSelection: null,
+      attachments: [],
+      serverRev: 1,
+      updatedAt: legacyNow,
+      cleared: true,
+    });
+    const afterReconcile = legacyStore.getDraft(legacyScope);
+    expect(afterReconcile.prompt).toBe('Active legacy draft');
+    expect(afterReconcile.cleared).toBe(false);
+    expect(afterReconcile.serverRev).toBe(1);
+    expect(afterReconcile.incarnationId).toBe('fresh-do-inc');
   });
 });

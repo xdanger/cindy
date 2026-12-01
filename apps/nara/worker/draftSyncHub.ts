@@ -1029,7 +1029,7 @@ export class DraftSyncHub {
       modelSelection: input.modelSelection,
       attachments: input.attachments,
       serverRev: currentRev + 1,
-      updatedAt: input.updatedAt,
+      updatedAt: Math.max(existing?.updatedAt ?? 0, input.updatedAt),
       cleared: false,
     };
 
@@ -1428,8 +1428,17 @@ export class DraftSyncHub {
         }
         const rawBlobIds = url.searchParams.get('blobIds');
         const extraBlobIds = rawBlobIds ? rawBlobIds.split(',') : undefined;
+        const rawUpdatedAt = url.searchParams.get('updatedAt');
+        let updatedAt: number | undefined;
+        if (rawUpdatedAt !== null && rawUpdatedAt !== '') {
+          const parsedUpdatedAt = Number(rawUpdatedAt);
+          if (Number.isFinite(parsedUpdatedAt) && parsedUpdatedAt > 0) {
+            updatedAt = Math.floor(parsedUpdatedAt);
+          }
+        }
         const res = this.clearNewThread({
           expectedServerRev,
+          updatedAt,
           extraBlobIds,
           senderClientId: clientId,
           region,

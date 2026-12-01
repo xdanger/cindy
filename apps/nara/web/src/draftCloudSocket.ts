@@ -85,6 +85,7 @@ interface PendingThreadEntry {
 interface PendingThreadAck {
   entry: PendingThreadEntry;
   rev: number;
+  sentBaseServerSeq: number;
   timer: ReturnType<typeof setTimeout>;
 }
 
@@ -136,6 +137,7 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
   private readonly pendingThreadAcks = new Map<string, PendingThreadAck>();
   private readonly threadSendTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly pendingThreadUpdates = new Map<string, PendingThreadEntry>();
+  private readonly threadConflictRetries = new Map<string, number>();
 
   private unsubThreadOutbound: (() => void) | null = null;
   private boundOnlineHandler: (() => void) | null = null;
@@ -371,6 +373,7 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
         this.scheduleConnect(0);
       }
     }
+    this.threadConflictRetries.delete(event.threadId);
     this.pendingThreadUpdates.set(event.threadId, event);
     const existingTimer = this.threadSendTimers.get(event.threadId);
     if (existingTimer) clearTimeout(existingTimer);
@@ -409,10 +412,24 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
     }
   }
 
+  private resolveCurrentThreadEntry(entry: PendingThreadEntry): PendingThreadEntry | null {
+    const liveDraft = this.threadStore.getDraft(entry.scope, entry.threadId);
+    if (liveDraft.rev >= entry.draft.rev) {
+      if (liveDraft.dirty === false) return null;
+      return {
+        scope: entry.scope,
+        threadId: entry.threadId,
+        draft: liveDraft,
+        baseServerSeq: this.threadStore.getServerSeq(entry.scope, entry.threadId),
+      };
+    }
+    return entry;
+  }
+
   private dispatchPendingThreadUpdate(threadId: string): void {
-    const entry = this.pendingThreadUpdates.get(threadId);
-    if (!entry) return;
-    if (!this.session || !this.session.isLeader || entry.scope !== this.session.threadScope) {
+    const queuedEntry = this.pendingThreadUpdates.get(threadId);
+    if (!queuedEntry) return;
+    if (!this.session || !this.session.isLeader || queuedEntry.scope !== this.session.threadScope) {
       this.pendingThreadUpdates.delete(threadId);
       return;
     }
@@ -425,6 +442,8 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
       return;
     }
     this.pendingThreadUpdates.delete(threadId);
+    const entry = this.resolveCurrentThreadEntry(queuedEntry);
+    if (!entry) return;
     const clientMutationId = randomUuid().replace(/-/g, '').slice(0, 20);
     const ackTimer = setTimeout(() => {
       const pending = this.pendingThreadAcks.get(clientMutationId);
@@ -439,6 +458,7 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
     this.pendingThreadAcks.set(clientMutationId, {
       entry,
       rev: entry.draft.rev,
+      sentBaseServerSeq: entry.baseServerSeq,
       timer: ackTimer,
     });
     try {
@@ -510,10 +530,12 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
 
   private async pushThreadViaHttp(
     session: NormalizedDraftCloudSession,
-    entry: PendingThreadEntry,
+    queuedEntry: PendingThreadEntry,
     keepalive: boolean,
   ): Promise<void> {
     if (!this.authProvider) return;
+    const entry = this.resolveCurrentThreadEntry(queuedEntry);
+    if (!entry) return;
     const auth = await this.authProvider({ forceRefresh: false }).catch(() => null);
     if (!auth || !auth.token || !matchesDraftAuthScope(auth.accountScope, session.scope)) return;
     try {
@@ -624,6 +646,7 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
       }
     }
     this.pendingThreadAcks.clear();
+    this.threadConflictRetries.clear();
     if (opts.clearPendingThreadQueue) {
       for (const timer of this.threadSendTimers.values()) clearTimeout(timer);
       this.threadSendTimers.clear();
@@ -770,6 +793,7 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
           this.requeuePendingThreadEntry(pending.entry);
         }
         this.pendingThreadAcks.clear();
+        this.threadConflictRetries.clear();
         if (ev?.code === 4000) {
           // Server evicted this older connection because the account reached the 16-socket cap.
           // Stay disconnected in the background to avoid tug-of-war; reconnect on visibility or edit.
@@ -899,18 +923,55 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
         typeof frame.threadId === 'string' &&
         typeof frame.serverSeq === 'number'
       ) {
-        if (frame.type === 'conflict' && frame.draft) {
-          this.threadStore.applyCloudDraft(threadScope, frame.threadId, frame.draft, {
-            serverSeq: frame.serverSeq,
-          });
-        }
-        if (frame.type === 'ack' || frame.type === 'conflict') {
+        const threadId = frame.threadId;
+        if (frame.type === 'conflict') {
+          if (frame.draft) {
+            this.threadStore.applyCloudDraft(threadScope, threadId, frame.draft, {
+              serverSeq: frame.serverSeq,
+            });
+          }
+          const latestAfterConflict = this.threadStore.getDraft(threadScope, threadId);
+          if (latestAfterConflict.dirty === true) {
+            const nextServerSeq = this.threadStore.getServerSeq(threadScope, threadId);
+            const lastRetriedRev = this.threadConflictRetries.get(threadId);
+            const madeProgress =
+              pendingThreadAck !== undefined && nextServerSeq > pendingThreadAck.sentBaseServerSeq;
+            // Retry at most once per local `draftRev` (independent of `serverSeq`) when `serverSeq`
+            // advanced, so an unchanged local edit can never loop or exhaust the DO socket rate limit.
+            if (madeProgress && lastRetriedRev !== latestAfterConflict.rev) {
+              this.threadConflictRetries.set(threadId, latestAfterConflict.rev);
+              this.requeuePendingThreadEntry({
+                scope: threadScope,
+                threadId,
+                draft: latestAfterConflict,
+                baseServerSeq: nextServerSeq,
+              });
+              if (!this.threadSendTimers.has(threadId)) {
+                const retryTimer = setTimeout(() => {
+                  this.threadSendTimers.delete(threadId);
+                  this.dispatchPendingThreadUpdate(threadId);
+                }, this.threadSendDebounceMs);
+                this.threadSendTimers.set(threadId, retryTimer);
+              }
+            }
+          } else {
+            this.threadConflictRetries.delete(threadId);
+            this.threadStore.ackCloudUpdate(
+              threadScope,
+              threadId,
+              frame.serverSeq,
+              pendingThreadAck?.rev,
+              undefined,
+            );
+          }
+        } else if (frame.type === 'ack') {
+          this.threadConflictRetries.delete(threadId);
           this.threadStore.ackCloudUpdate(
             threadScope,
-            frame.threadId,
+            threadId,
             frame.serverSeq,
             pendingThreadAck?.rev,
-            frame.type === 'ack' ? frame.draft : undefined,
+            frame.draft,
           );
         }
       }

@@ -597,8 +597,16 @@ export function NewThreadModal({
       }
 
       draftAttachmentMetaRef.current = metaMap;
-      lastPersistedAttachmentsSigRef.current = activeAtts
-        .map((att) => `${att.blobId}:${att.uploaded?.path ?? ''}:${att.uploadedTargetDeviceId ?? ''}`)
+      lastPersistedAttachmentsSigRef.current = hydratable
+        .map((entry) => {
+          const effectiveUploadedPath =
+            entry.uploaded && !entry.needsUpload ? entry.uploaded.path : '';
+          const effectiveTargetDeviceId =
+            entry.uploaded && !entry.needsUpload
+              ? entry.uploadedTargetDeviceId || targetExec
+              : targetExec;
+          return `${entry.blobId}:${effectiveUploadedPath}:${effectiveTargetDeviceId}`;
+        })
         .join('|');
       hydrateDraftAttachmentsRef.current(hydratable, targetExec);
 
