@@ -3,6 +3,7 @@ import { EditorContent, useEditor } from '@tiptap/react';
 import { TextSelection } from '@tiptap/pm/state';
 import {
   createMarkdownComposerExtensions,
+  isSelectionInsideInlineCode,
   looksLikeMarkdown,
   parseMarkdownToDoc,
   parseMarkdownToSlice,
@@ -120,6 +121,20 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
           if (view.state.selection.$from.parent.type.spec.code) {
             const normalized = plainText.replace(/\r\n?/g, '\n');
             view.dispatch(view.state.tr.insertText(normalized).scrollIntoView());
+            return true;
+          }
+
+          // Inside an existing inline code span, insert literal text preserving the code mark.
+          if (isSelectionInsideInlineCode(view.state)) {
+            const codeMark = view.state.schema.marks.code;
+            const literal = plainText.replace(/[\r\n]+/g, ' ');
+            if (codeMark && literal) {
+              view.dispatch(
+                view.state.tr
+                  .replaceSelectionWith(view.state.schema.text(literal, [codeMark.create()]), false)
+                  .scrollIntoView(),
+              );
+            }
             return true;
           }
 

@@ -723,12 +723,23 @@ function findMatchingDelimiter(
     }
 
     if (text.startsWith(delimiter, i)) {
+      const prev = text[i - 1];
       if (opts?.singleStar) {
-        const prev = text[i - 1];
         const next = text[i + 1];
-        if (prev !== '*' && next !== '*' && prev !== ' ' && prev !== '\t' && !isAsciiAlphaNum(next)) {
+        if (
+          prev !== '*' &&
+          next !== '*' &&
+          prev !== ' ' &&
+          prev !== '\t' &&
+          prev !== '/' &&
+          !isAsciiAlphaNum(next)
+        ) {
           return i;
         }
+      } else if (prev === ' ' || prev === '\t') {
+        // CommonMark closing emphasis/strike delimiters cannot be preceded by whitespace.
+        i += 1;
+        continue;
       } else if (delimiter === '**') {
         // If closing `**` is part of a 3+ star run (e.g. `**hello *world***`),
         // match the trailing `**` so the inner `*` closes italic first.
@@ -805,6 +816,8 @@ function parseInlineToNodes(text: string, schema: Schema, activeMarks: readonly 
     if (
       text.startsWith('***', i) &&
       text[i + 3] !== '*' &&
+      text[i + 3] !== ' ' &&
+      text[i + 3] !== '\t' &&
       schema.marks.bold &&
       schema.marks.italic
     ) {
@@ -851,7 +864,13 @@ function parseInlineToNodes(text: string, schema: Schema, activeMarks: readonly 
     }
 
     // Bold (**...**)
-    if (text.startsWith('**', i) && text[i + 2] !== '*' && schema.marks.bold) {
+    if (
+      text.startsWith('**', i) &&
+      text[i + 2] !== '*' &&
+      text[i + 2] !== ' ' &&
+      text[i + 2] !== '\t' &&
+      schema.marks.bold
+    ) {
       const closeIdx = findMatchingDelimiter(text, i + 2, '**');
       if (closeIdx > i + 2) {
         flushPlain();
@@ -864,7 +883,13 @@ function parseInlineToNodes(text: string, schema: Schema, activeMarks: readonly 
     }
 
     // Strikethrough (~~...~~)
-    if (text.startsWith('~~', i) && text[i + 2] !== '~' && schema.marks.strike) {
+    if (
+      text.startsWith('~~', i) &&
+      text[i + 2] !== '~' &&
+      text[i + 2] !== ' ' &&
+      text[i + 2] !== '\t' &&
+      schema.marks.strike
+    ) {
       const closeIdx = findMatchingDelimiter(text, i + 2, '~~');
       if (closeIdx > i + 2) {
         flushPlain();
@@ -876,9 +901,11 @@ function parseInlineToNodes(text: string, schema: Schema, activeMarks: readonly 
       }
     }
 
-    // Italic (*...*) — avoid mid-identifier asterisks (a*b*c) and list-like `* `
+    // Italic (*...*) — avoid mid-identifier asterisks (a*b*c), glob paths (/*.ts), failed ** runs, and `* `
     if (
       ch === '*' &&
+      text[i - 1] !== '*' &&
+      text[i - 1] !== '/' &&
       text[i + 1] !== '*' &&
       text[i + 1] !== ' ' &&
       text[i + 1] !== '\t' &&
@@ -1164,6 +1191,31 @@ export function parseMarkdownToSlice(markdown: string, schema: Schema): Slice {
   return new Slice(doc.content, openStart, openEnd);
 }
 
+export function isSelectionInsideInlineCode(state: EditorState): boolean {
+  const codeMark = state.schema.marks.code;
+  if (!codeMark) return false;
+  const { $from, $to, empty } = state.selection;
+  if (state.storedMarks && codeMark.isInSet(state.storedMarks)) return true;
+  if (empty) {
+    return Boolean(
+      $from.nodeBefore &&
+        $from.nodeAfter &&
+        codeMark.isInSet($from.nodeBefore.marks) &&
+        codeMark.isInSet($from.nodeAfter.marks),
+    );
+  }
+  if ($from.parent !== $to.parent) return false;
+  let hasText = false;
+  let allCode = true;
+  state.doc.nodesBetween($from.pos, $to.pos, (node) => {
+    if (node.isText) {
+      hasText = true;
+      if (!codeMark.isInSet(node.marks)) allCode = false;
+    }
+  });
+  return hasText && allCode;
+}
+
 export function looksLikeMarkdown(text: string): boolean {
   const normalized = text.replace(/\r\n?/g, '\n');
   // Fenced code block, inline code, list item, blockquote, heading, bold, or strikethrough.
@@ -1173,8 +1225,8 @@ export function looksLikeMarkdown(text: string): boolean {
     /(?:^|\n)>[ \t]?\S/.test(normalized) ||
     /(?:^|\n)#{1,3}[ \t]+\S/.test(normalized) ||
     /`[^`\n]+`/.test(normalized) ||
-    /\*\*[^*\n]+\*\*/.test(normalized) ||
-    /~~[^~\n]+~~/.test(normalized)
+    /\*\*(?!\s)(?:[^*\n]*\S)\*\*/.test(normalized) ||
+    /~~(?!\s)(?:[^~\n]*\S)~~/.test(normalized)
   );
 }
 

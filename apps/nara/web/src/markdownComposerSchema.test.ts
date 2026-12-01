@@ -1,11 +1,12 @@
 import { getSchema } from '@tiptap/core';
 import { Fragment, Slice } from '@tiptap/pm/model';
-import { EditorState } from '@tiptap/pm/state';
+import { EditorState, TextSelection } from '@tiptap/pm/state';
 import { describe, expect, it } from 'vitest';
 import {
   ComposerBoldMark,
   createMarkdownComposerExtensions,
   isClaimedByGlobalInputShortcut,
+  isSelectionInsideInlineCode,
   looksLikeMarkdown,
   parseMarkdownToDoc,
   parseMarkdownToSlice,
@@ -319,6 +320,48 @@ describe('markdownComposerSchema codec', () => {
     expect(looksLikeMarkdown('> quoted text')).toBe(true);
     expect(looksLikeMarkdown('```\ncode\n```')).toBe(true);
     expect(looksLikeMarkdown('**bold** text')).toBe(true);
+    expect(looksLikeMarkdown('**/*.ts **/*.tsx')).toBe(false);
     expect(looksLikeMarkdown('Just a normal sentence with 2*3=6 and foo_bar.')).toBe(false);
+  });
+
+  it('keeps glob patterns like **/*.ts **/*.tsx literal instead of parsing them as bold', () => {
+    const input = 'Check **/*.ts **/*.tsx files';
+    const doc = parseMarkdownToDoc(input, schema);
+    const para = doc.child(0);
+    expect(para.childCount).toBe(1);
+    expect(para.firstChild?.marks).toHaveLength(0);
+    expect(serializeDocToMarkdown(doc)).toBe(input);
+  });
+
+  it('detects selections strictly inside inline code so paste preserves the code mark', () => {
+    const doc = parseMarkdownToDoc('run `git status` now', schema);
+    // "run " occupies positions 1..5, "`git status`" text is at 5..15 ("git status"), " now" is at 15..19.
+    const middleState = EditorState.create({
+      doc,
+      schema,
+      selection: TextSelection.create(doc, 9), // between "git " and "status"
+    });
+    expect(isSelectionInsideInlineCode(middleState)).toBe(true);
+
+    const rangeInsideState = EditorState.create({
+      doc,
+      schema,
+      selection: TextSelection.create(doc, 9, 15), // "status"
+    });
+    expect(isSelectionInsideInlineCode(rangeInsideState)).toBe(true);
+
+    const atEndBoundary = EditorState.create({
+      doc,
+      schema,
+      selection: TextSelection.create(doc, 15), // immediately after code span
+    });
+    expect(isSelectionInsideInlineCode(atEndBoundary)).toBe(false);
+
+    const inPlainText = EditorState.create({
+      doc,
+      schema,
+      selection: TextSelection.create(doc, 2), // inside "run "
+    });
+    expect(isSelectionInsideInlineCode(inPlainText)).toBe(false);
   });
 });
