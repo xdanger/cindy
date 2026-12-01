@@ -45,6 +45,7 @@ import {
   type TimeRangeFilter,
   type WaitingOnFilter,
 } from '../threadFilters';
+import { focusFirstThreadListRow, handleThreadListKeyDown } from '../threadListNavigation';
 
 const TIME_RANGE_LABEL_KEYS: Record<TimeRangeFilter, MessageKey> = {
   all: 'threads.filter.time.all',
@@ -146,6 +147,7 @@ export function ThreadSidebar({
   const { t } = useI18n();
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const filterWrapRef = useRef<HTMLDivElement | null>(null);
+  const threadListRef = useRef<HTMLDivElement | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [openSubmenu, setOpenSubmenu] = useState<OpenSubmenu>(null);
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => {
@@ -194,7 +196,7 @@ export function ThreadSidebar({
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !isImeComposing(e)) {
+      if (e.key === 'Escape' && !e.defaultPrevented && !isImeComposing(e)) {
         e.preventDefault();
         e.stopPropagation();
         setMenuOpen(false);
@@ -531,6 +533,16 @@ export function ThreadSidebar({
                   } else if (e.key === 'Enter' && firstDisplayedThread) {
                     e.preventDefault();
                     onSelectThread(firstDisplayedThread);
+                  } else if (
+                    e.key === 'ArrowDown' &&
+                    !e.metaKey &&
+                    !e.ctrlKey &&
+                    !e.altKey &&
+                    !e.shiftKey
+                  ) {
+                    if (focusFirstThreadListRow(threadListRef.current)) {
+                      e.preventDefault();
+                    }
                   }
                 }}
               />
@@ -812,7 +824,34 @@ export function ThreadSidebar({
       </div>
 
       {/* Thread list: optional Pinned group + Grouped by Project or flat unified Threads */}
-      <div className="nara-thread-list" role="list">
+      <div
+        ref={threadListRef}
+        className="nara-thread-list"
+        role="list"
+        onKeyDown={(e) => {
+          if (contextMenuThreadId) return;
+          const activeSearchOpen = isMobile ? Boolean(mobileChrome?.searchOpen) : searchOpen;
+          const activeSearchQuery = isMobile ? (mobileChrome?.searchQuery ?? '') : searchQuery;
+          handleThreadListKeyDown(e, {
+            onEscape: activeSearchOpen
+              ? () => {
+                  if (activeSearchQuery) {
+                    if (isMobile && mobileChrome) {
+                      mobileChrome.onSearchChange('');
+                    } else {
+                      onSearchChange('');
+                    }
+                    searchInputRef.current?.focus();
+                  } else if (isMobile && mobileChrome) {
+                    mobileChrome.onCloseSearch();
+                  } else {
+                    onCloseSearch();
+                  }
+                }
+              : undefined,
+          });
+        }}
+      >
         {visibleThreads.length === 0 ? (
           <div className="nara-empty-muted">
             {initialLoading
@@ -1012,6 +1051,7 @@ export function ThreadSidebar({
           onSubmitSearch={() => {
             if (firstDisplayedThread) onSelectThread(firstDisplayedThread);
           }}
+          onFocusFirstResult={() => Boolean(focusFirstThreadListRow(threadListRef.current))}
         />
       )}
     </aside>
