@@ -323,10 +323,42 @@ export function App() {
   const [inputProjection, setInputProjection] = useState<ThreadInputProjection | null>(null);
   const inputProjectionRef = useRef<ThreadInputProjection | null>(null);
   const [inTurn, setInTurn] = useState(false);
+  const [awaitingTurnStart, setAwaitingTurnStart] = useState(false);
+  const awaitingTurnStartRef = useRef(false);
+  awaitingTurnStartRef.current = awaitingTurnStart;
+  const awaitingTurnStartTimerRef = useRef<number | null>(null);
+
+  const clearAwaitingTurnStart = useCallback(() => {
+    if (awaitingTurnStartTimerRef.current !== null) {
+      window.clearTimeout(awaitingTurnStartTimerRef.current);
+      awaitingTurnStartTimerRef.current = null;
+    }
+    awaitingTurnStartRef.current = false;
+    setAwaitingTurnStart(false);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (awaitingTurnStartTimerRef.current !== null) {
+        window.clearTimeout(awaitingTurnStartTimerRef.current);
+        awaitingTurnStartTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const resetInputProjection = useCallback(() => {
     inputProjectionRef.current = null;
     setInputProjection(null);
+    clearAwaitingTurnStart();
+  }, [clearAwaitingTurnStart]);
+
+  const markInputProjectionTurnIdle = useCallback((targetThreadId: string) => {
+    if (activeThreadIdRef.current !== targetThreadId) return;
+    const cur = inputProjectionRef.current;
+    if (!cur || cur.turnInProgress !== true) return;
+    const next: ThreadInputProjection = { ...cur, turnInProgress: false };
+    inputProjectionRef.current = next;
+    setInputProjection(next);
   }, []);
 
   const applyInputProjection = useCallback(
@@ -1029,11 +1061,19 @@ export function App() {
           reason === 'leader:resubscribe' ||
           reason === 'status:resubscribe' ||
           reason === 'presence:subscribe' ||
-          reason === 'session-sync:resync'
+          reason === 'session-sync:resync' ||
+          reason === 'awaiting-turn-timeout' ||
+          ((reason === 'maker:status-idle' || reason === 'maker:done' || reason === 'maker:error') &&
+            inputProjectionRef.current === null)
         ) {
           void api
             .getThreadInputProjection(threadId)
-            .then((proj) => applyInputProjection(threadId, proj))
+            .then((proj) => {
+              const accepted = applyInputProjection(threadId, proj);
+              if (accepted && proj?.turnInProgress === false) {
+                clearAwaitingTurnStart();
+              }
+            })
             .catch(() => undefined);
         }
         const data = await api.getThreadMessages(threadId, 80);
@@ -1081,6 +1121,18 @@ export function App() {
         setPendingInteractions(Array.isArray(data.pendingInteractions) ? data.pendingInteractions : []);
         if (liveStreamRevisionRef.current === startRev) {
           setInTurn(nextInTurn);
+          if (nextInTurn) {
+            clearAwaitingTurnStart();
+          } else {
+            const keepAwaiting =
+              awaitingTurnStartRef.current &&
+              (reason === 'post-send' || reason === 'queue-resume' || reason === 'input-retry') &&
+              inputProjectionRef.current?.turnInProgress === true;
+            if (!keepAwaiting) {
+              clearAwaitingTurnStart();
+              markInputProjectionTurnIdle(threadId);
+            }
+          }
           setStreaming((prev) => reconcileStreamingWithMessages(prev, nextMessages, nextInTurn));
         } else {
           // Newer live turn/streaming events arrived while this history read was in flight:
@@ -1121,7 +1173,26 @@ export function App() {
         }
       }
     },
-    [appendLog, navigate, updatePendingCreations],
+    [appendLog, applyInputProjection, clearAwaitingTurnStart, markInputProjectionTurnIdle, navigate, updatePendingCreations],
+  );
+
+  const armAwaitingTurnStart = useCallback(
+    (targetThreadId: string) => {
+      if (activeThreadIdRef.current !== targetThreadId) return;
+      if (awaitingTurnStartTimerRef.current !== null) {
+        window.clearTimeout(awaitingTurnStartTimerRef.current);
+      }
+      awaitingTurnStartRef.current = true;
+      setAwaitingTurnStart(true);
+      awaitingTurnStartTimerRef.current = window.setTimeout(() => {
+        awaitingTurnStartTimerRef.current = null;
+        if (activeThreadIdRef.current !== targetThreadId || !awaitingTurnStartRef.current) return;
+        awaitingTurnStartRef.current = false;
+        setAwaitingTurnStart(false);
+        void loadMessagesForThread(targetThreadId, 'awaiting-turn-timeout', { silent: true });
+      }, 15_000);
+    },
+    [loadMessagesForThread],
   );
 
   const openThread = useCallback(
@@ -1818,7 +1889,11 @@ export function App() {
           if (threadKey === activeThreadIdRef.current) {
             liveStreamRevisionRef.current += 1;
             threadFreshRevisionRef.current += 1;
+            clearAwaitingTurnStart();
             setInTurn(running);
+            if (!running) {
+              markInputProjectionTurnIdle(threadKey);
+            }
           }
           return;
         }
@@ -1841,7 +1916,12 @@ export function App() {
               text: snapshotText,
               persistId: persistId ?? prev.persistId ?? null,
             }));
-            setInTurn(ev.data.isFinal !== true);
+            const stillRunning = ev.data.isFinal !== true;
+            clearAwaitingTurnStart();
+            setInTurn(stillRunning);
+            if (!stillRunning) {
+              markInputProjectionTurnIdle(threadKey);
+            }
           } else if (payload.resyncRequired === true) {
             // History-only resync (no active text snapshot on host): clear stale streaming
             // immediately before fetching history so any newer deltas arriving mid-read survive.
@@ -1875,7 +1955,12 @@ export function App() {
         }
 
         if (channel === 'maker:input:projection' && threadKey && threadKey === activeThreadIdRef.current) {
-          applyInputProjection(threadKey, normalizeInputProjection(payload));
+          const normalized = normalizeInputProjection(payload);
+          const accepted = applyInputProjection(threadKey, normalized);
+          if (accepted && normalized?.turnInProgress === false) {
+            clearAwaitingTurnStart();
+            setInTurn(false);
+          }
           return;
         }
 
@@ -1958,11 +2043,13 @@ export function App() {
                 persistId: persistId ?? prev.persistId ?? null,
               };
             });
+            clearAwaitingTurnStart();
             setInTurn(true);
           } else if (ev.type === 'thinking' && (typeof ev.data?.text === 'string' || typeof ev.data?.thinking === 'string')) {
             const chunk = String(ev.data.text ?? ev.data.thinking ?? '');
             const full = Boolean(ev.data.isFullText);
             setStreaming((prev) => ({ ...prev, thinking: full ? chunk : prev.thinking + chunk }));
+            clearAwaitingTurnStart();
             setInTurn(true);
           } else if (ev.type === 'tool_use') {
             const name = String(ev.data?.name ?? ev.data?.toolName ?? 'tool');
@@ -1970,15 +2057,20 @@ export function App() {
             const acpKind = typeof ev.data?.acpKind === 'string' ? ev.data.acpKind : undefined;
             const detail = JSON.stringify(input ?? {}, null, 2);
             setStreaming((prev) => ({ ...prev, tools: [...prev.tools, { name, input, acpKind, detail }] }));
+            clearAwaitingTurnStart();
             setInTurn(true);
           } else if (ev.type === 'status' && typeof ev.data?.isRunning === 'boolean') {
+            clearAwaitingTurnStart();
             setInTurn(ev.data.isRunning);
             if (!ev.data.isRunning) {
+              markInputProjectionTurnIdle(threadKey);
               setStreaming(EMPTY_STREAMING);
               void loadMessagesForThread(threadKey, 'maker:status-idle', { silent: true });
             }
           } else if (ev.type === 'done' || ev.type === 'error') {
+            clearAwaitingTurnStart();
             setInTurn(false);
+            markInputProjectionTurnIdle(threadKey);
             setStreaming(EMPTY_STREAMING);
             void loadMessagesForThread(threadKey, `maker:${ev.type}`, { silent: true });
           }
@@ -1988,7 +2080,10 @@ export function App() {
   }, [
     appendLog,
     applyHydratedThreadsSnapshot,
+    applyInputProjection,
+    clearAwaitingTurnStart,
     loadMessagesForThread,
+    markInputProjectionTurnIdle,
     scheduleThreadsSync,
     subscribeActiveThread,
     updatePendingCreations,
@@ -2347,6 +2442,7 @@ export function App() {
         Object.keys(pendingCreationsRef.current).length > 0 ||
         activeAnnouncementRef.current !== null ||
         inTurnRef.current ||
+        awaitingTurnStartRef.current ||
         hasLiveStream() ||
         pendingInteractionsRef.current.length > 0 ||
         buddiesRef.current.some((buddy) => buddy.running) ||
@@ -3658,6 +3754,7 @@ export function App() {
               inputProjection={inputProjection}
               pendingCreation={pendingCreationsById[activeThread.id] ?? null}
               inTurn={inTurn}
+              awaitingTurnStart={awaitingTurnStart}
               loadingMessages={loadingMessages}
               isMobile={isMobile}
               leadingControl={sidebarToggleControl}
@@ -3693,17 +3790,23 @@ export function App() {
               }
               onSend={async (text, mode, attachments, opts) => {
                 const targetId = activeThread.id;
+                const wasInTurn = inTurnRef.current;
+                const revBeforeSend = liveStreamRevisionRef.current;
                 const res = await api.sendMessage(targetId, text, mode, attachments, opts);
+                const liveEventArrivedDuringSend = liveStreamRevisionRef.current !== revBeforeSend;
                 liveStreamRevisionRef.current += 1;
                 const accepted = res.inputProjection
                   ? applyInputProjection(targetId, res.inputProjection)
                   : activeThreadIdRef.current === targetId;
-                if (
-                  accepted &&
-                  (!res.inputProjection ||
-                    (!res.inputProjection.queuePaused && !res.inputProjection.error))
-                ) {
-                  setInTurn(true);
+                if (accepted) {
+                  const rejectedOrPaused = Boolean(
+                    res.inputProjection && (res.inputProjection.queuePaused || res.inputProjection.error),
+                  );
+                  if (rejectedOrPaused) {
+                    clearAwaitingTurnStart();
+                  } else if (!wasInTurn && !inTurnRef.current && !liveEventArrivedDuringSend) {
+                    armAwaitingTurnStart(targetId);
+                  }
                 }
                 setTimeout(() => void loadMessagesForThread(targetId, 'post-send', { silent: true }), 600);
               }}
@@ -3716,7 +3819,12 @@ export function App() {
                     ? applyInputProjection(targetId, res.inputProjection)
                     : activeThreadIdRef.current === targetId;
                   if (accepted) {
-                    setInTurn(Boolean(res.inputProjection?.turnInProgress));
+                    clearAwaitingTurnStart();
+                    const stillRunning = Boolean(res.inputProjection?.turnInProgress);
+                    setInTurn(stillRunning);
+                    if (!stillRunning) {
+                      markInputProjectionTurnIdle(targetId);
+                    }
                   }
                 } catch (err) {
                   // Only swallow startup NOT_FOUND before Desktop creates the session (in which
@@ -3736,7 +3844,9 @@ export function App() {
                     !pendingNow.sessionCreated
                   ) {
                     if (activeThreadIdRef.current === targetId) {
+                      clearAwaitingTurnStart();
                       setInTurn(false);
+                      markInputProjectionTurnIdle(targetId);
                     }
                     return;
                   }
@@ -3745,19 +3855,23 @@ export function App() {
               }}
               onResumeQueue={async () => {
                 const targetId = activeThread.id;
+                const revBefore = liveStreamRevisionRef.current;
                 const proj = await api.resumeThreadQueue(targetId);
+                const liveEventArrived = liveStreamRevisionRef.current !== revBefore;
                 const accepted = proj ? applyInputProjection(targetId, proj) : false;
-                if (accepted && proj && !proj.queuePaused && !proj.error) {
-                  setInTurn(true);
+                if (accepted && proj && !proj.queuePaused && !proj.error && !inTurnRef.current && !liveEventArrived) {
+                  armAwaitingTurnStart(targetId);
                 }
                 setTimeout(() => void loadMessagesForThread(targetId, 'queue-resume', { silent: true }), 600);
               }}
               onRetryInputError={async () => {
                 const targetId = activeThread.id;
+                const revBefore = liveStreamRevisionRef.current;
                 const proj = await api.retryThreadInputError(targetId);
+                const liveEventArrived = liveStreamRevisionRef.current !== revBefore;
                 const accepted = proj ? applyInputProjection(targetId, proj) : false;
-                if (accepted && proj && !proj.queuePaused && !proj.error) {
-                  setInTurn(true);
+                if (accepted && proj && !proj.queuePaused && !proj.error && !inTurnRef.current && !liveEventArrived) {
+                  armAwaitingTurnStart(targetId);
                 }
                 setTimeout(() => void loadMessagesForThread(targetId, 'input-retry', { silent: true }), 600);
               }}
@@ -3770,6 +3884,24 @@ export function App() {
                 const targetId = activeThread.id;
                 const proj = await api.removeQueuedInput(targetId, clientId);
                 applyInputProjection(targetId, proj);
+              }}
+              onSetQueuedInputEditLock={async (targetId, clientId, locked) => {
+                const proj = await api.setQueuedInputEditLock(targetId, clientId, locked);
+                applyInputProjection(targetId, proj);
+                return proj;
+              }}
+              onUpdateQueuedInput={async (clientId, text, attachments) => {
+                const targetId = activeThread.id;
+                const proj = await api.updateQueuedInput(targetId, clientId, text, attachments);
+                applyInputProjection(targetId, proj);
+              }}
+              onSteerQueuedInput={async (item) => {
+                const targetId = activeThread.id;
+                const res = await api.steerQueuedInput(targetId, item);
+                if (res.inputProjection) {
+                  applyInputProjection(targetId, res.inputProjection);
+                }
+                return res.steered;
               }}
               onArchiveToggle={async () => {
                 const targetId = activeThread.id;
