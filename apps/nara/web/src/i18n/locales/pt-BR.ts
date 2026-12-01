@@ -852,6 +852,26 @@ const ptBR: MessageCatalog = {
   'automations.unavailableTitle': 'Automação indisponível',
   'automations.unavailableDesc': 'Esta automação pode ter sido excluída ou o dispositivo está offline.',
   'automations.backToList': 'Voltar às automações',
+
+  'commandPalette.ariaLabel': 'Comandos de barra',
+  'commandPalette.noMatchingCommands': 'Nenhum comando correspondente',
+  'commandPalette.official': 'Oficial',
+  'commandPalette.officialDetail': 'Incluída e mantida pelo Cindy.',
+  'commandPalette.source.user': 'Usuário',
+  'commandPalette.source.skill': 'Skill',
+  'commandPalette.source.agentCmd': 'Comando',
+  'commandPalette.projectSkillNotLoaded':
+    'Esta tarefa do Pi não carregou esta Skill do projeto. Novas tarefas tentarão carregá-la automaticamente.',
+  'commandPalette.buddyNewHint':
+    'Reinicie o amigo nas configurações do desktop para reconstruir seu contexto de trabalho mantendo o histórico.',
+  'commandPalette.builtIn.skillCreator':
+    'Crie ou atualize uma Skill do Cindy com instruções claras e recursos de apoio.',
+  'commandPalette.builtIn.learn':
+    'Extraia uma Skill reutilizável desta tarefa, de um fluxo de trabalho descrito ou de uma Skill do SkillHub pelo fluxo de revisão do Cindy.',
+  'commandPalette.builtIn.pluginCreator':
+    'Crie, edite, depure e empacote plugins do Cindy ou publique-os quando solicitado.',
+  'commandPalette.builtIn.themeCreator':
+    'Crie e verifique as cores, os recursos visuais e as configurações de aparência do Cindy.',
 };
 
 export default ptBR;

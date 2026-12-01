@@ -852,6 +852,26 @@ const zhTW: MessageCatalog = {
   'automations.unavailableTitle': '無法開啟此自動化',
   'automations.unavailableDesc': '此自動化可能已被刪除，或所在裝置已離線。',
   'automations.backToList': '返回自動化列表',
+
+  'commandPalette.ariaLabel': 'Slash 命令',
+  'commandPalette.noMatchingCommands': '沒有符合的命令',
+  'commandPalette.official': '官方',
+  'commandPalette.officialDetail': '由 Cindy 隨應用程式提供並維護。',
+  'commandPalette.source.user': '使用者',
+  'commandPalette.source.skill': '技能',
+  'commandPalette.source.agentCmd': '命令',
+  'commandPalette.projectSkillNotLoaded':
+    '目前的 Pi 任務尚未載入此專案 Skill，新任務會自動嘗試載入',
+  'commandPalette.buddyNewHint':
+    '在電腦端夥伴設定中重新啟動可重建工作脈絡並保留歷史訊息。',
+  'commandPalette.builtIn.skillCreator':
+    '建立或更新 Cindy 技能，並編寫清楚的說明與所需支援資源。',
+  'commandPalette.builtIn.learn':
+    '從目前任務、描述的工作流程或 SkillHub 技能中提煉可重用技能，並透過 Cindy 的審查流程儲存。',
+  'commandPalette.builtIn.pluginCreator':
+    '建立、修改、偵錯與打包 Cindy 插件，也可依需求發布。',
+  'commandPalette.builtIn.themeCreator':
+    '製作並驗證 Cindy 的配色、素材與外觀設定。',
 };
 
 export default zhTW;

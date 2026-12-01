@@ -852,6 +852,26 @@ const fr: MessageCatalog = {
   'automations.unavailableTitle': 'Automatisation indisponible',
   'automations.unavailableDesc': 'Cette automatisation a peut-être été supprimée ou son appareil est hors ligne.',
   'automations.backToList': 'Retour aux automatisations',
+
+  'commandPalette.ariaLabel': 'Commandes slash',
+  'commandPalette.noMatchingCommands': 'Aucune commande correspondante',
+  'commandPalette.official': 'Officiel',
+  'commandPalette.officialDetail': 'Inclus et maintenu par Cindy.',
+  'commandPalette.source.user': 'Utilisateur',
+  'commandPalette.source.skill': 'Skill',
+  'commandPalette.source.agentCmd': 'Commande',
+  'commandPalette.projectSkillNotLoaded':
+    'Cette tâche Pi n’a pas chargé ce skill de projet. Les nouvelles tâches tenteront de le charger automatiquement.',
+  'commandPalette.buddyNewHint':
+    'Redémarrez l’ami dans les réglages de bureau pour reconstruire son contexte de travail tout en conservant l’historique.',
+  'commandPalette.builtIn.skillCreator':
+    'Créer ou mettre à jour un skill Cindy avec des instructions claires et des ressources associées.',
+  'commandPalette.builtIn.learn':
+    'Extraire un skill réutilisable de cette tâche, d’un workflow décrit ou d’un skill SkillHub, via le processus de revue de Cindy.',
+  'commandPalette.builtIn.pluginCreator':
+    'Créer, modifier, déboguer et empaqueter des plugins Cindy, ou les publier sur demande.',
+  'commandPalette.builtIn.themeCreator':
+    'Créer et vérifier les couleurs, les ressources visuelles et les réglages d’apparence de Cindy.',
 };
 
 export default fr;

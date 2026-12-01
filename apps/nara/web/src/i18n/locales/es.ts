@@ -852,6 +852,26 @@ const es: MessageCatalog = {
   'automations.unavailableTitle': 'Automatización no disponible',
   'automations.unavailableDesc': 'Es posible que esta automatización haya sido eliminada o que su dispositivo esté sin conexión.',
   'automations.backToList': 'Volver a automatizaciones',
+
+  'commandPalette.ariaLabel': 'Comandos de barra',
+  'commandPalette.noMatchingCommands': 'No hay comandos coincidentes',
+  'commandPalette.official': 'Oficial',
+  'commandPalette.officialDetail': 'Incluido y mantenido por Cindy.',
+  'commandPalette.source.user': 'Usuario',
+  'commandPalette.source.skill': 'Habilidad',
+  'commandPalette.source.agentCmd': 'Comando',
+  'commandPalette.projectSkillNotLoaded':
+    'Esta tarea de Pi no ha cargado esta habilidad del proyecto. Las tareas nuevas intentarán cargarla automáticamente.',
+  'commandPalette.buddyNewHint':
+    'Reinicia el amigo en los ajustes de escritorio para reconstruir su contexto de trabajo conservando el historial.',
+  'commandPalette.builtIn.skillCreator':
+    'Crea o actualiza una habilidad de Cindy con instrucciones claras y recursos de apoyo.',
+  'commandPalette.builtIn.learn':
+    'Extrae una habilidad reutilizable de esta tarea, un flujo de trabajo descrito o una habilidad de SkillHub mediante el proceso de revisión de Cindy.',
+  'commandPalette.builtIn.pluginCreator':
+    'Crea, edita, depura y empaqueta complementos de Cindy, o publícalos cuando se solicite.',
+  'commandPalette.builtIn.themeCreator':
+    'Crea y verifica los colores, recursos visuales y ajustes de apariencia de Cindy.',
 };
 
 export default es;

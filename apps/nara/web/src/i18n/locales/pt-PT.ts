@@ -852,6 +852,26 @@ const ptPT: MessageCatalog = {
   'automations.unavailableTitle': 'Automatização indisponível',
   'automations.unavailableDesc': 'Esta automatização pode ter sido eliminada ou o dispositivo está offline.',
   'automations.backToList': 'Voltar às automatizações',
+
+  'commandPalette.ariaLabel': 'Comandos de barra',
+  'commandPalette.noMatchingCommands': 'Nenhum comando correspondente',
+  'commandPalette.official': 'Oficial',
+  'commandPalette.officialDetail': 'Incluída e mantida pelo Cindy.',
+  'commandPalette.source.user': 'Utilizador',
+  'commandPalette.source.skill': 'Skill',
+  'commandPalette.source.agentCmd': 'Comando',
+  'commandPalette.projectSkillNotLoaded':
+    'Esta tarefa Pi não carregou esta Skill do projeto. As novas tarefas tentarão carregá-la automaticamente.',
+  'commandPalette.buddyNewHint':
+    'Reinicie o amigo nas definições do computador para reconstruir o contexto de trabalho mantendo o histórico.',
+  'commandPalette.builtIn.skillCreator':
+    'Criar ou atualizar uma Skill do Cindy com instruções claras e recursos de apoio.',
+  'commandPalette.builtIn.learn':
+    'Extrair uma Skill reutilizável desta tarefa, de um fluxo de trabalho descrito ou de uma Skill do SkillHub através do fluxo de revisão do Cindy.',
+  'commandPalette.builtIn.pluginCreator':
+    'Criar, editar, depurar e empacotar plugins do Cindy ou publicá-los quando solicitado.',
+  'commandPalette.builtIn.themeCreator':
+    'Criar e verificar as cores, os recursos visuais e as definições de aparência da Cindy.',
 };
 
 export default ptPT;

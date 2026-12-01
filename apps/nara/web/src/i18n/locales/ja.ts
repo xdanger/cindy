@@ -852,6 +852,26 @@ const ja: MessageCatalog = {
   'automations.unavailableTitle': '自動化を開けません',
   'automations.unavailableDesc': 'この自動化は削除されたか、デバイスがオフラインの可能性があります。',
   'automations.backToList': '自動化一覧に戻る',
+
+  'commandPalette.ariaLabel': 'スラッシュコマンド',
+  'commandPalette.noMatchingCommands': '一致するコマンドがありません',
+  'commandPalette.official': '公式',
+  'commandPalette.officialDetail': 'Cindy がアプリに同梱し、管理しています。',
+  'commandPalette.source.user': 'ユーザー',
+  'commandPalette.source.skill': 'スキル',
+  'commandPalette.source.agentCmd': 'コマンド',
+  'commandPalette.projectSkillNotLoaded':
+    '現在の Pi タスクでは、このプロジェクト Skill はまだ読み込まれていません。新しいタスクでは自動的に読み込みを試みます。',
+  'commandPalette.buddyNewHint':
+    'デスクトップの設定で仲間を再起動すると、履歴を保持したまま作業コンテキストを再構築できます。',
+  'commandPalette.builtIn.skillCreator':
+    '明確な手順と必要な補助リソースを備えた Cindy スキルを作成または更新します。',
+  'commandPalette.builtIn.learn':
+    '現在のタスク、説明されたワークフロー、または SkillHub のスキルから再利用可能なスキルを抽出し、Cindy のレビューフローを経て保存します。',
+  'commandPalette.builtIn.pluginCreator':
+    'Cindy のプラグインを作成・編集・デバッグ・パッケージ化し、必要に応じて公開します。',
+  'commandPalette.builtIn.themeCreator':
+    'Cindy の配色、画像素材、外観設定を作成・検証します。',
 };
 
 export default ja;

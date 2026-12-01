@@ -852,6 +852,26 @@ const zhHantLzh: MessageCatalog = {
   'automations.unavailableTitle': '此自運不可啟',
   'automations.unavailableDesc': '此自運或已刪除，或所在之機已離線。',
   'automations.backToList': '歸自運錄',
+
+  'commandPalette.ariaLabel': 'Slash 指令',
+  'commandPalette.noMatchingCommands': '無相合之指令',
+  'commandPalette.official': '官方',
+  'commandPalette.officialDetail': 'Cindy 隨應用程式附之，並自行維護。',
+  'commandPalette.source.user': '用者',
+  'commandPalette.source.skill': '技藝',
+  'commandPalette.source.agentCmd': '指令',
+  'commandPalette.projectSkillNotLoaded':
+    '今之 Pi 差事尚未載此案之 Skill，新差事將自試載之',
+  'commandPalette.buddyNewHint':
+    '於電腦端同伴設定中重啟，可重建當前語境，舊訊仍存。',
+  'commandPalette.builtIn.skillCreator':
+    '立或更 Cindy 技藝，並書明晰之說明與所需輔助資源。',
+  'commandPalette.builtIn.learn':
+    '自今之差事、所述之工作流程或 SkillHub 技藝中提煉可重用之技藝，經 Cindy 之審查流程存之。',
+  'commandPalette.builtIn.pluginCreator':
+    '立、修、偵錯並打包 Cindy 法器，亦可依需發布。',
+  'commandPalette.builtIn.themeCreator':
+    '為 Cindy 製配色、圖材與外觀設定，並驗之。',
 };
 
 export default zhHantLzh;
