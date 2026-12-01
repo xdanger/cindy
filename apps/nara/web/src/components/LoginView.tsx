@@ -182,15 +182,15 @@ export function LoginView({
     if (busy) return;
     let next: 'cn' | 'global' | null = null;
     if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
-      next = region === 'cn' ? 'global' : 'cn';
+      next = region === 'global' ? 'cn' : 'global';
     } else if (e.key === 'Home') {
-      next = 'cn';
-    } else if (e.key === 'End') {
       next = 'global';
+    } else if (e.key === 'End') {
+      next = 'cn';
     }
     if (!next) return;
     e.preventDefault();
-    (next === 'cn' ? cnTabRef.current : globalTabRef.current)?.focus();
+    (next === 'global' ? globalTabRef.current : cnTabRef.current)?.focus();
     void handleSwitchRegion(next);
   };
 
@@ -375,21 +375,6 @@ export function LoginView({
         <div className="nara-login-methods">
           <div className="nara-login-region-tabs" role="tablist" aria-label={t('login.regionTabsAria')}>
             <button
-              ref={cnTabRef}
-              id="nara-login-tab-cn"
-              type="button"
-              role="tab"
-              tabIndex={region === 'cn' ? 0 : -1}
-              aria-selected={region === 'cn'}
-              aria-controls="nara-login-tabpanel"
-              aria-disabled={busy || undefined}
-              className={`nara-login-region-tab ${region === 'cn' ? 'active' : ''}`}
-              onClick={() => void handleSwitchRegion('cn')}
-              onKeyDown={handleRegionTabKeyDown}
-            >
-              <span>{t('login.regionCn')}</span>
-            </button>
-            <button
               ref={globalTabRef}
               id="nara-login-tab-global"
               type="button"
@@ -404,6 +389,21 @@ export function LoginView({
             >
               <Globe size={13} aria-hidden="true" />
               <span>{t('login.regionGlobal')}</span>
+            </button>
+            <button
+              ref={cnTabRef}
+              id="nara-login-tab-cn"
+              type="button"
+              role="tab"
+              tabIndex={region === 'cn' ? 0 : -1}
+              aria-selected={region === 'cn'}
+              aria-controls="nara-login-tabpanel"
+              aria-disabled={busy || undefined}
+              className={`nara-login-region-tab ${region === 'cn' ? 'active' : ''}`}
+              onClick={() => void handleSwitchRegion('cn')}
+              onKeyDown={handleRegionTabKeyDown}
+            >
+              <span>{t('login.regionCn')}</span>
             </button>
           </div>
 

@@ -66,7 +66,9 @@ describe('demoRuntime', () => {
     expect(Array.isArray(loaded?.messages) && loaded!.messages.length > 0).toBe(true);
 
     const login = createDemoRuntime('login');
-    expect((await login.bootstrap()).auth.authenticated).toBe(false);
+    const loginState = await login.bootstrap();
+    expect(loginState.auth.authenticated).toBe(false);
+    expect(loginState.auth.region).toBe('global');
     expect(login.getCachedThreads('active')).toBeNull();
   });
 });

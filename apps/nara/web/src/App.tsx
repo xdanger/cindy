@@ -3564,7 +3564,7 @@ export function App() {
   if (!auth?.authenticated) {
     return (
       <LoginView
-        region={auth?.region ?? 'cn'}
+        region={auth?.region ?? 'global'}
         onRegionChange={async (next) => {
           liveSyncedStatusesRef.current.clear();
           const state = await api.setRegion(next);

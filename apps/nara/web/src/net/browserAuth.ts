@@ -131,15 +131,63 @@ function projectUser(membership: AuthMembership | null): AuthState['user'] {
   };
 }
 
-function readStoredRegion(): AuthRegion {
+function readStoredSession(region: AuthRegion, deviceId: string): StoredBrowserSession | null {
+  const raw = localStorage.getItem(STORAGE_SESSION_PREFIX + region);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<StoredBrowserSession>;
+    if (
+      parsed?.version !== 1 ||
+      parsed.region !== region ||
+      parsed.deviceId !== deviceId ||
+      typeof parsed.refreshToken !== 'string' ||
+      !parsed.refreshToken
+    ) {
+      return null;
+    }
+    return {
+      version: 1,
+      region,
+      deviceId,
+      refreshToken: parsed.refreshToken,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function hasExplicitStoredRegion(): boolean {
   const saved = localStorage.getItem(STORAGE_REGION);
-  if (saved === 'global' || saved === 'cn') return saved;
+  return saved === 'global' || saved === 'cn';
+}
+
+function getLegacyLocaleRegion(): AuthRegion {
   const lang = typeof navigator !== 'undefined' ? navigator.language.toLowerCase() : '';
   return lang.startsWith('zh') ? 'cn' : 'global';
 }
 
+function readInitialRegionState(deviceId: string): {
+  region: AuthRegion;
+  skipImplicitAutoRestore: boolean;
+} {
+  const saved = localStorage.getItem(STORAGE_REGION);
+  if (saved === 'global' || saved === 'cn') {
+    return { region: saved, skipImplicitAutoRestore: false };
+  }
+  const legacyRegion = getLegacyLocaleRegion();
+  if (readStoredSession(legacyRegion, deviceId) !== null) {
+    return { region: legacyRegion, skipImplicitAutoRestore: false };
+  }
+  // Default unauthenticated startup to Global, but never auto-restore a dormant
+  // Global session that the previous locale-based client would not have selected.
+  const hasDormantGlobalSession =
+    legacyRegion !== 'global' && readStoredSession('global', deviceId) !== null;
+  return { region: 'global', skipImplicitAutoRestore: hasDormantGlobalSession };
+}
+
 export class BrowserAuth {
   private region: AuthRegion;
+  private skipImplicitAutoRestore: boolean;
   readonly deviceId: string;
   readonly deviceName: string;
   private client: CindyAuthClient;
@@ -153,8 +201,10 @@ export class BrowserAuth {
   private listeners = new Set<(state: AuthState) => void>();
 
   constructor() {
-    this.region = readStoredRegion();
     this.deviceId = getOrCreateBrowserDeviceId();
+    const initial = readInitialRegionState(this.deviceId);
+    this.region = initial.region;
+    this.skipImplicitAutoRestore = initial.skipImplicitAutoRestore;
     this.deviceName = detectBrowserDeviceName();
     this.client = this.buildClient(this.region);
   }
@@ -203,6 +253,7 @@ export class BrowserAuth {
     for (const pending of this.pendingLogins.values()) pending.abort.abort();
     this.pendingLogins.clear();
     this.region = next;
+    this.skipImplicitAutoRestore = false;
     localStorage.setItem(STORAGE_REGION, next);
     this.accessToken = null;
     this.refreshToken = null;
@@ -239,23 +290,36 @@ export class BrowserAuth {
   }
 
   async restoreSession(): Promise<AuthState> {
-    const raw = localStorage.getItem(STORAGE_SESSION_PREFIX + this.region);
-    if (!raw) return this.getState();
+    if (this.skipImplicitAutoRestore) return this.getState();
+    const stored = readStoredSession(this.region, this.deviceId);
+    if (!stored) return this.getState();
+    const startRegion = this.region;
+    const startSessionGen = this.sessionGeneration;
+    const hadExplicitRegion = hasExplicitStoredRegion();
     try {
-      const parsed = JSON.parse(raw) as Partial<StoredBrowserSession>;
-      if (
-        parsed?.version !== 1 ||
-        parsed.region !== this.region ||
-        parsed.deviceId !== this.deviceId ||
-        typeof parsed.refreshToken !== 'string' ||
-        !parsed.refreshToken
-      ) {
-        return this.getState();
-      }
-      this.refreshToken = parsed.refreshToken;
+      this.refreshToken = stored.refreshToken;
       await this.refreshAccessToken();
     } catch (error) {
       this.lastError = error instanceof Error ? error.message : String(error);
+      this.emit();
+    }
+    if (
+      startRegion === 'cn' &&
+      !hadExplicitRegion &&
+      !hasExplicitStoredRegion() &&
+      this.region === 'cn' &&
+      this.sessionGeneration === startSessionGen &&
+      !this.accessToken &&
+      this.refreshToken === null &&
+      readStoredSession('cn', this.deviceId) === null
+    ) {
+      this.accessToken = null;
+      this.refreshToken = null;
+      this.membership = null;
+      this.region = 'global';
+      this.skipImplicitAutoRestore = readStoredSession('global', this.deviceId) !== null;
+      this.lastError = null;
+      this.client = this.buildClient('global');
       this.emit();
     }
     return this.getState();
@@ -620,6 +684,10 @@ export class BrowserAuth {
       deviceId: this.deviceId,
       refreshToken,
     };
+    this.skipImplicitAutoRestore = false;
+    if (!hasExplicitStoredRegion()) {
+      localStorage.setItem(STORAGE_REGION, this.region);
+    }
     localStorage.setItem(STORAGE_SESSION_PREFIX + this.region, JSON.stringify(record));
   }
 
