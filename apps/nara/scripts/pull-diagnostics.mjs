@@ -408,6 +408,49 @@ Options:
 `);
 }
 
+async function collectLocalWindowKeys(outDir, dates, filters) {
+  const localKeys = [];
+  for (const date of dates) {
+    const dayDir = path.join(outDir, 'v1', date);
+    let regionEntries;
+    try {
+      regionEntries = await fs.readdir(dayDir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const regionEntry of regionEntries) {
+      if (!regionEntry.isDirectory()) continue;
+      if (filters.region && regionEntry.name !== filters.region) continue;
+      const regionDir = path.join(dayDir, regionEntry.name);
+      let userEntries;
+      try {
+        userEntries = await fs.readdir(regionDir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const userEntry of userEntries) {
+        if (!userEntry.isDirectory()) continue;
+        if (filters.user && userEntry.name !== filters.user) continue;
+        const userDir = path.join(regionDir, userEntry.name);
+        let fileEntries;
+        try {
+          fileEntries = await fs.readdir(userDir, { withFileTypes: true });
+        } catch {
+          continue;
+        }
+        for (const fileEntry of fileEntries) {
+          if (!fileEntry.isFile() || !fileEntry.name.endsWith('.ndjson')) continue;
+          const key = `v1/${date}/${regionEntry.name}/${userEntry.name}/${fileEntry.name}`;
+          if (matchesKeyFilters(key, filters)) {
+            localKeys.push(key);
+          }
+        }
+      }
+    }
+  }
+  return localKeys.sort();
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.help) {
@@ -439,11 +482,13 @@ async function main() {
   let skippedFiles = 0;
   const newEvents = [];
   const allWindowEvents = [];
+  const loadedKeys = new Set();
 
   await runWithConcurrency(uniqueKeys, DOWNLOAD_CONCURRENCY, async (key) => {
     const localPath = safeResolveUnder(opts.outDir, key);
     if (await fileExists(localPath)) {
       skippedFiles += 1;
+      loadedKeys.add(key);
       const existing = await fs.readFile(localPath, 'utf8');
       allWindowEvents.push(...parseNdjsonLines(existing));
       return;
@@ -455,10 +500,24 @@ async function main() {
     });
     await writeAtomic(localPath, content);
     pulledFiles += 1;
+    loadedKeys.add(key);
     const rows = parseNdjsonLines(content);
     newEvents.push(...rows);
     allWindowEvents.push(...rows);
   });
+
+  // When resuming with --start-after, also include earlier locally cached files for the
+  // selected date/region/user window so windowEvents and windowClusters stay complete.
+  if (opts.startAfter) {
+    const localCachedKeys = await collectLocalWindowKeys(opts.outDir, dates, opts);
+    for (const key of localCachedKeys) {
+      if (loadedKeys.has(key)) continue;
+      loadedKeys.add(key);
+      const localPath = safeResolveUnder(opts.outDir, key);
+      const existing = await fs.readFile(localPath, 'utf8').catch(() => '');
+      allWindowEvents.push(...parseNdjsonLines(existing));
+    }
+  }
 
   const prunedDayDirs = await pruneOldLocalDays(opts.outDir, opts.pruneDays);
   const desktopLogDir = await detectDesktopLogDir();
@@ -470,7 +529,9 @@ async function main() {
     dates,
     outDir: opts.outDir,
     desktopLogDir,
+    startAfter: opts.startAfter || null,
     remoteMatchedFiles: uniqueKeys.length,
+    windowLocalFiles: loadedKeys.size,
     truncated: incompletePrefixes.length > 0,
     incompletePrefixes,
     pulledFiles,

@@ -1089,7 +1089,7 @@ export class BrowserNaraRuntime {
     this.tabLeader.claim();
   }
 
-  async getDiagnosticsAuthContext(): Promise<{ token: string; region: 'cn' | 'global' } | null> {
+  async getDiagnosticsAuthContext(): Promise<{ token: string; region: 'cn' | 'global'; accountScope: string | null } | null> {
     if (this.initPromise) {
       await this.initPromise.catch(() => undefined);
     } else if (!this.auth.getState().authenticated) {
@@ -1100,7 +1100,7 @@ export class BrowserNaraRuntime {
     if (region !== 'cn' && region !== 'global') return null;
     const token = await this.auth.getAccessToken();
     if (!token) return null;
-    return { token, region };
+    return { token, region, accountScope: this.getCurrentScope() };
   }
 
   getStateSnapshot(): AppStateResponse {

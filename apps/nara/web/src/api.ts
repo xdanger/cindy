@@ -230,7 +230,7 @@ export const api = {
 
   claimTabLeadership: (): void => runtime.claimTabLeadership(),
 
-  getDiagnosticsAuthContext: (): Promise<{ token: string; region: 'cn' | 'global' } | null> =>
+  getDiagnosticsAuthContext: (): Promise<{ token: string; region: 'cn' | 'global'; accountScope: string | null } | null> =>
     runtime.getDiagnosticsAuthContext(),
 
   subscribeEvents: (listener: (event: NaraRuntimeEvent) => void): (() => void) =>

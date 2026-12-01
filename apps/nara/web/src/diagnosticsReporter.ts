@@ -89,6 +89,7 @@ export interface DiagnosticBatchPayload {
 export interface DiagnosticsAuthContext {
   token: string;
   region: 'cn' | 'global';
+  accountScope?: string | null;
 }
 
 export interface DiagnosticsReporterStatus {
@@ -123,6 +124,7 @@ interface QueuedDiagnosticEntry {
   id: number;
   buildVersion: string;
   clientSessionId: string;
+  accountScope: string | null;
   event: DiagnosticEvent;
 }
 
@@ -132,6 +134,7 @@ interface PersistedTabQueue {
   entries: Array<{
     buildVersion: string;
     clientSessionId: string;
+    accountScope?: string | null;
     event: DiagnosticEvent;
   }>;
 }
@@ -156,9 +159,14 @@ const REDACTION_RULES: ReadonlyArray<readonly [RegExp, string]> = [
     /(['"])([A-Za-z0-9_.-]*(?:token|secret|password|passwd|pwd|api[_-]?key|private[_-]?key|signing[_-]?key|authorization|cookie|credential|session[_-]?key|ws[_-]?ticket)[A-Za-z0-9_.-]*)\1\s*:\s*(['"])(?:\\.|[^\\])*?\3/gi,
     '$1$2$1:$3[REDACTED]$3',
   ],
-  // 3. Bare key=value or key: value for sensitive names
+  // 3a. Bare sensitive keys with quoted values (e.g. access_token="opaque_123", password='...')
   [
-    /\b(access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|x-api-key|private[_-]?key|signing[_-]?key|password|passwd|secret|ws[_-]?ticket|authorization|cookie)\s*[:=]\s*[^\s&"',;}\]]+/gi,
+    /\b(access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|x-api-key|private[_-]?key|signing[_-]?key|password|passwd|pwd|secret|ws[_-]?ticket|authorization|cookie|credential)\s*[:=]\s*(['"])(?:\\.|[^\\])*?\2/gi,
+    '$1=$2[REDACTED]$2',
+  ],
+  // 3b. Bare key=value or key: value for sensitive names
+  [
+    /\b(access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|x-api-key|private[_-]?key|signing[_-]?key|password|passwd|pwd|secret|ws[_-]?ticket|authorization|cookie|credential)\s*[:=]\s*[^\s&"',;}\]]+/gi,
     '$1=[REDACTED]',
   ],
   // 4. Standalone auth headers / schemes
@@ -362,6 +370,8 @@ export class DiagnosticsReporter {
   private readonly tabQueueKey: string;
   private enabled: boolean;
   private queue: QueuedDiagnosticEntry[] = [];
+  private inFlightEntryIds = new Set<number>();
+  private currentAccountScope: string | null = null;
   private nextEntryId = 1;
   private queueGeneration = 0;
   private authProvider: (() => Promise<DiagnosticsAuthContext | null>) | null = null;
@@ -439,9 +449,13 @@ export class DiagnosticsReporter {
 
   clearPendingQueue(): void {
     this.queue = [];
+    this.inFlightEntryIds.clear();
+    this.currentAccountScope = null;
     this.queueGeneration += 1;
     this.clearDebounceTimer();
-    this.clearOwnPersistedQueue();
+    // Purge all persisted queues (including orphaned queues from closed sibling tabs) so a
+    // subsequent account signing into the same browser can never adopt or upload prior data.
+    this.clearAllPersistedQueues();
     this.emitStatus();
   }
 
@@ -488,14 +502,17 @@ export class DiagnosticsReporter {
     const meta = sanitizeMeta(input.meta);
     const currentBuild = this.getBuildVersion();
 
-    // Coalesce burst duplicates within DEDUPE_WINDOW_MS (same provenance + signature).
+    // Coalesce burst duplicates within DEDUPE_WINDOW_MS (same provenance + signature),
+    // but NEVER mutate an entry whose payload is currently in flight.
     const lastEntry = this.queue[this.queue.length - 1];
     const last = lastEntry?.event;
     if (
       lastEntry &&
       last &&
+      !this.inFlightEntryIds.has(lastEntry.id) &&
       lastEntry.buildVersion === currentBuild &&
       lastEntry.clientSessionId === this.clientSessionId &&
+      lastEntry.accountScope === this.currentAccountScope &&
       last.category === input.category &&
       last.level === input.level &&
       last.code === code &&
@@ -528,6 +545,7 @@ export class DiagnosticsReporter {
       id: this.nextEntryId++,
       buildVersion: currentBuild,
       clientSessionId: this.clientSessionId,
+      accountScope: this.currentAccountScope,
       event,
     });
     if (this.queue.length > MAX_MEMORY_QUEUE) {
@@ -643,7 +661,11 @@ export class DiagnosticsReporter {
       return { ok: false, stored: 0, error: 'Upload already in flight' };
     }
     const nowMs = this.now();
-    if (!opts.force && nowMs < Math.max(this.nextAllowedFlushAt, this.serverRetryAfterDeadline)) {
+    // Always enforce server-mandated Retry-After deadlines, even for forced/manual uploads.
+    if (nowMs < this.serverRetryAfterDeadline) {
+      return { ok: false, stored: 0, error: 'Rate limited' };
+    }
+    if (!opts.force && nowMs < this.nextAllowedFlushAt) {
       return { ok: false, stored: 0, error: 'Backed off' };
     }
     if (!this.getOnline()) {
@@ -651,6 +673,15 @@ export class DiagnosticsReporter {
     }
     if (!this.authProvider) {
       return { ok: false, stored: 0, error: 'Auth unavailable' };
+    }
+
+    // If this tab was suspended long enough for another tab to adopt and delete our persisted queue key,
+    // drop our stale in-memory copy instead of uploading duplicate events.
+    if (this.storage && this.queue.length > 0 && this.storage.getItem(this.tabQueueKey) === null) {
+      this.queue = [];
+      this.queueGeneration += 1;
+      this.emitStatus();
+      return { ok: true, stored: 0 };
     }
 
     // Reserve the upload slot BEFORE awaiting auth so concurrent flush calls cannot duplicate POSTs.
@@ -669,9 +700,27 @@ export class DiagnosticsReporter {
         return { ok: false, stored: 0, error: !this.enabled ? 'Disabled' : 'Not authenticated' };
       }
 
+      const authScope = auth.accountScope ?? null;
+      if (authScope) {
+        this.currentAccountScope = authScope;
+        // Drop any adopted/queued entries belonging to a different account scope.
+        const beforeCount = this.queue.length;
+        this.queue = this.queue.filter((entry) => entry.accountScope === null || entry.accountScope === authScope);
+        for (const entry of this.queue) {
+          if (entry.accountScope === null) entry.accountScope = authScope;
+        }
+        if (this.queue.length !== beforeCount) {
+          this.persistQueue(false);
+        }
+        if (this.queue.length === 0) {
+          return { ok: true, stored: 0 };
+        }
+      }
+
       const captureGen = this.queueGeneration;
       const { entries: batchEntries, bodyJson } = this.selectBoundedBatch(auth);
       const sentIds = new Set(batchEntries.map((e) => e.id));
+      for (const id of sentIds) this.inFlightEntryIds.add(id);
 
       const res = await this.fetchImpl(this.endpoint, {
         method: 'POST',
@@ -714,6 +763,7 @@ export class DiagnosticsReporter {
       this.recordFailure(redactDiagnosticText(detail, 120), 0);
       return { ok: false, stored: 0, error: detail };
     } finally {
+      this.inFlightEntryIds.clear();
       this.uploading = false;
       this.emitStatus();
       if (this.enabled && this.queue.length > 0 && this.consecutiveFailures === 0) {
@@ -763,9 +813,19 @@ export class DiagnosticsReporter {
     };
 
     const onPageHide = () => {
-      // Mark this tab's persisted queue orphaned so a reloaded/next tab can safely adopt it once.
-      this.persistQueue(true);
-      void this.flush({ keepalive: true });
+      // Transfer queue ownership exclusively to the next tab (avoiding a racing keepalive upload
+      // against reload adoption that would duplicate the same batch in R2).
+      if (this.uploading) {
+        this.persistQueue(false);
+        return;
+      }
+      if (this.queue.length > 0) {
+        this.persistQueue(true);
+        this.queue = [];
+        this.queueGeneration += 1;
+        this.clearDebounceTimer();
+        this.emitStatus();
+      }
     };
 
     const onOnline = () => {
@@ -790,6 +850,8 @@ export class DiagnosticsReporter {
           this.consecutiveFailures = 0;
           this.nextAllowedFlushAt = 0;
           this.serverRetryAfterDeadline = 0;
+        } else {
+          this.ensurePeriodicTimer();
         }
         this.emitStatus();
       }
@@ -910,6 +972,7 @@ export class DiagnosticsReporter {
                 id: this.nextEntryId++,
                 buildVersion: 'unknown',
                 clientSessionId: 'legacy',
+                accountScope: null,
                 event: item,
               });
             }
@@ -940,6 +1003,7 @@ export class DiagnosticsReporter {
               id: this.nextEntryId++,
               buildVersion: item.buildVersion,
               clientSessionId: item.clientSessionId,
+              accountScope: typeof item.accountScope === 'string' ? item.accountScope : null,
               event: item.event,
             });
           }
@@ -958,6 +1022,7 @@ export class DiagnosticsReporter {
       const slice = this.queue.slice(-MAX_PERSISTED_QUEUE).map((entry) => ({
         buildVersion: entry.buildVersion,
         clientSessionId: entry.clientSessionId,
+        accountScope: entry.accountScope,
         event: entry.event,
       }));
       if (slice.length === 0) {
@@ -977,15 +1042,6 @@ export class DiagnosticsReporter {
       this.storage.setItem(this.tabQueueKey, serialized);
     } catch {
       // Ignore storage quota errors
-    }
-  }
-
-  private clearOwnPersistedQueue(): void {
-    if (!this.storage) return;
-    try {
-      this.storage.removeItem(this.tabQueueKey);
-    } catch {
-      // Ignore storage errors
     }
   }
 

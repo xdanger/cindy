@@ -1701,7 +1701,7 @@ export class DemoNaraRuntime {
     // Demo runtime is always leader
   }
 
-  async getDiagnosticsAuthContext(): Promise<{ token: string; region: 'cn' | 'global' } | null> {
+  async getDiagnosticsAuthContext(): Promise<{ token: string; region: 'cn' | 'global'; accountScope: string | null } | null> {
     return null;
   }
 

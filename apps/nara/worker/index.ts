@@ -220,6 +220,14 @@ function normalizeDiagnosticTimestamp(value: unknown, nowMs: number): number {
 }
 
 const SERVER_SCRUB_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [
+    /\b(access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|x-api-key|private[_-]?key|signing[_-]?key|password|passwd|pwd|secret|ws[_-]?ticket|authorization|cookie|credential)\s*[:=]\s*(['"])(?:\\.|[^\\])*?\2/gi,
+    '$1=$2[REDACTED]$2',
+  ],
+  [
+    /(['"])([A-Za-z0-9_.-]*(?:token|secret|password|passwd|pwd|api[_-]?key|private[_-]?key|signing[_-]?key|authorization|cookie|credential|ws[_-]?ticket)[A-Za-z0-9_.-]*)\1\s*:\s*(['"])(?:\\.|[^\\])*?\3/gi,
+    '$1$2$1:$3[REDACTED]$3',
+  ],
   [/\b(Bearer|AgentNetGuest|AgentNet)\s+[A-Za-z0-9._~+/=-]{8,}/g, '$1 [REDACTED]'],
   [/\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, '[REDACTED_JWT]'],
   [/\b(?:sk-[A-Za-z0-9_-]{12,}|pk_(?:live|test)_[A-Za-z0-9]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|xox[baprs]-[A-Za-z0-9-]{12,})\b/g, '[REDACTED_KEY]'],

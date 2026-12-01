@@ -47,6 +47,7 @@ describe('diagnosticsReporter redaction & sanitization', () => {
     const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyLTEifQ.signature12345678';
     const raw = [
       'token=Bearer super-secret-token-value',
+      'access_token="opaque_1234567890" password=\'my-secret-pw\' api_key="bare_quoted_key"',
       '{"x-api-key":"sk-live-secret-999999999999","refreshToken":"rt_abcdef123456"}',
       'Authorization: AgentNet signed-payload-1234567890',
       `jwt=${jwt}`,
@@ -56,6 +57,9 @@ describe('diagnosticsReporter redaction & sanitization', () => {
 
     const redacted = redactDiagnosticText(raw, 2000);
     expect(redacted).not.toContain('super-secret-token-value');
+    expect(redacted).not.toContain('opaque_1234567890');
+    expect(redacted).not.toContain('my-secret-pw');
+    expect(redacted).not.toContain('bare_quoted_key');
     expect(redacted).not.toContain('sk-live-secret-999999999999');
     expect(redacted).not.toContain('rt_abcdef123456');
     expect(redacted).not.toContain('signed-payload-1234567890');
@@ -276,12 +280,14 @@ describe('DiagnosticsReporter lifecycle, batching & concurrency', () => {
     tabA.setAuthProvider(async () => ({ token: 'tok', region: 'global' }));
     tabA.record({ level: 'error', category: 'runtime-error', message: 'Old build crash' });
 
-    // 429 with Retry-After: 60s must prevent automatic retry at +30s
+    // 429 with Retry-After: 60s must prevent BOTH automatic and forced retries at +30s
     const rateLimited = await tabA.flush({ force: true });
     expect(rateLimited.ok).toBe(false);
     clock += 30_000;
     const stillBackedOff = await tabA.flush();
-    expect(stillBackedOff.error).toBe('Backed off');
+    expect(stillBackedOff.error).toBe('Rate limited');
+    const forcedStillLimited = await tabA.flush({ force: true });
+    expect(forcedStillLimited.error).toBe('Rate limited');
 
     // A live sibling tab opened while tabA is active does NOT steal tabA's active queue.
     const liveSibling = new DiagnosticsReporter({
@@ -331,5 +337,75 @@ describe('DiagnosticsReporter lifecycle, batching & concurrency', () => {
 
     tabA.dispose();
     reloadedTab.dispose();
+  });
+
+  it('preserves repeated errors recorded while an upload is in flight and purges sibling queues on sign-out', async () => {
+    let clock = 1_700_000_000_000;
+    const storage = createMemoryStorage();
+    storage.setItem(DIAGNOSTICS_ENABLED_KEY, '1');
+    // Seed an orphaned sibling tab queue from account A
+    storage.setItem(
+      `${DIAGNOSTICS_QUEUE_PREFIX}dead-sibling`,
+      JSON.stringify({
+        updatedAt: clock - 120_000,
+        orphaned: true,
+        entries: [
+          {
+            buildVersion: 'v1',
+            clientSessionId: 'dead-sibling',
+            accountScope: 'cn:account-A',
+            event: { ts: clock - 10_000, level: 'error', category: 'runtime-error', message: 'Account A error' },
+          },
+        ],
+      }),
+    );
+
+    let resolveFirstPost!: (res: Response) => void;
+    const postedCounts: number[] = [];
+    const fetchMock = vi.fn((_url: RequestInfo | URL, init?: RequestInit) => {
+      const parsed = JSON.parse(String(init?.body)) as { events: Array<{ meta?: { repeatCount?: number } }> };
+      postedCounts.push(parsed.events.length);
+      if (postedCounts.length === 1) {
+        return new Promise<Response>((resolve) => {
+          resolveFirstPost = resolve;
+        });
+      }
+      return Promise.resolve(new Response(JSON.stringify({ ok: true, batchId: 'b2', stored: 1 }), { status: 202 }));
+    });
+
+    const reporter = new DiagnosticsReporter({
+      storage,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      now: () => clock,
+      getOnline: () => true,
+    });
+    // Account B signs in -> adopted account-A entry must be dropped, not uploaded under account B.
+    reporter.setAuthProvider(async () => ({ token: 'tok-B', region: 'cn', accountScope: 'cn:account-B' }));
+    const dropRes = await reporter.flush({ force: true });
+    expect(dropRes).toEqual({ ok: true, stored: 0 });
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // Record an error, start upload, then record an identical error 1s later while POST is in flight.
+    reporter.record({ level: 'error', category: 'runtime-error', code: 'E1', message: 'Same crash' });
+    const inFlight = reporter.flush({ force: true });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    clock += 1_000;
+    reporter.record({ level: 'error', category: 'runtime-error', code: 'E1', message: 'Same crash' });
+    resolveFirstPost(new Response(JSON.stringify({ ok: true, batchId: 'b1', stored: 1 }), { status: 202 }));
+    await inFlight;
+
+    // Second occurrence must remain queued instead of being swallowed by the in-flight entry.
+    expect(reporter.getStatus().pendingCount).toBe(1);
+
+    // Seed another orphaned sibling queue and sign out -> ALL persisted queues must be purged.
+    storage.setItem(
+      `${DIAGNOSTICS_QUEUE_PREFIX}another-closed-tab`,
+      JSON.stringify({ updatedAt: clock, orphaned: true, entries: [] }),
+    );
+    reporter.clearPendingQueue();
+    expect(listQueueKeys(storage)).toHaveLength(0);
+    reporter.dispose();
   });
 });
