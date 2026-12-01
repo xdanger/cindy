@@ -2183,6 +2183,165 @@ describe('BrowserNaraRuntime & review regressions', () => {
       expect(shouldAcceptInputProjection(newer, stale)).toBe(false);
       expect(shouldAcceptInputProjection(newer, restartedHost)).toBe(true);
 
+      // 10. normalizeInputProjection preserves explicit turnInProgress: false, queued files, edit locks, and non-editable/non-steerable rows
+      const idleWithFiles = normalizeInputProjection({
+        pendingQueue: [
+          {
+            clientId: 'c-file',
+            text: 'Check screenshot',
+            files: [
+              {
+                name: 'shot.png',
+                path: '/Users/demo/shot.png',
+                size: 4096,
+                mimeType: 'image/png',
+              },
+            ],
+          },
+          {
+            clientId: 'question-reply:answered:q1:digest',
+            text: 'Answer text',
+          },
+          {
+            clientId: 'c-orca',
+            text: 'Team handoff',
+            origin: { kind: 'orca' },
+          },
+        ],
+        queuePaused: false,
+        turnInProgress: false,
+        steerUnsupported: true,
+        steeringQueueClientIds: ['c-file'],
+        queueEditLocks: ['c-file'],
+        error: null,
+        errorRetryText: null,
+      });
+      expect(idleWithFiles).toMatchObject({
+        turnInProgress: false,
+        steerUnsupported: true,
+        steeringQueueClientIds: ['c-file'],
+        queueEditLocks: ['c-file'],
+      });
+      expect(idleWithFiles?.pendingQueue[0]).toMatchObject({
+        clientId: 'c-file',
+        text: 'Check screenshot',
+        filesCount: 1,
+        files: [
+          {
+            name: 'shot.png',
+            path: '/Users/demo/shot.png',
+            size: 4096,
+            category: 'image',
+            mimeType: 'image/png',
+            originalName: 'shot.png',
+            pathOrigin: 'desktop-host',
+          },
+        ],
+      });
+      expect(idleWithFiles?.pendingQueue[1]).toMatchObject({
+        clientId: 'question-reply:answered:q1:digest',
+        nonEditable: true,
+        nonSteerable: true,
+      });
+      expect(idleWithFiles?.pendingQueue[2]).toMatchObject({
+        clientId: 'c-orca',
+        nonEditable: true,
+      });
+      expect(idleWithFiles?.pendingQueue[2]?.nonSteerable).toBeUndefined();
+
+      // 11. steerQueuedInput sends a full Desktop-compatible AgentInputQueuedMessage payload to maker:input:steer
+      const steerCalls: unknown[][] = [];
+      const editCalls: Array<{ channel: string; args: unknown[] }> = [];
+      let steerReturn = true;
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel, args = []) => {
+        if (channel === 'local-db:sessions:get') {
+          return {
+            id: 's-1',
+            agentKind: 'codex',
+            workingDir: '/work/demo',
+            model: 'gpt-6.2-sol',
+          };
+        }
+        if (channel === 'maker:input:steer') {
+          steerCalls.push(args);
+          return steerReturn;
+        }
+        if (channel === 'maker:input:set-edit-lock' || channel === 'maker:input:update-content') {
+          editCalls.push({ channel, args });
+          return {
+            pendingQueue: [{ clientId: 'c-edit', text: 'Updated follow-up' }],
+            queuePaused: false,
+            turnInProgress: true,
+            queueEditLocks: channel === 'maker:input:set-edit-lock' && args[2] === true ? ['c-edit'] : [],
+            error: null,
+            errorRetryText: null,
+          };
+        }
+        if (channel === 'maker:input:get-projection') {
+          return {
+            pendingQueue: steerReturn ? [] : [{ clientId: 'c-steer', text: 'Urgent pivot' }],
+            queuePaused: false,
+            turnInProgress: true,
+            error: null,
+            errorRetryText: null,
+          };
+        }
+        return null;
+      });
+      const steeredOk = await rt.steerQueuedInput('dev-1::s-1', {
+        clientId: 'c-steer',
+        text: 'Urgent pivot',
+      });
+      expect(steeredOk.steered).toBe(true);
+      expect(steeredOk.inputProjection?.pendingQueue).toEqual([]);
+      expect(steerCalls[0]?.[0]).toBe('s-1');
+      expect(steerCalls[0]?.[1]).toMatchObject({
+        clientId: 'c-steer',
+        text: 'Urgent pivot',
+        persistedContent: 'Urgent pivot',
+        chatMessage: { clientId: 'c-steer', role: 'user' },
+        createOpts: { agentKind: 'codex', workingDir: '/work/demo' },
+      });
+      expect(steerCalls[0]?.[2]).toEqual({ removeFromQueue: true, touchUserSend: true });
+
+      steerReturn = false;
+      const steeredUnsupported = await rt.steerQueuedInput('dev-1::s-1', {
+        clientId: 'c-steer',
+        text: 'Urgent pivot',
+      });
+      expect(steeredUnsupported.steered).toBe(false);
+      expect(steeredUnsupported.inputProjection?.pendingQueue).toHaveLength(1);
+
+      // 12. setQueuedInputEditLock & updateQueuedInput preserve Desktop attachment ownership in place
+      const lockedProj = await rt.setQueuedInputEditLock('dev-1::s-1', 'c-edit', true);
+      expect(lockedProj?.queueEditLocks).toEqual(['c-edit']);
+      const updatedProj = await rt.updateQueuedInput('dev-1::s-1', 'c-edit', 'Updated follow-up', [
+        {
+          name: 'report.pdf',
+          path: '/Users/demo/report.pdf',
+          size: 1024,
+          category: 'document',
+          mimeType: 'application/pdf',
+          originalName: 'report.pdf',
+          pathOrigin: 'desktop-host',
+        },
+      ]);
+      expect(updatedProj?.queueEditLocks).toBeUndefined();
+      expect(editCalls.map((c) => c.channel)).toEqual([
+        'maker:input:set-edit-lock',
+        'maker:input:update-content',
+        'maker:input:set-edit-lock',
+      ]);
+      expect(editCalls[1]?.args[2]).toMatchObject({
+        clientId: 'c-edit',
+        text: 'Updated follow-up',
+        persistedContent: expect.any(String),
+        chatMessage: { clientId: 'c-edit', role: 'user' },
+        createOpts: { agentKind: 'codex', workingDir: '/work/demo' },
+        files: [expect.objectContaining({ path: '/Users/demo/report.pdf', pathOrigin: 'desktop-host' })],
+      });
+      expect(editCalls[2]?.args).toEqual(['s-1', 'c-edit', false]);
+
       rt.dispose();
     });
   });
