@@ -7,8 +7,8 @@
     <link rel="manifest" href="/site.webmanifest" />
     <link rel="icon" type="image/png" sizes="48x48" href="/favicon.png?v=2" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=2" />
-    <meta name="application-name" content="RunCindy" />
-    <meta name="apple-mobile-web-app-title" content="RunCindy" />
+    <meta name="application-name" content="Cindy" />
+    <meta name="apple-mobile-web-app-title" content="Cindy" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -18,16 +18,62 @@
       (function () {
         try {
           var root = document.documentElement;
+          var palettes = {
+            'theme-0': { l: '#fafaf8', d: '#121512', ls: '#ffffff', ds: '#0b0d0b' },
+            'theme-1': { l: '#fafafa', d: '#141414', ls: '#ffffff', ds: '#0c0c0c' },
+            'theme-2': { l: '#fffafa', d: '#1e1112', ls: '#ffffff', ds: '#160b0c' },
+            'theme-3': { l: '#fbfafe', d: '#171521', ls: '#ffffff', ds: '#0e0c17' },
+            'theme-4': { l: '#fcfbf6', d: '#11161d', ls: '#ffffff', ds: '#090d12' },
+            'theme-5': { l: '#f8fafc', d: '#111b26', ls: '#ffffff', ds: '#0b121a' },
+            'theme-6': { l: '#ffffff', d: '#000000', ls: '#ffffff', ds: '#000000' }
+          };
+          var savedPalette = localStorage.getItem('nara_palette');
+          var paletteId = savedPalette && Object.prototype.hasOwnProperty.call(palettes, savedPalette) ? savedPalette : 'theme-3';
+          var pal = palettes[paletteId];
+          root.setAttribute('data-palette', paletteId);
+
+          var savedTextSize = localStorage.getItem('nara_text_size');
+          if (
+            savedTextSize === 'small' ||
+            savedTextSize === 'large' ||
+            savedTextSize === 'x-large' ||
+            savedTextSize === 'xx-large'
+          ) {
+            root.setAttribute('data-text-size', savedTextSize);
+          }
+
+          if (localStorage.getItem('nara_color_blind') === '1') {
+            root.setAttribute('data-color-filters', 'on');
+          }
+
           var theme = localStorage.getItem('nara_theme');
+          var lightMeta = document.querySelector('meta[data-nara-theme-color="light"]');
+          var darkMeta = document.querySelector('meta[data-nara-theme-color="dark"]');
+          var isDark =
+            theme === 'dark' ||
+            (theme !== 'light' &&
+              window.matchMedia &&
+              window.matchMedia('(prefers-color-scheme: dark)').matches);
+
+          root.style.setProperty('--boot-shell', isDark ? pal.d : pal.l);
+          root.style.setProperty('--boot-surface', isDark ? pal.ds : pal.ls);
+
           if (theme === 'light' || theme === 'dark') {
             root.setAttribute('data-theme', theme);
-            var color = theme === 'dark' ? '#171521' : '#fbfafe';
-            var metas = document.querySelectorAll('meta[data-nara-theme-color]');
-            for (var i = 0; i < metas.length; i += 1) {
-              metas[i].setAttribute('content', color);
-              metas[i].removeAttribute('media');
+            var color = theme === 'dark' ? pal.d : pal.l;
+            if (lightMeta) {
+              lightMeta.setAttribute('content', color);
+              lightMeta.removeAttribute('media');
             }
+            if (darkMeta) {
+              darkMeta.setAttribute('content', color);
+              darkMeta.removeAttribute('media');
+            }
+          } else {
+            if (lightMeta) lightMeta.setAttribute('content', pal.l);
+            if (darkMeta) darkMeta.setAttribute('content', pal.d);
           }
+
           var rawWidth = localStorage.getItem('nara_sidebar_width');
           if (rawWidth) {
             var width = Number(rawWidth);

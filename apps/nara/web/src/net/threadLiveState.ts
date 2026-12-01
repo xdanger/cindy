@@ -7,7 +7,14 @@
  * thinking blocks, tool calls, pending approvals, and queued input projection.
  */
 import { SESSION_SYNC_CHANNEL } from '@cindy/device-link';
-import { EMPTY_STREAMING, reconcileStreamingWithMessages, type StreamingState } from '../streamingReconcile';
+import {
+  EMPTY_STREAMING,
+  applyStreamingText,
+  applyStreamingThinking,
+  applyStreamingToolUse,
+  reconcileStreamingWithMessages,
+  type StreamingState,
+} from '../streamingReconcile';
 import { unwrapMessages } from '../messageOrder';
 import { makeThreadKey } from './threads';
 import type {
@@ -32,7 +39,12 @@ function cloneStreaming(s: StreamingState): StreamingState {
     text: s.text,
     thinking: s.thinking,
     tools: s.tools.map((t) => ({ ...t })),
+    ...(s.timeline ? { timeline: s.timeline.map((e) => (e.kind === 'tool_use' ? { ...e, tool: { ...e.tool } } : { ...e })) } : {}),
+    ...(s.nextTimelineSeq !== undefined ? { nextTimelineSeq: s.nextTimelineSeq } : {}),
     persistId: s.persistId ?? null,
+    ...(s.startedAtMs !== undefined ? { startedAtMs: s.startedAtMs } : {}),
+    ...(s.textStartedAtMs !== undefined ? { textStartedAtMs: s.textStartedAtMs } : {}),
+    ...(s.thinkingAtTail !== undefined ? { thinkingAtTail: s.thinkingAtTail } : {}),
   };
 }
 
@@ -309,36 +321,32 @@ export class ThreadLiveStateStore {
       if (ev.type === 'text' && typeof ev.data?.text === 'string') {
         const chunk = ev.data.text;
         const full = Boolean(ev.data.isFullText);
-        const nextText =
-          full || (persistId && entry.streaming.persistId && entry.streaming.persistId !== persistId)
-            ? chunk
-            : entry.streaming.text + chunk;
-        entry.streaming = {
-          ...entry.streaming,
-          text: nextText,
-          persistId: persistId ?? entry.streaming.persistId ?? null,
-        };
+        entry.streaming = applyStreamingText(entry.streaming, { chunk, full, persistId });
         entry.inTurn = true;
       } else if (
         ev.type === 'thinking' &&
         (typeof ev.data?.text === 'string' || typeof ev.data?.thinking === 'string')
       ) {
         const chunk = String(ev.data.text ?? ev.data.thinking ?? '');
-        const full = Boolean(ev.data.isFullText);
-        entry.streaming = {
-          ...entry.streaming,
-          thinking: full ? chunk : entry.streaming.thinking + chunk,
-        };
+        const full = Boolean(ev.data.isFullText) || ev.data.stage === 'final';
+        const rawBlockId = ev.data.blockId;
+        const blockId =
+          typeof rawBlockId === 'string' && rawBlockId.trim() ? rawBlockId.trim() : null;
+        entry.streaming = applyStreamingThinking(entry.streaming, { chunk, full, blockId });
         entry.inTurn = true;
       } else if (ev.type === 'tool_use') {
         const name = String(ev.data?.name ?? ev.data?.toolName ?? 'tool');
         const input = ev.data?.input ?? ev.data?.arguments ?? ev.data;
         const acpKind = typeof ev.data?.acpKind === 'string' ? ev.data.acpKind : undefined;
+        const rawToolUseId = ev.data?.toolUseId ?? ev.data?.id ?? ev.data?.callId;
+        const toolUseId =
+          typeof rawToolUseId === 'string' && rawToolUseId.trim()
+            ? rawToolUseId.trim()
+            : undefined;
         const detail = JSON.stringify(input ?? {}, null, 2);
-        entry.streaming = {
-          ...entry.streaming,
-          tools: [...entry.streaming.tools, { name, input, acpKind, detail }],
-        };
+        entry.streaming = applyStreamingToolUse(entry.streaming, {
+          tool: { name, input, acpKind, detail, ...(toolUseId ? { toolUseId } : {}) },
+        });
         entry.inTurn = true;
       } else if (ev.type === 'status' && typeof ev.data?.isRunning === 'boolean') {
         entry.inTurn = ev.data.isRunning;
@@ -373,11 +381,11 @@ export class ThreadLiveStateStore {
           ? payload.persistId.trim()
           : null;
       if (ev?.type === 'text' && typeof ev.data?.text === 'string') {
-        entry.streaming = {
-          ...entry.streaming,
-          text: ev.data.text,
-          persistId: persistId ?? entry.streaming.persistId ?? null,
-        };
+        entry.streaming = applyStreamingText(entry.streaming, {
+          chunk: ev.data.text,
+          full: true,
+          persistId,
+        });
         const stillRunning = ev.data.isFinal !== true;
         entry.inTurn = stillRunning;
         if (!stillRunning && entry.inputProjection?.turnInProgress) {

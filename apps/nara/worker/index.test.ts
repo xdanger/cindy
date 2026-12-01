@@ -535,7 +535,7 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
     const assetsFetch = vi.fn(async (req: Request) => {
       const { pathname } = new URL(req.url);
       if (pathname === '/site.webmanifest') {
-        return new Response(JSON.stringify({ name: 'RunCindy' }), {
+        return new Response(JSON.stringify({ name: 'Cindy' }), {
           status: 200,
           headers: { 'content-type': 'application/octet-stream', 'cache-control': 'public, max-age=3600' },
         });
@@ -560,5 +560,113 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
     expect(swRes.headers.get('content-type')).toBe('application/javascript; charset=utf-8');
     expect(swRes.headers.get('cache-control')).toBe('no-cache, no-store, must-revalidate');
     expect(swRes.headers.get('service-worker-allowed')).toBe('/');
+  });
+
+  // Basis: Proxying Agent-Net binary media PUTs through the Cloudflare Worker must wrap
+  // fixed-length request bodies in FixedLengthStream so Workers emits a real Content-Length
+  // upstream (manually setting RequestInit Content-Length is ignored by Cloudflare Workers),
+  // while skipping FixedLengthStream for GET, malformed length, or content-encoded bodies.
+  // Coverage gap: prior proxy tests only checked GET header forwarding.
+  // Minimal failing input: PUT /proxy/cn/agent-net/api/agent-net/media/:id?offset=0 with Content-Length.
+  // Tier: unit
+  it('wraps fixed-length proxied bodies in FixedLengthStream and skips GET, malformed, or encoded bodies', async () => {
+    const fixedLengths: number[] = [];
+    class FakeFixedLengthStream extends TransformStream<Uint8Array, Uint8Array> {
+      constructor(length: number) {
+        super();
+        fixedLengths.push(length);
+      }
+    }
+    const g = globalThis as unknown as { FixedLengthStream?: unknown };
+    const originalFixedLengthStream = g.FixedLengthStream;
+    g.FixedLengthStream = FakeFixedLengthStream;
+
+    const seen: Array<{ method: string; bodyBytes: number | null }> = [];
+    const upstream = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      let bodyBytes: number | null = null;
+      if (init?.body instanceof Uint8Array) {
+        bodyBytes = init.body.byteLength;
+      } else if (init?.body) {
+        bodyBytes = (await new Response(init.body).arrayBuffer()).byteLength;
+      }
+      seen.push({ method: init?.method ?? 'GET', bodyBytes });
+      return new Response(JSON.stringify({ received: bodyBytes ?? 0, complete: true }), { status: 200 });
+    });
+
+    try {
+      await handleProxyRequest(
+        new Request('https://runcindy.com/proxy/cn/agent-net/api/agent-net/media/abc?offset=0', {
+          method: 'PUT',
+          headers: {
+            origin: 'https://runcindy.com',
+            authorization: 'AgentNet sig',
+            'content-type': 'application/octet-stream',
+            'content-length': '5',
+            'x-agent-net-content-sha256': 'hash',
+          },
+          body: new Uint8Array([1, 2, 3, 4, 5]),
+        }),
+        {},
+        upstream as typeof fetch,
+      );
+
+      await handleProxyRequest(
+        new Request('https://runcindy.com/proxy/cn/agent-net/api/agent-net/media/abc?offset=0', {
+          method: 'PUT',
+          headers: {
+            origin: 'https://runcindy.com',
+            authorization: 'AgentNet sig',
+            'content-type': 'application/octet-stream',
+            'content-length': '5',
+            'content-encoding': 'gzip',
+          },
+          body: new Uint8Array([1, 2, 3, 4, 5]),
+        }),
+        {},
+        upstream as typeof fetch,
+      );
+
+      await handleProxyRequest(
+        new Request('https://runcindy.com/proxy/cn/agent-net/api/agent-net/media/abc?offset=0', {
+          method: 'PUT',
+          headers: {
+            origin: 'https://runcindy.com',
+            authorization: 'AgentNet sig',
+            'content-type': 'application/octet-stream',
+            'content-length': 'not-a-number',
+          },
+          body: new Uint8Array([1, 2, 3, 4, 5]),
+        }),
+        {},
+        upstream as typeof fetch,
+      );
+
+      await handleProxyRequest(
+        new Request('https://runcindy.com/proxy/cn/agent-net/api/agent-net/directory', {
+          method: 'GET',
+          headers: {
+            origin: 'https://runcindy.com',
+            authorization: 'AgentNet sig',
+            'content-length': '0',
+          },
+        }),
+        {},
+        upstream as typeof fetch,
+      );
+
+      expect(fixedLengths).toEqual([5]);
+      expect(seen).toEqual([
+        { method: 'PUT', bodyBytes: 5 },
+        { method: 'PUT', bodyBytes: 5 },
+        { method: 'PUT', bodyBytes: 5 },
+        { method: 'GET', bodyBytes: null },
+      ]);
+    } finally {
+      if (originalFixedLengthStream === undefined) {
+        delete g.FixedLengthStream;
+      } else {
+        g.FixedLengthStream = originalFixedLengthStream;
+      }
+    }
   });
 });

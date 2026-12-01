@@ -146,6 +146,31 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
 export type ShortcutBindings = Record<ShortcutActionId, string>;
 export type ShortcutOverrides = Partial<Record<ShortcutActionId, string>>;
 
+export type ComposerSendMode = 'enter' | 'multiline-mod-enter' | 'mod-enter';
+export const DEFAULT_COMPOSER_SEND_MODE: ComposerSendMode = 'multiline-mod-enter';
+export const SEND_MODE_STORAGE_KEY = 'nara_send_mode_v1';
+
+export function isComposerSendMode(value: unknown): value is ComposerSendMode {
+  return value === 'enter' || value === 'multiline-mod-enter' || value === 'mod-enter';
+}
+
+export function loadComposerSendMode(): ComposerSendMode {
+  try {
+    const raw = localStorage.getItem(SEND_MODE_STORAGE_KEY);
+    return isComposerSendMode(raw) ? raw : DEFAULT_COMPOSER_SEND_MODE;
+  } catch {
+    return DEFAULT_COMPOSER_SEND_MODE;
+  }
+}
+
+export function saveComposerSendMode(mode: ComposerSendMode): void {
+  try {
+    localStorage.setItem(SEND_MODE_STORAGE_KEY, mode);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 const STORAGE_KEY = 'nara_shortcuts_v1';
 const MODIFIER_KEYS = new Set(['Meta', 'Control', 'Alt', 'Shift']);
 
@@ -282,6 +307,20 @@ export function formatShortcutForDisplay(combo: string, isMac: boolean): string 
   return parts
     .map((p) => {
       if (p === 'Mod') return 'Ctrl';
+      if (p === 'Plus') return '+';
+      return p;
+    })
+    .join('+');
+}
+
+export function formatShortcutForAria(combo: string, isMac: boolean): string {
+  const normalized = normalizeCombo(combo);
+  if (!normalized) return '';
+  return normalized
+    .split('+')
+    .map((p) => {
+      if (p === 'Mod') return isMac ? 'Meta' : 'Control';
+      if (p === 'Ctrl') return 'Control';
       if (p === 'Plus') return '+';
       return p;
     })

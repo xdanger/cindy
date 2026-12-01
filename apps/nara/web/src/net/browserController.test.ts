@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { PresenceSnapshot } from '@cindy/device-link-protocol';
+import { certificatePayload } from '@cindy/agent-net-protocol';
+import { toBase64Url } from '@cindy/agent-net/portable';
+import { ed25519 } from '@noble/curves/ed25519';
 import type { RunnerDevice } from '../types';
 import { BrowserNaraController, overlayPresenceOnDirectory } from './browserController';
+import { deriveIdentityFromSeed, signText } from './browserCrypto';
 
 function makeRunner(overrides: Partial<RunnerDevice> & { deviceId: string }): RunnerDevice {
   return {
@@ -190,6 +194,9 @@ describe('BrowserNaraController device naming & rename', () => {
       getUserId: () => userId,
       getAccessToken: vi.fn(async () => 'tok'),
       refreshAccessToken: vi.fn(async () => 'tok'),
+      getPublicEndpoints: () => ({
+        agentNetApiBaseUrl: region === 'cn' ? 'https://agent-net.cindy.com.cn' : 'https://agent-net.cindy.app',
+      }),
     };
     const controller = new BrowserNaraController(auth as never);
     return {
@@ -1023,5 +1030,279 @@ describe('BrowserNaraController device naming & rename', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  // Basis: Pasting or attaching a file right after reload/reconnect while Agent-Net member init
+  // is still in flight must wait for member initialization instead of falling through to legacy
+  // OSS presign-put (which fails CORS in browsers).
+  // Coverage gap: prior tests only tested uploadAttachment with agentNetApi already set or permanently null.
+  // Minimal failing input: uploadAttachment invoked while agentNetMemberInFlight is pending.
+  // Tier: unit
+  it('waits for in-flight Agent-Net member initialization before deciding upload transport', async () => {
+    const { controller } = makeControllerHarness();
+    const rootPriv = new Uint8Array(32).fill(7);
+    const rootPub = toBase64Url(ed25519.getPublicKey(rootPriv));
+    const selfIdentity = deriveIdentityFromSeed('ctx-self', toBase64Url(new Uint8Array(32).fill(1)), 'web-self');
+    const peerIdentity = deriveIdentityFromSeed('ctx-peer', toBase64Url(new Uint8Array(32).fill(2)), 'peer-mac');
+    const now = Date.now();
+    const peerCertPlain = {
+      v: 2 as const,
+      serial: '00000000-0000-4000-8000-000000000011',
+      networkId: '00000000-0000-4000-8000-000000000001',
+      subject: 'user-a',
+      deviceId: 'peer-mac',
+      role: 'member' as const,
+      signingKey: peerIdentity.signingKey,
+      transportKey: peerIdentity.transportKey,
+      issuedAt: now - 10_000,
+      expiresAt: now + 60 * 60_000,
+    };
+    const peerCert = {
+      ...peerCertPlain,
+      signature: signText(rootPriv, certificatePayload(peerCertPlain)),
+    };
+
+    const mockApi = {
+      rootPublicKey: rootPub,
+      certificate: { networkId: peerCert.networkId },
+      directory: vi.fn(async () => [{ certificate: peerCert }]),
+      createMedia: vi.fn(async () => ({
+        id: '00000000-0000-4000-8000-0000000000aa',
+        chunkBytes: 2 * 1024 * 1024,
+      })),
+      putMediaChunk: vi.fn(async (_id: string, offset: number, body: Uint8Array) => ({
+        received: offset + body.byteLength,
+        complete: true,
+      })),
+      withMediaResponse: vi.fn(),
+      request: vi.fn(async () => ({})),
+    };
+
+    const internal = controller as unknown as {
+      officialFetch: ReturnType<typeof vi.fn>;
+      agentNetApi: unknown;
+      agentNetIdentity: unknown;
+      agentNetMemberInFlight: Promise<{ api: unknown; identity: unknown }> | null;
+      mediaRetryDelayMs: number;
+    };
+    internal.mediaRetryDelayMs = 0;
+    internal.officialFetch = vi.fn();
+
+    let finishInit!: () => void;
+    internal.agentNetMemberInFlight = new Promise((resolve) => {
+      finishInit = () => {
+        internal.agentNetApi = mockApi;
+        internal.agentNetIdentity = selfIdentity;
+        internal.agentNetMemberInFlight = null;
+        resolve({ api: mockApi, identity: selfIdentity });
+      };
+    });
+
+    const file = new File([new Uint8Array([1, 2, 3, 4])], 'clip.txt', { type: 'text/plain' });
+    const uploadPromise = controller.uploadAttachment('peer-mac', file);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(internal.officialFetch).not.toHaveBeenCalled();
+
+    finishInit();
+    const attachment = await uploadPromise;
+    expect(attachment.path).toContain('xdt-oss-attach://m/');
+    expect(mockApi.createMedia).toHaveBeenCalledTimes(1);
+    expect(mockApi.putMediaChunk).toHaveBeenCalledTimes(1);
+    expect(internal.officialFetch).not.toHaveBeenCalled();
+  });
+
+  // Basis: Transient directory deadlines and definite pre-write chunk PUT rejections (429 busy)
+  // must retry once in-place without duplicating POST /media reservations; ambiguous POST /media
+  // timeouts, post-write-capable 503/520 chunk errors, and permanent 403 errors must fail fast
+  // without retrying; upload logs must include HTTP status while omitting user filenames.
+  // Coverage gap: prior tests did not cover pre-write chunk retry, non-retry of ambiguous writes,
+  // or filename redaction in upload error logs.
+  // Minimal failing input: directory times out once, putMediaChunk hits 429 busy then 503/520, createMedia times out, then 403.
+  // Tier: unit
+  it('retries transient directory and pre-write chunk failures in-place, never replays ambiguous writes, and redacts filenames in logs', async () => {
+    const { controller } = makeControllerHarness();
+    const rootPriv = new Uint8Array(32).fill(9);
+    const rootPub = toBase64Url(ed25519.getPublicKey(rootPriv));
+    const selfIdentity = deriveIdentityFromSeed('ctx-self-2', toBase64Url(new Uint8Array(32).fill(3)), 'web-self');
+    const peerIdentity = deriveIdentityFromSeed('ctx-peer-2', toBase64Url(new Uint8Array(32).fill(4)), 'peer-retry');
+    const now = Date.now();
+    const peerCertPlain = {
+      v: 2 as const,
+      serial: '00000000-0000-4000-8000-000000000022',
+      networkId: '00000000-0000-4000-8000-000000000002',
+      subject: 'user-a',
+      deviceId: 'peer-retry',
+      role: 'member' as const,
+      signingKey: peerIdentity.signingKey,
+      transportKey: peerIdentity.transportKey,
+      issuedAt: now - 10_000,
+      expiresAt: now + 60 * 60_000,
+    };
+    const peerCert = {
+      ...peerCertPlain,
+      signature: signText(rootPriv, certificatePayload(peerCertPlain)),
+    };
+
+    let mediaSeq = 0;
+    let putCalls = 0;
+    const mockApi = {
+      rootPublicKey: rootPub,
+      certificate: { networkId: peerCert.networkId, expiresAt: now + 48 * 60 * 60_000 },
+      directory: vi
+        .fn()
+        .mockRejectedValueOnce(new DOMException('Directory timeout', 'TimeoutError'))
+        .mockResolvedValueOnce([{ certificate: peerCert }]),
+      createMedia: vi.fn(async () => {
+        mediaSeq += 1;
+        return {
+          id: `00000000-0000-4000-8000-${String(mediaSeq).padStart(12, '0')}`,
+          chunkBytes: 2 * 1024 * 1024,
+        };
+      }),
+      putMediaChunk: vi.fn(async (_id: string, offset: number, body: Uint8Array) => {
+        putCalls += 1;
+        if (putCalls === 1) {
+          throw Object.assign(new Error('AGENT_NET_MEDIA_REQUEST_FAILED'), {
+            status: 429,
+            code: 'AGENT_NET_MEDIA_REQUEST_FAILED',
+          });
+        }
+        if (putCalls === 3) {
+          throw Object.assign(new Error('AGENT_NET_MEDIA_REQUEST_FAILED'), {
+            status: 503,
+            code: 'AGENT_NET_MEDIA_REQUEST_FAILED',
+          });
+        }
+        return { received: offset + body.byteLength, complete: true };
+      }),
+      withMediaResponse: vi.fn(),
+      request: vi.fn(async () => ({ deleted: true })),
+    };
+
+    const internal = controller as unknown as {
+      agentNetApi: unknown;
+      agentNetIdentity: unknown;
+      mediaRetryDelayMs: number;
+    };
+    internal.agentNetApi = mockApi;
+    internal.agentNetIdentity = selfIdentity;
+    internal.mediaRetryDelayMs = 0;
+
+    const file = new File([new Uint8Array([5, 6, 7, 8])], 'private-payroll.txt', { type: 'text/plain' });
+
+    // 1. Directory TimeoutError + pre-write chunk 429 busy retry in-place with only 1 POST /media allocation
+    const uploaded1 = await controller.uploadAttachment('peer-retry', file);
+    expect(uploaded1.path).toContain('xdt-oss-attach://m/');
+    expect(mockApi.directory).toHaveBeenCalledTimes(2);
+    expect(mockApi.createMedia).toHaveBeenCalledTimes(1);
+    expect(mockApi.putMediaChunk).toHaveBeenCalledTimes(2);
+
+    // 2. Post-write-capable 503 chunk error must NOT replay blindly (relay may have appended before tx failed)
+    await expect(controller.uploadAttachment('peer-retry', file)).rejects.toThrow('AGENT_NET_MEDIA_REQUEST_FAILED');
+    expect(mockApi.createMedia).toHaveBeenCalledTimes(2);
+    expect(mockApi.putMediaChunk).toHaveBeenCalledTimes(3);
+
+    // 3. Ambiguous POST /media timeout must NOT retry (prevents leaking 8 GiB quota)
+    mockApi.createMedia.mockRejectedValueOnce(
+      Object.assign(new Error('AGENT_NET_REQUEST_TIMEOUT'), { status: 0, code: 'AGENT_NET_REQUEST_TIMEOUT' }),
+    );
+    await expect(controller.uploadAttachment('peer-retry', file)).rejects.toThrow('AGENT_NET_REQUEST_TIMEOUT');
+    expect(mockApi.createMedia).toHaveBeenCalledTimes(3);
+
+    // 4. Permanent 403 fails fast, logs HTTP status, and omits user filename from logs
+    mockApi.createMedia.mockRejectedValueOnce(
+      Object.assign(new Error('FORBIDDEN'), { status: 403, code: 'FORBIDDEN' }),
+    );
+    await expect(controller.uploadAttachment('peer-retry', file)).rejects.toThrow('FORBIDDEN');
+    expect(mockApi.createMedia).toHaveBeenCalledTimes(4);
+    const logs = controller.getStatusSnapshot().recentLogs;
+    expect(logs.some((entry) => entry.level === 'warn' && entry.message.includes('FORBIDDEN (HTTP 403)'))).toBe(true);
+    expect(logs.some((entry) => entry.message.includes('private-payroll.txt'))).toBe(false);
+  });
+
+  // Basis: If all callers waiting on directory discovery cancel before the first lookup fails
+  // transiently, the shared promise must skip the retry rather than issuing an orphaned request.
+  // Coverage gap: prior tests did not check waiter-aware cancellation of the directory retry.
+  // Minimal failing input: single upload aborts while directory() is pending, then directory() fails with TimeoutError.
+  // Tier: unit
+  it('skips directory retry when all waiting uploads have canceled', async () => {
+    const { controller } = makeControllerHarness();
+    const internal = controller as unknown as {
+      agentNetApi: { rootPublicKey: string; directory: ReturnType<typeof vi.fn> };
+      agentNetIdentity: { transportKey: string };
+      mediaRetryDelayMs: number;
+    };
+    let rejectDir!: (err: unknown) => void;
+    internal.agentNetApi = {
+      rootPublicKey: 'root-pub',
+      directory: vi.fn(
+        () =>
+          new Promise<unknown[]>((_resolve, reject) => {
+            rejectDir = reject;
+          }),
+      ),
+    };
+    internal.agentNetIdentity = { transportKey: 'self-transport' };
+    internal.mediaRetryDelayMs = 0;
+
+    const ac = new AbortController();
+    const file = new File([new Uint8Array([1, 2])], 'cancel-dir.txt', { type: 'text/plain' });
+    const uploadPromise = controller.uploadAttachment('peer-cancel', file, { signal: ac.signal });
+    await vi.waitFor(() => {
+      expect(internal.agentNetApi.directory).toHaveBeenCalledTimes(1);
+    });
+    ac.abort();
+    await expect(uploadPromise).rejects.toMatchObject({ name: 'AbortError' });
+
+    rejectDir(new DOMException('Directory timeout', 'TimeoutError'));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(internal.agentNetApi.directory).toHaveBeenCalledTimes(1);
+  });
+
+  // Basis: Stopping the controller while an upload awaits startup must reject with SESSION_CHANGED
+  // instead of adopting the post-stop generation and falling through to legacy OSS; and an expiring
+  // cached Agent-Net certificate must trigger renewal instead of reusing the stale API on reconnect.
+  // Coverage gap: prior tests did not cover stop-during-startInFlight or certificate renewal check.
+  // Minimal failing input: uploadAttachment while startInFlight is pending then stop(); single-flight call with near-expiry cert.
+  // Tier: unit
+  it('rejects uploads with SESSION_CHANGED if stopped during startup and renews near-expiry Agent-Net certificates', async () => {
+    const { controller } = makeControllerHarness();
+    const internal = controller as unknown as {
+      startInFlight: Promise<void> | null;
+      officialFetch: ReturnType<typeof vi.fn>;
+      agentNetApi: { certificate: { expiresAt: number } } | null;
+      agentNetIdentity: { deviceId: string } | null;
+      startGeneration: number;
+      ensureAgentNetMember: ReturnType<typeof vi.fn>;
+      ensureAgentNetMemberSingleFlight: (region: string, userId: string, gen: number) => Promise<unknown>;
+    };
+    internal.officialFetch = vi.fn();
+    let finishStart!: () => void;
+    internal.startInFlight = new Promise<void>((resolve) => {
+      finishStart = resolve;
+    });
+
+    const file = new File([new Uint8Array([1, 2, 3])], 'stop-race.txt', { type: 'text/plain' });
+    const uploadPromise = controller.uploadAttachment('peer-1', file);
+    await Promise.resolve();
+    await controller.stop();
+    finishStart();
+    await expect(uploadPromise).rejects.toMatchObject({ code: 'SESSION_CHANGED' });
+    expect(internal.officialFetch).not.toHaveBeenCalled();
+
+    // Near-expiry certificate (within 24 h renewal window) must invoke ensureAgentNetMember instead of returning cache
+    const renewed = {
+      api: { certificate: { expiresAt: Date.now() + 72 * 60 * 60_000 } },
+      identity: { deviceId: 'web-self' },
+    };
+    internal.agentNetApi = { certificate: { expiresAt: Date.now() + 60_000 } };
+    internal.agentNetIdentity = { deviceId: 'web-self' };
+    internal.ensureAgentNetMember = vi.fn(async () => renewed);
+
+    const result = await internal.ensureAgentNetMemberSingleFlight('cn', 'user-a', internal.startGeneration);
+    expect(internal.ensureAgentNetMember).toHaveBeenCalledTimes(1);
+    expect(result).toBe(renewed);
   });
 });

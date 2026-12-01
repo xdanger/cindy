@@ -22,8 +22,13 @@ import {
   type NaraAttachmentCategory,
   type NaraSerializedAttachment,
 } from '../attachments';
-import { useI18n } from '../i18n';
-import { remoteMediaCache, sentMediaPreviewCache } from '../net/browserMedia';
+import { useI18n, type MessageKey } from '../i18n';
+import {
+  formatMediaUploadError,
+  isTransientAgentNetMediaError,
+  remoteMediaCache,
+  sentMediaPreviewCache,
+} from '../net/browserMedia';
 import type { TranscriptUserFile, TranscriptUserImage } from '../transcriptModel';
 
 const MAX_CONCURRENT_UPLOADS = 2;
@@ -53,6 +58,22 @@ export interface LightboxImageTarget {
 }
 
 let nextLocalAttachmentSeq = 1;
+
+function classifyUploadErrorKey(error: unknown): MessageKey | null {
+  const errObj = typeof error === 'object' && error !== null ? (error as { code?: unknown; message?: unknown }) : null;
+  const code = typeof errObj?.code === 'string' ? errObj.code : '';
+  const msg = typeof errObj?.message === 'string' ? errObj.message : '';
+  if (code === 'MEDIA_QUOTA' || msg === 'MEDIA_QUOTA') {
+    return 'composer.attachErrQuota';
+  }
+  if (code === 'AGENT_NET_MEDIA_PEER_UNAVAILABLE' || msg === 'AGENT_NET_MEDIA_PEER_UNAVAILABLE') {
+    return 'composer.attachErrPeerUnavailable';
+  }
+  if (isTransientAgentNetMediaError(error)) {
+    return 'composer.attachErrNetwork';
+  }
+  return null;
+}
 
 function makeLocalAttachmentId(): string {
   return `nara-att-${Date.now().toString(36)}-${nextLocalAttachmentSeq++}`;
@@ -140,6 +161,7 @@ export function useComposerAttachments({
   const prevScopeKeyRef = useRef(scopeKey);
   const prevExecutorIdRef = useRef(executorId);
   const generationRef = useRef(0);
+  const uploadErrorNoticeRef = useRef<string | null>(null);
 
   const discardIfUnsubmitted = useCallback((uploaded: NaraSerializedAttachment | null) => {
     if (!uploaded) return;
@@ -229,12 +251,18 @@ export function useComposerAttachments({
       })
       .catch((err) => {
         if (generationRef.current !== gen || abortController.signal.aborted) return;
-        const msg = err instanceof Error && err.message ? err.message : t('composer.attachErrFailed');
+        const rawDiag = formatMediaUploadError(err, t('composer.attachErrFailed'));
+        const reasonKey = classifyUploadErrorKey(err);
+        const visibleNotice = reasonKey
+          ? t('composer.attachErrDetail', { name: currentItem.name, reason: t(reasonKey) })
+          : t('composer.attachErrNamed', { name: currentItem.name });
         setItems((prev) =>
           prev.map((item) =>
-            item.localId === localId ? { ...item, status: 'error', progress: 0, error: msg } : item,
+            item.localId === localId ? { ...item, status: 'error', progress: 0, error: rawDiag } : item,
           ),
         );
+        uploadErrorNoticeRef.current = visibleNotice;
+        setNotice(visibleNotice);
       })
       .finally(() => {
         if (controllersRef.current.get(localId)?.controller === abortController) {
@@ -342,6 +370,7 @@ export function useComposerAttachments({
         }
       }
       setItems([]);
+      uploadErrorNoticeRef.current = null;
       setNotice(null);
     },
     [discardIfUnsubmitted],
@@ -385,6 +414,8 @@ export function useComposerAttachments({
     });
     itemsRef.current = reQueued;
     setItems(reQueued);
+    uploadErrorNoticeRef.current = null;
+    setNotice(null);
     if (executorId && enabledRef.current) {
       queueRef.current = reQueued
         .filter((item) => item.status === 'queued')
@@ -392,6 +423,15 @@ export function useComposerAttachments({
       pumpQueueRef.current();
     }
   }, [scopeKey, executorId, t, clearAll, discardIfUnsubmitted]);
+
+  // Clear the upload-error banner automatically once every failed attachment has been retried or removed.
+  useEffect(() => {
+    if (items.some((item) => item.status === 'error')) return;
+    const tracked = uploadErrorNoticeRef.current;
+    if (!tracked) return;
+    uploadErrorNoticeRef.current = null;
+    setNotice((curr) => (curr === tracked ? null : curr));
+  }, [items]);
 
   // Cleanup on unmount (never deletes attachments currently in flight to the Runner)
   const discardOnScopeChangeRef = useRef(discardOnScopeChange);
@@ -513,6 +553,8 @@ export function useComposerAttachments({
       );
       itemsRef.current = updated;
       setItems(updated);
+      uploadErrorNoticeRef.current = null;
+      setNotice(null);
       queueRef.current.push(localId);
       pumpQueue();
     },
@@ -626,7 +668,10 @@ export function useComposerAttachments({
     items,
     count: items.length,
     notice,
-    clearNotice: () => setNotice(null),
+    clearNotice: () => {
+      uploadErrorNoticeRef.current = null;
+      setNotice(null);
+    },
     hasUploading,
     hasFailed,
     readyAttachments,

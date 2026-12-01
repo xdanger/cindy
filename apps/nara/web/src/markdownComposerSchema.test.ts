@@ -4,12 +4,18 @@ import { EditorState, TextSelection } from '@tiptap/pm/state';
 import { describe, expect, it } from 'vitest';
 import {
   ComposerBoldMark,
+  ComposerCodeBlock,
+  ComposerHardBreak,
+  canPlainEnterSendDoc,
+  canPlainEnterSendState,
   createMarkdownComposerExtensions,
   isClaimedByGlobalInputShortcut,
+  isComposerDocMultiline,
   isSelectionInsideInlineCode,
   looksLikeMarkdown,
   parseMarkdownToDoc,
   parseMarkdownToSlice,
+  resolveComposerEnterAction,
   serializeDocToMarkdown,
   serializeFragmentToMarkdown,
   serializeSliceToMarkdown,
@@ -376,5 +382,277 @@ describe('markdownComposerSchema codec', () => {
       selection: TextSelection.create(doc, 2), // inside "run "
     });
     expect(isSelectionInsideInlineCode(inPlainText)).toBe(false);
+  });
+
+  it('classifies single-line vs multiline and structured composer documents accurately', () => {
+    expect(isComposerDocMultiline(parseMarkdownToDoc('', schema))).toBe(false);
+    expect(isComposerDocMultiline(parseMarkdownToDoc('你好世界', schema))).toBe(false);
+    expect(isComposerDocMultiline(parseMarkdownToDoc('Check `config.ts` and **logs**', schema))).toBe(false);
+
+    expect(isComposerDocMultiline(parseMarkdownToDoc('line 1\nline 2', schema))).toBe(true);
+    expect(isComposerDocMultiline(parseMarkdownToDoc('- item 1', schema))).toBe(true);
+    expect(isComposerDocMultiline(parseMarkdownToDoc('1. item 1', schema))).toBe(true);
+    expect(isComposerDocMultiline(parseMarkdownToDoc('> quote', schema))).toBe(true);
+    expect(isComposerDocMultiline(parseMarkdownToDoc('# Heading', schema))).toBe(true);
+    expect(isComposerDocMultiline(parseMarkdownToDoc('```ts\nconst x = 1;\n```', schema))).toBe(true);
+
+    const hardBreakDoc = schema.nodes.doc!.create(null, [
+      schema.nodes.paragraph!.create(null, [
+        schema.text('line 1'),
+        schema.nodes.hardBreak!.create(),
+        schema.text('line 2'),
+      ]),
+    ]);
+    expect(isComposerDocMultiline(hardBreakDoc)).toBe(true);
+  });
+
+  it('resolves smart Enter send: single-line submits on Enter, multiline requires Cmd/Ctrl+Enter', () => {
+    const plainEnter = { key: 'Enter', metaKey: false, ctrlKey: false, shiftKey: false, altKey: false };
+    const shiftEnter = { ...plainEnter, shiftKey: true };
+    const cmdEnter = { ...plainEnter, metaKey: true };
+    const ctrlEnter = { ...plainEnter, ctrlKey: true };
+    const stateAtEnd = (md: string) => {
+      const doc = parseMarkdownToDoc(md, schema);
+      return EditorState.create({ doc, schema, selection: TextSelection.atEnd(doc) });
+    };
+
+    // Single-line text sends on Enter, ignores key repeat, and allows Shift+Enter to break lines.
+    const single = stateAtEnd('Check `app.ts` please');
+    expect(resolveComposerEnterAction(single, plainEnter)).toBe('submit');
+    expect(resolveComposerEnterAction(single, { ...plainEnter, repeat: true })).toBe('ignore');
+    expect(resolveComposerEnterAction(single, shiftEnter)).toBe('passthrough');
+    expect(resolveComposerEnterAction(single, cmdEnter)).toBe('submit');
+    expect(resolveComposerEnterAction(single, ctrlEnter)).toBe('submit');
+    expect(resolveComposerEnterAction(single, { ...cmdEnter, repeat: true })).toBe('ignore');
+    expect(resolveComposerEnterAction(single, { ...plainEnter, isComposing: true })).toBe('passthrough');
+    expect(resolveComposerEnterAction(single, plainEnter, { touchOnly: true })).toBe('passthrough');
+    expect(resolveComposerEnterAction(single, cmdEnter, { touchOnly: true })).toBe('submit');
+
+    // Empty composer consumes plain Enter without inserting blank lines unless attachments exist.
+    const empty = stateAtEnd('');
+    expect(resolveComposerEnterAction(empty, plainEnter)).toBe('ignore');
+    expect(resolveComposerEnterAction(empty, plainEnter, { hasAttachments: true })).toBe('submit');
+    expect(resolveComposerEnterAction(empty, cmdEnter)).toBe('submit');
+    expect(resolveComposerEnterAction(stateAtEnd('   '), plainEnter)).toBe('ignore');
+
+    // Typing any supported opening fence (```, ````, ~~~) on line 1 + Enter keeps editing instead of submitting.
+    for (const opener of ['```', '```ts', '````ts', '~~~ts', '~~~']) {
+      const openerState = stateAtEnd(opener);
+      expect(canPlainEnterSendDoc(openerState.doc)).toBe(false);
+      expect(resolveComposerEnterAction(openerState, plainEnter)).toBe('passthrough');
+      expect(resolveComposerEnterAction(openerState, cmdEnter)).toBe('submit');
+    }
+
+    // Inline code containing fence characters on line 1 is NOT an unfinished fence opener and submits on Enter.
+    const inlineFenceState = stateAtEnd('`~~~` is a fence delimiter');
+    expect(canPlainEnterSendDoc(inlineFenceState.doc)).toBe(true);
+    expect(resolveComposerEnterAction(inlineFenceState, plainEnter)).toBe('submit');
+
+    // Fence openers typed with non-code marks (bold/italic) still stay on the edit path for ComposerCodeBlock.
+    const boldFenceDoc = schema.nodes.doc!.create(null, [
+      schema.nodes.paragraph!.create(null, [
+        schema.text('```ts', [schema.marks.bold!.create()]),
+      ]),
+    ]);
+    const boldFenceState = EditorState.create({
+      doc: boldFenceDoc,
+      schema,
+      selection: TextSelection.atEnd(boldFenceDoc),
+    });
+    expect(canPlainEnterSendDoc(boldFenceDoc)).toBe(false);
+    expect(resolveComposerEnterAction(boldFenceState, plainEnter)).toBe('passthrough');
+
+    // Multiline prose and structured Markdown blocks insert newlines on Enter and submit on Cmd/Ctrl+Enter.
+    for (const md of ['line 1\nline 2', '- item 1', '1. item 1', '> quote', '# Title', '```\ncode\n```']) {
+      const state = stateAtEnd(md);
+      expect(canPlainEnterSendDoc(state.doc)).toBe(false);
+      expect(resolveComposerEnterAction(state, plainEnter)).toBe('passthrough');
+      expect(resolveComposerEnterAction(state, cmdEnter)).toBe('submit');
+      expect(resolveComposerEnterAction(state, ctrlEnter)).toBe('submit');
+    }
+
+    // HardBreak paragraph is also treated as multiline.
+    const hardBreakDoc = schema.nodes.doc!.create(null, [
+      schema.nodes.paragraph!.create(null, [
+        schema.text('first'),
+        schema.nodes.hardBreak!.create(),
+        schema.text('second'),
+      ]),
+    ]);
+    const hardBreakState = EditorState.create({
+      doc: hardBreakDoc,
+      schema,
+      selection: TextSelection.atEnd(hardBreakDoc),
+    });
+    expect(canPlainEnterSendDoc(hardBreakDoc)).toBe(false);
+    expect(resolveComposerEnterAction(hardBreakState, plainEnter)).toBe('passthrough');
+    expect(resolveComposerEnterAction(hardBreakState, cmdEnter)).toBe('submit');
+
+    // Mode 'enter': plain Enter submits both single-line and multiline drafts,
+    // while fenced code blocks and unfinished fence openers stay on the edit path.
+    const multi = stateAtEnd('line 1\nline 2');
+    const codeBlockState = stateAtEnd('```ts\nconst x = 1;\n```');
+    const fenceOpenerState = stateAtEnd('```ts');
+    const multilineFenceOpenerState = stateAtEnd('intro line\n```ts');
+    expect(canPlainEnterSendState(single, 'enter')).toBe(true);
+    expect(canPlainEnterSendState(multi, 'enter')).toBe(true);
+    expect(canPlainEnterSendState(codeBlockState, 'enter')).toBe(false);
+    expect(canPlainEnterSendState(fenceOpenerState, 'enter')).toBe(false);
+    expect(canPlainEnterSendState(multilineFenceOpenerState, 'enter')).toBe(false);
+    expect(resolveComposerEnterAction(multi, plainEnter, { sendMode: 'enter' })).toBe('submit');
+    expect(resolveComposerEnterAction(codeBlockState, plainEnter, { sendMode: 'enter' })).toBe('passthrough');
+    expect(resolveComposerEnterAction(fenceOpenerState, plainEnter, { sendMode: 'enter' })).toBe('passthrough');
+    expect(resolveComposerEnterAction(multilineFenceOpenerState, plainEnter, { sendMode: 'enter' })).toBe('passthrough');
+    expect(resolveComposerEnterAction(codeBlockState, cmdEnter, { sendMode: 'enter' })).toBe('submit');
+
+    // Unclosed raw tilde/backtick fences across paragraphs also stay on the edit path in 'enter' mode,
+    // and ComposerCodeBlock's Enter converts ~~~ts / ````ts openers directly into code blocks.
+    const unclosedRawTildeDoc = schema.nodes.doc!.create(null, [
+      schema.nodes.paragraph!.create(null, [schema.text('~~~ts')]),
+      schema.nodes.paragraph!.create(null, [schema.text('const x = 1;')]),
+    ]);
+    const unclosedRawTildeState = EditorState.create({
+      doc: unclosedRawTildeDoc,
+      schema,
+      selection: TextSelection.atEnd(unclosedRawTildeDoc),
+    });
+    expect(canPlainEnterSendState(unclosedRawTildeState, 'enter')).toBe(false);
+    expect(resolveComposerEnterAction(unclosedRawTildeState, plainEnter, { sendMode: 'enter' })).toBe('passthrough');
+
+    for (const opener of ['~~~ts', '````ts']) {
+      let openerState = stateAtEnd(opener);
+      const shortcuts = ComposerCodeBlock.config.addKeyboardShortcuts!.call({
+        name: 'codeBlock',
+        type: schema.nodes.codeBlock!,
+        options: {},
+        storage: {},
+        editor: {
+          get state() {
+            return openerState;
+          },
+          view: {
+            dispatch(tr: Parameters<EditorState['apply']>[0]) {
+              openerState = openerState.apply(tr);
+            },
+          },
+        } as never,
+        parent: null,
+      });
+      expect(shortcuts.Enter!({ editor: {} as never })).toBe(true);
+      expect(openerState.doc.firstChild?.type.name).toBe('codeBlock');
+      expect(openerState.doc.firstChild?.attrs.language).toBe('ts');
+    }
+    expect(resolveComposerEnterAction(multi, shiftEnter, { sendMode: 'enter' })).toBe('passthrough');
+    expect(resolveComposerEnterAction(multi, plainEnter, { sendMode: 'enter', touchOnly: true })).toBe('passthrough');
+    expect(resolveComposerEnterAction(empty, plainEnter, { sendMode: 'enter' })).toBe('ignore');
+    expect(resolveComposerEnterAction(empty, plainEnter, { sendMode: 'enter', hasAttachments: true })).toBe('submit');
+
+    // Mode 'mod-enter': plain Enter always stays on the edit path, even for single-line drafts; Cmd/Ctrl+Enter sends.
+    expect(canPlainEnterSendState(single, 'mod-enter')).toBe(false);
+    expect(canPlainEnterSendState(multi, 'mod-enter')).toBe(false);
+    expect(resolveComposerEnterAction(single, plainEnter, { sendMode: 'mod-enter' })).toBe('passthrough');
+    expect(resolveComposerEnterAction(single, cmdEnter, { sendMode: 'mod-enter' })).toBe('submit');
+    expect(resolveComposerEnterAction(single, ctrlEnter, { sendMode: 'mod-enter' })).toBe('submit');
+  });
+
+  it('splits plain paragraphs on Shift+Enter while preserving headings and list items with hard breaks', () => {
+    const runShiftEnter = (
+      md: string,
+      opts?: { offset?: number; storedMarks?: readonly ReturnType<NonNullable<typeof schema.marks.bold>['create']>[] },
+    ) => {
+      const doc = parseMarkdownToDoc(md, schema);
+      const selection =
+        opts?.offset === undefined
+          ? TextSelection.atEnd(doc)
+          : TextSelection.create(doc, opts.offset);
+      let currentState = EditorState.create({
+        doc,
+        schema,
+        selection,
+        storedMarks: opts?.storedMarks ?? null,
+      });
+      const shortcuts = ComposerHardBreak.config.addKeyboardShortcuts!.call({
+        name: 'hardBreak',
+        type: schema.nodes.hardBreak!,
+        options: {},
+        storage: {},
+        editor: {
+          get state() {
+            return currentState;
+          },
+          view: {
+            dispatch(tr: Parameters<EditorState['apply']>[0]) {
+              currentState = currentState.apply(tr);
+            },
+          },
+        } as never,
+        parent: null,
+      });
+      expect(shortcuts['Mod-Enter']).toBeUndefined();
+      const handled = shortcuts['Shift-Enter']!({ editor: {} as never });
+      return { handled, state: currentState };
+    };
+
+    // Plain paragraph splits into a second paragraph so block input rules work on line 2.
+    const para = runShiftEnter('Hello world', { offset: 6 }); // after "Hello"
+    expect(para.handled).toBe(true);
+    expect(para.state.doc.childCount).toBe(2);
+    expect(para.state.doc.child(0).type.name).toBe('paragraph');
+    expect(para.state.doc.child(1).type.name).toBe('paragraph');
+    expect(serializeDocToMarkdown(para.state.doc)).toBe('Hello\n world');
+    expect(canPlainEnterSendDoc(para.state.doc)).toBe(false);
+
+    // Active bold mark (toggled via storedMarks or mid-span) is preserved across Shift+Enter,
+    // while inline code does not bleed onto the next line.
+    const boldMark = schema.marks.bold!.create();
+    const codeMark = schema.marks.code!.create();
+
+    const toggledBoldPara = runShiftEnter('Hello', { storedMarks: [boldMark] });
+    expect(toggledBoldPara.handled).toBe(true);
+    const toggledBoldParaTyped = toggledBoldPara.state.apply(
+      toggledBoldPara.state.tr.insertText('world'),
+    );
+    expect(serializeDocToMarkdown(toggledBoldParaTyped.doc)).toBe('Hello\n**world**');
+
+    const midBoldPara = runShiftEnter('**Hello**', { offset: 3 }); // between "He" and "llo"
+    expect(midBoldPara.handled).toBe(true);
+    const midBoldParaTyped = midBoldPara.state.apply(midBoldPara.state.tr.insertText('X'));
+    expect(serializeDocToMarkdown(midBoldParaTyped.doc)).toBe('**He**\n**Xllo**');
+
+    const toggledBoldHeading = runShiftEnter('# Hello', { storedMarks: [boldMark] });
+    expect(toggledBoldHeading.handled).toBe(true);
+    const toggledBoldHeadingTyped = toggledBoldHeading.state.apply(
+      toggledBoldHeading.state.tr.insertText('world'),
+    );
+    expect(serializeDocToMarkdown(toggledBoldHeadingTyped.doc)).toBe('# Hello\n**world**');
+
+    const codePara = runShiftEnter('`code`', { storedMarks: [codeMark] });
+    expect(codePara.handled).toBe(true);
+    const codeParaTyped = codePara.state.apply(codePara.state.tr.insertText('plain'));
+    expect(serializeDocToMarkdown(codeParaTyped.doc)).toBe('`code`\nplain');
+
+    // Inside inline code within a heading or list item, Shift+Enter clears the code mark instead of inheriting it.
+    const headingCode = runShiftEnter('# `foobar`', { offset: 4 }); // between "foo" and "bar"
+    expect(headingCode.handled).toBe(true);
+    const headingCodeTyped = headingCode.state.apply(headingCode.state.tr.insertText('plain'));
+    expect(serializeDocToMarkdown(headingCodeTyped.doc)).toBe('# `foo`\nplain`bar`');
+
+    // Heading keeps a single heading node with an inline hard break (does not split into two headings).
+    const heading = runShiftEnter('# Hello world', { offset: 7 }); // after "Hello "
+    expect(heading.handled).toBe(true);
+    expect(heading.state.doc.childCount).toBe(1);
+    expect(heading.state.doc.firstChild?.type.name).toBe('heading');
+    expect(serializeDocToMarkdown(heading.state.doc)).toBe('# Hello \nworld');
+
+    // List item inserts an inline hard break so continuation text stays inside the same item.
+    const listItem = runShiftEnter('- Item 1', { offset: 8 }); // after "Item "
+    expect(listItem.handled).toBe(true);
+    expect(listItem.state.doc.firstChild?.childCount).toBe(1);
+    expect(serializeDocToMarkdown(listItem.state.doc)).toBe('- Item \n  1');
+
+    // Code block yields Shift+Enter to ComposerCodeBlock.
+    const codeBlock = runShiftEnter('```ts\nconst x = 1;\n```');
+    expect(codeBlock.handled).toBe(false);
+    expect(serializeDocToMarkdown(codeBlock.state.doc)).toBe('```ts\nconst x = 1;\n```');
   });
 });
