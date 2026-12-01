@@ -455,20 +455,20 @@ describe('Multi-window Leader-Hub sync (BrowserNaraRuntime + TabSyncHub + Thread
       expect(rtStandby.getTabLeadership()).toBe('standby');
       expect(rtStandby.controller.start).not.toHaveBeenCalled();
 
-      // Standby tab returns to foreground -> forwarded to leader controller, not standby controller
+      // Standby tab returns to foreground -> forwarded to leader controller as a non-persisted hint
       visibilityState = 'visible';
       docTarget.dispatchEvent(new Event('visibilitychange'));
       await new Promise((r) => setTimeout(r, 15));
       expect(leaderNotifySpy).toHaveBeenCalledTimes(1);
-      expect(leaderNotifySpy).toHaveBeenLastCalledWith({ persisted: false });
+      expect(leaderNotifySpy).toHaveBeenLastCalledWith();
       expect(standbyNotifySpy).not.toHaveBeenCalled();
       expect(rtStandby.controller.start).not.toHaveBeenCalled();
 
-      // Standby bfcache pageshow(persisted=true) -> forwarded with persisted: true
+      // Standby bfcache pageshow(persisted=true) -> forwarded as a probe hint (never forces leader restart without leader-side suspension evidence)
       winTarget.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
       await new Promise((r) => setTimeout(r, 15));
       expect(leaderNotifySpy).toHaveBeenCalledTimes(2);
-      expect(leaderNotifySpy).toHaveBeenLastCalledWith({ persisted: true });
+      expect(leaderNotifySpy).toHaveBeenLastCalledWith();
       expect(standbyNotifySpy).not.toHaveBeenCalled();
     } finally {
       rtLeader.dispose();

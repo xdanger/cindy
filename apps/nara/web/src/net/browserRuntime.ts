@@ -723,9 +723,9 @@ export class BrowserNaraRuntime {
           }
         }
       },
-      onPeerForegroundResume: ({ persisted }) => {
+      onPeerForegroundResume: () => {
         if (!this.auth.getState().authenticated) return;
-        this.controller.notifyForegroundResume?.({ persisted });
+        this.controller.notifyForegroundResume?.();
       },
     });
 

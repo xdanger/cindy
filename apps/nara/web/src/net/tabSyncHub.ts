@@ -98,7 +98,6 @@ type HubMessage<TEvent> =
       retainedConfigDevices: string[];
       visible?: boolean;
       foregroundResume?: boolean;
-      persisted?: boolean;
     }
   | {
       kind: 'peer-goodbye';
@@ -121,7 +120,7 @@ export interface TabSyncHubOptions<TEvent> {
   onLeaderReady?: (leaderTabId: string) => void;
   onThreadSubscriptionDiff?: (diff: { added: string[]; removed: string[] }) => void;
   onConfigRetainDiff?: (diff: { added: string[]; removed: string[] }) => void;
-  onPeerForegroundResume?: (info: { fromTabId: string; persisted: boolean }) => void;
+  onPeerForegroundResume?: (fromTabId: string) => void;
 }
 
 interface PendingRpc {
@@ -305,7 +304,7 @@ export class TabSyncHub<TEvent> {
       window.addEventListener('beforeunload', this.boundUnloadHandler);
       this.boundPageShowHandler = (event: Event) => {
         if (!this.isLeader() && Boolean((event as { persisted?: unknown } | undefined)?.persisted)) {
-          this.announcePeerState({ foregroundResume: true, persisted: true });
+          this.announcePeerState({ foregroundResume: true });
         }
       };
       window.addEventListener('pageshow', this.boundPageShowHandler);
@@ -593,7 +592,7 @@ export class TabSyncHub<TEvent> {
     });
   }
 
-  private announcePeerState(opts?: { foregroundResume?: boolean; persisted?: boolean }): void {
+  private announcePeerState(opts?: { foregroundResume?: boolean }): void {
     if (!this.started || this.isLeader()) return;
     const visible = typeof document === 'undefined' || document.visibilityState !== 'hidden';
     this.post({
@@ -603,7 +602,6 @@ export class TabSyncHub<TEvent> {
       retainedConfigDevices: [...this.localRetainedConfigs.keys()],
       visible,
       ...(opts?.foregroundResume ? { foregroundResume: true } : {}),
-      ...(opts?.persisted ? { persisted: true } : {}),
     });
   }
 
@@ -760,10 +758,7 @@ export class TabSyncHub<TEvent> {
       );
       this.emitPeerDiffs(prevThreads, prevConfigs);
       if (msg.foregroundResume) {
-        this.onPeerForegroundResumeFn?.({
-          fromTabId: msg.fromTabId,
-          persisted: msg.persisted === true,
-        });
+        this.onPeerForegroundResumeFn?.(msg.fromTabId);
       }
       return;
     }

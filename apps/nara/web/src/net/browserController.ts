@@ -1056,11 +1056,8 @@ export class BrowserNaraController {
     client.restartConnections(reason);
   }
 
-  notifyForegroundResume(opts?: { persisted?: boolean }): void {
-    this.handleForegroundResume({
-      source: opts?.persisted ? 'pageshow' : 'visibility',
-      persisted: opts?.persisted === true,
-    });
+  notifyForegroundResume(): void {
+    this.handleForegroundResume({ source: 'visibility', persisted: false });
   }
 
   private handleForegroundResume(opts: { source: 'visibility' | 'pageshow'; persisted: boolean }): void {
