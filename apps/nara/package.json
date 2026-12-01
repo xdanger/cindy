@@ -14,6 +14,7 @@
     "serve": "npx --yes wrangler@4 dev --port 3477 --ip 127.0.0.1",
     "cf:dry-run": "npx --yes wrangler@4 deploy --dry-run",
     "cf:deploy": "npx --yes wrangler@4 deploy",
+    "diagnostics:pull": "node scripts/pull-diagnostics.mjs",
     "typecheck": "tsc --noEmit -p web/tsconfig.json && tsc --noEmit -p worker/tsconfig.json",
     "typecheck:server": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run"
