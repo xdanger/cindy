@@ -1429,11 +1429,27 @@ export class BrowserNaraRuntime {
     const startGen = this.scopeGeneration;
     const startScope = this.activeScope ?? this.getCurrentScope();
     const startRenameEpoch = this.renameEpoch;
+    const startModelSeqByThread = new Map(this.sessionModelMutationSeq);
     const {
       response: rawRes,
       authoritativeRunnerIds,
       hasAuthoritativeUpdate,
     } = await this.aggregator.syncAllDetailed({ status, limitPerRunner: limit, executorId, force });
+    if (this.scopeGeneration === startGen && authoritativeRunnerIds.length > 0) {
+      const authoritativeSet = new Set(authoritativeRunnerIds);
+      for (const thread of rawRes.threads) {
+        if (
+          authoritativeSet.has(thread.executorId) &&
+          this.sessionModelFieldVersions.has(thread.id)
+        ) {
+          this.syncSessionModelFieldsFromRead(
+            thread.id,
+            thread as unknown as Record<string, unknown>,
+            startModelSeqByThread.get(thread.id) ?? 0,
+          );
+        }
+      }
+    }
     const res =
       this.scopeGeneration === startGen
         ? this.applyRecentRenamesToThreadsResponse(rawRes, startRenameEpoch, executorId)
@@ -1656,6 +1672,7 @@ export class BrowserNaraRuntime {
       };
       const isNewestFetch = this.threadMessagesFetchSeq.get(threadId) === fetchSeq;
       if (this.scopeGeneration === startGen && isNewestFetch) {
+        this.syncSessionModelFieldsFromRead(threadId, session, startModelMutationSeq);
         this.threadMessagesLiveVersion.set(
           threadId,
           (this.threadMessagesLiveVersion.get(threadId) ?? 0) + 1,
@@ -2396,6 +2413,28 @@ export class BrowserNaraRuntime {
     }
     for (const field of presentFields) {
       fieldMap.set(field, { version: nextSeq, value: patch[field] });
+    }
+  }
+
+  private syncSessionModelFieldsFromRead(
+    threadId: string,
+    snapshot: Record<string, unknown> | null,
+    startModelMutationSeq: number,
+  ): void {
+    if (!snapshot || typeof snapshot !== 'object') return;
+    const fieldMap = this.sessionModelFieldVersions.get(threadId);
+    if (!fieldMap || fieldMap.size === 0) return;
+    const modelFields = ['agentKind', 'model', 'providerId', 'agentDeviceId', 'effort', 'fastMode'] as const;
+    for (const field of modelFields) {
+      const existing = fieldMap.get(field);
+      if (existing && existing.version > startModelMutationSeq) {
+        continue;
+      }
+      if (field in snapshot && snapshot[field] !== undefined) {
+        fieldMap.set(field, { version: startModelMutationSeq, value: snapshot[field] });
+      } else if (existing) {
+        fieldMap.delete(field);
+      }
     }
   }
 

@@ -2796,6 +2796,56 @@ describe('BrowserNaraRuntime & review regressions', () => {
         effort: 'high',
       });
 
+      // 11. Reconnect getThreadMessages returning a newer host model (C) supersedes older pushed model (B)
+      const reconnectCalls: Array<{ channel: string; args?: unknown[] }> = [];
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel, args) => {
+        reconnectCalls.push({ channel, args });
+        if (channel === 'local-db:messages:list') return [];
+        if (channel === 'local-db:sessions:get') {
+          return {
+            id: 's-race',
+            agentKind: 'cc',
+            model: 'claude-haiku-4-5',
+            providerId: 'anthropic',
+            effort: 'low',
+            fastMode: false,
+          };
+        }
+        if (channel === 'maker:get-pending-interactions') return [];
+        if (channel === 'maker:session-in-turn') return false;
+        if (channel === 'maker:set-model') return { deferred: false };
+        return null;
+      });
+      const afterReconnect = await rt.getThreadMessages('dev-1::s-race');
+      expect(afterReconnect.session).toMatchObject({ model: 'claude-haiku-4-5', effort: 'low' });
+      reconnectCalls.length = 0;
+      const backToB = await rt.switchThreadModel(
+        'dev-1::s-race',
+        {
+          targetAgentKind: 'claude-code',
+          model: 'claude-sonnet-4-5',
+          providerId: 'anthropic',
+          effort: 'high',
+          fastMode: false,
+        },
+        {
+          current: {
+            agentKind: 'cc',
+            model: 'claude-haiku-4-5',
+            providerId: 'anthropic',
+            effort: 'low',
+            fastMode: false,
+          },
+        },
+      );
+      expect(backToB.kind).toBe('set-model');
+      expect(reconnectCalls).toEqual([
+        {
+          channel: 'maker:set-model',
+          args: ['s-race', 'claude-sonnet-4-5', 'anthropic', null, { effort: 'high', fastMode: false }],
+        },
+      ]);
+
       rt.dispose();
     });
   });
