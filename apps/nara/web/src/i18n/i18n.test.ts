@@ -20,6 +20,9 @@ describe('Nara i18n', () => {
     expect(findBestLocaleMatch('zh-HK', multi)).toBe('zh-TW');
     expect(findBestLocaleMatch('zh-Hant-MO', multi)).toBe('zh-TW');
     expect(findBestLocaleMatch('zh-Hans-SG', multi)).toBe('zh-CN');
+    expect(findBestLocaleMatch('zh-Hans-HK', multi)).toBe('zh-CN');
+    expect(findBestLocaleMatch('zh-Hant-CN', multi)).toBe('zh-TW');
+    expect(findBestLocaleMatch('zh-Hant-x-lzh', multi)).toBe('zh-TW');
     expect(findBestLocaleMatch('ja-JP', multi)).toBe('ja');
     expect(findBestLocaleMatch('pt-PT', multi)).toBe('pt-BR');
     expect(findBestLocaleMatch('ko-KR', multi)).toBeNull();

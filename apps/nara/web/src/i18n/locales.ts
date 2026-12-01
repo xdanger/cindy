@@ -10,8 +10,8 @@ export const LOCALE_DISPLAY_NAMES: Readonly<Record<SupportedLocale, string>> = {
 };
 
 const SUPPORTED_LOCALE_SET: ReadonlySet<string> = new Set(SUPPORTED_LOCALES);
-const TRADITIONAL_CHINESE_SUBTAGS = new Set(['hant', 'tw', 'hk', 'mo']);
-const SIMPLIFIED_CHINESE_SUBTAGS = new Set(['hans', 'cn', 'sg']);
+const TRADITIONAL_CHINESE_REGIONS = new Set(['tw', 'hk', 'mo']);
+const SIMPLIFIED_CHINESE_REGIONS = new Set(['cn', 'sg']);
 
 export function isSupportedLocale(value: string | null | undefined): value is SupportedLocale {
   return typeof value === 'string' && SUPPORTED_LOCALE_SET.has(value);
@@ -50,15 +50,22 @@ export function findBestLocaleMatch<T extends string>(
   const primary = parts[0];
   if (!primary) return null;
 
-  // 2. Script/region-aware preference for Chinese variants when multiple exist
+  // 2. Script/region-aware preference for Chinese variants when multiple exist.
+  //    Honor an explicit script subtag (Hans / Hant) ahead of region inference.
   if (primary === 'zh') {
-    const hasTrad = parts.slice(1).some((sub) => TRADITIONAL_CHINESE_SUBTAGS.has(sub));
-    const hasSimp = parts.slice(1).some((sub) => SIMPLIFIED_CHINESE_SUBTAGS.has(sub));
-    if (hasTrad) {
+    const rest = parts.slice(1);
+    const explicitScript = rest.find((sub) => sub === 'hant' || sub === 'hans');
+    const wantTrad =
+      explicitScript === 'hant' ||
+      (!explicitScript && rest.some((sub) => TRADITIONAL_CHINESE_REGIONS.has(sub)));
+    const wantSimp =
+      explicitScript === 'hans' ||
+      (!explicitScript && rest.some((sub) => SIMPLIFIED_CHINESE_REGIONS.has(sub)));
+    if (wantTrad) {
       const trad = byNormalized.get('zh-tw') ?? byNormalized.get('zh-hant');
       if (trad) return trad;
     }
-    if (hasSimp) {
+    if (wantSimp) {
       const simp = byNormalized.get('zh-cn') ?? byNormalized.get('zh-hans');
       if (simp) return simp;
     }
