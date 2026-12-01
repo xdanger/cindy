@@ -14,7 +14,14 @@ import {
   type NaraSerializedAttachment,
 } from '../attachments';
 import { sentMediaPreviewCache, sha256BlobHex } from '../net/browserMedia';
-import type { NaraRuntimeEvent, ThreadLiveSnapshot } from '../net/browserRuntime';
+import type {
+  CachedExecutorComposerPrefs,
+  CachedScopePrefs,
+  ExecutorComposerPrefsPatch,
+  NaraRuntimeEvent,
+  ScopePrefsPatch,
+  ThreadLiveSnapshot,
+} from '../net/browserRuntime';
 import { planThreadModelSwitch, type ThreadModelRoute } from '../modelPicker';
 import { TabConnectionLeader, type TabLeadershipState } from '../net/tabLeader';
 import { TabSyncHub } from '../net/tabSyncHub';
@@ -2439,9 +2446,57 @@ export class DemoNaraRuntime {
     };
   }
 
+  private demoScopePrefs: CachedScopePrefs | null = null;
+  private readonly demoExecutorPrefs = new Map<string, CachedExecutorComposerPrefs>();
+
   getCachedThreads(status: 'active' | 'archived' = 'active'): ThreadsResponse | null {
     if (!this.authenticated) return null;
     return this.buildThreadsSnapshotSync(status);
+  }
+
+  getLastScopePrefs(): CachedScopePrefs | null {
+    return this.demoScopePrefs ? { ...this.demoScopePrefs } : null;
+  }
+
+  getLastExecutorComposerPrefs(deviceId: string): CachedExecutorComposerPrefs | null {
+    const entry = this.demoExecutorPrefs.get(deviceId.trim());
+    return entry ? { ...entry } : null;
+  }
+
+  async saveScopePrefs(patch: ScopePrefsPatch): Promise<void> {
+    const next: CachedScopePrefs = {
+      ...(this.demoScopePrefs ?? {}),
+      updatedAt: Date.now(),
+    };
+    if (patch.lastExecutorId !== undefined && patch.lastExecutorId.trim()) {
+      next.lastExecutorId = patch.lastExecutorId.trim();
+    }
+    if (patch.lastViewedRoute === null) {
+      delete next.lastViewedRoute;
+    } else if (patch.lastViewedRoute !== undefined) {
+      next.lastViewedRoute = { ...patch.lastViewedRoute };
+    }
+    this.demoScopePrefs = next;
+  }
+
+  async saveExecutorComposerPrefs(
+    deviceId: string,
+    patch: ExecutorComposerPrefsPatch,
+  ): Promise<void> {
+    const trimmed = deviceId.trim();
+    if (!trimmed) return;
+    const prev = this.demoExecutorPrefs.get(trimmed);
+    const next: CachedExecutorComposerPrefs = {
+      ...(prev ?? {}),
+      updatedAt: Date.now(),
+    };
+    if (patch.lastModel !== undefined) {
+      next.lastModel = { ...patch.lastModel };
+    }
+    if (patch.lastWorkingDir !== undefined) {
+      next.lastWorkingDir = patch.lastWorkingDir.trim();
+    }
+    this.demoExecutorPrefs.set(trimmed, next);
   }
 
   peekCachedThreadMessages(threadId: string): ThreadMessagesResponse | null {

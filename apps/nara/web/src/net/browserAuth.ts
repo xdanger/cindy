@@ -71,6 +71,28 @@ interface StoredBrowserSession {
   region: AuthRegion;
   deviceId: string;
   refreshToken: string;
+  membership?: AuthMembership;
+}
+
+function parseStoredMembership(raw: unknown): AuthMembership | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  const id = typeof rec.id === 'string' ? rec.id.trim() : '';
+  if (!id) return null;
+  const displayName = typeof rec.displayName === 'string' ? rec.displayName : '';
+  const kind = rec.kind === 'org' ? 'org' : rec.kind === 'personal' ? 'personal' : null;
+  const role =
+    rec.role === 'owner' || rec.role === 'admin' || rec.role === 'member' ? rec.role : null;
+  if (!kind || !role) return null;
+  return {
+    id,
+    displayName,
+    kind,
+    role,
+    email: typeof rec.email === 'string' ? rec.email : null,
+    orgId: typeof rec.orgId === 'string' ? rec.orgId : null,
+    orgName: typeof rec.orgName === 'string' ? rec.orgName : null,
+  };
 }
 
 function getOrCreateBrowserDeviceId(): string {
@@ -145,11 +167,13 @@ function readStoredSession(region: AuthRegion, deviceId: string): StoredBrowserS
     ) {
       return null;
     }
+    const membership = parseStoredMembership(parsed.membership);
     return {
       version: 1,
       region,
       deviceId,
       refreshToken: parsed.refreshToken,
+      ...(membership ? { membership } : {}),
     };
   } catch {
     return null;
@@ -194,6 +218,8 @@ export class BrowserAuth {
   private accessToken: string | null = null;
   private refreshToken: string | null = null;
   private membership: AuthMembership | null = null;
+  private hydratedFromCacheOnly = false;
+  private refreshRetryAfterAt = 0;
   private lastError: string | null = null;
   private refreshInFlight: Promise<string | null> | null = null;
   private sessionGeneration = 0;
@@ -265,6 +291,8 @@ export class BrowserAuth {
       this.accessToken = null;
       this.refreshToken = null;
       this.membership = null;
+      this.hydratedFromCacheOnly = false;
+      this.refreshRetryAfterAt = 0;
       this.lastError = null;
       this.refreshInFlight = null;
       this.client = this.buildClient(target);
@@ -283,6 +311,8 @@ export class BrowserAuth {
     this.accessToken = null;
     this.refreshToken = null;
     this.membership = null;
+    this.hydratedFromCacheOnly = false;
+    this.refreshRetryAfterAt = 0;
     this.lastError = null;
     this.refreshInFlight = null;
     this.client = this.buildClient(next);
@@ -292,13 +322,37 @@ export class BrowserAuth {
 
   getState(): AuthState {
     return {
-      authenticated: Boolean(this.accessToken && this.membership),
+      authenticated: Boolean(this.membership && (this.accessToken || this.refreshToken)),
       region: this.region,
       deviceId: this.deviceId,
       deviceName: this.deviceName,
       user: projectUser(this.membership),
       error: this.lastError,
     };
+  }
+
+  /**
+   * True when the session was optimistically hydrated from persisted localStorage
+   * credentials and has not yet completed a live network token refresh.
+   */
+  isSessionCachedOnly(): boolean {
+    return this.hydratedFromCacheOnly && !this.accessToken;
+  }
+
+  /**
+   * Synchronously hydrates the last known authenticated membership from localStorage
+   * so cold restarts after killing the browser can read IndexedDB caches immediately
+   * without blocking on the network token refresh.
+   */
+  hydratePersistedSession(): AuthState | null {
+    if (this.skipImplicitAutoRestore) return null;
+    if (this.accessToken && this.membership) return this.getState();
+    const stored = readStoredSession(this.region, this.deviceId);
+    if (!stored?.membership) return null;
+    this.refreshToken = stored.refreshToken;
+    this.membership = stored.membership;
+    this.hydratedFromCacheOnly = !this.accessToken;
+    return this.getState();
   }
 
   getUserId(): string | null {
@@ -320,6 +374,11 @@ export class BrowserAuth {
 
   hasPersistedSession(): boolean {
     return Boolean(this.readPersistedRefreshToken(this.region));
+  }
+
+  /** Remaining milliseconds until the server-mandated refresh cooldown expires (0 if none). */
+  getRefreshRetryAfterMs(): number {
+    return Math.max(0, this.refreshRetryAfterAt - Date.now());
   }
 
   async restoreSession(): Promise<AuthState> {
@@ -360,6 +419,9 @@ export class BrowserAuth {
 
   async refreshAccessToken(): Promise<string | null> {
     if (this.refreshInFlight) return this.refreshInFlight;
+    if (this.refreshRetryAfterAt > Date.now()) {
+      return null;
+    }
     const targetRegion = this.region;
     // Always prefer the freshest rotated refresh token persisted in `localStorage`
     // (e.g. written by a previous leader tab before failover) over a stale in-memory copy.
@@ -380,6 +442,8 @@ export class BrowserAuth {
         this.accessToken = pair.accessToken;
         this.refreshToken = pair.refreshToken || tokenToRefresh;
         this.membership = pair.membership;
+        this.hydratedFromCacheOnly = false;
+        this.refreshRetryAfterAt = 0;
         this.lastError = null;
         this.persistRefreshToken(this.refreshToken);
         this.emit();
@@ -387,6 +451,13 @@ export class BrowserAuth {
       } catch (error) {
         if (this.region !== targetRegion || this.sessionGeneration !== startSessionGen) {
           return null;
+        }
+        if (
+          error instanceof AuthApiError &&
+          typeof error.retryAt === 'number' &&
+          error.retryAt > Date.now()
+        ) {
+          this.refreshRetryAfterAt = Math.max(this.refreshRetryAfterAt, error.retryAt);
         }
         if (error instanceof AuthApiError && (error.statusCode === 401 || error.statusCode === 403)) {
           // If another tab rotated the refresh token concurrently, do not wipe the newer token
@@ -402,6 +473,8 @@ export class BrowserAuth {
               this.accessToken = pair.accessToken;
               this.refreshToken = pair.refreshToken || newerStored;
               this.membership = pair.membership;
+              this.hydratedFromCacheOnly = false;
+              this.refreshRetryAfterAt = 0;
               this.lastError = null;
               this.persistRefreshToken(this.refreshToken);
               this.emit();
@@ -409,6 +482,13 @@ export class BrowserAuth {
             } catch (retryErr) {
               if (this.region !== targetRegion || this.sessionGeneration !== startSessionGen) {
                 return null;
+              }
+              if (
+                retryErr instanceof AuthApiError &&
+                typeof retryErr.retryAt === 'number' &&
+                retryErr.retryAt > Date.now()
+              ) {
+                this.refreshRetryAfterAt = Math.max(this.refreshRetryAfterAt, retryErr.retryAt);
               }
               // Only clear persisted credentials if the retry with the newer token ALSO received
               // a definitive 401/403 rejection. Preserve valid credentials on transient 5xx/network errors.
@@ -422,6 +502,8 @@ export class BrowserAuth {
           this.accessToken = null;
           this.refreshToken = null;
           this.membership = null;
+          this.hydratedFromCacheOnly = false;
+          this.refreshRetryAfterAt = 0;
           const currentStored = this.readPersistedRefreshToken(targetRegion);
           if (!currentStored || currentStored === tokenToRefresh || currentStored === newerStored) {
             this.clearPersistedSession();
@@ -671,6 +753,8 @@ export class BrowserAuth {
       this.accessToken = outcome.accessToken;
       this.refreshToken = outcome.refreshToken;
       this.membership = outcome.membership;
+      this.hydratedFromCacheOnly = false;
+      this.refreshRetryAfterAt = 0;
       this.lastError = null;
       this.persistRefreshToken(outcome.refreshToken);
       entry.view.status = 'ok';
@@ -719,6 +803,8 @@ export class BrowserAuth {
     this.accessToken = null;
     this.refreshToken = null;
     this.membership = null;
+    this.hydratedFromCacheOnly = false;
+    this.refreshRetryAfterAt = 0;
     this.lastError = null;
     try {
       this.clearPersistedSession();
@@ -741,6 +827,8 @@ export class BrowserAuth {
     this.accessToken = null;
     this.refreshToken = null;
     this.membership = null;
+    this.hydratedFromCacheOnly = false;
+    this.refreshRetryAfterAt = 0;
     this.lastError = null;
     this.clearPersistedSession();
     if (token) {
@@ -750,11 +838,23 @@ export class BrowserAuth {
   }
 
   private persistRefreshToken(refreshToken: string): void {
+    const membership = this.membership
+      ? {
+          id: this.membership.id,
+          displayName: this.membership.displayName,
+          kind: this.membership.kind,
+          role: this.membership.role,
+          email: this.membership.email,
+          orgId: this.membership.orgId,
+          orgName: this.membership.orgName,
+        }
+      : undefined;
     const record: StoredBrowserSession = {
       version: 1,
       region: this.region,
       deviceId: this.deviceId,
       refreshToken,
+      ...(membership ? { membership } : {}),
     };
     this.skipImplicitAutoRestore = false;
     if (!hasExplicitStoredRegion()) {
