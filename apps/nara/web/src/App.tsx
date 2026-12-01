@@ -2843,6 +2843,9 @@ export function App() {
       for (const el of document.querySelectorAll<HTMLTextAreaElement>('textarea')) {
         if (el.value.trim().length > 0) return true;
       }
+      for (const el of document.querySelectorAll<HTMLElement>('[contenteditable="true"]')) {
+        if ((el.textContent ?? '').trim().length > 0) return true;
+      }
       for (const el of document.querySelectorAll<HTMLInputElement>('input')) {
         if (
           el.disabled ||

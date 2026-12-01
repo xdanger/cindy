@@ -65,12 +65,12 @@ import {
   ComposerAttachmentTray,
   ImageLightbox,
   UserMessageAttachments,
-  extractClipboardFiles,
   hasDraggedFiles,
   useComposerAttachments,
   type LightboxImageTarget,
 } from './ComposerAttachments';
 import { isImeComposing } from './ComposerPickers';
+import { MarkdownComposer, type MarkdownComposerHandle } from './MarkdownComposer';
 import { MarkdownProse } from './MarkdownProse';
 
 const FEATURE_TAB_LABEL_KEYS: Record<ThreadFeatureTabKind, MessageKey> = {
@@ -478,7 +478,7 @@ export function ThreadView({
   const [isDragOver, setIsDragOver] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<LightboxImageTarget | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const composerRef = useRef<MarkdownComposerHandle | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const queueMenuRef = useRef<HTMLDivElement | null>(null);
   const activeThreadIdRef = useRef<string>(activeThread.id);
@@ -735,15 +735,6 @@ export function ThreadView({
     tabButtonRefs.current.get(targetId)?.focus();
   }, [activeThread.id, featureTabs, activeFeatureTab?.id]);
 
-  // Auto-resize composer textarea
-  useEffect(() => {
-    if (!isChatTabActive) return;
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = '24px';
-    el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
-  }, [draft, isChatTabActive]);
-
   const tabOrderIds = [THREAD_CHAT_TAB_ID, ...featureTabs.map((tab) => tab.id)];
   const handleTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, currentId: string) => {
     if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
@@ -803,15 +794,7 @@ export function ThreadView({
 
   const focusComposerEnd = useCallback(() => {
     window.requestAnimationFrame(() => {
-      const el = textareaRef.current;
-      if (!el) return;
-      el.focus();
-      const end = el.value.length;
-      try {
-        el.setSelectionRange(end, end);
-      } catch {
-        // Ignore selection range errors on unsupported inputs
-      }
+      composerRef.current?.focus('end');
     });
   }, []);
 
@@ -834,6 +817,7 @@ export function ThreadView({
         if (focusAfter) focusComposerEnd();
       } else {
         setDraft('');
+        composerRef.current?.clear();
         attachments.clearAll({ discardRemote: false });
       }
     },
@@ -1964,11 +1948,17 @@ export function ThreadView({
                 e.target.value = '';
               }}
             />
-            <textarea
-              ref={textareaRef}
+            <MarkdownComposer
+              ref={composerRef}
               className="nara-composer-textarea"
-              rows={1}
               placeholder={
+                activeThread.executorOnline
+                  ? isStreaming
+                    ? t('thread.composerInTurnPlaceholder')
+                    : t('thread.composerPlaceholder')
+                  : t('thread.composerOfflinePlaceholder', { device: activeThread.executorName })
+              }
+              ariaLabel={
                 activeThread.executorOnline
                   ? isStreaming
                     ? t('thread.composerInTurnPlaceholder')
@@ -1977,26 +1967,17 @@ export function ThreadView({
               }
               value={draft}
               disabled={!activeThread.executorOnline || composerLocked}
-              onChange={(e) => {
+              onChange={(nextValue) => {
                 invalidatePendingSend();
-                setDraft(e.target.value);
+                setDraft(nextValue);
               }}
-              onPaste={(e) => {
+              onPasteFiles={(files) => {
                 if (composerLocked) return;
-                const files = extractClipboardFiles(e.clipboardData);
-                if (files.length === 0) return;
-                // Only block default text paste when clipboard carries files/images without plain text.
-                const hasText = Boolean(e.clipboardData?.getData('text/plain'));
-                if (!hasText) e.preventDefault();
                 invalidatePendingSend();
                 attachments.addFiles(files);
               }}
-              onKeyDown={(e) => {
-                if (isImeComposing(e)) return;
-                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                  e.preventDefault();
-                  void handleSubmit();
-                }
+              onSubmit={() => {
+                void handleSubmit();
               }}
             />
             <div className="nara-composer-bar">
