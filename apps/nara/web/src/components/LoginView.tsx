@@ -459,7 +459,7 @@ export function LoginView({
 
             {(tab === 'email' || tab === 'phone') && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <label style={{ fontSize: 12, color: 'var(--nara-fg-muted)' }} htmlFor="nara-identifier">
+                <label style={{ fontSize: '0.75rem', color: 'var(--nara-fg-muted)' }} htmlFor="nara-identifier">
                   {tab === 'email' ? t('login.emailLabel') : t('login.phoneLabel')}
                 </label>
                 <div style={{ display: 'flex', gap: 8 }}>
@@ -529,7 +529,7 @@ export function LoginView({
             {tab === 'sso' && (
               <>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  <label style={{ fontSize: 12, color: 'var(--nara-fg-muted)' }} htmlFor="nara-org">
+                  <label style={{ fontSize: '0.75rem', color: 'var(--nara-fg-muted)' }} htmlFor="nara-org">
                     {t('login.ssoOrgLabel')}
                   </label>
                   <div style={{ display: 'flex', gap: 8 }}>
@@ -564,7 +564,7 @@ export function LoginView({
 
                 {discovery && discovery.connections.length > 1 && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                    <div style={{ fontSize: 12, color: 'var(--nara-fg-muted)' }}>
+                    <div style={{ fontSize: '0.75rem', color: 'var(--nara-fg-muted)' }}>
                       {t('login.ssoChooseMethod', { org: discovery.orgName })}
                     </div>
                     {discovery.connections.map((conn) => (
@@ -577,7 +577,7 @@ export function LoginView({
                         disabled={busy}
                       >
                         <span>{conn.connectionName}</span>
-                        <span style={{ fontSize: 11.5, color: 'var(--nara-fg-muted)' }}>{conn.protocol || 'SSO'}</span>
+                        <span style={{ fontSize: '0.71875rem', color: 'var(--nara-fg-muted)' }}>{conn.protocol || 'SSO'}</span>
                       </button>
                     ))}
                   </div>
@@ -597,7 +597,7 @@ export function LoginView({
               display: 'flex',
               flexDirection: 'column',
               gap: 8,
-              fontSize: 13,
+              fontSize: '0.8125rem',
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 500 }}>
@@ -621,7 +621,7 @@ export function LoginView({
 
         {pending?.status === 'select_account' && pending.accounts && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <div style={{ fontSize: 12.5, fontWeight: 500 }}>{t('login.selectAccount')}</div>
+            <div style={{ fontSize: '0.78125rem', fontWeight: 500 }}>{t('login.selectAccount')}</div>
             {pending.accounts.map((acc) => (
               <button
                 key={acc.id}
@@ -632,7 +632,7 @@ export function LoginView({
                 disabled={busy}
               >
                 <span>{acc.displayName}</span>
-                <span style={{ fontSize: 11.5, color: 'var(--nara-fg-muted)' }}>
+                <span style={{ fontSize: '0.71875rem', color: 'var(--nara-fg-muted)' }}>
                   {acc.orgName || acc.kind || ''}
                 </span>
               </button>
@@ -642,7 +642,7 @@ export function LoginView({
 
         {pending?.status === 'sso_verification_required' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <div style={{ fontSize: 12.5 }}>
+            <div style={{ fontSize: '0.78125rem' }}>
               {t('login.secondaryVerify', {
                 channel: pending.verificationChannel ?? '',
                 target: pending.verificationTarget ?? '',

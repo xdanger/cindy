@@ -74,8 +74,9 @@ describe('Nara URL router', () => {
       { route: { kind: 'status', tab: 'sync' }, expected: '/status/sync' },
       { route: { kind: 'status', tab: 'push' }, expected: '/status/push' },
       { route: { kind: 'status', tab: 'logs' }, expected: '/status/logs' },
-      { route: { kind: 'settings', section: 'shortcuts' }, expected: '/settings/shortcuts' },
       { route: { kind: 'settings', section: 'general' }, expected: '/settings/general' },
+      { route: { kind: 'settings', section: 'appearance' }, expected: '/settings/appearance' },
+      { route: { kind: 'settings', section: 'shortcuts' }, expected: '/settings/shortcuts' },
     ];
 
     for (const { route, expected } of cases) {

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import {
   AppWindow,
   Bell,
@@ -6,18 +6,29 @@ import {
   Download,
   Globe,
   Keyboard,
+  Monitor,
+  Moon,
+  Palette,
   RotateCcw,
   Search,
   Sliders,
+  Sun,
   X,
 } from 'lucide-react';
+import {
+  COLOR_PALETTES,
+  TEXT_SIZES,
+  getColorPalette,
+  type ColorPaletteId,
+  type TextSize,
+} from '../appearance';
 import {
   LOCALE_DISPLAY_NAMES,
   useI18n,
   type LocalePreference,
   type MessageKey,
 } from '../i18n';
-import type { InstallHintKind, NotificationCapability } from '../pwa';
+import type { InstallHintKind, NotificationCapability, ThemeMode } from '../pwa';
 import type { SettingsSection } from '../router';
 import {
   SHORTCUT_CATEGORIES,
@@ -39,14 +50,47 @@ const CATEGORY_LABEL_KEYS: Readonly<Record<ShortcutCategory, MessageKey>> = {
   general: 'shortcuts.cat.general',
 };
 
+function handleRadioGroupKeyDown<T>(
+  e: ReactKeyboardEvent<HTMLButtonElement>,
+  items: readonly T[],
+  currentIndex: number,
+  onSelect: (value: T) => void,
+): void {
+  if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+  let nextIndex: number | null = null;
+  if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+    nextIndex = (currentIndex + 1) % items.length;
+  } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+    nextIndex = (currentIndex - 1 + items.length) % items.length;
+  } else if (e.key === 'Home') {
+    nextIndex = 0;
+  } else if (e.key === 'End') {
+    nextIndex = items.length - 1;
+  }
+  if (nextIndex === null) return;
+  e.preventDefault();
+  onSelect(items[nextIndex]!);
+  const group = e.currentTarget.closest('[role="radiogroup"]');
+  const radios = group?.querySelectorAll<HTMLButtonElement>('[role="radio"]');
+  radios?.[nextIndex]?.focus();
+}
+
 export function SettingsView({
   section,
+  theme,
+  palette,
+  textSize,
+  colorBlind,
   bindings,
   overrides,
   leadingControl,
   notificationsEnabled,
   notificationCapability,
   installHintKind,
+  onThemeChange,
+  onPaletteChange,
+  onTextSizeChange,
+  onColorBlindChange,
   onToggleNotifications,
   onTestNotification,
   onInstallApp,
@@ -57,12 +101,20 @@ export function SettingsView({
   onRecordingChange,
 }: {
   section: SettingsSection;
+  theme: ThemeMode;
+  palette: ColorPaletteId;
+  textSize: TextSize;
+  colorBlind: boolean;
   bindings: ShortcutBindings;
   overrides: ShortcutOverrides;
   leadingControl?: ReactNode;
   notificationsEnabled: boolean;
   notificationCapability: NotificationCapability;
   installHintKind: InstallHintKind;
+  onThemeChange: (next: ThemeMode) => void;
+  onPaletteChange: (next: ColorPaletteId) => void;
+  onTextSizeChange: (next: TextSize) => void;
+  onColorBlindChange: (next: boolean) => void;
   onToggleNotifications: (next: boolean) => void | Promise<void>;
   onTestNotification: () => void | Promise<void>;
   onInstallApp: () => void | Promise<void>;
@@ -77,6 +129,7 @@ export function SettingsView({
   const [search, setSearch] = useState('');
   const [recordingId, setRecordingId] = useState<ShortcutActionId | null>(null);
   const [conflictMsg, setConflictMsg] = useState<string | null>(null);
+  const [hoveredPalette, setHoveredPalette] = useState<ColorPaletteId | null>(null);
 
   useEffect(() => {
     onRecordingChange(recordingId !== null);
@@ -139,6 +192,17 @@ export function SettingsView({
 
   const generalShortcut = formatShortcutForDisplay(bindings.openPreferences, isMac);
   const shortcutsShortcut = formatShortcutForDisplay(bindings.openShortcuts, isMac);
+  const previewPalette = getColorPalette(hoveredPalette ?? palette);
+
+  const schemeOptions: ReadonlyArray<{
+    mode: ThemeMode;
+    label: string;
+    icon: typeof Monitor;
+  }> = [
+    { mode: 'system', label: t('settings.appearance.scheme.system'), icon: Monitor },
+    { mode: 'light', label: t('settings.appearance.scheme.light'), icon: Sun },
+    { mode: 'dark', label: t('settings.appearance.scheme.dark'), icon: Moon },
+  ];
 
   return (
     <div className="nara-page-scroll">
@@ -150,7 +214,7 @@ export function SettingsView({
           </div>
         </div>
 
-        {/* Section tabs: General first, Shortcuts after (each mapped to /settings/:section) */}
+        {/* Section tabs: General, Appearance, Shortcuts (each mapped to /settings/:section) */}
         <div className="nara-status-tabs" role="tablist" aria-label={t('settings.sectionsAria')}>
           <button
             type="button"
@@ -166,6 +230,22 @@ export function SettingsView({
           >
             <Sliders size={13} />
             <span>{t('settings.tab.general')}</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={section === 'appearance'}
+            className={`nara-status-tab ${section === 'appearance' ? 'active' : ''}`}
+            title={t('settings.tab.appearance')}
+            onClick={() => {
+              setRecordingId(null);
+              setConflictMsg(null);
+              onSectionChange('appearance');
+            }}
+          >
+            <Palette size={13} />
+            <span>{t('settings.tab.appearance')}</span>
           </button>
 
           <button
@@ -232,7 +312,7 @@ export function SettingsView({
                     <button
                       type="button"
                       className="nara-btn-secondary"
-                      style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                      style={{ minHeight: 28, padding: '0 10px', fontSize: '0.75rem' }}
                       onClick={() => void onTestNotification()}
                     >
                       {t('settings.general.notificationsTest')}
@@ -276,7 +356,7 @@ export function SettingsView({
                     <button
                       type="button"
                       className="nara-btn-primary"
-                      style={{ height: 30, padding: '0 12px', fontSize: 12.5 }}
+                      style={{ minHeight: 30, padding: '0 12px', fontSize: '0.78125rem' }}
                       onClick={() => void onInstallApp()}
                     >
                       <Download size={13} />
@@ -292,6 +372,172 @@ export function SettingsView({
                     </span>
                   )}
                 </div>
+              </div>
+            </section>
+          </div>
+        )}
+
+        {section === 'appearance' && (
+          <div className="nara-settings-stack">
+            <section className="nara-settings-card">
+              <div className="nara-appearance-section">
+                <div className="nara-appearance-section-head">
+                  <div className="nara-appearance-section-title">
+                    {t('settings.appearance.lightOrDarkTitle')}
+                  </div>
+                </div>
+                <div
+                  className="nara-appearance-scheme-group"
+                  role="radiogroup"
+                  aria-label={t('settings.appearance.lightOrDarkTitle')}
+                >
+                  {schemeOptions.map(({ mode, label, icon: Icon }, index) => {
+                    const selected = theme === mode;
+                    return (
+                      <button
+                        key={mode}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        aria-label={label}
+                        title={label}
+                        tabIndex={selected ? 0 : -1}
+                        className={`nara-theme-option nara-appearance-scheme-btn ${selected ? 'active' : ''}`}
+                        onClick={() => onThemeChange(mode)}
+                        onKeyDown={(e) =>
+                          handleRadioGroupKeyDown(
+                            e,
+                            schemeOptions.map((o) => o.mode),
+                            index,
+                            onThemeChange,
+                          )
+                        }
+                      >
+                        <Icon size={16} />
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </section>
+
+            <section className="nara-settings-card">
+              <div className="nara-appearance-section">
+                <div className="nara-appearance-section-head">
+                  <div className="nara-appearance-section-title">
+                    {t('settings.appearance.textSizeTitle')}
+                  </div>
+                </div>
+                <div
+                  className="nara-appearance-segmented"
+                  role="radiogroup"
+                  aria-label={t('settings.appearance.textSizeTitle')}
+                >
+                  {TEXT_SIZES.map((item, index) => {
+                    const selected = textSize === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        tabIndex={selected ? 0 : -1}
+                        className={`nara-appearance-segment-btn ${selected ? 'active' : ''}`}
+                        onClick={() => onTextSizeChange(item.id)}
+                        onKeyDown={(e) =>
+                          handleRadioGroupKeyDown(
+                            e,
+                            TEXT_SIZES.map((s) => s.id),
+                            index,
+                            onTextSizeChange,
+                          )
+                        }
+                      >
+                        <span>{t(item.labelKey)}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </section>
+
+            <section className="nara-settings-card">
+              <div className="nara-appearance-section">
+                <div className="nara-appearance-section-head">
+                  <div className="nara-appearance-section-title">
+                    {t('settings.appearance.themeTitle')}
+                  </div>
+                </div>
+
+                <div
+                  className="nara-palette-grid"
+                  role="radiogroup"
+                  aria-label={t('settings.appearance.themeTitle')}
+                  onMouseLeave={() => setHoveredPalette(null)}
+                >
+                  {COLOR_PALETTES.map((item, index) => {
+                    const selected = palette === item.id;
+                    const name = t(item.nameKey);
+                    const desc = t(item.descKey);
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        tabIndex={selected ? 0 : -1}
+                        aria-label={`${name} — ${desc}`}
+                        title={`${name} — ${desc}`}
+                        className={`nara-palette-swatch ${selected ? 'active' : ''}`}
+                        onClick={() => onPaletteChange(item.id)}
+                        onKeyDown={(e) =>
+                          handleRadioGroupKeyDown(
+                            e,
+                            COLOR_PALETTES.map((p) => p.id),
+                            index,
+                            onPaletteChange,
+                          )
+                        }
+                        onMouseEnter={() => setHoveredPalette(item.id)}
+                        onFocus={() => setHoveredPalette(item.id)}
+                        onBlur={() => setHoveredPalette((cur) => (cur === item.id ? null : cur))}
+                      >
+                        <span
+                          className="nara-palette-swatch-chip"
+                          style={{
+                            background: `linear-gradient(135deg, ${item.swatch[0]} 50%, ${item.swatch[1]} 50%)`,
+                          }}
+                        />
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="nara-appearance-section-meta">
+                  <strong>{t(previewPalette.nameKey)}</strong> · {t(previewPalette.descKey)}
+                </div>
+
+                <label className="nara-colorblind-toggle">
+                  <input
+                    type="checkbox"
+                    className="nara-colorblind-input"
+                    checked={colorBlind}
+                    onChange={(e) => onColorBlindChange(e.target.checked)}
+                  />
+                  <span
+                    className={`nara-checkbox-box ${colorBlind ? 'checked' : ''}`}
+                    aria-hidden="true"
+                  >
+                    {colorBlind && <Check size={12} strokeWidth={2.75} />}
+                  </span>
+                  <span className="nara-colorblind-label">
+                    {t('settings.appearance.colorBlind')}
+                  </span>
+                  <span className="nara-colorblind-bars" aria-hidden="true">
+                    <span className="nara-colorblind-bar remove" />
+                    <span className="nara-colorblind-bar add" />
+                  </span>
+                </label>
               </div>
             </section>
           </div>
@@ -326,7 +572,7 @@ export function SettingsView({
                 <button
                   type="button"
                   className="nara-btn-secondary"
-                  style={{ height: 30, padding: '0 10px', fontSize: 12 }}
+                  style={{ minHeight: 30, padding: '0 10px', fontSize: '0.75rem' }}
                   onClick={() => {
                     setRecordingId(null);
                     setConflictMsg(null);
