@@ -284,6 +284,8 @@ export function NewThreadModal({
   const draftModelSelectionRef = useRef<ModelSelectionState | null>(null);
   const openRef = useRef(open);
   openRef.current = open;
+  const accountScopeRef = useRef(accountScope);
+  accountScopeRef.current = accountScope;
   const suppressDraftSyncRef = useRef(false);
   const hydrationGenRef = useRef(0);
   const savedLocalBlobsRef = useRef<Set<string>>(new Set());
@@ -1226,8 +1228,25 @@ export function NewThreadModal({
       setError(t('newThread.errNoAgent'));
       return;
     }
+    const submittedAccountScope = accountScope;
+    const submittedExecutorId = executorId;
+    const rawTrimmedPrompt = prompt.trim();
     setSubmitting(true);
     setError(null);
+    const resolvedSend = rawTrimmedPrompt
+      ? await slash.resolveSendPayload(rawTrimmedPrompt, { isNewThread: true })
+      : { text: '' };
+    if (
+      resolvedSend.cancelled ||
+      !openRef.current ||
+      accountScopeRef.current !== submittedAccountScope ||
+      activeExecutorIdRef.current !== submittedExecutorId
+    ) {
+      setSubmitting(false);
+      return;
+    }
+    const trimmedPrompt = resolvedSend.text;
+    const slashCommandRanges = resolvedSend.slashCommandRanges;
     writeSavedExecutorId(executorId);
     const effectiveModelSelection: ModelSelectionState = modelSelection ?? {
       itemId: resolvedModel.item.id,
@@ -1267,12 +1286,6 @@ export function NewThreadModal({
         ? { permissionMode: resolvedModel.item.defaultPermissionMode }
         : {}),
     };
-    const rawTrimmedPrompt = prompt.trim();
-    const resolvedSend = rawTrimmedPrompt
-      ? await slash.resolveSendPayload(rawTrimmedPrompt, { isNewThread: true })
-      : { text: '' };
-    const trimmedPrompt = resolvedSend.text;
-    const slashCommandRanges = resolvedSend.slashCommandRanges;
     if (onSubmitDraft) {
       // Attachments are already uploaded to OSS/Agent-Net; hand off creation + first-message
       // delivery to the conversation view immediately instead of blocking inside the modal.
@@ -1512,6 +1525,7 @@ export function NewThreadModal({
             commands={slash.filteredCommands}
             loading={slash.loading}
             focusedIndex={slash.focusedIndex}
+            listboxId={slash.listboxId}
             onFocusedIndexChange={slash.setFocusedIndex}
             onSelect={slash.onSelectCommand}
             onClose={slash.onClosePalette}
@@ -1565,6 +1579,9 @@ export function NewThreadModal({
             disabled={submitting}
             sendMode={sendMode}
             hasAttachments={attachments.readyAttachments.length > 0}
+            ariaExpanded={slash.open}
+            ariaControls={slash.open ? slash.listboxId : undefined}
+            ariaActiveDescendant={slash.activeOptionId}
             slashCommands={slash.availableCommands}
             onSlashTriggerChange={slash.onTriggerChange}
             onKeyDownIntercept={slash.onKeyDownIntercept}

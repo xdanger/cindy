@@ -28,6 +28,7 @@ import {
   slashCommandMetaLabelKey,
   type NaraSlashCommand,
 } from '../slashCommands';
+import { slashCommandOptionId } from '../useSlashCommands';
 
 const TOOLTIP_W = 280;
 const TOOLTIP_GAP = 8;
@@ -46,6 +47,7 @@ export interface SlashCommandPaletteProps {
   loading?: boolean;
   showBuddyNewHint?: boolean;
   focusedIndex: number;
+  listboxId?: string;
   onFocusedIndexChange: (index: number) => void;
   onSelect: (command: NaraSlashCommand) => void;
   onClose: () => void;
@@ -66,6 +68,7 @@ export function SlashCommandPalette({
   loading = false,
   showBuddyNewHint = false,
   focusedIndex,
+  listboxId,
   onFocusedIndexChange,
   onSelect,
   onClose,
@@ -231,6 +234,7 @@ export function SlashCommandPalette({
     >
       <div
         ref={panelRef}
+        id={listboxId}
         role="listbox"
         aria-label={t('commandPalette.ariaLabel')}
         className="nara-slash-palette-panel"
@@ -263,6 +267,7 @@ export function SlashCommandPalette({
             return (
               <button
                 key={`${cmd.kind}:${cmd.name}`}
+                id={listboxId ? slashCommandOptionId(listboxId, idx) : undefined}
                 ref={focused ? focusedRef : undefined}
                 type="button"
                 role="option"

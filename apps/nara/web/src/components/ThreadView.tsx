@@ -1840,6 +1840,15 @@ export function ThreadView({
     attachments.beginSubmission(ready);
     try {
       const resolvedSend = rawText ? await slash.resolveSendPayload(rawText) : { text: '' };
+      if (
+        resolvedSend.cancelled ||
+        !mountedRef.current ||
+        activeThreadIdRef.current !== targetThreadId ||
+        accountScopeRef.current !== submittedScope
+      ) {
+        attachments.endSubmission(ready, { accepted: false });
+        return;
+      }
       const text = resolvedSend.text;
       if (editingTarget && onUpdateQueuedInput) {
         const updated = await onUpdateQueuedInput(
@@ -3030,6 +3039,7 @@ export function ThreadView({
                 loading={slash.loading}
                 showBuddyNewHint={Boolean(activeThread.isBuddyThread)}
                 focusedIndex={slash.focusedIndex}
+                listboxId={slash.listboxId}
                 onFocusedIndexChange={slash.setFocusedIndex}
                 onSelect={slash.onSelectCommand}
                 onClose={slash.onClosePalette}
@@ -3089,6 +3099,9 @@ export function ThreadView({
                 disabled={!activeThread.executorOnline || composerLocked}
                 sendMode={sendMode}
                 hasAttachments={attachments.readyAttachments.length > 0}
+                ariaExpanded={slash.open}
+                ariaControls={slash.open ? slash.listboxId : undefined}
+                ariaActiveDescendant={slash.activeOptionId}
                 slashCommands={slash.availableCommands}
                 onSlashTriggerChange={slash.onTriggerChange}
                 onKeyDownIntercept={slash.onKeyDownIntercept}

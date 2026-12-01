@@ -158,10 +158,22 @@ describe('slashCommands', () => {
       slashCommandRanges: [{ start: 0, end: 16 }],
     });
 
-    // Ordinary filesystem path is untouched and carries no slashCommandRanges
+    // Ordinary filesystem path carries explicit empty slashCommandRanges so host knows it is not a command
     expect(resolveSlashMessageForSend('/tmp/build.log failed', commands, { agentKind: 'pi' })).toEqual({
       text: '/tmp/build.log failed',
+      slashCommandRanges: [],
     });
+    expect(JSON.parse(stringifyPersistedUserContent('/tmp/build.log failed', [], []))).toEqual({
+      text: '/tmp/build.log failed',
+      images: [],
+      files: [],
+      slashCommandRanges: [],
+    });
+    // Ordinary non-slash text omits slashCommandRanges and stays plain text
+    expect(resolveSlashMessageForSend('hello world', commands, { agentKind: 'pi' })).toEqual({
+      text: 'hello world',
+    });
+    expect(stringifyPersistedUserContent('hello world', [])).toBe('hello world');
   });
 
   it('persists slashCommandRanges and projects wire aliases back to human labels in transcriptModel', () => {

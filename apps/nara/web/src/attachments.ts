@@ -287,13 +287,17 @@ export function stringifyPersistedUserContent(
   attachments: readonly NaraSerializedAttachment[],
   slashCommandRanges?: readonly { start: number; end: number }[],
 ): string {
-  const hasRanges = Array.isArray(slashCommandRanges) && slashCommandRanges.length > 0;
+  // Distinguish an explicit empty `[]` ("confirmed no slash command", e.g. `/tmp/build.log`)
+  // from `undefined` (not evaluated / ordinary non-slash text).
+  const hasRanges = Array.isArray(slashCommandRanges);
   if (attachments.length === 0 && !hasRanges) return text;
   return JSON.stringify({
     text,
     images: buildPersistImageRefs(attachments),
     files: buildPersistFileRefs(attachments),
-    ...(hasRanges ? { slashCommandRanges: slashCommandRanges.map((r) => ({ start: r.start, end: r.end })) } : {}),
+    ...(hasRanges
+      ? { slashCommandRanges: slashCommandRanges.map((r) => ({ start: r.start, end: r.end })) }
+      : {}),
   });
 }
 

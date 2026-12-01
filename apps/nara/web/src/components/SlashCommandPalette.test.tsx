@@ -195,6 +195,11 @@ describe('SlashCommandPalette in NewThreadModal', () => {
       'compact',
       'repo-unloaded',
     ]);
+    // Combobox ARIA attributes track listbox and active option while focus stays in the editor
+    expect(listbox!.id).toBeTruthy();
+    expect(editorEl!.getAttribute('aria-expanded')).toBe('true');
+    expect(editorEl!.getAttribute('aria-controls')).toBe(listbox!.id);
+    expect(editorEl!.getAttribute('aria-activedescendant')).toBe(options[0]!.id);
     // Official skill shows Official badge; unavailable skill is marked aria-disabled
     expect(options[0]!.querySelector('.nara-slash-official-badge')).toBeTruthy();
     expect(options[3]!.getAttribute('aria-disabled')).toBe('true');
@@ -203,6 +208,7 @@ describe('SlashCommandPalette in NewThreadModal', () => {
     editorEl!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }));
     await flushUi();
     expect(options[2]!.getAttribute('aria-selected')).toBe('true');
+    expect(editorEl!.getAttribute('aria-activedescendant')).toBe(options[2]!.id);
 
     // ArrowDown wraps back to index 0 (learn), skipping unavailable index 3
     editorEl!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
@@ -214,8 +220,11 @@ describe('SlashCommandPalette in NewThreadModal', () => {
     await flushUi();
     expect(editorEl!.editor.state.doc.textContent).toBe('/learn ');
     expect(onSubmitDraft).not.toHaveBeenCalled();
-    // Palette closes naturally once trailing space ends the slash run
+    // Palette closes naturally once trailing space ends the slash run and clears combobox ARIA
     expect(container.querySelector('[role="listbox"]')).toBeNull();
+    expect(editorEl!.getAttribute('aria-expanded')).toBeNull();
+    expect(editorEl!.getAttribute('aria-controls')).toBeNull();
+    expect(editorEl!.getAttribute('aria-activedescendant')).toBeNull();
     // Pill decoration highlights `/learn`
     expect(editorEl!.querySelector('.slash-cmd-pill')?.textContent).toBe('/learn');
 
@@ -408,5 +417,55 @@ describe('SlashCommandPalette in NewThreadModal', () => {
       prompt: '/cindy:learn fast send',
       slashCommandRanges: [{ start: 0, end: 12 }],
     });
+  });
+
+  it('cancels a pending cold-catalog submit cleanly if account switches before resolution', async () => {
+    let resolveCold!: (value: { commands: NaraSlashCommand[] }) => void;
+    vi.spyOn(api, 'listSlashCommands').mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveCold = resolve;
+        }),
+    );
+    const onSubmitDraft = vi.fn();
+
+    root.render(
+      <I18nProvider>
+        <NewThreadModal
+          open={true}
+          accountScope="acct-before-switch"
+          runners={runners}
+          sendShortcut="⌘Enter"
+          onClose={() => undefined}
+          onSubmitDraft={onSubmitDraft}
+        />
+      </I18nProvider>,
+    );
+
+    await flushUi();
+    const editorEl = container.querySelector('.ProseMirror') as (HTMLElement & { editor?: any }) | null;
+    editorEl!.editor.commands.insertContent('/learn stale submit');
+    await flushUi();
+    editorEl!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await flushUi();
+
+    // Switch account while the cold catalog lookup is still pending
+    root.render(
+      <I18nProvider>
+        <NewThreadModal
+          open={true}
+          accountScope="acct-after-switch"
+          runners={runners}
+          sendShortcut="⌘Enter"
+          onClose={() => undefined}
+          onSubmitDraft={onSubmitDraft}
+        />
+      </I18nProvider>,
+    );
+    await flushUi();
+
+    resolveCold({ commands: SAMPLE_COMMANDS });
+    await flushUi();
+    expect(onSubmitDraft).not.toHaveBeenCalled();
   });
 });

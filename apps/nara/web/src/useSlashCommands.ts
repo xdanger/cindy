@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react';
 import { api } from './api';
 import type { MarkdownComposerHandle } from './components/MarkdownComposer';
 import {
@@ -36,6 +36,17 @@ export interface UseSlashCommandsOptions {
   composerRef: RefObject<MarkdownComposerHandle | null>;
 }
 
+export interface ResolvedSlashSendPayload {
+  text: string;
+  slashCommandRanges?: SlashCommandRange[];
+  /** True when the account, modal, or thread context changed while awaiting a cold catalog. */
+  cancelled?: boolean;
+}
+
+export function slashCommandOptionId(listboxId: string, index: number): string {
+  return `${listboxId}-opt-${index}`;
+}
+
 export interface UseSlashCommandsResult {
   commands: NaraSlashCommand[];
   availableCommands: NaraSlashCommand[];
@@ -44,6 +55,8 @@ export interface UseSlashCommandsResult {
   open: boolean;
   loading: boolean;
   focusedIndex: number;
+  listboxId: string;
+  activeOptionId: string | undefined;
   setFocusedIndex: (index: number) => void;
   onTriggerChange: (next: SlashTriggerState) => void;
   onSelectCommand: (command: NaraSlashCommand) => void;
@@ -52,7 +65,7 @@ export interface UseSlashCommandsResult {
   resolveSendPayload: (
     text: string,
     opts?: { isNewThread?: boolean },
-  ) => Promise<{ text: string; slashCommandRanges?: SlashCommandRange[] }>;
+  ) => Promise<ResolvedSlashSendPayload>;
 }
 
 export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashCommandsResult {
@@ -137,7 +150,15 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
   const [trigger, setTrigger] = useState<SlashTriggerState>({ kind: 'none' });
   const [suppressedAt, setSuppressedAt] = useState<number | null>(null);
   const [focusedIndex, setFocusedIndex] = useState(0);
+  const listboxId = useId();
 
+  const mountedRef = useRef(true);
+  const contextReadyRef = useRef(contextReady);
+  contextReadyRef.current = contextReady;
+  const cacheKeyRef = useRef(cacheKey);
+  cacheKeyRef.current = cacheKey;
+  const accountScopeRef = useRef(accountScope ?? null);
+  accountScopeRef.current = accountScope ?? null;
   const loadSeqRef = useRef(0);
   const piRetryAttemptRef = useRef(0);
   const inFlightRef = useRef<{
@@ -147,13 +168,14 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
   const rosterStateRef = useRef(rosterState);
   rosterStateRef.current = rosterState;
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
       loadSeqRef.current += 1;
       inFlightRef.current = null;
-    },
-    [],
-  );
+    };
+  }, []);
 
   const reloadCommands = useCallback(
     (opts?: { forceReload?: boolean; coalesceInFlight?: boolean }): Promise<NaraSlashCommand[]> => {
@@ -417,15 +439,26 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
   );
 
   const resolveSendPayload = useCallback(
-    async (text: string, opts?: { isNewThread?: boolean }) => {
+    async (text: string, opts?: { isNewThread?: boolean }): Promise<ResolvedSlashSendPayload> => {
       const leading = leadingSlashInvocation(text);
       if (!leading) {
         return { text };
       }
-      const sameContext = rosterStateRef.current.key === cacheKey;
+      const startKey = cacheKey;
+      const startAccount = accountScope ?? null;
+      const startGen = getSlashCommandCacheGeneration();
+      const isContextStale = () =>
+        !mountedRef.current ||
+        !contextReadyRef.current ||
+        cacheKeyRef.current !== startKey ||
+        accountScopeRef.current !== startAccount ||
+        getSlashCommandCacheGeneration() !== startGen;
+
+      const sameContext = rosterStateRef.current.key === startKey;
       let effectiveCommands = sameContext
         ? rosterStateRef.current.commands
         : EMPTY_SLASH_COMMANDS;
+      let catalogSettled = sameContext && rosterStateRef.current.settled;
       const lower = leading.name.toLowerCase();
       const matchedInCache = effectiveCommands.find(
         (command) =>
@@ -437,24 +470,34 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
       // background refresh opened by `/` never stalls message submission. Only wait when the
       // catalog is cold or the cached snapshot cannot resolve the leading command yet.
       const canUseCachedImmediately =
-        sameContext &&
-        rosterStateRef.current.settled &&
+        catalogSettled &&
         matchedInCache !== undefined &&
         !isSlashCommandUnavailable(matchedInCache);
-      if (!canUseCachedImmediately && contextReady && cacheKey) {
-        if (inFlightRef.current?.key === cacheKey) {
+      if (!canUseCachedImmediately && contextReady && startKey) {
+        if (inFlightRef.current?.key === startKey) {
           effectiveCommands = await inFlightRef.current.promise;
         } else if (!sameContext || !rosterStateRef.current.settled) {
           effectiveCommands = await reloadCommands({ coalesceInFlight: true });
         }
+        if (isContextStale()) {
+          return { text, cancelled: true };
+        }
+        catalogSettled =
+          rosterStateRef.current.key === startKey && rosterStateRef.current.settled;
       }
       return resolveSlashMessageForSend(text, effectiveCommands, {
         agentKind: effectiveAgentKind,
         isNewThread: opts?.isNewThread,
+        catalogSettled,
       });
     },
-    [cacheKey, contextReady, effectiveAgentKind, reloadCommands],
+    [accountScope, cacheKey, contextReady, effectiveAgentKind, reloadCommands],
   );
+
+  const activeOptionId =
+    open && filteredCommands[focusedIndex]
+      ? slashCommandOptionId(listboxId, focusedIndex)
+      : undefined;
 
   return {
     commands,
@@ -464,6 +507,8 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
     open,
     loading,
     focusedIndex,
+    listboxId,
+    activeOptionId,
     setFocusedIndex,
     onTriggerChange: setTrigger,
     onSelectCommand,

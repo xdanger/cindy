@@ -325,10 +325,10 @@ export function rewritePiSkillAliasFromCommand(
 export function resolveSlashMessageForSend(
   message: string,
   commands: readonly NaraSlashCommand[],
-  opts?: { agentKind?: string | null; isNewThread?: boolean },
+  opts?: { agentKind?: string | null; isNewThread?: boolean; catalogSettled?: boolean },
 ): { text: string; slashCommandRanges?: SlashCommandRange[] } {
   const leading = leadingSlashInvocation(message);
-  if (!leading || commands.length === 0) {
+  if (!leading) {
     return { text: message };
   }
   const hit = commands.find((command) => {
@@ -340,7 +340,11 @@ export function resolveSlashMessageForSend(
     return false;
   });
   if (!hit) {
-    return { text: message };
+    // Emit an explicit empty array when a settled catalog confirms this leading `/...` token
+    // (such as `/tmp/build.log`) is ordinary text rather than a slash command.
+    return opts?.catalogSettled !== false
+      ? { text: message, slashCommandRanges: [] }
+      : { text: message };
   }
   const isPiNew = opts?.isNewThread === true && opts?.agentKind === 'pi';
   const rewritten = isPiNew
@@ -348,7 +352,7 @@ export function resolveSlashMessageForSend(
     : rewriteAgentSkillInvocationForDispatch(message, hit);
   const rewrittenLeading = leadingSlashInvocation(rewritten);
   if (!rewrittenLeading) {
-    return { text: rewritten };
+    return { text: rewritten, slashCommandRanges: [] };
   }
   return {
     text: rewritten,

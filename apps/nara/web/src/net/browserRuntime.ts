@@ -443,27 +443,28 @@ export function normalizeInputProjection(raw: unknown): ThreadInputProjection | 
             (Array.isArray(rec.annotationRegions) && rec.annotationRegions.length > 0)
           );
         });
-      const rawSlashRanges =
-        Array.isArray(item.slashCommandRanges)
-          ? item.slashCommandRanges
-          : item.chatMessage &&
-              typeof item.chatMessage === 'object' &&
-              !Array.isArray(item.chatMessage) &&
-              Array.isArray((item.chatMessage as Record<string, unknown>).slashCommandRanges)
-            ? ((item.chatMessage as Record<string, unknown>).slashCommandRanges as unknown[])
-            : [];
+      const rawSlashRanges = Array.isArray(item.slashCommandRanges)
+        ? item.slashCommandRanges
+        : item.chatMessage &&
+            typeof item.chatMessage === 'object' &&
+            !Array.isArray(item.chatMessage) &&
+            Array.isArray((item.chatMessage as Record<string, unknown>).slashCommandRanges)
+          ? ((item.chatMessage as Record<string, unknown>).slashCommandRanges as unknown[])
+          : null;
       const slashCommandRanges = rawSlashRanges
-        .map((r) => {
-          if (!r || typeof r !== 'object' || Array.isArray(r)) return null;
-          const rec = r as Record<string, unknown>;
-          return typeof rec.start === 'number' &&
-            typeof rec.end === 'number' &&
-            Number.isInteger(rec.start) &&
-            Number.isInteger(rec.end)
-            ? { start: rec.start, end: rec.end }
-            : null;
-        })
-        .filter((r): r is SlashCommandRange => r !== null);
+        ? rawSlashRanges
+            .map((r) => {
+              if (!r || typeof r !== 'object' || Array.isArray(r)) return null;
+              const rec = r as Record<string, unknown>;
+              return typeof rec.start === 'number' &&
+                typeof rec.end === 'number' &&
+                Number.isInteger(rec.start) &&
+                Number.isInteger(rec.end)
+                ? { start: rec.start, end: rec.end }
+                : null;
+            })
+            .filter((r): r is SlashCommandRange => r !== null)
+        : undefined;
       const nonEditable =
         synthetic ||
         answeredQuestion ||
@@ -477,7 +478,7 @@ export function normalizeInputProjection(raw: unknown): ThreadInputProjection | 
         text: synthetic ? '' : visible,
         ...(filesCount > 0 ? { filesCount } : {}),
         ...(files.length > 0 ? { files } : {}),
-        ...(slashCommandRanges.length > 0 ? { slashCommandRanges } : {}),
+        ...(slashCommandRanges !== undefined ? { slashCommandRanges } : {}),
         ...(synthetic ? { synthetic: true } : {}),
         ...(nonEditable && !synthetic ? { nonEditable: true } : {}),
         ...(nonSteerable && !synthetic ? { nonSteerable: true } : {}),
@@ -596,14 +597,14 @@ export function buildQueuedMessagePayload(opts: {
   const createdAt = opts.createdAt ?? new Date().toISOString();
   const persistedImages = buildPersistImageRefs(attachments);
   const persistedFiles = buildPersistFileRefs(attachments);
-  const slashCommandRanges =
-    Array.isArray(opts.slashCommandRanges) && opts.slashCommandRanges.length > 0
-      ? opts.slashCommandRanges.map((r) => ({ start: r.start, end: r.end }))
-      : [];
+  const hasSlashCommandRanges = Array.isArray(opts.slashCommandRanges);
+  const slashCommandRanges = hasSlashCommandRanges
+    ? opts.slashCommandRanges!.map((r) => ({ start: r.start, end: r.end }))
+    : undefined;
   const persistedContent = stringifyPersistedUserContent(
     trimmed,
     attachments,
-    slashCommandRanges.length > 0 ? slashCommandRanges : undefined,
+    slashCommandRanges,
   );
 
   return {
@@ -622,7 +623,7 @@ export function buildQueuedMessagePayload(opts: {
       content: trimmed,
       ...(persistedImages.length > 0 ? { images: persistedImages } : {}),
       ...(persistedFiles.length > 0 ? { files: persistedFiles } : {}),
-      ...(slashCommandRanges.length > 0 ? { slashCommandRanges } : {}),
+      ...(slashCommandRanges !== undefined ? { slashCommandRanges } : {}),
       createdAt,
     },
     createOpts: {

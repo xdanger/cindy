@@ -115,6 +115,9 @@ export interface MarkdownComposerProps {
   hasAttachments?: boolean;
   className?: string;
   ariaLabel?: string;
+  ariaControls?: string;
+  ariaActiveDescendant?: string;
+  ariaExpanded?: boolean;
   slashCommands?: SlashCommandRoster;
   onChange: (value: string) => void;
   onPlainEnterSendChange?: (plainEnterSends: boolean) => void;
@@ -147,6 +150,9 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
       hasAttachments = false,
       className = '',
       ariaLabel,
+      ariaControls,
+      ariaActiveDescendant,
+      ariaExpanded,
       slashCommands,
       onChange,
       onPlainEnterSendChange,
@@ -368,7 +374,7 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
       syncPlainEnterSend(editor.state);
     }, [editor, sendMode]);
 
-    // Keep aria-label and aria-disabled synced.
+    // Keep aria-label, aria-disabled, and slash-palette combobox ARIA attributes synced.
     useEffect(() => {
       if (!editor) return;
       const dom = editor.view.dom;
@@ -382,7 +388,22 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
       } else {
         dom.removeAttribute('aria-disabled');
       }
-    }, [editor, accessibleName, disabled]);
+      if (ariaExpanded && ariaControls) {
+        dom.setAttribute('aria-haspopup', 'listbox');
+        dom.setAttribute('aria-expanded', 'true');
+        dom.setAttribute('aria-controls', ariaControls);
+        if (ariaActiveDescendant) {
+          dom.setAttribute('aria-activedescendant', ariaActiveDescendant);
+        } else {
+          dom.removeAttribute('aria-activedescendant');
+        }
+      } else {
+        dom.removeAttribute('aria-haspopup');
+        dom.removeAttribute('aria-expanded');
+        dom.removeAttribute('aria-controls');
+        dom.removeAttribute('aria-activedescendant');
+      }
+    }, [editor, accessibleName, disabled, ariaExpanded, ariaControls, ariaActiveDescendant]);
 
     // Sync external programmatic `value` changes (draft restore, cross-window sync, thread switch, queue edit, clear).
     const applyExternalValue = useRef<(nextValue: string) => void>(() => undefined);
