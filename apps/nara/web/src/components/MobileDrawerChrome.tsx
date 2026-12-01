@@ -114,7 +114,7 @@ export function MobileDrawerHeader({
                   type="button"
                   className={`nara-mobile-buddy-btn ${isSelected ? 'active' : ''}`}
                   onClick={() => onSelectBuddy(buddy)}
-                  title={`${buddy.name}${buddy.executorOnline ? '' : t('buddy.offlineSuffix')}`}
+                  title={buddy.executorOnline ? buddy.name : t('buddy.offlineLabel', { name: buddy.name })}
                   aria-label={t('buddy.ariaLabel', { name: buddy.name })}
                   aria-pressed={isSelected}
                 >

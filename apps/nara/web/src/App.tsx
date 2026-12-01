@@ -1546,7 +1546,7 @@ export function App() {
   const formatInteractionNotificationBody = useCallback((request: InteractionRequest): string => {
     const tr = tRef.current;
     if (request.kind === 'permission') {
-      const tool = request.displayName || request.toolName || 'tool';
+      const tool = request.displayName || request.toolName || tr('thread.activity.verb.tool');
       const head = tr('thread.interaction.permissionTitle', { tool });
       const detail = request.description?.trim();
       return detail ? `${head} — ${detail.slice(0, 120)}` : head;
@@ -5909,9 +5909,11 @@ export function App() {
       aria-label={t('account.menu')}
     >
       <div className="nara-account-head">
-        <div className="nara-account-name">{auth.user?.displayName || 'User'}</div>
+        <div className="nara-account-name">{auth.user?.displayName || t('account.defaultUser')}</div>
         <div className="nara-account-sub">
-          {auth.user?.orgName || auth.user?.email || auth.region.toUpperCase()}
+          {auth.user?.orgName ||
+            auth.user?.email ||
+            (auth.region === 'cn' ? t('login.regionCn') : t('login.regionGlobal'))}
         </div>
         <div className="nara-account-e2ee">
           <ShieldCheck
@@ -6064,7 +6066,7 @@ export function App() {
                   type="button"
                   className={`nara-rail-buddy-btn ${isSelected ? 'active' : ''}`}
                   onClick={() => selectBuddy(buddy)}
-                  title={`${buddy.name}${buddy.executorOnline ? '' : t('buddy.offlineSuffix')}${shortcutSuffix}`}
+                  title={`${buddy.executorOnline ? buddy.name : t('buddy.offlineLabel', { name: buddy.name })}${shortcutSuffix}`}
                   aria-label={t('buddy.ariaLabel', { name: buddy.name })}
                 >
                   <BuddyAvatar buddy={buddy} size={32} />

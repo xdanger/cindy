@@ -3,8 +3,10 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkCjkFriendly from 'remark-cjk-friendly';
 import { Check, Copy } from 'lucide-react';
+import { useI18n } from '../i18n';
 
 function CodeBlock({ className, children }: { className?: string; children: string }) {
+  const { t } = useI18n();
   const [copied, setCopied] = useState(false);
   const langMatch = /language-([^\s]+)/.exec(className || '');
   const lang = langMatch?.[1] || 'text';
@@ -22,7 +24,7 @@ function CodeBlock({ className, children }: { className?: string; children: stri
         <span>{lang}</span>
         <button type="button" className="nara-code-copy" onClick={handleCopy}>
           {copied ? <Check size={12} /> : <Copy size={12} />}
-          <span>{copied ? '已复制' : '复制'}</span>
+          <span>{copied ? t('markdown.copied') : t('markdown.copy')}</span>
         </button>
       </div>
       <div className="nara-code-body">

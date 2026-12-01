@@ -46,7 +46,7 @@ import {
 } from '@cindy/maker-shared/task-snooze-options';
 import type { SharedTaskHostState } from '@cindy/device-link';
 import { api } from '../api';
-import { useI18n, type MessageKey } from '../i18n';
+import { formatLocalizedList, useI18n, type MessageKey } from '../i18n';
 import {
   computeContextMenuPosition,
   computeSubmenuPosition,
@@ -122,10 +122,13 @@ function tagSwatchColor(color: TaskTagColor): string {
 /* ─── Compact Tag Dots for Thread Rows ─────────────────────────────────── */
 
 export function ThreadTagDots({ tags }: { tags?: readonly TaskTag[] }) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   if (!tags || tags.length === 0) return null;
   const visible = tags.slice(0, 4);
-  const label = tags.map((tag) => resolveTagDisplayName(tag, t)).join(', ');
+  const label = formatLocalizedList(
+    tags.map((tag) => resolveTagDisplayName(tag, t)),
+    locale,
+  );
   return (
     <span className="nara-thread-tag-dots" aria-label={label} title={label}>
       {visible.map((tag) => (

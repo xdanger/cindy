@@ -8,7 +8,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import type { RunScheduleNowResult, ScheduleRecentRun, UnifiedSchedule } from '../types';
-import { useI18n } from '../i18n';
+import { formatAutomationDisplayName, useI18n } from '../i18n';
 import {
   formatAbsoluteScheduleTime,
   formatRelativeScheduleTime,
@@ -35,7 +35,7 @@ export function ThreadSchedulePopover({
   onOpenAutomation,
   onScheduleHydrated,
 }: ThreadSchedulePopoverProps) {
-  const { t, locale } = useI18n();
+  const { t, tp, locale } = useI18n();
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const [open, setOpen] = useState(false);
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -141,14 +141,15 @@ export function ThreadSchedulePopover({
   const triggerLabel = anyRunning
     ? t('automations.thread.running')
     : schedules.length > 1
-      ? t('automations.thread.indicatorCount', { count: schedules.length })
+      ? tp(schedules.length, 'automations.thread.indicatorCountOne', 'automations.thread.indicatorCount')
       : allPaused
         ? t('automations.thread.paused')
         : primaryCadence;
+  const displayScheduleName = formatAutomationDisplayName(activeSchedule.name, t);
   const triggerTitle =
     schedules.length > 1
-      ? t('automations.thread.indicatorCount', { count: schedules.length })
-      : t('automations.thread.indicator', { name: activeSchedule.name });
+      ? tp(schedules.length, 'automations.thread.indicatorCountOne', 'automations.thread.indicatorCount')
+      : t('automations.thread.indicator', { name: displayScheduleName });
 
   const nextRel =
     activeSchedule.status === 'active' && !activeSchedule.manual
@@ -299,8 +300,8 @@ export function ThreadSchedulePopover({
 
           <div className="nara-sched-pop-head">
             <div className="nara-sched-pop-title-block">
-              <div className="nara-sched-pop-name" title={activeSchedule.name}>
-                {activeSchedule.name}
+              <div className="nara-sched-pop-name" title={displayScheduleName}>
+                {displayScheduleName}
               </div>
               <div className="nara-sched-pop-sub">
                 <span

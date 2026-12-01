@@ -18,6 +18,45 @@
       (function () {
         try {
           var root = document.documentElement;
+          var supportedLocales = {
+            en: 1,
+            'zh-CN': 1,
+            'zh-TW': 1,
+            ja: 1,
+            ko: 1,
+            es: 1,
+            fr: 1,
+            de: 1,
+            'pt-PT': 1,
+            'pt-BR': 1,
+            'zh-Hant-x-lzh': 1,
+            'zh-Hans-x-lzh': 1
+          };
+          var savedLocale = localStorage.getItem('nara_locale');
+          if (savedLocale && Object.prototype.hasOwnProperty.call(supportedLocales, savedLocale)) {
+            root.lang = savedLocale;
+          } else if (typeof navigator !== 'undefined' && navigator.language) {
+            var navLang = String(navigator.language).trim().replace(/_/g, '-').toLowerCase();
+            if (navLang.indexOf('zh-tw') === 0 || navLang.indexOf('zh-hk') === 0 || navLang.indexOf('zh-mo') === 0 || navLang.indexOf('zh-hant') === 0) {
+              root.lang = 'zh-TW';
+            } else if (navLang === 'zh' || navLang.indexOf('zh-') === 0) {
+              root.lang = 'zh-CN';
+            } else if (navLang === 'ja' || navLang.indexOf('ja-') === 0) {
+              root.lang = 'ja';
+            } else if (navLang === 'ko' || navLang.indexOf('ko-') === 0) {
+              root.lang = 'ko';
+            } else if (navLang === 'es' || navLang.indexOf('es-') === 0) {
+              root.lang = 'es';
+            } else if (navLang === 'fr' || navLang.indexOf('fr-') === 0) {
+              root.lang = 'fr';
+            } else if (navLang === 'de' || navLang.indexOf('de-') === 0) {
+              root.lang = 'de';
+            } else if (navLang === 'pt-br' || navLang.indexOf('pt-br-') === 0) {
+              root.lang = 'pt-BR';
+            } else if (navLang === 'pt' || navLang.indexOf('pt-') === 0) {
+              root.lang = 'pt-PT';
+            }
+          }
           var palettes = {
             'theme-0': { l: '#fafaf8', d: '#121512', ls: '#ffffff', ds: '#0b0d0b' },
             'theme-1': { l: '#fafafa', d: '#141414', ls: '#ffffff', ds: '#0c0c0c' },

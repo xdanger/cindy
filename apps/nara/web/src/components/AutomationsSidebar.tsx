@@ -7,7 +7,7 @@ import {
   X,
 } from 'lucide-react';
 import type { UnifiedSchedule } from '../types';
-import { useI18n } from '../i18n';
+import { formatAutomationDisplayName, useI18n } from '../i18n';
 import {
   formatRelativeScheduleTime,
   formatScheduleCadence,
@@ -273,7 +273,7 @@ export function AutomationsSidebar({
                   onClick={() => onSelectSchedule(schedule)}
                   title={
                     schedule.executorOnline
-                      ? `${schedule.name} · ${cadence}`
+                      ? `${formatAutomationDisplayName(schedule.name, t)} · ${cadence}`
                       : t('automations.action.offlineHint', { device: schedule.executorName })
                   }
                 >
@@ -292,7 +292,7 @@ export function AutomationsSidebar({
                     ) : null}
                   </div>
                   <div className="nara-thread-body">
-                    <div className="nara-thread-title">{schedule.name}</div>
+                    <div className="nara-thread-title">{formatAutomationDisplayName(schedule.name, t)}</div>
                     <div className="nara-auto-row-sub">
                       <span className="nara-auto-row-cadence">{subtitle}</span>
                     </div>

@@ -229,8 +229,11 @@ function isUnsupportedChannelError(error: unknown): boolean {
 }
 
 function isLocalControllerNotReadyError(error: unknown): boolean {
+  if (error && typeof error === 'object' && (error as { code?: unknown }).code === 'CONTROLLER_NOT_STARTED') {
+    return true;
+  }
   const msg = error instanceof Error ? error.message : String(error ?? '');
-  return /not connected to relay|远控客户端尚未启动|controller not started|relay not connected/i.test(msg);
+  return /not connected to relay|远控客户端尚未启动|controller not started|remote client is not ready|relay not connected/i.test(msg);
 }
 
 export interface BrowserThreadAggregatorOptions {

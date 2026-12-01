@@ -525,7 +525,7 @@ export function ThreadTagManagerModal({
   onClose: () => void;
   onTagsUpdated: (nextTags: TaskTag[], catalog: TaskTag[]) => void;
 }) {
-  const { t } = useI18n();
+  const { t, tp } = useI18n();
   const [catalog, setCatalog] = useState<TaskTag[]>([]);
   const [selected, setSelected] = useState<TaskTag[]>(thread.tags ?? []);
   const [supportedColors, setSupportedColors] = useState<readonly TaskTagColor[]>(TASK_TAG_COLORS);
@@ -749,9 +749,8 @@ export function ThreadTagManagerModal({
             <div className="nara-tag-confirm-box">
               <p className="nara-action-modal-desc">
                 {confirmDelete.count > 0
-                  ? t('tags.deleteConfirmWithCount', {
+                  ? tp(confirmDelete.count, 'tags.deleteConfirmWithCountOne', 'tags.deleteConfirmWithCount', {
                       name: resolveTagDisplayName(confirmDelete.tag, t),
-                      count: confirmDelete.count,
                     })
                   : t('tags.deleteConfirm', {
                       name: resolveTagDisplayName(confirmDelete.tag, t),
@@ -800,7 +799,8 @@ export function ThreadTagManagerModal({
                     className={`nara-tag-swatch-btn ${editColor === color ? 'selected' : ''} ${color === 'white' ? 'is-white' : ''}`}
                     style={{ backgroundColor: tagSwatchColor(color) }}
                     onClick={() => setEditColor(color)}
-                    aria-label={color}
+                    aria-label={t(`tags.color.${color}` as MessageKey)}
+                    title={t(`tags.color.${color}` as MessageKey)}
                     aria-pressed={editColor === color}
                   >
                     {editColor === color && <Check size={12} strokeWidth={2.6} />}
@@ -927,7 +927,8 @@ export function ThreadTagManagerModal({
                       className={`nara-tag-swatch-btn ${newColor === color ? 'selected' : ''} ${color === 'white' ? 'is-white' : ''}`}
                       style={{ backgroundColor: tagSwatchColor(color) }}
                       onClick={() => setNewColor(color)}
-                      aria-label={color}
+                      aria-label={t(`tags.color.${color}` as MessageKey)}
+                      title={t(`tags.color.${color}` as MessageKey)}
                       aria-pressed={newColor === color}
                     >
                       {newColor === color && <Check size={12} strokeWidth={2.6} />}

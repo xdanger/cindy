@@ -12,7 +12,7 @@ import type {
   UnifiedSchedule,
   UnifiedThread,
 } from './types';
-import type { SupportedLocale } from './i18n/locales';
+import { modernLocaleOf, translate, type SupportedLocale } from './i18n';
 import { makeThreadKey } from './net/threads';
 import { collapseWorktreeDir, extractProjectBasename } from './net/projectNaming';
 
@@ -661,15 +661,16 @@ export function formatAbsoluteScheduleTime(
     date.getFullYear() === now.getFullYear() &&
     date.getMonth() === now.getMonth() &&
     date.getDate() === now.getDate();
+  const intlLocale = modernLocaleOf(locale);
   try {
     if (sameDay) {
-      return new Intl.DateTimeFormat(locale, {
+      return new Intl.DateTimeFormat(intlLocale, {
         hour: '2-digit',
         minute: '2-digit',
         hour12: false,
       }).format(date);
     }
-    return new Intl.DateTimeFormat(locale, {
+    return new Intl.DateTimeFormat(intlLocale, {
       month: 'short',
       day: 'numeric',
       hour: '2-digit',
@@ -685,14 +686,23 @@ export function formatScheduleRunDuration(
   firedAt: number,
   finishedAt: number | null | undefined,
   nowMs = Date.now(),
+  locale: SupportedLocale = 'en',
 ): string {
   const end = finishedAt && finishedAt >= firedAt ? finishedAt : nowMs;
   const totalSec = Math.max(1, Math.round((end - firedAt) / 1000));
-  if (totalSec < 60) return `${totalSec}s`;
+  if (totalSec < 60) {
+    return translate(locale, 'thread.activity.duration.seconds', { seconds: totalSec });
+  }
   const mins = Math.floor(totalSec / 60);
   const secs = totalSec % 60;
-  if (mins < 60) return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
+  if (mins < 60) {
+    return secs > 0
+      ? translate(locale, 'thread.activity.duration.minutesSeconds', { minutes: mins, seconds: secs })
+      : translate(locale, 'thread.activity.duration.minutes', { minutes: mins });
+  }
   const hours = Math.floor(mins / 60);
   const remMins = mins % 60;
-  return remMins > 0 ? `${hours}h ${remMins}m` : `${hours}h`;
+  return remMins > 0
+    ? translate(locale, 'thread.activity.duration.hoursMinutes', { hours, minutes: remMins })
+    : translate(locale, 'thread.activity.duration.hours', { hours });
 }

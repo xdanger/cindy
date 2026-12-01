@@ -9,7 +9,13 @@
  */
 import type { MessageAutomationOriginInfo, RawMessage } from './types';
 import { extractMessageAutomationOrigin } from './schedules';
-import { translate, type MessageKey, type SupportedLocale } from './i18n';
+import {
+  capitalizeFirstLocalized,
+  selectPluralCategory,
+  translate,
+  type MessageKey,
+  type SupportedLocale,
+} from './i18n';
 import { parseMessageTimestamp } from './messageOrder';
 
 /** Number of recent activity rows visible in the rolling live preview while running. */
@@ -574,7 +580,9 @@ export function buildActivitySummary(
     clauses.push(
       translate(
         locale,
-        commands === 1 ? 'thread.activity.summary.commandOne' : 'thread.activity.summary.commandMany',
+        selectPluralCategory(commands, locale) === 'one'
+          ? 'thread.activity.summary.commandOne'
+          : 'thread.activity.summary.commandMany',
         { count: commands },
       ),
     );
@@ -583,7 +591,9 @@ export function buildActivitySummary(
     clauses.push(
       translate(
         locale,
-        searches === 1 ? 'thread.activity.summary.searchOne' : 'thread.activity.summary.searchMany',
+        selectPluralCategory(searches, locale) === 'one'
+          ? 'thread.activity.summary.searchOne'
+          : 'thread.activity.summary.searchMany',
         { count: searches },
       ),
     );
@@ -592,7 +602,9 @@ export function buildActivitySummary(
     clauses.push(
       translate(
         locale,
-        reads === 1 ? 'thread.activity.summary.readOne' : 'thread.activity.summary.readMany',
+        selectPluralCategory(reads, locale) === 'one'
+          ? 'thread.activity.summary.readOne'
+          : 'thread.activity.summary.readMany',
         { count: reads },
       ),
     );
@@ -601,7 +613,9 @@ export function buildActivitySummary(
     clauses.push(
       translate(
         locale,
-        edits === 1 ? 'thread.activity.summary.editOne' : 'thread.activity.summary.editMany',
+        selectPluralCategory(edits, locale) === 'one'
+          ? 'thread.activity.summary.editOne'
+          : 'thread.activity.summary.editMany',
         { count: edits },
       ),
     );
@@ -610,7 +624,9 @@ export function buildActivitySummary(
     clauses.push(
       translate(
         locale,
-        others === 1 ? 'thread.activity.summary.otherOne' : 'thread.activity.summary.otherMany',
+        selectPluralCategory(others, locale) === 'one'
+          ? 'thread.activity.summary.otherOne'
+          : 'thread.activity.summary.otherMany',
         { count: others },
       ),
     );
@@ -630,7 +646,7 @@ export function buildActivitySummary(
   }
 
   const joined = clauses.join(translate(locale, 'thread.activity.summary.separator'));
-  return locale === 'en' ? joined.charAt(0).toUpperCase() + joined.slice(1) : joined;
+  return capitalizeFirstLocalized(joined, locale);
 }
 
 /**

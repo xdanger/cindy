@@ -6,7 +6,7 @@ import {
   localizeAnnouncement,
   type NaraAnnouncement,
 } from '../announcements';
-import { useI18n } from '../i18n';
+import { formatLocalizedIsoDate, useI18n } from '../i18n';
 import { isImeComposing } from './ComposerPickers';
 import { MarkdownProse } from './MarkdownProse';
 
@@ -19,7 +19,7 @@ const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 export function AnnouncementModal({ announcement, onClose }: AnnouncementModalProps) {
-  const { locale, t } = useI18n();
+  const { locale, t, tp } = useI18n();
   const [imageBroken, setImageBroken] = useState(false);
   const modalRef = useRef<HTMLDivElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -97,9 +97,8 @@ export function AnnouncementModal({ announcement, onClose }: AnnouncementModalPr
   const ageText =
     ageDays <= 0
       ? t('announcements.ageToday')
-      : ageDays === 1
-        ? t('announcements.ageOneDay')
-        : t('announcements.ageDaysAgo', { count: ageDays });
+      : tp(ageDays, 'announcements.ageOneDay', 'announcements.ageDaysAgo');
+  const formattedDate = formatLocalizedIsoDate(announcement.publishedAt, locale);
   const bodyMarkdown = localized.body || localized.summary;
   const safeHref = isSafeAnnouncementHref(announcement.href) ? announcement.href : null;
   const isExternalHref = safeHref ? /^https?:\/\//i.test(safeHref) : false;
@@ -134,7 +133,7 @@ export function AnnouncementModal({ announcement, onClose }: AnnouncementModalPr
             <span>{t('announcements.eyebrow')}</span>
             <span aria-hidden="true">·</span>
             <span>{ageText}</span>
-            <span className="nara-announcement-modal-date">{announcement.publishedAt}</span>
+            <span className="nara-announcement-modal-date">{formattedDate}</span>
           </div>
           <button
             ref={closeBtnRef}
