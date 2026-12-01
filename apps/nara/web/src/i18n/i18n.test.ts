@@ -142,8 +142,8 @@ describe('Nara i18n', () => {
     expect(translate('en', 'account.statusBadgeOnline', { count: 2 })).toBe('2 online');
     expect(translate('zh-CN', 'account.statusBadgeOnline', { count: 2 })).toBe('2 台在线');
     expect(translate('zh-TW', 'account.statusBadgeOnline', { count: 2 })).toBeTruthy();
-    expect(translate('ja', 'markdown.copy')).not.toBe('复制');
-    expect(translate('en', 'markdown.copy')).toBe('Copy');
+    expect(translate('ja', 'codeBlock.copy')).not.toBe('复制');
+    expect(translate('en', 'codeBlock.copy')).toBe('Copy');
 
     expect(translatePlural('en', 1, 'thread.queueAttachmentCountOne', 'thread.queueAttachmentCount')).toBe(
       '1 attachment',

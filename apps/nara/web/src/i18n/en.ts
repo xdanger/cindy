@@ -154,8 +154,6 @@ export const en = {
   'thread.modelSwitchCurrent': 'Current: {model}',
   'thread.modelSwitchTarget': 'Next: {model}',
   'thread.modelSwitchContextWindowConfirm': 'Switching to a smaller context window requires confirmation on the host device.',
-  'markdown.copy': 'Copy',
-  'markdown.copied': 'Copied',
   'composer.attach': 'Attach images or files',
   'composer.attachRemove': 'Remove {name}',
   'composer.attachRetry': 'Retry upload',
@@ -715,6 +713,10 @@ export const en = {
   'threadMenu.toast.deleted': 'Thread deleted',
   'threadMenu.toast.deleteFailed': 'Failed to delete thread',
   'threadMenu.toast.deleteUnconfirmed': 'Deletion could not be confirmed. Refresh the thread list to check.',
+
+  // Code Block
+  'codeBlock.copy': 'Copy',
+  'codeBlock.copied': 'Copied',
 
   // Task Tags
   'tags.title': 'Tags',

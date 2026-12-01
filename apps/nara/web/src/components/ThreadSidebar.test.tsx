@@ -1,0 +1,473 @@
+// @vitest-environment jsdom
+// Basis: Keyboard navigation in Nara sidebar thread lists must move focus with ArrowDown/ArrowUp/j/k/Home/End across visible rows without eagerly opening intermediate threads, while preserving text input during inline rename and search.
+// Coverage gap: No existing Nara test renders ThreadSidebar or BuddySidebar to verify thread-list keyboard focus traversal across grouped/collapsed sections, search-to-list handoff, and editable/modifier/context-menu guards.
+// Minimal failing input: Focusing a thread row in ThreadSidebar and pressing ArrowDown or j previously left focus stuck on the same row instead of moving to the next visible thread button.
+// Tier: unit
+import React, { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.hoisted(() => {
+  const store = new Map<string, string>();
+  const storage: Storage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, String(v)),
+    removeItem: (k: string) => void store.delete(k),
+    clear: () => store.clear(),
+    key: (i: number) => [...store.keys()][i] ?? null,
+    get length() {
+      return store.size;
+    },
+  };
+  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
+});
+
+import { I18nProvider } from '../i18n';
+import { DEFAULT_THREAD_FILTERS } from '../threadFilters';
+import type { BuddyProfile, UnifiedThread } from '../types';
+import { BuddySidebar } from './BuddySidebar';
+import type { MobileDrawerChromeProps } from './MobileDrawerChrome';
+import { ThreadSidebar } from './ThreadSidebar';
+
+function makeThread(
+  overrides: Partial<UnifiedThread> & { id: string; title: string },
+): UnifiedThread {
+  return {
+    sessionId: overrides.id,
+    executorId: 'mac-1',
+    executorName: 'siena',
+    executorOnline: true,
+    preview: null,
+    workingDir: '/work/cindy',
+    projectDir: '/work/cindy',
+    projectName: 'xdanger/cindy',
+    agentKind: 'codex',
+    model: 'gpt-5',
+    status: 'active',
+    pinned: false,
+    running: false,
+    needsYou: false,
+    waitingOn: 'none',
+    pendingInteractionCount: 0,
+    createdAt: 1_000,
+    updatedAt: 2_000,
+    ...overrides,
+  };
+}
+
+function dispatchKey(
+  target: HTMLElement,
+  key: string,
+  init: Partial<KeyboardEventInit> = {},
+): KeyboardEvent {
+  const event = new KeyboardEvent('keydown', {
+    key,
+    bubbles: true,
+    cancelable: true,
+    ...init,
+  });
+  act(() => {
+    target.dispatchEvent(event);
+  });
+  return event;
+}
+
+describe('Thread list keyboard navigation', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    localStorage.clear();
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+  });
+
+  function renderThreadSidebar(
+    props: Partial<Parameters<typeof ThreadSidebar>[0]> & {
+      threads: UnifiedThread[];
+    },
+  ) {
+    const onSelectThread = props.onSelectThread ?? vi.fn();
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <ThreadSidebar
+            selectedThreadId={null}
+            statusMode="active"
+            filter="all"
+            filters={{ ...DEFAULT_THREAD_FILTERS, groupByProject: true }}
+            searchOpen={false}
+            searchQuery=""
+            initialLoading={false}
+            canCreateThread={true}
+            hasMoreOlder={false}
+            shortcuts={{
+              toggleSidebar: '⌘B',
+              searchThreads: '⌘⇧K',
+              newThread: '⌘⇧O',
+            }}
+            onToggleSidebar={() => undefined}
+            onToggleSearch={() => undefined}
+            onCloseSearch={() => undefined}
+            onSearchChange={() => undefined}
+            onFilterChange={() => undefined}
+            onFiltersChange={() => undefined}
+            onStatusModeChange={() => undefined}
+            onShowOlder={() => undefined}
+            onNewThread={() => undefined}
+            {...props}
+            onSelectThread={onSelectThread}
+          />
+        </I18nProvider>,
+      );
+    });
+    return { onSelectThread };
+  }
+
+  function threadRows(): HTMLButtonElement[] {
+    return [...container.querySelectorAll<HTMLButtonElement>('button.nara-thread-row')];
+  }
+
+  it('moves focus across pinned and grouped rows with ArrowDown/ArrowUp/j/k/Home/End without selecting threads, and skips collapsed groups', () => {
+    const threads = [
+      makeThread({ id: 't-pin', title: 'Pinned Thread', pinned: true, updatedAt: 5_000 }),
+      makeThread({
+        id: 't-a1',
+        title: 'Alpha 1',
+        projectName: 'alpha',
+        projectDir: '/work/alpha',
+        updatedAt: 4_000,
+      }),
+      makeThread({
+        id: 't-b1',
+        title: 'Beta 1',
+        projectName: 'beta',
+        projectDir: '/work/beta',
+        updatedAt: 3_000,
+      }),
+      makeThread({
+        id: 't-b2',
+        title: 'Beta 2',
+        projectName: 'beta',
+        projectDir: '/work/beta',
+        updatedAt: 2_000,
+      }),
+    ];
+
+    // Collapse group "alpha" so navigation jumps directly from Pinned to Beta 1
+    localStorage.setItem('nara_collapsed_groups', JSON.stringify(['project:alpha']));
+
+    const { onSelectThread } = renderThreadSidebar({ threads });
+    const rows = threadRows();
+    expect(rows.map((r) => r.textContent)).toEqual(['Pinned Thread', 'Beta 1', 'Beta 2']);
+
+    rows[0]!.focus();
+    expect(document.activeElement).toBe(rows[0]);
+
+    // Clamping at top still prevents default scrolling
+    const upAtTop = dispatchKey(rows[0]!, 'ArrowUp');
+    expect(upAtTop.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(rows[0]);
+
+    // ArrowDown and j move downward across section boundaries
+    expect(dispatchKey(rows[0]!, 'ArrowDown').defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(rows[1]);
+
+    expect(dispatchKey(rows[1]!, 'j').defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(rows[2]);
+
+    // Clamping at bottom
+    expect(dispatchKey(rows[2]!, 'j').defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(rows[2]);
+
+    // k and ArrowUp move upward (including uppercase K with CapsLock, shiftKey=false)
+    expect(dispatchKey(rows[2]!, 'K', { shiftKey: false }).defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(rows[1]);
+
+    expect(dispatchKey(rows[1]!, 'ArrowUp').defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(rows[0]);
+
+    // End / Home jump to last / first row
+    expect(dispatchKey(rows[0]!, 'End').defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(rows[2]);
+
+    expect(dispatchKey(rows[2]!, 'Home').defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(rows[0]);
+
+    // Moving focus never eagerly opens intermediate threads
+    expect(onSelectThread).not.toHaveBeenCalled();
+
+    // Activating the focused button opens that thread
+    act(() => {
+      rows[0]!.click();
+    });
+    expect(onSelectThread).toHaveBeenCalledTimes(1);
+    expect(onSelectThread).toHaveBeenCalledWith(threads[0]);
+  });
+
+  it('moves from group headers and search input into adjacent thread rows without jumping backward at boundaries', () => {
+    const threads = [
+      makeThread({ id: 't-pin', title: 'Pinned Thread', pinned: true, updatedAt: 4_000 }),
+      makeThread({
+        id: 't-1',
+        title: 'Project Thread',
+        projectName: 'cindy',
+        projectDir: '/work/cindy',
+        updatedAt: 3_000,
+      }),
+    ];
+
+    renderThreadSidebar({ threads, searchOpen: true });
+    const headers = [...container.querySelectorAll<HTMLButtonElement>('button.nara-group-header')];
+    const rows = threadRows();
+    expect(headers).toHaveLength(2);
+    expect(rows).toHaveLength(2);
+
+    // Search input ArrowDown enters the first visible thread row, while j stays editable
+    const searchInput = container.querySelector<HTMLInputElement>('input.nara-search-input')!;
+    searchInput.focus();
+    expect(dispatchKey(searchInput, 'j').defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(searchInput);
+
+    expect(dispatchKey(searchInput, 'ArrowDown').defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(rows[0]);
+
+    // On top group header: ArrowUp does not jump to the bottom; j enters the first row below
+    headers[0]!.focus();
+    expect(dispatchKey(headers[0]!, 'ArrowUp').defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(headers[0]);
+
+    expect(dispatchKey(headers[0]!, 'j').defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(rows[0]);
+
+    // On second group header: k moves to preceding row (Pinned), ArrowDown moves to following row (Project Thread)
+    headers[1]!.focus();
+    expect(dispatchKey(headers[1]!, 'k').defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(rows[0]);
+
+    headers[1]!.focus();
+    expect(dispatchKey(headers[1]!, 'ArrowDown').defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(rows[1]);
+  });
+
+  it('preserves Escape to clear/close search after entering results in both desktop and narrow drawer layouts', () => {
+    const threads = [
+      makeThread({ id: 't-1', title: 'Alpha thread', updatedAt: 4_000 }),
+      makeThread({ id: 't-2', title: 'Beta thread', updatedAt: 3_000 }),
+    ];
+
+    // Desktop: Escape with non-empty query clears query and returns focus to search input; empty query closes search
+    const onSearchChange = vi.fn();
+    const onCloseSearch = vi.fn();
+    renderThreadSidebar({
+      threads,
+      searchOpen: true,
+      searchQuery: 'Alpha',
+      onSearchChange,
+      onCloseSearch,
+    });
+    const desktopInput = container.querySelector<HTMLInputElement>('input.nara-search-input')!;
+    desktopInput.focus();
+    expect(dispatchKey(desktopInput, 'ArrowDown').defaultPrevented).toBe(true);
+    const desktopRow = threadRows()[0]!;
+    expect(document.activeElement).toBe(desktopRow);
+
+    // Higher-layer popovers dismiss one layer per Escape: Filters (window capture) -> Account menu (document capture) -> Search
+    let accountMenuOpen = true;
+    const onAccountEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        e.preventDefault();
+        e.stopPropagation();
+        accountMenuOpen = false;
+      }
+    };
+    document.addEventListener('keydown', onAccountEscape, true);
+    try {
+      const filterTrigger = container.querySelector<HTMLButtonElement>('button.nara-filter-trigger')!;
+      act(() => {
+        filterTrigger.click();
+      });
+      expect(container.querySelector('.nara-filter-menu')).not.toBeNull();
+      desktopRow.focus();
+
+      // 1st Escape: closes Filters only; Account menu and search remain open
+      expect(dispatchKey(desktopRow, 'Escape').defaultPrevented).toBe(true);
+      expect(container.querySelector('.nara-filter-menu')).toBeNull();
+      expect(accountMenuOpen).toBe(true);
+      expect(onSearchChange).not.toHaveBeenCalled();
+
+      // 2nd Escape: closes Account menu only; search still untouched
+      expect(dispatchKey(desktopRow, 'Escape').defaultPrevented).toBe(true);
+      expect(accountMenuOpen).toBe(false);
+      expect(onSearchChange).not.toHaveBeenCalled();
+      expect(onCloseSearch).not.toHaveBeenCalled();
+    } finally {
+      document.removeEventListener('keydown', onAccountEscape, true);
+    }
+
+    // 3rd Escape: clears non-empty search query and restores focus to search input
+    expect(dispatchKey(desktopRow, 'Escape').defaultPrevented).toBe(true);
+    expect(onSearchChange).toHaveBeenCalledWith('');
+    expect(onCloseSearch).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(desktopInput);
+
+    renderThreadSidebar({
+      threads,
+      searchOpen: true,
+      searchQuery: '',
+      onSearchChange,
+      onCloseSearch,
+    });
+    const desktopRowEmpty = threadRows()[0]!;
+    desktopRowEmpty.focus();
+    expect(dispatchKey(desktopRowEmpty, 'Escape').defaultPrevented).toBe(true);
+    expect(onCloseSearch).toHaveBeenCalledTimes(1);
+
+    // Narrow drawer (MobileDrawerDock): ArrowDown enters first row and Escape closes empty search
+    const onMobileSearchChange = vi.fn();
+    const onMobileCloseSearch = vi.fn();
+    const mobileChrome: MobileDrawerChromeProps = {
+      title: 'Threads',
+      navSection: 'threads',
+      buddies: [],
+      activeBuddyId: null,
+      initials: 'XD',
+      accountTitle: 'xdanger',
+      accountOpen: false,
+      accountTriggerRef: { current: null },
+      connectionAlert: null,
+      serverConnectionState: 'connected',
+      onlineRunnerCount: 1,
+      threadsNeedsYouCount: 0,
+      automationsAlertCount: 0,
+      canCreateThread: true,
+      searchOpen: true,
+      searchQuery: '',
+      onSelectBuddy: () => undefined,
+      onSelectBuddies: () => undefined,
+      onSelectThreads: () => undefined,
+      onSelectAutomations: () => undefined,
+      onToggleAccount: () => undefined,
+      onCloseDrawer: () => undefined,
+      onToggleSearch: () => undefined,
+      onSearchChange: onMobileSearchChange,
+      onCloseSearch: onMobileCloseSearch,
+      onNewThread: () => undefined,
+    };
+    renderThreadSidebar({
+      threads,
+      isMobile: true,
+      searchOpen: true,
+      searchQuery: '',
+      mobileChrome,
+    });
+    const mobileInput = container.querySelector<HTMLInputElement>('input.nara-mobile-search-input')!;
+    mobileInput.focus();
+    expect(dispatchKey(mobileInput, 'ArrowDown').defaultPrevented).toBe(true);
+    const mobileRow = threadRows()[0]!;
+    expect(document.activeElement).toBe(mobileRow);
+
+    expect(dispatchKey(mobileRow, 'Escape').defaultPrevented).toBe(true);
+    expect(onMobileCloseSearch).toHaveBeenCalledTimes(1);
+    expect(onMobileSearchChange).not.toHaveBeenCalled();
+  });
+
+  it('ignores navigation keys during inline rename, modifier combos, IME composition, and open context menus', () => {
+    const threads = [
+      makeThread({ id: 't-1', title: 'First', updatedAt: 3_000 }),
+      makeThread({ id: 't-2', title: 'Second', updatedAt: 2_000 }),
+    ];
+
+    // 1. Inline rename input inside the list must not be hijacked
+    renderThreadSidebar({ threads, renamingThreadId: 't-1' });
+    const renameInput = container.querySelector<HTMLInputElement>('input.nara-inline-rename-input')!;
+    renameInput.focus();
+    expect(dispatchKey(renameInput, 'j').defaultPrevented).toBe(false);
+    expect(dispatchKey(renameInput, 'ArrowDown').defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(renameInput);
+
+    // 2. Context menu open pauses background list navigation
+    renderThreadSidebar({ threads, contextMenuThreadId: 't-1' });
+    let rows = threadRows();
+    rows[0]!.focus();
+    expect(dispatchKey(rows[0]!, 'ArrowDown').defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(rows[0]);
+
+    // 3. Modifiers and IME composition are ignored
+    renderThreadSidebar({ threads });
+    rows = threadRows();
+    rows[0]!.focus();
+    for (const [key, init] of [
+      ['j', { metaKey: true }],
+      ['j', { ctrlKey: true }],
+      ['j', { altKey: true }],
+      ['J', { shiftKey: true }],
+      ['ArrowDown', { metaKey: true }],
+      ['j', { isComposing: true }],
+    ] as const) {
+      expect(dispatchKey(rows[0]!, key, init).defaultPrevented).toBe(false);
+      expect(document.activeElement).toBe(rows[0]);
+    }
+  });
+
+  it('supports ArrowDown/ArrowUp/j/k focus movement in BuddySidebar thread lists', () => {
+    const buddy: BuddyProfile = {
+      id: 'buddy:cindy',
+      botId: 'cindy',
+      executorId: 'mac-1',
+      executorName: 'siena',
+      executorOnline: true,
+      name: 'Cindy',
+      description: null,
+      avatar: null,
+      avatarColor: null,
+      status: 'active',
+      canonicalSessionId: 'b-main',
+      canonicalThreadId: 'b-main',
+      sessionIds: ['b-main', 'b-side'],
+      lastActivityAt: 2_000,
+      running: false,
+      needsYou: false,
+    };
+    const threads = [
+      makeThread({ id: 'b-main', title: 'Main', isBuddyThread: true, updatedAt: 3_000 }),
+      makeThread({ id: 'b-side', title: 'Side Topic', isBuddyThread: true, updatedAt: 2_000 }),
+    ];
+    const onSelectThread = vi.fn();
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <BuddySidebar
+            buddy={buddy}
+            threads={threads}
+            selectedThreadId="b-main"
+            toggleSidebarShortcut="⌘B"
+            onToggleSidebar={() => undefined}
+            onSelectThread={onSelectThread}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    const rows = threadRows();
+    expect(rows).toHaveLength(2);
+    rows[0]!.focus();
+
+    expect(dispatchKey(rows[0]!, 'j').defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(rows[1]);
+
+    expect(dispatchKey(rows[1]!, 'k').defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(rows[0]);
+    expect(onSelectThread).not.toHaveBeenCalled();
+  });
+});

@@ -51,6 +51,7 @@
   --nara-shadow-modal: 0 20px 50px -12px rgba(23, 20, 40, 0.18), 0 0 0 1px var(--nara-border);
   --nara-shadow-popover: 0 10px 30px -8px rgba(23, 20, 40, 0.14), 0 0 0 1px var(--nara-border);
   --nara-scrim: rgba(248, 250, 252, 0.78);
+  --nara-new-thread-scrim: rgba(0, 0, 0, 0.25);
 
   --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
@@ -122,6 +123,7 @@
   --nara-shadow-modal: 0 24px 60px -12px rgba(0, 0, 0, 0.65), 0 0 0 1px var(--nara-border-strong);
   --nara-shadow-popover: 0 12px 32px -8px rgba(0, 0, 0, 0.55), 0 0 0 1px var(--nara-border-strong);
   --nara-scrim: rgba(10, 10, 14, 0.64);
+  --nara-new-thread-scrim: var(--nara-scrim);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -164,6 +166,7 @@
     --nara-shadow-modal: 0 24px 60px -12px rgba(0, 0, 0, 0.65), 0 0 0 1px var(--nara-border-strong);
     --nara-shadow-popover: 0 12px 32px -8px rgba(0, 0, 0, 0.55), 0 0 0 1px var(--nara-border-strong);
     --nara-scrim: rgba(10, 10, 14, 0.64);
+    --nara-new-thread-scrim: var(--nara-scrim);
   }
 }
 
@@ -1548,6 +1551,11 @@ button:disabled {
   background: var(--nara-selected);
 }
 
+.nara-thread-row:focus-visible {
+  outline: 2px solid var(--nara-ring);
+  outline-offset: -2px;
+}
+
 .nara-thread-icon-wrap {
   position: relative;
   width: 16px;
@@ -2050,6 +2058,7 @@ button:disabled {
 
 .nara-msg-user-bubble {
   max-width: 78%;
+  min-width: 0;
   padding: 11px 15px;
   border-radius: 14px;
   background: var(--nara-user-bubble-bg);
@@ -2057,8 +2066,8 @@ button:disabled {
   color: var(--nara-fg);
   font-size: 0.875rem;
   line-height: 1.55;
-  white-space: pre-wrap;
   word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 /* Collapsible work-activity group (rolling latest-5 live preview while running, auto-collapses when done) */
@@ -4155,8 +4164,72 @@ button:disabled {
 }
 
 .nara-msg-user-text {
+  min-width: 0;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.nara-msg-user-plain {
   white-space: pre-wrap;
   word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.nara-prose-user :not(pre) > code {
+  background: var(--nara-inline-code-bg);
+}
+
+.nara-prose-user p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.nara-prose-user li > p {
+  margin: 0;
+}
+
+.nara-prose-user .nara-prose-user-empty {
+  min-height: 1.55em;
+}
+
+.nara-prose-user h1 {
+  font-size: 1.2em;
+  margin: 0.7em 0 0.3em;
+}
+
+.nara-prose-user h2 {
+  font-size: 1.1em;
+  margin: 0.65em 0 0.25em;
+}
+
+.nara-prose-user h3 {
+  font-size: 1.02em;
+  margin: 0.55em 0 0.2em;
+}
+
+.nara-prose-user ul,
+.nara-prose-user ol {
+  margin: 0.35em 0;
+}
+
+.nara-prose-user li {
+  margin: 0.15em 0;
+}
+
+.nara-prose-user blockquote {
+  margin: 0.45em 0;
+}
+
+.nara-prose-user .nara-code-block {
+  margin: 0.55em 0;
+}
+
+.nara-prose.nara-prose-user > *:first-child {
+  margin-top: 0;
+}
+
+.nara-prose.nara-prose-user > *:last-child {
+  margin-bottom: 0;
 }
 
 .nara-msg-attachments {
@@ -4695,6 +4768,12 @@ button:disabled {
   outline: none;
 }
 
+.nara-modal-backdrop.nara-new-thread-backdrop {
+  background: var(--nara-new-thread-scrim);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
 .nara-command-card {
   position: relative;
   width: 100%;
@@ -4801,6 +4880,10 @@ button:disabled {
   border-top: 1px solid var(--nara-border);
   background: color-mix(in srgb, var(--nara-subtle) 58%, var(--nara-elevated));
   border-radius: 0 0 17px 17px;
+}
+
+.nara-new-thread-backdrop .nara-command-footer {
+  background: var(--nara-subtle);
 }
 
 .nara-composer-footer {
@@ -7967,8 +8050,6 @@ button:disabled {
   }
   .nara-modal-backdrop.nara-new-thread-backdrop {
     background: var(--nara-shell);
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
   }
   .nara-new-thread-backdrop .nara-command-card {
     background: var(--nara-shell);
@@ -7977,9 +8058,6 @@ button:disabled {
   }
   .nara-new-thread-backdrop .nara-command-close {
     color: var(--nara-fg-secondary);
-  }
-  .nara-new-thread-backdrop .nara-command-footer {
-    background: var(--nara-subtle);
   }
   .nara-new-thread-backdrop .nara-composer-pill {
     background: var(--nara-shell);

@@ -156,8 +156,6 @@ const zhCN: MessageCatalog = {
   'thread.modelSwitchCurrent': '当前：{model}',
   'thread.modelSwitchTarget': '下一条：{model}',
   'thread.modelSwitchContextWindowConfirm': '切换到更小上下文窗口的模型需要在宿主设备上确认。',
-  'markdown.copy': '复制',
-  'markdown.copied': '已复制',
   'composer.attach': '添加图片或文件',
   'composer.attachRemove': '移除 {name}',
   'composer.attachRetry': '重试上传',
@@ -717,6 +715,10 @@ const zhCN: MessageCatalog = {
   'threadMenu.toast.deleted': '已删除任务',
   'threadMenu.toast.deleteFailed': '删除任务失败',
   'threadMenu.toast.deleteUnconfirmed': '暂未确认删除，请稍后刷新任务列表查看。',
+
+  // Code Block
+  'codeBlock.copy': '复制',
+  'codeBlock.copied': '已复制',
 
   // Task Tags
   'tags.title': '标签',

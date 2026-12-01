@@ -1070,16 +1070,23 @@ export function App() {
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (isImeComposing(e)) return;
-      if (e.key === 'Escape') {
+      if (
+        e.key === 'Escape' &&
+        !e.defaultPrevented &&
+        !newThreadOpenRef.current &&
+        activeAnnouncementRef.current === null &&
+        !isOverlayRoute(routeRef.current)
+      ) {
         e.preventDefault();
+        e.stopPropagation();
         setAccountOpen(false);
       }
     };
     window.addEventListener('pointerdown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown);
+    document.addEventListener('keydown', onKeyDown, true);
     return () => {
       window.removeEventListener('pointerdown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('keydown', onKeyDown, true);
     };
   }, [accountOpen]);
 
@@ -4437,6 +4444,7 @@ export function App() {
             setSidebarOpen((v) => !v);
             break;
           case 'newThread':
+            setAccountOpen(false);
             if (isMobile) setMobileDrawerOpen(false);
             if (isOverlayRoute(routeRef.current)) {
               closeOverlayPanel();
