@@ -584,4 +584,236 @@ describe('BrowserAuth social login & multi-region flows', () => {
     expect(reopened.isSessionCachedOnly()).toBe(false);
     expect(localStorage.getItem(storageKey)).toBeNull();
   });
+
+  // Basis: Enterprise SSO discovery must prefer the user's currently selected region, fall back to the other region only when the current region reports org-not-found, and preserve primary errors otherwise.
+  // Coverage gap: Prior BrowserAuth tests never exercised discoverSso cross-region fallback, skipSessionRestore region switching, or startSsoLogin with a pre-discovered org.
+  // Minimal failing input: User selected Global and enters a CN-only enterprise slug `xd` (Global returns 404 ORG_SSO_NOT_FOUND, CN returns valid discovery).
+  // Tier: unit
+  it('prefers current region on SSO discovery, falls back to peer region on not-found, and switches without restoring dormant sessions', async () => {
+    const calledUrls: string[] = [];
+    const mockJson = (body: unknown, status = 200) =>
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { 'content-type': 'application/json' },
+      });
+
+    // 1. Current region matches -> never queries the peer region
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL) => {
+        const url = String(input);
+        calledUrls.push(url);
+        return mockJson({
+          region: 'global',
+          orgName: 'Global Corp',
+          connections: [{ connectionId: 'conn-global', protocol: 'oidc', connectionName: 'Okta' }],
+        });
+      }),
+    );
+    const auth = new BrowserAuth();
+    await auth.setRegion('global');
+    const sameRegion = await auth.discoverSso('global-corp');
+    expect(sameRegion.region).toBe('global');
+    expect(sameRegion.orgName).toBe('Global Corp');
+    expect(calledUrls).toEqual(['https://runcindy.com/proxy/global/auth/api/auth/sso/discovery']);
+
+    // 2. Current region returns ORG_SSO_NOT_FOUND -> falls back to CN and returns CN discovery
+    calledUrls.length = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL) => {
+        const url = String(input);
+        calledUrls.push(url);
+        if (url.includes('/proxy/global/')) {
+          return mockJson(
+            { error: { code: 'ORG_SSO_NOT_FOUND', message: 'Not found in global' } },
+            404,
+          );
+        }
+        return mockJson({
+          region: 'cn',
+          orgName: 'XD Inc',
+          connections: [{ connectionId: 'conn-cn', protocol: 'oidc', connectionName: 'Feishu' }],
+        });
+      }),
+    );
+    const matchedCn = await auth.discoverSso('xd');
+    expect(matchedCn.region).toBe('cn');
+    expect(matchedCn.orgName).toBe('XD Inc');
+    expect(calledUrls).toEqual([
+      'https://runcindy.com/proxy/global/auth/api/auth/sso/discovery',
+      'https://runcindy.com/proxy/cn/auth/api/auth/sso/discovery',
+    ]);
+
+    // 2b. Switching to CN with skipSessionRestore must NOT restore an unrelated dormant CN session
+    // or persist nara_region_v1 before auth completes, so a reload never signs into the dormant account.
+    // startSsoLogin with the pre-discovered CN org must build the CN authorize URL without re-fetching discovery.
+    localStorage.setItem('nara_region_v1', 'global');
+    localStorage.setItem(
+      'nara_auth_session_v1_cn',
+      JSON.stringify({
+        version: 1,
+        region: 'cn',
+        deviceId: auth.deviceId,
+        refreshToken: 'rt-dormant-cn',
+      }),
+    );
+    calledUrls.length = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: string | URL) => {
+        calledUrls.push(String(input));
+        return new Promise<Response>(() => undefined);
+      }),
+    );
+    const switchedState = await auth.setRegion('cn', { skipSessionRestore: true });
+    expect(switchedState.region).toBe('cn');
+    expect(switchedState.authenticated).toBe(false);
+    expect(localStorage.getItem('nara_region_v1')).toBe('global');
+    expect(new BrowserAuth().getRegion()).toBe('global');
+    expect(calledUrls).toEqual([]);
+
+    const started = await auth.startSsoLogin({
+      org: 'xd',
+      connectionId: 'conn-cn',
+      discovery: matchedCn,
+    });
+    expect(started.status).toBe('polling');
+    const authUrl = new URL(started.authorizeUrl);
+    expect(authUrl.origin).toBe('https://auth.cindy.com.cn');
+    expect(authUrl.pathname).toBe('/api/auth/sso/conn-cn/authorize');
+    expect(calledUrls.some((u) => u.endsWith('/sso/discovery'))).toBe(false);
+
+    // Completing authentication on the temporarily switched region persists nara_region_v1.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        mockJson({
+          status: 'ok',
+          accessToken: 'at-cn-sso',
+          refreshToken: 'rt-cn-sso',
+          membership: {
+            id: 'u-cn-sso',
+            displayName: 'XD User',
+            email: 'u@xd.com',
+            kind: 'org',
+            orgId: 'org-xd',
+            orgName: 'XD Inc',
+            role: 'member',
+          },
+        }),
+      ),
+    );
+    const completed = await auth.verifyLoginCode('phone', '+8613800138000', '123456');
+    expect(completed.status).toBe('ok');
+    expect(localStorage.getItem('nara_region_v1')).toBe('cn');
+    expect(new BrowserAuth().getRegion()).toBe('cn');
+
+    // 3. Reverse direction (CN -> Global) when CN returns 200 with empty connections (mapped to ORG_SSO_NOT_FOUND)
+    calledUrls.length = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL) => {
+        const url = String(input);
+        calledUrls.push(url);
+        if (url.includes('/proxy/cn/')) {
+          return mockJson({ region: 'cn', orgName: 'Acme', connections: [] }, 200);
+        }
+        return mockJson({
+          region: 'global',
+          orgName: 'Acme Global',
+          connections: [{ connectionId: 'conn-g', protocol: 'saml', connectionName: 'SAML' }],
+        });
+      }),
+    );
+    const matchedGlobal = await auth.discoverSso('acme');
+    expect(matchedGlobal.region).toBe('global');
+    expect(matchedGlobal.orgName).toBe('Acme Global');
+    expect(calledUrls).toEqual([
+      'https://runcindy.com/proxy/cn/auth/api/auth/sso/discovery',
+      'https://runcindy.com/proxy/global/auth/api/auth/sso/discovery',
+    ]);
+
+    // 4. Both regions report not found -> rethrows primary region's error
+    calledUrls.length = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL) => {
+        const url = String(input);
+        calledUrls.push(url);
+        if (url.includes('/proxy/cn/')) {
+          return mockJson(
+            { error: { code: 'ORG_SSO_NOT_FOUND', message: 'CN primary not found' } },
+            404,
+          );
+        }
+        return mockJson(
+          { error: { code: 'ORG_SSO_NOT_FOUND', message: 'Global peer not found' } },
+          404,
+        );
+      }),
+    );
+    await expect(auth.discoverSso('missing')).rejects.toMatchObject({
+      code: 'ORG_SSO_NOT_FOUND',
+      message: 'CN primary not found',
+    });
+
+    // 4b. Primary not found + peer outage (503) -> surfaces peer failure instead of masking as not found
+    calledUrls.length = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL) => {
+        const url = String(input);
+        calledUrls.push(url);
+        if (url.includes('/proxy/cn/')) {
+          return mockJson(
+            { error: { code: 'ORG_SSO_NOT_FOUND', message: 'CN primary not found' } },
+            404,
+          );
+        }
+        return mockJson(
+          { error: { code: 'SERVICE_UNAVAILABLE', message: 'Global auth temporarily down' } },
+          503,
+        );
+      }),
+    );
+    await expect(auth.discoverSso('acme')).rejects.toMatchObject({
+      statusCode: 503,
+      message: 'Global auth temporarily down',
+    });
+
+    // 5. Primary region fails with 503 or generic non-org 404 -> does NOT fall back to peer region
+    calledUrls.length = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL) => {
+        calledUrls.push(String(input));
+        return mockJson(
+          { error: { code: 'SERVICE_UNAVAILABLE', message: 'CN auth temporarily down' } },
+          503,
+        );
+      }),
+    );
+    await expect(auth.discoverSso('xd')).rejects.toMatchObject({
+      statusCode: 503,
+      message: 'CN auth temporarily down',
+    });
+    expect(calledUrls).toEqual(['https://runcindy.com/proxy/cn/auth/api/auth/sso/discovery']);
+
+    calledUrls.length = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL) => {
+        calledUrls.push(String(input));
+        return mockJson({ error: { message: 'Route not found' } }, 404);
+      }),
+    );
+    await expect(auth.discoverSso('xd')).rejects.toMatchObject({
+      code: 'AUTH_REQUEST_FAILED',
+      statusCode: 404,
+    });
+    expect(calledUrls).toEqual(['https://runcindy.com/proxy/cn/auth/api/auth/sso/discovery']);
+
+    await auth.logout();
+  });
 });

@@ -54,6 +54,7 @@ export interface SsoConnection {
 }
 
 export interface SsoDiscovery {
+  region?: 'cn' | 'global';
   orgName: string;
   connections: SsoConnection[];
 }

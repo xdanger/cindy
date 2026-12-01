@@ -500,6 +500,7 @@ export const en = {
   'login.ssoOrgPlaceholder': 'e.g. acme or company.com',
   'login.continue': 'Continue',
   'login.ssoChooseMethod': 'Choose a sign-in method for {org}:',
+  'login.ssoRegionSwitched': 'Matched {org} in {region} — switched region automatically',
   'login.ssoWaiting': 'Waiting for {org} authorization…',
   'login.ssoOpenPage': 'Open {org} sign-in page',
   'login.selectAccount': 'Choose an account to sign in:',

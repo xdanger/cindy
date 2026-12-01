@@ -17,7 +17,7 @@ import {
 } from '@cindy/auth-client';
 import { toBase64Url } from '@cindy/agent-net/portable';
 import { randomBytes, randomUuid, sha256Base64Url } from './browserCrypto';
-import type { AuthState, PendingSsoLogin } from '../types';
+import type { AuthState, PendingSsoLogin, SsoDiscovery } from '../types';
 
 const STORAGE_DEVICE_ID = 'nara_browser_device_id_v1';
 const STORAGE_REGION = 'nara_region_v1';
@@ -185,6 +185,13 @@ function hasExplicitStoredRegion(): boolean {
   return saved === 'global' || saved === 'cn';
 }
 
+function isSsoOrgNotFoundError(error: unknown): boolean {
+  return (
+    error instanceof AuthApiError &&
+    (error.code === 'ORG_SSO_NOT_FOUND' || error.code === 'ORG_NOT_FOUND')
+  );
+}
+
 function getLegacyLocaleRegion(): AuthRegion {
   const lang = typeof navigator !== 'undefined' ? navigator.language.toLowerCase() : '';
   return lang.startsWith('zh') ? 'cn' : 'global';
@@ -235,14 +242,14 @@ export class BrowserAuth {
     this.client = this.buildClient(this.region);
   }
 
-  private buildClient(region: AuthRegion): CindyAuthClient {
+  private buildClient(region: AuthRegion, locale?: string): CindyAuthClient {
     const baseUrl = `${window.location.origin}/proxy/${region}/auth`;
     return new CindyAuthClient({
       baseUrl,
       region,
       deviceId: this.deviceId,
       clientType: 'desktop',
-      locale: region === 'cn' ? 'zh-CN' : 'en-US',
+      locale: locale ?? (region === 'cn' ? 'zh-CN' : 'en-US'),
       fetch: createBrowserAuthFetch(),
     });
   }
@@ -300,14 +307,20 @@ export class BrowserAuth {
     return this.region;
   }
 
-  async setRegion(next: AuthRegion): Promise<AuthState> {
+  async setRegion(next: AuthRegion, opts?: { skipSessionRestore?: boolean }): Promise<AuthState> {
     if (this.region === next) return this.getState();
     this.sessionGeneration += 1;
     for (const pending of this.pendingLogins.values()) pending.abort.abort();
     this.pendingLogins.clear();
     this.region = next;
-    this.skipImplicitAutoRestore = false;
-    localStorage.setItem(STORAGE_REGION, next);
+    if (opts?.skipSessionRestore) {
+      // Keep cross-region SSO switches temporary until authentication succeeds so a reload
+      // before completion never auto-restores an unrelated dormant session in the target region.
+      this.skipImplicitAutoRestore = true;
+    } else {
+      this.skipImplicitAutoRestore = false;
+      localStorage.setItem(STORAGE_REGION, next);
+    }
     this.accessToken = null;
     this.refreshToken = null;
     this.membership = null;
@@ -317,6 +330,9 @@ export class BrowserAuth {
     this.refreshInFlight = null;
     this.client = this.buildClient(next);
     this.emit();
+    if (opts?.skipSessionRestore) {
+      return this.getState();
+    }
     return this.restoreSession();
   }
 
@@ -603,11 +619,40 @@ export class BrowserAuth {
   async discoverSso(org: string): Promise<SsoOrgDiscovery> {
     const trimmed = org.trim();
     if (!trimmed) throw new Error('请输入企业标识（组织名、slug 或企业域名）');
-    return this.client.discoverSsoOrg(trimmed);
+    const currentRegion = this.region;
+    const primaryClient = this.client;
+    try {
+      return await primaryClient.discoverSsoOrg(trimmed);
+    } catch (primaryError) {
+      if (!isSsoOrgNotFoundError(primaryError)) {
+        throw primaryError;
+      }
+      const fallbackRegion: AuthRegion = currentRegion === 'cn' ? 'global' : 'cn';
+      const primaryLocale = currentRegion === 'cn' ? 'zh-CN' : 'en-US';
+      try {
+        return await this.buildClient(fallbackRegion, primaryLocale).discoverSsoOrg(trimmed);
+      } catch (fallbackError) {
+        if (isSsoOrgNotFoundError(fallbackError)) {
+          throw primaryError;
+        }
+        throw fallbackError;
+      }
+    }
   }
 
-  async startSsoLogin(input: { org: string; connectionId?: string }): Promise<PendingSsoLogin> {
-    const discovery = await this.discoverSso(input.org);
+  async startSsoLogin(input: {
+    org: string;
+    connectionId?: string;
+    discovery?: SsoDiscovery;
+  }): Promise<PendingSsoLogin> {
+    const trimmed = input.org.trim();
+    if (!trimmed) throw new Error('请输入企业标识（组织名、slug 或企业域名）');
+    const discovery =
+      input.discovery &&
+      input.discovery.region === this.region &&
+      input.discovery.connections.length > 0
+        ? input.discovery
+        : await this.client.discoverSsoOrg(trimmed);
     const connection = input.connectionId
       ? discovery.connections.find((c) => c.connectionId === input.connectionId)
       : discovery.connections[0];
@@ -756,6 +801,7 @@ export class BrowserAuth {
       this.hydratedFromCacheOnly = false;
       this.refreshRetryAfterAt = 0;
       this.lastError = null;
+      localStorage.setItem(STORAGE_REGION, this.region);
       this.persistRefreshToken(outcome.refreshToken);
       entry.view.status = 'ok';
       delete entry.view.error;

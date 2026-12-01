@@ -1548,7 +1548,10 @@ export class BrowserNaraRuntime {
         return payload;
       }
       case 'setRegion':
-        return this.setRegion(args[0] as AuthRegion);
+        return this.setRegion(
+          args[0] as AuthRegion,
+          args[1] as { skipSessionRestore?: boolean } | undefined,
+        );
       case 'getDiagnosticsAuthContext':
         return this.getDiagnosticsAuthContext(args[0] as { forceRefresh?: boolean } | undefined);
       case 'getProviders':
@@ -1558,7 +1561,11 @@ export class BrowserNaraRuntime {
       case 'discoverSso':
         return this.discoverSso(args[0] as string);
       case 'startSso':
-        return this.startSso(args[0] as string, args[1] as string | undefined);
+        return this.startSso(
+          args[0] as string,
+          args[1] as string | undefined,
+          args[2] as SsoDiscovery | undefined,
+        );
       case 'getSsoStatus':
         return this.getSsoStatus(args[0] as string);
       case 'requestCode':
@@ -2761,8 +2768,11 @@ export class BrowserNaraRuntime {
     };
   }
 
-  async setRegion(region: AuthRegion): Promise<AppStateResponse> {
-    return this.runOrProxy('setRegion', [region], async () => {
+  async setRegion(
+    region: AuthRegion,
+    opts?: { skipSessionRestore?: boolean },
+  ): Promise<AppStateResponse> {
+    return this.runOrProxy('setRegion', [region, opts], async () => {
       this.clearBackgroundAuthRetry(true);
       if (this.activeScope) {
         await this.localCache.flushPendingWrites(this.activeScope);
@@ -2774,7 +2784,7 @@ export class BrowserNaraRuntime {
       this.controller.clearLogs();
       this.clearMemoryCaches();
       await this.controller.stop();
-      await this.auth.setRegion(region);
+      await this.auth.setRegion(region, opts);
       if (this.auth.getState().authenticated) {
         if (this.tabLeader.getState() === 'leader') {
           void this.controller.start();
@@ -2801,9 +2811,13 @@ export class BrowserNaraRuntime {
     });
   }
 
-  startSso(org: string, connectionId?: string): Promise<PendingSsoLogin> {
-    return this.runOrProxy('startSso', [org, connectionId], () =>
-      this.auth.startSsoLogin({ org, connectionId }),
+  startSso(
+    org: string,
+    connectionId?: string,
+    discovery?: SsoDiscovery,
+  ): Promise<PendingSsoLogin> {
+    return this.runOrProxy('startSso', [org, connectionId, discovery], () =>
+      this.auth.startSsoLogin({ org, connectionId, discovery }),
     );
   }
 
