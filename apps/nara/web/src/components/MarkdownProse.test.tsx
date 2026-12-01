@@ -271,6 +271,10 @@ describe('User message Markdown rendering', () => {
     // Many unclosed italic openers (`*a ` x 7900) must parse linearly via failed-delimiter memoization
     const manyItalicsRoot = renderUserMessage('*a '.repeat(7_900));
     expect(manyItalicsRoot.querySelector('.nara-prose-user em')).toBeNull();
+
+    // Many `(**/` glob candidates without closing parens must scan disjoint tokens in O(N)
+    const manyGlobOpenersRoot = renderUserMessage('(**/a'.repeat(4_799));
+    expect(manyGlobOpenersRoot.querySelector('.nara-prose-user')).not.toBeNull();
   });
 
   it('keeps assistant MarkdownProse behavior intact without leaking hast node props', () => {

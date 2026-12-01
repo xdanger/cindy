@@ -1034,8 +1034,10 @@ export function isRecursiveGlobDoubleStar(text: string, idx: number): boolean {
     prev === '{' ||
     prev === '='
   ) {
+    // Stop at every delimiter that can also start a candidate (`whitespace , ; ( [ { =` plus closing brackets)
+    // so consecutive candidates scan strictly disjoint slices in O(N) total time.
     let end = idx + 3;
-    while (end < text.length && !/[\s,;)\]}]/.test(text[end]!)) {
+    while (end < text.length && !/[\s,;()[\]{}=]/.test(text[end]!)) {
       end += 1;
     }
     const tokenBody = text
