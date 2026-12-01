@@ -13,6 +13,13 @@ import {
 } from '../modelPicker';
 import { extractVisibleWorkdirs } from '../net/browserRuntime';
 import { randomUuid } from '../net/browserCrypto';
+import {
+  hasMeaningfulNewThreadDraft,
+  isUploadedRefReusable,
+  newThreadDraftStore,
+  type NewThreadDraft,
+  type NewThreadDraftAttachment,
+} from '../newThreadDraftStore';
 import type {
   NewThreadDraftRestore,
   NewThreadDraftSubmission,
@@ -24,6 +31,7 @@ import {
   ImageLightbox,
   hasDraggedFiles,
   useComposerAttachments,
+  type HydratableDraftAttachment,
   type LightboxImageTarget,
 } from './ComposerAttachments';
 import { DevicePicker, WorkdirPicker, isImeComposing } from './ComposerPickers';
@@ -182,11 +190,22 @@ export function NewThreadModal({
   } | null>(null);
   const prevExecutorIdRef = useRef<string>(executorId);
   const activeExecutorIdRef = useRef<string>(executorId);
+  const onlineRunnersRef = useRef<RunnerDevice[]>(onlineRunners);
+  onlineRunnersRef.current = onlineRunners;
+  const workingDirRef = useRef<string>(workingDir);
+  workingDirRef.current = workingDir;
+  const modelSelectionRef = useRef<ModelSelectionState | null>(modelSelection);
+  modelSelectionRef.current = modelSelection;
+  const promptRef = useRef<string>(prompt);
+  promptRef.current = prompt;
 
+  // Keep scopeKey bound to accountScope (not `open`) so closing/reopening the modal
+  // preserves all attached files and in-flight uploads without discarding remote objects.
   const attachments = useComposerAttachments({
     executorId,
-    scopeKey: open ? 'open' : 'closed',
-    enabled: open && Boolean(executorId),
+    scopeKey: accountScope || 'anonymous',
+    enabled: Boolean(executorId),
+    discardOnScopeChange: false,
   });
   const openPickerRef = useRef<OpenComposerPicker>(openPicker);
   const loadingRosterRef = useRef<boolean>(loadingRoster);
@@ -195,6 +214,28 @@ export function NewThreadModal({
   // Preserves the user's saved or explicitly picked model across stale cached previews
   // and progressive live/remote catalog arrivals so an auto-fallback never overwrites user intent.
   const desiredSelectionRef = useRef<ModelSelectionState | null>(null);
+  const draftExecutorIdRef = useRef<string>('');
+  const draftWorkingDirRef = useRef<string>('');
+  const draftModelSelectionRef = useRef<ModelSelectionState | null>(null);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const suppressDraftSyncRef = useRef(false);
+  const hydrationGenRef = useRef(0);
+  const savedLocalBlobsRef = useRef<Set<string>>(new Set());
+  const draftAttachmentMetaRef = useRef<
+    Map<
+      string,
+      {
+        cloudStored: boolean;
+        uploadedPath?: string;
+        uploadedAt?: number;
+        uploadedTargetDeviceId?: string;
+        mimeType?: string;
+      }
+    >
+  >(new Map());
+  const lastPersistedAttachmentsSigRef = useRef<string>('');
+  const wasOpenRef = useRef(open);
   const appliedRestoreNonceRef = useRef<number | null>(null);
   const stashedDraftRef = useRef<{
     executorId: string;
@@ -211,6 +252,13 @@ export function NewThreadModal({
   onRefreshRunnersRef.current = onRefreshRunners;
   onDraftBusyChangeRef.current = onDraftBusyChange;
   onConsumeRestoreDraftRef.current = onConsumeRestoreDraft;
+
+  const hydrateDraftAttachmentsRef = useRef(attachments.hydrateDraftAttachments);
+  hydrateDraftAttachmentsRef.current = attachments.hydrateDraftAttachments;
+  const attachResolvedFileRef = useRef(attachments.attachResolvedFile);
+  attachResolvedFileRef.current = attachments.attachResolvedFile;
+  const revalidateExpiredAttachmentsRef = useRef(attachments.revalidateExpiredAttachments);
+  revalidateExpiredAttachmentsRef.current = attachments.revalidateExpiredAttachments;
 
   const hasPreservedDraft = submitting || prompt.trim().length > 0 || attachments.items.length > 0;
   useEffect(() => {
@@ -297,11 +345,255 @@ export function NewThreadModal({
       });
   }, []);
 
+  const isRetainedAttachmentExpired = useCallback(
+    (localId: string, uploaded: import('../attachments').NaraSerializedAttachment): boolean => {
+      const meta = draftAttachmentMetaRef.current.get(localId);
+      if (!meta) return false;
+      return !isUploadedRefReusable(
+        {
+          uploaded,
+          uploadedTargetDeviceId: meta.uploadedTargetDeviceId,
+          uploadedAt: meta.uploadedAt,
+        },
+        activeExecutorIdRef.current,
+        Date.now(),
+      );
+    },
+    [],
+  );
+
+  const applySyncedDraft = useCallback(
+    (synced: NewThreadDraft, targetScope: string) => {
+      const gen = (hydrationGenRef.current += 1);
+      suppressDraftSyncRef.current = true;
+
+      const meaningful = hasMeaningfulNewThreadDraft(synced);
+      const savedExec = synced.executorId || '';
+      const savedDir = synced.cleared ? '' : synced.workingDir;
+      draftExecutorIdRef.current = meaningful ? savedExec : '';
+      draftWorkingDirRef.current = meaningful ? savedDir : '';
+      draftModelSelectionRef.current = meaningful ? synced.modelSelection : null;
+
+      setPrompt(synced.cleared ? '' : synced.prompt);
+
+      let targetExec = activeExecutorIdRef.current;
+      if (!synced.cleared && savedExec && onlineRunnersRef.current.some((r) => r.deviceId === savedExec)) {
+        targetExec = savedExec;
+        prevExecutorIdRef.current = savedExec;
+        if (activeExecutorIdRef.current !== savedExec) {
+          setExecutorId(savedExec);
+        }
+      }
+      // Keep a restored work directory strictly tied to its Runner: if the saved Runner is
+      // offline and another Runner is active, hold the path in draftWorkingDirRef until the
+      // saved Runner is selected instead of passing it to a different computer.
+      const dirMatchesActiveRunner = !savedExec || !targetExec || targetExec === savedExec;
+      setWorkingDir(dirMatchesActiveRunner ? savedDir : '');
+
+      if (!synced.cleared && synced.modelSelection && dirMatchesActiveRunner) {
+        desiredSelectionRef.current = synced.modelSelection;
+        setModelSelection(synced.modelSelection);
+      }
+
+      const metaMap = new Map<
+        string,
+        {
+          cloudStored: boolean;
+          uploadedPath?: string;
+          uploadedAt?: number;
+          uploadedTargetDeviceId?: string;
+          mimeType?: string;
+        }
+      >();
+      const activeAtts = synced.cleared ? [] : synced.attachments;
+      const nowMs = Date.now();
+      const allowCloudDownload = openRef.current;
+      const hydratable: HydratableDraftAttachment[] = [];
+      const toFetchFiles: NewThreadDraftAttachment[] = [];
+
+      for (const att of activeAtts) {
+        metaMap.set(att.blobId, {
+          cloudStored: att.cloudStored,
+          uploadedPath: att.uploaded?.path,
+          uploadedAt: att.uploadedAt,
+          uploadedTargetDeviceId: att.uploadedTargetDeviceId,
+          mimeType: att.mimeType,
+        });
+        const memFile = newThreadDraftStore.peekLocalBlob(targetScope, att.blobId);
+        // When runners haven't loaded yet (`targetExec === ''`), preserve a fresh uploaded ref
+        // against its original device so it is reused without re-upload once that Runner loads
+        // (and automatically re-uploaded by useComposerAttachments if a different Runner is chosen).
+        const reuseCheckDevice = targetExec || att.uploadedTargetDeviceId || savedExec;
+        const reusable = isUploadedRefReusable(att, reuseCheckDevice, nowMs);
+        if (memFile) {
+          savedLocalBlobsRef.current.add(att.blobId);
+        } else {
+          toFetchFiles.push(att);
+        }
+        hydratable.push({
+          blobId: att.blobId,
+          name: att.name,
+          size: att.size,
+          mimeType: att.mimeType,
+          category: att.category,
+          file: memFile,
+          uploaded: reusable ? att.uploaded ?? null : null,
+          uploadedTargetDeviceId: att.uploadedTargetDeviceId,
+          needsUpload: !reusable,
+          loadingRemoteBlob: !memFile && !reusable && (allowCloudDownload || !att.cloudStored),
+        });
+      }
+
+      draftAttachmentMetaRef.current = metaMap;
+      lastPersistedAttachmentsSigRef.current = activeAtts
+        .map((att) => `${att.blobId}:${att.uploaded?.path ?? ''}:${att.uploadedTargetDeviceId ?? ''}`)
+        .join('|');
+      hydrateDraftAttachmentsRef.current(hydratable, targetExec);
+
+      for (const att of toFetchFiles) {
+        void newThreadDraftStore
+          .ensureAttachmentFile(targetScope, att, { allowCloudDownload })
+          .then((file) => {
+            if (hydrationGenRef.current !== gen) return;
+            if (file) {
+              savedLocalBlobsRef.current.add(att.blobId);
+              attachResolvedFileRef.current(att.blobId, file, activeExecutorIdRef.current);
+            } else if (allowCloudDownload) {
+              attachResolvedFileRef.current(att.blobId, null, activeExecutorIdRef.current);
+            }
+          });
+      }
+
+      queueMicrotask(() => {
+        if (hydrationGenRef.current === gen) {
+          suppressDraftSyncRef.current = false;
+        }
+      });
+    },
+    [],
+  );
+
+  // Hydrate persisted local draft + subscribe to cross-tab & cloud draft updates.
+  // Cloud network reads (`pullFromCloud` and R2 blob downloads) are deferred until `open === true`.
+  useEffect(() => {
+    savedLocalBlobsRef.current.clear();
+    draftAttachmentMetaRef.current.clear();
+    lastPersistedAttachmentsSigRef.current = '';
+    if (!accountScope) return;
+    applySyncedDraft(newThreadDraftStore.getDraft(accountScope), accountScope);
+    const unsub = newThreadDraftStore.subscribe(accountScope, (remote) => {
+      applySyncedDraft(remote, accountScope);
+    });
+    return unsub;
+  }, [accountScope, applySyncedDraft]);
+
+  // Persist attachment additions, uploads, and removals into local IndexedDB + cloud R2 draft.
+  const attachmentsPersistSig = useMemo(
+    () =>
+      attachments.items
+        .map((item) => `${item.localId}:${item.uploaded?.path ?? ''}:${item.targetDeviceId}`)
+        .join('|'),
+    [attachments.items],
+  );
+  useEffect(() => {
+    if (!accountScope || suppressDraftSyncRef.current || submitting) return;
+    if (attachmentsPersistSig === lastPersistedAttachmentsSigRef.current) return;
+    lastPersistedAttachmentsSigRef.current = attachmentsPersistSig;
+
+    const nowMs = Date.now();
+    const nextDraftAtts: NewThreadDraftAttachment[] = attachments.items.map((item) => {
+      if (item.file && !savedLocalBlobsRef.current.has(item.localId)) {
+        savedLocalBlobsRef.current.add(item.localId);
+        void newThreadDraftStore.putLocalBlob(accountScope, item.localId, item.file);
+      }
+      const prevMeta = draftAttachmentMetaRef.current.get(item.localId);
+      const uploadedPath = item.uploaded?.path;
+      const uploadedAt =
+        uploadedPath && prevMeta?.uploadedPath === uploadedPath && prevMeta.uploadedAt
+          ? prevMeta.uploadedAt
+          : uploadedPath
+            ? nowMs
+            : undefined;
+      const uploadedTargetDeviceId = uploadedPath
+        ? item.targetDeviceId || prevMeta?.uploadedTargetDeviceId || activeExecutorIdRef.current
+        : undefined;
+      const mimeType =
+        item.uploaded?.mimeType ||
+        item.file?.type ||
+        prevMeta?.mimeType ||
+        'application/octet-stream';
+      const cloudStored = prevMeta?.cloudStored === true;
+      draftAttachmentMetaRef.current.set(item.localId, {
+        cloudStored,
+        uploadedPath,
+        uploadedAt,
+        uploadedTargetDeviceId,
+        mimeType,
+      });
+      return {
+        blobId: item.localId,
+        name: item.name,
+        size: item.size,
+        mimeType,
+        category: item.category,
+        ...(item.uploaded?.sha256 ? { sha256: item.uploaded.sha256 } : {}),
+        cloudStored,
+        ...(item.uploaded ? { uploaded: item.uploaded } : {}),
+        ...(uploadedTargetDeviceId ? { uploadedTargetDeviceId } : {}),
+        ...(uploadedAt ? { uploadedAt } : {}),
+      };
+    });
+
+    const keepIds = new Set(nextDraftAtts.map((a) => a.blobId));
+    for (const id of [...savedLocalBlobsRef.current]) {
+      if (!keepIds.has(id)) savedLocalBlobsRef.current.delete(id);
+    }
+    for (const id of [...draftAttachmentMetaRef.current.keys()]) {
+      if (!keepIds.has(id)) draftAttachmentMetaRef.current.delete(id);
+    }
+
+    newThreadDraftStore.updateDraft(
+      accountScope,
+      {
+        prompt: promptRef.current,
+        executorId: activeExecutorIdRef.current,
+        workingDir: workingDirRef.current,
+        modelSelection: modelSelectionRef.current,
+        attachments: nextDraftAtts,
+      },
+      { immediatePersist: true, immediateCloudPush: true },
+    );
+  }, [accountScope, attachmentsPersistSig, attachments.items, submitting]);
+
   useEffect(() => {
     if (open) {
       onRefreshRunnersRef.current?.();
+      if (accountScope) {
+        // Revalidate retained attachment references in case the tab sat open past Agent-Net media TTL.
+        revalidateExpiredAttachmentsRef.current(isRetainedAttachmentExpired);
+        // Download any cloud-backed attachment blobs that were deferred while the modal was closed.
+        const currentDraft = newThreadDraftStore.getDraft(accountScope);
+        const gen = hydrationGenRef.current;
+        if (!currentDraft.cleared) {
+          for (const att of currentDraft.attachments) {
+            if (!savedLocalBlobsRef.current.has(att.blobId) && att.cloudStored) {
+              void newThreadDraftStore
+                .ensureAttachmentFile(accountScope, att, { allowCloudDownload: true })
+                .then((file) => {
+                  if (hydrationGenRef.current !== gen) return;
+                  if (file) savedLocalBlobsRef.current.add(att.blobId);
+                  attachResolvedFileRef.current(att.blobId, file, activeExecutorIdRef.current);
+                });
+            }
+          }
+        }
+        void newThreadDraftStore.pullFromCloud(accountScope);
+      }
+    } else if (wasOpenRef.current && accountScope) {
+      void newThreadDraftStore.flushCloudSync(accountScope);
     }
-  }, [open]);
+    wasOpenRef.current = open;
+  }, [open, accountScope, isRetainedAttachmentExpired]);
 
   useEffect(() => {
     if (!open) {
@@ -324,13 +616,20 @@ export function NewThreadModal({
     const preferred = preferredExecutorId
       ? onlineRunners.find((r) => r.deviceId === preferredExecutorId)
       : undefined;
+    const draftTarget = draftExecutorIdRef.current
+      ? onlineRunners.find((r) => r.deviceId === draftExecutorIdRef.current)
+      : undefined;
     const valid =
       restoreTarget ??
       preferred ??
+      draftTarget ??
       onlineRunners.find((r) => r.deviceId === executorId) ??
       onlineRunners.find((r) => r.deviceId === saved) ??
       onlineRunners[0];
     if (valid && valid.deviceId !== executorId) {
+      if (draftTarget && valid.deviceId === draftTarget.deviceId) {
+        prevExecutorIdRef.current = valid.deviceId;
+      }
       setExecutorId(valid.deviceId);
     }
     setTimeout(() => composerRef.current?.focus('end'), 20);
@@ -342,12 +641,33 @@ export function NewThreadModal({
     let liveSettled = false;
     const releaseDevice = api.retainDeviceConfig(executorId);
 
-    if (prevExecutorIdRef.current && prevExecutorIdRef.current !== executorId) {
+    if (
+      draftExecutorIdRef.current &&
+      executorId !== draftExecutorIdRef.current
+    ) {
+      setWorkingDir('');
+    } else if (
+      draftExecutorIdRef.current &&
+      executorId === draftExecutorIdRef.current &&
+      draftWorkingDirRef.current &&
+      !workingDirRef.current
+    ) {
+      setWorkingDir(draftWorkingDirRef.current);
+    } else if (
+      prevExecutorIdRef.current &&
+      prevExecutorIdRef.current !== executorId &&
+      executorId !== draftExecutorIdRef.current
+    ) {
       setWorkingDir('');
     }
     prevExecutorIdRef.current = executorId;
 
-    const savedSelection = readSavedModelSelection(accountScope, executorId);
+    const draftModel =
+      draftModelSelectionRef.current &&
+      (!draftExecutorIdRef.current || draftExecutorIdRef.current === executorId)
+        ? draftModelSelectionRef.current
+        : null;
+    const savedSelection = draftModel ?? readSavedModelSelection(accountScope, executorId);
     desiredSelectionRef.current = savedSelection;
     setRosterLoadError(null);
     setError(null);
@@ -482,14 +802,28 @@ export function NewThreadModal({
       setPrompt(nextPrompt);
       setWorkingDir(restoreDraft.workingDir ?? '');
       setError(restoreDraft.error ?? null);
+      draftExecutorIdRef.current = executorId;
       if (restoreDraft.modelSelection) {
         desiredSelectionRef.current = restoreDraft.modelSelection;
+        draftModelSelectionRef.current = restoreDraft.modelSelection;
         setModelSelection(restoreDraft.modelSelection);
       }
       const sameDevice = executorId === restoreDraft.executorId;
       attachments.restoreReadyAttachments(restoreDraft.attachments ?? [], executorId, {
         reupload: Boolean(restoreDraft.keepProtected) || !sameDevice,
       });
+      if (accountScope) {
+        newThreadDraftStore.updateDraft(
+          accountScope,
+          {
+            prompt: nextPrompt,
+            executorId,
+            workingDir: restoreDraft.workingDir ?? '',
+            modelSelection: restoreDraft.modelSelection ?? modelSelection,
+          },
+          { immediatePersist: true, immediateCloudPush: true },
+        );
+      }
       onConsumeRestoreDraftRef.current?.();
       return;
     }
@@ -500,8 +834,10 @@ export function NewThreadModal({
       restoreStashedOnNextOpenRef.current = false;
       setPrompt(stashed.prompt);
       setWorkingDir(stashed.workingDir);
+      draftExecutorIdRef.current = executorId;
       if (stashed.modelSelection) {
         desiredSelectionRef.current = stashed.modelSelection;
+        draftModelSelectionRef.current = stashed.modelSelection;
         setModelSelection(stashed.modelSelection);
       }
       if (stashed.attachments.length > 0) {
@@ -509,8 +845,20 @@ export function NewThreadModal({
           reupload: executorId !== stashed.executorId,
         });
       }
+      if (accountScope) {
+        newThreadDraftStore.updateDraft(
+          accountScope,
+          {
+            prompt: stashed.prompt,
+            executorId,
+            workingDir: stashed.workingDir,
+            modelSelection: stashed.modelSelection ?? modelSelection,
+          },
+          { immediatePersist: true, immediateCloudPush: true },
+        );
+      }
     }
-  }, [open, restoreDraft, executorId, onlineRunners, attachments, prompt, workingDir, modelSelection]);
+  }, [open, accountScope, restoreDraft, executorId, onlineRunners, attachments, prompt, workingDir, modelSelection]);
 
   // Refresh the matching list when opening a popover only when stale/expired or not yet fresh,
   // avoiding duplicate Device Link traffic while the store is already synced via live pushes.
@@ -547,14 +895,22 @@ export function NewThreadModal({
     };
   }, [open, openPicker, executorId, triggerWorkdirRefresh]);
 
-  // Re-check plugin engines and any domains invalidated while backgrounded/link-closed
-  // when the user returns to an already-open modal (e.g. after installing a plugin or
-  // signing into an account in Cindy Desktop).
+  // Re-check plugin engines, domains invalidated while backgrounded/link-closed, and cloud drafts
+  // when returning to an open modal; flush unsynced draft edits immediately when backgrounded.
   useEffect(() => {
-    if (!open || !executorId) return;
+    if (!open) return;
     let active = true;
     const onReturn = () => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        if (accountScope) {
+          void newThreadDraftStore.flushCloudSync(accountScope);
+        }
+        return;
+      }
+      if (accountScope) {
+        void newThreadDraftStore.pullFromCloud(accountScope);
+      }
+      if (!executorId) return;
       const snap = api.getDeviceConfigSnapshot(executorId);
       const needsPrimary = !snap || !snap.primaryLoaded || snap.hasStalePrimary;
       const needsRemote = !snap || !snap.remoteCatalogsFresh;
@@ -583,7 +939,7 @@ export function NewThreadModal({
       window.removeEventListener('focus', onReturn);
       document.removeEventListener('visibilitychange', onReturn);
     };
-  }, [open, executorId, triggerWorkdirRefresh]);
+  }, [open, accountScope, executorId, triggerWorkdirRefresh]);
 
   // Subscribe to real-time DeviceConfigSyncStore updates (driven by persistent `sessions`
   // push channels: provider, agents, favorites, model-catalog, plugins, draft, workdirs).
@@ -634,13 +990,33 @@ export function NewThreadModal({
 
   const handleSelectModel = (next: ModelSelectionState) => {
     desiredSelectionRef.current = next;
+    draftModelSelectionRef.current = next;
     pendingCreatedThreadRef.current = null;
     setModelSelection(next);
     if (executorId) writeSavedModelSelection(accountScope, executorId, next);
+    if (
+      accountScope &&
+      !suppressDraftSyncRef.current &&
+      (promptRef.current.trim().length > 0 ||
+        workingDirRef.current.trim().length > 0 ||
+        attachments.items.length > 0)
+    ) {
+      newThreadDraftStore.updateDraft(
+        accountScope,
+        {
+          executorId,
+          modelSelection: next,
+        },
+        { immediatePersist: true },
+      );
+    }
   };
 
   const handleSubmit = async () => {
     if (!executorId || submitting || loadingRoster) return;
+    if (attachments.revalidateExpiredAttachments(isRetainedAttachmentExpired)) {
+      return;
+    }
     if (attachments.hasUploading || attachments.hasFailed) return;
     if (rosterLoadError) {
       setError(t('newThread.errRetryRoster'));
@@ -685,10 +1061,24 @@ export function NewThreadModal({
       pendingSendClientIdRef.current = null;
       pendingCreatedThreadRef.current = null;
       restoreStashedOnNextOpenRef.current = Boolean(stashedDraftRef.current);
+      suppressDraftSyncRef.current = true;
+      draftExecutorIdRef.current = '';
+      draftWorkingDirRef.current = '';
+      draftModelSelectionRef.current = null;
+      savedLocalBlobsRef.current.clear();
+      draftAttachmentMetaRef.current.clear();
+      lastPersistedAttachmentsSigRef.current = '';
       setPrompt('');
+      setWorkingDir('');
       composerRef.current?.clear();
       setSubmitting(false);
       attachments.clearAll({ discardRemote: false });
+      if (accountScope) {
+        newThreadDraftStore.clearDraft(accountScope, { keepExecutorAndModel: true });
+      }
+      queueMicrotask(() => {
+        suppressDraftSyncRef.current = false;
+      });
       onClose();
       onSubmitDraft({
         ...createConfig,
@@ -726,9 +1116,23 @@ export function NewThreadModal({
       attachments.endSubmission(readyAttachments, { accepted: true });
       pendingSendClientIdRef.current = null;
       pendingCreatedThreadRef.current = null;
+      suppressDraftSyncRef.current = true;
+      draftExecutorIdRef.current = '';
+      draftWorkingDirRef.current = '';
+      draftModelSelectionRef.current = null;
+      savedLocalBlobsRef.current.clear();
+      draftAttachmentMetaRef.current.clear();
+      lastPersistedAttachmentsSigRef.current = '';
       setPrompt('');
+      setWorkingDir('');
       composerRef.current?.clear();
       attachments.clearAll({ discardRemote: false });
+      if (accountScope) {
+        newThreadDraftStore.clearDraft(accountScope, { keepExecutorAndModel: true });
+      }
+      queueMicrotask(() => {
+        suppressDraftSyncRef.current = false;
+      });
       onClose();
       if (res.threadId) {
         onCreated?.({
@@ -923,6 +1327,14 @@ export function NewThreadModal({
               if (submitting) return;
               invalidatePendingSend();
               setPrompt(nextValue);
+              if (accountScope && !suppressDraftSyncRef.current) {
+                newThreadDraftStore.updateDraft(accountScope, {
+                  prompt: nextValue,
+                  executorId: activeExecutorIdRef.current,
+                  workingDir: workingDirRef.current,
+                  modelSelection: modelSelectionRef.current,
+                });
+              }
             }}
             onPlainEnterSendChange={setPlainEnterSends}
             onPasteFiles={(files) => {
@@ -988,12 +1400,35 @@ export function NewThreadModal({
               open={openPicker === 'device'}
               onOpenChange={(next) => setOpenPicker(next ? 'device' : null)}
               onSelect={(nextId) => {
-                if (nextId !== executorId) {
+                const changed = nextId !== executorId;
+                if (changed) {
                   pendingSendClientIdRef.current = null;
                   pendingCreatedThreadRef.current = null;
+                  draftExecutorIdRef.current = nextId;
+                  draftWorkingDirRef.current = '';
+                  draftModelSelectionRef.current = null;
+                  setWorkingDir('');
                 }
                 setExecutorId(nextId);
                 localStorage.setItem('nara_last_executor_id', nextId);
+                if (
+                  changed &&
+                  accountScope &&
+                  !suppressDraftSyncRef.current &&
+                  (promptRef.current.trim().length > 0 ||
+                    workingDirRef.current.trim().length > 0 ||
+                    attachments.items.length > 0)
+                ) {
+                  newThreadDraftStore.updateDraft(
+                    accountScope,
+                    {
+                      executorId: nextId,
+                      workingDir: '',
+                      modelSelection: readSavedModelSelection(accountScope, nextId),
+                    },
+                    { immediatePersist: true },
+                  );
+                }
               }}
             />
 
@@ -1010,6 +1445,19 @@ export function NewThreadModal({
                   pendingCreatedThreadRef.current = null;
                 }
                 setWorkingDir(nextDir);
+                if (accountScope && !suppressDraftSyncRef.current) {
+                  draftExecutorIdRef.current = activeExecutorIdRef.current;
+                  draftWorkingDirRef.current = nextDir;
+                  newThreadDraftStore.updateDraft(
+                    accountScope,
+                    {
+                      workingDir: nextDir,
+                      executorId: activeExecutorIdRef.current,
+                      modelSelection: modelSelectionRef.current,
+                    },
+                    { immediatePersist: true },
+                  );
+                }
               }}
             />
 

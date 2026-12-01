@@ -1,0 +1,554 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  AGENT_NET_UPLOAD_REUSE_TTL_MS,
+  NewThreadDraftStore,
+  isUploadedRefReusable,
+  makeDraftBlobId,
+  matchesDraftAuthScope,
+  type NewThreadDraft,
+  type NewThreadDraftAttachment,
+} from './newThreadDraftStore';
+import {
+  createDiagnosticsIngestLimiter,
+  handleProxyRequest,
+  type DraftsR2Bucket,
+  type DraftsR2Object,
+} from '../../worker/index';
+import type { NaraSerializedAttachment } from './attachments';
+
+class FakeBroadcastChannel {
+  static channels = new Map<string, Set<FakeBroadcastChannel>>();
+  readonly name: string;
+  onmessage: ((ev: MessageEvent) => void) | null = null;
+  private closed = false;
+
+  constructor(name: string) {
+    this.name = name;
+    let set = FakeBroadcastChannel.channels.get(name);
+    if (!set) {
+      set = new Set();
+      FakeBroadcastChannel.channels.set(name, set);
+    }
+    set.add(this);
+  }
+
+  postMessage(data: unknown): void {
+    if (this.closed) return;
+    const set = FakeBroadcastChannel.channels.get(this.name);
+    if (!set) return;
+    const cloned = structuredClone(data);
+    for (const peer of [...set]) {
+      if (peer === this || peer.closed) continue;
+      peer.onmessage?.({ data: cloned } as MessageEvent);
+    }
+  }
+
+  close(): void {
+    this.closed = true;
+    FakeBroadcastChannel.channels.get(this.name)?.delete(this);
+  }
+
+  static reset(): void {
+    FakeBroadcastChannel.channels.clear();
+  }
+}
+
+class MemoryStorage implements Storage {
+  private map = new Map<string, string>();
+  get length(): number {
+    return this.map.size;
+  }
+  clear(): void {
+    this.map.clear();
+  }
+  getItem(key: string): string | null {
+    return this.map.get(key) ?? null;
+  }
+  key(index: number): string | null {
+    return [...this.map.keys()][index] ?? null;
+  }
+  removeItem(key: string): void {
+    this.map.delete(key);
+  }
+  setItem(key: string, value: string): void {
+    this.map.set(key, value);
+  }
+}
+
+function createMemoryR2Bucket(): { bucket: DraftsR2Bucket; store: Map<string, Uint8Array> } {
+  const store = new Map<string, Uint8Array>();
+  const meta = new Map<
+    string,
+    { etag: string; httpMetadata?: { contentType?: string }; customMetadata?: Record<string, string> }
+  >();
+  let etagSeq = 1;
+  const bucket: DraftsR2Bucket = {
+    async get(key: string): Promise<DraftsR2Object | null> {
+      const bytes = store.get(key);
+      if (!bytes) return null;
+      const copy = new Uint8Array(bytes);
+      const m = meta.get(key);
+      return {
+        size: copy.byteLength,
+        etag: m?.etag,
+        httpMetadata: m?.httpMetadata,
+        customMetadata: m?.customMetadata,
+        body: new ReadableStream({
+          start(controller) {
+            controller.enqueue(copy);
+            controller.close();
+          },
+        }),
+        async text() {
+          return new TextDecoder().decode(copy);
+        },
+      };
+    },
+    async put(key, value, options) {
+      const existing = meta.get(key);
+      if (options?.onlyIf?.etagMatches !== undefined) {
+        if (!existing || existing.etag !== options.onlyIf.etagMatches) return null;
+      }
+      if (options?.onlyIf?.etagDoesNotMatch === '*') {
+        if (existing) return null;
+      }
+      let bytes: Uint8Array;
+      if (typeof value === 'string') {
+        bytes = new TextEncoder().encode(value);
+      } else if (value instanceof Uint8Array) {
+        bytes = new Uint8Array(value);
+      } else if (ArrayBuffer.isView(value)) {
+        bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+      } else if (value instanceof ArrayBuffer) {
+        bytes = new Uint8Array(value);
+      } else {
+        bytes = new Uint8Array(await new Response(value).arrayBuffer());
+      }
+      const etag = `etag-${etagSeq++}`;
+      store.set(key, bytes);
+      meta.set(key, {
+        etag,
+        httpMetadata: options?.httpMetadata,
+        customMetadata: options?.customMetadata,
+      });
+      return { etag };
+    },
+    async delete(keys) {
+      const list = Array.isArray(keys) ? keys : [keys];
+      for (const k of list) {
+        store.delete(k);
+        meta.delete(k);
+      }
+    },
+  };
+  return { bucket, store };
+}
+
+const sampleUploaded: NaraSerializedAttachment = {
+  id: 'nara-upload:k1',
+  name: 'diagram.png',
+  originalName: 'diagram.png',
+  path: 'xdt-oss-attach://m/k1',
+  url: 'xdt-oss-attach://m/k1',
+  ext: '.png',
+  size: 4,
+  sha256: 'a'.repeat(64),
+  category: 'image',
+  mimeType: 'image/png',
+  pathOrigin: 'desktop-host',
+};
+
+describe('NewThreadDraftStore', () => {
+  const origBroadcastChannel = globalThis.BroadcastChannel;
+  const origLocalStorage = globalThis.localStorage;
+  const storesToDispose: NewThreadDraftStore[] = [];
+
+  beforeEach(() => {
+    FakeBroadcastChannel.reset();
+    vi.stubGlobal('BroadcastChannel', FakeBroadcastChannel);
+    vi.stubGlobal('localStorage', new MemoryStorage());
+  });
+
+  afterEach(() => {
+    for (const s of storesToDispose.splice(0)) {
+      s.dispose();
+    }
+    vi.unstubAllGlobals();
+    if (origBroadcastChannel !== undefined) {
+      globalThis.BroadcastChannel = origBroadcastChannel;
+    }
+    if (origLocalStorage !== undefined) {
+      globalThis.localStorage = origLocalStorage;
+    }
+  });
+
+  // Basis: Cross-tab and reload persistence for NewThreadModal (prompt, executorId, workingDir, modelSelection, attachments).
+  // Coverage gap: NewThreadModal previously lost all fields on reload and discarded attachments on modal close.
+  // Minimal failing input: updating a draft in Tab A, verifying Tab B receives live updates and a reloaded Tab C restores it.
+  // Tier: unit (in-memory localStorage + FakeBroadcastChannel).
+  it('syncs new-thread draft fields and attachments across sibling tabs and persists across reloads', () => {
+    const tabA = new NewThreadDraftStore({
+      tabId: 'tab-a',
+      channelName: 'nt_local_1',
+      localPersistDebounceMs: 10,
+      disableIndexedDb: true,
+    });
+    const tabB = new NewThreadDraftStore({
+      tabId: 'tab-b',
+      channelName: 'nt_local_1',
+      localPersistDebounceMs: 10,
+      disableIndexedDb: true,
+    });
+    storesToDispose.push(tabA, tabB);
+
+    const receivedB: NewThreadDraft[] = [];
+    tabB.subscribe('global:u1', (d) => receivedB.push(d));
+
+    const blobId = makeDraftBlobId();
+    const att: NewThreadDraftAttachment = {
+      blobId,
+      name: 'diagram.png',
+      size: 4,
+      mimeType: 'image/png',
+      category: 'image',
+      cloudStored: false,
+      uploaded: sampleUploaded,
+      uploadedTargetDeviceId: 'dev-1',
+      uploadedAt: 1_700_000_000_000,
+    };
+
+    tabA.updateDraft(
+      'global:u1',
+      {
+        prompt: 'Investigate latency',
+        executorId: 'dev-1',
+        workingDir: '/Users/me/work/cindy',
+        modelSelection: { itemId: 'claude-sonnet', harness: 'claude-code', effort: 'high', speed: false },
+        attachments: [att],
+      },
+      { immediatePersist: true, skipCloudPush: true },
+    );
+
+    expect(receivedB.length).toBe(1);
+    expect(receivedB[0]!.prompt).toBe('Investigate latency');
+    expect(receivedB[0]!.workingDir).toBe('/Users/me/work/cindy');
+    expect(receivedB[0]!.modelSelection?.itemId).toBe('claude-sonnet');
+    expect(receivedB[0]!.attachments).toHaveLength(1);
+
+    // Reloaded tab restores everything from localStorage
+    const tabC = new NewThreadDraftStore({
+      tabId: 'tab-c',
+      channelName: 'nt_local_1',
+      disableIndexedDb: true,
+    });
+    storesToDispose.push(tabC);
+    const restored = tabC.getDraft('global:u1');
+    expect(restored.prompt).toBe('Investigate latency');
+    expect(restored.executorId).toBe('dev-1');
+    expect(restored.workingDir).toBe('/Users/me/work/cindy');
+    expect(restored.modelSelection?.effort).toBe('high');
+    expect(restored.attachments[0]?.blobId).toBe(blobId);
+  });
+
+  // Basis: End-to-end cross-browser draft + attachment sync through the real Nara Cloudflare Worker R2 handler.
+  // Coverage gap: Cross-browser persistence (Chrome -> Safari -> send/clear tombstone -> Chrome sync) had no coverage.
+  // Minimal failing input: Browser A writes prompt + image attachment, flushes to R2; Browser B pulls draft + image bytes,
+  //                        then clears on send; Browser A pulls tombstone and clears its local draft.
+  // Tier: unit (real handleProxyRequest + in-memory DraftsR2Bucket).
+  it('syncs prompt, settings, attachment binaries, and send-clear tombstones across distinct browsers via Worker R2', async () => {
+    const { bucket, store } = createMemoryR2Bucket();
+    const limiter = createDiagnosticsIngestLimiter({ maxRequestsPerWindow: 60 });
+    const upstream = vi.fn(async () =>
+      new Response(JSON.stringify({ passportId: 'u1' }), { status: 200 }),
+    );
+    const workerFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? `https://runcindy.com${input}` : String(input);
+      const headers = new Headers(init?.headers);
+      headers.set('origin', 'https://runcindy.com');
+      return handleProxyRequest(
+        new Request(url, { ...init, headers }),
+        { DRAFTS_BUCKET: bucket },
+        upstream as typeof fetch,
+        undefined,
+        undefined,
+        limiter,
+      );
+    };
+    const authProvider = async () => ({
+      token: 'tok-u1',
+      region: 'global' as const,
+      accountScope: 'global:u1',
+    });
+
+    let now = 1_765_000_000_000;
+    const browserA = new NewThreadDraftStore({
+      tabId: 'chrome-a',
+      channelName: 'chrome_only_channel',
+      fetchFn: workerFetch,
+      authProvider,
+      now: () => now,
+      disableIndexedDb: true,
+    });
+    storesToDispose.push(browserA);
+
+    const blobId = makeDraftBlobId();
+    const rawImageBytes = new Uint8Array([137, 80, 78, 71]);
+    const file = new File([rawImageBytes], 'diagram.png', { type: 'image/png' });
+    await browserA.putLocalBlob('global:u1', blobId, file);
+    browserA.updateDraft(
+      'global:u1',
+      {
+        prompt: 'Cross-browser draft',
+        executorId: 'dev-mac',
+        workingDir: '/Users/me/app',
+        modelSelection: { itemId: 'gpt-5', harness: 'codex', effort: 'medium', speed: 'ultrafast' },
+        attachments: [
+          {
+            blobId,
+            name: 'diagram.png',
+            size: rawImageBytes.byteLength,
+            mimeType: 'image/png',
+            category: 'image',
+            cloudStored: false,
+            uploaded: sampleUploaded,
+            uploadedTargetDeviceId: 'dev-mac',
+            uploadedAt: now,
+          },
+        ],
+      },
+      { immediatePersist: true },
+    );
+
+    await browserA.flushCloudSync('global:u1');
+    expect(store.has(`v1/global/u1/blobs/${blobId}`)).toBe(true);
+    expect(browserA.getDraft('global:u1').serverRev).toBe(1);
+    expect(browserA.getDraft('global:u1').attachments[0]?.cloudStored).toBe(true);
+
+    // Simulate a completely separate browser (isolated localStorage & BroadcastChannel)
+    vi.stubGlobal('localStorage', new MemoryStorage());
+    const browserB = new NewThreadDraftStore({
+      tabId: 'safari-b',
+      channelName: 'safari_only_channel',
+      fetchFn: workerFetch,
+      authProvider,
+      now: () => now + 5_000,
+      disableIndexedDb: true,
+    });
+    storesToDispose.push(browserB);
+
+    const pulledB = await browserB.pullFromCloud('global:u1', { force: true });
+    expect(pulledB?.prompt).toBe('Cross-browser draft');
+    expect(pulledB?.executorId).toBe('dev-mac');
+    expect(pulledB?.workingDir).toBe('/Users/me/app');
+    expect(pulledB?.modelSelection).toEqual({
+      itemId: 'gpt-5',
+      harness: 'codex',
+      effort: 'medium',
+      speed: 'ultrafast',
+    });
+    expect(pulledB?.attachments).toHaveLength(1);
+    expect(pulledB?.attachments[0]?.cloudStored).toBe(true);
+
+    // Browser B downloads the exact original image binary from R2 for preview / re-upload
+    const downloadedFile = await browserB.ensureAttachmentFile('global:u1', pulledB!.attachments[0]!);
+    expect(downloadedFile).not.toBeNull();
+    expect(downloadedFile!.name).toBe('diagram.png');
+    expect(new Uint8Array(await downloadedFile!.arrayBuffer())).toEqual(rawImageBytes);
+
+    // Browser B submits the thread -> clears local & cloud draft + deletes R2 blobs
+    now += 10_000;
+    browserB.clearDraft('global:u1', { keepExecutorAndModel: true });
+    await vi.waitFor(() => {
+      expect(store.has(`v1/global/u1/blobs/${blobId}`)).toBe(false);
+    });
+
+    // Browser A returns and pulls -> receives cleared tombstone and clears its local draft
+    now += 20_000;
+    const syncedA: NewThreadDraft[] = [];
+    browserA.subscribe('global:u1', (d) => syncedA.push(d));
+    const pulledA = await browserA.pullFromCloud('global:u1', { force: true });
+    expect(pulledA?.cleared).toBe(true);
+    expect(pulledA?.prompt).toBe('');
+    expect(pulledA?.attachments).toEqual([]);
+    expect(syncedA.at(-1)?.cleared).toBe(true);
+  });
+
+  // Basis: Sign-out scope isolation must clear local browser drafts without wiping another account or cloud R2 draft.
+  // Coverage gap: Signing out on one browser must not destroy the user's cloud draft for other browsers.
+  // Minimal failing input: calling clearScope('global:u1') after syncing to R2 while global:u2 also has a local draft.
+  // Tier: unit.
+  it('clears local drafts on sign-out without affecting other accounts or deleting the cloud draft', async () => {
+    const { bucket, store } = createMemoryR2Bucket();
+    const limiter = createDiagnosticsIngestLimiter({ maxRequestsPerWindow: 60 });
+    const upstream = vi.fn(async () =>
+      new Response(JSON.stringify({ passportId: 'u1' }), { status: 200 }),
+    );
+    const workerFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? `https://runcindy.com${input}` : String(input);
+      const headers = new Headers(init?.headers);
+      headers.set('origin', 'https://runcindy.com');
+      return handleProxyRequest(
+        new Request(url, { ...init, headers }),
+        { DRAFTS_BUCKET: bucket },
+        upstream as typeof fetch,
+        undefined,
+        undefined,
+        limiter,
+      );
+    };
+    const s = new NewThreadDraftStore({
+      tabId: 'signout-tab',
+      channelName: 'nt_signout',
+      fetchFn: workerFetch,
+      authProvider: async () => ({ token: 'tok', region: 'global', accountScope: 'global:u1' }),
+      disableIndexedDb: true,
+    });
+    storesToDispose.push(s);
+
+    s.updateDraft('global:u1', { prompt: 'Private draft' }, { immediatePersist: true });
+    s.updateDraft('global:u2', { prompt: 'Other user draft' }, { immediatePersist: true, skipCloudPush: true });
+    await s.flushCloudSync('global:u1');
+    expect(store.has('v1/global/u1/new-thread.json')).toBe(true);
+
+    s.clearScope('global:u1');
+    expect(s.getDraft('global:u1').prompt).toBe('');
+    expect(s.getDraft('global:u2').prompt).toBe('Other user draft');
+    // Cloud draft stays intact for other browsers / next sign-in
+    expect(store.has('v1/global/u1/new-thread.json')).toBe(true);
+  });
+
+  // Basis: Agent-Net uploaded attachment refs expire after 24h and are encrypted strictly for the target Runner.
+  // Coverage gap: Reusing an expired or cross-device Agent-Net attachment ref would fail on Send.
+  // Minimal failing input: checking reuse across same-device fresh, different-device, and >20h expired uploads.
+  // Tier: unit.
+  it('reuses uploaded attachment refs only when fresh and matching the target Runner device', () => {
+    const now = 1_765_000_000_000;
+    const base = {
+      uploaded: sampleUploaded,
+      uploadedTargetDeviceId: 'dev-1',
+      uploadedAt: now - 1000,
+    };
+    expect(isUploadedRefReusable(base, 'dev-1', now)).toBe(true);
+    expect(isUploadedRefReusable(base, 'dev-2', now)).toBe(false);
+    expect(isUploadedRefReusable({ ...base, uploadedAt: now - AGENT_NET_UPLOAD_REUSE_TTL_MS }, 'dev-1', now)).toBe(
+      false,
+    );
+    expect(isUploadedRefReusable({ ...base, uploaded: null }, 'dev-1', now)).toBe(false);
+  });
+
+  // Basis: Production App.tsx passes `region:userId:orgId` (including trailing colon for personal accounts)
+  //        while getDiagnosticsAuthContext() returns `region:userId`; also guards send-clear vs in-flight save,
+  //        failed clear retry, and sibling server-ack not clobbering newer edits.
+  // Coverage gap: Review caught scope mismatch blocking all cloud sync, concurrent PUT/DELETE 409 restoring
+  //               sent prompts, dropped failed DELETEs, and sibling server-ack clobbering newer tab edits.
+  // Minimal failing input: App scope `global:u1:` with authScope `global:u1`, clearDraft during in-flight PUT,
+  //                        503 on DELETE then flush retry, and Tab B edit while Tab A PUT is in flight.
+  // Tier: unit.
+  it('supports App scope format, serializes send-clear after in-flight save, retries failed clears, and preserves newer sibling edits on ack', async () => {
+    expect(matchesDraftAuthScope('global:u1', 'global:u1:')).toBe(true);
+    expect(matchesDraftAuthScope('global:u1', 'global:u1:org-9')).toBe(true);
+    expect(matchesDraftAuthScope('global:u1', 'global:u2:')).toBe(false);
+
+    const { bucket } = createMemoryR2Bucket();
+    const limiter = createDiagnosticsIngestLimiter({ maxRequestsPerWindow: 60 });
+    const upstream = vi.fn(async () =>
+      new Response(JSON.stringify({ passportId: 'p1', membership: { id: 'u1' } }), { status: 200 }),
+    );
+    let releaseFirstPut: (() => void) | null = null;
+    let failNextDelete = false;
+    let putCount = 0;
+
+    const workerFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? `https://runcindy.com${input}` : String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (method === 'PUT' && url.includes('/proxy/drafts/new-thread?') && putCount === 0) {
+        putCount += 1;
+        await new Promise<void>((resolve) => {
+          releaseFirstPut = resolve;
+        });
+      }
+      if (method === 'DELETE' && failNextDelete) {
+        failNextDelete = false;
+        return new Response(JSON.stringify({ error: 'Temporary outage' }), { status: 503 });
+      }
+      const headers = new Headers(init?.headers);
+      headers.set('origin', 'https://runcindy.com');
+      return handleProxyRequest(
+        new Request(url, { ...init, headers }),
+        { DRAFTS_BUCKET: bucket },
+        upstream as typeof fetch,
+        undefined,
+        undefined,
+        limiter,
+      );
+    };
+    const authProvider = async () => ({
+      token: 'tok-u1',
+      region: 'global' as const,
+      accountScope: 'global:u1', // matches App.tsx's `global:u1:`
+    });
+
+    let now = 1_765_100_000_000;
+    const tabA = new NewThreadDraftStore({
+      tabId: 'tab-a',
+      channelName: 'nt_race_sync',
+      fetchFn: workerFetch,
+      authProvider,
+      now: () => now,
+      disableIndexedDb: true,
+    });
+    const tabB = new NewThreadDraftStore({
+      tabId: 'tab-b',
+      channelName: 'nt_race_sync',
+      fetchFn: workerFetch,
+      authProvider,
+      now: () => now + 100,
+      disableIndexedDb: true,
+    });
+    storesToDispose.push(tabA, tabB);
+
+    // 1. Tab A starts saving `Draft 1` using App.tsx's `global:u1:` scope; while PUT is in flight, Tab B types `Draft 2`
+    tabA.updateDraft('global:u1:', { prompt: 'Draft 1' }, { immediatePersist: true, immediateCloudPush: true });
+    await vi.waitFor(() => expect(releaseFirstPut).not.toBeNull());
+    now += 200;
+    tabB.updateDraft('global:u1:', { prompt: 'Draft 2 (newer)' }, { immediatePersist: true, skipCloudPush: true });
+
+    // Release Tab A's older PUT -> server-ack must advance serverRev on Tab B WITHOUT clobbering `Draft 2 (newer)`
+    releaseFirstPut!();
+    await vi.waitFor(() => expect(tabB.getDraft('global:u1:').serverRev).toBe(1));
+    expect(tabB.getDraft('global:u1:').prompt).toBe('Draft 2 (newer)');
+    expect(tabB.getDraft('global:u1:').dirty).toBe(true);
+
+    // Flush Tab B's newer edit -> commits cleanly as serverRev 2
+    await tabB.flushCloudSync('global:u1:');
+    expect(tabB.getDraft('global:u1:').serverRev).toBe(2);
+
+    // 2. Simulate failed DELETE (503) -> local tombstone stays dirty and retries on flushCloudSync
+    failNextDelete = true;
+    now += 500;
+    tabB.clearDraft('global:u1:');
+    await vi.waitFor(() => expect(failNextDelete).toBe(false));
+    await vi.waitFor(() => expect(tabB.getDraft('global:u1:').cleared).toBe(true));
+    expect(tabB.getDraft('global:u1:').dirty).toBe(true);
+
+    await tabB.flushCloudSync('global:u1:');
+    expect(tabB.getDraft('global:u1:').dirty).toBe(false);
+    expect(tabB.getDraft('global:u1:').serverRev).toBe(3);
+
+    // 3. Send-clear queued while an autosave PUT is in flight must serialize cleanly without restoring the sent prompt
+    putCount = 0;
+    releaseFirstPut = null;
+    now += 1000;
+    tabA.updateDraft('global:u1:', { prompt: 'Will be sent mid-save' }, { immediatePersist: true, immediateCloudPush: true });
+    await vi.waitFor(() => expect(releaseFirstPut).not.toBeNull());
+    now += 100;
+    tabA.clearDraft('global:u1:');
+    releaseFirstPut!();
+    await vi.waitFor(() => {
+      const d = tabA.getDraft('global:u1:');
+      expect(d.cleared).toBe(true);
+      expect(d.dirty).toBe(false);
+    });
+    expect(tabA.getDraft('global:u1:').prompt).toBe('');
+  });
+});

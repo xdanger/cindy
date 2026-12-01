@@ -1,0 +1,1782 @@
+/**
+ * Persistent local + cross-browser draft synchronization for Nara's New Thread modal.
+ *
+ * Three-tier persistence:
+ * 1. Instant cross-tab sync within the same browser (`BroadcastChannel` + `localStorage`).
+ * 2. Local binary attachment persistence in IndexedDB (`nara_new_thread_draft_blobs_v1`) so
+ *    closing the modal, refreshing the page, switching target Runners, or retrying failed
+ *    uploads preserves both image previews and original file bytes offline.
+ * 3. Cross-browser cloud sync via Nara Worker's dedicated `nara-drafts` R2 bucket
+ *    (`/proxy/drafts/new-thread` + `/proxy/drafts/new-thread/blobs/:blobId`), isolated per
+ *    verified `(region, accountId)`, with optimistic concurrency (`serverRev`), deletion on
+ *    send/clear, and a 7-day R2 expiry lifecycle.
+ */
+import type { NaraAttachmentCategory, NaraSerializedAttachment } from './attachments';
+import type { ModelSelectionState } from './modelPicker';
+import { randomUuid } from './net/browserCrypto';
+
+const DEFAULT_CHANNEL_NAME = 'nara_new_thread_draft_sync_v1';
+const STORAGE_PREFIX = 'nara_new_thread_draft_v1::';
+const BLOB_DB_NAME = 'nara_new_thread_draft_blobs_v1';
+const BLOB_DB_VERSION = 1;
+const BLOB_STORE_NAME = 'blobs';
+const BLOB_SCOPE_INDEX = 'by_scope';
+
+export const NEW_THREAD_DRAFT_MAX_ATTACHMENTS = 20;
+export const NEW_THREAD_DRAFT_CLOUD_MAX_BLOB_BYTES = 25 * 1024 * 1024;
+export const NEW_THREAD_DRAFT_CLOUD_MAX_TOTAL_BYTES = 50 * 1024 * 1024;
+export const NEW_THREAD_DRAFT_LOCAL_MAX_BLOB_BYTES = 50 * 1024 * 1024;
+export const NEW_THREAD_DRAFT_LOCAL_MAX_TOTAL_BYTES = 100 * 1024 * 1024;
+/** Reuse an already-uploaded Agent-Net/OSS attachment ref for up to 20h (relay TTL is 24h). */
+export const AGENT_NET_UPLOAD_REUSE_TTL_MS = 20 * 60 * 60 * 1000;
+
+const DEFAULT_LOCAL_PERSIST_DEBOUNCE_MS = 180;
+const DEFAULT_CLOUD_PUSH_DEBOUNCE_MS = 1000;
+const DEFAULT_CLOUD_PULL_COOLDOWN_MS = 10_000;
+const MAX_BLOB_UPLOAD_FAILURES_PER_SESSION = 2;
+const BLOB_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
+
+export interface NewThreadDraftAttachment {
+  blobId: string;
+  name: string;
+  size: number;
+  mimeType: string;
+  category: NaraAttachmentCategory;
+  sha256?: string;
+  cloudStored: boolean;
+  uploaded?: NaraSerializedAttachment | null;
+  uploadedTargetDeviceId?: string;
+  uploadedAt?: number;
+}
+
+export interface NewThreadDraft {
+  prompt: string;
+  executorId: string;
+  workingDir: string;
+  modelSelection: ModelSelectionState | null;
+  attachments: NewThreadDraftAttachment[];
+  rev: number;
+  serverRev: number;
+  cleared: boolean;
+  updatedAt: number;
+  dirty: boolean;
+  pendingClearBlobIds?: string[];
+}
+
+export const EMPTY_NEW_THREAD_DRAFT: NewThreadDraft = {
+  prompt: '',
+  executorId: '',
+  workingDir: '',
+  modelSelection: null,
+  attachments: [],
+  rev: 0,
+  serverRev: 0,
+  cleared: false,
+  updatedAt: 0,
+  dirty: false,
+};
+
+export interface DraftCloudAuthContext {
+  token: string;
+  region: 'cn' | 'global';
+  accountScope: string | null;
+}
+
+export type DraftCloudAuthProvider = (opts?: {
+  forceRefresh?: boolean;
+}) => Promise<DraftCloudAuthContext | null>;
+
+export interface NewThreadDraftStoreOptions {
+  tabId?: string;
+  channelName?: string;
+  localPersistDebounceMs?: number;
+  cloudPushDebounceMs?: number;
+  cloudPullCooldownMs?: number;
+  endpointBase?: string;
+  now?: () => number;
+  fetchFn?: typeof fetch;
+  authProvider?: DraftCloudAuthProvider;
+  disableIndexedDb?: boolean;
+}
+
+type SyncChannelMessage =
+  | {
+      type: 'draft-update';
+      senderTabId: string;
+      scope: string;
+      draft: NewThreadDraft;
+    }
+  | {
+      type: 'server-ack';
+      senderTabId: string;
+      scope: string;
+      ackedRev: number;
+      serverRev: number;
+      cleared: boolean;
+      cloudStoredBlobIds: string[];
+      stillDirty?: boolean;
+    }
+  | {
+      type: 'draft-sync-request';
+      senderTabId: string;
+      scope: string;
+    }
+  | {
+      type: 'clear-scope';
+      senderTabId: string;
+      scope: string;
+    };
+
+interface StoredBlobEntry {
+  key: string;
+  scope: string;
+  blobId: string;
+  blob: Blob;
+  name: string;
+  mimeType: string;
+  size: number;
+  savedAt: number;
+}
+
+interface CloudDraftPayload {
+  schemaVersion: 1;
+  prompt: string;
+  executorId: string;
+  workingDir: string;
+  modelSelection: ModelSelectionState | null;
+  attachments: NewThreadDraftAttachment[];
+  serverRev: number;
+  updatedAt: number;
+  cleared: boolean;
+}
+
+export function makeDraftBlobId(): string {
+  return `nd_${randomUuid().replace(/-/g, '')}`;
+}
+
+export function isValidDraftBlobId(id: string): boolean {
+  return BLOB_ID_RE.test(id);
+}
+
+export function hasMeaningfulNewThreadDraft(
+  draft: Pick<NewThreadDraft, 'prompt' | 'workingDir' | 'attachments' | 'cleared'>,
+): boolean {
+  if (draft.cleared) return false;
+  return (
+    draft.prompt.trim().length > 0 ||
+    draft.workingDir.trim().length > 0 ||
+    draft.attachments.length > 0
+  );
+}
+
+export function isUploadedRefReusable(
+  att: Pick<NewThreadDraftAttachment, 'uploaded' | 'uploadedTargetDeviceId' | 'uploadedAt'>,
+  targetDeviceId: string,
+  nowMs: number = Date.now(),
+): boolean {
+  if (!att.uploaded || !targetDeviceId) return false;
+  if (att.uploadedTargetDeviceId && att.uploadedTargetDeviceId !== targetDeviceId) return false;
+  if (typeof att.uploadedAt === 'number' && Number.isFinite(att.uploadedAt) && att.uploadedAt > 0) {
+    if (nowMs - att.uploadedAt >= AGENT_NET_UPLOAD_REUSE_TTL_MS) return false;
+  }
+  return true;
+}
+
+function makeStorageKey(scope: string): string {
+  return `${STORAGE_PREFIX}${encodeURIComponent(scope)}`;
+}
+
+function parseStorageKey(key: string): string | null {
+  if (!key.startsWith(STORAGE_PREFIX)) return null;
+  try {
+    const scope = decodeURIComponent(key.slice(STORAGE_PREFIX.length));
+    return scope || null;
+  } catch {
+    return null;
+  }
+}
+
+function makeBlobKey(scope: string, blobId: string): string {
+  return `${scope}\u0000${blobId}`;
+}
+
+function sanitizeModelSelection(raw: unknown): ModelSelectionState | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const parsed = raw as Partial<ModelSelectionState>;
+  if (
+    typeof parsed.itemId === 'string' &&
+    parsed.itemId.trim().length > 0 &&
+    (parsed.harness === 'claude-code' ||
+      parsed.harness === 'codex' ||
+      parsed.harness === 'pi' ||
+      parsed.harness === 'acp')
+  ) {
+    return {
+      itemId: parsed.itemId.trim(),
+      harness: parsed.harness,
+      effort: typeof parsed.effort === 'string' ? parsed.effort : '',
+      speed: parsed.speed === true || parsed.speed === 'ultrafast' ? parsed.speed : false,
+    };
+  }
+  return null;
+}
+
+function sanitizeUploadedAttachment(raw: unknown): NaraSerializedAttachment | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Partial<NaraSerializedAttachment>;
+  if (
+    typeof obj.name !== 'string' ||
+    typeof obj.path !== 'string' ||
+    !obj.path ||
+    typeof obj.mimeType !== 'string' ||
+    typeof obj.size !== 'number' ||
+    !Number.isSafeInteger(obj.size) ||
+    obj.size <= 0
+  ) {
+    return null;
+  }
+  const category: NaraAttachmentCategory =
+    obj.category === 'image' ||
+    obj.category === 'pdf' ||
+    obj.category === 'text' ||
+    obj.category === 'office' ||
+    obj.category === 'file'
+      ? obj.category
+      : 'file';
+  return {
+    id: typeof obj.id === 'string' && obj.id ? obj.id : obj.path,
+    name: obj.name,
+    path: obj.path,
+    ext: typeof obj.ext === 'string' ? obj.ext : '',
+    size: obj.size,
+    sha256: typeof obj.sha256 === 'string' ? obj.sha256 : '',
+    category,
+    mimeType: obj.mimeType,
+    originalName:
+      typeof obj.originalName === 'string' && obj.originalName ? obj.originalName : obj.name,
+    ...(typeof obj.url === 'string' && obj.url ? { url: obj.url } : {}),
+    ...(obj.pathOrigin === 'desktop-host' ? { pathOrigin: 'desktop-host' as const } : {}),
+  };
+}
+
+function sanitizeDraftAttachment(raw: unknown): NewThreadDraftAttachment | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Partial<NewThreadDraftAttachment>;
+  if (
+    typeof obj.blobId !== 'string' ||
+    !BLOB_ID_RE.test(obj.blobId) ||
+    typeof obj.name !== 'string' ||
+    !obj.name.trim() ||
+    typeof obj.size !== 'number' ||
+    !Number.isSafeInteger(obj.size) ||
+    obj.size <= 0
+  ) {
+    return null;
+  }
+  const category: NaraAttachmentCategory =
+    obj.category === 'image' ||
+    obj.category === 'pdf' ||
+    obj.category === 'text' ||
+    obj.category === 'office' ||
+    obj.category === 'file'
+      ? obj.category
+      : 'file';
+  const uploaded = obj.uploaded ? sanitizeUploadedAttachment(obj.uploaded) : null;
+  return {
+    blobId: obj.blobId,
+    name: obj.name,
+    size: obj.size,
+    mimeType: typeof obj.mimeType === 'string' && obj.mimeType ? obj.mimeType : 'application/octet-stream',
+    category,
+    ...(typeof obj.sha256 === 'string' && obj.sha256 ? { sha256: obj.sha256 } : {}),
+    cloudStored: obj.cloudStored === true,
+    ...(uploaded ? { uploaded } : {}),
+    ...(uploaded && typeof obj.uploadedTargetDeviceId === 'string' && obj.uploadedTargetDeviceId
+      ? { uploadedTargetDeviceId: obj.uploadedTargetDeviceId }
+      : {}),
+    ...(uploaded && typeof obj.uploadedAt === 'number' && Number.isFinite(obj.uploadedAt) && obj.uploadedAt > 0
+      ? { uploadedAt: Math.floor(obj.uploadedAt) }
+      : {}),
+  };
+}
+
+function sanitizeDraft(raw: unknown): NewThreadDraft | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Partial<NewThreadDraft>;
+  const attachments = Array.isArray(obj.attachments)
+    ? obj.attachments
+        .map(sanitizeDraftAttachment)
+        .filter((item): item is NewThreadDraftAttachment => item !== null)
+        .slice(0, NEW_THREAD_DRAFT_MAX_ATTACHMENTS)
+    : [];
+  const rev =
+    typeof obj.rev === 'number' && Number.isSafeInteger(obj.rev) && obj.rev >= 0 ? obj.rev : 0;
+  const serverRev =
+    typeof obj.serverRev === 'number' && Number.isSafeInteger(obj.serverRev) && obj.serverRev >= 0
+      ? obj.serverRev
+      : 0;
+  const updatedAt =
+    typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt) && obj.updatedAt >= 0
+      ? Math.floor(obj.updatedAt)
+      : 0;
+  const pendingClearBlobIds = Array.isArray(obj.pendingClearBlobIds)
+    ? obj.pendingClearBlobIds
+        .filter((id): id is string => typeof id === 'string' && BLOB_ID_RE.test(id))
+        .slice(0, NEW_THREAD_DRAFT_MAX_ATTACHMENTS)
+    : undefined;
+  return {
+    prompt: typeof obj.prompt === 'string' ? obj.prompt : '',
+    executorId: typeof obj.executorId === 'string' ? obj.executorId : '',
+    workingDir: typeof obj.workingDir === 'string' ? obj.workingDir : '',
+    modelSelection: sanitizeModelSelection(obj.modelSelection),
+    attachments,
+    rev,
+    serverRev,
+    cleared: obj.cleared === true,
+    updatedAt,
+    dirty: obj.dirty === true,
+    ...(pendingClearBlobIds && pendingClearBlobIds.length > 0 ? { pendingClearBlobIds } : {}),
+  };
+}
+
+function sanitizeCloudPayload(raw: unknown): CloudDraftPayload | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Partial<CloudDraftPayload>;
+  if (obj.schemaVersion !== 1) return null;
+  const sanitized = sanitizeDraft(obj);
+  if (!sanitized) return null;
+  return {
+    schemaVersion: 1,
+    prompt: sanitized.prompt,
+    executorId: sanitized.executorId,
+    workingDir: sanitized.workingDir,
+    modelSelection: sanitized.modelSelection,
+    attachments: sanitized.attachments,
+    serverRev: sanitized.serverRev,
+    updatedAt: sanitized.updatedAt,
+    cleared: sanitized.cleared,
+  };
+}
+
+function cloneDraft(d: NewThreadDraft): NewThreadDraft {
+  return {
+    prompt: d.prompt,
+    executorId: d.executorId,
+    workingDir: d.workingDir,
+    modelSelection: d.modelSelection ? { ...d.modelSelection } : null,
+    attachments: d.attachments.map((att) => ({
+      ...att,
+      ...(att.uploaded ? { uploaded: { ...att.uploaded } } : {}),
+    })),
+    rev: d.rev,
+    serverRev: d.serverRev,
+    cleared: d.cleared,
+    updatedAt: d.updatedAt,
+    dirty: d.dirty,
+    ...(d.pendingClearBlobIds && d.pendingClearBlobIds.length > 0
+      ? { pendingClearBlobIds: [...d.pendingClearBlobIds] }
+      : {}),
+  };
+}
+
+/**
+ * Matches App.tsx's `region:userId:orgId` scope format (including personal `region:userId:`)
+ * against `browserRuntime.getDiagnosticsAuthContext()`'s `region:userId` scope format.
+ */
+export function matchesDraftAuthScope(authScope: string | null, draftScope: string): boolean {
+  if (!authScope) return true;
+  return draftScope === authScope || draftScope.startsWith(`${authScope}:`);
+}
+
+function parseRetryAfterMs(header: string | null): number {
+  if (!header) return 15_000;
+  const seconds = Number(header.trim());
+  if (Number.isFinite(seconds) && seconds > 0) {
+    return Math.min(120_000, Math.max(1_000, Math.ceil(seconds * 1000)));
+  }
+  const dateMs = Date.parse(header);
+  if (Number.isFinite(dateMs)) {
+    return Math.min(120_000, Math.max(1_000, dateMs - Date.now()));
+  }
+  return 15_000;
+}
+
+function toFile(blob: Blob, name: string, mimeType: string): File {
+  if (typeof File !== 'undefined') {
+    if (blob instanceof File && blob.name === name) return blob;
+    return new File([blob], name, { type: mimeType || blob.type || 'application/octet-stream' });
+  }
+  return Object.assign(blob, {
+    name,
+    lastModified: Date.now(),
+    webkitRelativePath: '',
+  }) as File;
+}
+
+class LocalDraftBlobStore {
+  private readonly mem = new Map<string, File>();
+  private dbPromise: Promise<IDBDatabase | null> | null = null;
+  private readonly disabled: boolean;
+
+  constructor(disabled = false) {
+    this.disabled = disabled;
+  }
+
+  private openDb(): Promise<IDBDatabase | null> {
+    if (this.disabled || typeof indexedDB === 'undefined') {
+      return Promise.resolve(null);
+    }
+    if (this.dbPromise) return this.dbPromise;
+    this.dbPromise = new Promise<IDBDatabase | null>((resolve) => {
+      try {
+        const req = indexedDB.open(BLOB_DB_NAME, BLOB_DB_VERSION);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(BLOB_STORE_NAME)) {
+            const store = db.createObjectStore(BLOB_STORE_NAME, { keyPath: 'key' });
+            store.createIndex(BLOB_SCOPE_INDEX, 'scope', { unique: false });
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+        req.onblocked = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+    return this.dbPromise;
+  }
+
+  peekMemory(scope: string, blobId: string): File | null {
+    return this.mem.get(makeBlobKey(scope, blobId)) ?? null;
+  }
+
+  async put(scope: string, blobId: string, file: File): Promise<void> {
+    if (!scope || !isValidDraftBlobId(blobId)) return;
+    const key = makeBlobKey(scope, blobId);
+    this.mem.set(key, file);
+    if (file.size > NEW_THREAD_DRAFT_LOCAL_MAX_BLOB_BYTES) return;
+    const db = await this.openDb();
+    if (!db) return;
+    await new Promise<void>((resolve) => {
+      try {
+        const tx = db.transaction(BLOB_STORE_NAME, 'readwrite');
+        const store = tx.objectStore(BLOB_STORE_NAME);
+        const entry: StoredBlobEntry = {
+          key,
+          scope,
+          blobId,
+          blob: file,
+          name: file.name,
+          mimeType: file.type || 'application/octet-stream',
+          size: file.size,
+          savedAt: Date.now(),
+        };
+        store.put(entry);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+        tx.onabort = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  }
+
+  async get(
+    scope: string,
+    blobId: string,
+    fallback?: { name: string; mimeType: string },
+  ): Promise<File | null> {
+    if (!scope || !isValidDraftBlobId(blobId)) return null;
+    const key = makeBlobKey(scope, blobId);
+    const inMem = this.mem.get(key);
+    if (inMem) return inMem;
+    const db = await this.openDb();
+    if (!db) return null;
+    const entry = await new Promise<StoredBlobEntry | null>((resolve) => {
+      try {
+        const tx = db.transaction(BLOB_STORE_NAME, 'readonly');
+        const req = tx.objectStore(BLOB_STORE_NAME).get(key);
+        req.onsuccess = () => resolve((req.result as StoredBlobEntry | undefined) ?? null);
+        req.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+    if (!entry?.blob) return null;
+    const file = toFile(
+      entry.blob,
+      fallback?.name || entry.name || 'attachment',
+      fallback?.mimeType || entry.mimeType || 'application/octet-stream',
+    );
+    this.mem.set(key, file);
+    return file;
+  }
+
+  async delete(scope: string, blobId: string): Promise<void> {
+    if (!scope || !blobId) return;
+    const key = makeBlobKey(scope, blobId);
+    this.mem.delete(key);
+    const db = await this.openDb();
+    if (!db) return;
+    await new Promise<void>((resolve) => {
+      try {
+        const tx = db.transaction(BLOB_STORE_NAME, 'readwrite');
+        tx.objectStore(BLOB_STORE_NAME).delete(key);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+        tx.onabort = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  }
+
+  async pruneScopeExcept(scope: string, keepBlobIds: ReadonlySet<string>): Promise<void> {
+    if (!scope) return;
+    const prefix = `${scope}\u0000`;
+    for (const k of [...this.mem.keys()]) {
+      if (k.startsWith(prefix)) {
+        const id = k.slice(prefix.length);
+        if (!keepBlobIds.has(id)) this.mem.delete(k);
+      }
+    }
+    const db = await this.openDb();
+    if (!db) return;
+    await new Promise<void>((resolve) => {
+      try {
+        const tx = db.transaction(BLOB_STORE_NAME, 'readwrite');
+        const idx = tx.objectStore(BLOB_STORE_NAME).index(BLOB_SCOPE_INDEX);
+        const req = idx.openCursor(IDBKeyRange.only(scope));
+        req.onsuccess = () => {
+          const cursor = req.result;
+          if (!cursor) return;
+          const val = cursor.value as StoredBlobEntry | undefined;
+          if (val && !keepBlobIds.has(val.blobId)) {
+            cursor.delete();
+          }
+          cursor.continue();
+        };
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+        tx.onabort = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  }
+
+  async clearScope(scope: string): Promise<void> {
+    if (!scope) return;
+    const matchesScope = (candidate: string) =>
+      candidate === scope || candidate.startsWith(`${scope}:`);
+    for (const k of [...this.mem.keys()]) {
+      const sep = k.indexOf('\u0000');
+      if (sep > 0 && matchesScope(k.slice(0, sep))) {
+        this.mem.delete(k);
+      }
+    }
+    const db = await this.openDb();
+    if (!db) return;
+    await new Promise<void>((resolve) => {
+      try {
+        const tx = db.transaction(BLOB_STORE_NAME, 'readwrite');
+        const store = tx.objectStore(BLOB_STORE_NAME);
+        const req = store.openCursor();
+        req.onsuccess = () => {
+          const cursor = req.result;
+          if (!cursor) return;
+          const val = cursor.value as StoredBlobEntry | undefined;
+          if (val && matchesScope(val.scope)) {
+            cursor.delete();
+          }
+          cursor.continue();
+        };
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+        tx.onabort = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  }
+}
+
+export class NewThreadDraftStore {
+  readonly tabId: string;
+  private readonly channelName: string;
+  private readonly localPersistDebounceMs: number;
+  private readonly cloudPushDebounceMs: number;
+  private readonly cloudPullCooldownMs: number;
+  private readonly endpointBase: string;
+  private readonly nowFn: () => number;
+  private readonly fetchFn: typeof fetch;
+  private authProvider: DraftCloudAuthProvider | null;
+  private readonly blobStore: LocalDraftBlobStore;
+
+  private readonly cache = new Map<string, NewThreadDraft>();
+  private readonly listeners = new Map<string, Set<(draft: NewThreadDraft) => void>>();
+  private readonly localPersistTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly cloudPushTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly cloudPushInFlight = new Map<string, Promise<void>>();
+  private readonly cloudPushReschedule = new Set<string>();
+  private readonly cloudPullInFlight = new Map<string, Promise<NewThreadDraft | null>>();
+  private readonly lastCloudPullAt = new Map<string, number>();
+  private readonly blobDownloadInFlight = new Map<string, Promise<File | null>>();
+  private readonly blobUploadInFlight = new Map<string, Promise<boolean>>();
+  private readonly blobUploadFailures = new Map<string, number>();
+  private readonly cloudBackoffUntil = new Map<string, number>();
+  private readonly scopeGeneration = new Map<string, number>();
+
+  private channel: BroadcastChannel | null = null;
+  private boundStorageHandler: ((e: StorageEvent) => void) | null = null;
+  private boundFlushHandler: (() => void) | null = null;
+  private started = false;
+
+  constructor(opts: NewThreadDraftStoreOptions = {}) {
+    this.tabId = opts.tabId ?? randomUuid();
+    this.channelName = opts.channelName ?? DEFAULT_CHANNEL_NAME;
+    this.localPersistDebounceMs = opts.localPersistDebounceMs ?? DEFAULT_LOCAL_PERSIST_DEBOUNCE_MS;
+    this.cloudPushDebounceMs = opts.cloudPushDebounceMs ?? DEFAULT_CLOUD_PUSH_DEBOUNCE_MS;
+    this.cloudPullCooldownMs = opts.cloudPullCooldownMs ?? DEFAULT_CLOUD_PULL_COOLDOWN_MS;
+    this.endpointBase = (opts.endpointBase ?? '/proxy/drafts/new-thread').replace(/\/+$/, '');
+    this.nowFn = opts.now ?? (() => Date.now());
+    this.fetchFn =
+      opts.fetchFn ??
+      ((input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init));
+    this.authProvider = opts.authProvider ?? null;
+    this.blobStore = new LocalDraftBlobStore(opts.disableIndexedDb === true);
+  }
+
+  setAuthProvider(provider: DraftCloudAuthProvider | null): void {
+    this.authProvider = provider;
+  }
+
+  private getScopeGen(scope: string): number {
+    return this.scopeGeneration.get(scope) ?? 0;
+  }
+
+  private bumpScopeGen(scope: string): number {
+    const next = this.getScopeGen(scope) + 1;
+    this.scopeGeneration.set(scope, next);
+    return next;
+  }
+
+  private ensureStarted(): void {
+    if (this.started) return;
+    this.started = true;
+
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        this.channel = new BroadcastChannel(this.channelName);
+        this.channel.onmessage = (ev: MessageEvent<SyncChannelMessage>) => {
+          this.handleChannelMessage(ev.data);
+        };
+      } catch {
+        this.channel = null;
+      }
+    }
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      this.boundStorageHandler = (ev: StorageEvent) => {
+        if (!ev.key || !ev.newValue) return;
+        const scope = parseStorageKey(ev.key);
+        if (!scope) return;
+        try {
+          const parsed = sanitizeDraft(JSON.parse(ev.newValue));
+          if (parsed) {
+            this.applySiblingDraft(scope, parsed);
+          }
+        } catch {
+          // ignore malformed entries
+        }
+      };
+      this.boundFlushHandler = () => {
+        this.flushPendingLocalPersists();
+        for (const [scope, draft] of this.cache.entries()) {
+          if (draft.dirty && (draft.cleared || hasMeaningfulNewThreadDraft(draft))) {
+            this.cancelCloudPushTimer(scope);
+            void this.pushToCloud(scope, { keepalive: true });
+          }
+        }
+      };
+      window.addEventListener('storage', this.boundStorageHandler);
+      window.addEventListener('pagehide', this.boundFlushHandler);
+      window.addEventListener('beforeunload', this.boundFlushHandler);
+    }
+  }
+
+  getDraft(scope: string): NewThreadDraft {
+    if (!scope) return cloneDraft(EMPTY_NEW_THREAD_DRAFT);
+    this.ensureStarted();
+    const cached = this.cache.get(scope);
+    if (cached) return cloneDraft(cached);
+    const loaded = this.readFromStorage(scope);
+    if (loaded) {
+      this.cache.set(scope, loaded);
+      return cloneDraft(loaded);
+    }
+    return cloneDraft(EMPTY_NEW_THREAD_DRAFT);
+  }
+
+  subscribe(scope: string, listener: (draft: NewThreadDraft) => void): () => void {
+    if (!scope) return () => undefined;
+    this.ensureStarted();
+    let set = this.listeners.get(scope);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(scope, set);
+    }
+    set.add(listener);
+    if (!this.cache.has(scope)) {
+      this.broadcast({ type: 'draft-sync-request', senderTabId: this.tabId, scope });
+    }
+    return () => {
+      const cur = this.listeners.get(scope);
+      if (!cur) return;
+      cur.delete(listener);
+      if (cur.size === 0) this.listeners.delete(scope);
+    };
+  }
+
+  async putLocalBlob(scope: string, blobId: string, file: File): Promise<void> {
+    if (!scope || !isValidDraftBlobId(blobId)) return;
+    await this.blobStore.put(scope, blobId, file);
+  }
+
+  peekLocalBlob(scope: string, blobId: string): File | null {
+    if (!scope || !isValidDraftBlobId(blobId)) return null;
+    return this.blobStore.peekMemory(scope, blobId);
+  }
+
+  async getLocalBlob(
+    scope: string,
+    blobId: string,
+    fallback?: { name: string; mimeType: string },
+  ): Promise<File | null> {
+    if (!scope || !isValidDraftBlobId(blobId)) return null;
+    return this.blobStore.get(scope, blobId, fallback);
+  }
+
+  async ensureAttachmentFile(
+    scope: string,
+    att: Pick<NewThreadDraftAttachment, 'blobId' | 'name' | 'mimeType' | 'cloudStored'>,
+    opts?: { allowCloudDownload?: boolean },
+  ): Promise<File | null> {
+    if (!scope || !isValidDraftBlobId(att.blobId)) return null;
+    const local = await this.blobStore.get(scope, att.blobId, {
+      name: att.name,
+      mimeType: att.mimeType,
+    });
+    if (local) return local;
+    if (!att.cloudStored || opts?.allowCloudDownload === false) return null;
+
+    const inflightKey = makeBlobKey(scope, att.blobId);
+    const existing = this.blobDownloadInFlight.get(inflightKey);
+    if (existing) return existing;
+
+    const gen = this.getScopeGen(scope);
+    const task = (async (): Promise<File | null> => {
+      const res = await this.authedFetch(
+        scope,
+        (region) =>
+          `${this.endpointBase}/blobs/${encodeURIComponent(att.blobId)}?region=${encodeURIComponent(region)}`,
+        { method: 'GET' },
+      );
+      if (!res || !res.ok) return null;
+      const blob = await res.blob();
+      if (this.getScopeGen(scope) !== gen || blob.size <= 0) return null;
+      const file = toFile(blob, att.name, att.mimeType || blob.type || 'application/octet-stream');
+      await this.blobStore.put(scope, att.blobId, file);
+      return file;
+    })()
+      .catch(() => null)
+      .finally(() => {
+        if (this.blobDownloadInFlight.get(inflightKey) === task) {
+          this.blobDownloadInFlight.delete(inflightKey);
+        }
+      });
+    this.blobDownloadInFlight.set(inflightKey, task);
+    return task;
+  }
+
+  updateDraft(
+    scope: string,
+    patch: {
+      prompt?: string;
+      executorId?: string;
+      workingDir?: string;
+      modelSelection?: ModelSelectionState | null;
+      attachments?: readonly NewThreadDraftAttachment[];
+    },
+    opts?: { immediatePersist?: boolean; immediateCloudPush?: boolean; skipCloudPush?: boolean },
+  ): NewThreadDraft {
+    if (!scope) return cloneDraft(EMPTY_NEW_THREAD_DRAFT);
+    this.ensureStarted();
+    const prev = this.cache.get(scope) ?? this.readFromStorage(scope) ?? EMPTY_NEW_THREAD_DRAFT;
+    const now = this.nowFn();
+    const prevByBlobId = new Map(prev.attachments.map((att) => [att.blobId, att]));
+    const nextAttachments =
+      patch.attachments !== undefined
+        ? patch.attachments
+            .slice(0, NEW_THREAD_DRAFT_MAX_ATTACHMENTS)
+            .map((att) => ({
+              ...att,
+              cloudStored: att.cloudStored || prevByBlobId.get(att.blobId)?.cloudStored === true,
+              ...(att.uploaded ? { uploaded: { ...att.uploaded } } : {}),
+            }))
+        : prev.attachments.map((att) => ({
+            ...att,
+            ...(att.uploaded ? { uploaded: { ...att.uploaded } } : {}),
+          }));
+    const next: NewThreadDraft = {
+      prompt: patch.prompt !== undefined ? patch.prompt : prev.prompt,
+      executorId: patch.executorId !== undefined ? patch.executorId : prev.executorId,
+      workingDir: patch.workingDir !== undefined ? patch.workingDir : prev.workingDir,
+      modelSelection:
+        patch.modelSelection !== undefined
+          ? patch.modelSelection
+            ? { ...patch.modelSelection }
+            : null
+          : prev.modelSelection
+            ? { ...prev.modelSelection }
+            : null,
+      attachments: nextAttachments,
+      rev: prev.rev + 1,
+      serverRev: prev.serverRev,
+      cleared: false,
+      updatedAt: now,
+      dirty: true,
+    };
+
+    const keepIds = new Set(next.attachments.map((a) => a.blobId));
+    for (const prevAtt of prev.attachments) {
+      if (!keepIds.has(prevAtt.blobId)) {
+        void this.blobStore.delete(scope, prevAtt.blobId);
+      }
+    }
+
+    this.cache.set(scope, next);
+    this.broadcast({ type: 'draft-update', senderTabId: this.tabId, scope, draft: next });
+
+    if (opts?.immediatePersist) {
+      this.cancelLocalPersistTimer(scope);
+      this.writeToStorage(scope, next);
+    } else {
+      this.scheduleLocalPersist(scope);
+    }
+
+    if (!opts?.skipCloudPush) {
+      if (hasMeaningfulNewThreadDraft(next)) {
+        if (opts?.immediateCloudPush) {
+          this.cancelCloudPushTimer(scope);
+          void this.pushToCloud(scope);
+        } else {
+          this.scheduleCloudPush(scope);
+        }
+      } else if (prev.serverRev > 0 || hasMeaningfulNewThreadDraft(prev)) {
+        // User manually deleted all content/attachments from a previously synced draft:
+        // convert to a pending cloud clear serialized through the single cloud mutation queue.
+        const clearedDraft: NewThreadDraft = {
+          ...next,
+          cleared: true,
+          dirty: true,
+          pendingClearBlobIds: prev.attachments.map((a) => a.blobId),
+        };
+        this.cache.set(scope, clearedDraft);
+        this.writeToStorage(scope, clearedDraft);
+        this.broadcast({ type: 'draft-update', senderTabId: this.tabId, scope, draft: clearedDraft });
+        this.cancelCloudPushTimer(scope);
+        void this.pushToCloud(scope);
+        return cloneDraft(clearedDraft);
+      }
+    }
+
+    return cloneDraft(next);
+  }
+
+  clearDraft(
+    scope: string,
+    opts?: { syncCloud?: boolean; keepExecutorAndModel?: boolean },
+  ): NewThreadDraft {
+    if (!scope) return cloneDraft(EMPTY_NEW_THREAD_DRAFT);
+    this.ensureStarted();
+    const prev = this.cache.get(scope) ?? this.readFromStorage(scope) ?? EMPTY_NEW_THREAD_DRAFT;
+    const prevBlobIds = [
+      ...new Set([
+        ...prev.attachments.map((a) => a.blobId),
+        ...(prev.pendingClearBlobIds ?? []),
+      ]),
+    ];
+    const now = this.nowFn();
+    const shouldSyncCloud = opts?.syncCloud !== false;
+    const next: NewThreadDraft = {
+      prompt: '',
+      executorId: opts?.keepExecutorAndModel ? prev.executorId : '',
+      workingDir: '',
+      modelSelection: opts?.keepExecutorAndModel && prev.modelSelection ? { ...prev.modelSelection } : null,
+      attachments: [],
+      rev: prev.rev + 1,
+      serverRev: prev.serverRev,
+      cleared: true,
+      updatedAt: now,
+      dirty: shouldSyncCloud,
+      ...(shouldSyncCloud && prevBlobIds.length > 0 ? { pendingClearBlobIds: prevBlobIds } : {}),
+    };
+    this.cancelLocalPersistTimer(scope);
+    this.cancelCloudPushTimer(scope);
+    this.cache.set(scope, next);
+    this.writeToStorage(scope, next);
+    void this.blobStore.pruneScopeExcept(scope, new Set());
+    this.broadcast({ type: 'draft-update', senderTabId: this.tabId, scope, draft: next });
+
+    if (shouldSyncCloud) {
+      void this.pushToCloud(scope);
+    }
+    return cloneDraft(next);
+  }
+
+  async flushCloudSync(scope: string): Promise<void> {
+    if (!scope) return;
+    this.flushPendingLocalPersists();
+    const draft = this.cache.get(scope);
+    if (!draft || !draft.dirty) return;
+    this.cancelCloudPushTimer(scope);
+    if (!draft.cleared && !hasMeaningfulNewThreadDraft(draft)) return;
+    await this.pushToCloud(scope);
+    const followUp = this.cloudPushInFlight.get(scope);
+    if (followUp) {
+      await followUp;
+    }
+  }
+
+  pullFromCloud(scope: string, opts?: { force?: boolean }): Promise<NewThreadDraft | null> {
+    if (!scope || !this.authProvider) return Promise.resolve(null);
+    this.ensureStarted();
+    const now = this.nowFn();
+    const backoffUntil = this.cloudBackoffUntil.get(scope) ?? 0;
+    if (backoffUntil > now) return Promise.resolve(null);
+
+    const existing = this.cloudPullInFlight.get(scope);
+    if (existing) return existing;
+
+    const lastPull = this.lastCloudPullAt.get(scope) ?? 0;
+    if (!opts?.force && now - lastPull < this.cloudPullCooldownMs) {
+      return Promise.resolve(this.getDraft(scope));
+    }
+
+    const gen = this.getScopeGen(scope);
+    const task = (async (): Promise<NewThreadDraft | null> => {
+      this.lastCloudPullAt.set(scope, this.nowFn());
+      const res = await this.authedFetch(
+        scope,
+        (region) => `${this.endpointBase}?region=${encodeURIComponent(region)}`,
+        { method: 'GET' },
+      );
+      if (!res || !res.ok || this.getScopeGen(scope) !== gen) return null;
+      const body = (await res.json().catch(() => null)) as { draft?: unknown } | null;
+      if (this.getScopeGen(scope) !== gen) return null;
+
+      const cloud = body?.draft ? sanitizeCloudPayload(body.draft) : null;
+      const local = this.cache.get(scope) ?? this.readFromStorage(scope) ?? EMPTY_NEW_THREAD_DRAFT;
+
+      if (!cloud) {
+        if (local.dirty && local.cleared) {
+          // Server has no draft at all -> local pending clear is satisfied.
+          const settled: NewThreadDraft = {
+            ...cloneDraft(local),
+            dirty: false,
+            pendingClearBlobIds: undefined,
+          };
+          this.cache.set(scope, settled);
+          this.writeToStorage(scope, settled);
+          return cloneDraft(settled);
+        }
+        if (local.dirty && hasMeaningfulNewThreadDraft(local)) {
+          this.scheduleCloudPush(scope);
+        }
+        return cloneDraft(local);
+      }
+
+      return this.reconcileWithCloud(scope, local, cloud);
+    })()
+      .catch(() => null)
+      .finally(() => {
+        if (this.cloudPullInFlight.get(scope) === task) {
+          this.cloudPullInFlight.delete(scope);
+        }
+      });
+
+    this.cloudPullInFlight.set(scope, task);
+    return task;
+  }
+
+  clearScope(scope: string): void {
+    if (!scope) return;
+    this.ensureStarted();
+    const matchesScope = (candidate: string) =>
+      candidate === scope || candidate.startsWith(`${scope}:`);
+    for (const k of [...this.cache.keys()]) {
+      if (matchesScope(k)) {
+        this.bumpScopeGen(k);
+        this.cancelLocalPersistTimer(k);
+        this.cancelCloudPushTimer(k);
+        this.cloudPushReschedule.delete(k);
+        this.lastCloudPullAt.delete(k);
+        this.cloudBackoffUntil.delete(k);
+        this.cache.delete(k);
+        this.emitToListeners(k, EMPTY_NEW_THREAD_DRAFT);
+      }
+    }
+    this.bumpScopeGen(scope);
+    this.clearStorageScope(scope);
+    void this.blobStore.clearScope(scope);
+    this.broadcast({ type: 'clear-scope', senderTabId: this.tabId, scope });
+  }
+
+  flushPendingLocalPersists(): void {
+    for (const [scope, timer] of [...this.localPersistTimers.entries()]) {
+      clearTimeout(timer);
+      this.localPersistTimers.delete(scope);
+      const draft = this.cache.get(scope);
+      if (draft) {
+        this.writeToStorage(scope, draft);
+      }
+    }
+  }
+
+  dispose(): void {
+    this.flushPendingLocalPersists();
+    for (const timer of this.cloudPushTimers.values()) clearTimeout(timer);
+    this.cloudPushTimers.clear();
+    this.cloudPushReschedule.clear();
+    this.started = false;
+    try {
+      this.channel?.close();
+    } catch {
+      // ignore
+    }
+    this.channel = null;
+    if (typeof window !== 'undefined') {
+      if (this.boundStorageHandler) {
+        window.removeEventListener('storage', this.boundStorageHandler);
+      }
+      if (this.boundFlushHandler) {
+        window.removeEventListener('pagehide', this.boundFlushHandler);
+        window.removeEventListener('beforeunload', this.boundFlushHandler);
+      }
+    }
+    this.boundStorageHandler = null;
+    this.boundFlushHandler = null;
+  }
+
+  private reconcileWithCloud(
+    scope: string,
+    local: NewThreadDraft,
+    cloud: CloudDraftPayload,
+  ): NewThreadDraft {
+    const localHasContent = hasMeaningfulNewThreadDraft(local);
+    const cloudIsNewerRev = cloud.serverRev > local.serverRev;
+    const cloudNewerOrLocalClean = !local.dirty || cloud.updatedAt >= local.updatedAt;
+
+    if (cloud.cleared) {
+      if (local.cleared && local.dirty) {
+        const settled: NewThreadDraft = {
+          ...cloneDraft(local),
+          serverRev: Math.max(local.serverRev, cloud.serverRev),
+          dirty: false,
+          pendingClearBlobIds: undefined,
+        };
+        this.cache.set(scope, settled);
+        this.writeToStorage(scope, settled);
+        return cloneDraft(settled);
+      }
+      if (cloudIsNewerRev && (!local.dirty || !localHasContent || cloud.updatedAt >= local.updatedAt)) {
+        const adopted: NewThreadDraft = {
+          prompt: '',
+          executorId: local.executorId,
+          workingDir: '',
+          modelSelection: local.modelSelection ? { ...local.modelSelection } : null,
+          attachments: [],
+          rev: local.rev + 1,
+          serverRev: cloud.serverRev,
+          cleared: true,
+          updatedAt: cloud.updatedAt,
+          dirty: false,
+        };
+        this.commitAdoptedDraft(scope, adopted);
+        return cloneDraft(adopted);
+      }
+      if (local.dirty && localHasContent) {
+        const rebased: NewThreadDraft = {
+          ...cloneDraft(local),
+          serverRev: Math.max(local.serverRev, cloud.serverRev),
+        };
+        this.cache.set(scope, rebased);
+        this.writeToStorage(scope, rebased);
+        this.scheduleCloudPush(scope);
+        return cloneDraft(rebased);
+      }
+      return cloneDraft(local);
+    }
+
+    // Pending local clear against a matching serverRev should be retried instead of resurrecting the cleared draft.
+    if (local.cleared && local.dirty && cloud.serverRev === local.serverRev) {
+      this.scheduleCloudPush(scope);
+      return cloneDraft(local);
+    }
+
+    if ((cloudIsNewerRev && cloudNewerOrLocalClean) || (!localHasContent && !local.cleared && cloud.serverRev >= local.serverRev)) {
+      const adopted: NewThreadDraft = {
+        prompt: cloud.prompt,
+        executorId: cloud.executorId,
+        workingDir: cloud.workingDir,
+        modelSelection: cloud.modelSelection ? { ...cloud.modelSelection } : null,
+        attachments: cloud.attachments.map((att) => ({
+          ...att,
+          ...(att.uploaded ? { uploaded: { ...att.uploaded } } : {}),
+        })),
+        rev: local.rev + 1,
+        serverRev: cloud.serverRev,
+        cleared: false,
+        updatedAt: cloud.updatedAt,
+        dirty: false,
+      };
+      this.commitAdoptedDraft(scope, adopted);
+      return cloneDraft(adopted);
+    }
+
+    if (local.dirty && localHasContent) {
+      const rebased: NewThreadDraft = {
+        ...cloneDraft(local),
+        serverRev: Math.max(local.serverRev, cloud.serverRev),
+      };
+      this.cache.set(scope, rebased);
+      this.writeToStorage(scope, rebased);
+      this.scheduleCloudPush(scope);
+      return cloneDraft(rebased);
+    }
+
+    return cloneDraft(local);
+  }
+
+  private commitAdoptedDraft(scope: string, adopted: NewThreadDraft): void {
+    this.cancelLocalPersistTimer(scope);
+    this.cancelCloudPushTimer(scope);
+    this.cache.set(scope, adopted);
+    this.writeToStorage(scope, adopted);
+    const keepIds = new Set(adopted.attachments.map((a) => a.blobId));
+    void this.blobStore.pruneScopeExcept(scope, keepIds);
+    this.broadcast({ type: 'draft-update', senderTabId: this.tabId, scope, draft: adopted });
+    this.emitToListeners(scope, adopted);
+  }
+
+  private hasEligibleUnuploadedBlobs(
+    scope: string,
+    attachments: readonly NewThreadDraftAttachment[],
+  ): boolean {
+    let totalCloudBytes = attachments
+      .filter((att) => att.cloudStored)
+      .reduce((sum, att) => sum + att.size, 0);
+    for (const att of attachments) {
+      if (att.cloudStored) continue;
+      if (att.size > NEW_THREAD_DRAFT_CLOUD_MAX_BLOB_BYTES) continue;
+      if (totalCloudBytes + att.size > NEW_THREAD_DRAFT_CLOUD_MAX_TOTAL_BYTES) continue;
+      const failures = this.blobUploadFailures.get(makeBlobKey(scope, att.blobId)) ?? 0;
+      if (failures >= MAX_BLOB_UPLOAD_FAILURES_PER_SESSION) continue;
+      if (this.blobStore.peekMemory(scope, att.blobId)) {
+        return true;
+      }
+      totalCloudBytes += att.size;
+    }
+    return false;
+  }
+
+  private async pushToCloud(scope: string, opts?: { keepalive?: boolean }): Promise<void> {
+    if (!scope || !this.authProvider) return;
+    const now = this.nowFn();
+    if ((this.cloudBackoffUntil.get(scope) ?? 0) > now) return;
+
+    if (this.cloudPushInFlight.has(scope)) {
+      this.cloudPushReschedule.add(scope);
+      return this.cloudPushInFlight.get(scope)!;
+    }
+
+    const gen = this.getScopeGen(scope);
+    const task = (async () => {
+      const snapshot = this.cache.get(scope);
+      if (!snapshot || !snapshot.dirty) {
+        return;
+      }
+
+      // Serialized cloud clear path: runs in the same queue after any in-flight PUT finishes.
+      if (snapshot.cleared) {
+        await this.executeSerializedCloudClear(scope, gen, snapshot, opts);
+        return;
+      }
+
+      if (!hasMeaningfulNewThreadDraft(snapshot)) {
+        return;
+      }
+
+      // Upload any eligible local attachment blobs that fit within the cloud R2 caps first.
+      const attachmentsToSync = snapshot.attachments.map((att) => ({
+        ...att,
+        ...(att.uploaded ? { uploaded: { ...att.uploaded } } : {}),
+      }));
+      let totalCloudBytes = attachmentsToSync
+        .filter((att) => att.cloudStored)
+        .reduce((sum, att) => sum + att.size, 0);
+      const newlyUploadedIds: string[] = [];
+
+      if (!opts?.keepalive) {
+        for (const att of attachmentsToSync) {
+          if (this.getScopeGen(scope) !== gen) return;
+          if (att.cloudStored) continue;
+          if (att.size > NEW_THREAD_DRAFT_CLOUD_MAX_BLOB_BYTES) continue;
+          if (totalCloudBytes + att.size > NEW_THREAD_DRAFT_CLOUD_MAX_TOTAL_BYTES) continue;
+          const failKey = makeBlobKey(scope, att.blobId);
+          const failures = this.blobUploadFailures.get(failKey) ?? 0;
+          if (failures >= MAX_BLOB_UPLOAD_FAILURES_PER_SESSION) continue;
+          const file = await this.blobStore.get(scope, att.blobId, {
+            name: att.name,
+            mimeType: att.mimeType,
+          });
+          if (!file || this.getScopeGen(scope) !== gen) continue;
+          const ok = await this.uploadCloudBlob(scope, att.blobId, file, att.sha256);
+          if (this.getScopeGen(scope) !== gen) return;
+          if (ok) {
+            att.cloudStored = true;
+            totalCloudBytes += att.size;
+            newlyUploadedIds.push(att.blobId);
+            this.blobUploadFailures.delete(failKey);
+          } else {
+            this.blobUploadFailures.set(failKey, failures + 1);
+          }
+        }
+      }
+
+      if (this.getScopeGen(scope) !== gen) return;
+
+      // Reflect cloudStored flags back into latest cached draft before metadata PUT,
+      // then re-snapshot latest draft so any edits, removals, or clears made during blob upload are respected.
+      if (newlyUploadedIds.length > 0) {
+        const latestBeforePut = this.cache.get(scope);
+        if (latestBeforePut && !latestBeforePut.cleared) {
+          const uploadedSet = new Set(newlyUploadedIds);
+          const updatedLatest: NewThreadDraft = {
+            ...latestBeforePut,
+            attachments: latestBeforePut.attachments.map((a) => ({
+              ...a,
+              cloudStored: a.cloudStored || uploadedSet.has(a.blobId),
+            })),
+          };
+          this.cache.set(scope, updatedLatest);
+          this.writeToStorage(scope, updatedLatest);
+        }
+      }
+
+      const currentForPut = this.cache.get(scope);
+      if (!currentForPut) return;
+      if (currentForPut.cleared) {
+        if (currentForPut.dirty) {
+          this.cloudPushReschedule.add(scope);
+        }
+        return;
+      }
+      if (!hasMeaningfulNewThreadDraft(currentForPut)) return;
+
+      const putRev = currentForPut.rev;
+      const putAttachments = currentForPut.attachments.map((att) => ({
+        ...att,
+        ...(att.uploaded ? { uploaded: { ...att.uploaded } } : {}),
+      }));
+      const remainingEligibleBlobs = this.hasEligibleUnuploadedBlobs(scope, putAttachments);
+
+      const sendPut = async (expectedServerRev: number) =>
+        this.authedFetch(
+          scope,
+          (region) => `${this.endpointBase}?region=${encodeURIComponent(region)}`,
+          {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            keepalive: opts?.keepalive === true,
+            body: JSON.stringify({
+              schemaVersion: 1,
+              prompt: currentForPut.prompt,
+              executorId: currentForPut.executorId,
+              workingDir: currentForPut.workingDir,
+              modelSelection: currentForPut.modelSelection,
+              attachments: putAttachments,
+              updatedAt: currentForPut.updatedAt,
+              expectedServerRev,
+            }),
+          },
+        );
+
+      let res = await sendPut(currentForPut.serverRev);
+      if (!res || this.getScopeGen(scope) !== gen) return;
+
+      if (res.status === 409) {
+        const conflictBody = (await res.json().catch(() => null)) as { draft?: unknown } | null;
+        if (this.getScopeGen(scope) !== gen) return;
+        const remote = conflictBody?.draft ? sanitizeCloudPayload(conflictBody.draft) : null;
+        if (!remote) {
+          res = await sendPut(0);
+          if (!res || this.getScopeGen(scope) !== gen) return;
+        } else {
+          const latestLocal = this.cache.get(scope) ?? currentForPut;
+          if (latestLocal.cleared) {
+            // Local draft was cleared while PUT was in flight; let the serialized clear reconcile next.
+            this.cloudPushReschedule.add(scope);
+            return;
+          }
+          if (remote.updatedAt > latestLocal.updatedAt) {
+            this.reconcileWithCloud(scope, latestLocal, remote);
+            return;
+          }
+          res = await sendPut(remote.serverRev);
+          if (!res || this.getScopeGen(scope) !== gen) return;
+        }
+      }
+
+      if (!res.ok) return;
+      const body = (await res.json().catch(() => null)) as { draft?: unknown } | null;
+      if (this.getScopeGen(scope) !== gen) return;
+      const stored = body?.draft ? sanitizeCloudPayload(body.draft) : null;
+      if (!stored) return;
+
+      const latest = this.cache.get(scope);
+      if (!latest) return;
+      // If user submitted/cleared while our own PUT was in flight, advance serverRev on the
+      // cleared draft so the queued DELETE uses the exact serverRev we just committed!
+      if (latest.cleared) {
+        const advancedClear: NewThreadDraft = {
+          ...latest,
+          serverRev: Math.max(latest.serverRev, stored.serverRev),
+          pendingClearBlobIds: [
+            ...new Set([
+              ...(latest.pendingClearBlobIds ?? []),
+              ...putAttachments.map((a) => a.blobId),
+            ]),
+          ],
+        };
+        this.cache.set(scope, advancedClear);
+        this.writeToStorage(scope, advancedClear);
+        this.broadcast({
+          type: 'server-ack',
+          senderTabId: this.tabId,
+          scope,
+          ackedRev: putRev,
+          serverRev: advancedClear.serverRev,
+          cleared: false,
+          cloudStoredBlobIds: newlyUploadedIds,
+          stillDirty: true,
+        });
+        if (advancedClear.dirty) {
+          this.cloudPushReschedule.add(scope);
+        }
+        return;
+      }
+
+      const stillHasEligibleBlobs =
+        remainingEligibleBlobs || this.hasEligibleUnuploadedBlobs(scope, latest.attachments);
+      const unchangedWhileInFlight = latest.rev === putRev && !stillHasEligibleBlobs;
+      const updated: NewThreadDraft = {
+        ...latest,
+        serverRev: Math.max(latest.serverRev, stored.serverRev),
+        dirty: !unchangedWhileInFlight,
+      };
+      this.cache.set(scope, updated);
+      this.writeToStorage(scope, updated);
+      this.broadcast({
+        type: 'server-ack',
+        senderTabId: this.tabId,
+        scope,
+        ackedRev: putRev,
+        serverRev: updated.serverRev,
+        cleared: false,
+        cloudStoredBlobIds: putAttachments.filter((a) => a.cloudStored).map((a) => a.blobId),
+        stillDirty: !unchangedWhileInFlight,
+      });
+      if (!unchangedWhileInFlight && !opts?.keepalive) {
+        this.cloudPushReschedule.add(scope);
+      }
+    })()
+      .catch(() => undefined)
+      .finally(() => {
+        if (this.cloudPushInFlight.get(scope) === task) {
+          this.cloudPushInFlight.delete(scope);
+        }
+        if (this.cloudPushReschedule.delete(scope) && this.getScopeGen(scope) === gen) {
+          const latestAfter = this.cache.get(scope);
+          if (latestAfter?.cleared && latestAfter.dirty) {
+            void this.pushToCloud(scope);
+          } else {
+            this.scheduleCloudPush(scope);
+          }
+        }
+      });
+
+    this.cloudPushInFlight.set(scope, task);
+    return task;
+  }
+
+  private async executeSerializedCloudClear(
+    scope: string,
+    gen: number,
+    snapshot: NewThreadDraft,
+    opts?: { keepalive?: boolean },
+  ): Promise<void> {
+    const validBlobIds = (snapshot.pendingClearBlobIds ?? [])
+      .filter(isValidDraftBlobId)
+      .slice(0, NEW_THREAD_DRAFT_MAX_ATTACHMENTS);
+    const res = await this.authedFetch(
+      scope,
+      (region) => {
+        const params = new URLSearchParams({ region });
+        // Always pass expectedServerRev (including 0) so an unseen cloud draft from another browser
+        // is never unconditionally wiped before being observed.
+        params.set('expectedServerRev', String(snapshot.serverRev));
+        if (validBlobIds.length > 0) params.set('blobIds', validBlobIds.join(','));
+        return `${this.endpointBase}?${params.toString()}`;
+      },
+      { method: 'DELETE', keepalive: opts?.keepalive === true },
+    );
+    if (!res || this.getScopeGen(scope) !== gen) return;
+    if (res.status === 409) {
+      const conflictBody = (await res.json().catch(() => null)) as { draft?: unknown } | null;
+      if (this.getScopeGen(scope) !== gen) return;
+      const remote = conflictBody?.draft ? sanitizeCloudPayload(conflictBody.draft) : null;
+      const latestLocal = this.cache.get(scope);
+      if (remote && !remote.cleared) {
+        if (!latestLocal || latestLocal.cleared) {
+          this.reconcileWithCloud(scope, latestLocal ?? EMPTY_NEW_THREAD_DRAFT, remote);
+        }
+      } else if (latestLocal && latestLocal.cleared) {
+        const settled: NewThreadDraft = {
+          ...latestLocal,
+          serverRev: Math.max(latestLocal.serverRev, remote?.serverRev ?? latestLocal.serverRev),
+          dirty: false,
+          pendingClearBlobIds: undefined,
+        };
+        this.cache.set(scope, settled);
+        this.writeToStorage(scope, settled);
+      }
+      return;
+    }
+    if (!res.ok) return;
+    const body = (await res.json().catch(() => null)) as { draft?: unknown } | null;
+    if (this.getScopeGen(scope) !== gen) return;
+    const tombstone = body?.draft ? sanitizeCloudPayload(body.draft) : null;
+    const latest = this.cache.get(scope);
+    if (tombstone && latest) {
+      const nextServerRev = Math.max(latest.serverRev, tombstone.serverRev);
+      if (latest.cleared && latest.rev === snapshot.rev) {
+        const settled: NewThreadDraft = {
+          ...latest,
+          serverRev: nextServerRev,
+          dirty: false,
+          pendingClearBlobIds: undefined,
+        };
+        this.cache.set(scope, settled);
+        this.writeToStorage(scope, settled);
+        this.broadcast({
+          type: 'server-ack',
+          senderTabId: this.tabId,
+          scope,
+          ackedRev: snapshot.rev,
+          serverRev: nextServerRev,
+          cleared: true,
+          cloudStoredBlobIds: [],
+        });
+      } else {
+        const rebased: NewThreadDraft = {
+          ...latest,
+          serverRev: nextServerRev,
+        };
+        this.cache.set(scope, rebased);
+        this.writeToStorage(scope, rebased);
+        this.broadcast({
+          type: 'server-ack',
+          senderTabId: this.tabId,
+          scope,
+          ackedRev: snapshot.rev,
+          serverRev: nextServerRev,
+          cleared: true,
+          cloudStoredBlobIds: [],
+          stillDirty: rebased.dirty,
+        });
+        if (rebased.dirty) {
+          this.cloudPushReschedule.add(scope);
+        }
+      }
+    }
+  }
+
+  private async uploadCloudBlob(
+    scope: string,
+    blobId: string,
+    file: File,
+    sha256?: string,
+  ): Promise<boolean> {
+    const key = makeBlobKey(scope, blobId);
+    const existing = this.blobUploadInFlight.get(key);
+    if (existing) return existing;
+
+    const task = (async (): Promise<boolean> => {
+      const headers: Record<string, string> = {
+        'content-type': file.type || 'application/octet-stream',
+      };
+      if (sha256 && /^[a-fA-F0-9]{64}$/.test(sha256)) {
+        headers['x-nara-sha256'] = sha256.toLowerCase();
+      }
+      const res = await this.authedFetch(
+        scope,
+        (region) =>
+          `${this.endpointBase}/blobs/${encodeURIComponent(blobId)}?region=${encodeURIComponent(region)}`,
+        {
+          method: 'PUT',
+          headers,
+          body: file,
+        },
+      );
+      return Boolean(res && res.ok);
+    })()
+      .catch(() => false)
+      .finally(() => {
+        if (this.blobUploadInFlight.get(key) === task) {
+          this.blobUploadInFlight.delete(key);
+        }
+      });
+    this.blobUploadInFlight.set(key, task);
+    return task;
+  }
+
+  private async authedFetch(
+    scope: string,
+    buildUrl: (region: 'cn' | 'global') => string,
+    init: RequestInit,
+  ): Promise<Response | null> {
+    if (!this.authProvider) return null;
+    const now = this.nowFn();
+    if ((this.cloudBackoffUntil.get(scope) ?? 0) > now) return null;
+
+    const doFetch = async (forceRefresh: boolean): Promise<Response | null> => {
+      const auth = await this.authProvider!({ forceRefresh }).catch(() => null);
+      if (!auth || !auth.token) return null;
+      if (!matchesDraftAuthScope(auth.accountScope, scope)) return null;
+      const headers = new Headers(init.headers);
+      headers.set('authorization', `Bearer ${auth.token}`);
+      return this.fetchFn(buildUrl(auth.region), {
+        ...init,
+        headers,
+        credentials: 'same-origin',
+      });
+    };
+
+    try {
+      let res = await doFetch(false);
+      if (!res) return null;
+      if (res.status === 401) {
+        res = await doFetch(true);
+        if (!res) return null;
+      }
+      if (res.status === 429) {
+        const retryMs = parseRetryAfterMs(res.headers.get('retry-after'));
+        this.cloudBackoffUntil.set(scope, this.nowFn() + retryMs);
+      }
+      return res;
+    } catch {
+      return null;
+    }
+  }
+
+  private handleChannelMessage(msg: SyncChannelMessage): void {
+    if (!msg || typeof msg !== 'object' || msg.senderTabId === this.tabId) return;
+    if (msg.type === 'clear-scope' && typeof msg.scope === 'string') {
+      const matchesScope = (candidate: string) =>
+        candidate === msg.scope || candidate.startsWith(`${msg.scope}:`);
+      for (const k of [...this.cache.keys()]) {
+        if (matchesScope(k)) {
+          this.bumpScopeGen(k);
+          this.cancelLocalPersistTimer(k);
+          this.cancelCloudPushTimer(k);
+          this.cache.delete(k);
+          this.emitToListeners(k, EMPTY_NEW_THREAD_DRAFT);
+        }
+      }
+      return;
+    }
+    if (msg.type === 'draft-sync-request' && typeof msg.scope === 'string') {
+      const existing = this.cache.get(msg.scope);
+      if (existing) {
+        this.broadcast({
+          type: 'draft-update',
+          senderTabId: this.tabId,
+          scope: msg.scope,
+          draft: existing,
+        });
+      }
+      return;
+    }
+    if (msg.type === 'server-ack' && typeof msg.scope === 'string') {
+      const current = this.cache.get(msg.scope);
+      if (!current) return;
+      const nextServerRev = Math.max(current.serverRev, msg.serverRev);
+      const storedSet = new Set(Array.isArray(msg.cloudStoredBlobIds) ? msg.cloudStoredBlobIds : []);
+      const nextAttachments =
+        storedSet.size > 0
+          ? current.attachments.map((att) => ({
+              ...att,
+              cloudStored: att.cloudStored || storedSet.has(att.blobId),
+            }))
+          : current.attachments;
+      const ackCoversCurrent =
+        current.rev <= msg.ackedRev && current.cleared === msg.cleared && !msg.stillDirty;
+      const updated: NewThreadDraft = {
+        ...current,
+        serverRev: nextServerRev,
+        attachments: nextAttachments,
+        dirty: ackCoversCurrent ? false : current.dirty,
+        ...(ackCoversCurrent ? { pendingClearBlobIds: undefined } : {}),
+      };
+      this.cache.set(msg.scope, updated);
+      return;
+    }
+    if (msg.type === 'draft-update' && typeof msg.scope === 'string') {
+      const sanitized = sanitizeDraft(msg.draft);
+      if (sanitized) {
+        this.applySiblingDraft(msg.scope, sanitized);
+      }
+    }
+  }
+
+  private applySiblingDraft(scope: string, incoming: NewThreadDraft): void {
+    const current = this.cache.get(scope);
+    if (current) {
+      // Never let an older sibling snapshot clobber a newer local dirty edit solely because
+      // the sibling's earlier autosave completed with a higher serverRev.
+      if (current.dirty && current.updatedAt > incoming.updatedAt) {
+        if (incoming.serverRev > current.serverRev) {
+          this.cache.set(scope, { ...current, serverRev: incoming.serverRev });
+        }
+        return;
+      }
+      const incomingNewer =
+        incoming.rev > current.rev ||
+        (incoming.rev === current.rev && incoming.updatedAt > current.updatedAt) ||
+        (!current.dirty && incoming.serverRev > current.serverRev);
+      if (!incomingNewer) {
+        if (incoming.serverRev > current.serverRev) {
+          this.cache.set(scope, { ...current, serverRev: incoming.serverRev });
+        }
+        return;
+      }
+    }
+    this.cancelLocalPersistTimer(scope);
+    this.cancelCloudPushTimer(scope);
+    this.cache.set(scope, incoming);
+    this.emitToListeners(scope, incoming);
+  }
+
+  private emitToListeners(scope: string, draft: NewThreadDraft): void {
+    const set = this.listeners.get(scope);
+    if (!set || set.size === 0) return;
+    const copy = cloneDraft(draft);
+    for (const listener of [...set]) {
+      try {
+        listener(copy);
+      } catch {
+        // isolate listener errors
+      }
+    }
+  }
+
+  private broadcast(msg: SyncChannelMessage): void {
+    try {
+      this.channel?.postMessage(msg);
+    } catch {
+      // ignore closed channel
+    }
+  }
+
+  private cancelLocalPersistTimer(scope: string): void {
+    const existing = this.localPersistTimers.get(scope);
+    if (existing) {
+      clearTimeout(existing);
+      this.localPersistTimers.delete(scope);
+    }
+  }
+
+  private scheduleLocalPersist(scope: string): void {
+    this.cancelLocalPersistTimer(scope);
+    const timer = setTimeout(() => {
+      this.localPersistTimers.delete(scope);
+      const draft = this.cache.get(scope);
+      if (draft) this.writeToStorage(scope, draft);
+    }, this.localPersistDebounceMs);
+    this.localPersistTimers.set(scope, timer);
+  }
+
+  private cancelCloudPushTimer(scope: string): void {
+    const existing = this.cloudPushTimers.get(scope);
+    if (existing) {
+      clearTimeout(existing);
+      this.cloudPushTimers.delete(scope);
+    }
+  }
+
+  private scheduleCloudPush(scope: string): void {
+    this.cancelCloudPushTimer(scope);
+    const timer = setTimeout(() => {
+      this.cloudPushTimers.delete(scope);
+      void this.pushToCloud(scope);
+    }, this.cloudPushDebounceMs);
+    this.cloudPushTimers.set(scope, timer);
+  }
+
+  private readFromStorage(scope: string): NewThreadDraft | null {
+    if (typeof localStorage === 'undefined') return null;
+    try {
+      const raw = localStorage.getItem(makeStorageKey(scope));
+      if (!raw) return null;
+      return sanitizeDraft(JSON.parse(raw));
+    } catch {
+      return null;
+    }
+  }
+
+  private writeToStorage(scope: string, draft: NewThreadDraft): void {
+    if (typeof localStorage === 'undefined') return;
+    try {
+      localStorage.setItem(makeStorageKey(scope), JSON.stringify(draft));
+    } catch {
+      // ignore quota / security errors
+    }
+  }
+
+  private clearStorageScope(scope: string): void {
+    if (typeof localStorage === 'undefined') return;
+    const matchesScope = (candidate: string) =>
+      candidate === scope || candidate.startsWith(`${scope}:`);
+    try {
+      const toRemove: string[] = [];
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const key = localStorage.key(i);
+        if (!key) continue;
+        const parsed = parseStorageKey(key);
+        if (parsed && matchesScope(parsed)) {
+          toRemove.push(key);
+        }
+      }
+      for (const key of toRemove) {
+        localStorage.removeItem(key);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+}
+
+export const newThreadDraftStore = new NewThreadDraftStore();

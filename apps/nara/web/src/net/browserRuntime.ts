@@ -45,6 +45,7 @@ import { TabSyncHub, type RpcHandlerContext } from './tabSyncHub';
 import { ThreadLiveStateStore, type ThreadLiveSnapshot } from './threadLiveState';
 import { BrowserThreadAggregator, makeThreadKey, parseThreadKey } from './threads';
 import { threadDraftSync } from '../draftSync';
+import { newThreadDraftStore } from '../newThreadDraftStore';
 import {
   applyRevalidatedOlderPage,
   extractDeletedMessageIds,
@@ -745,6 +746,7 @@ export class BrowserNaraRuntime {
         this.authInvalidationGen += 1;
         if (currentScope) {
           threadDraftSync.clearScope(currentScope);
+          newThreadDraftStore.clearScope(currentScope);
         }
         this.scopeGeneration += 1;
         this.activeScope = null;
@@ -832,6 +834,7 @@ export class BrowserNaraRuntime {
           this.clearMemoryCaches();
           if (prevScope) {
             threadDraftSync.clearScope(prevScope);
+            newThreadDraftStore.clearScope(prevScope);
             void this.localCache.clearScope(prevScope);
           }
         }
@@ -1236,6 +1239,7 @@ export class BrowserNaraRuntime {
           this.clearMemoryCaches();
           if (prevScope) {
             threadDraftSync.clearScope(prevScope);
+            newThreadDraftStore.clearScope(prevScope);
           }
         }
       }
@@ -2360,6 +2364,7 @@ export class BrowserNaraRuntime {
       this.clearMemoryCaches();
       if (prevScope) {
         threadDraftSync.clearScope(prevScope);
+        newThreadDraftStore.clearScope(prevScope);
         await this.localCache.clearScope(prevScope);
       }
       await this.auth.logout();
