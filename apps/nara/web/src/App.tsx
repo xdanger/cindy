@@ -13,6 +13,7 @@ import { SESSION_SYNC_CHANNEL } from '@cindy/device-link';
 import {
   Activity,
   AlertCircle,
+  Clock,
   Laptop,
   LogOut,
   MessageSquare,
@@ -52,13 +53,23 @@ import type {
   RawMessage,
   RemotePushEvent,
   RunnerDevice,
+  RunScheduleNowResult,
+  ScheduleRunEntry,
   SwitchThreadModelPayload,
   ThreadInputProjection,
   ThreadModelSwitchIntent,
+  UnifiedSchedule,
   UnifiedThread,
 } from './types';
+import {
+  applyScheduleBindingsToThreads,
+  buildThreadScheduleIndex,
+  getSchedulesForThread,
+} from './schedules';
 import { LoginView } from './components/LoginView';
 import { ThreadSidebar, type SidebarFilter } from './components/ThreadSidebar';
+import { AutomationsSidebar } from './components/AutomationsSidebar';
+import { AutomationDetailView } from './components/AutomationDetailView';
 import { BuddyAvatar, BuddySidebar } from './components/BuddySidebar';
 import { DEFAULT_THREAD_FILTERS, type ThreadFiltersState } from './threadFilters';
 import { ThreadView, type StreamingState } from './components/ThreadView';
@@ -229,7 +240,7 @@ import {
   type NaraAnnouncement,
 } from './announcements';
 
-type NavSection = 'buddy' | 'threads' | 'status' | 'settings';
+type NavSection = 'buddy' | 'threads' | 'automations' | 'status' | 'settings';
 
 function buildBuddyCanonicalStub(buddy: BuddyProfile): UnifiedThread | null {
   if (!buddy.canonicalThreadId || !buddy.canonicalSessionId) return null;
@@ -319,11 +330,13 @@ export function App() {
   const navSection: NavSection =
     route.kind === 'buddy'
       ? 'buddy'
-      : route.kind === 'status'
-        ? 'status'
-        : route.kind === 'settings'
-          ? 'settings'
-          : 'threads';
+      : route.kind === 'automations'
+        ? 'automations'
+        : route.kind === 'status'
+          ? 'status'
+          : route.kind === 'settings'
+            ? 'settings'
+            : 'threads';
   const statusTab: StatusTab = route.kind === 'status' ? route.tab : 'devices';
   const settingsSection: SettingsSection = route.kind === 'settings' ? route.section : 'general';
 
@@ -375,6 +388,14 @@ export function App() {
   const [limitPerRunner, setLimitPerRunner] = useState(80);
 
   const [threads, setThreads] = useState<UnifiedThread[]>([]);
+  const [schedules, setSchedules] = useState<UnifiedSchedule[]>([]);
+  const [schedulesLoading, setSchedulesLoading] = useState(false);
+  const [schedulesSyncedOnce, setSchedulesSyncedOnce] = useState(false);
+  const [failedScheduleRunnerIds, setFailedScheduleRunnerIds] = useState<Set<string>>(() => new Set());
+  const scheduleSyncTimerRef = useRef<number | null>(null);
+  const schedulesInFlightRef = useRef(false);
+  const pendingScheduleSyncAllRef = useRef(false);
+  const pendingScheduleSyncDevicesRef = useRef<Set<string>>(new Set());
   const [buddies, setBuddies] = useState<BuddyProfile[]>([]);
   const [activeBuddyId, setActiveBuddyId] = useState<string | null>(() => {
     if (route.kind === 'buddy') return route.buddyId;
@@ -1641,6 +1662,117 @@ export function App() {
     [runThreadsSyncNow],
   );
 
+  const refreshSchedulesNow = useCallback(async (force = false, targetDeviceId?: string | null) => {
+    if (!authRef.current?.authenticated) return;
+    if (schedulesInFlightRef.current) {
+      if (targetDeviceId) pendingScheduleSyncDevicesRef.current.add(targetDeviceId);
+      else pendingScheduleSyncAllRef.current = true;
+      return;
+    }
+    schedulesInFlightRef.current = true;
+    setSchedulesLoading(true);
+    try {
+      const res = await api.listSchedules(force, targetDeviceId);
+      setSchedules(res.schedules);
+      if (res.errors.length === 0 && !targetDeviceId) {
+        setSchedulesSyncedOnce(true);
+      } else if (res.schedules.length > 0) {
+        setSchedulesSyncedOnce(true);
+      }
+      setFailedScheduleRunnerIds((prev) => {
+        const next = new Set(prev);
+        if (!targetDeviceId) {
+          next.clear();
+        } else {
+          next.delete(targetDeviceId);
+        }
+        for (const err of res.errors) {
+          next.add(err.executorId);
+        }
+        return next;
+      });
+      if (res.errors.length > 0) {
+        setSyncDiag((prev) => {
+          let next = prev;
+          for (const err of res.errors) {
+            next = pushTraceEvent(next, {
+              id: diagSeqRef.current++,
+              at: Date.now(),
+              deviceId: err.executorId,
+              channel: 'maker:schedule:list',
+              detail: `error: ${err.error}`,
+            });
+          }
+          return next;
+        });
+      }
+    } catch (err) {
+      setSyncDiag((prev) =>
+        pushTraceEvent(prev, {
+          id: diagSeqRef.current++,
+          at: Date.now(),
+          deviceId: targetDeviceId ?? 'all',
+          channel: 'maker:schedule:list',
+          detail: `error: ${err instanceof Error ? err.message : String(err)}`,
+        }),
+      );
+    } finally {
+      schedulesInFlightRef.current = false;
+      setSchedulesLoading(false);
+      // Drain any mid-sync schedule notification so late events are never dropped.
+      if (pendingScheduleSyncAllRef.current) {
+        pendingScheduleSyncAllRef.current = false;
+        pendingScheduleSyncDevicesRef.current.clear();
+        void refreshSchedulesNow(false, null);
+      } else if (pendingScheduleSyncDevicesRef.current.size > 0) {
+        const queued = [...pendingScheduleSyncDevicesRef.current];
+        pendingScheduleSyncDevicesRef.current.clear();
+        const nextTarget = queued.length === 1 ? queued[0]! : null;
+        void refreshSchedulesNow(false, nextTarget);
+      }
+    }
+  }, []);
+
+  const scheduleSchedulesSync = useCallback(
+    (immediate = false, targetDeviceId?: string | null) => {
+      if (targetDeviceId) {
+        pendingScheduleSyncDevicesRef.current.add(targetDeviceId);
+      } else {
+        pendingScheduleSyncAllRef.current = true;
+      }
+      if (scheduleSyncTimerRef.current !== null) {
+        window.clearTimeout(scheduleSyncTimerRef.current);
+        scheduleSyncTimerRef.current = null;
+      }
+      const flush = () => {
+        const all = pendingScheduleSyncAllRef.current;
+        const devices = [...pendingScheduleSyncDevicesRef.current];
+        pendingScheduleSyncAllRef.current = false;
+        pendingScheduleSyncDevicesRef.current.clear();
+        const target = all || devices.length !== 1 ? null : devices[0]!;
+        void refreshSchedulesNow(false, target);
+      };
+      if (immediate) {
+        flush();
+        return;
+      }
+      scheduleSyncTimerRef.current = window.setTimeout(() => {
+        scheduleSyncTimerRef.current = null;
+        flush();
+      }, 250);
+    },
+    [refreshSchedulesNow],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (scheduleSyncTimerRef.current !== null) {
+        window.clearTimeout(scheduleSyncTimerRef.current);
+        scheduleSyncTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const loadMessagesForThread = useCallback(
     async (
       threadId: string,
@@ -2389,11 +2521,12 @@ export function App() {
       // fail with `not connected to relay` before the initial handshake completes.
       if (state.auth.authenticated && state.controller?.status === 'online') {
         scheduleThreadsSync('bootstrap', true);
+        scheduleSchedulesSync(true);
       }
     } catch {
       setBootstrapped(true);
     }
-  }, [applyHydratedThreadsSnapshot, scheduleThreadsSync]);
+  }, [applyHydratedThreadsSnapshot, scheduleThreadsSync, scheduleSchedulesSync]);
 
   useEffect(() => {
     void bootstrap();
@@ -2429,6 +2562,7 @@ export function App() {
     const onVisible = () => {
       if (document.visibilityState !== 'visible') return;
       scheduleThreadsSync('visibility:visible');
+      scheduleSchedulesSync(false);
       const curId = activeThreadIdRef.current;
       if (curId) {
         const curThread = threadsRef.current.find((t) => t.id === curId);
@@ -2540,6 +2674,13 @@ export function App() {
         return;
       }
 
+      if (event.type === 'schedules-changed') {
+        if (authRef.current?.authenticated) {
+          scheduleSchedulesSync(false, event.data.executorId ?? null);
+        }
+        return;
+      }
+
       if (event.type === 'pending-creations') {
         const payload = event.data;
         const prev = pendingCreationsRef.current;
@@ -2635,6 +2776,7 @@ export function App() {
         if (next.authenticated) {
           if (controllerStatusRef.current === 'online') {
             scheduleThreadsSync('event:auth', true);
+            scheduleSchedulesSync(true);
           }
         } else {
           liveSyncedStatusesRef.current.clear();
@@ -2645,6 +2787,9 @@ export function App() {
           activeThreadIdRef.current = null;
           threadTabsRef.current = {};
           setThreads([]);
+          setSchedules([]);
+          setSchedulesSyncedOnce(false);
+          setFailedScheduleRunnerIds(new Set());
           setBuddies([]);
           setRunners([]);
           setThreadTabsByThread({});
@@ -2685,6 +2830,7 @@ export function App() {
           needsThreadResubscribeRef.current = true;
         } else {
           scheduleThreadsSync('status:online', true);
+          scheduleSchedulesSync(true);
           if (needsThreadResubscribeRef.current) {
             needsThreadResubscribeRef.current = false;
             const curId = activeThreadIdRef.current;
@@ -2743,6 +2889,11 @@ export function App() {
                 t.executorId === snap.deviceId ? { ...t, executorOnline: false, running: false } : t,
               ),
             );
+            setSchedules((prev) =>
+              prev.map((s) =>
+                s.executorId === snap.deviceId ? { ...s, executorOnline: false, running: false } : s,
+              ),
+            );
           }
         }
         if (snap?.connectivityChanged !== false) {
@@ -2760,6 +2911,7 @@ export function App() {
         // Going offline and busy-only updates are already reflected in local state above.
         if (snap?.becameConnectable) {
           scheduleThreadsSync('event:presence:online');
+          scheduleSchedulesSync(false, snap.deviceId ?? null);
         }
         if (
           snap?.deviceId &&
@@ -3276,14 +3428,18 @@ export function App() {
     }
     return map;
   }, [threads, buddies, deepLinkThread, pendingCreationsById]);
+  const scheduleIndex = useMemo(() => buildThreadScheduleIndex(schedules), [schedules]);
   const nonBuddyThreads = useMemo(
     () =>
-      mergeThreadsWithPendingCreations(
-        threads.filter((t) => !t.isBuddyThread),
-        pendingCreationsById,
-        statusMode,
+      applyScheduleBindingsToThreads(
+        mergeThreadsWithPendingCreations(
+          threads.filter((t) => !t.isBuddyThread),
+          pendingCreationsById,
+          statusMode,
+        ),
+        scheduleIndex,
       ),
-    [threads, pendingCreationsById, statusMode],
+    [threads, pendingCreationsById, statusMode, scheduleIndex],
   );
   const activeBuddy = useMemo(() => {
     if (route.kind === 'buddy') {
@@ -3778,6 +3934,11 @@ export function App() {
             setAccountOpen(false);
             if (isMobile) setMobileDrawerOpen(false);
             navigate({ kind: 'status', tab: 'devices' });
+            break;
+          case 'goAutomations':
+            setAccountOpen(false);
+            if (isMobile) setMobileDrawerOpen(false);
+            navigate({ kind: 'automations' });
             break;
           case 'openPreferences':
             setAccountOpen(false);
@@ -4277,9 +4438,144 @@ export function App() {
     }
   };
 
+  const handleToggleSchedulePause = useCallback(
+    async (schedule: UnifiedSchedule) => {
+      if (schedule.status === 'active') {
+        await api.pauseSchedule(schedule.id);
+        setSchedules((prev) =>
+          prev.map((item) =>
+            item.id === schedule.id
+              ? { ...item, status: 'paused', running: false, unreadCount: 0, unreadFailedCount: 0 }
+              : item,
+          ),
+        );
+      } else {
+        await api.resumeSchedule(schedule.id);
+        setSchedules((prev) =>
+          prev.map((item) => (item.id === schedule.id ? { ...item, status: 'active' } : item)),
+        );
+      }
+      scheduleSchedulesSync(false, schedule.executorId);
+    },
+    [scheduleSchedulesSync],
+  );
+
+  const handleRunScheduleNow = useCallback(
+    async (schedule: UnifiedSchedule): Promise<RunScheduleNowResult> => {
+      const res = await api.runScheduleNow(schedule.id);
+      setSchedules((prev) =>
+        prev.map((item) => (item.id === schedule.id ? { ...item, running: true } : item)),
+      );
+      scheduleSchedulesSync(false, schedule.executorId);
+      return res;
+    },
+    [scheduleSchedulesSync],
+  );
+
+  const handleDeleteSchedule = useCallback(
+    async (schedule: UnifiedSchedule) => {
+      await api.deleteSchedule(schedule.id, {
+        source: schedule.source,
+        workingDir: schedule.workingDir,
+        projectConfigId: schedule.projectConfigId,
+      });
+      setSchedules((prev) => prev.filter((item) => item.id !== schedule.id));
+      if (routeRef.current.kind === 'automations' && routeRef.current.scheduleId === schedule.id) {
+        navigate({ kind: 'automations' });
+      }
+      scheduleSchedulesSync(false, schedule.executorId);
+    },
+    [navigate, scheduleSchedulesSync],
+  );
+
+  const handleScheduleHydrated = useCallback((full: UnifiedSchedule) => {
+    setSchedules((prev) => prev.map((item) => (item.id === full.id ? full : item)));
+  }, []);
+
+  const handleLatestRunLoaded = useCallback((scheduleId: string, latest: ScheduleRunEntry) => {
+    setSchedules((prev) =>
+      prev.map((item) =>
+        item.id === scheduleId
+          ? {
+              ...item,
+              latestRunStatus: latest.status,
+              latestRunAt: latest.firedAt,
+              latestRunSessionId: latest.sessionId,
+              latestRunThreadId: latest.threadId,
+              running: latest.status === 'running',
+            }
+          : item,
+      ),
+    );
+  }, []);
+
+  const handleMarkScheduleRunsRead = useCallback(
+    async (schedule: UnifiedSchedule) => {
+      if (schedule.unreadCount === 0) return;
+      await api.markScheduleRunsRead(schedule.id);
+      setSchedules((prev) =>
+        prev.map((item) =>
+          item.id === schedule.id ? { ...item, unreadCount: 0, unreadFailedCount: 0 } : item,
+        ),
+      );
+    },
+    [],
+  );
+
+  const handleOpenAutomation = useCallback(
+    (schedule: UnifiedSchedule) => {
+      setAccountOpen(false);
+      if (isMobile) setMobileDrawerOpen(false);
+      navigate({ kind: 'automations', scheduleId: schedule.id });
+    },
+    [isMobile, navigate],
+  );
+
+  const handleOpenAutomationById = useCallback(
+    (executorId: string, scheduleId: string) => {
+      setAccountOpen(false);
+      if (isMobile) setMobileDrawerOpen(false);
+      navigate({ kind: 'automations', scheduleId: makeThreadKey(executorId, scheduleId) });
+    },
+    [isMobile, navigate],
+  );
+
+  const handleOpenThreadById = useCallback(
+    (threadId: string) => {
+      const existing = threadById.get(threadId);
+      if (existing) {
+        void openThread(existing, existing.isBuddyThread ? 'buddy' : 'threads');
+      } else {
+        navigate({ kind: 'threads', statusMode: 'active', threadId });
+      }
+      if (isMobile) setMobileDrawerOpen(false);
+    },
+    [isMobile, navigate, openThread, threadById],
+  );
+
   const threadsNeedsYouCount = nonBuddyThreads.filter((th) => th.needsYou).length;
   const buddiesNeedsYouCount = buddies.filter((b) => b.needsYou).length;
   const totalNeedsYouCount = threadsNeedsYouCount + buddiesNeedsYouCount;
+  const automationsAlertCount = schedules.filter((s) => s.unreadFailedCount > 0).length;
+  const automationsRunningCount = schedules.filter((s) => s.running).length;
+  const activeThreadSchedules = activeThread ? getSchedulesForThread(activeThread, scheduleIndex) : [];
+  const requestedScheduleId = route.kind === 'automations' ? route.scheduleId ?? null : null;
+  const requestedScheduleExecutorId = requestedScheduleId
+    ? parseThreadKey(requestedScheduleId)?.executorId ?? null
+    : null;
+  // Keep `/automations` read-only until the user explicitly selects an automation, so opening
+  // the list never auto-acknowledges unread runs or shifts the sorted order.
+  const selectedAutomation =
+    route.kind === 'automations' && requestedScheduleId
+      ? schedules.find((s) => s.id === requestedScheduleId) ?? null
+      : null;
+  const selectedAutomationNotFound =
+    route.kind === 'automations' &&
+    Boolean(requestedScheduleId) &&
+    !selectedAutomation &&
+    schedulesSyncedOnce &&
+    !schedulesLoading &&
+    !(requestedScheduleExecutorId && failedScheduleRunnerIds.has(requestedScheduleExecutorId));
 
   useEffect(() => {
     if (!bootstrapped || tabLeadership !== 'leader') return;
@@ -4341,6 +4637,7 @@ export function App() {
     newThread: formatShortcutForDisplay(shortcutBindings.newThread, isMac),
     goBuddy: formatShortcutForDisplay(shortcutBindings.goBuddy, isMac),
     goThreads: formatShortcutForDisplay(shortcutBindings.goThreads, isMac),
+    goAutomations: formatShortcutForDisplay(shortcutBindings.goAutomations, isMac),
     goStatus: formatShortcutForDisplay(shortcutBindings.goStatus, isMac),
     openPreferences: formatShortcutForDisplay(shortcutBindings.openPreferences, isMac),
     openShortcuts: formatShortcutForDisplay(shortcutBindings.openShortcuts, isMac),
@@ -4349,6 +4646,7 @@ export function App() {
     sendMessage: formatShortcutForDisplay(shortcutBindings.sendMessage, isMac),
   };
   const threadsRailTitle = t('nav.threadsWithShortcut', { shortcut: displayShortcuts.goThreads });
+  const automationsRailTitle = t('nav.automationsWithShortcut', { shortcut: displayShortcuts.goAutomations });
   const statusMenuTitle = `${t('nav.statusWithShortcut', { shortcut: displayShortcuts.goStatus })} · ${
     activeSyncErrors > 0
       ? t('account.statusBadgeError', { count: activeSyncErrors })
@@ -4374,7 +4672,12 @@ export function App() {
     ) : undefined;
 
   const mobileChrome: MobileDrawerChromeProps = {
-    title: navSection === 'buddy' && activeBuddy ? activeBuddy.name : t('threads.title'),
+    title:
+      navSection === 'buddy' && activeBuddy
+        ? activeBuddy.name
+        : navSection === 'automations'
+          ? t('automations.title')
+          : t('threads.title'),
     navSection,
     buddies,
     activeBuddyId: activeBuddy?.id ?? null,
@@ -4384,6 +4687,7 @@ export function App() {
     accountTriggerRef: mobileAccountTriggerRef,
     connectionAlert,
     threadsNeedsYouCount,
+    automationsAlertCount,
     onlineRunnerCount,
     canCreateThread: onlineRunnerCount > 0,
     searchOpen,
@@ -4413,6 +4717,12 @@ export function App() {
           ? { tabId: rememberedTabId }
           : {}),
       });
+    },
+    onSelectAutomations: () => {
+      setSearchQuery('');
+      setSearchOpen(false);
+      setAccountOpen(false);
+      navigate({ kind: 'automations' });
     },
     onSelectStatus: () => {
       setSearchQuery('');
@@ -4489,9 +4799,29 @@ export function App() {
           if (isMobile) setMobileDrawerOpen(false);
         }}
       />
+    ) : navSection === 'automations' ? (
+      <AutomationsSidebar
+        schedules={schedules}
+        selectedScheduleId={selectedAutomation?.id ?? requestedScheduleId}
+        loading={schedulesLoading && !schedulesSyncedOnce}
+        shortcuts={{ toggleSidebar: displayShortcuts.toggleSidebar }}
+        isMobile={isMobile}
+        mobileChrome={isMobile ? mobileChrome : undefined}
+        sidebarBottomSlot={sidebarBottomSlot}
+        onToggleSidebar={() => setSidebarOpen(false)}
+        onSelectSchedule={(schedule) => {
+          navigate({ kind: 'automations', scheduleId: schedule.id });
+          if (isMobile) {
+            setSearchQuery('');
+            setSearchOpen(false);
+            setMobileDrawerOpen(false);
+          }
+        }}
+      />
     ) : (
       <ThreadSidebar
         threads={nonBuddyThreads}
+        scheduleIndex={scheduleIndex}
         selectedThreadId={navSection === 'threads' ? activeThreadId : null}
         statusMode={statusMode}
         filter={filter}
@@ -4751,6 +5081,21 @@ export function App() {
 
             <button
               type="button"
+              className={`nara-rail-btn nara-rail-auto-btn ${navSection === 'automations' ? 'active' : ''}`}
+              onClick={() => navigate({ kind: 'automations' })}
+              title={automationsRailTitle}
+              aria-label={automationsRailTitle}
+            >
+              <Clock size={18} />
+              {automationsAlertCount > 0 ? (
+                <span className="nara-rail-indicator-dot failed" />
+              ) : automationsRunningCount > 0 ? (
+                <span className="nara-rail-indicator-dot running" />
+              ) : null}
+            </button>
+
+            <button
+              type="button"
               className="nara-rail-btn"
               disabled={onlineRunnerCount === 0}
               onClick={() => {
@@ -4942,6 +5287,23 @@ export function App() {
               onResetShortcut={handleResetShortcut}
               onResetAllShortcuts={handleResetAllShortcuts}
               onRecordingChange={handleRecordingChange}
+            />
+          ) : navSection === 'automations' ? (
+            <AutomationDetailView
+              schedule={selectedAutomation}
+              scheduleNotFound={selectedAutomationNotFound}
+              loading={schedulesLoading && !schedulesSyncedOnce}
+              allowMarkRead={Boolean(requestedScheduleId)}
+              isMobile={isMobile}
+              leadingControl={sidebarToggleControl}
+              onTogglePause={handleToggleSchedulePause}
+              onRunNow={handleRunScheduleNow}
+              onDelete={handleDeleteSchedule}
+              onMarkRead={handleMarkScheduleRunsRead}
+              onScheduleHydrated={handleScheduleHydrated}
+              onLatestRunLoaded={handleLatestRunLoaded}
+              onOpenThread={handleOpenThreadById}
+              onBackToList={() => navigate({ kind: 'automations' })}
             />
           ) : isResolvingDeepLink ? (
             <div className="nara-home-shell">
@@ -5257,6 +5619,13 @@ export function App() {
                 );
                 scheduleThreadsSync('interaction-resolved', true);
               }}
+              threadSchedules={activeThreadSchedules}
+              onToggleSchedulePause={handleToggleSchedulePause}
+              onRunScheduleNow={handleRunScheduleNow}
+              onDeleteSchedule={handleDeleteSchedule}
+              onOpenAutomation={handleOpenAutomation}
+              onOpenAutomationById={handleOpenAutomationById}
+              onScheduleHydrated={handleScheduleHydrated}
             />
           ) : (
             <HomeView

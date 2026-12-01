@@ -12,6 +12,7 @@ export type ShortcutActionId =
   | 'toggleSidebar'
   | 'goBuddy'
   | 'goThreads'
+  | 'goAutomations'
   | 'goStatus'
   | 'openPreferences'
   | 'openShortcuts'
@@ -74,6 +75,15 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     labelKey: 'shortcuts.action.goStatus.label',
     descKey: 'shortcuts.action.goStatus.desc',
     defaultCombo: 'Mod+3',
+    allowInInput: true,
+    editable: true,
+  },
+  {
+    id: 'goAutomations',
+    category: 'navigation',
+    labelKey: 'shortcuts.action.goAutomations.label',
+    descKey: 'shortcuts.action.goAutomations.desc',
+    defaultCombo: 'Mod+4',
     allowInInput: true,
     editable: true,
   },

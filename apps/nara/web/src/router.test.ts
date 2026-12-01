@@ -71,6 +71,11 @@ describe('Nara URL router', () => {
         expected: '/threads/dev-mac/sess-old?archived=1&tab=artifacts',
       },
       { route: { kind: 'status', tab: 'devices' }, expected: '/status/devices' },
+      { route: { kind: 'automations' }, expected: '/automations' },
+      {
+        route: { kind: 'automations', scheduleId: 'dev-mac::sch-daily' },
+        expected: '/automations/dev-mac/sch-daily',
+      },
       { route: { kind: 'status', tab: 'sync' }, expected: '/status/sync' },
       { route: { kind: 'status', tab: 'push' }, expected: '/status/push' },
       { route: { kind: 'status', tab: 'logs' }, expected: '/status/logs' },

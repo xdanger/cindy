@@ -1,5 +1,5 @@
 import type { RefObject } from 'react';
-import { Activity, MessageSquare, PanelLeftOpen, Search, SquarePen, X } from 'lucide-react';
+import { Activity, Clock, MessageSquare, PanelLeftOpen, Search, SquarePen, X } from 'lucide-react';
 import { useI18n } from '../i18n';
 import type { BuddyProfile } from '../types';
 import { BuddyAvatar } from './BuddySidebar';
@@ -36,7 +36,7 @@ export function SidebarToggleButton({
 
 export interface MobileDrawerChromeProps {
   title: string;
-  navSection: 'buddy' | 'threads' | 'status' | 'settings';
+  navSection: 'buddy' | 'threads' | 'automations' | 'status' | 'settings';
   buddies: BuddyProfile[];
   activeBuddyId: string | null;
   initials: string;
@@ -45,12 +45,14 @@ export interface MobileDrawerChromeProps {
   accountTriggerRef: RefObject<HTMLButtonElement | null>;
   connectionAlert: 'offline' | 'warn' | null;
   threadsNeedsYouCount: number;
+  automationsAlertCount: number;
   onlineRunnerCount: number;
   canCreateThread: boolean;
   searchOpen: boolean;
   searchQuery: string;
   onSelectBuddy: (buddy: BuddyProfile) => void;
   onSelectThreads: () => void;
+  onSelectAutomations: () => void;
   onSelectStatus: () => void;
   onToggleAccount: () => void;
   onCloseDrawer: () => void;
@@ -150,6 +152,7 @@ export function MobileDrawerHeader({
 export function MobileDrawerDock({
   navSection,
   threadsNeedsYouCount,
+  automationsAlertCount,
   connectionAlert,
   onlineRunnerCount,
   canCreateThread,
@@ -157,6 +160,7 @@ export function MobileDrawerDock({
   searchQuery,
   searchInputRef,
   onSelectThreads,
+  onSelectAutomations,
   onSelectStatus,
   onToggleSearch,
   onSearchChange,
@@ -167,12 +171,14 @@ export function MobileDrawerDock({
   MobileDrawerChromeProps,
   | 'navSection'
   | 'threadsNeedsYouCount'
+  | 'automationsAlertCount'
   | 'connectionAlert'
   | 'onlineRunnerCount'
   | 'canCreateThread'
   | 'searchOpen'
   | 'searchQuery'
   | 'onSelectThreads'
+  | 'onSelectAutomations'
   | 'onSelectStatus'
   | 'onToggleSearch'
   | 'onSearchChange'
@@ -250,6 +256,19 @@ export function MobileDrawerDock({
             {threadsNeedsYouCount > 0 && <span className="nara-mobile-dock-badge needs" />}
           </span>
           <span className="nara-mobile-dock-tab-label">{t('nav.threads')}</span>
+        </button>
+
+        <button
+          type="button"
+          className={`nara-mobile-dock-tab ${navSection === 'automations' ? 'active' : ''}`}
+          onClick={onSelectAutomations}
+          aria-current={navSection === 'automations' ? 'page' : undefined}
+        >
+          <span className="nara-mobile-dock-tab-icon">
+            <Clock size={18} />
+            {automationsAlertCount > 0 && <span className="nara-mobile-dock-badge offline" />}
+          </span>
+          <span className="nara-mobile-dock-tab-label">{t('nav.automations')}</span>
         </button>
 
         <button
