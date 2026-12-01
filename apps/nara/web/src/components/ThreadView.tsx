@@ -144,7 +144,11 @@ function InteractionCard({
           <AlertCircle size={15} style={{ color: 'var(--nara-amber)' }} />
           <span>{t('thread.interaction.permissionTitle', { tool: req.displayName || req.toolName || 'Tool' })}</span>
         </div>
-        {req.description && <div style={{ fontSize: 12.5, color: 'var(--nara-fg-secondary)' }}>{req.description}</div>}
+        {req.description && (
+          <div style={{ fontSize: '0.78125rem', color: 'var(--nara-fg-secondary)' }}>
+            {req.description}
+          </div>
+        )}
         {req.input !== undefined && (
           <pre className="nara-interaction-pre">{JSON.stringify(req.input, null, 2)}</pre>
         )}
@@ -186,7 +190,7 @@ function InteractionCard({
               borderRadius: 8,
               background: 'var(--nara-code-bg)',
               border: '1px solid var(--nara-border)',
-              fontSize: 13,
+              fontSize: '0.8125rem',
             }}
           >
             <MarkdownProse text={req.plan} />
@@ -226,7 +230,7 @@ function InteractionCard({
           const val = answers[key] ?? '';
           return (
             <div key={key} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <div style={{ fontSize: 13, fontWeight: 500 }}>{q.question || key}</div>
+              <div style={{ fontSize: '0.8125rem', fontWeight: 500 }}>{q.question || key}</div>
               {Array.isArray(q.options) && q.options.length > 0 && (
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                   {q.options.map((opt) => (
@@ -244,7 +248,7 @@ function InteractionCard({
               )}
               <input
                 className="nara-input"
-                style={{ height: 32, fontSize: 13 }}
+                style={{ minHeight: 32, fontSize: '0.8125rem' }}
                 placeholder={t('thread.interaction.answerPlaceholder')}
                 value={val}
                 onChange={(e) => setAnswers((prev) => ({ ...prev, [key]: e.target.value }))}
