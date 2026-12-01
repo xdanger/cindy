@@ -10,13 +10,16 @@ import {
   ListFilter,
   Loader2,
   PanelLeftClose,
+  Pin,
   Search,
   SquarePen,
   X,
 } from 'lucide-react';
+import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import type { UnifiedThread } from '../types';
 import { useI18n, type MessageKey } from '../i18n';
 import { isImeComposing } from './ComposerPickers';
+import { InlineThreadRename, ThreadTagDots } from './ThreadContextMenu';
 import {
   MobileDrawerDock,
   MobileDrawerHeader,
@@ -88,6 +91,13 @@ export function ThreadSidebar({
   onShowOlder,
   onSelectThread,
   onNewThread,
+  contextMenuThreadId = null,
+  renamingThreadId = null,
+  onThreadContextMenu,
+  onStartRenameThread,
+  onCommitRenameThread,
+  onCancelRenameThread,
+  onRenameError,
 }: {
   threads: UnifiedThread[];
   selectedThreadId: string | null;
@@ -117,6 +127,13 @@ export function ThreadSidebar({
   onShowOlder: () => void;
   onSelectThread: (thread: UnifiedThread) => void;
   onNewThread: () => void;
+  contextMenuThreadId?: string | null;
+  renamingThreadId?: string | null;
+  onThreadContextMenu?: (thread: UnifiedThread, position: { x: number; y: number }) => void;
+  onStartRenameThread?: (thread: UnifiedThread) => void;
+  onCommitRenameThread?: (thread: UnifiedThread, nextTitle: string) => void;
+  onCancelRenameThread?: () => void;
+  onRenameError?: (message: string) => void;
 }) {
   const { t } = useI18n();
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -201,12 +218,28 @@ export function ThreadSidebar({
     [threads, filter, filters, effectiveSearchQuery],
   );
 
+  const pinnedThreads = useMemo(
+    () => (statusMode === 'active' ? visibleThreads.filter((th) => th.pinned) : []),
+    [statusMode, visibleThreads],
+  );
+
+  const unpinnedThreads = useMemo(
+    () =>
+      statusMode === 'active' && pinnedThreads.length > 0
+        ? visibleThreads.filter((th) => !th.pinned)
+        : visibleThreads,
+    [statusMode, pinnedThreads.length, visibleThreads],
+  );
+
   const groupedThreads = useMemo(
-    () => (filters.groupByProject ? groupThreadsByProject(visibleThreads) : []),
-    [visibleThreads, filters.groupByProject],
+    () => (filters.groupByProject ? groupThreadsByProject(unpinnedThreads) : []),
+    [unpinnedThreads, filters.groupByProject],
   );
 
   const firstDisplayedThread = useMemo(() => {
+    if (pinnedThreads.length > 0 && !collapsedGroups.has('section:pinned')) {
+      return pinnedThreads[0] ?? null;
+    }
     if (filters.groupByProject) {
       for (const group of groupedThreads) {
         if (!collapsedGroups.has(`project:${group.key}`) && group.threads[0]) {
@@ -217,8 +250,15 @@ export function ThreadSidebar({
     }
     const flatKey = statusMode === 'archived' ? 'section:archived' : 'section:threads';
     if (collapsedGroups.has(flatKey)) return null;
-    return visibleThreads[0] ?? null;
-  }, [filters.groupByProject, groupedThreads, collapsedGroups, statusMode, visibleThreads]);
+    return unpinnedThreads[0] ?? null;
+  }, [
+    pinnedThreads,
+    filters.groupByProject,
+    groupedThreads,
+    collapsedGroups,
+    statusMode,
+    unpinnedThreads,
+  ]);
 
   const filtersActive = hasActiveFilters(filters);
   const filterBadge = useMemo(() => {
@@ -267,6 +307,14 @@ export function ThreadSidebar({
 
   const renderThreadRow = (thread: UnifiedThread) => {
     const active = thread.id === selectedThreadId;
+    const isRenaming = renamingThreadId === thread.id;
+    const isContextOpen = contextMenuThreadId === thread.id;
+    const isSnoozed =
+      taskSnoozeUntil({
+        snoozedUntil: thread.snoozedUntil,
+        snoozedAt: thread.snoozedAt,
+        userSendAt: thread.userSendAt,
+      }) > Date.now();
     const iconClass = [
       'nara-thread-icon-wrap',
       thread.running ? 'running' : '',
@@ -278,13 +326,55 @@ export function ThreadSidebar({
     const tooltip = thread.executorOnline
       ? thread.title
       : t('threads.offlineTooltip', { title: thread.title, device: thread.executorName });
+
+    if (isRenaming) {
+      return (
+        <div
+          key={thread.id}
+          role="listitem"
+          className={`nara-thread-row editing ${active ? 'active' : ''}`}
+        >
+          <div className={iconClass}>
+            {thread.running ? (
+              <span className="nara-spin" aria-hidden="true">
+                <Loader2 size={13} />
+              </span>
+            ) : (
+              <Diamond size={13} strokeWidth={1.75} />
+            )}
+            {thread.needsYou && <span className="nara-thread-badge-dot needs" />}
+          </div>
+          <div className="nara-thread-body">
+            <InlineThreadRename
+              thread={thread}
+              initialTitle={thread.title}
+              onCommit={(nextTitle) => onCommitRenameThread?.(thread, nextTitle)}
+              onCancel={() => onCancelRenameThread?.()}
+              onError={onRenameError}
+            />
+          </div>
+        </div>
+      );
+    }
+
     return (
       <button
         key={thread.id}
         type="button"
         role="listitem"
-        className={`nara-thread-row ${active ? 'active' : ''}`}
+        className={`nara-thread-row ${active ? 'active' : ''} ${isContextOpen ? 'context-open' : ''}`}
         onClick={() => onSelectThread(thread)}
+        onDoubleClick={(e) => {
+          if (isMobile || !thread.executorOnline || !onStartRenameThread) return;
+          e.stopPropagation();
+          onStartRenameThread(thread);
+        }}
+        onContextMenu={(e) => {
+          if (!onThreadContextMenu) return;
+          e.preventDefault();
+          e.stopPropagation();
+          onThreadContextMenu(thread, { x: e.clientX, y: e.clientY });
+        }}
         title={tooltip}
       >
         <div className={iconClass}>
@@ -298,7 +388,15 @@ export function ThreadSidebar({
           {thread.needsYou && <span className="nara-thread-badge-dot needs" />}
         </div>
         <div className="nara-thread-body">
-          <div className="nara-thread-title">{thread.title}</div>
+          <div className="nara-thread-title-row">
+            <div className="nara-thread-title">{thread.title}</div>
+            <ThreadTagDots tags={thread.tags} />
+            {isSnoozed && (
+              <span className="nara-thread-meta-icon" title={t('threadMenu.snooze.title')}>
+                <Clock size={11} strokeWidth={1.85} />
+              </span>
+            )}
+          </div>
           {thread.preview && <div className="nara-thread-preview">{thread.preview}</div>}
         </div>
       </button>
@@ -662,7 +760,7 @@ export function ThreadSidebar({
         </div>
       </div>
 
-      {/* Thread list: either Grouped by Project or flat unified Threads */}
+      {/* Thread list: optional Pinned group + Grouped by Project or flat unified Threads */}
       <div className="nara-thread-list" role="list">
         {visibleThreads.length === 0 ? (
           <div className="nara-empty-muted">
@@ -674,110 +772,163 @@ export function ThreadSidebar({
                   ? t('threads.emptyArchived')
                   : t('threads.emptyActive', { shortcut: shortcuts.newThread })}
           </div>
-        ) : filters.groupByProject ? (
-          groupedThreads.map((group) => {
-            const storageKey = `project:${group.key}`;
-            const collapsed = collapsedGroups.has(storageKey);
-            const groupNeedsYou = group.threads.filter((t) => t.needsYou).length;
-            const groupRunning = group.threads.filter((t) => t.running).length;
-            const groupLabel = group.hasProject ? group.label : t('threads.filter.noProject');
-            return (
-              <div
-                key={group.key}
-                className={`nara-project-group ${collapsed ? 'collapsed' : 'expanded'}`}
-              >
-                <button
-                  type="button"
-                  className={`nara-group-header ${collapsed ? 'collapsed' : ''}`}
-                  aria-expanded={!collapsed}
-                  onClick={() => toggleGroupCollapsed(storageKey)}
-                  title={group.fullPath ?? groupLabel}
-                >
-                  <span className="nara-group-title-wrap">
-                    {group.hasProject && <FolderClosed size={13} className="nara-group-folder-icon" />}
-                    <span className="nara-group-label">{groupLabel}</span>
-                  </span>
-
-                  {collapsed && (groupNeedsYou > 0 || groupRunning > 0) && (
-                    <span className="nara-group-status-dots">
-                      {groupNeedsYou > 0 && (
-                        <span
-                          className="nara-needs-dot"
-                          title={t('threads.groupNeedYou', { count: groupNeedsYou })}
-                        />
-                      )}
-                      {groupRunning > 0 && (
-                        <span
-                          className="nara-running-dot"
-                          title={t('threads.groupRunning', { count: groupRunning })}
-                        />
-                      )}
-                    </span>
-                  )}
-
-                  <span className="nara-group-rule" aria-hidden="true" />
-
-                  <span className="nara-group-meta">
-                    <span className="nara-group-count">{group.threads.length}</span>
-                    <span className="nara-group-chevron" aria-hidden="true">
-                      <ChevronDown size={12} strokeWidth={1.9} />
-                    </span>
-                  </span>
-                </button>
-                {!collapsed && group.threads.map(renderThreadRow)}
-              </div>
-            );
-          })
         ) : (
-          (() => {
-            const flatKey = statusMode === 'archived' ? 'section:archived' : 'section:threads';
-            const collapsed = collapsedGroups.has(flatKey);
-            const flatNeedsYou = visibleThreads.filter((t) => t.needsYou).length;
-            const flatRunning = visibleThreads.filter((t) => t.running).length;
-            return (
-              <div className={`nara-project-group ${collapsed ? 'collapsed' : 'expanded'}`}>
-                <button
-                  type="button"
-                  className={`nara-group-header ${collapsed ? 'collapsed' : ''}`}
-                  aria-expanded={!collapsed}
-                  onClick={() => toggleGroupCollapsed(flatKey)}
-                >
-                  <span className="nara-group-title-wrap">
-                    <span className="nara-group-label">
-                      {statusMode === 'archived' ? t('threads.recentlyArchived') : t('threads.title')}
+          <>
+            {pinnedThreads.length > 0 && (() => {
+              const pinnedKey = 'section:pinned';
+              const collapsed = collapsedGroups.has(pinnedKey);
+              const pinnedNeedsYou = pinnedThreads.filter((th) => th.needsYou).length;
+              const pinnedRunning = pinnedThreads.filter((th) => th.running).length;
+              return (
+                <div className={`nara-project-group ${collapsed ? 'collapsed' : 'expanded'}`}>
+                  <button
+                    type="button"
+                    className={`nara-group-header ${collapsed ? 'collapsed' : ''}`}
+                    aria-expanded={!collapsed}
+                    onClick={() => toggleGroupCollapsed(pinnedKey)}
+                  >
+                    <span className="nara-group-title-wrap">
+                      <Pin size={12} className="nara-group-folder-icon" />
+                      <span className="nara-group-label">{t('threads.pinned')}</span>
                     </span>
-                  </span>
 
-                  {collapsed && (flatNeedsYou > 0 || flatRunning > 0) && (
-                    <span className="nara-group-status-dots">
-                      {flatNeedsYou > 0 && (
-                        <span
-                          className="nara-needs-dot"
-                          title={t('threads.groupNeedYou', { count: flatNeedsYou })}
-                        />
+                    {collapsed && (pinnedNeedsYou > 0 || pinnedRunning > 0) && (
+                      <span className="nara-group-status-dots">
+                        {pinnedNeedsYou > 0 && (
+                          <span
+                            className="nara-needs-dot"
+                            title={t('threads.groupNeedYou', { count: pinnedNeedsYou })}
+                          />
+                        )}
+                        {pinnedRunning > 0 && (
+                          <span
+                            className="nara-running-dot"
+                            title={t('threads.groupRunning', { count: pinnedRunning })}
+                          />
+                        )}
+                      </span>
+                    )}
+
+                    <span className="nara-group-rule" aria-hidden="true" />
+
+                    <span className="nara-group-meta">
+                      <span className="nara-group-count">{pinnedThreads.length}</span>
+                      <span className="nara-group-chevron" aria-hidden="true">
+                        <ChevronDown size={12} strokeWidth={1.9} />
+                      </span>
+                    </span>
+                  </button>
+                  {!collapsed && pinnedThreads.map(renderThreadRow)}
+                </div>
+              );
+            })()}
+
+            {unpinnedThreads.length > 0 && (filters.groupByProject ? (
+              groupedThreads.map((group) => {
+                const storageKey = `project:${group.key}`;
+                const collapsed = collapsedGroups.has(storageKey);
+                const groupNeedsYou = group.threads.filter((th) => th.needsYou).length;
+                const groupRunning = group.threads.filter((th) => th.running).length;
+                const groupLabel = group.hasProject ? group.label : t('threads.filter.noProject');
+                return (
+                  <div
+                    key={group.key}
+                    className={`nara-project-group ${collapsed ? 'collapsed' : 'expanded'}`}
+                  >
+                    <button
+                      type="button"
+                      className={`nara-group-header ${collapsed ? 'collapsed' : ''}`}
+                      aria-expanded={!collapsed}
+                      onClick={() => toggleGroupCollapsed(storageKey)}
+                      title={group.fullPath ?? groupLabel}
+                    >
+                      <span className="nara-group-title-wrap">
+                        {group.hasProject && <FolderClosed size={13} className="nara-group-folder-icon" />}
+                        <span className="nara-group-label">{groupLabel}</span>
+                      </span>
+
+                      {collapsed && (groupNeedsYou > 0 || groupRunning > 0) && (
+                        <span className="nara-group-status-dots">
+                          {groupNeedsYou > 0 && (
+                            <span
+                              className="nara-needs-dot"
+                              title={t('threads.groupNeedYou', { count: groupNeedsYou })}
+                            />
+                          )}
+                          {groupRunning > 0 && (
+                            <span
+                              className="nara-running-dot"
+                              title={t('threads.groupRunning', { count: groupRunning })}
+                            />
+                          )}
+                        </span>
                       )}
-                      {flatRunning > 0 && (
-                        <span
-                          className="nara-running-dot"
-                          title={t('threads.groupRunning', { count: flatRunning })}
-                        />
+
+                      <span className="nara-group-rule" aria-hidden="true" />
+
+                      <span className="nara-group-meta">
+                        <span className="nara-group-count">{group.threads.length}</span>
+                        <span className="nara-group-chevron" aria-hidden="true">
+                          <ChevronDown size={12} strokeWidth={1.9} />
+                        </span>
+                      </span>
+                    </button>
+                    {!collapsed && group.threads.map(renderThreadRow)}
+                  </div>
+                );
+              })
+            ) : (
+              (() => {
+                const flatKey = statusMode === 'archived' ? 'section:archived' : 'section:threads';
+                const collapsed = collapsedGroups.has(flatKey);
+                const flatNeedsYou = unpinnedThreads.filter((th) => th.needsYou).length;
+                const flatRunning = unpinnedThreads.filter((th) => th.running).length;
+                return (
+                  <div className={`nara-project-group ${collapsed ? 'collapsed' : 'expanded'}`}>
+                    <button
+                      type="button"
+                      className={`nara-group-header ${collapsed ? 'collapsed' : ''}`}
+                      aria-expanded={!collapsed}
+                      onClick={() => toggleGroupCollapsed(flatKey)}
+                    >
+                      <span className="nara-group-title-wrap">
+                        <span className="nara-group-label">
+                          {statusMode === 'archived' ? t('threads.recentlyArchived') : t('threads.title')}
+                        </span>
+                      </span>
+
+                      {collapsed && (flatNeedsYou > 0 || flatRunning > 0) && (
+                        <span className="nara-group-status-dots">
+                          {flatNeedsYou > 0 && (
+                            <span
+                              className="nara-needs-dot"
+                              title={t('threads.groupNeedYou', { count: flatNeedsYou })}
+                            />
+                          )}
+                          {flatRunning > 0 && (
+                            <span
+                              className="nara-running-dot"
+                              title={t('threads.groupRunning', { count: flatRunning })}
+                            />
+                          )}
+                        </span>
                       )}
-                    </span>
-                  )}
 
-                  <span className="nara-group-rule" aria-hidden="true" />
+                      <span className="nara-group-rule" aria-hidden="true" />
 
-                  <span className="nara-group-meta">
-                    <span className="nara-group-count">{visibleThreads.length}</span>
-                    <span className="nara-group-chevron" aria-hidden="true">
-                      <ChevronDown size={12} strokeWidth={1.9} />
-                    </span>
-                  </span>
-                </button>
-                {!collapsed && visibleThreads.map(renderThreadRow)}
-              </div>
-            );
-          })()
+                      <span className="nara-group-meta">
+                        <span className="nara-group-count">{unpinnedThreads.length}</span>
+                        <span className="nara-group-chevron" aria-hidden="true">
+                          <ChevronDown size={12} strokeWidth={1.9} />
+                        </span>
+                      </span>
+                    </button>
+                    {!collapsed && unpinnedThreads.map(renderThreadRow)}
+                  </div>
+                );
+              })()
+            ))}
+          </>
         )}
       </div>
 

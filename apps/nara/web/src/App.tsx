@@ -9,7 +9,8 @@ import {
   type PointerEvent as ReactPointerEvent,
   type TouchEvent as ReactTouchEvent,
 } from 'react';
-import { SESSION_SYNC_CHANNEL } from '@cindy/device-link';
+import { SESSION_SYNC_CHANNEL, type SharedTaskHostState } from '@cindy/device-link';
+import { normalizeTaskTags, reconcileTaskTags, type TaskTag } from '@cindy/maker-shared';
 import {
   Activity,
   AlertCircle,
@@ -56,10 +57,24 @@ import type {
   ThreadInputProjection,
   ThreadModelSwitchIntent,
   UnifiedThread,
+  WorktreeRemovalPreflight,
 } from './types';
 import { LoginView } from './components/LoginView';
 import { ThreadSidebar, type SidebarFilter } from './components/ThreadSidebar';
 import { BuddyAvatar, BuddySidebar } from './components/BuddySidebar';
+import { ThreadContextMenu, updateCachedTagCatalog } from './components/ThreadContextMenu';
+import {
+  ThreadArchiveConfirmModal,
+  ThreadCustomSnoozeModal,
+  ThreadDeleteConfirmModal,
+  ThreadShareModal,
+  ThreadTagManagerModal,
+} from './components/ThreadActionModals';
+import {
+  buildThreadShareUrl,
+  copyTextToClipboard,
+  isDirtyWorktreePreflight,
+} from './threadContextMenuModel';
 import { DEFAULT_THREAD_FILTERS, type ThreadFiltersState } from './threadFilters';
 import { ThreadView, type StreamingState } from './components/ThreadView';
 import {
@@ -2836,6 +2851,24 @@ export function App() {
           );
         }
 
+        if (channel === 'local-db:task-tags:changed') {
+          const catalog = normalizeTaskTags(payload.tags, 256);
+          updateCachedTagCatalog(deviceId, catalog);
+          setThreads((prev) => {
+            let changed = false;
+            const next = prev.map((th) => {
+              if (th.executorId !== deviceId || !th.tags || th.tags.length === 0) return th;
+              const reconciled = reconcileTaskTags(th.tags, catalog);
+              changed = true;
+              return { ...th, tags: reconciled };
+            });
+            if (changed) threadsRef.current = next;
+            return changed ? next : prev;
+          });
+          scheduleThreadsSync(`push:${channel}`);
+          return;
+        }
+
         if (
           channel === 'local-db:sessions:created' ||
           channel === 'local-db:sessions:patched' ||
@@ -2859,6 +2892,67 @@ export function App() {
                   modelSwitchIntentRef.current = nextIntent;
                   setModelSwitchIntent(nextIntent);
                 }
+              }
+              if (
+                'title' in patch ||
+                'pinnedAt' in patch ||
+                'snoozedUntil' in patch ||
+                'userSendAt' in patch ||
+                'tags' in patch
+              ) {
+                setThreads((prev) => {
+                  let changed = false;
+                  const next = prev.map((th) => {
+                    if (th.id !== threadKey) return th;
+                    changed = true;
+                    const nextTitle =
+                      typeof patch.title === 'string' && patch.title.trim()
+                        ? patch.title.trim()
+                        : th.title;
+                    const nextPinnedAt =
+                      'pinnedAt' in patch
+                        ? typeof patch.pinnedAt === 'string' && patch.pinnedAt.trim()
+                          ? patch.pinnedAt
+                          : null
+                        : th.pinnedAt;
+                    const nextSnoozedUntil =
+                      'snoozedUntil' in patch
+                        ? typeof patch.snoozedUntil === 'string' && patch.snoozedUntil.trim()
+                          ? patch.snoozedUntil
+                          : null
+                        : th.snoozedUntil;
+                    const nextSnoozedAt =
+                      'snoozedAt' in patch
+                        ? typeof patch.snoozedAt === 'string' && patch.snoozedAt.trim()
+                          ? patch.snoozedAt
+                          : null
+                        : 'snoozedUntil' in patch
+                          ? nextSnoozedUntil
+                            ? new Date().toISOString()
+                            : null
+                          : th.snoozedAt;
+                    const nextUserSendAt =
+                      'userSendAt' in patch
+                        ? typeof patch.userSendAt === 'string' && patch.userSendAt.trim()
+                          ? patch.userSendAt
+                          : typeof patch.userSendAt === 'number' && Number.isFinite(patch.userSendAt)
+                            ? new Date(patch.userSendAt).toISOString()
+                            : null
+                        : th.userSendAt;
+                    return {
+                      ...th,
+                      title: nextTitle,
+                      pinnedAt: nextPinnedAt,
+                      pinned: 'pinnedAt' in patch ? nextPinnedAt !== null : th.pinned,
+                      snoozedUntil: nextSnoozedUntil,
+                      snoozedAt: nextSnoozedAt,
+                      userSendAt: nextUserSendAt,
+                      ...('tags' in patch ? { tags: normalizeTaskTags(patch.tags) } : {}),
+                    };
+                  });
+                  if (changed) threadsRef.current = next;
+                  return changed ? next : prev;
+                });
               }
             }
             const activityTs = parseMessageTimestamp(patch?.lastActivityAt ?? patch?.userSendAt);
@@ -4281,6 +4375,411 @@ export function App() {
   const buddiesNeedsYouCount = buddies.filter((b) => b.needsYou).length;
   const totalNeedsYouCount = threadsNeedsYouCount + buddiesNeedsYouCount;
 
+  type ThreadModalState =
+    | { kind: 'delete'; threadId: string; preflight: WorktreeRemovalPreflight }
+    | { kind: 'archive'; threadId: string; preflight: WorktreeRemovalPreflight }
+    | { kind: 'custom-snooze'; threadId: string }
+    | { kind: 'tags'; threadId: string }
+    | {
+        kind: 'share';
+        threadId: string;
+        initialState: SharedTaskHostState | null;
+        initialConfirm?: 'close';
+      };
+
+  const [threadContextMenu, setThreadContextMenu] = useState<{
+    threadId: string;
+    position: { x: number; y: number };
+    isMainBuddyThread?: boolean;
+  } | null>(null);
+  const [renamingThreadId, setRenamingThreadId] = useState<string | null>(null);
+  const [threadModal, setThreadModal] = useState<ThreadModalState | null>(null);
+  const [toastNotice, setToastNotice] = useState<{
+    id: number;
+    message: string;
+    kind: 'info' | 'error';
+  } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const showToast = useCallback((message: string, kind: 'info' | 'error' = 'info') => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    const id = Date.now() + Math.random();
+    setToastNotice({ id, message, kind });
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastNotice((cur) => (cur?.id === id ? null : cur));
+      toastTimerRef.current = null;
+    }, 2800);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const findThreadById = useCallback(
+    (threadId: string): UnifiedThread | null => {
+      const fromList = threads.find((th) => th.id === threadId);
+      if (fromList) return fromList;
+      if (deepLinkThread?.id === threadId) return deepLinkThread;
+      if (activeBuddy) {
+        const stub = buildBuddyCanonicalStub(activeBuddy);
+        if (stub && stub.id === threadId) return stub;
+      }
+      return null;
+    },
+    [threads, deepLinkThread, activeBuddy],
+  );
+
+  const patchThreadInUiState = useCallback(
+    (threadId: string, updater: (prev: UnifiedThread) => UnifiedThread) => {
+      setThreads((prev) => {
+        let changed = false;
+        const next = prev.map((th) => {
+          if (th.id !== threadId) return th;
+          changed = true;
+          return updater(th);
+        });
+        if (changed) threadsRef.current = next;
+        return changed ? next : prev;
+      });
+      setDeepLinkThread((prev) => (prev?.id === threadId ? updater(prev) : prev));
+    },
+    [],
+  );
+
+  const handleTogglePinThread = useCallback(
+    async (thread: UnifiedThread) => {
+      if (!thread.executorOnline) return;
+      const nextPinned = !thread.pinned;
+      const nextPinnedAt = nextPinned ? new Date().toISOString() : null;
+      const prevPinned = thread.pinned;
+      const prevPinnedAt = thread.pinnedAt ?? null;
+      patchThreadInUiState(thread.id, (th) => ({
+        ...th,
+        pinned: nextPinned,
+        pinnedAt: nextPinnedAt,
+      }));
+      try {
+        await api.patchThreadMeta(thread.id, { pinnedAt: nextPinnedAt });
+        showToast(t(nextPinned ? 'threadMenu.toast.pinned' : 'threadMenu.toast.unpinned'));
+      } catch {
+        patchThreadInUiState(thread.id, (th) => ({
+          ...th,
+          pinned: prevPinned,
+          pinnedAt: prevPinnedAt,
+        }));
+        showToast(t('threadMenu.toast.pinFailed'), 'error');
+      }
+    },
+    [patchThreadInUiState, showToast, t],
+  );
+
+  const handleSnoozeThread = useCallback(
+    async (thread: UnifiedThread, untilIso: string | null, opts?: { rethrow?: boolean }) => {
+      if (!thread.executorOnline) {
+        if (opts?.rethrow) throw new Error(t('tags.err.offline'));
+        return;
+      }
+      const prevUntil = thread.snoozedUntil ?? null;
+      const prevAt = thread.snoozedAt ?? null;
+      const prevWaitingOn = thread.waitingOn;
+      const nextAt = untilIso ? new Date().toISOString() : null;
+      patchThreadInUiState(thread.id, (th) => ({
+        ...th,
+        snoozedUntil: untilIso,
+        snoozedAt: nextAt,
+        waitingOn: untilIso ? 'schedule' : th.needsYou ? 'user' : 'none',
+      }));
+      try {
+        await api.patchThreadMeta(thread.id, { snoozedUntil: untilIso });
+        showToast(t(untilIso ? 'threadMenu.toast.snoozed' : 'threadMenu.toast.woken'));
+      } catch (err) {
+        patchThreadInUiState(thread.id, (th) => ({
+          ...th,
+          snoozedUntil: prevUntil,
+          snoozedAt: prevAt,
+          waitingOn: prevWaitingOn,
+        }));
+        if (opts?.rethrow) throw err;
+        showToast(t('threadMenu.toast.snoozeFailed'), 'error');
+      }
+    },
+    [patchThreadInUiState, showToast, t],
+  );
+
+  const handleCommitRenameThread = useCallback(
+    async (thread: UnifiedThread, rawTitle: string) => {
+      setRenamingThreadId((cur) => (cur === thread.id ? null : cur));
+      const trimmed = rawTitle.trim();
+      if (!trimmed || trimmed === thread.title) return;
+      const prevTitle = thread.title;
+      patchThreadInUiState(thread.id, (th) => ({ ...th, title: trimmed }));
+      try {
+        await api.patchThreadMeta(thread.id, { title: trimmed });
+        showToast(t('threadMenu.toast.renamed'));
+      } catch {
+        patchThreadInUiState(thread.id, (th) => ({ ...th, title: prevTitle }));
+        showToast(t('threadMenu.toast.renameFailed'), 'error');
+      }
+    },
+    [patchThreadInUiState, showToast, t],
+  );
+
+  const handleThreadTagsChanged = useCallback(
+    (thread: UnifiedThread, nextTags: TaskTag[], catalog: TaskTag[]) => {
+      updateCachedTagCatalog(thread.executorId, catalog);
+      setThreads((prev) => {
+        const next = prev.map((th) => {
+          if (th.id === thread.id) return { ...th, tags: nextTags };
+          if (th.executorId === thread.executorId && th.tags && th.tags.length > 0) {
+            return { ...th, tags: reconcileTaskTags(th.tags, catalog) };
+          }
+          return th;
+        });
+        threadsRef.current = next;
+        return next;
+      });
+      setDeepLinkThread((prev) => (prev?.id === thread.id ? { ...prev, tags: nextTags } : prev));
+    },
+    [],
+  );
+
+  const buildUrlForThread = useCallback(
+    (thread: UnifiedThread): string => {
+      const buddyId =
+        routeRef.current.kind === 'buddy' && thread.isBuddyThread
+          ? routeRef.current.buddyId
+          : null;
+      return buildThreadShareUrl(thread, window.location.origin, buddyId);
+    },
+    [],
+  );
+
+  const handleCopyThreadLink = useCallback(
+    async (thread: UnifiedThread) => {
+      const url = buildUrlForThread(thread);
+      const copied = await copyTextToClipboard(url);
+      showToast(
+        t(copied ? 'threadMenu.toast.linkCopied' : 'threadMenu.toast.copyFailed'),
+        copied ? 'info' : 'error',
+      );
+    },
+    [buildUrlForThread, showToast, t],
+  );
+
+  const handleOpenThreadInNewTab = useCallback(
+    (thread: UnifiedThread) => {
+      const url = buildUrlForThread(thread);
+      window.open(url, '_blank', 'noopener,noreferrer');
+    },
+    [buildUrlForThread],
+  );
+
+  const handleCopyShareInvite = useCallback(
+    async (thread: UnifiedThread, sharedTaskId: string, title: string) => {
+      try {
+        const res = await api.invokeSharedTaskHost<{ invitation: string; invitationLink?: string }>(
+          thread.executorId,
+          { action: 'invite', sharedTaskId },
+        );
+        const text = res.invitationLink
+          ? `${title || thread.title}\n${res.invitationLink}`
+          : res.invitation;
+        const copied = await copyTextToClipboard(text);
+        showToast(
+          t(copied ? 'threadMenu.share.inviteCopied' : 'threadMenu.toast.copyFailed'),
+          copied ? 'info' : 'error',
+        );
+      } catch {
+        showToast(t('threadMenu.share.failed'), 'error');
+      }
+    },
+    [showToast, t],
+  );
+
+  const handleMoveThreadToProject = useCallback(
+    async (thread: UnifiedThread, workingDir: string | null) => {
+      if (!thread.executorOnline) return;
+      try {
+        const moved = await api.moveThreadToProject(thread.id, workingDir);
+        const nextName =
+          moved.workspaceKind === 'dialogue'
+            ? null
+            : moved.projectName ??
+              (moved.projectDir ? moved.projectDir.split(/[\\/]/).filter(Boolean).pop() ?? null : null);
+        patchThreadInUiState(thread.id, (th) => ({
+          ...th,
+          workingDir: moved.workingDir,
+          projectDir: moved.workspaceKind === 'dialogue' ? null : moved.projectDir,
+          projectName: nextName,
+          workspaceKind: moved.workspaceKind,
+        }));
+        showToast(
+          moved.workspaceKind === 'dialogue' || !workingDir
+            ? t('threadMenu.toast.movedToChat')
+            : t('threadMenu.toast.movedToProject', { project: nextName ?? workingDir }),
+        );
+        scheduleThreadsSync('move-project', true);
+      } catch {
+        showToast(t('threadMenu.toast.moveFailed'), 'error');
+      }
+    },
+    [patchThreadInUiState, scheduleThreadsSync, showToast, t],
+  );
+
+  const executeArchiveThread = useCallback(
+    async (
+      thread: UnifiedThread,
+      nextStatus: 'active' | 'archived',
+      opts?: { discardWorktreeChanges?: true },
+    ) => {
+      const targetId = thread.id;
+      await api.archiveThread(targetId, nextStatus, opts);
+      if (nextStatus !== statusModeRef.current) {
+        setThreads((prev) => {
+          const filtered = prev.filter((item) => item.id !== targetId);
+          threadsRef.current = filtered;
+          return filtered;
+        });
+        setDeepLinkThread((prev) => (prev?.id === targetId ? null : prev));
+      } else {
+        patchThreadInUiState(targetId, (th) => ({ ...th, status: nextStatus }));
+      }
+      if (nextStatus === 'archived') {
+        setBuddies((prev) => {
+          const updated = prev.map((b) => {
+            const touchesCanonical = b.canonicalThreadId === targetId;
+            const touchesMember = b.memberThreadIds?.includes(targetId);
+            if (!touchesCanonical && !touchesMember) return b;
+            return {
+              ...b,
+              ...(touchesCanonical ? { canonicalThreadId: null, canonicalSessionId: null } : {}),
+              ...(touchesMember && b.memberThreadIds
+                ? { memberThreadIds: b.memberThreadIds.filter((id) => id !== targetId) }
+                : {}),
+            };
+          });
+          buddiesRef.current = updated;
+          return updated;
+        });
+      }
+      if (activeThreadIdRef.current === targetId) {
+        const buddyFallback =
+          routeRef.current.kind === 'buddy' && activeBuddy
+            ? listThreadsForBuddy(
+                threadsRef.current.filter(
+                  (item) => item.id !== targetId && item.status !== 'archived',
+                ),
+                activeBuddy,
+              )[0] ?? null
+            : null;
+        leaveActiveThread(targetId, buddyFallback);
+      }
+      showToast(t(nextStatus === 'archived' ? 'threadMenu.toast.archived' : 'threadMenu.toast.restored'));
+      scheduleThreadsSync('archive-toggle', true);
+    },
+    [activeBuddy, leaveActiveThread, patchThreadInUiState, scheduleThreadsSync, showToast, t],
+  );
+
+  const handleRequestArchiveToggle = useCallback(
+    async (thread: UnifiedThread, preflightHint?: WorktreeRemovalPreflight | null) => {
+      if (!thread.executorOnline) return;
+      const nextStatus: 'active' | 'archived' =
+        thread.status === 'archived' ? 'active' : 'archived';
+      if (nextStatus === 'active') {
+        try {
+          await executeArchiveThread(thread, 'active');
+        } catch {
+          showToast(t('threadMenu.toast.archiveFailed'), 'error');
+        }
+        return;
+      }
+      if (thread.running) {
+        showToast(t('threadMenu.archiveRunningBlocked'), 'error');
+        return;
+      }
+      // Only reuse a cached 'dirty' hint; clean/unknown must be queried fresh (Desktop safety invariant).
+      const preflight =
+        preflightHint && isDirtyWorktreePreflight(preflightHint)
+          ? preflightHint
+          : await api.getWorktreeRemovalPreview(thread.id);
+      if (preflight !== 'clean') {
+        setThreadModal({ kind: 'archive', threadId: thread.id, preflight });
+        return;
+      }
+      try {
+        await executeArchiveThread(thread, 'archived');
+      } catch {
+        showToast(t('threadMenu.toast.archiveFailed'), 'error');
+      }
+    },
+    [executeArchiveThread, showToast, t],
+  );
+
+  const executeDeleteThread = useCallback(
+    async (thread: UnifiedThread) => {
+      const targetId = thread.id;
+      const deleteTarget =
+        thread.source === 'side-chat' && thread.sideChatPromoted ? ('task' as const) : undefined;
+      await api.deleteThread(targetId, deleteTarget ? { deleteTarget } : undefined);
+      setThreads((prev) => {
+        const filtered = prev.filter((item) => item.id !== targetId);
+        threadsRef.current = filtered;
+        return filtered;
+      });
+      setDeepLinkThread((prev) => (prev?.id === targetId ? null : prev));
+      setBuddies((prev) => {
+        const updated = prev.map((b) => {
+          const touchesCanonical = b.canonicalThreadId === targetId;
+          const touchesMember = b.memberThreadIds?.includes(targetId);
+          if (!touchesCanonical && !touchesMember) return b;
+          return {
+            ...b,
+            ...(touchesCanonical ? { canonicalThreadId: null, canonicalSessionId: null } : {}),
+            ...(touchesMember && b.memberThreadIds
+              ? { memberThreadIds: b.memberThreadIds.filter((id) => id !== targetId) }
+              : {}),
+          };
+        });
+        buddiesRef.current = updated;
+        return updated;
+      });
+      if (activeThreadIdRef.current === targetId) {
+        const buddyFallback =
+          routeRef.current.kind === 'buddy' && activeBuddy
+            ? listThreadsForBuddy(
+                threadsRef.current.filter(
+                  (item) => item.id !== targetId && item.status !== 'archived',
+                ),
+                activeBuddy,
+              )[0] ?? null
+            : null;
+        leaveActiveThread(targetId, buddyFallback);
+      }
+      showToast(t('threadMenu.toast.deleted'));
+      scheduleThreadsSync('delete-thread', true);
+    },
+    [activeBuddy, leaveActiveThread, scheduleThreadsSync, showToast, t],
+  );
+
+  const handleRequestDeleteThread = useCallback(
+    async (thread: UnifiedThread, preflightHint?: WorktreeRemovalPreflight | null) => {
+      if (!thread.executorOnline) return;
+      const preflight =
+        preflightHint && isDirtyWorktreePreflight(preflightHint)
+          ? preflightHint
+          : await api.getWorktreeRemovalPreview(thread.id);
+      setThreadModal({ kind: 'delete', threadId: thread.id, preflight });
+    },
+    [],
+  );
+
   useEffect(() => {
     if (!bootstrapped || tabLeadership !== 'leader') return;
     if (
@@ -4483,11 +4982,21 @@ export function App() {
         isMobile={isMobile}
         mobileChrome={isMobile ? mobileChrome : undefined}
         sidebarBottomSlot={sidebarBottomSlot}
+        contextMenuThreadId={threadContextMenu?.threadId ?? null}
+        renamingThreadId={renamingThreadId}
         onToggleSidebar={() => setSidebarOpen(false)}
         onSelectThread={(thread) => {
           void openThread(thread, 'buddy', { buddyId: activeBuddy.id });
           if (isMobile) setMobileDrawerOpen(false);
         }}
+        onThreadContextMenu={(thread, position, isMain) => {
+          setThreadContextMenu({ threadId: thread.id, position, isMainBuddyThread: isMain });
+        }}
+        onCommitRenameThread={(thread, nextTitle) => {
+          void handleCommitRenameThread(thread, nextTitle);
+        }}
+        onCancelRenameThread={() => setRenamingThreadId(null)}
+        onRenameError={(msg) => showToast(msg, 'error')}
       />
     ) : (
       <ThreadSidebar
@@ -4511,6 +5020,8 @@ export function App() {
         isMobile={isMobile}
         mobileChrome={isMobile ? mobileChrome : undefined}
         sidebarBottomSlot={sidebarBottomSlot}
+        contextMenuThreadId={threadContextMenu?.threadId ?? null}
+        renamingThreadId={renamingThreadId}
         onToggleSidebar={() => setSidebarOpen(false)}
         onToggleSearch={() =>
           setSearchOpen((v) => {
@@ -4547,6 +5058,15 @@ export function App() {
           setNewThreadExecutorId(null);
           setNewThreadOpen(true);
         }}
+        onThreadContextMenu={(thread, position) => {
+          setThreadContextMenu({ threadId: thread.id, position });
+        }}
+        onStartRenameThread={(thread) => setRenamingThreadId(thread.id)}
+        onCommitRenameThread={(thread, nextTitle) => {
+          void handleCommitRenameThread(thread, nextTitle);
+        }}
+        onCancelRenameThread={() => setRenamingThreadId(null)}
+        onRenameError={(msg) => showToast(msg, 'error')}
       />
     );
 
@@ -5209,46 +5729,7 @@ export function App() {
                 return res.steered;
               }}
               onArchiveToggle={async () => {
-                const targetId = activeThread.id;
-                const next = activeThread.status === 'archived' ? 'active' : 'archived';
-                await api.archiveThread(targetId, next);
-                if (next !== statusModeRef.current) {
-                  setThreads((prev) => {
-                    const filtered = prev.filter((item) => item.id !== targetId);
-                    threadsRef.current = filtered;
-                    return filtered;
-                  });
-                  setDeepLinkThread((prev) => (prev?.id === targetId ? null : prev));
-                }
-                if (next === 'archived') {
-                  setBuddies((prev) => {
-                    const updated = prev.map((b) => {
-                      const touchesCanonical = b.canonicalThreadId === targetId;
-                      const touchesMember = b.memberThreadIds?.includes(targetId);
-                      if (!touchesCanonical && !touchesMember) return b;
-                      return {
-                        ...b,
-                        ...(touchesCanonical
-                          ? { canonicalThreadId: null, canonicalSessionId: null }
-                          : {}),
-                        ...(touchesMember && b.memberThreadIds
-                          ? { memberThreadIds: b.memberThreadIds.filter((id) => id !== targetId) }
-                          : {}),
-                      };
-                    });
-                    buddiesRef.current = updated;
-                    return updated;
-                  });
-                }
-                const buddyFallback =
-                  routeRef.current.kind === 'buddy' && activeBuddy
-                    ? listThreadsForBuddy(
-                        threadsRef.current.filter((item) => item.id !== targetId && item.status !== 'archived'),
-                        activeBuddy,
-                      )[0] ?? null
-                    : null;
-                leaveActiveThread(targetId, buddyFallback);
-                scheduleThreadsSync('archive-toggle', true);
+                await handleRequestArchiveToggle(activeThread);
               }}
               onResolveInteraction={async (requestId, decision) => {
                 await api.resolveInteraction(activeThread.executorId, requestId, decision);
@@ -5299,6 +5780,111 @@ export function App() {
         announcement={activeAnnouncement}
         onClose={handleCloseAnnouncement}
       />
+
+      {/* Amp-style Thread Right-Click Context Menu */}
+      {threadContextMenu && (() => {
+        const target = findThreadById(threadContextMenu.threadId);
+        if (!target) return null;
+        return (
+          <ThreadContextMenu
+            thread={target}
+            position={threadContextMenu.position}
+            isMainBuddyThread={threadContextMenu.isMainBuddyThread}
+            onClose={() => setThreadContextMenu(null)}
+            onTogglePin={(th) => void handleTogglePinThread(th)}
+            onSnooze={(th, untilIso) => void handleSnoozeThread(th, untilIso)}
+            onOpenCustomSnooze={(th) => setThreadModal({ kind: 'custom-snooze', threadId: th.id })}
+            onStartRename={(th) => setRenamingThreadId(th.id)}
+            onTagsChanged={handleThreadTagsChanged}
+            onOpenTagManager={(th) => setThreadModal({ kind: 'tags', threadId: th.id })}
+            onCopyLink={(th) => void handleCopyThreadLink(th)}
+            onOpenInNewTab={handleOpenThreadInNewTab}
+            onOpenShareModal={(th, initialState) =>
+              setThreadModal({ kind: 'share', threadId: th.id, initialState })
+            }
+            onCopyShareInvite={(th, sharedTaskId, title) =>
+              void handleCopyShareInvite(th, sharedTaskId, title)
+            }
+            onRequestStopSharing={(th, initialState) =>
+              setThreadModal({
+                kind: 'share',
+                threadId: th.id,
+                initialState,
+                initialConfirm: 'close',
+              })
+            }
+            onMoveToProject={(th, workingDir) => void handleMoveThreadToProject(th, workingDir)}
+            onArchiveToggle={(th, hint) => void handleRequestArchiveToggle(th, hint)}
+            onRequestDelete={(th, hint) => void handleRequestDeleteThread(th, hint)}
+            onError={(msg) => showToast(msg, 'error')}
+          />
+        );
+      })()}
+
+      {/* Thread Action Modals (Delete / Dirty Archive / Custom Snooze / Tags / Share) */}
+      {threadModal && (() => {
+        const target = findThreadById(threadModal.threadId);
+        if (!target) return null;
+        if (threadModal.kind === 'delete') {
+          return (
+            <ThreadDeleteConfirmModal
+              thread={target}
+              preflight={threadModal.preflight}
+              onClose={() => setThreadModal(null)}
+              onConfirm={() => executeDeleteThread(target)}
+            />
+          );
+        }
+        if (threadModal.kind === 'archive') {
+          return (
+            <ThreadArchiveConfirmModal
+              thread={target}
+              preflight={threadModal.preflight}
+              onClose={() => setThreadModal(null)}
+              onConfirm={(opts) => executeArchiveThread(target, 'archived', opts)}
+            />
+          );
+        }
+        if (threadModal.kind === 'custom-snooze') {
+          return (
+            <ThreadCustomSnoozeModal
+              thread={target}
+              onClose={() => setThreadModal(null)}
+              onConfirm={(untilIso) => handleSnoozeThread(target, untilIso, { rethrow: true })}
+            />
+          );
+        }
+        if (threadModal.kind === 'tags') {
+          return (
+            <ThreadTagManagerModal
+              thread={target}
+              onClose={() => setThreadModal(null)}
+              onTagsUpdated={(nextTags, catalog) => handleThreadTagsChanged(target, nextTags, catalog)}
+            />
+          );
+        }
+        return (
+          <ThreadShareModal
+            thread={target}
+            initialState={threadModal.initialState}
+            initialConfirm={threadModal.initialConfirm}
+            onClose={() => setThreadModal(null)}
+            onToast={showToast}
+          />
+        );
+      })()}
+
+      {/* Minimal Action Toast */}
+      {toastNotice && (
+        <div
+          key={toastNotice.id}
+          className={`nara-toast ${toastNotice.kind === 'error' ? 'error' : ''}`}
+          role="status"
+          aria-live="polite"
+        >
+          {toastNotice.message}
+        </div>
+      )}
     </div>
   );
 }

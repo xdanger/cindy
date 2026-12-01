@@ -1,0 +1,1306 @@
+import { useEffect, useRef, useState, type RefObject } from 'react';
+import {
+  AlertTriangle,
+  Check,
+  Clock,
+  Copy,
+  Link2,
+  Loader2,
+  Pencil,
+  Plus,
+  Trash2,
+  UserMinus,
+  Users,
+  X,
+} from 'lucide-react';
+import {
+  TASK_TAG_COLORS,
+  taskTagEditRevision,
+  taskTagErrorKey,
+  type TaskTag,
+  type TaskTagColor,
+} from '@cindy/maker-shared';
+import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
+import {
+  parseTaskSnoozeTime,
+  taskSnoozeOptions,
+  toLocalDateTimeValue,
+} from '@cindy/maker-shared/task-snooze-options';
+import {
+  isRemoteSessionDeletionUnknown,
+  type SharedTaskDetail,
+  type SharedTaskHostState,
+} from '@cindy/device-link';
+import { api } from '../api';
+import { useI18n, type MessageKey } from '../i18n';
+import {
+  canDiscardWorktreePreflight,
+  copyTextToClipboard,
+  isDirtyWorktreePreflight,
+  isUnmergedWorktreePreflight,
+  resolveTagDisplayName,
+} from '../threadContextMenuModel';
+import type { UnifiedThread, WorktreeRemovalPreflight } from '../types';
+import { isImeComposing } from './ComposerPickers';
+
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/**
+ * Accessible modal focus scope: sets initial focus inside the dialog, traps Tab /
+ * Shift+Tab within the panel, handles Escape (respecting IME), and restores focus
+ * to the previously focused element when closed.
+ */
+function useModalFocusScope(
+  modalRef: RefObject<HTMLDivElement | null>,
+  onEscape: () => void,
+  initialFocusRef?: RefObject<HTMLElement | null>,
+) {
+  const onEscapeRef = useRef(onEscape);
+  onEscapeRef.current = onEscape;
+
+  useEffect(() => {
+    const prevFocus =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const focusInitial = () => {
+      if (initialFocusRef?.current && !initialFocusRef.current.hasAttribute('disabled')) {
+        initialFocusRef.current.focus();
+        return;
+      }
+      const first = modalRef.current?.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
+      if (first) {
+        first.focus();
+      } else {
+        modalRef.current?.focus();
+      }
+    };
+    focusInitial();
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isImeComposing(e)) {
+        e.preventDefault();
+        e.stopPropagation();
+        onEscapeRef.current();
+        return;
+      }
+      if (e.key === 'Tab' && modalRef.current) {
+        const focusables = [
+          ...modalRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+        ].filter((el) => el.offsetParent !== null || el === document.activeElement);
+        if (focusables.length === 0) {
+          e.preventDefault();
+          return;
+        }
+        const first = focusables[0]!;
+        const last = focusables[focusables.length - 1]!;
+        const active =
+          document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        if (e.shiftKey) {
+          if (!active || !modalRef.current.contains(active) || active === first) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (!active || !modalRef.current.contains(active) || active === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      if (prevFocus && prevFocus.isConnected && prevFocus.offsetParent !== null) {
+        prevFocus.focus();
+      }
+    };
+  }, [modalRef, initialFocusRef]);
+}
+
+function tagSwatchColor(color: TaskTagColor): string {
+  const resolved = color === 'none' || color === 'white' ? 'white' : color;
+  return `var(--nara-tag-${resolved})`;
+}
+
+const TAG_ERROR_MAP: Record<string, MessageKey> = {
+  unavailable: 'tags.err.unavailable',
+  offline: 'tags.err.offline',
+  conflict: 'tags.err.conflict',
+  favoritesFull: 'tags.err.favoritesFull',
+  alreadyExists: 'tags.err.alreadyExists',
+  remoteBusy: 'tags.err.remoteBusy',
+  loadFailed: 'tags.err.loadFailed',
+  failed: 'tags.err.failed',
+};
+
+function mapTagError(error: unknown, action: Parameters<typeof taskTagErrorKey>[1]): MessageKey {
+  const key = taskTagErrorKey(error, action);
+  return TAG_ERROR_MAP[key] ?? 'tags.err.failed';
+}
+
+/* ─── Delete Confirmation Modal ────────────────────────────────────────── */
+
+export function ThreadDeleteConfirmModal({
+  thread,
+  preflight,
+  onClose,
+  onConfirm,
+}: {
+  thread: UnifiedThread;
+  preflight: WorktreeRemovalPreflight;
+  onClose: () => void;
+  onConfirm: () => Promise<void>;
+}) {
+  const { t } = useI18n();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const modalRef = useRef<HTMLDivElement | null>(null);
+  const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
+  useModalFocusScope(
+    modalRef,
+    () => {
+      if (!busy) onClose();
+    },
+    cancelBtnRef,
+  );
+
+  const dirty = isDirtyWorktreePreflight(preflight);
+  const unmerged = isUnmergedWorktreePreflight(preflight);
+
+  const handleConfirm = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await onConfirm();
+      onClose();
+    } catch (err) {
+      const msg = isRemoteSessionDeletionUnknown(err)
+        ? t('threadMenu.toast.deleteUnconfirmed')
+        : err instanceof Error
+          ? err.message
+          : t('threadMenu.toast.deleteFailed');
+      setError(msg);
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div
+      className="nara-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="nara-delete-thread-title"
+    >
+      <div className="nara-action-modal" ref={modalRef} tabIndex={-1}>
+        <div className="nara-action-modal-head">
+          <h3 id="nara-delete-thread-title" className="nara-action-modal-title">
+            {t('threadMenu.deleteModal.title')}
+          </h3>
+          <button
+            type="button"
+            className="nara-icon-btn"
+            disabled={busy}
+            onClick={onClose}
+            aria-label={t('newThread.close')}
+          >
+            <X size={15} />
+          </button>
+        </div>
+
+        <div className="nara-action-modal-body">
+          <p className="nara-action-modal-desc">
+            {t('threadMenu.deleteModal.body', { title: thread.title })}
+          </p>
+          {dirty && (
+            <div className="nara-action-modal-warn" role="alert">
+              <AlertTriangle size={14} className="nara-action-modal-warn-icon" />
+              <span>
+                {unmerged
+                  ? t('threadMenu.worktree.unmergedWarning')
+                  : t('threadMenu.worktree.dirtyWarning')}
+              </span>
+            </div>
+          )}
+          {error && <div className="nara-action-modal-err">{error}</div>}
+        </div>
+
+        <div className="nara-action-modal-footer">
+          <button
+            ref={cancelBtnRef}
+            type="button"
+            className="nara-btn-ghost"
+            disabled={busy}
+            onClick={onClose}
+          >
+            {t('common.cancel')}
+          </button>
+          <button
+            type="button"
+            className="nara-btn-danger"
+            disabled={busy}
+            onClick={() => void handleConfirm()}
+          >
+            {busy && (
+              <span className="nara-spin" aria-hidden="true">
+                <Loader2 size={13} />
+              </span>
+            )}
+            <span>{t('threadMenu.delete')}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ─── Dirty-Worktree Archive Confirmation Modal ────────────────────────── */
+
+export function ThreadArchiveConfirmModal({
+  thread,
+  preflight,
+  onClose,
+  onConfirm,
+}: {
+  thread: UnifiedThread;
+  preflight: WorktreeRemovalPreflight;
+  onClose: () => void;
+  onConfirm: (opts?: { discardWorktreeChanges?: true }) => Promise<void>;
+}) {
+  const { t } = useI18n();
+  const [busyMode, setBusyMode] = useState<'keep' | 'discard' | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const modalRef = useRef<HTMLDivElement | null>(null);
+  const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
+  useModalFocusScope(
+    modalRef,
+    () => {
+      if (!busyMode) onClose();
+    },
+    cancelBtnRef,
+  );
+
+  const unmerged = isUnmergedWorktreePreflight(preflight);
+  const canDiscard = canDiscardWorktreePreflight(preflight);
+  const unknown = preflight === 'unknown';
+
+  const submit = async (mode: 'keep' | 'discard') => {
+    if (busyMode) return;
+    setBusyMode(mode);
+    setError(null);
+    try {
+      await onConfirm(mode === 'discard' ? { discardWorktreeChanges: true } : undefined);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('threadMenu.toast.archiveFailed'));
+      setBusyMode(null);
+    }
+  };
+
+  return (
+    <div
+      className="nara-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="nara-archive-thread-title"
+    >
+      <div className="nara-action-modal" ref={modalRef} tabIndex={-1}>
+        <div className="nara-action-modal-head">
+          <h3 id="nara-archive-thread-title" className="nara-action-modal-title">
+            {t('threadMenu.archiveModal.title')}
+          </h3>
+          <button
+            type="button"
+            className="nara-icon-btn"
+            disabled={busyMode !== null}
+            onClick={onClose}
+            aria-label={t('newThread.close')}
+          >
+            <X size={15} />
+          </button>
+        </div>
+
+        <div className="nara-action-modal-body">
+          <p className="nara-action-modal-desc">
+            {t('threadMenu.archiveModal.body', { title: thread.title })}
+          </p>
+          <div className="nara-action-modal-warn" role="alert">
+            <AlertTriangle size={14} className="nara-action-modal-warn-icon" />
+            <span>
+              {unknown
+                ? t('threadMenu.worktree.unknownWarning')
+                : unmerged
+                  ? t('threadMenu.worktree.unmergedWarning')
+                  : t('threadMenu.worktree.dirtyWarning')}
+            </span>
+          </div>
+          {error && <div className="nara-action-modal-err">{error}</div>}
+        </div>
+
+        <div className="nara-action-modal-footer">
+          <button
+            ref={cancelBtnRef}
+            type="button"
+            className="nara-btn-ghost"
+            disabled={busyMode !== null}
+            onClick={onClose}
+          >
+            {t('common.cancel')}
+          </button>
+          {canDiscard && (
+            <button
+              type="button"
+              className="nara-btn-danger"
+              disabled={busyMode !== null}
+              onClick={() => void submit('discard')}
+            >
+              {busyMode === 'discard' && (
+                <span className="nara-spin" aria-hidden="true">
+                  <Loader2 size={13} />
+                </span>
+              )}
+              <span>{t('threadMenu.archiveModal.discardAndArchive')}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="nara-btn-primary"
+            disabled={busyMode !== null}
+            onClick={() => void submit('keep')}
+          >
+            {busyMode === 'keep' && (
+              <span className="nara-spin" aria-hidden="true">
+                <Loader2 size={13} />
+              </span>
+            )}
+            <span>{t('threadMenu.archive')}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ─── Custom Snooze Modal ──────────────────────────────────────────────── */
+
+export function ThreadCustomSnoozeModal({
+  thread,
+  onClose,
+  onConfirm,
+}: {
+  thread: UnifiedThread;
+  onClose: () => void;
+  onConfirm: (untilIso: string) => Promise<void>;
+}) {
+  const { t } = useI18n();
+  const [value, setValue] = useState(() => {
+    const existing = taskSnoozeUntil({
+      snoozedUntil: thread.snoozedUntil,
+      snoozedAt: thread.snoozedAt,
+      userSendAt: thread.userSendAt,
+    });
+    const initial =
+      Number.isFinite(existing) && existing > Date.now()
+        ? new Date(existing)
+        : taskSnoozeOptions(new Date()).find((o) => o.id === 'tomorrow')!.until;
+    return toLocalDateTimeValue(initial);
+  });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const modalRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  useModalFocusScope(
+    modalRef,
+    () => {
+      if (!busy) onClose();
+    },
+    inputRef,
+  );
+
+  const parsed = parseTaskSnoozeTime(value, Date.now());
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+  const submit = async () => {
+    const target = parseTaskSnoozeTime(value, Date.now());
+    if (!target) {
+      setError(t('threadMenu.snooze.invalidTime'));
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await onConfirm(target.toISOString());
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('threadMenu.toast.snoozeFailed'));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div
+      className="nara-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="nara-custom-snooze-title"
+    >
+      <div className="nara-action-modal" ref={modalRef} tabIndex={-1}>
+        <div className="nara-action-modal-head">
+          <h3 id="nara-custom-snooze-title" className="nara-action-modal-title">
+            <Clock size={15} />
+            <span>{t('threadMenu.snooze.title')}</span>
+          </h3>
+          <button
+            type="button"
+            className="nara-icon-btn"
+            disabled={busy}
+            onClick={onClose}
+            aria-label={t('newThread.close')}
+          >
+            <X size={15} />
+          </button>
+        </div>
+
+        <div className="nara-action-modal-body">
+          <label className="nara-action-field">
+            <span className="nara-action-field-label">{t('threadMenu.snooze.wakeAt')}</span>
+            <input
+              ref={inputRef}
+              type="datetime-local"
+              className="nara-action-input"
+              value={value}
+              min={toLocalDateTimeValue(new Date(Date.now() + 60_000))}
+              max={toLocalDateTimeValue(new Date(Date.now() + 366 * 86_400_000))}
+              onChange={(e) => {
+                setValue(e.target.value);
+                setError(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !isImeComposing(e)) {
+                  e.preventDefault();
+                  void submit();
+                }
+              }}
+            />
+            <span className="nara-action-field-hint">
+              {t('threadMenu.snooze.timeZone', { zone: timeZone })}
+            </span>
+          </label>
+          {(!parsed || error) && (
+            <div className="nara-action-modal-err">{error ?? t('threadMenu.snooze.invalidTime')}</div>
+          )}
+        </div>
+
+        <div className="nara-action-modal-footer">
+          <button type="button" className="nara-btn-ghost" disabled={busy} onClick={onClose}>
+            {t('common.cancel')}
+          </button>
+          <button
+            type="button"
+            className="nara-btn-primary"
+            disabled={busy || !parsed}
+            onClick={() => void submit()}
+          >
+            {busy && (
+              <span className="nara-spin" aria-hidden="true">
+                <Loader2 size={13} />
+              </span>
+            )}
+            <span>{t('threadMenu.snooze.title')}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ─── Tag Manager Modal ────────────────────────────────────────────────── */
+
+export function ThreadTagManagerModal({
+  thread,
+  onClose,
+  onTagsUpdated,
+}: {
+  thread: UnifiedThread;
+  onClose: () => void;
+  onTagsUpdated: (nextTags: TaskTag[], catalog: TaskTag[]) => void;
+}) {
+  const { t } = useI18n();
+  const [catalog, setCatalog] = useState<TaskTag[]>([]);
+  const [selected, setSelected] = useState<TaskTag[]>(thread.tags ?? []);
+  const [supportedColors, setSupportedColors] = useState<readonly TaskTagColor[]>(TASK_TAG_COLORS);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const [newName, setNewName] = useState('');
+  const [newColor, setNewColor] = useState<TaskTagColor>('blue');
+  const [editingTag, setEditingTag] = useState<TaskTag | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editColor, setEditColor] = useState<TaskTagColor>('blue');
+  const [confirmDelete, setConfirmDelete] = useState<{
+    tag: TaskTag;
+    revision: number;
+    count: number;
+  } | null>(null);
+
+  const modalRef = useRef<HTMLDivElement | null>(null);
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  useModalFocusScope(
+    modalRef,
+    () => {
+      if (busy) return;
+      if (confirmDelete) {
+        setConfirmDelete(null);
+        return;
+      }
+      if (editingTag) {
+        setEditingTag(null);
+        return;
+      }
+      onClose();
+    },
+    closeBtnRef,
+  );
+
+  useEffect(() => {
+    let alive = true;
+    setLoading(true);
+    setError(null);
+    void api
+      .executeTaskTags(thread.executorId, { action: 'get', sessionIds: [thread.sessionId] })
+      .then((res) => {
+        if (!alive) return;
+        setCatalog(res.tags);
+        if (res.supportedColors && res.supportedColors.length > 0) {
+          setSupportedColors(res.supportedColors);
+        }
+        const row = res.sessions.find((s) => s.sessionId === thread.sessionId);
+        if (row) {
+          setSelected(row.tags);
+          onTagsUpdated(row.tags, res.tags);
+        }
+      })
+      .catch((err) => {
+        if (alive) setError(t(mapTagError(err, 'get')));
+      })
+      .finally(() => {
+        if (alive) setLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [thread.executorId, thread.sessionId]);
+
+  const toggleTag = async (tag: TaskTag) => {
+    if (busy || !thread.executorOnline) return;
+    const isAttached = selected.some((s) => s.id === tag.id);
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api.executeTaskTags(thread.executorId, {
+        action: isAttached ? 'detach' : 'attach',
+        sessionIds: [thread.sessionId],
+        tagIds: [tag.id],
+      });
+      setCatalog(res.tags);
+      const next = res.sessions.find((s) => s.sessionId === thread.sessionId)?.tags ?? [];
+      setSelected(next);
+      onTagsUpdated(next, res.tags);
+    } catch (err) {
+      setError(t(mapTagError(err, isAttached ? 'detach' : 'attach')));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCreate = async () => {
+    const trimmed = newName.trim();
+    if (!trimmed || busy || !thread.executorOnline) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const created = await api.executeTaskTags(thread.executorId, {
+        action: 'create',
+        name: trimmed,
+        color: newColor,
+      });
+      setCatalog(created.tags);
+      setNewName('');
+      const match = created.tags.find(
+        (item) => item.name.toLowerCase() === trimmed.toLowerCase(),
+      );
+      if (match) {
+        const attached = await api.executeTaskTags(thread.executorId, {
+          action: 'attach',
+          sessionIds: [thread.sessionId],
+          tagIds: [match.id],
+        });
+        setCatalog(attached.tags);
+        const next = attached.sessions.find((s) => s.sessionId === thread.sessionId)?.tags ?? selected;
+        setSelected(next);
+        onTagsUpdated(next, attached.tags);
+      }
+    } catch (err) {
+      setError(t(mapTagError(err, 'create')));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveEdit = async () => {
+    if (!editingTag || busy || !thread.executorOnline) return;
+    const trimmed = editName.trim();
+    if (!trimmed) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const revision = taskTagEditRevision(editingTag, catalog);
+      const res = await api.executeTaskTags(thread.executorId, {
+        action: 'update',
+        tagId: editingTag.id,
+        revision,
+        name: trimmed,
+        nameCustomized: true,
+        color: editColor,
+      });
+      setCatalog(res.tags);
+      const nextSelected = selected
+        .map((s) => res.tags.find((c) => c.id === s.id) ?? s)
+        .filter((s) => res.tags.some((c) => c.id === s.id));
+      setSelected(nextSelected);
+      onTagsUpdated(nextSelected, res.tags);
+      setEditingTag(null);
+    } catch (err) {
+      setError(t(mapTagError(err, 'update')));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRequestDelete = async (tag: TaskTag) => {
+    if (busy || !thread.executorOnline) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const preview = await api.executeTaskTags(thread.executorId, {
+        action: 'previewDelete',
+        tagId: tag.id,
+      });
+      setCatalog(preview.tags);
+      const del = preview.deletion ?? { tagId: tag.id, revision: tag.revision, count: 0 };
+      setConfirmDelete({ tag, revision: del.revision, count: del.count });
+    } catch (err) {
+      setError(t(mapTagError(err, 'previewDelete')));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!confirmDelete || busy || !thread.executorOnline) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api.executeTaskTags(thread.executorId, {
+        action: 'delete',
+        tagId: confirmDelete.tag.id,
+        revision: confirmDelete.revision,
+        expectedCount: confirmDelete.count,
+      });
+      setCatalog(res.tags);
+      const nextSelected = selected.filter((s) => s.id !== confirmDelete.tag.id);
+      setSelected(nextSelected);
+      onTagsUpdated(nextSelected, res.tags);
+      setConfirmDelete(null);
+    } catch (err) {
+      setError(t(mapTagError(err, 'delete')));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div
+      className="nara-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="nara-tag-manager-title"
+    >
+      <div className="nara-action-modal nara-tag-modal" ref={modalRef} tabIndex={-1}>
+        <div className="nara-action-modal-head">
+          <h3 id="nara-tag-manager-title" className="nara-action-modal-title">
+            {t('tags.manageTitle')}
+          </h3>
+          <button
+            ref={closeBtnRef}
+            type="button"
+            className="nara-icon-btn"
+            disabled={busy}
+            onClick={onClose}
+            aria-label={t('newThread.close')}
+          >
+            <X size={15} />
+          </button>
+        </div>
+
+        <div className="nara-action-modal-body">
+          {confirmDelete ? (
+            <div className="nara-tag-confirm-box">
+              <p className="nara-action-modal-desc">
+                {confirmDelete.count > 0
+                  ? t('tags.deleteConfirmWithCount', {
+                      name: resolveTagDisplayName(confirmDelete.tag, t),
+                      count: confirmDelete.count,
+                    })
+                  : t('tags.deleteConfirm', {
+                      name: resolveTagDisplayName(confirmDelete.tag, t),
+                    })}
+              </p>
+              <div className="nara-action-modal-footer">
+                <button
+                  type="button"
+                  className="nara-btn-ghost"
+                  disabled={busy}
+                  onClick={() => setConfirmDelete(null)}
+                >
+                  {t('common.cancel')}
+                </button>
+                <button
+                  type="button"
+                  className="nara-btn-danger"
+                  disabled={busy}
+                  onClick={() => void handleConfirmDelete()}
+                >
+                  {t('threadMenu.delete')}
+                </button>
+              </div>
+            </div>
+          ) : editingTag ? (
+            <div className="nara-tag-edit-form">
+              <input
+                type="text"
+                className="nara-action-input"
+                value={editName}
+                maxLength={80}
+                placeholder={t('tags.namePlaceholder')}
+                onChange={(e) => setEditName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !isImeComposing(e)) {
+                    e.preventDefault();
+                    void handleSaveEdit();
+                  }
+                }}
+              />
+              <div className="nara-tag-color-grid">
+                {supportedColors.map((color) => (
+                  <button
+                    key={color}
+                    type="button"
+                    className={`nara-tag-swatch-btn ${editColor === color ? 'selected' : ''} ${color === 'white' ? 'is-white' : ''}`}
+                    style={{ backgroundColor: tagSwatchColor(color) }}
+                    onClick={() => setEditColor(color)}
+                    aria-label={color}
+                    aria-pressed={editColor === color}
+                  >
+                    {editColor === color && <Check size={12} strokeWidth={2.6} />}
+                  </button>
+                ))}
+              </div>
+              <div className="nara-action-modal-footer">
+                <button
+                  type="button"
+                  className="nara-btn-ghost"
+                  disabled={busy}
+                  onClick={() => setEditingTag(null)}
+                >
+                  {t('common.cancel')}
+                </button>
+                <button
+                  type="button"
+                  className="nara-btn-primary"
+                  disabled={busy || !editName.trim()}
+                  onClick={() => void handleSaveEdit()}
+                >
+                  {t('common.save')}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              {loading ? (
+                <div className="nara-action-modal-loading">
+                  <span className="nara-spin" aria-hidden="true">
+                    <Loader2 size={14} />
+                  </span>
+                  <span>{t('tags.loading')}</span>
+                </div>
+              ) : (
+                <div className="nara-tag-list">
+                  {catalog.map((tag) => {
+                    const checked = selected.some((s) => s.id === tag.id);
+                    const name = resolveTagDisplayName(tag, t);
+                    return (
+                      <div key={tag.id} className="nara-tag-list-row">
+                        <button
+                          type="button"
+                          className="nara-tag-list-toggle"
+                          disabled={busy || !thread.executorOnline}
+                          onClick={() => void toggleTag(tag)}
+                          aria-pressed={checked}
+                        >
+                          <span
+                            className={`nara-tag-ball ${tag.color === 'white' || tag.color === 'none' ? 'is-white' : ''}`}
+                            style={{ backgroundColor: tagSwatchColor(tag.color) }}
+                          >
+                            {checked && <Check size={10} strokeWidth={2.8} />}
+                          </span>
+                          <span className="nara-tag-list-name">{name}</span>
+                        </button>
+                        <div className="nara-tag-list-actions">
+                          <button
+                            type="button"
+                            className="nara-icon-btn"
+                            disabled={busy || !thread.executorOnline}
+                            onClick={() => {
+                              setEditingTag(tag);
+                              setEditName(name);
+                              setEditColor(tag.color === 'none' ? 'white' : tag.color);
+                            }}
+                            title={t('tags.edit')}
+                            aria-label={t('tags.edit')}
+                          >
+                            <Pencil size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            className="nara-icon-btn nara-icon-btn-danger"
+                            disabled={busy || !thread.executorOnline}
+                            onClick={() => void handleRequestDelete(tag)}
+                            title={t('threadMenu.delete')}
+                            aria-label={t('threadMenu.delete')}
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                  {catalog.length === 0 && (
+                    <div className="nara-action-modal-empty">{t('tags.empty')}</div>
+                  )}
+                </div>
+              )}
+
+              <div className="nara-tag-create-box">
+                <div className="nara-tag-create-row">
+                  <input
+                    type="text"
+                    className="nara-action-input"
+                    value={newName}
+                    maxLength={80}
+                    placeholder={t('tags.newPlaceholder')}
+                    disabled={busy || !thread.executorOnline}
+                    onChange={(e) => setNewName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !isImeComposing(e)) {
+                        e.preventDefault();
+                        void handleCreate();
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="nara-btn-primary"
+                    disabled={busy || !newName.trim() || !thread.executorOnline}
+                    onClick={() => void handleCreate()}
+                  >
+                    <Plus size={13} />
+                    <span>{t('tags.create')}</span>
+                  </button>
+                </div>
+                <div className="nara-tag-color-grid">
+                  {supportedColors.map((color) => (
+                    <button
+                      key={color}
+                      type="button"
+                      className={`nara-tag-swatch-btn ${newColor === color ? 'selected' : ''} ${color === 'white' ? 'is-white' : ''}`}
+                      style={{ backgroundColor: tagSwatchColor(color) }}
+                      onClick={() => setNewColor(color)}
+                      aria-label={color}
+                      aria-pressed={newColor === color}
+                    >
+                      {newColor === color && <Check size={12} strokeWidth={2.6} />}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </>
+          )}
+
+          {error && <div className="nara-action-modal-err">{error}</div>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ─── Share / Manage Sharing Modal ─────────────────────────────────────── */
+
+type ShareConfirmation =
+  | { kind: 'close' }
+  | { kind: 'remove'; memberId: string; displayName: string };
+
+export function ThreadShareModal({
+  thread,
+  initialState,
+  initialConfirm,
+  onClose,
+  onToast,
+}: {
+  thread: UnifiedThread;
+  initialState?: SharedTaskHostState | null;
+  initialConfirm?: 'close';
+  onClose: () => void;
+  onToast: (message: string, kind?: 'info' | 'error') => void;
+}) {
+  const { t } = useI18n();
+  const [state, setState] = useState<SharedTaskHostState | null>(initialState ?? null);
+  const [loading, setLoading] = useState(!initialState);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [inviteCopied, setInviteCopied] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<ShareConfirmation | null>(
+    initialConfirm === 'close' ? { kind: 'close' } : null,
+  );
+  const modalRef = useRef<HTMLDivElement | null>(null);
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const confirmCancelRef = useRef<HTMLButtonElement | null>(null);
+
+  useModalFocusScope(
+    modalRef,
+    () => {
+      if (busy) return;
+      if (confirmAction && initialConfirm !== 'close') {
+        setConfirmAction(null);
+        return;
+      }
+      onClose();
+    },
+    initialConfirm === 'close' ? confirmCancelRef : closeBtnRef,
+  );
+
+  useEffect(() => {
+    if (confirmAction) {
+      confirmCancelRef.current?.focus();
+    }
+  }, [confirmAction]);
+
+  const refreshState = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const next = await api.invokeSharedTaskHost<SharedTaskHostState>(thread.executorId, {
+        action: 'state',
+        sessionId: thread.sessionId,
+      });
+      setState(next);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('threadMenu.share.unavailable'));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (initialState) return;
+    void refreshState();
+  }, [thread.executorId, thread.sessionId]);
+
+  const activeDetail: SharedTaskDetail | null =
+    state?.detail?.status === 'active' ? state.detail : null;
+
+  const copyInviteFor = async (sharedTaskId: string, title: string) => {
+    const res = await api.invokeSharedTaskHost<{ invitation: string; invitationLink?: string }>(
+      thread.executorId,
+      { action: 'invite', sharedTaskId },
+    );
+    const text = res.invitationLink
+      ? `${title || thread.title}\n${res.invitationLink}`
+      : res.invitation;
+    const copied = await copyTextToClipboard(text);
+    if (copied) {
+      setInviteCopied(true);
+      setTimeout(() => setInviteCopied(false), 1800);
+      onToast(t('threadMenu.share.inviteCopied'));
+    } else {
+      onToast(t('threadMenu.toast.copyFailed'), 'error');
+    }
+  };
+
+  const handleStartSharing = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const next = await api.invokeSharedTaskHost<SharedTaskHostState>(thread.executorId, {
+        action: 'open',
+        sessionId: thread.sessionId,
+      });
+      setState(next);
+      if (next?.detail?.status === 'active') {
+        await copyInviteFor(next.detail.sharedTaskId, next.detail.title);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('threadMenu.share.failed'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCopyInvite = async () => {
+    if (!activeDetail || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await copyInviteFor(activeDetail.sharedTaskId, activeDetail.title);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('threadMenu.share.failed'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConfirmRemoveMember = async (memberId: string) => {
+    if (!activeDetail || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.invokeSharedTaskHost(thread.executorId, {
+        action: 'remove',
+        sharedTaskId: activeDetail.sharedTaskId,
+        memberId,
+      });
+      setConfirmAction(null);
+      await refreshState();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('threadMenu.share.failed'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConfirmStopSharing = async () => {
+    if (!activeDetail || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.invokeSharedTaskHost(thread.executorId, {
+        action: 'close',
+        sharedTaskId: activeDetail.sharedTaskId,
+      });
+      onToast(t('threadMenu.share.stopped'));
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('threadMenu.share.failed'));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div
+      className="nara-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="nara-share-thread-title"
+    >
+      <div className="nara-action-modal" ref={modalRef} tabIndex={-1}>
+        <div className="nara-action-modal-head">
+          <h3 id="nara-share-thread-title" className="nara-action-modal-title">
+            <Users size={15} />
+            <span>{t('threadMenu.share.title')}</span>
+          </h3>
+          <button
+            ref={closeBtnRef}
+            type="button"
+            className="nara-icon-btn"
+            disabled={busy}
+            onClick={onClose}
+            aria-label={t('newThread.close')}
+          >
+            <X size={15} />
+          </button>
+        </div>
+
+        <div className="nara-action-modal-body">
+          {loading ? (
+            <div className="nara-action-modal-loading">
+              <span className="nara-spin" aria-hidden="true">
+                <Loader2 size={14} />
+              </span>
+              <span>{t('threadMenu.share.loading')}</span>
+            </div>
+          ) : activeDetail && confirmAction?.kind === 'close' ? (
+            <p className="nara-action-modal-desc">
+              {t('threadMenu.share.confirmStopDesc', {
+                title: activeDetail.title || thread.title,
+              })}
+            </p>
+          ) : activeDetail && confirmAction?.kind === 'remove' ? (
+            <p className="nara-action-modal-desc">
+              {t('threadMenu.share.confirmRemoveMemberDesc', {
+                name: confirmAction.displayName,
+                title: activeDetail.title || thread.title,
+              })}
+            </p>
+          ) : activeDetail ? (
+            <>
+              <p className="nara-action-modal-desc">
+                {t('threadMenu.share.activeDesc', { title: activeDetail.title || thread.title })}
+              </p>
+
+              <div className="nara-share-members">
+                <div className="nara-share-section-label">{t('threadMenu.share.members')}</div>
+                {activeDetail.memberLabels.length === 0 ? (
+                  <div className="nara-action-modal-empty">{t('threadMenu.share.noMembers')}</div>
+                ) : (
+                  activeDetail.memberLabels.map((m) => (
+                    <div key={m.memberId} className="nara-share-member-row">
+                      <span className="nara-share-member-name">{m.displayName}</span>
+                      <button
+                        type="button"
+                        className="nara-icon-btn nara-icon-btn-danger"
+                        disabled={busy}
+                        onClick={() =>
+                          setConfirmAction({
+                            kind: 'remove',
+                            memberId: m.memberId,
+                            displayName: m.displayName,
+                          })
+                        }
+                        title={t('threadMenu.share.removeMember')}
+                        aria-label={t('threadMenu.share.removeMember')}
+                      >
+                        <UserMinus size={13} />
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </>
+          ) : state && !state.available ? (
+            <p className="nara-action-modal-desc">{t('threadMenu.share.unavailable')}</p>
+          ) : (
+            <p className="nara-action-modal-desc">
+              {t('threadMenu.share.inactiveDesc', { title: thread.title })}
+            </p>
+          )}
+
+          {error && <div className="nara-action-modal-err">{error}</div>}
+        </div>
+
+        <div className="nara-action-modal-footer">
+          {activeDetail && confirmAction?.kind === 'close' ? (
+            <>
+              <button
+                ref={confirmCancelRef}
+                type="button"
+                className="nara-btn-ghost"
+                disabled={busy}
+                onClick={() => {
+                  if (initialConfirm === 'close') onClose();
+                  else setConfirmAction(null);
+                }}
+              >
+                {t('common.cancel')}
+              </button>
+              <button
+                type="button"
+                className="nara-btn-danger"
+                disabled={busy}
+                onClick={() => void handleConfirmStopSharing()}
+              >
+                {busy && (
+                  <span className="nara-spin" aria-hidden="true">
+                    <Loader2 size={13} />
+                  </span>
+                )}
+                <span>{t('threadMenu.share.stopSharing')}</span>
+              </button>
+            </>
+          ) : activeDetail && confirmAction?.kind === 'remove' ? (
+            <>
+              <button
+                ref={confirmCancelRef}
+                type="button"
+                className="nara-btn-ghost"
+                disabled={busy}
+                onClick={() => setConfirmAction(null)}
+              >
+                {t('common.cancel')}
+              </button>
+              <button
+                type="button"
+                className="nara-btn-danger"
+                disabled={busy}
+                onClick={() => void handleConfirmRemoveMember(confirmAction.memberId)}
+              >
+                {busy && (
+                  <span className="nara-spin" aria-hidden="true">
+                    <Loader2 size={13} />
+                  </span>
+                )}
+                <span>{t('threadMenu.share.removeMember')}</span>
+              </button>
+            </>
+          ) : activeDetail ? (
+            <>
+              <button
+                type="button"
+                className="nara-btn-danger"
+                disabled={busy}
+                onClick={() => setConfirmAction({ kind: 'close' })}
+              >
+                {t('threadMenu.share.stopSharing')}
+              </button>
+              <button
+                type="button"
+                className="nara-btn-primary"
+                disabled={busy}
+                onClick={() => void handleCopyInvite()}
+              >
+                {inviteCopied ? <Check size={13} /> : <Copy size={13} />}
+                <span>
+                  {inviteCopied ? t('threadMenu.share.inviteCopied') : t('threadMenu.share.copyInvite')}
+                </span>
+              </button>
+            </>
+          ) : (
+            <>
+              <button type="button" className="nara-btn-ghost" disabled={busy} onClick={onClose}>
+                {t('common.cancel')}
+              </button>
+              {(!state || state.available) && (
+                <button
+                  type="button"
+                  className="nara-btn-primary"
+                  disabled={busy || loading || !thread.executorOnline}
+                  onClick={() => void handleStartSharing()}
+                >
+                  {busy ? (
+                    <span className="nara-spin" aria-hidden="true">
+                      <Loader2 size={13} />
+                    </span>
+                  ) : (
+                    <Link2 size={13} />
+                  )}
+                  <span>{t('threadMenu.share.startAndCopy')}</span>
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
