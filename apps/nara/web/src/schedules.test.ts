@@ -332,7 +332,6 @@ describe('Nara schedules model & Amp-style formatting', () => {
         latestRunStatus: 'running',
         latestRunAt: 7_000,
         latestRunSessionId: 's-run',
-        recentRuns: [{ id: 'r-run', status: 'running', firedAt: 7_000, sessionId: 's-run', threadId: 'dev-1::s-run' }],
         sessionIds: new Set(['s-run']),
       },
     )!;
@@ -365,9 +364,10 @@ describe('Nara schedules model & Amp-style formatting', () => {
     )!;
     expect(completedNext.latestRunStatus).toBe('success');
     expect(completedNext.running).toBe(false);
-    // All 10 generated threads stay linked in byRunThreadId even though recentRuns displays 8.
+    // Sidebar index is a sparse binding index, not a true history query, so `recentRuns` stays
+    // empty until loaded from `maker:schedule:list-runs`, while all 10 generated threads stay linked.
     const idxMap = buildThreadScheduleIndex([completedNext]);
-    expect(completedNext.recentRuns).toHaveLength(8);
+    expect(completedNext.recentRuns).toHaveLength(0);
     expect(idxMap.byRunThreadId.get('dev-1::sess-9')?.scheduleId).toBe('sch-2');
   });
 });

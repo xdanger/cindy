@@ -51,8 +51,10 @@ export function AutomationsSidebar({
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    if (searchOpen) searchInputRef.current?.focus();
-  }, [searchOpen]);
+    if (searchOpen || (isMobile && mobileChrome?.searchOpen)) {
+      searchInputRef.current?.focus();
+    }
+  }, [searchOpen, isMobile, mobileChrome?.searchOpen]);
 
   const counts = useMemo(() => {
     let active = 0;
@@ -293,16 +295,6 @@ export function AutomationsSidebar({
                     <div className="nara-thread-title">{schedule.name}</div>
                     <div className="nara-auto-row-sub">
                       <span className="nara-auto-row-cadence">{subtitle}</span>
-                      {schedule.recentRuns.length > 0 && (
-                        <span className="nara-auto-mini-dots" aria-hidden="true">
-                          {schedule.recentRuns
-                            .slice(0, 5)
-                            .reverse()
-                            .map((r) => (
-                              <span key={r.id} className={`nara-auto-mini-dot is-${r.status}`} />
-                            ))}
-                        </span>
-                      )}
                     </div>
                   </div>
                 </button>

@@ -5065,7 +5065,6 @@ export class BrowserNaraRuntime {
                 latestRunStatus: existing.latestRunStatus,
                 latestRunAt: existing.latestRunAt,
                 latestRunSessionId: existing.latestRunSessionId,
-                recentRuns: existing.recentRuns,
                 sessionIds: new Set<string>(),
               }
             : null,
@@ -5122,6 +5121,15 @@ export class BrowserNaraRuntime {
         const runs = parseScheduleRuns(raw, parsed.executorId);
         const latest = runs[0] ?? null;
         if (latest) {
+          const recentRuns = runs.slice(0, 8).map((r) => ({
+            id: r.id,
+            status: r.status,
+            firedAt: r.firedAt,
+            finishedAt: r.finishedAt,
+            sessionId: r.sessionId,
+            threadId: r.threadId,
+            readAt: r.readAt,
+          }));
           const cached = this.schedulesCacheByDevice.get(parsed.executorId);
           if (cached) {
             this.schedulesCacheByDevice.set(
@@ -5134,6 +5142,7 @@ export class BrowserNaraRuntime {
                       latestRunAt: latest.firedAt,
                       latestRunSessionId: latest.sessionId,
                       latestRunThreadId: latest.threadId,
+                      recentRuns,
                     }
                   : s,
               ),

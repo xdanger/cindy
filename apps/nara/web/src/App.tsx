@@ -5078,7 +5078,7 @@ export function App() {
       setMobileDrawerOpen(false);
     },
     onToggleSearch: () => {
-      if (navSection !== 'threads') {
+      if (workspaceNavSection !== 'threads' && workspaceNavSection !== 'automations') {
         navigate({ kind: 'threads', statusMode });
       }
       setSearchOpen((v) => {

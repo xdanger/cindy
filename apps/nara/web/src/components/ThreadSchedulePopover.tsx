@@ -7,7 +7,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { api } from '../api';
-import type { RunScheduleNowResult, UnifiedSchedule } from '../types';
+import type { RunScheduleNowResult, ScheduleRecentRun, UnifiedSchedule } from '../types';
 import { useI18n } from '../i18n';
 import {
   formatAbsoluteScheduleTime,
@@ -44,6 +44,7 @@ export function ThreadSchedulePopover({
   const [confirmPauseInflight, setConfirmPauseInflight] = useState<number | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [recentHistory, setRecentHistory] = useState<ScheduleRecentRun[] | null>(null);
 
   const safeIndex = selectedIndex < schedules.length ? selectedIndex : 0;
   const activeSchedule = schedules[safeIndex] ?? schedules[0] ?? null;
@@ -53,6 +54,7 @@ export function ThreadSchedulePopover({
     setConfirmPauseInflight(null);
     setActionError(null);
     setActionNotice(null);
+    setRecentHistory(null);
   }, [activeSchedule?.id, open]);
 
   // Hydrate full prompt & hook metadata on demand when the popover opens on a summary row.
@@ -71,6 +73,40 @@ export function ThreadSchedulePopover({
       cancelled = true;
     };
   }, [open, activeSchedule, onScheduleHydrated]);
+
+  // Load bounded recent execution history from `maker:schedule:list-runs` so health dots
+  // reflect true recent runs rather than the sparse sidebar binding index.
+  useEffect(() => {
+    if (!open || !activeSchedule || !activeSchedule.executorOnline) return;
+    let cancelled = false;
+    void api
+      .listScheduleRuns(activeSchedule.id, 8)
+      .then((runs) => {
+        if (cancelled) return;
+        setRecentHistory(
+          runs.slice(0, 8).map((r) => ({
+            id: r.id,
+            status: r.status,
+            firedAt: r.firedAt,
+            finishedAt: r.finishedAt,
+            sessionId: r.sessionId,
+            threadId: r.threadId,
+            readAt: r.readAt,
+          })),
+        );
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    open,
+    activeSchedule?.id,
+    activeSchedule?.executorOnline,
+    activeSchedule?.lastFiredAt,
+    activeSchedule?.latestRunStatus,
+    activeSchedule?.running,
+  ]);
 
   useEffect(() => {
     if (!open) return;
@@ -365,11 +401,11 @@ export function ThreadSchedulePopover({
             </div>
           </div>
 
-          {activeSchedule.recentRuns.length > 0 && (
+          {(recentHistory ?? activeSchedule.recentRuns).length > 0 && (
             <div className="nara-sched-health-row" aria-label={t('automations.field.health')}>
               <span className="nara-sched-pop-k">{t('automations.field.health')}</span>
               <div className="nara-sched-run-dots">
-                {activeSchedule.recentRuns
+                {(recentHistory ?? activeSchedule.recentRuns)
                   .slice(0, 8)
                   .reverse()
                   .map((run) => {

@@ -99,6 +99,11 @@ function parseScheduleSource(value: unknown): 'user' | 'project' | 'bot' | null 
   return null;
 }
 
+/**
+ * Live-status and session-binding summary derived from `maker:schedule:list-sidebar-index-runs`.
+ * Note: Desktop's sidebar index only keeps the latest run per session plus running, unread, and
+ * selected failed runs — it is intentionally NOT a recent execution history query.
+ */
 export interface ScheduleSidebarSummary {
   running: boolean;
   unreadCount: number;
@@ -106,11 +111,8 @@ export interface ScheduleSidebarSummary {
   latestRunStatus: ScheduleRunStatus | null;
   latestRunAt: number | null;
   latestRunSessionId: string | null;
-  recentRuns: ScheduleRecentRun[];
   sessionIds: Set<string>;
 }
-
-const MAX_RECENT_RUNS = 8;
 
 /**
  * Parses `maker:schedule:list-sidebar-index-runs` snapshot into per-schedule summaries
@@ -202,7 +204,6 @@ export function parseScheduleSidebarIndex(
       latestRunStatus: latest?.status ?? null,
       latestRunAt: latest?.firedAt ?? null,
       latestRunSessionId: latest?.sessionId ?? null,
-      recentRuns: list.slice(0, MAX_RECENT_RUNS),
       sessionIds,
     });
   }
@@ -248,6 +249,20 @@ export function parseRemoteSchedule(
   const linkedThreadIds = summary?.sessionIds.size
     ? [...summary.sessionIds].map((sid) => makeThreadKey(executor.id, sid))
     : prev?.linkedThreadIds;
+  const effectiveLatestAt = keepPrevLatestStatus
+    ? prev!.latestRunAt
+    : summaryLatestAt ?? lastFiredAt;
+  const effectiveLatestStatus = keepPrevLatestStatus
+    ? prev!.latestRunStatus
+    : summary?.latestRunStatus ?? null;
+  // Carry forward bounded `recentRuns` only when already fetched from `maker:schedule:list-runs`
+  // and still aligned with the latest known execution.
+  const keepPrevRecentRuns = Boolean(
+    prev &&
+      prev.recentRuns.length > 0 &&
+      (effectiveLatestAt == null || prev.recentRuns[0]!.firedAt >= effectiveLatestAt) &&
+      (effectiveLatestStatus == null || prev.recentRuns[0]!.status === effectiveLatestStatus),
+  );
 
   return {
     id: makeThreadKey(executor.id, scheduleId),
@@ -306,16 +321,12 @@ export function parseRemoteSchedule(
     running: summary?.running ?? false,
     unreadCount: summary?.unreadCount ?? 0,
     unreadFailedCount: summary?.unreadFailedCount ?? 0,
-    latestRunStatus: keepPrevLatestStatus
-      ? prev!.latestRunStatus
-      : summary?.latestRunStatus ?? null,
-    latestRunAt: keepPrevLatestStatus
-      ? prev!.latestRunAt
-      : summaryLatestAt ?? lastFiredAt,
+    latestRunStatus: effectiveLatestStatus,
+    latestRunAt: effectiveLatestAt,
     latestRunSessionId,
     latestRunThreadId: latestRunSessionId ? makeThreadKey(executor.id, latestRunSessionId) : null,
     ...(linkedThreadIds && linkedThreadIds.length > 0 ? { linkedThreadIds } : {}),
-    recentRuns: summary?.recentRuns ?? [],
+    recentRuns: keepPrevRecentRuns ? prev!.recentRuns : [],
   };
 }
 
