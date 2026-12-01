@@ -618,6 +618,10 @@ export const en = {
   'threadMenu.toast.deleteFailed': 'Failed to delete thread',
   'threadMenu.toast.deleteUnconfirmed': 'Deletion could not be confirmed. Refresh the thread list to check.',
 
+  // Code Block
+  'codeBlock.copy': 'Copy',
+  'codeBlock.copied': 'Copied',
+
   // Task Tags
   'tags.title': 'Tags',
   'tags.manageTitle': 'Manage tags',

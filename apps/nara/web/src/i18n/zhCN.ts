@@ -620,6 +620,10 @@ export const zhCN: Record<MessageKey, string> = {
   'threadMenu.toast.deleteFailed': '删除对话失败',
   'threadMenu.toast.deleteUnconfirmed': '暂未确认删除，请稍后刷新对话列表查看。',
 
+  // Code Block
+  'codeBlock.copy': '复制',
+  'codeBlock.copied': '已复制',
+
   // Task Tags
   'tags.title': '标签',
   'tags.manageTitle': '管理标签',
