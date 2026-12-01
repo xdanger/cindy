@@ -1,7 +1,13 @@
 import type { AuthRegion, ProviderConfig, SocialProvider } from '@cindy/auth-client';
 import type { NaraSerializedAttachment } from './attachments';
-import { browserRuntime, type DeviceConfigSnapshot, type NaraRuntimeEvent } from './net/browserRuntime';
+import {
+  browserRuntime,
+  type DeviceConfigSnapshot,
+  type NaraRuntimeEvent,
+  type ThreadLiveSnapshot,
+} from './net/browserRuntime';
 import { createDemoRuntime, parseDemoScenario } from './dev/demoRuntime';
+import type { PendingThreadCreation } from './pendingThreadCreation';
 import type {
   AppStateResponse,
   CreateThreadPayload,
@@ -10,12 +16,16 @@ import type {
   RunnerMetaResponse,
   RunnerRemoteCatalogsResult,
   SsoDiscovery,
+  SwitchThreadModelPayload,
+  SwitchThreadModelResult,
   ThreadInputProjection,
   ThreadMessagesResponse,
+  ThreadModelSwitchIntent,
   ThreadsResponse,
 } from './types';
+import type { ThreadModelRoute } from './modelPicker';
 
-export type { NaraRuntimeEvent };
+export type { NaraRuntimeEvent, ThreadLiveSnapshot };
 
 const runtime = (() => {
   if (import.meta.env.DEV && typeof window !== 'undefined') {
@@ -226,6 +236,18 @@ export const api = {
     return { ok: true };
   },
 
+  getThreadModelSwitchIntent: (threadId: string): Promise<ThreadModelSwitchIntent | null> =>
+    runtime.getThreadModelSwitchIntent(threadId),
+
+  switchThreadModel: (
+    threadId: string,
+    payload: SwitchThreadModelPayload,
+    opts?: {
+      current?: ThreadModelRoute;
+      pendingIntent?: ThreadModelSwitchIntent | null;
+    },
+  ): Promise<SwitchThreadModelResult> => runtime.switchThreadModel(threadId, payload, opts),
+
   getTabLeadership: (): 'leader' | 'standby' => runtime.getTabLeadership(),
 
   claimTabLeadership: (): void => runtime.claimTabLeadership(),
@@ -234,6 +256,15 @@ export const api = {
     forceRefresh?: boolean;
   }): Promise<{ token: string; region: 'cn' | 'global'; accountScope: string | null } | null> =>
     runtime.getDiagnosticsAuthContext(opts),
+
+  peekThreadLiveState: (threadId: string): ThreadLiveSnapshot | null =>
+    runtime.peekThreadLiveState(threadId),
+
+  peekPendingCreations: (): Record<string, PendingThreadCreation> =>
+    runtime.peekPendingCreations(),
+
+  publishPendingCreationsPatch: (patch: Record<string, PendingThreadCreation | null>): void =>
+    runtime.publishPendingCreationsPatch(patch),
 
   subscribeEvents: (listener: (event: NaraRuntimeEvent) => void): (() => void) =>
     runtime.onEvent(listener),

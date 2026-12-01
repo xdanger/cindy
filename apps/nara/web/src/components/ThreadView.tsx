@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AlertCircle,
   Archive,
@@ -36,16 +36,41 @@ import {
   resolveComposerActionButton,
   type StashedComposerDraft,
 } from '../composerState';
+import {
+  deserializeStashedDrafts,
+  serializeStashedDrafts,
+  threadDraftSync,
+} from '../draftSync';
+import {
+  filterCatalogForThread,
+  formatFallbackModelDisplay,
+  matchThreadModelSelection,
+  normalizeAgentKindToHarness,
+  resolveSelectedModel,
+  type FallbackModelDisplay,
+  type ModelPickerCatalog,
+  type ModelSelectionState,
+  type ThreadModelRoute,
+} from '../modelPicker';
 import { randomUuid } from '../net/browserCrypto';
+import { CONTEXT_WINDOW_CONFIRMATION_ERROR_CODE } from '../net/browserRuntime';
+import { isUncertainDeliveryError } from '../net/tabSyncHub';
 import type { PendingThreadCreation } from '../pendingThreadCreation';
+import type { StreamingState } from '../streamingReconcile';
+
+export type { StreamingState };
 import type {
   InteractionRequest,
   PendingInteractionEntry,
   QueuedInputItem,
   RawMessage,
+  SwitchThreadModelPayload,
+  SwitchThreadModelResult,
   ThreadInputProjection,
+  ThreadModelSwitchIntent,
   UnifiedThread,
 } from '../types';
+import { useRunnerModelCatalog } from '../useRunnerModelCatalog';
 import {
   buildTranscriptItems,
   type LiveStreamingEntry,
@@ -80,6 +105,7 @@ import {
   type MarkdownComposerHandle,
 } from './MarkdownComposer';
 import { MarkdownProse } from './MarkdownProse';
+import { ModelPicker } from './ModelPicker';
 
 const FEATURE_TAB_LABEL_KEYS: Record<ThreadFeatureTabKind, MessageKey> = {
   portal: 'thread.tab.portal',
@@ -103,18 +129,6 @@ function FeatureTabIcon({ kind, size = 12 }: { kind: ThreadFeatureTabKind; size?
     case 'artifacts':
       return <Layers size={size} style={style} />;
   }
-}
-
-export interface StreamingState {
-  text: string;
-  thinking: string;
-  tools: LiveStreamingTool[];
-  timeline?: LiveStreamingEntry[];
-  nextTimelineSeq?: number;
-  persistId?: string | null;
-  startedAtMs?: number | null;
-  textStartedAtMs?: number | null;
-  thinkingAtTail?: boolean;
 }
 
 function InteractionCard({
@@ -287,6 +301,7 @@ function InteractionCard({
 const EMPTY_STASHED_DRAFTS: readonly StashedComposerDraft[] = [];
 
 export function ThreadView({
+  accountScope = '',
   featureTabs,
   activeTabId,
   activeThread,
@@ -294,6 +309,7 @@ export function ThreadView({
   streaming,
   pendingInteractions,
   inputProjection = null,
+  modelSwitchIntent = null,
   pendingCreation = null,
   inTurn,
   awaitingTurnStart = false,
@@ -305,6 +321,7 @@ export function ThreadView({
   onSelectTab,
   onCloseTab,
   onNewThread,
+  onSwitchModel,
   renderFeatureTab,
   onSend,
   onAbort,
@@ -321,6 +338,7 @@ export function ThreadView({
   onArchiveToggle,
   onResolveInteraction,
 }: {
+  accountScope?: string;
   featureTabs: readonly ThreadFeatureTab[];
   activeTabId: string;
   activeThread: UnifiedThread;
@@ -328,6 +346,7 @@ export function ThreadView({
   streaming: StreamingState;
   pendingInteractions: PendingInteractionEntry[];
   inputProjection?: ThreadInputProjection | null;
+  modelSwitchIntent?: ThreadModelSwitchIntent | null;
   pendingCreation?: PendingThreadCreation | null;
   inTurn: boolean;
   awaitingTurnStart?: boolean;
@@ -343,6 +362,10 @@ export function ThreadView({
   onSelectTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
   onNewThread?: () => void;
+  onSwitchModel?: (
+    threadId: string,
+    payload: SwitchThreadModelPayload,
+  ) => Promise<SwitchThreadModelResult>;
   renderFeatureTab?: (tab: ThreadFeatureTab, thread: UnifiedThread) => ReactNode;
   onSend: (
     text: string,
@@ -373,9 +396,15 @@ export function ThreadView({
   onResolveInteraction: (requestId: string, decision: unknown) => Promise<void>;
 }) {
   const { t } = useI18n();
-  const [draft, setDraft] = useState('');
+  const [draft, setDraft] = useState(() =>
+    accountScope ? threadDraftSync.getDraft(accountScope, activeThread.id).text : '',
+  );
   const draftRef = useRef(draft);
   draftRef.current = draft;
+  const accountScopeRef = useRef(accountScope);
+  accountScopeRef.current = accountScope;
+  const lastSyncedAttachmentsKeyRef = useRef('');
+  const suppressAttachmentsSyncRef = useRef(true);
   const [sending, setSending] = useState(false);
   const [aborting, setAborting] = useState(false);
   const [lockingEditClientId, setLockingEditClientId] = useState<string | null>(null);
@@ -385,8 +414,13 @@ export function ThreadView({
   const [editingQueuedItem, setEditingQueuedItem] = useState<{
     threadId: string;
     clientId: string;
+    enteredDraftRev: number | null;
   } | null>(null);
-  const editingQueuedItemRef = useRef<{ threadId: string; clientId: string } | null>(null);
+  const editingQueuedItemRef = useRef<{
+    threadId: string;
+    clientId: string;
+    enteredDraftRev: number | null;
+  } | null>(null);
   editingQueuedItemRef.current = editingQueuedItem;
   const onSetQueuedInputEditLockRef = useRef(onSetQueuedInputEditLock);
   onSetQueuedInputEditLockRef.current = onSetQueuedInputEditLock;
@@ -407,6 +441,21 @@ export function ThreadView({
   const [plainEnterSends, setPlainEnterSends] = useState(() => sendMode !== 'mod-enter');
   const isTouchOnly = useVirtualKeyboardActive();
   const [sendError, setSendError] = useState<string | null>(null);
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [switchingModelThreads, setSwitchingModelThreads] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [optimisticModelByThread, setOptimisticModelByThread] = useState<
+    Record<string, ModelSelectionState>
+  >({});
+  const inFlightModelSwitchThreadsRef = useRef<Set<string>>(new Set());
+  const queuedModelSwitchesRef = useRef<
+    Map<string, { selection: ModelSelectionState; catalog: ModelPickerCatalog }>
+  >(new Map());
+  const onSwitchModelRef = useRef(onSwitchModel);
+  onSwitchModelRef.current = onSwitchModel;
+  const tRef = useRef(t);
+  tRef.current = t;
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<LightboxImageTarget | null>(null);
@@ -430,9 +479,80 @@ export function ThreadView({
     executorId: activeThread.executorId,
     scopeKey: activeThread.id,
     enabled: activeThread.executorOnline,
+    discardOnScopeChange: false,
   });
   const attachmentsItemsRef = useRef(attachments.items);
   attachmentsItemsRef.current = attachments.items;
+  const syncReadyAttachmentsRef = useRef(attachments.syncReadyAttachments);
+  syncReadyAttachmentsRef.current = attachments.syncReadyAttachments;
+
+  // Hydrate and subscribe to cross-window per-thread composer draft sync (`text`, ready attachments, stashed drafts).
+  useEffect(() => {
+    const scope = accountScope;
+    const threadId = activeThread.id;
+    const executorId = activeThread.executorId;
+
+    // Release any previous thread's queued-message edit BEFORE hydrating the destination thread's draft.
+    const prevEdit = editingQueuedItemRef.current;
+    if (prevEdit && prevEdit.threadId !== threadId) {
+      editingQueuedItemRef.current = null;
+      setEditingQueuedItem(null);
+      void onSetQueuedInputEditLockRef.current
+        ?.(prevEdit.threadId, prevEdit.clientId, false)
+        .catch(() => undefined);
+    }
+
+    if (!scope || !threadId) return;
+
+    const applySyncedDraft = (synced: ReturnType<typeof threadDraftSync.getDraft>, isInitial: boolean) => {
+      const attKey = synced.attachments.map((a) => a.path).join('\u0000');
+      lastSyncedAttachmentsKeyRef.current = attKey;
+      suppressAttachmentsSyncRef.current = true;
+      const editingThisThread = editingQueuedItemRef.current?.threadId === threadId;
+      if (!editingThisThread) {
+        setDraft(synced.text);
+        if (isInitial) {
+          syncReadyAttachmentsRef.current(synced.attachments, executorId);
+        } else {
+          syncReadyAttachmentsRef.current(synced.attachments, executorId);
+        }
+      }
+      setStashedDraftsByThread((prev) => {
+        const nextStashed = deserializeStashedDrafts(synced.stashedDrafts);
+        const curList = prev[threadId] ?? EMPTY_STASHED_DRAFTS;
+        const same =
+          curList.length === nextStashed.length &&
+          curList.every((c, i) => c.id === nextStashed[i]?.id && c.text === nextStashed[i]?.text);
+        if (same) return prev;
+        const next = { ...prev };
+        if (nextStashed.length > 0) next[threadId] = nextStashed;
+        else delete next[threadId];
+        return next;
+      });
+      queueMicrotask(() => {
+        suppressAttachmentsSyncRef.current = false;
+      });
+    };
+
+    applySyncedDraft(threadDraftSync.getDraft(scope, threadId), true);
+    return threadDraftSync.subscribe(scope, threadId, (remote) => {
+      if (activeThreadIdRef.current !== threadId) return;
+      applySyncedDraft(remote, false);
+    });
+  }, [accountScope, activeThread.id, activeThread.executorId]);
+
+  // Broadcast ready attachment additions/removals for this thread to sibling windows.
+  const readyAttachmentsKey = attachments.readyAttachments.map((a) => a.path).join('\u0000');
+  useEffect(() => {
+    if (!accountScope) return;
+    if (suppressAttachmentsSyncRef.current) return;
+    if (editingQueuedItemRef.current?.threadId === activeThread.id) return;
+    if (readyAttachmentsKey === lastSyncedAttachmentsKeyRef.current) return;
+    lastSyncedAttachmentsKeyRef.current = readyAttachmentsKey;
+    threadDraftSync.updateDraft(accountScope, activeThread.id, {
+      attachments: attachments.readyAttachments,
+    });
+  }, [accountScope, activeThread.id, readyAttachmentsKey, attachments.readyAttachments]);
 
   const activeFeatureTab =
     activeTabId !== THREAD_CHAT_TAB_ID
@@ -605,7 +725,6 @@ export function ThreadView({
     if (prevEdit && prevEdit.threadId !== activeThread.id) {
       editingQueuedItemRef.current = null;
       setEditingQueuedItem(null);
-      setDraft('');
       void onSetQueuedInputEditLockRef.current
         ?.(prevEdit.threadId, prevEdit.clientId, false)
         .catch(() => undefined);
@@ -613,6 +732,7 @@ export function ThreadView({
     nearBottomRef.current = true;
     setShowScrollToBottom(false);
     setSendError(null);
+    setModelPickerOpen(false);
     setIsDragOver(false);
     setAborting(false);
     setLockingEditClientId(null);
@@ -693,6 +813,205 @@ export function ThreadView({
   };
 
   const creationPending = Boolean(pendingCreation);
+  const isReviewThread = activeThread.source === 'review';
+  const isSshCodexThread =
+    Boolean(activeThread.remoteHostId) &&
+    normalizeAgentKindToHarness(activeThread.agentKind) === 'codex';
+  const canSwitchModel =
+    Boolean(onSwitchModel) &&
+    activeThread.executorOnline &&
+    !creationPending &&
+    !isReviewThread &&
+    !isSshCodexThread;
+
+  const { catalog: rawModelCatalog, loading: loadingModelCatalog } = useRunnerModelCatalog({
+    executorId: activeThread.executorId,
+    enabled:
+      activeThread.executorOnline && !creationPending && isChatTabActive && !isSshCodexThread,
+    pickerOpen: modelPickerOpen && isChatTabActive && !isSshCodexThread,
+  });
+
+  const modelCatalog = useMemo(
+    () =>
+      filterCatalogForThread(rawModelCatalog, {
+        remoteHostId: activeThread.remoteHostId,
+        agentKind: activeThread.agentKind,
+      }),
+    [rawModelCatalog, activeThread.remoteHostId, activeThread.agentKind],
+  );
+  const modelCatalogRef = useRef(modelCatalog);
+  modelCatalogRef.current = modelCatalog;
+
+  const committedModelRoute = useMemo<ThreadModelRoute>(
+    () => ({
+      agentKind: activeThread.agentKind,
+      model: activeThread.model,
+      providerId: activeThread.providerId ?? null,
+      agentDeviceId: activeThread.agentDeviceId ?? null,
+      effort: activeThread.effort ?? null,
+      fastMode: activeThread.fastMode ?? false,
+    }),
+    [
+      activeThread.agentKind,
+      activeThread.model,
+      activeThread.providerId,
+      activeThread.agentDeviceId,
+      activeThread.effort,
+      activeThread.fastMode,
+    ],
+  );
+
+  const effectiveModelRoute = useMemo<ThreadModelRoute>(() => {
+    if (modelSwitchIntent) {
+      return {
+        agentKind: modelSwitchIntent.targetAgentKind,
+        model: modelSwitchIntent.model,
+        providerId: modelSwitchIntent.providerId,
+        agentDeviceId:
+          modelSwitchIntent.agentDeviceId !== undefined
+            ? modelSwitchIntent.agentDeviceId
+            : (activeThread.agentDeviceId ?? null),
+        effort: modelSwitchIntent.effort ?? null,
+        fastMode: modelSwitchIntent.fastMode ?? false,
+      };
+    }
+    return committedModelRoute;
+  }, [modelSwitchIntent, committedModelRoute, activeThread.agentDeviceId]);
+
+  const switchingModel = switchingModelThreads.has(activeThread.id);
+  const optimisticModelSelection = optimisticModelByThread[activeThread.id] ?? null;
+  const matchedModelSelection = useMemo(
+    () =>
+      matchThreadModelSelection(effectiveModelRoute, modelCatalog, {
+        localDeviceId: activeThread.executorId,
+      }),
+    [effectiveModelRoute, modelCatalog, activeThread.executorId],
+  );
+  const displayedModelSelection = optimisticModelSelection ?? matchedModelSelection;
+  const fallbackModelDisplay = useMemo(
+    () => formatFallbackModelDisplay(effectiveModelRoute),
+    [effectiveModelRoute],
+  );
+  const committedModelDisplay = useMemo<FallbackModelDisplay | null>(() => {
+    if (!modelSwitchIntent || optimisticModelSelection) return null;
+    const matchedCommitted = matchThreadModelSelection(committedModelRoute, modelCatalog, {
+      localDeviceId: activeThread.executorId,
+    });
+    const resolvedCommitted = resolveSelectedModel(matchedCommitted, modelCatalog);
+    if (resolvedCommitted) {
+      return {
+        displayName: resolvedCommitted.item.displayName,
+        iconKind: resolvedCommitted.item.iconKind,
+        effort:
+          resolvedCommitted.harness.efforts.length > 0 ? resolvedCommitted.effort : '',
+        speed: resolvedCommitted.speed,
+      };
+    }
+    return formatFallbackModelDisplay(committedModelRoute);
+  }, [
+    modelSwitchIntent,
+    optimisticModelSelection,
+    committedModelRoute,
+    modelCatalog,
+    activeThread.executorId,
+  ]);
+
+  const clearThreadModelSwitchUi = useCallback((targetThreadId: string) => {
+    setOptimisticModelByThread((prev) => {
+      if (!(targetThreadId in prev)) return prev;
+      const next = { ...prev };
+      delete next[targetThreadId];
+      return next;
+    });
+    setSwitchingModelThreads((prev) => {
+      if (!prev.has(targetThreadId)) return prev;
+      const next = new Set(prev);
+      next.delete(targetThreadId);
+      return next;
+    });
+  }, []);
+
+  const drainModelSwitchQueue = useCallback(
+    (targetThreadId: string) => {
+      if (inFlightModelSwitchThreadsRef.current.has(targetThreadId)) return;
+      const queued = queuedModelSwitchesRef.current.get(targetThreadId);
+      if (!queued) return;
+      queuedModelSwitchesRef.current.delete(targetThreadId);
+      if (!mountedRef.current) return;
+      const resolved = resolveSelectedModel(queued.selection, queued.catalog);
+      const switchFn = onSwitchModelRef.current;
+      if (!resolved || !switchFn) {
+        clearThreadModelSwitchUi(targetThreadId);
+        return;
+      }
+      inFlightModelSwitchThreadsRef.current.add(targetThreadId);
+      setSwitchingModelThreads((prev) => {
+        if (prev.has(targetThreadId)) return prev;
+        const next = new Set(prev);
+        next.add(targetThreadId);
+        return next;
+      });
+      if (activeThreadIdRef.current === targetThreadId) {
+        setSendError(null);
+      }
+      void switchFn(targetThreadId, {
+        targetAgentKind: resolved.harness.id,
+        model: resolved.harness.wireModelId || resolved.item.modelId,
+        providerId: resolved.item.providerId || null,
+        agentDeviceId: resolved.item.agentDeviceId ?? null,
+        effort: resolved.effort || null,
+        fastMode: resolved.item.kind === 'plugin' ? false : resolved.speed,
+      })
+        .catch((err) => {
+          if (mountedRef.current && activeThreadIdRef.current === targetThreadId) {
+            const errCode = (err as { code?: unknown } | null)?.code;
+            setSendError(
+              errCode === CONTEXT_WINDOW_CONFIRMATION_ERROR_CODE
+                ? tRef.current('thread.modelSwitchContextWindowConfirm')
+                : err instanceof Error
+                  ? err.message
+                  : String(err),
+            );
+          }
+        })
+        .finally(() => {
+          inFlightModelSwitchThreadsRef.current.delete(targetThreadId);
+          if (!mountedRef.current) return;
+          if (queuedModelSwitchesRef.current.has(targetThreadId)) {
+            drainModelSwitchQueue(targetThreadId);
+          } else {
+            clearThreadModelSwitchUi(targetThreadId);
+          }
+        });
+    },
+    [clearThreadModelSwitchUi],
+  );
+
+  const handleSelectModel = useCallback(
+    (next: ModelSelectionState) => {
+      if (!canSwitchModel || !onSwitchModelRef.current) return;
+      const catalogSnapshot = modelCatalogRef.current;
+      if (!resolveSelectedModel(next, catalogSnapshot)) return;
+      const targetThreadId = activeThread.id;
+      setOptimisticModelByThread((prev) => ({ ...prev, [targetThreadId]: next }));
+      queuedModelSwitchesRef.current.set(targetThreadId, {
+        selection: next,
+        catalog: catalogSnapshot,
+      });
+      if (!inFlightModelSwitchThreadsRef.current.has(targetThreadId)) {
+        drainModelSwitchQueue(targetThreadId);
+      } else {
+        setSwitchingModelThreads((prev) => {
+          if (prev.has(targetThreadId)) return prev;
+          const nextSet = new Set(prev);
+          nextSet.add(targetThreadId);
+          return nextSet;
+        });
+      }
+    },
+    [activeThread.id, canSwitchModel, drainModelSwitchQueue],
+  );
+
   const hasStreaming = Boolean(
     streaming.text ||
       streaming.thinking ||
@@ -716,6 +1035,7 @@ export function ThreadView({
     executorOnline: activeThread.executorOnline,
     creationPending,
     sending,
+    switchingModel,
     aborting,
     awaitingTurnStart,
     isStreaming,
@@ -759,41 +1079,126 @@ export function ThreadView({
   }, []);
 
   const restoreTopStashedOrClear = useCallback(
-    (targetThreadId: string, targetExecutorId: string, focusAfter = true) => {
-      if (activeThreadIdRef.current !== targetThreadId) return;
+    (
+      targetThreadId: string,
+      targetExecutorId: string,
+      focusAfter = true,
+      opts?: { expectedRev?: number | null; scope?: string; hydrateIfDiverged?: boolean },
+    ) => {
+      const scope = opts?.scope ?? accountScopeRef.current;
+      const isViewingTarget = mountedRef.current && activeThreadIdRef.current === targetThreadId;
+      // If another window edited the shared draft while our send or queued edit was in flight,
+      // preserve those newer edits instead of clobbering them with an older stash or empty draft.
+      if (scope && typeof opts?.expectedRev === 'number') {
+        const currentShared = threadDraftSync.getDraft(scope, targetThreadId);
+        if (currentShared.rev !== opts.expectedRev) {
+          if (opts.hydrateIfDiverged && isViewingTarget) {
+            setDraft(currentShared.text);
+            lastSyncedAttachmentsKeyRef.current = currentShared.attachments.map((a) => a.path).join('\u0000');
+            attachments.syncReadyAttachments(currentShared.attachments, targetExecutorId);
+            const nextStashed = deserializeStashedDrafts(currentShared.stashedDrafts);
+            setStashedDraftsByThread((prev) => {
+              const next = { ...prev };
+              if (nextStashed.length > 0) next[targetThreadId] = nextStashed;
+              else delete next[targetThreadId];
+              return next;
+            });
+            if (focusAfter) focusComposerEnd();
+          }
+          return;
+        }
+      }
       const currentStack = stashedDraftsRef.current[targetThreadId] ?? EMPTY_STASHED_DRAFTS;
       const { restored, remaining } = popStashedDraft(currentStack);
       if (restored) {
-        setStashedDraftsByThread((prev) => {
-          const next = { ...prev };
-          if (remaining.length > 0) next[targetThreadId] = remaining;
-          else delete next[targetThreadId];
-          return next;
-        });
-        setDraft(restored.text);
-        attachments.restoreReadyAttachments(restored.attachments, targetExecutorId, {
-          reupload: Boolean(restored.reuploadOnRestore),
-        });
-        if (focusAfter) focusComposerEnd();
+        const restoredAtts = restored.attachments.map((a) => a.uploaded);
+        if (scope && typeof opts?.expectedRev === 'number') {
+          const res = threadDraftSync.updateDraftIfRevisionMatches(
+            scope,
+            targetThreadId,
+            opts.expectedRev,
+            {
+              text: restored.text,
+              attachments: restoredAtts,
+              stashedDrafts: serializeStashedDrafts(remaining),
+            },
+            { immediatePersist: true },
+          );
+          if (!res.applied) return;
+        } else if (scope) {
+          threadDraftSync.updateDraft(
+            scope,
+            targetThreadId,
+            {
+              text: restored.text,
+              attachments: restoredAtts,
+              stashedDrafts: serializeStashedDrafts(remaining),
+            },
+            { immediatePersist: true },
+          );
+        }
+        if (mountedRef.current) {
+          setStashedDraftsByThread((prev) => {
+            const next = { ...prev };
+            if (remaining.length > 0) next[targetThreadId] = remaining;
+            else delete next[targetThreadId];
+            return next;
+          });
+        }
+        if (isViewingTarget) {
+          setDraft(restored.text);
+          lastSyncedAttachmentsKeyRef.current = restoredAtts.map((a) => a.path).join('\u0000');
+          attachments.restoreReadyAttachments(restored.attachments, targetExecutorId, {
+            reupload: Boolean(restored.reuploadOnRestore),
+          });
+          if (focusAfter) focusComposerEnd();
+        }
       } else {
-        setDraft('');
-        composerRef.current?.clear();
-        attachments.clearAll({ discardRemote: false });
+        if (scope && typeof opts?.expectedRev === 'number') {
+          const res = threadDraftSync.updateDraftIfRevisionMatches(
+            scope,
+            targetThreadId,
+            opts.expectedRev,
+            { text: '', attachments: [], stashedDrafts: [] },
+            { immediatePersist: true },
+          );
+          if (!res.applied) return;
+        } else if (scope) {
+          threadDraftSync.updateDraft(
+            scope,
+            targetThreadId,
+            { text: '', attachments: [], stashedDrafts: [] },
+            { immediatePersist: true },
+          );
+        }
+        if (isViewingTarget) {
+          setDraft('');
+          composerRef.current?.clear();
+          lastSyncedAttachmentsKeyRef.current = '';
+          attachments.clearAll({ discardRemote: false });
+        }
       }
     },
     [attachments, focusComposerEnd],
   );
 
   const handleSubmit = async () => {
+    if (switchingModel || inFlightModelSwitchThreadsRef.current.has(activeThread.id)) return;
     if (actionButton.kind !== 'send' || actionButton.disabled) return;
     const text = draft.trim();
     const ready = attachments.readyAttachments;
     if (!text && ready.length === 0) return;
     const targetThreadId = activeThread.id;
     const targetExecutorId = activeThread.executorId;
+    const submittedScope = accountScopeRef.current;
     const editingTarget =
       editingQueuedItemRef.current && editingQueuedItemRef.current.threadId === targetThreadId
         ? editingQueuedItemRef.current
+        : null;
+    const submittedDraftRev = editingTarget
+      ? editingTarget.enteredDraftRev
+      : submittedScope
+        ? threadDraftSync.getDraft(submittedScope, targetThreadId).rev
         : null;
     const effectiveMode = isStreaming ? 'enqueue' : 'send';
     const clientId = editingTarget?.clientId ?? pendingSendClientIdRef.current ?? randomUuid();
@@ -827,15 +1232,19 @@ export function ThreadView({
       }
       attachments.endSubmission(ready, { accepted: true });
       pendingSendClientIdRef.current = null;
+      restoreTopStashedOrClear(targetThreadId, targetExecutorId, true, {
+        expectedRev: submittedDraftRev,
+        scope: submittedScope,
+        hydrateIfDiverged: Boolean(editingTarget),
+      });
       if (mountedRef.current && activeThreadIdRef.current === targetThreadId) {
-        restoreTopStashedOrClear(targetThreadId, targetExecutorId, true);
         scrollToBottom('auto');
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       const cancelledByStop =
         err && typeof err === 'object' && (err as { code?: unknown }).code === 'CANCELLED_BY_STOP';
-      const isUncertainTimeout = /timed?\s*out|timeout/i.test(msg);
+      const isUncertainTimeout = isUncertainDeliveryError(err);
       attachments.endSubmission(ready, {
         accepted: false,
         keepProtected: isUncertainTimeout,
@@ -927,12 +1336,31 @@ export function ThreadView({
           createdAt: Date.now(),
           ...(hadUncertainPendingSend ? { reuploadOnRestore: true } : {}),
         };
+        const nextStashed = pushStashedDraft(
+          stashedDraftsRef.current[targetThreadId] ?? EMPTY_STASHED_DRAFTS,
+          stashed,
+        );
         setStashedDraftsByThread((prev) => ({
           ...prev,
-          [targetThreadId]: pushStashedDraft(prev[targetThreadId] ?? EMPTY_STASHED_DRAFTS, stashed),
+          [targetThreadId]: nextStashed,
         }));
+        if (accountScopeRef.current) {
+          threadDraftSync.updateDraft(
+            accountScopeRef.current,
+            targetThreadId,
+            {
+              text: '',
+              attachments: [],
+              stashedDrafts: serializeStashedDrafts(nextStashed),
+            },
+            { immediatePersist: true },
+          );
+        }
       }
-      const nextEdit = { threadId: targetThreadId, clientId: lockedRow.clientId };
+      const enteredDraftRev = accountScopeRef.current
+        ? threadDraftSync.getDraft(accountScopeRef.current, targetThreadId).rev
+        : null;
+      const nextEdit = { threadId: targetThreadId, clientId: lockedRow.clientId, enteredDraftRev };
       editingQueuedItemRef.current = nextEdit;
       setEditingQueuedItem(nextEdit);
       pendingSendClientIdRef.current = null;
@@ -975,6 +1403,7 @@ export function ThreadView({
     if (!activeEdit || sending || lockingEditClientId !== null) return;
     const targetThreadId = activeEdit.threadId;
     const targetExecutorId = activeThread.executorId;
+    const cancelScope = accountScopeRef.current;
     setLockingEditClientId(activeEdit.clientId);
     setSendError(null);
     try {
@@ -983,7 +1412,11 @@ export function ThreadView({
         editingQueuedItemRef.current = null;
         setEditingQueuedItem(null);
       }
-      restoreTopStashedOrClear(targetThreadId, targetExecutorId, true);
+      restoreTopStashedOrClear(targetThreadId, targetExecutorId, true, {
+        expectedRev: activeEdit.enteredDraftRev,
+        scope: cancelScope,
+        hydrateIfDiverged: true,
+      });
     } catch (err) {
       const cancelledByStop =
         err && typeof err === 'object' && (err as { code?: unknown }).code === 'CANCELLED_BY_STOP';
@@ -1000,6 +1433,7 @@ export function ThreadView({
     if (!activeEdit || !onRemoveQueuedInput || sending || lockingEditClientId !== null) return;
     const targetThreadId = activeEdit.threadId;
     const targetExecutorId = activeThread.executorId;
+    const discardScope = accountScopeRef.current;
     setLockingEditClientId(activeEdit.clientId);
     setSendError(null);
     try {
@@ -1008,7 +1442,11 @@ export function ThreadView({
         editingQueuedItemRef.current = null;
         setEditingQueuedItem(null);
       }
-      restoreTopStashedOrClear(targetThreadId, targetExecutorId, true);
+      restoreTopStashedOrClear(targetThreadId, targetExecutorId, true, {
+        expectedRev: activeEdit.enteredDraftRev,
+        scope: discardScope,
+        hydrateIfDiverged: true,
+      });
     } catch (err) {
       const cancelledByStop =
         err && typeof err === 'object' && (err as { code?: unknown }).code === 'CANCELLED_BY_STOP';
@@ -1071,27 +1509,44 @@ export function ThreadView({
       .filter((entry) => entry.status === 'ready' && entry.uploaded !== null)
       .map((entry) => ({ file: entry.file, uploaded: entry.uploaded! }));
     const hadUncertainPendingSend = pendingSendClientIdRef.current !== null;
+    const withoutTarget = removeStashedDraft(
+      stashedDraftsRef.current[targetThreadId] ?? EMPTY_STASHED_DRAFTS,
+      target.id,
+    );
+    const nextStashedList = hasDraftContent(currentText, currentReadyAttachments)
+      ? pushStashedDraft(withoutTarget, {
+          id: randomUuid(),
+          text: currentText,
+          attachments: currentReadyAttachments,
+          createdAt: Date.now(),
+          ...(hadUncertainPendingSend ? { reuploadOnRestore: true } : {}),
+        })
+      : withoutTarget;
     setStashedDraftsByThread((prev) => {
-      const withoutTarget = removeStashedDraft(prev[targetThreadId] ?? EMPTY_STASHED_DRAFTS, target.id);
-      const nextList = hasDraftContent(currentText, currentReadyAttachments)
-        ? pushStashedDraft(withoutTarget, {
-            id: randomUuid(),
-            text: currentText,
-            attachments: currentReadyAttachments,
-            createdAt: Date.now(),
-            ...(hadUncertainPendingSend ? { reuploadOnRestore: true } : {}),
-          })
-        : withoutTarget;
       const next = { ...prev };
-      if (nextList.length > 0) next[targetThreadId] = nextList;
+      if (nextStashedList.length > 0) next[targetThreadId] = nextStashedList;
       else delete next[targetThreadId];
       return next;
     });
     pendingSendClientIdRef.current = null;
     setDraft(target.text);
+    const restoredAtts = target.attachments.map((a) => a.uploaded);
+    lastSyncedAttachmentsKeyRef.current = restoredAtts.map((a) => a.path).join('\u0000');
     attachments.restoreReadyAttachments(target.attachments, activeThread.executorId, {
       reupload: Boolean(target.reuploadOnRestore),
     });
+    if (accountScopeRef.current) {
+      threadDraftSync.updateDraft(
+        accountScopeRef.current,
+        targetThreadId,
+        {
+          text: target.text,
+          attachments: restoredAtts,
+          stashedDrafts: serializeStashedDrafts(nextStashedList),
+        },
+        { immediatePersist: true },
+      );
+    }
     focusComposerEnd();
   };
 
@@ -1108,6 +1563,14 @@ export function ThreadView({
       else delete next[targetThreadId];
       return next;
     });
+    if (accountScopeRef.current) {
+      threadDraftSync.updateDraft(
+        accountScopeRef.current,
+        targetThreadId,
+        { stashedDrafts: serializeStashedDrafts(remaining) },
+        { immediatePersist: true },
+      );
+    }
     if (!discarded || discarded.attachments.length === 0) return;
     // Collect every attachment path still referenced by any remaining draft, active composer, or queued item.
     const retainedPaths = new Set<string>();
@@ -1878,7 +2341,7 @@ export function ThreadView({
             </div>
           )}
           <div
-            className={`nara-composer-box ${isDragOver ? 'is-drag-over' : ''}`}
+            className={`nara-composer-box nara-command-card is-inline ${isDragOver ? 'is-drag-over' : ''}`}
             data-composer-busy={
               composerLocked ||
               activeEditingQueued !== null ||
@@ -1890,76 +2353,86 @@ export function ThreadView({
             }
           >
             {isDragOver && (
-              <div className="nara-composer-drop-overlay" aria-hidden="true">
+              <div className="nara-composer-drop-overlay is-card" aria-hidden="true">
                 <Paperclip size={15} />
                 <span>{t('composer.attachDropHint')}</span>
               </div>
             )}
-            <ComposerAttachmentTray
-              items={attachments.items}
-              disabled={composerLocked}
-              onRemove={(id) => {
-                invalidatePendingSend();
-                attachments.removeItem(id);
-              }}
-              onRetry={attachments.retryItem}
-              onPreviewImage={setLightboxImage}
-            />
-            <input
-              ref={fileInputRef}
-              type="file"
-              multiple
-              hidden
-              tabIndex={-1}
-              disabled={composerLocked}
-              onChange={(e) => {
-                if (!composerLocked && e.target.files && e.target.files.length > 0) {
+            <div className="nara-command-body nara-composer-body">
+              <ComposerAttachmentTray
+                items={attachments.items}
+                disabled={composerLocked}
+                onRemove={(id) => {
                   invalidatePendingSend();
-                  attachments.addFiles(e.target.files);
+                  attachments.removeItem(id);
+                }}
+                onRetry={attachments.retryItem}
+                onPreviewImage={setLightboxImage}
+              />
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                hidden
+                tabIndex={-1}
+                disabled={composerLocked}
+                onChange={(e) => {
+                  if (!composerLocked && e.target.files && e.target.files.length > 0) {
+                    invalidatePendingSend();
+                    attachments.addFiles(e.target.files);
+                  }
+                  e.target.value = '';
+                }}
+              />
+              <MarkdownComposer
+                ref={composerRef}
+                className="nara-composer-textarea"
+                placeholder={
+                  activeThread.executorOnline
+                    ? isStreaming
+                      ? t('thread.composerInTurnPlaceholder')
+                      : t('thread.composerPlaceholder')
+                    : t('thread.composerOfflinePlaceholder', { device: activeThread.executorName })
                 }
-                e.target.value = '';
-              }}
-            />
-            <MarkdownComposer
-              ref={composerRef}
-              className="nara-composer-textarea"
-              placeholder={
-                activeThread.executorOnline
-                  ? isStreaming
-                    ? t('thread.composerInTurnPlaceholder')
-                    : t('thread.composerPlaceholder')
-                  : t('thread.composerOfflinePlaceholder', { device: activeThread.executorName })
-              }
-              ariaLabel={
-                activeThread.executorOnline
-                  ? isStreaming
-                    ? t('thread.composerInTurnPlaceholder')
-                    : t('thread.composerPlaceholder')
-                  : t('thread.composerOfflinePlaceholder', { device: activeThread.executorName })
-              }
-              value={draft}
-              disabled={!activeThread.executorOnline || composerLocked}
-              sendMode={sendMode}
-              hasAttachments={attachments.readyAttachments.length > 0}
-              onChange={(nextValue) => {
-                invalidatePendingSend();
-                setDraft(nextValue);
-              }}
-              onPlainEnterSendChange={setPlainEnterSends}
-              onPasteFiles={(files) => {
-                if (composerLocked) return;
-                invalidatePendingSend();
-                attachments.addFiles(files);
-              }}
-              onSubmit={() => {
-                void handleSubmit();
-              }}
-            />
-            <div className="nara-composer-bar">
-              <div className="nara-composer-left">
+                ariaLabel={
+                  activeThread.executorOnline
+                    ? isStreaming
+                      ? t('thread.composerInTurnPlaceholder')
+                      : t('thread.composerPlaceholder')
+                    : t('thread.composerOfflinePlaceholder', { device: activeThread.executorName })
+                }
+                value={draft}
+                disabled={!activeThread.executorOnline || composerLocked}
+                sendMode={sendMode}
+                hasAttachments={attachments.readyAttachments.length > 0}
+                onChange={(nextValue) => {
+                  invalidatePendingSend();
+                  setDraft(nextValue);
+                  if (
+                    accountScopeRef.current &&
+                    editingQueuedItemRef.current?.threadId !== activeThread.id
+                  ) {
+                    threadDraftSync.updateDraft(accountScopeRef.current, activeThread.id, {
+                      text: nextValue,
+                    });
+                  }
+                }}
+                onPlainEnterSendChange={setPlainEnterSends}
+                onPasteFiles={(files) => {
+                  if (composerLocked) return;
+                  invalidatePendingSend();
+                  attachments.addFiles(files);
+                }}
+                onSubmit={() => {
+                  void handleSubmit();
+                }}
+              />
+            </div>
+            <div className="nara-command-footer nara-composer-footer">
+              <div className="nara-command-pills nara-composer-left">
                 <button
                   type="button"
-                  className="nara-attach-btn"
+                  className="nara-attach-btn nara-composer-attach-btn"
                   disabled={!activeThread.executorOnline || composerLocked}
                   onClick={() => fileInputRef.current?.click()}
                   title={t('composer.attach')}
@@ -1967,13 +2440,36 @@ export function ThreadView({
                 >
                   <Paperclip size={15} />
                 </button>
-                <span className="nara-composer-hint">
-                  {[activeThread.agentKind, activeThread.model].filter(Boolean).join(' · ') ||
-                    t('thread.sendShortcutHint', { shortcut: activeSendShortcut })}
-                </span>
+                <ModelPicker
+                  catalog={modelCatalog}
+                  selection={displayedModelSelection}
+                  fallbackDisplay={fallbackModelDisplay}
+                  committedDisplay={committedModelDisplay}
+                  preparationStatus={
+                    optimisticModelSelection ? undefined : modelSwitchIntent?.preparation
+                  }
+                  preparationError={
+                    optimisticModelSelection
+                      ? null
+                      : (modelSwitchIntent?.preparationError ?? null)
+                  }
+                  loading={loadingModelCatalog}
+                  switching={switchingModel}
+                  disabled={!canSwitchModel}
+                  disabledTitle={
+                    isReviewThread
+                      ? t('thread.modelSwitchLockedReview')
+                      : isSshCodexThread
+                        ? t('thread.modelSwitchLockedSshCodex')
+                        : null
+                  }
+                  open={modelPickerOpen}
+                  onOpenChange={setModelPickerOpen}
+                  onSelect={handleSelectModel}
+                />
               </div>
 
-              <div className="nara-composer-right">
+              <div className="nara-command-footer-actions nara-composer-right">
                 {actionButton.kind === 'stop' ? (
                   <button
                     type="button"

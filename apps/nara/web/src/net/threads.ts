@@ -560,6 +560,60 @@ export class BrowserThreadAggregator {
         this.liveTouchedThreads.add(key);
         changed = true;
       }
+      if (thread && patch) {
+        if ('agentKind' in patch) {
+          const next = typeof patch.agentKind === 'string' && patch.agentKind.trim() ? patch.agentKind.trim() : null;
+          if (thread.agentKind !== next) {
+            thread.agentKind = next;
+            this.liveTouchedThreads.add(key);
+            changed = true;
+          }
+        }
+        if ('model' in patch) {
+          const next = typeof patch.model === 'string' && patch.model.trim() ? patch.model.trim() : null;
+          if (thread.model !== next) {
+            thread.model = next;
+            this.liveTouchedThreads.add(key);
+            changed = true;
+          }
+        }
+        if ('providerId' in patch) {
+          const next = typeof patch.providerId === 'string' && patch.providerId.trim() ? patch.providerId.trim() : null;
+          if (thread.providerId !== next) {
+            thread.providerId = next;
+            this.liveTouchedThreads.add(key);
+            changed = true;
+          }
+        }
+        if ('agentDeviceId' in patch) {
+          const next =
+            typeof patch.agentDeviceId === 'string' && patch.agentDeviceId.trim()
+              ? patch.agentDeviceId.trim()
+              : null;
+          if (thread.agentDeviceId !== next) {
+            thread.agentDeviceId = next;
+            this.liveTouchedThreads.add(key);
+            changed = true;
+          }
+        }
+        if ('effort' in patch) {
+          const next = typeof patch.effort === 'string' && patch.effort.trim() ? patch.effort.trim() : null;
+          if (thread.effort !== next) {
+            thread.effort = next;
+            this.liveTouchedThreads.add(key);
+            changed = true;
+          }
+        }
+        if ('fastMode' in patch) {
+          const next =
+            patch.fastMode === true || patch.fastMode === 'ultrafast' ? patch.fastMode : false;
+          if (thread.fastMode !== next) {
+            thread.fastMode = next;
+            this.liveTouchedThreads.add(key);
+            changed = true;
+          }
+        }
+      }
       return changed;
     }
 
@@ -1096,6 +1150,21 @@ export class BrowserThreadAggregator {
               isBuddyThread,
               agentKind: typeof row.agentKind === 'string' && row.agentKind.trim() ? row.agentKind : null,
               model: typeof row.model === 'string' && row.model.trim() ? row.model : null,
+              providerId:
+                typeof row.providerId === 'string' && row.providerId.trim()
+                  ? row.providerId.trim()
+                  : null,
+              agentDeviceId:
+                typeof row.agentDeviceId === 'string' && row.agentDeviceId.trim()
+                  ? row.agentDeviceId.trim()
+                  : null,
+              effort:
+                typeof row.effort === 'string' && row.effort.trim() ? row.effort.trim() : null,
+              fastMode:
+                row.fastMode === true || row.fastMode === 'ultrafast' ? row.fastMode : false,
+              remoteHostId,
+              source:
+                typeof row.source === 'string' && row.source.trim() ? row.source.trim() : null,
               status:
                 patchedStatus === 'archived' || patchedStatus === 'active'
                   ? patchedStatus

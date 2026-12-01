@@ -99,8 +99,6 @@ export const en = {
   'route.threadUnavailableTitle': 'Thread unavailable',
   'route.threadUnavailableDesc': 'This thread could not be opened. Its device may be offline or you may not have access.',
   'route.backToThreads': 'Back to threads',
-  'tab.standbyBanner': 'Active in another tab',
-  'tab.useHere': 'Use here',
 
   // Thread View & Composer
   'thread.closeTab': 'Close {title}',
@@ -150,6 +148,13 @@ export const en = {
   'thread.inputEdit': 'Edit',
   'thread.inputRetry': 'Retry',
   'thread.inputDismiss': 'Dismiss',
+  'thread.modelSwitchLockedReview': 'Model is fixed for review threads',
+  'thread.modelSwitchLockedSshCodex': 'Model switching is not supported for remote SSH Codex threads on web',
+  'thread.modelSwitchPreparing': 'Preparing…',
+  'thread.modelSwitchFailed': 'Switch failed',
+  'thread.modelSwitchCurrent': 'Current: {model}',
+  'thread.modelSwitchTarget': 'Next: {model}',
+  'thread.modelSwitchContextWindowConfirm': 'Switching to a smaller context window requires confirmation on the host device.',
   'composer.attach': 'Attach images or files',
   'composer.attachRemove': 'Remove {name}',
   'composer.attachRetry': 'Retry upload',

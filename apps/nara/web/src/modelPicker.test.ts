@@ -16,9 +16,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildModelPickerCatalog,
+  filterCatalogForThread,
   filterModelItems,
+  formatFallbackModelDisplay,
+  matchThreadModelSelection,
   normalizePluginEngines,
   parseProviderListPayload,
+  planThreadModelSwitch,
   reconcileModelSelection,
   resolveSelectedModel,
   selectionForItem,
@@ -869,5 +873,329 @@ describe('modelPicker catalog & selection', () => {
       (i) => i.agentDeviceId === 'dev-siena' && i.modelId === 'gpt-6.2-astra',
     );
     expect(remoteAstra?.harnesses.some((h) => h.id === 'codex')).toBe(true);
+  });
+
+  it('matches active thread routes (including DB cc alias, acp plugins, and effort/speed) and plans mid-conversation switches', () => {
+    const meta = makeBaseMeta({
+      deviceId: 'dev-local',
+      favorites: [
+        {
+          uid: 'fav-opus',
+          providerId: 'anthropic',
+          modelId: 'claude-opus-5-5',
+          agent: 'cc',
+          effort: 'medium',
+        },
+      ],
+      pluginEngines: [
+        {
+          key: '_ns__local__antigravity:agy',
+          ghostId: '_ns__local__antigravity',
+          providerId: 'acp-plugin:_ns__local__antigravity:agy',
+          name: 'Antigravity',
+          availability: { state: 'available' },
+          models: [
+            {
+              id: 'gemini-4-neon',
+              displayName: 'Gemini 4 Neon',
+              efforts: ['low', 'medium', 'high'],
+              defaultEffort: 'high',
+            },
+          ],
+          permissionModes: [{ id: 'ask', displayName: 'Default' }],
+          defaultPermissionMode: 'ask',
+        },
+      ],
+    });
+    const catalog = buildModelPickerCatalog(meta);
+
+    // DB `cc` normalizes to `claude-code` and prefers primary favorite while keeping live effort/speed.
+    const matchedCc = matchThreadModelSelection(
+      {
+        agentKind: 'cc',
+        model: 'claude-opus-5-5',
+        providerId: 'anthropic',
+        effort: 'high',
+        fastMode: true,
+      },
+      catalog,
+      { localDeviceId: 'dev-local' },
+    );
+    expect(matchedCc).toEqual({
+      itemId: expect.stringContaining('fav:dev-local:local:anthropic:claude-opus-5-5:fav-opus'),
+      harness: 'claude-code',
+      effort: 'high',
+      speed: true,
+    });
+
+    // ACP plugin matching enforces exact plugin providerId.
+    const matchedAcp = matchThreadModelSelection(
+      {
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        providerId: 'acp-plugin:_ns__local__antigravity:agy',
+        effort: 'medium',
+      },
+      catalog,
+      { localDeviceId: 'dev-local' },
+    );
+    expect(matchedAcp).toEqual({
+      itemId: 'plugin:acp-plugin:_ns__local__antigravity:agy:gemini-4-neon',
+      harness: 'acp',
+      effort: 'medium',
+      speed: false,
+    });
+    expect(
+      matchThreadModelSelection(
+        {
+          agentKind: 'acp',
+          model: 'gemini-4-neon',
+          providerId: 'acp-plugin:other:engine',
+        },
+        catalog,
+      ),
+    ).toBeNull();
+
+    // Fallback display provides icon + effort/speed when catalog is empty or model is unlisted.
+    expect(
+      formatFallbackModelDisplay({
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        providerId: 'acp-plugin:_ns__local__antigravity:agy',
+        effort: 'high',
+      }),
+    ).toEqual({
+      displayName: 'gemini-4-neon',
+      iconKind: 'gemini',
+      effort: 'high',
+    });
+
+    const committedCc = {
+      agentKind: 'cc',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      agentDeviceId: null,
+      effort: 'medium',
+      fastMode: false as const,
+    };
+
+    // Identical effective selection -> noop
+    expect(
+      planThreadModelSwitch({
+        committed: committedCc,
+        pendingIntent: null,
+        target: {
+          targetAgentKind: 'claude-code',
+          model: 'claude-opus-5-5',
+          providerId: 'anthropic',
+          effort: 'medium',
+          fastMode: false,
+        },
+      }).kind,
+    ).toBe('noop');
+
+    // Only effort changed -> set-effort
+    expect(
+      planThreadModelSwitch({
+        committed: committedCc,
+        pendingIntent: null,
+        target: {
+          targetAgentKind: 'claude-code',
+          model: 'claude-opus-5-5',
+          providerId: 'anthropic',
+          effort: 'high',
+          fastMode: false,
+        },
+      }),
+    ).toMatchObject({ kind: 'set-effort', effort: 'high' });
+
+    // Only speed changed -> set-fast-mode
+    expect(
+      planThreadModelSwitch({
+        committed: committedCc,
+        pendingIntent: null,
+        target: {
+          targetAgentKind: 'claude-code',
+          model: 'claude-opus-5-5',
+          providerId: 'anthropic',
+          effort: 'medium',
+          fastMode: true,
+        },
+      }),
+    ).toMatchObject({ kind: 'set-fast-mode', fastMode: true });
+
+    // Same engine, different model -> set-model
+    expect(
+      planThreadModelSwitch({
+        committed: committedCc,
+        pendingIntent: null,
+        target: {
+          targetAgentKind: 'claude-code',
+          model: 'claude-sonnet-4-5',
+          providerId: 'anthropic',
+          effort: 'medium',
+          fastMode: false,
+        },
+      }),
+    ).toMatchObject({ kind: 'set-model', model: 'claude-sonnet-4-5', providerId: 'anthropic' });
+
+    // Cross-engine switch -> switch-agent
+    expect(
+      planThreadModelSwitch({
+        committed: committedCc,
+        pendingIntent: null,
+        target: {
+          targetAgentKind: 'codex',
+          model: 'gpt-6.2-astra',
+          providerId: 'openai',
+          effort: 'high',
+          fastMode: true,
+        },
+      }),
+    ).toMatchObject({
+      kind: 'switch-agent',
+      targetAgentKind: 'codex',
+      model: 'gpt-6.2-astra',
+      relocateAgentDevice: false,
+    });
+
+    // Switching back to committed engine while a cross-engine intent is staged -> set-model (clears intent)
+    expect(
+      planThreadModelSwitch({
+        committed: committedCc,
+        pendingIntent: {
+          targetAgentKind: 'codex',
+          model: 'gpt-6.2-astra',
+          providerId: 'openai',
+          effort: 'high',
+          fastMode: true,
+        },
+        target: {
+          targetAgentKind: 'claude-code',
+          model: 'claude-opus-5-5',
+          providerId: 'anthropic',
+          effort: 'medium',
+          fastMode: false,
+        },
+      }).kind,
+    ).toBe('set-model');
+
+    // Cross-device switch -> switch-agent with relocateAgentDevice: true
+    expect(
+      planThreadModelSwitch({
+        committed: committedCc,
+        pendingIntent: null,
+        target: {
+          targetAgentKind: 'claude-code',
+          model: 'claude-opus-5-5',
+          providerId: 'anthropic',
+          agentDeviceId: 'dev-remote',
+          effort: 'medium',
+          fastMode: false,
+        },
+        localDeviceId: 'dev-local',
+      }),
+    ).toMatchObject({
+      kind: 'switch-agent',
+      agentDeviceId: 'dev-remote',
+      relocateAgentDevice: true,
+    });
+
+    // Switching between two different ACP plugin engines -> switch-agent (never set-model)
+    expect(
+      planThreadModelSwitch({
+        committed: {
+          agentKind: 'acp',
+          model: 'gemini-4-neon',
+          providerId: 'acp-plugin:_ns__local__antigravity:agy',
+          effort: 'high',
+          fastMode: false,
+        },
+        pendingIntent: null,
+        target: {
+          targetAgentKind: 'acp',
+          model: 'default',
+          providerId: 'acp-plugin:other:harness',
+          effort: null,
+          fastMode: false,
+        },
+      }).kind,
+    ).toBe('switch-agent');
+
+    // Reselecting the committed ACP plugin engine while a cross-engine intent is staged
+    // must mark cancelPendingIntentFirst so the runtime cancels via switch-session-agent first.
+    expect(
+      planThreadModelSwitch({
+        committed: {
+          agentKind: 'acp',
+          model: 'gemini-4-neon',
+          providerId: 'acp-plugin:_ns__local__antigravity:agy',
+          effort: 'high',
+          fastMode: false,
+        },
+        pendingIntent: {
+          targetAgentKind: 'codex',
+          model: 'gpt-6.2-astra',
+          providerId: 'openai',
+          effort: 'high',
+          fastMode: true,
+        },
+        target: {
+          targetAgentKind: 'acp',
+          model: 'gemini-4-neon',
+          providerId: 'acp-plugin:_ns__local__antigravity:agy',
+          effort: 'high',
+          fastMode: false,
+        },
+      }),
+    ).toMatchObject({
+      kind: 'set-model',
+      cancelPendingIntentFirst: true,
+      sameCommittedAcpRoute: true,
+    });
+
+    // SSH threads omit cross-engine and cross-device choices while preserving same-engine models.
+    const catalogWithRemote = buildModelPickerCatalog(
+      makeBaseMeta({
+        deviceId: 'dev-local',
+        favorites: [
+          {
+            uid: 'fav-opus',
+            providerId: 'anthropic',
+            modelId: 'claude-opus-5-5',
+            agent: 'cc',
+          },
+          {
+            uid: 'fav-astra',
+            providerId: 'openai',
+            modelId: 'gpt-6.2-astra',
+            agent: 'codex',
+          },
+        ],
+        remoteCatalogs: [
+          {
+            deviceId: 'dev-siena',
+            deviceName: 'siena',
+            providers: makeBaseMeta().providers.map((p) => ({
+              ...(p as Record<string, unknown>),
+              remoteInvocationEnabled: true,
+            })),
+            pluginEngines: [],
+          },
+        ],
+      }),
+    );
+    const sshCatalog = filterCatalogForThread(catalogWithRemote, {
+      remoteHostId: 'ssh-prod',
+      agentKind: 'cc',
+    });
+    expect(sshCatalog.allItems.length).toBeGreaterThan(0);
+    expect(sshCatalog.allItems.every((item) => !item.agentDeviceId)).toBe(true);
+    expect(
+      sshCatalog.allItems.every(
+        (item) => item.harnesses.length === 1 && item.harnesses[0]?.id === 'claude-code',
+      ),
+    ).toBe(true);
+    expect(sshCatalog.primaryItems.map((i) => i.modelId)).toEqual(['claude-opus-5-5']);
   });
 });

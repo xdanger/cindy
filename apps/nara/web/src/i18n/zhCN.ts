@@ -101,8 +101,6 @@ export const zhCN: Record<MessageKey, string> = {
   'route.threadUnavailableTitle': '无法打开此任务',
   'route.threadUnavailableDesc': '该任务所在设备可能已离线，或当前账号没有访问权限。',
   'route.backToThreads': '返回任务列表',
-  'tab.standbyBanner': '已在其他标签页连接',
-  'tab.useHere': '在此连接',
 
   // Thread View & Composer
   'thread.closeTab': '关闭 {title}',
@@ -152,6 +150,13 @@ export const zhCN: Record<MessageKey, string> = {
   'thread.inputEdit': '编辑',
   'thread.inputRetry': '重试',
   'thread.inputDismiss': '关闭',
+  'thread.modelSwitchLockedReview': '审阅任务不支持切换模型',
+  'thread.modelSwitchLockedSshCodex': '网页端暂不支持为远程 SSH Codex 会话切换模型',
+  'thread.modelSwitchPreparing': '准备中…',
+  'thread.modelSwitchFailed': '切换失败',
+  'thread.modelSwitchCurrent': '当前：{model}',
+  'thread.modelSwitchTarget': '下一条：{model}',
+  'thread.modelSwitchContextWindowConfirm': '切换到更小上下文窗口的模型需要在宿主设备上确认。',
   'composer.attach': '添加图片或文件',
   'composer.attachRemove': '移除 {name}',
   'composer.attachRetry': '重试上传',

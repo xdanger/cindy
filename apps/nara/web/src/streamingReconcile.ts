@@ -1,6 +1,17 @@
-import type { StreamingState } from './components/ThreadView';
 import type { LiveStreamingEntry, LiveStreamingTool } from './transcriptModel';
 import type { RawMessage } from './types';
+
+export interface StreamingState {
+  text: string;
+  thinking: string;
+  tools: LiveStreamingTool[];
+  timeline?: LiveStreamingEntry[];
+  nextTimelineSeq?: number;
+  persistId?: string | null;
+  startedAtMs?: number | null;
+  textStartedAtMs?: number | null;
+  thinkingAtTail?: boolean;
+}
 
 export const EMPTY_STREAMING: StreamingState = {
   text: '',

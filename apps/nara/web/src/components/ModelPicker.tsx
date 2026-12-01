@@ -3,6 +3,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  CircleAlert,
   Loader2,
   Sparkles,
   X,
@@ -16,6 +17,7 @@ import {
   resolveSelectedModel,
   selectionForItem,
   switchSelectionHarness,
+  type FallbackModelDisplay,
   type ModelIconKind,
   type ModelPickerCatalog,
   type ModelPickerItem,
@@ -224,16 +226,28 @@ function groupItemsByProvider(items: readonly ModelPickerItem[]): Array<{
 export function ModelPicker({
   catalog,
   selection,
+  fallbackDisplay = null,
+  committedDisplay = null,
+  preparationStatus,
+  preparationError = null,
   loading,
+  switching = false,
   disabled,
+  disabledTitle = null,
   open: controlledOpen,
   onOpenChange,
   onSelect,
 }: {
   catalog: ModelPickerCatalog;
   selection: ModelSelectionState | null;
+  fallbackDisplay?: FallbackModelDisplay | null;
+  committedDisplay?: FallbackModelDisplay | null;
+  preparationStatus?: 'preparing' | 'failed';
+  preparationError?: string | null;
   loading: boolean;
+  switching?: boolean;
   disabled: boolean;
+  disabledTitle?: string | null;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   onSelect: (next: ModelSelectionState) => void;
@@ -292,7 +306,7 @@ export function ModelPicker({
 
   const hasModels = catalog.allItems.length > 0;
   const layoutDepsKey = `${showOtherModels ? 'other' : 'main'}:${resolved?.item.id ?? ''}:${String(resolved?.speed ?? false)}`;
-  const { openUpward, style: popoverStyle } = usePopoverViewportLayout(
+  const { openUpward, compact, style: popoverStyle } = usePopoverViewportLayout(
     open && hasModels,
     anchorRef,
     popoverRef,
@@ -625,52 +639,133 @@ export function ModelPicker({
     );
   };
 
+  const displayName = resolved
+    ? resolved.item.displayName
+    : fallbackDisplay
+      ? fallbackDisplay.displayName
+      : loading || hasModels
+        ? t('newThread.modelTitle')
+        : t('newThread.noAvailableModel');
+  const displayIconKind: ModelIconKind =
+    resolved?.item.iconKind ?? fallbackDisplay?.iconKind ?? 'other';
+  const displayEffort = resolved
+    ? resolved.harness.efforts.length > 0
+      ? resolved.effort
+      : ''
+    : (fallbackDisplay?.effort ?? '');
+  const displaySpeed: ModelSpeed = resolved
+    ? resolved.speed
+    : (fallbackDisplay?.speed ?? false);
+  const hasDisplayModel = Boolean(resolved || fallbackDisplay);
+
+  const formatModelSummary = (
+    name: string,
+    effort: string,
+    speed: ModelSpeed,
+  ): string => {
+    const parts = [name];
+    if (effort) parts.push(effortLabel(effort, t));
+    if (speed !== false) parts.push(speedLabel(speed, t));
+    return parts.join(' · ');
+  };
+
+  const targetSummary = hasDisplayModel
+    ? formatModelSummary(displayName, displayEffort, displaySpeed)
+    : t('newThread.modelTitle');
+  const committedSummary = committedDisplay
+    ? formatModelSummary(
+        committedDisplay.displayName,
+        committedDisplay.effort ?? '',
+        committedDisplay.speed ?? false,
+      )
+    : null;
+  const showPreparationBadge =
+    !switching && (preparationStatus === 'preparing' || preparationStatus === 'failed');
+  const preparationLabel =
+    preparationStatus === 'preparing'
+      ? t('thread.modelSwitchPreparing')
+      : preparationStatus === 'failed'
+        ? t('thread.modelSwitchFailed')
+        : null;
+
+  const pillTooltipLines: string[] = [];
+  if (disabled && disabledTitle) {
+    pillTooltipLines.push(disabledTitle);
+  } else if (committedSummary || showPreparationBadge) {
+    if (committedSummary) {
+      pillTooltipLines.push(t('thread.modelSwitchCurrent', { model: committedSummary }));
+    }
+    if (hasDisplayModel) {
+      pillTooltipLines.push(t('thread.modelSwitchTarget', { model: targetSummary }));
+    }
+    if (preparationLabel) {
+      pillTooltipLines.push(
+        preparationStatus === 'failed' && preparationError
+          ? `${preparationLabel}: ${preparationError}`
+          : preparationLabel,
+      );
+    }
+  } else {
+    pillTooltipLines.push(targetSummary);
+  }
+  const pillTitle = pillTooltipLines.join('\n');
+  const pillAriaLabel = hasDisplayModel || committedSummary
+    ? `${t('newThread.modelLabel')}: ${pillTooltipLines.join(' · ')}`
+    : t('newThread.modelLabel');
+
   return (
     <div className="nara-composer-picker-anchor nara-model-picker-anchor" ref={anchorRef}>
       <button
         ref={triggerRef}
         type="button"
-        className={`nara-composer-pill nara-model-pill${open ? ' is-open' : ''}${!resolved ? ' is-muted' : ''}`}
+        className={`nara-composer-pill nara-model-pill${open ? ' is-open' : ''}${!hasDisplayModel ? ' is-muted' : ''}${showPreparationBadge ? ' has-status' : ''}${preparationStatus === 'failed' && !switching ? ' is-preparation-failed' : ''}`}
         disabled={disabled || (!hasModels && !loading)}
         aria-haspopup="dialog"
         aria-expanded={open}
-        aria-label={
-          resolved && resolved.speed !== false
-            ? `${t('newThread.modelLabel')}: ${resolved.item.displayName}, ${speedLabel(resolved.speed, t)}`
-            : t('newThread.modelLabel')
-        }
-        title={
-          resolved && resolved.speed !== false
-            ? `${resolved.item.displayName} · ${speedLabel(resolved.speed, t)}`
-            : t('newThread.modelTitle')
-        }
+        aria-busy={switching || preparationStatus === 'preparing' || undefined}
+        aria-label={pillAriaLabel}
+        title={pillTitle}
         onClick={() => {
           if (!hasModels) return;
           setOpen(!open);
         }}
       >
-        {loading && !resolved ? (
+        {showPreparationBadge && preparationLabel && (
+          <span
+            className={`nara-model-pill-status${preparationStatus === 'failed' ? ' is-failed' : ''}`}
+            role="status"
+          >
+            {preparationStatus === 'preparing' ? (
+              <span className="nara-spin nara-model-pill-status-icon" aria-hidden="true">
+                <Loader2 size={12} />
+              </span>
+            ) : (
+              <CircleAlert size={12} className="nara-model-pill-status-icon" aria-hidden="true" />
+            )}
+            <span>{preparationLabel}</span>
+          </span>
+        )}
+        {switching || (loading && !hasDisplayModel) ? (
           <span className="nara-spin nara-composer-pill-icon" aria-hidden="true">
             <Loader2 size={14} />
           </span>
         ) : (
           <span className="nara-composer-pill-icon">
-            <ModelBrandIcon kind={resolved?.item.iconKind ?? 'other'} size={14} />
+            <ModelBrandIcon kind={displayIconKind} size={14} />
           </span>
         )}
-        <span className="nara-composer-pill-label">
-          {resolved
-            ? resolved.item.displayName
-            : loading || hasModels
-              ? t('newThread.modelTitle')
-              : t('newThread.noAvailableModel')}
-        </span>
-        {resolved && resolved.speed !== false && (
+        <span className="nara-composer-pill-label">{displayName}</span>
+        {displayEffort && (
+          <span className="nara-model-pill-effort" aria-hidden="true">
+            {effortLabel(displayEffort, t)}
+          </span>
+        )}
+        {displaySpeed !== false && (
           <span
-            className={`nara-model-pill-speed${resolved.speed === 'ultrafast' ? ' is-ultrafast' : ''}`}
+            className={`nara-model-pill-speed${displaySpeed === 'ultrafast' ? ' is-ultrafast' : ''}`}
             aria-hidden="true"
           >
-            <ModelSpeedIcon mode={resolved.speed} size={13} />
+            <ModelSpeedIcon mode={displaySpeed} size={13} />
           </span>
         )}
       </button>
@@ -679,7 +774,7 @@ export function ModelPicker({
         <div
           ref={popoverRef}
           tabIndex={-1}
-          className={`nara-composer-popover nara-model-popover${openUpward ? ' is-upward' : ''}`}
+          className={`nara-composer-popover nara-model-popover${openUpward ? ' is-upward' : ''}${compact ? ' is-compact' : ''}`}
           style={popoverStyle}
           role="dialog"
           aria-label={t('newThread.modelTitle')}
