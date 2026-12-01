@@ -1839,10 +1839,10 @@ export function App() {
         (activeThreadRef.current?.id === targetThreadId ? activeThreadRef.current : null) ??
         threadsRef.current.find((t) => t.id === targetThreadId) ??
         (deepLinkThreadRef.current?.id === targetThreadId ? deepLinkThreadRef.current : null);
+      // Standby windows proxy `loadOlderThreadMessages` through the leader via TabSyncHub,
+      // so remote pagination depends on shared connection + runner availability, not leadership.
       const canHitRemote =
-        controllerStatusRef.current === 'online' &&
-        tabLeadershipRef.current === 'leader' &&
-        Boolean(activeT?.executorOnline);
+        controllerStatusRef.current === 'online' && Boolean(activeT?.executorOnline);
 
       const loadSeq = ++olderLoadSeqRef.current;
       loadingOlderThreadRef.current = targetThreadId;
@@ -4905,9 +4905,7 @@ export function App() {
               hasMoreOlder={hasMoreOlderMessages}
               loadingOlder={loadingOlderMessages}
               canLoadOlderRemote={
-                controller?.status === 'online' &&
-                tabLeadership === 'leader' &&
-                activeThread.executorOnline
+                controller?.status === 'online' && activeThread.executorOnline
               }
               onLoadOlder={handleLoadOlderMessages}
               onTrimToRecentWindow={handleTrimToRecentWindow}

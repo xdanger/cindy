@@ -46,6 +46,7 @@ import { ThreadLiveStateStore, type ThreadLiveSnapshot } from './threadLiveState
 import { BrowserThreadAggregator, makeThreadKey, parseThreadKey } from './threads';
 import { threadDraftSync } from '../draftSync';
 import {
+  applyRevalidatedOlderPage,
   extractDeletedMessageIds,
   extractSessionClearedAt,
   filterStrictlyOlderMessages,
@@ -2916,6 +2917,7 @@ export class BrowserNaraRuntime {
 
           let cacheCandidateMessages = mergedList;
           let cacheHasMoreOlder = hasMoreOlder;
+          let preservedHotPrefix: RawMessage[] = [];
           const deletedMidFetch = (this.threadHistoryGeneration.get(threadId) ?? 0) !== startHistoryGen;
           if (prevCached && hasMoreOlder && !clearedBoundaryChanged && !deletedMidFetch) {
             const reconciled = mergeFreshLatestPage({
@@ -2928,6 +2930,12 @@ export class BrowserNaraRuntime {
             });
             cacheCandidateMessages = reconciled.messages;
             cacheHasMoreOlder = reconciled.hasMoreOlder;
+            if (reconciled.preservedOlder && reconciled.messages.length > mergedList.length) {
+              preservedHotPrefix = reconciled.messages.slice(
+                0,
+                reconciled.messages.length - mergedList.length,
+              );
+            }
           }
 
           const sortedCandidates = unwrapMessages(cacheCandidateMessages);
@@ -2967,6 +2975,43 @@ export class BrowserNaraRuntime {
           this.emit({ type: 'thread-live-state', data: liveSnap });
           if (startScope && this.activeScope === startScope) {
             this.persistThreadMessagesIfChanged(startScope, startGen, threadId, bounded);
+          }
+
+          // Revalidate any preserved hot-cache prefix older than the fresh latest page once
+          // per connection epoch so rows deleted while disconnected cannot stay cached forever.
+          if (
+            startScope &&
+            this.activeScope === startScope &&
+            !sessionFetchFailed &&
+            preservedHotPrefix.length > 0
+          ) {
+            const prefixAnchor = mergedList[0];
+            const prefixAnchorId = prefixAnchor?.id?.trim();
+            if (prefixAnchorId && !this.validatedOlderAnchors.get(threadId)?.has(prefixAnchorId)) {
+              const prefixSlice =
+                preservedHotPrefix.length > 100
+                  ? preservedHotPrefix.slice(preservedHotPrefix.length - 100)
+                  : preservedHotPrefix;
+              this.scheduleOlderAnchorRevalidation({
+                scope: startScope,
+                startGen,
+                startHistoryGen,
+                threadId,
+                executorId,
+                sessionId,
+                beforeId: prefixAnchorId,
+                beforeTs: parseMessageTimestamp(prefixAnchor?.createdAt) ?? undefined,
+                beforeRowid:
+                  typeof prefixAnchor?.rowid === 'number' && Number.isFinite(prefixAnchor.rowid)
+                    ? prefixAnchor.rowid
+                    : undefined,
+                pageSize: Math.min(Math.max(1, prefixSlice.length), 100),
+                clearedAt: freshClearedAt,
+                cachedMessages: prefixSlice,
+                cachedHasMoreOlder:
+                  preservedHotPrefix.length > prefixSlice.length ? true : cacheHasMoreOlder,
+              });
+            }
           }
         }
         return liveResult;
@@ -3378,6 +3423,38 @@ export class BrowserNaraRuntime {
         const previousIds = coveredCached
           .map((m) => m.id || m.clientId || '')
           .filter((id) => Boolean(id));
+
+        // Keep the in-memory & persisted hot-tail cache consistent when revalidation removes
+        // or updates rows inside a preserved hot-cache prefix.
+        const memHot = this.threadMessagesMemCache.get(params.threadId);
+        if (memHot) {
+          const appliedHot = applyRevalidatedOlderPage(unwrapMessages(memHot.messages), {
+            anchorId: params.beforeId,
+            previousIds,
+            messages: remote.messages,
+            hasMoreOlder: remote.hasMoreOlder,
+          });
+          if (appliedHot) {
+            const updatedHot = boundThreadMessagesResponse(
+              {
+                ...memHot,
+                messages: appliedHot.messages,
+                hasMoreOlder: appliedHot.syncHasMoreOlder
+                  ? appliedHot.hasMoreOlder
+                  : memHot.hasMoreOlder,
+              },
+              DEFAULT_MAX_MESSAGES_PER_THREAD,
+            );
+            this.setMemThreadMessages(params.threadId, updatedHot);
+            this.persistThreadMessagesIfChanged(
+              params.scope,
+              params.startGen,
+              params.threadId,
+              updatedHot,
+            );
+          }
+        }
+
         this.emit({
           type: 'thread-history-revalidated',
           data: {

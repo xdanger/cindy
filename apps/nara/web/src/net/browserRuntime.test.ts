@@ -2927,6 +2927,49 @@ describe('BrowserNaraRuntime & review regressions', () => {
         expect(afterDelayed).toBeNull();
       });
 
+      // 6. Hot-cache prefix beyond the fresh 80-row latest page (e.g. grown to 120 via pushes
+      //    without ever invoking `loadOlderThreadMessages`) MUST be revalidated on reconnect
+      //    so rows deleted while disconnected (e.g. `t-40`) are removed from both UI and cache.
+      const spillRemote = Array.from({ length: 140 }, (_, i) => ({
+        id: `t-${i + 10}`,
+        rowid: i + 10,
+        role: 'assistant',
+        content: `row-${i + 10}`,
+        createdAt: new Date(baseMs + (i + 10) * 1_000).toISOString(),
+      })).filter((r) => r.id !== 't-40');
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel, args) => {
+        if (channel === 'local-db:messages:list') {
+          const opts = (args?.[1] ?? {}) as { limit?: number; before?: string };
+          const lim = Math.min(Math.max(1, opts.limit ?? 80), 100);
+          let endIdx = spillRemote.length;
+          if (opts.before) {
+            const idx = spillRemote.findIndex((r) => r.id === opts.before);
+            if (idx >= 0) endIdx = idx;
+          }
+          return spillRemote.slice(Math.max(0, endIdx - lim), endIdx).reverse();
+        }
+        if (channel === 'local-db:sessions:get') return { id: 's-spill', clearedAt: null };
+        if (channel === 'maker:get-pending-interactions') return [];
+        if (channel === 'maker:session-in-turn') return false;
+        return null;
+      });
+      const hotPrefixRevals: Array<{ anchorId: string; hasT40: boolean }> = [];
+      const unsubHot = rt.onEvent((ev) => {
+        if (ev.type === 'thread-history-revalidated' && ev.data.threadId === 'dev-1::s-spill') {
+          hotPrefixRevals.push({
+            anchorId: ev.data.anchorId,
+            hasT40: ev.data.messages.some((m) => m.id === 't-40'),
+          });
+        }
+      });
+      await rt.getThreadMessages('dev-1::s-spill', 80);
+      await vi.waitFor(() => {
+        expect(hotPrefixRevals).toEqual([{ anchorId: 't-70', hasT40: false }]);
+      });
+      const hotAfterReval = rt.peekCachedThreadMessages('dev-1::s-spill')?.messages as Array<{ id: string }>;
+      expect(hotAfterReval.some((m) => m.id === 't-40')).toBe(false);
+      unsubHot();
+
       rt.dispose();
     });
 
