@@ -56,7 +56,16 @@ import { BuddyAvatar, BuddySidebar } from './components/BuddySidebar';
 import { DEFAULT_THREAD_FILTERS, type ThreadFiltersState } from './threadFilters';
 import { ThreadView, type StreamingState } from './components/ThreadView';
 import { EMPTY_STREAMING, reconcileStreamingWithMessages } from './streamingReconcile';
-import { parseMessageTimestamp, unwrapMessages } from './messageOrder';
+import {
+  extractDeletedMessageIds,
+  extractSessionClearedAt,
+  findOldestMessageCursor,
+  mergeFreshLatestPage,
+  mergeOlderMessages,
+  parseMessageTimestamp,
+  removeDeletedMessages,
+  unwrapMessages,
+} from './messageOrder';
 import { HomeView } from './components/HomeView';
 import { StatusView } from './components/StatusView';
 import { SettingsView } from './components/SettingsView';
@@ -339,12 +348,24 @@ export function App() {
   const threadTabsRef = useRef<ThreadTabsMap>(threadTabsByThread);
   threadTabsRef.current = threadTabsByThread;
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+  const activeThreadRef = useRef<UnifiedThread | null>(null);
   const [deepLinkThread, setDeepLinkThread] = useState<UnifiedThread | null>(null);
+  const deepLinkThreadRef = useRef<UnifiedThread | null>(deepLinkThread);
+  deepLinkThreadRef.current = deepLinkThread;
   const [deepLinkUnavailableId, setDeepLinkUnavailableId] = useState<string | null>(null);
   const deepLinkInFlightRef = useRef<Set<string>>(new Set());
   const deepLinkFailedKeyRef = useRef<Map<string, string>>(new Map());
 
   const [messages, setMessages] = useState<RawMessage[]>([]);
+  const messagesRef = useRef<RawMessage[]>(messages);
+  messagesRef.current = messages;
+  const [hasMoreOlderMessages, setHasMoreOlderMessages] = useState(false);
+  const hasMoreOlderRef = useRef(false);
+  const [loadingOlderMessages, setLoadingOlderMessages] = useState(false);
+  const loadingOlderThreadRef = useRef<string | null>(null);
+  const olderLoadSeqRef = useRef(0);
+  const olderSpinnerTimerRef = useRef<number | null>(null);
+  const activeSessionClearedAtRef = useRef<number | null>(null);
   const [pendingInteractions, setPendingInteractions] = useState<PendingInteractionEntry[]>([]);
   const [inputProjection, setInputProjection] = useState<ThreadInputProjection | null>(null);
   const inputProjectionRef = useRef<ThreadInputProjection | null>(null);
@@ -363,11 +384,35 @@ export function App() {
     setAwaitingTurnStart(false);
   }, []);
 
+  const clearOlderSpinnerTimer = useCallback(() => {
+    if (olderSpinnerTimerRef.current !== null) {
+      window.clearTimeout(olderSpinnerTimerRef.current);
+      olderSpinnerTimerRef.current = null;
+    }
+  }, []);
+
+  const resetOlderMessagesState = useCallback(
+    (nextHasMore = false, nextClearedAt: number | null = null) => {
+      clearOlderSpinnerTimer();
+      olderLoadSeqRef.current += 1;
+      loadingOlderThreadRef.current = null;
+      hasMoreOlderRef.current = nextHasMore;
+      activeSessionClearedAtRef.current = nextClearedAt;
+      setHasMoreOlderMessages(nextHasMore);
+      setLoadingOlderMessages(false);
+    },
+    [clearOlderSpinnerTimer],
+  );
+
   useEffect(() => {
     return () => {
       if (awaitingTurnStartTimerRef.current !== null) {
         window.clearTimeout(awaitingTurnStartTimerRef.current);
         awaitingTurnStartTimerRef.current = null;
+      }
+      if (olderSpinnerTimerRef.current !== null) {
+        window.clearTimeout(olderSpinnerTimerRef.current);
+        olderSpinnerTimerRef.current = null;
       }
     };
   }, []);
@@ -1307,13 +1352,18 @@ export function App() {
   );
 
   const loadMessagesForThread = useCallback(
-    async (threadId: string, reason = 'open', opts?: { silent?: boolean }) => {
+    async (
+      threadId: string,
+      reason = 'open',
+      opts?: { silent?: boolean; forceReplace?: boolean },
+    ) => {
       // Ignore stale background reads (e.g. post-send timers from a previous thread)
       // before incrementing the global load sequence so we never invalidate the active load.
       if (activeThreadIdRef.current !== threadId) return;
       const pendingBeforeLoad = pendingCreationsRef.current[threadId];
       if (pendingBeforeLoad && !pendingBeforeLoad.sessionCreated) return;
       const silent = opts?.silent ?? false;
+      const forceReplace = opts?.forceReplace ?? false;
       const startRev = liveStreamRevisionRef.current;
       const loadSeq = ++messageLoadSeqRef.current;
       const runId = diagSeqRef.current++;
@@ -1391,11 +1441,43 @@ export function App() {
             });
           }
         }
-        const nextMessages = mergeMessagesWithPendingCreation(rawList, pendingNow);
+        const prevCursorId = findOldestMessageCursor(messagesRef.current)?.beforeId ?? null;
+        const prevClearedAt = activeSessionClearedAtRef.current;
+        const freshClearedAt = extractSessionClearedAt(data.session);
+        const freshHasMore = Boolean(data.hasMoreOlder);
+        const reconciled = forceReplace
+          ? { messages: rawList, hasMoreOlder: freshHasMore, preservedOlder: false }
+          : mergeFreshLatestPage({
+              prevMessages: messagesRef.current,
+              prevHasMoreOlder: hasMoreOlderRef.current,
+              prevClearedAt,
+              freshPage: rawList,
+              freshHasMoreOlder: freshHasMore,
+              freshClearedAt,
+            });
+        const nextMessages = mergeMessagesWithPendingCreation(reconciled.messages, pendingNow);
+        const nextCursorId = findOldestMessageCursor(nextMessages)?.beforeId ?? null;
         const nextInTurn =
           Boolean(data.inTurn) ||
           Boolean(pendingNow && pendingNow.status !== 'error' && pendingNow.optimisticMessage);
         threadFreshRevisionRef.current += 1;
+        activeSessionClearedAtRef.current = freshClearedAt;
+        // Cancel an in-flight older-page request only if its cursor, clear boundary, or
+        // availability actually changed (ordinary tail refreshes with the same oldest row
+        // must not discard an active pagination request).
+        const olderCursorInvalidated =
+          prevClearedAt !== freshClearedAt ||
+          !reconciled.hasMoreOlder ||
+          (prevCursorId !== null && nextCursorId !== prevCursorId);
+        if (olderCursorInvalidated) {
+          clearOlderSpinnerTimer();
+          olderLoadSeqRef.current += 1;
+          loadingOlderThreadRef.current = null;
+          setLoadingOlderMessages(false);
+        }
+        hasMoreOlderRef.current = reconciled.hasMoreOlder;
+        setHasMoreOlderMessages(reconciled.hasMoreOlder);
+        messagesRef.current = nextMessages;
         setMessages(nextMessages);
         setPendingInteractions(Array.isArray(data.pendingInteractions) ? data.pendingInteractions : []);
         if (liveStreamRevisionRef.current === startRev) {
@@ -1452,8 +1534,129 @@ export function App() {
         }
       }
     },
-    [appendLog, applyInputProjection, clearAwaitingTurnStart, markInputProjectionTurnIdle, navigate, updatePendingCreations],
+    [
+      appendLog,
+      applyInputProjection,
+      clearAwaitingTurnStart,
+      clearOlderSpinnerTimer,
+      markInputProjectionTurnIdle,
+      navigate,
+      updatePendingCreations,
+    ],
   );
+
+  const handleLoadOlderMessages = useCallback(
+    async (opts?: {
+      beforeApply?: () => void;
+    }): Promise<{
+      loadedCount: number;
+      hasMoreOlder: boolean;
+      cacheExhaustedOffline?: boolean;
+      failed?: boolean;
+    }> => {
+      const targetThreadId = activeThreadIdRef.current;
+      if (!targetThreadId || !hasMoreOlderRef.current) {
+        return { loadedCount: 0, hasMoreOlder: false };
+      }
+      if (loadingOlderThreadRef.current === targetThreadId) {
+        return { loadedCount: 0, hasMoreOlder: hasMoreOlderRef.current };
+      }
+      const cursor = findOldestMessageCursor(messagesRef.current);
+      if (!cursor) {
+        hasMoreOlderRef.current = false;
+        setHasMoreOlderMessages(false);
+        return { loadedCount: 0, hasMoreOlder: false };
+      }
+      const activeT =
+        (activeThreadRef.current?.id === targetThreadId ? activeThreadRef.current : null) ??
+        threadsRef.current.find((t) => t.id === targetThreadId) ??
+        (deepLinkThreadRef.current?.id === targetThreadId ? deepLinkThreadRef.current : null);
+      const canHitRemote =
+        controllerStatusRef.current === 'online' &&
+        tabLeadershipRef.current === 'leader' &&
+        Boolean(activeT?.executorOnline);
+
+      const loadSeq = ++olderLoadSeqRef.current;
+      loadingOlderThreadRef.current = targetThreadId;
+      clearOlderSpinnerTimer();
+      // Delay showing the top spinner briefly so instant IndexedDB hits & fast LAN fetches stay visually invisible.
+      olderSpinnerTimerRef.current = window.setTimeout(() => {
+        olderSpinnerTimerRef.current = null;
+        if (
+          activeThreadIdRef.current === targetThreadId &&
+          loadingOlderThreadRef.current === targetThreadId &&
+          olderLoadSeqRef.current === loadSeq
+        ) {
+          setLoadingOlderMessages(true);
+        }
+      }, 120);
+
+      try {
+        const res = await api.loadOlderThreadMessages(targetThreadId, {
+          beforeId: cursor.beforeId,
+          beforeTs: cursor.beforeTs,
+          beforeRowid: cursor.beforeRowid,
+          limit: 80,
+          clearedAt: activeSessionClearedAtRef.current,
+          cacheOnly: !canHitRemote,
+        });
+        if (activeThreadIdRef.current !== targetThreadId || olderLoadSeqRef.current !== loadSeq) {
+          return { loadedCount: 0, hasMoreOlder: hasMoreOlderRef.current };
+        }
+        if (!canHitRemote && res.messages.length === 0 && res.hasMoreOlder) {
+          return {
+            loadedCount: 0,
+            hasMoreOlder: true,
+            cacheExhaustedOffline: true,
+          };
+        }
+        const { merged, addedCount } = mergeOlderMessages(res.messages, messagesRef.current);
+        const nextHasMore = addedCount === 0 ? false : res.hasMoreOlder;
+        hasMoreOlderRef.current = nextHasMore;
+        setHasMoreOlderMessages(nextHasMore);
+        if (addedCount > 0) {
+          opts?.beforeApply?.();
+          messagesRef.current = merged;
+          setMessages(merged);
+        }
+        return {
+          loadedCount: addedCount,
+          hasMoreOlder: nextHasMore,
+        };
+      } catch (err) {
+        if (activeThreadIdRef.current === targetThreadId && olderLoadSeqRef.current === loadSeq) {
+          const message = err instanceof Error ? err.message : String(err);
+          appendLog({ at: Date.now(), level: 'warn', message: `加载更早消息失败: ${message}` });
+        }
+        return {
+          loadedCount: 0,
+          hasMoreOlder: hasMoreOlderRef.current,
+          failed: true,
+        };
+      } finally {
+        if (loadingOlderThreadRef.current === targetThreadId && olderLoadSeqRef.current === loadSeq) {
+          clearOlderSpinnerTimer();
+          loadingOlderThreadRef.current = null;
+          setLoadingOlderMessages(false);
+        }
+      }
+    },
+    [appendLog, clearOlderSpinnerTimer],
+  );
+
+  // Bound mounted transcript DOM after the user pages far back and returns to the latest turn.
+  // Older pages remain persisted in IndexedDB so scrolling up again re-hydrates them instantly.
+  const handleTrimToRecentWindow = useCallback(() => {
+    const targetThreadId = activeThreadIdRef.current;
+    if (!targetThreadId || loadingOlderThreadRef.current === targetThreadId) return;
+    const current = messagesRef.current;
+    if (current.length <= 200) return;
+    const trimmed = current.slice(current.length - 120);
+    messagesRef.current = trimmed;
+    hasMoreOlderRef.current = true;
+    setHasMoreOlderMessages(true);
+    setMessages(trimmed);
+  }, []);
 
   const armAwaitingTurnStart = useCallback(
     (targetThreadId: string) => {
@@ -1515,7 +1718,10 @@ export function App() {
           const memCached = api.peekCachedThreadMessages(thread.id);
           if (pendingForThread && !memCached) {
             hasImmediateCache = true;
-            setMessages(mergeMessagesWithPendingCreation([], pendingForThread));
+            const optimisticList = mergeMessagesWithPendingCreation([], pendingForThread);
+            resetOlderMessagesState(false, null);
+            messagesRef.current = optimisticList;
+            setMessages(optimisticList);
             setPendingInteractions([]);
             resetInputProjection();
             setStreaming(EMPTY_STREAMING);
@@ -1525,10 +1731,14 @@ export function App() {
             setLoadingMessages(false);
           } else if (memCached) {
             hasImmediateCache = true;
-            const cachedMsgs = mergeMessagesWithPendingCreation(
-              unwrapMessages(memCached.messages),
-              pendingForThread,
-            );
+            const unwrappedCached = unwrapMessages(memCached.messages);
+            const cachedMsgs = mergeMessagesWithPendingCreation(unwrappedCached, pendingForThread);
+            const cachedHasMore =
+              memCached.hasMoreOlder !== undefined
+                ? memCached.hasMoreOlder
+                : unwrappedCached.length >= 80;
+            resetOlderMessagesState(cachedHasMore, extractSessionClearedAt(memCached.session));
+            messagesRef.current = cachedMsgs;
             setMessages(cachedMsgs);
             setPendingInteractions(
               Array.isArray(memCached.pendingInteractions) ? memCached.pendingInteractions : [],
@@ -1545,6 +1755,8 @@ export function App() {
             );
             setLoadingMessages(false);
           } else {
+            resetOlderMessagesState(false, null);
+            messagesRef.current = [];
             setMessages([]);
             setPendingInteractions([]);
             resetInputProjection();
@@ -1566,7 +1778,14 @@ export function App() {
                   return;
                 }
                 if (cached) {
-                  setMessages(unwrapMessages(cached.messages));
+                  const unwrappedCached = unwrapMessages(cached.messages);
+                  const cachedHasMore =
+                    cached.hasMoreOlder !== undefined
+                      ? cached.hasMoreOlder
+                      : unwrappedCached.length >= 80;
+                  resetOlderMessagesState(cachedHasMore, extractSessionClearedAt(cached.session));
+                  messagesRef.current = unwrappedCached;
+                  setMessages(unwrappedCached);
                   setPendingInteractions(
                     Array.isArray(cached.pendingInteractions) ? cached.pendingInteractions : [],
                   );
@@ -1589,6 +1808,8 @@ export function App() {
               });
           }
         } else {
+          resetOlderMessagesState(false, null);
+          messagesRef.current = [];
           setMessages([]);
           setPendingInteractions([]);
           resetInputProjection();
@@ -1666,6 +1887,15 @@ export function App() {
         threadFreshRevisionRef.current += 1;
         const nextMessages = unwrapMessages(opts.prefetchedData.messages);
         const nextInTurn = Boolean(opts.prefetchedData.inTurn);
+        const prefetchedHasMore =
+          opts.prefetchedData.hasMoreOlder !== undefined
+            ? opts.prefetchedData.hasMoreOlder
+            : nextMessages.length >= 80;
+        resetOlderMessagesState(
+          prefetchedHasMore,
+          extractSessionClearedAt(opts.prefetchedData.session),
+        );
+        messagesRef.current = nextMessages;
         setMessages(nextMessages);
         setPendingInteractions(
           Array.isArray(opts.prefetchedData.pendingInteractions) ? opts.prefetchedData.pendingInteractions : [],
@@ -1716,7 +1946,7 @@ export function App() {
       }
       await loadMessagesForThread(thread.id, 'open', { silent: sameThread || hasImmediateCache });
     },
-    [activeBuddyId, loadMessagesForThread, navigate, subscribeActiveThread],
+    [activeBuddyId, loadMessagesForThread, navigate, resetInputProjection, resetOlderMessagesState, subscribeActiveThread],
   );
 
   const selectBuddy = useCallback(
@@ -1749,6 +1979,8 @@ export function App() {
         activeThreadIdRef.current = null;
         messageLoadSeqRef.current += 1;
         setActiveThreadId(null);
+        resetOlderMessagesState(false, null);
+        messagesRef.current = [];
         setMessages([]);
         setPendingInteractions([]);
         resetInputProjection();
@@ -1758,7 +1990,7 @@ export function App() {
         navigate({ kind: 'buddy', buddyId: buddy.id }, replaceHistory);
       }
     },
-    [navigate, openThread],
+    [navigate, openThread, resetInputProjection, resetOlderMessagesState],
   );
 
   const applyHydratedThreadsSnapshot = useCallback((mode: 'active' | 'archived'): boolean => {
@@ -1963,6 +2195,8 @@ export function App() {
           setRunners([]);
           setThreadTabsByThread({});
           setActiveThreadId(null);
+          resetOlderMessagesState(false, null);
+          messagesRef.current = [];
           setMessages([]);
           setPendingInteractions([]);
           resetInputProjection();
@@ -2098,6 +2332,38 @@ export function App() {
         return;
       }
 
+      if (event.type === 'thread-history-revalidated') {
+        const reval = event.data;
+        if (reval.threadId !== activeThreadIdRef.current) return;
+        const current = messagesRef.current;
+        const anchorIdx = current.findIndex((m) => m.id === reval.anchorId);
+        if (anchorIdx < 0) return;
+        const prevIdSet = new Set(reval.previousIds);
+        const beforeAnchor = current.slice(0, anchorIdx);
+        const fromAnchor = current.slice(anchorIdx);
+        const keptBefore = beforeAnchor.filter(
+          (m) => !(m.id && prevIdSet.has(m.id)) && !(m.clientId && prevIdSet.has(m.clientId)),
+        );
+        const fromAnchorIds = new Set<string>();
+        for (const m of fromAnchor) {
+          if (m.id) fromAnchorIds.add(m.id);
+          if (m.clientId) fromAnchorIds.add(m.clientId);
+        }
+        const replacementSlice = reval.messages.filter(
+          (m) => !(m.id && fromAnchorIds.has(m.id)) && !(m.clientId && fromAnchorIds.has(m.clientId)),
+        );
+        const nextPrefix = unwrapMessages([...keptBefore, ...replacementSlice]);
+        const nextMessages = [...nextPrefix, ...fromAnchor];
+        messagesRef.current = nextMessages;
+        setMessages(nextMessages);
+        // If this revalidated slice was the oldest loaded segment, sync `hasMoreOlder` too.
+        if (keptBefore.length === 0) {
+          hasMoreOlderRef.current = reval.hasMoreOlder;
+          setHasMoreOlderMessages(reval.hasMoreOlder);
+        }
+        return;
+      }
+
       if (event.type === 'remote-push') {
         const push = event.data as RemotePushEvent;
         const { deviceId, channel, payload } = push;
@@ -2138,6 +2404,25 @@ export function App() {
                     : t,
                 ),
               );
+            }
+            if (patch && 'clearedAt' in patch && threadKey === activeThreadIdRef.current) {
+              const nextClearedAt = parseMessageTimestamp(patch.clearedAt);
+              if (nextClearedAt !== activeSessionClearedAtRef.current) {
+                resetOlderMessagesState(false, nextClearedAt);
+                const surviving =
+                  nextClearedAt !== null
+                    ? messagesRef.current.filter((m) => {
+                        const ts = parseMessageTimestamp(m.createdAt);
+                        return ts !== null && ts > nextClearedAt;
+                      })
+                    : messagesRef.current;
+                messagesRef.current = surviving;
+                setMessages(surviving);
+                void loadMessagesForThread(threadKey, 'sessions:cleared', {
+                  silent: true,
+                  forceReplace: true,
+                });
+              }
             }
           }
           scheduleThreadsSync(`push:${channel}`);
@@ -2404,6 +2689,30 @@ export function App() {
           return;
         }
 
+        if (channel === 'local-db:messages:deleted' && threadKey) {
+          if (threadKey === activeThreadIdRef.current) {
+            clearOlderSpinnerTimer();
+            olderLoadSeqRef.current += 1;
+            loadingOlderThreadRef.current = null;
+            setLoadingOlderMessages(false);
+            const deletedIds = extractDeletedMessageIds(payload);
+            if (deletedIds.size > 0) {
+              const filtered = removeDeletedMessages(messagesRef.current, deletedIds);
+              if (filtered !== messagesRef.current) {
+                messagesRef.current = filtered;
+                setMessages(filtered);
+              }
+              void loadMessagesForThread(threadKey, 'messages:deleted', { silent: true });
+            } else {
+              void loadMessagesForThread(threadKey, 'messages:deleted', {
+                silent: true,
+                forceReplace: true,
+              });
+            }
+          }
+          return;
+        }
+
         if (channel === 'local-db:messages:created' && threadKey && payload.message) {
           const msg = payload.message as RawMessage;
           const pendingForKey = pendingCreationsRef.current[threadKey];
@@ -2567,6 +2876,7 @@ export function App() {
     [threads, activeBuddy],
   );
   const activeThread = activeThreadId ? threadById.get(activeThreadId) ?? null : null;
+  activeThreadRef.current = activeThread;
   const activeThreadTabsState = activeThread
     ? getThreadTabsState(threadTabsByThread, activeThread.id)
     : EMPTY_THREAD_TABS_STATE;
@@ -2700,6 +3010,8 @@ export function App() {
           activeThreadIdRef.current = null;
           messageLoadSeqRef.current += 1;
           setActiveThreadId(null);
+          resetOlderMessagesState(false, null);
+          messagesRef.current = [];
           setMessages([]);
           setPendingInteractions([]);
           resetInputProjection();
@@ -2711,6 +3023,8 @@ export function App() {
         activeThreadIdRef.current = null;
         messageLoadSeqRef.current += 1;
         setActiveThreadId(null);
+        resetOlderMessagesState(false, null);
+        messagesRef.current = [];
         setMessages([]);
         setPendingInteractions([]);
         resetInputProjection();
@@ -2815,6 +3129,8 @@ export function App() {
       activeThreadIdRef.current = null;
       messageLoadSeqRef.current += 1;
       setActiveThreadId(null);
+      resetOlderMessagesState(false, null);
+      messagesRef.current = [];
       setMessages([]);
       setPendingInteractions([]);
       resetInputProjection();
@@ -3436,7 +3752,10 @@ export function App() {
       pendingSubscribeThreadIdRef.current = null;
       setDeepLinkUnavailableId(null);
       setActiveThreadId(threadId);
-      setMessages(optimisticMessage ? [optimisticMessage] : []);
+      const initialMsgs = optimisticMessage ? [optimisticMessage] : [];
+      resetOlderMessagesState(false, null);
+      messagesRef.current = initialMsgs;
+      setMessages(initialMsgs);
       setPendingInteractions([]);
       resetInputProjection();
       setStreaming(EMPTY_STREAMING);
@@ -4226,6 +4545,15 @@ export function App() {
               inTurn={inTurn}
               awaitingTurnStart={awaitingTurnStart}
               loadingMessages={loadingMessages}
+              hasMoreOlder={hasMoreOlderMessages}
+              loadingOlder={loadingOlderMessages}
+              canLoadOlderRemote={
+                controller?.status === 'online' &&
+                tabLeadership === 'leader' &&
+                activeThread.executorOnline
+              }
+              onLoadOlder={handleLoadOlderMessages}
+              onTrimToRecentWindow={handleTrimToRecentWindow}
               isMobile={isMobile}
               leadingControl={sidebarToggleControl}
               shortcuts={{
