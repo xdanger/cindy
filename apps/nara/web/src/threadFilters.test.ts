@@ -223,4 +223,23 @@ describe('threadFilters (Amp-style Filters & Group by Project)', () => {
     expect(groups).toHaveLength(1);
     expect(groups[0]).toMatchObject({ key: NO_PROJECT_KEY, hasProject: false });
   });
+
+  // Test value:
+  // - Production entry & observable result: `filterThreads` with `resolveTitle` matching localized untitled thread titles.
+  // - Rule basis: Sidebar search must match the localized title displayed to the user, not only raw stored text.
+  // - Coverage gap: Previously `filterThreads` searched only raw `thread.title`, so searching `未命名任务` missed untitled threads.
+  // - Minimal failing input: An untitled thread (`title: ''`) searched with `'未命名任务'` when `resolveTitle` returns `'未命名任务'`.
+  // - Tier: unit
+  it('matches localized display titles when resolveTitle is provided', () => {
+    const untitled = makeThread({ id: 'dev-a::untitled', title: '' });
+    const named = makeThread({ id: 'dev-a::named', title: 'Release notes' });
+    const results = filterThreads([untitled, named], {
+      statusFilter: 'all',
+      filters: DEFAULT_THREAD_FILTERS,
+      searchQuery: '未命名任务',
+      now: NOW,
+      resolveTitle: (th) => th.title.trim() || '未命名任务',
+    });
+    expect(results.map((th) => th.id)).toEqual(['dev-a::untitled']);
+  });
 });

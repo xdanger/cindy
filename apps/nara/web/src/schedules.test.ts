@@ -206,7 +206,7 @@ describe('Nara schedules model & Amp-style formatting', () => {
         { manual: false, recurring: true, intervalMs: null, cronExpr: '0 9 * * 1-5', hasWebhook: false },
         tZh,
       ),
-    ).toBe('工作日 09:00');
+    ).toBe('周一至周五 09:00');
     expect(
       formatScheduleCadence(
         { manual: false, recurring: true, intervalMs: 30 * 60_000, cronExpr: '0 9 * * *', hasWebhook: false },

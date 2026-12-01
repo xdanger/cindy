@@ -285,14 +285,14 @@ export function ThreadSchedulePopover({
                   aria-selected={idx === safeIndex}
                   className={`nara-sched-pop-tab ${idx === safeIndex ? 'active' : ''}`}
                   onClick={() => setSelectedIndex(idx)}
-                  title={item.name}
+                  title={formatAutomationDisplayName(item.name, t)}
                 >
                   <span
                     className={`nara-sched-status-dot ${
                       item.running ? 'running' : item.unreadFailedCount > 0 ? 'failed' : item.status
                     }`}
                   />
-                  <span className="nara-sched-pop-tab-name">{item.name}</span>
+                  <span className="nara-sched-pop-tab-name">{formatAutomationDisplayName(item.name, t)}</span>
                 </button>
               ))}
             </div>

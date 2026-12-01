@@ -480,6 +480,8 @@ const de: MessageCatalog = {
   'settings.general.languageTitle': 'Sprache',
   'settings.general.languageDesc': 'Folgt standardmäßig der Browsersprache, mit Englisch als Rückfallsprache.',
   'settings.general.languageAuto': 'Browserstandard ({resolved})',
+  'settings.general.languageLoadFailed': '{language} konnte nicht geladen werden.',
+  'settings.general.languageRetry': 'Erneut versuchen',
   'settings.general.classicalScriptTitle': 'Klassische Schrift',
   'settings.general.classicalScriptDesc': 'Wähle vereinfachte oder traditionelle Zeichen für die Oberfläche in klassischem Chinesisch.',
   'settings.general.classicalScriptHans': '简体',

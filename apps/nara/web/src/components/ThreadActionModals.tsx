@@ -32,7 +32,7 @@ import {
   type SharedTaskHostState,
 } from '@cindy/device-link';
 import { api } from '../api';
-import { useI18n, type MessageKey } from '../i18n';
+import { formatThreadDisplayTitle, useI18n, type MessageKey } from '../i18n';
 import {
   canDiscardWorktreePreflight,
   copyTextToClipboard,
@@ -210,7 +210,7 @@ export function ThreadDeleteConfirmModal({
 
         <div className="nara-action-modal-body">
           <p className="nara-action-modal-desc">
-            {t('threadMenu.deleteModal.body', { title: thread.title })}
+            {t('threadMenu.deleteModal.body', { title: formatThreadDisplayTitle(thread.title, t) })}
           </p>
           {dirty && (
             <div className="nara-action-modal-warn" role="alert">
@@ -322,7 +322,7 @@ export function ThreadArchiveConfirmModal({
 
         <div className="nara-action-modal-body">
           <p className="nara-action-modal-desc">
-            {t('threadMenu.archiveModal.body', { title: thread.title })}
+            {t('threadMenu.archiveModal.body', { title: formatThreadDisplayTitle(thread.title, t) })}
           </p>
           <div className="nara-action-modal-warn" role="alert">
             <AlertTriangle size={14} className="nara-action-modal-warn-icon" />
@@ -1027,7 +1027,7 @@ export function ThreadShareModal({
       { action: 'invite', sharedTaskId },
     );
     const text = res.invitationLink
-      ? `${title || thread.title}\n${res.invitationLink}`
+      ? `${formatThreadDisplayTitle(title || thread.title, t)}\n${res.invitationLink}`
       : res.invitation;
     const copied = await copyTextToClipboard(text);
     if (copied) {
@@ -1154,20 +1154,22 @@ export function ThreadShareModal({
           ) : activeDetail && confirmAction?.kind === 'close' ? (
             <p className="nara-action-modal-desc">
               {t('threadMenu.share.confirmStopDesc', {
-                title: activeDetail.title || thread.title,
+                title: formatThreadDisplayTitle(activeDetail.title || thread.title, t),
               })}
             </p>
           ) : activeDetail && confirmAction?.kind === 'remove' ? (
             <p className="nara-action-modal-desc">
               {t('threadMenu.share.confirmRemoveMemberDesc', {
                 name: confirmAction.displayName,
-                title: activeDetail.title || thread.title,
+                title: formatThreadDisplayTitle(activeDetail.title || thread.title, t),
               })}
             </p>
           ) : activeDetail ? (
             <>
               <p className="nara-action-modal-desc">
-                {t('threadMenu.share.activeDesc', { title: activeDetail.title || thread.title })}
+                {t('threadMenu.share.activeDesc', {
+                  title: formatThreadDisplayTitle(activeDetail.title || thread.title, t),
+                })}
               </p>
 
               <div className="nara-share-members">
@@ -1203,7 +1205,7 @@ export function ThreadShareModal({
             <p className="nara-action-modal-desc">{t('threadMenu.share.unavailable')}</p>
           ) : (
             <p className="nara-action-modal-desc">
-              {t('threadMenu.share.inactiveDesc', { title: thread.title })}
+              {t('threadMenu.share.inactiveDesc', { title: formatThreadDisplayTitle(thread.title, t) })}
             </p>
           )}
 

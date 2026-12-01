@@ -85,10 +85,11 @@ export function AutomationsSidebar({
         return false;
       }
       if (!effectiveQuery) return true;
-      const haystack = `${item.name} ${item.prompt} ${item.projectName ?? ''} ${item.cronExpr}`.toLowerCase();
+      const displayName = formatAutomationDisplayName(item.name, t);
+      const haystack = `${displayName} ${item.name} ${item.prompt} ${item.projectName ?? ''} ${item.cronExpr}`.toLowerCase();
       return haystack.includes(effectiveQuery);
     });
-  }, [schedules, statusFilter, effectiveQuery]);
+  }, [schedules, statusFilter, effectiveQuery, t]);
 
   const hideSidebarLabel = t('nav.hideSidebar', { shortcut: shortcuts.toggleSidebar });
   const translateFn = t as (k: string, p?: Record<string, string | number>) => string;

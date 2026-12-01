@@ -48,7 +48,7 @@ import {
   type NewThreadDraftSubmission,
   type PendingThreadCreation,
 } from './pendingThreadCreation';
-import { useI18n, type SupportedLocale } from './i18n';
+import { formatThreadDisplayTitle, useI18n, type SupportedLocale } from './i18n';
 import type {
   AuthState,
   BuddyProfile,
@@ -5399,7 +5399,7 @@ export function App() {
           { action: 'invite', sharedTaskId },
         );
         const text = res.invitationLink
-          ? `${title || thread.title}\n${res.invitationLink}`
+          ? `${formatThreadDisplayTitle(title || thread.title, t)}\n${res.invitationLink}`
           : res.invitation;
         const copied = await copyTextToClipboard(text);
         showToast(

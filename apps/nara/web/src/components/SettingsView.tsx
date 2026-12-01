@@ -149,7 +149,16 @@ export function SettingsView({
   onRecordingChange: (recording: boolean) => void;
   onClose: () => void;
 }) {
-  const { t, locale, localePref, browserLocale, setLocalePref } = useI18n();
+  const {
+    t,
+    locale,
+    localePref,
+    pendingLocalePref,
+    localeLoadError,
+    browserLocale,
+    setLocalePref,
+    retryLocaleLoad,
+  } = useI18n();
   const isMac = useMemo(detectIsMac, []);
   const [search, setSearch] = useState('');
   const [recordingId, setRecordingId] = useState<ShortcutActionId | null>(null);
@@ -240,7 +249,8 @@ export function SettingsView({
 
   const CLASSICAL_MENU_VALUE = 'classical' as const;
   type LanguageMenuValue = LocalePreference | typeof CLASSICAL_MENU_VALUE;
-  const activeClassical: ClassicalLocale | null = isClassicalLocale(localePref) ? localePref : null;
+  const displayedLocalePref = pendingLocalePref ?? localePref;
+  const activeClassical: ClassicalLocale | null = isClassicalLocale(displayedLocalePref) ? displayedLocalePref : null;
 
   const localeOptions: ReadonlyArray<{ value: LanguageMenuValue; label: string }> = [
     {
@@ -338,10 +348,37 @@ export function SettingsView({
                     <span>{t('settings.general.languageTitle')}</span>
                   </div>
                   <div className="nara-shortcut-desc">{t('settings.general.languageDesc')}</div>
+                  {localeLoadError && (
+                    <div
+                      role="alert"
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 8,
+                        marginTop: 4,
+                        fontSize: 12,
+                        color: 'var(--nara-red)',
+                      }}
+                    >
+                      <span>
+                        {t('settings.general.languageLoadFailed', {
+                          language: LOCALE_DISPLAY_NAMES[localeLoadError.locale],
+                        })}
+                      </span>
+                      <button
+                        type="button"
+                        className="nara-btn nara-btn-ghost"
+                        style={{ height: 22, padding: '0 8px', fontSize: 12 }}
+                        onClick={retryLocaleLoad}
+                      >
+                        {t('settings.general.languageRetry')}
+                      </button>
+                    </div>
+                  )}
                 </div>
                 <select
                   className="nara-settings-select"
-                  value={activeClassical ? CLASSICAL_MENU_VALUE : localePref}
+                  value={activeClassical ? CLASSICAL_MENU_VALUE : displayedLocalePref}
                   aria-label={t('settings.general.languageTitle')}
                   onChange={(e) => handleLanguageSelect(e.target.value as LanguageMenuValue)}
                 >

@@ -478,6 +478,8 @@ export const en = {
   'settings.general.languageTitle': 'Language',
   'settings.general.languageDesc': 'Follows browser language by default, falling back to English.',
   'settings.general.languageAuto': 'Browser default ({resolved})',
+  'settings.general.languageLoadFailed': 'Could not load {language}.',
+  'settings.general.languageRetry': 'Retry',
   'settings.general.classicalScriptTitle': 'Classical script',
   'settings.general.classicalScriptDesc': 'Choose Simplified or Traditional characters for the Classical Chinese interface.',
   'settings.general.classicalScriptHans': '简体',

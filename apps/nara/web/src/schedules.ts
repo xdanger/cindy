@@ -271,7 +271,7 @@ export function parseRemoteSchedule(
     executorId: executor.id,
     executorName: executor.name,
     executorOnline: executor.online,
-    name: readNonEmptyString(row.name) ?? 'Untitled automation',
+    name: readNonEmptyString(row.name) ?? '',
     prompt:
       typeof row.prompt === 'string'
         ? row.prompt

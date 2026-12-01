@@ -222,8 +222,9 @@ export function ThreadSidebar({
         statusFilter: filter,
         filters,
         searchQuery: effectiveSearchQuery,
+        resolveTitle: (thread) => formatThreadDisplayTitle(thread.title, t),
       }),
-    [threads, filter, filters, effectiveSearchQuery],
+    [threads, filter, filters, effectiveSearchQuery, t],
   );
 
   const pinnedThreads = useMemo(

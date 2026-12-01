@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { Diamond, Loader2, MessageCircle, PanelLeftClose } from 'lucide-react';
-import { useI18n } from '../i18n';
+import { formatThreadDisplayTitle, useI18n } from '../i18n';
 import type { BuddyProfile, UnifiedThread } from '../types';
 import {
   MobileDrawerDock,
@@ -146,7 +146,9 @@ export function BuddySidebar({
             ]
               .filter(Boolean)
               .join(' ');
-            const displayTitle = isMain ? t('buddy.mainChat', { name: buddy.name }) : thread.title;
+            const displayTitle = isMain
+              ? t('buddy.mainChat', { name: buddy.name })
+              : formatThreadDisplayTitle(thread.title, t);
             if (isRenaming) {
               return (
                 <div

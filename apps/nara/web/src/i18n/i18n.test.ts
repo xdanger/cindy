@@ -171,13 +171,27 @@ describe('Nara i18n', () => {
     expect(capitalizeFirstLocalized('exécuté 1 commande', 'fr')).toBe('Exécuté 1 commande');
     expect(capitalizeFirstLocalized('运行了 1 条命令', 'zh-CN')).toBe('运行了 1 条命令');
     expect(translate('de', 'automations.cadence.weekdaysAt', { time: '09:00' })).toBe('Mo–Fr 09:00');
+    expect(translate('fr', 'automations.cadence.weekdaysAt', { time: '09:00' })).toBe('Lun–Ven 09:00');
+    expect(translate('es', 'automations.cadence.weekdaysAt', { time: '09:00' })).toBe('Lun–Vie 09:00');
+    expect(translate('pt-PT', 'automations.cadence.weekdaysAt', { time: '09:00' })).toBe('Seg–Sex 09:00');
+    expect(translate('pt-BR', 'automations.cadence.weekdaysAt', { time: '09:00' })).toBe('Seg–Sex 09:00');
+    expect(translate('zh-CN', 'automations.cadence.weekdaysAt', { time: '09:00' })).toBe('周一至周五 09:00');
+    expect(translate('fr', 'threadMenu.archiveModal.discardAndArchive')).toBe(
+      'Supprimer les modifications et archiver',
+    );
     expect(resolveLoadedLocale('zh-Hant-x-lzh')).toBe('zh-Hant-x-lzh');
     expect(
-      formatThreadDisplayTitle('Untitled thread', (key, params) => translate('fr', key, params)),
+      formatThreadDisplayTitle('', (key, params) => translate('fr', key, params)),
     ).toBe(translate('fr', 'thread.untitled'));
     expect(
-      formatAutomationDisplayName('Untitled automation', (key, params) => translate('ja', key, params)),
+      formatThreadDisplayTitle('Untitled thread', (key, params) => translate('fr', key, params)),
+    ).toBe('Untitled thread');
+    expect(
+      formatAutomationDisplayName('', (key, params) => translate('ja', key, params)),
     ).toBe(translate('ja', 'automations.untitled'));
+    expect(
+      formatAutomationDisplayName('Untitled automation', (key, params) => translate('ja', key, params)),
+    ).toBe('Untitled automation');
   });
 
   // Test value:
