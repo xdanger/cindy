@@ -1,9 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
+  filterWorkdirDirs,
+  isPathLikeWorkdirQuery,
+  resolveWorkdirEnterSelection,
+} from '../components/ComposerPickers';
+import {
   buildHostProjectKey,
   parseHostProjectAliases,
   projectComparisonKey,
   resolveRunnerProjectNames,
+  resolveWorkdirDisplayName,
+  toProjectAliasMap,
 } from './projectNaming';
 import { BrowserThreadAggregator, type ThreadControllerPort } from './threads';
 
@@ -119,5 +126,106 @@ describe('projectNaming (aligned with Cindy Desktop)', () => {
     const docsThread = snap.threads.find((t) => t.sessionId === 's-docs');
     expect(forkThread?.projectName).toBe('xdanger/cindy');
     expect(docsThread?.projectName).toBe('docs');
+  });
+
+  // Basis: New-thread directory picker must display custom Desktop project aliases and
+  // disambiguated names instead of raw folder basenames, and allow searching by custom name.
+  // Coverage gap: prior tests only verified BrowserThreadAggregator threads, not workdir picker
+  // display-name resolution or custom-name search filtering.
+  // Minimal failing input: two dirs sharing basename `cindy`, one with Desktop custom alias.
+  // Tier: unit
+  it('resolves custom aliases and disambiguation for workdir picker options and filters by alias', () => {
+    const { platform, aliases } = toProjectAliasMap({
+      platform: 'darwin',
+      aliases: [
+        ['local:/Users/dev/Work/xdanger/cindy', 'Cindy Personal Fork'],
+        ['/Users/dev/Work/ruk', 'Ruk Backend'],
+      ],
+    });
+    const recentDirs = [
+      '/Users/dev/Work/xdanger/cindy',
+      '/Users/dev/Work/cindy/cindy',
+      '/Users/dev/Work/ruk',
+    ];
+    const resolved = resolveRunnerProjectNames({
+      platform,
+      aliases,
+      persistentDirs: recentDirs,
+      sessions: [{ projectDir: '/Users/dev/Work/xdanger/cindy', createdAt: 1000 }],
+    });
+    const resolveDirName = (dir: string) =>
+      resolveWorkdirDisplayName(dir, { resolvedNames: resolved, aliases, platform });
+
+    expect(resolveDirName('/Users/dev/Work/xdanger/cindy')).toBe('Cindy Personal Fork');
+    expect(resolveDirName('/Users/dev/Work/xdanger/cindy/.worktrees/fix-aliases')).toBe(
+      'Cindy Personal Fork',
+    );
+    expect(resolveDirName('/Users/dev/Work/cindy/cindy')).toBe('cindy/cindy');
+    expect(resolveDirName('/Users/dev/Work/ruk')).toBe('Ruk Backend');
+
+    expect(filterWorkdirDirs(recentDirs, 'Personal Fork', resolveDirName)).toEqual([
+      '/Users/dev/Work/xdanger/cindy',
+    ]);
+    expect(filterWorkdirDirs(recentDirs, 'Ruk Backend', resolveDirName)).toEqual([
+      '/Users/dev/Work/ruk',
+    ]);
+    expect(isPathLikeWorkdirQuery('Personal Fork')).toBe(false);
+    expect(isPathLikeWorkdirQuery('~/Work/new-repo')).toBe(true);
+    expect(isPathLikeWorkdirQuery('/tmp/demo')).toBe(true);
+
+    // Pressing Enter on a displayed disambiguated label containing `/` selects its directory, not a literal relative path
+    const slashFiltered = filterWorkdirDirs(recentDirs, 'cindy/cindy', resolveDirName);
+    expect(
+      resolveWorkdirEnterSelection({
+        query: 'cindy/cindy',
+        filteredDirs: slashFiltered,
+        showCustomRow: true,
+        showNoDirRow: false,
+        resolveDirName,
+      }),
+    ).toBe('/Users/dev/Work/cindy/cindy');
+
+    // Exact label beats an earlier partial match (e.g. `Cindy` vs `Cindy Personal Fork`)
+    const exactLabelDirs = ['/Users/dev/Work/xdanger/cindy', '/Users/dev/Work/cindy/cindy'];
+    const exactLabelResolver = (dir: string) =>
+      dir.endsWith('/xdanger/cindy') ? 'Cindy Personal Fork' : 'Cindy';
+    const cindyFiltered = filterWorkdirDirs(exactLabelDirs, 'Cindy', exactLabelResolver);
+    expect(cindyFiltered[0]).toBe('/Users/dev/Work/cindy/cindy');
+    expect(
+      resolveWorkdirEnterSelection({
+        query: 'Cindy',
+        filteredDirs: cindyFiltered,
+        showCustomRow: true,
+        showNoDirRow: false,
+        resolveDirName: exactLabelResolver,
+      }),
+    ).toBe('/Users/dev/Work/cindy/cindy');
+
+    // Unmatched custom path still selects the literal typed path
+    expect(
+      resolveWorkdirEnterSelection({
+        query: '~/Work/new-repo',
+        filteredDirs: [],
+        showCustomRow: true,
+        showNoDirRow: false,
+        resolveDirName,
+      }),
+    ).toBe('~/Work/new-repo');
+
+    // Explicit absolute and dot-relative paths are never shadowed by another directory's alias
+    for (const explicitPath of ['/srv/app', '../repo', './repo', '.\\repo']) {
+      const shadowedDirs = ['/srv/other'];
+      const shadowedResolver = () => explicitPath;
+      const shadowedFiltered = filterWorkdirDirs(shadowedDirs, explicitPath, shadowedResolver);
+      expect(
+        resolveWorkdirEnterSelection({
+          query: explicitPath,
+          filteredDirs: shadowedFiltered,
+          showCustomRow: true,
+          showNoDirRow: false,
+          resolveDirName: shadowedResolver,
+        }),
+      ).toBe(explicitPath);
+    }
   });
 });

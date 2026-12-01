@@ -50,6 +50,19 @@ describe('pendingThreadCreation helpers', () => {
       executorOnline: true,
     });
 
+    const aliasedThread = buildOptimisticThread({
+      threadId: 'dev-1::sess-2',
+      sessionId: 'sess-2',
+      executorId: 'dev-1',
+      executorName: 'siena',
+      workingDir: '/Users/demo/Work/xdanger/cindy',
+      projectName: 'Cindy Custom Name',
+      prompt: 'Check alias',
+      fallbackTitle: 'New thread',
+      now: 1700000000000,
+    });
+    expect(aliasedThread.projectName).toBe('Cindy Custom Name');
+
     const msg = buildOptimisticUserMessage({
       clientId: 'cid-1',
       prompt: 'Check screenshot and PDF',

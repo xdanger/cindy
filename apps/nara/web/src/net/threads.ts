@@ -24,6 +24,7 @@ import {
   parseHostProjectAliases,
   projectComparisonKey,
   resolveRunnerProjectNames,
+  toProjectAliasMap,
 } from './projectNaming';
 import type { CachedRunnerAliases } from './localCache';
 import { sortThreadsByRecency } from '../threadFilters';
@@ -189,6 +190,16 @@ function isLocalControllerNotReadyError(error: unknown): boolean {
   return /not connected to relay|远控客户端尚未启动|controller not started|relay not connected/i.test(msg);
 }
 
+export interface BrowserThreadAggregatorOptions {
+  /** Shared single-flight alias reader (e.g. `DeviceConfigSyncStore.fetchProjectAliasesForSync`). */
+  readProjectAliases?: (
+    deviceId: string,
+    opts: { force: boolean; platform?: string },
+  ) => Promise<{ ok: boolean; snapshot: CachedRunnerAliases | null }>;
+  /** Shared live alias peek so `skipMeta` passes still see fresher picker refreshes. */
+  peekProjectAliases?: (deviceId: string) => CachedRunnerAliases | null;
+}
+
 export class BrowserThreadAggregator {
   private readonly cache = new Map<string, UnifiedThread>();
   private readonly buddyCache = new Map<string, BuddyProfile>();
@@ -213,6 +224,7 @@ export class BrowserThreadAggregator {
   constructor(
     private readonly controller: ThreadControllerPort,
     private readonly nowFn: () => number = () => Date.now(),
+    private readonly options?: BrowserThreadAggregatorOptions,
   ) {}
 
   private invalidateRunnerMeta(deviceId: string): void {
@@ -405,6 +417,15 @@ export class BrowserThreadAggregator {
     return mergeBuddiesAcrossRunners(
       [...this.buddyCache.values()].filter((b) => !executorId || b.executorId === executorId),
     );
+  }
+
+  peekRunnerProjectAliases(deviceId: string): CachedRunnerAliases | null {
+    const aliases = this.runnerAliasesCache.get(deviceId);
+    if (!aliases) return null;
+    return {
+      platform: aliases.platform,
+      aliases: [...aliases.aliases.entries()],
+    };
   }
 
   exportRunnerMeta(deviceId: string): {
@@ -809,7 +830,37 @@ export class BrowserThreadAggregator {
             const fallbackCached =
               this.runnerAliasesCache.get(runner.deviceId) ??
               parseHostProjectAliases(null, runner.platform || 'darwin');
-            if (skipMeta) return fallbackCached;
+            if (skipMeta) {
+              const sharedPeek = this.options?.peekProjectAliases?.(runner.deviceId);
+              if (sharedPeek) {
+                const parsed = toProjectAliasMap(sharedPeek, runner.platform || 'darwin');
+                this.runnerAliasesCache.set(runner.deviceId, parsed);
+                return parsed;
+              }
+              return fallbackCached;
+            }
+            if (this.options?.readProjectAliases) {
+              const shared = await this.options.readProjectAliases(runner.deviceId, {
+                force,
+                platform: runner.platform || 'darwin',
+              });
+              if (this.generation !== startGen) return fallbackCached;
+              if (shared.ok && shared.snapshot) {
+                const parsed = toProjectAliasMap(shared.snapshot, runner.platform || 'darwin');
+                this.runnerAliasesCache.set(runner.deviceId, parsed);
+                aliasesFetchOk = true;
+                return parsed;
+              }
+              metaTransientError = true;
+              const fallbackShared =
+                shared.snapshot ?? this.options.peekProjectAliases?.(runner.deviceId) ?? null;
+              if (fallbackShared) {
+                const parsed = toProjectAliasMap(fallbackShared, runner.platform || 'darwin');
+                this.runnerAliasesCache.set(runner.deviceId, parsed);
+                return parsed;
+              }
+              return fallbackCached;
+            }
             try {
               const res = await this.controller.invoke(runner.deviceId, 'sidebar-settings:get-project-aliases', []);
               if (this.generation !== startGen) return fallbackCached;
