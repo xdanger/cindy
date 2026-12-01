@@ -1394,4 +1394,42 @@ describe('BrowserThreadAggregator per-runner failure backoff', () => {
     expect(after?.projectDir).toBeNull();
     expect(after?.tags).toEqual([newTag]);
   });
+
+  // Basis: Desktop marks automation-generated sessions with `source: 'scheduler'` or a legacy
+  // `[Schedule] ` title prefix; Nara must classify them as `waitingOn: 'schedule'` / `isAutomationThread`
+  // and strip the legacy `[Schedule] ` prefix from display titles.
+  // Coverage gap: Previously `resolveWaitingOn` only matched `source === 'schedule'`, missing `'scheduler'` and `[Schedule] `.
+  // Minimal failing input: session rows with `source: 'scheduler'` and `title: '[Schedule] Nightly check'`.
+  // Tier: unit
+  it('recognizes scheduler sessions and strips legacy [Schedule] prefixes', async () => {
+    const runners = [makeRunner('dev-1', 'Mac Studio', true)];
+    const controller: ThreadControllerPort = {
+      listDevices: vi.fn(async () => runners),
+      ensureLink: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async (_deviceId, channel) => {
+        if (channel === 'local-db:sessions:list') {
+          return [
+            { id: 's-new', title: 'Morning Digest', source: 'scheduler', updatedAt: 5_000, createdAt: 4_000 },
+            { id: 's-legacy', title: '[Schedule] Nightly Check', source: 'desktop', updatedAt: 4_000, createdAt: 3_000 },
+          ];
+        }
+        return [];
+      }),
+    };
+    const agg = new BrowserThreadAggregator(controller, () => 10_000);
+    const res = await agg.syncAll({ status: 'active' });
+    const newThread = res.threads.find((t) => t.sessionId === 's-new');
+    const legacyThread = res.threads.find((t) => t.sessionId === 's-legacy');
+    expect(newThread).toMatchObject({
+      title: 'Morning Digest',
+      waitingOn: 'schedule',
+      isAutomationThread: true,
+    });
+    expect(legacyThread).toMatchObject({
+      title: 'Nightly Check',
+      waitingOn: 'schedule',
+      isAutomationThread: true,
+    });
+  });
 });

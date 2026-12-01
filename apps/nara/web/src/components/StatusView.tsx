@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -10,9 +10,12 @@ import {
   Monitor,
   Pencil,
   Play,
+  Radio,
+  RefreshCw,
   ShieldCheck,
   ShieldOff,
   Smartphone,
+  Terminal,
   Trash2,
   UploadCloud,
   Wifi,
@@ -20,6 +23,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { OverlayPanelModal, type OverlayPanelNavItem } from './OverlayPanelModal';
 import { useI18n } from '../i18n';
 import type { StatusTab } from '../router';
 import { getActiveSyncErrorCount, type SyncDiagnosticsState } from '../syncDiagnostics';
@@ -203,11 +207,11 @@ export function StatusView({
   diag,
   diagnosticsStatus,
   canRename = true,
-  leadingControl,
   onRenameRunner,
   onForceSync,
   onClearSyncDiag,
   onSendDiagnosticsNow,
+  onClose,
 }: {
   tab: StatusTab;
   onTabChange: (next: StatusTab) => void;
@@ -218,11 +222,11 @@ export function StatusView({
   diag: SyncDiagnosticsState;
   diagnosticsStatus?: DiagnosticsReporterStatus;
   canRename?: boolean;
-  leadingControl?: ReactNode;
   onRenameRunner: (deviceId: string, name: string) => Promise<void>;
   onForceSync: () => void;
   onClearSyncDiag: () => void;
   onSendDiagnosticsNow?: () => void | Promise<void>;
+  onClose: () => void;
 }) {
   const { t } = useI18n();
   const [logLevel, setLogLevel] = useState<LogLevelFilter>('all');
@@ -413,88 +417,94 @@ export function StatusView({
     error: t('status.logs.error'),
   };
 
+  const transportLabel =
+    controller?.status === 'online'
+      ? controller.primaryEncrypted
+        ? t('status.transport.e2ee')
+        : t('status.transport.relay')
+      : controller?.status ?? t('status.transport.offline');
+
+  const navItems: readonly OverlayPanelNavItem<StatusTab>[] = [
+    {
+      id: 'devices',
+      label: t('status.tab.devices'),
+      icon: <Monitor size={15} />,
+      badge: `${onlineRunners.length}/${runners.length}`,
+    },
+    {
+      id: 'sync',
+      label: t('status.tab.sync'),
+      icon: (
+        <span className={isSyncing ? 'nara-spin' : undefined} style={{ display: 'inline-flex' }}>
+          <RefreshCw size={15} />
+        </span>
+      ),
+      badge: activeErrorCount > 0 ? activeErrorCount : diag.runs.length,
+      badgeVariant: activeErrorCount > 0 ? 'err' : 'default',
+      title:
+        activeErrorCount > 0
+          ? `${t('status.tab.sync')} (${t('status.tab.errCount', { count: activeErrorCount })})`
+          : t('status.tab.sync'),
+    },
+    {
+      id: 'push',
+      label: t('status.tab.push'),
+      icon: <Radio size={15} />,
+      badge: diag.pushes.length,
+    },
+    {
+      id: 'logs',
+      label: t('status.tab.logs'),
+      icon: <Terminal size={15} />,
+      badge: logs.length,
+    },
+  ];
+
+  const activeTitle =
+    tab === 'sync'
+      ? t('status.tab.sync')
+      : tab === 'push'
+        ? t('status.tab.push')
+        : tab === 'logs'
+          ? t('status.tab.logs')
+          : t('status.tab.devices');
+
+  const transportBadge = (
+    <span className={`nara-badge ${controller?.status === 'online' ? 'ok' : ''}`}>
+      <ShieldCheck size={12} />
+      <span>{transportLabel}</span>
+    </span>
+  );
+
+  const sidebarFooter = (
+    <div className="nara-overlay-status-meta">
+      {transportBadge}
+      <span className="nara-badge" title={t('status.keyStorage', { mode: keyStorageLabel })}>
+        {keyStorageLabel}
+      </span>
+    </div>
+  );
+
   return (
-    <div className="nara-page-scroll">
-      <div className="nara-page-inner">
-        <div className="nara-page-head">
-          <div className="nara-page-head-left">
-            {leadingControl}
-            <h1 className="nara-page-title">{t('status.kicker')}</h1>
-          </div>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-            <span
-              className={`nara-badge ${controller?.status === 'online' ? 'ok' : ''}`}
-            >
-              <ShieldCheck size={12} />
-              <span>
-                {controller?.status === 'online'
-                  ? controller.primaryEncrypted
-                    ? t('status.transport.e2ee')
-                    : t('status.transport.relay')
-                  : controller?.status ?? t('status.transport.offline')}
-              </span>
-            </span>
-            <span className="nara-badge" title={t('status.keyStorage', { mode: keyStorageLabel })}>
-              {keyStorageLabel}
-            </span>
-          </div>
-        </div>
-
-        {/* Top-level module tabs (synced to /status/:tab URL) */}
-        <div className="nara-status-tabs" role="tablist" aria-label={t('status.sectionsAria')}>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'devices'}
-            className={`nara-status-tab ${tab === 'devices' ? 'active' : ''}`}
-            onClick={() => onTabChange('devices')}
-          >
-            <span>{t('status.tab.devices')}</span>
-            <span className="nara-status-tab-count">
-              {onlineRunners.length}/{runners.length}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'sync'}
-            className={`nara-status-tab ${tab === 'sync' ? 'active' : ''}`}
-            title={
-              activeErrorCount > 0
-                ? t('status.tab.errCount', { count: activeErrorCount })
-                : undefined
-            }
-            onClick={() => onTabChange('sync')}
-          >
-            <span>{t('status.tab.sync')}</span>
-            <span className={`nara-status-tab-count ${activeErrorCount > 0 ? 'err' : ''}`}>
-              {activeErrorCount > 0 ? activeErrorCount : diag.runs.length}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'push'}
-            className={`nara-status-tab ${tab === 'push' ? 'active' : ''}`}
-            onClick={() => onTabChange('push')}
-          >
-            <span>{t('status.tab.push')}</span>
-            <span className="nara-status-tab-count">{diag.pushes.length}</span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'logs'}
-            className={`nara-status-tab ${tab === 'logs' ? 'active' : ''}`}
-            onClick={() => onTabChange('logs')}
-          >
-            <span>{t('status.tab.logs')}</span>
-            <span className="nara-status-tab-count">{logs.length}</span>
-          </button>
-        </div>
+    <OverlayPanelModal
+      title={t('status.kicker')}
+      titleIcon={<Activity size={16} />}
+      navAriaLabel={t('status.sectionsAria')}
+      items={navItems}
+      activeId={tab}
+      activeTitle={activeTitle}
+      headerMeta={transportBadge}
+      sidebarFooter={sidebarFooter}
+      closeLabel={t('overlay.close')}
+      testId="nara-status-modal"
+      onSelect={(nextTab) => {
+        if (nextTab !== 'devices' && editingDeviceId && !renaming) {
+          cancelRename();
+        }
+        onTabChange(nextTab);
+      }}
+      onClose={onClose}
+    >
 
         {/* Tab 1: Devices — Surge-inspired grouped cards */}
         {tab === 'devices' && (
@@ -1077,7 +1087,6 @@ export function StatusView({
             </div>
           </div>
         )}
-      </div>
-    </div>
+    </OverlayPanelModal>
   );
 }

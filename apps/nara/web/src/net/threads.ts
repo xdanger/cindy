@@ -113,24 +113,41 @@ function extractPreview(row: Record<string, unknown>): string | null {
   return null;
 }
 
-function resolveWaitingOn(row: Record<string, unknown>, needsYou: boolean): ThreadWaitingOn {
-  if (needsYou) return 'user';
-  const source = typeof row.source === 'string' ? row.source.toLowerCase() : '';
+function isLegacyScheduleTitle(value: unknown): boolean {
+  return typeof value === 'string' && value.startsWith('[Schedule] ');
+}
+
+function stripLegacySchedulePrefix(title: string): string {
+  if (title.startsWith('[Schedule] ')) {
+    const stripped = title.slice('[Schedule] '.length).trim();
+    return stripped || title;
+  }
+  return title;
+}
+
+function isAutomationRow(row: Record<string, unknown>): boolean {
+  const source = typeof row.source === 'string' ? row.source.toLowerCase().trim() : '';
   const companion =
     row.companion && typeof row.companion === 'object'
       ? (row.companion as Record<string, unknown>)
       : null;
+  return (
+    source === 'scheduler' ||
+    source === 'schedule' ||
+    source === 'routine' ||
+    Boolean(companion?.routineId) ||
+    isLegacyScheduleTitle(row.title)
+  );
+}
+
+function resolveWaitingOn(row: Record<string, unknown>, needsYou: boolean): ThreadWaitingOn {
+  if (needsYou) return 'user';
   const snoozedUntilMs = taskSnoozeUntil({
     snoozedUntil: typeof row.snoozedUntil === 'string' ? row.snoozedUntil : null,
     snoozedAt: typeof row.snoozedAt === 'string' ? row.snoozedAt : null,
     userSendAt: typeof row.userSendAt === 'string' ? row.userSendAt : null,
   });
-  if (
-    source === 'schedule' ||
-    source === 'routine' ||
-    Boolean(companion?.routineId) ||
-    snoozedUntilMs > Date.now()
-  ) {
+  if (isAutomationRow(row) || snoozedUntilMs > Date.now()) {
     return 'schedule';
   }
   return 'none';
@@ -1422,10 +1439,14 @@ export class BrowserThreadAggregator {
               (compKey ? projectNames.get(compKey) : null) ?? extractProjectBasename(projectDir);
             const needsYou = pendingInteractionCount > 0 || Boolean(activeMeta?.needsYou);
 
+            const rawTitle = (typeof row.title === 'string' && row.title.trim()) || 'Untitled thread';
+            const automationThread = isAutomationRow(row);
             const effectiveTitle =
               patchedFields && patchedFields.title !== undefined
                 ? patchedFields.title
-                : (typeof row.title === 'string' && row.title.trim()) || 'Untitled thread';
+                : automationThread
+                  ? stripLegacySchedulePrefix(rawTitle)
+                  : rawTitle;
             const effectivePinnedAt =
               patchedFields && 'pinnedAt' in patchedFields
                 ? (patchedFields.pinnedAt ?? null)
@@ -1499,6 +1520,7 @@ export class BrowserThreadAggregator {
                   ? row.orcaRole.trim()
                   : null,
               sideChatPromoted: row.sideChatPromoted === true,
+              ...(automationThread ? { isAutomationThread: true } : {}),
               status:
                 patchedStatus === 'archived' || patchedStatus === 'active'
                   ? patchedStatus

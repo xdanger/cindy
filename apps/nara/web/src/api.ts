@@ -25,6 +25,9 @@ import type {
   RunnerProjectAliasesSnapshot,
   RunnerProjectOption,
   RunnerRemoteCatalogsResult,
+  RunScheduleNowResult,
+  ScheduleRunEntry,
+  SchedulesResponse,
   SsoDiscovery,
   SwitchThreadModelPayload,
   SwitchThreadModelResult,
@@ -33,6 +36,7 @@ import type {
   ThreadMetaPatch,
   ThreadModelSwitchIntent,
   ThreadsResponse,
+  UnifiedSchedule,
   WorktreeRemovalPreflight,
 } from './types';
 import type { ThreadModelRoute } from './modelPicker';
@@ -261,6 +265,50 @@ export const api = {
     executorId: string,
     command: SharedTaskHostCommand,
   ): Promise<T> => runtime.invokeSharedTaskHost<T>(executorId, command),
+
+  listSchedules: (
+    force = false,
+    targetDeviceIds?: readonly string[] | null,
+  ): Promise<SchedulesResponse> => runtime.listSchedules(force, targetDeviceIds),
+
+  getSchedule: (scheduleKey: string): Promise<UnifiedSchedule | null> =>
+    runtime.getSchedule(scheduleKey),
+
+  getScheduleInflightCount: (scheduleKey: string): Promise<number> =>
+    runtime.getScheduleInflightCount(scheduleKey),
+
+  listScheduleRuns: (scheduleKey: string, limit = 30): Promise<ScheduleRunEntry[]> =>
+    runtime.listScheduleRuns(scheduleKey, limit),
+
+  pauseSchedule: async (scheduleKey: string): Promise<{ ok: boolean }> => {
+    await runtime.pauseSchedule(scheduleKey);
+    return { ok: true };
+  },
+
+  resumeSchedule: async (scheduleKey: string): Promise<{ ok: boolean }> => {
+    await runtime.resumeSchedule(scheduleKey);
+    return { ok: true };
+  },
+
+  runScheduleNow: (scheduleKey: string): Promise<RunScheduleNowResult> =>
+    runtime.runScheduleNow(scheduleKey),
+
+  deleteSchedule: async (
+    scheduleKey: string,
+    target?: {
+      source?: string | null;
+      workingDir?: string | null;
+      projectConfigId?: string | null;
+    },
+  ): Promise<{ ok: boolean }> => {
+    await runtime.deleteSchedule(scheduleKey, target);
+    return { ok: true };
+  },
+
+  markScheduleRunsRead: async (scheduleKey: string): Promise<{ ok: boolean }> => {
+    await runtime.markScheduleRunsRead(scheduleKey);
+    return { ok: true };
+  },
 
   listRunners: (): Promise<{ runners: RunnerDevice[] }> => runtime.listRunners(),
 

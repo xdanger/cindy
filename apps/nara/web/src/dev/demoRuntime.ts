@@ -55,6 +55,9 @@ import type {
   RunnerProjectAliasesSnapshot,
   RunnerProjectOption,
   RunnerRemoteCatalogsResult,
+  RunScheduleNowResult,
+  ScheduleRunEntry,
+  SchedulesResponse,
   SsoDiscovery,
   SwitchThreadModelPayload,
   SwitchThreadModelResult,
@@ -62,9 +65,11 @@ import type {
   ThreadMetaPatch,
   ThreadModelSwitchIntent,
   ThreadsResponse,
+  UnifiedSchedule,
   UnifiedThread,
   WorktreeRemovalPreflight,
 } from '../types';
+import { sortUnifiedSchedules } from '../schedules';
 
 export type DemoScenario = 'default' | 'empty' | 'offline' | 'login';
 
@@ -231,6 +236,14 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
         role: 'user',
         content: '可以，继续检查消息气泡、工具折叠卡和输入框的对齐细节。',
         createdAt: now - 2 * 60 * 1000,
+        agentMeta: {
+          origin: {
+            kind: 'scheduler',
+            scheduleId: 'sch-morning-pr',
+            scheduleName: 'Morning PR & UI audit',
+            runId: 'run-mpr-4',
+          },
+        },
       },
       {
         id: 'm-stream-4',
@@ -855,6 +868,286 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
   return { runners, records, logs };
 }
 
+function buildDemoSchedules(
+  scenario: DemoScenario,
+  now: number,
+): { schedules: UnifiedSchedule[]; runsByScheduleId: Map<string, ScheduleRunEntry[]> } {
+  const runsByScheduleId = new Map<string, ScheduleRunEntry[]>();
+  if (scenario === 'empty' || scenario === 'login') {
+    return { schedules: [], runsByScheduleId };
+  }
+  const allOffline = scenario === 'offline';
+
+  const sch1Id = 'runner-studio::sch-morning-pr';
+  const sch1Runs: ScheduleRunEntry[] = [
+    {
+      id: 'run-mpr-4',
+      scheduleId: 'sch-morning-pr',
+      executorId: 'runner-studio',
+      sessionId: 'sess-stream',
+      threadId: 'runner-studio::sess-stream',
+      firedAt: now - 25 * 60 * 1000,
+      finishedAt: now - 23 * 60 * 1000,
+      status: 'success',
+      errorMsg: null,
+      resultText: 'Reviewed 3 open PRs; flagged 1 race condition in `browserRuntime.ts`.',
+      triggerSource: null,
+      readAt: now - 20 * 60 * 1000,
+    },
+    {
+      id: 'run-mpr-3',
+      scheduleId: 'sch-morning-pr',
+      executorId: 'runner-studio',
+      sessionId: 'sess-stream',
+      threadId: 'runner-studio::sess-stream',
+      firedAt: now - DAY - 25 * 60 * 1000,
+      finishedAt: now - DAY - 24 * 60 * 1000,
+      status: 'success',
+      errorMsg: null,
+      resultText: 'All CI checks green across 4 PRs; posted concise morning digest.',
+      triggerSource: null,
+      readAt: now - DAY,
+    },
+    {
+      id: 'run-mpr-2',
+      scheduleId: 'sch-morning-pr',
+      executorId: 'runner-studio',
+      sessionId: 'sess-stream',
+      threadId: 'runner-studio::sess-stream',
+      firedAt: now - 2 * DAY,
+      finishedAt: now - 2 * DAY + 3_000,
+      status: 'skipped',
+      errorMsg: null,
+      resultText: null,
+      triggerSource: null,
+      readAt: now - 2 * DAY,
+    },
+  ];
+  runsByScheduleId.set(sch1Id, sch1Runs);
+
+  const sch2Id = 'runner-linux::sch-ci-watch';
+  const sch2Runs: ScheduleRunEntry[] = [
+    {
+      id: 'run-ci-3',
+      scheduleId: 'sch-ci-watch',
+      executorId: 'runner-linux',
+      sessionId: null,
+      threadId: null,
+      firedAt: now - 18 * 60 * 1000,
+      finishedAt: now - 17 * 60 * 1000,
+      status: 'failed',
+      errorMsg: 'GitHub token expired while checking workflow runs (HTTP 401).',
+      resultText: null,
+      triggerSource: 'pr-check',
+      readAt: null,
+    },
+    {
+      id: 'run-ci-2',
+      scheduleId: 'sch-ci-watch',
+      executorId: 'runner-linux',
+      sessionId: null,
+      threadId: null,
+      firedAt: now - 2 * HOUR,
+      finishedAt: now - 2 * HOUR + 42_000,
+      status: 'success',
+      errorMsg: null,
+      resultText: 'All 12 build matrix jobs passed on `origin/nara`.',
+      triggerSource: null,
+      readAt: now - HOUR,
+    },
+    {
+      id: 'run-ci-1',
+      scheduleId: 'sch-ci-watch',
+      executorId: 'runner-linux',
+      sessionId: null,
+      threadId: null,
+      firedAt: now - 4 * HOUR,
+      finishedAt: now - 4 * HOUR + 36_000,
+      status: 'success',
+      errorMsg: null,
+      resultText: 'No regressions detected in nightly benchmarks.',
+      triggerSource: null,
+      readAt: now - 3 * HOUR,
+    },
+  ];
+  runsByScheduleId.set(sch2Id, sch2Runs);
+
+  const sch3Id = 'runner-studio::sch-weekly-deps';
+  const sch3Runs: ScheduleRunEntry[] = [
+    {
+      id: 'run-deps-1',
+      scheduleId: 'sch-weekly-deps',
+      executorId: 'runner-studio',
+      sessionId: null,
+      threadId: null,
+      firedAt: now - 5 * DAY,
+      finishedAt: now - 5 * DAY + 95_000,
+      status: 'success',
+      errorMsg: null,
+      resultText: 'Audited 14 outdated packages; prepared changelog summary.',
+      triggerSource: null,
+      readAt: now - 5 * DAY,
+    },
+  ];
+  runsByScheduleId.set(sch3Id, sch3Runs);
+
+  const schedules: UnifiedSchedule[] = [
+    {
+      id: sch1Id,
+      scheduleId: 'sch-morning-pr',
+      executorId: 'runner-studio',
+      executorName: 'MacBook Pro · Studio',
+      executorOnline: !allOffline,
+      name: 'Morning PR & UI audit',
+      prompt:
+        'Check open pull requests on `cindy`, summarize review blockers, and note any contrast or layout regressions in Nara.',
+      status: 'active',
+      source: 'user',
+      projectConfigId: null,
+      cronExpr: '0 9 * * 1-5',
+      timezone: 'Asia/Shanghai',
+      recurring: true,
+      manual: false,
+      intervalMs: null,
+      targetSessionId: 'sess-stream',
+      targetThreadId: 'runner-studio::sess-stream',
+      persistentSession: true,
+      workingDir: '/workspace/cindy',
+      projectName: 'cindy',
+      agentKind: 'claude-code',
+      model: 'claude-opus-5-5',
+      executionMode: 'agent',
+      silentWhenIdle: true,
+      hasWebhook: false,
+      hasPreRunHook: true,
+      nextFireAt: now + 3 * HOUR + 15 * 60 * 1000,
+      lastFiredAt: now - 25 * 60 * 1000,
+      lastFinishedAt: now - 23 * 60 * 1000,
+      expireAt: null,
+      createdAt: now - 10 * DAY,
+      updatedAt: now - 23 * 60 * 1000,
+      running: false,
+      unreadCount: 0,
+      unreadFailedCount: 0,
+      latestRunStatus: 'success',
+      latestRunAt: now - 25 * 60 * 1000,
+      latestRunSessionId: 'sess-stream',
+      latestRunThreadId: 'runner-studio::sess-stream',
+      recentRuns: sch1Runs.map((r) => ({
+        id: r.id,
+        status: r.status,
+        firedAt: r.firedAt,
+        finishedAt: r.finishedAt,
+        sessionId: r.sessionId,
+        threadId: r.threadId,
+        readAt: r.readAt,
+      })),
+    },
+    {
+      id: sch2Id,
+      scheduleId: 'sch-ci-watch',
+      executorId: 'runner-linux',
+      executorName: 'Linux Build Box',
+      executorOnline: !allOffline,
+      name: 'CI & deploy health watch',
+      prompt: 'Check the latest CI workflow runs on `origin/nara` and report any flaky tests or deploy errors.',
+      status: 'active',
+      source: 'user',
+      projectConfigId: null,
+      cronExpr: '*/30 * * * *',
+      timezone: 'Asia/Shanghai',
+      recurring: true,
+      manual: false,
+      intervalMs: 30 * 60 * 1000,
+      targetSessionId: null,
+      targetThreadId: null,
+      persistentSession: false,
+      workingDir: '/workspace/cindy',
+      projectName: 'cindy',
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      executionMode: 'agent',
+      silentWhenIdle: true,
+      hasWebhook: true,
+      hasPreRunHook: false,
+      nextFireAt: now + 12 * 60 * 1000,
+      lastFiredAt: now - 18 * 60 * 1000,
+      lastFinishedAt: now - 17 * 60 * 1000,
+      expireAt: null,
+      createdAt: now - 7 * DAY,
+      updatedAt: now - 17 * 60 * 1000,
+      running: false,
+      unreadCount: 1,
+      unreadFailedCount: 1,
+      latestRunStatus: 'failed',
+      latestRunAt: now - 18 * 60 * 1000,
+      latestRunSessionId: null,
+      latestRunThreadId: null,
+      recentRuns: sch2Runs.map((r) => ({
+        id: r.id,
+        status: r.status,
+        firedAt: r.firedAt,
+        finishedAt: r.finishedAt,
+        sessionId: r.sessionId,
+        threadId: r.threadId,
+        readAt: r.readAt,
+      })),
+    },
+    {
+      id: sch3Id,
+      scheduleId: 'sch-weekly-deps',
+      executorId: 'runner-studio',
+      executorName: 'MacBook Pro · Studio',
+      executorOnline: !allOffline,
+      name: 'Weekly dependency audit',
+      prompt: 'List security advisories and outdated dependencies across `apps/nara` and prepare an upgrade summary.',
+      status: 'paused',
+      source: 'user',
+      projectConfigId: null,
+      cronExpr: '30 10 * * 1',
+      timezone: 'Asia/Shanghai',
+      recurring: true,
+      manual: false,
+      intervalMs: null,
+      targetSessionId: null,
+      targetThreadId: null,
+      persistentSession: false,
+      workingDir: '/workspace/cindy',
+      projectName: 'cindy',
+      agentKind: 'claude-code',
+      model: 'claude-sonnet-4-6',
+      executionMode: 'agent',
+      silentWhenIdle: false,
+      hasWebhook: false,
+      hasPreRunHook: false,
+      nextFireAt: null,
+      lastFiredAt: now - 5 * DAY,
+      lastFinishedAt: now - 5 * DAY + 95_000,
+      expireAt: null,
+      createdAt: now - 20 * DAY,
+      updatedAt: now - 2 * DAY,
+      running: false,
+      unreadCount: 0,
+      unreadFailedCount: 0,
+      latestRunStatus: 'success',
+      latestRunAt: now - 5 * DAY,
+      latestRunSessionId: null,
+      latestRunThreadId: null,
+      recentRuns: sch3Runs.map((r) => ({
+        id: r.id,
+        status: r.status,
+        firedAt: r.firedAt,
+        finishedAt: r.finishedAt,
+        sessionId: r.sessionId,
+        threadId: r.threadId,
+        readAt: r.readAt,
+      })),
+    },
+  ];
+
+  return { schedules: sortUnifiedSchedules(schedules), runsByScheduleId };
+}
+
 export class DemoNaraRuntime {
   private readonly scenario: DemoScenario;
   private region: AuthRegion = 'global';
@@ -862,6 +1155,8 @@ export class DemoNaraRuntime {
   private readonly runners: RunnerDevice[];
   private readonly records: Map<string, DemoThreadRecord>;
   private readonly logs: LogEntry[];
+  private schedules: UnifiedSchedule[];
+  private readonly runsByScheduleId: Map<string, ScheduleRunEntry[]>;
   private readonly listeners = new Set<(event: NaraRuntimeEvent) => void>();
   private readonly activeTimers = new Map<string, number[]>();
   private readonly liveThreads = new ThreadLiveStateStore();
@@ -874,10 +1169,14 @@ export class DemoNaraRuntime {
   constructor(scenario: DemoScenario) {
     this.scenario = scenario;
     this.authenticated = scenario !== 'login';
-    const seed = buildDemoSeed(scenario, Date.now());
+    const now = Date.now();
+    const seed = buildDemoSeed(scenario, now);
     this.runners = seed.runners;
     this.records = seed.records;
     this.logs = seed.logs;
+    const schedSeed = buildDemoSchedules(scenario, now);
+    this.schedules = schedSeed.schedules;
+    this.runsByScheduleId = schedSeed.runsByScheduleId;
 
     this.tabLeader = new TabConnectionLeader({
       channelName: `nara_demo_leader_${scenario}_v1`,
@@ -2741,6 +3040,125 @@ export class DemoNaraRuntime {
       },
     });
     return { deferred: false, hostPatchedDuringSwitch: true, kind: plan.kind, intent: null };
+  }
+
+  async listSchedules(
+    _force = false,
+    _targetDeviceIds?: readonly string[] | null,
+  ): Promise<SchedulesResponse> {
+    return {
+      schedules: sortUnifiedSchedules(this.schedules.map((s) => ({ ...s }))),
+      errors: [],
+    };
+  }
+
+  async getSchedule(scheduleKey: string): Promise<UnifiedSchedule | null> {
+    const found = this.schedules.find((s) => s.id === scheduleKey);
+    return found ? { ...found } : null;
+  }
+
+  async getScheduleInflightCount(scheduleKey: string): Promise<number> {
+    const found = this.schedules.find((s) => s.id === scheduleKey);
+    return found?.running ? 1 : 0;
+  }
+
+  async listScheduleRuns(scheduleKey: string, limit = 30): Promise<ScheduleRunEntry[]> {
+    const runs = this.runsByScheduleId.get(scheduleKey) ?? [];
+    return runs.slice(0, limit).map((r) => ({ ...r }));
+  }
+
+  async pauseSchedule(scheduleKey: string): Promise<void> {
+    this.schedules = this.schedules.map((s) =>
+      s.id === scheduleKey
+        ? { ...s, status: 'paused', running: false, nextFireAt: null, unreadCount: 0, unreadFailedCount: 0 }
+        : s,
+    );
+    this.emit({ type: 'schedules-changed', data: { reason: 'pause' } });
+  }
+
+  async resumeSchedule(scheduleKey: string): Promise<void> {
+    const nextFireAt = Date.now() + 2 * HOUR;
+    this.schedules = this.schedules.map((s) =>
+      s.id === scheduleKey ? { ...s, status: 'active', nextFireAt } : s,
+    );
+    this.emit({ type: 'schedules-changed', data: { reason: 'resume' } });
+  }
+
+  async runScheduleNow(scheduleKey: string): Promise<RunScheduleNowResult> {
+    const now = Date.now();
+    const target = this.schedules.find((s) => s.id === scheduleKey);
+    if (!target) return {};
+    const runId = `demo-run-${this.nextSeq++}`;
+    const newRun: ScheduleRunEntry = {
+      id: runId,
+      scheduleId: target.scheduleId,
+      executorId: target.executorId,
+      sessionId: target.targetSessionId,
+      threadId: target.targetThreadId,
+      firedAt: now,
+      finishedAt: now + 2_500,
+      status: 'success',
+      errorMsg: null,
+      resultText: 'Triggered manually from Nara demo runtime.',
+      triggerSource: null,
+      readAt: now,
+    };
+    const prevRuns = this.runsByScheduleId.get(scheduleKey) ?? [];
+    this.runsByScheduleId.set(scheduleKey, [newRun, ...prevRuns]);
+    this.schedules = this.schedules.map((s) =>
+      s.id === scheduleKey
+        ? {
+            ...s,
+            running: false,
+            lastFiredAt: now,
+            lastFinishedAt: now + 2_500,
+            latestRunStatus: 'success',
+            latestRunAt: now,
+            recentRuns: [
+              {
+                id: newRun.id,
+                status: newRun.status,
+                firedAt: newRun.firedAt,
+                finishedAt: newRun.finishedAt,
+                sessionId: newRun.sessionId,
+                threadId: newRun.threadId,
+                readAt: newRun.readAt,
+              },
+              ...s.recentRuns,
+            ].slice(0, 8),
+          }
+        : s,
+    );
+    this.emit({ type: 'schedules-changed', data: { reason: 'run-now' } });
+    return {};
+  }
+
+  async deleteSchedule(
+    scheduleKey: string,
+    _target?: {
+      source?: string | null;
+      workingDir?: string | null;
+      projectConfigId?: string | null;
+    },
+  ): Promise<void> {
+    this.schedules = this.schedules.filter((s) => s.id !== scheduleKey);
+    this.runsByScheduleId.delete(scheduleKey);
+    this.emit({ type: 'schedules-changed', data: { reason: 'delete' } });
+  }
+
+  async markScheduleRunsRead(scheduleKey: string): Promise<void> {
+    const now = Date.now();
+    const runs = this.runsByScheduleId.get(scheduleKey);
+    if (runs) {
+      this.runsByScheduleId.set(
+        scheduleKey,
+        runs.map((r) => (r.readAt ? r : { ...r, readAt: now })),
+      );
+    }
+    this.schedules = this.schedules.map((s) =>
+      s.id === scheduleKey ? { ...s, unreadCount: 0, unreadFailedCount: 0 } : s,
+    );
+    this.emit({ type: 'schedules-changed', data: { reason: 'mark-read' } });
   }
 
   onEvent(listener: (event: NaraRuntimeEvent) => void): () => void {

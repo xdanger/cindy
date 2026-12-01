@@ -2,10 +2,16 @@ import { describe, expect, it } from 'vitest';
 import { BUILTIN_CINDY_BUDDY_ID } from './net/buddies';
 import {
   formatNaraUrl,
+  isOverlayRoute,
+  isWorkspaceRoute,
+  parseBackgroundWorkspaceUrl,
   parseNaraUrl,
+  readOverlayHistoryMeta,
+  resolveBackgroundWorkspaceRoute,
   resolveDefaultHomeRoute,
   routesEqual,
   type NaraRoute,
+  type WorkspaceRoute,
 } from './router';
 
 describe('Nara URL router', () => {
@@ -71,6 +77,11 @@ describe('Nara URL router', () => {
         expected: '/threads/dev-mac/sess-old?archived=1&tab=artifacts',
       },
       { route: { kind: 'status', tab: 'devices' }, expected: '/status/devices' },
+      { route: { kind: 'automations' }, expected: '/automations' },
+      {
+        route: { kind: 'automations', scheduleId: 'dev-mac::sch-daily' },
+        expected: '/automations/dev-mac/sch-daily',
+      },
       { route: { kind: 'status', tab: 'sync' }, expected: '/status/sync' },
       { route: { kind: 'status', tab: 'push' }, expected: '/status/push' },
       { route: { kind: 'status', tab: 'logs' }, expected: '/status/logs' },
@@ -121,5 +132,66 @@ describe('Nara URL router', () => {
       kind: 'threads',
       statusMode: 'active',
     });
+  });
+
+  it('preserves the active workspace route behind Status/Settings overlays and falls back on direct deep links', () => {
+    const activeThread: WorkspaceRoute = {
+      kind: 'threads',
+      statusMode: 'active',
+      threadId: 'dev-mac::sess-42',
+      tabId: 'terminal',
+    };
+    const activeBuddy: WorkspaceRoute = {
+      kind: 'buddy',
+      buddyId: BUILTIN_CINDY_BUDDY_ID,
+      threadId: 'dev-mac::sess-cindy',
+    };
+    const activeAutomation: WorkspaceRoute = {
+      kind: 'automations',
+      scheduleId: 'dev-mac::sch-daily',
+    };
+
+    expect(isOverlayRoute({ kind: 'status', tab: 'devices' })).toBe(true);
+    expect(isOverlayRoute({ kind: 'settings', section: 'appearance' })).toBe(true);
+    expect(isOverlayRoute(activeThread)).toBe(false);
+    expect(isOverlayRoute(activeAutomation)).toBe(false);
+    expect(isWorkspaceRoute(activeThread)).toBe(true);
+    expect(isWorkspaceRoute(activeAutomation)).toBe(true);
+    expect(isWorkspaceRoute({ kind: 'settings', section: 'general' })).toBe(false);
+
+    // Opening Status or Settings keeps the underlying thread/buddy/automation route intact
+    expect(resolveBackgroundWorkspaceRoute({ kind: 'settings', section: 'general' }, activeThread)).toEqual(
+      activeThread,
+    );
+    expect(resolveBackgroundWorkspaceRoute({ kind: 'status', tab: 'logs' }, activeBuddy)).toEqual(
+      activeBuddy,
+    );
+    expect(
+      resolveBackgroundWorkspaceRoute({ kind: 'settings', section: 'general' }, activeAutomation),
+    ).toEqual(activeAutomation);
+    // Landing directly on /settings/* or /status/* falls back to the default Threads route
+    expect(resolveBackgroundWorkspaceRoute({ kind: 'settings', section: 'shortcuts' }, null)).toEqual({
+      kind: 'threads',
+      statusMode: 'active',
+    });
+    expect(
+      resolveBackgroundWorkspaceRoute({ kind: 'status', tab: 'sync' }, null, 'archived'),
+    ).toEqual({
+      kind: 'threads',
+      statusMode: 'archived',
+    });
+
+    // History metadata round-trips overlay backdrop URLs while rejecting non-workspace URLs
+    expect(
+      readOverlayHistoryMeta({
+        naraOverlay: { openedInApp: true, backgroundUrl: '/threads/dev-mac/sess-42?tab=terminal' },
+      }),
+    ).toEqual({
+      openedInApp: true,
+      backgroundUrl: '/threads/dev-mac/sess-42?tab=terminal',
+    });
+    expect(readOverlayHistoryMeta({ naraOverlay: { openedInApp: 'yes' } })).toBeNull();
+    expect(parseBackgroundWorkspaceUrl('/threads/dev-mac/sess-42?tab=terminal')).toEqual(activeThread);
+    expect(parseBackgroundWorkspaceUrl('/settings/general')).toBeNull();
   });
 });

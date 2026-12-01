@@ -140,6 +140,7 @@ export interface UnifiedThread {
   workspaceKind?: string | null;
   orcaRole?: string | null;
   sideChatPromoted?: boolean;
+  isAutomationThread?: boolean;
   status: 'active' | 'archived';
   pinned: boolean;
   pinnedAt?: string | null;
@@ -460,4 +461,105 @@ export interface RemotePushEvent {
   deviceId: string;
   channel: string;
   payload: Record<string, unknown>;
+}
+
+export type ScheduleStatus = 'active' | 'paused' | 'expired';
+
+export type ScheduleRunStatus =
+  | 'running'
+  | 'success'
+  | 'failed'
+  | 'aborted'
+  | 'interrupted'
+  | 'skipped';
+
+export interface ScheduleRecentRun {
+  id: string;
+  status: ScheduleRunStatus;
+  firedAt: number;
+  finishedAt?: number | null;
+  sessionId?: string | null;
+  threadId?: string | null;
+  readAt?: number | null;
+  failureRecovered?: boolean;
+  preRunTransientQuiet?: boolean;
+}
+
+export interface ScheduleRunEntry {
+  id: string;
+  scheduleId: string;
+  executorId: string;
+  sessionId: string | null;
+  threadId: string | null;
+  firedAt: number;
+  finishedAt: number | null;
+  status: ScheduleRunStatus;
+  errorMsg: string | null;
+  resultText: string | null;
+  triggerSource: 'webhook' | 'pr-status' | 'pr-check' | null;
+  readAt: number | null;
+  failureRecovered?: boolean;
+  totalTokens?: number | null;
+}
+
+export interface UnifiedSchedule {
+  /** Composite key `${executorId}::${scheduleId}` */
+  id: string;
+  scheduleId: string;
+  executorId: string;
+  executorName: string;
+  executorOnline: boolean;
+  name: string;
+  prompt: string;
+  status: ScheduleStatus;
+  source: 'user' | 'project' | 'bot' | null;
+  projectConfigId: string | null;
+  summaryOnly?: boolean;
+  cronExpr: string;
+  timezone: string;
+  recurring: boolean;
+  manual: boolean;
+  intervalMs: number | null;
+  targetSessionId: string | null;
+  targetThreadId: string | null;
+  persistentSession: boolean;
+  workingDir: string | null;
+  projectName: string | null;
+  agentKind: string | null;
+  model: string | null;
+  executionMode: 'agent' | 'script';
+  silentWhenIdle: boolean;
+  hasWebhook: boolean;
+  hasPreRunHook: boolean;
+  nextFireAt: number | null;
+  lastFiredAt: number | null;
+  lastFinishedAt: number | null;
+  expireAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+  running: boolean;
+  unreadCount: number;
+  unreadFailedCount: number;
+  latestRunStatus: ScheduleRunStatus | null;
+  latestRunAt: number | null;
+  latestRunSessionId: string | null;
+  latestRunThreadId: string | null;
+  linkedThreadIds?: string[];
+  recentRuns: ScheduleRecentRun[];
+}
+
+export interface SchedulesResponse {
+  schedules: UnifiedSchedule[];
+  errors: RunnerSyncError[];
+}
+
+export interface RunScheduleNowResult {
+  uncertainTimeout?: boolean;
+}
+
+export interface MessageAutomationOriginInfo {
+  kind: 'scheduler';
+  scheduleId?: string;
+  scheduleName?: string;
+  runId?: string;
 }

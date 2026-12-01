@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { resolveNextOverlayTabIndex } from './components/OverlayPanelModal';
 import {
   MOBILE_BREAKPOINT_PX,
   OLDER_LOAD_THRESHOLD_PX,
@@ -249,5 +250,16 @@ describe('responsive helpers', () => {
     expect(hasScrollableHorizontalOverflow(180, 180, 'auto')).toBe(false);
     expect(hasScrollableHorizontalOverflow(320, 180, 'hidden')).toBe(false);
     expect(hasScrollableHorizontalOverflow(320, 180, 'visible')).toBe(false);
+  });
+
+  it('cycles overlay panel tabs cleanly on arrow, Home, and End keys', () => {
+    expect(resolveNextOverlayTabIndex(0, 4, 'ArrowDown')).toBe(1);
+    expect(resolveNextOverlayTabIndex(3, 4, 'ArrowRight')).toBe(0);
+    expect(resolveNextOverlayTabIndex(0, 4, 'ArrowUp')).toBe(3);
+    expect(resolveNextOverlayTabIndex(2, 4, 'ArrowLeft')).toBe(1);
+    expect(resolveNextOverlayTabIndex(2, 4, 'Home')).toBe(0);
+    expect(resolveNextOverlayTabIndex(0, 4, 'End')).toBe(3);
+    expect(resolveNextOverlayTabIndex(1, 4, 'Enter')).toBeNull();
+    expect(resolveNextOverlayTabIndex(0, 0, 'ArrowDown')).toBeNull();
   });
 });

@@ -7,7 +7,8 @@
  * - All engines: Claude Code (`Bash/Read/Grep/...`), Codex (`exec/file_change/web_search`),
  *   Pi (`bash/read/edit/write/grep/find/ls`), and ACP (`toolName` display title + `acpKind`).
  */
-import type { RawMessage } from './types';
+import type { MessageAutomationOriginInfo, RawMessage } from './types';
+import { extractMessageAutomationOrigin } from './schedules';
 import { translate, type MessageKey, type SupportedLocale } from './i18n';
 import { parseMessageTimestamp } from './messageOrder';
 
@@ -95,6 +96,7 @@ export type TranscriptItem =
       text: string;
       images?: TranscriptUserImage[];
       files?: TranscriptUserFile[];
+      automationOrigin?: MessageAutomationOriginInfo;
     }
   | { kind: 'assistant'; key: string; text: string }
   | { kind: 'error'; key: string; text: string }
@@ -660,6 +662,7 @@ type FlatEvent =
       text: string;
       images?: TranscriptUserImage[];
       files?: TranscriptUserFile[];
+      automationOrigin?: MessageAutomationOriginInfo;
       timestampMs?: number;
       clock?: TimestampClock;
     }
@@ -745,8 +748,10 @@ function flattenMessage(msg: RawMessage, idx: number): FlatEvent[] {
   const msgToolUseId = readString(msg.toolUseId) ?? undefined;
 
   if (role === 'user') {
+    const automationOrigin = extractMessageAutomationOrigin(msg.agentMeta);
+    const originField = automationOrigin ? { automationOrigin } : {};
     if (typeof parsed === 'string') {
-      return parsed.trim() ? [{ kind: 'user', key, text: parsed }] : [];
+      return parsed.trim() ? [{ kind: 'user', key, text: parsed, ...originField }] : [];
     }
     if (Array.isArray(parsed)) {
       const recognized: string[] = [];
@@ -788,7 +793,7 @@ function flattenMessage(msg: RawMessage, idx: number): FlatEvent[] {
       }
       if (recognized.length === 0 && images.length === 0 && files.length === 0 && parsed.length > 0) {
         const fallback = formatJsonOrText(parsed);
-        return fallback ? [{ kind: 'user', key, text: fallback }] : [];
+        return fallback ? [{ kind: 'user', key, text: fallback, ...originField }] : [];
       }
       const parts = [...recognized, ...unrecognized];
       const text = parts.join('\n\n');
@@ -800,6 +805,7 @@ function flattenMessage(msg: RawMessage, idx: number): FlatEvent[] {
           text,
           ...(images.length > 0 ? { images } : {}),
           ...(files.length > 0 ? { files } : {}),
+          ...originField,
         },
       ];
     }
@@ -816,14 +822,15 @@ function flattenMessage(msg: RawMessage, idx: number): FlatEvent[] {
             text: rawText?.trim() ? rawText : '',
             ...(images.length > 0 ? { images } : {}),
             ...(files.length > 0 ? { files } : {}),
+            ...originField,
           },
         ];
       }
       const text = readString(obj.text) ?? readString(obj.content) ?? formatJsonOrText(parsed);
-      return text ? [{ kind: 'user', key, text }] : [];
+      return text ? [{ kind: 'user', key, text, ...originField }] : [];
     }
     const text = formatJsonOrText(parsed);
-    return text ? [{ kind: 'user', key, text }] : [];
+    return text ? [{ kind: 'user', key, text, ...originField }] : [];
   }
 
   if (role === 'thinking') {
@@ -1452,6 +1459,7 @@ export function buildTranscriptItems(
         text: ev.text,
         ...(ev.images ? { images: ev.images } : {}),
         ...(ev.files ? { files: ev.files } : {}),
+        ...(ev.automationOrigin ? { automationOrigin: ev.automationOrigin } : {}),
       });
       continue;
     }
