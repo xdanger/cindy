@@ -85,6 +85,16 @@ describe('User message Markdown rendering', () => {
       expect(a.getAttribute('target')).toBe('_blank');
       expect(a.getAttribute('rel')).toBe('noreferrer noopener');
     }
+
+    // Emphasis/strikethrough wrapping bare URLs must keep closing delimiters for Markdown parsing
+    const wrappedUrlRoot = renderUserMessage(
+      '**https://example.com** *https://example.org* ~~https://example.net~~ **See https://example.com/?a=*b***',
+    );
+    expect(wrappedUrlRoot.querySelector('strong a')?.getAttribute('href')).toBe('https://example.com');
+    expect(wrappedUrlRoot.querySelector('em a')?.getAttribute('href')).toBe('https://example.org');
+    expect(wrappedUrlRoot.querySelector('del a')?.getAttribute('href')).toBe('https://example.net');
+    const wrappedLinks = Array.from(wrappedUrlRoot.querySelectorAll('a'));
+    expect(wrappedLinks[3]?.getAttribute('href')).toBe('https://example.com/?a=*b*');
   });
 
   it('renders block constructs, nested code blocks untouched, and localizes the code-block copy button', () => {

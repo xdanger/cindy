@@ -154,6 +154,54 @@ interface ProtectedUrlState {
   urls: readonly string[];
 }
 
+function peelClosingInlineDelimiters(
+  url: string,
+  before: string,
+): { url: string; trailing: string } {
+  // Explicit Markdown destinations (`[label](url)`) terminate at `)`, not emphasis markers.
+  if (before.endsWith('](')) {
+    return { url, trailing: '' };
+  }
+  let openStrike = false;
+  let openBold = false;
+  let openItalic = false;
+  for (let i = 0; i < before.length; i += 1) {
+    if (before.startsWith('~~', i)) {
+      openStrike = !openStrike;
+      i += 1;
+    } else if (before.startsWith('**', i)) {
+      openBold = !openBold;
+      i += 1;
+    } else if (before[i] === '*') {
+      openItalic = !openItalic;
+    }
+  }
+
+  let cur = url;
+  let peeled = '';
+  let changed = true;
+  while (changed) {
+    changed = false;
+    if (openStrike && cur.endsWith('~~')) {
+      cur = cur.slice(0, -2);
+      peeled = `~~${peeled}`;
+      openStrike = false;
+      changed = true;
+    } else if (openBold && cur.endsWith('**')) {
+      cur = cur.slice(0, -2);
+      peeled = `**${peeled}`;
+      openBold = false;
+      changed = true;
+    } else if (openItalic && cur.endsWith('*')) {
+      cur = cur.slice(0, -1);
+      peeled = `*${peeled}`;
+      openItalic = false;
+      changed = true;
+    }
+  }
+  return { url: cur, trailing: peeled };
+}
+
 function protectUrlsInPlainSegment(segment: string, urls: string[]): string {
   if (
     (!segment.includes('http://') && !segment.includes('https://')) ||
@@ -162,9 +210,12 @@ function protectUrlsInPlainSegment(segment: string, urls: string[]): string {
     return segment;
   }
   PROTECTABLE_URL_RE.lastIndex = 0;
-  return segment.replace(PROTECTABLE_URL_RE, (raw) => {
+  return segment.replace(PROTECTABLE_URL_RE, (raw, offset: number) => {
     if (!raw.includes('*') && !raw.includes('~')) return raw;
-    const { url, trailing } = trimBareUrl(raw);
+    const trimmed = trimBareUrl(raw);
+    const peeled = peelClosingInlineDelimiters(trimmed.url, segment.slice(0, offset));
+    const url = peeled.url;
+    const trailing = `${peeled.trailing}${trimmed.trailing}`;
     if (!url || (!url.includes('*') && !url.includes('~'))) return raw;
     const idx = urls.length;
     urls.push(url);
