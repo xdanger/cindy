@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
+import { threadDraftSync } from '../draftSync';
 import {
   MAX_ATTACHMENTS,
   OSS_ATTACHMENT_MAX_BYTES,
@@ -112,10 +113,12 @@ export function useComposerAttachments({
   executorId,
   scopeKey,
   enabled = true,
+  discardOnScopeChange = true,
 }: {
   executorId: string;
   scopeKey: string;
   enabled?: boolean;
+  discardOnScopeChange?: boolean;
 }) {
   const { t } = useI18n();
   const [items, setItems] = useState<ComposerAttachmentItem[]>([]);
@@ -142,6 +145,7 @@ export function useComposerAttachments({
     if (!uploaded) return;
     if (uploaded.pathOrigin === 'desktop-host') return;
     if (submittedPathsRef.current.has(uploaded.path)) return;
+    if (threadDraftSync.isAttachmentInFlight(uploaded.path)) return;
     void api.discardUploadedAttachment(uploaded);
   }, []);
 
@@ -263,17 +267,23 @@ export function useComposerAttachments({
   };
 
   const beginSubmission = useCallback((submitted: readonly NaraSerializedAttachment[]) => {
+    const paths: string[] = [];
     for (const item of submitted) {
       submittedPathsRef.current.add(item.path);
+      paths.push(item.path);
     }
+    threadDraftSync.retainInFlightAttachments(paths);
   }, []);
 
   const endSubmission = useCallback(
     (submitted: readonly NaraSerializedAttachment[], opts: { accepted: boolean; keepProtected?: boolean }) => {
       if (opts.accepted || !opts.keepProtected) {
+        const paths: string[] = [];
         for (const item of submitted) {
           submittedPathsRef.current.delete(item.path);
+          paths.push(item.path);
         }
+        threadDraftSync.releaseInFlightAttachments(paths);
       }
     },
     [],
@@ -347,7 +357,7 @@ export function useComposerAttachments({
     prevExecutorIdRef.current = executorId;
 
     if (scopeChanged) {
-      clearAll({ discardRemote: true });
+      clearAll({ discardRemote: discardOnScopeChange });
       return;
     }
 
@@ -384,6 +394,8 @@ export function useComposerAttachments({
   }, [scopeKey, executorId, t, clearAll, discardIfUnsubmitted]);
 
   // Cleanup on unmount (never deletes attachments currently in flight to the Runner)
+  const discardOnScopeChangeRef = useRef(discardOnScopeChange);
+  discardOnScopeChangeRef.current = discardOnScopeChange;
   useEffect(() => {
     return () => {
       generationRef.current += 1;
@@ -393,7 +405,13 @@ export function useComposerAttachments({
       itemsRef.current = [];
       for (const item of prevItems) {
         revokePreview(item.previewUrl);
-        discardIfUnsubmitted(item.uploaded);
+        if (discardOnScopeChangeRef.current) {
+          discardIfUnsubmitted(item.uploaded);
+        }
+      }
+      if (submittedPathsRef.current.size > 0) {
+        threadDraftSync.releaseInFlightAttachments([...submittedPathsRef.current]);
+        submittedPathsRef.current.clear();
       }
     };
   }, [discardIfUnsubmitted]);
@@ -546,6 +564,58 @@ export function useComposerAttachments({
     [clearAll, t],
   );
 
+  const syncReadyAttachments = useCallback(
+    (incomingReady: readonly NaraSerializedAttachment[], targetDeviceId: string) => {
+      const current = itemsRef.current;
+      const inFlightOrError = current.filter((item) => item.status !== 'ready');
+      const existingReadyByPath = new Map<string, ComposerAttachmentItem>();
+      for (const item of current) {
+        if (item.status === 'ready' && item.uploaded?.path) {
+          existingReadyByPath.set(item.uploaded.path, item);
+        }
+      }
+
+      const incomingPaths = new Set(incomingReady.map((a) => a.path));
+      const sameReady =
+        existingReadyByPath.size === incomingReady.length &&
+        incomingReady.every((a) => existingReadyByPath.has(a.path));
+      if (sameReady) return;
+
+      for (const [path, item] of existingReadyByPath.entries()) {
+        if (!incomingPaths.has(path)) {
+          revokePreview(item.previewUrl);
+        }
+      }
+
+      const nextReady: ComposerAttachmentItem[] = incomingReady.slice(0, MAX_ATTACHMENTS).map((uploaded) => {
+        const existing = existingReadyByPath.get(uploaded.path);
+        if (existing) {
+          return { ...existing, uploaded, targetDeviceId };
+        }
+        const displayName = uploaded.name || uploaded.originalName || 'file';
+        const category = uploaded.category ?? categorizeAttachment(displayName, uploaded.mimeType || undefined);
+        return {
+          localId: makeLocalAttachmentId(),
+          file: null,
+          name: displayName,
+          size: uploaded.size || 0,
+          category,
+          previewUrl: null,
+          status: 'ready',
+          progress: 1,
+          error: null,
+          uploaded,
+          targetDeviceId,
+        };
+      });
+
+      const merged = [...nextReady, ...inFlightOrError].slice(0, MAX_ATTACHMENTS);
+      itemsRef.current = merged;
+      setItems(merged);
+    },
+    [],
+  );
+
   const hasUploading = items.some((item) => item.status === 'queued' || item.status === 'uploading');
   const hasFailed = items.some((item) => item.status === 'error');
   const readyAttachments: NaraSerializedAttachment[] = items
@@ -567,6 +637,7 @@ export function useComposerAttachments({
     endSubmission,
     reuploadProtectedItems,
     restoreReadyAttachments,
+    syncReadyAttachments,
     clearAll,
   };
 }

@@ -37,8 +37,16 @@ import {
   resolveComposerActionButton,
   type StashedComposerDraft,
 } from '../composerState';
+import {
+  deserializeStashedDrafts,
+  serializeStashedDrafts,
+  threadDraftSync,
+} from '../draftSync';
 import { randomUuid } from '../net/browserCrypto';
 import type { PendingThreadCreation } from '../pendingThreadCreation';
+import type { StreamingState } from '../streamingReconcile';
+
+export type { StreamingState };
 import type {
   InteractionRequest,
   PendingInteractionEntry,
@@ -95,13 +103,6 @@ function FeatureTabIcon({ kind, size = 12 }: { kind: ThreadFeatureTabKind; size?
     case 'artifacts':
       return <Layers size={size} style={style} />;
   }
-}
-
-export interface StreamingState {
-  text: string;
-  thinking: string;
-  tools: LiveStreamingTool[];
-  persistId?: string | null;
 }
 
 function ActivityStepRow({ step }: { step: ActivityStep }) {
@@ -359,6 +360,7 @@ function InteractionCard({
 const EMPTY_STASHED_DRAFTS: readonly StashedComposerDraft[] = [];
 
 export function ThreadView({
+  accountScope = '',
   featureTabs,
   activeTabId,
   activeThread,
@@ -392,6 +394,7 @@ export function ThreadView({
   onArchiveToggle,
   onResolveInteraction,
 }: {
+  accountScope?: string;
   featureTabs: readonly ThreadFeatureTab[];
   activeTabId: string;
   activeThread: UnifiedThread;
@@ -443,9 +446,15 @@ export function ThreadView({
   onResolveInteraction: (requestId: string, decision: unknown) => Promise<void>;
 }) {
   const { t } = useI18n();
-  const [draft, setDraft] = useState('');
+  const [draft, setDraft] = useState(() =>
+    accountScope ? threadDraftSync.getDraft(accountScope, activeThread.id).text : '',
+  );
   const draftRef = useRef(draft);
   draftRef.current = draft;
+  const accountScopeRef = useRef(accountScope);
+  accountScopeRef.current = accountScope;
+  const lastSyncedAttachmentsKeyRef = useRef('');
+  const suppressAttachmentsSyncRef = useRef(true);
   const [sending, setSending] = useState(false);
   const [aborting, setAborting] = useState(false);
   const [lockingEditClientId, setLockingEditClientId] = useState<string | null>(null);
@@ -455,8 +464,13 @@ export function ThreadView({
   const [editingQueuedItem, setEditingQueuedItem] = useState<{
     threadId: string;
     clientId: string;
+    enteredDraftRev: number | null;
   } | null>(null);
-  const editingQueuedItemRef = useRef<{ threadId: string; clientId: string } | null>(null);
+  const editingQueuedItemRef = useRef<{
+    threadId: string;
+    clientId: string;
+    enteredDraftRev: number | null;
+  } | null>(null);
   editingQueuedItemRef.current = editingQueuedItem;
   const onSetQueuedInputEditLockRef = useRef(onSetQueuedInputEditLock);
   onSetQueuedInputEditLockRef.current = onSetQueuedInputEditLock;
@@ -497,9 +511,80 @@ export function ThreadView({
     executorId: activeThread.executorId,
     scopeKey: activeThread.id,
     enabled: activeThread.executorOnline,
+    discardOnScopeChange: false,
   });
   const attachmentsItemsRef = useRef(attachments.items);
   attachmentsItemsRef.current = attachments.items;
+  const syncReadyAttachmentsRef = useRef(attachments.syncReadyAttachments);
+  syncReadyAttachmentsRef.current = attachments.syncReadyAttachments;
+
+  // Hydrate and subscribe to cross-window per-thread composer draft sync (`text`, ready attachments, stashed drafts).
+  useEffect(() => {
+    const scope = accountScope;
+    const threadId = activeThread.id;
+    const executorId = activeThread.executorId;
+
+    // Release any previous thread's queued-message edit BEFORE hydrating the destination thread's draft.
+    const prevEdit = editingQueuedItemRef.current;
+    if (prevEdit && prevEdit.threadId !== threadId) {
+      editingQueuedItemRef.current = null;
+      setEditingQueuedItem(null);
+      void onSetQueuedInputEditLockRef.current
+        ?.(prevEdit.threadId, prevEdit.clientId, false)
+        .catch(() => undefined);
+    }
+
+    if (!scope || !threadId) return;
+
+    const applySyncedDraft = (synced: ReturnType<typeof threadDraftSync.getDraft>, isInitial: boolean) => {
+      const attKey = synced.attachments.map((a) => a.path).join('\u0000');
+      lastSyncedAttachmentsKeyRef.current = attKey;
+      suppressAttachmentsSyncRef.current = true;
+      const editingThisThread = editingQueuedItemRef.current?.threadId === threadId;
+      if (!editingThisThread) {
+        setDraft(synced.text);
+        if (isInitial) {
+          syncReadyAttachmentsRef.current(synced.attachments, executorId);
+        } else {
+          syncReadyAttachmentsRef.current(synced.attachments, executorId);
+        }
+      }
+      setStashedDraftsByThread((prev) => {
+        const nextStashed = deserializeStashedDrafts(synced.stashedDrafts);
+        const curList = prev[threadId] ?? EMPTY_STASHED_DRAFTS;
+        const same =
+          curList.length === nextStashed.length &&
+          curList.every((c, i) => c.id === nextStashed[i]?.id && c.text === nextStashed[i]?.text);
+        if (same) return prev;
+        const next = { ...prev };
+        if (nextStashed.length > 0) next[threadId] = nextStashed;
+        else delete next[threadId];
+        return next;
+      });
+      queueMicrotask(() => {
+        suppressAttachmentsSyncRef.current = false;
+      });
+    };
+
+    applySyncedDraft(threadDraftSync.getDraft(scope, threadId), true);
+    return threadDraftSync.subscribe(scope, threadId, (remote) => {
+      if (activeThreadIdRef.current !== threadId) return;
+      applySyncedDraft(remote, false);
+    });
+  }, [accountScope, activeThread.id, activeThread.executorId]);
+
+  // Broadcast ready attachment additions/removals for this thread to sibling windows.
+  const readyAttachmentsKey = attachments.readyAttachments.map((a) => a.path).join('\u0000');
+  useEffect(() => {
+    if (!accountScope) return;
+    if (suppressAttachmentsSyncRef.current) return;
+    if (editingQueuedItemRef.current?.threadId === activeThread.id) return;
+    if (readyAttachmentsKey === lastSyncedAttachmentsKeyRef.current) return;
+    lastSyncedAttachmentsKeyRef.current = readyAttachmentsKey;
+    threadDraftSync.updateDraft(accountScope, activeThread.id, {
+      attachments: attachments.readyAttachments,
+    });
+  }, [accountScope, activeThread.id, readyAttachmentsKey, attachments.readyAttachments]);
 
   const activeFeatureTab =
     activeTabId !== THREAD_CHAT_TAB_ID
@@ -672,7 +757,6 @@ export function ThreadView({
     if (prevEdit && prevEdit.threadId !== activeThread.id) {
       editingQueuedItemRef.current = null;
       setEditingQueuedItem(null);
-      setDraft('');
       void onSetQueuedInputEditLockRef.current
         ?.(prevEdit.threadId, prevEdit.clientId, false)
         .catch(() => undefined);
@@ -799,26 +883,104 @@ export function ThreadView({
   }, []);
 
   const restoreTopStashedOrClear = useCallback(
-    (targetThreadId: string, targetExecutorId: string, focusAfter = true) => {
-      if (activeThreadIdRef.current !== targetThreadId) return;
+    (
+      targetThreadId: string,
+      targetExecutorId: string,
+      focusAfter = true,
+      opts?: { expectedRev?: number | null; scope?: string; hydrateIfDiverged?: boolean },
+    ) => {
+      const scope = opts?.scope ?? accountScopeRef.current;
+      const isViewingTarget = mountedRef.current && activeThreadIdRef.current === targetThreadId;
+      // If another window edited the shared draft while our send or queued edit was in flight,
+      // preserve those newer edits instead of clobbering them with an older stash or empty draft.
+      if (scope && typeof opts?.expectedRev === 'number') {
+        const currentShared = threadDraftSync.getDraft(scope, targetThreadId);
+        if (currentShared.rev !== opts.expectedRev) {
+          if (opts.hydrateIfDiverged && isViewingTarget) {
+            setDraft(currentShared.text);
+            lastSyncedAttachmentsKeyRef.current = currentShared.attachments.map((a) => a.path).join('\u0000');
+            attachments.syncReadyAttachments(currentShared.attachments, targetExecutorId);
+            const nextStashed = deserializeStashedDrafts(currentShared.stashedDrafts);
+            setStashedDraftsByThread((prev) => {
+              const next = { ...prev };
+              if (nextStashed.length > 0) next[targetThreadId] = nextStashed;
+              else delete next[targetThreadId];
+              return next;
+            });
+            if (focusAfter) focusComposerEnd();
+          }
+          return;
+        }
+      }
       const currentStack = stashedDraftsRef.current[targetThreadId] ?? EMPTY_STASHED_DRAFTS;
       const { restored, remaining } = popStashedDraft(currentStack);
       if (restored) {
-        setStashedDraftsByThread((prev) => {
-          const next = { ...prev };
-          if (remaining.length > 0) next[targetThreadId] = remaining;
-          else delete next[targetThreadId];
-          return next;
-        });
-        setDraft(restored.text);
-        attachments.restoreReadyAttachments(restored.attachments, targetExecutorId, {
-          reupload: Boolean(restored.reuploadOnRestore),
-        });
-        if (focusAfter) focusComposerEnd();
+        const restoredAtts = restored.attachments.map((a) => a.uploaded);
+        if (scope && typeof opts?.expectedRev === 'number') {
+          const res = threadDraftSync.updateDraftIfRevisionMatches(
+            scope,
+            targetThreadId,
+            opts.expectedRev,
+            {
+              text: restored.text,
+              attachments: restoredAtts,
+              stashedDrafts: serializeStashedDrafts(remaining),
+            },
+            { immediatePersist: true },
+          );
+          if (!res.applied) return;
+        } else if (scope) {
+          threadDraftSync.updateDraft(
+            scope,
+            targetThreadId,
+            {
+              text: restored.text,
+              attachments: restoredAtts,
+              stashedDrafts: serializeStashedDrafts(remaining),
+            },
+            { immediatePersist: true },
+          );
+        }
+        if (mountedRef.current) {
+          setStashedDraftsByThread((prev) => {
+            const next = { ...prev };
+            if (remaining.length > 0) next[targetThreadId] = remaining;
+            else delete next[targetThreadId];
+            return next;
+          });
+        }
+        if (isViewingTarget) {
+          setDraft(restored.text);
+          lastSyncedAttachmentsKeyRef.current = restoredAtts.map((a) => a.path).join('\u0000');
+          attachments.restoreReadyAttachments(restored.attachments, targetExecutorId, {
+            reupload: Boolean(restored.reuploadOnRestore),
+          });
+          if (focusAfter) focusComposerEnd();
+        }
       } else {
-        setDraft('');
-        composerRef.current?.clear();
-        attachments.clearAll({ discardRemote: false });
+        if (scope && typeof opts?.expectedRev === 'number') {
+          const res = threadDraftSync.updateDraftIfRevisionMatches(
+            scope,
+            targetThreadId,
+            opts.expectedRev,
+            { text: '', attachments: [], stashedDrafts: [] },
+            { immediatePersist: true },
+          );
+          if (!res.applied) return;
+        } else if (scope) {
+          threadDraftSync.updateDraft(
+            scope,
+            targetThreadId,
+            { text: '', attachments: [], stashedDrafts: [] },
+            { immediatePersist: true },
+          );
+        }
+        if (isViewingTarget) {
+          setDraft('');
+          composerRef.current?.clear();
+          lastSyncedAttachmentsKeyRef.current = '';
+          attachments.clearAll({ discardRemote: false });
+        }
       }
     },
     [attachments, focusComposerEnd],
@@ -831,9 +993,15 @@ export function ThreadView({
     if (!text && ready.length === 0) return;
     const targetThreadId = activeThread.id;
     const targetExecutorId = activeThread.executorId;
+    const submittedScope = accountScopeRef.current;
     const editingTarget =
       editingQueuedItemRef.current && editingQueuedItemRef.current.threadId === targetThreadId
         ? editingQueuedItemRef.current
+        : null;
+    const submittedDraftRev = editingTarget
+      ? editingTarget.enteredDraftRev
+      : submittedScope
+        ? threadDraftSync.getDraft(submittedScope, targetThreadId).rev
         : null;
     const effectiveMode = isStreaming ? 'enqueue' : 'send';
     const clientId = editingTarget?.clientId ?? pendingSendClientIdRef.current ?? randomUuid();
@@ -867,8 +1035,12 @@ export function ThreadView({
       }
       attachments.endSubmission(ready, { accepted: true });
       pendingSendClientIdRef.current = null;
+      restoreTopStashedOrClear(targetThreadId, targetExecutorId, true, {
+        expectedRev: submittedDraftRev,
+        scope: submittedScope,
+        hydrateIfDiverged: Boolean(editingTarget),
+      });
       if (mountedRef.current && activeThreadIdRef.current === targetThreadId) {
-        restoreTopStashedOrClear(targetThreadId, targetExecutorId, true);
         scrollToBottom('auto');
       }
     } catch (err) {
@@ -967,12 +1139,31 @@ export function ThreadView({
           createdAt: Date.now(),
           ...(hadUncertainPendingSend ? { reuploadOnRestore: true } : {}),
         };
+        const nextStashed = pushStashedDraft(
+          stashedDraftsRef.current[targetThreadId] ?? EMPTY_STASHED_DRAFTS,
+          stashed,
+        );
         setStashedDraftsByThread((prev) => ({
           ...prev,
-          [targetThreadId]: pushStashedDraft(prev[targetThreadId] ?? EMPTY_STASHED_DRAFTS, stashed),
+          [targetThreadId]: nextStashed,
         }));
+        if (accountScopeRef.current) {
+          threadDraftSync.updateDraft(
+            accountScopeRef.current,
+            targetThreadId,
+            {
+              text: '',
+              attachments: [],
+              stashedDrafts: serializeStashedDrafts(nextStashed),
+            },
+            { immediatePersist: true },
+          );
+        }
       }
-      const nextEdit = { threadId: targetThreadId, clientId: lockedRow.clientId };
+      const enteredDraftRev = accountScopeRef.current
+        ? threadDraftSync.getDraft(accountScopeRef.current, targetThreadId).rev
+        : null;
+      const nextEdit = { threadId: targetThreadId, clientId: lockedRow.clientId, enteredDraftRev };
       editingQueuedItemRef.current = nextEdit;
       setEditingQueuedItem(nextEdit);
       pendingSendClientIdRef.current = null;
@@ -1015,6 +1206,7 @@ export function ThreadView({
     if (!activeEdit || sending || lockingEditClientId !== null) return;
     const targetThreadId = activeEdit.threadId;
     const targetExecutorId = activeThread.executorId;
+    const cancelScope = accountScopeRef.current;
     setLockingEditClientId(activeEdit.clientId);
     setSendError(null);
     try {
@@ -1023,7 +1215,11 @@ export function ThreadView({
         editingQueuedItemRef.current = null;
         setEditingQueuedItem(null);
       }
-      restoreTopStashedOrClear(targetThreadId, targetExecutorId, true);
+      restoreTopStashedOrClear(targetThreadId, targetExecutorId, true, {
+        expectedRev: activeEdit.enteredDraftRev,
+        scope: cancelScope,
+        hydrateIfDiverged: true,
+      });
     } catch (err) {
       const cancelledByStop =
         err && typeof err === 'object' && (err as { code?: unknown }).code === 'CANCELLED_BY_STOP';
@@ -1040,6 +1236,7 @@ export function ThreadView({
     if (!activeEdit || !onRemoveQueuedInput || sending || lockingEditClientId !== null) return;
     const targetThreadId = activeEdit.threadId;
     const targetExecutorId = activeThread.executorId;
+    const discardScope = accountScopeRef.current;
     setLockingEditClientId(activeEdit.clientId);
     setSendError(null);
     try {
@@ -1048,7 +1245,11 @@ export function ThreadView({
         editingQueuedItemRef.current = null;
         setEditingQueuedItem(null);
       }
-      restoreTopStashedOrClear(targetThreadId, targetExecutorId, true);
+      restoreTopStashedOrClear(targetThreadId, targetExecutorId, true, {
+        expectedRev: activeEdit.enteredDraftRev,
+        scope: discardScope,
+        hydrateIfDiverged: true,
+      });
     } catch (err) {
       const cancelledByStop =
         err && typeof err === 'object' && (err as { code?: unknown }).code === 'CANCELLED_BY_STOP';
@@ -1111,27 +1312,44 @@ export function ThreadView({
       .filter((entry) => entry.status === 'ready' && entry.uploaded !== null)
       .map((entry) => ({ file: entry.file, uploaded: entry.uploaded! }));
     const hadUncertainPendingSend = pendingSendClientIdRef.current !== null;
+    const withoutTarget = removeStashedDraft(
+      stashedDraftsRef.current[targetThreadId] ?? EMPTY_STASHED_DRAFTS,
+      target.id,
+    );
+    const nextStashedList = hasDraftContent(currentText, currentReadyAttachments)
+      ? pushStashedDraft(withoutTarget, {
+          id: randomUuid(),
+          text: currentText,
+          attachments: currentReadyAttachments,
+          createdAt: Date.now(),
+          ...(hadUncertainPendingSend ? { reuploadOnRestore: true } : {}),
+        })
+      : withoutTarget;
     setStashedDraftsByThread((prev) => {
-      const withoutTarget = removeStashedDraft(prev[targetThreadId] ?? EMPTY_STASHED_DRAFTS, target.id);
-      const nextList = hasDraftContent(currentText, currentReadyAttachments)
-        ? pushStashedDraft(withoutTarget, {
-            id: randomUuid(),
-            text: currentText,
-            attachments: currentReadyAttachments,
-            createdAt: Date.now(),
-            ...(hadUncertainPendingSend ? { reuploadOnRestore: true } : {}),
-          })
-        : withoutTarget;
       const next = { ...prev };
-      if (nextList.length > 0) next[targetThreadId] = nextList;
+      if (nextStashedList.length > 0) next[targetThreadId] = nextStashedList;
       else delete next[targetThreadId];
       return next;
     });
     pendingSendClientIdRef.current = null;
     setDraft(target.text);
+    const restoredAtts = target.attachments.map((a) => a.uploaded);
+    lastSyncedAttachmentsKeyRef.current = restoredAtts.map((a) => a.path).join('\u0000');
     attachments.restoreReadyAttachments(target.attachments, activeThread.executorId, {
       reupload: Boolean(target.reuploadOnRestore),
     });
+    if (accountScopeRef.current) {
+      threadDraftSync.updateDraft(
+        accountScopeRef.current,
+        targetThreadId,
+        {
+          text: target.text,
+          attachments: restoredAtts,
+          stashedDrafts: serializeStashedDrafts(nextStashedList),
+        },
+        { immediatePersist: true },
+      );
+    }
     focusComposerEnd();
   };
 
@@ -1148,6 +1366,14 @@ export function ThreadView({
       else delete next[targetThreadId];
       return next;
     });
+    if (accountScopeRef.current) {
+      threadDraftSync.updateDraft(
+        accountScopeRef.current,
+        targetThreadId,
+        { stashedDrafts: serializeStashedDrafts(remaining) },
+        { immediatePersist: true },
+      );
+    }
     if (!discarded || discarded.attachments.length === 0) return;
     // Collect every attachment path still referenced by any remaining draft, active composer, or queued item.
     const retainedPaths = new Set<string>();
@@ -1970,6 +2196,14 @@ export function ThreadView({
               onChange={(nextValue) => {
                 invalidatePendingSend();
                 setDraft(nextValue);
+                if (
+                  accountScopeRef.current &&
+                  editingQueuedItemRef.current?.threadId !== activeThread.id
+                ) {
+                  threadDraftSync.updateDraft(accountScopeRef.current, activeThread.id, {
+                    text: nextValue,
+                  });
+                }
               }}
               onPasteFiles={(files) => {
                 if (composerLocked) return;
