@@ -21,12 +21,12 @@ import type { RunnerDevice, RunnerMetaResponse } from '../types';
 import {
   ComposerAttachmentTray,
   ImageLightbox,
-  extractClipboardFiles,
   hasDraggedFiles,
   useComposerAttachments,
   type LightboxImageTarget,
 } from './ComposerAttachments';
 import { DevicePicker, WorkdirPicker, isImeComposing } from './ComposerPickers';
+import { MarkdownComposer, type MarkdownComposerHandle } from './MarkdownComposer';
 import { ModelPicker } from './ModelPicker';
 
 type OpenComposerPicker = 'device' | 'workdir' | 'model' | null;
@@ -153,7 +153,7 @@ export function NewThreadModal({
   const [error, setError] = useState<string | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<LightboxImageTarget | null>(null);
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const composerRef = useRef<MarkdownComposerHandle | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const dragDepthRef = useRef(0);
   const pendingSendClientIdRef = useRef<string | null>(null);
@@ -316,7 +316,7 @@ export function NewThreadModal({
     if (valid && valid.deviceId !== executorId) {
       setExecutorId(valid.deviceId);
     }
-    setTimeout(() => textareaRef.current?.focus(), 20);
+    setTimeout(() => composerRef.current?.focus('end'), 20);
   }, [open, preferredExecutorId, restoreDraft, runners.length]);
 
   useEffect(() => {
@@ -657,6 +657,7 @@ export function NewThreadModal({
       pendingCreatedThreadRef.current = null;
       restoreStashedOnNextOpenRef.current = Boolean(stashedDraftRef.current);
       setPrompt('');
+      composerRef.current?.clear();
       setSubmitting(false);
       attachments.clearAll({ discardRemote: false });
       onClose();
@@ -697,6 +698,7 @@ export function NewThreadModal({
       pendingSendClientIdRef.current = null;
       pendingCreatedThreadRef.current = null;
       setPrompt('');
+      composerRef.current?.clear();
       attachments.clearAll({ discardRemote: false });
       onClose();
       if (res.threadId) {
@@ -835,32 +837,25 @@ export function NewThreadModal({
             }}
           />
 
-          <textarea
-            ref={textareaRef}
+          <MarkdownComposer
+            ref={composerRef}
             className="nara-command-textarea"
             placeholder={t('newThread.promptPlaceholder')}
+            ariaLabel={t('newThread.promptPlaceholder')}
             value={prompt}
             disabled={submitting}
-            onChange={(e) => {
+            onChange={(nextValue) => {
               if (submitting) return;
               invalidatePendingSend();
-              setPrompt(e.target.value);
+              setPrompt(nextValue);
             }}
-            onPaste={(e) => {
+            onPasteFiles={(files) => {
               if (submitting) return;
-              const files = extractClipboardFiles(e.clipboardData);
-              if (files.length === 0) return;
-              const hasText = Boolean(e.clipboardData?.getData('text/plain'));
-              if (!hasText) e.preventDefault();
               invalidatePendingSend();
               attachments.addFiles(files);
             }}
-            onKeyDown={(e) => {
-              if (isImeComposing(e)) return;
-              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                e.preventDefault();
-                void handleSubmit();
-              }
+            onSubmit={() => {
+              void handleSubmit();
             }}
           />
 
