@@ -2197,49 +2197,55 @@ export function App() {
           ) {
             setThreadActiveAttention(threadKey, false);
           }
-          setThreads((prev) =>
-            prev.map((t) =>
-              t.id === threadKey
-                ? {
-                    ...t,
-                    running,
-                    needsYou: listNeedsAttention
-                      ? true
-                      : classified === 'running' || classified === 'completed' || classified === 'error'
-                        ? false
-                        : t.needsYou,
-                    waitingOn: needsInteraction
-                      ? 'user'
-                      : (classified === 'running' || classified === 'completed' || classified === 'error') &&
-                          t.waitingOn === 'user'
-                        ? 'none'
-                        : t.waitingOn,
-                    pendingInteractionCount: needsInteraction
-                      ? Math.max(1, t.pendingInteractionCount)
-                      : classified === 'running' || classified === 'completed' || classified === 'error'
-                        ? 0
-                        : t.pendingInteractionCount,
-                  }
-                : t,
-            ),
+          const nextThreads = threadsRef.current.map((t) =>
+            t.id === threadKey
+              ? {
+                  ...t,
+                  running,
+                  needsYou: listNeedsAttention
+                    ? true
+                    : classified === 'running' || classified === 'completed' || classified === 'error'
+                      ? false
+                      : t.needsYou,
+                  waitingOn: needsInteraction
+                    ? 'user'
+                    : (classified === 'running' || classified === 'completed' || classified === 'error') &&
+                        t.waitingOn === 'user'
+                      ? 'none'
+                      : t.waitingOn,
+                  pendingInteractionCount: needsInteraction
+                    ? Math.max(1, t.pendingInteractionCount)
+                    : classified === 'running' || classified === 'completed' || classified === 'error'
+                      ? 0
+                      : t.pendingInteractionCount,
+                }
+              : t,
           );
-          setBuddies((prev) =>
-            prev.some((b) => b.canonicalThreadId === threadKey)
-              ? prev.map((b) =>
-                  b.canonicalThreadId === threadKey
-                    ? {
-                        ...b,
-                        running,
-                        needsYou: listNeedsAttention
-                          ? true
-                          : classified === 'running' || classified === 'completed' || classified === 'error'
-                            ? false
-                            : b.needsYou,
-                      }
-                    : b,
-                )
-              : prev,
-          );
+          threadsRef.current = nextThreads;
+          setThreads(nextThreads);
+          setBuddies((prev) => {
+            let changed = false;
+            const next = prev.map((b) => {
+              const members =
+                statusModeRef.current === 'active' ? listThreadsForBuddy(nextThreads, b) : [];
+              const belongs =
+                b.canonicalThreadId === threadKey || members.some((t) => t.id === threadKey);
+              if (!belongs) return b;
+              let nextRunning = b.running;
+              let nextNeedsYou = b.needsYou;
+              if (members.length > 0) {
+                nextRunning = members.some((t) => t.running);
+                nextNeedsYou = members.some((t) => t.needsYou);
+              } else {
+                if (running) nextRunning = true;
+                if (listNeedsAttention) nextNeedsYou = true;
+              }
+              if (nextRunning === b.running && nextNeedsYou === b.needsYou) return b;
+              changed = true;
+              return { ...b, running: nextRunning, needsYou: nextNeedsYou };
+            });
+            return changed ? next : prev;
+          });
           if (threadKey === activeThreadIdRef.current) {
             liveStreamRevisionRef.current += 1;
             threadFreshRevisionRef.current += 1;
@@ -2310,24 +2316,40 @@ export function App() {
             );
           }
           setThreadActiveAttention(threadKey, true);
-          setThreads((prev) =>
-            prev.map((t) =>
-              t.id === threadKey
-                ? { ...t, needsYou: true, waitingOn: 'user', pendingInteractionCount: t.pendingInteractionCount + 1 }
-                : t,
-            ),
+          const nextThreads = threadsRef.current.map((t) =>
+            t.id === threadKey
+              ? { ...t, needsYou: true, waitingOn: 'user' as const, pendingInteractionCount: t.pendingInteractionCount + 1 }
+              : t,
           );
-          setBuddies((prev) =>
-            prev.some((b) => b.canonicalThreadId === threadKey)
-              ? prev.map((b) => (b.canonicalThreadId === threadKey ? { ...b, needsYou: true } : b))
-              : prev,
-          );
+          threadsRef.current = nextThreads;
+          setThreads(nextThreads);
+          setBuddies((prev) => {
+            let changed = false;
+            const next = prev.map((b) => {
+              const belongs =
+                b.canonicalThreadId === threadKey ||
+                (statusModeRef.current === 'active' &&
+                  listThreadsForBuddy(nextThreads, b).some((t) => t.id === threadKey));
+              if (!belongs || b.needsYou) return b;
+              changed = true;
+              return { ...b, needsYou: true };
+            });
+            return changed ? next : prev;
+          });
           if (threadKey === activeThreadIdRef.current) {
             threadFreshRevisionRef.current += 1;
-            setPendingInteractions((prev) => {
-              if (prev.some((x) => (x.request?.requestId ?? x.requestId) === req.requestId)) return prev;
-              return [...prev, { request: req }];
-            });
+            const exists = pendingInteractionsRef.current.some(
+              (x) => (x.request?.requestId ?? x.requestId) === req.requestId,
+            );
+            if (!exists) {
+              const nextPending = [...pendingInteractionsRef.current, { request: req }];
+              pendingInteractionsRef.current = nextPending;
+              setPendingInteractions((prev) =>
+                prev.some((x) => (x.request?.requestId ?? x.requestId) === req.requestId)
+                  ? prev
+                  : [...prev, { request: req }],
+              );
+            }
           }
           return;
         }
@@ -2346,18 +2368,27 @@ export function App() {
           const reqId = payload.requestId;
           threadFreshRevisionRef.current += 1;
           const dismissedThreadId = threadKey ?? activeThreadIdRef.current;
+          const nextPending = pendingInteractionsRef.current.filter(
+            (x) => (x.request?.requestId ?? x.requestId) !== reqId,
+          );
+          pendingInteractionsRef.current = nextPending;
+          setPendingInteractions((prev) =>
+            prev.filter((x) => (x.request?.requestId ?? x.requestId) !== reqId),
+          );
           let remainingCount = 0;
           if (dismissedThreadId && dismissedThreadId === activeThreadIdRef.current) {
-            const remaining = pendingInteractionsRef.current.filter(
-              (x) => (x.request?.requestId ?? x.requestId) !== reqId,
-            );
-            remainingCount = remaining.length;
-            setPendingInteractions(remaining);
-          } else {
-            setPendingInteractions((prev) => prev.filter((x) => (x.request?.requestId ?? x.requestId) !== reqId));
-            if (dismissedThreadId) {
-              const target = threadsRef.current.find((t) => t.id === dismissedThreadId);
-              remainingCount = Math.max(0, (target?.pendingInteractionCount ?? 1) - 1);
+            remainingCount = nextPending.length;
+          } else if (dismissedThreadId) {
+            const target = threadsRef.current.find((t) => t.id === dismissedThreadId);
+            remainingCount = Math.max(0, (target?.pendingInteractionCount ?? 1) - 1);
+            if (target) {
+              const updatedThreads = threadsRef.current.map((t) =>
+                t.id === dismissedThreadId
+                  ? { ...t, pendingInteractionCount: remainingCount }
+                  : t,
+              );
+              threadsRef.current = updatedThreads;
+              setThreads(updatedThreads);
             }
           }
           if (dismissedThreadId) {
