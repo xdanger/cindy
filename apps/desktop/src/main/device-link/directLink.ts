@@ -57,7 +57,10 @@ function ensureStarted(): Promise<void> {
   if (crashes >= 2 && performance.now() < retryAt) return Promise.reject(new Error('DIRECT_RUNTIME_UNAVAILABLE'));
   if (!registered) {
     registered = true;
-    finishDataTraffic = registerRtcTraffic(host, DIRECT_LINK_LOCAL);
+    finishDataTraffic = registerRtcTraffic(host, {
+      ...DIRECT_LINK_LOCAL,
+      AGENT_NET_TRAFFIC: AGENT_NET_RTC_LOCAL.TRAFFIC,
+    });
     ipcMain.handle(DIRECT_LINK_LOCAL.EVENT, (event, payload: unknown) => {
       host.assertSender(event);
       // Bridge validates shape, frame sizes, connection ownership and pending operation IDs.

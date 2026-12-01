@@ -89,13 +89,15 @@ export interface TopologyNode {
 
 export interface TopologyGroup {
   key: TopologyGroupKey;
-  /** 对半分时第二半是 `<key>#2`。 */
+  /** 对半分时第二半是 `<key>#2`；不经过配置中转站的 WebRTC TURN 组为 `relay#webrtc`。 */
   id: string;
   side: TopologySide;
   ids: string[];
   /** 实际画出来的行;离线折叠时只有 OFFLINE_FOLD_ID。 */
   rows: string[];
   collapsed: boolean;
+  /** 明确为 false 时不经配置的 Cindy 中转圆点与干线绘制（例如经 WebRTC TURN 中继）。 */
+  viaRelay?: boolean;
 }
 
 export interface TopologyRelay {
@@ -297,8 +299,24 @@ export function buildTopology(input: BuildTopologyInput): TopologyModel {
       raw.push({ key, id: key, ids, rows: [OFFLINE_FOLD_ID], collapsed: true });
       continue;
     }
-    // 经中转的一组共用一个中转站,不拆;其它组太多就对半分到两边。
-    if (key !== 'relay' && ids.length > SPLIT_THRESHOLD) {
+    // 经配置中转的一组共用一个中转站,不拆；经 WebRTC TURN 中继的设备不走 Cindy 中转干线，单独成组。
+    if (key === 'relay') {
+      const sharedRelayIds = ids.filter((id) => byId.get(id)?.transport !== 'webrtc');
+      const turnRelayIds = ids.filter((id) => byId.get(id)?.transport === 'webrtc');
+      if (sharedRelayIds.length) {
+        raw.push({ key, id: key, ids: sharedRelayIds, rows: sharedRelayIds, collapsed: false });
+      }
+      if (turnRelayIds.length > SPLIT_THRESHOLD) {
+        const half = Math.ceil(turnRelayIds.length / 2);
+        raw.push({ key, id: `${key}#webrtc`, ids: turnRelayIds.slice(0, half), rows: turnRelayIds.slice(0, half), collapsed: false, viaRelay: false });
+        raw.push({ key, id: `${key}#webrtc#2`, ids: turnRelayIds.slice(half), rows: turnRelayIds.slice(half), collapsed: false, viaRelay: false });
+      } else if (turnRelayIds.length) {
+        raw.push({ key, id: `${key}#webrtc`, ids: turnRelayIds, rows: turnRelayIds, collapsed: false, viaRelay: false });
+      }
+      continue;
+    }
+    // 其它组太多就对半分到两边。
+    if (ids.length > SPLIT_THRESHOLD) {
       const half = Math.ceil(ids.length / 2);
       raw.push({ key, id: key, ids: ids.slice(0, half), rows: ids.slice(0, half), collapsed: false });
       raw.push({ key, id: `${key}#2`, ids: ids.slice(half), rows: ids.slice(half), collapsed: false });

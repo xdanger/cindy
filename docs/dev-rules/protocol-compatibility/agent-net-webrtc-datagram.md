@@ -27,5 +27,4 @@
 - 协议与状态机：`packages/agent-net/src/webrtcOverlay.ts`、`webrtcDomRuntime.ts`、`webrtcBridge.ts`
 - 传输接入：`packages/agent-net/src/{nativeTransport,transport,socket,worker,workerSocket}.ts`
 - Desktop 隔离进程承载：`apps/desktop/src/{shared/directLink,preload/desktopCapturePreload,capture-renderer/directLinkHost,main/device-link/directLink,main/device-link/agentNetRuntime}.ts`
-- Web 端与 Cloudflare Worker TURN 签发：`apps/nara/worker/index.ts`、`apps/nara/web/src/net/{browserRtcRuntime,browserTransport,browserController}.ts`
-- 回归测试：`packages/agent-net/src/__tests__/webrtcOverlay.test.ts`、`apps/desktop/src/main/device-link/__tests__/directLink.test.ts`、`apps/nara/worker/index.test.ts`、`apps/nara/web/src/net/browserRtcRuntime.test.ts`
+- 回归测试：`packages/agent-net/src/__tests__/webrtcOverlay.test.ts`、`apps/desktop/src/main/device-link/__tests__/directLink.test.ts`

@@ -179,6 +179,37 @@ describe('desktop scheduler cross-device transport', () => {
       .toEqual(['maker:get-capabilities', ...(ok ? ['maker:schedule:update'] : [])]);
   });
 
+  // PR #14096 review r4736488963 (unit): older remote peers ignore unknown webhookTrigger.maxRuns
+  // in normalizeWebhookTrigger and silently create an unbounded schedule. Require
+  // supportsScheduleWebhookMaxRuns for non-null maxRuns; clearing (null) needs no capability.
+  it.each([
+    { op: 'create' as const, maxRuns: 5, supported: true, ok: true },
+    { op: 'create' as const, maxRuns: 5, supported: false, ok: false },
+    { op: 'update' as const, maxRuns: 5, supported: false, ok: false },
+    { op: 'update' as const, maxRuns: null, supported: false, ok: true },
+  ])('requires supportsScheduleWebhookMaxRuns for non-null maxRuns: $op/$maxRuns/$supported', async ({ op, maxRuns, supported, ok }) => {
+    const s = setup();
+    s.invoke.mockImplementation(async (_device, channel) => ({ ok: true, result:
+      channel === 'maker:get-capabilities' ? {
+        supportsRemoteScheduleDirectoryCheck: true,
+        supportsScheduleWebhookTrigger: true,
+        supportsSchedulePluginEventTrigger: true,
+        supportsScheduleWebhookMaxRuns: supported,
+      } : { id: 's1' },
+    }));
+    const patch = {
+      webhookTrigger: {
+        source: { preset: 'plugin', sources: [{ plugin: 'public/chat' }] },
+        maxRuns,
+      },
+    };
+    const result = await s.remote.invoke('mac', op, op === 'create' ? [patch] : ['s1', patch]);
+    expect(result.ok).toBe(ok);
+    if (!ok) expect(result).toMatchObject({ code: 'REMOTE_UNSUPPORTED' });
+    const channels = s.invoke.mock.calls.map(([, channel]) => channel);
+    expect(channels).toEqual(['maker:get-capabilities', ...(ok ? [`maker:schedule:${op}`] : [])]);
+  });
+
   // PR #11881 review r4661510132: an older desktop drops the unknown modelGroup and still reports success, so the
   // task silently runs the concrete model. Minimal input: create/update carrying a mode against a target with and
   // without the capability; clearing the mode needs no capability.
@@ -288,6 +319,7 @@ describe('desktop scheduler cross-device transport', () => {
   it.each([
     ['desktop-notifications', { notify: { desktop: true } }, '这台设备暂不支持桌面通知'],
     ['agent-location', { agentDeviceId: 'other-device' }, '这台设备暂不支持在其他设备上运行定时任务的 Agent'],
+    ['bound-model-selection', { modelAgentKind: 'pi', model: 'chosen-model' }, '这台设备暂不支持覆盖绑定任务的模型、供应商或推理设置'],
   ] as const)('renders the Host %s refusal in the controller language', async (reason, patch, message) => {
     const s = setup();
     const remote = createSchedulerRemoteDeps({
@@ -298,6 +330,7 @@ describe('desktop scheduler cross-device transport', () => {
     // can definitively reject the write and supply the canonical reason.
     s.invoke.mockResolvedValueOnce({ ok: true, result: {
       supportsScheduleDesktopNotification: true, supportsScheduleAgentDeviceSelection: true,
+      supportsScheduleModelSelection: true, supportsScheduleLocalModelSelection: true,
     } });
     s.invoke.mockResolvedValueOnce({ ok: false, error: { code: 'IPC_ERROR',
       message: scheduleUnsupportedReceipts[reason] } });

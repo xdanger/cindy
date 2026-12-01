@@ -261,11 +261,11 @@ interface ActiveAttempt {
   pingInterval: ReturnType<typeof setInterval> | null;
   pingTimeout: ReturnType<typeof setTimeout> | null;
   responderIdleTimer: ReturnType<typeof setTimeout> | null;
-  pendingPings: Map<string, number>;
+  pendingPings: Map<string, { sentAt: number; seq: number }>;
   lastPongAt: number;
   probeStallSince: number | null;
   baselineRelayRttMs: number | null;
-  recheckRouteAgainstRelay: boolean;
+  recheckRouteMinSeq: number | null;
 }
 
 interface PeerRtcState {
@@ -353,9 +353,9 @@ export class AgentNetWebRtcOverlay {
   }
 
   /** Updates whether this peer prefers Relay (user/peer preference). Tears down active WebRTC when `true`. */
-  setRelayPreferred(deviceId: string, preferred: boolean): void {
+  setRelayPreferred(deviceId: string, preferred: boolean, port?: AgentNetRtcPeerPort): void {
     const peer = this.peers.get(deviceId);
-    if (!peer || peer.relayPreferred === preferred) return;
+    if (!peer || (port && peer.port !== port) || peer.relayPreferred === preferred) return;
     peer.relayPreferred = preferred;
     if (preferred) {
       if (peer.retryTimer) {
@@ -372,6 +372,56 @@ export class AgentNetWebRtcOverlay {
       peer.capable &&
       peer.peerResponds &&
       !peer.attempt
+    ) {
+      peer.failures = 0;
+      this.startOffer(peer);
+    }
+  }
+
+  /** Re-attempts WebRTC immediately when user/peer explicitly switches preference to direct. */
+  setDirectPreferred(deviceId: string, preferred: boolean, port?: AgentNetRtcPeerPort): void {
+    const peer = this.peers.get(deviceId);
+    if (!peer || (port && peer.port !== port) || !preferred) return;
+    if (peer.relayPreferred || peer.port.isRelayPreferred?.() || peer.port.isDirectUdp?.()) return;
+    if (this.options.role === 'initiator' && peer.capable && peer.peerResponds && !peer.attempt) {
+      if (peer.retryTimer) {
+        clearTimeout(peer.retryTimer);
+        peer.retryTimer = null;
+      }
+      peer.failures = 0;
+      this.startOffer(peer);
+    }
+  }
+
+  /**
+   * Synchronizes underlying native direct-UDP state for `deviceId`:
+   * - `true`: native UDP took over, so cancel retries and tear down any WebRTC overlay.
+   * - `false`: underlying path returned to relay; re-offer WebRTC on initiator peers if eligible.
+   */
+  setDirectUdp(deviceId: string, directUdp: boolean, port?: AgentNetRtcPeerPort): void {
+    const peer = this.peers.get(deviceId);
+    if (!peer || (port && peer.port !== port)) return;
+    if (directUdp) {
+      if (peer.retryTimer) {
+        clearTimeout(peer.retryTimer);
+        peer.retryTimer = null;
+      }
+      if (peer.attempt) {
+        this.teardownAttempt(peer, peer.attempt, true);
+      } else if (peer.active) {
+        this.setPeerActive(peer, false, null, null);
+      }
+      return;
+    }
+    if (
+      this.options.role === 'initiator' &&
+      peer.capable &&
+      peer.peerResponds &&
+      !peer.relayPreferred &&
+      !peer.port.isRelayPreferred?.() &&
+      !peer.port.isDirectUdp?.() &&
+      !peer.attempt &&
+      !peer.retryTimer
     ) {
       peer.failures = 0;
       this.startOffer(peer);
@@ -413,19 +463,27 @@ export class AgentNetWebRtcOverlay {
     if (datagram.byteLength === 0 || datagram.byteLength + 1 > AGENT_NET_WEBRTC_MAX_DATAGRAM_BYTES) {
       return false;
     }
+    const attempt = peer.attempt;
     try {
-      return peer.attempt.session.send(encodeRtcFrame(RTC_FRAME_DATAGRAM, datagram));
+      const sent = attempt.session.send(encodeRtcFrame(RTC_FRAME_DATAGRAM, datagram));
+      // Treat send-buffer backpressure on an open, active WebRTC DataChannel as a datagram drop
+      // (like UDP EWOULDBLOCK) so Noise congestion control paces to WebRTC instead of spilling
+      // burst overflow onto the shared Relay WebSocket. Fall back to Relay only if the session closed.
+      if (!sent && (attempt.closed || !attempt.open || !peer.active || peer.attempt !== attempt)) {
+        return false;
+      }
+      return true;
     } catch {
-      this.failAttempt(peer, peer.attempt, 'send-failed');
+      this.failAttempt(peer, attempt, 'send-failed');
       return false;
     }
   }
 
   /** Handles an incoming parsed JSON line from the peer's E2EE Agent-Net control stream. */
-  onControl(deviceId: string, message: Record<string, unknown>): void {
+  onControl(deviceId: string, message: Record<string, unknown>, port?: AgentNetRtcPeerPort): void {
     if (this.closed) return;
     const peer = this.peers.get(deviceId);
-    if (!peer) return;
+    if (!peer || (port && peer.port !== port)) return;
 
     if (Array.isArray(message.rtc) && message.rtc.includes(AGENT_NET_WEBRTC_CAPABILITY)) {
       const peerResponds = message.rtc.includes(AGENT_NET_WEBRTC_RESPONDER_CAPABILITY);
@@ -622,7 +680,7 @@ export class AgentNetWebRtcOverlay {
       lastPongAt: this.now(),
       probeStallSince: null,
       baselineRelayRttMs: null,
-      recheckRouteAgainstRelay: false,
+      recheckRouteMinSeq: null,
     };
 
     try {
@@ -655,14 +713,16 @@ export class AgentNetWebRtcOverlay {
           if (peer.active) {
             this.setPeerActive(peer, true, peer.rttMs, normalized);
             if (this.options.role === 'initiator' && normalized === 'turn') {
-              attempt.recheckRouteAgainstRelay = true;
+              attempt.recheckRouteMinSeq = this.nextPingSeq + 1;
               this.sendPing(peer, attempt);
+            } else if (normalized === 'direct') {
+              attempt.recheckRouteMinSeq = null;
             }
           }
         },
         closed: (reason) => {
           if (attempt.closed || peer.attempt !== attempt) return;
-          this.failAttempt(peer, attempt, reason ?? 'channel-closed', false);
+          this.failAttempt(peer, attempt, reason ?? 'channel-closed', true);
         },
       });
     } catch {
@@ -723,8 +783,8 @@ export class AgentNetWebRtcOverlay {
     if (kind === RTC_FRAME_PONG) {
       if (frame.byteLength !== 9) return;
       const key = nonceKey(frame.subarray(1));
-      const sentAt = attempt.pendingPings.get(key);
-      if (sentAt === undefined) return;
+      const pending = attempt.pendingPings.get(key);
+      if (pending === undefined) return;
       attempt.pendingPings.delete(key);
       const nowMs = this.now();
       attempt.lastPongAt = nowMs;
@@ -733,7 +793,7 @@ export class AgentNetWebRtcOverlay {
         clearTimeout(attempt.pingTimeout);
         attempt.pingTimeout = null;
       }
-      const rttMs = Math.max(1, Math.round(nowMs - sentAt));
+      const rttMs = Math.max(1, Math.round(nowMs - pending.sentAt));
 
       if (!attempt.verified && this.options.role === 'initiator') {
         attempt.verified = true;
@@ -775,8 +835,12 @@ export class AgentNetWebRtcOverlay {
       }
 
       if (peer.active) {
-        if (attempt.recheckRouteAgainstRelay && this.options.role === 'initiator') {
-          attempt.recheckRouteAgainstRelay = false;
+        if (
+          attempt.recheckRouteMinSeq !== null &&
+          pending.seq >= attempt.recheckRouteMinSeq &&
+          this.options.role === 'initiator'
+        ) {
+          attempt.recheckRouteMinSeq = null;
           const baseline = attempt.baselineRelayRttMs;
           if (baseline !== null && rttMs > baseline + this.rttHysteresisMs) {
             this.options.onLog?.(
@@ -832,14 +896,15 @@ export class AgentNetWebRtcOverlay {
 
   private sendPing(peer: PeerRtcState, attempt: ActiveAttempt): void {
     if (attempt.closed || !attempt.open) return;
-    const nonce = makePingNonce(++this.nextPingSeq);
+    const seq = ++this.nextPingSeq;
+    const nonce = makePingNonce(seq);
     const key = nonceKey(nonce);
     if (attempt.pendingPings.size >= 8) {
       const oldest = attempt.pendingPings.keys().next().value;
       if (oldest !== undefined) attempt.pendingPings.delete(oldest);
     }
     const sentAt = this.now();
-    attempt.pendingPings.set(key, sentAt);
+    attempt.pendingPings.set(key, { sentAt, seq });
     try {
       const sent = attempt.session.send(encodeRtcPing(nonce));
       if (!sent) {

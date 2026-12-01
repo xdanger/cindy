@@ -10,10 +10,12 @@ export const DIRECT_LINK_LOCAL = {
 export const AGENT_NET_RTC_LOCAL = {
   COMMAND: 'agent-net-rtc:host:command',
   EVENT: 'agent-net-rtc:host:event',
+  TRAFFIC: 'agent-net-rtc:host:traffic',
 } as const;
 export interface DirectLinkHostApi {
-  onFinishTraffic(finish: () => Promise<{ sent: number; received: number }>): void;
+  onFinishTraffic(finish: () => Promise<{ sent: number; received: number; agentNet?: { sent: number; received: number } }>): void;
   traffic(sent: number, received: number): void;
+  agentNetTraffic(sent: number, received: number): void;
   register(): Promise<void>;
   onCommand(fn: (command: DirectRuntimeCommand) => void): () => void;
   event(event: DirectRuntimeEvent): void;

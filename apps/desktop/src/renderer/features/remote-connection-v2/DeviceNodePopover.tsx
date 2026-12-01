@@ -377,7 +377,8 @@ export function DeviceNodePopover({
     !reconnecting &&
     node.path !== null;
   const directRttMs = node.directRttMs ?? (node.path === 'direct' ? node.rttMs : null);
-  const relayRttMs = node.relayRttMs ?? (node.path === 'relay' ? node.rttMs : null);
+  const relayRttMs = node.relayRttMs ?? (node.path === 'relay' && node.transport !== 'webrtc' ? node.rttMs : null);
+  const routePanelActivePath = node.path === 'relay' && node.transport === 'webrtc' ? null : node.path;
   const sub = [
     node.modelLabel,
     platformLabel(node.platform),
@@ -465,7 +466,7 @@ export function DeviceNodePopover({
       </div>
       {showRoutePanel ? (
         <RouteChoicePanel
-          activePath={node.path}
+          activePath={routePanelActivePath}
           directRttMs={directRttMs}
           relayRttMs={relayRttMs}
           relayName={relayName}
