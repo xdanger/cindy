@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { PROTOCOL_VERSION, RoutedDeviceLinkClient } from '@cindy/device-link';
 import type { PresenceSnapshot } from '@cindy/device-link-protocol';
 import { certificatePayload } from '@cindy/agent-net-protocol';
 import { toBase64Url } from '@cindy/agent-net/portable';
@@ -1304,5 +1305,619 @@ describe('BrowserNaraController device naming & rename', () => {
     const result = await internal.ensureAgentNetMemberSingleFlight('cn', 'user-a', internal.startGeneration);
     expect(internal.ensureAgentNetMember).toHaveBeenCalledTimes(1);
     expect(result).toBe(renewed);
+  });
+});
+
+describe('BrowserNaraController foreground resume & network recovery', () => {
+  interface FakeRelaySocket {
+    readonly index: number;
+    readonly url: string;
+    readyState: number;
+    bufferedAmount: number;
+    blackhole: boolean;
+    closed: boolean;
+    pings: number;
+    onopen: (() => void) | null;
+    onmessage: ((ev: { data: string }) => void) | null;
+    onerror: ((ev: unknown) => void) | null;
+    onclose: ((ev: { code: number; reason: string }) => void) | null;
+    send(raw: string): void;
+    close(code?: number, reason?: string): void;
+    serverClose(code: number, reason?: string): void;
+  }
+
+  function installInMemoryRelayEnv(initialVisibility: DocumentVisibilityState = 'visible') {
+    const winTarget = new EventTarget();
+    const docTarget = new EventTarget();
+    let visibilityState: DocumentVisibilityState = initialVisibility;
+    const winCounts = new Map<string, number>();
+    const docCounts = new Map<string, number>();
+    const storageMap = new Map<string, string>();
+    const sockets: FakeRelaySocket[] = [];
+    let ticketSeq = 0;
+
+    const wrapTarget = (target: EventTarget, counts: Map<string, number>) => ({
+      addEventListener: (
+        type: string,
+        listener: EventListenerOrEventListenerObject,
+        options?: boolean | AddEventListenerOptions,
+      ) => {
+        counts.set(type, (counts.get(type) ?? 0) + 1);
+        target.addEventListener(type, listener, options);
+      },
+      removeEventListener: (
+        type: string,
+        listener: EventListenerOrEventListenerObject,
+        options?: boolean | EventListenerOptions,
+      ) => {
+        counts.set(type, Math.max(0, (counts.get(type) ?? 0) - 1));
+        target.removeEventListener(type, listener, options);
+      },
+      dispatchEvent: (event: Event) => target.dispatchEvent(event),
+    });
+
+    const fakeWindow = {
+      ...wrapTarget(winTarget, winCounts),
+      location: { origin: 'https://runcindy.com', protocol: 'https:' },
+    };
+    const fakeDocument = {
+      ...wrapTarget(docTarget, docCounts),
+      get visibilityState() {
+        return visibilityState;
+      },
+    };
+    const fakeLocalStorage = {
+      getItem: (k: string) => storageMap.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        storageMap.set(k, v);
+      },
+      removeItem: (k: string) => {
+        storageMap.delete(k);
+      },
+    };
+
+    class InMemoryWebSocket implements FakeRelaySocket {
+      static readonly CONNECTING = 0;
+      static readonly OPEN = 1;
+      static readonly CLOSING = 2;
+      static readonly CLOSED = 3;
+      readonly index: number;
+      readonly url: string;
+      readyState = 0;
+      bufferedAmount = 0;
+      binaryType = 'arraybuffer';
+      blackhole = false;
+      closed = false;
+      pings = 0;
+      onopen: (() => void) | null = null;
+      onmessage: ((ev: { data: string }) => void) | null = null;
+      onerror: ((ev: unknown) => void) | null = null;
+      onclose: ((ev: { code: number; reason: string }) => void) | null = null;
+
+      constructor(url: string) {
+        this.index = sockets.length;
+        this.url = url;
+        sockets.push(this);
+        setTimeout(() => {
+          if (this.closed) return;
+          this.readyState = 1;
+          this.onopen?.();
+        }, 1);
+      }
+
+      private deliver(envelope: Record<string, unknown>) {
+        queueMicrotask(() => {
+          if (this.closed) return;
+          this.onmessage?.({ data: JSON.stringify(envelope) });
+        });
+      }
+
+      send(raw: string) {
+        if (this.closed || this.blackhole) return;
+        const env = JSON.parse(raw) as {
+          kind?: string;
+          id?: string;
+          dst?: string;
+          payload?: { channel?: string };
+        };
+        if (env.kind === 'hello') {
+          this.deliver({
+            v: PROTOCOL_VERSION,
+            kind: 'hello-ack',
+            payload: {
+              serverProtocolVersion: PROTOCOL_VERSION,
+              deviceId: 'web-self',
+              userId: 'user-a',
+            },
+          });
+        } else if (env.kind === 'ping') {
+          this.pings += 1;
+          this.deliver({ v: PROTOCOL_VERSION, kind: 'pong' });
+        } else if (env.kind === 'link-open' && env.id && env.dst) {
+          this.deliver({
+            v: PROTOCOL_VERSION,
+            kind: 'link-accept',
+            id: env.id,
+            src: env.dst,
+            dst: 'web-self',
+            payload: { appVersion: '0.1.151', allowlistHash: 'test-hash' },
+          });
+        } else if (env.kind === 'invoke' && env.id && env.dst) {
+          this.deliver({
+            v: PROTOCOL_VERSION,
+            kind: 'invoke-result',
+            id: env.id,
+            src: env.dst,
+            dst: 'web-self',
+            payload: {
+              ok: true,
+              result: { socketIndex: this.index, channel: env.payload?.channel ?? '' },
+            },
+          });
+        }
+      }
+
+      close(code = 1000, reason = '') {
+        if (this.closed) return;
+        this.closed = true;
+        this.readyState = 3;
+        const cb = this.onclose;
+        queueMicrotask(() => cb?.({ code, reason }));
+      }
+
+      serverClose(code: number, reason = '') {
+        if (this.closed) return;
+        this.closed = true;
+        this.readyState = 3;
+        this.onclose?.({ code, reason });
+      }
+    }
+
+    const prevWindow = globalThis.window;
+    const prevDocument = globalThis.document;
+    const prevLocalStorage = globalThis.localStorage;
+    const prevFetch = globalThis.fetch;
+    const prevWebSocket = globalThis.WebSocket;
+
+    Object.defineProperty(globalThis, 'window', { value: fakeWindow, configurable: true, writable: true });
+    Object.defineProperty(globalThis, 'document', { value: fakeDocument, configurable: true, writable: true });
+    Object.defineProperty(globalThis, 'localStorage', { value: fakeLocalStorage, configurable: true, writable: true });
+    Object.defineProperty(globalThis, 'WebSocket', { value: InMemoryWebSocket, configurable: true, writable: true });
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/proxy/ws-ticket')) {
+        ticketSeq += 1;
+        return new Response(JSON.stringify({ ticketId: `ticket-${ticketSeq}` }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      // Refuse Agent-Net enrollment so BrowserNaraController exercises the in-memory Device-Link WebSocket directly.
+      return new Response(JSON.stringify({ code: 'FORBIDDEN', message: 'test fallback' }), {
+        status: 403,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as unknown as typeof fetch;
+
+    const flushMicrotasks = async (rounds = 8) => {
+      for (let i = 0; i < rounds; i += 1) {
+        await vi.advanceTimersByTimeAsync(2);
+      }
+    };
+
+    return {
+      sockets,
+      flushMicrotasks,
+      setVisibility(next: DocumentVisibilityState) {
+        visibilityState = next;
+        fakeDocument.dispatchEvent(new Event('visibilitychange'));
+      },
+      dispatchFreeze() {
+        fakeDocument.dispatchEvent(new Event('freeze'));
+      },
+      dispatchPageHide() {
+        fakeWindow.dispatchEvent(new Event('pagehide'));
+      },
+      dispatchPageShow(persisted: boolean) {
+        fakeWindow.dispatchEvent(Object.assign(new Event('pageshow'), { persisted }));
+      },
+      dispatchOffline() {
+        fakeWindow.dispatchEvent(new Event('offline'));
+      },
+      dispatchOnline() {
+        fakeWindow.dispatchEvent(new Event('online'));
+      },
+      totalActiveListeners() {
+        let sum = 0;
+        for (const n of winCounts.values()) sum += n;
+        for (const n of docCounts.values()) sum += n;
+        return sum;
+      },
+      restore() {
+        if (prevWindow === undefined) {
+          delete (globalThis as Record<string, unknown>).window;
+        } else {
+          Object.defineProperty(globalThis, 'window', { value: prevWindow, configurable: true, writable: true });
+        }
+        if (prevDocument === undefined) {
+          delete (globalThis as Record<string, unknown>).document;
+        } else {
+          Object.defineProperty(globalThis, 'document', { value: prevDocument, configurable: true, writable: true });
+        }
+        if (prevLocalStorage === undefined) {
+          delete (globalThis as Record<string, unknown>).localStorage;
+        } else {
+          Object.defineProperty(globalThis, 'localStorage', { value: prevLocalStorage, configurable: true, writable: true });
+        }
+        Object.defineProperty(globalThis, 'WebSocket', { value: prevWebSocket, configurable: true, writable: true });
+        globalThis.fetch = prevFetch;
+      },
+    };
+  }
+
+  function makeLiveController() {
+    const auth = {
+      deviceId: 'web-self',
+      deviceName: 'Cindy Web',
+      getRegion: () => 'cn' as const,
+      getUserId: () => 'user-a',
+      getAccessToken: vi.fn(async () => 'tok-live'),
+      refreshAccessToken: vi.fn(async () => 'tok-live'),
+      getPublicEndpoints: () => ({ agentNetApiBaseUrl: 'https://agent-net.cindy.com.cn' }),
+    };
+    return new BrowserNaraController(auth as never);
+  }
+
+  // Basis: Healthy background tabs (even hidden > 20s while JS timers keep running) must probe
+  // without tearing down the live socket, while a silently dead socket is detected by the urgent
+  // probe and replaced so invokes succeed.
+  // Coverage gap: healthy hidden tab > 20s vs silently dead socket probe recovery.
+  // Minimal failing input: healthy socket hidden 25s with active timers (keeps socket); black-holed socket hidden 5s -> probe recovers.
+  // Tier: unit
+  it('probes on non-suspended foreground return without dropping a healthy socket, and recovers if the socket is silently dead', async () => {
+    vi.useFakeTimers();
+    const env = installInMemoryRelayEnv('visible');
+    const controller = makeLiveController();
+    try {
+      vi.setSystemTime(new Date('2026-12-01T12:00:00.000Z'));
+      await controller.start();
+      await env.flushMicrotasks();
+      expect(controller.getStatusSnapshot().status).toBe('online');
+      expect(env.sockets).toHaveLength(1);
+
+      // Healthy desktop tab hidden for 25s (JS timers keep ticking, no OS suspension): probes without tearing down socket #0
+      env.setVisibility('hidden');
+      await vi.advanceTimersByTimeAsync(25_000);
+      const pingsBeforeReturn = env.sockets[0]!.pings;
+      env.setVisibility('visible');
+      await vi.advanceTimersByTimeAsync(10);
+
+      expect(env.sockets).toHaveLength(1);
+      expect(env.sockets[0]!.closed).toBe(false);
+      expect(env.sockets[0]!.pings).toBeGreaterThan(pingsBeforeReturn);
+      const ok1 = await controller.invoke<{ socketIndex: number }>('siena', 'local-db:sessions:list', []);
+      expect(ok1.socketIndex).toBe(0);
+
+      // Silent black-hole during a brief 5s tab switch: urgent probe receives no pong -> restarts onto socket #1
+      env.sockets[0]!.blackhole = true;
+      env.setVisibility('hidden');
+      await vi.advanceTimersByTimeAsync(5_000);
+      env.setVisibility('visible');
+      await vi.advanceTimersByTimeAsync(15_000);
+      await env.flushMicrotasks();
+
+      expect(env.sockets).toHaveLength(2);
+      expect(env.sockets[0]!.closed).toBe(true);
+      expect(controller.getStatusSnapshot().status).toBe('online');
+      const ok2 = await controller.invoke<{ socketIndex: number }>('siena', 'local-db:sessions:list', []);
+      expect(ok2.socketIndex).toBe(1);
+    } finally {
+      await controller.stop();
+      env.restore();
+      vi.useRealTimers();
+    }
+  });
+
+  // Basis: When iOS Safari or OS sleep freezes JS timers for >= 20s, or on document freeze /
+  // bfcache pageshow(persisted), WebSockets become half-open while status stays 'online';
+  // immediate recovery replaces the dead socket so foreground invokes succeed.
+  // Coverage gap: wall-clock suspension jump, document freeze, pageshow(persisted), and paired deduplication.
+  // Minimal failing input: wall clock jumps 25s without timer ticks (frozen JS), pageshow(persisted=true) + paired visibilitychange.
+  // Tier: unit
+  it('immediately recovers a half-open socket after JS suspension, freeze, or persisted pageshow, deduplicating paired events', async () => {
+    vi.useFakeTimers();
+    const env = installInMemoryRelayEnv('visible');
+    const controller = makeLiveController();
+    try {
+      vi.setSystemTime(new Date('2026-12-01T12:00:00.000Z'));
+      await controller.start();
+      await env.flushMicrotasks();
+      expect(controller.getStatusSnapshot().status).toBe('online');
+      expect(env.sockets).toHaveLength(1);
+
+      // Non-persisted initial pageshow must be ignored
+      env.dispatchPageShow(false);
+      await env.flushMicrotasks();
+      expect(env.sockets).toHaveLength(1);
+
+      // Frozen JS suspension (wall clock jumps 25s while iOS Safari suspends timers) -> immediately replaces socket #0
+      env.sockets[0]!.blackhole = true;
+      env.setVisibility('hidden');
+      vi.setSystemTime(Date.now() + 25_000);
+      env.setVisibility('visible');
+      await env.flushMicrotasks();
+
+      expect(env.sockets).toHaveLength(2);
+      expect(env.sockets[0]!.closed).toBe(true);
+      expect(controller.getStatusSnapshot().status).toBe('online');
+      const res1 = await controller.invoke<{ socketIndex: number }>('siena', 'local-db:sessions:list', []);
+      expect(res1.socketIndex).toBe(1);
+
+      // Paired pageshow(persisted=true) right after the same resume must not double-restart
+      await vi.advanceTimersByTimeAsync(20);
+      env.dispatchPageShow(true);
+      await env.flushMicrotasks();
+      expect(env.sockets).toHaveLength(2);
+
+      // Bfcache restore: pageshow(persisted=true) followed immediately by visibilitychange(visible)
+      await vi.advanceTimersByTimeAsync(10_000);
+      env.sockets[1]!.blackhole = true;
+      env.dispatchPageHide();
+      vi.setSystemTime(Date.now() + 2_000);
+      env.dispatchPageShow(true);
+      env.setVisibility('visible');
+      await env.flushMicrotasks();
+
+      expect(env.sockets).toHaveLength(3);
+      expect(env.sockets[1]!.closed).toBe(true);
+      const res2 = await controller.invoke<{ socketIndex: number }>('siena', 'local-db:sessions:list', []);
+      expect(res2.socketIndex).toBe(2);
+
+      // Reverse order: brief visibility probe immediately followed by pageshow(persisted=true) upgrades to recovery
+      await vi.advanceTimersByTimeAsync(10_000);
+      env.sockets[2]!.blackhole = true;
+      env.setVisibility('hidden');
+      await vi.advanceTimersByTimeAsync(3_000);
+      env.setVisibility('visible');
+      await vi.advanceTimersByTimeAsync(10);
+      env.dispatchPageShow(true);
+      await env.flushMicrotasks();
+
+      expect(env.sockets).toHaveLength(4);
+      expect(env.sockets[2]!.closed).toBe(true);
+      const res3 = await controller.invoke<{ socketIndex: number }>('siena', 'local-db:sessions:list', []);
+      expect(res3.socketIndex).toBe(3);
+
+      // Explicit Page Lifecycle 'freeze' event also triggers immediate recovery on return
+      await vi.advanceTimersByTimeAsync(10_000);
+      env.sockets[3]!.blackhole = true;
+      env.dispatchFreeze();
+      env.setVisibility('visible');
+      await env.flushMicrotasks();
+
+      expect(env.sockets).toHaveLength(5);
+      expect(env.sockets[3]!.closed).toBe(true);
+      const res4 = await controller.invoke<{ socketIndex: number }>('siena', 'local-db:sessions:list', []);
+      expect(res4.socketIndex).toBe(4);
+    } finally {
+      await controller.stop();
+      env.restore();
+      vi.useRealTimers();
+    }
+  });
+
+  // Basis: When Agent-Net is the encrypted primary transport, brief tab switches must probe only
+  // the relay (leaving WebRTC backoff intact), suspended/offline recovery must replace only the
+  // relay uplink without tearing down encrypted sessions, and a reconnecting legacy socket must
+  // keep its cooldowns instead of being force-restarted.
+  // Coverage gap: Agent-Net WebRTC preservation, replaceRelayConnection, and legacy cooldown handling.
+  // Minimal failing input: primaryEncrypted=true with online relayConnected() and a connecting legacy socket.
+  // Tier: unit
+  it('preserves Agent-Net encrypted sessions, WebRTC backoff on brief switches, and legacy cooldowns during recovery', async () => {
+    vi.useFakeTimers();
+    const env = installInMemoryRelayEnv('visible');
+    const restartPrimarySpy = vi.spyOn(RoutedDeviceLinkClient.prototype, 'restartConnection');
+    const controller = makeLiveController();
+    try {
+      vi.setSystemTime(new Date('2026-12-01T12:00:00.000Z'));
+      await controller.start();
+      await env.flushMicrotasks();
+      expect(controller.getStatusSnapshot().status).toBe('online');
+
+      const fakeAnSocket = {
+        relayConnected: vi.fn(() => true),
+        networkChanged: vi.fn(),
+        relayStalled: vi.fn(),
+        replaceRelayConnection: vi.fn(),
+        close: vi.fn(),
+      };
+      const fakeLegacy = {
+        getStatus: vi.fn(() => 'connecting' as const),
+        restartConnection: vi.fn(),
+        connectNow: vi.fn(),
+      };
+      const internal = controller as unknown as {
+        primaryEncrypted: boolean;
+        agentNetRefused: boolean;
+        agentNetSocket: typeof fakeAnSocket | null;
+        routedClient: { legacyConnection: () => typeof fakeLegacy | null } | null;
+      };
+      internal.primaryEncrypted = true;
+      internal.agentNetRefused = false;
+      internal.agentNetSocket = fakeAnSocket;
+      const legacySpy = vi
+        .spyOn(internal.routedClient!, 'legacyConnection')
+        .mockReturnValue(fakeLegacy as never);
+
+      // Brief hidden -> visible probes Agent-Net relay ONLY (does NOT reset WebRTC retry backoff via networkChanged)
+      env.setVisibility('hidden');
+      await vi.advanceTimersByTimeAsync(5_000);
+      env.setVisibility('visible');
+      expect(fakeAnSocket.relayStalled).toHaveBeenCalledTimes(1);
+      expect(fakeAnSocket.networkChanged).not.toHaveBeenCalled();
+      expect(fakeAnSocket.replaceRelayConnection).not.toHaveBeenCalled();
+      expect(restartPrimarySpy).not.toHaveBeenCalled();
+
+      // Suspended return (wall clock jumps 25s) replaces only the Agent-Net relay uplink, keeps primary
+      // intact, and wakes a connecting legacy socket via cooldown-aware connectNow (not restartConnection)
+      await vi.advanceTimersByTimeAsync(2_000);
+      env.setVisibility('hidden');
+      vi.setSystemTime(Date.now() + 25_000);
+      env.setVisibility('visible');
+      expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(1);
+      expect(restartPrimarySpy).not.toHaveBeenCalled();
+      expect(fakeAnSocket.close).not.toHaveBeenCalled();
+      expect(fakeLegacy.restartConnection).not.toHaveBeenCalled();
+      expect(fakeLegacy.connectNow).toHaveBeenCalledWith('foreground-resume', { keepInFlightAttempt: true });
+
+      // Confirmed offline -> online when legacy IS online restarts legacy while still preserving Agent-Net primary
+      fakeLegacy.getStatus.mockReturnValue('online' as never);
+      await vi.advanceTimersByTimeAsync(2_000);
+      env.dispatchOffline();
+      await vi.advanceTimersByTimeAsync(1_000);
+      env.dispatchOnline();
+      expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(2);
+      expect(restartPrimarySpy).not.toHaveBeenCalled();
+      expect(fakeAnSocket.close).not.toHaveBeenCalled();
+      expect(fakeLegacy.restartConnection).toHaveBeenCalledWith('network-online');
+
+      legacySpy.mockRestore();
+    } finally {
+      await controller.stop();
+      restartPrimarySpy.mockRestore();
+      env.restore();
+      vi.useRealTimers();
+    }
+  });
+
+  // Basis: Foreground resume wakes ordinary 1006 backoff and 1013 congestion cooldown (explicit user intent)
+  // while preserving 4409 duplicate-identity cooldown; automatic browser 'online' wakes ordinary 1006 backoff
+  // without bypassing 1013 congestion cooldown.
+  // Coverage gap: real reconnect backoff vs 1013 congestion vs 4409 replaced cooldown under foreground and online events.
+  // Minimal failing input: 1006 -> visibility/online wake; 1013 -> online honors, visibility wakes; 4409 -> visibility honors.
+  // Tier: unit
+  it('wakes parked backoff on foreground/online while honoring 1013 on automatic online and 4409 on foreground', async () => {
+    vi.useFakeTimers();
+    const env = installInMemoryRelayEnv('visible');
+    const controller = makeLiveController();
+    try {
+      vi.setSystemTime(new Date('2026-12-01T12:00:00.000Z'));
+      await controller.start();
+      await env.flushMicrotasks();
+      expect(controller.getStatusSnapshot().status).toBe('online');
+      expect(env.sockets).toHaveLength(1);
+
+      // Ordinary 1006 disconnect parks in reconnect backoff -> foreground resume wakes immediately
+      env.sockets[0]!.serverClose(1006, 'tcp dropped');
+      expect(controller.getStatusSnapshot().status).toBe('connecting');
+      env.setVisibility('hidden');
+      env.setVisibility('visible');
+      await env.flushMicrotasks();
+      expect(env.sockets).toHaveLength(2);
+      expect(controller.getStatusSnapshot().status).toBe('online');
+
+      // Ordinary 1006 disconnect -> automatic browser 'online' wakes ordinary backoff immediately
+      env.sockets[1]!.serverClose(1006, 'network flap');
+      expect(controller.getStatusSnapshot().status).toBe('connecting');
+      env.dispatchOnline();
+      await env.flushMicrotasks();
+      expect(env.sockets).toHaveLength(3);
+      expect(controller.getStatusSnapshot().status).toBe('online');
+
+      // Relay 1013 congestion close parks in congestion cooldown -> automatic 'online' MUST honor cooldown
+      env.sockets[2]!.serverClose(1013, 'inbound backpressure');
+      expect(controller.getStatusSnapshot().status).toBe('connecting');
+      await vi.advanceTimersByTimeAsync(2_000);
+      env.dispatchOnline();
+      await env.flushMicrotasks();
+      expect(env.sockets).toHaveLength(3);
+      expect(controller.getStatusSnapshot().status).toBe('connecting');
+
+      // Explicit user foreground return IS allowed to override 1013 congestion cooldown and reconnect immediately
+      env.setVisibility('hidden');
+      env.setVisibility('visible');
+      await env.flushMicrotasks();
+      expect(env.sockets).toHaveLength(4);
+      expect(controller.getStatusSnapshot().status).toBe('online');
+
+      // 4409 duplicate-identity replacement cooldown -> foreground return MUST NOT evict the winning session
+      env.sockets[3]!.serverClose(4409, 'replaced by another session');
+      expect(controller.getStatusSnapshot().status).toBe('connecting');
+      expect(controller.getStatusSnapshot().issue?.kind).toBe('replaced');
+      await vi.advanceTimersByTimeAsync(2_000);
+      env.setVisibility('hidden');
+      env.setVisibility('visible');
+      await env.flushMicrotasks();
+      expect(env.sockets).toHaveLength(4);
+      expect(controller.getStatusSnapshot().status).toBe('connecting');
+    } finally {
+      await controller.stop();
+      env.restore();
+      vi.useRealTimers();
+    }
+  });
+
+  // Basis: Confirmed offline -> online must recover a half-open socket, hidden spurious online events
+  // must not probe in background, and stop() must remove every lifecycle listener to prevent leaks.
+  // Coverage gap: offline -> online recovery, hidden-tab online guard, and stop() cleanup.
+  // Minimal failing input: hidden online (ignored), offline -> online on black-holed socket (recovers), stop() -> zero listeners.
+  // Tier: unit
+  it('recovers after confirmed offline->online, ignores hidden background online hints, and cleans up listeners on stop()', async () => {
+    vi.useFakeTimers();
+    const env = installInMemoryRelayEnv('visible');
+    const controller = makeLiveController();
+    try {
+      vi.setSystemTime(new Date('2026-12-01T12:00:00.000Z'));
+      await controller.start();
+      await env.flushMicrotasks();
+      expect(env.totalActiveListeners()).toBeGreaterThan(0);
+      expect(env.sockets).toHaveLength(1);
+
+      // Spurious 'online' while hidden (without prior 'offline') does not send background probes
+      env.setVisibility('hidden');
+      env.dispatchOnline();
+      vi.advanceTimersByTime(0);
+      await env.flushMicrotasks();
+      expect(env.sockets[0]!.pings).toBe(0);
+      expect(env.sockets).toHaveLength(1);
+
+      // Direct 'online' while visible probes without tearing down a healthy socket
+      env.setVisibility('visible');
+      vi.advanceTimersByTime(2_000);
+      env.dispatchOnline();
+      vi.advanceTimersByTime(0);
+      await env.flushMicrotasks();
+      expect(env.sockets).toHaveLength(1);
+      expect(env.sockets[0]!.pings).toBeGreaterThanOrEqual(1);
+
+      // Confirmed offline -> online on a black-holed socket immediately replaces it so invokes succeed
+      env.sockets[0]!.blackhole = true;
+      env.dispatchOffline();
+      vi.advanceTimersByTime(2_000);
+      env.dispatchOnline();
+      await env.flushMicrotasks();
+      expect(env.sockets).toHaveLength(2);
+      expect(env.sockets[0]!.closed).toBe(true);
+      expect(controller.getStatusSnapshot().status).toBe('online');
+      const res = await controller.invoke<{ socketIndex: number }>('siena', 'local-db:sessions:list', []);
+      expect(res.socketIndex).toBe(1);
+
+      // stop() removes every listener so subsequent browser events are ignored
+      await controller.stop();
+      expect(env.totalActiveListeners()).toBe(0);
+
+      env.setVisibility('hidden');
+      vi.advanceTimersByTime(30_000);
+      env.setVisibility('visible');
+      env.dispatchPageShow(true);
+      env.dispatchOffline();
+      env.dispatchOnline();
+      await env.flushMicrotasks();
+      expect(env.sockets).toHaveLength(2);
+    } finally {
+      await controller.stop();
+      env.restore();
+      vi.useRealTimers();
+    }
   });
 });
