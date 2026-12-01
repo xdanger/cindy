@@ -243,25 +243,31 @@ export function resolveInstallHintKind(
   return 'browser-menu';
 }
 
-export function syncThemeColorMeta(theme: ThemeMode): void {
+export function syncThemeColorMeta(
+  theme: ThemeMode,
+  colors?: { light: string; dark: string },
+): void {
   if (typeof document === 'undefined') return;
   const lightMeta = document.querySelector<HTMLMetaElement>('meta[data-nara-theme-color="light"]');
   const darkMeta = document.querySelector<HTMLMetaElement>('meta[data-nara-theme-color="dark"]');
   if (!lightMeta && !darkMeta) return;
 
+  const lightColor = colors?.light ?? LIGHT_THEME_COLOR;
+  const darkColor = colors?.dark ?? DARK_THEME_COLOR;
+
   if (theme === 'system') {
     if (lightMeta) {
-      lightMeta.setAttribute('content', LIGHT_THEME_COLOR);
+      lightMeta.setAttribute('content', lightColor);
       lightMeta.setAttribute('media', '(prefers-color-scheme: light)');
     }
     if (darkMeta) {
-      darkMeta.setAttribute('content', DARK_THEME_COLOR);
+      darkMeta.setAttribute('content', darkColor);
       darkMeta.setAttribute('media', '(prefers-color-scheme: dark)');
     }
     return;
   }
 
-  const color = theme === 'dark' ? DARK_THEME_COLOR : LIGHT_THEME_COLOR;
+  const color = theme === 'dark' ? darkColor : lightColor;
   for (const meta of [lightMeta, darkMeta]) {
     if (!meta) continue;
     meta.setAttribute('content', color);

@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AlertCircle,
   Archive,
@@ -69,6 +69,12 @@ import {
   type LightboxImageTarget,
 } from './ComposerAttachments';
 import { isImeComposing } from './ComposerPickers';
+import {
+  DEFAULT_COMPOSER_SEND_MODE,
+  detectIsMac,
+  formatShortcutForAria,
+  type ComposerSendMode,
+} from '../shortcuts';
 import {
   MarkdownComposer,
   useVirtualKeyboardActive,
@@ -145,7 +151,11 @@ function InteractionCard({
           <AlertCircle size={15} style={{ color: 'var(--nara-amber)' }} />
           <span>{t('thread.interaction.permissionTitle', { tool: req.displayName || req.toolName || 'Tool' })}</span>
         </div>
-        {req.description && <div style={{ fontSize: 12.5, color: 'var(--nara-fg-secondary)' }}>{req.description}</div>}
+        {req.description && (
+          <div style={{ fontSize: '0.78125rem', color: 'var(--nara-fg-secondary)' }}>
+            {req.description}
+          </div>
+        )}
         {req.input !== undefined && (
           <pre className="nara-interaction-pre">{JSON.stringify(req.input, null, 2)}</pre>
         )}
@@ -187,7 +197,7 @@ function InteractionCard({
               borderRadius: 8,
               background: 'var(--nara-code-bg)',
               border: '1px solid var(--nara-border)',
-              fontSize: 13,
+              fontSize: '0.8125rem',
             }}
           >
             <MarkdownProse text={req.plan} />
@@ -227,7 +237,7 @@ function InteractionCard({
           const val = answers[key] ?? '';
           return (
             <div key={key} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <div style={{ fontSize: 13, fontWeight: 500 }}>{q.question || key}</div>
+              <div style={{ fontSize: '0.8125rem', fontWeight: 500 }}>{q.question || key}</div>
               {Array.isArray(q.options) && q.options.length > 0 && (
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                   {q.options.map((opt) => (
@@ -245,7 +255,7 @@ function InteractionCard({
               )}
               <input
                 className="nara-input"
-                style={{ height: 32, fontSize: 13 }}
+                style={{ minHeight: 32, fontSize: '0.8125rem' }}
                 placeholder={t('thread.interaction.answerPlaceholder')}
                 value={val}
                 onChange={(e) => setAnswers((prev) => ({ ...prev, [key]: e.target.value }))}
@@ -438,6 +448,7 @@ export function ThreadView({
   onTrimToRecentWindow,
   onRegisterScrollAnchorCapture,
   shortcuts,
+  sendMode = DEFAULT_COMPOSER_SEND_MODE,
   isMobile = false,
   leadingControl,
   onSelectTab,
@@ -486,6 +497,7 @@ export function ThreadView({
     sendMessage: string;
     closeTab: string;
   };
+  sendMode?: ComposerSendMode;
   isMobile?: boolean;
   leadingControl?: ReactNode;
   onSelectTab: (tabId: string) => void;
@@ -551,7 +563,8 @@ export function ThreadView({
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
     return window.matchMedia('(hover: none), (pointer: coarse)').matches;
   });
-  const [plainEnterSends, setPlainEnterSends] = useState(true);
+  const sendTooltipId = useId();
+  const [plainEnterSends, setPlainEnterSends] = useState(() => sendMode !== 'mod-enter');
   const isTouchOnly = useVirtualKeyboardActive();
   const [sendError, setSendError] = useState<string | null>(null);
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
@@ -1083,18 +1096,30 @@ export function ThreadView({
     hasFailedAttachments: attachments.hasFailed,
   });
 
-  const activeSendShortcut =
-    !plainEnterSends || isTouchOnly ? shortcuts.sendMessage : 'Enter';
+  const useModEnterShortcut = !plainEnterSends || isTouchOnly;
+  const activeSendShortcut = useModEnterShortcut ? shortcuts.sendMessage : 'Enter';
+  const activeSendAriaShortcut = useModEnterShortcut
+    ? formatShortcutForAria('Mod+Enter', detectIsMac())
+    : 'Enter';
 
-  const sendButtonTitle = attachments.hasUploading
-    ? t('composer.attachPendingSend')
-    : attachments.hasFailed
-      ? t('composer.attachFailedSend')
-      : !isStreaming && awaitingTurnStart && !activeEditingQueued
-        ? t('thread.awaitingStartTitle')
-        : actionButton.mode === 'enqueue'
-          ? t('thread.queueSendTitle', { shortcut: activeSendShortcut })
-          : t('thread.sendTitle', { shortcut: activeSendShortcut });
+  const sendTooltip: { label: string; shortcut: string | null; ariaShortcut: string | null } =
+    attachments.hasUploading
+      ? { label: t('composer.attachPendingSend'), shortcut: null, ariaShortcut: null }
+      : attachments.hasFailed
+        ? { label: t('composer.attachFailedSend'), shortcut: null, ariaShortcut: null }
+        : !isStreaming && awaitingTurnStart && !activeEditingQueued
+          ? { label: t('thread.awaitingStartTitle'), shortcut: null, ariaShortcut: null }
+          : actionButton.mode === 'enqueue'
+            ? {
+                label: t('thread.queueSend'),
+                shortcut: activeSendShortcut,
+                ariaShortcut: activeSendAriaShortcut,
+              }
+            : {
+                label: t('thread.send'),
+                shortcut: activeSendShortcut,
+                ariaShortcut: activeSendAriaShortcut,
+              };
 
   const focusComposerEnd = useCallback(() => {
     window.requestAnimationFrame(() => {
@@ -2261,6 +2286,7 @@ export function ThreadView({
               }
               value={draft}
               disabled={!activeThread.executorOnline || composerLocked}
+              sendMode={sendMode}
               hasAttachments={attachments.readyAttachments.length > 0}
               onChange={(nextValue) => {
                 invalidatePendingSend();
@@ -2313,24 +2339,35 @@ export function ThreadView({
                     )}
                   </button>
                 ) : (
-                  <button
-                    type="button"
-                    className="nara-send-circle"
-                    onClick={() => void handleSubmit()}
-                    disabled={actionButton.disabled}
-                    title={sendButtonTitle}
-                    aria-label={
-                      actionButton.mode === 'enqueue' ? t('thread.queueSend') : t('thread.send')
-                    }
-                  >
-                    {actionButton.loading ? (
-                      <span className="nara-spin" aria-hidden="true">
-                        <Loader2 size={14} />
-                      </span>
-                    ) : (
-                      <ArrowUp size={15} />
-                    )}
-                  </button>
+                  <div className="nara-send-tooltip-wrap">
+                    <button
+                      type="button"
+                      className="nara-send-circle"
+                      onClick={() => void handleSubmit()}
+                      disabled={actionButton.disabled}
+                      aria-label={
+                        actionButton.mode === 'enqueue' ? t('thread.queueSend') : t('thread.send')
+                      }
+                      aria-describedby={sendTooltipId}
+                      aria-keyshortcuts={sendTooltip.ariaShortcut ?? undefined}
+                    >
+                      {actionButton.loading ? (
+                        <span className="nara-spin" aria-hidden="true">
+                          <Loader2 size={14} />
+                        </span>
+                      ) : (
+                        <ArrowUp size={15} />
+                      )}
+                    </button>
+                    <div id={sendTooltipId} className="nara-send-tooltip" role="tooltip">
+                      <span>{sendTooltip.label}</span>
+                      {sendTooltip.shortcut && (
+                        <kbd className="nara-update-kbd" aria-hidden="true">
+                          {sendTooltip.shortcut}
+                        </kbd>
+                      )}
+                    </div>
+                  </div>
                 )}
               </div>
             </div>

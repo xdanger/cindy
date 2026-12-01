@@ -76,6 +76,26 @@ import {
 import { HomeView } from './components/HomeView';
 import { StatusView } from './components/StatusView';
 import { SettingsView } from './components/SettingsView';
+import {
+  COLOR_BLIND_STORAGE_KEY,
+  PALETTE_STORAGE_KEY,
+  TEXT_SIZE_STORAGE_KEY,
+  THEME_STORAGE_KEY,
+  applyColorBlindToRoot,
+  applyPaletteToRoot,
+  applyTextSizeToRoot,
+  getColorPalette,
+  persistColorBlind,
+  persistColorPalette,
+  persistTextSize,
+  persistThemeMode,
+  readColorBlind,
+  readColorPalette,
+  readTextSize,
+  readThemeMode,
+  type ColorPaletteId,
+  type TextSize,
+} from './appearance';
 import { NewThreadModal } from './components/NewThreadModal';
 import { UpdateNoticeButton } from './components/UpdateNoticeButton';
 import { AnnouncementStack } from './components/AnnouncementStack';
@@ -155,14 +175,19 @@ import {
   type ThreadTabsMap,
 } from './threadTabs';
 import {
+  SEND_MODE_STORAGE_KEY,
   SHORTCUT_DEFINITIONS,
   detectIsMac,
   formatShortcutForDisplay,
+  isComposerSendMode,
   isEditableEventTarget,
+  loadComposerSendMode,
   loadShortcutOverrides,
   matchesShortcut,
   resolveShortcutBindings,
+  saveComposerSendMode,
   saveShortcutOverrides,
+  type ComposerSendMode,
   type ShortcutActionId,
   type ShortcutOverrides,
 } from './shortcuts';
@@ -469,10 +494,12 @@ export function App() {
   const lastFocusedBeforeDrawerRef = useRef<HTMLElement | null>(null);
   const prevMobileDrawerOpenRef = useRef<boolean>(mobileDrawerOpen);
   const prevAccountOpenRef = useRef<boolean>(false);
-  const [theme, setTheme] = useState<ThemeMode>(() => {
-    const saved = localStorage.getItem('nara_theme');
-    return saved === 'light' || saved === 'dark' ? saved : 'system';
-  });
+  const [theme, setTheme] = useState<ThemeMode>(() => readThemeMode());
+  const themeRef = useRef(theme);
+  themeRef.current = theme;
+  const [palette, setPalette] = useState<ColorPaletteId>(() => readColorPalette());
+  const [textSize, setTextSize] = useState<TextSize>(() => readTextSize());
+  const [colorBlind, setColorBlind] = useState<boolean>(() => readColorBlind());
   const [pwaEnv, setPwaEnv] = useState<PwaEnvironment>(() => detectPwaEnvironment());
   const [hasInstallPrompt, setHasInstallPrompt] = useState<boolean>(() => Boolean(getDeferredInstallPrompt()));
   const [notificationsEnabled, setNotificationsEnabled] = useState<boolean>(() => readNotificationsEnabled());
@@ -490,6 +517,7 @@ export function App() {
   tRef.current = t;
   const [shortcutOverrides, setShortcutOverrides] = useState<ShortcutOverrides>(loadShortcutOverrides);
   const shortcutBindings = useMemo(() => resolveShortcutBindings(shortcutOverrides), [shortcutOverrides]);
+  const [sendMode, setSendMode] = useState<ComposerSendMode>(loadComposerSendMode);
   const isRecordingShortcutRef = useRef(false);
 
   // Version update prompt & guarded idle auto-reload
@@ -656,6 +684,21 @@ export function App() {
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
   }, [authScopeKey, syncActiveThreadTabInUrl]);
+
+  const handleChangeSendMode = useCallback((next: ComposerSendMode) => {
+    setSendMode(next);
+    saveComposerSendMode(next);
+  }, []);
+
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === null || event.key === SEND_MODE_STORAGE_KEY) {
+        setSendMode(isComposerSendMode(event.newValue) ? event.newValue : loadComposerSendMode());
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
 
   const handleUpdateShortcut = useCallback((actionId: ShortcutActionId, combo: string) => {
     setShortcutOverrides((prev) => {
@@ -928,17 +971,67 @@ export function App() {
     localStorage.setItem('nara_group_by_project', String(next.groupByProject));
   }, []);
 
+  const handleThemeChange = useCallback((next: ThemeMode) => {
+    setTheme(next);
+    persistThemeMode(next);
+  }, []);
+
+  const handlePaletteChange = useCallback((next: ColorPaletteId) => {
+    setPalette(next);
+    persistColorPalette(next);
+  }, []);
+
+  const handleTextSizeChange = useCallback((next: TextSize) => {
+    setTextSize(next);
+    persistTextSize(next);
+  }, []);
+
+  const handleColorBlindChange = useCallback((next: boolean) => {
+    setColorBlind(next);
+    persistColorBlind(next);
+  }, []);
+
   useEffect(() => {
     const root = document.documentElement;
     if (theme === 'system') {
       root.removeAttribute('data-theme');
-      localStorage.removeItem('nara_theme');
     } else {
       root.setAttribute('data-theme', theme);
-      localStorage.setItem('nara_theme', theme);
     }
-    syncThemeColorMeta(theme);
-  }, [theme]);
+    const pal = getColorPalette(palette);
+    syncThemeColorMeta(theme, { light: pal.lightShell, dark: pal.darkShell });
+  }, [theme, palette]);
+
+  useEffect(() => {
+    applyPaletteToRoot(document.documentElement, palette);
+  }, [palette]);
+
+  useEffect(() => {
+    applyTextSizeToRoot(document.documentElement, textSize);
+  }, [textSize]);
+
+  useEffect(() => {
+    applyColorBlindToRoot(document.documentElement, colorBlind);
+  }, [colorBlind]);
+
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === null || e.key === THEME_STORAGE_KEY) {
+        setTheme(readThemeMode());
+      }
+      if (e.key === null || e.key === PALETTE_STORAGE_KEY) {
+        setPalette(readColorPalette());
+      }
+      if (e.key === null || e.key === TEXT_SIZE_STORAGE_KEY) {
+        setTextSize(readTextSize());
+      }
+      if (e.key === null || e.key === COLOR_BLIND_STORAGE_KEY) {
+        setColorBlind(readColorBlind());
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
 
   const getViewedThreadId = useCallback((): string | null => {
     const cur = routeRef.current;
@@ -3402,9 +3495,11 @@ export function App() {
             }
             break;
           }
-          case 'cycleTheme':
-            setTheme((cur) => (cur === 'system' ? 'light' : cur === 'light' ? 'dark' : 'system'));
+          case 'cycleTheme': {
+            const cur = themeRef.current;
+            handleThemeChange(cur === 'system' ? 'light' : cur === 'light' ? 'dark' : 'system');
             break;
+          }
         }
         return;
       }
@@ -3431,6 +3526,7 @@ export function App() {
     navigate,
     threadById,
     handleCloseFeatureTab,
+    handleThemeChange,
   ]);
 
   const handleRefreshRunners = useCallback(() => {
@@ -4194,7 +4290,7 @@ export function App() {
                 aria-checked={selected}
                 aria-label={label}
                 className={`nara-theme-option ${selected ? 'active' : ''}`}
-                onClick={() => setTheme(mode)}
+                onClick={() => handleThemeChange(mode)}
                 title={`${label} (${displayShortcuts.cycleTheme})`}
               >
                 <Icon size={15} />
@@ -4507,12 +4603,22 @@ export function App() {
           ) : navSection === 'settings' ? (
             <SettingsView
               section={settingsSection}
+              theme={theme}
+              palette={palette}
+              textSize={textSize}
+              colorBlind={colorBlind}
               bindings={shortcutBindings}
               overrides={shortcutOverrides}
+              sendMode={sendMode}
               leadingControl={sidebarToggleControl}
               notificationsEnabled={notificationsEnabled}
               notificationCapability={notificationCapability}
               installHintKind={installHintKind}
+              onChangeSendMode={handleChangeSendMode}
+              onThemeChange={handleThemeChange}
+              onPaletteChange={handlePaletteChange}
+              onTextSizeChange={handleTextSizeChange}
+              onColorBlindChange={handleColorBlindChange}
               onToggleNotifications={handleToggleNotifications}
               onTestNotification={handleTestNotification}
               onInstallApp={handleInstallApp}
@@ -4581,6 +4687,7 @@ export function App() {
                 sendMessage: displayShortcuts.sendMessage,
                 closeTab: displayShortcuts.closeTab,
               }}
+              sendMode={sendMode}
               onSelectTab={handleSelectThreadTab}
               onCloseTab={handleCloseFeatureTab}
               onEditPendingCreation={
@@ -4800,6 +4907,7 @@ export function App() {
         preferredExecutorId={newThreadExecutorId}
         restoreDraft={newThreadRestoreDraft}
         sendShortcut={displayShortcuts.sendMessage}
+        sendMode={sendMode}
         onRefreshRunners={handleRefreshRunners}
         onDraftBusyChange={handleNewThreadDraftBusyChange}
         onConsumeRestoreDraft={() => setNewThreadRestoreDraft(null)}
