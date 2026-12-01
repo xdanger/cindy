@@ -408,4 +408,49 @@ describe('DiagnosticsReporter lifecycle, batching & concurrency', () => {
     expect(listQueueKeys(storage)).toHaveLength(0);
     reporter.dispose();
   });
+
+  it('refreshes token once on 401 for the same account scope and backs off when auth provider throws', async () => {
+    let clock = 1_700_000_000_000;
+    const storage = createMemoryStorage();
+    storage.setItem(DIAGNOSTICS_ENABLED_KEY, '1');
+
+    const seenTokens: string[] = [];
+    const fetchMock = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const auth = new Headers(init?.headers).get('authorization') ?? '';
+      seenTokens.push(auth);
+      if (auth === 'Bearer expired-tok') {
+        return new Response(JSON.stringify({ error: 'expired' }), { status: 401 });
+      }
+      return new Response(JSON.stringify({ ok: true, batchId: 'b-refreshed', stored: 1 }), { status: 202 });
+    });
+
+    const reporter = new DiagnosticsReporter({
+      storage,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      now: () => clock,
+      getOnline: () => true,
+    });
+    reporter.setAuthProvider(async (opts) => ({
+      token: opts?.forceRefresh ? 'fresh-tok' : 'expired-tok',
+      region: 'cn',
+      accountScope: 'cn:acc-1',
+    }));
+
+    reporter.record({ level: 'error', category: 'runtime-error', message: 'Needs refresh' });
+    const res = await reporter.flush({ force: true });
+    expect(res.ok).toBe(true);
+    expect(seenTokens).toEqual(['Bearer expired-tok', 'Bearer fresh-tok']);
+    expect(reporter.getStatus().pendingCount).toBe(0);
+
+    // When authProvider throws, backoff prevents immediate automatic retry.
+    reporter.setAuthProvider(async () => {
+      throw new Error('Auth service down');
+    });
+    reporter.record({ level: 'error', category: 'runtime-error', message: 'Auth down' });
+    const failed = await reporter.flush({ force: true });
+    expect(failed.ok).toBe(false);
+    const backedOff = await reporter.flush();
+    expect(backedOff.error).toBe('Backed off');
+    reporter.dispose();
+  });
 });

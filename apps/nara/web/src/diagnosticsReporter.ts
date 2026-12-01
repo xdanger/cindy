@@ -374,7 +374,7 @@ export class DiagnosticsReporter {
   private currentAccountScope: string | null = null;
   private nextEntryId = 1;
   private queueGeneration = 0;
-  private authProvider: (() => Promise<DiagnosticsAuthContext | null>) | null = null;
+  private authProvider: ((opts?: { forceRefresh?: boolean }) => Promise<DiagnosticsAuthContext | null>) | null = null;
   private statusListeners = new Set<(status: DiagnosticsReporterStatus) => void>();
   private uploading = false;
   private lastUploadedAt: number | null = null;
@@ -440,7 +440,9 @@ export class DiagnosticsReporter {
     this.emitStatus();
   }
 
-  setAuthProvider(provider: (() => Promise<DiagnosticsAuthContext | null>) | null): void {
+  setAuthProvider(
+    provider: ((opts?: { forceRefresh?: boolean }) => Promise<DiagnosticsAuthContext | null>) | null,
+  ): void {
     this.authProvider = provider;
     if (provider && this.enabled && this.queue.length > 0) {
       this.scheduleFlush(ERROR_FLUSH_DEBOUNCE_MS);
@@ -688,13 +690,16 @@ export class DiagnosticsReporter {
     this.uploading = true;
     this.clearDebounceTimer();
     this.emitStatus();
+    let shouldScheduleFollowUp = false;
 
     try {
       let auth: DiagnosticsAuthContext | null = null;
       try {
         auth = await this.authProvider();
-      } catch {
-        auth = null;
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : 'Auth error';
+        this.recordFailure(redactDiagnosticText(detail, 120), 0);
+        return { ok: false, stored: 0, error: detail };
       }
       if (!auth || !auth.token || !this.enabled || this.queue.length === 0) {
         return { ok: false, stored: 0, error: !this.enabled ? 'Disabled' : 'Not authenticated' };
@@ -722,16 +727,37 @@ export class DiagnosticsReporter {
       const sentIds = new Set(batchEntries.map((e) => e.id));
       for (const id of sentIds) this.inFlightEntryIds.add(id);
 
-      const res = await this.fetchImpl(this.endpoint, {
-        method: 'POST',
-        credentials: 'same-origin',
-        keepalive: Boolean(opts.keepalive),
-        headers: {
-          'content-type': 'application/json',
-          authorization: `Bearer ${auth.token}`,
-        },
-        body: bodyJson,
-      });
+      const postBatch = (token: string) =>
+        this.fetchImpl(this.endpoint, {
+          method: 'POST',
+          credentials: 'same-origin',
+          keepalive: Boolean(opts.keepalive),
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${token}`,
+          },
+          body: bodyJson,
+        });
+
+      let res = await postBatch(auth.token);
+
+      // Bounded one-time token refresh retry on 401 while preserving region and account scope.
+      if (res.status === 401 && this.enabled && this.queueGeneration === captureGen && this.authProvider) {
+        try {
+          const refreshed = await this.authProvider({ forceRefresh: true });
+          const sameScope =
+            refreshed &&
+            refreshed.token &&
+            refreshed.token !== auth.token &&
+            refreshed.region === auth.region &&
+            (refreshed.accountScope ?? null) === authScope;
+          if (sameScope && this.enabled && this.queueGeneration === captureGen) {
+            res = await postBatch(refreshed.token);
+          }
+        } catch {
+          // Fall through to standard 401 failure handling with backoff.
+        }
+      }
 
       if (!res.ok) {
         const retryAfterMs = parseRetryAfterMs(res.headers?.get?.('retry-after') ?? null, this.now());
@@ -756,6 +782,7 @@ export class DiagnosticsReporter {
       this.lastUploadedAt = this.now();
       this.lastBatchId = typeof data.batchId === 'string' ? data.batchId : null;
       this.lastError = null;
+      shouldScheduleFollowUp = this.enabled && this.queue.length > 0;
       const stored = typeof data.stored === 'number' ? data.stored : batchEntries.length;
       return { ok: true, stored, batchId: this.lastBatchId ?? undefined };
     } catch (err) {
@@ -766,7 +793,7 @@ export class DiagnosticsReporter {
       this.inFlightEntryIds.clear();
       this.uploading = false;
       this.emitStatus();
-      if (this.enabled && this.queue.length > 0 && this.consecutiveFailures === 0) {
+      if (shouldScheduleFollowUp) {
         this.scheduleFlush(ERROR_FLUSH_DEBOUNCE_MS);
       }
     }

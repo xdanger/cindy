@@ -1089,17 +1089,19 @@ export class BrowserNaraRuntime {
     this.tabLeader.claim();
   }
 
-  async getDiagnosticsAuthContext(): Promise<{ token: string; region: 'cn' | 'global'; accountScope: string | null } | null> {
-    if (this.initPromise) {
-      await this.initPromise.catch(() => undefined);
-    } else if (!this.auth.getState().authenticated) {
-      await this.auth.restoreSession().catch(() => undefined);
+  async getDiagnosticsAuthContext(opts?: {
+    forceRefresh?: boolean;
+  }): Promise<{ token: string; region: 'cn' | 'global'; accountScope: string | null } | null> {
+    if (!this.auth.getState().authenticated) {
+      await this.bootstrap().catch(() => undefined);
     }
     if (!this.auth.getState().authenticated) return null;
     const region = this.auth.getRegion();
     if (region !== 'cn' && region !== 'global') return null;
-    const token = await this.auth.getAccessToken();
-    if (!token) return null;
+    const token = opts?.forceRefresh
+      ? await this.auth.refreshAccessToken()
+      : await this.auth.getAccessToken();
+    if (!token || !this.auth.getState().authenticated) return null;
     return { token, region, accountScope: this.getCurrentScope() };
   }
 

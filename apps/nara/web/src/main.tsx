@@ -10,7 +10,7 @@ import { App } from './App';
 
 // Wire diagnostics auth + global listeners outside <App /> so first-render crashes caught by
 // <ErrorBoundary> can still authenticate from a persisted session and flush immediately.
-diagnosticsReporter.setAuthProvider(() => api.getDiagnosticsAuthContext());
+diagnosticsReporter.setAuthProvider((opts) => api.getDiagnosticsAuthContext(opts));
 diagnosticsReporter.installGlobalListeners();
 
 createRoot(document.getElementById('root')!).render(
