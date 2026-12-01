@@ -32,6 +32,8 @@ function createInlineMarkInputRule(options: {
   type: MarkType;
   captureIndex: number;
   fullMatchIndex: number;
+  openLen: number;
+  closeLen: number;
 }): InputRule {
   return new InputRule({
     find: options.find,
@@ -51,8 +53,19 @@ function createInlineMarkInputRule(options: {
       const codeMark = state.schema.marks.code;
       if (codeMark && state.doc.rangeHasMark(from, to, codeMark)) return null;
 
+      // The final typed character is not in state.doc yet; only closeLen - 1 closing chars are present.
+      const closeInDoc = Math.max(0, options.closeLen - 1);
+      const innerStart = from + options.openLen;
+      const innerEnd = to - closeInDoc;
+      if (innerStart >= innerEnd) return null;
+
+      // Delete delimiters and add the outer mark in place so existing inner marks (e.g. italic inside bold) survive.
       const { tr } = state;
-      tr.replaceWith(from, to, state.schema.text(innerText, [options.type.create()]));
+      if (closeInDoc > 0) {
+        tr.delete(innerEnd, to);
+      }
+      tr.addMark(innerStart, innerEnd, options.type.create());
+      tr.delete(from, innerStart);
       // Immediately clear stored marks so typing after the closing delimiter is plain text.
       tr.removeStoredMark(options.type);
     },
@@ -90,6 +103,8 @@ export const ComposerCodeMark = Mark.create({
         type: this.type,
         fullMatchIndex: 1,
         captureIndex: 2,
+        openLen: 1,
+        closeLen: 1,
       }),
     ];
   },
@@ -124,6 +139,8 @@ export const ComposerBoldMark = Mark.create({
         type: this.type,
         fullMatchIndex: 1,
         captureIndex: 2,
+        openLen: 2,
+        closeLen: 2,
       }),
     ];
   },
@@ -157,6 +174,8 @@ export const ComposerItalicMark = Mark.create({
         type: this.type,
         fullMatchIndex: 1,
         captureIndex: 2,
+        openLen: 1,
+        closeLen: 1,
       }),
     ];
   },
@@ -183,6 +202,8 @@ export const ComposerStrikeMark = Mark.create({
         type: this.type,
         fullMatchIndex: 1,
         captureIndex: 2,
+        openLen: 2,
+        closeLen: 2,
       }),
     ];
   },
@@ -1019,17 +1040,38 @@ function parseLinesToBlocks(lines: readonly string[], schema: Schema): PMNode[] 
         const itemParagraph = paragraphType.create(null, parseInlineToNodes(itemLine.content, schema));
         i += 1;
 
-        // Collect nested indented list lines belonging to this list item (must meet parent marker width).
+        // Collect indented continuation lines (nested lists, code blocks, continuation paragraphs)
+        // belonging to this list item when they meet the parent item's full marker width.
         const requiredNestedIndent = baseIndent + itemLine.markerWidth;
         const nestedLines: string[] = [];
-        let minNestedIndent = Number.POSITIVE_INFINITY;
+        let activeFence: { char: '`' | '~'; length: number } | null = null;
         while (i < lines.length) {
           const next = lines[i]!;
+          if (activeFence) {
+            const stripped = stripIndentWidth(next, requiredNestedIndent);
+            nestedLines.push(stripped);
+            if (isFenceClosingLine(stripped, activeFence.char, activeFence.length)) {
+              activeFence = null;
+            }
+            i += 1;
+            continue;
+          }
           if (next === '') break;
-          const nextList = matchListLine(next);
-          if (nextList && nextList.indent >= requiredNestedIndent) {
-            minNestedIndent = Math.min(minNestedIndent, nextList.indent);
-            nestedLines.push(next);
+          const leadingWs = /^[ \t]*/.exec(next)?.[0] ?? '';
+          const nextIndent = expandedIndent(leadingWs);
+          if (nextIndent >= requiredNestedIndent) {
+            const stripped = stripIndentWidth(next, requiredNestedIndent);
+            const openedFence = matchFenceOpening(stripped);
+            if (openedFence) {
+              // Only enter fence tracking if a matching closing fence exists ahead.
+              for (let j = i + 1; j < lines.length; j += 1) {
+                if (isFenceClosingLine(stripIndentWidth(lines[j]!, requiredNestedIndent), openedFence.char, openedFence.length)) {
+                  activeFence = { char: openedFence.char, length: openedFence.length };
+                  break;
+                }
+              }
+            }
+            nestedLines.push(stripped);
             i += 1;
             continue;
           }
@@ -1037,9 +1079,8 @@ function parseLinesToBlocks(lines: readonly string[], schema: Schema): PMNode[] 
         }
 
         const itemChildren: PMNode[] = [itemParagraph];
-        if (nestedLines.length > 0 && Number.isFinite(minNestedIndent)) {
-          const dedented = nestedLines.map((nl) => stripIndentWidth(nl, minNestedIndent));
-          itemChildren.push(...parseLinesToBlocks(dedented, schema));
+        if (nestedLines.length > 0) {
+          itemChildren.push(...parseLinesToBlocks(nestedLines, schema));
         }
         items.push(listItemType.create(null, itemChildren));
       }
@@ -1314,7 +1355,7 @@ function serializeBlockNode(node: PMNode, indent = ''): string {
       if (!indent) return raw;
       return raw
         .split('\n')
-        .map((line) => `${indent}${line}`)
+        .map((line) => (line ? `${indent}${line}` : ''))
         .join('\n');
     }
     case 'blockquote': {

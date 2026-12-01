@@ -1,7 +1,9 @@
 import { getSchema } from '@tiptap/core';
 import { Fragment, Slice } from '@tiptap/pm/model';
+import { EditorState } from '@tiptap/pm/state';
 import { describe, expect, it } from 'vitest';
 import {
+  ComposerBoldMark,
   createMarkdownComposerExtensions,
   looksLikeMarkdown,
   parseMarkdownToDoc,
@@ -236,6 +238,65 @@ describe('markdownComposerSchema codec', () => {
       0,
     );
     expect(serializeSliceToMarkdown(fullCodeSlice)).toBe('```js\nconst x = 1\n```');
+  });
+
+  it('preserves list item continuation lines and fenced code blocks inside list items', () => {
+    const input = [
+      '- first',
+      '  second',
+      '- code item',
+      '  ```ts',
+      '  const a = 1;',
+      '',
+      '  const b = 2;',
+      '  ```',
+    ].join('\n');
+
+    const doc = parseMarkdownToDoc(input, schema);
+    expect(doc.childCount).toBe(1);
+    const list = doc.child(0);
+    expect(list.type.name).toBe('bulletList');
+    expect(list.childCount).toBe(2);
+    expect(list.child(0).childCount).toBe(2);
+    expect(list.child(0).child(1).type.name).toBe('paragraph');
+    expect(list.child(0).child(1).textContent).toBe('second');
+    expect(list.child(1).child(1).type.name).toBe('codeBlock');
+    expect(list.child(1).child(1).textContent).toBe('const a = 1;\n\nconst b = 2;');
+    expect(serializeDocToMarkdown(doc)).toBe(input);
+  });
+
+  it('preserves inner marks when an outer inline mark input rule triggers', () => {
+    const italic = schema.marks.italic!.create();
+    const doc = schema.nodes.doc!.create(null, [
+      schema.nodes.paragraph!.create(null, [
+        schema.text('**bold '),
+        schema.text('italic', [italic]),
+        schema.text(' text*'),
+      ]),
+    ]);
+    const state = EditorState.create({ doc, schema });
+    const tr = state.tr;
+    Object.defineProperty(state, 'tr', { get: () => tr });
+    const rule = ComposerBoldMark.config.addInputRules!.call({
+      name: 'bold',
+      type: schema.marks.bold!,
+      options: {},
+      storage: {},
+      editor: {} as never,
+      parent: null,
+    })[0]!;
+    const fullText = '**bold italic text**';
+    const match = (rule.find as RegExp).exec(fullText);
+    expect(match).not.toBeNull();
+    rule.handler({
+      state,
+      range: { from: 1, to: 1 + doc.firstChild!.content.size },
+      match: match!,
+      commands: {} as never,
+      chain: {} as never,
+      can: () => ({}) as never,
+    });
+    expect(serializeDocToMarkdown(tr.doc)).toBe('**bold *italic* text**');
   });
 
   it('detects markdown vs plain text for smart paste routing', () => {
