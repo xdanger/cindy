@@ -46,6 +46,7 @@ import {
   extractDeletedMessageIds,
   extractSessionClearedAt,
   filterStrictlyOlderMessages,
+  hasRemoteRowsTrimmed,
   mergeFreshLatestPage,
   parseMessageTimestamp,
   removeDeletedMessages,
@@ -2209,22 +2210,77 @@ export class BrowserNaraRuntime {
   }> {
     const { executorId, sessionId, beforeId, beforeTs, beforeRowid, pageSize } = params;
     const fetchLimit = pageSize < 100 ? pageSize + 1 : 100;
-    const invokeList = async (query: { before?: string; beforeTs?: number }) => {
+    const invokeRawList = async (query: { before?: string; beforeTs?: number }) => {
       const listOpts: Record<string, unknown> = { limit: fetchLimit, ...query };
-      const raw = await this.controller.invoke(executorId, 'local-db:messages:list', [sessionId, listOpts]);
-      return resolvePagedMessages(raw, pageSize, fetchLimit);
+      return this.controller.invoke(executorId, 'local-db:messages:list', [sessionId, listOpts]);
     };
 
-    const cursor = { beforeId, beforeTs, beforeRowid };
-    let page = await invokeList(beforeId ? { before: beforeId } : { beforeTs });
-    let filtered = filterStrictlyOlderMessages(page.messages, cursor);
+    const fetchByTimestamp = async (): Promise<{
+      messages: RawMessage[];
+      hasMoreOlder: boolean;
+      rejectedNewerThanCursor: boolean;
+    }> => {
+      if (beforeTs === undefined) {
+        return { messages: [], hasMoreOlder: false, rejectedNewerThanCursor: false };
+      }
+      // Desktop SQLite queries `createdAt < beforeTs` strictly. When `beforeRowid` is
+      // known, include the cursor's millisecond (`beforeTs + 1`) so earlier rows sharing
+      // the same millisecond (`rowid < beforeRowid`) are preserved, then filter locally.
+      const inclusiveTs = beforeRowid !== undefined ? beforeTs + 1 : beforeTs;
+      const runTsQuery = async (queryTs: number) => {
+        const raw = await invokeRawList({ beforeTs: queryTs });
+        const unwrapped = unwrapMessages(raw);
+        const filtered = filterStrictlyOlderMessages(unwrapped, {
+          beforeId,
+          beforeTs,
+          beforeRowid,
+        });
+        const effectiveMessages =
+          filtered.messages.length > pageSize
+            ? filtered.messages.slice(filtered.messages.length - pageSize)
+            : filtered.messages;
+        const trimmedByTransport = hasRemoteRowsTrimmed(raw);
+        const hitFetchLimit = unwrapped.length >= fetchLimit;
+        const hasMoreOlder =
+          effectiveMessages.length > 0 &&
+          (trimmedByTransport || filtered.messages.length > pageSize || hitFetchLimit);
+        return {
+          messages: effectiveMessages,
+          hasMoreOlder,
+          hitFetchLimit,
+        };
+      };
+
+      let result = await runTsQuery(inclusiveTs);
+      // Guard against a pathological burst where >fetchLimit rows share `beforeTs` with
+      // `rowid >= beforeRowid`: fall back once to strict `beforeTs` so earlier history stays reachable.
+      if (inclusiveTs !== beforeTs && result.messages.length === 0 && result.hitFetchLimit) {
+        result = await runTsQuery(beforeTs);
+      }
+      return {
+        messages: result.messages,
+        hasMoreOlder: result.hasMoreOlder,
+        rejectedNewerThanCursor: false,
+      };
+    };
+
+    if (!beforeId) {
+      return fetchByTimestamp();
+    }
+
+    const raw = await invokeRawList({ before: beforeId });
+    const page = resolvePagedMessages(raw, pageSize, fetchLimit);
+    const filtered = filterStrictlyOlderMessages(page.messages, {
+      beforeId,
+      beforeTs,
+      beforeRowid,
+    });
 
     // If `beforeId` was missing on Desktop (so Desktop fell back to the newest page —
     // even if that page partially straddles `beforeTs`), retry once using `beforeTs`
-    // so older history remains reachable.
-    if (beforeId && beforeTs !== undefined && filtered.rejectedNewerThanCursor) {
-      page = await invokeList({ beforeTs });
-      filtered = filterStrictlyOlderMessages(page.messages, { beforeTs, beforeRowid });
+    // (including same-millisecond rows when `beforeRowid` is known).
+    if (beforeTs !== undefined && filtered.rejectedNewerThanCursor) {
+      return fetchByTimestamp();
     }
 
     const effectiveMessages = filtered.messages;

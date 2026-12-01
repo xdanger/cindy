@@ -2595,6 +2595,29 @@ describe('BrowserNaraRuntime & review regressions', () => {
       ]);
       expect(partialOverlapFallback.hasMoreOlder).toBe(true);
 
+      // 4b. Deleted-cursor fallback MUST preserve earlier rows sharing the same millisecond
+      //     (`createdAt === beforeTs && rowid < beforeRowid`) while excluding newer same-ms rows.
+      const sharedMs = 1_795_900_500_000;
+      const sharedIso = new Date(sharedMs).toISOString();
+      const sameMsRows = [
+        { id: 'sm-1', rowid: 1, role: 'user', content: 'older-ms', createdAt: new Date(sharedMs - 1_000).toISOString() },
+        { id: 'sm-2', rowid: 2, role: 'assistant', content: 'same-ms-older', createdAt: sharedIso },
+        // deleted cursor was rowid 3 at sharedIso
+        { id: 'sm-4', rowid: 4, role: 'assistant', content: 'same-ms-newer', createdAt: sharedIso },
+        { id: 'sm-5', rowid: 5, role: 'user', content: 'newer-ms', createdAt: new Date(sharedMs + 1_000).toISOString() },
+      ];
+      installRemoteMock(rt2, () => sameMsRows);
+      const sameMsFallback = await rt2.loadOlderThreadMessages('dev-1::s-long', {
+        beforeId: 'sm-3-deleted',
+        beforeTs: sharedMs,
+        beforeRowid: 3,
+        limit: 5,
+      });
+      expect(sameMsFallback.source).toBe('remote');
+      expect(sameMsFallback.messages.map((m) => m.id)).toEqual(['sm-1', 'sm-2']);
+      expect(sameMsFallback.hasMoreOlder).toBe(false);
+      installRemoteMock(rt2, () => allRemote);
+
       // 5. Push overflow past 120 messages spills the dropped linking row into `threadHistoryPages`
       //    so reopening offline from the new oldest hot row stays seamlessly linked to older cached pages.
       const emitCtrlEvent = (rt2.controller as unknown as { emit: (ev: unknown) => void }).emit.bind(rt2.controller);
