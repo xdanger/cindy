@@ -453,4 +453,59 @@ describe('DiagnosticsReporter lifecycle, batching & concurrency', () => {
     expect(backedOff.error).toBe('Backed off');
     reporter.dispose();
   });
+
+  it('still uploads in-memory events when localStorage quota is full, and drops already-adopted persisted events', async () => {
+    const baseStorage = createMemoryStorage();
+    baseStorage.setItem(DIAGNOSTICS_ENABLED_KEY, '1');
+    const quotaFullStorage: Storage = {
+      ...baseStorage,
+      get length() {
+        return baseStorage.length;
+      },
+      getItem: (k) => baseStorage.getItem(k),
+      key: (i) => baseStorage.key(i),
+      removeItem: (k) => baseStorage.removeItem(k),
+      clear: () => baseStorage.clear(),
+      setItem: (k, v) => {
+        if (k.startsWith(DIAGNOSTICS_QUEUE_PREFIX)) {
+          throw new Error('QuotaExceededError');
+        }
+        baseStorage.setItem(k, v);
+      },
+    };
+
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ ok: true, batchId: 'b-mem', stored: 1 }), { status: 202 }));
+    const memReporter = new DiagnosticsReporter({
+      storage: quotaFullStorage,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      getOnline: () => true,
+    });
+    memReporter.setAuthProvider(async () => ({ token: 'tok', region: 'cn', accountScope: 'cn:u1' }));
+    memReporter.record({ level: 'error', category: 'runtime-error', message: 'In-memory crash under full storage' });
+    const res = await memReporter.flush({ force: true });
+    expect(res.ok).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    memReporter.dispose();
+
+    // When persisted entries WERE stored and later adopted (key removed) by another tab, flush drops them.
+    const sharedStorage = createMemoryStorage();
+    sharedStorage.setItem(DIAGNOSTICS_ENABLED_KEY, '1');
+    const suspendedFetch = vi.fn(async () => new Response(JSON.stringify({ ok: true, stored: 1 }), { status: 202 }));
+    const suspendedTab = new DiagnosticsReporter({
+      storage: sharedStorage,
+      fetchImpl: suspendedFetch as unknown as typeof fetch,
+      getOnline: () => true,
+    });
+    suspendedTab.setAuthProvider(async () => ({ token: 'tok', region: 'cn', accountScope: 'cn:u1' }));
+    suspendedTab.record({ level: 'error', category: 'runtime-error', message: 'Persisted before suspend' });
+    expect(listQueueKeys(sharedStorage)).toHaveLength(1);
+    // Simulate another tab adopting and deleting the key while this tab was suspended.
+    for (const k of listQueueKeys(sharedStorage)) sharedStorage.removeItem(k);
+
+    const resumedFlush = await suspendedTab.flush({ force: true });
+    expect(resumedFlush).toEqual({ ok: true, stored: 0 });
+    expect(suspendedFetch).not.toHaveBeenCalled();
+    expect(suspendedTab.getStatus().pendingCount).toBe(0);
+    suspendedTab.dispose();
+  });
 });

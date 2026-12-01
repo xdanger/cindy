@@ -370,6 +370,7 @@ export class DiagnosticsReporter {
   private readonly tabQueueKey: string;
   private enabled: boolean;
   private queue: QueuedDiagnosticEntry[] = [];
+  private persistedEntryIds = new Set<number>();
   private inFlightEntryIds = new Set<number>();
   private currentAccountScope: string | null = null;
   private nextEntryId = 1;
@@ -451,6 +452,7 @@ export class DiagnosticsReporter {
 
   clearPendingQueue(): void {
     this.queue = [];
+    this.persistedEntryIds.clear();
     this.inFlightEntryIds.clear();
     this.currentAccountScope = null;
     this.queueGeneration += 1;
@@ -677,12 +679,10 @@ export class DiagnosticsReporter {
       return { ok: false, stored: 0, error: 'Auth unavailable' };
     }
 
-    // If this tab was suspended long enough for another tab to adopt and delete our persisted queue key,
-    // drop our stale in-memory copy instead of uploading duplicate events.
-    if (this.storage && this.queue.length > 0 && this.storage.getItem(this.tabQueueKey) === null) {
-      this.queue = [];
-      this.queueGeneration += 1;
-      this.emitStatus();
+    // If this tab previously persisted entries and another tab adopted & removed our key while we
+    // were suspended, drop only those transferred entries (never dropping unpersisted in-memory events).
+    this.reconcileAdoptedEntries();
+    if (this.queue.length === 0) {
       return { ok: true, stored: 0 };
     }
 
@@ -849,6 +849,7 @@ export class DiagnosticsReporter {
       if (this.queue.length > 0) {
         this.persistQueue(true);
         this.queue = [];
+        this.persistedEntryIds.clear();
         this.queueGeneration += 1;
         this.clearDebounceTimer();
         this.emitStatus();
@@ -947,11 +948,32 @@ export class DiagnosticsReporter {
   private ensurePeriodicTimer(): void {
     if (this.periodicTimer || !this.enabled) return;
     this.periodicTimer = setInterval(() => {
-      if (this.enabled && this.queue.length > 0) {
-        this.persistQueue(false);
-        void this.flush();
-      }
+      if (!this.enabled || this.queue.length === 0) return;
+      // Check ownership BEFORE refreshing our heartbeat so a resumed tab never resurrects an adopted queue.
+      this.reconcileAdoptedEntries();
+      if (this.queue.length === 0) return;
+      this.persistQueue(false);
+      void this.flush();
     }, PERIODIC_FLUSH_MS);
+  }
+
+  private reconcileAdoptedEntries(): void {
+    if (!this.storage || this.persistedEntryIds.size === 0) return;
+    let existing: string | null = null;
+    try {
+      existing = this.storage.getItem(this.tabQueueKey);
+    } catch {
+      return;
+    }
+    if (existing !== null) return;
+    const transferred = this.persistedEntryIds;
+    this.persistedEntryIds = new Set();
+    const before = this.queue.length;
+    this.queue = this.queue.filter((entry) => !transferred.has(entry.id));
+    if (this.queue.length !== before) {
+      this.queueGeneration += 1;
+      this.emitStatus();
+    }
   }
 
   private clearPeriodicTimer(): void {
@@ -1046,29 +1068,31 @@ export class DiagnosticsReporter {
   private persistQueue(orphaned: boolean): void {
     if (!this.storage || !this.enabled) return;
     try {
-      const slice = this.queue.slice(-MAX_PERSISTED_QUEUE).map((entry) => ({
-        buildVersion: entry.buildVersion,
-        clientSessionId: entry.clientSessionId,
-        accountScope: entry.accountScope,
-        event: entry.event,
-      }));
-      if (slice.length === 0) {
+      const candidateEntries = this.queue.slice(-MAX_PERSISTED_QUEUE);
+      if (candidateEntries.length === 0) {
         this.storage.removeItem(this.tabQueueKey);
+        this.persistedEntryIds.clear();
         return;
       }
-      const makeRecord = (entries: typeof slice): PersistedTabQueue => ({
+      const makeRecord = (entries: QueuedDiagnosticEntry[]): PersistedTabQueue => ({
         updatedAt: this.now(),
         orphaned,
-        entries,
+        entries: entries.map((entry) => ({
+          buildVersion: entry.buildVersion,
+          clientSessionId: entry.clientSessionId,
+          accountScope: entry.accountScope,
+          event: entry.event,
+        })),
       });
-      let serialized = JSON.stringify(makeRecord(slice));
-      while (utf8ByteLength(serialized) > MAX_PERSISTED_BYTES && slice.length > 1) {
-        slice.shift();
-        serialized = JSON.stringify(makeRecord(slice));
+      let serialized = JSON.stringify(makeRecord(candidateEntries));
+      while (utf8ByteLength(serialized) > MAX_PERSISTED_BYTES && candidateEntries.length > 1) {
+        candidateEntries.shift();
+        serialized = JSON.stringify(makeRecord(candidateEntries));
       }
       this.storage.setItem(this.tabQueueKey, serialized);
+      this.persistedEntryIds = new Set(candidateEntries.map((entry) => entry.id));
     } catch {
-      // Ignore storage quota errors
+      // Ignore storage quota errors without falsely marking unpersisted entries as persisted.
     }
   }
 
