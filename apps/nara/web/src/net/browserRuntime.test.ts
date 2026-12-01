@@ -2451,5 +2451,463 @@ describe('BrowserNaraRuntime & review regressions', () => {
 
       rt.dispose();
     });
+
+    it('switches thread models mid-conversation via set-model, set-effort, set-fast-mode, and switch-session-agent and syncs cached session state', async () => {
+      const rt = new BrowserNaraRuntime();
+      const calls: Array<{ deviceId: string; channel: string; args?: unknown[] }> = [];
+
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (deviceId, channel, args) => {
+        calls.push({ deviceId, channel, args });
+        if (channel === 'local-db:messages:list') return [];
+        if (channel === 'local-db:sessions:get') {
+          return {
+            id: 's-switch',
+            agentKind: 'cc',
+            model: 'claude-opus-5-5',
+            providerId: 'anthropic',
+            effort: 'medium',
+            fastMode: false,
+            workingDir: '/work/demo',
+          };
+        }
+        if (channel === 'maker:get-pending-interactions') return [];
+        if (channel === 'maker:session-in-turn') return false;
+        if (channel === 'maker:set-model') return { deferred: false };
+        if (channel === 'maker:switch-session-agent') {
+          return { switched: false, deferred: true, agentKind: 'codex', model: 'gpt-6.2-astra' };
+        }
+        if (channel === 'maker:get-session-agent-switch-intent') {
+          return {
+            targetAgentKind: 'codex',
+            model: 'gpt-6.2-astra',
+            providerId: 'openai',
+            effort: 'high',
+            fastMode: true,
+          };
+        }
+        return null;
+      });
+
+      await rt.getThreadMessages('dev-1::s-switch');
+      calls.length = 0;
+
+      // 1. Effort-only change calls maker:set-effort and updates cached session
+      const effortRes = await rt.switchThreadModel('dev-1::s-switch', {
+        targetAgentKind: 'claude-code',
+        model: 'claude-opus-5-5',
+        providerId: 'anthropic',
+        effort: 'high',
+        fastMode: false,
+      });
+      expect(effortRes).toEqual({
+        deferred: false,
+        hostPatchedDuringSwitch: false,
+        kind: 'set-effort',
+        intent: null,
+      });
+      expect(calls[0]).toEqual({
+        deviceId: 'dev-1',
+        channel: 'maker:set-effort',
+        args: ['s-switch', 'high', { taskChoice: true }],
+      });
+      expect(rt.peekCachedThreadMessages('dev-1::s-switch')?.session).toMatchObject({
+        effort: 'high',
+      });
+
+      // 2. Fast-mode-only change calls maker:set-fast-mode
+      calls.length = 0;
+      const fastRes = await rt.switchThreadModel('dev-1::s-switch', {
+        targetAgentKind: 'claude-code',
+        model: 'claude-opus-5-5',
+        providerId: 'anthropic',
+        effort: 'high',
+        fastMode: true,
+      });
+      expect(fastRes).toEqual({
+        deferred: false,
+        hostPatchedDuringSwitch: false,
+        kind: 'set-fast-mode',
+        intent: null,
+      });
+      expect(calls[0]).toEqual({
+        deviceId: 'dev-1',
+        channel: 'maker:set-fast-mode',
+        args: ['s-switch', true],
+      });
+
+      // 3. Same-engine model change calls maker:set-model with explicit null revision and atomic selection
+      calls.length = 0;
+      const modelRes = await rt.switchThreadModel('dev-1::s-switch', {
+        targetAgentKind: 'claude-code',
+        model: 'claude-sonnet-4-5',
+        providerId: 'anthropic',
+        effort: 'medium',
+        fastMode: false,
+      });
+      expect(modelRes).toEqual({
+        deferred: false,
+        hostPatchedDuringSwitch: false,
+        kind: 'set-model',
+        intent: null,
+      });
+      expect(calls[0]).toEqual({
+        deviceId: 'dev-1',
+        channel: 'maker:set-model',
+        args: ['s-switch', 'claude-sonnet-4-5', 'anthropic', null, { effort: 'medium', fastMode: false }],
+      });
+      expect(rt.peekCachedThreadMessages('dev-1::s-switch')?.session).toMatchObject({
+        model: 'claude-sonnet-4-5',
+        effort: 'medium',
+        fastMode: false,
+      });
+
+      // 4. Cross-engine switch stages intent via maker:switch-session-agent
+      calls.length = 0;
+      const switchRes = await rt.switchThreadModel('dev-1::s-switch', {
+        targetAgentKind: 'codex',
+        model: 'gpt-6.2-astra',
+        providerId: 'openai',
+        effort: 'high',
+        fastMode: true,
+      });
+      expect(switchRes).toEqual({
+        deferred: true,
+        hostPatchedDuringSwitch: false,
+        kind: 'switch-agent',
+        intent: {
+          targetAgentKind: 'codex',
+          model: 'gpt-6.2-astra',
+          providerId: 'openai',
+          effort: 'high',
+          fastMode: true,
+        },
+      });
+      expect(calls[0]).toEqual({
+        deviceId: 'dev-1',
+        channel: 'maker:switch-session-agent',
+        args: ['s-switch', 'codex', 'gpt-6.2-astra', 'openai', 'high', true],
+      });
+
+      // 5. getThreadModelSwitchIntent reads staged intent, returns null on CHANNEL_NOT_ALLOWED, and throws on timeouts
+      const fetchedIntent = await rt.getThreadModelSwitchIntent('dev-1::s-switch');
+      expect(fetchedIntent).toEqual({
+        targetAgentKind: 'codex',
+        model: 'gpt-6.2-astra',
+        providerId: 'openai',
+        effort: 'high',
+        fastMode: true,
+      });
+      vi.spyOn(rt.controller, 'invoke').mockRejectedValueOnce(new Error('CHANNEL_NOT_ALLOWED'));
+      expect(await rt.getThreadModelSwitchIntent('dev-1::s-switch')).toBeNull();
+      vi.spyOn(rt.controller, 'invoke').mockRejectedValueOnce(new Error('Request timed out'));
+      await expect(rt.getThreadModelSwitchIntent('dev-1::s-switch')).rejects.toThrow('timed out');
+
+      // 6. Reselecting the committed ACP engine while a cross-engine intent is staged cancels via switch-session-agent first
+      const acpCalls: Array<{ channel: string; args?: unknown[] }> = [];
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel, args) => {
+        acpCalls.push({ channel, args });
+        if (channel === 'maker:switch-session-agent') {
+          return { switched: false, sameEngineRevision: 7 };
+        }
+        if (channel === 'maker:set-model') {
+          return { deferred: false };
+        }
+        return null;
+      });
+      const acpCancelRes = await rt.switchThreadModel(
+        'dev-1::s-acp',
+        {
+          targetAgentKind: 'acp',
+          model: 'gemini-4-neon',
+          providerId: 'acp-plugin:_ns__local__antigravity:agy',
+          effort: 'medium',
+          fastMode: false,
+        },
+        {
+          current: {
+            agentKind: 'acp',
+            model: 'gemini-4-neon',
+            providerId: 'acp-plugin:_ns__local__antigravity:agy',
+            effort: 'high',
+            fastMode: false,
+          },
+          pendingIntent: {
+            targetAgentKind: 'codex',
+            model: 'gpt-6.2-astra',
+            providerId: 'openai',
+            effort: 'high',
+            fastMode: true,
+          },
+        },
+      );
+      expect(acpCancelRes).toMatchObject({ deferred: false, kind: 'set-model', intent: null });
+      expect(acpCalls).toEqual([
+        {
+          channel: 'maker:switch-session-agent',
+          args: [
+            's-acp',
+            'acp',
+            'gemini-4-neon',
+            'acp-plugin:_ns__local__antigravity:agy',
+            'medium',
+            false,
+          ],
+        },
+        {
+          channel: 'maker:set-model',
+          args: [
+            's-acp',
+            'gemini-4-neon',
+            'acp-plugin:_ns__local__antigravity:agy',
+            7,
+            { effort: 'medium', fastMode: false },
+          ],
+        },
+      ]);
+
+      // 7. Remote context-window confirmation payload surfaces an i18n-friendly error code
+      vi.spyOn(rt.controller, 'invoke').mockResolvedValueOnce({
+        contextWindowConfirmationRequired: true,
+        contextTokensForConfirmation: 180_000,
+      });
+      await expect(
+        rt.switchThreadModel('dev-1::s-switch', {
+          targetAgentKind: 'claude-code',
+          model: 'claude-haiku-4-5',
+          providerId: 'anthropic',
+          effort: null,
+          fastMode: false,
+        }),
+      ).rejects.toMatchObject({ code: 'CONTEXT_WINDOW_CONFIRMATION_REQUIRED' });
+
+      // 8. A -> B -> A rapid switch uses runtime's committed B even when opts.current is stale A
+      const rapidCalls: Array<{ channel: string; args?: unknown[] }> = [];
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel, args) => {
+        rapidCalls.push({ channel, args });
+        if (channel === 'maker:set-model') return { deferred: false };
+        return null;
+      });
+      await rt.switchThreadModel(
+        'dev-1::s-rapid',
+        {
+          targetAgentKind: 'claude-code',
+          model: 'claude-sonnet-4-5',
+          providerId: 'anthropic',
+          effort: 'medium',
+          fastMode: false,
+        },
+        {
+          current: {
+            agentKind: 'cc',
+            model: 'claude-opus-5-5',
+            providerId: 'anthropic',
+            effort: 'medium',
+            fastMode: false,
+          },
+        },
+      );
+      const backToA = await rt.switchThreadModel(
+        'dev-1::s-rapid',
+        {
+          targetAgentKind: 'claude-code',
+          model: 'claude-opus-5-5',
+          providerId: 'anthropic',
+          effort: 'medium',
+          fastMode: false,
+        },
+        {
+          // Stale pre-render snapshot still reporting A
+          current: {
+            agentKind: 'cc',
+            model: 'claude-opus-5-5',
+            providerId: 'anthropic',
+            effort: 'medium',
+            fastMode: false,
+          },
+        },
+      );
+      expect(backToA.kind).toBe('set-model');
+      expect(rapidCalls.map((c) => c.args?.[1])).toEqual(['claude-sonnet-4-5', 'claude-opus-5-5']);
+
+      // 9. normalizeThreadModelSwitchIntent preserves preparation & preparationError
+      const { normalizeThreadModelSwitchIntent } = await import('./browserRuntime');
+      expect(
+        normalizeThreadModelSwitchIntent({
+          targetAgentKind: 'codex',
+          model: 'gpt-6.2-astra',
+          providerId: 'openai',
+          effort: 'high',
+          preparation: 'failed',
+          preparationError: 'CLI not installed',
+        }),
+      ).toEqual({
+        targetAgentKind: 'codex',
+        model: 'gpt-6.2-astra',
+        providerId: 'openai',
+        effort: 'high',
+        preparation: 'failed',
+        preparationError: 'CLI not installed',
+      });
+
+      // 10. In-flight getThreadMessages preserves newer sessions:patched model fields
+      let releaseMessages!: () => void;
+      const messagesGate = new Promise<void>((resolve) => {
+        releaseMessages = resolve;
+      });
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+        if (channel === 'local-db:messages:list') {
+          await messagesGate;
+          return [];
+        }
+        if (channel === 'local-db:sessions:get') {
+          return {
+            id: 's-race',
+            agentKind: 'cc',
+            model: 'claude-opus-5-5',
+            providerId: 'anthropic',
+            effort: 'medium',
+            fastMode: false,
+          };
+        }
+        if (channel === 'maker:get-pending-interactions') return [];
+        if (channel === 'maker:session-in-turn') return false;
+        return null;
+      });
+      const pendingFetch = rt.getThreadMessages('dev-1::s-race');
+      await Promise.resolve();
+      const emitCtrlEvent = (
+        rt.controller as unknown as { emit: (ev: unknown) => void }
+      ).emit.bind(rt.controller);
+      emitCtrlEvent({
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: 'local-db:sessions:patched',
+          payload: {
+            sessionId: 's-race',
+            patch: { model: 'claude-sonnet-4-5', effort: 'high' },
+          },
+        },
+      });
+      releaseMessages();
+      const racedResult = await pendingFetch;
+      expect(racedResult.session).toMatchObject({
+        model: 'claude-sonnet-4-5',
+        effort: 'high',
+      });
+      expect(rt.peekCachedThreadMessages('dev-1::s-race')?.session).toMatchObject({
+        model: 'claude-sonnet-4-5',
+        effort: 'high',
+      });
+
+      // 11. Reconnect getThreadMessages returning a newer host model (C) supersedes older pushed model (B)
+      const reconnectCalls: Array<{ channel: string; args?: unknown[] }> = [];
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel, args) => {
+        reconnectCalls.push({ channel, args });
+        if (channel === 'local-db:messages:list') return [];
+        if (channel === 'local-db:sessions:get') {
+          return {
+            id: 's-race',
+            agentKind: 'cc',
+            model: 'claude-haiku-4-5',
+            providerId: 'anthropic',
+            effort: 'low',
+            fastMode: false,
+          };
+        }
+        if (channel === 'maker:get-pending-interactions') return [];
+        if (channel === 'maker:session-in-turn') return false;
+        if (channel === 'maker:set-model') return { deferred: false };
+        return null;
+      });
+      const afterReconnect = await rt.getThreadMessages('dev-1::s-race');
+      expect(afterReconnect.session).toMatchObject({ model: 'claude-haiku-4-5', effort: 'low' });
+      reconnectCalls.length = 0;
+      const backToB = await rt.switchThreadModel(
+        'dev-1::s-race',
+        {
+          targetAgentKind: 'claude-code',
+          model: 'claude-sonnet-4-5',
+          providerId: 'anthropic',
+          effort: 'high',
+          fastMode: false,
+        },
+        {
+          current: {
+            agentKind: 'cc',
+            model: 'claude-haiku-4-5',
+            providerId: 'anthropic',
+            effort: 'low',
+            fastMode: false,
+          },
+        },
+      );
+      expect(backToB.kind).toBe('set-model');
+      expect(reconnectCalls).toEqual([
+        {
+          channel: 'maker:set-model',
+          args: ['s-race', 'claude-sonnet-4-5', 'anthropic', null, { effort: 'high', fastMode: false }],
+        },
+      ]);
+
+      // 12. In-flight listThreads preserves newer sessions:patched model fields in returned threads
+      let releaseSessionsList!: () => void;
+      const sessionsListGate = new Promise<void>((resolve) => {
+        releaseSessionsList = resolve;
+      });
+      vi.spyOn(rt.controller, 'listDevices').mockResolvedValue([
+        {
+          deviceId: 'dev-1',
+          name: 'Dev One',
+          online: true,
+          remoteControlEnabled: true,
+          busy: false,
+          platform: 'darwin',
+          transport: 'relay',
+        },
+      ]);
+      vi.spyOn(rt.controller, 'ensureLink').mockResolvedValue({} as never);
+      vi.spyOn(rt.controller, 'subscribe').mockResolvedValue(undefined);
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+        if (channel === 'local-db:sessions:list') {
+          await sessionsListGate;
+          return [
+            {
+              id: 's-list-race',
+              title: 'List race',
+              agentKind: 'cc',
+              model: 'claude-opus-5-5',
+              providerId: 'anthropic',
+              effort: 'medium',
+              fastMode: false,
+              updatedAt: 1000,
+              createdAt: 1000,
+            },
+          ];
+        }
+        return [];
+      });
+      const pendingList = rt.listThreads('active', 80, null, true);
+      await Promise.resolve();
+      emitCtrlEvent({
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: 'local-db:sessions:patched',
+          payload: {
+            sessionId: 's-list-race',
+            patch: { model: 'claude-sonnet-4-5', effort: 'high' },
+          },
+        },
+      });
+      releaseSessionsList();
+      const listed = await pendingList;
+      expect(listed.threads.find((t) => t.id === 'dev-1::s-list-race')).toMatchObject({
+        model: 'claude-sonnet-4-5',
+        effort: 'high',
+      });
+
+      rt.dispose();
+    });
   });
 });
