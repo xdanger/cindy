@@ -2809,9 +2809,18 @@ describe('BrowserNaraRuntime & review regressions', () => {
         expect(revalidatedEvents[1]).toEqual({ anchorId: 'm-6', ids: ['m-1', 'm-4', 'm-5'] });
       });
 
-      // 3c. Already-loaded older page kept open across a disconnect (`link-closed` -> reconnect)
-      //     must ALSO be revalidated automatically without any new pagination request.
+      // 3c. Already-loaded older page kept open across a scoped deletion push AND a subsequent
+      //     disconnect (`link-closed` -> reconnect) must STILL be revalidated automatically
+      //     without any new pagination request.
       const emitCtrlEvent = (rt.controller as unknown as { emit: (ev: unknown) => void }).emit.bind(rt.controller);
+      emitCtrlEvent({
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: 'local-db:messages:deleted',
+          payload: { sessionId: 's-swr', clientIds: ['unrelated-deleted-id'] },
+        },
+      });
       emitCtrlEvent({ type: 'link-closed', data: { deviceId: 'dev-1' } });
       remoteRows = remoteRows.filter((r) => r.id !== 'm-4');
       emitCtrlEvent({

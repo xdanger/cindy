@@ -1831,10 +1831,27 @@ export class BrowserNaraRuntime {
           (this.threadHistoryGeneration.get(threadKey) ?? 0) + 1,
         );
       }
-      this.validatedOlderAnchors.delete(threadKey);
-      this.pendingOfflineRevalidations.delete(threadKey);
       void this.localCache.clearThreadHistoryPages(scope, threadKey);
       const deletedIds = extractDeletedMessageIds(p);
+      if (deletedIds.size > 0) {
+        // Scoped deletion: strip deleted IDs from tracked older-page metadata instead of
+        // discarding the anchors so a later disconnect/reconnect still revalidates every
+        // older page still mounted in App state.
+        const pruneTracked = (map: Map<string, OlderAnchorRevalidationEntry> | undefined) => {
+          if (!map) return;
+          for (const [anchorId, entry] of map.entries()) {
+            const nextMsgs = removeDeletedMessages(entry.cachedMessages, deletedIds);
+            if (nextMsgs !== entry.cachedMessages) {
+              map.set(anchorId, { ...entry, cachedMessages: nextMsgs });
+            }
+          }
+        };
+        pruneTracked(this.validatedOlderAnchors.get(threadKey));
+        pruneTracked(this.pendingOfflineRevalidations.get(threadKey));
+      } else {
+        this.validatedOlderAnchors.delete(threadKey);
+        this.pendingOfflineRevalidations.delete(threadKey);
+      }
       const inFlightBuf = this.inFlightPushedMessages.get(threadKey);
       if (inFlightBuf && deletedIds.size > 0) {
         const filteredBuf = removeDeletedMessages(inFlightBuf, deletedIds);
