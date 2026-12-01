@@ -151,6 +151,27 @@ export const api = {
   removeQueuedInput: (threadId: string, clientId: string): Promise<ThreadInputProjection | null> =>
     runtime.removeQueuedInput(threadId, clientId),
 
+  setQueuedInputEditLock: (
+    threadId: string,
+    clientId: string,
+    locked: boolean,
+  ): Promise<ThreadInputProjection | null> =>
+    runtime.setQueuedInputEditLock(threadId, clientId, locked),
+
+  updateQueuedInput: (
+    threadId: string,
+    clientId: string,
+    text: string,
+    attachments: readonly NaraSerializedAttachment[] = [],
+  ): Promise<{ updated: boolean; inputProjection: ThreadInputProjection | null }> =>
+    runtime.updateQueuedInput(threadId, clientId, text, attachments),
+
+  steerQueuedInput: (
+    threadId: string,
+    item: { clientId: string; text: string; files?: readonly NaraSerializedAttachment[] },
+  ): Promise<{ steered: boolean; inputProjection: ThreadInputProjection | null }> =>
+    runtime.steerQueuedInput(threadId, item),
+
   archiveThread: async (
     threadId: string,
     status: 'active' | 'archived' = 'archived',

@@ -1413,6 +1413,30 @@ export class DemoNaraRuntime {
     return null;
   }
 
+  async setQueuedInputEditLock(
+    _threadId: string,
+    _clientId: string,
+    _locked: boolean,
+  ): Promise<null> {
+    return null;
+  }
+
+  async updateQueuedInput(
+    _threadId: string,
+    _clientId: string,
+    _text: string,
+    _attachments: readonly unknown[] = [],
+  ): Promise<{ updated: boolean; inputProjection: null }> {
+    return { updated: false, inputProjection: null };
+  }
+
+  async steerQueuedInput(
+    _threadId: string,
+    _item: { clientId: string; text: string },
+  ): Promise<{ steered: boolean; inputProjection: null }> {
+    return { steered: false, inputProjection: null };
+  }
+
   async archiveThread(threadId: string, status: 'active' | 'archived' = 'archived'): Promise<void> {
     const rec = this.records.get(threadId);
     if (!rec) return;

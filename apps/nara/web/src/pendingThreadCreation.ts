@@ -3,7 +3,7 @@ import type { ModelSelectionState } from './modelPicker';
 import type { CreateThreadPayload, RawMessage, UnifiedThread } from './types';
 
 export interface PreservedDraftAttachment {
-  file: File;
+  file: File | null;
   uploaded: NaraSerializedAttachment;
 }
 
