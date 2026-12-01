@@ -35,11 +35,11 @@ function prefersReducedMotion(): boolean {
 function formatAgeLabel(
   publishedAt: string,
   t: ReturnType<typeof useI18n>['t'],
+  tp: ReturnType<typeof useI18n>['tp'],
 ): string {
   const days = getAnnouncementAgeDays(publishedAt);
   if (days <= 0) return t('announcements.ageToday');
-  if (days === 1) return t('announcements.ageOneDay');
-  return t('announcements.ageDaysAgo', { count: days });
+  return tp(days, 'announcements.ageOneDay', 'announcements.ageDaysAgo');
 }
 
 interface AnnouncementCardFaceProps {
@@ -63,10 +63,10 @@ function AnnouncementCardFace({
   onDismiss,
   onCollapse,
 }: AnnouncementCardFaceProps) {
-  const { locale, t } = useI18n();
+  const { locale, t, tp } = useI18n();
   const [imageBroken, setImageBroken] = useState(false);
   const localized = localizeAnnouncement(card, locale);
-  const ageText = formatAgeLabel(card.publishedAt, t);
+  const ageText = formatAgeLabel(card.publishedAt, t, tp);
 
   useEffect(() => {
     setImageBroken(false);
@@ -178,7 +178,7 @@ export function AnnouncementStack({
   onOpen,
   onDismiss,
 }: AnnouncementStackProps) {
-  const { locale, t } = useI18n();
+  const { locale, t, tp } = useI18n();
 
   // Keep a local rotated order so horizontal flicks cycle cards to the back without dismissing.
   const [rotatedSlugs, setRotatedSlugs] = useState<string[]>([]);
@@ -629,7 +629,7 @@ export function AnnouncementStack({
 
         {peeks.map((peekCard, idx) => {
           const localized = localizeAnnouncement(peekCard, locale);
-          const ageText = formatAgeLabel(peekCard.publishedAt, t);
+          const ageText = formatAgeLabel(peekCard.publishedAt, t, tp);
           return (
             <button
               key={peekCard.slug}

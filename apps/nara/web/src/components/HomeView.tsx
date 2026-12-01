@@ -16,6 +16,8 @@ export function HomeView({
   onOpenRunners: () => void;
 }) {
   const { t } = useI18n();
+  const hintTemplate = t('home.hint');
+  const hintParts = hintTemplate.split('{shortcut}');
   return (
     <div className="nara-home-shell">
       {leadingControl && <div className="nara-home-topbar">{leadingControl}</div>}
@@ -41,7 +43,15 @@ export function HomeView({
           </button>
         </div>
         <div className="nara-home-hint">
-          {t('home.hintPrefix')} <span className="nara-kbd">{newThreadShortcut}</span> {t('home.hintSuffix')}
+          {hintParts.length === 2 ? (
+            <>
+              {hintParts[0]}
+              <span className="nara-kbd">{newThreadShortcut}</span>
+              {hintParts[1]}
+            </>
+          ) : (
+            t('home.hint', { shortcut: newThreadShortcut })
+          )}
         </div>
       </div>
     </div>

@@ -154,11 +154,14 @@ export function usePopoverViewportLayout(
   return { openUpward: layout.openUpward, compact: layout.compact, style };
 }
 
-function formatPlatform(platform: string): string {
+function formatPlatform(platform: string, t: ReturnType<typeof useI18n>['t']): string {
   const lower = platform.trim().toLowerCase();
-  if (lower === 'darwin' || lower === 'macos' || lower === 'mac') return 'macOS';
-  if (lower === 'win32' || lower === 'windows') return 'Windows';
-  if (lower === 'linux') return 'Linux';
+  if (lower === 'darwin' || lower === 'macos' || lower === 'mac') return t('status.devices.platformMac');
+  if (lower === 'win32' || lower === 'windows' || lower === 'win') return t('status.devices.platformWindows');
+  if (lower === 'linux') return t('status.devices.platformLinux');
+  if (lower === 'ios') return t('status.devices.platformIos');
+  if (lower === 'android') return t('status.devices.platformAndroid');
+  if (lower === 'web') return t('status.devices.platformWeb');
   return platform.trim();
 }
 
@@ -373,7 +376,7 @@ export function DevicePicker({
 
   const formatRunnerMeta = (runner: RunnerDevice): string => {
     const parts: string[] = [];
-    const platform = formatPlatform(runner.platform);
+    const platform = formatPlatform(runner.platform, t);
     if (platform) parts.push(platform);
     if (runner.path && /direct|p2p/i.test(runner.path)) {
       parts.push(t('newThread.deviceRouteDirect'));

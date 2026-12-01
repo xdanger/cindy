@@ -564,7 +564,7 @@ export class ThreadAggregator {
               executorId: runner.deviceId,
               executorName: runner.name,
               executorOnline: true,
-              title: (typeof row.title === 'string' && row.title.trim()) || 'Untitled thread',
+              title: typeof row.title === 'string' ? row.title.trim() : '',
               preview: extractPreview(row) ?? prev?.preview ?? null,
               workingDir,
               projectDir,

@@ -20,6 +20,7 @@ import {
   type UnifiedModelEntry,
 } from '@cindy/model-providers';
 import { isModelVisible } from '@cindy/model-providers/sections';
+import { getActiveLocale, translate } from './i18n';
 import type {
   ModelSpeed,
   NaraModelFavorite,
@@ -126,8 +127,12 @@ const HARNESS_LABELS: Record<string, string> = {
   'claude-code': 'Claude Code',
   codex: 'Codex',
   pi: 'Pi',
-  acp: 'Plugin',
 };
+
+function getHarnessLabel(id: string): string {
+  if (id === 'acp') return translate(getActiveLocale(), 'modelPicker.harness.plugin');
+  return HARNESS_LABELS[id] ?? id;
+}
 
 const MAX_PLUGIN_ENGINES = 32;
 const MAX_PLUGIN_MODELS = 200;
@@ -221,8 +226,8 @@ export function normalizePluginEngines(raw: unknown): NaraPluginEngine[] {
       parsedModes.length > 0
         ? parsedModes
         : [
-            { id: 'ask', displayName: 'Default permissions' },
-            { id: 'bypassPermissions', displayName: 'Full access' },
+            { id: 'ask', displayName: translate(getActiveLocale(), 'modelPicker.permission.default') },
+            { id: 'bypassPermissions', displayName: translate(getActiveLocale(), 'modelPicker.permission.fullAccess') },
           ];
     const requestedDefault = trimmedText(item.defaultPermissionMode, 64);
     const defaultPermissionMode =
@@ -369,7 +374,7 @@ export function parseAvailableAgents(rawAgents: unknown): AgentOption[] {
       const id = item.trim();
       if (id && !seen.has(id)) {
         seen.add(id);
-        parsed.push({ id, label: HARNESS_LABELS[id] ?? id });
+        parsed.push({ id, label: getHarnessLabel(id) });
       }
     } else if (item && typeof item === 'object') {
       const obj = item as Record<string, unknown>;
@@ -378,7 +383,7 @@ export function parseAvailableAgents(rawAgents: unknown): AgentOption[] {
         seen.add(id);
         parsed.push({
           id,
-          label: String(obj.name ?? obj.label ?? HARNESS_LABELS[id] ?? id),
+          label: String(obj.name ?? obj.label ?? getHarnessLabel(id)),
         });
       }
     }
@@ -439,7 +444,7 @@ function buildBuiltinHarnesses(
     const supportsUltrafastMode = Boolean(supportsFastMode && cap.supportsUltrafastMode === true);
     harnesses.push({
       id: agent,
-      label: HARNESS_LABELS[agent] ?? agent,
+      label: getHarnessLabel(agent),
       wireModelId: cap.wireModelId,
       efforts,
       defaultEffort,
@@ -1079,7 +1084,7 @@ export function buildModelPickerCatalog(meta: RunnerMetaResponse): ModelPickerCa
         const supportsUltrafastMode = Boolean(supportsFastMode && m.supportsUltrafastMode === true);
         const harnessOption: PickerHarnessOption = {
           id: agent,
-          label: HARNESS_LABELS[agent] ?? agent,
+          label: getHarnessLabel(agent),
           wireModelId: m.id,
           efforts: [...m.efforts],
           defaultEffort,
@@ -1492,7 +1497,7 @@ export function formatFallbackModelDisplay(
   const providerId = typeof route.providerId === 'string' ? route.providerId.trim() : '';
   if (!model && !harness) return null;
 
-  const displayName = model || (harness ? (HARNESS_LABELS[harness] ?? harness) : '');
+  const displayName = model || (harness ? getHarnessLabel(harness) : '');
   const isAg = isAntigravityEngine({ providerId, name: providerId });
   const iconKind: ModelIconKind = isGeminiModel({ id: model, displayName })
     ? 'gemini'

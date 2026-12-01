@@ -2,6 +2,7 @@
  * Unified browser-direct runtime wiring `BrowserAuth`, `BrowserNaraController`,
  * and `BrowserThreadAggregator` into one event-emitting facade for the React UI.
  */
+import { getActiveLocale, translate } from '../i18n';
 import {
   buildSharedTaskInvitationLink,
   confirmRemoteSessionDeletion,
@@ -2839,7 +2840,7 @@ export class BrowserNaraRuntime {
   getSsoStatus(loginId: string): Promise<PendingSsoLogin> {
     return this.runOrProxy('getSsoStatus', [loginId], async () => {
       const pending = this.auth.getPendingLogin(loginId);
-      if (!pending) throw new Error('登录会话已过期');
+      if (!pending) throw new Error(translate(getActiveLocale(), 'runtime.errSessionExpired'));
       return pending;
     });
   }
@@ -3473,7 +3474,7 @@ export class BrowserNaraRuntime {
     payload: CreateThreadPayload,
   ): Promise<{ threadId: string | null; executorId: string; sessionId: string }> {
     const executorId = payload.executorId.trim();
-    if (!executorId) throw new Error('请选择要运行任务的设备');
+    if (!executorId) throw new Error(translate(getActiveLocale(), 'runtime.errSelectDevice'));
     const workingDir = payload.workingDir?.trim() ?? '';
     const agentKind = payload.agentKind?.trim() || 'claude-code';
     const model = payload.model?.trim() || undefined;
@@ -4654,7 +4655,7 @@ export class BrowserNaraRuntime {
     if (!parsed) throw new Error('Invalid thread id');
     const trimmed = text.trim();
     const hasAttachments = attachments.length > 0;
-    if (!trimmed && !hasAttachments) throw new Error('消息内容不能为空');
+    if (!trimmed && !hasAttachments) throw new Error(translate(getActiveLocale(), 'runtime.errEmptyMessage'));
 
     const stopGen = this.threadStopGeneration.get(threadId) ?? 0;
     const assertNotStopped = () => {
@@ -4964,7 +4965,7 @@ export class BrowserNaraRuntime {
         if (!parsed) throw new Error('Invalid thread id');
         const trimmed = text.trim();
         const hasAttachments = attachments.length > 0;
-        if (!trimmed && !hasAttachments) throw new Error('消息内容不能为空');
+        if (!trimmed && !hasAttachments) throw new Error(translate(getActiveLocale(), 'runtime.errEmptyMessage'));
         const ctx = await this.hydrateQueuedContext(threadId, parsed.executorId, parsed.sessionId);
         const queued = buildQueuedMessagePayload({
           text: trimmed,

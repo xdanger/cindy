@@ -23,7 +23,7 @@ import {
   getSchedulesForThread,
   type ThreadScheduleIndex,
 } from '../schedules';
-import { useI18n, type MessageKey } from '../i18n';
+import { formatThreadDisplayTitle, useI18n, type MessageKey } from '../i18n';
 import { isImeComposing } from './ComposerPickers';
 import { InlineThreadRename, ThreadTagDots } from './ThreadContextMenu';
 import {
@@ -224,8 +224,9 @@ export function ThreadSidebar({
         statusFilter: filter,
         filters,
         searchQuery: effectiveSearchQuery,
+        resolveTitle: (thread) => formatThreadDisplayTitle(thread.title, t),
       }),
-    [threads, filter, filters, effectiveSearchQuery],
+    [threads, filter, filters, effectiveSearchQuery, t],
   );
 
   const pinnedThreads = useMemo(
@@ -346,9 +347,10 @@ export function ThreadSidebar({
     ]
       .filter(Boolean)
       .join(' ');
+    const displayTitle = formatThreadDisplayTitle(thread.title, t);
     const baseTooltip = thread.executorOnline
-      ? thread.title
-      : t('threads.offlineTooltip', { title: thread.title, device: thread.executorName });
+      ? displayTitle
+      : t('threads.offlineTooltip', { title: displayTitle, device: thread.executorName });
     if (isRenaming) {
       return (
         <div
@@ -442,7 +444,7 @@ export function ThreadSidebar({
         </div>
         <div className="nara-thread-body">
           <div className="nara-thread-title-row">
-            <div className="nara-thread-title">{thread.title}</div>
+            <div className="nara-thread-title">{displayTitle}</div>
             <ThreadTagDots tags={thread.tags} />
             {isSnoozed && (
               <span className="nara-thread-meta-icon" title={t('threadMenu.snooze.title')}>

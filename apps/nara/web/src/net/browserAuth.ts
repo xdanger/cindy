@@ -17,6 +17,7 @@ import {
 } from '@cindy/auth-client';
 import { toBase64Url } from '@cindy/agent-net/portable';
 import { randomBytes, randomUuid, sha256Base64Url } from './browserCrypto';
+import { getActiveLocale, translate } from '../i18n';
 import type { AuthState, PendingSsoLogin, SsoDiscovery } from '../types';
 
 const STORAGE_DEVICE_ID = 'nara_browser_device_id_v1';
@@ -548,7 +549,9 @@ export class BrowserAuth {
 
   async requestVerificationCode(kind: 'email' | 'phone', identifier: string, captchaToken?: string): Promise<void> {
     const trimmed = identifier.trim();
-    if (!trimmed) throw new Error(kind === 'email' ? '请输入邮箱地址' : '请输入手机号');
+    if (!trimmed) {
+      throw new Error(translate(getActiveLocale(), kind === 'email' ? 'login.errEnterEmail' : 'login.errEnterPhone'));
+    }
     await this.client.requestCode(kind, trimmed, captchaToken ? { captchaToken } : {});
   }
 
@@ -559,7 +562,7 @@ export class BrowserAuth {
       view: {
         loginId,
         org: identifier.trim(),
-        orgName: kind === 'email' ? '邮箱登录' : '手机登录',
+        orgName: translate(getActiveLocale(), kind === 'email' ? 'login.provider.email' : 'login.provider.phone'),
         connectionId: kind,
         connectionName: kind,
         authorizeUrl: '',
@@ -601,7 +604,7 @@ export class BrowserAuth {
     const providerLabel: Record<SocialProvider, string> = {
       google: 'Google',
       apple: 'Apple',
-      wechat: '微信',
+      wechat: translate(getActiveLocale(), 'login.provider.wechat'),
     };
 
     const loginId = randomUuid();
@@ -626,7 +629,7 @@ export class BrowserAuth {
 
   async discoverSso(org: string): Promise<SsoOrgDiscovery> {
     const trimmed = org.trim();
-    if (!trimmed) throw new Error('请输入企业标识（组织名、slug 或企业域名）');
+    if (!trimmed) throw new Error(translate(getActiveLocale(), 'login.errEnterOrg'));
     const currentRegion = this.region;
     const primaryClient = this.client;
     try {
@@ -654,7 +657,7 @@ export class BrowserAuth {
     discovery?: SsoDiscovery;
   }): Promise<PendingSsoLogin> {
     const trimmed = input.org.trim();
-    if (!trimmed) throw new Error('请输入企业标识（组织名、slug 或企业域名）');
+    if (!trimmed) throw new Error(translate(getActiveLocale(), 'login.errEnterOrg'));
     const discovery =
       input.discovery &&
       input.discovery.region === this.region &&
@@ -665,7 +668,11 @@ export class BrowserAuth {
       ? discovery.connections.find((c) => c.connectionId === input.connectionId)
       : discovery.connections[0];
     if (!connection) {
-      throw new Error(`未找到指定的 SSO 连接（可选：${discovery.connections.map((c) => c.connectionId).join(', ')}）`);
+      throw new Error(
+        translate(getActiveLocale(), 'login.errSsoNotFound', {
+          options: discovery.connections.map((c) => c.connectionId).join(', '),
+        }),
+      );
     }
 
     for (const old of this.pendingLogins.values()) old.abort.abort();
@@ -727,7 +734,7 @@ export class BrowserAuth {
     while (!signal.aborted) {
       if (Date.now() - startedAt >= BROWSER_AUTH_TIMEOUT_MS) {
         entry.view.status = 'error';
-        entry.view.error = 'SSO 授权超时，请重试';
+        entry.view.error = translate(getActiveLocale(), 'login.errSsoTimeout');
         return;
       }
       try {
@@ -741,12 +748,12 @@ export class BrowserAuth {
         }
         if (poll.status === 'error') {
           entry.view.status = 'error';
-          entry.view.error = `SSO 授权失败：${poll.error}`;
+          entry.view.error = translate(getActiveLocale(), 'login.errSsoFailed', { error: poll.error });
           return;
         }
         if (poll.status === 'expired') {
           entry.view.status = 'error';
-          entry.view.error = '授权已过期，请重新发起登录';
+          entry.view.error = translate(getActiveLocale(), 'login.errAuthExpired');
           return;
         }
       } catch (error) {
@@ -781,7 +788,9 @@ export class BrowserAuth {
 
   async selectAccount(loginId: string, accountId: string): Promise<PendingSsoLogin> {
     const entry = this.pendingLogins.get(loginId);
-    if (!entry || !entry.loginTicket) throw new Error('登录会话已过期，请重新登录');
+    if (!entry || !entry.loginTicket) {
+      throw new Error(translate(getActiveLocale(), 'login.errSessionExpired'));
+    }
     const outcome = await this.client.selectAccount(entry.loginTicket, accountId);
     this.applyLoginOutcome(entry, outcome);
     return { ...entry.view };
@@ -789,13 +798,17 @@ export class BrowserAuth {
 
   async requestSsoVerificationCode(loginId: string): Promise<void> {
     const entry = this.pendingLogins.get(loginId);
-    if (!entry || !entry.verificationTicket) throw new Error('验证会话已过期，请重新登录');
+    if (!entry || !entry.verificationTicket) {
+      throw new Error(translate(getActiveLocale(), 'login.errVerifyExpired'));
+    }
     await this.client.requestSsoVerificationCode(entry.verificationTicket);
   }
 
   async verifySsoCode(loginId: string, code: string): Promise<PendingSsoLogin> {
     const entry = this.pendingLogins.get(loginId);
-    if (!entry || !entry.verificationTicket) throw new Error('验证会话已过期，请重新登录');
+    if (!entry || !entry.verificationTicket) {
+      throw new Error(translate(getActiveLocale(), 'login.errVerifyExpired'));
+    }
     const outcome = await this.client.verifySsoVerification(entry.verificationTicket, code.trim());
     this.applyLoginOutcome(entry, outcome);
     return { ...entry.view };
@@ -837,11 +850,15 @@ export class BrowserAuth {
     if (outcome.status === 'binding_required') {
       entry.view.status = 'binding_required';
       entry.view.bindType = outcome.bindType;
-      entry.view.error = `账号需先在 Cindy 桌面端完成 ${outcome.bindType} 绑定`;
+      entry.view.error = translate(getActiveLocale(), 'login.errBindTypeRequired', {
+        bindType: outcome.bindType,
+      });
       return;
     }
     entry.view.status = 'error';
-    entry.view.error = `未支持的登录结果状态：${String((outcome as { status?: unknown }).status)}`;
+    entry.view.error = translate(getActiveLocale(), 'login.errUnsupportedOutcome', {
+      status: String((outcome as { status?: unknown }).status),
+    });
   }
 
   /**

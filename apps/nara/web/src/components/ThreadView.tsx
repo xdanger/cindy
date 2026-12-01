@@ -91,7 +91,7 @@ import {
   type ThreadFeatureTab,
   type ThreadFeatureTabKind,
 } from '../threadTabs';
-import { useI18n, type MessageKey } from '../i18n';
+import { formatThreadDisplayTitle, useI18n, type MessageKey } from '../i18n';
 import {
   TRANSCRIPT_TRIM_KEEP_MESSAGES,
   TRANSCRIPT_TRIM_LOAD_HYSTERESIS_PX,
@@ -522,7 +522,7 @@ export function ThreadView({
   onOpenAutomationById?: (executorId: string, scheduleId: string) => void;
   onScheduleHydrated?: (schedule: UnifiedSchedule) => void;
 }) {
-  const { t } = useI18n();
+  const { t, tp } = useI18n();
   const [draft, setDraft] = useState(() =>
     accountScope ? threadDraftSync.getDraft(accountScope, activeThread.id).text : '',
   );
@@ -2325,7 +2325,7 @@ export function ThreadView({
           className="nara-tab-trigger"
           onClick={() => onSelectTab(THREAD_CHAT_TAB_ID)}
           onKeyDown={(e) => handleTabKeyDown(e, THREAD_CHAT_TAB_ID)}
-          title={activeThread.title}
+          title={formatThreadDisplayTitle(activeThread.title, t)}
         >
           {activeThread.running ? (
             <span className="nara-spin" aria-hidden="true" style={{ color: 'var(--nara-green)', flexShrink: 0 }}>
@@ -2334,7 +2334,7 @@ export function ThreadView({
           ) : (
             <Diamond size={12} style={{ color: 'var(--nara-fg-muted)', flexShrink: 0 }} />
           )}
-          <span className="nara-tab-title">{activeThread.title}</span>
+          <span className="nara-tab-title">{formatThreadDisplayTitle(activeThread.title, t)}</span>
           {activeThread.needsYou && <span className="nara-needs-dot" />}
         </button>
       </div>
@@ -2396,8 +2396,8 @@ export function ThreadView({
                   <Diamond size={14} style={{ color: 'var(--nara-fg-secondary)' }} />
                 )}
               </span>
-              <h1 className="nara-mobile-topbar-title" title={activeThread.title}>
-                {activeThread.title}
+              <h1 className="nara-mobile-topbar-title" title={formatThreadDisplayTitle(activeThread.title, t)}>
+                {formatThreadDisplayTitle(activeThread.title, t)}
               </h1>
             </div>
 
@@ -2771,7 +2771,7 @@ export function ThreadView({
                                 ? t('thread.queueAutoContinue')
                                 : item.text ||
                                   (item.filesCount
-                                    ? t('thread.queueAttachmentCount', { count: item.filesCount })
+                                    ? tp(item.filesCount, 'thread.queueAttachmentCountOne', 'thread.queueAttachmentCount')
                                     : '')}
                             </span>
                             {!item.synthetic && Boolean(item.text) && Boolean(item.filesCount) && (
@@ -2896,7 +2896,7 @@ export function ThreadView({
                 const previewText =
                   stashed.text.trim() ||
                   (stashed.attachments.length > 0
-                    ? t('thread.queueAttachmentCount', { count: stashed.attachments.length })
+                    ? tp(stashed.attachments.length, 'thread.queueAttachmentCountOne', 'thread.queueAttachmentCount')
                     : '');
                 return (
                   <div key={stashed.id} className="nara-stashed-draft-row" role="listitem">

@@ -6,6 +6,7 @@
  * - Connects to official Agent-Net (E2EE primary via `/core.wasm`) and falls back to
  *   Device Link Relay for older non-Agent-Net peers, both routed through `/proxy/{region}/*`.
  */
+import { getActiveLocale, translate } from '../i18n';
 import {
   AGENT_NET_DEVICE_NAME_MAX_LENGTH,
   CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
@@ -473,13 +474,23 @@ export class BrowserNaraController {
 
     let token = await this.auth.getAccessToken();
     opts.assertCurrent?.();
-    if (!token) throw Object.assign(new Error('尚未登录'), { code: 'UNAUTHORIZED', status: 401 });
+    if (!token) {
+      throw Object.assign(new Error(translate(getActiveLocale(), 'runtime.errNotSignedIn')), {
+        code: 'UNAUTHORIZED',
+        status: 401,
+      });
+    }
     let response = await makeRequest(token);
     opts.assertCurrent?.();
     if (response.status === 401) {
       token = await this.auth.refreshAccessToken();
       opts.assertCurrent?.();
-      if (!token) throw Object.assign(new Error('登录态已失效，请重新登录'), { code: 'UNAUTHORIZED', status: 401 });
+      if (!token) {
+        throw Object.assign(new Error(translate(getActiveLocale(), 'runtime.errSessionExpired')), {
+          code: 'UNAUTHORIZED',
+          status: 401,
+        });
+      }
       response = await makeRequest(token);
       opts.assertCurrent?.();
     }
@@ -1746,7 +1757,11 @@ export class BrowserNaraController {
   }
 
   private requireClient(): PeerLinks {
-    if (!this.client) throw new Error('远控客户端尚未启动，请先登录');
+    if (!this.client) {
+      throw Object.assign(new Error(translate(getActiveLocale(), 'runtime.errControllerNotStarted')), {
+        code: 'CONTROLLER_NOT_STARTED',
+      });
+    }
     return this.client;
   }
 

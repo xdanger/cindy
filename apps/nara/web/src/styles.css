@@ -53,12 +53,31 @@
   --nara-scrim: rgba(248, 250, 252, 0.78);
   --nara-new-thread-scrim: rgba(0, 0, 0, 0.25);
 
-  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", Roboto, sans-serif;
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
 
   --rail-width: 52px;
   --sidebar-width: 268px;
   --thread-max-width: 760px;
+}
+
+/* Locale-specific CJK font stacks so Traditional Chinese, Japanese, and Korean render native glyphs */
+:root:lang(zh-CN),
+:root:lang(zh-Hans) {
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", Roboto, sans-serif;
+}
+
+:root:lang(zh-TW),
+:root:lang(zh-Hant) {
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "PingFang TC", "Hiragino Sans CNS", "Microsoft JhengHei", "Segoe UI", Roboto, sans-serif;
+}
+
+:root:lang(ja) {
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Meiryo", "Segoe UI", Roboto, sans-serif;
+}
+
+:root:lang(ko) {
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", "Segoe UI", Roboto, sans-serif;
 }
 
 :root[data-theme="dark"] {
@@ -1178,7 +1197,7 @@ button:disabled {
 }
 
 .nara-filter-badge-label {
-  max-width: 78px;
+  max-width: 96px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1188,7 +1207,7 @@ button:disabled {
   position: absolute;
   top: calc(100% + 5px);
   right: 0;
-  width: 248px;
+  width: 272px;
   background: var(--nara-elevated);
   border-radius: 12px;
   box-shadow: var(--nara-shadow-popover);
@@ -1238,7 +1257,7 @@ button:disabled {
 }
 
 .nara-filter-value-truncate {
-  max-width: 105px;
+  max-width: 124px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -8973,7 +8992,7 @@ button:disabled {
 }
 
 .nara-overlay-nav {
-  width: 212px;
+  width: 228px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
@@ -9625,7 +9644,7 @@ button:disabled {
   position: fixed;
   z-index: 120;
   min-width: 212px;
-  max-width: 264px;
+  max-width: 288px;
   max-height: calc(100vh - 16px);
   max-height: calc(100dvh - 16px);
   overflow-y: auto;

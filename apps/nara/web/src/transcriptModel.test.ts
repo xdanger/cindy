@@ -1,8 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ActivityGroup } from './components/ActivityGroup';
-import { I18nProvider } from './i18n';
+import { I18nProvider, loadLocaleCatalog } from './i18n';
 import {
   applyStreamingText,
   applyStreamingThinking,
@@ -23,6 +23,10 @@ import {
 } from './transcriptModel';
 
 describe('transcriptModel (Amp-style tool activity grouping)', () => {
+  beforeAll(async () => {
+    await loadLocaleCatalog('zh-CN');
+  });
+
   it('pairs plain-string tool_result rows with tool_use by toolUseId and never leaks them as prose', () => {
     const items = buildTranscriptItems([
       { id: 'u1', role: 'user', content: 'Check worktree status' },

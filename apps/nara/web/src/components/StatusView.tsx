@@ -24,7 +24,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { OverlayPanelModal, type OverlayPanelNavItem } from './OverlayPanelModal';
-import { useI18n } from '../i18n';
+import { formatLocalizedClock, useI18n } from '../i18n';
 import type { StatusTab } from '../router';
 import { getActiveSyncErrorCount, type SyncDiagnosticsState } from '../syncDiagnostics';
 import type { DiagnosticsReporterStatus } from '../diagnosticsReporter';
@@ -154,16 +154,6 @@ function DevicePlatformGlyph({ platform, size = 15 }: { platform: string; size?:
   }
 }
 
-function formatClock(ts: number | null): string {
-  if (!ts) return '—';
-  const d = new Date(ts);
-  const hh = String(d.getHours()).padStart(2, '0');
-  const mm = String(d.getMinutes()).padStart(2, '0');
-  const ss = String(d.getSeconds()).padStart(2, '0');
-  const ms = String(d.getMilliseconds()).padStart(3, '0');
-  return `${hh}:${mm}:${ss}.${ms}`;
-}
-
 function LatencyBars({ rttMs, online }: { rttMs: number | null; online: boolean }) {
   const quality = latencyQuality(rttMs, online);
   const activeCount = quality === 'off' ? 0 : quality === 'good' ? 3 : quality === 'fair' ? 2 : 1;
@@ -228,7 +218,8 @@ export function StatusView({
   onSendDiagnosticsNow?: () => void | Promise<void>;
   onClose: () => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const formatClock = (ts: number | null) => formatLocalizedClock(ts, locale);
   const [logLevel, setLogLevel] = useState<LogLevelFilter>('all');
   const [pushFilter, setPushFilter] = useState('');
   const [editingDeviceId, setEditingDeviceId] = useState<string | null>(null);
@@ -417,12 +408,78 @@ export function StatusView({
     error: t('status.logs.error'),
   };
 
+  const formatDiagnosticsError = (raw: string | null | undefined): string | undefined => {
+    if (!raw) return undefined;
+    switch (raw) {
+      case 'Disabled':
+        return t('status.logs.reportErr.disabled');
+      case 'Upload already in flight':
+        return t('status.logs.reportErr.inFlight');
+      case 'Rate limited':
+        return t('status.logs.reportErr.rateLimited');
+      case 'Backed off':
+        return t('status.logs.reportErr.backedOff');
+      case 'Offline':
+        return t('status.logs.reportErr.offline');
+      case 'Not authenticated':
+      case 'Auth unavailable':
+      case 'Auth error':
+        return t('status.logs.reportErr.notAuthenticated');
+      case 'Network error':
+        return t('status.logs.reportErr.network');
+      default:
+        return raw;
+    }
+  };
+
+  const formatLogLevel = (level: LogEntry['level']): string => {
+    if (level === 'error') return t('status.logs.error');
+    if (level === 'warn') return t('status.logs.warn');
+    return t('status.logs.info');
+  };
+
+  const formatSyncOutcome = (outcome: string): string => {
+    switch (outcome) {
+      case 'ok':
+        return t('status.sync.outcome.ok');
+      case 'error':
+        return t('status.sync.outcome.error');
+      case 'running':
+        return t('status.sync.outcome.running');
+      case 'coalesced':
+        return t('status.sync.outcome.coalesced');
+      case 'stale-dropped':
+        return t('status.sync.outcome.staleDropped');
+      default:
+        return outcome;
+    }
+  };
+
+  const formatSyncTarget = (target: string): string => {
+    if (target === 'threads') return t('status.sync.target.threads');
+    if (target === 'messages') return t('status.sync.target.messages');
+    return target;
+  };
+
+  const formatControllerStatus = (status: ControllerStatus['status'] | undefined): string => {
+    switch (status) {
+      case 'connecting':
+        return t('status.transport.connecting');
+      case 'error':
+        return t('status.transport.error');
+      case 'stopped':
+        return t('status.transport.stopped');
+      default:
+        return t('status.transport.offline');
+    }
+  };
+
   const transportLabel =
     controller?.status === 'online'
       ? controller.primaryEncrypted
         ? t('status.transport.e2ee')
         : t('status.transport.relay')
-      : controller?.status ?? t('status.transport.offline');
+      : formatControllerStatus(controller?.status);
 
   const navItems: readonly OverlayPanelNavItem<StatusTab>[] = [
     {
@@ -858,7 +915,7 @@ export function StatusView({
                       : dur <= 0
                         ? 22
                         : Math.min(100, Math.max(24, Math.round((Math.log10(dur + 10) / 4.2) * 100)));
-                  const tip = `${formatClock(run.startedAt)} · ${run.outcome} · ${run.reason}${
+                  const tip = `${formatClock(run.startedAt)} · ${formatSyncOutcome(run.outcome)} · ${run.reason}${
                     run.durationMs != null ? ` (${run.durationMs}ms)` : ''
                   }`;
                   return (
@@ -948,8 +1005,8 @@ export function StatusView({
                   return (
                     <div key={run.id} className="nara-diag-row">
                       <span className="nara-diag-time">{formatClock(run.startedAt)}</span>
-                      <span className={`nara-diag-badge ${badgeCls}`}>{run.outcome}</span>
-                      <span className="nara-diag-target">{run.target}</span>
+                      <span className={`nara-diag-badge ${badgeCls}`}>{formatSyncOutcome(run.outcome)}</span>
+                      <span className="nara-diag-target">{formatSyncTarget(run.target)}</span>
                       <span className="nara-diag-reason" title={run.reason}>
                         {run.reason}
                       </span>
@@ -958,7 +1015,7 @@ export function StatusView({
                         {run.threadCount != null ? ` · ${run.threadCount}t` : ''}
                         {run.onlineRunnerCount != null ? ` · ${run.onlineRunnerCount}/${run.runnerCount ?? 0}r` : ''}
                         {run.messageCount != null ? ` · ${run.messageCount}m` : ''}
-                        {hasRunnerErr ? ` · ${run.runnerErrors!.length} err` : ''}
+                        {hasRunnerErr ? ` · ${t('status.tab.errCount', { count: run.runnerErrors!.length })}` : ''}
                       </span>
                       {run.error && <div className="nara-diag-row-err">{run.error}</div>}
                       {hasRunnerErr && (
@@ -1023,7 +1080,7 @@ export function StatusView({
                       diagnosticsStatus.lastUploadedAt) && (
                       <span
                         className={`nara-diag-badge ${diagnosticsStatus.lastError ? 'err' : diagnosticsStatus.pendingCount > 0 ? 'busy' : 'ok'}`}
-                        title={diagnosticsStatus.lastError ?? diagnosticsStatus.lastBatchId ?? undefined}
+                        title={formatDiagnosticsError(diagnosticsStatus.lastError) ?? diagnosticsStatus.lastBatchId ?? undefined}
                         style={{ marginRight: 6 }}
                       >
                         {diagnosticsStatus.uploading
@@ -1076,7 +1133,7 @@ export function StatusView({
                         entry.level === 'error' ? 'err' : entry.level === 'warn' ? 'busy' : 'muted'
                       }`}
                     >
-                      {entry.level}
+                      {formatLogLevel(entry.level)}
                     </span>
                     <span className="nara-diag-reason" style={{ whiteSpace: 'pre-wrap' }}>
                       {entry.message}
