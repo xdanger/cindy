@@ -11,6 +11,7 @@ import {
   type SharedTaskHostCommand,
   type SharedTaskHostState,
 } from '@cindy/device-link';
+import { projectSlashCommandsInText } from '@cindy/maker-shared/composer-palette';
 import {
   TASK_TAG_PRESETS,
   type SessionDeleteTarget,
@@ -34,6 +35,12 @@ import type {
   ThreadLiveSnapshot,
 } from '../net/browserRuntime';
 import { planThreadModelSwitch, type ThreadModelRoute } from '../modelPicker';
+import {
+  mergeSlashCommands,
+  type ListSlashCommandsParams,
+  type ListSlashCommandsResult,
+  type SlashCommandRange,
+} from '../slashCommands';
 import { TabConnectionLeader, type TabLeadershipState } from '../net/tabLeader';
 import { TabSyncHub } from '../net/tabSyncHub';
 import { ThreadLiveStateStore } from '../net/threadLiveState';
@@ -1780,8 +1787,16 @@ export class DemoNaraRuntime {
     const projectName = workingDir.split(/[\\/]/).filter(Boolean).pop() ?? 'cindy';
     const prompt = payload.prompt?.trim() ?? '';
     const attachments = payload.attachments ? [...payload.attachments] : [];
-    const fallbackTitle = prompt || attachments[0]?.name || 'New demo thread';
-    const persistedContent = stringifyPersistedUserContent(prompt, attachments);
+    const displayPrompt =
+      prompt && payload.slashCommandRanges?.length
+        ? projectSlashCommandsInText(prompt, payload.slashCommandRanges)
+        : prompt;
+    const fallbackTitle = displayPrompt || attachments[0]?.name || 'New demo thread';
+    const persistedContent = stringifyPersistedUserContent(
+      prompt,
+      attachments,
+      payload.slashCommandRanges,
+    );
 
     const rec: DemoThreadRecord = {
       thread: {
@@ -2034,7 +2049,7 @@ export class DemoNaraRuntime {
     text: string,
     mode: 'send' | 'steer' | 'enqueue' = 'send',
     attachments: readonly NaraSerializedAttachment[] = [],
-    opts?: { clientId?: string },
+    opts?: { clientId?: string; slashCommandRanges?: readonly SlashCommandRange[] },
   ): Promise<null> {
     if (this.isFollowerProxy()) {
       return this.tabHub.callRpc<null>('sendMessage', [threadId, text, mode, attachments, opts]);
@@ -2042,7 +2057,11 @@ export class DemoNaraRuntime {
     const rec = this.records.get(threadId);
     if (!rec) return null;
     const now = Date.now();
-    const persistedContent = stringifyPersistedUserContent(text.trim(), attachments);
+    const persistedContent = stringifyPersistedUserContent(
+      text.trim(),
+      attachments,
+      opts?.slashCommandRanges,
+    );
     const userMsg: RawMessage = {
       id: `msg-user-${this.nextSeq++}`,
       ...(opts?.clientId ? { clientId: opts.clientId } : {}),
@@ -2273,13 +2292,19 @@ export class DemoNaraRuntime {
     _clientId: string,
     _text: string,
     _attachments: readonly unknown[] = [],
+    _slashCommandRanges?: readonly SlashCommandRange[],
   ): Promise<{ updated: boolean; inputProjection: null }> {
     return { updated: false, inputProjection: null };
   }
 
   async steerQueuedInput(
     _threadId: string,
-    _item: { clientId: string; text: string },
+    _item: {
+      clientId: string;
+      text: string;
+      files?: readonly unknown[];
+      slashCommandRanges?: readonly SlashCommandRange[];
+    },
   ): Promise<{ steered: boolean; inputProjection: null }> {
     return { steered: false, inputProjection: null };
   }
@@ -2854,6 +2879,61 @@ export class DemoNaraRuntime {
 
   async getRunnerRemoteCatalogs(_deviceId: string): Promise<RunnerRemoteCatalogsResult> {
     return { remoteCatalogs: [] };
+  }
+
+  async listSlashCommands(params: ListSlashCommandsParams): Promise<ListSlashCommandsResult> {
+    if (!params.executorId.trim()) return { commands: [] };
+    const isPi = params.agentKind === 'pi';
+    return {
+      commands: mergeSlashCommands(
+        [],
+        params.pluginEngineActive
+          ? []
+          : [
+              {
+                kind: 'agent-builtin',
+                name: 'compact',
+                description: 'Compact the current conversation context to free up space.',
+              },
+            ],
+        params.remoteHostId
+          ? []
+          : [
+              {
+                kind: 'agent-skill',
+                name: 'learn',
+                description: 'Distill a reusable Skill from this task.',
+                builtIn: true,
+                source: 'skill',
+                scope: 'global',
+                runtimeCommandName: isPi ? 'skill:learn' : 'cindy:learn',
+              },
+              {
+                kind: 'agent-skill',
+                name: 'cindy-skill-creator',
+                description: 'Create or update a Cindy Skill.',
+                builtIn: true,
+                source: 'skill',
+                scope: 'global',
+                runtimeCommandName: isPi ? 'skill:cindy-skill-creator' : 'cindy:cindy-skill-creator',
+              },
+              {
+                kind: 'agent-skill',
+                name: 'pr',
+                description: 'Open a PR, fix CI and review feedback, and follow it to merge.',
+                source: 'skill',
+                scope: 'user',
+              },
+              {
+                kind: 'agent-skill',
+                name: 'git-commit',
+                description: 'Create atomic git commits with Conventional Commits and Gitmoji.',
+                source: 'user',
+                scope: 'user',
+              },
+            ],
+      ),
+    };
   }
 
   async getCachedRunnerMeta(_deviceId: string): Promise<RunnerMetaResponse | null> {

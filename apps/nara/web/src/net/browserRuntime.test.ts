@@ -4353,4 +4353,109 @@ describe('BrowserNaraRuntime & review regressions', () => {
       rt.dispose();
     });
   });
+
+  // Basis: Nara `/` slash command suggest must align with Desktop's remote device-link routing
+  // (`apps/desktop/src/renderer/__tests__/slashCommandsDeviceId.test.ts`): built-in engines fetch
+  // both `maker:list-agent-commands` and `maker:list-agent-skills`, plugin engines skip built-in
+  // commands and query `acp` skills only when running on the target runner, and SSH remote threads
+  // skip host skill scanning and disable managed Pi package preview.
+  // Coverage gap: No Nara runtime test previously verified `listSlashCommands` IPC routing.
+  // Minimal failing input: Calling `listSlashCommands` for an SSH thread invokes `maker:list-agent-skills`
+  // or omits `allowManagedPiPackagePreview: false`.
+  // Tier: unit.
+  describe('listSlashCommands device-link routing', () => {
+    it('routes built-in, plugin-engine, and SSH remote slash command queries identically to Desktop', async () => {
+      const rt = new BrowserNaraRuntime();
+      const invoke = vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel, args) => {
+        if (channel === 'maker:list-agent-commands') {
+          return args?.[0] === 'pi'
+            ? {
+                success: true,
+                commands: [{ kind: 'agent-builtin', name: 'pi-ext', description: 'Pi extension' }],
+                runtimeStatus: 'pending',
+              }
+            : {
+                success: true,
+                commands: [{ kind: 'agent-builtin', name: 'compact', description: 'Compact' }],
+              };
+        }
+        if (channel === 'maker:list-agent-skills') {
+          return {
+            success: true,
+            skills: [
+              {
+                kind: 'agent-skill',
+                name: 'learn',
+                source: 'skill',
+                builtIn: true,
+                runtimeCommandName: 'cindy:learn',
+              },
+            ],
+          };
+        }
+        return { success: false };
+      });
+
+      // 1. Built-in Pi thread queries both channels and returns piRuntimeStatus
+      const piRes = await rt.listSlashCommands({
+        executorId: 'dev-1',
+        agentKind: 'pi',
+        workingDir: '/repo',
+        sessionId: 'sess-1',
+        forceReload: true,
+      });
+      expect(invoke).toHaveBeenCalledWith('dev-1', 'maker:list-agent-commands', [
+        'pi',
+        { sessionId: 'sess-1', allowManagedPiPackagePreview: true },
+      ]);
+      expect(invoke).toHaveBeenCalledWith('dev-1', 'maker:list-agent-skills', [
+        'pi',
+        { workingDir: '/repo', forceReload: true, sessionId: 'sess-1' },
+      ]);
+      expect(piRes.piRuntimeStatus).toBe('pending');
+      expect(piRes.commands.map((c) => c.name)).toEqual(['learn', 'pi-ext']);
+
+      // 2. Plugin engine on same runner skips built-in commands and queries `acp` skills
+      invoke.mockClear();
+      const acpLocalRes = await rt.listSlashCommands({
+        executorId: 'dev-1',
+        agentKind: 'acp',
+        workingDir: '/repo',
+        pluginEngineActive: true,
+        agentDeviceId: 'dev-1',
+      });
+      expect(invoke).toHaveBeenCalledTimes(1);
+      expect(invoke).toHaveBeenCalledWith('dev-1', 'maker:list-agent-skills', [
+        'acp',
+        { workingDir: '/repo' },
+      ]);
+      expect(acpLocalRes.commands.map((c) => c.name)).toEqual(['learn']);
+
+      // 3. Plugin engine hosted on a different computer skips both commands and skills
+      invoke.mockClear();
+      const acpRemoteRes = await rt.listSlashCommands({
+        executorId: 'dev-1',
+        agentKind: 'acp',
+        pluginEngineActive: true,
+        agentDeviceId: 'dev-2',
+      });
+      expect(invoke).not.toHaveBeenCalled();
+      expect(acpRemoteRes.commands).toEqual([]);
+
+      // 4. SSH remote thread skips skill scan and disables managed Pi package preview
+      invoke.mockClear();
+      await rt.listSlashCommands({
+        executorId: 'dev-1',
+        agentKind: 'pi',
+        remoteHostId: 'ssh-prod',
+      });
+      expect(invoke).toHaveBeenCalledTimes(1);
+      expect(invoke).toHaveBeenCalledWith('dev-1', 'maker:list-agent-commands', [
+        'pi',
+        { allowManagedPiPackagePreview: false },
+      ]);
+
+      rt.dispose();
+    });
+  });
 });

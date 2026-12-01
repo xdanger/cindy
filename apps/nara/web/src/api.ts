@@ -40,6 +40,11 @@ import type {
   WorktreeRemovalPreflight,
 } from './types';
 import type { ThreadModelRoute } from './modelPicker';
+import type {
+  ListSlashCommandsParams,
+  ListSlashCommandsResult,
+  SlashCommandRange,
+} from './slashCommands';
 
 export type { NaraRuntimeEvent, ThreadLiveSnapshot };
 
@@ -166,7 +171,7 @@ export const api = {
     text: string,
     mode: 'send' | 'steer' | 'enqueue' = 'send',
     attachments: readonly NaraSerializedAttachment[] = [],
-    opts?: { clientId?: string },
+    opts?: { clientId?: string; slashCommandRanges?: readonly SlashCommandRange[] },
   ): Promise<{ ok: boolean; inputProjection: ThreadInputProjection | null }> => {
     const inputProjection = await runtime.sendMessage(threadId, text, mode, attachments, opts);
     return { ok: true, inputProjection };
@@ -219,12 +224,18 @@ export const api = {
     clientId: string,
     text: string,
     attachments: readonly NaraSerializedAttachment[] = [],
+    slashCommandRanges?: readonly SlashCommandRange[],
   ): Promise<{ updated: boolean; inputProjection: ThreadInputProjection | null }> =>
-    runtime.updateQueuedInput(threadId, clientId, text, attachments),
+    runtime.updateQueuedInput(threadId, clientId, text, attachments, slashCommandRanges),
 
   steerQueuedInput: (
     threadId: string,
-    item: { clientId: string; text: string; files?: readonly NaraSerializedAttachment[] },
+    item: {
+      clientId: string;
+      text: string;
+      files?: readonly NaraSerializedAttachment[];
+      slashCommandRanges?: readonly SlashCommandRange[];
+    },
   ): Promise<{ steered: boolean; inputProjection: ThreadInputProjection | null }> =>
     runtime.steerQueuedInput(threadId, item),
 
@@ -359,6 +370,9 @@ export const api = {
 
   getRunnerRemoteCatalogs: (deviceId: string): Promise<RunnerRemoteCatalogsResult> =>
     runtime.getRunnerRemoteCatalogs(deviceId),
+
+  listSlashCommands: (params: ListSlashCommandsParams): Promise<ListSlashCommandsResult> =>
+    runtime.listSlashCommands(params),
 
   resolveInteraction: async (
     executorId: string,
