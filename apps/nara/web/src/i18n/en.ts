@@ -113,6 +113,7 @@ export const en = {
   'thread.archive': 'Archive thread',
   'thread.unarchive': 'Restore to active threads',
   'thread.loadingMessages': 'Loading conversation…',
+  'thread.loadingOlder': 'Loading earlier messages…',
   'thread.emptyMessages': 'Send a message to start this conversation.',
   'thread.runningLabel': 'Running',
   'thread.composerPlaceholder': 'Send a message…',

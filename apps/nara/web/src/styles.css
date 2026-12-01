@@ -1627,9 +1627,29 @@ button:disabled {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-anchor: none;
   overscroll-behavior-y: contain;
   -webkit-overflow-scrolling: touch;
   padding: 24px 24px 32px;
+}
+
+.nara-history-loader {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  background: var(--nara-elevated);
+  border: 1px solid var(--nara-border);
+  box-shadow: var(--nara-shadow-popover);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--nara-fg-muted);
+  pointer-events: none;
+  z-index: 15;
 }
 
 .nara-scroll-bottom-btn {

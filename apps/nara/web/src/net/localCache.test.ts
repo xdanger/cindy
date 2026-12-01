@@ -17,6 +17,7 @@ import type {
   UnifiedThread,
 } from '../types';
 import {
+  NARA_CACHE_DB_VERSION,
   NaraLocalCache,
   boundThreadMessagesResponse,
   makeCacheScope,
@@ -32,6 +33,8 @@ interface FakeIdbStats {
   threadAccessKeyCursorCalls: number;
   threadMessagesKeyCursorCalls: number;
   threadMessagesCountCalls: number;
+  threadHistoryGetAllCalls?: number;
+  threadHistoryKeyCursorCalls?: number;
 }
 
 interface FakeIdbOptions {
@@ -89,7 +92,7 @@ function createFakeIdbFactory(opts: FakeIdbOptions = {}): IDBFactory {
         {
           keyPath: string;
           rows: Map<string, Record<string, unknown>>;
-          indexes: Map<string, string | string[]>;
+          indexes: Map<string, { keyPath: string | string[]; multiEntry: boolean }>;
         }
       >;
     }
@@ -153,8 +156,15 @@ function createFakeIdbFactory(opts: FakeIdbOptions = {}): IDBFactory {
           indexNames: {
             contains: (idxName: string) => entry.indexes.has(idxName),
           },
-          createIndex(idxName: string, idxKeyPath: string | string[]) {
-            entry.indexes.set(idxName, idxKeyPath);
+          createIndex(
+            idxName: string,
+            idxKeyPath: string | string[],
+            idxOpts?: IDBIndexParameters,
+          ) {
+            entry.indexes.set(idxName, {
+              keyPath: idxKeyPath,
+              multiEntry: Boolean(idxOpts?.multiEntry),
+            });
             return {} as IDBIndex;
           },
         } as unknown as IDBObjectStore;
@@ -173,7 +183,7 @@ function createFakeIdbFactory(opts: FakeIdbOptions = {}): IDBFactory {
           storeMap.set(name, {
             keyPath,
             rows: new Map<string, Record<string, unknown>>(),
-            indexes: new Map<string, string | string[]>(),
+            indexes: new Map<string, { keyPath: string | string[]; multiEntry: boolean }>(),
           });
           return makeStoreAdminView(name);
         },
@@ -225,6 +235,9 @@ function createFakeIdbFactory(opts: FakeIdbOptions = {}): IDBFactory {
               };
 
               return {
+                indexNames: {
+                  contains: (idxName: string) => storeData.indexes.has(idxName),
+                },
                 get(key: IDBValidKey) {
                   return scheduleOp(() => {
                     const row = storeData.rows.get(String(key));
@@ -265,9 +278,27 @@ function createFakeIdbFactory(opts: FakeIdbOptions = {}): IDBFactory {
                   });
                 },
                 index(idxName: string) {
-                  const idxKeyPath = storeData.indexes.get(idxName);
-                  if (!idxKeyPath) throw makeDomError('NotFoundError');
+                  const idxDef = storeData.indexes.get(idxName);
+                  if (!idxDef) throw makeDomError('NotFoundError');
+                  const { keyPath: idxKeyPath, multiEntry } = idxDef;
+                  const rowMatches = (row: Record<string, unknown>, query?: IDBValidKey | IDBKeyRange) => {
+                    const keyVal = extractIndexKey(row, idxKeyPath);
+                    if (multiEntry && Array.isArray(keyVal)) {
+                      return keyVal.some((entry) => matchesKeyQuery(entry, query));
+                    }
+                    return matchesKeyQuery(keyVal, query);
+                  };
                   return {
+                    get(query: IDBValidKey | IDBKeyRange) {
+                      return scheduleOp(() => {
+                        for (const row of storeData.rows.values()) {
+                          if (rowMatches(row, query)) {
+                            return cloneVal(row);
+                          }
+                        }
+                        return undefined;
+                      });
+                    },
                     count(query?: IDBValidKey | IDBKeyRange) {
                       return scheduleOp(() => {
                         if (storeName === 'threadMessages' && opts.stats) {
@@ -275,7 +306,7 @@ function createFakeIdbFactory(opts: FakeIdbOptions = {}): IDBFactory {
                         }
                         let total = 0;
                         for (const row of storeData.rows.values()) {
-                          if (matchesKeyQuery(extractIndexKey(row, idxKeyPath), query)) {
+                          if (rowMatches(row, query)) {
                             total += 1;
                           }
                         }
@@ -284,12 +315,17 @@ function createFakeIdbFactory(opts: FakeIdbOptions = {}): IDBFactory {
                     },
                     getAll(query?: IDBValidKey | IDBKeyRange) {
                       return scheduleOp(() => {
-                        if (storeName === 'threadMessages' && opts.stats) {
-                          opts.stats.threadMessagesGetAllCalls += 1;
+                        if (opts.stats) {
+                          if (storeName === 'threadMessages') {
+                            opts.stats.threadMessagesGetAllCalls += 1;
+                          } else if (storeName === 'threadHistoryPages') {
+                            opts.stats.threadHistoryGetAllCalls =
+                              (opts.stats.threadHistoryGetAllCalls ?? 0) + 1;
+                          }
                         }
                         const out: Record<string, unknown>[] = [];
                         for (const row of storeData.rows.values()) {
-                          if (matchesKeyQuery(extractIndexKey(row, idxKeyPath), query)) {
+                          if (rowMatches(row, query)) {
                             out.push(cloneVal(row));
                           }
                         }
@@ -300,7 +336,7 @@ function createFakeIdbFactory(opts: FakeIdbOptions = {}): IDBFactory {
                       return scheduleOp(() => {
                         const out: string[] = [];
                         for (const [k, row] of storeData.rows.entries()) {
-                          if (matchesKeyQuery(extractIndexKey(row, idxKeyPath), query)) {
+                          if (rowMatches(row, query)) {
                             out.push(k);
                           }
                         }
@@ -314,6 +350,9 @@ function createFakeIdbFactory(opts: FakeIdbOptions = {}): IDBFactory {
                           opts.stats.threadAccessKeyCursorCalls += 1;
                         } else if (storeName === 'threadMessages') {
                           opts.stats.threadMessagesKeyCursorCalls += 1;
+                        } else if (storeName === 'threadHistoryPages') {
+                          opts.stats.threadHistoryKeyCursorCalls =
+                            (opts.stats.threadHistoryKeyCursorCalls ?? 0) + 1;
                         }
                       }
                       pendingOps += 1;
@@ -697,7 +736,7 @@ describe('NaraLocalCache (IndexedDB SWR cache)', () => {
     // Inject an orphan threadAccess row with an ancient timestamp and verify eviction cleans it up
     // WITHOUT under-evicting real threadMessages (count stays strictly <= maxThreadMessages=3).
     const db = await new Promise<IDBDatabase>((resolve) => {
-      const req = factory.open('nara_local_cache_v1', 3);
+      const req = factory.open('nara_local_cache_v1', NARA_CACHE_DB_VERSION);
       req.onsuccess = () => resolve(req.result);
     });
     const orphanTx = db.transaction('threadAccess', 'readwrite');
@@ -884,5 +923,151 @@ describe('NaraLocalCache (IndexedDB SWR cache)', () => {
       quotaCache.putThreadMessages('cn:u1', 'dev-1::s1', makeMessagesResponse('dev-1::s1', 'big')),
     ).resolves.toBe(false);
     await expect(quotaCache.getThreadMessages('cn:u1', 'dev-1::s1')).resolves.toBeNull();
+  });
+
+  it('caches older thread history pages by anchor, chains spill chunks, reconnects mid-chunk cursors via O(1) index without scanning bodies, evicts from the far end of the chain, respects clearedAt, and cleans up on LRU eviction or clearScope', async () => {
+    const stats: FakeIdbStats = {
+      threadMessagesGetAllCalls: 0,
+      threadMessagesPutCalls: 0,
+      threadMessagesReadonlyTxCount: 0,
+      threadMessagesReadWriteTxCount: 0,
+      threadAccessKeyCursorCalls: 0,
+      threadMessagesKeyCursorCalls: 0,
+      threadMessagesCountCalls: 0,
+      threadHistoryGetAllCalls: 0,
+      threadHistoryKeyCursorCalls: 0,
+    };
+    const factory = createFakeIdbFactory({ stats });
+    let now = 1_000;
+    const cache = new NaraLocalCache({
+      indexedDBFactory: factory,
+      maxThreadMessages: 2,
+      maxMessagesPerThread: 4,
+      maxHistoryPagesPerThread: 2,
+      nowFn: () => now,
+    });
+
+    const mkMsg = (n: number) => ({
+      id: `m-${n}`,
+      rowid: n,
+      role: n % 2 === 0 ? 'assistant' : 'user',
+      content: `msg-${n}`,
+      createdAt: 1_795_900_000_000 + n * 1_000,
+    });
+
+    // Truncating via boundThreadMessagesResponse upgrades hasMoreOlder to true
+    const truncated = boundThreadMessagesResponse(
+      {
+        threadId: 'dev-1::t1',
+        executorId: 'dev-1',
+        sessionId: 't1',
+        session: null,
+        messages: [mkMsg(1), mkMsg(2), mkMsg(3), mkMsg(4), mkMsg(5)],
+        pendingInteractions: [],
+        inTurn: false,
+        hasMoreOlder: false,
+      },
+      4,
+    );
+    expect(truncated.hasMoreOlder).toBe(true);
+    expect((truncated.messages as Array<{ id: string }>).map((m) => m.id)).toEqual([
+      'm-2',
+      'm-3',
+      'm-4',
+      'm-5',
+    ]);
+
+    await cache.putThreadMessages('cn:u1', 'dev-1::t1', makeMessagesResponse('dev-1::t1', 'hot-t1'));
+    // Store two chained older chunks: small spill [m-6, m-7] anchored at m-8 + older [m-1..m-5] anchored at m-6
+    expect(
+      await cache.putOlderThreadHistoryPage('cn:u1', 'dev-1::t1', {
+        anchorId: 'm-8',
+        messages: [mkMsg(6), mkMsg(7)],
+        reachedStart: false,
+        clearedAt: null,
+      }),
+    ).toBe(true);
+    expect(
+      await cache.putOlderThreadHistoryPage('cn:u1', 'dev-1::t1', {
+        anchorId: 'm-6',
+        messages: [mkMsg(1), mkMsg(2), mkMsg(3), mkMsg(4), mkMsg(5)],
+        reachedStart: true,
+        clearedAt: null,
+      }),
+    ).toBe(true);
+
+    // Account isolation: another user cannot read cn:u1 history pages
+    expect(await cache.getOlderThreadHistoryPage('cn:u2', 'dev-1::t1', 'm-8', null, 10)).toBeNull();
+
+    // Fast path chains small spill chunk [m-6, m-7] with [m-1..m-5] up to targetCount=10 and sees reachedStart
+    const chained = await cache.getOlderThreadHistoryPage('cn:u1', 'dev-1::t1', 'm-8', null, 10);
+    expect(chained?.messages.map((m) => m.id)).toEqual(['m-1', 'm-2', 'm-3', 'm-4', 'm-5', 'm-6', 'm-7']);
+    expect(chained?.hasMoreOlder).toBe(false);
+
+    // Mid-chunk fallback: querying before m-4 reconnects inside [m-1..m-5] -> returns [m-1, m-2, m-3]
+    const midHit = await cache.getOlderThreadHistoryPage('cn:u1', 'dev-1::t1', 'm-4', null, 10);
+    expect(midHit?.messages.map((m) => m.id)).toEqual(['m-1', 'm-2', 'm-3']);
+    expect(midHit?.hasMoreOlder).toBe(false);
+
+    // Querying before m-1 (start of reachedStart chunk) returns empty with hasMoreOlder=false
+    const atStart = await cache.getOlderThreadHistoryPage('cn:u1', 'dev-1::t1', 'm-1', null, 10);
+    expect(atStart).toEqual({ messages: [], hasMoreOlder: false });
+
+    // ClearedAt mismatch misses stale chunks without calling getAll on threadHistoryPages
+    expect(await cache.getOlderThreadHistoryPage('cn:u1', 'dev-1::t1', 'm-8', 999_000, 10)).toBeNull();
+    expect(await cache.getOlderThreadHistoryPage('cn:u1', 'dev-1::t1', 'missing-cursor', null, 10)).toBeNull();
+    expect(stats.threadHistoryGetAllCalls).toBe(0);
+
+    // Writing a 3rd page (even older far-end page) when maxHistoryPagesPerThread=2 evicts from the
+    // far end via key-only cursor so the entry-point chunk closest to the latest-page cache stays intact!
+    now = 1_500;
+    await cache.putOlderThreadHistoryPage('cn:u1', 'dev-1::t1', {
+      anchorId: 'm-1',
+      messages: [mkMsg(-2), mkMsg(-1)],
+      reachedStart: true,
+      clearedAt: null,
+    });
+    expect(stats.threadHistoryGetAllCalls).toBe(0);
+    expect(stats.threadHistoryKeyCursorCalls).toBe(1);
+    // Entry point anchored at m-8 MUST survive; far-end chunk anchored at m-1 is evicted.
+    expect((await cache.getOlderThreadHistoryPage('cn:u1', 'dev-1::t1', 'm-8', null, 2))?.messages.map((m) => m.id)).toEqual([
+      'm-6',
+      'm-7',
+    ]);
+    expect(await cache.getOlderThreadHistoryPage('cn:u1', 'dev-1::t1', 'm-1', null, 10)).toEqual({
+      messages: [],
+      hasMoreOlder: false,
+    });
+
+    // LRU eviction of t1 from threadMessages MUST also purge t1's threadHistoryPages
+    now = 2_000;
+    await cache.putThreadMessages('cn:u1', 'dev-1::t2', makeMessagesResponse('dev-1::t2', 'hot-t2'));
+    now = 3_000;
+    await cache.putThreadMessages('cn:u1', 'dev-1::t3', makeMessagesResponse('dev-1::t3', 'hot-t3'));
+    expect(await cache.getThreadMessages('cn:u1', 'dev-1::t1')).toBeNull();
+    expect(await cache.getOlderThreadHistoryPage('cn:u1', 'dev-1::t1', 'm-8', null, 10)).toBeNull();
+
+    // clearScope purges threadHistoryPages only for the cleared scope
+    await cache.putOlderThreadHistoryPage('cn:u1', 'dev-1::t2', {
+      anchorId: 'm-10',
+      messages: [mkMsg(1)],
+      reachedStart: true,
+      clearedAt: null,
+    });
+    await cache.putOlderThreadHistoryPage('cn:u2', 'dev-1::t2', {
+      anchorId: 'm-10',
+      messages: [mkMsg(1)],
+      reachedStart: true,
+      clearedAt: null,
+    });
+    await cache.clearScope('cn:u1');
+    expect(await cache.getOlderThreadHistoryPage('cn:u1', 'dev-1::t2', 'm-10', null, 10)).toBeNull();
+    expect(
+      (await cache.getOlderThreadHistoryPage('cn:u2', 'dev-1::t2', 'm-10', null, 10))?.messages.map(
+        (m) => m.id,
+      ),
+    ).toEqual(['m-1']);
+
+    cache.dispose();
   });
 });

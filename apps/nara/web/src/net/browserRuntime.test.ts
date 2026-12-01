@@ -475,7 +475,11 @@ describe('BrowserNaraRuntime & review regressions', () => {
           version: number;
           stores: Map<
             string,
-            { keyPath: string; rows: Map<string, Record<string, unknown>>; indexes: Map<string, string | string[]> }
+            {
+              keyPath: string;
+              rows: Map<string, Record<string, unknown>>;
+              indexes: Map<string, { keyPath: string | string[]; multiEntry: boolean }>;
+            }
           >;
         }
       >();
@@ -492,8 +496,8 @@ describe('BrowserNaraRuntime & review regressions', () => {
             const entry = storeMap.get(storeName)!;
             return {
               indexNames: { contains: (i: string) => entry.indexes.has(i) },
-              createIndex(i: string, kp: string | string[]) {
-                entry.indexes.set(i, kp);
+              createIndex(i: string, kp: string | string[], idxOpts?: IDBIndexParameters) {
+                entry.indexes.set(i, { keyPath: kp, multiEntry: Boolean(idxOpts?.multiEntry) });
                 return {} as IDBIndex;
               },
             } as unknown as IDBObjectStore;
@@ -517,7 +521,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
               storeMap.set(name, {
                 keyPath: typeof options?.keyPath === 'string' ? options.keyPath : 'key',
                 rows: new Map<string, Record<string, unknown>>(),
-                indexes: new Map<string, string | string[]>(),
+                indexes: new Map<string, { keyPath: string | string[]; multiEntry: boolean }>(),
               });
               return makeAdmin(name);
             },
@@ -547,6 +551,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
                     return req;
                   };
                   return {
+                    indexNames: { contains: (idxName: string) => storeData.indexes.has(idxName) },
                     get: (k: IDBValidKey) => run(() => {
                       const row = storeData.rows.get(String(k));
                       return row ? structuredClone(row) : undefined;
@@ -569,19 +574,33 @@ describe('BrowserNaraRuntime & review regressions', () => {
                       return undefined;
                     }),
                     index(idxName: string) {
-                      const kp = storeData.indexes.get(idxName)!;
+                      const idxDef = storeData.indexes.get(idxName)!;
+                      const kp = idxDef.keyPath;
+                      const rowMatches = (r: Record<string, unknown>, q?: IDBValidKey | IDBKeyRange) => {
+                        const val = readIdxKey(r, kp);
+                        if (idxDef.multiEntry && Array.isArray(val)) {
+                          return val.some((entry) => matchQuery(entry, q));
+                        }
+                        return matchQuery(val, q);
+                      };
                       return {
+                        get: (q?: IDBValidKey | IDBKeyRange) => run(() => {
+                          for (const r of storeData.rows.values()) {
+                            if (rowMatches(r, q)) return structuredClone(r);
+                          }
+                          return undefined;
+                        }),
                         count: (q?: IDBValidKey | IDBKeyRange) => run(() =>
-                          [...storeData.rows.values()].filter((r) => matchQuery(readIdxKey(r, kp), q)).length,
+                          [...storeData.rows.values()].filter((r) => rowMatches(r, q)).length,
                         ),
                         getAll: (q?: IDBValidKey | IDBKeyRange) => run(() =>
                           [...storeData.rows.values()]
-                            .filter((r) => matchQuery(readIdxKey(r, kp), q))
+                            .filter((r) => rowMatches(r, q))
                             .map((r) => structuredClone(r)),
                         ),
                         getAllKeys: (q?: IDBValidKey | IDBKeyRange) => run(() =>
                           [...storeData.rows.entries()]
-                            .filter(([, r]) => matchQuery(readIdxKey(r, kp), q))
+                            .filter(([, r]) => rowMatches(r, q))
                             .map(([k]) => k),
                         ),
                         openKeyCursor(q?: IDBValidKey | IDBKeyRange) {
@@ -2448,6 +2467,600 @@ describe('BrowserNaraRuntime & review regressions', () => {
       resolveSteerSession({ id: 's-steer-fence', agentKind: 'codex' });
       await expect(pendingSteer).rejects.toMatchObject({ code: 'CANCELLED_BY_STOP' });
       expect(steerDispatchSpy).not.toHaveBeenCalled();
+
+      rt.dispose();
+    });
+
+    it('paginates older thread messages with limit+1 probe, serves reloaded/offline scroll-up from IndexedDB, spills overflow, and invalidates on deletion or clear', async () => {
+      const sharedIdb = createSharedInMemoryIdb();
+      const rt1 = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
+      await rt1.bootstrap();
+
+      // Build a 140-message remote thread (m-1 oldest .. m-140 newest)
+      const allRemote = Array.from({ length: 140 }, (_, i) => ({
+        id: `m-${i + 1}`,
+        rowid: i + 1,
+        role: i % 2 === 0 ? 'user' : 'assistant',
+        content: `message-${i + 1}`,
+        createdAt: new Date(1_795_900_000_000 + (i + 1) * 1_000).toISOString(),
+      }));
+      let remoteSession: Record<string, unknown> = { id: 's-long', clearedAt: null };
+      const listCalls: Array<{ limit?: number; before?: string; beforeTs?: number }> = [];
+
+      const installRemoteMock = (rt: BrowserNaraRuntime, rowsRef: () => typeof allRemote) =>
+        vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel, args) => {
+          if (channel === 'local-db:messages:list') {
+            const opts = (args?.[1] ?? {}) as { limit?: number; before?: string; beforeTs?: number };
+            listCalls.push(opts);
+            const rows = rowsRef();
+            const lim = Math.min(Math.max(1, opts.limit ?? 50), 100);
+            let endIdx = rows.length;
+            if (opts.before) {
+              const found = rows.findIndex((r) => r.id === opts.before);
+              if (found >= 0) endIdx = found;
+              // Mirror Desktop SQLite behavior: missing `before` ID falls back to newest page
+            } else if (typeof opts.beforeTs === 'number') {
+              endIdx = rows.findIndex((r) => Date.parse(r.createdAt) >= opts.beforeTs!);
+              if (endIdx < 0) endIdx = rows.length;
+            }
+            const startIdx = Math.max(0, endIdx - lim);
+            return rows.slice(startIdx, endIdx).reverse();
+          }
+          if (channel === 'local-db:sessions:get') return remoteSession;
+          if (channel === 'maker:get-pending-interactions') return [];
+          if (channel === 'maker:session-in-turn') return false;
+          return null;
+        });
+
+      installRemoteMock(rt1, () => allRemote);
+
+      // 1. Initial open fetches 50 messages via limit+1 probe (51) -> accurate hasMoreOlder=true
+      const page1 = await rt1.getThreadMessages('dev-1::s-long', 50);
+      expect(listCalls[0]).toEqual({ limit: 51 });
+      expect(page1.hasMoreOlder).toBe(true);
+      const p1Msgs = page1.messages as Array<{ id: string }>;
+      expect(p1Msgs).toHaveLength(50);
+      expect(p1Msgs[0]?.id).toBe('m-91');
+      expect(p1Msgs[49]?.id).toBe('m-140');
+
+      // 2. Load older page 2 (m-41..m-90) and page 3 (m-1..m-40, reached start!)
+      const page2 = await rt1.loadOlderThreadMessages('dev-1::s-long', {
+        beforeId: 'm-91',
+        limit: 50,
+      });
+      expect(page2.source).toBe('remote');
+      expect(page2.hasMoreOlder).toBe(true);
+      expect(page2.messages.map((m) => m.id)[0]).toBe('m-41');
+      expect(page2.messages.map((m) => m.id)[49]).toBe('m-90');
+
+      const page3 = await rt1.loadOlderThreadMessages('dev-1::s-long', {
+        beforeId: 'm-41',
+        limit: 50,
+      });
+      expect(page3.source).toBe('remote');
+      expect(page3.hasMoreOlder).toBe(false);
+      expect(page3.messages).toHaveLength(40);
+      expect(page3.messages[0]?.id).toBe('m-1');
+      expect(page3.messages[39]?.id).toBe('m-40');
+
+      await rt1.flushCache();
+      await vi.waitFor(async () => {
+        const hit = await rt1.localCache.getOlderThreadHistoryPage('cn:user-a', 'dev-1::s-long', 'm-41', null, 50);
+        expect(hit?.hasMoreOlder).toBe(false);
+      });
+      rt1.dispose();
+
+      // 3. Reload into a fresh runtime (simulating browser refresh / offline device):
+      //    BOTH older pages MUST be served straight from IndexedDB with ZERO network calls!
+      const rt2 = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
+      await rt2.bootstrap();
+      const rt2InvokeSpy = vi.spyOn(rt2.controller, 'invoke');
+
+      const cachedHot = await rt2.getCachedThreadMessages('dev-1::s-long');
+      expect(cachedHot?.hasMoreOlder).toBe(true);
+      expect((cachedHot?.messages as Array<{ id: string }>)[0]?.id).toBe('m-91');
+
+      const offlineP2 = await rt2.loadOlderThreadMessages('dev-1::s-long', {
+        beforeId: 'm-91',
+        limit: 50,
+        cacheOnly: true,
+      });
+      expect(offlineP2.source).toBe('cache');
+      expect(offlineP2.hasMoreOlder).toBe(true);
+      expect(offlineP2.messages).toHaveLength(50);
+      expect(offlineP2.messages[0]?.id).toBe('m-41');
+
+      const offlineP3 = await rt2.loadOlderThreadMessages('dev-1::s-long', {
+        beforeId: 'm-41',
+        limit: 50,
+        cacheOnly: true,
+      });
+      expect(offlineP3.source).toBe('cache');
+      expect(offlineP3.hasMoreOlder).toBe(false);
+      expect(offlineP3.messages).toHaveLength(40);
+      expect(offlineP3.messages[0]?.id).toBe('m-1');
+      expect(rt2InvokeSpy).not.toHaveBeenCalled();
+
+      // 4. Missing-cursor fallback (both full-miss and partial-overlap straddling `beforeTs`):
+      //    if `beforeId` doesn't exist remotely, runtime retries with `beforeTs` even when the
+      //    fallback newest page partly overlaps `beforeTs`.
+      installRemoteMock(rt2, () => allRemote);
+      const partialOverlapFallback = await rt2.loadOlderThreadMessages('dev-1::s-long', {
+        beforeId: 'deleted-cursor-id',
+        beforeTs: Date.parse(allRemote[137]!.createdAt), // m-138 timestamp: newest 5 rows straddle m-136..m-140
+        limit: 5,
+      });
+      expect(partialOverlapFallback.source).toBe('remote');
+      expect(partialOverlapFallback.messages.map((m) => m.id)).toEqual([
+        'm-133',
+        'm-134',
+        'm-135',
+        'm-136',
+        'm-137',
+      ]);
+      expect(partialOverlapFallback.hasMoreOlder).toBe(true);
+
+      // 4b. Deleted-cursor fallback MUST preserve earlier rows sharing the same millisecond
+      //     (`createdAt === beforeTs && rowid < beforeRowid`) while excluding newer same-ms rows.
+      const sharedMs = 1_795_900_500_000;
+      const sharedIso = new Date(sharedMs).toISOString();
+      const sameMsRows = [
+        { id: 'sm-1', rowid: 1, role: 'user', content: 'older-ms', createdAt: new Date(sharedMs - 1_000).toISOString() },
+        { id: 'sm-2', rowid: 2, role: 'assistant', content: 'same-ms-older', createdAt: sharedIso },
+        // deleted cursor was rowid 3 at sharedIso
+        { id: 'sm-4', rowid: 4, role: 'assistant', content: 'same-ms-newer', createdAt: sharedIso },
+        { id: 'sm-5', rowid: 5, role: 'user', content: 'newer-ms', createdAt: new Date(sharedMs + 1_000).toISOString() },
+      ];
+      installRemoteMock(rt2, () => sameMsRows);
+      const sameMsFallback = await rt2.loadOlderThreadMessages('dev-1::s-long', {
+        beforeId: 'sm-3-deleted',
+        beforeTs: sharedMs,
+        beforeRowid: 3,
+        limit: 5,
+      });
+      expect(sameMsFallback.source).toBe('remote');
+      expect(sameMsFallback.messages.map((m) => m.id)).toEqual(['sm-1', 'sm-2']);
+      expect(sameMsFallback.hasMoreOlder).toBe(false);
+      installRemoteMock(rt2, () => allRemote);
+
+      // 5. Push overflow past 120 messages spills the dropped linking row into `threadHistoryPages`
+      //    so reopening offline from the new oldest hot row stays seamlessly linked to older cached pages.
+      const emitCtrlEvent = (rt2.controller as unknown as { emit: (ev: unknown) => void }).emit.bind(rt2.controller);
+      for (let extra = 141; extra <= 212; extra += 1) {
+        emitCtrlEvent({
+          type: 'remote-push',
+          data: {
+            deviceId: 'dev-1',
+            channel: 'local-db:messages:created',
+            payload: {
+              sessionId: 's-long',
+              message: {
+                id: `m-${extra}`,
+                clientId: `cid-${extra}`,
+                rowid: extra,
+                role: 'assistant',
+                content: `push-${extra}`,
+                createdAt: new Date(1_795_900_000_000 + extra * 1_000).toISOString(),
+              },
+            },
+          },
+        });
+      }
+      await rt2.flushCache();
+      const hotAfterPush = rt2.peekCachedThreadMessages('dev-1::s-long')?.messages as Array<{ id: string }>;
+      expect(hotAfterPush).toHaveLength(120);
+      expect(hotAfterPush[0]?.id).toBe('m-93'); // m-91 and m-92 spilled!
+      await vi.waitFor(async () => {
+        const linkedOffline = await rt2.loadOlderThreadMessages('dev-1::s-long', {
+          beforeId: 'm-93',
+          limit: 50,
+          cacheOnly: true,
+        });
+        expect(linkedOffline.source).toBe('cache');
+        expect(linkedOffline.messages).toHaveLength(50);
+        expect(linkedOffline.messages[0]?.id).toBe('m-43');
+        expect(linkedOffline.messages[49]?.id).toBe('m-92');
+        expect(linkedOffline.hasMoreOlder).toBe(true);
+      });
+      const restOffline = await rt2.loadOlderThreadMessages('dev-1::s-long', {
+        beforeId: 'm-43',
+        limit: 50,
+        cacheOnly: true,
+      });
+      expect(restOffline.source).toBe('cache');
+      expect(restOffline.messages).toHaveLength(42);
+      expect(restOffline.messages[0]?.id).toBe('m-1');
+      expect(restOffline.messages[41]?.id).toBe('m-42');
+      expect(restOffline.hasMoreOlder).toBe(false);
+
+      // 6. Receiving `local-db:messages:deleted` removes deleted rows from the latest-page cache
+      //    AND clears cached older pages so deleted history never resurrects.
+      emitCtrlEvent({
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: 'local-db:messages:deleted',
+          payload: { sessionId: 's-long', clientId: 'cid-212', clientIds: ['cid-211', 'cid-212'] },
+        },
+      });
+      const hotAfterDelete = rt2.peekCachedThreadMessages('dev-1::s-long')?.messages as Array<{ id: string }>;
+      expect(hotAfterDelete.some((m) => m.id === 'm-211' || m.id === 'm-212')).toBe(false);
+      await vi.waitFor(async () => {
+        const afterDelete = await rt2.loadOlderThreadMessages('dev-1::s-long', {
+          beforeId: 'm-91',
+          limit: 50,
+          cacheOnly: true,
+        });
+        expect(afterDelete.messages).toEqual([]);
+        expect(afterDelete.hasMoreOlder).toBe(true);
+      });
+
+      rt2.dispose();
+    });
+
+    it('revalidates cached older pages after a subscription gap, handles clearedAt patches, sorts push spills, and preserves clearedAt when sessions:get fails', async () => {
+      const sharedIdb = createSharedInMemoryIdb();
+      const rt = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
+      await rt.bootstrap();
+
+      const clearedIso = '2026-11-30T10:00:00.000Z';
+      const baseMs = Date.parse('2026-11-30T10:01:00.000Z');
+      let remoteRows = Array.from({ length: 10 }, (_, i) => ({
+        id: `m-${i + 1}`,
+        rowid: i + 1,
+        role: i % 2 === 0 ? 'user' : 'assistant',
+        content: `msg-${i + 1}`,
+        createdAt: new Date(baseMs + i * 1_000).toISOString(),
+      }));
+      let failSessionGet = false;
+
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel, args) => {
+        if (channel === 'local-db:sessions:get') {
+          if (failSessionGet) throw new Error('Transient session read error');
+          return { id: 's-swr', clearedAt: clearedIso };
+        }
+        if (channel === 'local-db:messages:list') {
+          const opts = (args?.[1] ?? {}) as { limit?: number; before?: string };
+          const lim = Math.min(Math.max(1, opts.limit ?? 50), 100);
+          let endIdx = remoteRows.length;
+          if (opts.before) {
+            const idx = remoteRows.findIndex((r) => r.id === opts.before);
+            if (idx >= 0) endIdx = idx;
+          }
+          return remoteRows.slice(Math.max(0, endIdx - lim), endIdx).reverse();
+        }
+        if (channel === 'maker:get-pending-interactions') return [];
+        if (channel === 'maker:session-in-turn') return false;
+        return null;
+      });
+
+      // 1. Fetch latest 5 (m-6..m-10) and older 5 (m-1..m-5) under clearedIso
+      await rt.getThreadMessages('dev-1::s-swr', 5);
+      const initialOlder = await rt.loadOlderThreadMessages('dev-1::s-swr', {
+        beforeId: 'm-6',
+        limit: 5,
+      });
+      expect(initialOlder.source).toBe('remote');
+      expect(initialOlder.messages.map((m) => m.id)).toEqual(['m-1', 'm-2', 'm-3', 'm-4', 'm-5']);
+      await vi.waitFor(async () => {
+        const hit = await rt.localCache.getOlderThreadHistoryPage(
+          'cn:user-a',
+          'dev-1::s-swr',
+          'm-6',
+          Date.parse(clearedIso),
+          5,
+        );
+        expect(hit?.messages).toHaveLength(5);
+      });
+
+      // 2. Transient sessions:get failure MUST NOT wipe post-clear cached older pages
+      failSessionGet = true;
+      const afterSessionErr = await rt.getThreadMessages('dev-1::s-swr', 5);
+      expect(afterSessionErr.session?.clearedAt).toBe(clearedIso);
+      const stillCached = await rt.loadOlderThreadMessages('dev-1::s-swr', {
+        beforeId: 'm-6',
+        limit: 5,
+        cacheOnly: true,
+      });
+      expect(stillCached.messages).toHaveLength(5);
+      failSessionGet = false;
+
+      // 3. Subscription gap: user unsubscribes, Desktop deletes m-3, then user reopens online.
+      //    loadOlderThreadMessages serves cached page immediately AND silently revalidates ->
+      //    emits `thread-history-revalidated` without m-3 and updates IndexedDB.
+      await rt.unsubscribeThread('dev-1::s-swr');
+      remoteRows = remoteRows.filter((r) => r.id !== 'm-3');
+      const revalidatedEvents: Array<{ anchorId: string; ids: string[] }> = [];
+      const unsub = rt.onEvent((ev) => {
+        if (ev.type === 'thread-history-revalidated') {
+          revalidatedEvents.push({
+            anchorId: ev.data.anchorId,
+            ids: ev.data.messages.map((m) => m.id ?? ''),
+          });
+        }
+      });
+      const swrHit = await rt.loadOlderThreadMessages('dev-1::s-swr', {
+        beforeId: 'm-6',
+        limit: 5,
+      });
+      expect(swrHit.source).toBe('cache');
+      await vi.waitFor(() => {
+        expect(revalidatedEvents).toEqual([
+          { anchorId: 'm-6', ids: ['m-1', 'm-2', 'm-4', 'm-5'] },
+        ]);
+      });
+
+      // 3b. Offline cache hit (`cacheOnly: true`) registers a pending revalidation that
+      //     flushes automatically once connectivity returns (e.g. next live `getThreadMessages`).
+      await rt.unsubscribeThread('dev-1::s-swr');
+      remoteRows = remoteRows.filter((r) => r.id !== 'm-2');
+      const offlineHit = await rt.loadOlderThreadMessages('dev-1::s-swr', {
+        beforeId: 'm-6',
+        limit: 5,
+        cacheOnly: true,
+      });
+      expect(offlineHit.source).toBe('cache');
+      expect(offlineHit.hasMoreOlder).toBe(false);
+      expect(offlineHit.messages.map((m) => m.id)).toEqual(['m-1', 'm-2', 'm-4', 'm-5']);
+      // Now come back online -> latest-page refresh flushes pending offline revalidation!
+      await rt.getThreadMessages('dev-1::s-swr', 5);
+      await vi.waitFor(() => {
+        expect(revalidatedEvents).toHaveLength(2);
+        expect(revalidatedEvents[1]).toEqual({ anchorId: 'm-6', ids: ['m-1', 'm-4', 'm-5'] });
+      });
+
+      // 3c. Already-loaded older page kept open across a scoped deletion push AND a subsequent
+      //     disconnect (`link-closed` -> reconnect) must STILL be revalidated automatically
+      //     without any new pagination request.
+      const emitCtrlEvent = (rt.controller as unknown as { emit: (ev: unknown) => void }).emit.bind(rt.controller);
+      emitCtrlEvent({
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: 'local-db:messages:deleted',
+          payload: { sessionId: 's-swr', clientIds: ['unrelated-deleted-id'] },
+        },
+      });
+      emitCtrlEvent({ type: 'link-closed', data: { deviceId: 'dev-1' } });
+      remoteRows = remoteRows.filter((r) => r.id !== 'm-4');
+      emitCtrlEvent({
+        type: 'presence',
+        data: {
+          deviceId: 'dev-1',
+          online: true,
+          remoteControlEnabled: true,
+          becameConnectable: true,
+        },
+      });
+      await vi.waitFor(() => {
+        expect(revalidatedEvents).toHaveLength(3);
+        expect(revalidatedEvents[2]).toEqual({ anchorId: 'm-6', ids: ['m-1', 'm-5'] });
+      });
+      unsub();
+
+      // 4. `local-db:sessions:patched` with a newer `clearedAt` invalidates cached older pages immediately
+      const nextClearIso = '2026-11-30T11:00:00.000Z';
+      emitCtrlEvent({
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: 'local-db:sessions:patched',
+          payload: { sessionId: 's-swr', patch: { clearedAt: nextClearIso } },
+        },
+      });
+      await vi.waitFor(async () => {
+        const hit = await rt.localCache.getOlderThreadHistoryPage(
+          'cn:user-a',
+          'dev-1::s-swr',
+          'm-6',
+          Date.parse(clearedIso),
+          5,
+        );
+        expect(hit).toBeNull();
+      });
+      expect((rt.peekCachedThreadMessages('dev-1::s-swr')?.messages as unknown[]) ?? []).toEqual([]);
+
+      // 5. Delayed out-of-order push older than a full 120-row hot tail MUST NOT write a
+      //    non-contiguous single-row history page at `t-30` (which would skip `t-6..t-29` or
+      //    overwrite existing history); instead it invalidates older chunks so upward scroll
+      //    re-fetches a contiguous page from Desktop.
+      const full120 = Array.from({ length: 120 }, (_, i) => ({
+        id: `t-${i + 10}`,
+        rowid: i + 10,
+        role: 'assistant',
+        content: `row-${i + 10}`,
+        createdAt: new Date(baseMs + (i + 10) * 1_000).toISOString(),
+      }));
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+        if (channel === 'local-db:messages:list') return [...full120.slice(20)].reverse();
+        if (channel === 'local-db:sessions:get') return { id: 's-spill', clearedAt: null };
+        if (channel === 'maker:get-pending-interactions') return [];
+        if (channel === 'maker:session-in-turn') return false;
+        return null;
+      });
+      await rt.getThreadMessages('dev-1::s-spill', 100);
+      await rt.localCache.putOlderThreadHistoryPage('cn:user-a', 'dev-1::s-spill', {
+        anchorId: 't-30',
+        messages: full120.slice(0, 20),
+        reachedStart: false,
+        clearedAt: null,
+      });
+      // Fill hot cache up to 120 via live pushes (t-130..t-149)
+      for (let i = 130; i < 150; i += 1) {
+        emitCtrlEvent({
+          type: 'remote-push',
+          data: {
+            deviceId: 'dev-1',
+            channel: 'local-db:messages:created',
+            payload: {
+              sessionId: 's-spill',
+              message: {
+                id: `t-${i}`,
+                rowid: i,
+                role: 'assistant',
+                content: `row-${i}`,
+                createdAt: new Date(baseMs + i * 1_000).toISOString(),
+              },
+            },
+          },
+        });
+      }
+      // Push a delayed older row `t-5` (older than retained first row `t-30`)
+      emitCtrlEvent({
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: 'local-db:messages:created',
+          payload: {
+            sessionId: 's-spill',
+            message: {
+              id: 't-5',
+              rowid: 5,
+              role: 'user',
+              content: 'delayed-older',
+              createdAt: new Date(baseMs + 5_000).toISOString(),
+            },
+          },
+        },
+      });
+      const retained = rt.peekCachedThreadMessages('dev-1::s-spill')?.messages as Array<{ id: string }>;
+      expect(retained[0]?.id).toBe('t-30');
+      await vi.waitFor(async () => {
+        const afterDelayed = await rt.localCache.getOlderThreadHistoryPage(
+          'cn:user-a',
+          'dev-1::s-spill',
+          't-30',
+          null,
+          10,
+        );
+        expect(afterDelayed).toBeNull();
+      });
+
+      // 6. Hot-cache prefix beyond the fresh 80-row latest page (e.g. grown to 120 via pushes
+      //    without ever invoking `loadOlderThreadMessages`) MUST be revalidated on reconnect
+      //    so rows deleted while disconnected (e.g. `t-40`) are removed from both UI and cache.
+      const spillRemote = Array.from({ length: 140 }, (_, i) => ({
+        id: `t-${i + 10}`,
+        rowid: i + 10,
+        role: 'assistant',
+        content: `row-${i + 10}`,
+        createdAt: new Date(baseMs + (i + 10) * 1_000).toISOString(),
+      })).filter((r) => r.id !== 't-40');
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel, args) => {
+        if (channel === 'local-db:messages:list') {
+          const opts = (args?.[1] ?? {}) as { limit?: number; before?: string };
+          const lim = Math.min(Math.max(1, opts.limit ?? 80), 100);
+          let endIdx = spillRemote.length;
+          if (opts.before) {
+            const idx = spillRemote.findIndex((r) => r.id === opts.before);
+            if (idx >= 0) endIdx = idx;
+          }
+          return spillRemote.slice(Math.max(0, endIdx - lim), endIdx).reverse();
+        }
+        if (channel === 'local-db:sessions:get') return { id: 's-spill', clearedAt: null };
+        if (channel === 'maker:get-pending-interactions') return [];
+        if (channel === 'maker:session-in-turn') return false;
+        return null;
+      });
+      const hotPrefixRevals: Array<{ anchorId: string; hasT40: boolean }> = [];
+      const unsubHot = rt.onEvent((ev) => {
+        if (ev.type === 'thread-history-revalidated' && ev.data.threadId === 'dev-1::s-spill') {
+          hotPrefixRevals.push({
+            anchorId: ev.data.anchorId,
+            hasT40: ev.data.messages.some((m) => m.id === 't-40'),
+          });
+        }
+      });
+      await rt.getThreadMessages('dev-1::s-spill', 80);
+      await vi.waitFor(() => {
+        expect(hotPrefixRevals).toEqual([{ anchorId: 't-70', hasT40: false }]);
+      });
+      const hotAfterReval = rt.peekCachedThreadMessages('dev-1::s-spill')?.messages as Array<{ id: string }>;
+      expect(hotAfterReval.some((m) => m.id === 't-40')).toBe(false);
+      unsubHot();
+
+      // 7. Short-page revalidation (`remoteRowsTrimmed`) that modifies covered rows MUST preserve
+      //    the uncovered older prefix in IndexedDB anchored at `remoteOldest.id` AND retain its
+      //    revalidation metadata so a later disconnect/reconnect also detects deletions inside it.
+      let trimmedRows = Array.from({ length: 6 }, (_, i) => ({
+        id: `tr-${i + 1}`,
+        rowid: i + 1,
+        role: 'user',
+        content: `orig-${i + 1}`,
+        createdAt: new Date(baseMs + (i + 1) * 1_000).toISOString(),
+      }));
+      await rt.localCache.putOlderThreadHistoryPage('cn:user-a', 'dev-1::s-trim', {
+        anchorId: 'tr-7',
+        messages: trimmedRows,
+        reachedStart: true,
+        clearedAt: null,
+      });
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel, args) => {
+        if (channel === 'local-db:messages:list') {
+          const opts = (args?.[1] ?? {}) as { before?: string };
+          if (opts.before === 'tr-5') {
+            return trimmedRows.filter((r) => r.rowid < 5).reverse();
+          }
+          // Simulate transport compaction returning only the newest 2 rows (tr-5, tr-6 updated)
+          return [
+            { ...trimmedRows[5]!, content: 'updated-6', agentMeta: { remoteRowsTrimmed: true } },
+            { ...trimmedRows[4]!, agentMeta: { remoteRowsTrimmed: true } },
+          ];
+        }
+        return null;
+      });
+      const trimRevals: Array<{ anchorId: string; ids: string[] }> = [];
+      const unsubTrim = rt.onEvent((ev) => {
+        if (ev.type === 'thread-history-revalidated' && ev.data.threadId === 'dev-1::s-trim') {
+          trimRevals.push({
+            anchorId: ev.data.anchorId,
+            ids: ev.data.messages.map((m) => m.id ?? ''),
+          });
+        }
+      });
+      const trimHit = await rt.loadOlderThreadMessages('dev-1::s-trim', {
+        beforeId: 'tr-7',
+        limit: 6,
+      });
+      expect(trimHit.source).toBe('cache');
+      await vi.waitFor(async () => {
+        const headChunk = await rt.localCache.getOlderThreadHistoryPage(
+          'cn:user-a',
+          'dev-1::s-trim',
+          'tr-7',
+          null,
+          2,
+        );
+        expect(headChunk?.messages.map((m) => m.id)).toEqual(['tr-5', 'tr-6']);
+        expect(headChunk?.messages[1]?.content).toBe('updated-6');
+        expect(headChunk?.hasMoreOlder).toBe(true);
+        const tailChunk = await rt.localCache.getOlderThreadHistoryPage(
+          'cn:user-a',
+          'dev-1::s-trim',
+          'tr-5',
+          null,
+          6,
+        );
+        expect(tailChunk?.messages.map((m) => m.id)).toEqual(['tr-1', 'tr-2', 'tr-3', 'tr-4']);
+        expect(tailChunk?.hasMoreOlder).toBe(false);
+      });
+      // Disconnect, delete `tr-2` inside the uncovered prefix, and reconnect:
+      // the split anchor `tr-5` MUST revalidate and remove `tr-2`.
+      emitCtrlEvent({ type: 'link-closed', data: { deviceId: 'dev-1' } });
+      trimmedRows = trimmedRows.filter((r) => r.id !== 'tr-2');
+      emitCtrlEvent({
+        type: 'presence',
+        data: {
+          deviceId: 'dev-1',
+          online: true,
+          remoteControlEnabled: true,
+          becameConnectable: true,
+        },
+      });
+      await vi.waitFor(() => {
+        expect(trimRevals).toContainEqual({ anchorId: 'tr-5', ids: ['tr-1', 'tr-3', 'tr-4'] });
+      });
+      unsubTrim();
 
       rt.dispose();
     });

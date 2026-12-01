@@ -1063,6 +1063,11 @@ export class DemoNaraRuntime {
         return this.createThread(args[0] as CreateThreadPayload);
       case 'getThreadMessages':
         return this.getThreadMessages(args[0] as string, args[1] as number | undefined);
+      case 'loadOlderThreadMessages':
+        return this.loadOlderThreadMessages(
+          args[0] as string,
+          (args[1] ?? {}) as Parameters<DemoNaraRuntime['loadOlderThreadMessages']>[1],
+        );
       case 'subscribeThreadForPeer': {
         const threadId = args[0] as string;
         await this.ensureDemoThreadSubscribed(threadId);
@@ -1470,9 +1475,24 @@ export class DemoNaraRuntime {
     return { threadId, executorId: runner.deviceId, sessionId };
   }
 
-  private buildThreadMessagesSnapshot(threadId: string): ThreadMessagesResponse | null {
+  private formatDemoMessages(rec: DemoThreadRecord): RawMessage[] {
+    return rec.messages.map((msg, idx) => ({
+      ...msg,
+      rowid: idx + 1,
+      createdAt:
+        typeof msg.createdAt === 'number'
+          ? new Date(msg.createdAt).toISOString()
+          : msg.createdAt,
+    }));
+  }
+
+  private buildThreadMessagesSnapshot(threadId: string, limit = 80): ThreadMessagesResponse | null {
     const rec = this.records.get(threadId);
     if (!rec) return null;
+    const safeLimit = Math.min(Math.max(1, limit), 100);
+    const all = this.formatDemoMessages(rec);
+    const hasMoreOlder = all.length > safeLimit;
+    const page = hasMoreOlder ? all.slice(all.length - safeLimit) : all;
     return {
       threadId: rec.thread.id,
       executorId: rec.thread.executorId,
@@ -1489,18 +1509,10 @@ export class DemoNaraRuntime {
         fastMode: rec.thread.fastMode ?? false,
       },
       // Mirror Cindy Desktop/Host `local-db:messages:list`: newest-first with ISO-8601 `createdAt` + `rowid`.
-      messages: rec.messages
-        .map((msg, idx) => ({
-          ...msg,
-          rowid: idx + 1,
-          createdAt:
-            typeof msg.createdAt === 'number'
-              ? new Date(msg.createdAt).toISOString()
-              : msg.createdAt,
-        }))
-        .reverse(),
+      messages: [...page].reverse(),
       pendingInteractions: [...rec.pendingInteractions],
       inTurn: rec.inTurn,
+      hasMoreOlder,
     };
   }
 
@@ -1510,12 +1522,61 @@ export class DemoNaraRuntime {
       this.liveThreads.applyMessagesResponse(threadId, snap);
       return snap;
     }
-    const snap = this.buildThreadMessagesSnapshot(threadId);
+    const snap = this.buildThreadMessagesSnapshot(threadId, limit);
     if (!snap) {
       throw new Error(`Demo thread not found: ${threadId}`);
     }
     this.liveThreads.applyMessagesResponse(threadId, snap);
     return snap;
+  }
+
+  async loadOlderThreadMessages(
+    threadId: string,
+    opts: {
+      beforeId?: string;
+      beforeTs?: number;
+      beforeRowid?: number;
+      limit?: number;
+      clearedAt?: number | null;
+      cacheOnly?: boolean;
+    },
+  ): Promise<{
+    threadId: string;
+    messages: RawMessage[];
+    hasMoreOlder: boolean;
+    source: 'cache' | 'remote';
+  }> {
+    if (this.isFollowerProxy()) {
+      return this.tabHub.callRpc('loadOlderThreadMessages', [threadId, opts]);
+    }
+    const rec = this.records.get(threadId);
+    if (!rec) {
+      return { threadId, messages: [], hasMoreOlder: false, source: 'remote' };
+    }
+    if (opts.cacheOnly) {
+      return { threadId, messages: [], hasMoreOlder: true, source: 'cache' };
+    }
+    const safeLimit = Math.min(Math.max(1, opts.limit ?? 80), 100);
+    const all = this.formatDemoMessages(rec);
+    let endIdx = all.length;
+    if (opts.beforeId) {
+      const idx = all.findIndex((m) => m.id === opts.beforeId);
+      if (idx >= 0) endIdx = idx;
+      else return { threadId, messages: [], hasMoreOlder: false, source: 'remote' };
+    } else if (typeof opts.beforeTs === 'number') {
+      endIdx = all.findIndex((m) => {
+        const ts = typeof m.createdAt === 'string' ? Date.parse(m.createdAt) : Number(m.createdAt);
+        return Number.isFinite(ts) && ts >= opts.beforeTs!;
+      });
+      if (endIdx < 0) endIdx = all.length;
+    }
+    const startIdx = Math.max(0, endIdx - safeLimit);
+    return {
+      threadId,
+      messages: all.slice(startIdx, endIdx),
+      hasMoreOlder: startIdx > 0,
+      source: 'remote',
+    };
   }
 
   private async ensureDemoThreadSubscribed(threadId: string): Promise<void> {

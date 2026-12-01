@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AlertCircle,
   Archive,
@@ -75,6 +75,7 @@ import {
   buildTranscriptItems,
   type LiveStreamingEntry,
   type LiveStreamingTool,
+  type TranscriptItem,
 } from '../transcriptModel';
 import { ActivityGroup } from './ActivityGroup';
 import {
@@ -298,7 +299,155 @@ function InteractionCard({
   );
 }
 
+const TranscriptItemRow = memo(
+  function TranscriptItemRow({
+    item,
+    executorId,
+    executorOnline,
+    visible,
+    onPreviewImage,
+  }: {
+    item: TranscriptItem;
+    executorId: string;
+    executorOnline: boolean;
+    visible: boolean;
+    onPreviewImage: (target: LightboxImageTarget) => void;
+  }) {
+    if (item.kind === 'user') {
+      const hasAttachments = Boolean(item.images?.length || item.files?.length);
+      return (
+        <div className="nara-msg-user-row" data-transcript-key={item.key}>
+          <div className={`nara-msg-user-bubble ${hasAttachments ? 'has-attachments' : ''}`}>
+            {hasAttachments && (
+              <UserMessageAttachments
+                images={item.images}
+                files={item.files}
+                executorId={executorId}
+                executorOnline={executorOnline}
+                visible={visible}
+                onPreviewImage={onPreviewImage}
+              />
+            )}
+            {item.text && <div className="nara-msg-user-text">{item.text}</div>}
+          </div>
+        </div>
+      );
+    }
+    if (item.kind === 'activity') {
+      return (
+        <div data-transcript-key={item.key}>
+          <ActivityGroup
+            steps={item.steps}
+            running={item.running}
+            startedAtMs={item.startedAtMs}
+            durationMs={item.durationMs}
+            visible={visible}
+          />
+        </div>
+      );
+    }
+    if (item.kind === 'error') {
+      return (
+        <div className="nara-msg-error" data-transcript-key={item.key}>
+          {item.text}
+        </div>
+      );
+    }
+    return (
+      <div className="nara-msg-assistant" data-transcript-key={item.key}>
+        <MarkdownProse text={item.text} />
+      </div>
+    );
+  },
+  (prev, next) => {
+    if (
+      prev.executorId !== next.executorId ||
+      prev.executorOnline !== next.executorOnline ||
+      prev.visible !== next.visible ||
+      prev.onPreviewImage !== next.onPreviewImage
+    ) {
+      return false;
+    }
+    const a = prev.item;
+    const b = next.item;
+    if (a === b) return true;
+    if (a.kind !== b.kind || a.key !== b.key) return false;
+    if (a.kind === 'assistant' && b.kind === 'assistant') return a.text === b.text;
+    if (a.kind === 'error' && b.kind === 'error') return a.text === b.text;
+    if (a.kind === 'user' && b.kind === 'user') {
+      if (a.text !== b.text) return false;
+      const imgsA = a.images ?? [];
+      const imgsB = b.images ?? [];
+      if (imgsA.length !== imgsB.length) return false;
+      for (let i = 0; i < imgsA.length; i += 1) {
+        const ia = imgsA[i]!;
+        const ib = imgsB[i]!;
+        if (
+          ia.url !== ib.url ||
+          ia.name !== ib.name ||
+          ia.mimeType !== ib.mimeType ||
+          ia.size !== ib.size ||
+          ia.sha256 !== ib.sha256
+        ) {
+          return false;
+        }
+      }
+      const filesA = a.files ?? [];
+      const filesB = b.files ?? [];
+      if (filesA.length !== filesB.length) return false;
+      for (let i = 0; i < filesA.length; i += 1) {
+        const fa = filesA[i]!;
+        const fb = filesB[i]!;
+        if (
+          fa.path !== fb.path ||
+          fa.name !== fb.name ||
+          fa.size !== fb.size ||
+          fa.sha256 !== fb.sha256
+        ) {
+          return false;
+        }
+      }
+      return true;
+    }
+    if (a.kind === 'activity' && b.kind === 'activity') {
+      if (
+        a.running !== b.running ||
+        a.startedAtMs !== b.startedAtMs ||
+        a.durationMs !== b.durationMs ||
+        a.steps.length !== b.steps.length
+      ) {
+        return false;
+      }
+      for (let i = 0; i < a.steps.length; i += 1) {
+        const sa = a.steps[i]!;
+        const sb = b.steps[i]!;
+        if (
+          sa.id !== sb.id ||
+          sa.category !== sb.category ||
+          sa.verb !== sb.verb ||
+          sa.verbKey !== sb.verbKey ||
+          sa.target !== sb.target ||
+          sa.monoTarget !== sb.monoTarget ||
+          sa.toolUseId !== sb.toolUseId ||
+          sa.running !== sb.running ||
+          sa.inputText !== sb.inputText ||
+          sa.outputText !== sb.outputText ||
+          sa.isError !== sb.isError
+        ) {
+          return false;
+        }
+      }
+      return true;
+    }
+    return false;
+  },
+);
+
 const EMPTY_STASHED_DRAFTS: readonly StashedComposerDraft[] = [];
+const OLDER_LOAD_THRESHOLD_PX = 480;
+const MAX_AUTO_BACKFILL_PAGES = 5;
+const MAX_FAILED_AUTO_RETRIES = 3;
+const OLDER_RETRY_COOLDOWN_MS = 5_000;
 
 export function ThreadView({
   accountScope = '',
@@ -314,6 +463,12 @@ export function ThreadView({
   inTurn,
   awaitingTurnStart = false,
   loadingMessages,
+  hasMoreOlder = false,
+  loadingOlder = false,
+  canLoadOlderRemote = false,
+  onLoadOlder,
+  onTrimToRecentWindow,
+  onRegisterScrollAnchorCapture,
   shortcuts,
   sendMode = DEFAULT_COMPOSER_SEND_MODE,
   isMobile = false,
@@ -351,6 +506,17 @@ export function ThreadView({
   inTurn: boolean;
   awaitingTurnStart?: boolean;
   loadingMessages: boolean;
+  hasMoreOlder?: boolean;
+  loadingOlder?: boolean;
+  canLoadOlderRemote?: boolean;
+  onLoadOlder?: (opts?: { beforeApply?: () => void }) => Promise<{
+    loadedCount: number;
+    hasMoreOlder: boolean;
+    cacheExhaustedOffline?: boolean;
+    failed?: boolean;
+  }>;
+  onTrimToRecentWindow?: () => void;
+  onRegisterScrollAnchorCapture?: (capture: (() => void) | null) => void;
   shortcuts: {
     newThread?: string;
     sendMessage: string;
@@ -474,6 +640,31 @@ export function ThreadView({
   const prevFeatureTabIdsRef = useRef<readonly string[]>(featureTabs.map((t) => t.id));
   const tablistHadFocusRef = useRef(false);
   const nearBottomRef = useRef(true);
+  const pendingPrependAnchorRef = useRef<{
+    threadId: string;
+    mode: 'prepend' | 'revalidate';
+    prevScrollHeight: number;
+    prevScrollTop: number;
+    wasNearBottom: boolean;
+    visibleAnchors: Array<{ key: string; offsetFromContainerTop: number }>;
+  } | null>(null);
+  const olderLoadInFlightRef = useRef(false);
+  const autoBackfillCountRef = useRef(0);
+  const failedAutoRetryCountRef = useRef(0);
+  const offlineCacheExhaustedRef = useRef(false);
+  const olderRetryAfterRef = useRef(0);
+  const olderRetryTimerRef = useRef<number | null>(null);
+  const ignoreProgrammaticScrollRef = useRef(false);
+  const hasMoreOlderRef = useRef(hasMoreOlder);
+  hasMoreOlderRef.current = hasMoreOlder;
+  const loadingMessagesRef = useRef(loadingMessages);
+  loadingMessagesRef.current = loadingMessages;
+  const messagesLengthRef = useRef(messages.length);
+  messagesLengthRef.current = messages.length;
+  const onLoadOlderRef = useRef(onLoadOlder);
+  onLoadOlderRef.current = onLoadOlder;
+  const onTrimToRecentWindowRef = useRef(onTrimToRecentWindow);
+  onTrimToRecentWindowRef.current = onTrimToRecentWindow;
 
   const attachments = useComposerAttachments({
     executorId: activeThread.executorId,
@@ -578,7 +769,124 @@ export function ThreadView({
     } else {
       el.scrollTop = el.scrollHeight;
     }
+    if (messagesLengthRef.current > 200 && !olderLoadInFlightRef.current) {
+      onTrimToRecentWindowRef.current?.();
+    }
   }, []);
+
+  const clearOlderRetryTimer = useCallback(() => {
+    if (olderRetryTimerRef.current !== null) {
+      window.clearTimeout(olderRetryTimerRef.current);
+      olderRetryTimerRef.current = null;
+    }
+  }, []);
+
+  const captureScrollAnchor = useCallback(
+    (threadId: string, mode: 'prepend' | 'revalidate') => {
+      const currentEl = scrollRef.current;
+      if (!currentEl || activeThreadIdRef.current !== threadId) return;
+      const containerRect = currentEl.getBoundingClientRect();
+      const visibleAnchors: Array<{ key: string; offsetFromContainerTop: number }> = [];
+      if (containerRect.height > 0) {
+        const nodes = currentEl.querySelectorAll<HTMLElement>('[data-transcript-key]');
+        for (const node of nodes) {
+          const key = node.dataset.transcriptKey;
+          if (!key) continue;
+          const rect = node.getBoundingClientRect();
+          if (rect.bottom > containerRect.top && rect.top < containerRect.bottom) {
+            visibleAnchors.push({
+              key,
+              offsetFromContainerTop: rect.top - containerRect.top,
+            });
+          } else if (visibleAnchors.length > 0 && rect.top >= containerRect.bottom) {
+            break;
+          }
+        }
+      }
+      pendingPrependAnchorRef.current = {
+        threadId,
+        mode,
+        prevScrollHeight: currentEl.scrollHeight,
+        prevScrollTop: currentEl.scrollTop,
+        wasNearBottom: nearBottomRef.current,
+        visibleAnchors,
+      };
+    },
+    [],
+  );
+
+  const maybeTriggerLoadOlder = useCallback(
+    (trigger: 'scroll' | 'auto') => {
+      if (!isChatTabActiveRef.current) return;
+      if (!hasMoreOlderRef.current || loadingMessagesRef.current) return;
+      if (olderLoadInFlightRef.current || offlineCacheExhaustedRef.current) return;
+      if (messagesLengthRef.current === 0) return;
+      const loader = onLoadOlderRef.current;
+      if (!loader) return;
+      if (Date.now() < olderRetryAfterRef.current) return;
+      if (trigger === 'auto' && autoBackfillCountRef.current >= MAX_AUTO_BACKFILL_PAGES) return;
+
+      const el = scrollRef.current;
+      if (!el) return;
+      const threshold = Math.max(
+        240,
+        Math.min(OLDER_LOAD_THRESHOLD_PX, Math.round(el.clientHeight * 0.75)),
+      );
+      if (el.scrollTop > threshold) return;
+
+      const targetThreadId = activeThreadIdRef.current;
+      clearOlderRetryTimer();
+      olderLoadInFlightRef.current = true;
+      if (trigger === 'auto') {
+        autoBackfillCountRef.current += 1;
+      }
+
+      void loader({
+        beforeApply: () => {
+          captureScrollAnchor(targetThreadId, 'prepend');
+        },
+      })
+        .then((res) => {
+          if (activeThreadIdRef.current !== targetThreadId) return;
+          if (res.cacheExhaustedOffline) {
+            offlineCacheExhaustedRef.current = true;
+          }
+          if (res.failed) {
+            if (trigger === 'auto' && autoBackfillCountRef.current > 0) {
+              autoBackfillCountRef.current -= 1;
+            }
+            olderRetryAfterRef.current = Date.now() + OLDER_RETRY_COOLDOWN_MS;
+            // Schedule a bounded retry so a viewport-fitting first page (with no scrollbar)
+            // recovers automatically after a transient timeout.
+            if (failedAutoRetryCountRef.current < MAX_FAILED_AUTO_RETRIES) {
+              failedAutoRetryCountRef.current += 1;
+              clearOlderRetryTimer();
+              olderRetryTimerRef.current = window.setTimeout(() => {
+                olderRetryTimerRef.current = null;
+                if (mountedRef.current && activeThreadIdRef.current === targetThreadId) {
+                  maybeTriggerLoadOlder('auto');
+                }
+              }, OLDER_RETRY_COOLDOWN_MS);
+            }
+            return;
+          }
+          failedAutoRetryCountRef.current = 0;
+          if (res.loadedCount > 0 && res.hasMoreOlder) {
+            window.requestAnimationFrame(() => {
+              if (mountedRef.current && activeThreadIdRef.current === targetThreadId) {
+                maybeTriggerLoadOlder('auto');
+              }
+            });
+          }
+        })
+        .finally(() => {
+          if (activeThreadIdRef.current === targetThreadId) {
+            olderLoadInFlightRef.current = false;
+          }
+        });
+    },
+    [captureScrollAnchor, clearOlderRetryTimer],
+  );
 
   const handleTranscriptScroll = useCallback(() => {
     const el = scrollRef.current;
@@ -586,7 +894,17 @@ export function ThreadView({
     const near = isNearScrollBottom(el.scrollTop, el.clientHeight, el.scrollHeight);
     nearBottomRef.current = near;
     setShowScrollToBottom(!near && el.scrollHeight - el.clientHeight > 120);
-  }, []);
+    if (ignoreProgrammaticScrollRef.current) {
+      ignoreProgrammaticScrollRef.current = false;
+      return;
+    }
+    autoBackfillCountRef.current = 0;
+    failedAutoRetryCountRef.current = 0;
+    if (near && messagesLengthRef.current > 200 && !olderLoadInFlightRef.current) {
+      onTrimToRecentWindowRef.current?.();
+    }
+    maybeTriggerLoadOlder('scroll');
+  }, [maybeTriggerLoadOlder]);
 
   // Track coarse/touch pointers so touch tablets also get the explicit dropdown menu
   useEffect(() => {
@@ -653,6 +971,7 @@ export function ThreadView({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      clearOlderRetryTimer();
       const activeEdit = editingQueuedItemRef.current;
       if (activeEdit) {
         editingQueuedItemRef.current = null;
@@ -730,6 +1049,14 @@ export function ThreadView({
         .catch(() => undefined);
     }
     nearBottomRef.current = true;
+    pendingPrependAnchorRef.current = null;
+    olderLoadInFlightRef.current = false;
+    autoBackfillCountRef.current = 0;
+    failedAutoRetryCountRef.current = 0;
+    offlineCacheExhaustedRef.current = false;
+    olderRetryAfterRef.current = 0;
+    clearOlderRetryTimer();
+    ignoreProgrammaticScrollRef.current = false;
     setShowScrollToBottom(false);
     setSendError(null);
     setModelPickerOpen(false);
@@ -748,6 +1075,102 @@ export function ThreadView({
       hasScrolledThreadRef.current = activeThread.id;
     }
   }, [activeThread.id]);
+
+  // Register pre-mutation scroll anchor capture so external history mutations (e.g. SWR
+  // revalidation replacing/removing rows) preserve exact reading position anchored to a
+  // surviving visible transcript item rather than shifting for changes below the viewport.
+  useEffect(() => {
+    if (!onRegisterScrollAnchorCapture) return;
+    onRegisterScrollAnchorCapture(() => {
+      if (!isChatTabActiveRef.current) return;
+      captureScrollAnchor(activeThreadIdRef.current, 'revalidate');
+    });
+    return () => {
+      onRegisterScrollAnchorCapture(null);
+    };
+  }, [captureScrollAnchor, onRegisterScrollAnchorCapture]);
+
+  // Restore exact viewport scroll position before paint when older messages are prepended or revalidated.
+  useLayoutEffect(() => {
+    const anchor = pendingPrependAnchorRef.current;
+    if (!anchor) return;
+    pendingPrependAnchorRef.current = null;
+    if (anchor.threadId !== activeThread.id || !isChatTabActiveRef.current) return;
+    const el = scrollRef.current;
+    if (!el) return;
+    const prevTop = el.scrollTop;
+    let nextTop = prevTop;
+    if (anchor.wasNearBottom) {
+      nextTop = el.scrollHeight;
+      nearBottomRef.current = true;
+    } else {
+      let anchoredByVisibleItem = false;
+      if (anchor.visibleAnchors.length > 0) {
+        const containerRect = el.getBoundingClientRect();
+        if (containerRect.height > 0) {
+          const nodesByKey = new Map<string, HTMLElement>();
+          for (const node of el.querySelectorAll<HTMLElement>('[data-transcript-key]')) {
+            const key = node.dataset.transcriptKey;
+            if (key) nodesByKey.set(key, node);
+          }
+          for (const candidate of anchor.visibleAnchors) {
+            const node = nodesByKey.get(candidate.key);
+            if (!node) continue;
+            const newOffset = node.getBoundingClientRect().top - containerRect.top;
+            const shift = newOffset - candidate.offsetFromContainerTop;
+            nextTop = Math.max(0, prevTop + shift);
+            anchoredByVisibleItem = true;
+            break;
+          }
+        }
+      }
+      // Fall back to total scrollHeight delta only for strictly prepended pages (never for
+      // revalidation, where below-viewport deletions would otherwise shift scrollTop upward).
+      if (!anchoredByVisibleItem && anchor.mode === 'prepend') {
+        const delta = el.scrollHeight - anchor.prevScrollHeight;
+        if (delta !== 0) {
+          nextTop = Math.max(0, anchor.prevScrollTop + delta);
+        }
+      }
+      nearBottomRef.current = isNearScrollBottom(nextTop, el.clientHeight, el.scrollHeight);
+    }
+    if (Math.abs(nextTop - prevTop) >= 0.5) {
+      ignoreProgrammaticScrollRef.current = true;
+      el.scrollTop = nextTop;
+      window.requestAnimationFrame(() => {
+        ignoreProgrammaticScrollRef.current = false;
+      });
+    }
+  }, [activeThread.id, messages]);
+
+  // Resume older-history loading automatically once remote connectivity returns, and
+  // silently backfill when the initial visible window doesn't yet fill the scroll buffer.
+  useEffect(() => {
+    if (canLoadOlderRemote) {
+      offlineCacheExhaustedRef.current = false;
+      olderRetryAfterRef.current = 0;
+      failedAutoRetryCountRef.current = 0;
+      clearOlderRetryTimer();
+    }
+  }, [canLoadOlderRemote, clearOlderRetryTimer]);
+
+  useEffect(() => {
+    if (!isChatTabActive || !hasMoreOlder || loadingMessages || messages.length === 0) return;
+    const rafId = window.requestAnimationFrame(() => {
+      if (mountedRef.current) {
+        maybeTriggerLoadOlder('auto');
+      }
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [
+    activeThread.id,
+    isChatTabActive,
+    hasMoreOlder,
+    loadingMessages,
+    messages.length,
+    canLoadOlderRemote,
+    maybeTriggerLoadOlder,
+  ]);
 
   // Auto-scroll to bottom on new messages / streaming updates while chat is visible and user is near bottom
   useEffect(() => {
@@ -1646,14 +2069,21 @@ export function ThreadView({
 
   const activeErrorPersistId =
     inputProjection?.error && inputProjection.errorPersistId ? inputProjection.errorPersistId : null;
-  const visibleMessages = activeErrorPersistId
-    ? messages.filter(
-        (m) =>
-          m.role !== 'error' ||
-          (m.id !== activeErrorPersistId && m.clientId !== activeErrorPersistId),
-      )
-    : messages;
-  const transcriptItems = buildTranscriptItems(visibleMessages, hasStreaming ? streaming : null, inTurn);
+  const visibleMessages = useMemo(
+    () =>
+      activeErrorPersistId
+        ? messages.filter(
+            (m) =>
+              m.role !== 'error' ||
+              (m.id !== activeErrorPersistId && m.clientId !== activeErrorPersistId),
+          )
+        : messages,
+    [messages, activeErrorPersistId],
+  );
+  const transcriptItems = useMemo(
+    () => buildTranscriptItems(visibleMessages, hasStreaming ? streaming : null, inTurn),
+    [visibleMessages, hasStreaming, streaming, inTurn],
+  );
   const trailingTranscriptItem = transcriptItems[transcriptItems.length - 1];
   const hasTrailingRunningActivity =
     trailingTranscriptItem?.kind === 'activity' && trailingTranscriptItem.running;
@@ -1877,6 +2307,13 @@ export function ThreadView({
       >
         {/* Centered Reading Column */}
         <div className="nara-thread-body-wrap">
+          {loadingOlder && transcriptItems.length > 0 && (
+            <div className="nara-history-loader" role="status" aria-label={t('thread.loadingOlder')}>
+              <span className="nara-spin" aria-hidden="true">
+                <Loader2 size={13} />
+              </span>
+            </div>
+          )}
           <div ref={scrollRef} className="nara-thread-scroll" onScroll={handleTranscriptScroll}>
             <div className="nara-thread-column">
               {loadingMessages && transcriptItems.length === 0 ? (
@@ -1889,52 +2326,16 @@ export function ThreadView({
               ) : transcriptItems.length === 0 && !inTurn ? (
                 <div className="nara-empty-muted">{t('thread.emptyMessages')}</div>
               ) : (
-                transcriptItems.map((item) => {
-                  if (item.kind === 'user') {
-                    const hasAttachments = Boolean(item.images?.length || item.files?.length);
-                    return (
-                      <div key={item.key} className="nara-msg-user-row">
-                        <div className={`nara-msg-user-bubble ${hasAttachments ? 'has-attachments' : ''}`}>
-                          {hasAttachments && (
-                            <UserMessageAttachments
-                              images={item.images}
-                              files={item.files}
-                              executorId={activeThread.executorId}
-                              executorOnline={activeThread.executorOnline}
-                              visible={isChatTabActive}
-                              onPreviewImage={setLightboxImage}
-                            />
-                          )}
-                          {item.text && <div className="nara-msg-user-text">{item.text}</div>}
-                        </div>
-                      </div>
-                    );
-                  }
-                  if (item.kind === 'activity') {
-                    return (
-                      <ActivityGroup
-                        key={item.key}
-                        steps={item.steps}
-                        running={item.running}
-                        startedAtMs={item.startedAtMs}
-                        durationMs={item.durationMs}
-                        visible={isChatTabActive}
-                      />
-                    );
-                  }
-                  if (item.kind === 'error') {
-                    return (
-                      <div key={item.key} className="nara-msg-error">
-                        {item.text}
-                      </div>
-                    );
-                  }
-                  return (
-                    <div key={item.key} className="nara-msg-assistant">
-                      <MarkdownProse text={item.text} />
-                    </div>
-                  );
-                })
+                transcriptItems.map((item) => (
+                  <TranscriptItemRow
+                    key={item.key}
+                    item={item}
+                    executorId={activeThread.executorId}
+                    executorOnline={activeThread.executorOnline}
+                    visible={isChatTabActive}
+                    onPreviewImage={setLightboxImage}
+                  />
+                ))
               )}
 
               {inTurn && !hasTrailingRunningActivity && (
