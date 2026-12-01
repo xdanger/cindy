@@ -1738,14 +1738,20 @@ export function App() {
         schedulesInFlightRef.current = false;
         setSchedulesLoading(false);
         // Drain any mid-sync schedule notification without querying unrelated runners.
-        if (pendingScheduleSyncAllRef.current) {
-          pendingScheduleSyncAllRef.current = false;
-          pendingScheduleSyncDevicesRef.current.clear();
-          void refreshSchedulesNow(false, null);
-        } else if (pendingScheduleSyncDevicesRef.current.size > 0) {
-          const queued = [...pendingScheduleSyncDevicesRef.current];
-          pendingScheduleSyncDevicesRef.current.clear();
-          void refreshSchedulesNow(false, queued);
+        if (pendingScheduleSyncAllRef.current || pendingScheduleSyncDevicesRef.current.size > 0) {
+          if (scheduleSyncTimerRef.current !== null) {
+            window.clearTimeout(scheduleSyncTimerRef.current);
+            scheduleSyncTimerRef.current = null;
+          }
+          if (pendingScheduleSyncAllRef.current) {
+            pendingScheduleSyncAllRef.current = false;
+            pendingScheduleSyncDevicesRef.current.clear();
+            void refreshSchedulesNow(false, null);
+          } else {
+            const queued = [...pendingScheduleSyncDevicesRef.current];
+            pendingScheduleSyncDevicesRef.current.clear();
+            void refreshSchedulesNow(false, queued);
+          }
         }
       }
     },
@@ -1768,7 +1774,8 @@ export function App() {
         const devices = [...pendingScheduleSyncDevicesRef.current];
         pendingScheduleSyncAllRef.current = false;
         pendingScheduleSyncDevicesRef.current.clear();
-        void refreshSchedulesNow(false, all || devices.length === 0 ? null : devices);
+        if (!all && devices.length === 0) return;
+        void refreshSchedulesNow(false, all ? null : devices);
       };
       if (immediate) {
         flush();
@@ -4672,7 +4679,6 @@ export function App() {
               latestRunAt: latest.firedAt,
               latestRunSessionId: latest.sessionId,
               latestRunThreadId: latest.threadId,
-              running: latest.status === 'running',
             }
           : item,
       ),

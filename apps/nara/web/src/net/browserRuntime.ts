@@ -5058,7 +5058,6 @@ export class BrowserNaraRuntime {
                       latestRunAt: latest.firedAt,
                       latestRunSessionId: latest.sessionId,
                       latestRunThreadId: latest.threadId,
-                      running: latest.status === 'running',
                     }
                   : s,
               ),
