@@ -4,6 +4,16 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>RunCindy · Cindy Web</title>
+    <link rel="manifest" href="/site.webmanifest" />
+    <link rel="icon" type="image/png" sizes="48x48" href="/favicon.png?v=1" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=1" />
+    <meta name="application-name" content="RunCindy" />
+    <meta name="apple-mobile-web-app-title" content="RunCindy" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="theme-color" content="#fbfafe" media="(prefers-color-scheme: light)" data-nara-theme-color="light" />
+    <meta name="theme-color" content="#171521" media="(prefers-color-scheme: dark)" data-nara-theme-color="dark" />
     <script>
       (function () {
         try {
@@ -11,6 +21,12 @@
           var theme = localStorage.getItem('nara_theme');
           if (theme === 'light' || theme === 'dark') {
             root.setAttribute('data-theme', theme);
+            var color = theme === 'dark' ? '#171521' : '#fbfafe';
+            var metas = document.querySelectorAll('meta[data-nara-theme-color]');
+            for (var i = 0; i < metas.length; i += 1) {
+              metas[i].setAttribute('content', color);
+              metas[i].removeAttribute('media');
+            }
           }
           var rawWidth = localStorage.getItem('nara_sidebar_width');
           if (rawWidth) {
@@ -20,6 +36,14 @@
               root.style.setProperty('--sidebar-width', clamped + 'px');
             }
           }
+          window.__naraDeferredInstallPrompt = null;
+          window.addEventListener('beforeinstallprompt', function (event) {
+            event.preventDefault();
+            window.__naraDeferredInstallPrompt = event;
+          });
+          window.addEventListener('appinstalled', function () {
+            window.__naraDeferredInstallPrompt = null;
+          });
         } catch (e) {}
       })();
     </script>

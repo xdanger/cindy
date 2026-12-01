@@ -530,4 +530,35 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
     );
     expect(announcementsRes.headers.get('cache-control')).toBe('no-cache, must-revalidate');
   });
+
+  it('enforces PWA manifest and service worker headers on /site.webmanifest and /sw.js', async () => {
+    const assetsFetch = vi.fn(async (req: Request) => {
+      const { pathname } = new URL(req.url);
+      if (pathname === '/site.webmanifest') {
+        return new Response(JSON.stringify({ name: 'RunCindy' }), {
+          status: 200,
+          headers: { 'content-type': 'application/octet-stream', 'cache-control': 'public, max-age=3600' },
+        });
+      }
+      return new Response('self.addEventListener("install", () => {});', {
+        status: 200,
+        headers: { 'content-type': 'text/plain', 'cache-control': 'public, max-age=3600' },
+      });
+    });
+
+    const manifestRes = await handleProxyRequest(
+      new Request('https://runcindy.com/site.webmanifest'),
+      { ASSETS: { fetch: assetsFetch } },
+    );
+    expect(manifestRes.headers.get('content-type')).toBe('application/manifest+json; charset=utf-8');
+    expect(manifestRes.headers.get('cache-control')).toBe('no-cache');
+
+    const swRes = await handleProxyRequest(
+      new Request('https://runcindy.com/sw.js'),
+      { ASSETS: { fetch: assetsFetch } },
+    );
+    expect(swRes.headers.get('content-type')).toBe('application/javascript; charset=utf-8');
+    expect(swRes.headers.get('cache-control')).toBe('no-cache, no-store, must-revalidate');
+    expect(swRes.headers.get('service-worker-allowed')).toBe('/');
+  });
 });

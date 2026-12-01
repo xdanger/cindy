@@ -324,14 +324,25 @@ export async function handleProxyRequest(
   if (!url.pathname.startsWith('/proxy/')) {
     if (env.ASSETS) {
       const assetRes = await env.ASSETS.fetch(request);
-      if (url.pathname === '/version.json' || url.pathname === '/announcements.json') {
+      if (
+        url.pathname === '/version.json' ||
+        url.pathname === '/announcements.json' ||
+        url.pathname === '/site.webmanifest' ||
+        url.pathname === '/sw.js'
+      ) {
         const headers = new Headers(assetRes.headers);
-        headers.set(
-          'cache-control',
-          url.pathname === '/version.json'
-            ? 'no-cache, no-store, must-revalidate'
-            : 'no-cache, must-revalidate',
-        );
+        if (url.pathname === '/version.json') {
+          headers.set('cache-control', 'no-cache, no-store, must-revalidate');
+        } else if (url.pathname === '/announcements.json') {
+          headers.set('cache-control', 'no-cache, must-revalidate');
+        } else if (url.pathname === '/site.webmanifest') {
+          headers.set('content-type', 'application/manifest+json; charset=utf-8');
+          headers.set('cache-control', 'no-cache');
+        } else if (url.pathname === '/sw.js') {
+          headers.set('content-type', 'application/javascript; charset=utf-8');
+          headers.set('cache-control', 'no-cache, no-store, must-revalidate');
+          headers.set('service-worker-allowed', '/');
+        }
         return new Response(assetRes.body, {
           status: assetRes.status,
           statusText: assetRes.statusText,
