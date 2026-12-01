@@ -830,7 +830,7 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
 
 export class DemoNaraRuntime {
   private readonly scenario: DemoScenario;
-  private region: AuthRegion = 'cn';
+  private region: AuthRegion = 'global';
   private authenticated: boolean;
   private readonly runners: RunnerDevice[];
   private readonly records: Map<string, DemoThreadRecord>;

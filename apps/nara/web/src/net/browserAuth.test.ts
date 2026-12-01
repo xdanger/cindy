@@ -47,6 +47,236 @@ describe('BrowserAuth social login & multi-region flows', () => {
     if (origFetch) globalThis.fetch = origFetch;
   });
 
+  // Basis: Login page must default to Global when no region or session is saved, while preserving explicit choices and existing CN sessions.
+  // Coverage gap: Prior tests always called setRegion() explicitly and never verified initial default under zh-CN or legacy CN session upgrade without nara_region_v1.
+  // Minimal failing input: Fresh BrowserAuth() under zh-CN locale, or upgrade with nara_auth_session_v1_cn and no nara_region_v1.
+  // Tier: unit
+  it('defaults to global under zh-CN locale, preserves existing cn sessions, and honors saved region', () => {
+    vi.stubGlobal('navigator', { language: 'zh-CN', userAgent: 'Mozilla/5.0' });
+    const freshAuth = new BrowserAuth();
+    expect(freshAuth.getRegion()).toBe('global');
+
+    // Stale/mismatched CN session record must not override the Global default
+    localStorage.setItem(
+      'nara_auth_session_v1_cn',
+      JSON.stringify({
+        version: 1,
+        region: 'cn',
+        deviceId: 'other-device-id',
+        refreshToken: 'rt-stale',
+      }),
+    );
+    expect(new BrowserAuth().getRegion()).toBe('global');
+
+    // Valid existing CN session without saved nara_region_v1 restores CN instead of forcing re-login
+    localStorage.setItem(
+      'nara_auth_session_v1_cn',
+      JSON.stringify({
+        version: 1,
+        region: 'cn',
+        deviceId: freshAuth.deviceId,
+        refreshToken: 'rt-cn-existing',
+      }),
+    );
+    expect(new BrowserAuth().getRegion()).toBe('cn');
+
+    // When both legacy sessions exist without saved nara_region_v1, preserve prior locale selection
+    localStorage.setItem(
+      'nara_auth_session_v1_global',
+      JSON.stringify({
+        version: 1,
+        region: 'global',
+        deviceId: freshAuth.deviceId,
+        refreshToken: 'rt-global-existing',
+      }),
+    );
+    expect(new BrowserAuth().getRegion()).toBe('cn');
+    vi.stubGlobal('navigator', { language: 'en-US', userAgent: 'Mozilla/5.0' });
+    expect(new BrowserAuth().getRegion()).toBe('global');
+
+    // Explicit stored region takes precedence over fallback session detection
+    localStorage.setItem('nara_region_v1', 'global');
+    expect(new BrowserAuth().getRegion()).toBe('global');
+
+    localStorage.setItem('nara_region_v1', 'cn');
+    expect(new BrowserAuth().getRegion()).toBe('cn');
+  });
+
+  // Basis: When an implicit legacy CN session (no nara_region_v1) is explicitly rejected (401/403) during restore,
+  // BrowserAuth must fall back to the Global default immediately instead of landing on the CN login page, while
+  // keeping CN on transient network failures or explicit region preferences.
+  // Coverage gap: Prior tests did not cover restoreSession() rejection/network-error fallback semantics.
+  // Minimal failing input: Stored nara_auth_session_v1_cn with no nara_region_v1 and 401 refresh response.
+  // Tier: unit
+  it('falls back to global when an implicit legacy cn session is rejected, but not on network error', async () => {
+    vi.stubGlobal('navigator', { language: 'zh-CN', userAgent: 'Mozilla/5.0' });
+    const seedAuth = new BrowserAuth();
+    const cnSession = JSON.stringify({
+      version: 1,
+      region: 'cn',
+      deviceId: seedAuth.deviceId,
+      refreshToken: 'rt-cn-expired',
+    });
+
+    // Transient network error keeps CN so a flaky connection does not switch regions
+    localStorage.setItem('nara_auth_session_v1_cn', cnSession);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.reject(new Error('network down'))),
+    );
+    const networkFailAuth = new BrowserAuth();
+    expect(networkFailAuth.getRegion()).toBe('cn');
+    const afterNetErr = await networkFailAuth.restoreSession();
+    expect(afterNetErr.region).toBe('cn');
+    expect(afterNetErr.authenticated).toBe(false);
+    expect(localStorage.getItem('nara_auth_session_v1_cn')).toBe(cnSession);
+
+    // Explicit 401 rejection clears the stale CN session and falls back to Global
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(JSON.stringify({ error: { code: 'UNAUTHORIZED', message: 'expired' } }), {
+          status: 401,
+          headers: { 'content-type': 'application/json' },
+        }),
+      ),
+    );
+    const rejectedAuth = new BrowserAuth();
+    expect(rejectedAuth.getRegion()).toBe('cn');
+    const afterReject = await rejectedAuth.restoreSession();
+    expect(afterReject.region).toBe('global');
+    expect(afterReject.authenticated).toBe(false);
+    expect(localStorage.getItem('nara_auth_session_v1_cn')).toBeNull();
+  });
+
+  // Basis: When both legacy CN and Global sessions exist without nara_region_v1, rejecting or logging out
+  // the active region must never silently sign the browser into the other region's account on this load or after reload.
+  // Coverage gap: Prior tests only exercised single-session rejection and did not verify cross-account isolation on dual-session expiry/logout.
+  // Minimal failing input: Both nara_auth_session_v1_cn and nara_auth_session_v1_global stored without nara_region_v1, then CN expires or logs out.
+  // Tier: unit
+  it('never silently switches accounts after expiry or logout when both legacy sessions exist', async () => {
+    vi.stubGlobal('navigator', { language: 'zh-CN', userAgent: 'Mozilla/5.0' });
+    const seed = new BrowserAuth();
+    const seedBoth = () => {
+      localStorage.removeItem('nara_region_v1');
+      localStorage.setItem(
+        'nara_auth_session_v1_cn',
+        JSON.stringify({ version: 1, region: 'cn', deviceId: seed.deviceId, refreshToken: 'rt-cn' }),
+      );
+      localStorage.setItem(
+        'nara_auth_session_v1_global',
+        JSON.stringify({ version: 1, region: 'global', deviceId: seed.deviceId, refreshToken: 'rt-global' }),
+      );
+    };
+
+    // 1. CN refresh returns 401 -> stays signed out and does not sign into Global even after reload
+    seedBoth();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL) => {
+        const pathname = new URL(String(input)).pathname;
+        if (pathname.startsWith('/proxy/cn/')) {
+          return new Response(JSON.stringify({ error: { code: 'UNAUTHORIZED', message: 'expired' } }), {
+            status: 401,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            accessToken: 'at-global',
+            refreshToken: 'rt-global-2',
+            membership: { id: 'u-global', displayName: 'Global User', email: null, kind: 'personal', orgId: null, orgName: null, role: 'owner' },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }),
+    );
+
+    const expiredAuth = new BrowserAuth();
+    const afterExpiry = await expiredAuth.restoreSession();
+    expect(afterExpiry.authenticated).toBe(false);
+    expect(afterExpiry.region).toBe('global');
+
+    const afterExpiryReload = await new BrowserAuth().restoreSession();
+    expect(afterExpiryReload.authenticated).toBe(false);
+    expect(afterExpiryReload.region).toBe('global');
+
+    // 2. Explicit logout from CN -> stays signed out after reload instead of activating Global
+    seedBoth();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL) => {
+        const pathname = new URL(String(input)).pathname;
+        const region = pathname.startsWith('/proxy/cn/') ? 'cn' : 'global';
+        return new Response(
+          JSON.stringify({
+            accessToken: `at-${region}`,
+            refreshToken: `rt-${region}-2`,
+            membership: { id: `u-${region}`, displayName: region, email: null, kind: 'personal', orgId: null, orgName: null, role: 'owner' },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }),
+    );
+
+    const activeAuth = new BrowserAuth();
+    const restored = await activeAuth.restoreSession();
+    expect(restored.authenticated).toBe(true);
+    expect(restored.user?.id).toBe('u-cn');
+
+    await activeAuth.logout();
+    const afterLogoutReload = await new BrowserAuth().restoreSession();
+    expect(afterLogoutReload.authenticated).toBe(false);
+    expect(afterLogoutReload.region).toBe('cn');
+
+    // 3. Pre-upgrade zh-CN user who signed out of CN with a dormant Global session in storage
+    localStorage.removeItem('nara_region_v1');
+    localStorage.removeItem('nara_auth_session_v1_cn');
+    localStorage.setItem(
+      'nara_auth_session_v1_global',
+      JSON.stringify({ version: 1, region: 'global', deviceId: seed.deviceId, refreshToken: 'rt-global-dormant' }),
+    );
+    const dormantFetch = vi.fn();
+    vi.stubGlobal('fetch', dormantFetch);
+    const dormantAuth = new BrowserAuth();
+    const dormantState = await dormantAuth.restoreSession();
+    expect(dormantState.region).toBe('global');
+    expect(dormantState.authenticated).toBe(false);
+    expect(dormantFetch).not.toHaveBeenCalled();
+
+    // 4. Token refresh in an already-signed-in CN tab must not overwrite another tab's explicit Global choice
+    localStorage.clear();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL) => {
+        const region = new URL(String(input)).pathname.split('/')[2] || 'global';
+        return new Response(
+          JSON.stringify({
+            accessToken: `at-${region}`,
+            refreshToken: `rt-${region}-rotated`,
+            membership: { id: `u-${region}`, displayName: region, email: null, kind: 'personal', orgId: null, orgName: null, role: 'owner' },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }),
+    );
+    const tabA = new BrowserAuth();
+    await tabA.setRegion('cn');
+    localStorage.setItem(
+      'nara_auth_session_v1_cn',
+      JSON.stringify({ version: 1, region: 'cn', deviceId: tabA.deviceId, refreshToken: 'rt-cn-seed' }),
+    );
+    await tabA.restoreSession();
+
+    const tabB = new BrowserAuth();
+    await tabB.setRegion('global');
+    expect(localStorage.getItem('nara_region_v1')).toBe('global');
+
+    await tabA.refreshAccessToken();
+    expect(localStorage.getItem('nara_region_v1')).toBe('global');
+    expect(new BrowserAuth().getRegion()).toBe('global');
+  });
+
   it('builds official Global Google and Apple authorize URLs with PKCE and desktop callback', async () => {
     const auth = new BrowserAuth();
     await auth.setRegion('global');
