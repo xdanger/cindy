@@ -3837,5 +3837,100 @@ describe('BrowserNaraRuntime & review regressions', () => {
 
       rt.dispose();
     });
+
+    // Basis: When cold-start background refresh hits a 429 (with Retry-After) or transient 5xx while
+    // the browser stays online and foregrounded, runtime must schedule a delayed retry respecting
+    // Retry-After and reconnect controller automatically once the retry succeeds.
+    // Coverage gap: Prior cold-start test resolved fetch manually without testing transient failure recovery.
+    // Minimal failing input: Cold-start refresh returning 429 Retry-After: 8 followed by 200 OK.
+    // Tier: unit
+    it('schedules a delayed background auth retry honoring Retry-After after transient cold-start failure', async () => {
+      vi.useFakeTimers();
+      try {
+        const sharedIdb = createSharedInMemoryIdb();
+        const rt = new BrowserNaraRuntime({
+          localCache: new NaraLocalCache({ indexedDBFactory: sharedIdb, writeDebounceMs: 0 }),
+        });
+        const region = rt.auth.getRegion();
+        localStorage.setItem(
+          `nara_auth_session_v1_${region}`,
+          JSON.stringify({
+            version: 1,
+            region,
+            deviceId: rt.auth.deviceId,
+            refreshToken: 'rt-retry-1',
+            membership: {
+              id: 'user-retry',
+              displayName: 'Retry User',
+              email: 'retry@example.com',
+              kind: 'personal',
+              orgId: null,
+              orgName: null,
+              role: 'owner',
+            },
+          }),
+        );
+
+        let refreshCalls = 0;
+        vi.stubGlobal(
+          'fetch',
+          vi.fn(async () => {
+            refreshCalls += 1;
+            if (refreshCalls === 1) {
+              return new Response(JSON.stringify({ error: 'rate_limited' }), {
+                status: 429,
+                headers: { 'content-type': 'application/json', 'retry-after': '8' },
+              });
+            }
+            return new Response(
+              JSON.stringify({
+                accessToken: 'at-retry-2',
+                refreshToken: 'rt-retry-2',
+                membership: {
+                  id: 'user-retry',
+                  displayName: 'Retry User',
+                  email: 'retry@example.com',
+                  kind: 'personal',
+                  orgId: null,
+                  orgName: null,
+                  role: 'owner',
+                },
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } },
+            );
+          }),
+        );
+
+        const startSpy = vi
+          .spyOn(
+            (rt as unknown as { controller: { start: () => Promise<void> } }).controller,
+            'start',
+          )
+          .mockResolvedValue(undefined);
+
+        const state = await rt.bootstrap();
+        expect(state.auth.authenticated).toBe(true);
+        // Flush microtasks for initial 429 failure
+        await vi.advanceTimersByTimeAsync(100);
+        expect(refreshCalls).toBe(1);
+        expect(rt.auth.isSessionCachedOnly()).toBe(true);
+        expect(startSpy).not.toHaveBeenCalled();
+
+        // Still before the 8s Retry-After window (default 5s backoff must be extended to >= 8s)
+        await vi.advanceTimersByTimeAsync(6_000);
+        expect(refreshCalls).toBe(1);
+        expect(startSpy).not.toHaveBeenCalled();
+
+        // After the 8s Retry-After window elapses, background retry runs and starts controller
+        await vi.advanceTimersByTimeAsync(3_000);
+        expect(refreshCalls).toBe(2);
+        expect(rt.auth.isSessionCachedOnly()).toBe(false);
+        expect(startSpy).toHaveBeenCalledTimes(1);
+
+        rt.dispose();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });

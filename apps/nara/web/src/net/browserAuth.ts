@@ -376,6 +376,11 @@ export class BrowserAuth {
     return Boolean(this.readPersistedRefreshToken(this.region));
   }
 
+  /** Remaining milliseconds until the server-mandated refresh cooldown expires (0 if none). */
+  getRefreshRetryAfterMs(): number {
+    return Math.max(0, this.refreshRetryAfterAt - Date.now());
+  }
+
   async restoreSession(): Promise<AuthState> {
     if (this.skipImplicitAutoRestore) return this.getState();
     const stored = readStoredSession(this.region, this.deviceId);

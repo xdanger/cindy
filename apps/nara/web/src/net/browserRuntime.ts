@@ -684,6 +684,9 @@ export class BrowserNaraRuntime {
   private readonly executorPrefsTouched = new Set<string>();
   private isRestoringSession = false;
   private backgroundAuthRestorePromise: Promise<void> | null = null;
+  private backgroundAuthRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private backgroundAuthRetryAttempt = 0;
+  private disposed = false;
   private restoreInvalidationSnapshot: CacheInvalidationSnapshot | null = null;
   private readonly invalidatedDuringRestore = new Set<string>();
   private invalidatedAllDuringRestore = false;
@@ -809,16 +812,22 @@ export class BrowserNaraRuntime {
       const maybeRetryCachedAuth = () => {
         if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
         if (
+          !this.disposed &&
           this.hasCompletedInitialBootstrap &&
           this.tabLeader.getState() === 'leader' &&
           this.auth.getState().authenticated &&
           this.auth.isSessionCachedOnly() &&
           !this.backgroundAuthRestorePromise
         ) {
-          this.startBackgroundAuthRestore(
-            this.activeScope ?? this.getCurrentScope(),
-            this.localCache.snapshotInvalidationState(),
-          );
+          this.backgroundAuthRetryAttempt = 0;
+          if (this.auth.getRefreshRetryAfterMs() > 0) {
+            this.scheduleBackgroundAuthRetry();
+          } else {
+            this.startBackgroundAuthRestore(
+              this.activeScope ?? this.getCurrentScope(),
+              this.localCache.snapshotInvalidationState(),
+            );
+          }
         }
       };
       const onVisibilityChange = () => {
@@ -850,6 +859,7 @@ export class BrowserNaraRuntime {
       if (leadership === 'leader') {
         void this.handlePromotedToLeader();
       } else {
+        this.clearBackgroundAuthRetry(true);
         this.confirmedThreadSubscriptions.clear();
         this.releaseAllLeaderConfigRetainers();
         void this.controller.stop();
@@ -867,6 +877,9 @@ export class BrowserNaraRuntime {
       this.mirroredAppState = null;
       this.emit({ type: 'auth', data: state });
       if (state.authenticated) {
+        if (!this.auth.isSessionCachedOnly()) {
+          this.clearBackgroundAuthRetry(true);
+        }
         if (this.tabLeader.getState() === 'leader' && !this.isRestoringSession) {
           if (!this.auth.isSessionCachedOnly()) {
             void this.controller.start();
@@ -878,6 +891,7 @@ export class BrowserNaraRuntime {
           void this.activateScope(nextScope);
         }
       } else {
+        this.clearBackgroundAuthRetry(true);
         this.authInvalidationGen += 1;
         const prevScope = this.activeScope;
         const definitiveLogout = !this.auth.hasPersistedSession();
@@ -2177,6 +2191,8 @@ export class BrowserNaraRuntime {
   }
 
   dispose(): void {
+    this.disposed = true;
+    this.clearBackgroundAuthRetry(true);
     this.releaseAllLeaderConfigRetainers();
     this.cacheInvalidationUnsub?.();
     this.cacheInvalidationUnsub = null;
@@ -2266,11 +2282,56 @@ export class BrowserNaraRuntime {
     this.applyPendingCreationPatchOnLeader(patch, this.tabLeader.tabId);
   }
 
+  private clearBackgroundAuthRetry(resetAttempt = false): void {
+    if (this.backgroundAuthRetryTimer !== null) {
+      clearTimeout(this.backgroundAuthRetryTimer);
+      this.backgroundAuthRetryTimer = null;
+    }
+    if (resetAttempt) {
+      this.backgroundAuthRetryAttempt = 0;
+    }
+  }
+
+  private scheduleBackgroundAuthRetry(): void {
+    if (
+      this.disposed ||
+      this.tabLeader.getState() !== 'leader' ||
+      !this.auth.getState().authenticated ||
+      !this.auth.isSessionCachedOnly()
+    ) {
+      this.clearBackgroundAuthRetry(true);
+      return;
+    }
+    this.clearBackgroundAuthRetry(false);
+    // Bounded exponential backoff (5s -> 10s -> 20s -> 40s -> 60s), honoring server Retry-After.
+    const backoffMs = Math.min(60_000, 5_000 * 2 ** Math.min(this.backgroundAuthRetryAttempt, 4));
+    const retryAfterMs = this.auth.getRefreshRetryAfterMs();
+    const delayMs = Math.max(backoffMs, retryAfterMs);
+    this.backgroundAuthRetryAttempt += 1;
+    this.backgroundAuthRetryTimer = setTimeout(() => {
+      this.backgroundAuthRetryTimer = null;
+      if (
+        this.disposed ||
+        this.tabLeader.getState() !== 'leader' ||
+        !this.auth.getState().authenticated ||
+        !this.auth.isSessionCachedOnly() ||
+        this.backgroundAuthRestorePromise
+      ) {
+        return;
+      }
+      this.startBackgroundAuthRestore(
+        this.activeScope ?? this.getCurrentScope(),
+        this.localCache.snapshotInvalidationState(),
+      );
+    }, delayMs);
+  }
+
   private startBackgroundAuthRestore(
     expectedScope: string | null,
     snapshot: CacheInvalidationSnapshot | null,
   ): void {
-    if (this.backgroundAuthRestorePromise) return;
+    if (this.disposed || this.backgroundAuthRestorePromise) return;
+    this.clearBackgroundAuthRetry(false);
     this.isRestoringSession = true;
     this.restoreInvalidationSnapshot = snapshot ?? this.localCache.snapshotInvalidationState();
     const startRegion = this.auth.getRegion();
@@ -2278,10 +2339,11 @@ export class BrowserNaraRuntime {
     work = (async () => {
       try {
         await this.auth.restoreSession();
-        if (this.auth.getRegion() !== startRegion) return;
+        if (this.disposed || this.auth.getRegion() !== startRegion) return;
         if (this.auth.getState().authenticated) {
           const restoredScope = this.getCurrentScope();
           if (this.wasRestoredScopeInvalidated(restoredScope)) {
+            this.clearBackgroundAuthRetry(true);
             this.aggregator.clear();
             this.clearMemoryCaches();
             void this.controller.stop();
@@ -2298,10 +2360,12 @@ export class BrowserNaraRuntime {
             await this.activateScope(restoredScope);
           }
           if (!this.auth.isSessionCachedOnly() && this.tabLeader.getState() === 'leader') {
+            this.clearBackgroundAuthRetry(true);
             void this.controller.start();
             this.tabHub.announceLeaderReady();
           }
         } else if (expectedScope && this.tabLeader.getState() === 'leader') {
+          this.clearBackgroundAuthRetry(true);
           this.tabHub.announceLeaderReady();
         }
       } catch {
@@ -2313,6 +2377,15 @@ export class BrowserNaraRuntime {
         this.invalidatedDuringRestore.clear();
         if (this.backgroundAuthRestorePromise === work) {
           this.backgroundAuthRestorePromise = null;
+        }
+        if (
+          !this.disposed &&
+          this.auth.getRegion() === startRegion &&
+          this.tabLeader.getState() === 'leader' &&
+          this.auth.getState().authenticated &&
+          this.auth.isSessionCachedOnly()
+        ) {
+          this.scheduleBackgroundAuthRetry();
         }
       }
     })();
@@ -2497,6 +2570,7 @@ export class BrowserNaraRuntime {
 
   async setRegion(region: AuthRegion): Promise<AppStateResponse> {
     return this.runOrProxy('setRegion', [region], async () => {
+      this.clearBackgroundAuthRetry(true);
       if (this.activeScope) {
         await this.localCache.flushPendingWrites(this.activeScope);
       }
@@ -2583,6 +2657,7 @@ export class BrowserNaraRuntime {
       ? (this.activeScope ?? this.getCurrentScope())
       : null;
     await this.runOrProxy('logout', [], async () => {
+      this.clearBackgroundAuthRetry(true);
       const prevScope = this.activeScope ?? this.getCurrentScope();
       this.scopeGeneration += 1;
       this.activeScope = null;
