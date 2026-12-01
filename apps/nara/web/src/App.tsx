@@ -2441,7 +2441,7 @@ export function App() {
         if (reval.threadId !== activeThreadIdRef.current) return;
         const current = messagesRef.current;
         const anchorIdx = current.findIndex((m) => m.id === reval.anchorId);
-        if (anchorIdx < 0) return;
+        if (anchorIdx < 0 || (anchorIdx === 0 && reval.previousIds.length > 0)) return;
         const prevIdSet = new Set(reval.previousIds);
         const beforeAnchor = current.slice(0, anchorIdx);
         const fromAnchor = current.slice(anchorIdx);

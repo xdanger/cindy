@@ -2781,10 +2781,28 @@ describe('BrowserNaraRuntime & review regressions', () => {
         expect(revalidatedEvents).toHaveLength(2);
         expect(revalidatedEvents[1]).toEqual({ anchorId: 'm-6', ids: ['m-1', 'm-4', 'm-5'] });
       });
+
+      // 3c. Already-loaded older page kept open across a disconnect (`link-closed` -> reconnect)
+      //     must ALSO be revalidated automatically without any new pagination request.
+      const emitCtrlEvent = (rt.controller as unknown as { emit: (ev: unknown) => void }).emit.bind(rt.controller);
+      emitCtrlEvent({ type: 'link-closed', data: { deviceId: 'dev-1' } });
+      remoteRows = remoteRows.filter((r) => r.id !== 'm-4');
+      emitCtrlEvent({
+        type: 'presence',
+        data: {
+          deviceId: 'dev-1',
+          online: true,
+          remoteControlEnabled: true,
+          becameConnectable: true,
+        },
+      });
+      await vi.waitFor(() => {
+        expect(revalidatedEvents).toHaveLength(3);
+        expect(revalidatedEvents[2]).toEqual({ anchorId: 'm-6', ids: ['m-1', 'm-5'] });
+      });
       unsub();
 
       // 4. `local-db:sessions:patched` with a newer `clearedAt` invalidates cached older pages immediately
-      const emitCtrlEvent = (rt.controller as unknown as { emit: (ev: unknown) => void }).emit.bind(rt.controller);
       const nextClearIso = '2026-11-30T11:00:00.000Z';
       emitCtrlEvent({
         type: 'remote-push',

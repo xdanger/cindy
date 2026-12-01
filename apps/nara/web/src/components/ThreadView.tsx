@@ -302,7 +302,7 @@ const TranscriptItemRow = memo(
     if (item.kind === 'user') {
       const hasAttachments = Boolean(item.images?.length || item.files?.length);
       return (
-        <div className="nara-msg-user-row">
+        <div className="nara-msg-user-row" data-transcript-key={item.key}>
           <div className={`nara-msg-user-bubble ${hasAttachments ? 'has-attachments' : ''}`}>
             {hasAttachments && (
               <UserMessageAttachments
@@ -321,20 +321,26 @@ const TranscriptItemRow = memo(
     }
     if (item.kind === 'activity') {
       return (
-        <ActivityGroup
-          steps={item.steps}
-          running={item.running}
-          startedAtMs={item.startedAtMs}
-          durationMs={item.durationMs}
-          visible={visible}
-        />
+        <div data-transcript-key={item.key}>
+          <ActivityGroup
+            steps={item.steps}
+            running={item.running}
+            startedAtMs={item.startedAtMs}
+            durationMs={item.durationMs}
+            visible={visible}
+          />
+        </div>
       );
     }
     if (item.kind === 'error') {
-      return <div className="nara-msg-error">{item.text}</div>;
+      return (
+        <div className="nara-msg-error" data-transcript-key={item.key}>
+          {item.text}
+        </div>
+      );
     }
     return (
-      <div className="nara-msg-assistant">
+      <div className="nara-msg-assistant" data-transcript-key={item.key}>
         <MarkdownProse text={item.text} />
       </div>
     );
@@ -587,9 +593,11 @@ export function ThreadView({
   const nearBottomRef = useRef(true);
   const pendingPrependAnchorRef = useRef<{
     threadId: string;
+    mode: 'prepend' | 'revalidate';
     prevScrollHeight: number;
     prevScrollTop: number;
     wasNearBottom: boolean;
+    visibleAnchors: Array<{ key: string; offsetFromContainerTop: number }>;
   } | null>(null);
   const olderLoadInFlightRef = useRef(false);
   const autoBackfillCountRef = useRef(0);
@@ -653,6 +661,40 @@ export function ThreadView({
     }
   }, []);
 
+  const captureScrollAnchor = useCallback(
+    (threadId: string, mode: 'prepend' | 'revalidate') => {
+      const currentEl = scrollRef.current;
+      if (!currentEl || activeThreadIdRef.current !== threadId) return;
+      const containerRect = currentEl.getBoundingClientRect();
+      const visibleAnchors: Array<{ key: string; offsetFromContainerTop: number }> = [];
+      if (containerRect.height > 0) {
+        const nodes = currentEl.querySelectorAll<HTMLElement>('[data-transcript-key]');
+        for (const node of nodes) {
+          const key = node.dataset.transcriptKey;
+          if (!key) continue;
+          const rect = node.getBoundingClientRect();
+          if (rect.bottom > containerRect.top && rect.top < containerRect.bottom) {
+            visibleAnchors.push({
+              key,
+              offsetFromContainerTop: rect.top - containerRect.top,
+            });
+          } else if (visibleAnchors.length > 0 && rect.top >= containerRect.bottom) {
+            break;
+          }
+        }
+      }
+      pendingPrependAnchorRef.current = {
+        threadId,
+        mode,
+        prevScrollHeight: currentEl.scrollHeight,
+        prevScrollTop: currentEl.scrollTop,
+        wasNearBottom: nearBottomRef.current,
+        visibleAnchors,
+      };
+    },
+    [],
+  );
+
   const maybeTriggerLoadOlder = useCallback(
     (trigger: 'scroll' | 'auto') => {
       if (!isChatTabActiveRef.current) return;
@@ -681,14 +723,7 @@ export function ThreadView({
 
       void loader({
         beforeApply: () => {
-          const currentEl = scrollRef.current;
-          if (!currentEl || activeThreadIdRef.current !== targetThreadId) return;
-          pendingPrependAnchorRef.current = {
-            threadId: targetThreadId,
-            prevScrollHeight: currentEl.scrollHeight,
-            prevScrollTop: currentEl.scrollTop,
-            wasNearBottom: nearBottomRef.current,
-          };
+          captureScrollAnchor(targetThreadId, 'prepend');
         },
       })
         .then((res) => {
@@ -730,7 +765,7 @@ export function ThreadView({
           }
         });
     },
-    [clearOlderRetryTimer],
+    [captureScrollAnchor, clearOlderRetryTimer],
   );
 
   const handleTranscriptScroll = useCallback(() => {
@@ -922,23 +957,18 @@ export function ThreadView({
   }, [activeThread.id]);
 
   // Register pre-mutation scroll anchor capture so external history mutations (e.g. SWR
-  // revalidation replacing/removing rows above the viewport) preserve exact reading position.
+  // revalidation replacing/removing rows) preserve exact reading position anchored to a
+  // surviving visible transcript item rather than shifting for changes below the viewport.
   useEffect(() => {
     if (!onRegisterScrollAnchorCapture) return;
     onRegisterScrollAnchorCapture(() => {
-      const currentEl = scrollRef.current;
-      if (!currentEl || !isChatTabActiveRef.current) return;
-      pendingPrependAnchorRef.current = {
-        threadId: activeThreadIdRef.current,
-        prevScrollHeight: currentEl.scrollHeight,
-        prevScrollTop: currentEl.scrollTop,
-        wasNearBottom: nearBottomRef.current,
-      };
+      if (!isChatTabActiveRef.current) return;
+      captureScrollAnchor(activeThreadIdRef.current, 'revalidate');
     });
     return () => {
       onRegisterScrollAnchorCapture(null);
     };
-  }, [onRegisterScrollAnchorCapture]);
+  }, [captureScrollAnchor, onRegisterScrollAnchorCapture]);
 
   // Restore exact viewport scroll position before paint when older messages are prepended or revalidated.
   useLayoutEffect(() => {
@@ -954,13 +984,37 @@ export function ThreadView({
       nextTop = el.scrollHeight;
       nearBottomRef.current = true;
     } else {
-      const delta = el.scrollHeight - anchor.prevScrollHeight;
-      if (delta !== 0) {
-        nextTop = Math.max(0, anchor.prevScrollTop + delta);
+      let anchoredByVisibleItem = false;
+      if (anchor.visibleAnchors.length > 0) {
+        const containerRect = el.getBoundingClientRect();
+        if (containerRect.height > 0) {
+          const nodesByKey = new Map<string, HTMLElement>();
+          for (const node of el.querySelectorAll<HTMLElement>('[data-transcript-key]')) {
+            const key = node.dataset.transcriptKey;
+            if (key) nodesByKey.set(key, node);
+          }
+          for (const candidate of anchor.visibleAnchors) {
+            const node = nodesByKey.get(candidate.key);
+            if (!node) continue;
+            const newOffset = node.getBoundingClientRect().top - containerRect.top;
+            const shift = newOffset - candidate.offsetFromContainerTop;
+            nextTop = Math.max(0, prevTop + shift);
+            anchoredByVisibleItem = true;
+            break;
+          }
+        }
+      }
+      // Fall back to total scrollHeight delta only for strictly prepended pages (never for
+      // revalidation, where below-viewport deletions would otherwise shift scrollTop upward).
+      if (!anchoredByVisibleItem && anchor.mode === 'prepend') {
+        const delta = el.scrollHeight - anchor.prevScrollHeight;
+        if (delta !== 0) {
+          nextTop = Math.max(0, anchor.prevScrollTop + delta);
+        }
       }
       nearBottomRef.current = isNearScrollBottom(nextTop, el.clientHeight, el.scrollHeight);
     }
-    if (nextTop !== prevTop) {
+    if (Math.abs(nextTop - prevTop) >= 0.5) {
       ignoreProgrammaticScrollRef.current = true;
       el.scrollTop = nextTop;
       window.requestAnimationFrame(() => {

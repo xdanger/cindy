@@ -91,6 +91,19 @@ export interface BrowserNaraRuntimeOptions {
   localCache?: NaraLocalCache;
 }
 
+interface OlderAnchorRevalidationEntry {
+  scope: string | null;
+  executorId: string;
+  sessionId: string;
+  beforeId: string;
+  beforeTs?: number;
+  beforeRowid?: number;
+  pageSize: number;
+  clearedAt: number | null;
+  cachedMessages: RawMessage[];
+  cachedHasMoreOlder: boolean;
+}
+
 export type SupportedQueuedAgentKind = 'claude-code' | 'codex' | 'pi';
 
 /**
@@ -473,25 +486,14 @@ export class BrowserNaraRuntime {
   private readonly threadMessagesLiveVersion = new Map<string, number>();
   private readonly threadMessagesFetchSeq = new Map<string, number>();
   private readonly threadHistoryGeneration = new Map<string, number>();
-  private readonly validatedOlderAnchors = new Map<string, Set<string>>();
+  private readonly validatedOlderAnchors = new Map<
+    string,
+    Map<string, OlderAnchorRevalidationEntry>
+  >();
   private readonly inFlightOlderRevalidations = new Set<string>();
   private readonly pendingOfflineRevalidations = new Map<
     string,
-    Map<
-      string,
-      {
-        scope: string;
-        executorId: string;
-        sessionId: string;
-        beforeId: string;
-        beforeTs?: number;
-        beforeRowid?: number;
-        pageSize: number;
-        clearedAt: number | null;
-        cachedMessages: RawMessage[];
-        cachedHasMoreOlder: boolean;
-      }
-    >
+    Map<string, OlderAnchorRevalidationEntry>
   >();
   private readonly threadStopGeneration = new Map<string, number>();
   private readonly pendingEnqueueClientIds = new Map<string, Set<string>>();
@@ -698,22 +700,49 @@ export class BrowserNaraRuntime {
     });
   }
 
+  private queuePendingOfflineRevalidation(
+    threadId: string,
+    entry: OlderAnchorRevalidationEntry,
+  ): void {
+    let pending = this.pendingOfflineRevalidations.get(threadId);
+    if (!pending) {
+      pending = new Map();
+      this.pendingOfflineRevalidations.set(threadId, pending);
+    }
+    if (pending.size >= 20 && !pending.has(entry.beforeId)) {
+      const oldestAnchor = pending.keys().next().value;
+      if (oldestAnchor) pending.delete(oldestAnchor);
+    }
+    pending.set(entry.beforeId, entry);
+  }
+
   private clearValidatedAnchorsForDevice(deviceId: string): void {
     const prefix = `${deviceId}::`;
-    for (const key of [...this.validatedOlderAnchors.keys()]) {
-      if (key.startsWith(prefix)) {
-        this.validatedOlderAnchors.delete(key);
+    for (const [threadId, anchors] of [...this.validatedOlderAnchors.entries()]) {
+      if (threadId.startsWith(prefix)) {
+        // Retain metadata for already-loaded older pages so reconnecting revalidates
+        // them too (not just future `cacheOnly` pagination reads).
+        for (const entry of anchors.values()) {
+          if (entry.scope) {
+            this.queuePendingOfflineRevalidation(threadId, entry);
+          }
+        }
+        this.validatedOlderAnchors.delete(threadId);
       }
     }
   }
 
-  private markOlderAnchorValidated(threadId: string, anchorId: string): void {
-    let set = this.validatedOlderAnchors.get(threadId);
-    if (!set) {
-      set = new Set<string>();
-      this.validatedOlderAnchors.set(threadId, set);
+  private markOlderAnchorValidated(threadId: string, entry: OlderAnchorRevalidationEntry): void {
+    let map = this.validatedOlderAnchors.get(threadId);
+    if (!map) {
+      map = new Map();
+      this.validatedOlderAnchors.set(threadId, map);
     }
-    set.add(anchorId);
+    if (map.size >= 20 && !map.has(entry.beforeId)) {
+      const oldestAnchor = map.keys().next().value;
+      if (oldestAnchor) map.delete(oldestAnchor);
+    }
+    map.set(entry.beforeId, entry);
   }
 
   private flushPendingOfflineRevalidationsForThread(threadId: string): void {
@@ -724,10 +753,11 @@ export class BrowserNaraRuntime {
     const currentGen = this.scopeGeneration;
     const currentHistoryGen = this.threadHistoryGeneration.get(threadId) ?? 0;
     for (const item of entries.values()) {
-      if (!currentScope || item.scope !== currentScope) continue;
+      if (!currentScope || !item.scope || item.scope !== currentScope) continue;
       if (this.validatedOlderAnchors.get(threadId)?.has(item.beforeId)) continue;
       this.scheduleOlderAnchorRevalidation({
         ...item,
+        scope: item.scope,
         startGen: currentGen,
         startHistoryGen: currentHistoryGen,
         threadId,
@@ -1958,16 +1988,7 @@ export class BrowserNaraRuntime {
               cachedHasMoreOlder: cached.hasMoreOlder,
             });
           } else if (opts.cacheOnly && !this.validatedOlderAnchors.get(threadId)?.has(beforeId)) {
-            let pending = this.pendingOfflineRevalidations.get(threadId);
-            if (!pending) {
-              pending = new Map();
-              this.pendingOfflineRevalidations.set(threadId, pending);
-            }
-            if (pending.size >= 20 && !pending.has(beforeId)) {
-              const oldestAnchor = pending.keys().next().value;
-              if (oldestAnchor) pending.delete(oldestAnchor);
-            }
-            pending.set(beforeId, {
+            this.queuePendingOfflineRevalidation(threadId, {
               scope: startScope,
               executorId,
               sessionId,
@@ -2011,7 +2032,18 @@ export class BrowserNaraRuntime {
       }
 
       if (beforeId && !remote.rejectedNewerThanCursor) {
-        this.markOlderAnchorValidated(threadId, beforeId);
+        this.markOlderAnchorValidated(threadId, {
+          scope: startScope,
+          executorId,
+          sessionId,
+          beforeId,
+          beforeTs,
+          beforeRowid,
+          pageSize,
+          clearedAt,
+          cachedMessages: remote.messages,
+          cachedHasMoreOlder: remote.hasMoreOlder,
+        });
       }
 
       // 3. Persist fetched page into IndexedDB so future scroll-ups & offline reads are instant.
@@ -2125,7 +2157,18 @@ export class BrowserNaraRuntime {
         ) {
           return;
         }
-        this.markOlderAnchorValidated(params.threadId, params.beforeId);
+        this.markOlderAnchorValidated(params.threadId, {
+          scope: params.scope,
+          executorId: params.executorId,
+          sessionId: params.sessionId,
+          beforeId: params.beforeId,
+          beforeTs: params.beforeTs,
+          beforeRowid: params.beforeRowid,
+          pageSize: params.pageSize,
+          clearedAt: params.clearedAt,
+          cachedMessages: remote.messages,
+          cachedHasMoreOlder: remote.hasMoreOlder,
+        });
 
         // Align replacement scope strictly to the interval actually verified by `remote`
         // so rows strictly older than the remote page window are never treated as deleted.
@@ -2200,7 +2243,27 @@ export class BrowserNaraRuntime {
           },
         });
       })
-      .catch(() => undefined)
+      .catch(() => {
+        if (
+          this.scopeGeneration === params.startGen &&
+          this.activeScope === params.scope &&
+          (this.threadHistoryGeneration.get(params.threadId) ?? 0) === params.startHistoryGen &&
+          !this.validatedOlderAnchors.get(params.threadId)?.has(params.beforeId)
+        ) {
+          this.queuePendingOfflineRevalidation(params.threadId, {
+            scope: params.scope,
+            executorId: params.executorId,
+            sessionId: params.sessionId,
+            beforeId: params.beforeId,
+            beforeTs: params.beforeTs,
+            beforeRowid: params.beforeRowid,
+            pageSize: params.pageSize,
+            clearedAt: params.clearedAt,
+            cachedMessages: params.cachedMessages,
+            cachedHasMoreOlder: params.cachedHasMoreOlder,
+          });
+        }
+      })
       .finally(() => {
         this.inFlightOlderRevalidations.delete(inflightKey);
         if (this.scopeGeneration === params.startGen) {
