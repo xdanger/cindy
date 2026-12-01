@@ -48,7 +48,7 @@ import {
   type NewThreadDraftSubmission,
   type PendingThreadCreation,
 } from './pendingThreadCreation';
-import { useI18n } from './i18n';
+import { useI18n, type SupportedLocale } from './i18n';
 import type {
   AuthState,
   BuddyProfile,
@@ -367,7 +367,7 @@ function synthesizeDeepLinkThread(
 }
 
 export function App() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const isMac = useMemo(detectIsMac, []);
   const [bootstrapped, setBootstrapped] = useState(false);
   const [auth, setAuth] = useState<AuthState | null>(null);
@@ -791,15 +791,28 @@ export function App() {
   }));
   const versionControllerRef = useRef<VersionUpdateController | null>(null);
 
-  // Unread release announcements stack & lightweight reader modal
-  const [allAnnouncements, setAllAnnouncements] = useState<NaraAnnouncement[]>([]);
+  // Unread release announcements stack & lightweight reader modal (keyed by locale so stale copy never mixes on switch)
+  const [announcementsByLocale, setAnnouncementsByLocale] = useState<
+    Partial<Record<SupportedLocale, NaraAnnouncement[]>>
+  >({});
+  const allAnnouncements = useMemo(
+    () => announcementsByLocale[locale] ?? [],
+    [announcementsByLocale, locale],
+  );
   const [dismissedAnnouncementSlugs, setDismissedAnnouncementSlugs] = useState<Set<string>>(() =>
     loadDismissedAnnouncementSlugs(typeof window !== 'undefined' ? window.localStorage : null),
   );
   const [collapsedAnnouncementTopSlug, setCollapsedAnnouncementTopSlug] = useState<string | null>(() =>
     loadCollapsedTopSlug(typeof window !== 'undefined' ? window.localStorage : null),
   );
-  const [activeAnnouncement, setActiveAnnouncement] = useState<NaraAnnouncement | null>(null);
+  const [activeAnnouncementSlug, setActiveAnnouncementSlug] = useState<string | null>(null);
+  const activeAnnouncement = useMemo(
+    () =>
+      activeAnnouncementSlug
+        ? (allAnnouncements.find((item) => item.slug === activeAnnouncementSlug) ?? null)
+        : null,
+    [activeAnnouncementSlug, allAnnouncements],
+  );
   const newThreadOpenRef = useRef(newThreadOpen);
   newThreadOpenRef.current = newThreadOpen;
   const newThreadDraftBusyRef = useRef(false);
@@ -4300,17 +4313,19 @@ export function App() {
     };
   }, []);
 
-  // Load release announcements manifest and keep dismissed/collapsed state synced across tabs
+  // Load release announcements manifest for the active locale and keep dismissed/collapsed state synced across tabs
   useEffect(() => {
     if (!auth?.authenticated) return;
     let cancelled = false;
-    void fetchAnnouncementsManifest().then((items) => {
-      if (!cancelled) setAllAnnouncements(items);
+    void fetchAnnouncementsManifest(fetch, { locale }).then((items) => {
+      if (!cancelled) {
+        setAnnouncementsByLocale((prev) => ({ ...prev, [locale]: items }));
+      }
     });
     return () => {
       cancelled = true;
     };
-  }, [auth?.authenticated]);
+  }, [auth?.authenticated, locale]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -4346,13 +4361,13 @@ export function App() {
   const handleOpenAnnouncement = useCallback(
     (card: NaraAnnouncement) => {
       if (isMobile) setMobileDrawerOpen(false);
-      setActiveAnnouncement(card);
+      setActiveAnnouncementSlug(card.slug);
     },
     [isMobile],
   );
 
   const handleCloseAnnouncement = useCallback(() => {
-    setActiveAnnouncement(null);
+    setActiveAnnouncementSlug(null);
   }, []);
 
   const handleNewThreadDraftBusyChange = useCallback((busy: boolean) => {

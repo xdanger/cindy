@@ -28,6 +28,7 @@ import {
 } from '../appearance';
 import {
   LOCALE_DISPLAY_NAMES,
+  SUPPORTED_LOCALES,
   useI18n,
   type LocalePreference,
   type MessageKey,
@@ -234,8 +235,10 @@ export function SettingsView({
       value: 'auto',
       label: t('settings.general.languageAuto', { resolved: LOCALE_DISPLAY_NAMES[browserLocale] }),
     },
-    { value: 'en', label: LOCALE_DISPLAY_NAMES.en },
-    { value: 'zh-CN', label: LOCALE_DISPLAY_NAMES['zh-CN'] },
+    ...SUPPORTED_LOCALES.map((code) => ({
+      value: code,
+      label: LOCALE_DISPLAY_NAMES[code],
+    })),
   ];
 
   const generalShortcut = formatShortcutForDisplay(bindings.openPreferences, isMac);

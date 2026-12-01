@@ -1,14 +1,26 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { en, type MessageKey } from './en';
 import { zhCN } from './zhCN';
+import {
+  DEFAULT_LOCALE,
+  LOCALE_DISPLAY_NAMES,
+  SUPPORTED_LOCALES,
+  findBestLocaleMatch,
+  isSupportedLocale,
+  resolveLocaleMatch,
+  type LocalePreference,
+  type SupportedLocale,
+} from './locales';
 
-export const SUPPORTED_LOCALES = ['en', 'zh-CN'] as const;
-export type SupportedLocale = (typeof SUPPORTED_LOCALES)[number];
-export type LocalePreference = 'auto' | SupportedLocale;
-
-export const LOCALE_DISPLAY_NAMES: Readonly<Record<SupportedLocale, string>> = {
-  en: 'English',
-  'zh-CN': '简体中文',
+export {
+  DEFAULT_LOCALE,
+  LOCALE_DISPLAY_NAMES,
+  SUPPORTED_LOCALES,
+  findBestLocaleMatch,
+  isSupportedLocale,
+  resolveLocaleMatch,
+  type LocalePreference,
+  type SupportedLocale,
 };
 
 const CATALOGS: Readonly<Record<SupportedLocale, Readonly<Record<MessageKey, string>>>> = {
@@ -23,19 +35,16 @@ const STORAGE_KEY = 'nara_locale';
  * Always falls back to `'en'` when no supported language matches.
  */
 export function matchBrowserLocale(languages: readonly string[] | undefined | null): SupportedLocale {
-  if (!languages || languages.length === 0) return 'en';
+  if (!languages || languages.length === 0) return DEFAULT_LOCALE;
   for (const raw of languages) {
-    if (!raw || typeof raw !== 'string') continue;
-    const normalized = raw.trim().toLowerCase().replace(/_/g, '-');
-    if (!normalized) continue;
-    if (normalized === 'en' || normalized.startsWith('en-')) return 'en';
-    if (normalized === 'zh' || normalized.startsWith('zh-')) return 'zh-CN';
+    const matched = findBestLocaleMatch(raw, SUPPORTED_LOCALES);
+    if (matched) return matched;
   }
-  return 'en';
+  return DEFAULT_LOCALE;
 }
 
 export function detectBrowserLocale(): SupportedLocale {
-  if (typeof navigator === 'undefined') return 'en';
+  if (typeof navigator === 'undefined') return DEFAULT_LOCALE;
   const list = Array.isArray(navigator.languages) && navigator.languages.length > 0
     ? navigator.languages
     : navigator.language
@@ -47,7 +56,7 @@ export function detectBrowserLocale(): SupportedLocale {
 export function loadLocalePreference(): LocalePreference {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw === 'en' || raw === 'zh-CN') return raw;
+    if (isSupportedLocale(raw)) return raw;
   } catch {
     // Ignore storage read failures
   }

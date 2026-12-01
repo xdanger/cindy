@@ -510,7 +510,7 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
     expect(missingIdUpstream).toHaveBeenCalledTimes(1);
   });
 
-  it('enforces no-cache headers on /version.json and /announcements.json asset responses', async () => {
+  it('enforces no-cache headers on /version.json, /announcements.json, and /announcements/<locale>.json asset responses', async () => {
     const assetsFetch = vi.fn(async (req: Request) => {
       const { pathname } = new URL(req.url);
       if (pathname === '/version.json') {
@@ -536,6 +536,18 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
       { ASSETS: { fetch: assetsFetch } },
     );
     expect(announcementsRes.headers.get('cache-control')).toBe('no-cache, must-revalidate');
+
+    const localizedAnnouncementsRes = await handleProxyRequest(
+      new Request('https://runcindy.com/announcements/zh-CN.json'),
+      { ASSETS: { fetch: assetsFetch } },
+    );
+    expect(localizedAnnouncementsRes.headers.get('cache-control')).toBe('no-cache, must-revalidate');
+
+    const privateUseLocaleRes = await handleProxyRequest(
+      new Request('https://runcindy.com/announcements/zh-Hant-x-lzh.json'),
+      { ASSETS: { fetch: assetsFetch } },
+    );
+    expect(privateUseLocaleRes.headers.get('cache-control')).toBe('no-cache, must-revalidate');
   });
 
   it('enforces PWA manifest and service worker headers on /site.webmanifest and /sw.js', async () => {
