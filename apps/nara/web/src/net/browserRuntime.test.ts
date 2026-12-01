@@ -2846,6 +2846,63 @@ describe('BrowserNaraRuntime & review regressions', () => {
         },
       ]);
 
+      // 12. In-flight listThreads preserves newer sessions:patched model fields in returned threads
+      let releaseSessionsList!: () => void;
+      const sessionsListGate = new Promise<void>((resolve) => {
+        releaseSessionsList = resolve;
+      });
+      vi.spyOn(rt.controller, 'listDevices').mockResolvedValue([
+        {
+          deviceId: 'dev-1',
+          name: 'Dev One',
+          online: true,
+          remoteControlEnabled: true,
+          busy: false,
+          platform: 'darwin',
+          transport: 'relay',
+        },
+      ]);
+      vi.spyOn(rt.controller, 'ensureLink').mockResolvedValue({} as never);
+      vi.spyOn(rt.controller, 'subscribe').mockResolvedValue(undefined);
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+        if (channel === 'local-db:sessions:list') {
+          await sessionsListGate;
+          return [
+            {
+              id: 's-list-race',
+              title: 'List race',
+              agentKind: 'cc',
+              model: 'claude-opus-5-5',
+              providerId: 'anthropic',
+              effort: 'medium',
+              fastMode: false,
+              updatedAt: 1000,
+              createdAt: 1000,
+            },
+          ];
+        }
+        return [];
+      });
+      const pendingList = rt.listThreads('active', 80, null, true);
+      await Promise.resolve();
+      emitCtrlEvent({
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: 'local-db:sessions:patched',
+          payload: {
+            sessionId: 's-list-race',
+            patch: { model: 'claude-sonnet-4-5', effort: 'high' },
+          },
+        },
+      });
+      releaseSessionsList();
+      const listed = await pendingList;
+      expect(listed.threads.find((t) => t.id === 'dev-1::s-list-race')).toMatchObject({
+        model: 'claude-sonnet-4-5',
+        effort: 'high',
+      });
+
       rt.dispose();
     });
   });

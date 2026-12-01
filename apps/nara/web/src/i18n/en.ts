@@ -151,6 +151,7 @@ export const en = {
   'thread.inputRetry': 'Retry',
   'thread.inputDismiss': 'Dismiss',
   'thread.modelSwitchLockedReview': 'Model is fixed for review threads',
+  'thread.modelSwitchLockedSshCodex': 'Model switching is not supported for remote SSH Codex threads on web',
   'thread.modelSwitchPreparing': 'Preparing…',
   'thread.modelSwitchFailed': 'Switch failed',
   'thread.modelSwitchCurrent': 'Current: {model}',

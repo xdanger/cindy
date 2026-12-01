@@ -63,6 +63,7 @@ import type {
   SwitchThreadModelResult,
   ThreadInputProjection,
   ThreadMessagesResponse,
+  UnifiedThread,
   ThreadModelSwitchIntent,
   ThreadsResponse,
 } from '../types';
@@ -1437,15 +1438,28 @@ export class BrowserNaraRuntime {
     } = await this.aggregator.syncAllDetailed({ status, limitPerRunner: limit, executorId, force });
     if (this.scopeGeneration === startGen && authoritativeRunnerIds.length > 0) {
       const authoritativeSet = new Set(authoritativeRunnerIds);
-      for (const thread of rawRes.threads) {
-        if (
-          authoritativeSet.has(thread.executorId) &&
-          this.sessionModelFieldVersions.has(thread.id)
-        ) {
+      for (let i = 0; i < rawRes.threads.length; i += 1) {
+        const thread = rawRes.threads[i]!;
+        if (!authoritativeSet.has(thread.executorId)) continue;
+        const startSeq = startModelSeqByThread.get(thread.id) ?? 0;
+        const merged = this.mergeNewerModelFieldsIntoThread(thread, startSeq);
+        if (merged !== thread) {
+          rawRes.threads[i] = merged;
+          const cachedThread = this.aggregator.getCachedThread(thread.id);
+          if (cachedThread) {
+            cachedThread.agentKind = merged.agentKind;
+            cachedThread.model = merged.model;
+            cachedThread.providerId = merged.providerId;
+            cachedThread.agentDeviceId = merged.agentDeviceId;
+            cachedThread.effort = merged.effort;
+            cachedThread.fastMode = merged.fastMode;
+          }
+        }
+        if (this.sessionModelFieldVersions.has(thread.id)) {
           this.syncSessionModelFieldsFromRead(
             thread.id,
-            thread as unknown as Record<string, unknown>,
-            startModelSeqByThread.get(thread.id) ?? 0,
+            merged as unknown as Record<string, unknown>,
+            startSeq,
           );
         }
       }
@@ -2436,6 +2450,42 @@ export class BrowserNaraRuntime {
         fieldMap.delete(field);
       }
     }
+  }
+
+  private mergeNewerModelFieldsIntoThread(
+    thread: UnifiedThread,
+    startModelMutationSeq: number,
+  ): UnifiedThread {
+    if ((this.sessionModelMutationSeq.get(thread.id) ?? 0) === startModelMutationSeq) {
+      return thread;
+    }
+    const fieldMap = this.sessionModelFieldVersions.get(thread.id);
+    if (!fieldMap || fieldMap.size === 0) return thread;
+    let merged: UnifiedThread | null = null;
+    const ensureClone = () => {
+      if (!merged) merged = { ...thread };
+      return merged;
+    };
+    const asNullableString = (value: unknown): string | null =>
+      typeof value === 'string' && value.trim() ? value.trim() : null;
+
+    for (const [field, entry] of fieldMap.entries()) {
+      if (entry.version <= startModelMutationSeq) continue;
+      if (field === 'agentKind') {
+        ensureClone().agentKind = asNullableString(entry.value);
+      } else if (field === 'model') {
+        ensureClone().model = asNullableString(entry.value);
+      } else if (field === 'providerId') {
+        ensureClone().providerId = asNullableString(entry.value);
+      } else if (field === 'agentDeviceId') {
+        ensureClone().agentDeviceId = asNullableString(entry.value);
+      } else if (field === 'effort') {
+        ensureClone().effort = asNullableString(entry.value);
+      } else if (field === 'fastMode') {
+        ensureClone().fastMode = normalizeModelSpeed(entry.value);
+      }
+    }
+    return merged ?? thread;
   }
 
   private mergeNewerModelFieldsIntoSession(

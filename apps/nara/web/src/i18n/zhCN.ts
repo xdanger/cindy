@@ -153,6 +153,7 @@ export const zhCN: Record<MessageKey, string> = {
   'thread.inputRetry': '重试',
   'thread.inputDismiss': '关闭',
   'thread.modelSwitchLockedReview': '审阅任务不支持切换模型',
+  'thread.modelSwitchLockedSshCodex': '网页端暂不支持为远程 SSH Codex 会话切换模型',
   'thread.modelSwitchPreparing': '准备中…',
   'thread.modelSwitchFailed': '切换失败',
   'thread.modelSwitchCurrent': '当前：{model}',

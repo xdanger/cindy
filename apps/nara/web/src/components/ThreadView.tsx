@@ -40,6 +40,7 @@ import {
   filterCatalogForThread,
   formatFallbackModelDisplay,
   matchThreadModelSelection,
+  normalizeAgentKindToHarness,
   resolveSelectedModel,
   type FallbackModelDisplay,
   type ModelPickerCatalog,
@@ -733,13 +734,21 @@ export function ThreadView({
 
   const creationPending = Boolean(pendingCreation);
   const isReviewThread = activeThread.source === 'review';
+  const isSshCodexThread =
+    Boolean(activeThread.remoteHostId) &&
+    normalizeAgentKindToHarness(activeThread.agentKind) === 'codex';
   const canSwitchModel =
-    Boolean(onSwitchModel) && activeThread.executorOnline && !creationPending && !isReviewThread;
+    Boolean(onSwitchModel) &&
+    activeThread.executorOnline &&
+    !creationPending &&
+    !isReviewThread &&
+    !isSshCodexThread;
 
   const { catalog: rawModelCatalog, loading: loadingModelCatalog } = useRunnerModelCatalog({
     executorId: activeThread.executorId,
-    enabled: activeThread.executorOnline && !creationPending && isChatTabActive,
-    pickerOpen: modelPickerOpen && isChatTabActive,
+    enabled:
+      activeThread.executorOnline && !creationPending && isChatTabActive && !isSshCodexThread,
+    pickerOpen: modelPickerOpen && isChatTabActive && !isSshCodexThread,
   });
 
   const modelCatalog = useMemo(
@@ -2217,7 +2226,13 @@ export function ThreadView({
                   loading={loadingModelCatalog}
                   switching={switchingModel}
                   disabled={!canSwitchModel}
-                  disabledTitle={isReviewThread ? t('thread.modelSwitchLockedReview') : null}
+                  disabledTitle={
+                    isReviewThread
+                      ? t('thread.modelSwitchLockedReview')
+                      : isSshCodexThread
+                        ? t('thread.modelSwitchLockedSshCodex')
+                        : null
+                  }
                   open={modelPickerOpen}
                   onOpenChange={setModelPickerOpen}
                   onSelect={handleSelectModel}
