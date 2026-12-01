@@ -500,6 +500,7 @@ export interface UnifiedSchedule {
   latestRunAt: number | null;
   latestRunSessionId: string | null;
   latestRunThreadId: string | null;
+  linkedThreadIds?: string[];
   recentRuns: ScheduleRecentRun[];
 }
 

@@ -209,8 +209,8 @@ export const api = {
 
   listSchedules: (
     force = false,
-    targetDeviceId?: string | null,
-  ): Promise<SchedulesResponse> => runtime.listSchedules(force, targetDeviceId),
+    targetDeviceIds?: readonly string[] | null,
+  ): Promise<SchedulesResponse> => runtime.listSchedules(force, targetDeviceIds),
 
   getSchedule: (scheduleKey: string): Promise<UnifiedSchedule | null> =>
     runtime.getSchedule(scheduleKey),

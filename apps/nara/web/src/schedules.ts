@@ -236,12 +236,18 @@ export function parseRemoteSchedule(
   );
   const lastFiredAt = asTimestamp(row.lastFiredAt);
   const summaryLatestAt = summary?.latestRunAt ?? null;
+  // Prefer incoming summary at equal `firedAt` so a finished run replaces a cached `running` state,
+  // and only carry forward a previously loaded terminal status when the sidebar index omitted it.
   const keepPrevLatestStatus = Boolean(
     prev?.latestRunStatus &&
+      prev.latestRunStatus !== 'running' &&
       prev.latestRunAt != null &&
-      (summaryLatestAt == null || prev.latestRunAt >= summaryLatestAt) &&
+      (summaryLatestAt == null || prev.latestRunAt > summaryLatestAt) &&
       (lastFiredAt == null || prev.latestRunAt >= lastFiredAt),
   );
+  const linkedThreadIds = summary?.sessionIds.size
+    ? [...summary.sessionIds].map((sid) => makeThreadKey(executor.id, sid))
+    : prev?.linkedThreadIds;
 
   return {
     id: makeThreadKey(executor.id, scheduleId),
@@ -306,6 +312,7 @@ export function parseRemoteSchedule(
       : summaryLatestAt ?? lastFiredAt,
     latestRunSessionId,
     latestRunThreadId: latestRunSessionId ? makeThreadKey(executor.id, latestRunSessionId) : null,
+    ...(linkedThreadIds && linkedThreadIds.length > 0 ? { linkedThreadIds } : {}),
     recentRuns: summary?.recentRuns ?? [],
   };
 }
@@ -424,6 +431,11 @@ export function buildThreadScheduleIndex(
       const list = byTargetThreadId.get(schedule.targetThreadId);
       if (list) list.push(schedule);
       else byTargetThreadId.set(schedule.targetThreadId, [schedule]);
+    }
+    for (const threadId of schedule.linkedThreadIds ?? []) {
+      if (threadId && !byRunThreadId.has(threadId)) {
+        byRunThreadId.set(threadId, schedule);
+      }
     }
     for (const run of schedule.recentRuns) {
       if (run.threadId && !byRunThreadId.has(run.threadId)) {

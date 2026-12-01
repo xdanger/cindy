@@ -1662,76 +1662,83 @@ export function App() {
     [runThreadsSyncNow],
   );
 
-  const refreshSchedulesNow = useCallback(async (force = false, targetDeviceId?: string | null) => {
-    if (!authRef.current?.authenticated) return;
-    if (schedulesInFlightRef.current) {
-      if (targetDeviceId) pendingScheduleSyncDevicesRef.current.add(targetDeviceId);
-      else pendingScheduleSyncAllRef.current = true;
-      return;
-    }
-    schedulesInFlightRef.current = true;
-    setSchedulesLoading(true);
-    try {
-      const res = await api.listSchedules(force, targetDeviceId);
-      setSchedules(res.schedules);
-      if (res.errors.length === 0 && !targetDeviceId) {
-        setSchedulesSyncedOnce(true);
-      } else if (res.schedules.length > 0) {
-        setSchedulesSyncedOnce(true);
-      }
-      setFailedScheduleRunnerIds((prev) => {
-        const next = new Set(prev);
-        if (!targetDeviceId) {
-          next.clear();
+  const refreshSchedulesNow = useCallback(
+    async (force = false, targetDeviceIds?: readonly string[] | null) => {
+      if (!authRef.current?.authenticated) return;
+      const normalizedTargets =
+        targetDeviceIds && targetDeviceIds.length > 0 ? [...new Set(targetDeviceIds)] : null;
+      if (schedulesInFlightRef.current) {
+        if (normalizedTargets) {
+          for (const id of normalizedTargets) pendingScheduleSyncDevicesRef.current.add(id);
         } else {
-          next.delete(targetDeviceId);
+          pendingScheduleSyncAllRef.current = true;
         }
-        for (const err of res.errors) {
-          next.add(err.executorId);
+        return;
+      }
+      schedulesInFlightRef.current = true;
+      setSchedulesLoading(true);
+      try {
+        const res = await api.listSchedules(force, normalizedTargets);
+        setSchedules(res.schedules);
+        if (res.errors.length === 0 && !normalizedTargets) {
+          setSchedulesSyncedOnce(true);
+        } else if (res.schedules.length > 0) {
+          setSchedulesSyncedOnce(true);
         }
-        return next;
-      });
-      if (res.errors.length > 0) {
-        setSyncDiag((prev) => {
-          let next = prev;
+        setFailedScheduleRunnerIds((prev) => {
+          const next = new Set(prev);
+          if (!normalizedTargets) {
+            next.clear();
+          } else {
+            for (const id of normalizedTargets) next.delete(id);
+          }
           for (const err of res.errors) {
-            next = pushTraceEvent(next, {
-              id: diagSeqRef.current++,
-              at: Date.now(),
-              deviceId: err.executorId,
-              channel: 'maker:schedule:list',
-              detail: `error: ${err.error}`,
-            });
+            next.add(err.executorId);
           }
           return next;
         });
+        if (res.errors.length > 0) {
+          setSyncDiag((prev) => {
+            let next = prev;
+            for (const err of res.errors) {
+              next = pushTraceEvent(next, {
+                id: diagSeqRef.current++,
+                at: Date.now(),
+                deviceId: err.executorId,
+                channel: 'maker:schedule:list',
+                detail: `error: ${err.error}`,
+              });
+            }
+            return next;
+          });
+        }
+      } catch (err) {
+        setSyncDiag((prev) =>
+          pushTraceEvent(prev, {
+            id: diagSeqRef.current++,
+            at: Date.now(),
+            deviceId: normalizedTargets?.join(',') ?? 'all',
+            channel: 'maker:schedule:list',
+            detail: `error: ${err instanceof Error ? err.message : String(err)}`,
+          }),
+        );
+      } finally {
+        schedulesInFlightRef.current = false;
+        setSchedulesLoading(false);
+        // Drain any mid-sync schedule notification without querying unrelated runners.
+        if (pendingScheduleSyncAllRef.current) {
+          pendingScheduleSyncAllRef.current = false;
+          pendingScheduleSyncDevicesRef.current.clear();
+          void refreshSchedulesNow(false, null);
+        } else if (pendingScheduleSyncDevicesRef.current.size > 0) {
+          const queued = [...pendingScheduleSyncDevicesRef.current];
+          pendingScheduleSyncDevicesRef.current.clear();
+          void refreshSchedulesNow(false, queued);
+        }
       }
-    } catch (err) {
-      setSyncDiag((prev) =>
-        pushTraceEvent(prev, {
-          id: diagSeqRef.current++,
-          at: Date.now(),
-          deviceId: targetDeviceId ?? 'all',
-          channel: 'maker:schedule:list',
-          detail: `error: ${err instanceof Error ? err.message : String(err)}`,
-        }),
-      );
-    } finally {
-      schedulesInFlightRef.current = false;
-      setSchedulesLoading(false);
-      // Drain any mid-sync schedule notification so late events are never dropped.
-      if (pendingScheduleSyncAllRef.current) {
-        pendingScheduleSyncAllRef.current = false;
-        pendingScheduleSyncDevicesRef.current.clear();
-        void refreshSchedulesNow(false, null);
-      } else if (pendingScheduleSyncDevicesRef.current.size > 0) {
-        const queued = [...pendingScheduleSyncDevicesRef.current];
-        pendingScheduleSyncDevicesRef.current.clear();
-        const nextTarget = queued.length === 1 ? queued[0]! : null;
-        void refreshSchedulesNow(false, nextTarget);
-      }
-    }
-  }, []);
+    },
+    [],
+  );
 
   const scheduleSchedulesSync = useCallback(
     (immediate = false, targetDeviceId?: string | null) => {
@@ -1749,8 +1756,7 @@ export function App() {
         const devices = [...pendingScheduleSyncDevicesRef.current];
         pendingScheduleSyncAllRef.current = false;
         pendingScheduleSyncDevicesRef.current.clear();
-        const target = all || devices.length !== 1 ? null : devices[0]!;
-        void refreshSchedulesNow(false, target);
+        void refreshSchedulesNow(false, all || devices.length === 0 ? null : devices);
       };
       if (immediate) {
         flush();

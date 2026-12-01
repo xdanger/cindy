@@ -615,7 +615,7 @@ export class BrowserNaraRuntime {
   private readonly recentRenames = new Map<string, { name: string; epoch: number }>();
   private readonly inFlightRenames = new Set<string>();
   private readonly schedulesCacheByDevice = new Map<string, UnifiedSchedule[]>();
-  private inFlightListSchedules: Promise<SchedulesResponse> | null = null;
+  private readonly inFlightListSchedules = new Map<string, Promise<SchedulesResponse>>();
   private readonly runnerMetaMemCache = new Map<string, RunnerMetaResponse>();
   private readonly runnerMetaLiveVersion = new Map<string, number>();
   private readonly threadMessagesMemCache = new Map<string, ThreadMessagesResponse>();
@@ -1504,7 +1504,7 @@ export class BrowserNaraRuntime {
       case 'listSchedules':
         return this.listSchedules(
           args[0] as boolean | undefined,
-          args[1] as string | null | undefined,
+          args[1] as readonly string[] | null | undefined,
         );
       case 'getSchedule':
         return this.getSchedule(args[0] as string);
@@ -1570,7 +1570,7 @@ export class BrowserNaraRuntime {
     this.liveThreads.clear();
     this.recentRenames.clear();
     this.schedulesCacheByDevice.clear();
-    this.inFlightListSchedules = null;
+    this.inFlightListSchedules.clear();
     this.runnerMetaMemCache.clear();
     this.runnerMetaLiveVersion.clear();
     this.deviceConfigs.clear();
@@ -4330,15 +4330,27 @@ export class BrowserNaraRuntime {
 
   async listSchedules(
     force = false,
-    targetDeviceId?: string | null,
+    targetDeviceIds?: readonly string[] | null,
   ): Promise<SchedulesResponse> {
+    const normalizedTargets =
+      targetDeviceIds && targetDeviceIds.length > 0
+        ? [...new Set(targetDeviceIds.filter((id): id is string => typeof id === 'string' && id.length > 0))].sort()
+        : null;
     return this.runOrProxy(
       'listSchedules',
-      [force, targetDeviceId ?? null],
+      [force, normalizedTargets],
       async () => {
-        if (!force && !targetDeviceId && this.inFlightListSchedules) {
-          return this.inFlightListSchedules;
+        const flightKey = normalizedTargets ? normalizedTargets.join(',') : '__all__';
+        if (!force) {
+          const existingFlight = this.inFlightListSchedules.get(flightKey);
+          if (existingFlight) return existingFlight;
+          // If an all-runner refresh is already in flight, reuse it for any targeted subset too.
+          if (normalizedTargets) {
+            const allFlight = this.inFlightListSchedules.get('__all__');
+            if (allFlight) return allFlight;
+          }
         }
+        const targetSet = normalizedTargets ? new Set(normalizedTargets) : null;
         const startGen = this.scopeGeneration;
         const work = (async (): Promise<SchedulesResponse> => {
           const runners = (await this.controller.listDevices()).filter((r) => !r.isSelf);
@@ -4350,7 +4362,7 @@ export class BrowserNaraRuntime {
             (r) =>
               r.online &&
               r.remoteControlEnabled &&
-              (!targetDeviceId || r.deviceId === targetDeviceId),
+              (!targetSet || targetSet.has(r.deviceId)),
           );
           const errors: RunnerSyncError[] = [];
 
@@ -4434,14 +4446,12 @@ export class BrowserNaraRuntime {
           };
         })();
 
-        if (!targetDeviceId) {
-          this.inFlightListSchedules = work;
-        }
+        this.inFlightListSchedules.set(flightKey, work);
         try {
           return await work;
         } finally {
-          if (this.inFlightListSchedules === work) {
-            this.inFlightListSchedules = null;
+          if (this.inFlightListSchedules.get(flightKey) === work) {
+            this.inFlightListSchedules.delete(flightKey);
           }
         }
       },

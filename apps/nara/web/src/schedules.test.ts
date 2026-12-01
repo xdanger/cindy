@@ -311,5 +311,61 @@ describe('Nara schedules model & Amp-style formatting', () => {
     expect(refreshed.summaryOnly).toBeUndefined();
     expect(refreshed.projectConfigId).toBe('nightly.yaml');
     expect(refreshed.latestRunStatus).toBe('failed');
+
+    // Equal firedAt with a completed summary MUST replace a cached running status.
+    const runningPrev = parseRemoteSchedule(
+      {
+        id: 'sch-2',
+        name: 'Build check',
+        status: 'active',
+        cronExpr: '*/5 * * * *',
+        updatedAt: 7_000,
+        lastFiredAt: 7_000,
+      },
+      { id: 'dev-1', name: 'Mac Studio', online: true },
+      {
+        running: true,
+        unreadCount: 0,
+        unreadFailedCount: 0,
+        latestRunStatus: 'running',
+        latestRunAt: 7_000,
+        latestRunSessionId: 's-run',
+        recentRuns: [{ id: 'r-run', status: 'running', firedAt: 7_000, sessionId: 's-run', threadId: 'dev-1::s-run' }],
+        sessionIds: new Set(['s-run']),
+      },
+    )!;
+    const completedSummary = parseScheduleSidebarIndex(
+      {
+        runs: Array.from({ length: 10 }, (_, idx) => ({
+          runId: `r-${idx}`,
+          scheduleId: 'sch-2',
+          sessionId: `sess-${idx}`,
+          status: idx === 0 ? 'success' : 'success',
+          firedAt: 7_000 - idx * 100,
+          finishedAt: 7_050 - idx * 100,
+        })),
+        inflightRunIds: [],
+      },
+      'dev-1',
+    ).byScheduleId.get('sch-2')!;
+    const completedNext = parseRemoteSchedule(
+      {
+        id: 'sch-2',
+        name: 'Build check',
+        status: 'active',
+        cronExpr: '*/5 * * * *',
+        updatedAt: 7_050,
+        lastFiredAt: 7_000,
+      },
+      { id: 'dev-1', name: 'Mac Studio', online: true },
+      completedSummary,
+      { summaryOnly: true, previous: runningPrev },
+    )!;
+    expect(completedNext.latestRunStatus).toBe('success');
+    expect(completedNext.running).toBe(false);
+    // All 10 generated threads stay linked in byRunThreadId even though recentRuns displays 8.
+    const idxMap = buildThreadScheduleIndex([completedNext]);
+    expect(completedNext.recentRuns).toHaveLength(8);
+    expect(idxMap.byRunThreadId.get('dev-1::sess-9')?.scheduleId).toBe('sch-2');
   });
 });

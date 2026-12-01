@@ -2683,7 +2683,7 @@ export class DemoNaraRuntime {
 
   async listSchedules(
     _force = false,
-    _targetDeviceId?: string | null,
+    _targetDeviceIds?: readonly string[] | null,
   ): Promise<SchedulesResponse> {
     return {
       schedules: sortUnifiedSchedules(this.schedules.map((s) => ({ ...s }))),
