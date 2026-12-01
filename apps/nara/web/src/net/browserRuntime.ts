@@ -3,11 +3,19 @@
  * and `BrowserThreadAggregator` into one event-emitting facade for the React UI.
  */
 import { projectionContainsInput, type Topic } from '@cindy/device-link';
-import { isSyntheticTriggerText, queueItemVisibleText } from '@cindy/maker-shared';
+import {
+  isAsyncQuestionReplyClientId,
+  isAutoSentQueueItem,
+  isOrcaQueueItem,
+  isSyntheticTriggerText,
+  queueItemVisibleText,
+} from '@cindy/maker-shared';
 import type { AuthRegion, ProviderConfig, SocialProvider } from '@cindy/auth-client';
 import {
   buildPersistFileRefs,
   buildPersistImageRefs,
+  categorizeAttachment,
+  MAX_ATTACHMENTS,
   stringifyPersistedUserContent,
   type NaraPersistFileRef,
   type NaraPersistImageRef,
@@ -130,6 +138,55 @@ export interface QueuedMessagePayload {
   };
 }
 
+function normalizeQueuedFileRef(raw: unknown, idx: number): NaraSerializedAttachment | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const f = raw as Record<string, unknown>;
+  const path = typeof f.path === 'string' ? f.path.trim() : '';
+  if (!path) return null;
+  const originalName =
+    (typeof f.originalName === 'string' && f.originalName.trim()) ||
+    (typeof f.name === 'string' && f.name.trim()) ||
+    path.split(/[\\/]/).pop() ||
+    `file-${idx + 1}`;
+  const name = (typeof f.name === 'string' && f.name.trim()) || originalName;
+  const mimeType =
+    (typeof f.mimeType === 'string' && f.mimeType.trim()) || 'application/octet-stream';
+  const size = typeof f.size === 'number' && Number.isFinite(f.size) && f.size >= 0 ? f.size : 0;
+  const sha256 = typeof f.sha256 === 'string' ? f.sha256.trim() : '';
+  const dotIdx = name.lastIndexOf('.');
+  const ext =
+    typeof f.ext === 'string' && f.ext.trim()
+      ? f.ext.trim()
+      : dotIdx > 0
+        ? name.slice(dotIdx).toLowerCase()
+        : '';
+  const rawCategory = f.category;
+  const category =
+    rawCategory === 'image' ||
+    rawCategory === 'pdf' ||
+    rawCategory === 'text' ||
+    rawCategory === 'office' ||
+    rawCategory === 'file'
+      ? rawCategory
+      : categorizeAttachment(name, mimeType);
+  const id = (typeof f.id === 'string' && f.id.trim()) || `queued-file-${idx}-${name}`;
+  const url = typeof f.url === 'string' && f.url.trim() ? f.url.trim() : undefined;
+  const isRemoteRef = path.startsWith('xdt-oss-attach://') || path.startsWith('xdt-peer-attach://');
+  return {
+    id,
+    name,
+    path,
+    ext,
+    size,
+    sha256,
+    category,
+    mimeType,
+    ...(url ? { url } : {}),
+    originalName,
+    ...(!isRemoteRef ? { pathOrigin: 'desktop-host' as const } : {}),
+  };
+}
+
 export function normalizeInputProjection(raw: unknown): ThreadInputProjection | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const rec = raw as Record<string, unknown>;
@@ -146,17 +203,63 @@ export function normalizeInputProjection(raw: unknown): ThreadInputProjection | 
         item.isSyntheticTrigger === true ||
         isSyntheticTriggerText(visible) ||
         (typeof item.text === 'string' && isSyntheticTriggerText(item.text));
-      const filesCount = Array.isArray(item.files) ? item.files.length : 0;
+      const answeredQuestion = isAsyncQuestionReplyClientId(clientId);
+      const orcaOrigin = isOrcaQueueItem(item);
+      const autoSent = !orcaOrigin && isAutoSentQueueItem(item);
+      const hasStructuredRefs =
+        (Array.isArray(item.sessionRefs) && item.sessionRefs.length > 0) ||
+        (Array.isArray(item.agentReferences) && item.agentReferences.length > 0) ||
+        (Array.isArray(item.mentions) && item.mentions.length > 0);
+      const rawFiles = Array.isArray(item.files) ? item.files : [];
+      const filesCount = rawFiles.length;
+      const files = rawFiles
+        .map((f, idx) => normalizeQueuedFileRef(f, idx))
+        .filter((f): f is NaraSerializedAttachment => f !== null);
+      const hasNonRoundTripAttachments =
+        filesCount > MAX_ATTACHMENTS ||
+        files.length !== filesCount ||
+        rawFiles.some((f) => {
+          if (!f || typeof f !== 'object' || Array.isArray(f)) return true;
+          const rec = f as Record<string, unknown>;
+          return (
+            Boolean(rec.base64) ||
+            rec.annotated === true ||
+            (Array.isArray(rec.annotationRegions) && rec.annotationRegions.length > 0)
+          );
+        });
+      const nonEditable =
+        synthetic ||
+        answeredQuestion ||
+        autoSent ||
+        orcaOrigin ||
+        hasStructuredRefs ||
+        hasNonRoundTripAttachments;
+      const nonSteerable = synthetic || answeredQuestion || autoSent;
       return {
         clientId,
         text: synthetic ? '' : visible,
         ...(filesCount > 0 ? { filesCount } : {}),
+        ...(files.length > 0 ? { files } : {}),
         ...(synthetic ? { synthetic: true } : {}),
+        ...(nonEditable && !synthetic ? { nonEditable: true } : {}),
+        ...(nonSteerable && !synthetic ? { nonSteerable: true } : {}),
       };
     })
     .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
   const queuePaused = rec.queuePaused === true;
+  const hasTurnInProgress = typeof rec.turnInProgress === 'boolean';
   const turnInProgress = rec.turnInProgress === true;
+  const steerUnsupported = rec.steerUnsupported === true;
+  const steeringQueueClientIds = Array.isArray(rec.steeringQueueClientIds)
+    ? rec.steeringQueueClientIds
+        .map((id) => (typeof id === 'string' ? id.trim() : ''))
+        .filter((id) => id.length > 0)
+    : [];
+  const queueEditLocks = Array.isArray(rec.queueEditLocks)
+    ? rec.queueEditLocks
+        .map((id) => (typeof id === 'string' ? id.trim() : ''))
+        .filter((id) => id.length > 0)
+    : [];
   const error = typeof rec.error === 'string' && rec.error.trim() ? rec.error.trim() : null;
   const errorRetryText =
     typeof rec.errorRetryText === 'string' && rec.errorRetryText.trim()
@@ -181,7 +284,10 @@ export function normalizeInputProjection(raw: unknown): ThreadInputProjection | 
   return {
     pendingQueue,
     queuePaused,
-    ...(turnInProgress ? { turnInProgress: true } : {}),
+    ...(hasTurnInProgress ? { turnInProgress } : {}),
+    ...(steerUnsupported ? { steerUnsupported: true } : {}),
+    ...(steeringQueueClientIds.length > 0 ? { steeringQueueClientIds } : {}),
+    ...(queueEditLocks.length > 0 ? { queueEditLocks } : {}),
     error,
     errorRetryText,
     ...(errorPersistId ? { errorPersistId } : {}),
@@ -1892,6 +1998,100 @@ export class BrowserNaraRuntime {
       clientId,
     ]);
     return normalizeInputProjection(raw);
+  }
+
+  async setQueuedInputEditLock(
+    threadId: string,
+    clientId: string,
+    locked: boolean,
+  ): Promise<ThreadInputProjection | null> {
+    const parsed = parseThreadKey(threadId);
+    if (!parsed) throw new Error('Invalid thread id');
+    const raw = await this.controller.invoke<unknown>(
+      parsed.executorId,
+      'maker:input:set-edit-lock',
+      [parsed.sessionId, clientId, locked],
+    );
+    return normalizeInputProjection(raw);
+  }
+
+  async updateQueuedInput(
+    threadId: string,
+    clientId: string,
+    text: string,
+    attachments: readonly NaraSerializedAttachment[] = [],
+  ): Promise<{ updated: boolean; inputProjection: ThreadInputProjection | null }> {
+    const parsed = parseThreadKey(threadId);
+    if (!parsed) throw new Error('Invalid thread id');
+    const trimmed = text.trim();
+    const hasAttachments = attachments.length > 0;
+    if (!trimmed && !hasAttachments) throw new Error('消息内容不能为空');
+    const ctx = await this.hydrateQueuedContext(threadId, parsed.executorId, parsed.sessionId);
+    const queued = buildQueuedMessagePayload({
+      text: trimmed,
+      attachments,
+      clientId,
+      ...ctx,
+    });
+    const invokeOpts = hasAttachments ? { timeoutMs: attachmentInvokeTimeoutMs(attachments) } : undefined;
+    const updatedRaw = await this.controller.invoke<unknown>(
+      parsed.executorId,
+      'maker:input:update-content',
+      [parsed.sessionId, clientId, queued],
+      invokeOpts,
+    );
+    const updatedProjection = normalizeInputProjection(updatedRaw);
+    const rowStillPending = Boolean(
+      updatedProjection?.pendingQueue.some((entry) => entry.clientId === clientId),
+    );
+    const rowSteering = Boolean(
+      updatedProjection?.steeringQueueClientIds?.includes(clientId),
+    );
+    if (updatedProjection && (!rowStillPending || rowSteering)) {
+      void this.controller
+        .invoke<unknown>(parsed.executorId, 'maker:input:set-edit-lock', [parsed.sessionId, clientId, false])
+        .catch(() => undefined);
+      return { updated: false, inputProjection: updatedProjection };
+    }
+    const unlockedRaw = await this.controller.invoke<unknown>(
+      parsed.executorId,
+      'maker:input:set-edit-lock',
+      [parsed.sessionId, clientId, false],
+    );
+    return {
+      updated: true,
+      inputProjection: normalizeInputProjection(unlockedRaw) ?? updatedProjection,
+    };
+  }
+
+  async steerQueuedInput(
+    threadId: string,
+    item: { clientId: string; text: string; files?: readonly NaraSerializedAttachment[] },
+  ): Promise<{ steered: boolean; inputProjection: ThreadInputProjection | null }> {
+    const parsed = parseThreadKey(threadId);
+    if (!parsed) throw new Error('Invalid thread id');
+    const stopGen = this.threadStopGeneration.get(threadId) ?? 0;
+    const assertNotStopped = () => {
+      if ((this.threadStopGeneration.get(threadId) ?? 0) !== stopGen) {
+        throw Object.assign(new Error('Message cancelled by Stop'), { code: 'CANCELLED_BY_STOP' });
+      }
+    };
+    const ctx = await this.hydrateQueuedContext(threadId, parsed.executorId, parsed.sessionId);
+    assertNotStopped();
+    const queued = buildQueuedMessagePayload({
+      text: item.text,
+      attachments: item.files ?? [],
+      clientId: item.clientId,
+      ...ctx,
+    });
+    const steered = await this.controller.invoke<boolean | undefined>(
+      parsed.executorId,
+      'maker:input:steer',
+      [parsed.sessionId, queued, { removeFromQueue: true, touchUserSend: true }],
+      { beforeDispatch: assertNotStopped },
+    );
+    const inputProjection = await this.getThreadInputProjection(threadId).catch(() => null);
+    return { steered: steered !== false, inputProjection };
   }
 
   async archiveThread(threadId: string, status: 'active' | 'archived' = 'archived'): Promise<void> {

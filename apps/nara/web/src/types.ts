@@ -1,3 +1,5 @@
+import type { NaraSerializedAttachment } from './attachments';
+
 export interface AuthUser {
   id: string;
   displayName: string;
@@ -204,13 +206,19 @@ export interface QueuedInputItem {
   clientId: string;
   text: string;
   filesCount?: number;
+  files?: NaraSerializedAttachment[];
   synthetic?: boolean;
+  nonEditable?: boolean;
+  nonSteerable?: boolean;
 }
 
 export interface ThreadInputProjection {
   pendingQueue: QueuedInputItem[];
   queuePaused: boolean;
   turnInProgress?: boolean;
+  steerUnsupported?: boolean;
+  steeringQueueClientIds?: string[];
+  queueEditLocks?: string[];
   error: string | null;
   errorRetryText: string | null;
   errorPersistId?: string | null;

@@ -31,7 +31,7 @@ export type ComposerAttachmentStatus = 'queued' | 'uploading' | 'ready' | 'error
 
 export interface ComposerAttachmentItem {
   localId: string;
-  file: File;
+  file: File | null;
   name: string;
   size: number;
   category: NaraAttachmentCategory;
@@ -140,6 +140,7 @@ export function useComposerAttachments({
 
   const discardIfUnsubmitted = useCallback((uploaded: NaraSerializedAttachment | null) => {
     if (!uploaded) return;
+    if (uploaded.pathOrigin === 'desktop-host') return;
     if (submittedPathsRef.current.has(uploaded.path)) return;
     void api.discardUploadedAttachment(uploaded);
   }, []);
@@ -158,7 +159,7 @@ export function useComposerAttachments({
       return;
     }
     const targetDeviceId = currentItem.targetDeviceId || executorIdRef.current;
-    if (!targetDeviceId || !enabledRef.current) {
+    if (!currentItem.file || !targetDeviceId || !enabledRef.current) {
       setItems((prev) =>
         prev.map((item) =>
           item.localId === localId
@@ -290,7 +291,7 @@ export function useComposerAttachments({
     const idsToQueue: string[] = [];
     let changed = false;
     const next = current.map((item) => {
-      if (item.status === 'ready' && item.uploaded && protectedSet.has(item.uploaded.path)) {
+      if (item.status === 'ready' && item.uploaded && item.file && protectedSet.has(item.uploaded.path)) {
         changed = true;
         idsToQueue.push(item.localId);
         return {
@@ -502,7 +503,7 @@ export function useComposerAttachments({
 
   const restoreReadyAttachments = useCallback(
     (
-      entries: readonly { file: File; uploaded: NaraSerializedAttachment }[],
+      entries: readonly { file: File | null; uploaded: NaraSerializedAttachment }[],
       targetDeviceId: string,
       opts?: { reupload?: boolean },
     ) => {
@@ -510,31 +511,36 @@ export function useComposerAttachments({
       if (entries.length === 0) return;
       const shouldReupload = Boolean(opts?.reupload);
       const restored: ComposerAttachmentItem[] = entries.slice(0, MAX_ATTACHMENTS).map(({ file, uploaded }) => {
-        const displayName = uploaded.name || sanitizeAttachmentFilename(file.name, file.type || undefined);
-        const category = uploaded.category ?? categorizeAttachment(displayName, file.type || undefined);
+        const fallbackName = file ? sanitizeAttachmentFilename(file.name, file.type || undefined) : 'file';
+        const displayName = uploaded.name || uploaded.originalName || fallbackName;
+        const category = uploaded.category ?? categorizeAttachment(displayName, uploaded.mimeType || file?.type || undefined);
         const previewUrl =
-          category === 'image' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+          file && category === 'image' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
             ? URL.createObjectURL(file)
             : null;
+        const needsReupload = shouldReupload && file !== null;
         return {
           localId: makeLocalAttachmentId(),
           file,
           name: displayName,
-          size: uploaded.size || file.size,
+          size: uploaded.size || file?.size || 0,
           category,
           previewUrl,
-          status: shouldReupload ? (targetDeviceId ? 'queued' : 'error') : 'ready',
-          progress: shouldReupload ? 0 : 1,
-          error: shouldReupload && !targetDeviceId ? t('composer.attachErrFailed') : null,
-          uploaded: shouldReupload ? null : uploaded,
+          status: needsReupload ? (targetDeviceId ? 'queued' : 'error') : 'ready',
+          progress: needsReupload ? 0 : 1,
+          error: needsReupload && !targetDeviceId ? t('composer.attachErrFailed') : null,
+          uploaded: needsReupload ? null : uploaded,
           targetDeviceId,
         };
       });
       itemsRef.current = restored;
       setItems(restored);
       if (shouldReupload && targetDeviceId && enabledRef.current) {
-        queueRef.current = restored.map((item) => item.localId);
-        pumpQueueRef.current();
+        const toQueue = restored.filter((item) => item.status === 'queued').map((item) => item.localId);
+        if (toQueue.length > 0) {
+          queueRef.current = toQueue;
+          pumpQueueRef.current();
+        }
       }
     },
     [clearAll, t],
