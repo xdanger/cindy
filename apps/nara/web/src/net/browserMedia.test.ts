@@ -16,13 +16,17 @@ import {
   buildUploadedAttachment,
   categorizeAttachment,
   getAttachmentBlockType,
+  resolveUploadMimeType,
   stringifyPersistedUserContent,
 } from '../attachments';
 import { deriveIdentityFromSeed } from './browserCrypto';
 import {
+  compressBrowserImageForUpload,
   computeOfficialAgentNetSlot,
   encryptedMediaSize,
+  isAnimatedPng,
   openBrowserEncryptedMedia,
+  planBrowserImageCompression,
   uploadBrowserEncryptedMedia,
   type EncryptedMediaApiPort,
 } from './browserMedia';
@@ -320,5 +324,101 @@ describe('browserMedia & client-aligned attachment protocol', () => {
       files: [{ name: 'spec.pdf', path: pdf.path, size: 16384, sha256: sha }],
     });
     expect(stringifyPersistedUserContent('plain text', [])).toBe('plain text');
+  });
+
+  it('infers upload MIME types from filename when browser file.type is empty or generic', () => {
+    expect(resolveUploadMimeType('Invoice.pdf', '')).toBe('application/pdf');
+    expect(resolveUploadMimeType('shot.PNG', 'application/octet-stream')).toBe('image/png');
+    expect(resolveUploadMimeType('photo.jpg', 'image/jpg')).toBe('image/jpeg');
+    expect(resolveUploadMimeType('notes.md', undefined)).toBe('text/plain');
+    expect(resolveUploadMimeType('archive.bin', '')).toBe('application/octet-stream');
+  });
+
+  it('compresses oversized PNG/JPEG without bloating, skips GIF/PDF, and falls back on errors', async () => {
+    expect(planBrowserImageCompression('image/gif', 2_000_000)).toBeNull();
+    expect(planBrowserImageCompression('application/pdf', 2_000_000)).toBeNull();
+    expect(planBrowserImageCompression('image/png', 100_000)).toEqual({
+      mimeType: 'image/png',
+      skipWithoutResize: true,
+    });
+    expect(planBrowserImageCompression('image/jpeg', 2_000_000)).toEqual({
+      mimeType: 'image/jpeg',
+      skipWithoutResize: false,
+    });
+
+    const original = new Blob([new Uint8Array(2048)], { type: 'image/png' });
+    const smaller = new Blob([new Uint8Array(512)], { type: 'image/png' });
+    const larger = new Blob([new Uint8Array(4096)], { type: 'image/png' });
+
+    const reduced = await compressBrowserImageForUpload(original, 'image/png', {
+      transform: async () => smaller,
+    });
+    expect(reduced?.blob.size).toBe(512);
+    expect(reduced?.mimeType).toBe('image/png');
+
+    // Never inflate: reject larger output and return null
+    const bloated = await compressBrowserImageForUpload(original, 'image/png', {
+      transform: async () => larger,
+    });
+    expect(bloated).toBeNull();
+
+    // Decode failure falls back silently to original bytes
+    const failed = await compressBrowserImageForUpload(original, 'image/png', {
+      transform: async () => {
+        throw new Error('decode failed');
+      },
+    });
+    expect(failed).toBeNull();
+
+    // Caller abort propagates instead of silently swallowing cancellation
+    const controller = new AbortController();
+    controller.abort(new Error('cancelled'));
+    await expect(
+      compressBrowserImageForUpload(original, 'image/png', {
+        signal: controller.signal,
+        transform: async () => smaller,
+      }),
+    ).rejects.toThrow('cancelled');
+  });
+
+  it('skips compression for animated PNGs (APNG) while still compressing static PNGs', async () => {
+    const pngChunk = (type: string, dataLen: number): Uint8Array => {
+      const out = new Uint8Array(12 + dataLen);
+      const view = new DataView(out.buffer);
+      view.setUint32(0, dataLen, false);
+      for (let i = 0; i < 4; i += 1) out[4 + i] = type.charCodeAt(i);
+      return out;
+    };
+    const sig = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const apng = new Blob(
+      [sig, pngChunk('IHDR', 13), pngChunk('tEXt', 200), pngChunk('acTL', 8), pngChunk('IDAT', 2048)],
+      { type: 'image/png' },
+    );
+    const staticPng = new Blob([sig, pngChunk('IHDR', 13), pngChunk('IDAT', 2048)], {
+      type: 'image/png',
+    });
+    const deepMetadataApng = new Blob(
+      [
+        sig,
+        pngChunk('IHDR', 13),
+        ...Array.from({ length: 64 }, () => pngChunk('tEXt', 8)),
+        pngChunk('acTL', 8),
+        pngChunk('IDAT', 2048),
+      ],
+      { type: 'image/png' },
+    );
+
+    expect(await isAnimatedPng(apng)).toBe(true);
+    expect(await isAnimatedPng(deepMetadataApng)).toBe(true);
+    expect(await isAnimatedPng(staticPng)).toBe(false);
+
+    const transform = vi.fn(async () => new Blob([new Uint8Array(128)], { type: 'image/png' }));
+    expect(await compressBrowserImageForUpload(apng, 'image/png', { transform })).toBeNull();
+    expect(await compressBrowserImageForUpload(deepMetadataApng, 'image/png', { transform })).toBeNull();
+    expect(transform).not.toHaveBeenCalled();
+
+    const compressedStatic = await compressBrowserImageForUpload(staticPng, 'image/png', { transform });
+    expect(transform).toHaveBeenCalledTimes(1);
+    expect(compressedStatic?.blob.size).toBe(128);
   });
 });

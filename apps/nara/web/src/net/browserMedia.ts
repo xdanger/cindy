@@ -432,6 +432,196 @@ export async function sha256BlobHex(
   return bytesToHex(hash.digest());
 }
 
+/** Matches Desktop `outboundImageCompress.ts` and Mobile `mobileImageAttachment.ts` limits. */
+export const OUTBOUND_IMAGE_MAX_EDGE = 2048;
+export const OUTBOUND_IMAGE_JPEG_QUALITY = 0.8;
+export const OUTBOUND_IMAGE_RECOMPRESS_MIN_BYTES = 1024 * 1024;
+export const OUTBOUND_IMAGE_INPUT_MAX_BYTES = 48 * 1024 * 1024;
+const OUTBOUND_IMAGE_COMPRESS_TIMEOUT_MS = 5_000;
+
+export interface BrowserImageCompressionPlan {
+  mimeType: 'image/jpeg' | 'image/png';
+  skipWithoutResize: boolean;
+}
+
+export function planBrowserImageCompression(
+  mimeType: string | undefined,
+  size: number,
+): BrowserImageCompressionPlan | null {
+  if (!Number.isSafeInteger(size) || size <= 0 || size > OUTBOUND_IMAGE_INPUT_MAX_BYTES) {
+    return null;
+  }
+  const normalized = mimeType?.trim().toLowerCase() ?? '';
+  if (normalized === 'image/png') {
+    return { mimeType: 'image/png', skipWithoutResize: true };
+  }
+  if (normalized === 'image/jpeg' || normalized === 'image/jpg') {
+    return {
+      mimeType: 'image/jpeg',
+      skipWithoutResize: size <= OUTBOUND_IMAGE_RECOMPRESS_MIN_BYTES,
+    };
+  }
+  return null;
+}
+
+async function defaultBrowserImageTransform(input: {
+  blob: Blob;
+  maxEdge: number;
+  mimeType: 'image/jpeg' | 'image/png';
+  quality: number;
+  skipWithoutResize: boolean;
+}): Promise<Blob | null> {
+  if (typeof createImageBitmap !== 'function') return null;
+  const bitmap = await createImageBitmap(input.blob);
+  try {
+    const { width, height } = bitmap;
+    if (!width || !height) return null;
+    const longest = Math.max(width, height);
+    const needsResize = longest > input.maxEdge;
+    if (!needsResize && input.skipWithoutResize) return null;
+    const scale = needsResize ? input.maxEdge / longest : 1;
+    const targetWidth = Math.max(1, Math.round(width * scale));
+    const targetHeight = Math.max(1, Math.round(height * scale));
+    if (typeof OffscreenCanvas !== 'undefined') {
+      const canvas = new OffscreenCanvas(targetWidth, targetHeight);
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      ctx.drawImage(bitmap, 0, 0, targetWidth, targetHeight);
+      return await canvas.convertToBlob({
+        type: input.mimeType,
+        ...(input.mimeType === 'image/jpeg' ? { quality: input.quality } : {}),
+      });
+    }
+    if (typeof document !== 'undefined') {
+      const canvas = document.createElement('canvas');
+      canvas.width = targetWidth;
+      canvas.height = targetHeight;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      ctx.drawImage(bitmap, 0, 0, targetWidth, targetHeight);
+      return await new Promise<Blob | null>((resolve) => {
+        canvas.toBlob(
+          (result) => resolve(result),
+          input.mimeType,
+          input.mimeType === 'image/jpeg' ? input.quality : undefined,
+        );
+      });
+    }
+    return null;
+  } finally {
+    bitmap.close();
+  }
+}
+
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
+const MAX_PNG_HEADER_CHUNKS = 64;
+
+/**
+ * Returns true if `blob` is an animated PNG (APNG), detected by the presence of
+ * an `acTL` chunk before the first `IDAT` chunk. Reads only 8-byte chunk headers.
+ */
+export async function isAnimatedPng(blob: Blob, signal?: AbortSignal): Promise<boolean> {
+  if (blob.size < 20) return false;
+  signal?.throwIfAborted();
+  const sig = new Uint8Array(await blob.slice(0, 8).arrayBuffer());
+  signal?.throwIfAborted();
+  for (let i = 0; i < PNG_SIGNATURE.length; i += 1) {
+    if (sig[i] !== PNG_SIGNATURE[i]) return false;
+  }
+  let offset = 8;
+  let scanned = 0;
+  for (; scanned < MAX_PNG_HEADER_CHUNKS && offset + 8 <= blob.size; scanned += 1) {
+    signal?.throwIfAborted();
+    const headerBuf = await blob.slice(offset, offset + 8).arrayBuffer();
+    signal?.throwIfAborted();
+    if (headerBuf.byteLength < 8) return false;
+    const view = new DataView(headerBuf);
+    const length = view.getUint32(0, false);
+    const b4 = view.getUint8(4);
+    const b5 = view.getUint8(5);
+    const b6 = view.getUint8(6);
+    const b7 = view.getUint8(7);
+    // 'acTL' (0x61 0x63 0x54 0x4C) must precede the first 'IDAT' (0x49 0x44 0x41 0x54)
+    if (b4 === 0x61 && b5 === 0x63 && b6 === 0x54 && b7 === 0x4c) return true;
+    if (b4 === 0x49 && b5 === 0x44 && b6 === 0x41 && b7 === 0x54) return false;
+    if (b4 === 0x49 && b5 === 0x45 && b6 === 0x4e && b7 === 0x44) return false;
+    const nextOffset = offset + 12 + length;
+    if (!Number.isSafeInteger(nextOffset) || nextOffset <= offset) return false;
+    offset = nextOffset;
+  }
+  // If we hit the chunk scan cap without seeing IDAT/IEND while unread chunks remain,
+  // conservatively skip compression so an APNG with >63 metadata chunks before acTL is preserved.
+  if (scanned >= MAX_PNG_HEADER_CHUNKS && offset + 8 <= blob.size) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Downsamples oversized PNG/JPEG images (and re-encodes >1 MiB JPEGs) before upload,
+ * matching Desktop `outboundImageCompress.ts`. Never inflates, preserves animated PNGs,
+ * and silently falls back to the original bytes on error or soft timeout.
+ */
+export async function compressBrowserImageForUpload(
+  blob: Blob,
+  mimeType: string | undefined,
+  opts?: {
+    signal?: AbortSignal;
+    timeoutMs?: number;
+    transform?: (input: {
+      blob: Blob;
+      maxEdge: number;
+      mimeType: 'image/jpeg' | 'image/png';
+      quality: number;
+      skipWithoutResize: boolean;
+    }) => Promise<Blob | null>;
+  },
+): Promise<{ blob: Blob; mimeType: 'image/jpeg' | 'image/png' } | null> {
+  opts?.signal?.throwIfAborted();
+  const plan = planBrowserImageCompression(mimeType, blob.size);
+  if (!plan) return null;
+  if (plan.mimeType === 'image/png' && (await isAnimatedPng(blob, opts?.signal))) {
+    return null;
+  }
+  const transform = opts?.transform ?? defaultBrowserImageTransform;
+  const timeoutMs = opts?.timeoutMs ?? OUTBOUND_IMAGE_COMPRESS_TIMEOUT_MS;
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  try {
+    const out = await Promise.race<Blob | null>([
+      transform({
+        blob,
+        maxEdge: OUTBOUND_IMAGE_MAX_EDGE,
+        mimeType: plan.mimeType,
+        quality: OUTBOUND_IMAGE_JPEG_QUALITY,
+        skipWithoutResize: plan.skipWithoutResize,
+      }),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error('IMAGE_COMPRESS_TIMEOUT')), timeoutMs);
+      }),
+      ...(opts?.signal
+        ? [
+            new Promise<never>((_resolve, reject) => {
+              onAbort = () => reject(opts.signal!.reason ?? new DOMException('Aborted', 'AbortError'));
+              if (opts.signal!.aborted) onAbort();
+              else opts.signal!.addEventListener('abort', onAbort, { once: true });
+            }),
+          ]
+        : []),
+    ]);
+    opts?.signal?.throwIfAborted();
+    if (!out || out.size <= 0 || out.size >= blob.size) return null;
+    return { blob: out, mimeType: plan.mimeType };
+  } catch (err) {
+    if (opts?.signal?.aborted) throw err;
+    return null;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    if (onAbort && opts?.signal) opts.signal.removeEventListener('abort', onAbort);
+  }
+}
+
 /**
  * Bounded in-memory preview registry for locally uploaded images.
  *

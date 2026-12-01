@@ -1051,7 +1051,7 @@ export class DemoNaraRuntime {
     payload: CreateThreadPayload,
   ): Promise<{ threadId: string | null; executorId: string; sessionId: string }> {
     const runner = this.runners.find((r) => r.deviceId === payload.executorId) ?? this.runners[0];
-    const sessionId = `sess-demo-${this.nextSeq++}`;
+    const sessionId = payload.sessionId?.trim() || `sess-demo-${this.nextSeq++}`;
     const threadId = `${runner.deviceId}::${sessionId}`;
     const now = Date.now();
     const workingDir = payload.workingDir?.trim() || '/workspace/cindy';
@@ -1087,6 +1087,7 @@ export class DemoNaraRuntime {
       messages: [
         {
           id: `msg-user-${this.nextSeq++}`,
+          ...(payload.clientId ? { clientId: payload.clientId } : {}),
           role: 'user',
           content: persistedContent,
           createdAt: now,

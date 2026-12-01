@@ -55,6 +55,17 @@ export function effectiveUploadMimeType(mimeType: string | undefined): string {
   return trimmed ? trimmed : FALLBACK_UPLOAD_MIME;
 }
 
+export function resolveUploadMimeType(name: string, fileType?: string): string {
+  const trimmed = fileType?.trim().toLowerCase() ?? '';
+  if (trimmed && trimmed !== FALLBACK_UPLOAD_MIME) {
+    return trimmed === 'image/jpg' ? 'image/jpeg' : trimmed;
+  }
+  const sanitized = sanitizeAttachmentFilename(name, trimmed || undefined);
+  const category = categorizeAttachment(sanitized, trimmed || undefined);
+  const ext = extractFileExt(sanitized);
+  return mimeTypeForAttachment(ext, category);
+}
+
 export function isWithinOssAttachmentLimit(size: number): boolean {
   return Number.isSafeInteger(size) && size > 0 && size <= OSS_ATTACHMENT_MAX_BYTES;
 }

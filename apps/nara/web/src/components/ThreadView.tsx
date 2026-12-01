@@ -15,6 +15,7 @@ import {
   Loader2,
   Monitor,
   Paperclip,
+  Pencil,
   Play,
   RotateCcw,
   Square,
@@ -24,6 +25,7 @@ import {
 } from 'lucide-react';
 import type { NaraSerializedAttachment } from '../attachments';
 import { randomUuid } from '../net/browserCrypto';
+import type { PendingThreadCreation } from '../pendingThreadCreation';
 import type {
   InteractionRequest,
   PendingInteractionEntry,
@@ -348,6 +350,7 @@ export function ThreadView({
   streaming,
   pendingInteractions,
   inputProjection = null,
+  pendingCreation = null,
   inTurn,
   loadingMessages,
   shortcuts,
@@ -363,6 +366,9 @@ export function ThreadView({
   onRetryInputError,
   onClearInputError,
   onRemoveQueuedInput,
+  onEditPendingCreation,
+  onRetryPendingCreation,
+  onDismissPendingCreation,
   onArchiveToggle,
   onResolveInteraction,
 }: {
@@ -373,6 +379,7 @@ export function ThreadView({
   streaming: StreamingState;
   pendingInteractions: PendingInteractionEntry[];
   inputProjection?: ThreadInputProjection | null;
+  pendingCreation?: PendingThreadCreation | null;
   inTurn: boolean;
   loadingMessages: boolean;
   shortcuts: {
@@ -397,6 +404,9 @@ export function ThreadView({
   onRetryInputError?: () => Promise<void>;
   onClearInputError?: () => Promise<void>;
   onRemoveQueuedInput?: (clientId: string) => Promise<void>;
+  onEditPendingCreation?: () => void;
+  onRetryPendingCreation?: () => void;
+  onDismissPendingCreation?: () => void;
   onArchiveToggle: () => Promise<void>;
   onResolveInteraction: (requestId: string, decision: unknown) => Promise<void>;
 }) {
@@ -543,10 +553,12 @@ export function ThreadView({
     tabButtonRefs.current.get(nextId)?.focus();
   };
 
+  const creationPending = Boolean(pendingCreation);
   const canSubmit =
     (Boolean(draft.trim()) || attachments.count > 0) &&
     activeThread.executorOnline &&
     !sending &&
+    !creationPending &&
     !attachments.hasUploading &&
     !attachments.hasFailed;
 
@@ -559,7 +571,7 @@ export function ThreadView({
   const handleSubmit = async () => {
     const text = draft.trim();
     const ready = attachments.readyAttachments;
-    if ((!text && ready.length === 0) || sending || !activeThread.executorOnline) return;
+    if ((!text && ready.length === 0) || sending || creationPending || !activeThread.executorOnline) return;
     if (attachments.hasUploading || attachments.hasFailed) return;
     const effectiveMode = inTurn ? (sendMode === 'send' ? 'steer' : sendMode) : 'send';
     const clientId = pendingSendClientIdRef.current ?? randomUuid();
@@ -957,6 +969,49 @@ export function ThreadView({
 
         {/* Floating Rounded Composer */}
         <div className="nara-composer-outer">
+          {pendingCreation?.status === 'error' && pendingCreation.error && (
+            <div className="nara-msg-error nara-input-error-bar" role="alert">
+              <span className="nara-input-error-text">
+                <AlertCircle size={14} className="nara-input-error-icon" />
+                <span>{pendingCreation.error}</span>
+              </span>
+              <span className="nara-input-error-actions">
+                {onEditPendingCreation && (
+                  <button
+                    type="button"
+                    className="nara-input-icon-btn"
+                    title={t('thread.inputEdit')}
+                    aria-label={t('thread.inputEdit')}
+                    onClick={onEditPendingCreation}
+                  >
+                    <Pencil size={13} />
+                  </button>
+                )}
+                {onRetryPendingCreation && activeThread.executorOnline && (
+                  <button
+                    type="button"
+                    className="nara-input-icon-btn"
+                    title={t('thread.inputRetry')}
+                    aria-label={t('thread.inputRetry')}
+                    onClick={onRetryPendingCreation}
+                  >
+                    <RotateCcw size={13} />
+                  </button>
+                )}
+                {onDismissPendingCreation && (
+                  <button
+                    type="button"
+                    className="nara-input-icon-btn"
+                    title={t('thread.inputDismiss')}
+                    aria-label={t('thread.inputDismiss')}
+                    onClick={onDismissPendingCreation}
+                  >
+                    <X size={13} />
+                  </button>
+                )}
+              </span>
+            </div>
+          )}
           {inputProjection?.error && (
             <div className="nara-msg-error nara-input-error-bar" role="alert">
               <span className="nara-input-error-text">

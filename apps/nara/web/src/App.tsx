@@ -23,7 +23,19 @@ import {
   Sun,
 } from 'lucide-react';
 import { api } from './api';
+import { randomUuid } from './net/browserCrypto';
 import { normalizeInputProjection, shouldAcceptInputProjection } from './net/browserRuntime';
+import {
+  buildOptimisticThread,
+  buildOptimisticUserMessage,
+  isPendingCreationConfirmedByMessage,
+  mergeMessagesWithPendingCreation,
+  mergeThreadsWithPendingCreations,
+  upsertPushedMessage,
+  type NewThreadDraftRestore,
+  type NewThreadDraftSubmission,
+  type PendingThreadCreation,
+} from './pendingThreadCreation';
 import { useI18n } from './i18n';
 import type {
   AuthState,
@@ -72,7 +84,7 @@ import {
   pickDefaultBuddy,
   pickPrimaryThreadForBuddy,
 } from './net/buddies';
-import { parseThreadKey } from './net/threads';
+import { makeThreadKey, parseThreadKey } from './net/threads';
 import {
   parseNaraUrl,
   readCurrentRoute,
@@ -333,6 +345,8 @@ export function App() {
 
   const [newThreadOpen, setNewThreadOpen] = useState(false);
   const [newThreadExecutorId, setNewThreadExecutorId] = useState<string | null>(null);
+  const [newThreadRestoreDraft, setNewThreadRestoreDraft] = useState<NewThreadDraftRestore | null>(null);
+  const restoreDraftNonceRef = useRef(1);
   const [accountOpen, setAccountOpen] = useState(false);
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
   const accountTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -373,6 +387,27 @@ export function App() {
   const newThreadOpenRef = useRef(newThreadOpen);
   newThreadOpenRef.current = newThreadOpen;
   const newThreadDraftBusyRef = useRef(false);
+  const [pendingCreationsById, setPendingCreationsById] = useState<
+    Record<string, PendingThreadCreation>
+  >({});
+  const pendingCreationsRef = useRef<Record<string, PendingThreadCreation>>({});
+  pendingCreationsRef.current = pendingCreationsById;
+  const updatePendingCreations = useCallback(
+    (
+      updater: (
+        prev: Record<string, PendingThreadCreation>,
+      ) => Record<string, PendingThreadCreation>,
+    ) => {
+      const next = updater(pendingCreationsRef.current);
+      pendingCreationsRef.current = next;
+      setPendingCreationsById(next);
+    },
+    [],
+  );
+  useEffect(() => {
+    pendingCreationsRef.current = {};
+    setPendingCreationsById({});
+  }, [authScopeKey]);
   const activeAnnouncementRef = useRef(activeAnnouncement);
   activeAnnouncementRef.current = activeAnnouncement;
   const inTurnRef = useRef(inTurn);
@@ -965,6 +1000,8 @@ export function App() {
       // Ignore stale background reads (e.g. post-send timers from a previous thread)
       // before incrementing the global load sequence so we never invalidate the active load.
       if (activeThreadIdRef.current !== threadId) return;
+      const pendingBeforeLoad = pendingCreationsRef.current[threadId];
+      if (pendingBeforeLoad && !pendingBeforeLoad.sessionCreated) return;
       const silent = opts?.silent ?? false;
       const startRev = liveStreamRevisionRef.current;
       const loadSeq = ++messageLoadSeqRef.current;
@@ -1015,8 +1052,30 @@ export function App() {
           );
           return;
         }
-        const nextMessages = unwrapMessages(data.messages);
-        const nextInTurn = Boolean(data.inTurn);
+        const rawList = unwrapMessages(data.messages);
+        let pendingNow: PendingThreadCreation | undefined = pendingCreationsRef.current[threadId];
+        if (pendingNow && rawList.some((m) => isPendingCreationConfirmedByMessage(pendingNow, m))) {
+          const confirmed = pendingNow;
+          pendingNow = undefined;
+          updatePendingCreations((prev) => {
+            if (!prev[threadId]) return prev;
+            const next = { ...prev };
+            delete next[threadId];
+            return next;
+          });
+          if (statusModeRef.current === 'active') {
+            setThreads((prev) => {
+              if (prev.some((item) => item.id === threadId)) return prev;
+              const next = [{ ...confirmed.optimisticThread, running: Boolean(data.inTurn) }, ...prev];
+              threadsRef.current = next;
+              return next;
+            });
+          }
+        }
+        const nextMessages = mergeMessagesWithPendingCreation(rawList, pendingNow);
+        const nextInTurn =
+          Boolean(data.inTurn) ||
+          Boolean(pendingNow && pendingNow.status !== 'error' && pendingNow.optimisticMessage);
         threadFreshRevisionRef.current += 1;
         setMessages(nextMessages);
         setPendingInteractions(Array.isArray(data.pendingInteractions) ? data.pendingInteractions : []);
@@ -1062,7 +1121,7 @@ export function App() {
         }
       }
     },
-    [appendLog, navigate],
+    [appendLog, navigate, updatePendingCreations],
   );
 
   const openThread = useCallback(
@@ -1100,19 +1159,40 @@ export function App() {
       setActiveThreadId(thread.id);
 
       let hasImmediateCache = false;
+      const pendingForThread = pendingCreationsRef.current[thread.id];
       if (!sameThread) {
         if (!opts?.prefetchedData) {
           const memCached = api.peekCachedThreadMessages(thread.id);
-          if (memCached) {
+          if (pendingForThread && !memCached) {
             hasImmediateCache = true;
-            const cachedMsgs = unwrapMessages(memCached.messages);
+            setMessages(mergeMessagesWithPendingCreation([], pendingForThread));
+            setPendingInteractions([]);
+            resetInputProjection();
+            setStreaming(EMPTY_STREAMING);
+            setInTurn(
+              pendingForThread.status !== 'error' && Boolean(pendingForThread.optimisticMessage),
+            );
+            setLoadingMessages(false);
+          } else if (memCached) {
+            hasImmediateCache = true;
+            const cachedMsgs = mergeMessagesWithPendingCreation(
+              unwrapMessages(memCached.messages),
+              pendingForThread,
+            );
             setMessages(cachedMsgs);
             setPendingInteractions(
               Array.isArray(memCached.pendingInteractions) ? memCached.pendingInteractions : [],
             );
             resetInputProjection();
             setStreaming(EMPTY_STREAMING);
-            setInTurn(Boolean(memCached.inTurn));
+            setInTurn(
+              Boolean(memCached.inTurn) ||
+                Boolean(
+                  pendingForThread &&
+                    pendingForThread.status !== 'error' &&
+                    pendingForThread.optimisticMessage,
+                ),
+            );
             setLoadingMessages(false);
           } else {
             setMessages([]);
@@ -1263,6 +1343,11 @@ export function App() {
       if (isOfflineOrStandby) {
         needsThreadResubscribeRef.current = true;
         pendingSubscribeThreadIdRef.current = thread.id;
+        return;
+      }
+
+      if (pendingForThread && !pendingForThread.sessionCreated) {
+        releasePreviousSubscription();
         return;
       }
 
@@ -1804,6 +1889,24 @@ export function App() {
 
         if (channel === 'local-db:messages:created' && threadKey && payload.message) {
           const msg = payload.message as RawMessage;
+          const pendingForKey = pendingCreationsRef.current[threadKey];
+          if (pendingForKey && isPendingCreationConfirmedByMessage(pendingForKey, msg)) {
+            updatePendingCreations((prev) => {
+              if (!prev[threadKey]) return prev;
+              const next = { ...prev };
+              delete next[threadKey];
+              return next;
+            });
+            if (statusModeRef.current === 'active') {
+              setThreads((prev) => {
+                if (prev.some((item) => item.id === threadKey)) return prev;
+                const next = [{ ...pendingForKey.optimisticThread, running: true }, ...prev];
+                threadsRef.current = next;
+                return next;
+              });
+            }
+            scheduleThreadsSync('pending-reconciled-push', true);
+          }
           if ((msg.role === 'user' || msg.role === 'assistant') && typeof msg.content === 'string') {
             const preview = msg.content.replace(/\s+/g, ' ').trim();
             if (preview && !preview.startsWith('{') && !preview.startsWith('[')) {
@@ -1815,12 +1918,7 @@ export function App() {
           }
           if (threadKey === activeThreadIdRef.current) {
             threadFreshRevisionRef.current += 1;
-            setMessages((prev) => {
-              if (prev.some((m) => (m.id && m.id === msg.id) || (m.clientId && m.clientId === msg.clientId))) {
-                return prev;
-              }
-              return [...prev, msg];
-            });
+            setMessages((prev) => upsertPushedMessage(prev, msg));
             if (msg.role === 'assistant') {
               setStreaming((prev) => {
                 if (
@@ -1887,10 +1985,25 @@ export function App() {
         }
       }
     });
-  }, [appendLog, applyHydratedThreadsSnapshot, loadMessagesForThread, scheduleThreadsSync, subscribeActiveThread]);
+  }, [
+    appendLog,
+    applyHydratedThreadsSnapshot,
+    loadMessagesForThread,
+    scheduleThreadsSync,
+    subscribeActiveThread,
+    updatePendingCreations,
+  ]);
 
   const threadById = useMemo(() => {
     const map = new Map<string, UnifiedThread>(threads.map((t) => [t.id, t]));
+    for (const entry of Object.values(pendingCreationsById)) {
+      if (!map.has(entry.threadId)) {
+        map.set(entry.threadId, {
+          ...entry.optimisticThread,
+          running: entry.status !== 'error' && Boolean(entry.optimisticMessage),
+        });
+      }
+    }
     if (deepLinkThread && !map.has(deepLinkThread.id)) {
       map.set(deepLinkThread.id, deepLinkThread);
     }
@@ -1901,8 +2014,16 @@ export function App() {
       }
     }
     return map;
-  }, [threads, buddies, deepLinkThread]);
-  const nonBuddyThreads = useMemo(() => threads.filter((t) => !t.isBuddyThread), [threads]);
+  }, [threads, buddies, deepLinkThread, pendingCreationsById]);
+  const nonBuddyThreads = useMemo(
+    () =>
+      mergeThreadsWithPendingCreations(
+        threads.filter((t) => !t.isBuddyThread),
+        pendingCreationsById,
+        statusMode,
+      ),
+    [threads, pendingCreationsById, statusMode],
+  );
   const activeBuddy = useMemo(() => {
     if (route.kind === 'buddy') {
       const fromRoute = resolveBuddyFromRoute(route.buddyId, buddies);
@@ -2223,6 +2344,7 @@ export function App() {
         isRecordingShortcutRef.current ||
         newThreadOpenRef.current ||
         newThreadDraftBusyRef.current ||
+        Object.keys(pendingCreationsRef.current).length > 0 ||
         activeAnnouncementRef.current !== null ||
         inTurnRef.current ||
         hasLiveStream() ||
@@ -2454,6 +2576,399 @@ export function App() {
       })
       .catch(() => undefined);
   }, []);
+
+  const runPendingThreadCreation = useCallback(
+    async (threadId: string) => {
+      const startScope = authScopeKeyRef.current;
+      const entry = pendingCreationsRef.current[threadId];
+      if (!entry) return;
+      const isSamePending = () =>
+        authScopeKeyRef.current === startScope &&
+        pendingCreationsRef.current[threadId]?.clientId === entry.clientId;
+
+      updatePendingCreations((prev) => {
+        const cur = prev[threadId];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          [threadId]: {
+            ...cur,
+            status: cur.sessionCreated ? 'sending' : 'creating',
+            error: null,
+          },
+        };
+      });
+      if (activeThreadIdRef.current === threadId && entry.optimisticMessage) {
+        setInTurn(true);
+      }
+
+      try {
+        let resolvedThreadId = threadId;
+        if (entry.sessionCreated) {
+          if (entry.optimisticMessage) {
+            await api.sendMessage(
+              threadId,
+              entry.payload.prompt ?? '',
+              'send',
+              entry.payload.attachments ?? [],
+              { clientId: entry.clientId },
+            );
+          }
+        } else {
+          const res = await api.createThread({
+            ...entry.payload,
+            sessionId: entry.sessionId,
+            ...(entry.optimisticMessage ? { clientId: entry.clientId } : {}),
+          });
+          if (res.threadId && res.threadId !== threadId) {
+            resolvedThreadId = res.threadId;
+          }
+        }
+        if (authScopeKeyRef.current !== startScope) return;
+        const stillPending = pendingCreationsRef.current[threadId]?.clientId === entry.clientId;
+        if (!stillPending) {
+          // Even if `local-db:messages:created` already reconciled (or the user dismissed) the
+          // pending entry before `createThread` resolved, `createThread` subscribed to
+          // `session:<sessionId>` on Desktop — ensure we register or release that subscription.
+          if (activeThreadIdRef.current === resolvedThreadId) {
+            if (
+              subscribedThreadIdRef.current !== resolvedThreadId &&
+              controllerStatusRef.current === 'online'
+            ) {
+              void subscribeActiveThread(resolvedThreadId, subscribedThreadIdRef.current);
+            }
+          } else if (
+            entry.optimisticMessage &&
+            subscribedThreadIdRef.current !== resolvedThreadId &&
+            controllerStatusRef.current === 'online'
+          ) {
+            void api.unsubscribeThread(resolvedThreadId).catch(() => undefined);
+          }
+          return;
+        }
+
+        const finalizedThread: UnifiedThread = {
+          ...entry.optimisticThread,
+          id: resolvedThreadId,
+          sessionId:
+            resolvedThreadId === threadId
+              ? entry.sessionId
+              : parseThreadKey(resolvedThreadId)?.sessionId ?? entry.sessionId,
+          running: Boolean(entry.optimisticMessage),
+        };
+        if (statusModeRef.current === 'active') {
+          setThreads((prev) => {
+            if (prev.some((item) => item.id === finalizedThread.id)) return prev;
+            const next = [finalizedThread, ...prev];
+            threadsRef.current = next;
+            return next;
+          });
+        }
+        updatePendingCreations((prev) => {
+          if (!prev[threadId]) return prev;
+          const next = { ...prev };
+          delete next[threadId];
+          return next;
+        });
+
+        if (activeThreadIdRef.current === threadId) {
+          if (resolvedThreadId !== threadId) {
+            activeThreadIdRef.current = resolvedThreadId;
+            setActiveThreadId(resolvedThreadId);
+            navigate(
+              { kind: 'threads', statusMode: 'active', threadId: resolvedThreadId },
+              true,
+            );
+          }
+          if (controllerStatusRef.current === 'online') {
+            void subscribeActiveThread(resolvedThreadId, subscribedThreadIdRef.current);
+          }
+          setTimeout(
+            () => void loadMessagesForThread(resolvedThreadId, 'post-send', { silent: true }),
+            500,
+          );
+        } else if (
+          entry.optimisticMessage &&
+          subscribedThreadIdRef.current !== resolvedThreadId &&
+          controllerStatusRef.current === 'online'
+        ) {
+          void api.unsubscribeThread(resolvedThreadId).catch(() => undefined);
+        }
+        scheduleThreadsSync('thread-created', true);
+      } catch (err) {
+        if (authScopeKeyRef.current !== startScope) return;
+        const createdThread =
+          err && typeof err === 'object'
+            ? (err as { createdThread?: { threadId: string; executorId: string; sessionId: string } })
+                .createdThread
+            : undefined;
+        const actualThreadId = createdThread?.threadId || threadId;
+        if (!isSamePending()) {
+          if (
+            createdThread &&
+            activeThreadIdRef.current !== actualThreadId &&
+            subscribedThreadIdRef.current !== actualThreadId &&
+            controllerStatusRef.current === 'online'
+          ) {
+            void api.unsubscribeThread(actualThreadId).catch(() => undefined);
+          }
+          return;
+        }
+        const msg = err instanceof Error ? err.message : String(err);
+        const isCancelledByStop = Boolean(
+          err && typeof err === 'object' && (err as { code?: unknown }).code === 'CANCELLED_BY_STOP',
+        );
+        const isUncertainTimeout = /timed?\s*out|timeout/i.test(msg);
+        const sessionCreated = entry.sessionCreated || Boolean(createdThread);
+
+        if (isCancelledByStop) {
+          updatePendingCreations((prev) => {
+            if (!prev[threadId]) return prev;
+            const next = { ...prev };
+            delete next[threadId];
+            return next;
+          });
+          if (!entry.uncertainTimeout && entry.payload.attachments?.length) {
+            for (const att of entry.payload.attachments) {
+              void api.discardUploadedAttachment(att);
+            }
+          }
+          if (sessionCreated) {
+            const stoppedThread: UnifiedThread = {
+              ...entry.optimisticThread,
+              id: actualThreadId,
+              sessionId: createdThread?.sessionId || entry.sessionId,
+              running: false,
+            };
+            if (statusModeRef.current === 'active') {
+              setThreads((prev) => {
+                if (prev.some((item) => item.id === stoppedThread.id)) return prev;
+                const next = [stoppedThread, ...prev];
+                threadsRef.current = next;
+                return next;
+              });
+            }
+            if (activeThreadIdRef.current === threadId) {
+              if (actualThreadId !== threadId) {
+                activeThreadIdRef.current = actualThreadId;
+                setActiveThreadId(actualThreadId);
+                navigate({ kind: 'threads', statusMode: 'active', threadId: actualThreadId }, true);
+              }
+              setMessages((prev) => prev.filter((m) => m.clientId !== entry.clientId || Boolean(m.id)));
+              setInTurn(false);
+              if (controllerStatusRef.current === 'online') {
+                void subscribeActiveThread(actualThreadId, subscribedThreadIdRef.current);
+              }
+            } else if (
+              subscribedThreadIdRef.current !== actualThreadId &&
+              controllerStatusRef.current === 'online'
+            ) {
+              void api.unsubscribeThread(actualThreadId).catch(() => undefined);
+            }
+            scheduleThreadsSync('thread-created-stopped', true);
+          } else {
+            if (activeThreadIdRef.current === threadId) {
+              setInTurn(false);
+            }
+            leaveActiveThread(threadId, null);
+          }
+          return;
+        }
+
+        updatePendingCreations((prev) => {
+          const cur = prev[threadId];
+          if (!cur) return prev;
+          const next = { ...prev };
+          if (actualThreadId !== threadId) {
+            delete next[threadId];
+          }
+          next[actualThreadId] = {
+            ...cur,
+            threadId: actualThreadId,
+            sessionId: createdThread?.sessionId || cur.sessionId,
+            optimisticThread: {
+              ...cur.optimisticThread,
+              id: actualThreadId,
+              sessionId: createdThread?.sessionId || cur.sessionId,
+              running: false,
+            },
+            status: 'error',
+            sessionCreated,
+            uncertainTimeout: cur.uncertainTimeout || isUncertainTimeout,
+            error: msg,
+          };
+          return next;
+        });
+        if (activeThreadIdRef.current === threadId) {
+          if (actualThreadId !== threadId) {
+            activeThreadIdRef.current = actualThreadId;
+            setActiveThreadId(actualThreadId);
+            navigate({ kind: 'threads', statusMode: 'active', threadId: actualThreadId }, true);
+          }
+          setInTurn(false);
+          if (
+            sessionCreated &&
+            subscribedThreadIdRef.current !== actualThreadId &&
+            controllerStatusRef.current === 'online'
+          ) {
+            void subscribeActiveThread(actualThreadId, subscribedThreadIdRef.current);
+          }
+        } else if (
+          sessionCreated &&
+          subscribedThreadIdRef.current !== actualThreadId &&
+          controllerStatusRef.current === 'online'
+        ) {
+          void api.unsubscribeThread(actualThreadId).catch(() => undefined);
+        }
+        if (sessionCreated) {
+          scheduleThreadsSync('thread-created-partial', true);
+        }
+      }
+    },
+    [
+      leaveActiveThread,
+      loadMessagesForThread,
+      navigate,
+      scheduleThreadsSync,
+      subscribeActiveThread,
+      updatePendingCreations,
+    ],
+  );
+
+  const handleSubmitNewThreadDraft = useCallback(
+    (draft: NewThreadDraftSubmission) => {
+      const now = Date.now();
+      const sessionId = randomUuid();
+      const threadId = makeThreadKey(draft.executorId, sessionId);
+      const clientId = draft.clientId?.trim() || randomUuid();
+      const { runnerName, modelSelection, draftFiles, ...payload } = draft;
+      const optimisticThread = buildOptimisticThread({
+        threadId,
+        sessionId,
+        executorId: draft.executorId,
+        executorName: runnerName,
+        workingDir: draft.workingDir,
+        agentKind: draft.agentKind,
+        model: draft.model,
+        prompt: draft.prompt,
+        attachments: draft.attachments,
+        fallbackTitle: t('newThread.title'),
+        now,
+      });
+      const optimisticMessage = buildOptimisticUserMessage({
+        clientId,
+        prompt: draft.prompt,
+        attachments: draft.attachments,
+        now,
+      });
+      const entry: PendingThreadCreation = {
+        threadId,
+        executorId: draft.executorId,
+        sessionId,
+        clientId,
+        payload,
+        modelSelection,
+        draftFiles,
+        optimisticThread,
+        optimisticMessage,
+        status: 'creating',
+        sessionCreated: false,
+        uncertainTimeout: false,
+        error: null,
+        createdAt: now,
+      };
+
+      updatePendingCreations((prev) => ({ ...prev, [threadId]: entry }));
+
+      // Release any previous thread subscription and enter the new thread view immediately.
+      const prevId = activeThreadIdRef.current;
+      if (prevId && prevId !== threadId) {
+        void api.flushCache();
+        const prevSub = subscribedThreadIdRef.current;
+        if (prevSub && prevSub !== threadId) {
+          subscribedThreadIdRef.current = null;
+          if (controllerStatusRef.current === 'online' && tabLeadershipRef.current === 'leader') {
+            void api.unsubscribeThread(prevSub).catch(() => undefined);
+          }
+        }
+      }
+      setStatusMode('active');
+      statusModeRef.current = 'active';
+      activeThreadIdRef.current = threadId;
+      liveStreamRevisionRef.current += 1;
+      threadOpenEpochRef.current += 1;
+      messageLoadSeqRef.current += 1;
+      pendingSubscribeThreadIdRef.current = null;
+      setDeepLinkUnavailableId(null);
+      setActiveThreadId(threadId);
+      setMessages(optimisticMessage ? [optimisticMessage] : []);
+      setPendingInteractions([]);
+      resetInputProjection();
+      setStreaming(EMPTY_STREAMING);
+      setInTurn(Boolean(optimisticMessage));
+      setLoadingMessages(false);
+      navigate({ kind: 'threads', statusMode: 'active', threadId });
+
+      void runPendingThreadCreation(threadId);
+    },
+    [navigate, resetInputProjection, runPendingThreadCreation, t, updatePendingCreations],
+  );
+
+  const handleEditPendingCreation = useCallback(
+    (threadId: string) => {
+      const entry = pendingCreationsRef.current[threadId];
+      if (!entry) return;
+      updatePendingCreations((prev) => {
+        if (!prev[threadId]) return prev;
+        const next = { ...prev };
+        delete next[threadId];
+        return next;
+      });
+      if (!entry.sessionCreated) {
+        leaveActiveThread(threadId, null);
+      } else if (activeThreadIdRef.current === threadId) {
+        setMessages((prev) => prev.filter((m) => m.clientId !== entry.clientId || Boolean(m.id)));
+      }
+      restoreDraftNonceRef.current += 1;
+      setNewThreadExecutorId(entry.executorId);
+      setNewThreadRestoreDraft({
+        nonce: restoreDraftNonceRef.current,
+        executorId: entry.executorId,
+        workingDir: entry.payload.workingDir,
+        prompt: entry.payload.prompt,
+        modelSelection: entry.modelSelection,
+        attachments: entry.draftFiles,
+        keepProtected: entry.uncertainTimeout,
+        error: entry.error,
+      });
+      setNewThreadOpen(true);
+    },
+    [leaveActiveThread, updatePendingCreations],
+  );
+
+  const handleDismissPendingCreation = useCallback(
+    (threadId: string) => {
+      const entry = pendingCreationsRef.current[threadId];
+      if (!entry) return;
+      updatePendingCreations((prev) => {
+        if (!prev[threadId]) return prev;
+        const next = { ...prev };
+        delete next[threadId];
+        return next;
+      });
+      if (!entry.uncertainTimeout && entry.payload.attachments?.length) {
+        for (const att of entry.payload.attachments) {
+          void api.discardUploadedAttachment(att);
+        }
+      }
+      if (!entry.sessionCreated) {
+        leaveActiveThread(threadId, null);
+      } else if (activeThreadIdRef.current === threadId) {
+        setMessages((prev) => prev.filter((m) => m.clientId !== entry.clientId || Boolean(m.id)));
+      }
+    },
+    [leaveActiveThread, updatePendingCreations],
+  );
 
   const handleThreadCreated = async (res: { threadId: string; executorId: string; sessionId: string }) => {
     setStatusMode('active');
@@ -3141,6 +3656,7 @@ export function App() {
               streaming={streaming}
               pendingInteractions={pendingInteractions}
               inputProjection={inputProjection}
+              pendingCreation={pendingCreationsById[activeThread.id] ?? null}
               inTurn={inTurn}
               loadingMessages={loadingMessages}
               isMobile={isMobile}
@@ -3152,6 +3668,21 @@ export function App() {
               }}
               onSelectTab={handleSelectThreadTab}
               onCloseTab={handleCloseFeatureTab}
+              onEditPendingCreation={
+                pendingCreationsById[activeThread.id]
+                  ? () => handleEditPendingCreation(activeThread.id)
+                  : undefined
+              }
+              onRetryPendingCreation={
+                pendingCreationsById[activeThread.id]
+                  ? () => void runPendingThreadCreation(activeThread.id)
+                  : undefined
+              }
+              onDismissPendingCreation={
+                pendingCreationsById[activeThread.id]
+                  ? () => handleDismissPendingCreation(activeThread.id)
+                  : undefined
+              }
               onNewThread={
                 onlineRunnerCount > 0
                   ? () => {
@@ -3178,12 +3709,38 @@ export function App() {
               }}
               onAbort={async () => {
                 const targetId = activeThread.id;
-                const res = await api.abortThread(targetId);
-                const accepted = res.inputProjection
-                  ? applyInputProjection(targetId, res.inputProjection)
-                  : activeThreadIdRef.current === targetId;
-                if (accepted) {
-                  setInTurn(Boolean(res.inputProjection?.turnInProgress));
+                const pendingBefore = pendingCreationsRef.current[targetId];
+                try {
+                  const res = await api.abortThread(targetId);
+                  const accepted = res.inputProjection
+                    ? applyInputProjection(targetId, res.inputProjection)
+                    : activeThreadIdRef.current === targetId;
+                  if (accepted) {
+                    setInTurn(Boolean(res.inputProjection?.turnInProgress));
+                  }
+                } catch (err) {
+                  // Only swallow startup NOT_FOUND before Desktop creates the session (in which
+                  // case `threadStopGeneration` was already incremented synchronously to cancel
+                  // `maker:input:enqueue` before dispatch). Surface all other Stop failures.
+                  const errCode =
+                    err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined;
+                  const errMsg = err instanceof Error ? err.message : String(err);
+                  const isNotFound =
+                    errCode === 'NOT_FOUND' ||
+                    /\bnot[\s_-]?found\b|session.*not\s+exist/i.test(errMsg);
+                  const pendingNow = pendingCreationsRef.current[targetId] ?? pendingBefore;
+                  if (
+                    isNotFound &&
+                    pendingNow &&
+                    pendingNow.status === 'creating' &&
+                    !pendingNow.sessionCreated
+                  ) {
+                    if (activeThreadIdRef.current === targetId) {
+                      setInTurn(false);
+                    }
+                    return;
+                  }
+                  throw err;
                 }
               }}
               onResumeQueue={async () => {
@@ -3285,14 +3842,18 @@ export function App() {
         accountScope={authScopeKey}
         runners={runners}
         preferredExecutorId={newThreadExecutorId}
+        restoreDraft={newThreadRestoreDraft}
         sendShortcut={displayShortcuts.sendMessage}
         onRefreshRunners={handleRefreshRunners}
         onDraftBusyChange={handleNewThreadDraftBusyChange}
+        onConsumeRestoreDraft={() => setNewThreadRestoreDraft(null)}
         onClose={() => {
           setNewThreadOpen(false);
           setNewThreadExecutorId(null);
+          setNewThreadRestoreDraft(null);
         }}
         onCreated={(res) => void handleThreadCreated(res)}
+        onSubmitDraft={handleSubmitNewThreadDraft}
       />
 
       {/* Lightweight In-App Release Announcement Reader Modal */}

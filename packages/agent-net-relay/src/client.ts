@@ -39,6 +39,8 @@ export interface AgentNetClientTransport {
   ownerPinnedHttp?: boolean;
   fetch?: typeof globalThis.fetch;
   createWebSocket?: (url: string, options: WebSocket.ClientOptions) => WebSocket | Promise<WebSocket>;
+  /** Header timeout for direct storage GETs before falling back to the relay. Defaults to 6s. */
+  directReadTimeoutMs?: number;
 }
 /** The host supplies its existing account-authenticated HTTP client for enrollment/renewal. */
 export function createEnrollmentRequest(identity: Identity, name: string): EnrollmentRequest {
@@ -102,6 +104,11 @@ export async function pollTenantJoin(base: string, requestId: string, pollToken:
 }
 /** How long a client whose network could not reach the attachment storage keeps using the relay for media. */
 const DIRECT_STORAGE_RETRY_MS = 10 * 60_000;
+/**
+ * Default header timeout for direct storage GETs. Kept well below Desktop's 12s download-start
+ * watchdog so a stalled direct storage host falls back to the relay instead of aborting the whole download.
+ */
+export const DIRECT_READ_HEADER_TIMEOUT_MS = 6_000;
 export class AgentNetClient {
   readonly base: string;
   /** Uploads the relay granted direct transfer for (until complete). */
@@ -307,7 +314,8 @@ export class AgentNetClient {
   }
   private async directRead(target: DirectMediaRequest, range: string | undefined, signal?: AbortSignal): Promise<Response | undefined> {
     const deadline = new AbortController();
-    const timer = setTimeout(() => deadline.abort(), 30_000); unrefTimer(timer);
+    const timeoutMs = this.transport.directReadTimeoutMs ?? DIRECT_READ_HEADER_TIMEOUT_MS;
+    const timer = setTimeout(() => deadline.abort(), timeoutMs); unrefTimer(timer);
     try {
       let response: Response;
       try {

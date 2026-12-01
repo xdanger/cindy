@@ -134,6 +134,7 @@ export const en = {
   'thread.queueRemove': 'Remove queued message',
   'thread.queueAttachmentCount': '{count} attachment(s)',
   'thread.queueAutoContinue': 'Auto-continue',
+  'thread.inputEdit': 'Edit',
   'thread.inputRetry': 'Retry',
   'thread.inputDismiss': 'Dismiss',
   'composer.attach': 'Attach images or files',

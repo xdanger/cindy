@@ -300,6 +300,8 @@ export type ModelSpeed = false | true | 'ultrafast';
 
 export interface CreateThreadPayload {
   executorId: string;
+  /** Optional client pre-generated session ID for optimistic navigation (idempotent on Desktop). */
+  sessionId?: string;
   workingDir?: string;
   agentKind?: string;
   model?: string;

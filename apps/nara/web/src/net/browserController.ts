@@ -53,14 +53,15 @@ import {
 } from '@cindy/agent-net-protocol';
 import {
   buildUploadedAttachment,
-  effectiveUploadMimeType,
   extractAttachmentOssKey,
   isFetchableDesktopMediaUrl,
+  resolveUploadMimeType,
   uploadExtForName,
   type NaraSerializedAttachment,
 } from '../attachments';
 import type { BrowserAuth } from './browserAuth';
 import {
+  compressBrowserImageForUpload,
   computeOfficialAgentNetSlot,
   openBrowserEncryptedMedia,
   remoteMediaCache,
@@ -1462,7 +1463,13 @@ export class BrowserNaraController {
     };
 
     assertCurrent();
-    const contentType = effectiveUploadMimeType(file.type || undefined);
+    const inferredMime = resolveUploadMimeType(file.name, file.type || undefined);
+    const compressed = await compressBrowserImageForUpload(file, inferredMime, {
+      signal: opts?.signal,
+    });
+    assertCurrent();
+    const uploadBlob: Blob = compressed?.blob ?? file;
+    const contentType = compressed?.mimeType ?? inferredMime;
     const peerFallbackAuthenticated = this.isPeerAgentNetFallbackAuthenticated(targetId);
     const { cert: peerCert, directoryUnavailable } = peerFallbackAuthenticated
       ? { cert: null, directoryUnavailable: false }
@@ -1492,26 +1499,26 @@ export class BrowserNaraController {
         slot,
         recipientDeviceId: targetId,
         recipientTransportKey: peerCert.transportKey,
-        size: file.size,
+        size: uploadBlob.size,
         contentType,
         read: async (offset, length) =>
-          new Uint8Array(await file.slice(offset, offset + length).arrayBuffer()),
+          new Uint8Array(await uploadBlob.slice(offset, offset + length).arrayBuffer()),
         signal: opts?.signal,
-        onProgress: (loaded) => opts?.onProgress?.(loaded, file.size),
+        onProgress: (loaded) => opts?.onProgress?.(loaded, uploadBlob.size),
         assertCurrent,
       });
       assertCurrent();
       const attachment = buildUploadedAttachment({
         ossKey: uploaded.key,
         name: file.name,
-        size: file.size,
+        size: uploadBlob.size,
         sha256: uploaded.sha256,
         mimeType: contentType,
       });
       if (attachment.category === 'image') {
         sentMediaPreviewCache.register(
           [attachment.url ?? attachment.path, `sha256:${attachment.sha256}`],
-          file,
+          uploadBlob,
           attachment.mimeType,
         );
       }
@@ -1519,7 +1526,7 @@ export class BrowserNaraController {
     }
 
     // Legacy Device-Link OSS presign-put fallback for non-Agent-Net peers (or authenticated fallback).
-    const sha256 = await sha256BlobHex(file, { signal: opts?.signal });
+    const sha256 = await sha256BlobHex(uploadBlob, { signal: opts?.signal });
     assertCurrent();
     const presigned = await this.officialFetch<{
       putUrl?: string;
@@ -1528,9 +1535,9 @@ export class BrowserNaraController {
     }>('device-link', '/api/device-link/media/presign-put', {
       method: 'POST',
       body: {
-        size: file.size,
+        size: uploadBlob.size,
         contentType,
-        ext: uploadExtForName(file.name, file.type || undefined),
+        ext: uploadExtForName(file.name, contentType),
       },
       timeoutMs: 12_000,
       assertCurrent,
@@ -1568,13 +1575,13 @@ export class BrowserNaraController {
           const res = await fetch(urls[attempt]!, {
             method: 'PUT',
             headers,
-            body: file,
+            body: uploadBlob,
             signal: opts?.signal,
           });
           assertCurrent();
           if (res.ok) {
             uploadedOk = true;
-            opts?.onProgress?.(file.size, file.size);
+            opts?.onProgress?.(uploadBlob.size, uploadBlob.size);
             break;
           }
           lastError = new Error(`Attachment upload failed (HTTP ${res.status})`);
@@ -1591,14 +1598,14 @@ export class BrowserNaraController {
       const attachment = buildUploadedAttachment({
         ossKey: presigned.key,
         name: file.name,
-        size: file.size,
+        size: uploadBlob.size,
         sha256,
         mimeType: contentType,
       });
       if (attachment.category === 'image') {
         sentMediaPreviewCache.register(
           [attachment.url ?? attachment.path, `sha256:${attachment.sha256}`],
-          file,
+          uploadBlob,
           attachment.mimeType,
         );
       }

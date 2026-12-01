@@ -1653,11 +1653,12 @@ describe('BrowserNaraRuntime & review regressions', () => {
         'maker:input:enqueue',
       ]);
 
-      // 3. createThread with ACP agent + attachment -> clamps createOpts.agentKind away from 'acp'
-      //    so Desktop INPUT_ENQUEUE admits ordinary ACP tasks (matching Mobile inputProjection.ts)
+      // 3. createThread with ACP agent + attachment + pre-generated sessionId -> forwards `id` and
+      //    clamps createOpts.agentKind away from 'acp' so Desktop INPUT_ENQUEUE admits ordinary ACP tasks
       calls.length = 0;
       await rt.createThread({
         executorId: 'dev-1',
+        sessionId: 'pre-gen-sess-1',
         workingDir: '/work/app',
         agentKind: 'acp',
         providerId: 'acp-plugin:antigravity:agy',
@@ -1667,6 +1668,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
         clientId: 'cid-acp-1',
       });
       expect(calls.map((c) => c.channel)).toEqual(['maker:create-session', 'maker:input:enqueue']);
+      expect((calls[0]!.args[0] as Record<string, unknown>).id).toBe('pre-gen-sess-1');
       const createdQueued = calls[1]!.args[1] as Record<string, unknown>;
       expect(createdQueued.clientId).toBe('cid-acp-1');
       expect((createdQueued.createOpts as Record<string, unknown>).agentKind).toBe('claude-code');
@@ -1692,6 +1694,151 @@ describe('BrowserNaraRuntime & review regressions', () => {
       await expect(
         rt.sendMessage('dev-1::s1', 'hi', 'send', [img], { clientId: 'cid-timeout-1' }),
       ).resolves.toBeNull();
+
+      // 5. Stop during createThread cancels before maker:input:enqueue is dispatched
+      let releaseCreate!: () => void;
+      const invokedChannels: string[] = [];
+      const createStarted = new Promise<void>((resolve) => {
+        vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+          invokedChannels.push(channel);
+          if (channel === 'maker:create-session') {
+            resolve();
+            await new Promise<void>((r) => {
+              releaseCreate = r;
+            });
+            return { id: 'pre-gen-stop-1', sessionId: 'pre-gen-stop-1', workDir: '/work/app' };
+          }
+          if (channel === 'maker:input:stop') {
+            throw Object.assign(new Error('Session not found'), { code: 'NOT_FOUND' });
+          }
+          return null;
+        });
+      });
+      const createPromise = rt.createThread({
+        executorId: 'dev-1',
+        sessionId: 'pre-gen-stop-1',
+        workingDir: '/work/app',
+        agentKind: 'codex',
+        prompt: 'should not send after stop',
+        attachments: [img],
+        clientId: 'cid-stop-1',
+      });
+      await createStarted;
+      await expect(rt.abortThread('dev-1::pre-gen-stop-1')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      releaseCreate();
+      await expect(createPromise).rejects.toMatchObject({
+        code: 'CANCELLED_BY_STOP',
+        createdThread: {
+          threadId: 'dev-1::pre-gen-stop-1',
+          executorId: 'dev-1',
+          sessionId: 'pre-gen-stop-1',
+        },
+      });
+      expect(invokedChannels).not.toContain('maker:input:enqueue');
+
+      // 6. Stop while initial maker:input:enqueue is in flight (downloading attachments on Desktop)
+      //    persists durableDelivery cancellation via maker:input:remove and surfaces CANCELLED_BY_STOP
+      let releaseEnqueue!: () => void;
+      const inFlightCalls: Array<{ channel: string; args: unknown[] }> = [];
+      const enqueueStarted = new Promise<void>((resolve) => {
+        vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel, args) => {
+          inFlightCalls.push({ channel, args });
+          if (channel === 'maker:create-session') {
+            return { id: 'pre-gen-inflight-1', sessionId: 'pre-gen-inflight-1', workDir: '/work/app' };
+          }
+          if (channel === 'maker:input:enqueue') {
+            resolve();
+            await new Promise<void>((r) => {
+              releaseEnqueue = r;
+            });
+            return { pendingQueue: [], queuePaused: false, turnInProgress: false };
+          }
+          if (channel === 'maker:input:remove') {
+            return {
+              pendingQueue: [],
+              queuePaused: false,
+              turnInProgress: false,
+              inputDeliveryCancelled: true,
+            };
+          }
+          if (channel === 'maker:input:stop') {
+            return { pendingQueue: [], queuePaused: false, turnInProgress: false };
+          }
+          return null;
+        });
+      });
+      const inFlightCreate = rt.createThread({
+        executorId: 'dev-1',
+        sessionId: 'pre-gen-inflight-1',
+        workingDir: '/work/app',
+        agentKind: 'codex',
+        prompt: 'cancel during attachment download',
+        attachments: [img],
+        clientId: 'cid-inflight-stop-1',
+      });
+      await enqueueStarted;
+      await rt.abortThread('dev-1::pre-gen-inflight-1');
+      releaseEnqueue();
+      await expect(inFlightCreate).rejects.toMatchObject({
+        code: 'CANCELLED_BY_STOP',
+        createdThread: {
+          threadId: 'dev-1::pre-gen-inflight-1',
+          executorId: 'dev-1',
+          sessionId: 'pre-gen-inflight-1',
+        },
+      });
+      expect(inFlightCalls.find((c) => c.channel === 'maker:input:remove')?.args).toEqual([
+        'pre-gen-inflight-1',
+        'cid-inflight-stop-1',
+        { durableDelivery: true },
+      ]);
+
+      // 7. Stop while retried sendMessage enqueue is in flight also cancels via durableDelivery remove
+      let releaseRetryEnqueue!: () => void;
+      const retryCalls: Array<{ channel: string; args: unknown[] }> = [];
+      const retryStarted = new Promise<void>((resolve) => {
+        vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel, args) => {
+          retryCalls.push({ channel, args });
+          if (channel === 'local-db:sessions:get') {
+            return { id: 'pre-gen-inflight-1', agentKind: 'codex' };
+          }
+          if (channel === 'maker:input:enqueue') {
+            resolve();
+            await new Promise<void>((r) => {
+              releaseRetryEnqueue = r;
+            });
+            return { pendingQueue: [], queuePaused: false, turnInProgress: false };
+          }
+          if (channel === 'maker:input:remove') {
+            return {
+              pendingQueue: [],
+              queuePaused: false,
+              turnInProgress: false,
+              inputDeliveryCancelled: true,
+            };
+          }
+          if (channel === 'maker:input:stop') {
+            return { pendingQueue: [], queuePaused: false, turnInProgress: false };
+          }
+          return null;
+        });
+      });
+      const retrySend = rt.sendMessage(
+        'dev-1::pre-gen-inflight-1',
+        'retry attachment send',
+        'send',
+        [img],
+        { clientId: 'cid-retry-stop-1' },
+      );
+      await retryStarted;
+      await rt.abortThread('dev-1::pre-gen-inflight-1');
+      releaseRetryEnqueue();
+      await expect(retrySend).rejects.toMatchObject({ code: 'CANCELLED_BY_STOP' });
+      expect(retryCalls.find((c) => c.channel === 'maker:input:remove')?.args).toEqual([
+        'pre-gen-inflight-1',
+        'cid-retry-stop-1',
+        { durableDelivery: true },
+      ]);
 
       rt.dispose();
     });

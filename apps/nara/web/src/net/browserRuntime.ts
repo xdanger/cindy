@@ -346,6 +346,23 @@ export class BrowserNaraRuntime {
   private readonly threadMessagesLiveVersion = new Map<string, number>();
   private readonly threadMessagesFetchSeq = new Map<string, number>();
   private readonly threadStopGeneration = new Map<string, number>();
+  private readonly pendingEnqueueClientIds = new Map<string, Set<string>>();
+  private readonly cancelledEnqueueClientIds = new Set<string>();
+
+  private trackPendingEnqueue(threadId: string, clientId: string): () => void {
+    let set = this.pendingEnqueueClientIds.get(threadId);
+    if (!set) {
+      set = new Set();
+      this.pendingEnqueueClientIds.set(threadId, set);
+    }
+    set.add(clientId);
+    return () => {
+      const cur = this.pendingEnqueueClientIds.get(threadId);
+      if (!cur) return;
+      cur.delete(clientId);
+      if (cur.size === 0) this.pendingEnqueueClientIds.delete(threadId);
+    };
+  }
   private readonly pendingTimedOutSteers = new Set<string>();
   private readonly inFlightProjectionFetches = new Map<
     string,
@@ -1289,7 +1306,30 @@ export class BrowserNaraRuntime {
     const firstPrompt = payload.prompt?.trim() ?? '';
     const attachments = payload.attachments ? [...payload.attachments] : [];
 
+    const requestedSessionId = payload.sessionId?.trim() || undefined;
+    const requestedThreadId = requestedSessionId ? makeThreadKey(executorId, requestedSessionId) : null;
+    const initialStopGen = requestedThreadId
+      ? (this.threadStopGeneration.get(requestedThreadId) ?? 0)
+      : 0;
+    const assertNotStopped = (
+      targetThreadId: string,
+      createdThread?: { threadId: string; executorId: string; sessionId: string },
+    ) => {
+      const requestedStopped =
+        requestedThreadId !== null &&
+        (this.threadStopGeneration.get(requestedThreadId) ?? 0) !== initialStopGen;
+      const targetStopped =
+        targetThreadId !== requestedThreadId &&
+        (this.threadStopGeneration.get(targetThreadId) ?? 0) > 0;
+      if (requestedStopped || targetStopped) {
+        throw Object.assign(new Error('Message cancelled by Stop'), {
+          code: 'CANCELLED_BY_STOP',
+          ...(createdThread ? { createdThread } : {}),
+        });
+      }
+    };
     const createPayload: Record<string, unknown> = {
+      ...(requestedSessionId ? { id: requestedSessionId } : {}),
       agentKind,
       ...(model ? { model } : {}),
       ...(providerId ? { providerId } : {}),
@@ -1307,7 +1347,14 @@ export class BrowserNaraRuntime {
       (typeof created?.id === 'string' && created.id) ||
       '';
     if (sessionId && (firstPrompt || attachments.length > 0)) {
+      const createdThread = {
+        threadId: makeThreadKey(executorId, sessionId),
+        executorId,
+        sessionId,
+      };
+      assertNotStopped(createdThread.threadId, createdThread);
       await this.controller.subscribe(executorId, ['sessions', `session:${sessionId}` as Topic]).catch(() => undefined);
+      assertNotStopped(createdThread.threadId, createdThread);
       const resolvedWorkingDir =
         workingDir || (typeof created?.workDir === 'string' ? created.workDir.trim() : '');
       const queued = buildQueuedMessagePayload({
@@ -1322,8 +1369,12 @@ export class BrowserNaraRuntime {
         providerId,
         clientId: payload.clientId,
       });
-      const invokeOpts =
-        attachments.length > 0 ? { timeoutMs: attachmentInvokeTimeoutMs(attachments) } : undefined;
+      const invokeOpts = {
+        ...(attachments.length > 0 ? { timeoutMs: attachmentInvokeTimeoutMs(attachments) } : {}),
+        beforeDispatch: () => assertNotStopped(createdThread.threadId, createdThread),
+      };
+      const cancelKey = `${createdThread.threadId}::${queued.clientId}`;
+      const untrackPending = this.trackPendingEnqueue(createdThread.threadId, queued.clientId);
       try {
         await this.controller.invoke(
           executorId,
@@ -1331,19 +1382,34 @@ export class BrowserNaraRuntime {
           [sessionId, queued, { sendAtMs: Date.now() }],
           invokeOpts,
         );
+        if (this.cancelledEnqueueClientIds.delete(cancelKey)) {
+          throw Object.assign(new Error('Message cancelled by Stop'), {
+            code: 'CANCELLED_BY_STOP',
+            createdThread,
+          });
+        }
       } catch (err) {
+        if (err && typeof err === 'object' && (err as { code?: unknown }).code === 'CANCELLED_BY_STOP') {
+          this.cancelledEnqueueClientIds.delete(cancelKey);
+          (err as Error & { createdThread?: typeof createdThread }).createdThread = createdThread;
+          throw err;
+        }
+        if (this.cancelledEnqueueClientIds.delete(cancelKey)) {
+          throw Object.assign(new Error('Message cancelled by Stop'), {
+            code: 'CANCELLED_BY_STOP',
+            createdThread,
+          });
+        }
         const accepted =
           isTimeoutInvokeError(err) &&
           (await this.wasMessageAccepted(executorId, sessionId, queued.clientId));
         if (!accepted) {
           const wrapped = err instanceof Error ? err : new Error(String(err));
-          (wrapped as Error & { createdThread?: { threadId: string; executorId: string; sessionId: string } }).createdThread = {
-            threadId: makeThreadKey(executorId, sessionId),
-            executorId,
-            sessionId,
-          };
+          (wrapped as Error & { createdThread?: typeof createdThread }).createdThread = createdThread;
           throw wrapped;
         }
+      } finally {
+        untrackPending();
       }
     }
     return {
@@ -1705,6 +1771,8 @@ export class BrowserNaraRuntime {
       }
     }
 
+    const cancelKey = `${threadId}::${queued.clientId}`;
+    const untrackPending = this.trackPendingEnqueue(threadId, queued.clientId);
     try {
       const projection = await this.controller.invoke<unknown>(
         parsed.executorId,
@@ -1712,8 +1780,18 @@ export class BrowserNaraRuntime {
         [parsed.sessionId, queued, { sendAtMs: Date.now() }],
         invokeOpts,
       );
+      if (this.cancelledEnqueueClientIds.delete(cancelKey)) {
+        throw Object.assign(new Error('Message cancelled by Stop'), { code: 'CANCELLED_BY_STOP' });
+      }
       return normalizeInputProjection(projection);
     } catch (err) {
+      if (err && typeof err === 'object' && (err as { code?: unknown }).code === 'CANCELLED_BY_STOP') {
+        this.cancelledEnqueueClientIds.delete(cancelKey);
+        throw err;
+      }
+      if (this.cancelledEnqueueClientIds.delete(cancelKey)) {
+        throw Object.assign(new Error('Message cancelled by Stop'), { code: 'CANCELLED_BY_STOP' });
+      }
       if (
         isTimeoutInvokeError(err) &&
         (await this.wasMessageAccepted(parsed.executorId, parsed.sessionId, queued.clientId))
@@ -1721,6 +1799,8 @@ export class BrowserNaraRuntime {
         return null;
       }
       throw err;
+    } finally {
+      untrackPending();
     }
   }
 
@@ -1748,11 +1828,31 @@ export class BrowserNaraRuntime {
     const parsed = parseThreadKey(threadId);
     if (!parsed) throw new Error('Invalid thread id');
     this.threadStopGeneration.set(threadId, (this.threadStopGeneration.get(threadId) ?? 0) + 1);
+    const inFlightClientIds = [...(this.pendingEnqueueClientIds.get(threadId) ?? [])];
+    let cancelledProjection: ThreadInputProjection | null = null;
+    for (const clientId of inFlightClientIds) {
+      // If a `maker:input:enqueue` is already in flight on Desktop (e.g. downloading OSS
+      // attachments during initial creation or retry), persist a durable cancellation tombstone
+      // so Desktop discards the input once materialization finishes instead of running after Stop.
+      const removeRaw = await this.controller.invoke<unknown>(
+        parsed.executorId,
+        'maker:input:remove',
+        [parsed.sessionId, clientId, { durableDelivery: true }],
+      );
+      if (
+        removeRaw &&
+        typeof removeRaw === 'object' &&
+        (removeRaw as { inputDeliveryCancelled?: unknown }).inputDeliveryCancelled === true
+      ) {
+        this.cancelledEnqueueClientIds.add(`${threadId}::${clientId}`);
+        cancelledProjection = normalizeInputProjection(removeRaw);
+      }
+    }
     const raw = await this.controller.invoke<unknown>(parsed.executorId, 'maker:input:stop', [
       parsed.sessionId,
       { keepQueue: true, pauseQueue: true, stopRequestId: randomUuid() },
     ]);
-    return normalizeInputProjection(raw);
+    return normalizeInputProjection(raw) ?? cancelledProjection;
   }
 
   async resumeThreadQueue(threadId: string): Promise<ThreadInputProjection | null> {

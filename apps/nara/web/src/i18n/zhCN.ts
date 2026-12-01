@@ -136,6 +136,7 @@ export const zhCN: Record<MessageKey, string> = {
   'thread.queueRemove': '移除排队消息',
   'thread.queueAttachmentCount': '{count} 个附件',
   'thread.queueAutoContinue': '自动继续',
+  'thread.inputEdit': '编辑',
   'thread.inputRetry': '重试',
   'thread.inputDismiss': '关闭',
   'composer.attach': '添加图片或文件',
