@@ -837,16 +837,19 @@ export class DiagnosticsReporter {
 
     const onVisibilityChange = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        this.reconcileAdoptedEntries();
+        if (this.queue.length === 0) return;
         this.persistQueue(false);
         void this.flush({ keepalive: true });
       }
     };
 
     const onPageHide = () => {
+      this.reconcileAdoptedEntries();
       // Transfer queue ownership exclusively to the next tab (avoiding a racing keepalive upload
       // against reload adoption that would duplicate the same batch in R2).
       if (this.uploading) {
-        this.persistQueue(false);
+        if (this.queue.length > 0) this.persistQueue(false);
         return;
       }
       if (this.queue.length > 0) {
@@ -857,6 +860,11 @@ export class DiagnosticsReporter {
         this.clearDebounceTimer();
         this.emitStatus();
       }
+    };
+
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (!event.persisted || !this.enabled) return;
+      this.reclaimOwnOrphanedQueue();
     };
 
     const onOnline = () => {
@@ -891,6 +899,7 @@ export class DiagnosticsReporter {
     window.addEventListener('error', onError);
     window.addEventListener('unhandledrejection', onRejection);
     window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('pageshow', onPageShow);
     window.addEventListener('online', onOnline);
     window.addEventListener('storage', onStorage);
     if (typeof document !== 'undefined') {
@@ -903,6 +912,7 @@ export class DiagnosticsReporter {
       window.removeEventListener('error', onError);
       window.removeEventListener('unhandledrejection', onRejection);
       window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('pageshow', onPageShow);
       window.removeEventListener('online', onOnline);
       window.removeEventListener('storage', onStorage);
       if (typeof document !== 'undefined') {
@@ -977,6 +987,58 @@ export class DiagnosticsReporter {
       this.queueGeneration += 1;
       this.emitStatus();
     }
+  }
+
+  /**
+   * Reclaims our own persisted queue after a BFCache `pageshow` restore if no sibling tab
+   * adopted and removed it while the page was frozen.
+   */
+  reclaimOwnOrphanedQueue(): number {
+    if (!this.storage || !this.enabled) return 0;
+    let raw: string | null = null;
+    try {
+      raw = this.storage.getItem(this.tabQueueKey);
+    } catch {
+      return 0;
+    }
+    if (!raw) return 0;
+    let parsed: Partial<PersistedTabQueue> | null = null;
+    try {
+      parsed = JSON.parse(raw) as Partial<PersistedTabQueue> | null;
+    } catch {
+      return 0;
+    }
+    if (!parsed || !parsed.orphaned || !Array.isArray(parsed.entries) || parsed.entries.length === 0) {
+      return 0;
+    }
+
+    const reclaimed: QueuedDiagnosticEntry[] = [];
+    for (const item of parsed.entries) {
+      if (
+        item &&
+        typeof item === 'object' &&
+        typeof item.buildVersion === 'string' &&
+        typeof item.clientSessionId === 'string' &&
+        isValidStoredEvent(item.event)
+      ) {
+        reclaimed.push({
+          id: this.nextEntryId++,
+          buildVersion: item.buildVersion,
+          clientSessionId: item.clientSessionId,
+          accountScope: typeof item.accountScope === 'string' ? item.accountScope : null,
+          event: item.event,
+        });
+      }
+    }
+    if (reclaimed.length === 0) return 0;
+
+    this.queue = [...reclaimed, ...this.queue].slice(-MAX_MEMORY_QUEUE);
+    this.persistQueue(false);
+    this.emitStatus();
+    if (this.queue.length > 0) {
+      this.scheduleFlush(ERROR_FLUSH_DEBOUNCE_MS);
+    }
+    return reclaimed.length;
   }
 
   private clearPeriodicTimer(): void {

@@ -517,4 +517,37 @@ describe('DiagnosticsReporter lifecycle, batching & concurrency', () => {
     expect(uploadedBody.events.map((e) => e.message)).toEqual(['New error after resume']);
     suspendedTab.dispose();
   });
+
+  it('reclaims its own orphaned queue on BFCache restore when not adopted by another tab', async () => {
+    const storage = createMemoryStorage();
+    storage.setItem(DIAGNOSTICS_ENABLED_KEY, '1');
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ ok: true, batchId: 'bf-1', stored: 1 }), { status: 202 }));
+
+    const reporter = new DiagnosticsReporter({
+      storage,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      getOnline: () => true,
+    });
+    reporter.setAuthProvider(async () => ({ token: 'tok', region: 'cn', accountScope: 'cn:u1' }));
+
+    reporter.record({ level: 'error', category: 'runtime-error', message: 'Offline crash before bfcache' });
+    const [ownKey] = listQueueKeys(storage);
+    expect(ownKey).toBeTruthy();
+
+    // Simulate pagehide handoff (orphaned=true in storage, cleared in-memory) followed by BFCache pageshow.
+    const raw = JSON.parse(storage.getItem(ownKey!)!) as { updatedAt: number; orphaned: boolean; entries: unknown[] };
+    storage.setItem(ownKey!, JSON.stringify({ ...raw, orphaned: true }));
+    // Clear in-memory queue only (simulating pagehide without wiping storage)
+    (reporter as unknown as { queue: unknown[]; persistedEntryIds: Set<number> }).queue = [];
+    (reporter as unknown as { persistedEntryIds: Set<number> }).persistedEntryIds.clear();
+
+    const reclaimed = reporter.reclaimOwnOrphanedQueue();
+    expect(reclaimed).toBe(1);
+    expect(reporter.getStatus().pendingCount).toBe(1);
+
+    const res = await reporter.flush({ force: true });
+    expect(res.ok).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    reporter.dispose();
+  });
 });
