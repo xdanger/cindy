@@ -4,14 +4,16 @@ import './styles.css';
 import './themes.css';
 import { api } from './api';
 import { diagnosticsReporter } from './diagnosticsReporter';
+import { newThreadDraftStore } from './newThreadDraftStore';
 import { I18nProvider } from './i18n';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { App } from './App';
 
-// Wire diagnostics auth + global listeners outside <App /> so first-render crashes caught by
-// <ErrorBoundary> can still authenticate from a persisted session and flush immediately.
+// Wire diagnostics & cross-browser draft auth + global listeners outside <App /> so
+// first-render crashes and early hydrations can authenticate from a persisted session.
 diagnosticsReporter.setAuthProvider((opts) => api.getDiagnosticsAuthContext(opts));
 diagnosticsReporter.installGlobalListeners();
+newThreadDraftStore.setAuthProvider((opts) => api.getDiagnosticsAuthContext(opts));
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

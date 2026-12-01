@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import { threadDraftSync } from '../draftSync';
+import { makeDraftBlobId } from '../newThreadDraftStore';
 import {
   MAX_ATTACHMENTS,
   OSS_ATTACHMENT_MAX_BYTES,
@@ -49,6 +50,20 @@ export interface ComposerAttachmentItem {
   targetDeviceId: string;
 }
 
+export interface HydratableDraftAttachment {
+  blobId: string;
+  name: string;
+  size: number;
+  mimeType: string;
+  category: NaraAttachmentCategory;
+  file: File | null;
+  uploaded: NaraSerializedAttachment | null;
+  uploadedTargetDeviceId?: string;
+  staleUploadedPath?: string;
+  needsUpload: boolean;
+  loadingRemoteBlob?: boolean;
+}
+
 export interface LightboxImageTarget {
   url: string;
   name: string;
@@ -56,8 +71,6 @@ export interface LightboxImageTarget {
   sha256?: string;
   isLocalPreview?: boolean;
 }
-
-let nextLocalAttachmentSeq = 1;
 
 function classifyUploadErrorKey(error: unknown): MessageKey | null {
   const errObj = typeof error === 'object' && error !== null ? (error as { code?: unknown; message?: unknown }) : null;
@@ -76,7 +89,7 @@ function classifyUploadErrorKey(error: unknown): MessageKey | null {
 }
 
 function makeLocalAttachmentId(): string {
-  return `nara-att-${Date.now().toString(36)}-${nextLocalAttachmentSeq++}`;
+  return makeDraftBlobId();
 }
 
 export function extractClipboardFiles(dataTransfer: DataTransfer | null): File[] {
@@ -390,9 +403,66 @@ export function useComposerAttachments({
       return;
     }
 
-    if (!prevExec || prevExec === executorId) return;
+    if (prevExec === executorId) return;
     const current = itemsRef.current;
     if (current.length === 0) return;
+
+    // When executorId transitions from empty -> online Runner (e.g. restored draft waiting for runners
+    // to load), preserve already-ready attachments targeting this Runner and upload queued ones.
+    if (!prevExec) {
+      if (!executorId) return;
+      let changed = false;
+      const toQueue: string[] = [];
+      const updated: ComposerAttachmentItem[] = current.map((item) => {
+        if (item.status === 'ready' && item.uploaded && (!item.targetDeviceId || item.targetDeviceId === executorId)) {
+          if (item.targetDeviceId !== executorId) {
+            changed = true;
+            return { ...item, targetDeviceId: executorId };
+          }
+          return item;
+        }
+        if (item.status === 'uploading' && !controllersRef.current.has(item.localId)) {
+          // Waiting for remote cloud blob download to finish; attachResolvedFile will enqueue.
+          changed = true;
+          return { ...item, targetDeviceId: executorId };
+        }
+        if (item.file) {
+          changed = true;
+          toQueue.push(item.localId);
+          return {
+            ...item,
+            status: 'queued',
+            progress: 0,
+            error: null,
+            uploaded: null,
+            targetDeviceId: executorId,
+          };
+        }
+        if (item.status === 'ready' && item.uploaded && item.targetDeviceId !== executorId) {
+          changed = true;
+          return {
+            ...item,
+            status: 'error',
+            progress: 0,
+            error: t('composer.attachErrFailed'),
+            uploaded: null,
+            targetDeviceId: executorId,
+          };
+        }
+        return item;
+      });
+      if (changed) {
+        itemsRef.current = updated;
+        setItems(updated);
+      }
+      if (toQueue.length > 0 && enabledRef.current) {
+        for (const id of toQueue) {
+          if (!queueRef.current.includes(id)) queueRef.current.push(id);
+        }
+        pumpQueueRef.current();
+      }
+      return;
+    }
 
     generationRef.current += 1;
     queueRef.current = [];
@@ -403,11 +473,14 @@ export function useComposerAttachments({
         return item;
       }
       discardIfUnsubmitted(item.uploaded);
+      if (!item.file && item.status === 'uploading') {
+        return { ...item, targetDeviceId: executorId };
+      }
       return {
         ...item,
-        status: executorId ? 'queued' : 'error',
+        status: executorId && item.file ? 'queued' : 'error',
         progress: 0,
-        error: executorId ? null : t('composer.attachErrFailed'),
+        error: executorId && item.file ? null : t('composer.attachErrFailed'),
         uploaded: null,
         targetDeviceId: executorId,
       };
@@ -658,6 +731,263 @@ export function useComposerAttachments({
     [],
   );
 
+  const hydrateDraftAttachments = useCallback(
+    (entries: readonly HydratableDraftAttachment[], targetDeviceId: string) => {
+      const current = itemsRef.current;
+      const existingById = new Map(current.map((item) => [item.localId, item]));
+      const incomingIds = new Set(entries.map((entry) => entry.blobId));
+
+      for (const item of current) {
+        if (!incomingIds.has(item.localId)) {
+          queueRef.current = queueRef.current.filter((id) => id !== item.localId);
+          const ctrl = controllersRef.current.get(item.localId);
+          if (ctrl) {
+            ctrl.controller.abort();
+            ctrl.releaseSlot();
+            controllersRef.current.delete(item.localId);
+          }
+          revokePreview(item.previewUrl);
+        }
+      }
+
+      const toQueue: string[] = [];
+      const nextItems: ComposerAttachmentItem[] = entries.slice(0, MAX_ATTACHMENTS).map((entry) => {
+        const existing = existingById.get(entry.blobId);
+        const file = existing?.file ?? entry.file;
+        const previewUrl =
+          existing?.previewUrl ??
+          (file &&
+          entry.category === 'image' &&
+          typeof URL !== 'undefined' &&
+          typeof URL.createObjectURL === 'function'
+            ? URL.createObjectURL(file)
+            : null);
+
+        if (existing) {
+          if (controllersRef.current.has(existing.localId)) {
+            return { ...existing, file, previewUrl };
+          }
+          if (entry.uploaded && !entry.needsUpload) {
+            return {
+              ...existing,
+              file,
+              previewUrl,
+              status: 'ready',
+              progress: 1,
+              error: null,
+              uploaded: entry.uploaded,
+              targetDeviceId: entry.uploadedTargetDeviceId || targetDeviceId || existing.targetDeviceId,
+            };
+          }
+          if (
+            existing.status === 'ready' &&
+            existing.uploaded &&
+            (!entry.staleUploadedPath || existing.uploaded.path !== entry.staleUploadedPath) &&
+            (!targetDeviceId || existing.targetDeviceId === targetDeviceId)
+          ) {
+            return { ...existing, file, previewUrl };
+          }
+        }
+
+        if (entry.uploaded && !entry.needsUpload) {
+          return {
+            localId: entry.blobId,
+            file,
+            name: entry.name,
+            size: entry.size,
+            category: entry.category,
+            previewUrl,
+            status: 'ready',
+            progress: 1,
+            error: null,
+            uploaded: entry.uploaded,
+            targetDeviceId: entry.uploadedTargetDeviceId || targetDeviceId,
+          };
+        }
+
+        if (file) {
+          if (targetDeviceId) {
+            toQueue.push(entry.blobId);
+          }
+          return {
+            localId: entry.blobId,
+            file,
+            name: entry.name,
+            size: entry.size,
+            category: entry.category,
+            previewUrl,
+            status: 'queued',
+            progress: 0,
+            error: null,
+            uploaded: null,
+            targetDeviceId,
+          };
+        }
+
+        if (entry.loadingRemoteBlob) {
+          return {
+            localId: entry.blobId,
+            file: null,
+            name: entry.name,
+            size: entry.size,
+            category: entry.category,
+            previewUrl,
+            status: 'uploading',
+            progress: 0.08,
+            error: null,
+            uploaded: null,
+            targetDeviceId,
+          };
+        }
+
+        return {
+          localId: entry.blobId,
+          file: null,
+          name: entry.name,
+          size: entry.size,
+          category: entry.category,
+          previewUrl,
+          status: 'error',
+          progress: 0,
+          error: t('composer.attachErrFailed'),
+          uploaded: null,
+          targetDeviceId,
+        };
+      });
+
+      itemsRef.current = nextItems;
+      setItems(nextItems);
+      if (toQueue.length > 0 && targetDeviceId && enabledRef.current) {
+        for (const id of toQueue) {
+          if (!queueRef.current.includes(id)) queueRef.current.push(id);
+        }
+        pumpQueueRef.current();
+      }
+    },
+    [t],
+  );
+
+  const attachResolvedFile = useCallback(
+    (localId: string, file: File | null, targetDeviceId: string) => {
+      const current = itemsRef.current;
+      const idx = current.findIndex((item) => item.localId === localId);
+      if (idx < 0) return;
+      const item = current[idx]!;
+      const activeExec = targetDeviceId || executorIdRef.current;
+
+      if (!file) {
+        if (!item.uploaded && item.status === 'uploading' && !controllersRef.current.has(localId)) {
+          const updated = current.map((entry) =>
+            entry.localId === localId
+              ? { ...entry, status: 'error' as const, progress: 0, error: t('composer.attachErrFailed') }
+              : entry,
+          );
+          itemsRef.current = updated;
+          setItems(updated);
+        }
+        return;
+      }
+
+      const previewUrl =
+        item.previewUrl ??
+        (item.category === 'image' &&
+        typeof URL !== 'undefined' &&
+        typeof URL.createObjectURL === 'function'
+          ? URL.createObjectURL(file)
+          : null);
+      const needsUpload =
+        !controllersRef.current.has(localId) &&
+        (!item.uploaded || (Boolean(activeExec) && Boolean(item.targetDeviceId) && item.targetDeviceId !== activeExec));
+
+      const nextItem: ComposerAttachmentItem = needsUpload
+        ? {
+            ...item,
+            file,
+            previewUrl,
+            status: 'queued',
+            progress: 0,
+            error: null,
+            uploaded: null,
+            targetDeviceId: activeExec,
+          }
+        : {
+            ...item,
+            file,
+            previewUrl,
+          };
+
+      const updated = current.map((entry) => (entry.localId === localId ? nextItem : entry));
+      itemsRef.current = updated;
+      setItems(updated);
+
+      if (needsUpload && activeExec && enabledRef.current) {
+        if (!queueRef.current.includes(localId)) queueRef.current.push(localId);
+        pumpQueueRef.current();
+      }
+    },
+    [t],
+  );
+
+  const markDownloading = useCallback((localId: string) => {
+    const updated = itemsRef.current.map((item) =>
+      item.localId === localId
+        ? {
+            ...item,
+            status: 'uploading' as const,
+            progress: 0.08,
+            error: null,
+          }
+        : item,
+    );
+    itemsRef.current = updated;
+    setItems(updated);
+    uploadErrorNoticeRef.current = null;
+    setNotice(null);
+  }, []);
+
+  const revalidateExpiredAttachments = useCallback(
+    (isExpired: (localId: string, uploaded: NaraSerializedAttachment) => boolean): boolean => {
+      const current = itemsRef.current;
+      const toQueue: string[] = [];
+      let changed = false;
+      const activeExec = executorIdRef.current;
+      const updated = current.map((item) => {
+        if (item.status !== 'ready' || !item.uploaded) return item;
+        if (!isExpired(item.localId, item.uploaded)) return item;
+        changed = true;
+        if (item.file) {
+          if (activeExec) toQueue.push(item.localId);
+          return {
+            ...item,
+            status: 'queued' as const,
+            progress: 0,
+            error: null,
+            uploaded: null,
+            targetDeviceId: activeExec,
+          };
+        }
+        return {
+          ...item,
+          status: 'error' as const,
+          progress: 0,
+          error: t('composer.attachErrFailed'),
+          uploaded: null,
+        };
+      });
+      if (!changed) return false;
+      itemsRef.current = updated;
+      setItems(updated);
+      if (toQueue.length > 0 && activeExec && enabledRef.current) {
+        for (const id of toQueue) {
+          if (!queueRef.current.includes(id)) queueRef.current.push(id);
+        }
+        pumpQueueRef.current();
+      }
+      return true;
+    },
+    [t],
+  );
+
   const hasUploading = items.some((item) => item.status === 'queued' || item.status === 'uploading');
   const hasFailed = items.some((item) => item.status === 'error');
   const readyAttachments: NaraSerializedAttachment[] = items
@@ -683,6 +1013,10 @@ export function useComposerAttachments({
     reuploadProtectedItems,
     restoreReadyAttachments,
     syncReadyAttachments,
+    hydrateDraftAttachments,
+    attachResolvedFile,
+    markDownloading,
+    revalidateExpiredAttachments,
     clearAll,
   };
 }

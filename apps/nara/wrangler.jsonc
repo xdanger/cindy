@@ -18,6 +18,10 @@
     {
       "binding": "DIAGNOSTICS_BUCKET",
       "bucket_name": "nara-diagnostics"
+    },
+    {
+      "binding": "DRAFTS_BUCKET",
+      "bucket_name": "nara-drafts"
     }
   ],
   "ratelimits": [
@@ -34,6 +38,14 @@
       "namespace_id": "1002",
       "simple": {
         "limit": 30,
+        "period": 60
+      }
+    },
+    {
+      "name": "DRAFTS_RATE_LIMITER",
+      "namespace_id": "1003",
+      "simple": {
+        "limit": 60,
         "period": 60
       }
     }
