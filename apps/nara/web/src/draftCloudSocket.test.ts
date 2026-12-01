@@ -1067,4 +1067,345 @@ describe('DraftCloudSocket live two-browser sync over DraftSyncHub DO + R2 blobs
       { timeout: 3_000 },
     );
   });
+
+  // Basis: Regression checks for newly typed drafts being wiped by cross-browser/multi-tab sync:
+  //        (1) Follower HTTP DELETE echoing back over Leader WS with server arrival timestamp,
+  //        (2) clock-ahead tombstones wiping slower-clock typing during reconnect/pull,
+  //        (3) rapid slower-clock thread typing conflicting against clock-ahead cleared drafts, and
+  //        (4) late unmatched ACKs (`ackedRev === undefined`) overwriting newer dirty thread text.
+  // Coverage gap: Prior tests did not cover Follower HTTP DELETE racing new typing, slower-clock
+  //               edits after a within-5-min clock-ahead clear, or late unmatched ACK arrival.
+  // Minimal failing input: Delayed Follower HTTP DELETE + immediate typing, +120s peer tombstone +
+  //                        normal-clock edit, and `ackCloudUpdate` with `ackedRev: undefined`.
+  // Tier: unit (real DraftCloudSocket + NewThreadDraftStore + ThreadDraftSyncStore + DraftSyncHub).
+  it('prevents Follower HTTP DELETE echo, clock-ahead tombstones, rapid slower-clock thread edits, and late unmatched ACKs from wiping active typing', async () => {
+    let serverNow = Date.UTC(2026, 11, 1, 16, 0, 0);
+    let holdNewThreadDelete = false;
+    let releaseNewThreadDelete: (() => void) | null = null;
+    const cluster = createLiveDoCluster(() => serverNow);
+    const scope = 'cn:u1:org1';
+    const threadScope = 'cn:u1';
+    const authProvider = async () => ({
+      token: 'tok-live-1',
+      region: 'cn' as const,
+      accountScope: threadScope,
+    });
+
+    // Browser A (Leader + Follower) at normal clock `serverNow`
+    let holdFirstRapidThreadAck = false;
+    let heldRapidThreadAck: (() => void) | null = null;
+    const transA = cluster.createBrowserTransport();
+    const wrappedWsFactoryA = (url: string): DraftCloudWebSocketLike => {
+      const inner = transA.webSocketFactory(url);
+      let userOnMessage: ((ev: { data: unknown }) => void) | null = null;
+      const proxy: DraftCloudWebSocketLike = {
+        get readyState() {
+          return inner.readyState;
+        },
+        get onopen() {
+          return inner.onopen;
+        },
+        set onopen(fn) {
+          inner.onopen = fn;
+        },
+        get onmessage() {
+          return userOnMessage;
+        },
+        set onmessage(fn) {
+          userOnMessage = fn;
+          inner.onmessage = (ev) => {
+            if (holdFirstRapidThreadAck && typeof ev.data === 'string') {
+              try {
+                const frame = JSON.parse(ev.data) as { type?: string; kind?: string; threadId?: string };
+                if (frame.type === 'ack' && frame.kind === 'thread' && frame.threadId === 't-rapid') {
+                  holdFirstRapidThreadAck = false;
+                  heldRapidThreadAck = () => userOnMessage?.(ev);
+                  return;
+                }
+              } catch {
+                // non-JSON frame
+              }
+            }
+            userOnMessage?.(ev);
+          };
+        },
+        get onclose() {
+          return inner.onclose;
+        },
+        set onclose(fn) {
+          inner.onclose = fn;
+        },
+        get onerror() {
+          return inner.onerror;
+        },
+        set onerror(fn) {
+          inner.onerror = fn;
+        },
+        send(data: string) {
+          inner.send(data);
+        },
+        close(code?: number, reason?: string) {
+          inner.close(code, reason);
+        },
+      };
+      return proxy;
+    };
+    const fetchA: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : String(input);
+      if (
+        holdNewThreadDelete &&
+        (init?.method ?? 'GET').toUpperCase() === 'DELETE' &&
+        url.includes('/proxy/drafts/new-thread')
+      ) {
+        holdNewThreadDelete = false;
+        await new Promise<void>((resolve) => {
+          releaseNewThreadDelete = resolve;
+        });
+      }
+      return transA.fetchFn(input, init);
+    };
+    const ntALeader = new NewThreadDraftStore({
+      tabId: 'a-leader-wipe',
+      channelName: 'nt-a-wipe',
+      localPersistDebounceMs: 10,
+      cloudPushDebounceMs: 40,
+      fetchFn: fetchA,
+      authProvider,
+      now: () => serverNow,
+      disableIndexedDb: true,
+    });
+    const ntAFollower = new NewThreadDraftStore({
+      tabId: 'a-follower-wipe',
+      channelName: 'nt-a-wipe',
+      localPersistDebounceMs: 10,
+      cloudPushDebounceMs: 40,
+      fetchFn: fetchA,
+      authProvider,
+      now: () => serverNow,
+      disableIndexedDb: true,
+    });
+    const tdALeader = new ThreadDraftSyncStore({
+      tabId: 'a-leader-wipe',
+      channelName: 'td-a-wipe',
+      persistDebounceMs: 10,
+      now: () => serverNow,
+    });
+    const sockA = new DraftCloudSocket({
+      clientId: 'client-a-wipe',
+      newThreadStore: ntALeader,
+      threadStore: tdALeader,
+      authProvider,
+      fetchFn: fetchA,
+      webSocketFactory: wrappedWsFactoryA,
+      threadSendDebounceMs: 10,
+      now: () => serverNow,
+    });
+
+    // Browser B with clock 120s AHEAD of Browser A (within DO's 5-min skew window)
+    const transB = cluster.createBrowserTransport();
+    const ntB = new NewThreadDraftStore({
+      tabId: 'b-leader-wipe',
+      channelName: 'nt-b-wipe',
+      localPersistDebounceMs: 10,
+      cloudPushDebounceMs: 40,
+      fetchFn: transB.fetchFn,
+      authProvider,
+      now: () => serverNow + 120_000,
+      disableIndexedDb: true,
+    });
+    const tdB = new ThreadDraftSyncStore({
+      tabId: 'b-leader-wipe',
+      channelName: 'td-b-wipe',
+      persistDebounceMs: 10,
+      now: () => serverNow + 120_000,
+    });
+    const sockB = new DraftCloudSocket({
+      clientId: 'client-b-wipe',
+      newThreadStore: ntB,
+      threadStore: tdB,
+      authProvider,
+      fetchFn: transB.fetchFn,
+      webSocketFactory: transB.webSocketFactory,
+      threadSendDebounceMs: 10,
+      now: () => serverNow + 120_000,
+    });
+    disposables.push(sockA, sockB, ntALeader, ntAFollower, tdALeader, ntB, tdB);
+
+    sockA.setSession({ scope, threadScope, region: 'cn', isLeader: true });
+    sockB.setSession({ scope, threadScope, region: 'cn', isLeader: true });
+    await vi.waitFor(() => {
+      expect(sockA.isConnected(scope)).toBe(true);
+      expect(sockB.isConnected(scope)).toBe(true);
+    });
+
+    // Seed an initial synced new-thread draft
+    ntALeader.updateDraft(scope, { prompt: 'Old prompt before submit' });
+    await vi.waitFor(() => {
+      expect(ntB.getDraft(scope).prompt).toBe('Old prompt before submit');
+      expect(ntAFollower.getDraft(scope).serverRev).toBeGreaterThan(0);
+    });
+
+    // 1. Follower submits/clears (firing HTTP DELETE), user immediately reopens New Thread and types
+    //    within the debounce window before the HTTP DELETE reaches the DO (server arrival time is later than typing time).
+    holdNewThreadDelete = true;
+    ntAFollower.clearDraft(scope);
+    await vi.waitFor(() => expect(releaseNewThreadDelete).not.toBeNull());
+
+    serverNow += 50;
+    ntAFollower.updateDraft(scope, { prompt: 'Brand new prompt' });
+    // Advance server clock slightly to represent network RTT before DELETE arrives at edge
+    serverNow += 100;
+    releaseNewThreadDelete!();
+    releaseNewThreadDelete = null;
+
+    await vi.waitFor(() => {
+      expect(ntB.getDraft(scope).prompt).toBe('Brand new prompt');
+    });
+    expect(ntAFollower.getDraft(scope).prompt).toBe('Brand new prompt');
+    expect(ntALeader.getDraft(scope).prompt).toBe('Brand new prompt');
+
+    // 2. Clock-ahead Browser B clears the draft (+120s ahead); Browser A adopts the tombstone,
+    //    then user types in Browser A (slower local clock) and a reconnect/pull happens.
+    ntB.clearDraft(scope);
+    await vi.waitFor(() => {
+      expect(ntALeader.getDraft(scope).cleared).toBe(true);
+      expect(ntALeader.getDraft(scope).dirty).toBe(false);
+    });
+    const clearRev = ntALeader.getDraft(scope).serverRev;
+    const clearUpdatedAt = ntALeader.getDraft(scope).updatedAt;
+
+    ntALeader.updateDraft(
+      scope,
+      { prompt: 'Typed on slower clock' },
+      { immediatePersist: true, skipCloudPush: true },
+    );
+    // Simulate a reconnect snapshot or pull carrying the clock-ahead tombstone while local edit is dirty
+    ntALeader.applyCloudDraft(scope, {
+      schemaVersion: 1,
+      incarnationId: ntALeader.getDraft(scope).incarnationId,
+      prompt: '',
+      executorId: '',
+      workingDir: '',
+      modelSelection: null,
+      attachments: [],
+      serverRev: clearRev + 1,
+      updatedAt: clearUpdatedAt,
+      cleared: true,
+    });
+    expect(ntALeader.getDraft(scope).prompt).toBe('Typed on slower clock');
+    await ntALeader.flushCloudSync(scope);
+    await vi.waitFor(() => {
+      expect(ntB.getDraft(scope).prompt).toBe('Typed on slower clock');
+    });
+
+    // 3. Per-thread composer: clock-ahead Browser B clears thread draft, slower-clock Browser A
+    //    types two rapid keystrokes (second overlaps before first ACK). Must not conflict-wipe!
+    tdB.updateDraft(threadScope, 't-rapid', { text: 'Initial from B' });
+    await vi.waitFor(() => {
+      expect(tdALeader.getDraft(threadScope, 't-rapid').text).toBe('Initial from B');
+    });
+    tdB.updateDraft(threadScope, 't-rapid', { text: '' });
+    await vi.waitFor(() => {
+      expect(tdALeader.getDraft(threadScope, 't-rapid').text).toBe('');
+    });
+
+    holdFirstRapidThreadAck = true;
+    tdALeader.updateDraft(threadScope, 't-rapid', { text: 'h' });
+    await vi.waitFor(() => expect(heldRapidThreadAck).not.toBeNull());
+    // Type a second overlapping edit while the first ACK is still in flight
+    tdALeader.updateDraft(threadScope, 't-rapid', { text: 'hello world' });
+    heldRapidThreadAck!();
+    heldRapidThreadAck = null;
+    await vi.waitFor(() => {
+      expect(tdB.getDraft(threadScope, 't-rapid').text).toBe('hello world');
+      expect(tdALeader.getDraft(threadScope, 't-rapid').dirty).toBe(false);
+    });
+    expect(tdALeader.getDraft(threadScope, 't-rapid').text).toBe('hello world');
+
+    // 4. Late unmatched ACK (ackedRev === undefined after ack timeout) must never overwrite newer dirty local text
+    tdALeader.updateDraft(threadScope, 't-late-ack', { text: 'Newer local text' });
+    const seqBefore = tdALeader.getServerSeq(threadScope, 't-late-ack');
+    tdALeader.ackCloudUpdate(threadScope, 't-late-ack', seqBefore + 5, undefined, {
+      text: '',
+      attachments: [],
+      stashedDrafts: [],
+      rev: seqBefore + 5,
+      updatedAt: serverNow - 1_000,
+    });
+    expect(tdALeader.getDraft(threadScope, 't-late-ack').text).toBe('Newer local text');
+    expect(tdALeader.getDraft(threadScope, 't-late-ack').dirty).toBe(true);
+
+    // 5. Concurrent equal rev/updatedAt thread edits across two browsers converge via senderTabId tie-break
+    //    even after the winning browser refreshes baseServerSeq from the losing browser's broadcast before dispatch.
+    const tieNow = Date.UTC(2026, 11, 1, 17, 0, 0);
+    const tieCluster = createLiveDoCluster(() => tieNow);
+    const tieTransA = tieCluster.createBrowserTransport();
+    const tieTransB = tieCluster.createBrowserTransport();
+    const tieNtA = new NewThreadDraftStore({
+      tabId: 'tab-a',
+      channelName: 'nt-tie-a',
+      fetchFn: tieTransA.fetchFn,
+      authProvider,
+      now: () => tieNow,
+      disableIndexedDb: true,
+    });
+    const tieTdA = new ThreadDraftSyncStore({
+      tabId: 'tab-a',
+      channelName: 'td-tie-a',
+      now: () => tieNow,
+    });
+    const tieSockA = new DraftCloudSocket({
+      clientId: 'client-tie-a',
+      newThreadStore: tieNtA,
+      threadStore: tieTdA,
+      authProvider,
+      fetchFn: tieTransA.fetchFn,
+      webSocketFactory: tieTransA.webSocketFactory,
+      threadSendDebounceMs: 5,
+      now: () => tieNow,
+    });
+    const tieNtB = new NewThreadDraftStore({
+      tabId: 'tab-b',
+      channelName: 'nt-tie-b',
+      fetchFn: tieTransB.fetchFn,
+      authProvider,
+      now: () => tieNow,
+      disableIndexedDb: true,
+    });
+    const tieTdB = new ThreadDraftSyncStore({
+      tabId: 'tab-b',
+      channelName: 'td-tie-b',
+      now: () => tieNow,
+    });
+    const tieSockB = new DraftCloudSocket({
+      clientId: 'client-tie-b',
+      newThreadStore: tieNtB,
+      threadStore: tieTdB,
+      authProvider,
+      fetchFn: tieTransB.fetchFn,
+      webSocketFactory: tieTransB.webSocketFactory,
+      // Delay B's dispatch so A's broadcast arrives and advances B's serverSeq first
+      threadSendDebounceMs: 40,
+      now: () => tieNow,
+    });
+    disposables.push(tieSockA, tieNtA, tieTdA, tieSockB, tieNtB, tieTdB);
+    tieSockA.setSession({ scope, threadScope, region: 'cn', isLeader: true });
+    tieSockB.setSession({ scope, threadScope, region: 'cn', isLeader: true });
+    await vi.waitFor(() => {
+      expect(tieSockA.isConnected(scope)).toBe(true);
+      expect(tieSockB.isConnected(scope)).toBe(true);
+    });
+
+    // Both edit t-tie-live at the exact same timestamp (tieNow) and same rev (1); 'tab-b' > 'tab-a'
+    tieTdA.updateDraft(threadScope, 't-tie-live', { text: 'from-tab-a' });
+    tieTdB.updateDraft(threadScope, 't-tie-live', { text: 'from-tab-b' });
+    await vi.waitFor(
+      () => {
+        expect(tieTdA.getDraft(threadScope, 't-tie-live').text).toBe('from-tab-b');
+        expect(tieTdB.getDraft(threadScope, 't-tie-live').text).toBe('from-tab-b');
+        expect(tieTdB.getDraft(threadScope, 't-tie-live').dirty).toBe(false);
+      },
+      { timeout: 3_000 },
+    );
+  });
 });
