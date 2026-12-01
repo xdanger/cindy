@@ -1591,7 +1591,10 @@ export class DemoNaraRuntime {
     };
   }
 
-  async setRegion(region: AuthRegion): Promise<AppStateResponse> {
+  async setRegion(
+    region: AuthRegion,
+    _opts?: { skipSessionRestore?: boolean },
+  ): Promise<AppStateResponse> {
     this.region = region;
     return this.bootstrap();
   }
@@ -1630,12 +1633,17 @@ export class DemoNaraRuntime {
 
   async discoverSso(org: string): Promise<SsoDiscovery> {
     return {
+      region: this.region,
       orgName: org || 'Demo Org',
       connections: [{ connectionId: 'demo-oidc', connectionName: 'Demo OIDC', protocol: 'oidc' }],
     };
   }
 
-  async startSso(org: string): Promise<PendingSsoLogin> {
+  async startSso(
+    org: string,
+    _connectionId?: string,
+    _discovery?: SsoDiscovery,
+  ): Promise<PendingSsoLogin> {
     return {
       ...(await this.startSocial('google')),
       org,

@@ -1,0 +1,1070 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  DraftSyncHub,
+  createDiagnosticsIngestLimiter,
+  handleProxyRequest,
+  type DraftSyncDurableObjectState,
+  type DraftSyncHubNamespace,
+  type DraftSyncWebSocket,
+  type DraftsR2Bucket,
+} from '../../worker/index';
+import { ThreadDraftSyncStore } from './draftSync';
+import { NewThreadDraftStore, makeDraftBlobId } from './newThreadDraftStore';
+import { DraftCloudSocket, makeDraftScopeFromAuth, type DraftCloudWebSocketLike } from './draftCloudSocket';
+
+class FakeBroadcastChannel {
+  static channels = new Map<string, Set<FakeBroadcastChannel>>();
+  readonly name: string;
+  onmessage: ((ev: MessageEvent) => void) | null = null;
+  private closed = false;
+
+  constructor(name: string) {
+    this.name = name;
+    let set = FakeBroadcastChannel.channels.get(name);
+    if (!set) {
+      set = new Set();
+      FakeBroadcastChannel.channels.set(name, set);
+    }
+    set.add(this);
+  }
+
+  postMessage(data: unknown): void {
+    if (this.closed) return;
+    const set = FakeBroadcastChannel.channels.get(this.name);
+    if (!set) return;
+    for (const target of [...set]) {
+      if (target === this || target.closed) continue;
+      target.onmessage?.({ data: structuredClone(data) } as MessageEvent);
+    }
+  }
+
+  close(): void {
+    this.closed = true;
+    FakeBroadcastChannel.channels.get(this.name)?.delete(this);
+  }
+
+  static reset(): void {
+    FakeBroadcastChannel.channels.clear();
+  }
+}
+
+class MemoryStorage implements Storage {
+  private map = new Map<string, string>();
+  get length(): number {
+    return this.map.size;
+  }
+  clear(): void {
+    this.map.clear();
+  }
+  getItem(key: string): string | null {
+    return this.map.get(key) ?? null;
+  }
+  key(index: number): string | null {
+    return [...this.map.keys()][index] ?? null;
+  }
+  removeItem(key: string): void {
+    this.map.delete(key);
+  }
+  setItem(key: string, value: string): void {
+    this.map.set(key, value);
+  }
+}
+
+interface SqlDraftRow {
+  draft_key: string;
+  kind: string;
+  payload_json: string;
+  server_seq: number;
+  updated_at: number;
+  expires_at: number;
+  cleared: number;
+}
+
+class MemorySql {
+  private readonly meta = new Map<string, string>();
+  private readonly drafts = new Map<string, SqlDraftRow>();
+
+  exec<T = Record<string, unknown>>(query: string, ...bindings: unknown[]): { toArray(): T[] } {
+    const q = query.replace(/\s+/g, ' ').trim();
+    if (q.startsWith('CREATE TABLE') || q.startsWith('CREATE INDEX')) return { toArray: () => [] };
+    if (q.startsWith('SELECT value FROM meta WHERE key = ?')) {
+      const val = this.meta.get(String(bindings[0]));
+      return { toArray: () => (val !== undefined ? ([{ value: val }] as T[]) : []) };
+    }
+    if (q.startsWith('INSERT INTO meta')) {
+      this.meta.set(String(bindings[0]), String(bindings[1]));
+      return { toArray: () => [] };
+    }
+    if (q.startsWith('SELECT draft_key, kind, payload_json, server_seq, updated_at, expires_at, cleared FROM drafts WHERE draft_key = ?')) {
+      const row = this.drafts.get(String(bindings[0]));
+      return { toArray: () => (row ? ([{ ...row }] as T[]) : []) };
+    }
+    if (q.startsWith('SELECT draft_key, kind, payload_json, server_seq, updated_at, expires_at, cleared FROM drafts WHERE expires_at <= ?')) {
+      const cutoff = Number(bindings[0]);
+      return {
+        toArray: () =>
+          [...this.drafts.values()].filter((r) => r.expires_at <= cutoff).map((r) => ({ ...r })) as T[],
+      };
+    }
+    if (q.startsWith('SELECT draft_key, kind, payload_json, server_seq, updated_at, expires_at, cleared FROM drafts ORDER BY updated_at DESC')) {
+      return {
+        toArray: () =>
+          [...this.drafts.values()]
+            .sort((a, b) => b.updated_at - a.updated_at)
+            .map((r) => ({ ...r })) as T[],
+      };
+    }
+    if (q.startsWith("SELECT draft_key FROM drafts WHERE kind = 'thread' ORDER BY updated_at DESC LIMIT -1 OFFSET ?")) {
+      const offset = Number(bindings[0]);
+      return {
+        toArray: () =>
+          [...this.drafts.values()]
+            .filter((r) => r.kind === 'thread')
+            .sort((a, b) => b.updated_at - a.updated_at)
+            .slice(offset)
+            .map((r) => ({ draft_key: r.draft_key })) as T[],
+      };
+    }
+    if (q.startsWith('SELECT MIN(expires_at) AS next_exp FROM drafts')) {
+      const all = [...this.drafts.values()];
+      return {
+        toArray: () => [{ next_exp: all.length > 0 ? Math.min(...all.map((r) => r.expires_at)) : null }] as T[],
+      };
+    }
+    if (q.startsWith('DELETE FROM drafts WHERE expires_at <= ?')) {
+      const cutoff = Number(bindings[0]);
+      for (const [k, row] of this.drafts.entries()) {
+        if (row.expires_at <= cutoff) this.drafts.delete(k);
+      }
+      return { toArray: () => [] };
+    }
+    if (q.startsWith('DELETE FROM drafts WHERE draft_key = ?')) {
+      this.drafts.delete(String(bindings[0]));
+      return { toArray: () => [] };
+    }
+    if (q.startsWith("INSERT INTO drafts (draft_key, kind, payload_json, server_seq, updated_at, expires_at, cleared) VALUES (?, 'new_thread'")) {
+      const [draftKey, payloadJson, serverSeq, updatedAt, expiresAt, clearedBinding] = bindings;
+      const key = String(draftKey);
+      if (q.includes('DO NOTHING') && this.drafts.has(key)) {
+        return { toArray: () => [] };
+      }
+      const cleared =
+        typeof clearedBinding === 'number'
+          ? clearedBinding
+          : q.includes(', 1) ON CONFLICT')
+            ? 1
+            : 0;
+      this.drafts.set(key, {
+        draft_key: key,
+        kind: 'new_thread',
+        payload_json: String(payloadJson),
+        server_seq: Number(serverSeq),
+        updated_at: Number(updatedAt),
+        expires_at: Number(expiresAt),
+        cleared,
+      });
+      return { toArray: () => [] };
+    }
+    if (q.startsWith("INSERT INTO drafts (draft_key, kind, payload_json, server_seq, updated_at, expires_at, cleared) VALUES (?, 'thread'")) {
+      const [draftKey, payloadJson, serverSeq, updatedAt, expiresAt, cleared] = bindings;
+      this.drafts.set(String(draftKey), {
+        draft_key: String(draftKey),
+        kind: 'thread',
+        payload_json: String(payloadJson),
+        server_seq: Number(serverSeq),
+        updated_at: Number(updatedAt),
+        expires_at: Number(expiresAt),
+        cleared: Number(cleared),
+      });
+      return { toArray: () => [] };
+    }
+    throw new Error(`Unhandled SQL: ${q}`);
+  }
+}
+
+function createLiveDoCluster(nowFn: () => number) {
+  const sql = new MemorySql();
+  const r2Store = new Map<string, Uint8Array>();
+  const serverSockets = new Set<DraftSyncWebSocket>();
+  const waitUntilPromises: Promise<unknown>[] = [];
+  let alarmAt: number | null = null;
+  const pendingPairQueue: Array<{ client: DraftCloudWebSocketLike; server: DraftSyncWebSocket }> = [];
+
+  const origPair = (globalThis as { WebSocketPair?: unknown }).WebSocketPair;
+  const origResp = globalThis.Response;
+  (globalThis as { WebSocketPair?: unknown }).WebSocketPair = class {
+    0: DraftCloudWebSocketLike;
+    1: DraftSyncWebSocket;
+    constructor() {
+      const next = pendingPairQueue.shift();
+      if (!next) throw new Error('Unexpected WebSocketPair allocation');
+      this[0] = next.client;
+      this[1] = next.server;
+    }
+  };
+  globalThis.Response = class PatchedResp extends origResp {
+    constructor(body?: BodyInit | null, init?: ResponseInit) {
+      if (init?.status === 101) {
+        super(null, { ...init, status: 200 });
+        Object.defineProperty(this, 'status', { value: 101 });
+        return;
+      }
+      super(body, init);
+    }
+  } as typeof Response;
+
+  const bucket: DraftsR2Bucket = {
+    async get(key) {
+      const bytes = r2Store.get(key);
+      if (!bytes) return null;
+      const copy = new Uint8Array(bytes);
+      return {
+        size: copy.byteLength,
+        body: new ReadableStream({
+          start(controller) {
+            controller.enqueue(copy);
+            controller.close();
+          },
+        }),
+        text: async () => new TextDecoder().decode(copy),
+      };
+    },
+    async head(key) {
+      const bytes = r2Store.get(key);
+      return bytes ? { size: bytes.byteLength } : null;
+    },
+    async list(options) {
+      const prefix = options?.prefix ?? '';
+      return {
+        objects: [...r2Store.entries()]
+          .filter(([k]) => k.startsWith(prefix))
+          .map(([k, v]) => ({ key: k, size: v.byteLength })),
+        truncated: false,
+      };
+    },
+    async put(key, value) {
+      const bytes =
+        typeof value === 'string'
+          ? new TextEncoder().encode(value)
+          : value instanceof Uint8Array
+            ? new Uint8Array(value)
+            : value instanceof ArrayBuffer
+              ? new Uint8Array(value)
+              : ArrayBuffer.isView(value)
+                ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+                : new Uint8Array(await new Response(value).arrayBuffer());
+      r2Store.set(key, bytes);
+      return { etag: 'e1' };
+    },
+    async delete(keys) {
+      for (const k of Array.isArray(keys) ? keys : [keys]) r2Store.delete(k);
+    },
+  };
+
+  const doState: DraftSyncDurableObjectState = {
+    storage: {
+      sql,
+      async getAlarm() {
+        return alarmAt;
+      },
+      async setAlarm(t) {
+        alarmAt = typeof t === 'number' ? t : t.getTime();
+      },
+      async deleteAlarm() {
+        alarmAt = null;
+      },
+    },
+    async blockConcurrencyWhile(cb) {
+      return cb();
+    },
+    waitUntil(p) {
+      waitUntilPromises.push(p);
+    },
+    acceptWebSocket(ws) {
+      serverSockets.add(ws);
+    },
+    getWebSockets() {
+      return [...serverSockets];
+    },
+  };
+
+  const hub = new DraftSyncHub(doState, { DRAFTS_BUCKET: bucket }, { now: nowFn });
+  const namespace: DraftSyncHubNamespace = {
+    idFromName: (name) => name,
+    get: () => ({ fetch: (req) => hub.fetch(req) }),
+  };
+  const limiter = createDiagnosticsIngestLimiter({ maxRequestsPerWindow: 200 });
+  const upstream = vi.fn(async () =>
+    new Response(JSON.stringify({ passportId: 'p-1', membership: { id: 'u1' } }), { status: 200 }),
+  );
+
+  // Per-browser cookie jar + WebSocket bridge that routes directly through handleProxyRequest -> DraftSyncHub
+  const createBrowserTransport = () => {
+    const cookies = new Map<string, string>();
+    const fetchFn: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? `https://runcindy.com${input}` : String(input);
+      const headers = new Headers(init?.headers);
+      headers.set('origin', 'https://runcindy.com');
+      if (cookies.size > 0) {
+        headers.set('cookie', [...cookies.entries()].map(([k, v]) => `${k}=${v}`).join('; '));
+      }
+      const res = await handleProxyRequest(
+        new Request(url, { ...init, headers }),
+        { DRAFTS_BUCKET: bucket, DRAFT_SYNC_HUB: namespace },
+        upstream as typeof fetch,
+        undefined,
+        undefined,
+        limiter,
+      );
+      const setCookie = res.headers.get('set-cookie');
+      if (setCookie) {
+        const pair = setCookie.split(';', 1)[0]!;
+        const eq = pair.indexOf('=');
+        if (eq > 0) cookies.set(pair.slice(0, eq).trim(), pair.slice(eq + 1).trim());
+      }
+      return res;
+    };
+
+    const webSocketFactory = (wsUrl: string): DraftCloudWebSocketLike => {
+      let readyState = 0;
+      let serverSide: DraftSyncWebSocket | null = null;
+      const queuedFromServer: string[] = [];
+
+      const clientSocket: DraftCloudWebSocketLike = {
+        get readyState() {
+          return readyState;
+        },
+        onopen: null,
+        onmessage: null,
+        onclose: null,
+        onerror: null,
+        send(data: string) {
+          if (readyState !== 1 || !serverSide) throw new Error('WS not open');
+          void hub.webSocketMessage(serverSide, data);
+        },
+        close(code?: number, reason?: string) {
+          if (readyState === 3) return;
+          readyState = 3;
+          if (serverSide) {
+            serverSockets.delete(serverSide);
+            void hub.webSocketClose(serverSide, code ?? 1000, reason ?? '');
+          }
+          clientSocket.onclose?.({ code: code ?? 1000, reason: reason ?? '' });
+        },
+      };
+
+      const deliverToClient = (text: string) => {
+        if (readyState === 1) {
+          queueMicrotask(() => {
+            if (readyState === 1) clientSocket.onmessage?.({ data: text });
+          });
+        } else if (readyState === 0) {
+          queuedFromServer.push(text);
+        }
+      };
+
+      const httpUrl = wsUrl.replace(/^wss:/, 'https:').replace(/^ws:/, 'http:');
+      let attachment: unknown = null;
+      const srv: DraftSyncWebSocket = {
+        send(msg) {
+          const text =
+            typeof msg === 'string'
+              ? msg
+              : new TextDecoder().decode(
+                  msg instanceof ArrayBuffer
+                    ? new Uint8Array(msg)
+                    : new Uint8Array(msg.buffer, msg.byteOffset, msg.byteLength),
+                );
+          deliverToClient(text);
+        },
+        close(code, reason) {
+          serverSockets.delete(srv);
+          if (readyState !== 3) {
+            readyState = 3;
+            clientSocket.onclose?.({ code: code ?? 1000, reason: reason ?? '' });
+          }
+        },
+        serializeAttachment(a) {
+          attachment = structuredClone(a);
+        },
+        deserializeAttachment() {
+          return attachment ? structuredClone(attachment) : null;
+        },
+      };
+
+      pendingPairQueue.push({ client: clientSocket, server: srv });
+
+      const cookieHeader = [...cookies.entries()].map(([k, v]) => `${k}=${v}`).join('; ');
+      void handleProxyRequest(
+        new Request(httpUrl, {
+          method: 'GET',
+          headers: {
+            origin: 'https://runcindy.com',
+            upgrade: 'websocket',
+            ...(cookieHeader ? { cookie: cookieHeader } : {}),
+          },
+        }),
+        { DRAFTS_BUCKET: bucket, DRAFT_SYNC_HUB: namespace },
+        upstream as typeof fetch,
+        undefined,
+        undefined,
+        limiter,
+      )
+        .then((res) => {
+          if (res.status === 101) {
+            serverSide = srv;
+            readyState = 1;
+            clientSocket.onopen?.({});
+            for (const queued of queuedFromServer.splice(0)) {
+              clientSocket.onmessage?.({ data: queued });
+            }
+          } else {
+            readyState = 3;
+            clientSocket.onclose?.({ code: 1006, reason: `HTTP ${res.status}` });
+          }
+        })
+        .catch(() => {
+          readyState = 3;
+          clientSocket.onclose?.({ code: 1006 });
+        });
+
+      return clientSocket;
+    };
+
+    return { fetchFn, webSocketFactory };
+  };
+
+  return {
+    hub,
+    bucket,
+    r2Store,
+    serverSockets,
+    createBrowserTransport,
+    dispose() {
+      (globalThis as { WebSocketPair?: unknown }).WebSocketPair = origPair;
+      globalThis.Response = origResp;
+    },
+    drainWaitUntil: async () => {
+      while (waitUntilPromises.length > 0) {
+        await Promise.all(waitUntilPromises.splice(0));
+      }
+    },
+  };
+}
+
+describe('DraftCloudSocket live two-browser sync over DraftSyncHub DO + R2 blobs', () => {
+  const disposables: Array<{ dispose(): void }> = [];
+
+  beforeEach(() => {
+    FakeBroadcastChannel.reset();
+    vi.stubGlobal('BroadcastChannel', FakeBroadcastChannel);
+    vi.stubGlobal('localStorage', new MemoryStorage());
+  });
+
+  afterEach(() => {
+    for (const d of disposables.splice(0)) d.dispose();
+    vi.unstubAllGlobals();
+  });
+
+  // Basis: End-to-end live sync requirement: two browsers open simultaneously must see edits in
+  //        BOTH any thread composer AND the new-thread modal instantaneously via DO WebSocket while
+  //        R2 stores only attachment binaries, and Follower tabs must sync via BroadcastChannel with 0 extra WS.
+  // Coverage gap: DraftCloudSocket + ThreadDraftSyncStore + NewThreadDraftStore integration over
+  //               DraftSyncHub DO WebSocket and Leader/Follower fan-out had no regression coverage.
+  // Minimal failing input: Browser A (Leader + Follower) typing in thread-1 and NewThreadModal while
+  //                        Browser B (Leader + Follower) is open simultaneously, plus attachment blob + clear.
+  // Tier: unit (real DraftCloudSocket + DraftSyncHub + handleProxyRequest in-memory harness).
+  it('syncs per-thread composer text, new-thread drafts, R2 attachment blobs, and Follower tabs live across two browsers', async () => {
+    let now = Date.now();
+    const cluster = createLiveDoCluster(() => now);
+    const authProvider = async () => ({
+      token: 'tok-u1',
+      region: 'cn' as const,
+      accountScope: 'cn:u1',
+    });
+
+    // Browser A (distinct BroadcastChannel from Browser B to simulate Chrome vs Safari)
+    const transA = cluster.createBrowserTransport();
+    const ntA = new NewThreadDraftStore({
+      tabId: 'chrome-leader',
+      channelName: 'nt-chrome',
+      fetchFn: transA.fetchFn,
+      authProvider,
+      cloudPushDebounceMs: 30,
+      now: () => now,
+      disableIndexedDb: true,
+    });
+    const tdA = new ThreadDraftSyncStore({
+      tabId: 'chrome-leader',
+      channelName: 'td-chrome',
+      now: () => now,
+    });
+    const tdAFollower = new ThreadDraftSyncStore({
+      tabId: 'chrome-follower',
+      channelName: 'td-chrome',
+      now: () => now,
+    });
+    const sockA = new DraftCloudSocket({
+      clientId: 'chrome-client',
+      newThreadStore: ntA,
+      threadStore: tdA,
+      authProvider,
+      fetchFn: transA.fetchFn,
+      webSocketFactory: transA.webSocketFactory,
+      threadSendDebounceMs: 20,
+      now: () => now,
+    });
+
+    // Browser B (Safari: Leader + Follower tab)
+    const transB = cluster.createBrowserTransport();
+    const ntB = new NewThreadDraftStore({
+      tabId: 'safari-leader',
+      channelName: 'nt-safari',
+      fetchFn: transB.fetchFn,
+      authProvider,
+      cloudPushDebounceMs: 30,
+      now: () => now,
+      disableIndexedDb: true,
+    });
+    const tdB = new ThreadDraftSyncStore({
+      tabId: 'safari-leader',
+      channelName: 'td-safari',
+      now: () => now,
+    });
+    const tdBFollower = new ThreadDraftSyncStore({
+      tabId: 'safari-follower',
+      channelName: 'td-safari',
+      now: () => now,
+    });
+    const sockB = new DraftCloudSocket({
+      clientId: 'safari-client',
+      newThreadStore: ntB,
+      threadStore: tdB,
+      authProvider,
+      fetchFn: transB.fetchFn,
+      webSocketFactory: transB.webSocketFactory,
+      threadSendDebounceMs: 20,
+      now: () => now,
+    });
+
+    disposables.push(sockA, sockB, ntA, ntB, tdA, tdAFollower, tdB, tdBFollower, cluster);
+
+    // Production scope split: NewThreadModal uses `region:userId:orgId` while ThreadView uses `region:userId`.
+    const resolved = makeDraftScopeFromAuth({
+      authenticated: true,
+      region: 'cn',
+      user: { id: 'u1', orgId: null },
+    })!;
+    expect(resolved).toEqual({ scope: 'cn:u1:', threadScope: 'cn:u1', region: 'cn' });
+    const { scope, threadScope } = resolved;
+
+    const safariThreadUpdates: string[] = [];
+    const safariFollowerThreadUpdates: string[] = [];
+    const safariNewThreadUpdates: string[] = [];
+    tdB.subscribe(threadScope, 'thread-live-1', (d) => safariThreadUpdates.push(d.text));
+    tdBFollower.subscribe(threadScope, 'thread-live-1', (d) => safariFollowerThreadUpdates.push(d.text));
+    ntB.subscribe(scope, (d) => safariNewThreadUpdates.push(d.prompt));
+
+    // Connect both browsers' Leader tabs simultaneously
+    sockA.setSession({ scope, threadScope, region: 'cn', isLeader: true });
+    sockB.setSession({ scope, threadScope, region: 'cn', isLeader: true });
+    await vi.waitFor(() => {
+      expect(sockA.isConnected(scope)).toBe(true);
+      expect(sockB.isConnected(scope)).toBe(true);
+    });
+    expect(cluster.serverSockets.size).toBe(2);
+
+    // 1. Typing in Browser A's Follower tab on thread-live-1 -> Leader forwards over DO WS ->
+    //    Browser B Leader AND Browser B Follower both update live!
+    now += 100;
+    tdAFollower.updateDraft(threadScope, 'thread-live-1', { text: 'Typing live in Chrome tab 2' });
+    await vi.waitFor(() => {
+      expect(safariThreadUpdates).toContain('Typing live in Chrome tab 2');
+      expect(safariFollowerThreadUpdates).toContain('Typing live in Chrome tab 2');
+    });
+
+    // 2. Typing in Browser A's NewThreadModal + attaching a file -> R2 holds binary blob, DO WS pushes metadata live to Browser B!
+    now += 100;
+    const blobId = makeDraftBlobId();
+    const imgFile = new File([new Uint8Array([10, 20, 30, 40])], 'diagram.png', {
+      type: 'image/png',
+    });
+    await ntA.putLocalBlob(scope, blobId, imgFile);
+    ntA.updateDraft(
+      scope,
+      {
+        prompt: 'New task with screenshot',
+        executorId: 'dev-1',
+        workingDir: '/work/cindy',
+        attachments: [
+          {
+            blobId,
+            name: 'diagram.png',
+            size: imgFile.size,
+            mimeType: imgFile.type,
+            category: 'image',
+            cloudStored: false,
+          },
+        ],
+      },
+      { immediatePersist: true, immediateCloudPush: true },
+    );
+
+    await vi.waitFor(() => {
+      expect(safariNewThreadUpdates).toContain('New task with screenshot');
+      expect(ntB.getDraft(scope).attachments[0]?.cloudStored).toBe(true);
+    });
+    // Browser B downloads the binary bytes from R2
+    const downloaded = await ntB.ensureAttachmentFile(scope, ntB.getDraft(scope).attachments[0]!, {
+      allowCloudDownload: true,
+    });
+    expect(downloaded).not.toBeNull();
+    expect(downloaded?.size).toBe(4);
+
+    // 3. Sending/clearing NewThreadModal in Browser A clears Browser B live and deletes R2 blob
+    now += 100;
+    ntA.clearDraft(scope);
+    await vi.waitFor(() => {
+      expect(ntB.getDraft(scope).cleared).toBe(true);
+      expect(ntB.getDraft(scope).prompt).toBe('');
+    });
+    await cluster.drainWaitUntil();
+    expect(cluster.r2Store.has(`v1/cn/u1/blobs/${blobId}`)).toBe(false);
+
+    // 4. Sign-out disconnects WebSocket cleanly
+    sockA.disconnect();
+    sockB.disconnect();
+    expect(sockA.isConnected(scope)).toBe(false);
+    expect(sockB.isConnected(scope)).toBe(false);
+    expect(cluster.serverSockets.size).toBe(0);
+  });
+
+  // Basis: Prevent resurrecting 7-day-expired clean drafts on snapshot while replaying dirty
+  //        offline edits, ensure Follower tabs reconcile cross-browser cloud updates timestamp-first
+  //        even when local rev is higher, and force token refresh after 4401 close.
+  // Coverage gap: Clean vs dirty replay gating on snapshot, Follower cloud merge policy with higher
+  //               local rev, and forced refresh on 4401 had no regression coverage.
+  // Minimal failing input: Synced draft expired in DO + dirty offline draft; Follower tab at rev 50
+  //                        receiving cloud draft at rev 2 with newer updatedAt; WS closing with 4401.
+  // Tier: unit (real DraftCloudSocket + ThreadDraftSyncStore + DraftSyncHub in-memory harness).
+  it('skips replaying clean expired drafts on snapshot, applies timestamp-first cloud merge in Follower tabs, and refreshes auth after 4401', async () => {
+    // Start 9 days ago so advancing +8 days for DO alarm expiry stays <= real Date.now() used by Worker auth expiry.
+    let now = Date.now() - 9 * 24 * 60 * 60 * 1000;
+    const cluster = createLiveDoCluster(() => now);
+    const refreshFlags: boolean[] = [];
+    const authProvider = async (opts?: { forceRefresh?: boolean }) => {
+      refreshFlags.push(Boolean(opts?.forceRefresh));
+      return {
+        token: 'tok-u1',
+        region: 'cn' as const,
+        accountScope: 'cn:u1:',
+      };
+    };
+
+    const transA = cluster.createBrowserTransport();
+    const ntA = new NewThreadDraftStore({
+      tabId: 'a-leader',
+      channelName: 'nt-a2',
+      fetchFn: transA.fetchFn,
+      authProvider,
+      now: () => now,
+      disableIndexedDb: true,
+    });
+    const tdA = new ThreadDraftSyncStore({
+      tabId: 'a-leader',
+      channelName: 'td-a2',
+      now: () => now,
+    });
+    const tdAFollower = new ThreadDraftSyncStore({
+      tabId: 'a-follower',
+      channelName: 'td-a2',
+      now: () => now,
+    });
+    const sockA = new DraftCloudSocket({
+      clientId: 'client-a2',
+      newThreadStore: ntA,
+      threadStore: tdA,
+      authProvider,
+      fetchFn: transA.fetchFn,
+      webSocketFactory: transA.webSocketFactory,
+      threadSendDebounceMs: 10,
+      now: () => now,
+    });
+    disposables.push(sockA, ntA, tdA, tdAFollower, cluster);
+
+    const scope = 'cn:u1:';
+    const threadScope = 'cn:u1';
+    sockA.setSession({ scope, threadScope, region: 'cn', isLeader: true });
+    await vi.waitFor(() => expect(sockA.isConnected(scope)).toBe(true));
+
+    // 1. Write & sync thread-expired so it becomes clean (`dirty: false`)
+    now += 100;
+    tdA.updateDraft(threadScope, 'thread-expired', { text: 'Will expire in 7d' }, { immediatePersist: true });
+    await vi.waitFor(() => {
+      expect(tdA.getDraft(threadScope, 'thread-expired').dirty).toBe(false);
+    });
+
+    // Disconnect, expire DO rows via 8-day alarm, and make an offline edit on thread-offline
+    sockA.disconnect();
+    now += 8 * 24 * 60 * 60 * 1000;
+    await cluster.hub.alarm();
+    await cluster.drainWaitUntil();
+
+    now += 100;
+    tdA.updateDraft(threadScope, 'thread-offline', { text: 'Edited while offline' }, { immediatePersist: true });
+    expect(tdA.getDraft(threadScope, 'thread-offline').dirty).toBe(true);
+
+    // Reconnect: snapshot must NOT resurrect thread-expired, MUST push thread-offline
+    sockA.setSession({ scope, threadScope, region: 'cn', isLeader: true });
+    await vi.waitFor(() => expect(sockA.isConnected(scope)).toBe(true));
+    await vi.waitFor(() => {
+      expect(tdA.getDraft(threadScope, 'thread-offline').dirty).toBe(false);
+    });
+
+    const snapRes = await transA.fetchFn('/proxy/drafts/snapshot?region=cn', {
+      method: 'GET',
+      headers: { authorization: 'Bearer tok-u1' },
+    });
+    const snap = (await snapRes.json()) as { threads: Record<string, { text: string }> };
+    expect(snap.threads['thread-expired']).toBeUndefined();
+    expect(snap.threads['thread-offline']?.text).toBe('Edited while offline');
+
+    // 2. Follower tab with higher local rev (e.g. 20) still accepts cross-browser cloud update
+    //    with lower rev (2) but newer updatedAt via `fromCloud: true` merge policy
+    for (let i = 0; i < 15; i += 1) {
+      tdAFollower.updateDraft(threadScope, 'thread-rev-test', { text: `local-${i}` });
+    }
+    const localHighRev = tdAFollower.getDraft(threadScope, 'thread-rev-test').rev;
+    expect(localHighRev).toBeGreaterThan(10);
+
+    now += 5_000;
+    tdA.applyCloudDraft(
+      threadScope,
+      'thread-rev-test',
+      {
+        text: 'Newer from Safari',
+        attachments: [],
+        stashedDrafts: [],
+        rev: 2,
+        updatedAt: now,
+        fields: {
+          text: { rev: 2, updatedAt: now, senderTabId: 'safari-tab' },
+          attachments: { rev: 0, updatedAt: 0, senderTabId: '' },
+          stashedDrafts: { rev: 0, updatedAt: 0, senderTabId: '' },
+        },
+      },
+      { serverSeq: 2 },
+    );
+    expect(tdAFollower.getDraft(threadScope, 'thread-rev-test').text).toBe('Newer from Safari');
+
+    // 3. Server closing socket with 4401 forces `forceRefresh: true` on next reconnect
+    refreshFlags.length = 0;
+    for (const srv of [...cluster.serverSockets]) {
+      srv.close(4401, 'Auth expired');
+    }
+    await vi.waitFor(
+      () => {
+        expect(refreshFlags).toContain(true);
+        expect(sockA.isConnected(scope)).toBe(true);
+      },
+      { timeout: 3_000 },
+    );
+  });
+
+  // Basis: Regression checks for PR review findings: (1) clock-ahead ack stamp calibration so
+  //        subsequent edits from other browsers are never rejected, (2) failed background HTTP
+  //        flush preserving pending updates for retry, (3) 4000 capacity-eviction avoiding
+  //        reconnect storms until user activity, and (4) pong watchdog recycling dead sockets
+  //        and re-queuing unacked thread updates.
+  // Coverage gap: Clock-ahead calibration, background HTTP flush failure recovery, 4000 eviction
+  //               handling, and half-open zombie socket pong timeout had no regression tests.
+  // Minimal failing input: Clock +15m ahead client ack, 503 on keepalive PUT, WS close 4000,
+  //                        and socket dropping pong + ack frames.
+  // Tier: unit (real DraftCloudSocket + ThreadDraftSyncStore + DraftSyncHub in-memory harness).
+  it('calibrates clock-ahead stamps on ack, retries failed background HTTP flushes, pauses on 4000 eviction, and recovers dead sockets via pong timeout', async () => {
+    let serverNow = Date.now();
+    const cluster = createLiveDoCluster(() => serverNow);
+    const authProvider = async () => ({
+      token: 'tok-u1',
+      region: 'cn' as const,
+      accountScope: 'cn:u1:',
+    });
+
+    // Browser A has a clock 15 minutes ahead of the server!
+    let failHttpThreadsPut = false;
+    const transA = cluster.createBrowserTransport();
+    const fetchA: typeof fetch = async (input, init) => {
+      if (failHttpThreadsPut && String(input).includes('/proxy/drafts/threads')) {
+        return new Response('Service Unavailable', { status: 503 });
+      }
+      return transA.fetchFn(input, init);
+    };
+    const ntA = new NewThreadDraftStore({
+      tabId: 'a-fast-clock',
+      channelName: 'nt-a3',
+      fetchFn: fetchA,
+      authProvider,
+      now: () => serverNow + 15 * 60 * 1000,
+      disableIndexedDb: true,
+    });
+    const tdA = new ThreadDraftSyncStore({
+      tabId: 'a-fast-clock',
+      channelName: 'td-a3',
+      now: () => serverNow + 15 * 60 * 1000,
+    });
+    const tdAFollower = new ThreadDraftSyncStore({
+      tabId: 'a-fast-follower',
+      channelName: 'td-a3',
+      now: () => serverNow + 15 * 60 * 1000,
+    });
+    const sockA = new DraftCloudSocket({
+      clientId: 'client-fast',
+      newThreadStore: ntA,
+      threadStore: tdA,
+      authProvider,
+      fetchFn: fetchA,
+      webSocketFactory: transA.webSocketFactory,
+      threadSendDebounceMs: 15,
+      now: () => serverNow + 15 * 60 * 1000,
+    });
+
+    // Browser B has normal server clock
+    const transB = cluster.createBrowserTransport();
+    const ntB = new NewThreadDraftStore({
+      tabId: 'b-normal',
+      channelName: 'nt-b3',
+      fetchFn: transB.fetchFn,
+      authProvider,
+      now: () => serverNow,
+      disableIndexedDb: true,
+    });
+    const tdB = new ThreadDraftSyncStore({
+      tabId: 'b-normal',
+      channelName: 'td-b3',
+      now: () => serverNow,
+    });
+    const sockB = new DraftCloudSocket({
+      clientId: 'client-normal',
+      newThreadStore: ntB,
+      threadStore: tdB,
+      authProvider,
+      fetchFn: transB.fetchFn,
+      webSocketFactory: transB.webSocketFactory,
+      threadSendDebounceMs: 15,
+      now: () => serverNow,
+    });
+    disposables.push(sockA, sockB, ntA, ntB, tdA, tdAFollower, tdB, cluster);
+
+    const scope = 'cn:u1:';
+    const threadScope = 'cn:u1';
+    sockA.setSession({ scope, threadScope, region: 'cn', isLeader: true });
+    sockB.setSession({ scope, threadScope, region: 'cn', isLeader: true });
+    await vi.waitFor(() => {
+      expect(sockA.isConnected(scope)).toBe(true);
+      expect(sockB.isConnected(scope)).toBe(true);
+    });
+
+    // 1. Clock-ahead Browser A (via Follower tab) writes -> DO normalizes timestamp -> ack calibrates A + Follower ->
+    //    Normal-clock Browser B edits 2s later -> Browser A + Follower MUST accept B's edit!
+    tdAFollower.updateDraft(threadScope, 't-clock', { text: 'From fast clock' });
+    await vi.waitFor(() => {
+      expect(tdB.getDraft(threadScope, 't-clock').text).toBe('From fast clock');
+      expect(tdA.getDraft(threadScope, 't-clock').dirty).toBe(false);
+      expect(tdAFollower.getDraft(threadScope, 't-clock').dirty).toBe(false);
+    });
+    expect(tdA.getDraft(threadScope, 't-clock').updatedAt).toBeLessThanOrEqual(serverNow + 1_000);
+    expect(tdAFollower.getDraft(threadScope, 't-clock').updatedAt).toBeLessThanOrEqual(serverNow + 1_000);
+
+    // 1b. Legacy pre-DO localStorage draft (no `dirty` flag) with newer content than an existing remote thread still syncs on snapshot
+    const legacyStorage = new MemoryStorage();
+    const legacyKey = `nara_draft_v1::${encodeURIComponent(threadScope)}::${encodeURIComponent('t-clock')}`;
+    legacyStorage.setItem(
+      legacyKey,
+      JSON.stringify({
+        text: 'Newer legacy Safari local draft',
+        attachments: [],
+        stashedDrafts: [],
+        rev: 9,
+        updatedAt: serverNow + 1_000,
+        fields: {
+          text: { rev: 9, updatedAt: serverNow + 1_000, senderTabId: 'legacy-safari' },
+          attachments: { rev: 0, updatedAt: 0, senderTabId: '' },
+          stashedDrafts: { rev: 0, updatedAt: 0, senderTabId: '' },
+        },
+      }),
+    );
+    const origLs = globalThis.localStorage;
+    vi.stubGlobal('localStorage', legacyStorage);
+    const transLegacy = cluster.createBrowserTransport();
+    const ntLegacy = new NewThreadDraftStore({
+      tabId: 'legacy-leader',
+      channelName: 'nt-legacy3',
+      fetchFn: transLegacy.fetchFn,
+      authProvider,
+      now: () => serverNow + 1_000,
+      disableIndexedDb: true,
+    });
+    const tdLegacy = new ThreadDraftSyncStore({
+      tabId: 'legacy-leader',
+      channelName: 'td-legacy3',
+      now: () => serverNow + 1_000,
+    });
+    const sockLegacy = new DraftCloudSocket({
+      clientId: 'client-legacy',
+      newThreadStore: ntLegacy,
+      threadStore: tdLegacy,
+      authProvider,
+      fetchFn: transLegacy.fetchFn,
+      webSocketFactory: transLegacy.webSocketFactory,
+      threadSendDebounceMs: 10,
+      now: () => serverNow + 1_000,
+    });
+    disposables.push(sockLegacy, ntLegacy, tdLegacy);
+    sockLegacy.setSession({ scope, threadScope, region: 'cn', isLeader: true });
+    await vi.waitFor(() => {
+      expect(tdB.getDraft(threadScope, 't-clock').text).toBe('Newer legacy Safari local draft');
+      expect(tdLegacy.getDraft(threadScope, 't-clock').dirty).toBe(false);
+    });
+    sockLegacy.disconnect();
+    vi.stubGlobal('localStorage', origLs);
+
+    serverNow += 2_000;
+    tdB.updateDraft(threadScope, 't-clock', { text: 'Edited by normal clock' });
+    await vi.waitFor(() => {
+      expect(tdA.getDraft(threadScope, 't-clock').text).toBe('Edited by normal clock');
+      expect(tdAFollower.getDraft(threadScope, 't-clock').text).toBe('Edited by normal clock');
+    });
+
+    // 2. Failed background keepalive HTTP flush preserves pending entry and succeeds on subsequent flush
+    failHttpThreadsPut = true;
+    tdA.updateDraft(threadScope, 't-bg-fail', { text: 'Typed right before tab switch' });
+    sockA.flushPendingThreadUpdates({ keepalive: true });
+    await vi.waitFor(() => {
+      // Wait for failed PUT attempt to settle; draft remains dirty and unsynced on B
+      expect(tdA.getDraft(threadScope, 't-bg-fail').dirty).toBe(true);
+    });
+    failHttpThreadsPut = false;
+    sockA.flushPendingThreadUpdates({ keepalive: false });
+    await vi.waitFor(() => {
+      expect(tdB.getDraft(threadScope, 't-bg-fail').text).toBe('Typed right before tab switch');
+      expect(tdA.getDraft(threadScope, 't-bg-fail').dirty).toBe(false);
+    });
+
+    // 3. Server eviction close code 4000 pauses background reconnect until user edits again
+    let connectCount = 0;
+    const transEvict = cluster.createBrowserTransport();
+    const ntE = new NewThreadDraftStore({
+      tabId: 'evict-leader',
+      channelName: 'nt-e3',
+      fetchFn: transEvict.fetchFn,
+      authProvider,
+      now: () => serverNow,
+      disableIndexedDb: true,
+    });
+    const tdE = new ThreadDraftSyncStore({
+      tabId: 'evict-leader',
+      channelName: 'td-e3',
+      now: () => serverNow,
+    });
+    let latestEvictSocket: DraftCloudWebSocketLike | null = null;
+    const sockE = new DraftCloudSocket({
+      clientId: 'client-evict',
+      newThreadStore: ntE,
+      threadStore: tdE,
+      authProvider,
+      fetchFn: transEvict.fetchFn,
+      webSocketFactory: (url) => {
+        connectCount += 1;
+        latestEvictSocket = transEvict.webSocketFactory(url);
+        return latestEvictSocket;
+      },
+      threadSendDebounceMs: 10,
+      now: () => serverNow,
+    });
+    disposables.push(sockE, ntE, tdE);
+    sockE.setSession({ scope, threadScope, region: 'cn', isLeader: true });
+    await vi.waitFor(() => expect(sockE.isConnected(scope)).toBe(true));
+    expect(connectCount).toBe(1);
+
+    // Simulate server evicting oldest socket with 4000
+    latestEvictSocket!.close(4000, 'Connection limit reached');
+    expect(sockE.isConnected(scope)).toBe(false);
+    expect(connectCount).toBe(1);
+    // User edit re-arms connection cleanly
+    tdE.updateDraft(threadScope, 't-evict', { text: 'Resumed on user edit' });
+    await vi.waitFor(() => {
+      expect(sockE.isConnected(scope)).toBe(true);
+      expect(tdB.getDraft(threadScope, 't-evict').text).toBe('Resumed on user edit');
+    });
+    expect(connectCount).toBe(2);
+
+    // 4. Half-open zombie socket (silently drops ping & upsert) closes via pong timeout, reconnects, and flushes unacked draft
+    let zombiePhase = true;
+    let zombieClosedCode: number | undefined;
+    const transZ = cluster.createBrowserTransport();
+    const ntZ = new NewThreadDraftStore({
+      tabId: 'z-leader',
+      channelName: 'nt-z3',
+      fetchFn: transZ.fetchFn,
+      authProvider,
+      now: () => serverNow,
+      disableIndexedDb: true,
+    });
+    const tdZ = new ThreadDraftSyncStore({
+      tabId: 'z-leader',
+      channelName: 'td-z3',
+      now: () => serverNow,
+    });
+    const sockZ = new DraftCloudSocket({
+      clientId: 'client-zombie',
+      newThreadStore: ntZ,
+      threadStore: tdZ,
+      authProvider,
+      fetchFn: transZ.fetchFn,
+      webSocketFactory: (url) => {
+        if (zombiePhase) {
+          zombiePhase = false;
+          let state = 1;
+          const deadWs: DraftCloudWebSocketLike = {
+            get readyState() {
+              return state;
+            },
+            onopen: null,
+            onmessage: null,
+            onclose: null,
+            onerror: null,
+            send() {
+              // Half-open blackhole: accepts send() without replying pong or ack
+            },
+            close(code, reason) {
+              if (state === 3) return;
+              state = 3;
+              zombieClosedCode = code;
+              deadWs.onclose?.({ code, reason });
+            },
+          };
+          queueMicrotask(() => deadWs.onopen?.({}));
+          return deadWs;
+        }
+        return transZ.webSocketFactory(url);
+      },
+      threadSendDebounceMs: 10,
+      heartbeatIntervalMs: 60,
+      pongTimeoutMs: 40,
+      ackTimeoutMs: 50,
+      now: () => serverNow,
+    });
+    disposables.push(sockZ, ntZ, tdZ);
+    sockZ.setSession({ scope, threadScope, region: 'cn', isLeader: true });
+    await vi.waitFor(() => expect(sockZ.isConnected(scope)).toBe(true));
+
+    tdZ.updateDraft(threadScope, 't-zombie', { text: 'Sent into half-open socket' });
+    await vi.waitFor(
+      () => {
+        expect(zombieClosedCode).toBe(4008);
+        expect(tdB.getDraft(threadScope, 't-zombie').text).toBe('Sent into half-open socket');
+      },
+      { timeout: 3_000 },
+    );
+  });
+});

@@ -502,6 +502,7 @@ export const zhCN: Record<MessageKey, string> = {
   'login.ssoOrgPlaceholder': '例如 xd 或 company.com',
   'login.continue': '继续',
   'login.ssoChooseMethod': '选择 {org} 的登录方式：',
+  'login.ssoRegionSwitched': '在{region}匹配到「{org}」，已自动切换',
   'login.ssoWaiting': '等待完成 {org} 授权…',
   'login.ssoOpenPage': '打开 {org} 授权页',
   'login.selectAccount': '请选择要登录的账号：',

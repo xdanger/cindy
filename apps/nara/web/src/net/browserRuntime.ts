@@ -71,6 +71,7 @@ import { ThreadLiveStateStore, type ThreadLiveSnapshot } from './threadLiveState
 import { BrowserThreadAggregator, makeThreadKey, parseThreadKey } from './threads';
 import { threadDraftSync } from '../draftSync';
 import { newThreadDraftStore } from '../newThreadDraftStore';
+import { draftCloudSocket, makeDraftScopeFromAuth } from '../draftCloudSocket';
 import {
   applyRevalidatedOlderPage,
   extractDeletedMessageIds,
@@ -830,6 +831,7 @@ export class BrowserNaraRuntime {
       const currentScope = this.activeScope ?? this.getCurrentScope();
       if (invalidatedScope === null || (currentScope !== null && invalidatedScope === currentScope)) {
         this.authInvalidationGen += 1;
+        draftCloudSocket.disconnect();
         if (currentScope) {
           threadDraftSync.clearScope(currentScope);
           newThreadDraftStore.clearScope(currentScope);
@@ -919,6 +921,7 @@ export class BrowserNaraRuntime {
         this.clearBackgroundAuthRetry(true);
         this.confirmedThreadSubscriptions.clear();
         this.releaseAllLeaderConfigRetainers();
+        draftCloudSocket.setSession(null);
         void this.controller.stop();
       }
     });
@@ -961,6 +964,7 @@ export class BrowserNaraRuntime {
           this.hydrationPromise = null;
           this.aggregator.clear();
           this.clearMemoryCaches();
+          draftCloudSocket.disconnect();
           if (prevScope) {
             threadDraftSync.clearScope(prevScope);
             newThreadDraftStore.clearScope(prevScope);
@@ -968,6 +972,7 @@ export class BrowserNaraRuntime {
           }
         }
       }
+      this.syncDraftCloudSocket();
     });
 
     this.controller.onEvent((ev) => {
@@ -1182,7 +1187,10 @@ export class BrowserNaraRuntime {
       try {
         // Reconcile the latest persisted/mirrored region before restoring session so a
         // follower opened before a region switch never reconnects to the stale region.
-        this.auth.syncRegionFromStorage(this.mirroredAppState?.auth.region);
+        this.auth.syncRegionFromStorage(
+          this.mirroredAppState?.auth.region,
+          this.mirroredAppState?.auth.skipSessionRestore ? { skipSessionRestore: true } : undefined,
+        );
         let startedBgRestore = false;
         if (!this.auth.getState().authenticated) {
           this.invalidatedAllDuringRestore = false;
@@ -1223,6 +1231,7 @@ export class BrowserNaraRuntime {
           }
         }
         this.tabHub.announceLeaderReady();
+        this.syncDraftCloudSocket();
       } finally {
         if (this.promotionPromise === work) {
           this.promotionPromise = null;
@@ -1384,7 +1393,10 @@ export class BrowserNaraRuntime {
         }
       } else {
         this.authInvalidationGen += 1;
-        this.auth.syncRegionFromStorage(ev.data.region);
+        this.auth.syncRegionFromStorage(
+          ev.data.region,
+          ev.data.skipSessionRestore ? { skipSessionRestore: true } : undefined,
+        );
         const definitiveLogout = !this.auth.hasPersistedSession();
         if (definitiveLogout) {
           this.scopeGeneration += 1;
@@ -1392,6 +1404,7 @@ export class BrowserNaraRuntime {
           this.hydrationPromise = null;
           this.aggregator.clear();
           this.clearMemoryCaches();
+          draftCloudSocket.disconnect();
           if (prevScope) {
             threadDraftSync.clearScope(prevScope);
             newThreadDraftStore.clearScope(prevScope);
@@ -1550,7 +1563,10 @@ export class BrowserNaraRuntime {
         return payload;
       }
       case 'setRegion':
-        return this.setRegion(args[0] as AuthRegion);
+        return this.setRegion(
+          args[0] as AuthRegion,
+          args[1] as { skipSessionRestore?: boolean } | undefined,
+        );
       case 'getDiagnosticsAuthContext':
         return this.getDiagnosticsAuthContext(args[0] as { forceRefresh?: boolean } | undefined);
       case 'getProviders':
@@ -1560,7 +1576,11 @@ export class BrowserNaraRuntime {
       case 'discoverSso':
         return this.discoverSso(args[0] as string);
       case 'startSso':
-        return this.startSso(args[0] as string, args[1] as string | undefined);
+        return this.startSso(
+          args[0] as string,
+          args[1] as string | undefined,
+          args[2] as SsoDiscovery | undefined,
+        );
       case 'getSsoStatus':
         return this.getSsoStatus(args[0] as string);
       case 'requestCode':
@@ -2687,7 +2707,27 @@ export class BrowserNaraRuntime {
     if (currentScope && currentScope !== this.activeScope) {
       await this.activateScope(currentScope);
     }
+    this.syncDraftCloudSocket();
     return this.getStateSnapshot();
+  }
+
+  private syncDraftCloudSocket(): void {
+    const isLeader = this.tabLeader.getState() === 'leader';
+    if (!isLeader) {
+      draftCloudSocket.setSession(null);
+      return;
+    }
+    const resolved = makeDraftScopeFromAuth(this.auth.getState());
+    if (!resolved) {
+      draftCloudSocket.setSession(null);
+      return;
+    }
+    draftCloudSocket.setSession({
+      scope: resolved.scope,
+      threadScope: resolved.threadScope,
+      region: resolved.region,
+      isLeader: true,
+    });
   }
 
   getTabLeadership(): TabLeadershipState {
@@ -2743,8 +2783,11 @@ export class BrowserNaraRuntime {
     };
   }
 
-  async setRegion(region: AuthRegion): Promise<AppStateResponse> {
-    return this.runOrProxy('setRegion', [region], async () => {
+  async setRegion(
+    region: AuthRegion,
+    opts?: { skipSessionRestore?: boolean },
+  ): Promise<AppStateResponse> {
+    return this.runOrProxy('setRegion', [region, opts], async () => {
       this.clearBackgroundAuthRetry(true);
       if (this.activeScope) {
         await this.localCache.flushPendingWrites(this.activeScope);
@@ -2756,7 +2799,7 @@ export class BrowserNaraRuntime {
       this.controller.clearLogs();
       this.clearMemoryCaches();
       await this.controller.stop();
-      await this.auth.setRegion(region);
+      await this.auth.setRegion(region, opts);
       if (this.auth.getState().authenticated) {
         if (this.tabLeader.getState() === 'leader') {
           void this.controller.start();
@@ -2783,9 +2826,13 @@ export class BrowserNaraRuntime {
     });
   }
 
-  startSso(org: string, connectionId?: string): Promise<PendingSsoLogin> {
-    return this.runOrProxy('startSso', [org, connectionId], () =>
-      this.auth.startSsoLogin({ org, connectionId }),
+  startSso(
+    org: string,
+    connectionId?: string,
+    discovery?: SsoDiscovery,
+  ): Promise<PendingSsoLogin> {
+    return this.runOrProxy('startSso', [org, connectionId, discovery], () =>
+      this.auth.startSsoLogin({ org, connectionId, discovery }),
     );
   }
 
@@ -2842,6 +2889,7 @@ export class BrowserNaraRuntime {
       this.aggregator.clear();
       this.controller.clearLogs();
       this.clearMemoryCaches();
+      draftCloudSocket.disconnect();
       if (prevScope) {
         threadDraftSync.clearScope(prevScope);
         newThreadDraftStore.clearScope(prevScope);
@@ -2853,7 +2901,10 @@ export class BrowserNaraRuntime {
     // `localCache.clearScope` fails with VersionError, ensure this v6 tab purges the
     // persisted IndexedDB records before logout resolves.
     if (followerScope) {
-      this.auth.syncRegionFromStorage(this.mirroredAppState?.auth.region);
+      this.auth.syncRegionFromStorage(
+        this.mirroredAppState?.auth.region,
+        this.mirroredAppState?.auth.skipSessionRestore ? { skipSessionRestore: true } : undefined,
+      );
       if (!this.auth.hasPersistedSession()) {
         if (this.activeScope === followerScope) {
           this.scopeGeneration += 1;

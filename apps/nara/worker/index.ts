@@ -7,10 +7,20 @@
  * - WebSocket connections use a 30s `HttpOnly; SameSite=Strict` cookie ticket to attach
  *   the upstream `Authorization` header, then pass the upgraded WebSocket straight through
  *   so encrypted Agent-Net frames flow untouched with zero Worker duration cost.
- * - Dedicated `nara-drafts` R2 bucket stores only temporary unsent new-thread drafts &
- *   draft attachments isolated by verified `(region, accountId)`, deleted on send/clear
- *   and auto-expired by a 7-day bucket lifecycle rule.
+ * - Dedicated `nara-drafts` R2 bucket stores only temporary unsent attachment binaries,
+ *   while per-membership `DraftSyncHub` SQLite Durable Objects coordinate real-time
+ *   cross-browser text/metadata draft sync over hibernated WebSockets (deleted on send/clear,
+ *   auto-expired after 7 days).
  */
+export {
+  DraftSyncHub,
+  type DraftSyncDurableObjectState,
+  type DraftSyncHubEnv,
+  type DraftSyncNewThreadRecord,
+  type DraftSyncSnapshot,
+  type DraftSyncThreadRecord,
+  type DraftSyncWebSocket,
+} from './draftSyncHub';
 
 export type ProxyRegion = 'cn' | 'global';
 export type ProxyService = 'auth' | 'device-link' | 'agent-net';
@@ -75,14 +85,25 @@ export interface DraftsR2Bucket {
   delete(keys: string | string[]): Promise<unknown>;
 }
 
+export interface DraftSyncHubStub {
+  fetch(request: Request): Promise<Response>;
+}
+
+export interface DraftSyncHubNamespace {
+  idFromName(name: string): unknown;
+  get(id: unknown): DraftSyncHubStub;
+}
+
 export interface WorkerEnv {
   ASSETS?: {
     fetch(request: Request): Promise<Response>;
   };
   /** R2 bucket storing opt-in redacted web diagnostics NDJSON batches (`nara-diagnostics`). */
   DIAGNOSTICS_BUCKET?: DiagnosticsR2Bucket;
-  /** R2 bucket storing temporary unsent cross-browser new-thread drafts (`nara-drafts`). */
+  /** R2 bucket storing temporary unsent cross-browser draft attachment blobs (`nara-drafts`). */
   DRAFTS_BUCKET?: DraftsR2Bucket;
+  /** Per-membership SQLite Durable Object coordinating real-time cross-browser draft sync. */
+  DRAFT_SYNC_HUB?: DraftSyncHubNamespace;
   /** Cloudflare Workers native edge rate limiter binding (enforced across isolates per PoP). */
   TURN_RATE_LIMITER?: {
     limit(options: { key: string }): Promise<{ success: boolean }>;
@@ -937,12 +958,13 @@ const TICKET_ID_RE = /^[a-z0-9]{8,24}$/;
 const MAX_AUTH_HEADER_BYTES = 4096;
 const ALLOWED_AUTH_PREFIXES = ['Bearer ', 'AgentNet ', 'AgentNetGuest '] as const;
 
-type WsTicketService = 'device-link' | 'agent-net';
+type WsTicketService = 'device-link' | 'agent-net' | 'draft-sync';
 
 function wsCookieName(isHttps: boolean, service?: WsTicketService): string {
   const base = isHttps ? HTTPS_COOKIE_NAME : LOCAL_COOKIE_NAME;
   if (service === 'device-link') return `${base}_dl`;
   if (service === 'agent-net') return `${base}_an`;
+  if (service === 'draft-sync') return `${base}_ds`;
   return base;
 }
 
@@ -962,7 +984,7 @@ function generateTicketId(): string {
 }
 
 function isAuthAllowedForWsService(authHeader: string, service: WsTicketService): boolean {
-  if (service === 'device-link') return authHeader.startsWith('Bearer ');
+  if (service === 'device-link' || service === 'draft-sync') return authHeader.startsWith('Bearer ');
   return authHeader.startsWith('AgentNet ') || authHeader.startsWith('AgentNetGuest ');
 }
 const FORWARDED_REQUEST_HEADERS = [
@@ -1132,9 +1154,19 @@ export async function handleProxyRequest(
       return jsonResponse(400, { error: 'Invalid authorization header' });
     }
     const service: WsTicketService | undefined =
-      body.service === 'device-link' || body.service === 'agent-net' ? body.service : undefined;
+      body.service === 'device-link' ||
+      body.service === 'agent-net' ||
+      body.service === 'draft-sync'
+        ? body.service
+        : undefined;
     if (service && !isAuthAllowedForWsService(body.authorization, service)) {
       return jsonResponse(400, { error: 'Authorization scheme does not match service' });
+    }
+    if (service === 'draft-sync') {
+      const tokenExpMs = parseBearerJwtExpMs(body.authorization);
+      if (tokenExpMs !== null && tokenExpMs <= Date.now()) {
+        return jsonResponse(401, { error: 'Expired account token' });
+      }
     }
     const isHttps = url.protocol === 'https:';
     const ticketId = service ? generateTicketId() : undefined;
@@ -1477,29 +1509,85 @@ export async function handleProxyRequest(
     });
   }
 
-  // Cross-browser new-thread draft & attachment sync -> Cloudflare R2 (`nara-drafts`).
-  if (url.pathname === '/proxy/drafts/new-thread' || url.pathname.startsWith('/proxy/drafts/new-thread/blobs/')) {
-    const isBlobRoute = url.pathname.startsWith('/proxy/drafts/new-thread/blobs/');
-    const blobId = isBlobRoute ? url.pathname.slice('/proxy/drafts/new-thread/blobs/'.length) : null;
-    if (isBlobRoute && (!blobId || !DRAFTS_BLOB_ID_RE.test(blobId))) {
+  // Cross-browser real-time draft sync (per-membership SQLite DO `DraftSyncHub`) + R2 attachment blobs (`nara-drafts`).
+  const isDraftsWsRoute = url.pathname === '/proxy/drafts/ws';
+  const isDraftsSnapshotRoute = url.pathname === '/proxy/drafts/snapshot';
+  const isDraftsThreadsRoute = url.pathname === '/proxy/drafts/threads';
+  const isDraftsNewThreadRoute = url.pathname === '/proxy/drafts/new-thread';
+  const isDraftsBlobRoute =
+    url.pathname.startsWith('/proxy/drafts/new-thread/blobs/') ||
+    url.pathname.startsWith('/proxy/drafts/blobs/');
+  if (
+    isDraftsWsRoute ||
+    isDraftsSnapshotRoute ||
+    isDraftsThreadsRoute ||
+    isDraftsNewThreadRoute ||
+    isDraftsBlobRoute
+  ) {
+    const blobId = url.pathname.startsWith('/proxy/drafts/new-thread/blobs/')
+      ? url.pathname.slice('/proxy/drafts/new-thread/blobs/'.length)
+      : url.pathname.startsWith('/proxy/drafts/blobs/')
+        ? url.pathname.slice('/proxy/drafts/blobs/'.length)
+        : null;
+    if (isDraftsBlobRoute && (!blobId || !DRAFTS_BLOB_ID_RE.test(blobId))) {
       return jsonResponse(400, { error: 'Invalid draft blob identifier' });
     }
-    if (request.method !== 'GET' && request.method !== 'PUT' && request.method !== 'DELETE') {
+    if (isDraftsWsRoute) {
+      if (request.method !== 'GET') {
+        return jsonResponse(405, { error: 'Method not allowed' });
+      }
+      if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
+        return jsonResponse(426, { error: 'WebSocket upgrade required' });
+      }
+    } else if (isDraftsSnapshotRoute) {
+      if (request.method !== 'GET') {
+        return jsonResponse(405, { error: 'Method not allowed' });
+      }
+    } else if (isDraftsThreadsRoute) {
+      if (request.method !== 'PUT') {
+        return jsonResponse(405, { error: 'Method not allowed' });
+      }
+    } else if (request.method !== 'GET' && request.method !== 'PUT' && request.method !== 'DELETE') {
       return jsonResponse(405, { error: 'Method not allowed' });
     }
+
     const fetchSite = request.headers.get('sec-fetch-site');
     if (fetchSite && fetchSite !== 'same-origin' && !(isLocalhost(url.hostname) && fetchSite === 'same-site')) {
       return jsonResponse(403, { error: 'Cross-site draft request rejected' });
     }
-    if (!env.DRAFTS_BUCKET) {
+
+    if ((isDraftsWsRoute || isDraftsSnapshotRoute || isDraftsThreadsRoute) && !env.DRAFT_SYNC_HUB) {
+      return jsonResponse(503, { error: 'Live draft sync not configured' });
+    }
+    if (isDraftsBlobRoute && !env.DRAFTS_BUCKET) {
+      return jsonResponse(503, { error: 'Draft attachment storage not configured' });
+    }
+    if (isDraftsNewThreadRoute && !env.DRAFT_SYNC_HUB && !env.DRAFTS_BUCKET) {
       return jsonResponse(503, { error: 'Draft storage not configured' });
     }
+
     const regionParam = url.searchParams.get('region') ?? request.headers.get('x-nara-region');
     if (regionParam !== 'cn' && regionParam !== 'global') {
       return jsonResponse(400, { error: 'Valid region ("cn" | "global") is required' });
     }
     const region: ProxyRegion = regionParam;
-    const authHeader = request.headers.get('authorization');
+
+    let authHeader = request.headers.get('authorization');
+    if (isDraftsWsRoute && (!authHeader || !authHeader.startsWith('Bearer '))) {
+      const isHttps = url.protocol === 'https:';
+      const cookieHeader = request.headers.get('cookie');
+      const rawTicketId = url.searchParams.get('ws_ticket');
+      const ticketId = rawTicketId && TICKET_ID_RE.test(rawTicketId) ? rawTicketId : null;
+      const ticketCookieRaw = ticketId ? readCookie(cookieHeader, wsTicketCookieName(isHttps, ticketId)) : null;
+      const serviceCookieRaw = readCookie(cookieHeader, wsCookieName(isHttps, 'draft-sync'));
+      const decodedTicket = ticketCookieRaw ? decodeBase64Url(ticketCookieRaw) : null;
+      const decodedService = serviceCookieRaw ? decodeBase64Url(serviceCookieRaw) : null;
+      if (isValidAuthorizationHeader(decodedTicket) && isAuthAllowedForWsService(decodedTicket, 'draft-sync')) {
+        authHeader = decodedTicket;
+      } else if (isValidAuthorizationHeader(decodedService) && isAuthAllowedForWsService(decodedService, 'draft-sync')) {
+        authHeader = decodedService;
+      }
+    }
     if (!isValidAuthorizationHeader(authHeader) || !authHeader.startsWith('Bearer ')) {
       return jsonResponse(401, { error: 'Bearer authorization required for drafts' });
     }
@@ -1587,6 +1675,73 @@ export async function handleProxyRequest(
     const safeAccount = sanitizeAccountPathSegment(accountId);
     const draftKey = `v1/${region}/${safeAccount}/new-thread.json`;
     const blobKeyFor = (id: string) => `v1/${region}/${safeAccount}/blobs/${id}`;
+    const isBlobRoute = isDraftsBlobRoute;
+
+    // Route live WS + metadata/thread draft operations through the per-membership SQLite DO.
+    if (!isBlobRoute && env.DRAFT_SYNC_HUB) {
+      const stub = env.DRAFT_SYNC_HUB.get(env.DRAFT_SYNC_HUB.idFromName(`${region}:${safeAccount}`));
+      const rawClientId = url.searchParams.get('clientId') ?? request.headers.get('x-nara-client-id') ?? '';
+      const doHeaders = new Headers();
+      doHeaders.set('x-nara-region', region);
+      doHeaders.set('x-nara-account', safeAccount);
+      if (rawClientId.trim()) {
+        doHeaders.set('x-nara-client-id', rawClientId.trim().slice(0, 64));
+      }
+
+      if (isDraftsWsRoute) {
+        const authExpMs = tokenExpMs !== null ? tokenExpMs : nowMs + 60 * 60 * 1000;
+        doHeaders.set('x-nara-auth-exp', String(authExpMs));
+        doHeaders.set('upgrade', 'websocket');
+        doHeaders.set('connection', 'Upgrade');
+        for (const h of ['sec-websocket-key', 'sec-websocket-version', 'sec-websocket-protocol', 'sec-websocket-extensions']) {
+          const val = request.headers.get(h);
+          if (val) doHeaders.set(h, val);
+        }
+        return stub.fetch(new Request('https://draft-sync.internal/ws', { method: 'GET', headers: doHeaders }));
+      }
+
+      const contentType = request.headers.get('content-type');
+      if (contentType) doHeaders.set('content-type', contentType);
+      const contentLength = request.headers.get('content-length');
+      if (contentLength) doHeaders.set('content-length', contentLength);
+
+      const internalPath = isDraftsSnapshotRoute
+        ? '/snapshot'
+        : isDraftsThreadsRoute
+          ? '/thread'
+          : '/new-thread';
+      const internalParams = new URLSearchParams();
+      if (isDraftsNewThreadRoute && request.method === 'DELETE') {
+        const expectedServerRev = url.searchParams.get('expectedServerRev');
+        const blobIds = url.searchParams.get('blobIds');
+        if (expectedServerRev !== null) internalParams.set('expectedServerRev', expectedServerRev);
+        if (blobIds !== null) internalParams.set('blobIds', blobIds);
+      }
+      const qs = internalParams.toString();
+      const doUrl = `https://draft-sync.internal${internalPath}${qs ? `?${qs}` : ''}`;
+      let forwardBody: string | undefined;
+      if (request.method !== 'GET' && request.method !== 'DELETE') {
+        const bodyRead = await readTextWithByteLimit(request, 192 * 1024);
+        if (!bodyRead.ok) {
+          return bodyRead.reason === 'too-large'
+            ? jsonResponse(413, { error: 'Draft payload exceeds limit' })
+            : jsonResponse(400, { error: 'Failed to read draft body' });
+        }
+        forwardBody = bodyRead.text;
+        doHeaders.delete('content-length');
+      }
+      return stub.fetch(
+        new Request(doUrl, {
+          method: request.method,
+          headers: doHeaders,
+          ...(forwardBody ? { body: forwardBody } : {}),
+        }),
+      );
+    }
+
+    if (!env.DRAFTS_BUCKET) {
+      return jsonResponse(503, { error: 'Draft storage not configured' });
+    }
 
     if (isBlobRoute && blobId) {
       const key = blobKeyFor(blobId);

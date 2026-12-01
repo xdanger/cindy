@@ -5580,9 +5580,9 @@ export function App() {
     return (
       <LoginView
         region={auth?.region ?? 'global'}
-        onRegionChange={async (next) => {
+        onRegionChange={async (next, opts) => {
           liveSyncedStatusesRef.current.clear();
-          const state = await api.setRegion(next);
+          const state = await api.setRegion(next, opts);
           setAuth(state.auth);
           setController(state.controller);
         }}
