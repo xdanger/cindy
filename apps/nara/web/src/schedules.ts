@@ -277,7 +277,9 @@ export function parseRemoteSchedule(
     workingDir,
     projectName,
     agentKind: readNonEmptyString(row.agentKind),
-    model: readNonEmptyString(row.model),
+    model:
+      readNonEmptyString(row.model) ??
+      (keepPrevFullDetail && prev && row.model === undefined ? prev.model : null),
     executionMode: row.executionMode === 'script' ? 'script' : 'agent',
     silentWhenIdle: row.silentWhenIdle === true,
     hasWebhook:

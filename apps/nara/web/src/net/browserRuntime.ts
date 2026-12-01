@@ -239,6 +239,13 @@ function isTimeoutInvokeError(error: unknown): boolean {
   return /timed?\s*out|timeout/i.test(message);
 }
 
+function isUnsupportedScheduleChannelError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return /CHANNEL_NOT_ALLOWED|No handler|not supported|unsupported|not allowed|unknown channel/i.test(
+    message,
+  );
+}
+
 export interface QueuedMessagePayload {
   durableDelivery: true;
   clientId: string;
@@ -4863,7 +4870,10 @@ export class BrowserNaraRuntime {
                   ]),
                   this.controller
                     .invoke(runner.deviceId, 'maker:schedule:list-sidebar-index-runs', [])
-                    .catch(() => null),
+                    .catch((err) => {
+                      if (isUnsupportedScheduleChannelError(err)) return null;
+                      throw err;
+                    }),
                 ]);
                 if (this.scopeGeneration !== startGen) return;
                 const prevById = new Map(
@@ -4894,7 +4904,7 @@ export class BrowserNaraRuntime {
                 this.schedulesCacheByDevice.set(runner.deviceId, parsed);
               } catch (err) {
                 const message = err instanceof Error ? err.message : String(err ?? '');
-                if (/CHANNEL_NOT_ALLOWED|No handler|not supported|unsupported|not allowed|unknown channel/i.test(message)) {
+                if (isUnsupportedScheduleChannelError(err)) {
                   this.schedulesCacheByDevice.set(runner.deviceId, []);
                   return;
                 }
@@ -4952,14 +4962,17 @@ export class BrowserNaraRuntime {
       async () => {
         const parsed = parseThreadKey(scheduleKey);
         if (!parsed) throw new Error('Invalid schedule id');
+        const startGen = this.scopeGeneration;
         await this.controller.ensureLink(parsed.executorId);
         const raw = await this.controller.invoke(parsed.executorId, 'maker:schedule:get', [
           parsed.sessionId,
         ]);
+        if (this.scopeGeneration !== startGen) return null;
         if (!raw || typeof raw !== 'object') return null;
+        const runners = await this.controller.listDevices().catch(() => []);
+        if (this.scopeGeneration !== startGen) return null;
         const cachedList = this.schedulesCacheByDevice.get(parsed.executorId) ?? [];
         const existing = cachedList.find((item) => item.scheduleId === parsed.sessionId) ?? null;
-        const runners = await this.controller.listDevices().catch(() => []);
         const runner = runners.find((r) => r.deviceId === parsed.executorId);
         const full = parseRemoteSchedule(
           raw,
@@ -5023,11 +5036,13 @@ export class BrowserNaraRuntime {
       async () => {
         const parsed = parseThreadKey(scheduleKey);
         if (!parsed) throw new Error('Invalid schedule id');
+        const startGen = this.scopeGeneration;
         await this.controller.ensureLink(parsed.executorId);
         const raw = await this.controller.invoke(parsed.executorId, 'maker:schedule:list-runs', [
           parsed.sessionId,
           limit,
         ]);
+        if (this.scopeGeneration !== startGen) return [];
         const runs = parseScheduleRuns(raw, parsed.executorId);
         const latest = runs[0] ?? null;
         if (latest) {
@@ -5060,8 +5075,10 @@ export class BrowserNaraRuntime {
     return this.runOrProxy('pauseSchedule', [scheduleKey], async () => {
       const parsed = parseThreadKey(scheduleKey);
       if (!parsed) throw new Error('Invalid schedule id');
+      const startGen = this.scopeGeneration;
       await this.controller.ensureLink(parsed.executorId);
       await this.controller.invoke(parsed.executorId, 'maker:schedule:pause', [parsed.sessionId]);
+      if (this.scopeGeneration !== startGen) return;
       const cached = this.schedulesCacheByDevice.get(parsed.executorId);
       if (cached) {
         this.schedulesCacheByDevice.set(
@@ -5084,8 +5101,10 @@ export class BrowserNaraRuntime {
     return this.runOrProxy('resumeSchedule', [scheduleKey], async () => {
       const parsed = parseThreadKey(scheduleKey);
       if (!parsed) throw new Error('Invalid schedule id');
+      const startGen = this.scopeGeneration;
       await this.controller.ensureLink(parsed.executorId);
       await this.controller.invoke(parsed.executorId, 'maker:schedule:resume', [parsed.sessionId]);
+      if (this.scopeGeneration !== startGen) return;
       const cached = this.schedulesCacheByDevice.get(parsed.executorId);
       if (cached) {
         this.schedulesCacheByDevice.set(
@@ -5101,43 +5120,67 @@ export class BrowserNaraRuntime {
   }
 
   async runScheduleNow(scheduleKey: string): Promise<RunScheduleNowResult> {
-    return this.runOrProxy('runScheduleNow', [scheduleKey], async () => {
-      const parsed = parseThreadKey(scheduleKey);
-      if (!parsed) throw new Error('Invalid schedule id');
-      await this.controller.ensureLink(parsed.executorId);
-      try {
-        await this.controller.invoke(parsed.executorId, 'maker:schedule:run-now', [parsed.sessionId]);
-        this.emit({
-          type: 'schedules-changed',
-          data: { reason: 'run-now', executorId: parsed.executorId, scheduleId: parsed.sessionId },
-        });
-        return {};
-      } catch (err) {
-        if (isTimeoutInvokeError(err)) {
-          // `maker:schedule:run-now` waits for run completion; a transport timeout means the run
-          // may still be executing on the host. Reconcile instead of prompting a duplicate retry.
-          const inflight = await this.controller
-            .invoke(parsed.executorId, 'maker:schedule:get-inflight-count', [parsed.sessionId])
-            .then((n) => (typeof n === 'number' && Number.isFinite(n) ? n : 0))
-            .catch(() => 1);
-          const cached = this.schedulesCacheByDevice.get(parsed.executorId);
-          if (cached && inflight > 0) {
-            this.schedulesCacheByDevice.set(
-              parsed.executorId,
-              cached.map((s) =>
-                s.scheduleId === parsed.sessionId ? { ...s, running: true } : s,
-              ),
-            );
+    try {
+      return await this.runOrProxy(
+        'runScheduleNow',
+        [scheduleKey],
+        async () => {
+          const parsed = parseThreadKey(scheduleKey);
+          if (!parsed) throw new Error('Invalid schedule id');
+          const startGen = this.scopeGeneration;
+          await this.controller.ensureLink(parsed.executorId);
+          try {
+            await this.controller.invoke(parsed.executorId, 'maker:schedule:run-now', [
+              parsed.sessionId,
+            ]);
+            if (this.scopeGeneration !== startGen) return {};
+            this.emit({
+              type: 'schedules-changed',
+              data: { reason: 'run-now', executorId: parsed.executorId, scheduleId: parsed.sessionId },
+            });
+            return {};
+          } catch (err) {
+            if (isTimeoutInvokeError(err)) {
+              // `maker:schedule:run-now` waits for run completion; a transport timeout means the run
+              // may still be executing on the host. Reconcile instead of prompting a duplicate retry.
+              const inflight = await this.controller
+                .invoke(parsed.executorId, 'maker:schedule:get-inflight-count', [parsed.sessionId])
+                .then((n) => (typeof n === 'number' && Number.isFinite(n) ? n : 0))
+                .catch(() => 1);
+              if (this.scopeGeneration !== startGen) return { uncertainTimeout: true };
+              const cached = this.schedulesCacheByDevice.get(parsed.executorId);
+              if (cached && inflight > 0) {
+                this.schedulesCacheByDevice.set(
+                  parsed.executorId,
+                  cached.map((s) =>
+                    s.scheduleId === parsed.sessionId ? { ...s, running: true } : s,
+                  ),
+                );
+              }
+              this.emit({
+                type: 'schedules-changed',
+                data: {
+                  reason: 'run-now-timeout',
+                  executorId: parsed.executorId,
+                  scheduleId: parsed.sessionId,
+                },
+              });
+              return { uncertainTimeout: true };
+            }
+            throw err;
           }
-          this.emit({
-            type: 'schedules-changed',
-            data: { reason: 'run-now-timeout', executorId: parsed.executorId, scheduleId: parsed.sessionId },
-          });
-          return { uncertainTimeout: true };
-        }
-        throw err;
+        },
+        // Exceed the leader's 30s `maker:schedule:run-now` invoke plus `get-inflight-count`
+        // reconciliation so a follower tab receives the leader's reconciled result directly.
+        { timeoutMs: 75_000 },
+      );
+    } catch (err) {
+      const code = err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined;
+      if (code === 'RPC_TIMEOUT' || code === 'LEADER_CHANGED') {
+        return { uncertainTimeout: true };
       }
-    });
+      throw err;
+    }
   }
 
   async deleteSchedule(
@@ -5151,9 +5194,10 @@ export class BrowserNaraRuntime {
     return this.runOrProxy('deleteSchedule', [scheduleKey, target], async () => {
       const parsed = parseThreadKey(scheduleKey);
       if (!parsed) throw new Error('Invalid schedule id');
+      const startGen = this.scopeGeneration;
       await this.controller.ensureLink(parsed.executorId);
-      const cached = this.schedulesCacheByDevice.get(parsed.executorId);
-      const existing = cached?.find((s) => s.scheduleId === parsed.sessionId);
+      const cachedBefore = this.schedulesCacheByDevice.get(parsed.executorId);
+      const existing = cachedBefore?.find((s) => s.scheduleId === parsed.sessionId);
       const source = target?.source ?? existing?.source ?? null;
       const workingDir = target?.workingDir ?? existing?.workingDir ?? null;
       const projectConfigId = target?.projectConfigId ?? existing?.projectConfigId ?? null;
@@ -5166,6 +5210,8 @@ export class BrowserNaraRuntime {
       } else {
         await this.controller.invoke(parsed.executorId, 'maker:schedule:delete', [parsed.sessionId]);
       }
+      if (this.scopeGeneration !== startGen) return;
+      const cached = this.schedulesCacheByDevice.get(parsed.executorId);
       if (cached) {
         this.schedulesCacheByDevice.set(
           parsed.executorId,
@@ -5183,10 +5229,12 @@ export class BrowserNaraRuntime {
     return this.runOrProxy('markScheduleRunsRead', [scheduleKey], async () => {
       const parsed = parseThreadKey(scheduleKey);
       if (!parsed) throw new Error('Invalid schedule id');
+      const startGen = this.scopeGeneration;
       await this.controller.ensureLink(parsed.executorId);
       await this.controller.invoke(parsed.executorId, 'maker:schedule:mark-schedule-runs-read', [
         parsed.sessionId,
       ]);
+      if (this.scopeGeneration !== startGen) return;
       const cached = this.schedulesCacheByDevice.get(parsed.executorId);
       if (cached) {
         this.schedulesCacheByDevice.set(

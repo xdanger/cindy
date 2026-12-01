@@ -282,6 +282,7 @@ describe('Nara schedules model & Amp-style formatting', () => {
         source: 'project',
         projectConfigId: 'nightly.yaml',
         cronExpr: '0 9 * * *',
+        model: 'claude-sonnet-4-5',
         webhookTrigger: { endpointId: 'ep-1' },
         updatedAt: 5_000,
       },
@@ -307,6 +308,7 @@ describe('Nara schedules model & Amp-style formatting', () => {
     )!;
 
     expect(refreshed.prompt).toBe('Full prompt body');
+    expect(refreshed.model).toBe('claude-sonnet-4-5');
     expect(refreshed.hasWebhook).toBe(true);
     expect(refreshed.summaryOnly).toBeUndefined();
     expect(refreshed.projectConfigId).toBe('nightly.yaml');

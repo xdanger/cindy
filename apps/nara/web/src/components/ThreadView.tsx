@@ -329,7 +329,10 @@ const TranscriptItemRow = memo(
           : t('automations.thread.originLabel')
         : null;
       return (
-        <div className="nara-msg-user-row" data-transcript-key={item.key}>
+        <div
+          className={`nara-msg-user-row ${origin && originLabel ? 'has-origin' : ''}`}
+          data-transcript-key={item.key}
+        >
           {origin && originLabel && (
             <div className="nara-msg-origin-row">
               {origin.scheduleId && onOpenAutomationById ? (
