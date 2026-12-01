@@ -281,18 +281,40 @@ describe('Thread list keyboard navigation', () => {
     const desktopRow = threadRows()[0]!;
     expect(document.activeElement).toBe(desktopRow);
 
-    // Higher-layer popover (e.g., Filters menu) dismisses on Escape before clearing search
-    const filterTrigger = container.querySelector<HTMLButtonElement>('button.nara-filter-trigger')!;
-    act(() => {
-      filterTrigger.click();
-    });
-    expect(container.querySelector('.nara-filter-menu')).not.toBeNull();
-    desktopRow.focus();
-    expect(dispatchKey(desktopRow, 'Escape').defaultPrevented).toBe(true);
-    expect(container.querySelector('.nara-filter-menu')).toBeNull();
-    expect(onSearchChange).not.toHaveBeenCalled();
-    expect(onCloseSearch).not.toHaveBeenCalled();
+    // Higher-layer popovers dismiss one layer per Escape: Filters (window capture) -> Account menu (document capture) -> Search
+    let accountMenuOpen = true;
+    const onAccountEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        e.preventDefault();
+        e.stopPropagation();
+        accountMenuOpen = false;
+      }
+    };
+    document.addEventListener('keydown', onAccountEscape, true);
+    try {
+      const filterTrigger = container.querySelector<HTMLButtonElement>('button.nara-filter-trigger')!;
+      act(() => {
+        filterTrigger.click();
+      });
+      expect(container.querySelector('.nara-filter-menu')).not.toBeNull();
+      desktopRow.focus();
 
+      // 1st Escape: closes Filters only; Account menu and search remain open
+      expect(dispatchKey(desktopRow, 'Escape').defaultPrevented).toBe(true);
+      expect(container.querySelector('.nara-filter-menu')).toBeNull();
+      expect(accountMenuOpen).toBe(true);
+      expect(onSearchChange).not.toHaveBeenCalled();
+
+      // 2nd Escape: closes Account menu only; search still untouched
+      expect(dispatchKey(desktopRow, 'Escape').defaultPrevented).toBe(true);
+      expect(accountMenuOpen).toBe(false);
+      expect(onSearchChange).not.toHaveBeenCalled();
+      expect(onCloseSearch).not.toHaveBeenCalled();
+    } finally {
+      document.removeEventListener('keydown', onAccountEscape, true);
+    }
+
+    // 3rd Escape: clears non-empty search query and restores focus to search input
     expect(dispatchKey(desktopRow, 'Escape').defaultPrevented).toBe(true);
     expect(onSearchChange).toHaveBeenCalledWith('');
     expect(onCloseSearch).not.toHaveBeenCalled();

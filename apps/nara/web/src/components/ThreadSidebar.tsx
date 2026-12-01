@@ -196,7 +196,7 @@ export function ThreadSidebar({
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !isImeComposing(e)) {
+      if (e.key === 'Escape' && !e.defaultPrevented && !isImeComposing(e)) {
         e.preventDefault();
         e.stopPropagation();
         setMenuOpen(false);
