@@ -1,12 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   ThreadNotificationTracker,
   classifyActivityPhase,
+  closeThreadNotifications,
   detectPwaEnvironment,
   getNotificationCapability,
   resolveInstallHintKind,
   sanitizeNotificationTargetUrl,
   shouldDispatchNotificationForThread,
+  showNaraNotification,
   type NotificationDispatchContext,
 } from './pwa';
 
@@ -424,5 +426,90 @@ describe('ThreadNotificationTracker', () => {
         context: makeContext(),
       }).descriptor,
     ).toBeNull();
+
+    // Short turn on another client finishes with a brand-new token without an intermediate running frame -> alerts!
+    clock += 800;
+    const shortFollowUp = tracker.recordActivityPhase({
+      threadId: 'd1::s3',
+      phase: 'completed',
+      attention: true,
+      completionToken: 'tok-c',
+      title: 'Quick task',
+      completedBody: 'Short turn 3 done',
+      errorBody: 'Error',
+      interactionBody: 'Input',
+      url: '/threads/d1/s3',
+      context: makeContext(),
+    });
+    expect(shortFollowUp.descriptor?.kind).toBe('completed');
+    expect(shortFollowUp.descriptor?.body).toBe('Short turn 3 done');
+
+    // Initial baseline replay on an idle seeded thread with no prior token stays suppressed.
+    tracker.seedThreads([{ id: 'd1::replayed', running: false, needsYou: true }]);
+    expect(
+      tracker.recordActivityPhase({
+        threadId: 'd1::replayed',
+        phase: 'completed',
+        attention: true,
+        completionToken: 'tok-replay',
+        title: 'Old task',
+        completedBody: 'Replayed',
+        errorBody: 'Error',
+        interactionBody: 'Input',
+        url: '/threads/d1/replayed',
+        context: makeContext(),
+      }).descriptor,
+    ).toBeNull();
+  });
+
+  it('cancels an in-flight showNaraNotification when closeThreadNotifications runs before SW resolves', async () => {
+    let resolveReady!: (reg: ServiceWorkerRegistration) => void;
+    const readyPromise = new Promise<ServiceWorkerRegistration>((resolve) => {
+      resolveReady = resolve;
+    });
+    const showNotification = vi.fn(async () => undefined);
+    const getNotifications = vi.fn(async () => []);
+    const fakeReg = {
+      showNotification,
+      getNotifications,
+    } as unknown as ServiceWorkerRegistration;
+
+    const origWindow = globalThis.window;
+    const origNavigator = globalThis.navigator;
+    const origNotification = globalThis.Notification;
+    try {
+      Object.defineProperty(globalThis, 'window', { value: {}, configurable: true });
+      Object.defineProperty(globalThis, 'navigator', {
+        value: { serviceWorker: { ready: readyPromise } },
+        configurable: true,
+      });
+      Object.defineProperty(globalThis, 'Notification', {
+        value: { permission: 'granted' },
+        configurable: true,
+      });
+
+      const showPromise = showNaraNotification({
+        kind: 'interaction',
+        threadId: 'd1::race',
+        url: '/threads/d1/race',
+        title: 'Approve',
+        body: 'Approval required: bash',
+        tag: 'nara-thread:d1::race',
+        requireInteraction: true,
+        requestId: 'req-race-1',
+      });
+
+      const closePromise = closeThreadNotifications('d1::race', 'req-race-1');
+      resolveReady(fakeReg);
+
+      const shown = await showPromise;
+      await closePromise;
+      expect(shown).toBe(false);
+      expect(showNotification).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true });
+      Object.defineProperty(globalThis, 'navigator', { value: origNavigator, configurable: true });
+      Object.defineProperty(globalThis, 'Notification', { value: origNotification, configurable: true });
+    }
   });
 });

@@ -3500,6 +3500,7 @@ export function App() {
   const totalNeedsYouCount = threadsNeedsYouCount + buddiesNeedsYouCount;
 
   useEffect(() => {
+    if (tabLeadership !== 'leader') return;
     if (
       auth?.authenticated &&
       notificationsEnabled &&
@@ -3509,7 +3510,13 @@ export function App() {
     } else {
       updateAppBadge(0);
     }
-  }, [auth?.authenticated, notificationsEnabled, notificationCapability, activeAttentionCount]);
+  }, [
+    tabLeadership,
+    auth?.authenticated,
+    notificationsEnabled,
+    notificationCapability,
+    activeAttentionCount,
+  ]);
 
   if (!bootstrapped) {
     return (

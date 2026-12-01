@@ -98,6 +98,26 @@ const activeFallbackNotifications = new Set<{
   requestId: string | null;
   notification: Notification;
 }>();
+let globalNotificationEpoch = 0;
+const threadNotificationEpochs = new Map<string, number>();
+const dismissedRequestIds = new Set<string>();
+
+function bumpThreadNotificationEpoch(threadId: string): void {
+  const next = (threadNotificationEpochs.get(threadId) ?? 0) + 1;
+  threadNotificationEpochs.set(threadId, next);
+  if (threadNotificationEpochs.size > 256) {
+    const oldest = threadNotificationEpochs.keys().next().value;
+    if (oldest !== undefined) threadNotificationEpochs.delete(oldest);
+  }
+}
+
+function markRequestIdDismissed(requestId: string): void {
+  dismissedRequestIds.add(requestId);
+  if (dismissedRequestIds.size > 256) {
+    const oldest = dismissedRequestIds.values().next().value;
+    if (oldest !== undefined) dismissedRequestIds.delete(oldest);
+  }
+}
 
 function notifyInstallPromptListeners(): void {
   for (const listener of [...installPromptListeners]) {
@@ -400,11 +420,22 @@ export async function showNaraNotification(
 ): Promise<boolean> {
   if (typeof window === 'undefined' || typeof Notification === 'undefined') return false;
   if (Notification.permission !== 'granted') return false;
-  if (isStillValid && !isStillValid()) return false;
 
   const targetUrl = sanitizeNotificationTargetUrl(descriptor.url);
   const accountScope = descriptor.accountScope ?? null;
   const requestId = descriptor.requestId ?? null;
+  const startGlobalEpoch = globalNotificationEpoch;
+  const startThreadEpoch = threadNotificationEpochs.get(descriptor.threadId) ?? 0;
+
+  const isDeliveryCurrent = () => {
+    if (globalNotificationEpoch !== startGlobalEpoch) return false;
+    if ((threadNotificationEpochs.get(descriptor.threadId) ?? 0) !== startThreadEpoch) return false;
+    if (requestId && dismissedRequestIds.has(requestId)) return false;
+    return !isStillValid || isStillValid();
+  };
+
+  if (!isDeliveryCurrent()) return false;
+
   const options: NotificationOptions = {
     body: descriptor.body,
     icon: NOTIFICATION_ICON_URL,
@@ -421,7 +452,7 @@ export async function showNaraNotification(
   };
 
   const registration = await getActiveServiceWorkerRegistration();
-  if (isStillValid && !isStillValid()) return false;
+  if (!isDeliveryCurrent()) return false;
 
   if (registration && typeof registration.showNotification === 'function') {
     try {
@@ -432,7 +463,7 @@ export async function showNaraNotification(
     }
   }
 
-  if (isStillValid && !isStillValid()) return false;
+  if (!isDeliveryCurrent()) return false;
 
   try {
     const notification = new Notification(descriptor.title, options);
@@ -462,6 +493,11 @@ export async function closeThreadNotifications(
   requestId?: string | null,
 ): Promise<void> {
   if (!threadId) return;
+  if (requestId) {
+    markRequestIdDismissed(requestId);
+  } else {
+    bumpThreadNotificationEpoch(threadId);
+  }
   for (const entry of [...activeFallbackNotifications]) {
     if (entry.threadId !== threadId) continue;
     if (requestId && entry.requestId !== requestId) continue;
@@ -501,6 +537,9 @@ export async function closeThreadNotifications(
 }
 
 export async function closeAllNotifications(): Promise<void> {
+  globalNotificationEpoch += 1;
+  threadNotificationEpochs.clear();
+  dismissedRequestIds.clear();
   for (const entry of [...activeFallbackNotifications]) {
     try {
       entry.notification.close();
@@ -576,6 +615,8 @@ interface TrackedThreadState {
   /** True while we observed this turn running (preserved through interactions in case a fast terminal frame overtakes the throttled running frame). */
   observedActive: boolean;
   pendingCompletion: boolean;
+  /** Last observed completion token for this thread; allows distinct short-turn tokens to alert even when the intermediate running frame was throttled away. */
+  lastCompletionToken: string | null;
 }
 
 /**
@@ -603,6 +644,7 @@ export class ThreadNotificationTracker {
           needsYou: Boolean(thread.needsYou),
           observedActive: Boolean(thread.running),
           pendingCompletion: false,
+          lastCompletionToken: null,
         });
       } else {
         existing.running = Boolean(thread.running);
@@ -616,11 +658,13 @@ export class ThreadNotificationTracker {
   }
 
   markRunning(threadId: string): void {
+    const prev = this.states.get(threadId);
     this.states.set(threadId, {
       running: true,
       needsYou: false,
       observedActive: true,
       pendingCompletion: false,
+      lastCompletionToken: prev?.lastCompletionToken ?? null,
     });
     this.recentInteractionAt.delete(threadId);
   }
@@ -667,6 +711,7 @@ export class ThreadNotificationTracker {
       needsYou: true,
       observedActive: true,
       pendingCompletion: false,
+      lastCompletionToken: prev?.lastCompletionToken ?? null,
     });
 
     if (params.requestId) {
@@ -718,6 +763,7 @@ export class ThreadNotificationTracker {
       needsYou: false,
       observedActive: false,
       pendingCompletion: false,
+      lastCompletionToken: null,
     };
     const classified = classifyActivityPhase(params.phase);
 
@@ -727,6 +773,7 @@ export class ThreadNotificationTracker {
         needsYou: false,
         observedActive: true,
         pendingCompletion: false,
+        lastCompletionToken: prev.lastCompletionToken,
       });
       this.recentInteractionAt.delete(params.threadId);
       return {
@@ -741,6 +788,7 @@ export class ThreadNotificationTracker {
         needsYou: true,
         observedActive: true,
         pendingCompletion: false,
+        lastCompletionToken: prev.lastCompletionToken,
       });
       if (prev.needsYou) {
         return { descriptor: null, shouldCloseExisting: false };
@@ -770,6 +818,7 @@ export class ThreadNotificationTracker {
 
     if (classified === 'completed' || classified === 'error') {
       this.recentInteractionAt.delete(params.threadId);
+      const nextToken = params.completionToken ?? prev.lastCompletionToken;
 
       // `attention === false` is a clear/read frame from sessionActivityRelay, never a new alert.
       if (params.attention === false) {
@@ -778,12 +827,19 @@ export class ThreadNotificationTracker {
           needsYou: false,
           observedActive: false,
           pendingCompletion: false,
+          lastCompletionToken: nextToken,
         });
         return {
           descriptor: null,
           shouldCloseExisting: true,
         };
       }
+
+      const isDistinctFollowUpToken = Boolean(
+        params.completionToken &&
+          prev.lastCompletionToken !== null &&
+          prev.lastCompletionToken !== params.completionToken,
+      );
 
       if (classified === 'completed') {
         const policy = params.completionNotification;
@@ -792,7 +848,9 @@ export class ThreadNotificationTracker {
             running: false,
             needsYou: false,
             observedActive: false,
-            pendingCompletion: prev.observedActive || prev.pendingCompletion,
+            pendingCompletion:
+              prev.observedActive || prev.pendingCompletion || isDistinctFollowUpToken,
+            lastCompletionToken: prev.lastCompletionToken,
           });
           return {
             descriptor: null,
@@ -805,6 +863,7 @@ export class ThreadNotificationTracker {
             needsYou: false,
             observedActive: false,
             pendingCompletion: false,
+            lastCompletionToken: nextToken,
           });
           return {
             descriptor: null,
@@ -813,12 +872,14 @@ export class ThreadNotificationTracker {
         }
       }
 
-      const eligibleForTerminalAlert = prev.observedActive || prev.pendingCompletion;
+      const eligibleForTerminalAlert =
+        prev.observedActive || prev.pendingCompletion || isDistinctFollowUpToken;
       this.states.set(params.threadId, {
         running: false,
         needsYou: false,
         observedActive: false,
         pendingCompletion: false,
+        lastCompletionToken: nextToken,
       });
 
       if (!eligibleForTerminalAlert) {
