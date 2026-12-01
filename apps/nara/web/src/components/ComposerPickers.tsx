@@ -55,7 +55,15 @@ export function usePopoverViewportLayout(
 
   useLayoutEffect(() => {
     if (!open || typeof window === 'undefined') {
-      setLayout({ openUpward: false, compact: false, maxHeight: null, maxWidth: null, shiftX: 0 });
+      setLayout((prev) =>
+        !prev.openUpward &&
+        !prev.compact &&
+        prev.maxHeight === null &&
+        prev.maxWidth === null &&
+        prev.shiftX === 0
+          ? prev
+          : { openUpward: false, compact: false, maxHeight: null, maxWidth: null, shiftX: 0 },
+      );
       return;
     }
     const update = () => {
@@ -108,7 +116,15 @@ export function usePopoverViewportLayout(
         shiftX = Math.round(shiftX);
       }
 
-      setLayout({ openUpward, compact, maxHeight, maxWidth: availableWidth, shiftX });
+      setLayout((prev) =>
+        prev.openUpward === openUpward &&
+        prev.compact === compact &&
+        prev.maxHeight === maxHeight &&
+        prev.maxWidth === availableWidth &&
+        prev.shiftX === shiftX
+          ? prev
+          : { openUpward, compact, maxHeight, maxWidth: availableWidth, shiftX },
+      );
     };
     update();
     window.addEventListener('resize', update);

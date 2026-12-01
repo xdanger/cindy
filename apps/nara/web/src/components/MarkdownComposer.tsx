@@ -1,4 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import type { EditorOptions } from '@tiptap/core';
 import { EditorContent, useEditor } from '@tiptap/react';
 import { TextSelection } from '@tiptap/pm/state';
 import {
@@ -172,15 +173,15 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
 
     const accessibleName = ariaLabel ?? (placeholder || undefined);
 
-    const editor = useEditor({
-      extensions,
-      editable: !disabled,
-      editorProps: {
+    // Keep editorProps referentially stable so Tiptap's `useEditor` render effect does not call
+    // `editor.setOptions()` (and ProseMirror `view.setProps()`/`updateState()`) on every keystroke.
+    // Dynamic `aria-label` and `aria-disabled` attributes are synced by the dedicated effect below.
+    const editorProps = useMemo<NonNullable<EditorOptions['editorProps']>>(
+      () => ({
         attributes: {
           class: 'nara-md-editor',
           role: 'textbox',
           'aria-multiline': 'true',
-          ...(accessibleName ? { 'aria-label': accessibleName } : {}),
         },
         clipboardTextSerializer(slice) {
           return serializeSliceToMarkdown(slice);
@@ -259,7 +260,14 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
           }
           return false;
         },
-      },
+      }),
+      [],
+    );
+
+    const editor = useEditor({
+      extensions,
+      editable: !disabled,
+      editorProps,
       onCreate({ editor: createdEditor }) {
         if (value) {
           suppressUpdateRef.current = true;

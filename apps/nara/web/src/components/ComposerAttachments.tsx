@@ -1103,17 +1103,24 @@ export function ImageLightbox({
   const { t } = useI18n();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const hadTargetRef = useRef(false);
   const [src, setSrc] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     if (!target) {
-      setSrc(null);
-      setLoading(false);
-      setFailed(false);
+      if (hadTargetRef.current) {
+        hadTargetRef.current = false;
+        setSrc(null);
+        setLoading(false);
+        setFailed(false);
+      }
       return;
     }
+    hadTargetRef.current = true;
 
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     closeBtnRef.current?.focus();
@@ -1121,7 +1128,7 @@ export function ImageLightbox({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        onClose();
+        onCloseRef.current();
         return;
       }
       if (e.key === 'Tab') {
@@ -1161,7 +1168,7 @@ export function ImageLightbox({
         opener.focus();
       }
     };
-  }, [target, onClose]);
+  }, [target]);
 
   useEffect(() => {
     if (!target) return;
