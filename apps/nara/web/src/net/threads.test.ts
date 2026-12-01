@@ -1227,4 +1227,100 @@ describe('BrowserThreadAggregator per-runner failure backoff', () => {
     expect(r4.errors[0]!.errorCode).toBeUndefined();
     expect('errorCode' in r4.errors[0]!).toBe(false);
   });
+
+  // Basis: thread context menu mutations (pin, rename, snooze, tags, move project, delete) and push updates must keep BrowserThreadAggregator consistent without waiting for a full resync.
+  // Coverage gap: prior tests did not cover title/pinnedAt/snoozedUntil/tags/workspaceKind patches, task-tags:changed reconciliation, or getRunnerProjectOptions deduplication.
+  // Minimal failing input: a synced thread patched via local-db:sessions:patched and local-db:task-tags:changed, plus runner workdirs containing duplicates and a teammate project path.
+  // Tier: unit
+  it('syncs and live-patches pinnedAt, snoozedUntil, title, tags, project moves, and runner project options', async () => {
+    const now = 200_000;
+    const tagA = { id: 'tag-1', name: 'Urgent', color: 'red' as const, favoriteOrder: 0, revision: 1 };
+    const runners = [makeRunner('dev-1', 'Mac Studio', true)];
+    const controller: ThreadControllerPort = {
+      listDevices: vi.fn(async () => runners),
+      ensureLink: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async (_deviceId, channel) => {
+        if (channel === 'local-db:sessions:list') {
+          return [
+            {
+              id: 's1',
+              title: 'Initial',
+              workingDir: '/Users/dev/cindy',
+              projectDir: '/Users/dev/cindy',
+              workspaceKind: 'project',
+              tags: [tagA],
+              updatedAt: now,
+              createdAt: now,
+            },
+          ];
+        }
+        if (channel === 'local-db:recent-workdirs:list') {
+          return [
+            '/Users/dev/cindy',
+            '/Users/dev/other',
+            '/Users/dev/Library/Application Support/Cindy/owners/owner-1/bots/bot-1/workspace',
+          ];
+        }
+        return [];
+      }),
+    };
+
+    const agg = new BrowserThreadAggregator(controller, () => now);
+    const res = await agg.syncAll({ status: 'active' });
+    expect(res.threads[0]?.tags).toEqual([tagA]);
+    expect(res.threads[0]?.workspaceKind).toBe('project');
+
+    // Live patch updates title, pinnedAt, snoozedUntil, and moves thread to dialogue.
+    const snoozeIso = new Date(Date.now() + 3_600_000).toISOString();
+    expect(
+      agg.applyRemotePush('dev-1', 'local-db:sessions:patched', {
+        sessionId: 's1',
+        patch: {
+          title: 'Renamed Thread',
+          pinnedAt: '2026-12-01T10:00:00.000Z',
+          snoozedUntil: snoozeIso,
+          workspaceKind: 'dialogue',
+          workingDir: null,
+        },
+      }),
+    ).toBe(true);
+
+    const patched = agg.getCachedThread('dev-1::s1');
+    expect(patched?.title).toBe('Renamed Thread');
+    expect(patched?.pinned).toBe(true);
+    expect(patched?.pinnedAt).toBe('2026-12-01T10:00:00.000Z');
+    expect(patched?.snoozedUntil).toBe(snoozeIso);
+    expect(patched?.waitingOn).toBe('schedule');
+    expect(patched?.workspaceKind).toBe('dialogue');
+    expect(patched?.projectDir).toBeNull();
+
+    // Task tag catalog push reconciles renamed/removed tags across threads on that runner.
+    const renamedTagA = { ...tagA, name: 'P0', revision: 2 };
+    expect(
+      agg.applyRemotePush('dev-1', 'local-db:task-tags:changed', { tags: [renamedTagA] }),
+    ).toBe(true);
+    expect(agg.getCachedThread('dev-1::s1')?.tags).toEqual([renamedTagA]);
+    // Identical tag snapshot reports false so read-only tag fetches do not fan out syncs.
+    expect(agg.applySessionTags('dev-1::s1', [renamedTagA])).toBe(false);
+
+    // Dialogue threads keep their execution workingDir without being assigned to a project group.
+    expect(
+      agg.applyRemotePush('dev-1', 'local-db:sessions:patched', {
+        sessionId: 's1',
+        patch: { workspaceKind: 'dialogue', workingDir: '/Users/dev/.cindy/dialogue/2026-12-01' },
+      }),
+    ).toBe(true);
+    expect(agg.getCachedThread('dev-1::s1')?.workingDir).toBe('/Users/dev/.cindy/dialogue/2026-12-01');
+    expect(agg.getCachedThread('dev-1::s1')?.projectDir).toBeNull();
+    expect(agg.getCachedThread('dev-1::s1')?.projectName).toBeNull();
+
+    // Runner project options deduplicate paths and exclude teammate paths.
+    const projects = agg.getRunnerProjectOptions('dev-1', ['/Users/dev/cindy/']);
+    expect(projects.map((p) => p.path)).toEqual(['/Users/dev/cindy', '/Users/dev/other']);
+
+    // Local delete removes thread from cache immediately.
+    agg.applyLocalThreadPatch('dev-1::s1', { status: 'deleted' });
+    expect(agg.getCachedThread('dev-1::s1')).toBeUndefined();
+  });
 });

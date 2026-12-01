@@ -3522,5 +3522,172 @@ describe('BrowserNaraRuntime & review regressions', () => {
 
       rt.dispose();
     });
+
+    // Basis: Nara thread context menu actions must invoke allowlisted device-link channels (fixing the legacy disallowed `local-db:sessions:patch` bug in archiveThread).
+    // Coverage gap: prior runtime tests did not verify `archiveThread`, `patchThreadMeta`, `deleteThread`, `regenerateThreadTitle`, `getWorktreeRemovalPreview`, `executeTaskTags`, `moveThreadToProject`, or `invokeSharedTaskHost`.
+    // Minimal failing input: calling `archiveThread` previously invoked `local-db:sessions:patch` (rejected with CHANNEL_NOT_ALLOWED by Desktop) instead of `local-db:sessions:patch-meta`.
+    // Tier: unit
+    it('routes thread context menu actions through allowlisted device-link channels', async () => {
+      const sharedIdb = createSharedInMemoryIdb();
+      const rt = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
+      await rt.bootstrap();
+
+      const invokeCalls: Array<{ deviceId: string; channel: string; args: unknown[] }> = [];
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (deviceId, channel, args = []) => {
+        invokeCalls.push({ deviceId, channel, args });
+        if (channel === 'local-db:sessions:patch-meta') {
+          return { id: args[0], ...(args[1] as Record<string, unknown>) };
+        }
+        if (channel === 'maker:regenerate-title') {
+          return { title: 'AI Generated Title' };
+        }
+        if (channel === 'worktree:removal-preview') {
+          return { hasWorktree: true, dirty: true, unmerged: true, canDiscardChanges: true };
+        }
+        if (channel === 'local-db:task-tags:execute') {
+          return { tags: [], sessions: [{ sessionId: 's1', tags: [] }] };
+        }
+        if (channel === 'maker:task-copy') {
+          return {
+            supported: true,
+            deviceId,
+            projectMove: {
+              sessionId: 's1',
+              workingDir: '/Users/dev/next-proj',
+              projectDir: '/Users/dev/next-proj',
+              workspaceKind: 'project',
+            },
+          };
+        }
+        if (channel === 'local-db:sessions:get') {
+          return {
+            id: 's1',
+            workingDir: '/Users/dev/next-proj',
+            projectDir: '/Users/dev/next-proj',
+            workspaceKind: 'project',
+          };
+        }
+        if (channel === 'maker:shared-task') {
+          return { available: true, detail: null };
+        }
+        return null;
+      });
+
+      await rt.archiveThread('dev-1::s1', 'archived', { discardWorktreeChanges: true });
+      await rt.patchThreadMeta('dev-1::s1', { title: 'Updated', pinnedAt: '2026-12-01T00:00:00.000Z' });
+      await rt.deleteThread('dev-1::s1', { deleteTarget: 'task' });
+      const regen = await rt.regenerateThreadTitle('dev-1::s1');
+      const preview = await rt.getWorktreeRemovalPreview('dev-1::s1');
+      const changedEvents: string[] = [];
+      const unsub = rt.onEvent((ev) => {
+        if (ev.type === 'threads-changed') changedEvents.push(ev.data.reason);
+      });
+      await rt.executeTaskTags('dev-1', { action: 'get', sessionIds: ['s1'] });
+      unsub();
+      expect(changedEvents).toEqual([]);
+      const moved = await rt.moveThreadToProject('dev-1::s1', '/Users/dev/next-proj');
+      const shared = await rt.invokeSharedTaskHost('dev-1', { action: 'state', sessionId: 's1' });
+
+      expect(regen).toEqual({ title: 'AI Generated Title' });
+      expect(preview).toBe('unmerged-discardable');
+      expect(moved).toMatchObject({
+        workingDir: '/Users/dev/next-proj',
+        projectDir: '/Users/dev/next-proj',
+        workspaceKind: 'project',
+      });
+      expect(shared).toEqual({ available: true, detail: null });
+
+      expect(invokeCalls).toEqual([
+        {
+          deviceId: 'dev-1',
+          channel: 'local-db:sessions:patch-meta',
+          args: ['s1', { status: 'archived', discardWorktreeChanges: true }],
+        },
+        {
+          deviceId: 'dev-1',
+          channel: 'local-db:sessions:patch-meta',
+          args: ['s1', { title: 'Updated', pinnedAt: '2026-12-01T00:00:00.000Z' }],
+        },
+        {
+          deviceId: 'dev-1',
+          channel: 'local-db:sessions:patch-meta',
+          args: ['s1', { status: 'deleted', deleteTarget: 'task' }],
+        },
+        {
+          deviceId: 'dev-1',
+          channel: 'maker:regenerate-title',
+          args: [{ sessionId: 's1' }],
+        },
+        {
+          deviceId: 'dev-1',
+          channel: 'worktree:removal-preview',
+          args: ['s1'],
+        },
+        {
+          deviceId: 'dev-1',
+          channel: 'local-db:task-tags:execute',
+          args: [{ action: 'get', sessionIds: ['s1'] }],
+        },
+        {
+          deviceId: 'dev-1',
+          channel: 'maker:task-copy',
+          args: [{ action: 'move-project', sessionId: 's1', workingDir: '/Users/dev/next-proj' }],
+        },
+        {
+          deviceId: 'dev-1',
+          channel: 'local-db:sessions:get',
+          args: ['s1'],
+        },
+        {
+          deviceId: 'dev-1',
+          channel: 'maker:shared-task',
+          args: [{ action: 'state', sessionId: 's1' }],
+        },
+      ]);
+
+      rt.dispose();
+    });
+
+    // Basis: remote-task-deletion.md requires an exact deletion receipt or one tombstone status read, and confirmed deletion must purge persisted IndexedDB transcripts.
+    // Coverage gap: prior tests did not verify unconfirmed deletion rejection or IndexedDB transcript cleanup after deletion.
+    // Minimal failing input: a cached thread whose delete write returns null followed by null status (must reject with REMOTE_RESULT_UNKNOWN and keep cache), then confirmed via delete-status:v1 (must purge IndexedDB).
+    // Tier: unit
+    it('confirms deletion receipts and purges persisted IndexedDB transcripts only after confirmation', async () => {
+      const sharedIdb = createSharedInMemoryIdb();
+      const rt = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
+      await rt.bootstrap();
+
+      // Seed IndexedDB transcript cache for dev-1::s-del.
+      await rt.localCache.putThreadMessages('cn:user-a', 'dev-1::s-del', {
+        threadId: 'dev-1::s-del',
+        executorId: 'dev-1',
+        sessionId: 's-del',
+        session: { id: 's-del', title: 'Secret' },
+        messages: [{ id: 'm1', role: 'user', content: 'hello', createdAt: 1000 }],
+        pendingInteractions: [],
+        inTurn: false,
+      });
+      expect(await rt.getCachedThreadMessages('dev-1::s-del')).not.toBeNull();
+
+      let confirmTombstone = false;
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+        if (channel === 'local-db:sessions:patch-meta') return null;
+        if (channel === 'local-db:sessions:delete-status:v1') {
+          return confirmTombstone ? { id: 's-del', status: 'deleted' } : null;
+        }
+        return null;
+      });
+
+      // Unconfirmed deletion must reject with REMOTE_RESULT_UNKNOWN and keep cached data intact.
+      await expect(rt.deleteThread('dev-1::s-del')).rejects.toThrow(/REMOTE_RESULT_UNKNOWN/);
+      expect(await rt.getCachedThreadMessages('dev-1::s-del')).not.toBeNull();
+
+      // Confirmed via delete-status:v1 must purge IndexedDB transcript data.
+      confirmTombstone = true;
+      await rt.deleteThread('dev-1::s-del');
+      expect(await rt.getCachedThreadMessages('dev-1::s-del')).toBeNull();
+
+      rt.dispose();
+    });
   });
 });

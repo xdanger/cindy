@@ -1,3 +1,4 @@
+import type { SessionDeleteTarget, TaskTag } from '@cindy/maker-shared';
 import type { NaraSerializedAttachment } from './attachments';
 
 export interface AuthUser {
@@ -136,14 +137,51 @@ export interface UnifiedThread {
   fastMode?: ModelSpeed;
   remoteHostId?: string | null;
   source?: string | null;
+  workspaceKind?: string | null;
+  orcaRole?: string | null;
+  sideChatPromoted?: boolean;
   status: 'active' | 'archived';
   pinned: boolean;
+  pinnedAt?: string | null;
+  snoozedUntil?: string | null;
+  snoozedAt?: string | null;
+  userSendAt?: string | null;
+  tags?: TaskTag[];
   running: boolean;
   needsYou: boolean;
   waitingOn: ThreadWaitingOn;
   pendingInteractionCount: number;
   createdAt: number;
   updatedAt: number;
+}
+
+export type WorktreeRemovalPreflight =
+  | 'clean'
+  | 'dirty'
+  | 'dirty-discardable'
+  | 'unmerged'
+  | 'unmerged-discardable'
+  | 'unknown';
+
+export interface ThreadMetaPatch {
+  status?: 'active' | 'archived' | 'deleted';
+  title?: string;
+  pinnedAt?: string | null;
+  snoozedUntil?: string | null;
+  discardWorktreeChanges?: true;
+  deleteTarget?: SessionDeleteTarget;
+}
+
+export interface MovedThreadProjectResult {
+  workingDir: string | null;
+  projectDir: string | null;
+  projectName: string | null;
+  workspaceKind: string | null;
+}
+
+export interface RunnerProjectOption {
+  path: string;
+  name: string;
 }
 
 export interface RunnerSyncError {

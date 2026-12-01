@@ -209,4 +209,18 @@ describe('threadFilters (Amp-style Filters & Group by Project)', () => {
       label: '2 Filters',
     });
   });
+
+  it('groups dialogue threads under No Project even when workingDir is non-empty', () => {
+    const dialogue = makeThread({
+      id: 'dev-a::dlg',
+      title: 'Moved to chat',
+      workspaceKind: 'dialogue',
+      workingDir: '/Users/x/.cindy/dialogue/2026-12-01',
+      projectDir: '/Users/x/.cindy/dialogue/2026-12-01',
+      projectName: '2026-12-01',
+    });
+    const groups = groupThreadsByProject([dialogue]);
+    expect(groups).toHaveLength(1);
+    expect(groups[0]).toMatchObject({ key: NO_PROJECT_KEY, hasProject: false });
+  });
 });
