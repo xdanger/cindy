@@ -115,11 +115,18 @@ self.addEventListener('push', (event) => {
       if (threadId) {
         await closeNotificationsForThread(threadId);
       }
+      const tag =
+        typeof payload.tag === 'string' && payload.tag
+          ? payload.tag
+          : threadId
+            ? `nara-thread:${threadId}`
+            : undefined;
       const options = {
         body: payload.body,
         icon: typeof payload.icon === 'string' ? payload.icon : '/app-icon-192.png?v=1',
         badge: typeof payload.badge === 'string' ? payload.badge : '/app-icon-monochrome-512.png?v=1',
-        tag: typeof payload.tag === 'string' && payload.tag ? payload.tag : threadId ? `nara-thread:${threadId}` : undefined,
+        tag,
+        ...(tag ? { renotify: true } : {}),
         requireInteraction: Boolean(payload.requireInteraction),
         data: {
           threadId,

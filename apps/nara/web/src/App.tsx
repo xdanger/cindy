@@ -3500,7 +3500,7 @@ export function App() {
   const totalNeedsYouCount = threadsNeedsYouCount + buddiesNeedsYouCount;
 
   useEffect(() => {
-    if (tabLeadership !== 'leader') return;
+    if (!bootstrapped || tabLeadership !== 'leader') return;
     if (
       auth?.authenticated &&
       notificationsEnabled &&
@@ -3511,6 +3511,7 @@ export function App() {
       updateAppBadge(0);
     }
   }, [
+    bootstrapped,
     tabLeadership,
     auth?.authenticated,
     notificationsEnabled,

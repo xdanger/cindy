@@ -436,11 +436,12 @@ export async function showNaraNotification(
 
   if (!isDeliveryCurrent()) return false;
 
-  const options: NotificationOptions = {
+  const options: NotificationOptions & { renotify?: boolean } = {
     body: descriptor.body,
     icon: NOTIFICATION_ICON_URL,
     badge: NOTIFICATION_BADGE_URL,
     tag: descriptor.tag,
+    ...(descriptor.tag ? { renotify: true } : {}),
     requireInteraction: descriptor.requireInteraction,
     data: {
       threadId: descriptor.threadId,
@@ -456,6 +457,18 @@ export async function showNaraNotification(
 
   if (registration && typeof registration.showNotification === 'function') {
     try {
+      // Close any existing notification for this thread so Chromium/Safari always re-alert cleanly.
+      if (typeof registration.getNotifications === 'function' && descriptor.tag) {
+        try {
+          const existing = await registration.getNotifications({ tag: descriptor.tag });
+          if (!isDeliveryCurrent()) return false;
+          for (const item of existing) {
+            item.close();
+          }
+        } catch {
+          // Ignore getNotifications failures and rely on tag + renotify.
+        }
+      }
       await registration.showNotification(descriptor.title, options);
       return true;
     } catch {
