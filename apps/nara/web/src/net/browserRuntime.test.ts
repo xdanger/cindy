@@ -2629,10 +2629,21 @@ describe('BrowserNaraRuntime & review regressions', () => {
           cacheOnly: true,
         });
         expect(linkedOffline.source).toBe('cache');
-        expect(linkedOffline.messages.some((m) => m.id === 'm-92')).toBe(true);
-        expect(linkedOffline.messages.some((m) => m.id === 'm-91')).toBe(true);
-        expect(linkedOffline.messages.some((m) => m.id === 'm-41')).toBe(true);
+        expect(linkedOffline.messages).toHaveLength(50);
+        expect(linkedOffline.messages[0]?.id).toBe('m-43');
+        expect(linkedOffline.messages[49]?.id).toBe('m-92');
+        expect(linkedOffline.hasMoreOlder).toBe(true);
       });
+      const restOffline = await rt2.loadOlderThreadMessages('dev-1::s-long', {
+        beforeId: 'm-43',
+        limit: 50,
+        cacheOnly: true,
+      });
+      expect(restOffline.source).toBe('cache');
+      expect(restOffline.messages).toHaveLength(42);
+      expect(restOffline.messages[0]?.id).toBe('m-1');
+      expect(restOffline.messages[41]?.id).toBe('m-42');
+      expect(restOffline.hasMoreOlder).toBe(false);
 
       // 6. Receiving `local-db:messages:deleted` removes deleted rows from the latest-page cache
       //    AND clears cached older pages so deleted history never resurrects.
@@ -2776,8 +2787,10 @@ describe('BrowserNaraRuntime & review regressions', () => {
       });
       expect((rt.peekCachedThreadMessages('dev-1::s-swr')?.messages as unknown[]) ?? []).toEqual([]);
 
-      // 5. Delayed out-of-order push older than a full 120-row hot tail spills the chronologically
-      //    dropped row (the delayed older row) instead of corrupting the first retained row.
+      // 5. Delayed out-of-order push older than a full 120-row hot tail MUST NOT write a
+      //    non-contiguous single-row history page at `t-30` (which would skip `t-6..t-29` or
+      //    overwrite existing history); instead it invalidates older chunks so upward scroll
+      //    re-fetches a contiguous page from Desktop.
       const full120 = Array.from({ length: 120 }, (_, i) => ({
         id: `t-${i + 10}`,
         rowid: i + 10,
@@ -2793,6 +2806,12 @@ describe('BrowserNaraRuntime & review regressions', () => {
         return null;
       });
       await rt.getThreadMessages('dev-1::s-spill', 100);
+      await rt.localCache.putOlderThreadHistoryPage('cn:user-a', 'dev-1::s-spill', {
+        anchorId: 't-30',
+        messages: full120.slice(0, 20),
+        reachedStart: false,
+        clearedAt: null,
+      });
       // Fill hot cache up to 120 via live pushes (t-130..t-149)
       for (let i = 130; i < 150; i += 1) {
         emitCtrlEvent({
@@ -2813,7 +2832,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
           },
         });
       }
-      // Now push a delayed older row `t-5` (older than retained first row `t-30`)
+      // Push a delayed older row `t-5` (older than retained first row `t-30`)
       emitCtrlEvent({
         type: 'remote-push',
         data: {
@@ -2834,14 +2853,14 @@ describe('BrowserNaraRuntime & review regressions', () => {
       const retained = rt.peekCachedThreadMessages('dev-1::s-spill')?.messages as Array<{ id: string }>;
       expect(retained[0]?.id).toBe('t-30');
       await vi.waitFor(async () => {
-        const spilled = await rt.localCache.getOlderThreadHistoryPage(
+        const afterDelayed = await rt.localCache.getOlderThreadHistoryPage(
           'cn:user-a',
           'dev-1::s-spill',
           't-30',
           null,
           10,
         );
-        expect(spilled?.messages.map((m) => m.id)).toEqual(['t-5']);
+        expect(afterDelayed).toBeNull();
       });
 
       rt.dispose();

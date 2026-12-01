@@ -1276,6 +1276,19 @@ export class NaraLocalCache {
           let reachedStart = false;
           let hop = 0;
 
+          const finalize = (acc: RawMessage[], hitStart: boolean) => {
+            if (acc.length > safeTarget) {
+              return {
+                messages: acc.slice(acc.length - safeTarget),
+                hasMoreOlder: true,
+              };
+            }
+            return {
+              messages: acc,
+              hasMoreOlder: !hitStart,
+            };
+          };
+
           const stepFast = (anchor: string, allowIndexedFallback: boolean) => {
             const req = store.get(
               makeHistoryPageKey(scope, threadKey, anchor),
@@ -1284,7 +1297,7 @@ export class NaraLocalCache {
               const entry = req.result;
               if (!entry || entry.scope !== scope || entry.clearedAt !== clearedAt) {
                 if (matchedAny) {
-                  done({ messages: collected, hasMoreOlder: !reachedStart });
+                  done(finalize(collected, reachedStart));
                   return;
                 }
                 if (!allowIndexedFallback || !store.indexNames.contains(INDEX_BY_SCOPED_MSG)) {
@@ -1323,17 +1336,17 @@ export class NaraLocalCache {
                   collected = prependDedup(initialSlice, collected, seenIds, seenClientIds);
                   if (containing.reachedStart) {
                     reachedStart = true;
-                    done({ messages: collected, hasMoreOlder: false });
+                    done(finalize(collected, true));
                     return;
                   }
                   hop += 1;
                   if (collected.length >= safeTarget || hop >= maxHops) {
-                    done({ messages: collected, hasMoreOlder: true });
+                    done(finalize(collected, false));
                     return;
                   }
                   const nextAnchor = collected[0]?.id?.trim() || null;
                   if (!nextAnchor || seenAnchors.has(nextAnchor)) {
-                    done({ messages: collected, hasMoreOlder: true });
+                    done(finalize(collected, false));
                     return;
                   }
                   seenAnchors.add(nextAnchor);
@@ -1347,24 +1360,24 @@ export class NaraLocalCache {
               collected = prependDedup(pageMsgs, collected, seenIds, seenClientIds);
               if (entry.reachedStart) {
                 reachedStart = true;
-                done({ messages: collected, hasMoreOlder: false });
+                done(finalize(collected, true));
                 return;
               }
               hop += 1;
               if (collected.length >= safeTarget || hop >= maxHops) {
-                done({ messages: collected, hasMoreOlder: true });
+                done(finalize(collected, false));
                 return;
               }
               const oldestId = pageMsgs[0]?.id?.trim() || null;
               if (!oldestId || seenAnchors.has(oldestId)) {
-                done({ messages: collected, hasMoreOlder: true });
+                done(finalize(collected, false));
                 return;
               }
               seenAnchors.add(oldestId);
               stepFast(oldestId, false);
             };
             req.onerror = () =>
-              done(matchedAny ? { messages: collected, hasMoreOlder: !reachedStart } : null);
+              done(matchedAny ? finalize(collected, reachedStart) : null);
           };
 
           stepFast(beforeId, true);

@@ -1078,8 +1078,9 @@ export class BrowserNaraRuntime {
           (m) => (m.id && m.id === msg.id) || (m.clientId && m.clientId === msg.clientId),
         );
         if (!dup) {
-          // Sort before truncating so delayed out-of-order pushes spill the exact rows
-          // dropped from the front of the chronologically ordered tail.
+          const prevOldestId = prevList[0]?.id?.trim() || null;
+          // Sort before truncating so we can distinguish normal tail growth from a delayed
+          // out-of-order push older than the full hot tail.
           const sorted = unwrapMessages([...prevList, msg]);
           const updated = boundThreadMessagesResponse(
             {
@@ -1092,7 +1093,16 @@ export class BrowserNaraRuntime {
           if (sorted.length > boundedList.length) {
             const anchorId = boundedList[0]?.id?.trim();
             const overflow = sorted.slice(0, sorted.length - boundedList.length);
-            if (anchorId && overflow.length > 0) {
+            const incomingWasDropped = overflow.some(
+              (m) => (msg.id && m.id === msg.id) || (msg.clientId && m.clientId === msg.clientId),
+            );
+            if (incomingWasDropped || !anchorId || anchorId === prevOldestId) {
+              // A delayed push older than the full hot tail is not guaranteed to be contiguous
+              // with `prevOldestId` and must never overwrite an existing history page there.
+              // Invalidate cached older chunks so upward scroll fetches a true contiguous page.
+              this.validatedOlderAnchors.delete(threadKey);
+              void this.localCache.clearThreadHistoryPages(scope, threadKey);
+            } else if (overflow.length > 0) {
               void this.localCache.putOlderThreadHistoryPage(scope, threadKey, {
                 anchorId,
                 messages: overflow,
@@ -2036,13 +2046,48 @@ export class BrowserNaraRuntime {
         }
         this.markOlderAnchorValidated(params.threadId, params.beforeId);
 
-        const sameHasMore = remote.hasMoreOlder === params.cachedHasMoreOlder;
-        const sameLength = remote.messages.length === params.cachedMessages.length;
+        // Align replacement scope strictly to the interval actually verified by `remote`
+        // so rows strictly older than the remote page window are never treated as deleted.
+        const remoteOldest = remote.messages[0];
+        const remoteOldestTs = remoteOldest ? parseMessageTimestamp(remoteOldest.createdAt) : null;
+        const remoteOldestRowid =
+          remoteOldest && typeof remoteOldest.rowid === 'number' && Number.isFinite(remoteOldest.rowid)
+            ? remoteOldest.rowid
+            : null;
+        const remoteIds = new Set<string>();
+        for (const m of remote.messages) {
+          if (m.id) remoteIds.add(m.id);
+          if (m.clientId) remoteIds.add(m.clientId);
+        }
+        const coveredCached =
+          remote.hasMoreOlder && remoteOldestTs !== null
+            ? params.cachedMessages.filter((m) => {
+                if ((m.id && remoteIds.has(m.id)) || (m.clientId && remoteIds.has(m.clientId))) {
+                  return true;
+                }
+                const ts = parseMessageTimestamp(m.createdAt);
+                if (ts === null) return true;
+                if (ts > remoteOldestTs) return true;
+                if (
+                  ts === remoteOldestTs &&
+                  remoteOldestRowid !== null &&
+                  typeof m.rowid === 'number' &&
+                  Number.isFinite(m.rowid)
+                ) {
+                  return m.rowid >= remoteOldestRowid;
+                }
+                return false;
+              })
+            : params.cachedMessages;
+
+        const coversAllCached = coveredCached.length === params.cachedMessages.length;
+        const sameHasMore = !coversAllCached || remote.hasMoreOlder === params.cachedHasMoreOlder;
+        const sameLength = remote.messages.length === coveredCached.length;
         const samePayload =
           sameHasMore &&
           sameLength &&
           remote.messages.every((m, idx) => {
-            const prev = params.cachedMessages[idx];
+            const prev = coveredCached[idx];
             return (
               prev !== undefined &&
               prev.id === m.id &&
@@ -2060,7 +2105,7 @@ export class BrowserNaraRuntime {
           clearedAt: params.clearedAt,
         });
 
-        const previousIds = params.cachedMessages
+        const previousIds = coveredCached
           .map((m) => m.id || m.clientId || '')
           .filter((id) => Boolean(id));
         this.emit({

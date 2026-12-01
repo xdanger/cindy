@@ -345,11 +345,39 @@ const TranscriptItemRow = memo(
     if (a.kind === 'assistant' && b.kind === 'assistant') return a.text === b.text;
     if (a.kind === 'error' && b.kind === 'error') return a.text === b.text;
     if (a.kind === 'user' && b.kind === 'user') {
-      return (
-        a.text === b.text &&
-        (a.images?.length ?? 0) === (b.images?.length ?? 0) &&
-        (a.files?.length ?? 0) === (b.files?.length ?? 0)
-      );
+      if (a.text !== b.text) return false;
+      const imgsA = a.images ?? [];
+      const imgsB = b.images ?? [];
+      if (imgsA.length !== imgsB.length) return false;
+      for (let i = 0; i < imgsA.length; i += 1) {
+        const ia = imgsA[i]!;
+        const ib = imgsB[i]!;
+        if (
+          ia.url !== ib.url ||
+          ia.name !== ib.name ||
+          ia.mimeType !== ib.mimeType ||
+          ia.size !== ib.size ||
+          ia.sha256 !== ib.sha256
+        ) {
+          return false;
+        }
+      }
+      const filesA = a.files ?? [];
+      const filesB = b.files ?? [];
+      if (filesA.length !== filesB.length) return false;
+      for (let i = 0; i < filesA.length; i += 1) {
+        const fa = filesA[i]!;
+        const fb = filesB[i]!;
+        if (
+          fa.path !== fb.path ||
+          fa.name !== fb.name ||
+          fa.size !== fb.size ||
+          fa.sha256 !== fb.sha256
+        ) {
+          return false;
+        }
+      }
+      return true;
     }
     if (a.kind === 'activity' && b.kind === 'activity') {
       if (
@@ -365,8 +393,13 @@ const TranscriptItemRow = memo(
         const sb = b.steps[i]!;
         if (
           sa.id !== sb.id ||
-          sa.running !== sb.running ||
+          sa.category !== sb.category ||
+          sa.verb !== sb.verb ||
+          sa.verbKey !== sb.verbKey ||
           sa.target !== sb.target ||
+          sa.monoTarget !== sb.monoTarget ||
+          sa.toolUseId !== sb.toolUseId ||
+          sa.running !== sb.running ||
           sa.inputText !== sb.inputText ||
           sa.outputText !== sb.outputText ||
           sa.isError !== sb.isError
