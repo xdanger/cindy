@@ -1699,6 +1699,23 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       expect(env.sockets[3]!.closed).toBe(true);
       const res4 = await controller.invoke<{ socketIndex: number }>('siena', 'local-db:sessions:list', []);
       expect(res4.socketIndex).toBe(4);
+
+      // System wakes while user stays on another tab: first tick detects the >=20s jump and a
+      // subsequent normal 5s tick must retain detectedSuspendWhileHidden until foreground return
+      await vi.advanceTimersByTimeAsync(10_000);
+      env.sockets[4]!.blackhole = true;
+      env.setVisibility('hidden');
+      vi.setSystemTime(Date.now() + 25_000);
+      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(env.sockets).toHaveLength(5);
+      env.setVisibility('visible');
+      await env.flushMicrotasks();
+
+      expect(env.sockets).toHaveLength(6);
+      expect(env.sockets[4]!.closed).toBe(true);
+      const res5 = await controller.invoke<{ socketIndex: number }>('siena', 'local-db:sessions:list', []);
+      expect(res5.socketIndex).toBe(5);
     } finally {
       await controller.stop();
       env.restore();

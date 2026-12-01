@@ -822,12 +822,16 @@ export class BrowserNaraController {
     facade = routeSessionPeers(routed, sessionLinks, { debug: () => undefined });
 
     facade.onStatusChange((status) => {
+      const prevStatus = this.status;
       this.status = status;
       this.log('info', `连接状态变更：${status}${this.primaryEncrypted ? ' (Agent-Net E2EE)' : ''}`);
       if (status !== 'online') {
         this.linkedDevices.clear();
         // Clear cached presence on disconnect so stale offline snapshots never survive reconnect.
         this.presenceById.clear();
+      } else if (prevStatus !== 'online') {
+        // A freshly established connection supersedes any earlier hidden suspension detection.
+        this.detectedSuspendWhileHidden = false;
       }
       this.emit({ type: 'status', data: this.getStatusSnapshot() });
     });
@@ -924,7 +928,9 @@ export class BrowserNaraController {
     this.hiddenSuspendTimer = setInterval(() => {
       const now = Date.now();
       const gap = this.lastHiddenTickAt !== null ? now - this.lastHiddenTickAt : 0;
-      this.detectedSuspendWhileHidden = gap >= FOREGROUND_SUSPEND_RESTART_THRESHOLD_MS;
+      if (gap >= FOREGROUND_SUSPEND_RESTART_THRESHOLD_MS) {
+        this.detectedSuspendWhileHidden = true;
+      }
       this.lastHiddenTickAt = now;
     }, HIDDEN_SUSPEND_CHECK_INTERVAL_MS);
   }
