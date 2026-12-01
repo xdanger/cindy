@@ -1680,8 +1680,9 @@ export async function handleProxyRequest(
     const blobKeyFor = (id: string) => `v1/${region}/${safeAccount}/blobs/${id}`;
     const isBlobRoute = isDraftsBlobRoute;
 
-    // Route live WS + metadata/thread draft operations through the per-membership SQLite DO.
-    if (!isBlobRoute && env.DRAFT_SYNC_HUB) {
+    // Route live WS, metadata/thread draft operations, and reference-checked blob DELETEs
+    // through the per-membership SQLite DO. Binary blob GET/PUT stays direct to R2.
+    if ((!isBlobRoute || (blobId && request.method === 'DELETE')) && env.DRAFT_SYNC_HUB) {
       const stub = env.DRAFT_SYNC_HUB.get(env.DRAFT_SYNC_HUB.idFromName(`${region}:${safeAccount}`));
       const rawClientId = url.searchParams.get('clientId') ?? request.headers.get('x-nara-client-id') ?? '';
       const doHeaders = new Headers();
@@ -1708,11 +1709,13 @@ export async function handleProxyRequest(
       const contentLength = request.headers.get('content-length');
       if (contentLength) doHeaders.set('content-length', contentLength);
 
-      const internalPath = isDraftsSnapshotRoute
-        ? '/snapshot'
-        : isDraftsThreadsRoute
-          ? '/thread'
-          : '/new-thread';
+      const internalPath = isBlobRoute && blobId
+        ? `/blobs/${encodeURIComponent(blobId)}`
+        : isDraftsSnapshotRoute
+          ? '/snapshot'
+          : isDraftsThreadsRoute
+            ? '/thread'
+            : '/new-thread';
       const internalParams = new URLSearchParams();
       if (isDraftsNewThreadRoute && request.method === 'DELETE') {
         const expectedServerRev = url.searchParams.get('expectedServerRev');
@@ -1747,6 +1750,21 @@ export async function handleProxyRequest(
     if (!env.DRAFTS_BUCKET) {
       return jsonResponse(503, { error: 'Draft storage not configured' });
     }
+
+    const readExistingDraftWithMeta = async (): Promise<{
+      draft: CloudNewThreadDraft | null;
+      etag: string | undefined;
+      exists: boolean;
+    }> => {
+      const obj = await env.DRAFTS_BUCKET!.get(draftKey);
+      if (!obj) return { draft: null, etag: undefined, exists: false };
+      try {
+        const text = await obj.text();
+        return { draft: parseStoredCloudDraft(JSON.parse(text)), etag: obj.etag, exists: true };
+      } catch {
+        return { draft: null, etag: obj.etag, exists: true };
+      }
+    };
 
     if (isBlobRoute && blobId) {
       const key = blobKeyFor(blobId);
@@ -1839,7 +1857,19 @@ export async function handleProxyRequest(
         }
         return jsonResponse(200, { ok: true, blobId, size: readRes.bytes.byteLength });
       }
-      // DELETE blob
+      // DELETE blob: verify the current committed draft does not reference this blob before deleting.
+      try {
+        const { draft: existingDraft } = await readExistingDraftWithMeta();
+        if (
+          existingDraft &&
+          !existingDraft.cleared &&
+          existingDraft.attachments.some((att) => att.blobId === blobId)
+        ) {
+          return jsonResponse(409, { error: 'Draft attachment still referenced', blobId });
+        }
+      } catch {
+        return jsonResponse(503, { error: 'Failed to verify draft attachment references' });
+      }
       try {
         await env.DRAFTS_BUCKET.delete(key);
       } catch {
@@ -1849,21 +1879,6 @@ export async function handleProxyRequest(
     }
 
     // Metadata route: /proxy/drafts/new-thread
-    const readExistingDraftWithMeta = async (): Promise<{
-      draft: CloudNewThreadDraft | null;
-      etag: string | undefined;
-      exists: boolean;
-    }> => {
-      const obj = await env.DRAFTS_BUCKET!.get(draftKey);
-      if (!obj) return { draft: null, etag: undefined, exists: false };
-      try {
-        const text = await obj.text();
-        return { draft: parseStoredCloudDraft(JSON.parse(text)), etag: obj.etag, exists: true };
-      } catch {
-        return { draft: null, etag: obj.etag, exists: true };
-      }
-    };
-
     if (request.method === 'GET') {
       try {
         const { draft: existing } = await readExistingDraftWithMeta();

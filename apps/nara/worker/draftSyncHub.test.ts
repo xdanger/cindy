@@ -1097,5 +1097,120 @@ describe('DraftSyncHub Durable Object & Worker live draft sync routes', () => {
     const delBody = (await delRes.json()) as { draft: { cleared: boolean; updatedAt: number } };
     expect(delBody.draft.cleared).toBe(true);
     expect(delBody.draft.updatedAt).toBe(now - 2_000);
+
+    // 10. DELETE /blobs/:blobId refuses with 409 while referenced by committed DO draft and deletes once unreferenced
+    const refBlobId = 'nd_blob_ref_1';
+    const refBlobKey = `v1/cn/u-del/blobs/${refBlobId}`;
+    await deleteHarness.bucket.put(refBlobKey, new Uint8Array([9, 8, 7]));
+    const putWithBlobRes = await deleteHarness.hub.fetch(
+      new Request('https://draft-sync.internal/new-thread', {
+        method: 'PUT',
+        headers: {
+          'x-nara-region': 'cn',
+          'x-nara-account': 'u-del',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          schemaVersion: 1,
+          prompt: 'Has committed blob',
+          executorId: '',
+          workingDir: '',
+          modelSelection: null,
+          attachments: [
+            {
+              blobId: refBlobId,
+              name: 'doc.bin',
+              size: 3,
+              mimeType: 'application/octet-stream',
+              category: 'file',
+              cloudStored: true,
+            },
+          ],
+          updatedAt: now,
+          expectedServerRev: 2,
+        }),
+      }),
+    );
+    expect(putWithBlobRes.status).toBe(200);
+    const blockedDelBlob = await deleteHarness.hub.fetch(
+      new Request(`https://draft-sync.internal/blobs/${refBlobId}`, {
+        method: 'DELETE',
+        headers: { 'x-nara-region': 'cn', 'x-nara-account': 'u-del' },
+      }),
+    );
+    expect(blockedDelBlob.status).toBe(409);
+    expect(deleteHarness.r2Store.has(refBlobKey)).toBe(true);
+    const orphanBlobId = 'nd_blob_orphan_1';
+    const orphanBlobKey = `v1/cn/u-del/blobs/${orphanBlobId}`;
+    await deleteHarness.bucket.put(orphanBlobKey, new Uint8Array([1, 2, 3]));
+    const allowedDelBlob = await deleteHarness.hub.fetch(
+      new Request(`https://draft-sync.internal/blobs/${orphanBlobId}`, {
+        method: 'DELETE',
+        headers: { 'x-nara-region': 'cn', 'x-nara-account': 'u-del' },
+      }),
+    );
+    expect(allowedDelBlob.status).toBe(200);
+    expect(deleteHarness.r2Store.has(orphanBlobKey)).toBe(false);
+
+    // 11. Caught-up thread upsert with identical rev/updatedAt breaks tie by senderTabId > existing.senderTabId
+    const tieHarness = createFakeDoHarness({ now: () => now });
+    const tiePutA = await tieHarness.hub.fetch(
+      new Request('https://draft-sync.internal/thread', {
+        method: 'PUT',
+        headers: {
+          'x-nara-region': 'cn',
+          'x-nara-account': 'u-tie',
+          'x-nara-client-id': 'client-a',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          threadId: 't-tie',
+          text: 'from-a',
+          attachments: [],
+          stashedDrafts: [],
+          rev: 1,
+          baseServerSeq: 0,
+          updatedAt: now,
+          fields: {
+            text: { rev: 1, updatedAt: now, senderTabId: 'tab-a' },
+            attachments: { rev: 0, updatedAt: 0, senderTabId: '' },
+            stashedDrafts: { rev: 0, updatedAt: 0, senderTabId: '' },
+          },
+        }),
+      }),
+    );
+    expect(tiePutA.status).toBe(200);
+    const tiePutABody = (await tiePutA.json()) as { serverSeq: number; draft: { text: string } };
+    expect(tiePutABody.draft.text).toBe('from-a');
+    // Caught-up sender (baseServerSeq === serverSeq) with higher senderTabId wins the exact tie
+    const tiePutB = await tieHarness.hub.fetch(
+      new Request('https://draft-sync.internal/thread', {
+        method: 'PUT',
+        headers: {
+          'x-nara-region': 'cn',
+          'x-nara-account': 'u-tie',
+          'x-nara-client-id': 'client-b',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          threadId: 't-tie',
+          text: 'from-b',
+          attachments: [],
+          stashedDrafts: [],
+          rev: 1,
+          baseServerSeq: tiePutABody.serverSeq,
+          updatedAt: now,
+          fields: {
+            text: { rev: 1, updatedAt: now, senderTabId: 'tab-b' },
+            attachments: { rev: 0, updatedAt: 0, senderTabId: '' },
+            stashedDrafts: { rev: 0, updatedAt: 0, senderTabId: '' },
+          },
+        }),
+      }),
+    );
+    expect(tiePutB.status).toBe(200);
+    const tiePutBBody = (await tiePutB.json()) as { serverSeq: number; draft: { text: string } };
+    expect(tiePutBBody.draft.text).toBe('from-b');
+    expect(tiePutBBody.serverSeq).toBeGreaterThan(tiePutABody.serverSeq);
   });
 });

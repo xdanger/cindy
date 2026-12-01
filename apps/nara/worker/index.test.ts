@@ -1157,6 +1157,16 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
     expect(unseenDel.status).toBe(409);
     expect(store.has('v1/global/user-alice/blobs/nd_blob0001')).toBe(true);
 
+    // Direct DELETE /blobs/:id refuses with 409 while still referenced by the committed draft
+    const refBlobDel = await call(
+      new Request('https://runcindy.com/proxy/drafts/new-thread/blobs/nd_blob0001?region=global', {
+        method: 'DELETE',
+        headers: { origin: 'https://runcindy.com', authorization: 'Bearer tok-alice' },
+      }),
+    );
+    expect(refBlobDel.status).toBe(409);
+    expect(store.has('v1/global/user-alice/blobs/nd_blob0001')).toBe(true);
+
     const stalePut = await call(
       new Request('https://runcindy.com/proxy/drafts/new-thread?region=global', {
         method: 'PUT',

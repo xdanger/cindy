@@ -1334,5 +1334,78 @@ describe('DraftCloudSocket live two-browser sync over DraftSyncHub DO + R2 blobs
     });
     expect(tdALeader.getDraft(threadScope, 't-late-ack').text).toBe('Newer local text');
     expect(tdALeader.getDraft(threadScope, 't-late-ack').dirty).toBe(true);
+
+    // 5. Concurrent equal rev/updatedAt thread edits across two browsers converge via senderTabId tie-break
+    //    even after the winning browser refreshes baseServerSeq from the losing browser's broadcast before dispatch.
+    const tieNow = Date.UTC(2026, 11, 1, 17, 0, 0);
+    const tieCluster = createLiveDoCluster(() => tieNow);
+    const tieTransA = tieCluster.createBrowserTransport();
+    const tieTransB = tieCluster.createBrowserTransport();
+    const tieNtA = new NewThreadDraftStore({
+      tabId: 'tab-a',
+      channelName: 'nt-tie-a',
+      fetchFn: tieTransA.fetchFn,
+      authProvider,
+      now: () => tieNow,
+      disableIndexedDb: true,
+    });
+    const tieTdA = new ThreadDraftSyncStore({
+      tabId: 'tab-a',
+      channelName: 'td-tie-a',
+      now: () => tieNow,
+    });
+    const tieSockA = new DraftCloudSocket({
+      clientId: 'client-tie-a',
+      newThreadStore: tieNtA,
+      threadStore: tieTdA,
+      authProvider,
+      fetchFn: tieTransA.fetchFn,
+      webSocketFactory: tieTransA.webSocketFactory,
+      threadSendDebounceMs: 5,
+      now: () => tieNow,
+    });
+    const tieNtB = new NewThreadDraftStore({
+      tabId: 'tab-b',
+      channelName: 'nt-tie-b',
+      fetchFn: tieTransB.fetchFn,
+      authProvider,
+      now: () => tieNow,
+      disableIndexedDb: true,
+    });
+    const tieTdB = new ThreadDraftSyncStore({
+      tabId: 'tab-b',
+      channelName: 'td-tie-b',
+      now: () => tieNow,
+    });
+    const tieSockB = new DraftCloudSocket({
+      clientId: 'client-tie-b',
+      newThreadStore: tieNtB,
+      threadStore: tieTdB,
+      authProvider,
+      fetchFn: tieTransB.fetchFn,
+      webSocketFactory: tieTransB.webSocketFactory,
+      // Delay B's dispatch so A's broadcast arrives and advances B's serverSeq first
+      threadSendDebounceMs: 40,
+      now: () => tieNow,
+    });
+    disposables.push(tieSockA, tieNtA, tieTdA, tieSockB, tieNtB, tieTdB);
+    tieSockA.setSession({ scope, threadScope, region: 'cn', isLeader: true });
+    tieSockB.setSession({ scope, threadScope, region: 'cn', isLeader: true });
+    await vi.waitFor(() => {
+      expect(tieSockA.isConnected(scope)).toBe(true);
+      expect(tieSockB.isConnected(scope)).toBe(true);
+    });
+
+    // Both edit t-tie-live at the exact same timestamp (tieNow) and same rev (1); 'tab-b' > 'tab-a'
+    tieTdA.updateDraft(threadScope, 't-tie-live', { text: 'from-tab-a' });
+    tieTdB.updateDraft(threadScope, 't-tie-live', { text: 'from-tab-b' });
+    await vi.waitFor(
+      () => {
+        expect(tieTdA.getDraft(threadScope, 't-tie-live').text).toBe('from-tab-b');
+        expect(tieTdB.getDraft(threadScope, 't-tie-live').text).toBe('from-tab-b');
+        expect(tieTdB.getDraft(threadScope, 't-tie-live').dirty).toBe(false);
+      },
+      { timeout: 3_000 },
+    );
   });
 });

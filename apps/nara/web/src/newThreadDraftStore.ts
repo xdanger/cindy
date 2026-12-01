@@ -1739,9 +1739,9 @@ export class NewThreadDraftStore {
             }
             if (remoteRetry && remoteRetry.updatedAt > latestAfterRetry.updatedAt) {
               this.reconcileWithCloud(scope, latestAfterRetry, remoteRetry);
-              // Do not blindly delete rebound IDs via standalone DELETE /blobs/:id based on a
-              // stale 409 snapshot (a sibling tab that received the broadcast may have committed
-              // them); only delete pre-PUT `newlyUploadedIds` private to this push.
+              // Server DELETE /blobs/:id verifies current committed draft references (returning 409
+              // if a sibling tab committed the blob in the meantime), and flushOrphanCloudBlobs also
+              // checks both in-memory cache and localStorage before requesting deletion.
               this.uncommittedReboundBlobIds.delete(scope);
               if (newlyUploadedIds.length > 0) {
                 const adoptedIds = new Set(remoteRetry.attachments.map((att) => att.blobId));
@@ -2048,7 +2048,9 @@ export class NewThreadDraftStore {
         `${this.endpointBase}/blobs/${encodeURIComponent(blobId)}?region=${encodeURIComponent(region)}`,
       { method: 'DELETE' },
     );
-    return Boolean(res && (res.ok || res.status === 404));
+    // 409 means the blob is currently referenced by the committed cloud draft (e.g. saved by a
+    // sibling tab), so treat it as settled and let subsequent draft updates/clears manage its lifecycle.
+    return Boolean(res && (res.ok || res.status === 404 || res.status === 409));
   }
 
   private async flushOrphanCloudBlobs(scope: string, gen: number): Promise<void> {
@@ -2057,7 +2059,11 @@ export class NewThreadDraftStore {
     for (const blobId of [...orphans]) {
       if (this.getScopeGen(scope) !== gen) return;
       const latest = this.cache.get(scope);
-      if (latest && !latest.cleared && latest.attachments.some((a) => a.blobId === blobId)) {
+      const stored = this.readFromStorage(scope);
+      const referencedLocally =
+        (latest && !latest.cleared && latest.attachments.some((a) => a.blobId === blobId)) ||
+        (stored && !stored.cleared && stored.attachments.some((a) => a.blobId === blobId));
+      if (referencedLocally) {
         orphans.delete(blobId);
         continue;
       }

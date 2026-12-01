@@ -512,11 +512,14 @@ function shouldTakeThreadField(
   if (senderCaughtUp) {
     if (incoming.rev > existing.rev) return true;
     if (incoming.updatedAt > existing.updatedAt) return true;
+    if (incoming.rev === existing.rev && incoming.updatedAt === existing.updatedAt) {
+      return incoming.senderTabId > existing.senderTabId;
+    }
     return false;
   }
   if (incoming.updatedAt !== existing.updatedAt) return incoming.updatedAt > existing.updatedAt;
   if (incoming.rev !== existing.rev) return incoming.rev > existing.rev;
-  return incoming.senderTabId >= existing.senderTabId;
+  return incoming.senderTabId > existing.senderTabId;
 }
 
 function parseLegacyR2NewThreadDraft(raw: unknown): DraftSyncNewThreadRecord | null {
@@ -1453,6 +1456,34 @@ export class DraftSyncHub {
         return jsonResponse(200, { ok: true, draft: res.draft, serverSeq: res.serverSeq });
       }
       return jsonResponse(405, { error: 'Method not allowed' });
+    }
+
+    if (url.pathname.startsWith('/blobs/') && request.method === 'DELETE') {
+      let blobId = '';
+      try {
+        blobId = decodeURIComponent(url.pathname.slice('/blobs/'.length));
+      } catch {
+        return jsonResponse(400, { error: 'Invalid blobId' });
+      }
+      if (!BLOB_ID_RE.test(blobId)) {
+        return jsonResponse(400, { error: 'Invalid blobId' });
+      }
+      if (!(await this.ensureLegacyR2Imported(region, safeAccount, this.nowFn()))) {
+        return jsonResponse(503, { error: 'Draft storage temporarily unavailable' });
+      }
+      const existing = this.parseNewThreadRow(this.readDraftRow(NEW_THREAD_KEY));
+      if (existing && !existing.cleared && existing.attachments.some((att) => att.blobId === blobId)) {
+        return jsonResponse(409, { error: 'Draft attachment still referenced', blobId });
+      }
+      if (!this.env.DRAFTS_BUCKET) {
+        return jsonResponse(503, { error: 'Draft storage not configured' });
+      }
+      try {
+        await this.env.DRAFTS_BUCKET.delete(this.blobKeyFor(region, safeAccount, blobId));
+      } catch {
+        return jsonResponse(503, { error: 'Failed to delete draft attachment' });
+      }
+      return jsonResponse(200, { ok: true, blobId });
     }
 
     if (url.pathname === '/thread' && request.method === 'PUT') {
