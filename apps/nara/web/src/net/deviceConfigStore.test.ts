@@ -306,6 +306,7 @@ describe('DeviceConfigSyncStore', () => {
     await store.refreshWorkdirs('dev-1');
     expect(persistedPreserves[0]).toEqual({
       workdirs: false,
+      projectAliases: true,
       agents: true,
       providers: true,
       favorites: true,
@@ -1112,5 +1113,133 @@ describe('DeviceConfigSyncStore', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  // Basis: DeviceConfigSyncStore must keep custom Desktop project aliases live for NewThreadModal,
+  // reuse seeded live aliases with 0 duplicate RPCs, fall back to legacy list channel when needed,
+  // and react to `local-db:project-aliases:changed` pushes (active refresh vs inactive stale mark).
+  // Coverage gap: prior DeviceConfigSyncStore tests only exercised workdirs/agents/providers/plugins.
+  // Minimal failing input: active device receiving `local-db:project-aliases:changed` push or
+  // legacy host rejecting `sidebar-settings:get-project-aliases` with `CHANNEL_NOT_ALLOWED`.
+  // Tier: unit
+  it('syncs projectAliases with legacy fallback, respects seeded live aliases, and handles push invalidation', async () => {
+    let aliasLabel = 'Cindy Main';
+    let aliasGetCalls = 0;
+    let legacyFallbackHost = false;
+    let transientFailure = false;
+
+    const store = new DeviceConfigSyncStore({
+      invoke: async <T,>(_deviceId: string, channel: string) => {
+        if (channel === 'sidebar-settings:get-project-aliases') {
+          aliasGetCalls += 1;
+          if (legacyFallbackHost) {
+            throw new Error('[CHANNEL_NOT_ALLOWED] unsupported');
+          }
+          if (transientFailure) {
+            throw new Error('timeout');
+          }
+          return {
+            platform: 'darwin',
+            aliases: [{ projectKey: 'local:/Users/dev/Work/cindy', alias: aliasLabel }],
+          } as T;
+        }
+        if (channel === 'local-db:project-aliases:list') {
+          return [{ projectKey: 'local:/Users/dev/Work/cindy', alias: 'Legacy Alias' }] as T;
+        }
+        if (channel === 'local-db:recent-workdirs:list') return [] as T;
+        if (channel === 'maker:list-available-agents') return [{ kind: 'codex', available: true }] as T;
+        if (channel === 'maker:provider:list') return { providers: [] } as T;
+        if (channel === 'maker:get-capabilities') return { availableModels: [] } as T;
+        if (channel === MODEL_FAVORITES_GET) return [] as T;
+        if (channel === 'maker:list-plugin-engines') return [] as T;
+        return null as T;
+      },
+      listRunners: async () => [makeRunner('dev-1', 'siena')],
+      getCachedRunners: () => [makeRunner('dev-1', 'siena')],
+      getScopeGeneration: () => 1,
+      recordLog: () => undefined,
+      onMetaUpdated: () => undefined,
+      onChanged: () => undefined,
+    });
+
+    // 1. Seeded live aliases satisfy `onlyStale: true` with 0 duplicate alias RPCs
+    store.seedProjectAliases(
+      'dev-1',
+      { platform: 'darwin', aliases: [['local:/Users/dev/Work/cindy', 'Seeded Alias']] },
+      { live: true },
+    );
+    await store.loadPrimaryMeta('dev-1', { onlyStale: true });
+    expect(aliasGetCalls).toBe(0);
+    expect(store.getSnapshot('dev-1')?.hasStaleProjectAliases).toBe(false);
+    expect(store.peekProjectAliases('dev-1')?.aliases).toEqual([
+      ['local:/Users/dev/Work/cindy', 'Seeded Alias'],
+    ]);
+
+    // 2. Active consumer refreshes immediately on `local-db:project-aliases:changed`
+    const release = store.retainDevice('dev-1');
+    aliasLabel = 'Renamed In Desktop';
+    store.handleRemotePush('dev-1', 'local-db:project-aliases:changed', {});
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    expect(aliasGetCalls).toBe(1);
+    expect(store.peekProjectAliases('dev-1')?.aliases).toEqual([
+      ['local:/Users/dev/Work/cindy', 'Renamed In Desktop'],
+    ]);
+
+    // 3. Transient failure preserves cached aliases and marks stale
+    transientFailure = true;
+    await store.refreshProjectAliases('dev-1');
+    expect(store.getSnapshot('dev-1')?.hasStaleProjectAliases).toBe(true);
+    expect(store.peekProjectAliases('dev-1')?.aliases).toEqual([
+      ['local:/Users/dev/Work/cindy', 'Renamed In Desktop'],
+    ]);
+    transientFailure = false;
+
+    // 4. Legacy host falls back to `local-db:project-aliases:list`
+    legacyFallbackHost = true;
+    await store.refreshProjectAliases('dev-1');
+    expect(store.getSnapshot('dev-1')?.hasStaleProjectAliases).toBe(false);
+    expect(store.peekProjectAliases('dev-1')?.aliases).toEqual([
+      ['local:/Users/dev/Work/cindy', 'Legacy Alias'],
+    ]);
+
+    // 5. Inactive consumer marks stale without issuing RPC
+    release();
+    const callsBeforeInactive = aliasGetCalls;
+    store.handleRemotePush('dev-1', 'local-db:project-aliases:changed', {});
+    for (let i = 0; i < 4; i += 1) await Promise.resolve();
+    expect(aliasGetCalls).toBe(callsBeforeInactive);
+    expect(store.getSnapshot('dev-1')?.hasStaleProjectAliases).toBe(true);
+
+    // 6. Legacy Windows fallback via fetchProjectAliasesForSync preserves passed platform
+    const winRes = await store.fetchProjectAliasesForSync('dev-1', {
+      force: true,
+      platform: 'win32',
+    });
+    expect(winRes.ok).toBe(true);
+    expect(winRes.snapshot?.platform).toBe('win32');
+
+    // 7. Invalidated in-flight refresh drops its rejected payload instead of returning stale data
+    legacyFallbackHost = false;
+    let resolveBlocked!: (value: unknown) => void;
+    const blockedStore = new DeviceConfigSyncStore({
+      invoke: <T,>() =>
+        new Promise<T>((resolve) => {
+          resolveBlocked = (v) => resolve(v as T);
+        }),
+      listRunners: async () => [makeRunner('dev-1', 'siena')],
+      getCachedRunners: () => [makeRunner('dev-1', 'siena')],
+      getScopeGeneration: () => 1,
+      recordLog: () => undefined,
+      onMetaUpdated: () => undefined,
+      onChanged: () => undefined,
+    });
+    const inFlight = blockedStore.refreshProjectAliases('dev-1');
+    blockedStore.handleLinkClosed('dev-1');
+    resolveBlocked({
+      platform: 'darwin',
+      aliases: [{ projectKey: 'local:/Users/dev/Work/cindy', alias: 'Stale Rejected' }],
+    });
+    expect(await inFlight).toBeNull();
+    expect(blockedStore.peekProjectAliases('dev-1')).toBeNull();
   });
 });

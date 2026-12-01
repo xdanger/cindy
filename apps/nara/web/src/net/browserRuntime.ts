@@ -51,7 +51,13 @@ import {
   boundThreadMessagesResponse,
   resolveAuthCacheScope,
   type CacheInvalidationSnapshot,
+  type CachedComposerModelPref,
+  type CachedExecutorComposerPrefs,
+  type CachedLastViewedRoute,
+  type CachedScopePrefs,
   type CachedThreadsSnapshotEntry,
+  type ExecutorComposerPrefsPatch,
+  type ScopePrefsPatch,
   type ThreadsSnapshotStatus,
 } from './localCache';
 import { TabConnectionLeader, type TabLeadershipState } from './tabLeader';
@@ -88,6 +94,7 @@ import type {
   RawMessage,
   RunnerDevice,
   RunnerMetaResponse,
+  RunnerProjectAliasesSnapshot,
   RunnerProjectOption,
   RunnerRemoteCatalogsResult,
   SsoDiscovery,
@@ -102,12 +109,31 @@ import type {
   WorktreeRemovalPreflight,
 } from '../types';
 
-export { extractVisibleWorkdirs, type ConfigDomain, type DeviceConfigSnapshot, type ThreadLiveSnapshot };
+export {
+  extractVisibleWorkdirs,
+  type CachedComposerModelPref,
+  type CachedExecutorComposerPrefs,
+  type CachedLastViewedRoute,
+  type CachedScopePrefs,
+  type ConfigDomain,
+  type DeviceConfigSnapshot,
+  type ExecutorComposerPrefsPatch,
+  type ScopePrefsPatch,
+  type ThreadLiveSnapshot,
+};
 
 export type NaraRuntimeEvent =
   | { type: 'auth'; data: AuthState }
   | { type: 'tab-leadership'; data: TabLeadershipState }
   | { type: 'cache-hydrated'; data: { scope: string } }
+  | {
+      type: 'user-prefs';
+      data: {
+        scope: string;
+        scopePrefs?: CachedScopePrefs | null;
+        executorPrefs?: { deviceId: string; prefs: CachedExecutorComposerPrefs };
+      };
+    }
   | {
       type: 'device-config';
       data: {
@@ -151,6 +177,8 @@ interface FullSyncStatePayload {
   deviceConfigs: Array<[string, DeviceConfigSnapshot]>;
   pendingCreations: Record<string, PendingThreadCreation>;
   cachedRunners: RunnerDevice[];
+  scopePrefs: CachedScopePrefs | null;
+  executorPrefs: Array<[string, CachedExecutorComposerPrefs]>;
 }
 
 function sanitizePendingCreationsForBroadcast(
@@ -583,7 +611,7 @@ function hydrateOfflineRunner(runner: RunnerDevice): RunnerDevice {
 export class BrowserNaraRuntime {
   readonly auth = new BrowserAuth();
   readonly controller = new BrowserNaraController(this.auth);
-  readonly aggregator = new BrowserThreadAggregator(this.controller);
+  readonly aggregator: BrowserThreadAggregator;
   readonly tabLeader: TabConnectionLeader;
   readonly tabHub: TabSyncHub<NaraRuntimeEvent>;
   readonly liveThreads = new ThreadLiveStateStore({
@@ -669,7 +697,15 @@ export class BrowserNaraRuntime {
   private readonly lastPersistedSnapshotFp = new Map<string, string>();
   private readonly lastPersistedRunnerMetaFp = new Map<string, string>();
   private readonly lastPersistedThreadMessagesFp = new Map<string, string>();
+  private cachedScopePrefs: CachedScopePrefs | null = null;
+  private scopePrefsTouched = false;
+  private readonly cachedExecutorPrefs = new Map<string, CachedExecutorComposerPrefs>();
+  private readonly executorPrefsTouched = new Set<string>();
   private isRestoringSession = false;
+  private backgroundAuthRestorePromise: Promise<void> | null = null;
+  private backgroundAuthRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private backgroundAuthRetryAttempt = 0;
+  private disposed = false;
   private restoreInvalidationSnapshot: CacheInvalidationSnapshot | null = null;
   private readonly invalidatedDuringRestore = new Set<string>();
   private invalidatedAllDuringRestore = false;
@@ -700,6 +736,11 @@ export class BrowserNaraRuntime {
         });
       },
       isDeviceVisible: (deviceId) => this.tabHub.isAnyConfigRetainerVisible(deviceId),
+    });
+    this.aggregator = new BrowserThreadAggregator(this.controller, undefined, {
+      readProjectAliases: (deviceId, opts) =>
+        this.deviceConfigs.fetchProjectAliasesForSync(deviceId, opts),
+      peekProjectAliases: (deviceId) => this.deviceConfigs.peekProjectAliases(deviceId),
     });
 
     this.tabHub = new TabSyncHub<NaraRuntimeEvent>({
@@ -779,25 +820,61 @@ export class BrowserNaraRuntime {
           });
         }
       }
+      // Rolling upgrade safeguard: if an older-schema leader tab initiated invalidation,
+      // its IndexedDB open fails with VersionError, so perform the persisted deletion here
+      // without re-broadcasting.
+      if (invalidatedScope === null) {
+        void this.localCache.purgeAllFromStorage(() => this.activeScope === null);
+      } else {
+        void this.localCache.purgeScopeFromStorage(
+          invalidatedScope,
+          () => this.activeScope !== invalidatedScope,
+        );
+      }
     });
 
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       const onFlush = () => {
         void this.localCache.flushPendingWrites();
       };
+      const maybeRetryCachedAuth = () => {
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+        if (
+          !this.disposed &&
+          this.hasCompletedInitialBootstrap &&
+          this.tabLeader.getState() === 'leader' &&
+          this.auth.getState().authenticated &&
+          this.auth.isSessionCachedOnly() &&
+          !this.backgroundAuthRestorePromise
+        ) {
+          this.backgroundAuthRetryAttempt = 0;
+          if (this.auth.getRefreshRetryAfterMs() > 0) {
+            this.scheduleBackgroundAuthRetry();
+          } else {
+            this.startBackgroundAuthRestore(
+              this.activeScope ?? this.getCurrentScope(),
+              this.localCache.snapshotInvalidationState(),
+            );
+          }
+        }
+      };
       const onVisibilityChange = () => {
         if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
           onFlush();
+        } else {
+          maybeRetryCachedAuth();
         }
       };
       window.addEventListener('blur', onFlush);
       window.addEventListener('pagehide', onFlush);
+      window.addEventListener('online', maybeRetryCachedAuth);
       if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
         document.addEventListener('visibilitychange', onVisibilityChange);
       }
       this.flushListenersDispose = () => {
         window.removeEventListener('blur', onFlush);
         window.removeEventListener('pagehide', onFlush);
+        window.removeEventListener('online', maybeRetryCachedAuth);
         if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
           document.removeEventListener('visibilitychange', onVisibilityChange);
         }
@@ -810,6 +887,7 @@ export class BrowserNaraRuntime {
       if (leadership === 'leader') {
         void this.handlePromotedToLeader();
       } else {
+        this.clearBackgroundAuthRetry(true);
         this.confirmedThreadSubscriptions.clear();
         this.releaseAllLeaderConfigRetainers();
         void this.controller.stop();
@@ -827,8 +905,13 @@ export class BrowserNaraRuntime {
       this.mirroredAppState = null;
       this.emit({ type: 'auth', data: state });
       if (state.authenticated) {
-        if (this.tabLeader.getState() === 'leader') {
-          void this.controller.start();
+        if (!this.auth.isSessionCachedOnly()) {
+          this.clearBackgroundAuthRetry(true);
+        }
+        if (this.tabLeader.getState() === 'leader' && !this.isRestoringSession) {
+          if (!this.auth.isSessionCachedOnly()) {
+            void this.controller.start();
+          }
           this.tabHub.announceLeaderReady();
         }
         const nextScope = resolveAuthCacheScope(state);
@@ -836,6 +919,7 @@ export class BrowserNaraRuntime {
           void this.activateScope(nextScope);
         }
       } else {
+        this.clearBackgroundAuthRetry(true);
         this.authInvalidationGen += 1;
         const prevScope = this.activeScope;
         const definitiveLogout = !this.auth.hasPersistedSession();
@@ -1069,16 +1153,28 @@ export class BrowserNaraRuntime {
         // Reconcile the latest persisted/mirrored region before restoring session so a
         // follower opened before a region switch never reconnects to the stale region.
         this.auth.syncRegionFromStorage(this.mirroredAppState?.auth.region);
+        let startedBgRestore = false;
         if (!this.auth.getState().authenticated) {
-          this.isRestoringSession = true;
           this.invalidatedAllDuringRestore = false;
           this.invalidatedDuringRestore.clear();
-          this.restoreInvalidationSnapshot = this.localCache.snapshotInvalidationState();
-          try {
-            await this.auth.restoreSession();
-          } finally {
-            this.isRestoringSession = false;
-            this.restoreInvalidationSnapshot = null;
+          const snap = this.localCache.snapshotInvalidationState();
+          const hydrated = this.auth.hydratePersistedSession();
+          if (hydrated?.authenticated) {
+            const scope = resolveAuthCacheScope(hydrated);
+            if (scope && scope !== this.activeScope) {
+              await this.activateScope(scope);
+            }
+            this.startBackgroundAuthRestore(scope, snap);
+            startedBgRestore = true;
+          } else {
+            this.isRestoringSession = true;
+            this.restoreInvalidationSnapshot = snap;
+            try {
+              await this.auth.restoreSession();
+            } finally {
+              this.isRestoringSession = false;
+              this.restoreInvalidationSnapshot = null;
+            }
           }
         }
         if (this.tabLeader.getState() !== 'leader') return;
@@ -1088,9 +1184,13 @@ export class BrowserNaraRuntime {
           if (scope && scope !== this.activeScope) {
             await this.activateScope(scope);
           }
-          void this.controller.start();
-          this.resubscribeAllHubPeers();
-          this.emit({ type: 'threads-changed', data: { reason: 'leader-failover' } });
+          if (!this.auth.isSessionCachedOnly()) {
+            void this.controller.start();
+            this.resubscribeAllHubPeers();
+            this.emit({ type: 'threads-changed', data: { reason: 'leader-failover' } });
+          } else if (!startedBgRestore && !this.backgroundAuthRestorePromise) {
+            this.startBackgroundAuthRestore(scope, this.localCache.snapshotInvalidationState());
+          }
         }
         this.tabHub.announceLeaderReady();
       } finally {
@@ -1229,6 +1329,16 @@ export class BrowserNaraRuntime {
     if (Array.isArray(full.cachedRunners) && full.cachedRunners.length > 0) {
       this.cachedRunners = full.cachedRunners.map((r) => ({ ...r }));
     }
+    if (full.scopePrefs && !this.scopePrefsTouched) {
+      this.cachedScopePrefs = { ...full.scopePrefs };
+    }
+    if (Array.isArray(full.executorPrefs)) {
+      for (const [deviceId, prefs] of full.executorPrefs) {
+        if (!this.executorPrefsTouched.has(deviceId)) {
+          this.cachedExecutorPrefs.set(deviceId, { ...prefs });
+        }
+      }
+    }
   }
 
   private handleRemoteHubEvent(ev: NaraRuntimeEvent): void {
@@ -1254,6 +1364,10 @@ export class BrowserNaraRuntime {
           this.clearMemoryCaches();
           if (prevScope) {
             threadDraftSync.clearScope(prevScope);
+            void this.localCache.purgeScopeFromStorage(
+              prevScope,
+              () => !this.auth.hasPersistedSession() && this.activeScope !== prevScope,
+            );
           }
         }
       }
@@ -1312,6 +1426,19 @@ export class BrowserNaraRuntime {
       this.cachedRunners = this.cachedRunners.map((r) =>
         r.deviceId === ev.data.deviceId ? { ...r, name: ev.data.name } : r,
       );
+    } else if (ev.type === 'user-prefs') {
+      const currentScope = this.activeScope ?? this.getCurrentScope();
+      if (!ev.data.scope || !currentScope || ev.data.scope !== currentScope) {
+        return;
+      }
+      if (ev.data.scopePrefs !== undefined) {
+        this.cachedScopePrefs = ev.data.scopePrefs ? { ...ev.data.scopePrefs } : null;
+      }
+      if (ev.data.executorPrefs) {
+        this.cachedExecutorPrefs.set(ev.data.executorPrefs.deviceId, {
+          ...ev.data.executorPrefs.prefs,
+        });
+      }
     } else if (ev.type === 'remote-push' && ev.data && typeof ev.data === 'object') {
       const push = ev.data as { deviceId: string; channel: string; payload: unknown };
       const liveSnap = this.liveThreads.applyRemotePush(push.deviceId, push.channel, push.payload);
@@ -1358,6 +1485,8 @@ export class BrowserNaraRuntime {
           deviceConfigs: this.deviceConfigs.exportAllSnapshots(),
           pendingCreations: sanitizePendingCreationsForBroadcast(this.mirroredPendingCreations),
           cachedRunners: this.cachedRunners.map((r) => ({ ...r })),
+          scopePrefs: this.cachedScopePrefs ? { ...this.cachedScopePrefs } : null,
+          executorPrefs: [...this.cachedExecutorPrefs.entries()].map(([id, p]) => [id, { ...p }]),
         };
         return payload;
       }
@@ -1535,6 +1664,8 @@ export class BrowserNaraRuntime {
         return this.getRunnerMeta(args[0] as string, args[1] as { onlyStale?: boolean } | undefined);
       case 'getRunnerWorkdirs':
         return this.getRunnerWorkdirs(args[0] as string);
+      case 'getRunnerProjectAliases':
+        return this.getRunnerProjectAliases(args[0] as string);
       case 'getRunnerRemoteCatalogs':
         return this.getRunnerRemoteCatalogs(args[0] as string);
       case 'refreshRunnerPluginsForPicker':
@@ -1549,6 +1680,19 @@ export class BrowserNaraRuntime {
         this.applyPendingCreationPatchOnLeader(patch, senderTabId);
         return { ok: true };
       }
+      case 'saveScopePrefs':
+        await this.saveScopePrefs(
+          args[0] as ScopePrefsPatch,
+          args[1] as string | null | undefined,
+        );
+        return { ok: true };
+      case 'saveExecutorComposerPrefs':
+        await this.saveExecutorComposerPrefs(
+          args[0] as string,
+          args[1] as ExecutorComposerPrefsPatch,
+          args[2] as string | null | undefined,
+        );
+        return { ok: true };
       default:
         throw Object.assign(new Error(`Unknown cross-tab RPC method: ${method}`), {
           code: 'UNKNOWN_RPC',
@@ -1584,6 +1728,10 @@ export class BrowserNaraRuntime {
     this.lastPersistedSnapshotFp.clear();
     this.lastPersistedRunnerMetaFp.clear();
     this.lastPersistedThreadMessagesFp.clear();
+    this.cachedScopePrefs = null;
+    this.scopePrefsTouched = false;
+    this.cachedExecutorPrefs.clear();
+    this.executorPrefsTouched.clear();
   }
 
   private wasRestoredScopeInvalidated(scope: string | null): boolean {
@@ -1650,10 +1798,11 @@ export class BrowserNaraRuntime {
     startGen: number,
     threadId: string,
     bounded: ThreadMessagesResponse,
+    opts?: { immediate?: boolean },
   ): void {
     const nextFp = computeThreadMessagesFingerprint(bounded);
     const scheduleWrite = () => {
-      this.localCache.scheduleThreadMessagesWrite(scope, threadId, bounded, undefined, (ok) => {
+      const onCommitted = (ok: boolean) => {
         if (
           ok &&
           this.scopeGeneration === startGen &&
@@ -1662,7 +1811,14 @@ export class BrowserNaraRuntime {
         ) {
           this.lastPersistedThreadMessagesFp.set(threadId, nextFp);
         }
-      });
+      };
+      this.localCache.scheduleThreadMessagesWrite(
+        scope,
+        threadId,
+        bounded,
+        opts?.immediate ? 0 : undefined,
+        onCommitted,
+      );
     };
 
     if (this.lastPersistedThreadMessagesFp.get(threadId) === nextFp) {
@@ -1708,14 +1864,30 @@ export class BrowserNaraRuntime {
 
   private async hydrateFromLocalCache(scope: string, gen: number): Promise<void> {
     try {
-      const [activeSnap, archivedSnap, allRunnerMeta] = await Promise.all([
+      const [activeSnap, archivedSnap, allRunnerMeta, allUserPrefs] = await Promise.all([
         this.localCache.getThreadsSnapshot(scope, 'active'),
         this.localCache.getThreadsSnapshot(scope, 'archived'),
         this.localCache.getAllRunnerMeta(scope),
+        this.localCache.getAllUserPrefs(scope),
       ]);
       if (this.scopeGeneration !== gen || this.activeScope !== scope) return;
 
       let hydratedAny = false;
+
+      for (const pref of allUserPrefs) {
+        if (pref.kind === 'scope' && pref.scopePrefs && !this.scopePrefsTouched) {
+          this.cachedScopePrefs = { ...pref.scopePrefs };
+          hydratedAny = true;
+        } else if (
+          pref.kind === 'executor' &&
+          pref.deviceId &&
+          pref.executorPrefs &&
+          !this.executorPrefsTouched.has(pref.deviceId)
+        ) {
+          this.cachedExecutorPrefs.set(pref.deviceId, { ...pref.executorPrefs });
+          hydratedAny = true;
+        }
+      }
 
       if (activeSnap) {
         this.hydratedStatuses.add('active');
@@ -1733,35 +1905,52 @@ export class BrowserNaraRuntime {
       }
 
       for (const entry of allRunnerMeta) {
-        if (entry.projectAliases || entry.recentWorkdirs || entry.buddies) {
+        const persistedAliases = entry.projectAliases ?? entry.meta?.projectAliases;
+        if (persistedAliases) {
+          this.lastPersistedRunnerMetaFp.set(
+            `${scope}::${entry.deviceId}::projectAliases`,
+            JSON.stringify(persistedAliases),
+          );
+        }
+        if (entry.recentWorkdirs || entry.buddies) {
           this.lastPersistedRunnerMetaFp.set(
             `${scope}::${entry.deviceId}::agg`,
             JSON.stringify({
-              projectAliases: entry.projectAliases ?? null,
               recentWorkdirs: entry.recentWorkdirs ?? null,
               buddies: entry.buddies ?? [],
             }),
           );
         }
         if (entry.meta && !entry.meta.agentsLoadError) {
+          const { projectAliases: _legacyMetaAliases, ...baseMeta } = entry.meta;
+          const hydratedMeta: RunnerMetaResponse = persistedAliases
+            ? { ...baseMeta, projectAliases: persistedAliases }
+            : baseMeta;
           this.lastPersistedRunnerMetaFp.set(
             `${scope}::${entry.deviceId}::modal`,
             JSON.stringify({
-              result: entry.meta,
+              result: baseMeta,
               preserveMetaWorkdirs: false,
+              preserveMetaAgents: false,
               preserveMetaProviders: false,
               preserveMetaFavorites: false,
               preserveMetaPluginEngines: false,
+              preserveMetaRemoteCatalogs: false,
             }),
           );
           if (
             !this.runnerMetaMemCache.has(entry.deviceId) &&
             (this.runnerMetaLiveVersion.get(entry.deviceId) ?? 0) === 0
           ) {
-            this.runnerMetaMemCache.set(entry.deviceId, entry.meta);
-            this.deviceConfigs.hydrateFromCache(entry.deviceId, entry.meta);
+            this.runnerMetaMemCache.set(entry.deviceId, hydratedMeta);
+            this.deviceConfigs.hydrateFromCache(entry.deviceId, hydratedMeta);
             hydratedAny = true;
           }
+        } else if (persistedAliases) {
+          this.deviceConfigs.seedProjectAliases(entry.deviceId, persistedAliases, {
+            live: false,
+          });
+          hydratedAny = true;
         }
       }
 
@@ -2076,6 +2265,8 @@ export class BrowserNaraRuntime {
   }
 
   dispose(): void {
+    this.disposed = true;
+    this.clearBackgroundAuthRetry(true);
     this.releaseAllLeaderConfigRetainers();
     this.cacheInvalidationUnsub?.();
     this.cacheInvalidationUnsub = null;
@@ -2165,6 +2356,116 @@ export class BrowserNaraRuntime {
     this.applyPendingCreationPatchOnLeader(patch, this.tabLeader.tabId);
   }
 
+  private clearBackgroundAuthRetry(resetAttempt = false): void {
+    if (this.backgroundAuthRetryTimer !== null) {
+      clearTimeout(this.backgroundAuthRetryTimer);
+      this.backgroundAuthRetryTimer = null;
+    }
+    if (resetAttempt) {
+      this.backgroundAuthRetryAttempt = 0;
+    }
+  }
+
+  private scheduleBackgroundAuthRetry(): void {
+    if (
+      this.disposed ||
+      this.tabLeader.getState() !== 'leader' ||
+      !this.auth.getState().authenticated ||
+      !this.auth.isSessionCachedOnly()
+    ) {
+      this.clearBackgroundAuthRetry(true);
+      return;
+    }
+    this.clearBackgroundAuthRetry(false);
+    // Bounded exponential backoff (5s -> 10s -> 20s -> 40s -> 60s), honoring server Retry-After.
+    const backoffMs = Math.min(60_000, 5_000 * 2 ** Math.min(this.backgroundAuthRetryAttempt, 4));
+    const retryAfterMs = this.auth.getRefreshRetryAfterMs();
+    const delayMs = Math.max(backoffMs, retryAfterMs);
+    this.backgroundAuthRetryAttempt += 1;
+    this.backgroundAuthRetryTimer = setTimeout(() => {
+      this.backgroundAuthRetryTimer = null;
+      if (
+        this.disposed ||
+        this.tabLeader.getState() !== 'leader' ||
+        !this.auth.getState().authenticated ||
+        !this.auth.isSessionCachedOnly() ||
+        this.backgroundAuthRestorePromise
+      ) {
+        return;
+      }
+      this.startBackgroundAuthRestore(
+        this.activeScope ?? this.getCurrentScope(),
+        this.localCache.snapshotInvalidationState(),
+      );
+    }, delayMs);
+  }
+
+  private startBackgroundAuthRestore(
+    expectedScope: string | null,
+    snapshot: CacheInvalidationSnapshot | null,
+  ): void {
+    if (this.disposed || this.backgroundAuthRestorePromise) return;
+    this.clearBackgroundAuthRetry(false);
+    this.isRestoringSession = true;
+    this.restoreInvalidationSnapshot = snapshot ?? this.localCache.snapshotInvalidationState();
+    const startRegion = this.auth.getRegion();
+    let work: Promise<void> | null = null;
+    work = (async () => {
+      try {
+        await this.auth.restoreSession();
+        if (this.disposed || this.auth.getRegion() !== startRegion) return;
+        if (this.auth.getState().authenticated) {
+          const restoredScope = this.getCurrentScope();
+          if (this.wasRestoredScopeInvalidated(restoredScope)) {
+            this.clearBackgroundAuthRetry(true);
+            this.aggregator.clear();
+            this.clearMemoryCaches();
+            void this.controller.stop();
+            const emitted = this.auth.clearLocalSession();
+            if (!emitted) {
+              this.emit({
+                type: 'auth',
+                data: { ...this.auth.getState(), authenticated: false, user: null },
+              });
+            }
+            return;
+          }
+          if (restoredScope && restoredScope !== this.activeScope) {
+            await this.activateScope(restoredScope);
+          }
+          if (!this.auth.isSessionCachedOnly() && this.tabLeader.getState() === 'leader') {
+            this.clearBackgroundAuthRetry(true);
+            void this.controller.start();
+            this.tabHub.announceLeaderReady();
+          }
+        } else if (expectedScope && this.tabLeader.getState() === 'leader') {
+          this.clearBackgroundAuthRetry(true);
+          this.tabHub.announceLeaderReady();
+        }
+      } catch {
+        // Keep hydrated offline session usable on transient refresh errors.
+      } finally {
+        this.isRestoringSession = false;
+        this.restoreInvalidationSnapshot = null;
+        this.invalidatedAllDuringRestore = false;
+        this.invalidatedDuringRestore.clear();
+        if (this.backgroundAuthRestorePromise === work) {
+          this.backgroundAuthRestorePromise = null;
+        }
+        if (
+          !this.disposed &&
+          this.auth.getRegion() === startRegion &&
+          this.tabLeader.getState() === 'leader' &&
+          this.auth.getState().authenticated &&
+          this.auth.isSessionCachedOnly()
+        ) {
+          this.scheduleBackgroundAuthRetry();
+        }
+      }
+    })();
+    this.backgroundAuthRestorePromise = work;
+  }
+
   async bootstrap(): Promise<AppStateResponse> {
     if (!this.initPromise) {
       this.isRestoringSession = true;
@@ -2194,6 +2495,38 @@ export class BrowserNaraRuntime {
             return;
           }
           this.isRestoringSession = true;
+        }
+
+        // Fast cold-start path: hydrate persisted membership synchronously and load IndexedDB
+        // caches immediately so killing & reopening the browser renders sessions/messages right
+        // away without blocking on network token refresh or desktop reconnection.
+        const hydrated = this.auth.hydratePersistedSession();
+        if (hydrated?.authenticated) {
+          const hydratedScope = resolveAuthCacheScope(hydrated);
+          if (this.wasRestoredScopeInvalidated(hydratedScope)) {
+            this.isRestoringSession = false;
+            this.invalidatedAllDuringRestore = false;
+            this.invalidatedDuringRestore.clear();
+            this.restoreInvalidationSnapshot = null;
+            this.aggregator.clear();
+            this.clearMemoryCaches();
+            void this.controller.stop();
+            const emitted = this.auth.clearLocalSession();
+            if (!emitted) {
+              this.emit({
+                type: 'auth',
+                data: { ...this.auth.getState(), authenticated: false, user: null },
+              });
+            }
+            return;
+          }
+          await this.activateScope(hydratedScope);
+          if (this.tabLeader.getState() === 'leader') {
+            this.tabHub.announceLeaderReady();
+          }
+          const bgSnapshot = this.restoreInvalidationSnapshot;
+          this.startBackgroundAuthRestore(hydratedScope, bgSnapshot);
+          return;
         }
 
         try {
@@ -2311,6 +2644,7 @@ export class BrowserNaraRuntime {
 
   async setRegion(region: AuthRegion): Promise<AppStateResponse> {
     return this.runOrProxy('setRegion', [region], async () => {
+      this.clearBackgroundAuthRetry(true);
       if (this.activeScope) {
         await this.localCache.flushPendingWrites(this.activeScope);
       }
@@ -2393,7 +2727,11 @@ export class BrowserNaraRuntime {
   }
 
   async logout(): Promise<void> {
-    return this.runOrProxy('logout', [], async () => {
+    const followerScope = this.isFollowerProxy()
+      ? (this.activeScope ?? this.getCurrentScope())
+      : null;
+    await this.runOrProxy('logout', [], async () => {
+      this.clearBackgroundAuthRetry(true);
       const prevScope = this.activeScope ?? this.getCurrentScope();
       this.scopeGeneration += 1;
       this.activeScope = null;
@@ -2409,10 +2747,181 @@ export class BrowserNaraRuntime {
       }
       await this.auth.logout();
     });
+    // Rolling upgrade safeguard: if logout was proxied to a pre-v6 leader tab whose
+    // `localCache.clearScope` fails with VersionError, ensure this v6 tab purges the
+    // persisted IndexedDB records before logout resolves.
+    if (followerScope) {
+      this.auth.syncRegionFromStorage(this.mirroredAppState?.auth.region);
+      if (!this.auth.hasPersistedSession()) {
+        if (this.activeScope === followerScope) {
+          this.scopeGeneration += 1;
+          this.activeScope = null;
+          this.hydrationPromise = null;
+          this.aggregator.clear();
+          this.clearMemoryCaches();
+          threadDraftSync.clearScope(followerScope);
+        }
+        await this.localCache.purgeScopeFromStorage(
+          followerScope,
+          () => !this.auth.hasPersistedSession() && this.activeScope !== followerScope,
+        );
+      }
+    }
   }
 
   getCachedThreads(status: ThreadsSnapshotStatus = 'active'): ThreadsResponse | null {
     return this.buildCachedThreadsSnapshot(status);
+  }
+
+  getLastScopePrefs(): CachedScopePrefs | null {
+    return this.cachedScopePrefs ? { ...this.cachedScopePrefs } : null;
+  }
+
+  getLastExecutorComposerPrefs(deviceId: string): CachedExecutorComposerPrefs | null {
+    const trimmed = deviceId.trim();
+    if (!trimmed) return null;
+    const entry = this.cachedExecutorPrefs.get(trimmed);
+    return entry ? { ...entry } : null;
+  }
+
+  async saveScopePrefs(
+    patch: ScopePrefsPatch,
+    expectedScope?: string | null,
+  ): Promise<void> {
+    const originScope = expectedScope ?? this.activeScope ?? this.getCurrentScope();
+    const currentScopeBefore = this.activeScope ?? this.getCurrentScope();
+    if (!originScope || !currentScopeBefore || currentScopeBefore !== originScope) {
+      return;
+    }
+    const buildNextScopePrefs = (): CachedScopePrefs => {
+      const next: CachedScopePrefs = {
+        ...(this.cachedScopePrefs ?? {}),
+        updatedAt: Date.now(),
+      };
+      if (patch.lastExecutorId !== undefined) {
+        const trimmed = patch.lastExecutorId.trim();
+        if (trimmed) next.lastExecutorId = trimmed;
+      }
+      if (patch.lastViewedRoute === null) {
+        delete next.lastViewedRoute;
+      } else if (patch.lastViewedRoute !== undefined) {
+        next.lastViewedRoute = { ...patch.lastViewedRoute };
+      }
+      return next;
+    };
+
+    if (this.isFollowerProxy()) {
+      this.scopePrefsTouched = true;
+      this.cachedScopePrefs = buildNextScopePrefs();
+    }
+
+    const persistOnLeader = async () => {
+      const startGen = this.scopeGeneration;
+      const activeScope = this.activeScope ?? this.getCurrentScope();
+      if (!activeScope || activeScope !== originScope) return;
+      const next = buildNextScopePrefs();
+      this.scopePrefsTouched = true;
+      this.cachedScopePrefs = next;
+      await this.localCache.putScopePrefs(originScope, patch);
+      if (
+        this.scopeGeneration !== startGen ||
+        (this.activeScope ?? this.getCurrentScope()) !== originScope
+      ) {
+        return;
+      }
+      this.emit({ type: 'user-prefs', data: { scope: originScope, scopePrefs: { ...next } } });
+    };
+
+    try {
+      await this.runOrProxy('saveScopePrefs', [patch, originScope], persistOnLeader, {
+        retryOnFailover: true,
+      });
+    } catch (err) {
+      // Rolling upgrade fallback: a pre-update leader tab rejects unknown RPC methods,
+      // so persist directly into shared IndexedDB from this updated tab if scope still matches.
+      const code = err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined;
+      if (code === 'UNKNOWN_RPC') {
+        const activeScope = this.activeScope ?? this.getCurrentScope();
+        if (activeScope === originScope) {
+          await this.localCache.putScopePrefs(originScope, patch);
+        }
+      }
+    }
+  }
+
+  async saveExecutorComposerPrefs(
+    deviceId: string,
+    patch: ExecutorComposerPrefsPatch,
+    expectedScope?: string | null,
+  ): Promise<void> {
+    const trimmed = deviceId.trim();
+    if (!trimmed) return;
+    const originScope = expectedScope ?? this.activeScope ?? this.getCurrentScope();
+    const currentScopeBefore = this.activeScope ?? this.getCurrentScope();
+    if (!originScope || !currentScopeBefore || currentScopeBefore !== originScope) {
+      return;
+    }
+    const buildNextExecutorPrefs = (): CachedExecutorComposerPrefs => {
+      const prev = this.cachedExecutorPrefs.get(trimmed);
+      const next: CachedExecutorComposerPrefs = {
+        ...(prev ?? {}),
+        updatedAt: Date.now(),
+      };
+      if (patch.lastModel !== undefined) {
+        next.lastModel = {
+          itemId: patch.lastModel.itemId,
+          harness: patch.lastModel.harness,
+          effort: patch.lastModel.effort,
+          speed: patch.lastModel.speed,
+        };
+      }
+      if (patch.lastWorkingDir !== undefined) {
+        next.lastWorkingDir = patch.lastWorkingDir.trim();
+      }
+      return next;
+    };
+
+    if (this.isFollowerProxy()) {
+      this.executorPrefsTouched.add(trimmed);
+      this.cachedExecutorPrefs.set(trimmed, buildNextExecutorPrefs());
+    }
+
+    const persistOnLeader = async () => {
+      const startGen = this.scopeGeneration;
+      const activeScope = this.activeScope ?? this.getCurrentScope();
+      if (!activeScope || activeScope !== originScope) return;
+      const next = buildNextExecutorPrefs();
+      this.executorPrefsTouched.add(trimmed);
+      this.cachedExecutorPrefs.set(trimmed, next);
+      await this.localCache.putExecutorComposerPrefs(originScope, trimmed, patch);
+      if (
+        this.scopeGeneration !== startGen ||
+        (this.activeScope ?? this.getCurrentScope()) !== originScope
+      ) {
+        return;
+      }
+      this.emit({
+        type: 'user-prefs',
+        data: { scope: originScope, executorPrefs: { deviceId: trimmed, prefs: { ...next } } },
+      });
+    };
+
+    try {
+      await this.runOrProxy(
+        'saveExecutorComposerPrefs',
+        [trimmed, patch, originScope],
+        persistOnLeader,
+        { retryOnFailover: true },
+      );
+    } catch (err) {
+      const code = err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined;
+      if (code === 'UNKNOWN_RPC') {
+        const activeScope = this.activeScope ?? this.getCurrentScope();
+        if (activeScope === originScope) {
+          await this.localCache.putExecutorComposerPrefs(originScope, trimmed, patch);
+        }
+      }
+    }
   }
 
   peekCachedThreadMessages(threadId: string): ThreadMessagesResponse | null {
@@ -2548,6 +3057,27 @@ export class BrowserNaraRuntime {
     );
   }
 
+  peekCachedRunnerProjectAliases(deviceId: string): RunnerProjectAliasesSnapshot | null {
+    if (this.isFollowerProxy()) {
+      const mirroredAliases = this.mirroredDeviceConfigs.get(deviceId)?.meta.projectAliases;
+      if (mirroredAliases) return mirroredAliases;
+    }
+    const storeAliases = this.deviceConfigs.peekProjectAliases(deviceId);
+    if (storeAliases) return storeAliases;
+    const cachedMeta = this.runnerMetaMemCache.get(deviceId);
+    if (cachedMeta?.projectAliases) return cachedMeta.projectAliases;
+    return this.aggregator.peekRunnerProjectAliases(deviceId);
+  }
+
+  async getRunnerProjectAliases(deviceId: string): Promise<RunnerProjectAliasesSnapshot | null> {
+    return this.runOrProxy(
+      'getRunnerProjectAliases',
+      [deviceId],
+      () => this.deviceConfigs.refreshProjectAliases(deviceId),
+      { retryOnFailover: true },
+    );
+  }
+
   async getCachedRunnerMeta(deviceId: string): Promise<RunnerMetaResponse | null> {
     const scope = this.activeScope ?? this.getCurrentScope();
     if (!scope) return this.peekCachedRunnerMeta(deviceId);
@@ -2555,11 +3085,19 @@ export class BrowserNaraRuntime {
 
     const entry = await this.localCache.getRunnerMeta(scope, deviceId);
     if (this.scopeGeneration !== startGen || this.activeScope !== scope) return null;
+    const persistedAliases = entry?.projectAliases ?? entry?.meta?.projectAliases;
+    if (persistedAliases) {
+      this.deviceConfigs.seedProjectAliases(deviceId, persistedAliases, { live: false });
+    }
     if (entry?.meta && !entry.meta.agentsLoadError) {
+      const { projectAliases: _legacyMetaAliases, ...baseMeta } = entry.meta;
+      const hydratedMeta: RunnerMetaResponse = persistedAliases
+        ? { ...baseMeta, projectAliases: persistedAliases }
+        : baseMeta;
       // Backfill only unconfirmed domains so an early live workdir read never blocks
       // hydrating previously cached providers, favorites, plugins, or remote catalogs.
-      this.deviceConfigs.hydrateFromCache(deviceId, entry.meta);
-      const merged = this.deviceConfigs.peekMeta(deviceId) ?? entry.meta;
+      this.deviceConfigs.hydrateFromCache(deviceId, hydratedMeta);
+      const merged = this.deviceConfigs.peekMeta(deviceId) ?? hydratedMeta;
       this.runnerMetaMemCache.set(deviceId, merged);
       return merged;
     }
@@ -2703,23 +3241,45 @@ export class BrowserNaraRuntime {
           }
           for (const deviceId of authoritativeRunnerIds) {
             const exported = this.aggregator.exportRunnerMeta(deviceId);
+            // Always take the latest live alias snapshot from DeviceConfigSyncStore so a slow
+            // thread sync can never overwrite a newer rename/deletion persisted by the picker.
+            const liveAliases = this.deviceConfigs.peekLiveProjectAliases(deviceId);
+            const patch = {
+              ...(liveAliases ? { projectAliases: liveAliases } : {}),
+              ...(exported.recentWorkdirs !== undefined
+                ? { recentWorkdirs: exported.recentWorkdirs }
+                : {}),
+              ...(exported.buddies !== undefined ? { buddies: exported.buddies } : {}),
+            };
             if (
-              exported.projectAliases === undefined &&
-              exported.recentWorkdirs === undefined &&
-              exported.buddies === undefined
+              patch.projectAliases === undefined &&
+              patch.recentWorkdirs === undefined &&
+              patch.buddies === undefined
             ) {
               continue;
             }
             const metaFpKey = `${startScope}::${deviceId}::agg`;
-            const metaFp = JSON.stringify({
-              projectAliases: exported.projectAliases ?? null,
-              recentWorkdirs: exported.recentWorkdirs ?? null,
-              buddies: exported.buddies ?? null,
+            const aliasFpKey = `${startScope}::${deviceId}::projectAliases`;
+            const aggNonAliasFp = JSON.stringify({
+              recentWorkdirs: patch.recentWorkdirs ?? null,
+              buddies: patch.buddies ?? null,
             });
-            if (this.lastPersistedRunnerMetaFp.get(metaFpKey) !== metaFp) {
-              void this.localCache.putRunnerMeta(startScope, deviceId, exported).then((ok) => {
+            const nextAliasFp =
+              patch.projectAliases !== undefined ? JSON.stringify(patch.projectAliases) : null;
+            const aggNonAliasChanged =
+              (patch.recentWorkdirs !== undefined || patch.buddies !== undefined) &&
+              this.lastPersistedRunnerMetaFp.get(metaFpKey) !== aggNonAliasFp;
+            const aliasChanged =
+              nextAliasFp !== null && this.lastPersistedRunnerMetaFp.get(aliasFpKey) !== nextAliasFp;
+            if (aggNonAliasChanged || aliasChanged) {
+              void this.localCache.putRunnerMeta(startScope, deviceId, patch).then((ok) => {
                 if (ok && this.scopeGeneration === startGen && this.activeScope === startScope) {
-                  this.lastPersistedRunnerMetaFp.set(metaFpKey, metaFp);
+                  if (patch.recentWorkdirs !== undefined || patch.buddies !== undefined) {
+                    this.lastPersistedRunnerMetaFp.set(metaFpKey, aggNonAliasFp);
+                  }
+                  if (nextAliasFp !== null) {
+                    this.lastPersistedRunnerMetaFp.set(aliasFpKey, nextAliasFp);
+                  }
                 }
               });
             }
@@ -3070,7 +3630,9 @@ export class BrowserNaraRuntime {
           });
           this.emit({ type: 'thread-live-state', data: liveSnap });
           if (startScope && this.activeScope === startScope) {
-            this.persistThreadMessagesIfChanged(startScope, startGen, threadId, bounded);
+            this.persistThreadMessagesIfChanged(startScope, startGen, threadId, bounded, {
+              immediate: true,
+            });
           }
 
           // Revalidate any preserved hot-cache prefix older than the fresh latest page once
@@ -4726,6 +5288,7 @@ export class BrowserNaraRuntime {
     result: RunnerMetaResponse,
     preserve: {
       workdirs: boolean;
+      projectAliases: boolean;
       agents: boolean;
       providers: boolean;
       favorites: boolean;
@@ -4740,9 +5303,32 @@ export class BrowserNaraRuntime {
     );
     this.runnerMetaMemCache.set(deviceId, result);
     if (!startScope || this.activeScope !== startScope) return;
+    const { projectAliases: persistedAliases, ...metaWithoutAliases } = result;
+    const writeAliases = !preserve.projectAliases && persistedAliases !== undefined;
+    const aliasFpKey = `${startScope}::${deviceId}::projectAliases`;
+    const nextAliasFp = writeAliases ? JSON.stringify(persistedAliases) : null;
+    const allOtherMetaUnconfirmed =
+      preserve.workdirs &&
+      preserve.agents &&
+      preserve.providers &&
+      preserve.favorites &&
+      preserve.pluginEngines &&
+      preserve.remoteCatalogs;
+    if (allOtherMetaUnconfirmed && writeAliases && nextAliasFp !== null) {
+      if (this.lastPersistedRunnerMetaFp.get(aliasFpKey) !== nextAliasFp) {
+        void this.localCache
+          .putRunnerMeta(startScope, deviceId, { projectAliases: persistedAliases })
+          .then((ok) => {
+            if (ok && this.scopeGeneration === startGen && this.activeScope === startScope) {
+              this.lastPersistedRunnerMetaFp.set(aliasFpKey, nextAliasFp);
+            }
+          });
+      }
+      return;
+    }
     const metaFpKey = `${startScope}::${deviceId}::modal`;
     const metaFp = JSON.stringify({
-      result,
+      result: metaWithoutAliases,
       preserveMetaWorkdirs: preserve.workdirs,
       preserveMetaAgents: preserve.agents,
       preserveMetaProviders: preserve.providers,
@@ -4750,20 +5336,27 @@ export class BrowserNaraRuntime {
       preserveMetaPluginEngines: preserve.pluginEngines,
       preserveMetaRemoteCatalogs: preserve.remoteCatalogs,
     });
-    if (this.lastPersistedRunnerMetaFp.get(metaFpKey) !== metaFp) {
+    const modalMetaChanged = this.lastPersistedRunnerMetaFp.get(metaFpKey) !== metaFp;
+    const aliasChanged =
+      nextAliasFp !== null && this.lastPersistedRunnerMetaFp.get(aliasFpKey) !== nextAliasFp;
+    if (modalMetaChanged || aliasChanged) {
       void this.localCache
         .putRunnerMeta(startScope, deviceId, {
-          meta: result,
+          meta: metaWithoutAliases,
           preserveMetaWorkdirs: preserve.workdirs,
           preserveMetaAgents: preserve.agents,
           preserveMetaProviders: preserve.providers,
           preserveMetaFavorites: preserve.favorites,
           preserveMetaPluginEngines: preserve.pluginEngines,
           preserveMetaRemoteCatalogs: preserve.remoteCatalogs,
+          ...(writeAliases ? { projectAliases: persistedAliases } : {}),
         })
         .then((ok) => {
           if (ok && this.scopeGeneration === startGen && this.activeScope === startScope) {
             this.lastPersistedRunnerMetaFp.set(metaFpKey, metaFp);
+            if (nextAliasFp !== null) {
+              this.lastPersistedRunnerMetaFp.set(aliasFpKey, nextAliasFp);
+            }
           }
         });
     }

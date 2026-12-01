@@ -4,8 +4,12 @@ import type { SessionDeleteTarget, TaskTagRequest, TaskTagResult } from '@cindy/
 import type { NaraSerializedAttachment } from './attachments';
 import {
   browserRuntime,
+  type CachedExecutorComposerPrefs,
+  type CachedScopePrefs,
   type DeviceConfigSnapshot,
+  type ExecutorComposerPrefsPatch,
   type NaraRuntimeEvent,
+  type ScopePrefsPatch,
   type ThreadLiveSnapshot,
 } from './net/browserRuntime';
 import { createDemoRuntime, parseDemoScenario } from './dev/demoRuntime';
@@ -18,6 +22,7 @@ import type {
   PendingSsoLogin,
   RunnerDevice,
   RunnerMetaResponse,
+  RunnerProjectAliasesSnapshot,
   RunnerProjectOption,
   RunnerRemoteCatalogsResult,
   SsoDiscovery,
@@ -92,6 +97,18 @@ export const api = {
 
   getCachedThreads: (status: 'active' | 'archived' = 'active'): ThreadsResponse | null =>
     runtime.getCachedThreads(status),
+
+  getLastScopePrefs: (): CachedScopePrefs | null => runtime.getLastScopePrefs(),
+
+  getLastExecutorComposerPrefs: (deviceId: string): CachedExecutorComposerPrefs | null =>
+    runtime.getLastExecutorComposerPrefs(deviceId),
+
+  saveScopePrefs: (patch: ScopePrefsPatch): Promise<void> => runtime.saveScopePrefs(patch),
+
+  saveExecutorComposerPrefs: (
+    deviceId: string,
+    patch: ExecutorComposerPrefsPatch,
+  ): Promise<void> => runtime.saveExecutorComposerPrefs(deviceId, patch),
 
   createThread: (
     payload: CreateThreadPayload,
@@ -278,6 +295,12 @@ export const api = {
 
   getRunnerWorkdirs: (deviceId: string): Promise<string[]> =>
     runtime.getRunnerWorkdirs(deviceId),
+
+  peekCachedRunnerProjectAliases: (deviceId: string): RunnerProjectAliasesSnapshot | null =>
+    runtime.peekCachedRunnerProjectAliases(deviceId),
+
+  getRunnerProjectAliases: (deviceId: string): Promise<RunnerProjectAliasesSnapshot | null> =>
+    runtime.getRunnerProjectAliases(deviceId),
 
   getRunnerRemoteCatalogs: (deviceId: string): Promise<RunnerRemoteCatalogsResult> =>
     runtime.getRunnerRemoteCatalogs(deviceId),

@@ -1596,6 +1596,126 @@ describe('BrowserNaraRuntime & review regressions', () => {
       rt.dispose();
     });
 
+    // Basis: Project aliases fetched via shared DeviceConfigSyncStore single-flight must avoid
+    // duplicate RPCs across listThreads + NewThreadModal (including concurrent push invalidations),
+    // preserve live aliases on transient timeouts without marking fresh, and honor empty-alias
+    // deletions across cold IndexedDB reload without resurrecting an older cached alias.
+    // Coverage gap: prior tests only checked project aliases on thread rows, not shared single-flight
+    // reads, deletion persistence, or cold-reload hydration into runner meta / picker APIs.
+    // Minimal failing input: push invalidation while modal is active + listThreads, transient timeout,
+    // and alias deletion persisted before cold reload.
+    // Tier: unit
+    it('shares single-flight project alias reads across listThreads and modal, preserves on timeout, and honors deletions across reload', async () => {
+      const sharedIdb = createSharedInMemoryIdb();
+      const rt1 = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
+      vi.spyOn(rt1.controller, 'listDevices').mockResolvedValue([runner]);
+      vi.spyOn(rt1.controller, 'ensureLink').mockResolvedValue({} as never);
+      vi.spyOn(rt1.controller, 'subscribe').mockResolvedValue(undefined);
+      let aliasCalls = 0;
+      let hostAliases: Array<{ projectKey: string; alias: string }> = [
+        { projectKey: 'local:/Users/dev/Work/xdanger/cindy', alias: 'Cindy Custom' },
+      ];
+      let failAliasRead = false;
+      vi.spyOn(rt1.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+        if (channel === 'sidebar-settings:get-project-aliases') {
+          aliasCalls += 1;
+          if (failAliasRead) {
+            throw new Error('timeout');
+          }
+          return {
+            platform: 'darwin',
+            aliases: hostAliases,
+          };
+        }
+        if (channel === 'local-db:recent-workdirs:list') {
+          return [{ path: '/Users/dev/Work/xdanger/cindy', exists: true }];
+        }
+        if (channel === 'local-db:sessions:list') return [];
+        if (channel === 'local-db:bots:list') return [];
+        if (channel === 'maker:list-active') return [];
+        if (channel === 'maker:list-available-agents') return [{ id: 'codex', name: 'Codex' }];
+        if (channel === 'maker:provider:list') return { providers: [] };
+        if (channel === 'maker:model-favorites:get') return [];
+        if (channel === 'maker:list-plugin-engines') return [];
+        return null;
+      });
+
+      await rt1.bootstrap();
+      await rt1.listThreads('active');
+      expect(aliasCalls).toBe(1);
+      expect(rt1.peekCachedRunnerProjectAliases('dev-1')?.aliases).toEqual([
+        ['local:/Users/dev/Work/xdanger/cindy', 'Cindy Custom'],
+      ]);
+
+      // Opening NewThreadModal (`onlyStale: true`) reuses live aliases with 0 duplicate RPCs
+      const release = rt1.retainDeviceConfig('dev-1');
+      const meta = await rt1.getRunnerMeta('dev-1', { onlyStale: true });
+      expect(aliasCalls).toBe(1);
+      expect(meta.projectAliases?.aliases).toEqual([
+        ['local:/Users/dev/Work/xdanger/cindy', 'Cindy Custom'],
+      ]);
+
+      // Desktop rename push while modal is open + overlapping listThreads shares ONE alias RPC
+      hostAliases = [{ projectKey: 'local:/Users/dev/Work/xdanger/cindy', alias: 'Cindy v2' }];
+      rt1.deviceConfigs.handleRemotePush('dev-1', 'local-db:project-aliases:changed', {});
+      rt1.aggregator.applyRemotePush('dev-1', 'local-db:project-aliases:changed', {});
+      await rt1.listThreads('active');
+      expect(aliasCalls).toBe(2);
+      expect(rt1.peekCachedRunnerProjectAliases('dev-1')?.aliases).toEqual([
+        ['local:/Users/dev/Work/xdanger/cindy', 'Cindy v2'],
+      ]);
+
+      // Transient timeout during a later refresh preserves `Cindy v2` and keeps domain stale
+      failAliasRead = true;
+      rt1.deviceConfigs.handleRemotePush('dev-1', 'local-db:project-aliases:changed', {});
+      rt1.aggregator.applyRemotePush('dev-1', 'local-db:project-aliases:changed', {});
+      await rt1.listThreads('active');
+      expect(rt1.peekCachedRunnerProjectAliases('dev-1')?.aliases).toEqual([
+        ['local:/Users/dev/Work/xdanger/cindy', 'Cindy v2'],
+      ]);
+      expect(rt1.getDeviceConfigSnapshot('dev-1')?.hasStaleProjectAliases).toBe(true);
+
+      // Deleting the alias in Desktop persists an authoritative empty snapshot
+      failAliasRead = false;
+      hostAliases = [];
+      await rt1.listThreads('active', 80, null, true);
+      expect(rt1.peekCachedRunnerProjectAliases('dev-1')?.aliases).toEqual([]);
+      expect(rt1.getDeviceConfigSnapshot('dev-1')?.hasStaleProjectAliases).toBe(false);
+
+      // Cross-writer A (empty via listThreads) -> B (via modal/picker) -> A (empty via listThreads)
+      // MUST NOT skip writing A back to IndexedDB even when workdirs/buddies are unchanged.
+      hostAliases = [{ projectKey: 'local:/Users/dev/Work/xdanger/cindy', alias: 'Transient B' }];
+      await rt1.getRunnerProjectAliases('dev-1');
+      await rt1.flushCache();
+      expect(rt1.peekCachedRunnerProjectAliases('dev-1')?.aliases).toEqual([
+        ['local:/Users/dev/Work/xdanger/cindy', 'Transient B'],
+      ]);
+      // Timeout during listThreads MUST preserve the config store's latest `Transient B` (not revert to aggregator's earlier `[]`)
+      failAliasRead = true;
+      const timedOutSync = await rt1.listThreads('active', 80, null, true);
+      expect(timedOutSync.authoritative).toBe(true);
+      expect(rt1.aggregator.peekRunnerProjectAliases('dev-1')?.aliases).toEqual([
+        ['local:/Users/dev/Work/xdanger/cindy', 'Transient B'],
+      ]);
+
+      // Now delete again via listThreads (A -> B -> A) and confirm cold reload stays empty
+      failAliasRead = false;
+      hostAliases = [];
+      await rt1.listThreads('active', 80, null, true);
+      expect(rt1.peekCachedRunnerProjectAliases('dev-1')?.aliases).toEqual([]);
+      release();
+      await rt1.flushCache();
+      rt1.dispose();
+
+      // Cold reload MUST honor the authoritative empty alias snapshot (never resurrect `Cindy Custom`)
+      const rt2 = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
+      await rt2.bootstrap();
+      expect(rt2.peekCachedRunnerProjectAliases('dev-1')?.aliases).toEqual([]);
+      const cachedMeta = await rt2.getCachedRunnerMeta('dev-1');
+      expect(cachedMeta?.projectAliases?.aliases).toEqual([]);
+      rt2.dispose();
+    });
+
     // Basis: Messages with attachments (send, steer with enqueue fallback, attachment-only, and createThread)
     // must route through Desktop's maker:input:enqueue / maker:input:steer with serialized files[] and JSON
     // persistedContent so Desktop materializes OSS/Agent-Net refs once for both agent and SQLite history.
@@ -3688,6 +3808,416 @@ describe('BrowserNaraRuntime & review regressions', () => {
       expect(await rt.getCachedThreadMessages('dev-1::s-del')).toBeNull();
 
       rt.dispose();
+    });
+
+    // Basis: Killing and reopening the browser must render cached sessions, transcripts, and
+    // persisted last-used model/workingDir/executor/route immediately from IndexedDB without
+    // blocking on network token refresh or desktop reconnection, then start controller once online.
+    // Coverage gap: Prior tests always mocked restoreSession() as resolved and never exercised
+    // cold-start bootstrap with hanging network + persisted IndexedDB prefs.
+    // Minimal failing input: Persisted session + IndexedDB snapshot/messages/prefs reopened with a hanging fetch.
+    // Tier: unit
+    it('hydrates cached sessions, messages, and last-used model/workdir immediately on cold restart before network refresh completes', async () => {
+      const sharedIdb = createSharedInMemoryIdb();
+
+      // 1. Seed a real persisted auth session with membership in localStorage
+      const rt1 = new BrowserNaraRuntime({
+        localCache: new NaraLocalCache({ indexedDBFactory: sharedIdb, writeDebounceMs: 0 }),
+      });
+      const region = rt1.auth.getRegion();
+      localStorage.setItem(
+        `nara_auth_session_v1_${region}`,
+        JSON.stringify({
+          version: 1,
+          region,
+          deviceId: rt1.auth.deviceId,
+          refreshToken: 'rt-live-1',
+          membership: {
+            id: 'user-cold',
+            displayName: 'Cold User',
+            email: 'cold@example.com',
+            kind: 'personal',
+            orgId: null,
+            orgName: null,
+            role: 'owner',
+          },
+        }),
+      );
+
+      // Seed IndexedDB caches as if Session 1 had synced threads, opened a thread, and chosen model/workdir
+      const scope = `${region}:user-cold`;
+      await rt1.localCache.putThreadsSnapshot(scope, 'active', {
+        threads: [
+          {
+            id: 'dev-1::s-cached',
+            sessionId: 's-cached',
+            executorId: 'dev-1',
+            executorName: 'Mac Studio',
+            executorOnline: true,
+            title: 'Cached conversation',
+            preview: 'Hello from cache',
+            workingDir: '/Users/dev/cindy',
+            projectDir: '/Users/dev/cindy',
+            projectName: 'cindy',
+            agentKind: 'claude-code',
+            model: 'claude-sonnet-4-5',
+            status: 'active',
+            pinned: false,
+            running: false,
+            needsYou: false,
+            waitingOn: 'none',
+            pendingInteractionCount: 0,
+            createdAt: 1000,
+            updatedAt: 2000,
+          },
+        ],
+        buddies: [],
+        counts: { total: 1, running: 0, needsYou: 0 },
+        runners: [
+          {
+            deviceId: 'dev-1',
+            name: 'Mac Studio',
+            online: true,
+            remoteControlEnabled: true,
+            busy: false,
+            platform: 'darwin',
+            appVersion: '1.0.0',
+            lastSeenAt: 2000,
+            transport: 'agent-net',
+            path: 'direct',
+            rttMs: 12,
+            linked: true,
+            isSelf: false,
+          },
+        ],
+        errors: [],
+        unhealthyRunners: [],
+      });
+      await rt1.localCache.putThreadMessages(scope, 'dev-1::s-cached', {
+        threadId: 'dev-1::s-cached',
+        executorId: 'dev-1',
+        sessionId: 's-cached',
+        session: {
+          id: 's-cached',
+          title: 'Cached conversation',
+          workingDir: '/Users/dev/cindy',
+          agentKind: 'claude-code',
+          model: 'claude-sonnet-4-5',
+        },
+        messages: [
+          { id: 'm1', role: 'user', content: 'Question', createdAt: 1000 },
+          { id: 'm2', role: 'assistant', content: 'Cached answer', createdAt: 1500 },
+        ],
+        pendingInteractions: [],
+        inTurn: false,
+        hasMoreOlder: false,
+      });
+      await rt1.localCache.putScopePrefs(scope, {
+        lastExecutorId: 'dev-1',
+        lastViewedRoute: {
+          kind: 'threads',
+          statusMode: 'active',
+          threadId: 'dev-1::s-cached',
+        },
+      });
+      await rt1.localCache.putExecutorComposerPrefs(scope, 'dev-1', {
+        lastModel: {
+          itemId: 'builtin:anthropic:claude-sonnet-4-5',
+          harness: 'claude-code',
+          effort: 'high',
+          speed: false,
+        },
+        lastWorkingDir: '/Users/dev/cindy',
+      });
+      rt1.dispose();
+
+      // 2. Simulate full browser kill & reopen while network token refresh is STILL pending
+      let resolveRefresh!: (res: Response) => void;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(
+          () =>
+            new Promise<Response>((resolve) => {
+              resolveRefresh = resolve;
+            }),
+        ),
+      );
+      const rt2 = new BrowserNaraRuntime({
+        localCache: new NaraLocalCache({ indexedDBFactory: sharedIdb, writeDebounceMs: 0 }),
+      });
+      const startSpy = vi.spyOn(rt2.controller, 'start').mockResolvedValue(undefined);
+
+      // bootstrap() MUST resolve immediately without waiting for the hanging auth refresh
+      const state = await rt2.bootstrap();
+      expect(state.auth.authenticated).toBe(true);
+      expect(state.auth.user?.id).toBe('user-cold');
+      expect(startSpy).not.toHaveBeenCalled();
+
+      // Cached threads, messages, last-viewed route, and last-used model/workingDir are ready immediately
+      const cachedThreads = rt2.getCachedThreads('active');
+      expect(cachedThreads?.threads.map((t) => t.id)).toEqual(['dev-1::s-cached']);
+      expect(cachedThreads?.runners[0]?.online).toBe(false);
+
+      const cachedMessages = await rt2.getCachedThreadMessages('dev-1::s-cached');
+      expect((cachedMessages?.messages as Array<{ content: string }>).map((m) => m.content)).toEqual([
+        'Question',
+        'Cached answer',
+      ]);
+
+      expect(rt2.getLastScopePrefs()).toMatchObject({
+        lastExecutorId: 'dev-1',
+        lastViewedRoute: {
+          kind: 'threads',
+          statusMode: 'active',
+          threadId: 'dev-1::s-cached',
+        },
+      });
+      expect(rt2.getLastExecutorComposerPrefs('dev-1')).toMatchObject({
+        lastModel: {
+          itemId: 'builtin:anthropic:claude-sonnet-4-5',
+          harness: 'claude-code',
+          effort: 'high',
+          speed: false,
+        },
+        lastWorkingDir: '/Users/dev/cindy',
+      });
+
+      // 3. Once the background token refresh resolves, controller.start() fires automatically
+      resolveRefresh(
+        new Response(
+          JSON.stringify({
+            accessToken: 'at-live-2',
+            refreshToken: 'rt-live-2',
+            membership: {
+              id: 'user-cold',
+              displayName: 'Cold User',
+              email: 'cold@example.com',
+              kind: 'personal',
+              orgId: null,
+              orgName: null,
+              role: 'owner',
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+      );
+      await vi.waitFor(() => {
+        expect(startSpy).toHaveBeenCalledTimes(1);
+      });
+
+      // 4. Scope-bound preference saves reject writes originating from a different account scope
+      await rt2.saveScopePrefs({ lastExecutorId: 'dev-other' }, `${region}:other-user`);
+      await rt2.saveExecutorComposerPrefs(
+        'dev-1',
+        { lastWorkingDir: '/wrong/account/dir' },
+        `${region}:other-user`,
+      );
+      expect(rt2.getLastScopePrefs()?.lastExecutorId).toBe('dev-1');
+      expect(rt2.getLastExecutorComposerPrefs('dev-1')?.lastWorkingDir).toBe('/Users/dev/cindy');
+
+      // 5. Cross-tab user-prefs events from a different account scope are ignored by receiving tabs
+      (rt2 as unknown as { handleRemoteHubEvent: (ev: unknown) => void }).handleRemoteHubEvent({
+        type: 'user-prefs',
+        data: {
+          scope: `${region}:other-user`,
+          scopePrefs: { lastExecutorId: 'dev-other', updatedAt: Date.now() },
+          executorPrefs: {
+            deviceId: 'dev-1',
+            prefs: { lastWorkingDir: '/wrong/tab/dir', updatedAt: Date.now() },
+          },
+        },
+      });
+      expect(rt2.getLastScopePrefs()?.lastExecutorId).toBe('dev-1');
+      expect(rt2.getLastExecutorComposerPrefs('dev-1')?.lastWorkingDir).toBe('/Users/dev/cindy');
+
+      rt2.dispose();
+    });
+
+    // Basis: During a rolling upgrade from IndexedDB v5 to v6, an older leader tab hits VersionError
+    // on clearScope() during logout, so v6 follower tabs must purge persisted records directly.
+    // Coverage gap: Prior logout tests assumed leader and follower shared the same IndexedDB schema version.
+    // Minimal failing input: v6 follower proxying logout() to a leader that leaves v6 IndexedDB populated.
+    // Tier: unit
+    it('purges persisted v6 IndexedDB records when logout is handled by a pre-v6 leader tab', async () => {
+      const dbName = `nara_test_v6_logout_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const region = 'cn';
+      const scope = `${region}:user-rolling`;
+      const threadId = 'dev-1::sess-rolling';
+      const sharedIdb = createSharedInMemoryIdb();
+
+      const cache = new NaraLocalCache({
+        dbName,
+        indexedDBFactory: sharedIdb,
+        writeDebounceMs: 0,
+      });
+      await cache.putThreadsSnapshot(scope, 'active', {
+        threads: [
+          {
+            id: threadId,
+            sessionId: 'sess-rolling',
+            executorId: 'dev-1',
+            executorName: 'MacBook',
+            executorOnline: true,
+            title: 'Rolling Upgrade Thread',
+            preview: 'Sensitive preview',
+            workingDir: '/Users/dev/secret',
+            projectDir: '/Users/dev/secret',
+            projectName: 'secret',
+            agentKind: 'codex',
+            model: 'gpt-5',
+            status: 'active',
+            pinned: false,
+            running: false,
+            needsYou: false,
+            waitingOn: 'none',
+            pendingInteractionCount: 0,
+            createdAt: 1000,
+            updatedAt: 2000,
+          },
+        ],
+        runners: [],
+      });
+      await cache.putThreadMessages(scope, threadId, {
+        threadId,
+        session: { id: 'sess-rolling', title: 'Rolling Upgrade Thread' },
+        messages: [{ id: 'm1', role: 'user', content: 'secret message', createdAt: 1000 }],
+        inTurn: false,
+        pendingInteractions: [],
+      });
+      await cache.putScopePrefs(scope, { lastExecutorId: 'dev-1' });
+      await cache.putExecutorComposerPrefs(scope, 'dev-1', { lastWorkingDir: '/Users/dev/secret' });
+
+      // Simulate a v6 follower runtime whose logout RPC is proxied to an old v5 leader
+      // that clears localStorage auth but cannot delete from v6 IndexedDB (VersionError).
+      const rt = new BrowserNaraRuntime({ localCache: cache });
+      const intern = rt as unknown as {
+        activeScope: string | null;
+        tabLeader: { getState: () => 'leader' | 'standby' };
+        tabHub: {
+          hasChannel: () => boolean;
+          callRpc: (method: string, args: unknown[]) => Promise<unknown>;
+        };
+        auth: {
+          hasPersistedSession: () => boolean;
+          syncRegionFromStorage: (region?: string) => void;
+        };
+      };
+      intern.activeScope = scope;
+      vi.spyOn(intern.tabLeader, 'getState').mockReturnValue('standby');
+      vi.spyOn(intern.tabHub, 'hasChannel').mockReturnValue(true);
+      vi.spyOn(intern.auth, 'hasPersistedSession').mockReturnValue(false);
+      const rpcSpy = vi.spyOn(intern.tabHub, 'callRpc').mockImplementation(async (method: string) => {
+        if (method === 'logout') {
+          // Old v5 leader clears auth token but leaves v6 IndexedDB intact due to VersionError.
+          return undefined;
+        }
+        return undefined;
+      });
+
+      await rt.logout();
+      expect(rpcSpy).toHaveBeenCalledWith('logout', [], undefined);
+
+      expect(await cache.getThreadsSnapshot(scope, 'active')).toBeNull();
+      expect(await cache.getThreadMessages(scope, threadId)).toBeNull();
+      const prefsAfter = await cache.getAllUserPrefs(scope);
+      expect(prefsAfter).toEqual([]);
+
+      rt.dispose();
+    });
+
+    // Basis: When cold-start background refresh hits a 429 (with Retry-After) or transient 5xx while
+    // the browser stays online and foregrounded, runtime must schedule a delayed retry respecting
+    // Retry-After and reconnect controller automatically once the retry succeeds.
+    // Coverage gap: Prior cold-start test resolved fetch manually without testing transient failure recovery.
+    // Minimal failing input: Cold-start refresh returning 429 Retry-After: 8 followed by 200 OK.
+    // Tier: unit
+    it('schedules a delayed background auth retry honoring Retry-After after transient cold-start failure', async () => {
+      vi.useFakeTimers();
+      try {
+        const sharedIdb = createSharedInMemoryIdb();
+        const rt = new BrowserNaraRuntime({
+          localCache: new NaraLocalCache({ indexedDBFactory: sharedIdb, writeDebounceMs: 0 }),
+        });
+        const region = rt.auth.getRegion();
+        localStorage.setItem(
+          `nara_auth_session_v1_${region}`,
+          JSON.stringify({
+            version: 1,
+            region,
+            deviceId: rt.auth.deviceId,
+            refreshToken: 'rt-retry-1',
+            membership: {
+              id: 'user-retry',
+              displayName: 'Retry User',
+              email: 'retry@example.com',
+              kind: 'personal',
+              orgId: null,
+              orgName: null,
+              role: 'owner',
+            },
+          }),
+        );
+
+        let refreshCalls = 0;
+        vi.stubGlobal(
+          'fetch',
+          vi.fn(async () => {
+            refreshCalls += 1;
+            if (refreshCalls === 1) {
+              return new Response(JSON.stringify({ error: 'rate_limited' }), {
+                status: 429,
+                headers: { 'content-type': 'application/json', 'retry-after': '8' },
+              });
+            }
+            return new Response(
+              JSON.stringify({
+                accessToken: 'at-retry-2',
+                refreshToken: 'rt-retry-2',
+                membership: {
+                  id: 'user-retry',
+                  displayName: 'Retry User',
+                  email: 'retry@example.com',
+                  kind: 'personal',
+                  orgId: null,
+                  orgName: null,
+                  role: 'owner',
+                },
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } },
+            );
+          }),
+        );
+
+        const startSpy = vi
+          .spyOn(
+            (rt as unknown as { controller: { start: () => Promise<void> } }).controller,
+            'start',
+          )
+          .mockResolvedValue(undefined);
+
+        const state = await rt.bootstrap();
+        expect(state.auth.authenticated).toBe(true);
+        // Flush microtasks for initial 429 failure
+        await vi.advanceTimersByTimeAsync(100);
+        expect(refreshCalls).toBe(1);
+        expect(rt.auth.isSessionCachedOnly()).toBe(true);
+        expect(startSpy).not.toHaveBeenCalled();
+
+        // Still before the 8s Retry-After window (default 5s backoff must be extended to >= 8s)
+        await vi.advanceTimersByTimeAsync(6_000);
+        expect(refreshCalls).toBe(1);
+        expect(startSpy).not.toHaveBeenCalled();
+
+        // After the 8s Retry-After window elapses, background retry runs and starts controller
+        await vi.advanceTimersByTimeAsync(3_000);
+        expect(refreshCalls).toBe(2);
+        expect(rt.auth.isSessionCachedOnly()).toBe(false);
+        expect(startSpy).toHaveBeenCalledTimes(1);
+
+        rt.dispose();
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 });

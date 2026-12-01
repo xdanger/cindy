@@ -161,6 +161,123 @@ export function formatWorkdirDisplay(rawPath: string): {
   return { basename, shortPath };
 }
 
+export function isExplicitPathWorkdirQuery(query: string): boolean {
+  const trimmed = query.trim();
+  return (
+    trimmed.startsWith('/') ||
+    trimmed.startsWith('\\\\') ||
+    trimmed.startsWith('~') ||
+    trimmed.startsWith('./') ||
+    trimmed.startsWith('../') ||
+    trimmed.startsWith('.\\') ||
+    trimmed.startsWith('..\\') ||
+    /^[A-Za-z]:[\\/]/.test(trimmed)
+  );
+}
+
+export function isPathLikeWorkdirQuery(query: string): boolean {
+  const trimmed = query.trim();
+  return (
+    isExplicitPathWorkdirQuery(trimmed) ||
+    trimmed.includes('/') ||
+    trimmed.includes('\\') ||
+    /^[A-Za-z]:/.test(trimmed)
+  );
+}
+
+export function filterWorkdirDirs(
+  dirs: readonly string[],
+  query: string,
+  resolveDirName?: (dir: string) => string | null | undefined,
+): string[] {
+  const trimmedQuery = query.trim();
+  const q = trimmedQuery.toLowerCase();
+  if (!q) return [...dirs];
+  const getDisplayName = (dir: string) =>
+    resolveDirName?.(dir)?.trim() || formatWorkdirDisplay(dir).basename;
+  const matches = dirs.filter((dir) => {
+    const { basename, shortPath } = formatWorkdirDisplay(dir);
+    const displayName = getDisplayName(dir);
+    return (
+      dir.toLowerCase().includes(q) ||
+      displayName.toLowerCase().includes(q) ||
+      basename.toLowerCase().includes(q) ||
+      shortPath.toLowerCase().includes(q)
+    );
+  });
+  // Keep an exact path match at the top, then (for non-explicit paths) a unique exact
+  // display-label match, so Enter and click target the same first row.
+  const exactPathIndex = matches.findIndex((dir) => dir === trimmedQuery);
+  if (exactPathIndex > 0) {
+    const [exact] = matches.splice(exactPathIndex, 1);
+    matches.unshift(exact!);
+  } else if (exactPathIndex < 0 && !isExplicitPathWorkdirQuery(trimmedQuery)) {
+    const exactLabelIndices: number[] = [];
+    for (let i = 0; i < matches.length; i += 1) {
+      if (getDisplayName(matches[i]!).toLowerCase() === q) {
+        exactLabelIndices.push(i);
+      }
+    }
+    if (exactLabelIndices.length === 1 && exactLabelIndices[0]! > 0) {
+      const [exactLabel] = matches.splice(exactLabelIndices[0]!, 1);
+      matches.unshift(exactLabel!);
+    }
+  }
+  return matches;
+}
+
+/**
+ * Resolves the directory selected when pressing Enter in `WorkdirPicker`.
+ * Precedence:
+ * 1. Empty query -> No directory (`''`) when visible.
+ * 2. Exact path match in `filteredDirs`.
+ * 3. Explicit absolute/home/drive custom path when `showCustomRow` is active (never shadowed by an alias).
+ * 4. Unique exact display-label match (e.g. `cindy/cindy` or a custom alias containing `/`).
+ * 5. First filtered match when the query is not path-like.
+ * 6. Custom directory input when `showCustomRow` is active, else first match / No directory.
+ */
+export function resolveWorkdirEnterSelection(opts: {
+  query: string;
+  filteredDirs: readonly string[];
+  showCustomRow: boolean;
+  showNoDirRow: boolean;
+  resolveDirName?: (dir: string) => string | null | undefined;
+}): string | null {
+  const trimmedQuery = opts.query.trim();
+  if (!trimmedQuery) {
+    return opts.showNoDirRow ? '' : null;
+  }
+  const exactPath = opts.filteredDirs.find((dir) => dir === trimmedQuery);
+  if (exactPath) return exactPath;
+
+  if (opts.showCustomRow && isExplicitPathWorkdirQuery(trimmedQuery)) {
+    return trimmedQuery;
+  }
+
+  const q = trimmedQuery.toLowerCase();
+  const exactLabelMatches = opts.filteredDirs.filter((dir) => {
+    const label = opts.resolveDirName?.(dir)?.trim() || formatWorkdirDisplay(dir).basename;
+    return label.toLowerCase() === q;
+  });
+  if (exactLabelMatches.length === 1) {
+    return exactLabelMatches[0]!;
+  }
+
+  if (opts.filteredDirs[0] && !isPathLikeWorkdirQuery(trimmedQuery)) {
+    return opts.filteredDirs[0];
+  }
+  if (opts.showCustomRow) {
+    return trimmedQuery;
+  }
+  if (opts.filteredDirs[0]) {
+    return opts.filteredDirs[0];
+  }
+  if (opts.showNoDirRow) {
+    return '';
+  }
+  return null;
+}
+
 export function DevicePicker({
   runners,
   value,
@@ -356,6 +473,7 @@ export function DevicePicker({
 export function WorkdirPicker({
   value,
   recentDirs,
+  resolveDirName,
   deviceName,
   loading,
   disabled,
@@ -365,6 +483,7 @@ export function WorkdirPicker({
 }: {
   value: string;
   recentDirs: readonly string[];
+  resolveDirName?: (dir: string) => string | null | undefined;
   deviceName?: string;
   loading?: boolean;
   disabled?: boolean;
@@ -401,25 +520,10 @@ export function WorkdirPicker({
   }, [value, recentDirs]);
 
   const trimmedQuery = query.trim();
-  const filteredDirs = useMemo(() => {
-    const q = trimmedQuery.toLowerCase();
-    if (!q) return uniqueDirs;
-    const matches = uniqueDirs.filter((dir) => {
-      const { basename, shortPath } = formatWorkdirDisplay(dir);
-      return (
-        dir.toLowerCase().includes(q) ||
-        basename.toLowerCase().includes(q) ||
-        shortPath.toLowerCase().includes(q)
-      );
-    });
-    // Keep an exact path match at the top so Enter and click target the same first row.
-    const exactIndex = matches.findIndex((dir) => dir === trimmedQuery);
-    if (exactIndex > 0) {
-      const [exact] = matches.splice(exactIndex, 1);
-      matches.unshift(exact!);
-    }
-    return matches;
-  }, [uniqueDirs, trimmedQuery]);
+  const filteredDirs = useMemo(
+    () => filterWorkdirDirs(uniqueDirs, trimmedQuery, resolveDirName),
+    [uniqueDirs, trimmedQuery, resolveDirName],
+  );
 
   const exactMatch = useMemo(
     () => Boolean(trimmedQuery && uniqueDirs.some((d) => d === trimmedQuery)),
@@ -467,7 +571,8 @@ export function WorkdirPicker({
   }, [open, onOpenChange]);
 
   const selectedDisplay = formatWorkdirDisplay(value);
-  const pillLabel = selectedDisplay.basename || t('newThread.workdirPillEmpty');
+  const selectedResolved = value.trim() ? resolveDirName?.(value.trim())?.trim() : '';
+  const pillLabel = selectedResolved || selectedDisplay.basename || t('newThread.workdirPillEmpty');
 
   return (
     <div className="nara-composer-picker-anchor" ref={anchorRef}>
@@ -510,17 +615,15 @@ export function WorkdirPicker({
                 if (isImeComposing(e)) return;
                 if (e.key === 'Enter') {
                   e.preventDefault();
-                  if (showCustomRow) {
-                    onSelect(trimmedQuery);
-                    closeAndRestoreFocus();
-                  } else if (showNoDirRow && !trimmedQuery) {
-                    onSelect('');
-                    closeAndRestoreFocus();
-                  } else if (filteredDirs[0]) {
-                    onSelect(filteredDirs[0]);
-                    closeAndRestoreFocus();
-                  } else if (showNoDirRow) {
-                    onSelect('');
+                  const nextSelection = resolveWorkdirEnterSelection({
+                    query: trimmedQuery,
+                    filteredDirs,
+                    showCustomRow,
+                    showNoDirRow,
+                    resolveDirName,
+                  });
+                  if (nextSelection !== null) {
+                    onSelect(nextSelection);
                     closeAndRestoreFocus();
                   }
                 }
@@ -595,6 +698,7 @@ export function WorkdirPicker({
                 {filteredDirs.map((dir) => {
                   const isSelected = dir === value.trim();
                   const { basename, shortPath } = formatWorkdirDisplay(dir);
+                  const displayName = resolveDirName?.(dir)?.trim() || basename;
                   return (
                     <button
                       key={dir}
@@ -611,7 +715,7 @@ export function WorkdirPicker({
                         <FolderClosed size={15} aria-hidden="true" />
                       </span>
                       <span className="nara-popover-row-body">
-                        <span className="nara-popover-row-title">{basename}</span>
+                        <span className="nara-popover-row-title">{displayName}</span>
                         <span className="nara-popover-row-sub" title={dir}>
                           {shortPath}
                         </span>

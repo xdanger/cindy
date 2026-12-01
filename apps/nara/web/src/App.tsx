@@ -30,6 +30,11 @@ import {
   normalizeThreadModelSwitchIntent,
   shouldAcceptInputProjection,
 } from './net/browserRuntime';
+import {
+  collapseWorktreeDir,
+  resolveWorkdirDisplayName,
+  toProjectAliasMap,
+} from './net/projectNaming';
 import { isUncertainDeliveryError } from './net/tabSyncHub';
 import {
   buildOptimisticThread,
@@ -129,6 +134,8 @@ import {
   SIDEBAR_DEFAULT_WIDTH,
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
+  TRANSCRIPT_TRIM_KEEP_MESSAGES,
+  TRANSCRIPT_TRIM_MIN_MESSAGES,
   clampSidebarWidth,
   classifyDrawerSwipe,
   computeNextSidebarWidthForKey,
@@ -287,6 +294,22 @@ function synthesizeDeepLinkThread(
     (typeof session?.name === 'string' && session.name.trim()) ||
     parsed.sessionId.slice(0, 12);
   const workingDir = typeof session?.workingDir === 'string' && session.workingDir.trim() ? session.workingDir.trim() : null;
+  const rawProjectDir =
+    (typeof session?.projectDir === 'string' && session.projectDir.trim()) || workingDir;
+  const projectDir = collapseWorktreeDir(rawProjectDir);
+  const remoteHostId =
+    typeof session?.remoteHostId === 'string' && session.remoteHostId.trim()
+      ? session.remoteHostId.trim()
+      : null;
+  const cachedAliases = api.peekCachedRunnerProjectAliases(parsed.executorId);
+  const parsedAliases = toProjectAliasMap(cachedAliases, runner?.platform || 'darwin');
+  const projectName = projectDir
+    ? resolveWorkdirDisplayName(projectDir, {
+        aliases: parsedAliases.aliases,
+        platform: parsedAliases.platform,
+        remoteHostId,
+      })
+    : null;
   const status = session?.status === 'archived' ? 'archived' : 'active';
   const now = Date.now();
   return {
@@ -298,8 +321,9 @@ function synthesizeDeepLinkThread(
     title,
     preview: null,
     workingDir,
-    projectDir: workingDir,
-    projectName: workingDir ? workingDir.split(/[\\/]/).filter(Boolean).pop() ?? null : null,
+    projectDir,
+    projectName,
+    remoteHostId,
     agentKind: typeof session?.agentKind === 'string' ? session.agentKind : null,
     model: typeof session?.model === 'string' ? session.model : null,
     status,
@@ -412,6 +436,7 @@ export function App() {
   deepLinkThreadRef.current = deepLinkThread;
   const [deepLinkUnavailableId, setDeepLinkUnavailableId] = useState<string | null>(null);
   const deepLinkInFlightRef = useRef<Set<string>>(new Set());
+  const deepLinkCacheCheckedRef = useRef<Set<string>>(new Set());
   const deepLinkFailedKeyRef = useRef<Map<string, string>>(new Map());
 
   const [messages, setMessages] = useState<RawMessage[]>([]);
@@ -761,6 +786,16 @@ export function App() {
     notificationTrackerRef.current.clear();
     activeAttentionThreadIdsRef.current.clear();
     setActiveAttentionCount(0);
+    // Always drop synthesized deep-link fallback state on any account/region boundary change
+    // so cached task metadata from a prior account can never leak into a newly signed-in account.
+    if (prevScope !== authScopeKey) {
+      deepLinkThreadRef.current = null;
+      setDeepLinkThread(null);
+      setDeepLinkUnavailableId(null);
+      deepLinkInFlightRef.current.clear();
+      deepLinkFailedKeyRef.current.clear();
+      deepLinkCacheCheckedRef.current.clear();
+    }
     // Only retire shared SW notifications when an established signed-in account is actually left.
     if (prevScope && prevScope !== authScopeKey) {
       void closeAllNotifications();
@@ -797,6 +832,7 @@ export function App() {
   const navigate = useCallback((next: NaraRoute, replace = false) => {
     routeRef.current = next;
     deepLinkFailedKeyRef.current.clear();
+    deepLinkCacheCheckedRef.current.clear();
     setRoute((prev) => (routesEqual(prev, next) ? prev : next));
     writeRouteToHistory(next, replace);
   }, []);
@@ -1975,8 +2011,8 @@ export function App() {
     const targetThreadId = activeThreadIdRef.current;
     if (!targetThreadId || loadingOlderThreadRef.current === targetThreadId) return;
     const current = messagesRef.current;
-    if (current.length <= 200) return;
-    const trimmed = current.slice(current.length - 120);
+    if (current.length <= TRANSCRIPT_TRIM_MIN_MESSAGES) return;
+    const trimmed = current.slice(current.length - TRANSCRIPT_TRIM_KEEP_MESSAGES);
     messagesRef.current = trimmed;
     hasMoreOlderRef.current = true;
     setHasMoreOlderMessages(true);
@@ -2119,6 +2155,9 @@ export function App() {
                   return;
                 }
                 if (cached) {
+                  if (cached.session) {
+                    applySessionModelFieldsToThread(thread.id, cached.session);
+                  }
                   const unwrappedCached = unwrapMessages(cached.messages);
                   const cachedHasMore =
                     cached.hasMoreOlder !== undefined
@@ -2311,7 +2350,15 @@ export function App() {
       }
       await loadMessagesForThread(thread.id, 'open', { silent: sameThread || hasImmediateCache });
     },
-    [activeBuddyId, loadMessagesForThread, navigate, resetInputProjection, resetOlderMessagesState, subscribeActiveThread],
+    [
+      activeBuddyId,
+      applySessionModelFieldsToThread,
+      loadMessagesForThread,
+      navigate,
+      resetInputProjection,
+      resetOlderMessagesState,
+      subscribeActiveThread,
+    ],
   );
 
   const selectBuddy = useCallback(
@@ -2475,6 +2522,7 @@ export function App() {
       const next = parseNaraUrl(window.location.pathname, window.location.search);
       routeRef.current = next;
       deepLinkFailedKeyRef.current.clear();
+      deepLinkCacheCheckedRef.current.clear();
       setRoute(next);
       if (next.kind === 'root') {
         activeThreadIdRef.current = null;
@@ -2628,12 +2676,39 @@ export function App() {
         return;
       }
 
+      const refreshDeepLinkProjectName = (targetDeviceId?: string) => {
+        setDeepLinkThread((prev) => {
+          if (!prev || !prev.projectDir) return prev;
+          if (targetDeviceId && prev.executorId !== targetDeviceId) return prev;
+          const cachedAliases = api.peekCachedRunnerProjectAliases(prev.executorId);
+          if (!cachedAliases) return prev;
+          const parsedAliases = toProjectAliasMap(cachedAliases);
+          const nextProjectName = resolveWorkdirDisplayName(prev.projectDir, {
+            aliases: parsedAliases.aliases,
+            platform: parsedAliases.platform,
+            remoteHostId: prev.remoteHostId ?? null,
+          });
+          if (nextProjectName === prev.projectName) return prev;
+          const updated = { ...prev, projectName: nextProjectName };
+          deepLinkThreadRef.current = updated;
+          return updated;
+        });
+      };
+
       if (event.type === 'cache-hydrated') {
         if (
           authRef.current?.authenticated &&
           !liveSyncedStatusesRef.current.has(statusModeRef.current)
         ) {
           applyHydratedThreadsSnapshot(statusModeRef.current);
+        }
+        refreshDeepLinkProjectName();
+        return;
+      }
+
+      if (event.type === 'device-config') {
+        if (event.data.domains.includes('projectAliases')) {
+          refreshDeepLinkProjectName(event.data.deviceId);
         }
         return;
       }
@@ -2653,6 +2728,12 @@ export function App() {
           }
         } else {
           liveSyncedStatusesRef.current.clear();
+          deepLinkThreadRef.current = null;
+          setDeepLinkThread(null);
+          setDeepLinkUnavailableId(null);
+          deepLinkInFlightRef.current.clear();
+          deepLinkFailedKeyRef.current.clear();
+          deepLinkCacheCheckedRef.current.clear();
           pendingSubscribeThreadIdRef.current = null;
           subscribedThreadIdRef.current = null;
           threadOpenEpochRef.current += 1;
@@ -3360,7 +3441,17 @@ export function App() {
       }
     }
     if (deepLinkThread && !map.has(deepLinkThread.id)) {
-      map.set(deepLinkThread.id, deepLinkThread);
+      const runner = runners.find((r) => r.deviceId === deepLinkThread.executorId);
+      map.set(
+        deepLinkThread.id,
+        runner
+          ? {
+              ...deepLinkThread,
+              executorName: runner.name || deepLinkThread.executorName,
+              executorOnline: Boolean(runner.online && runner.remoteControlEnabled),
+            }
+          : deepLinkThread,
+      );
     }
     for (const buddy of buddies) {
       if (buddy.canonicalThreadId && !map.has(buddy.canonicalThreadId)) {
@@ -3369,7 +3460,7 @@ export function App() {
       }
     }
     return map;
-  }, [threads, buddies, deepLinkThread, pendingCreationsById]);
+  }, [threads, buddies, deepLinkThread, pendingCreationsById, runners]);
   const nonBuddyThreads = useMemo(
     () =>
       mergeThreadsWithPendingCreations(
@@ -3420,10 +3511,63 @@ export function App() {
     [runners],
   );
 
+  // Persist the last viewed conversation route in IndexedDB so reopening `/` after killing
+  // the browser restores the previously viewed session/conversation immediately from local cache.
+  useEffect(() => {
+    if (!auth?.authenticated) return;
+    if (route.kind === 'threads' && route.threadId) {
+      void api.saveScopePrefs({
+        lastViewedRoute: {
+          kind: 'threads',
+          statusMode: route.statusMode,
+          threadId: route.threadId,
+          ...(route.tabId ? { tabId: route.tabId } : {}),
+        },
+      });
+    } else if (route.kind === 'buddy') {
+      void api.saveScopePrefs({
+        lastViewedRoute: {
+          kind: 'buddy',
+          buddyId: route.buddyId,
+          ...(route.threadId ? { threadId: route.threadId } : {}),
+          ...(route.tabId ? { tabId: route.tabId } : {}),
+        },
+      });
+    }
+  }, [auth?.authenticated, route]);
+
   // Hydrate explicit URL routes (/, /buddies/..., /threads/:exec/:sess) on reload, Back/Forward, or shared link
   useEffect(() => {
     if (!auth?.authenticated) return;
     if (route.kind === 'root') {
+      const savedRoute = api.getLastScopePrefs()?.lastViewedRoute;
+      if (savedRoute?.kind === 'threads' && savedRoute.threadId) {
+        const targetStatus = savedRoute.statusMode === 'archived' ? 'archived' : 'active';
+        if (isMobile) setMobileDrawerOpen(false);
+        navigate(
+          {
+            kind: 'threads',
+            statusMode: targetStatus,
+            threadId: savedRoute.threadId,
+            ...(savedRoute.tabId ? { tabId: savedRoute.tabId } : {}),
+          },
+          true,
+        );
+        return;
+      }
+      if (savedRoute?.kind === 'buddy' && savedRoute.buddyId) {
+        if (isMobile) setMobileDrawerOpen(false);
+        navigate(
+          {
+            kind: 'buddy',
+            buddyId: savedRoute.buddyId,
+            ...(savedRoute.threadId ? { threadId: savedRoute.threadId } : {}),
+            ...(savedRoute.tabId ? { tabId: savedRoute.tabId } : {}),
+          },
+          true,
+        );
+        return;
+      }
       navigate(resolveDefaultHomeRoute(statusModeRef.current), true);
       return;
     }
@@ -3451,10 +3595,76 @@ export function App() {
     const attemptEpochKey = `${syncDiag.lastThreadsSyncAt ?? 0}|${onlineRunnerSignature}`;
 
     const tryHydrateDeepLink = (targetId: string, navKind: 'buddy' | 'threads') => {
-      if (syncDiag.lastThreadsSyncAt === null) return;
       if (deepLinkInFlightRef.current.has(targetId)) return;
+
+      // Before waiting on a live Desktop sync, check both cached status snapshots and
+      // IndexedDB message transcripts so cold browser restarts display the thread right away.
+      const otherStatus: 'active' | 'archived' =
+        statusModeRef.current === 'archived' ? 'active' : 'archived';
+      const cachedInOtherSnapshot = api
+        .getCachedThreads(otherStatus)
+        ?.threads.find((t) => t.id === targetId);
+      if (cachedInOtherSnapshot) {
+        deepLinkFailedKeyRef.current.delete(targetId);
+        setDeepLinkThread(cachedInOtherSnapshot);
+        const cur = routeRef.current;
+        if (cur.kind === navKind && cur.threadId === targetId) {
+          reconcileUrlTabForResolvedThread(targetId, cur.tabId);
+        }
+        void openThread(cachedInOtherSnapshot, navKind, { syncUrl: false });
+        return;
+      }
+
+      if (!deepLinkCacheCheckedRef.current.has(targetId)) {
+        const startAuthScope = authScopeKeyRef.current;
+        const startModelPatchRev = sessionModelPatchRevRef.current.get(targetId) ?? 0;
+        deepLinkCacheCheckedRef.current.add(targetId);
+        deepLinkInFlightRef.current.add(targetId);
+        void api
+          .getCachedThreadMessages(targetId)
+          .then((cached) => {
+            deepLinkInFlightRef.current.delete(targetId);
+            if (authScopeKeyRef.current !== startAuthScope) return;
+            const cur = routeRef.current;
+            if (cur.kind !== navKind || cur.threadId !== targetId) return;
+            if (cached) {
+              const synth = synthesizeDeepLinkThread(targetId, cached.session, runners);
+              if (synth) {
+                deepLinkFailedKeyRef.current.delete(targetId);
+                if (navKind === 'buddy') synth.isBuddyThread = true;
+                deepLinkThreadRef.current = synth;
+                setDeepLinkThread(synth);
+                if (cached.session) {
+                  applySessionModelFieldsToThread(targetId, cached.session, {
+                    readStartedAtRev: startModelPatchRev,
+                  });
+                }
+                reconcileUrlTabForResolvedThread(targetId, cur.tabId);
+                void openThread(deepLinkThreadRef.current ?? synth, navKind, { syncUrl: false });
+                return;
+              }
+            }
+            if (syncDiag.lastThreadsSyncAt !== null) {
+              tryHydrateDeepLink(targetId, navKind);
+            }
+          })
+          .catch(() => {
+            deepLinkInFlightRef.current.delete(targetId);
+            if (authScopeKeyRef.current !== startAuthScope) return;
+            if (syncDiag.lastThreadsSyncAt !== null) {
+              const cur = routeRef.current;
+              if (cur.kind === navKind && cur.threadId === targetId) {
+                tryHydrateDeepLink(targetId, navKind);
+              }
+            }
+          });
+        return;
+      }
+
+      if (syncDiag.lastThreadsSyncAt === null) return;
       if (deepLinkFailedKeyRef.current.get(targetId) === attemptEpochKey) return;
 
+      const startAuthScope = authScopeKeyRef.current;
       deepLinkInFlightRef.current.add(targetId);
       setDeepLinkUnavailableId(null);
       setLoadingMessages(true);
@@ -3463,6 +3673,7 @@ export function App() {
         .getThreadMessages(targetId, 80)
         .then((data) => {
           deepLinkInFlightRef.current.delete(targetId);
+          if (authScopeKeyRef.current !== startAuthScope) return;
           const cur = routeRef.current;
           if (cur.kind !== navKind || cur.threadId !== targetId) return;
           const synth = synthesizeDeepLinkThread(targetId, data.session, runners);
@@ -3484,6 +3695,7 @@ export function App() {
         })
         .catch(() => {
           deepLinkInFlightRef.current.delete(targetId);
+          if (authScopeKeyRef.current !== startAuthScope) return;
           const cur = routeRef.current;
           if (cur.kind === navKind && cur.threadId === targetId) {
             deepLinkFailedKeyRef.current.set(targetId, attemptEpochKey);
@@ -3594,9 +3806,11 @@ export function App() {
     threadById,
     activeBuddyId,
     statusMode,
+    isMobile,
     syncDiag.lastThreadsSyncAt,
     navigate,
     openThread,
+    applySessionModelFieldsToThread,
     updateThreadTabs,
   ]);
 
@@ -3658,6 +3872,7 @@ export function App() {
       if (cur.kind === 'buddy' || cur.kind === 'threads') {
         // Navigate to the threads list when no non-archived Buddy fallback exists so a
         // subsequent sync never re-selects the just-archived Buddy conversation.
+        void api.saveScopePrefs({ lastViewedRoute: null });
         navigate({ kind: 'threads', statusMode: statusModeRef.current });
       }
     },
@@ -4213,13 +4428,14 @@ export function App() {
       const sessionId = randomUuid();
       const threadId = makeThreadKey(draft.executorId, sessionId);
       const clientId = draft.clientId?.trim() || randomUuid();
-      const { runnerName, modelSelection, draftFiles, ...payload } = draft;
+      const { runnerName, projectName, modelSelection, draftFiles, ...payload } = draft;
       const optimisticThread = buildOptimisticThread({
         threadId,
         sessionId,
         executorId: draft.executorId,
         executorName: runnerName,
         workingDir: draft.workingDir,
+        projectName,
         agentKind: draft.agentKind,
         model: draft.model,
         providerId: draft.providerId,
@@ -5759,6 +5975,7 @@ export function App() {
         open={newThreadOpen}
         accountScope={authScopeKey}
         runners={runners}
+        threads={threads}
         preferredExecutorId={newThreadExecutorId}
         restoreDraft={newThreadRestoreDraft}
         sendShortcut={displayShortcuts.sendMessage}

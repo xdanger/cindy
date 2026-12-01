@@ -430,9 +430,15 @@ export interface NaraProjectOrderSnapshot {
   manualProjectOrder?: string[];
 }
 
+export interface RunnerProjectAliasesSnapshot {
+  platform: string;
+  aliases: Array<[string, string]>;
+}
+
 export interface RunnerMetaResponse {
   deviceId?: string;
   workdirs: unknown[];
+  projectAliases?: RunnerProjectAliasesSnapshot;
   agents: unknown[];
   agentsLoadError?: string | null;
   providers: unknown[];

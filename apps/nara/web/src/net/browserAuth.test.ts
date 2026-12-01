@@ -491,4 +491,97 @@ describe('BrowserAuth social login & multi-region flows', () => {
     expect(JSON.parse(localStorage.getItem(storageKey) ?? '{}').refreshToken).toBe('rt-2');
     expect(auth.getState().error).toContain('Service unavailable');
   });
+
+  // Basis: Cold browser restarts (after killing and reopening the browser) must hydrate the last
+  // authenticated membership synchronously before the network token refresh resolves, keep cached
+  // offline access on transient network failures, and still clear on definitive 401/403 revocation.
+  // Coverage gap: Prior tests only persisted refreshToken without membership and always blocked on network refresh.
+  // Minimal failing input: Persisted session with membership followed by new BrowserAuth() with hanging/failing fetch.
+  // Tier: unit
+  it('hydrates persisted membership synchronously for cold restarts, survives offline refresh errors, and clears on 401', async () => {
+    // 1. Complete a real refresh so membership is persisted alongside refreshToken
+    const seed = new BrowserAuth();
+    const storageKey = `nara_auth_session_v1_${seed.getRegion()}`;
+    localStorage.setItem(
+      storageKey,
+      JSON.stringify({
+        version: 1,
+        region: seed.getRegion(),
+        deviceId: seed.deviceId,
+        refreshToken: 'rt-initial',
+      }),
+    );
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            accessToken: 'at-1',
+            refreshToken: 'rt-rotated',
+            membership: {
+              id: 'u-cold',
+              displayName: 'Cold User',
+              email: 'cold@example.com',
+              kind: 'personal',
+              orgId: null,
+              orgName: null,
+              role: 'owner',
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+      ),
+    );
+    await seed.restoreSession();
+    const stored = JSON.parse(localStorage.getItem(storageKey) ?? '{}');
+    expect(stored.membership?.id).toBe('u-cold');
+
+    // 2. Simulate killing & reopening browser while offline (fetch rejects)
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.reject(new Error('offline'))),
+    );
+    const reopened = new BrowserAuth();
+    const hydrated = reopened.hydratePersistedSession();
+    expect(hydrated?.authenticated).toBe(true);
+    expect(hydrated?.user?.id).toBe('u-cold');
+    expect(reopened.isSessionCachedOnly()).toBe(true);
+
+    const afterOfflineRefresh = await reopened.restoreSession();
+    expect(afterOfflineRefresh.authenticated).toBe(true);
+    expect(afterOfflineRefresh.user?.id).toBe('u-cold');
+    expect(reopened.isSessionCachedOnly()).toBe(true);
+
+    // 2b. 429 Retry-After cooldown prevents repeated refresh bursts until deadline passes
+    const rateLimitedFetch = vi.fn(async () =>
+      new Response(JSON.stringify({ error: { code: 'RATE_LIMITED', message: 'slow down' } }), {
+        status: 429,
+        headers: { 'content-type': 'application/json', 'retry-after': '60' },
+      }),
+    );
+    vi.stubGlobal('fetch', rateLimitedFetch);
+    await reopened.restoreSession();
+    expect(rateLimitedFetch).toHaveBeenCalledTimes(1);
+    expect(await reopened.refreshAccessToken()).toBeNull();
+    expect(rateLimitedFetch).toHaveBeenCalledTimes(1);
+
+    // 3. Definitive 401 revocation after cooldown clears cached auth cleanly
+    const origDateNow = Date.now;
+    vi.spyOn(Date, 'now').mockImplementation(() => origDateNow() + 65_000);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(JSON.stringify({ error: { code: 'UNAUTHORIZED', message: 'revoked' } }), {
+          status: 401,
+          headers: { 'content-type': 'application/json' },
+        }),
+      ),
+    );
+    const afterRevoke = await reopened.restoreSession();
+    vi.restoreAllMocks();
+    expect(afterRevoke.authenticated).toBe(false);
+    expect(afterRevoke.user).toBeNull();
+    expect(reopened.isSessionCachedOnly()).toBe(false);
+    expect(localStorage.getItem(storageKey)).toBeNull();
+  });
 });
