@@ -95,6 +95,12 @@ describe('User message Markdown rendering', () => {
     expect(wrappedUrlRoot.querySelector('del a')?.getAttribute('href')).toBe('https://example.net');
     const wrappedLinks = Array.from(wrappedUrlRoot.querySelectorAll('a'));
     expect(wrappedLinks[3]?.getAttribute('href')).toBe('https://example.com/?a=*b*');
+
+    // Unclosed code fence must still protect emphasis-bearing URLs on subsequent lines
+    const unclosedFenceRoot = renderUserMessage('```\n[Search](https://example.com/?q=**test**)');
+    expect(unclosedFenceRoot.querySelector('.nara-prose-user a')?.getAttribute('href')).toBe(
+      'https://example.com/?q=**test**',
+    );
   });
 
   it('renders block constructs, nested code blocks untouched, and localizes the code-block copy button', () => {
@@ -212,6 +218,12 @@ describe('User message Markdown rendering', () => {
     const bracketRoot = renderUserMessage(manyBrackets);
     expect(bracketRoot.querySelector('.nara-prose-user a')?.getAttribute('href')).toBe(
       'https://runcindy.com',
+    );
+
+    // Many unmatched trailing `)` after a bare URL must trim linearly without stalling
+    const manyParensRoot = renderUserMessage(`https://example.com/${')'.repeat(23_000)}`);
+    expect(manyParensRoot.querySelector('.nara-prose-user a')?.getAttribute('href')).toBe(
+      'https://example.com/',
     );
   });
 

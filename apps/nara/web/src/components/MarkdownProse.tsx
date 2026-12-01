@@ -278,12 +278,11 @@ function protectEmphasisBearingUrls(text: string): ProtectedUrlState {
   }
   const urls: string[] = [];
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
-  let activeFence: { char: '`' | '~'; length: number } | null = null;
-  const out = lines.map((line) => {
+  let activeFence: { closeRe: RegExp } | null = null;
+  const out = lines.map((line, i) => {
     if (activeFence) {
       const stripped = line.replace(/^[ ]{0,3}(?:>[ \t]*)*/, '');
-      const closeRe = new RegExp(`^${activeFence.char}{${activeFence.length},}[ \\t]*$`);
-      if (closeRe.test(stripped)) activeFence = null;
+      if (activeFence.closeRe.test(stripped)) activeFence = null;
       return line;
     }
     const fenceMatch = FENCE_OPEN_RE.exec(line);
@@ -292,8 +291,19 @@ function protectEmphasisBearingUrls(text: string): ProtectedUrlState {
       const info = fenceMatch[2] ?? '';
       const char = marker[0] as '`' | '~';
       if (char === '~' || !info.includes('`')) {
-        activeFence = { char, length: marker.length };
-        return line;
+        const closeRe = new RegExp(`^${char}{${marker.length},}[ \\t]*$`);
+        let hasClosingFence = false;
+        for (let j = i + 1; j < lines.length; j += 1) {
+          const candidate = lines[j]!.replace(/^[ ]{0,3}(?:>[ \t]*)*/, '');
+          if (closeRe.test(candidate)) {
+            hasClosingFence = true;
+            break;
+          }
+        }
+        if (hasClosingFence) {
+          activeFence = { closeRe };
+          return line;
+        }
       }
     }
     return protectUrlsOutsideInlineCode(line, urls);
@@ -310,17 +320,19 @@ function restoreProtectedUrls(value: string, urls: readonly string[]): string {
   });
 }
 
-function hasExcessClosing(str: string, end: number, openChar: string, closeChar: string): boolean {
-  let openCount = 0;
-  let closeCount = 0;
-  for (let i = 0; i < end; i += 1) {
-    if (str[i] === openChar) openCount += 1;
-    else if (str[i] === closeChar) closeCount += 1;
-  }
-  return closeCount > openCount;
-}
-
 function trimBareUrl(raw: string): { url: string; trailing: string } {
+  let openParen = 0;
+  let closeParen = 0;
+  let openBracket = 0;
+  let closeBracket = 0;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (ch === '(') openParen += 1;
+    else if (ch === ')') closeParen += 1;
+    else if (ch === '[') openBracket += 1;
+    else if (ch === ']') closeBracket += 1;
+  }
+
   let end = raw.length;
   while (end > 0) {
     const ch = raw[end - 1]!;
@@ -328,11 +340,13 @@ function trimBareUrl(raw: string): { url: string; trailing: string } {
       end -= 1;
       continue;
     }
-    if (ch === ')' && hasExcessClosing(raw, end, '(', ')')) {
+    if (ch === ')' && closeParen > openParen) {
+      closeParen -= 1;
       end -= 1;
       continue;
     }
-    if (ch === ']' && hasExcessClosing(raw, end, '[', ']')) {
+    if (ch === ']' && closeBracket > openBracket) {
+      closeBracket -= 1;
       end -= 1;
       continue;
     }
