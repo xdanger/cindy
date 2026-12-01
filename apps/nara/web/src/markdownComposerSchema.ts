@@ -957,6 +957,65 @@ function addMarkUnique(marks: readonly PMMark[], mark: PMMark): PMMark[] {
   return [...marks, mark];
 }
 
+export interface ParseMarkdownOptions {
+  /** Keep HTTP(S) URLs intact without splitting `*` or `~` inside destinations. */
+  preserveUrls?: boolean;
+}
+
+const BARE_URL_CHARS =
+  '[^\\s<>\'"\\u3000-\\u3002\\u3008-\\u3011\\u3014-\\u301f\\u2018-\\u201f\\uff01-\\uff0f\\uff1a-\\uff20\\uff3b-\\uff40\\uff5b-\\uff65]';
+const BARE_URL_AT_START_RE = new RegExp(`^https?:\\/\\/${BARE_URL_CHARS}+`);
+const MD_URL_AT_START_RE = /^https?:\/\/[^\s<>()]+(?:\([^\s<>()]*\)[^\s<>()]*)*/;
+const TRAILING_URL_PUNCT_RE = /[.,;:!?'"\}]$/;
+
+export function trimBareUrl(raw: string): { url: string; trailing: string } {
+  let openParen = 0;
+  let closeParen = 0;
+  let openBracket = 0;
+  let closeBracket = 0;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (ch === '(') openParen += 1;
+    else if (ch === ')') closeParen += 1;
+    else if (ch === '[') openBracket += 1;
+    else if (ch === ']') closeBracket += 1;
+  }
+
+  let end = raw.length;
+  while (end > 0) {
+    const ch = raw[end - 1]!;
+    if (TRAILING_URL_PUNCT_RE.test(ch)) {
+      end -= 1;
+      continue;
+    }
+    if (ch === ')' && closeParen > openParen) {
+      closeParen -= 1;
+      end -= 1;
+      continue;
+    }
+    if (ch === ']' && closeBracket > openBracket) {
+      closeBracket -= 1;
+      end -= 1;
+      continue;
+    }
+    break;
+  }
+  return { url: raw.slice(0, end), trailing: raw.slice(end) };
+}
+
+function matchUrlAt(text: string, idx: number): { length: number; isExplicitDestination: boolean } | null {
+  if (!text.startsWith('https://', idx) && !text.startsWith('http://', idx)) return null;
+  const isExplicitDestination = idx >= 2 && text[idx - 2] === ']' && text[idx - 1] === '(';
+  if (isExplicitDestination) {
+    const match = MD_URL_AT_START_RE.exec(text.slice(idx));
+    return match ? { length: match[0].length, isExplicitDestination: true } : null;
+  }
+  const match = BARE_URL_AT_START_RE.exec(text.slice(idx));
+  if (!match) return null;
+  const { url } = trimBareUrl(match[0]);
+  return url ? { length: url.length, isExplicitDestination: false } : null;
+}
+
 export function isRecursiveGlobDoubleStar(text: string, idx: number): boolean {
   const prev = text[idx - 1];
   if (text[idx + 2] !== '/') return false;
@@ -991,7 +1050,7 @@ function findMatchingDelimiter(
   text: string,
   from: number,
   delimiter: string,
-  opts?: { singleStar?: boolean },
+  opts?: { singleStar?: boolean; preserveUrls?: boolean },
 ): number {
   let i = from;
   while (i < text.length) {
@@ -1006,6 +1065,24 @@ function findMatchingDelimiter(
       }
       i += ticks;
       continue;
+    }
+
+    // When preserving URLs, skip internal `*`/`~` inside URL destinations while keeping
+    // trailing `*`/`~` at the end of a bare URL eligible to close outer emphasis/strikethrough.
+    if (opts?.preserveUrls && (text[i] === 'h')) {
+      const urlMatch = matchUrlAt(text, i);
+      if (urlMatch) {
+        let skipLen = urlMatch.length;
+        if (!urlMatch.isExplicitDestination) {
+          while (skipLen > 0 && (text[i + skipLen - 1] === '*' || text[i + skipLen - 1] === '~')) {
+            skipLen -= 1;
+          }
+        }
+        if (skipLen > 0) {
+          i += skipLen;
+          continue;
+        }
+      }
     }
 
     if (text.startsWith(delimiter, i)) {
@@ -1060,10 +1137,18 @@ function findClosingBackticks(text: string, from: number, tickCount: number): nu
   return -1;
 }
 
-function parseInlineToNodes(text: string, schema: Schema, activeMarks: readonly PMMark[] = []): PMNode[] {
+function parseInlineToNodes(
+  text: string,
+  schema: Schema,
+  activeMarks: readonly PMMark[] = [],
+  opts?: ParseMarkdownOptions,
+): PMNode[] {
   if (!text) return [];
   const nodes: PMNode[] = [];
   let plainBuffer = '';
+  const failedDelimiters = { '***': false, '**': false, '~~': false, '*': false };
+  const failedBacktickRuns = new Set<number>();
+  const preserveUrls = Boolean(opts?.preserveUrls);
 
   const flushPlain = () => {
     if (!plainBuffer) return;
@@ -1079,7 +1164,10 @@ function parseInlineToNodes(text: string, schema: Schema, activeMarks: readonly 
     if (ch === '`') {
       let ticks = 0;
       while (i + ticks < text.length && text[i + ticks] === '`') ticks += 1;
-      const closeIdx = findClosingBackticks(text, i + ticks, ticks);
+      const closeIdx = failedBacktickRuns.has(ticks)
+        ? -1
+        : findClosingBackticks(text, i + ticks, ticks);
+      if (closeIdx < 0) failedBacktickRuns.add(ticks);
       if (closeIdx > i + ticks && schema.marks.code) {
         let codeContent = text.slice(i + ticks, closeIdx);
         if (
@@ -1102,6 +1190,16 @@ function parseInlineToNodes(text: string, schema: Schema, activeMarks: readonly 
       continue;
     }
 
+    // Preserve HTTP(S) URLs verbatim so `*` / `~` inside destinations never trigger emphasis/strike.
+    if (preserveUrls && ch === 'h') {
+      const urlMatch = matchUrlAt(text, i);
+      if (urlMatch) {
+        plainBuffer += text.slice(i, i + urlMatch.length);
+        i += urlMatch.length;
+        continue;
+      }
+    }
+
     // Bold + Italic (***...***, ***a**b*, or ***a*b**)
     if (
       text.startsWith('***', i) &&
@@ -1111,7 +1209,10 @@ function parseInlineToNodes(text: string, schema: Schema, activeMarks: readonly 
       schema.marks.bold &&
       schema.marks.italic
     ) {
-      const closeTriple = findMatchingDelimiter(text, i + 3, '***');
+      const closeTriple = failedDelimiters['***']
+        ? -1
+        : findMatchingDelimiter(text, i + 3, '***', { preserveUrls });
+      if (closeTriple < 0) failedDelimiters['***'] = true;
       if (closeTriple > i + 3) {
         flushPlain();
         const inner = text.slice(i + 3, closeTriple);
@@ -1119,34 +1220,47 @@ function parseInlineToNodes(text: string, schema: Schema, activeMarks: readonly 
           addMarkUnique(activeMarks, schema.marks.bold.create()),
           schema.marks.italic.create(),
         );
-        nodes.push(...parseInlineToNodes(inner, schema, nextMarks));
+        nodes.push(...parseInlineToNodes(inner, schema, nextMarks, opts));
         i = closeTriple + 3;
         continue;
       }
       // Check `***a**b*` (outer italic wrapping inner bold + trailing italic)
-      const innerDoubleClose = findMatchingDelimiter(text, i + 3, '**');
+      const innerDoubleClose = failedDelimiters['**']
+        ? -1
+        : findMatchingDelimiter(text, i + 3, '**', { preserveUrls });
+      if (innerDoubleClose < 0) failedDelimiters['**'] = true;
       if (innerDoubleClose > i + 3) {
-        const outerSingleClose = findMatchingDelimiter(text, innerDoubleClose + 2, '*', {
-          singleStar: true,
-        });
+        const outerSingleClose = failedDelimiters['*']
+          ? -1
+          : findMatchingDelimiter(text, innerDoubleClose + 2, '*', {
+              singleStar: true,
+              preserveUrls,
+            });
+        if (outerSingleClose < 0) failedDelimiters['*'] = true;
         if (outerSingleClose > innerDoubleClose + 2) {
           flushPlain();
           const inner = text.slice(i + 1, outerSingleClose);
           const nextMarks = addMarkUnique(activeMarks, schema.marks.italic.create());
-          nodes.push(...parseInlineToNodes(inner, schema, nextMarks));
+          nodes.push(...parseInlineToNodes(inner, schema, nextMarks, opts));
           i = outerSingleClose + 1;
           continue;
         }
       }
       // Check `***a*b**` (outer bold wrapping inner italic + trailing bold)
-      const innerSingleClose = findMatchingDelimiter(text, i + 3, '*', { singleStar: true });
+      const innerSingleClose = failedDelimiters['*']
+        ? -1
+        : findMatchingDelimiter(text, i + 3, '*', { singleStar: true, preserveUrls });
+      if (innerSingleClose < 0) failedDelimiters['*'] = true;
       if (innerSingleClose > i + 3) {
-        const outerDoubleClose = findMatchingDelimiter(text, innerSingleClose + 1, '**');
+        const outerDoubleClose = failedDelimiters['**']
+          ? -1
+          : findMatchingDelimiter(text, innerSingleClose + 1, '**', { preserveUrls });
+        if (outerDoubleClose < 0) failedDelimiters['**'] = true;
         if (outerDoubleClose > innerSingleClose + 1) {
           flushPlain();
           const inner = text.slice(i + 2, outerDoubleClose);
           const nextMarks = addMarkUnique(activeMarks, schema.marks.bold.create());
-          nodes.push(...parseInlineToNodes(inner, schema, nextMarks));
+          nodes.push(...parseInlineToNodes(inner, schema, nextMarks, opts));
           i = outerDoubleClose + 2;
           continue;
         }
@@ -1156,18 +1270,20 @@ function parseInlineToNodes(text: string, schema: Schema, activeMarks: readonly 
     // Bold (**...**) — skip recursive glob openers like `/**/` or `**/*.ts`
     if (
       text.startsWith('**', i) &&
+      !failedDelimiters['**'] &&
       !isRecursiveGlobDoubleStar(text, i) &&
       text[i + 2] !== '*' &&
       text[i + 2] !== ' ' &&
       text[i + 2] !== '\t' &&
       schema.marks.bold
     ) {
-      const closeIdx = findMatchingDelimiter(text, i + 2, '**');
+      const closeIdx = findMatchingDelimiter(text, i + 2, '**', { preserveUrls });
+      if (closeIdx < 0) failedDelimiters['**'] = true;
       if (closeIdx > i + 2) {
         flushPlain();
         const inner = text.slice(i + 2, closeIdx);
         const nextMarks = addMarkUnique(activeMarks, schema.marks.bold.create());
-        nodes.push(...parseInlineToNodes(inner, schema, nextMarks));
+        nodes.push(...parseInlineToNodes(inner, schema, nextMarks, opts));
         i = closeIdx + 2;
         continue;
       }
@@ -1176,17 +1292,19 @@ function parseInlineToNodes(text: string, schema: Schema, activeMarks: readonly 
     // Strikethrough (~~...~~)
     if (
       text.startsWith('~~', i) &&
+      !failedDelimiters['~~'] &&
       text[i + 2] !== '~' &&
       text[i + 2] !== ' ' &&
       text[i + 2] !== '\t' &&
       schema.marks.strike
     ) {
-      const closeIdx = findMatchingDelimiter(text, i + 2, '~~');
+      const closeIdx = findMatchingDelimiter(text, i + 2, '~~', { preserveUrls });
+      if (closeIdx < 0) failedDelimiters['~~'] = true;
       if (closeIdx > i + 2) {
         flushPlain();
         const inner = text.slice(i + 2, closeIdx);
         const nextMarks = addMarkUnique(activeMarks, schema.marks.strike.create());
-        nodes.push(...parseInlineToNodes(inner, schema, nextMarks));
+        nodes.push(...parseInlineToNodes(inner, schema, nextMarks, opts));
         i = closeIdx + 2;
         continue;
       }
@@ -1195,6 +1313,7 @@ function parseInlineToNodes(text: string, schema: Schema, activeMarks: readonly 
     // Italic (*...*) — avoid mid-identifier asterisks (a*b*c), glob paths (/*.ts), failed ** runs, and `* `
     if (
       ch === '*' &&
+      !failedDelimiters['*'] &&
       text[i - 1] !== '*' &&
       text[i - 1] !== '/' &&
       text[i + 1] !== '*' &&
@@ -1203,12 +1322,13 @@ function parseInlineToNodes(text: string, schema: Schema, activeMarks: readonly 
       !isAsciiAlphaNum(text[i - 1]) &&
       schema.marks.italic
     ) {
-      const closeIdx = findMatchingDelimiter(text, i + 1, '*', { singleStar: true });
+      const closeIdx = findMatchingDelimiter(text, i + 1, '*', { singleStar: true, preserveUrls });
+      if (closeIdx < 0) failedDelimiters['*'] = true;
       if (closeIdx > i + 1) {
         flushPlain();
         const inner = text.slice(i + 1, closeIdx);
         const nextMarks = addMarkUnique(activeMarks, schema.marks.italic.create());
-        nodes.push(...parseInlineToNodes(inner, schema, nextMarks));
+        nodes.push(...parseInlineToNodes(inner, schema, nextMarks, opts));
         i = closeIdx + 1;
         continue;
       }
@@ -1309,7 +1429,11 @@ function isFenceClosingLine(line: string, char: '`' | '~', minLength: number): b
   return true;
 }
 
-function parseLinesToBlocks(lines: readonly string[], schema: Schema): PMNode[] {
+function parseLinesToBlocks(
+  lines: readonly string[],
+  schema: Schema,
+  opts?: ParseMarkdownOptions,
+): PMNode[] {
   const blocks: PMNode[] = [];
   const paragraphType = schema.nodes.paragraph!;
   const headingType = schema.nodes.heading!;
@@ -1351,7 +1475,7 @@ function parseLinesToBlocks(lines: readonly string[], schema: Schema): PMNode[] 
     if (headingMatch) {
       const level = headingMatch[1]!.length;
       const content = headingMatch[2] ?? '';
-      blocks.push(headingType.create({ level }, parseInlineToNodes(content, schema)));
+      blocks.push(headingType.create({ level }, parseInlineToNodes(content, schema, [], opts)));
       i += 1;
       continue;
     }
@@ -1363,7 +1487,7 @@ function parseLinesToBlocks(lines: readonly string[], schema: Schema): PMNode[] 
         quoteLines.push(lines[i]!.replace(/^>[ \t]?/, ''));
         i += 1;
       }
-      const innerBlocks = parseLinesToBlocks(quoteLines, schema);
+      const innerBlocks = parseLinesToBlocks(quoteLines, schema, opts);
       blocks.push(
         blockquoteType.create(null, innerBlocks.length > 0 ? innerBlocks : [paragraphType.create()]),
       );
@@ -1388,7 +1512,10 @@ function parseLinesToBlocks(lines: readonly string[], schema: Schema): PMNode[] 
         if (listKind === 'ordered' && itemLine.start !== firstStart + items.length) {
           break;
         }
-        const itemParagraph = paragraphType.create(null, parseInlineToNodes(itemLine.content, schema));
+        const itemParagraph = paragraphType.create(
+          null,
+          parseInlineToNodes(itemLine.content, schema, [], opts),
+        );
         i += 1;
 
         // Collect indented continuation lines (nested lists, code blocks, continuation paragraphs)
@@ -1431,7 +1558,7 @@ function parseLinesToBlocks(lines: readonly string[], schema: Schema): PMNode[] 
 
         const itemChildren: PMNode[] = [itemParagraph];
         if (nestedLines.length > 0) {
-          itemChildren.push(...parseLinesToBlocks(nestedLines, schema));
+          itemChildren.push(...parseLinesToBlocks(nestedLines, schema, opts));
         }
         items.push(listItemType.create(null, itemChildren));
       }
@@ -1452,20 +1579,24 @@ function parseLinesToBlocks(lines: readonly string[], schema: Schema): PMNode[] 
     }
 
     // 6. Regular paragraph line
-    blocks.push(paragraphType.create(null, parseInlineToNodes(line, schema)));
+    blocks.push(paragraphType.create(null, parseInlineToNodes(line, schema, [], opts)));
     i += 1;
   }
 
   return blocks;
 }
 
-export function parseMarkdownToDoc(markdown: string, schema: Schema): PMNode {
+export function parseMarkdownToDoc(
+  markdown: string,
+  schema: Schema,
+  opts?: ParseMarkdownOptions,
+): PMNode {
   const normalized = markdown.replace(/\r\n?/g, '\n');
   if (!normalized) {
     return schema.nodes.doc!.create(null, [schema.nodes.paragraph!.create()]);
   }
   const lines = normalized.split('\n');
-  const blocks = parseLinesToBlocks(lines, schema);
+  const blocks = parseLinesToBlocks(lines, schema, opts);
   return schema.nodes.doc!.create(
     null,
     blocks.length > 0 ? blocks : [schema.nodes.paragraph!.create()],

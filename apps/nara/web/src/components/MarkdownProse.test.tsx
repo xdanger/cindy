@@ -110,6 +110,21 @@ describe('User message Markdown rendering', () => {
       'https://example.com/?q=**test**',
     );
     expect(globBeforeUrlRoot.querySelector('.nara-prose-user strong')?.textContent).toBe('bold');
+
+    // Bold spanning inline code and a URL must keep bold closed and URL clean
+    const boldWithCodeAndUrlRoot = renderUserMessage('**See `code` https://example.com**');
+    expect(boldWithCodeAndUrlRoot.querySelector('.nara-prose-user code')?.textContent).toBe('code');
+    expect(boldWithCodeAndUrlRoot.querySelector('.nara-prose-user strong a')?.getAttribute('href')).toBe(
+      'https://example.com',
+    );
+
+    // Unclosed fence inside blockquote must not pair with a fence outside blockquote to skip URL protection
+    const crossQuoteFenceRoot = renderUserMessage(
+      '> ```\n[Search](https://example.com/?q=**test**)\n```',
+    );
+    expect(crossQuoteFenceRoot.querySelector('.nara-prose-user a')?.getAttribute('href')).toBe(
+      'https://example.com/?q=**test**',
+    );
   });
 
   it('renders block constructs, nested code blocks untouched, and localizes the code-block copy button', () => {
@@ -240,6 +255,10 @@ describe('User message Markdown rendering', () => {
     expect(manyImgOpenersRoot.querySelector('.nara-prose-user a')?.getAttribute('href')).toBe(
       'https://example.com/',
     );
+
+    // Many unclosed italic openers (`*a ` x 7900) must parse linearly via failed-delimiter memoization
+    const manyItalicsRoot = renderUserMessage('*a '.repeat(7_900));
+    expect(manyItalicsRoot.querySelector('.nara-prose-user em')).toBeNull();
   });
 
   it('keeps assistant MarkdownProse behavior intact without leaking hast node props', () => {

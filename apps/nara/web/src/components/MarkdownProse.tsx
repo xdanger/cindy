@@ -8,8 +8,8 @@ import { Check, Copy } from 'lucide-react';
 import { useI18n } from '../i18n';
 import {
   createMarkdownComposerExtensions,
-  isRecursiveGlobDoubleStar,
   parseMarkdownToDoc,
+  trimBareUrl,
 } from '../markdownComposerSchema';
 
 export const USER_MARKDOWN_MAX_CHARS = 24_000;
@@ -136,279 +136,14 @@ const BARE_URL_CHARS =
   '[^\\s<>\'"\\u3000-\\u3002\\u3008-\\u3011\\u3014-\\u301f\\u2018-\\u201f\\uff01-\\uff0f\\uff1a-\\uff20\\uff3b-\\uff40\\uff5b-\\uff65]';
 const BARE_URL_RE = new RegExp(`https?:\\/\\/${BARE_URL_CHARS}+`, 'g');
 const MD_LINK_CLOSE_RE = /^\]\((https?:\/\/[^\s<>()]+(?:\([^\s<>()]*\)[^\s<>()]*)*)\)/;
-const TRAILING_URL_PUNCT_RE = /[.,;:!?'"\}]$/;
-const FENCE_OPEN_RE = /^[ ]{0,3}(?:>[ \t]*)*(`{3,}|~{3,})(.*)$/;
-const BARE_URL_NO_PAREN_CHARS =
-  '[^\\s<>()\'"\\u3000-\\u3002\\u3008-\\u3011\\u3014-\\u301f\\u2018-\\u201f\\uff01-\\uff0f\\uff1a-\\uff20\\uff3b-\\uff40\\uff5b-\\uff65]';
-const PROTECTABLE_URL_RE = new RegExp(
-  `https?:\\/\\/${BARE_URL_NO_PAREN_CHARS}+(?:\\(${BARE_URL_NO_PAREN_CHARS}*\\)${BARE_URL_NO_PAREN_CHARS}*)*`,
-  'g',
-);
-const URL_PLACEHOLDER_PREFIX = 'https://nara-url-placeholder.invalid/';
-const URL_PLACEHOLDER_RE = /https:\/\/nara-url-placeholder\.invalid\/(\d+)\//g;
-
-interface ProtectedUrlState {
-  text: string;
-  urls: readonly string[];
-}
-
-function isAsciiAlphaNumChar(ch: string | undefined): boolean {
-  if (!ch) return false;
-  const code = ch.charCodeAt(0);
-  return (
-    (code >= 48 && code <= 57) ||
-    (code >= 65 && code <= 90) ||
-    (code >= 97 && code <= 122)
-  );
-}
-
-function peelClosingInlineDelimiters(
-  url: string,
-  before: string,
-): { url: string; trailing: string } {
-  // Explicit Markdown destinations (`[label](url)`) terminate at `)`, not emphasis markers.
-  if (before.endsWith('](')) {
-    return { url, trailing: '' };
-  }
-  let openStrike = false;
-  let openBold = false;
-  let openItalic = false;
-  for (let i = 0; i < before.length; i += 1) {
-    const prev = before[i - 1];
-    if (before.startsWith('~~', i)) {
-      if (!openStrike) {
-        if (before[i + 2] !== '~' && before[i + 2] !== ' ' && before[i + 2] !== '\t') {
-          openStrike = true;
-        }
-      } else if (prev !== ' ' && prev !== '\t') {
-        openStrike = false;
-      }
-      i += 1;
-    } else if (before.startsWith('***', i) && !openBold && !openItalic) {
-      if (before[i + 3] !== '*' && before[i + 3] !== ' ' && before[i + 3] !== '\t') {
-        openBold = true;
-        openItalic = true;
-        i += 2;
-      }
-    } else if (before.startsWith('**', i)) {
-      if (isRecursiveGlobDoubleStar(before, i)) {
-        i += 1;
-        continue;
-      }
-      if (!openBold) {
-        if (before[i + 2] !== '*' && before[i + 2] !== ' ' && before[i + 2] !== '\t') {
-          openBold = true;
-        }
-      } else if (prev !== ' ' && prev !== '\t') {
-        openBold = false;
-      }
-      i += 1;
-    } else if (before[i] === '*') {
-      const next = before[i + 1];
-      if (!openItalic) {
-        if (
-          prev !== '*' &&
-          prev !== '/' &&
-          next !== '*' &&
-          next !== ' ' &&
-          next !== '\t' &&
-          !isAsciiAlphaNumChar(prev)
-        ) {
-          openItalic = true;
-        }
-      } else if (
-        prev !== '*' &&
-        next !== '*' &&
-        prev !== ' ' &&
-        prev !== '\t' &&
-        prev !== '/' &&
-        !isAsciiAlphaNumChar(next)
-      ) {
-        openItalic = false;
-      }
-    }
-  }
-
-  let cur = url;
-  let peeled = '';
-  let changed = true;
-  while (changed) {
-    changed = false;
-    if (openStrike && cur.endsWith('~~')) {
-      cur = cur.slice(0, -2);
-      peeled = `~~${peeled}`;
-      openStrike = false;
-      changed = true;
-    } else if (openBold && cur.endsWith('**')) {
-      cur = cur.slice(0, -2);
-      peeled = `**${peeled}`;
-      openBold = false;
-      changed = true;
-    } else if (openItalic && cur.endsWith('*')) {
-      cur = cur.slice(0, -1);
-      peeled = `*${peeled}`;
-      openItalic = false;
-      changed = true;
-    }
-  }
-  return { url: cur, trailing: peeled };
-}
-
-function protectUrlsInPlainSegment(segment: string, urls: string[]): string {
-  if (
-    (!segment.includes('http://') && !segment.includes('https://')) ||
-    (!segment.includes('*') && !segment.includes('~'))
-  ) {
-    return segment;
-  }
-  PROTECTABLE_URL_RE.lastIndex = 0;
-  return segment.replace(PROTECTABLE_URL_RE, (raw, offset: number) => {
-    if (!raw.includes('*') && !raw.includes('~')) return raw;
-    const trimmed = trimBareUrl(raw);
-    const peeled = peelClosingInlineDelimiters(trimmed.url, segment.slice(0, offset));
-    const url = peeled.url;
-    const trailing = `${peeled.trailing}${trimmed.trailing}`;
-    if (!url || (!url.includes('*') && !url.includes('~'))) return raw;
-    const idx = urls.length;
-    urls.push(url);
-    return `${URL_PLACEHOLDER_PREFIX}${idx}/${trailing}`;
-  });
-}
-
-function protectUrlsOutsideInlineCode(line: string, urls: string[]): string {
-  if (
-    (!line.includes('http://') && !line.includes('https://')) ||
-    (!line.includes('*') && !line.includes('~'))
-  ) {
-    return line;
-  }
-  if (!line.includes('`')) return protectUrlsInPlainSegment(line, urls);
-
-  let out = '';
-  let plainStart = 0;
-  let i = 0;
-  while (i < line.length) {
-    if (line[i] === '`') {
-      let ticks = 0;
-      while (i + ticks < line.length && line[i + ticks] === '`') ticks += 1;
-      const delim = '`'.repeat(ticks);
-      let close = line.indexOf(delim, i + ticks);
-      while (close !== -1 && (line[close - 1] === '`' || line[close + ticks] === '`')) {
-        close = line.indexOf(delim, close + 1);
-      }
-      if (close !== -1) {
-        if (i > plainStart) {
-          out += protectUrlsInPlainSegment(line.slice(plainStart, i), urls);
-        }
-        out += line.slice(i, close + ticks);
-        i = close + ticks;
-        plainStart = i;
-        continue;
-      }
-      i += ticks;
-      continue;
-    }
-    i += 1;
-  }
-  if (plainStart < line.length) {
-    out += protectUrlsInPlainSegment(line.slice(plainStart), urls);
-  }
-  return out;
-}
-
-/**
- * Protect HTTP(S) URLs containing `*` or `~` before `parseMarkdownToDoc` so emphasis/strike
- * parsing never splits a URL destination (e.g. `[Search](https://example.com/?q=**test**)`).
- */
-function protectEmphasisBearingUrls(text: string): ProtectedUrlState {
-  if (
-    (!text.includes('http://') && !text.includes('https://')) ||
-    (!text.includes('*') && !text.includes('~')) ||
-    text.includes(URL_PLACEHOLDER_PREFIX)
-  ) {
-    return { text, urls: [] };
-  }
-  const urls: string[] = [];
-  const lines = text.replace(/\r\n?/g, '\n').split('\n');
-  let activeFence: { closeRe: RegExp } | null = null;
-  const out = lines.map((line, i) => {
-    if (activeFence) {
-      const stripped = line.replace(/^[ ]{0,3}(?:>[ \t]*)*/, '');
-      if (activeFence.closeRe.test(stripped)) activeFence = null;
-      return line;
-    }
-    const fenceMatch = FENCE_OPEN_RE.exec(line);
-    if (fenceMatch) {
-      const marker = fenceMatch[1]!;
-      const info = fenceMatch[2] ?? '';
-      const char = marker[0] as '`' | '~';
-      if (char === '~' || !info.includes('`')) {
-        const closeRe = new RegExp(`^${char}{${marker.length},}[ \\t]*$`);
-        let hasClosingFence = false;
-        for (let j = i + 1; j < lines.length; j += 1) {
-          const candidate = lines[j]!.replace(/^[ ]{0,3}(?:>[ \t]*)*/, '');
-          if (closeRe.test(candidate)) {
-            hasClosingFence = true;
-            break;
-          }
-        }
-        if (hasClosingFence) {
-          activeFence = { closeRe };
-          return line;
-        }
-      }
-    }
-    return protectUrlsOutsideInlineCode(line, urls);
-  });
-  return { text: out.join('\n'), urls };
-}
-
-function restoreProtectedUrls(value: string, urls: readonly string[]): string {
-  if (urls.length === 0 || !value.includes(URL_PLACEHOLDER_PREFIX)) return value;
-  URL_PLACEHOLDER_RE.lastIndex = 0;
-  return value.replace(URL_PLACEHOLDER_RE, (full, idxStr: string) => {
-    const restored = urls[Number.parseInt(idxStr, 10)];
-    return restored ?? full;
-  });
-}
-
-function trimBareUrl(raw: string): { url: string; trailing: string } {
-  let openParen = 0;
-  let closeParen = 0;
-  let openBracket = 0;
-  let closeBracket = 0;
-  for (let i = 0; i < raw.length; i += 1) {
-    const ch = raw[i];
-    if (ch === '(') openParen += 1;
-    else if (ch === ')') closeParen += 1;
-    else if (ch === '[') openBracket += 1;
-    else if (ch === ']') closeBracket += 1;
-  }
-
-  let end = raw.length;
-  while (end > 0) {
-    const ch = raw[end - 1]!;
-    if (TRAILING_URL_PUNCT_RE.test(ch)) {
-      end -= 1;
-      continue;
-    }
-    if (ch === ')' && closeParen > openParen) {
-      closeParen -= 1;
-      end -= 1;
-      continue;
-    }
-    if (ch === ']' && closeBracket > openBracket) {
-      closeBracket -= 1;
-      end -= 1;
-      continue;
-    }
-    break;
-  }
-  return { url: raw.slice(0, end), trailing: raw.slice(end) };
-}
 
 /** Check in O(distance since lastIndex) whether a URL at `start` is the destination of an inert `![alt](url)`. */
-function isInertMarkdownImageUrl(text: string, start: number, minScanIndex: number, trailing: string): boolean {
+function isInertMarkdownImageUrl(
+  text: string,
+  start: number,
+  minScanIndex: number,
+  trailing: string,
+): boolean {
   if (start < 3 || text[start - 1] !== '(' || text[start - 2] !== ']') return false;
   if (!trailing.startsWith(')')) return false;
   for (let i = start - 3; i >= minScanIndex; i -= 1) {
@@ -421,9 +156,9 @@ function isInertMarkdownImageUrl(text: string, start: number, minScanIndex: numb
   return false;
 }
 
-function linkifyBareUrls(text: string, keyPrefix: string, protectedUrls: readonly string[]): ReactNode {
+function linkifyBareUrls(text: string, keyPrefix: string): ReactNode {
   if (!text.includes('http://') && !text.includes('https://')) {
-    return restoreProtectedUrls(text, protectedUrls);
+    return text;
   }
   const parts: ReactNode[] = [];
   let lastIndex = 0;
@@ -436,29 +171,28 @@ function linkifyBareUrls(text: string, keyPrefix: string, protectedUrls: readonl
     const { url, trailing } = trimBareUrl(raw);
     if (isInertMarkdownImageUrl(text, start, lastIndex, trailing)) {
       // Inert Markdown image syntax: keep literal text, never emit <img> or auto-link its URL.
-      parts.push(restoreProtectedUrls(text.slice(lastIndex, start + raw.length), protectedUrls));
+      parts.push(text.slice(lastIndex, start + raw.length));
       lastIndex = start + raw.length;
       continue;
     }
     if (start > lastIndex) {
-      parts.push(restoreProtectedUrls(text.slice(lastIndex, start), protectedUrls));
+      parts.push(text.slice(lastIndex, start));
     }
     if (url) {
-      const restoredUrl = restoreProtectedUrls(url, protectedUrls);
       parts.push(
-        <a key={`${keyPrefix}-u${partIdx++}`} href={restoredUrl} target="_blank" rel="noreferrer noopener">
-          {restoredUrl}
+        <a key={`${keyPrefix}-u${partIdx++}`} href={url} target="_blank" rel="noreferrer noopener">
+          {url}
         </a>,
       );
     }
     if (trailing) {
-      parts.push(restoreProtectedUrls(trailing, protectedUrls));
+      parts.push(trailing);
     }
     lastIndex = start + raw.length;
   }
-  if (lastIndex === 0) return restoreProtectedUrls(text, protectedUrls);
+  if (lastIndex === 0) return text;
   if (lastIndex < text.length) {
-    parts.push(restoreProtectedUrls(text.slice(lastIndex), protectedUrls));
+    parts.push(text.slice(lastIndex));
   }
   return parts;
 }
@@ -482,17 +216,10 @@ function wrapMarks(content: ReactNode, marks: InlineMarks): ReactNode {
   return out;
 }
 
-function renderInlinePart(
-  part: InlinePart,
-  key: string,
-  linkify: boolean,
-  protectedUrls: readonly string[],
-): ReactNode {
+function renderInlinePart(part: InlinePart, key: string, linkify: boolean): ReactNode {
   if (part.kind === 'break') return <br key={key} />;
-  if (part.kind === 'code') return <code key={key}>{restoreProtectedUrls(part.text, protectedUrls)}</code>;
-  const content = linkify
-    ? linkifyBareUrls(part.text, key, protectedUrls)
-    : restoreProtectedUrls(part.text, protectedUrls);
+  if (part.kind === 'code') return <code key={key}>{part.text}</code>;
+  const content = linkify ? linkifyBareUrls(part.text, key) : part.text;
   return <Fragment key={key}>{wrapMarks(content, part.marks)}</Fragment>;
 }
 
@@ -555,7 +282,10 @@ function charBeforeOpenBracket(
 function findExplicitLinkSpans(parts: readonly InlinePart[]): ResolvedLinkSpan[] {
   let hasCloseCandidate = false;
   for (const part of parts) {
-    if (part.kind === 'text' && (part.text.includes('](http://') || part.text.includes('](https://'))) {
+    if (
+      part.kind === 'text' &&
+      (part.text.includes('](http://') || part.text.includes('](https://'))
+    ) {
       hasCloseCandidate = true;
       break;
     }
@@ -595,7 +325,6 @@ function findExplicitLinkSpans(parts: readonly InlinePart[]): ResolvedLinkSpan[]
           endOffset: c + closeMatch[0].length,
           url: closeMatch[1]!,
         });
-        // Prevent outer brackets from creating nested links around this link.
         openStack.length = 0;
         c += closeMatch[0].length - 1;
       }
@@ -629,17 +358,11 @@ function sliceInlineParts(
 }
 
 /** Render inline children of a paragraph/heading, supporting `[formatted **label**](https://...)` in O(N). */
-function renderInlineChildren(
-  parent: PMNode,
-  keyPrefix: string,
-  protectedUrls: readonly string[],
-): ReactNode[] {
+function renderInlineChildren(parent: PMNode, keyPrefix: string): ReactNode[] {
   const parts = collectInlineParts(parent);
   const linkSpans = findExplicitLinkSpans(parts);
   if (linkSpans.length === 0) {
-    return parts.map((part, idx) =>
-      renderInlinePart(part, `${keyPrefix}-${idx}`, true, protectedUrls),
-    );
+    return parts.map((part, idx) => renderInlinePart(part, `${keyPrefix}-${idx}`, true));
   }
 
   const out: ReactNode[] = [];
@@ -650,7 +373,7 @@ function renderInlineChildren(
   const emitRange = (endPart: number, endOffset: number) => {
     const rangeParts = sliceInlineParts(parts, curPart, curOffset, endPart, endOffset);
     for (const rp of rangeParts) {
-      out.push(renderInlinePart(rp, `${keyPrefix}-${keyCounter++}`, true, protectedUrls));
+      out.push(renderInlinePart(rp, `${keyPrefix}-${keyCounter++}`, true));
     }
   };
 
@@ -665,12 +388,9 @@ function renderInlineChildren(
       closeBracketOffset,
     );
     const linkKey = `${keyPrefix}-l${keyCounter++}`;
-    const href = restoreProtectedUrls(span.url, protectedUrls);
     out.push(
-      <a key={linkKey} href={href} target="_blank" rel="noreferrer noopener">
-        {labelParts.map((lp, idx) =>
-          renderInlinePart(lp, `${linkKey}-${idx}`, false, protectedUrls),
-        )}
+      <a key={linkKey} href={span.url} target="_blank" rel="noreferrer noopener">
+        {labelParts.map((lp, idx) => renderInlinePart(lp, `${linkKey}-${idx}`, false))}
       </a>,
     );
     curPart = span.endPart;
@@ -691,23 +411,15 @@ function renderInlineChildren(
   return out;
 }
 
-function renderComposerChildren(
-  parent: PMNode,
-  keyPrefix: string,
-  protectedUrls: readonly string[],
-): ReactNode[] {
+function renderComposerChildren(parent: PMNode, keyPrefix: string): ReactNode[] {
   const nodes: ReactNode[] = [];
   for (let i = 0; i < parent.childCount; i += 1) {
-    nodes.push(renderComposerNode(parent.child(i), `${keyPrefix}-${i}`, protectedUrls));
+    nodes.push(renderComposerNode(parent.child(i), `${keyPrefix}-${i}`));
   }
   return nodes;
 }
 
-function renderComposerNode(
-  node: PMNode,
-  key: string,
-  protectedUrls: readonly string[],
-): ReactNode {
+function renderComposerNode(node: PMNode, key: string): ReactNode {
   switch (node.type.name) {
     case 'paragraph':
       if (node.childCount === 0) {
@@ -717,63 +429,55 @@ function renderComposerNode(
           </p>
         );
       }
-      return <p key={key}>{renderInlineChildren(node, key, protectedUrls)}</p>;
+      return <p key={key}>{renderInlineChildren(node, key)}</p>;
     case 'heading': {
       const level = Math.min(3, Math.max(1, Number(node.attrs.level) || 1));
-      const children = renderInlineChildren(node, key, protectedUrls);
+      const children = renderInlineChildren(node, key);
       if (level === 1) return <h1 key={key}>{children}</h1>;
       if (level === 2) return <h2 key={key}>{children}</h2>;
       return <h3 key={key}>{children}</h3>;
     }
     case 'bulletList':
-      return <ul key={key}>{renderComposerChildren(node, key, protectedUrls)}</ul>;
+      return <ul key={key}>{renderComposerChildren(node, key)}</ul>;
     case 'orderedList': {
       const start = Number(node.attrs.start);
       return (
         <ol key={key} start={Number.isInteger(start) && start > 1 ? start : undefined}>
-          {renderComposerChildren(node, key, protectedUrls)}
+          {renderComposerChildren(node, key)}
         </ol>
       );
     }
     case 'listItem':
-      return <li key={key}>{renderComposerChildren(node, key, protectedUrls)}</li>;
+      return <li key={key}>{renderComposerChildren(node, key)}</li>;
     case 'blockquote':
-      return <blockquote key={key}>{renderComposerChildren(node, key, protectedUrls)}</blockquote>;
+      return <blockquote key={key}>{renderComposerChildren(node, key)}</blockquote>;
     case 'codeBlock': {
       const language = typeof node.attrs.language === 'string' ? node.attrs.language.trim() : '';
       const langToken = language.split(/\s+/)[0] ?? '';
       return (
         <CodeBlock key={key} className={langToken ? `language-${langToken}` : undefined}>
-          {restoreProtectedUrls(node.textContent, protectedUrls)}
+          {node.textContent}
         </CodeBlock>
       );
     }
     default:
-      return <p key={key}>{restoreProtectedUrls(node.textContent, protectedUrls)}</p>;
+      return <p key={key}>{node.textContent}</p>;
   }
 }
 
 export function UserMessageMarkdown({ text }: { text: string }) {
-  const parsed = useMemo(() => {
+  const doc = useMemo(() => {
     if (exceedsUserMarkdownBudget(text)) return null;
     try {
-      const protectedState = protectEmphasisBearingUrls(text);
-      return {
-        doc: parseMarkdownToDoc(protectedState.text, getUserMarkdownSchema()),
-        protectedUrls: protectedState.urls,
-      };
+      return parseMarkdownToDoc(text, getUserMarkdownSchema(), { preserveUrls: true });
     } catch {
       return null;
     }
   }, [text]);
 
-  if (!parsed) {
+  if (!doc) {
     return <div className="nara-msg-user-plain">{text}</div>;
   }
 
-  return (
-    <div className="nara-prose nara-prose-user">
-      {renderComposerChildren(parsed.doc, 'u', parsed.protectedUrls)}
-    </div>
-  );
+  return <div className="nara-prose nara-prose-user">{renderComposerChildren(doc, 'u')}</div>;
 }
