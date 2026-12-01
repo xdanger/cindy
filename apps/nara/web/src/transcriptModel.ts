@@ -117,7 +117,7 @@ export interface LiveStreamingTool {
 
 export type LiveStreamingEntry =
   | { kind: 'thinking'; key: string; text: string; blockId?: string | null; atMs?: number }
-  | { kind: 'tool_use'; key: string; tool: LiveStreamingTool; atMs?: number }
+  | { kind: 'tool_use'; key: string; tool: LiveStreamingTool; atMs?: number; updatedLive?: boolean }
   | { kind: 'text'; key: string; text: string; persistId?: string | null; atMs?: number };
 
 export interface LiveStreamingInput {
@@ -1039,18 +1039,26 @@ export function buildTranscriptItems(
     flat.push(...events);
   });
 
-  const mergeToolClassification = (persisted: ActivityStep, live: ActivityStep) => {
+  const mergeToolClassification = (
+    persisted: ActivityStep,
+    live: ActivityStep,
+    liveUpdated = false,
+  ) => {
+    const canAdoptLiveInput =
+      liveUpdated || !persisted.inputText;
     // Desktop's persisted tool_use rows omit `acpKind`, so an ACP tool titled e.g. `Edit main.ts`
-    // can deserialize as generic `other`. Preserve the live event's richer classification and
-    // accept updated snapshot inputs (e.g. Codex `update_plan` progress updates) under the same ID.
+    // can deserialize as generic `other`. Preserve the live event's richer classification without
+    // overwriting newer persisted ACP input patches (`acpInputPatch`) with an older initial live event.
     if (persisted.category === 'other' && live.category !== 'other') {
       persisted.category = live.category;
       persisted.verb = live.verb;
       persisted.verbKey = live.verbKey;
-      persisted.target = live.target;
       persisted.monoTarget = live.monoTarget;
+      if (canAdoptLiveInput || persisted.inputText === live.inputText) {
+        persisted.target = live.target;
+      }
     }
-    if (live.inputText && live.inputText !== persisted.inputText) {
+    if (canAdoptLiveInput && live.inputText && live.inputText !== persisted.inputText) {
       persisted.inputText = live.inputText;
       if (live.target && live.category === persisted.category) {
         persisted.target = live.target;
@@ -1058,7 +1066,10 @@ export function buildTranscriptItems(
     }
   };
 
-  const reconcileLiveTool = (step: ActivityStep): Extract<FlatEvent, { kind: 'tool_use' }> | null => {
+  const reconcileLiveTool = (
+    step: ActivityStep,
+    liveUpdated = false,
+  ): Extract<FlatEvent, { kind: 'tool_use' }> | null => {
     if (step.toolUseId) {
       const matched = persistedToolByIdSinceUser.get(step.toolUseId);
       if (!matched) {
@@ -1070,14 +1081,14 @@ export function buildTranscriptItems(
         const idx = list.indexOf(matched);
         if (idx >= 0) list.splice(idx, 1);
       }
-      mergeToolClassification(matched.step, step);
+      mergeToolClassification(matched.step, step, liveUpdated);
       return matched;
     }
     const sig = toolSignature(step);
     const list = persistedToolsBySigSinceUser.get(sig);
     const matched = list && list.length > 0 ? list.shift()! : null;
     if (matched) {
-      mergeToolClassification(matched.step, step);
+      mergeToolClassification(matched.step, step, liveUpdated);
     }
     return matched;
   };
@@ -1124,7 +1135,7 @@ export function buildTranscriptItems(
             toolUseId: entry.tool.toolUseId,
             running: false,
           });
-          const matchedTool = reconcileLiveTool(step);
+          const matchedTool = reconcileLiveTool(step, Boolean(entry.updatedLive));
           if (matchedTool) {
             attachLocalAtMs(matchedTool, atMs);
             resolvedSlots.push({ kind: 'matched_activity', anchor: matchedTool });
@@ -1297,6 +1308,7 @@ export function buildTranscriptItems(
     start?: number;
     end?: number;
     count: number;
+    hasEnd: boolean;
   }
 
   interface PendingActivityGroup {
@@ -1313,15 +1325,21 @@ export function buildTranscriptItems(
   let currentGroup: PendingActivityGroup | null = null;
   let lastToolStep: { step: ActivityStep; group: PendingActivityGroup } | null = null;
 
-  const recordClockTimestamp = (range: ClockRange, ts?: number) => {
+  const recordClockTimestamp = (range: ClockRange, ts?: number, isEnd = false) => {
     if (ts === undefined || !Number.isFinite(ts)) return;
     range.start = range.start === undefined ? ts : Math.min(range.start, ts);
     range.end = range.end === undefined ? ts : Math.max(range.end, ts);
     range.count += 1;
+    if (isEnd) range.hasEnd = true;
   };
 
-  const recordGroupTimestamp = (group: PendingActivityGroup, ts?: number, clock: TimestampClock = 'host') => {
-    recordClockTimestamp(clock === 'local' ? group.local : group.host, ts);
+  const recordGroupTimestamp = (
+    group: PendingActivityGroup,
+    ts?: number,
+    clock: TimestampClock = 'host',
+    isEnd = false,
+  ) => {
+    recordClockTimestamp(clock === 'local' ? group.local : group.host, ts, isEnd);
   };
 
   const flushGroup = (opts?: {
@@ -1346,6 +1364,7 @@ export function buildTranscriptItems(
           if (closingRange.start !== undefined && opts.closingTimestampMs >= closingRange.start) {
             closingRange.end = Math.max(closingRange.end ?? opts.closingTimestampMs, opts.closingTimestampMs);
             closingRange.count += 1;
+            closingRange.hasEnd = true;
           }
         }
       }
@@ -1364,13 +1383,17 @@ export function buildTranscriptItems(
           ? Math.max(0, currentGroup.local.end - currentGroup.local.start)
           : undefined;
       const durationMs =
-        hostDurationMs !== undefined
+        hostDurationMs !== undefined && currentGroup.host.hasEnd
           ? hostDurationMs
-          : localDurationMs !== undefined
+          : localDurationMs !== undefined && currentGroup.local.hasEnd
             ? localDurationMs
-            : !currentGroup.running && currentGroup.fallbackDurationMs !== undefined
-              ? currentGroup.fallbackDurationMs
-              : undefined;
+            : hostDurationMs !== undefined
+              ? hostDurationMs
+              : localDurationMs !== undefined
+                ? localDurationMs
+                : !currentGroup.running && currentGroup.fallbackDurationMs !== undefined
+                  ? currentGroup.fallbackDurationMs
+                  : undefined;
       const startedAtMs = currentGroup.running
         ? currentGroup.local.start
         : (currentGroup.host.start ?? currentGroup.local.start);
@@ -1392,8 +1415,8 @@ export function buildTranscriptItems(
         key: `act-${key}`,
         steps: [],
         running,
-        host: { count: 0 },
-        local: { count: 0 },
+        host: { count: 0, hasEnd: false },
+        local: { count: 0, hasEnd: false },
       };
     } else if (running) {
       currentGroup.running = true;
@@ -1437,10 +1460,10 @@ export function buildTranscriptItems(
         if (ev.timestampMs === undefined && ev.durationMs !== undefined) {
           recordGroupTimestamp(group, ev.finishedAtMs - ev.durationMs, clock);
         }
-        recordGroupTimestamp(group, ev.finishedAtMs, clock);
+        recordGroupTimestamp(group, ev.finishedAtMs, clock, true);
       } else if (ev.durationMs !== undefined) {
         if (ev.timestampMs !== undefined) {
-          recordGroupTimestamp(group, ev.timestampMs + ev.durationMs, clock);
+          recordGroupTimestamp(group, ev.timestampMs + ev.durationMs, clock, true);
         } else {
           group.fallbackDurationMs = (group.fallbackDurationMs ?? 0) + ev.durationMs;
         }
@@ -1478,7 +1501,7 @@ export function buildTranscriptItems(
         (lastToolStep && lastToolStep.step.outputText === undefined ? lastToolStep : undefined);
       if (targetEntry) {
         if (currentGroup && targetEntry.group === currentGroup) {
-          recordGroupTimestamp(currentGroup, ev.timestampMs, ev.clock ?? 'host');
+          recordGroupTimestamp(currentGroup, ev.timestampMs, ev.clock ?? 'host', true);
         }
         targetEntry.step.outputText = ev.outputText;
         targetEntry.step.isError = ev.isError;

@@ -968,7 +968,8 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
     expect(settledMarkup).toContain('lucide-check');
 
     // 4. History refresh prunes persisted reply A from timeline while keeping live reply B intact,
-    // live update_plan snapshot updates persisted tool input, and backdated thinking stays ahead of tool.
+    // subsequent live update_plan snapshot updates persisted tool input, initial live ACP event does NOT
+    // overwrite a newer persisted acpInputPatch, and backdated thinking stays ahead of tool.
     let multiReply = applyStreamingText(EMPTY_STREAMING, {
       chunk: 'Prefix A',
       full: false,
@@ -978,10 +979,27 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
     multiReply = applyStreamingToolUse(multiReply, {
       tool: {
         name: 'update_plan',
-        input: { steps: [{ step: 'Done', status: 'completed' }] },
+        input: { steps: [{ step: 'Done', status: 'in_progress' }] },
         toolUseId: 'plan-1',
       },
       now: localT0 + 1_000,
+    });
+    multiReply = applyStreamingToolUse(multiReply, {
+      tool: {
+        name: 'update_plan',
+        input: { steps: [{ step: 'Done', status: 'completed' }] },
+        toolUseId: 'plan-1',
+      },
+      now: localT0 + 1_500,
+    });
+    multiReply = applyStreamingToolUse(multiReply, {
+      tool: {
+        name: 'Edit file',
+        acpKind: 'edit',
+        input: { path: '/work/initial.ts' },
+        toolUseId: 'acp-patch-1',
+      },
+      now: localT0 + 1_700,
     });
     multiReply = applyStreamingText(multiReply, {
       chunk: 'Reply B streaming',
@@ -989,38 +1007,32 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
       persistId: 'reply-b',
       now: localT0 + 2_000,
     });
-    const refreshed = reconcileStreamingWithMessages(
-      multiReply,
-      [
-        { id: 'reply-a', role: 'assistant', content: 'Complete A from history', createdAt: hostT0 },
-        {
-          id: 'db-plan-1',
-          toolUseId: 'plan-1',
-          role: 'tool_use',
-          content: { toolName: 'update_plan', input: { steps: [{ step: 'Done', status: 'in_progress' }] } },
-          createdAt: hostT0 + 1_000,
-        },
-      ],
-      true,
-    );
-    const refreshedItems = buildTranscriptItems(
-      [
-        { id: 'reply-a', role: 'assistant', content: 'Complete A from history', createdAt: hostT0 },
-        {
-          id: 'db-plan-1',
-          toolUseId: 'plan-1',
-          role: 'tool_use',
-          content: { toolName: 'update_plan', input: { steps: [{ step: 'Done', status: 'in_progress' }] } },
-          createdAt: hostT0 + 1_000,
-        },
-      ],
-      refreshed,
-      true,
-    );
+    const refreshedHistory = [
+      { id: 'reply-a', role: 'assistant', content: 'Complete A from history', createdAt: hostT0 },
+      {
+        id: 'db-plan-1',
+        toolUseId: 'plan-1',
+        role: 'tool_use',
+        content: { toolName: 'update_plan', input: { steps: [{ step: 'Done', status: 'in_progress' }] } },
+        createdAt: hostT0 + 1_000,
+      },
+      {
+        id: 'db-acp-patch-1',
+        toolUseId: 'acp-patch-1',
+        role: 'tool_use',
+        content: { toolName: 'Edit file', input: { path: '/work/patched.ts' } },
+        createdAt: hostT0 + 1_700,
+      },
+    ];
+    const refreshed = reconcileStreamingWithMessages(multiReply, refreshedHistory, true);
+    const refreshedItems = buildTranscriptItems(refreshedHistory, refreshed, true);
     expect(refreshedItems.map((i) => i.kind)).toEqual(['assistant', 'activity', 'assistant']);
     if (refreshedItems[0]?.kind === 'assistant' && refreshedItems[1]?.kind === 'activity' && refreshedItems[2]?.kind === 'assistant') {
       expect(refreshedItems[0].text).toBe('Complete A from history');
       expect(refreshedItems[1].steps[0]?.inputText).toContain('"completed"');
+      expect(refreshedItems[1].steps[1]?.category).toBe('edit');
+      expect(refreshedItems[1].steps[1]?.inputText).toContain('/work/patched.ts');
+      expect(refreshedItems[1].steps[1]?.target).toBe('patched.ts');
       expect(refreshedItems[2].text).toBe('Reply B streaming');
     }
 
@@ -1059,6 +1071,47 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
     expect(backdatedAct.kind).toBe('activity');
     if (backdatedAct.kind === 'activity') {
       expect(backdatedAct.steps.map((s) => s.category)).toEqual(['thinking', 'read']);
+    }
+
+    // Parallel tools with only host start timestamps closed by live text must use the closed local span (90s), not 1s
+    let parallelLive = applyStreamingToolUse(EMPTY_STREAMING, {
+      tool: { name: 'Read', input: { file_path: '/work/p1.ts' }, toolUseId: 'p-1' },
+      now: localT0,
+    });
+    parallelLive = applyStreamingToolUse(parallelLive, {
+      tool: { name: 'Read', input: { file_path: '/work/p2.ts' }, toolUseId: 'p-2' },
+      now: localT0 + 1_000,
+    });
+    parallelLive = applyStreamingText(parallelLive, {
+      chunk: 'Both files checked.',
+      full: false,
+      now: localT0 + 90_000,
+    });
+    const parallelItems = buildTranscriptItems(
+      [
+        {
+          id: 'db-p1',
+          toolUseId: 'p-1',
+          role: 'tool_use',
+          content: { toolName: 'Read', input: { file_path: '/work/p1.ts' } },
+          createdAt: hostT0,
+        },
+        {
+          id: 'db-p2',
+          toolUseId: 'p-2',
+          role: 'tool_use',
+          content: { toolName: 'Read', input: { file_path: '/work/p2.ts' } },
+          createdAt: hostT0 + 1_000,
+        },
+      ],
+      parallelLive,
+      true,
+    );
+    const parallelAct = parallelItems[0]!;
+    expect(parallelAct.kind).toBe('activity');
+    if (parallelAct.kind === 'activity') {
+      expect(parallelAct.running).toBe(false);
+      expect(parallelAct.durationMs).toBe(90_000);
     }
   });
 });

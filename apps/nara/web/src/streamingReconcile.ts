@@ -174,7 +174,7 @@ export function applyStreamingToolUse(
   if (existingIdx >= 0) {
     const existing = timeline[existingIdx]!;
     if (existing.kind === 'tool_use') {
-      timeline[existingIdx] = { ...existing, tool: opts.tool };
+      timeline[existingIdx] = { ...existing, tool: opts.tool, updatedLive: true };
     }
   } else {
     timeline.push({
