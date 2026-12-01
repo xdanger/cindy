@@ -15,6 +15,7 @@ import { randomUuid } from '../net/browserCrypto';
 import type {
   NewThreadDraftRestore,
   NewThreadDraftSubmission,
+  PreservedDraftAttachment,
 } from '../pendingThreadCreation';
 import type { RunnerDevice, RunnerMetaResponse } from '../types';
 import {
@@ -179,10 +180,13 @@ export function NewThreadModal({
   const desiredSelectionRef = useRef<ModelSelectionState | null>(null);
   const appliedRestoreNonceRef = useRef<number | null>(null);
   const stashedDraftRef = useRef<{
+    executorId: string;
     prompt: string;
     workingDir: string;
     modelSelection: ModelSelectionState | null;
+    attachments: PreservedDraftAttachment[];
   } | null>(null);
+  const restoreStashedOnNextOpenRef = useRef(false);
   const onConsumeRestoreDraftRef = useRef(onConsumeRestoreDraft);
   activeExecutorIdRef.current = executorId;
   openPickerRef.current = openPicker;
@@ -199,6 +203,13 @@ export function NewThreadModal({
   useEffect(() => {
     return () => {
       onDraftBusyChangeRef.current?.(false);
+      const stashed = stashedDraftRef.current;
+      stashedDraftRef.current = null;
+      if (stashed?.attachments.length) {
+        for (const item of stashed.attachments) {
+          void api.discardUploadedAttachment(item.uploaded);
+        }
+      }
     };
   }, []);
 
@@ -422,36 +433,66 @@ export function NewThreadModal({
     };
   }, [open, accountScope, executorId, rosterReloadNonce, applyMetaState, t]);
 
-  // Restore a failed new-task draft into the modal once the target executor is active.
+  // Restore a failed new-task draft into the modal once the target executor is active,
+  // or restore any previously stashed modal draft the next time the modal opens normally.
   useEffect(() => {
-    if (!open || !restoreDraft || appliedRestoreNonceRef.current === restoreDraft.nonce) return;
-    const targetOnline = onlineRunners.some((r) => r.deviceId === restoreDraft.executorId);
-    if (targetOnline && executorId !== restoreDraft.executorId) return;
-    appliedRestoreNonceRef.current = restoreDraft.nonce;
-    prevExecutorIdRef.current = executorId;
-    // Preserve any existing unsent modal draft so editing a failed submission never discards it.
-    const nextPrompt = restoreDraft.prompt ?? '';
-    if (prompt.trim().length > 0 && prompt.trim() !== nextPrompt.trim() && !stashedDraftRef.current) {
-      stashedDraftRef.current = {
-        prompt,
-        workingDir,
-        modelSelection,
-      };
-    }
-    setPrompt(nextPrompt);
-    setWorkingDir(restoreDraft.workingDir ?? '');
-    setError(restoreDraft.error ?? null);
-    if (restoreDraft.modelSelection) {
-      desiredSelectionRef.current = restoreDraft.modelSelection;
-      setModelSelection(restoreDraft.modelSelection);
-    }
-    if (restoreDraft.attachments && restoreDraft.attachments.length > 0) {
+    if (!open) return;
+    if (restoreDraft && appliedRestoreNonceRef.current !== restoreDraft.nonce) {
+      const targetOnline = onlineRunners.some((r) => r.deviceId === restoreDraft.executorId);
+      if (targetOnline && executorId !== restoreDraft.executorId) return;
+      appliedRestoreNonceRef.current = restoreDraft.nonce;
+      restoreStashedOnNextOpenRef.current = false;
+      prevExecutorIdRef.current = executorId;
+      // Preserve any existing unsent modal draft (including attachments) before replacing it.
+      const nextPrompt = restoreDraft.prompt ?? '';
+      const existingUploadedFiles: PreservedDraftAttachment[] = attachments.items
+        .filter((item): item is typeof item & { uploaded: NonNullable<typeof item.uploaded> } =>
+          Boolean(item.uploaded),
+        )
+        .map((item) => ({ file: item.file, uploaded: item.uploaded }));
+      const hasExistingDraft = prompt.trim().length > 0 || existingUploadedFiles.length > 0;
+      const differsFromRestore =
+        prompt.trim() !== nextPrompt.trim() || existingUploadedFiles.length > 0;
+      if (hasExistingDraft && differsFromRestore && !stashedDraftRef.current) {
+        stashedDraftRef.current = {
+          executorId,
+          prompt,
+          workingDir,
+          modelSelection,
+          attachments: existingUploadedFiles,
+        };
+      }
+      setPrompt(nextPrompt);
+      setWorkingDir(restoreDraft.workingDir ?? '');
+      setError(restoreDraft.error ?? null);
+      if (restoreDraft.modelSelection) {
+        desiredSelectionRef.current = restoreDraft.modelSelection;
+        setModelSelection(restoreDraft.modelSelection);
+      }
       const sameDevice = executorId === restoreDraft.executorId;
-      attachments.restoreReadyAttachments(restoreDraft.attachments, executorId, {
+      attachments.restoreReadyAttachments(restoreDraft.attachments ?? [], executorId, {
         reupload: Boolean(restoreDraft.keepProtected) || !sameDevice,
       });
+      onConsumeRestoreDraftRef.current?.();
+      return;
     }
-    onConsumeRestoreDraftRef.current?.();
+
+    if (!restoreDraft && restoreStashedOnNextOpenRef.current && stashedDraftRef.current) {
+      const stashed = stashedDraftRef.current;
+      stashedDraftRef.current = null;
+      restoreStashedOnNextOpenRef.current = false;
+      setPrompt(stashed.prompt);
+      setWorkingDir(stashed.workingDir);
+      if (stashed.modelSelection) {
+        desiredSelectionRef.current = stashed.modelSelection;
+        setModelSelection(stashed.modelSelection);
+      }
+      if (stashed.attachments.length > 0) {
+        attachments.restoreReadyAttachments(stashed.attachments, executorId, {
+          reupload: executorId !== stashed.executorId,
+        });
+      }
+    }
   }, [open, restoreDraft, executorId, onlineRunners, attachments, prompt, workingDir, modelSelection]);
 
   // Refresh the matching list when opening a popover only when stale/expired or not yet fresh,
@@ -614,16 +655,8 @@ export function NewThreadModal({
       attachments.endSubmission(readyAttachments, { accepted: true });
       pendingSendClientIdRef.current = null;
       pendingCreatedThreadRef.current = null;
-      const stashed = stashedDraftRef.current;
-      stashedDraftRef.current = null;
-      setPrompt(stashed ? stashed.prompt : '');
-      if (stashed) {
-        setWorkingDir(stashed.workingDir);
-        if (stashed.modelSelection) {
-          desiredSelectionRef.current = stashed.modelSelection;
-          setModelSelection(stashed.modelSelection);
-        }
-      }
+      restoreStashedOnNextOpenRef.current = Boolean(stashedDraftRef.current);
+      setPrompt('');
       setSubmitting(false);
       attachments.clearAll({ discardRemote: false });
       onClose();

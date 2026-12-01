@@ -1793,6 +1793,53 @@ describe('BrowserNaraRuntime & review regressions', () => {
         { durableDelivery: true },
       ]);
 
+      // 7. Stop while retried sendMessage enqueue is in flight also cancels via durableDelivery remove
+      let releaseRetryEnqueue!: () => void;
+      const retryCalls: Array<{ channel: string; args: unknown[] }> = [];
+      const retryStarted = new Promise<void>((resolve) => {
+        vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel, args) => {
+          retryCalls.push({ channel, args });
+          if (channel === 'local-db:sessions:get') {
+            return { id: 'pre-gen-inflight-1', agentKind: 'codex' };
+          }
+          if (channel === 'maker:input:enqueue') {
+            resolve();
+            await new Promise<void>((r) => {
+              releaseRetryEnqueue = r;
+            });
+            return { pendingQueue: [], queuePaused: false, turnInProgress: false };
+          }
+          if (channel === 'maker:input:remove') {
+            return {
+              pendingQueue: [],
+              queuePaused: false,
+              turnInProgress: false,
+              inputDeliveryCancelled: true,
+            };
+          }
+          if (channel === 'maker:input:stop') {
+            return { pendingQueue: [], queuePaused: false, turnInProgress: false };
+          }
+          return null;
+        });
+      });
+      const retrySend = rt.sendMessage(
+        'dev-1::pre-gen-inflight-1',
+        'retry attachment send',
+        'send',
+        [img],
+        { clientId: 'cid-retry-stop-1' },
+      );
+      await retryStarted;
+      await rt.abortThread('dev-1::pre-gen-inflight-1');
+      releaseRetryEnqueue();
+      await expect(retrySend).rejects.toMatchObject({ code: 'CANCELLED_BY_STOP' });
+      expect(retryCalls.find((c) => c.channel === 'maker:input:remove')?.args).toEqual([
+        'pre-gen-inflight-1',
+        'cid-retry-stop-1',
+        { durableDelivery: true },
+      ]);
+
       rt.dispose();
     });
 
