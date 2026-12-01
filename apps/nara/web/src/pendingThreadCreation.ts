@@ -39,6 +39,7 @@ export interface PendingThreadCreation {
 
 export interface NewThreadDraftSubmission extends CreateThreadPayload {
   runnerName: string;
+  projectName?: string | null;
   modelSelection?: ModelSelectionState | null;
   draftFiles?: readonly PreservedDraftAttachment[];
 }
@@ -49,6 +50,7 @@ export function buildOptimisticThread(input: {
   executorId: string;
   executorName: string;
   workingDir?: string;
+  projectName?: string | null;
   agentKind?: string;
   model?: string;
   providerId?: string | null;
@@ -71,9 +73,9 @@ export function buildOptimisticThread(input: {
       ? firstAttachmentName.slice(0, 140)
       : null;
   const workingDir = input.workingDir?.trim() || null;
-  const projectName = workingDir
-    ? workingDir.split(/[\\/]/).filter(Boolean).pop() ?? null
-    : null;
+  const projectName =
+    (input.projectName && input.projectName.trim()) ||
+    (workingDir ? workingDir.split(/[\\/]/).filter(Boolean).pop() ?? null : null);
   const hasInitialInput = Boolean(trimmedPrompt || (input.attachments && input.attachments.length > 0));
 
   return {

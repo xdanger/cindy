@@ -29,6 +29,11 @@ import {
   normalizeThreadModelSwitchIntent,
   shouldAcceptInputProjection,
 } from './net/browserRuntime';
+import {
+  collapseWorktreeDir,
+  resolveWorkdirDisplayName,
+  toProjectAliasMap,
+} from './net/projectNaming';
 import { isUncertainDeliveryError } from './net/tabSyncHub';
 import {
   buildOptimisticThread,
@@ -272,6 +277,22 @@ function synthesizeDeepLinkThread(
     (typeof session?.name === 'string' && session.name.trim()) ||
     parsed.sessionId.slice(0, 12);
   const workingDir = typeof session?.workingDir === 'string' && session.workingDir.trim() ? session.workingDir.trim() : null;
+  const rawProjectDir =
+    (typeof session?.projectDir === 'string' && session.projectDir.trim()) || workingDir;
+  const projectDir = collapseWorktreeDir(rawProjectDir);
+  const remoteHostId =
+    typeof session?.remoteHostId === 'string' && session.remoteHostId.trim()
+      ? session.remoteHostId.trim()
+      : null;
+  const cachedAliases = api.peekCachedRunnerProjectAliases(parsed.executorId);
+  const parsedAliases = toProjectAliasMap(cachedAliases, runner?.platform || 'darwin');
+  const projectName = projectDir
+    ? resolveWorkdirDisplayName(projectDir, {
+        aliases: parsedAliases.aliases,
+        platform: parsedAliases.platform,
+        remoteHostId,
+      })
+    : null;
   const status = session?.status === 'archived' ? 'archived' : 'active';
   const now = Date.now();
   return {
@@ -283,8 +304,9 @@ function synthesizeDeepLinkThread(
     title,
     preview: null,
     workingDir,
-    projectDir: workingDir,
-    projectName: workingDir ? workingDir.split(/[\\/]/).filter(Boolean).pop() ?? null : null,
+    projectDir,
+    projectName,
+    remoteHostId,
     agentKind: typeof session?.agentKind === 'string' ? session.agentKind : null,
     model: typeof session?.model === 'string' ? session.model : null,
     status,
@@ -2613,12 +2635,39 @@ export function App() {
         return;
       }
 
+      const refreshDeepLinkProjectName = (targetDeviceId?: string) => {
+        setDeepLinkThread((prev) => {
+          if (!prev || !prev.projectDir) return prev;
+          if (targetDeviceId && prev.executorId !== targetDeviceId) return prev;
+          const cachedAliases = api.peekCachedRunnerProjectAliases(prev.executorId);
+          if (!cachedAliases) return prev;
+          const parsedAliases = toProjectAliasMap(cachedAliases);
+          const nextProjectName = resolveWorkdirDisplayName(prev.projectDir, {
+            aliases: parsedAliases.aliases,
+            platform: parsedAliases.platform,
+            remoteHostId: prev.remoteHostId ?? null,
+          });
+          if (nextProjectName === prev.projectName) return prev;
+          const updated = { ...prev, projectName: nextProjectName };
+          deepLinkThreadRef.current = updated;
+          return updated;
+        });
+      };
+
       if (event.type === 'cache-hydrated') {
         if (
           authRef.current?.authenticated &&
           !liveSyncedStatusesRef.current.has(statusModeRef.current)
         ) {
           applyHydratedThreadsSnapshot(statusModeRef.current);
+        }
+        refreshDeepLinkProjectName();
+        return;
+      }
+
+      if (event.type === 'device-config') {
+        if (event.data.domains.includes('projectAliases')) {
+          refreshDeepLinkProjectName(event.data.deviceId);
         }
         return;
       }
@@ -4119,13 +4168,14 @@ export function App() {
       const sessionId = randomUuid();
       const threadId = makeThreadKey(draft.executorId, sessionId);
       const clientId = draft.clientId?.trim() || randomUuid();
-      const { runnerName, modelSelection, draftFiles, ...payload } = draft;
+      const { runnerName, projectName, modelSelection, draftFiles, ...payload } = draft;
       const optimisticThread = buildOptimisticThread({
         threadId,
         sessionId,
         executorId: draft.executorId,
         executorName: runnerName,
         workingDir: draft.workingDir,
+        projectName,
         agentKind: draft.agentKind,
         model: draft.model,
         providerId: draft.providerId,
@@ -5278,6 +5328,7 @@ export function App() {
         open={newThreadOpen}
         accountScope={authScopeKey}
         runners={runners}
+        threads={threads}
         preferredExecutorId={newThreadExecutorId}
         restoreDraft={newThreadRestoreDraft}
         sendShortcut={displayShortcuts.sendMessage}

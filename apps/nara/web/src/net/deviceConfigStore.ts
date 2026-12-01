@@ -33,6 +33,7 @@ import {
   normalizePluginEngines,
   parseProviderListPayload,
 } from '../modelPicker';
+import { parseHostProjectAliases } from './projectNaming';
 import type {
   NaraAgentCapabilitySnapshot,
   NaraCapabilityModel,
@@ -43,6 +44,7 @@ import type {
   NaraRemoteRunnerCatalog,
   RunnerDevice,
   RunnerMetaResponse,
+  RunnerProjectAliasesSnapshot,
   RunnerRemoteCatalogsResult,
 } from '../types';
 
@@ -52,6 +54,7 @@ export type ConfigDomain =
   | 'favorites'
   | 'plugins'
   | 'workdirs'
+  | 'projectAliases'
   | 'newMakerDraft'
   | 'projectOrder'
   | 'remoteCatalogs';
@@ -78,6 +81,7 @@ export interface DeviceConfigStoreDeps {
     meta: RunnerMetaResponse,
     preserve: {
       workdirs: boolean;
+      projectAliases: boolean;
       agents: boolean;
       providers: boolean;
       favorites: boolean;
@@ -109,6 +113,8 @@ export interface DeviceConfigSnapshot {
   hasStalePrimary: boolean;
   /** True when recent workdirs were invalidated or have not yet answered live. */
   hasStaleWorkdirs: boolean;
+  /** True when custom project aliases were invalidated or have not yet answered live. */
+  hasStaleProjectAliases: boolean;
 }
 
 interface InternalDeviceState {
@@ -158,6 +164,7 @@ interface InternalDeviceState {
   localFavorites: NaraModelFavorite[];
   /** Per-domain confirmation flags so unread or failed domains never overwrite persisted cache. */
   workdirsConfirmed: boolean;
+  projectAliasesConfirmed: boolean;
   agentsConfirmed: boolean;
   providersConfirmed: boolean;
   favoritesConfirmed: boolean;
@@ -169,13 +176,31 @@ interface InternalDeviceState {
   remoteCatalogsUnsupported: boolean;
   /** Last live confirmation epoch ms for local plugin engines (bounded TTL for non-forwarded pref changes). */
   pluginsFetchedAt: number;
+  /** Last live confirmation epoch ms for custom project aliases (bounded revalidation TTL for missed pre-subscribe pushes). */
+  projectAliasesFetchedAt: number;
   /** Live-only confirmation flags so delayed cache hydration never clobbers fresher live data. */
   workdirsLive: boolean;
+  projectAliasesLive: boolean;
   agentsLive: boolean;
   providersLive: boolean;
   favoritesLive: boolean;
   pluginEnginesLive: boolean;
   remoteCatalogsLive: boolean;
+}
+
+function projectAliasesSnapshotsEqual(
+  a: RunnerProjectAliasesSnapshot | undefined,
+  b: RunnerProjectAliasesSnapshot | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (a.platform !== b.platform || a.aliases.length !== b.aliases.length) return false;
+  for (let i = 0; i < a.aliases.length; i += 1) {
+    if (a.aliases[i]![0] !== b.aliases[i]![0] || a.aliases[i]![1] !== b.aliases[i]![1]) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export function extractVisibleWorkdirs(raw: unknown): string[] {
@@ -278,6 +303,8 @@ const PLUGIN_FOLLOW_UP_DEFER_WINDOW_MS = 30 * 1000;
 const PLUGIN_ENGINE_REFRESH_COOLDOWN_MS = 60 * 1000;
 /** Bounded first-deadline coalescing window deduplicating direct + relayed copies of one sibling plugin change. */
 const REMOTE_PLUGIN_PUSH_COALESCE_MS = 100;
+/** Bounded revalidation TTL for custom project aliases so a missed pre-subscribe push self-heals. */
+const PROJECT_ALIASES_FRESH_TTL_MS = 2 * 60 * 1000;
 const REMOTE_CATALOG_CONCURRENCY = 4;
 
 function isDomainTimestampTrusted(
@@ -750,6 +777,7 @@ export class DeviceConfigSyncStore {
         staleDomains: new Set<ConfigDomain>(),
         localFavorites: [],
         workdirsConfirmed: false,
+        projectAliasesConfirmed: false,
         agentsConfirmed: false,
         providersConfirmed: false,
         favoritesConfirmed: false,
@@ -758,7 +786,9 @@ export class DeviceConfigSyncStore {
         remoteCatalogsIncomplete: false,
         remoteCatalogsUnsupported: false,
         pluginsFetchedAt: 0,
+        projectAliasesFetchedAt: 0,
         workdirsLive: false,
+        projectAliasesLive: false,
         agentsLive: false,
         providersLive: false,
         favoritesLive: false,
@@ -777,6 +807,13 @@ export class DeviceConfigSyncStore {
     if (!state.workdirsLive && Array.isArray(cached.workdirs)) {
       nextMeta.workdirs = cached.workdirs;
       state.workdirsConfirmed = true;
+    }
+    if (!state.projectAliasesLive && cached.projectAliases) {
+      nextMeta.projectAliases = {
+        platform: cached.projectAliases.platform || 'darwin',
+        aliases: cached.projectAliases.aliases.map(([k, v]) => [k, v] as [string, string]),
+      };
+      state.projectAliasesConfirmed = true;
     }
     if (!state.agentsLive && Array.isArray(cached.agents) && cached.agents.length > 0) {
       nextMeta.agents = cached.agents;
@@ -873,6 +910,8 @@ export class DeviceConfigSyncStore {
         allRemoteTrusted,
       hasStalePrimary,
       hasStaleWorkdirs: !state.workdirsLive || state.staleDomains.has('workdirs'),
+      hasStaleProjectAliases:
+        !state.projectAliasesLive || state.staleDomains.has('projectAliases'),
     };
   }
 
@@ -894,6 +933,53 @@ export class DeviceConfigSyncStore {
     const state = this.devices.get(deviceId);
     if (!state?.tracked) return null;
     return extractVisibleWorkdirs(state.meta.workdirs);
+  }
+
+  peekProjectAliases(deviceId: string): RunnerProjectAliasesSnapshot | null {
+    const state = this.devices.get(deviceId);
+    if (!state?.tracked || !state.meta.projectAliases) return null;
+    return state.meta.projectAliases;
+  }
+
+  /** Returns only a live-confirmed alias snapshot (never cold-hydrated data) for cache persistence. */
+  peekLiveProjectAliases(deviceId: string): RunnerProjectAliasesSnapshot | null {
+    const state = this.devices.get(deviceId);
+    if (!state?.tracked || !state.projectAliasesLive || !state.meta.projectAliases) return null;
+    return state.meta.projectAliases;
+  }
+
+  /**
+   * Seeds custom project aliases from cached or external data. Non-live hydration never
+   * clobbers an already-live snapshot.
+   */
+  seedProjectAliases(
+    deviceId: string,
+    snapshot: RunnerProjectAliasesSnapshot,
+    opts: { live: boolean },
+  ): void {
+    if (!deviceId) return;
+    const state = this.getOrCreate(deviceId);
+    if (!opts.live && state.projectAliasesLive) return;
+    const normalized: RunnerProjectAliasesSnapshot = {
+      platform: snapshot.platform || this.runnerPlatformFor(deviceId),
+      aliases: snapshot.aliases.map(([k, v]) => [k, v] as [string, string]),
+    };
+    state.tracked = true;
+    const changed = !projectAliasesSnapshotsEqual(state.meta.projectAliases, normalized);
+    state.meta = { ...state.meta, projectAliases: normalized };
+    state.projectAliasesConfirmed = true;
+    if (opts.live) {
+      state.projectAliasesLive = true;
+      state.projectAliasesFetchedAt = Date.now();
+      state.staleDomains.delete('projectAliases');
+    }
+    if (changed) {
+      this.emit(deviceId, ['projectAliases']);
+    }
+  }
+
+  private runnerPlatformFor(deviceId: string): string {
+    return this.deps.getCachedRunners().find((r) => r.deviceId === deviceId)?.platform || 'darwin';
   }
 
   private runCoalesced<T>(
@@ -992,6 +1078,7 @@ export class DeviceConfigSyncStore {
     if (state.meta.agentsLoadError) return;
     this.deps.onMetaUpdated(state.deviceId, state.meta, {
       workdirs: !state.workdirsConfirmed,
+      projectAliases: !state.projectAliasesConfirmed,
       agents: !state.agentsConfirmed,
       providers: !state.providersConfirmed,
       favorites: !state.favoritesConfirmed,
@@ -1054,6 +1141,120 @@ export class DeviceConfigSyncStore {
         }
       }
     }, mode);
+  }
+
+  private refreshProjectAliasesDetailed(
+    deviceId: string,
+    mode: 'join' | 'trailing' = 'join',
+    opts: { persist?: boolean; platform?: string } = {},
+  ): Promise<{ ok: boolean; snapshot: RunnerProjectAliasesSnapshot | null }> {
+    const state = this.getOrCreate(deviceId);
+    state.tracked = true;
+    const startGen = this.deps.getScopeGeneration();
+    const shouldPersist = opts.persist !== false;
+    return this.runCoalesced(deviceId, 'projectAliases', async () => {
+      const startLinkEpoch = state.linkEpoch;
+      const startDomainVersion = this.getDomainVersion(state, 'projectAliases');
+      const fallbackPlatform = opts.platform?.trim() || this.runnerPlatformFor(deviceId);
+      const commitSnapshot = (
+        snapshot: RunnerProjectAliasesSnapshot,
+      ): { ok: boolean; snapshot: RunnerProjectAliasesSnapshot | null } => {
+        if (
+          this.isReadStillCurrent(state, startGen, startLinkEpoch, 'projectAliases', startDomainVersion)
+        ) {
+          const changed = !projectAliasesSnapshotsEqual(state.meta.projectAliases, snapshot);
+          state.projectAliasesConfirmed = true;
+          state.projectAliasesLive = true;
+          state.projectAliasesFetchedAt = Date.now();
+          state.staleDomains.delete('projectAliases');
+          state.meta = { ...state.meta, projectAliases: snapshot };
+          if (shouldPersist) {
+            this.persistIfValid(state, startGen);
+          }
+          if (changed) {
+            this.emit(deviceId, ['projectAliases']);
+          }
+          return { ok: true, snapshot };
+        }
+        // Invalidated by a newer push, disconnect, or account switch — drop the rejected payload.
+        return { ok: false, snapshot: null };
+      };
+      try {
+        const raw = await this.deps.invoke<unknown>(
+          deviceId,
+          'sidebar-settings:get-project-aliases',
+          [],
+        );
+        const parsed = parseHostProjectAliases(raw, fallbackPlatform);
+        return commitSnapshot({
+          platform: parsed.platform,
+          aliases: [...parsed.aliases.entries()],
+        });
+      } catch (err) {
+        if (isExplicitUnsupportedError(err)) {
+          try {
+            const legacy = await this.deps.invoke<unknown>(
+              deviceId,
+              'local-db:project-aliases:list',
+              [],
+            );
+            const parsed = parseHostProjectAliases(legacy, fallbackPlatform);
+            return commitSnapshot({
+              platform: parsed.platform,
+              aliases: [...parsed.aliases.entries()],
+            });
+          } catch (legacyErr) {
+            if (isExplicitUnsupportedError(legacyErr)) {
+              return commitSnapshot({ platform: fallbackPlatform, aliases: [] });
+            }
+            if (this.deps.getScopeGeneration() === startGen) {
+              state.staleDomains.add('projectAliases');
+            }
+            return { ok: false, snapshot: null };
+          }
+        }
+        if (this.deps.getScopeGeneration() === startGen) {
+          state.staleDomains.add('projectAliases');
+        }
+        return { ok: false, snapshot: null };
+      }
+    }, mode);
+  }
+
+  refreshProjectAliases(
+    deviceId: string,
+    mode: 'join' | 'trailing' = 'join',
+  ): Promise<RunnerProjectAliasesSnapshot | null> {
+    return this.refreshProjectAliasesDetailed(deviceId, mode).then((res) =>
+      res.ok ? res.snapshot : null,
+    );
+  }
+
+  /**
+   * Shared single-flight alias reader for `BrowserThreadAggregator` so thread sync and
+   * `NewThreadModal` never issue duplicate `sidebar-settings:get-project-aliases` RPCs
+   * on the same Device Link connection and still revalidate after `PROJECT_ALIASES_FRESH_TTL_MS`.
+   */
+  fetchProjectAliasesForSync(
+    deviceId: string,
+    opts: { force?: boolean; platform?: string } = {},
+  ): Promise<{ ok: boolean; snapshot: RunnerProjectAliasesSnapshot | null }> {
+    const state = this.devices.get(deviceId);
+    if (
+      !opts.force &&
+      state?.tracked &&
+      state.projectAliasesLive &&
+      !state.staleDomains.has('projectAliases') &&
+      state.meta.projectAliases &&
+      state.projectAliasesFetchedAt > 0 &&
+      Date.now() - state.projectAliasesFetchedAt < PROJECT_ALIASES_FRESH_TTL_MS
+    ) {
+      return Promise.resolve({ ok: true, snapshot: state.meta.projectAliases });
+    }
+    return this.refreshProjectAliasesDetailed(deviceId, 'join', {
+      persist: false,
+      platform: opts.platform,
+    });
   }
 
   refreshAgents(deviceId: string, mode: 'join' | 'trailing' = 'join'): Promise<void> {
@@ -1352,6 +1553,9 @@ export class DeviceConfigSyncStore {
     const tasks: Promise<unknown>[] = [];
     if (!onlyStale || !state.workdirsLive || state.staleDomains.has('workdirs')) {
       tasks.push(this.refreshWorkdirs(deviceId, mode).catch(() => undefined));
+    }
+    if (!onlyStale || !state.projectAliasesLive || state.staleDomains.has('projectAliases')) {
+      tasks.push(this.refreshProjectAliases(deviceId, mode).catch(() => undefined));
     }
     if (!onlyStale || !state.agentsLive || state.staleDomains.has('agents')) {
       tasks.push(this.refreshAgents(deviceId, mode));
@@ -2377,6 +2581,7 @@ export class DeviceConfigSyncStore {
     this.markStale(state, 'favorites');
     this.markStale(state, 'plugins');
     this.markStale(state, 'workdirs');
+    this.markStale(state, 'projectAliases');
     this.markStale(state, 'remoteCatalogs');
   }
 
@@ -2704,6 +2909,19 @@ export class DeviceConfigSyncStore {
         state.meta = { ...state.meta, projectOrder: order };
         this.persistIfValid(state, startGen);
         this.emit(sourceDeviceId, ['projectOrder']);
+      }
+      return;
+    }
+
+    if (
+      channel === 'local-db:project-aliases:changed' ||
+      channel === 'sidebar-settings:project-aliases-changed'
+    ) {
+      if (isTrackedSource && state) {
+        this.markStale(state, 'projectAliases');
+      }
+      if (isActiveSource) {
+        void this.refreshProjectAliases(sourceDeviceId, 'trailing').catch(() => undefined);
       }
       return;
     }

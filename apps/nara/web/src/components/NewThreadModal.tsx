@@ -13,12 +13,25 @@ import {
 } from '../modelPicker';
 import { extractVisibleWorkdirs } from '../net/browserRuntime';
 import { randomUuid } from '../net/browserCrypto';
+import {
+  buildHostProjectKey,
+  collapseWorktreeDir,
+  projectComparisonKey,
+  resolveRunnerProjectNames,
+  resolveWorkdirDisplayName,
+  toProjectAliasMap,
+} from '../net/projectNaming';
 import type {
   NewThreadDraftRestore,
   NewThreadDraftSubmission,
   PreservedDraftAttachment,
 } from '../pendingThreadCreation';
-import type { RunnerDevice, RunnerMetaResponse } from '../types';
+import type {
+  RunnerDevice,
+  RunnerMetaResponse,
+  RunnerProjectAliasesSnapshot,
+  UnifiedThread,
+} from '../types';
 import {
   ComposerAttachmentTray,
   ImageLightbox,
@@ -119,6 +132,7 @@ export function NewThreadModal({
   open,
   accountScope = '',
   runners,
+  threads = [],
   preferredExecutorId,
   restoreDraft,
   sendShortcut,
@@ -133,6 +147,7 @@ export function NewThreadModal({
   open: boolean;
   accountScope?: string;
   runners: RunnerDevice[];
+  threads?: readonly UnifiedThread[];
   preferredExecutorId?: string | null;
   restoreDraft?: NewThreadDraftRestore | null;
   sendShortcut: string;
@@ -157,6 +172,7 @@ export function NewThreadModal({
   const isTouchOnly = useVirtualKeyboardActive();
   const [workingDir, setWorkingDir] = useState('');
   const [recentDirs, setRecentDirs] = useState<string[]>([]);
+  const [projectAliases, setProjectAliases] = useState<RunnerProjectAliasesSnapshot | null>(null);
   const [loadingWorkdirs, setLoadingWorkdirs] = useState(false);
   const [runnerMeta, setRunnerMeta] = useState<RunnerMetaResponse | null>(null);
   const [modelSelection, setModelSelection] = useState<ModelSelectionState | null>(null);
@@ -243,10 +259,77 @@ export function NewThreadModal({
     [modelSelection, catalog],
   );
 
+  const parsedProjectAliases = useMemo(
+    () => toProjectAliasMap(projectAliases, selectedRunner?.platform || 'darwin'),
+    [projectAliases, selectedRunner?.platform],
+  );
+  const runnerSessions = useMemo(
+    () =>
+      threads
+        .filter((th) => th.executorId === executorId && !th.isBuddyThread)
+        .map((th) => ({
+          projectDir: th.projectDir ?? th.workingDir,
+          remoteHostId: th.remoteHostId ?? null,
+          createdAt: th.createdAt,
+        })),
+    [threads, executorId],
+  );
+  const fallbackThreadNamesByCompKey = useMemo(() => {
+    if (projectAliases !== null) return null;
+    const map = new Map<string, string>();
+    const platform = parsedProjectAliases.platform;
+    for (const th of threads) {
+      if (th.executorId !== executorId || th.isBuddyThread || th.remoteHostId) continue;
+      const name = th.projectName?.trim();
+      if (!name) continue;
+      const collapsed = collapseWorktreeDir(th.projectDir ?? th.workingDir);
+      if (!collapsed) continue;
+      const compKey = projectComparisonKey(buildHostProjectKey(collapsed, null), platform);
+      if (compKey && !map.has(compKey)) {
+        map.set(compKey, name);
+      }
+    }
+    return map;
+  }, [projectAliases, threads, executorId, parsedProjectAliases.platform]);
+  const resolvedProjectNames = useMemo(
+    () =>
+      resolveRunnerProjectNames({
+        platform: parsedProjectAliases.platform,
+        aliases: parsedProjectAliases.aliases,
+        persistentDirs: workingDir.trim() ? [workingDir.trim(), ...recentDirs] : recentDirs,
+        sessions: runnerSessions,
+      }),
+    [parsedProjectAliases, recentDirs, workingDir, runnerSessions],
+  );
+  const resolveDirName = useCallback(
+    (dir: string): string | null => {
+      if (fallbackThreadNamesByCompKey) {
+        const collapsed = collapseWorktreeDir(dir);
+        if (collapsed) {
+          const compKey = projectComparisonKey(
+            buildHostProjectKey(collapsed, null),
+            parsedProjectAliases.platform,
+          );
+          const fromThread = compKey ? fallbackThreadNamesByCompKey.get(compKey) : undefined;
+          if (fromThread) return fromThread;
+        }
+      }
+      return resolveWorkdirDisplayName(dir, {
+        resolvedNames: resolvedProjectNames,
+        aliases: parsedProjectAliases.aliases,
+        platform: parsedProjectAliases.platform,
+      });
+    },
+    [fallbackThreadNamesByCompKey, resolvedProjectNames, parsedProjectAliases],
+  );
+
   const applyMetaState = useCallback(
     (meta: RunnerMetaResponse, targetExecutorId: string, opts: { isLive: boolean }) => {
       if (activeExecutorIdRef.current !== targetExecutorId) return;
       setRecentDirs(extractVisibleWorkdirs(meta.workdirs));
+      if (meta.projectAliases !== undefined) {
+        setProjectAliases(meta.projectAliases);
+      }
 
       if (meta.agentsLoadError) {
         setRosterLoadError(t('newThread.errLoadRoster', { error: meta.agentsLoadError }));
@@ -280,6 +363,18 @@ export function NewThreadModal({
   const triggerWorkdirRefresh = useCallback((targetExecutorId: string) => {
     if (!targetExecutorId) return;
     setLoadingWorkdirs(true);
+    const snap = api.getDeviceConfigSnapshot(targetExecutorId);
+    if (!snap || snap.hasStaleProjectAliases) {
+      void api
+        .getRunnerProjectAliases(targetExecutorId)
+        .then((aliases) => {
+          if (activeExecutorIdRef.current !== targetExecutorId || !aliases) return;
+          setProjectAliases(aliases);
+        })
+        .catch(() => {
+          // Keep existing aliases on transient error
+        });
+    }
     void api
       .getRunnerWorkdirs(targetExecutorId)
       .then((dirs) => {
@@ -353,6 +448,7 @@ export function NewThreadModal({
     setRunnerMeta(null);
     setLoadingRemoteCatalogs(false);
     setRecentDirs(api.peekCachedRunnerWorkdirs(executorId) ?? []);
+    setProjectAliases(api.peekCachedRunnerProjectAliases(executorId));
     setModelSelection(savedSelection);
 
     // If the persistent DeviceConfigSyncStore already holds a clean live primary snapshot for
@@ -372,6 +468,14 @@ export function NewThreadModal({
       liveSettled = true;
       applyMetaState(existingSnap.meta, executorId, { isLive: true });
       setLoadingRoster(false);
+      if (existingSnap.hasStaleProjectAliases) {
+        void api
+          .getRunnerProjectAliases(executorId)
+          .then((aliases) => {
+            if (active && aliases) setProjectAliases(aliases);
+          })
+          .catch(() => undefined);
+      }
       if (!existingSnap.remoteCatalogsFresh) {
         setLoadingRemoteCatalogs(true);
         void api
@@ -567,8 +671,18 @@ export function NewThreadModal({
           .catch(() => undefined);
       } else {
         void api.refreshRunnerPluginsIfStale(executorId, 2_000).catch(() => undefined);
-        if (openPickerRef.current === 'workdir' && (!snap || snap.hasStaleWorkdirs)) {
+        if (
+          openPickerRef.current === 'workdir' &&
+          (!snap || snap.hasStaleWorkdirs || snap.hasStaleProjectAliases)
+        ) {
           triggerWorkdirRefresh(executorId);
+        } else if (!snap || snap.hasStaleProjectAliases) {
+          void api
+            .getRunnerProjectAliases(executorId)
+            .then((aliases) => {
+              if (active && aliases) setProjectAliases(aliases);
+            })
+            .catch(() => undefined);
         }
         if (!loadingRosterRef.current && needsRemote) {
           void api.getRunnerRemoteCatalogs(executorId).catch(() => undefined);
@@ -692,6 +806,7 @@ export function NewThreadModal({
       onSubmitDraft({
         ...createConfig,
         runnerName: selectedRunner?.name ?? executorId.slice(0, 8),
+        projectName: createConfig.workingDir ? resolveDirName(createConfig.workingDir) : null,
         modelSelection,
         ...(draftFiles.length > 0 ? { draftFiles } : {}),
         prompt: trimmedPrompt || undefined,
@@ -955,6 +1070,7 @@ export function NewThreadModal({
             <WorkdirPicker
               value={workingDir}
               recentDirs={recentDirs}
+              resolveDirName={resolveDirName}
               deviceName={selectedRunner?.name}
               loading={loadingWorkdirs}
               disabled={!executorId}

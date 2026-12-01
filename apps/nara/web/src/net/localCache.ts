@@ -21,6 +21,7 @@ import type {
   BuddyProfile,
   RawMessage,
   RunnerMetaResponse,
+  RunnerProjectAliasesSnapshot,
   ThreadMessagesResponse,
   ThreadsResponse,
 } from '../types';
@@ -51,10 +52,7 @@ const INDEX_BY_THREAD_NEWEST = 'by_thread_newest';
 
 export type ThreadsSnapshotStatus = 'active' | 'archived';
 
-export interface CachedRunnerAliases {
-  platform: string;
-  aliases: Array<[string, string]>;
-}
+export type CachedRunnerAliases = RunnerProjectAliasesSnapshot;
 
 export interface CachedThreadsSnapshotEntry {
   key: string;
@@ -930,21 +928,22 @@ export class NaraLocalCache {
 
         let nextMeta: RunnerMetaResponse | undefined = existingValid?.meta;
         if (patch.meta !== undefined) {
+          const { projectAliases: _stripAliases, ...incomingMeta } = patch.meta;
           const keepAgents = patch.preserveMetaAgents && existingValid?.meta;
           const keepProviders = patch.preserveMetaProviders && existingValid?.meta;
           const keepFavorites = patch.preserveMetaFavorites && existingValid?.meta;
           const keepPluginEngines = patch.preserveMetaPluginEngines && existingValid?.meta;
           const keepRemoteCatalogs = patch.preserveMetaRemoteCatalogs && existingValid?.meta;
           nextMeta = {
-            ...patch.meta,
+            ...incomingMeta,
             workdirs:
               patch.preserveMetaWorkdirs && existingValid?.meta?.workdirs
                 ? existingValid.meta.workdirs
-                : patch.meta.workdirs,
-            agents: keepAgents ? existingValid.meta!.agents : patch.meta.agents,
+                : incomingMeta.workdirs,
+            agents: keepAgents ? existingValid.meta!.agents : incomingMeta.agents,
             providers: keepProviders
               ? existingValid.meta!.providers
-              : patch.meta.providers,
+              : incomingMeta.providers,
             ...(keepProviders && existingValid.meta!.providerOrder !== undefined
               ? { providerOrder: existingValid.meta!.providerOrder }
               : {}),

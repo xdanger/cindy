@@ -15,6 +15,7 @@ import type {
   PendingSsoLogin,
   RunnerDevice,
   RunnerMetaResponse,
+  RunnerProjectAliasesSnapshot,
   RunnerRemoteCatalogsResult,
   SsoDiscovery,
   SwitchThreadModelPayload,
@@ -236,6 +237,12 @@ export const api = {
 
   getRunnerWorkdirs: (deviceId: string): Promise<string[]> =>
     runtime.getRunnerWorkdirs(deviceId),
+
+  peekCachedRunnerProjectAliases: (deviceId: string): RunnerProjectAliasesSnapshot | null =>
+    runtime.peekCachedRunnerProjectAliases(deviceId),
+
+  getRunnerProjectAliases: (deviceId: string): Promise<RunnerProjectAliasesSnapshot | null> =>
+    runtime.getRunnerProjectAliases(deviceId),
 
   getRunnerRemoteCatalogs: (deviceId: string): Promise<RunnerRemoteCatalogsResult> =>
     runtime.getRunnerRemoteCatalogs(deviceId),

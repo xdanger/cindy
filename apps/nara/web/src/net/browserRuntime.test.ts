@@ -1596,6 +1596,104 @@ describe('BrowserNaraRuntime & review regressions', () => {
       rt.dispose();
     });
 
+    // Basis: Project aliases fetched via shared DeviceConfigSyncStore single-flight must avoid
+    // duplicate RPCs across listThreads + NewThreadModal (including concurrent push invalidations),
+    // preserve live aliases on transient timeouts without marking fresh, and honor empty-alias
+    // deletions across cold IndexedDB reload without resurrecting an older cached alias.
+    // Coverage gap: prior tests only checked project aliases on thread rows, not shared single-flight
+    // reads, deletion persistence, or cold-reload hydration into runner meta / picker APIs.
+    // Minimal failing input: push invalidation while modal is active + listThreads, transient timeout,
+    // and alias deletion persisted before cold reload.
+    // Tier: unit
+    it('shares single-flight project alias reads across listThreads and modal, preserves on timeout, and honors deletions across reload', async () => {
+      const sharedIdb = createSharedInMemoryIdb();
+      const rt1 = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
+      vi.spyOn(rt1.controller, 'listDevices').mockResolvedValue([runner]);
+      vi.spyOn(rt1.controller, 'ensureLink').mockResolvedValue({} as never);
+      vi.spyOn(rt1.controller, 'subscribe').mockResolvedValue(undefined);
+      let aliasCalls = 0;
+      let hostAliases: Array<{ projectKey: string; alias: string }> = [
+        { projectKey: 'local:/Users/dev/Work/xdanger/cindy', alias: 'Cindy Custom' },
+      ];
+      let failAliasRead = false;
+      vi.spyOn(rt1.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+        if (channel === 'sidebar-settings:get-project-aliases') {
+          aliasCalls += 1;
+          if (failAliasRead) {
+            throw new Error('timeout');
+          }
+          return {
+            platform: 'darwin',
+            aliases: hostAliases,
+          };
+        }
+        if (channel === 'local-db:recent-workdirs:list') {
+          return [{ path: '/Users/dev/Work/xdanger/cindy', exists: true }];
+        }
+        if (channel === 'local-db:sessions:list') return [];
+        if (channel === 'local-db:bots:list') return [];
+        if (channel === 'maker:list-active') return [];
+        if (channel === 'maker:list-available-agents') return [{ id: 'codex', name: 'Codex' }];
+        if (channel === 'maker:provider:list') return { providers: [] };
+        if (channel === 'maker:model-favorites:get') return [];
+        if (channel === 'maker:list-plugin-engines') return [];
+        return null;
+      });
+
+      await rt1.bootstrap();
+      await rt1.listThreads('active');
+      expect(aliasCalls).toBe(1);
+      expect(rt1.peekCachedRunnerProjectAliases('dev-1')?.aliases).toEqual([
+        ['local:/Users/dev/Work/xdanger/cindy', 'Cindy Custom'],
+      ]);
+
+      // Opening NewThreadModal (`onlyStale: true`) reuses live aliases with 0 duplicate RPCs
+      const release = rt1.retainDeviceConfig('dev-1');
+      const meta = await rt1.getRunnerMeta('dev-1', { onlyStale: true });
+      expect(aliasCalls).toBe(1);
+      expect(meta.projectAliases?.aliases).toEqual([
+        ['local:/Users/dev/Work/xdanger/cindy', 'Cindy Custom'],
+      ]);
+
+      // Desktop rename push while modal is open + overlapping listThreads shares ONE alias RPC
+      hostAliases = [{ projectKey: 'local:/Users/dev/Work/xdanger/cindy', alias: 'Cindy v2' }];
+      rt1.deviceConfigs.handleRemotePush('dev-1', 'local-db:project-aliases:changed', {});
+      rt1.aggregator.applyRemotePush('dev-1', 'local-db:project-aliases:changed', {});
+      await rt1.listThreads('active');
+      expect(aliasCalls).toBe(2);
+      expect(rt1.peekCachedRunnerProjectAliases('dev-1')?.aliases).toEqual([
+        ['local:/Users/dev/Work/xdanger/cindy', 'Cindy v2'],
+      ]);
+
+      // Transient timeout during a later refresh preserves `Cindy v2` and keeps domain stale
+      failAliasRead = true;
+      rt1.deviceConfigs.handleRemotePush('dev-1', 'local-db:project-aliases:changed', {});
+      rt1.aggregator.applyRemotePush('dev-1', 'local-db:project-aliases:changed', {});
+      await rt1.listThreads('active');
+      expect(rt1.peekCachedRunnerProjectAliases('dev-1')?.aliases).toEqual([
+        ['local:/Users/dev/Work/xdanger/cindy', 'Cindy v2'],
+      ]);
+      expect(rt1.getDeviceConfigSnapshot('dev-1')?.hasStaleProjectAliases).toBe(true);
+
+      // Deleting the alias in Desktop persists an authoritative empty snapshot
+      failAliasRead = false;
+      hostAliases = [];
+      await rt1.listThreads('active', 80, null, true);
+      expect(rt1.peekCachedRunnerProjectAliases('dev-1')?.aliases).toEqual([]);
+      expect(rt1.getDeviceConfigSnapshot('dev-1')?.hasStaleProjectAliases).toBe(false);
+      release();
+      await rt1.flushCache();
+      rt1.dispose();
+
+      // Cold reload MUST honor the authoritative empty alias snapshot (never resurrect `Cindy Custom`)
+      const rt2 = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
+      await rt2.bootstrap();
+      expect(rt2.peekCachedRunnerProjectAliases('dev-1')?.aliases).toEqual([]);
+      const cachedMeta = await rt2.getCachedRunnerMeta('dev-1');
+      expect(cachedMeta?.projectAliases?.aliases).toEqual([]);
+      rt2.dispose();
+    });
+
     // Basis: Messages with attachments (send, steer with enqueue fallback, attachment-only, and createThread)
     // must route through Desktop's maker:input:enqueue / maker:input:steer with serialized files[] and JSON
     // persistedContent so Desktop materializes OSS/Agent-Net refs once for both agent and SQLite history.
