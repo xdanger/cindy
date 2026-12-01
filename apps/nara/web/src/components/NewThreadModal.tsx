@@ -27,6 +27,7 @@ import {
   type LightboxImageTarget,
 } from './ComposerAttachments';
 import { DevicePicker, WorkdirPicker, isImeComposing } from './ComposerPickers';
+import { isMobileViewportWidth, MOBILE_MEDIA_QUERY } from '../responsive';
 import {
   DEFAULT_COMPOSER_SEND_MODE,
   detectIsMac,
@@ -800,15 +801,59 @@ export function NewThreadModal({
 
   return (
     <div
-      className="nara-modal-backdrop"
+      className="nara-modal-backdrop nara-new-thread-backdrop"
       role="dialog"
       aria-modal="true"
       aria-label={t('newThread.title')}
+      tabIndex={-1}
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target !== e.currentTarget) return;
+        // On mobile the backdrop is an opaque full-screen shell surface; avoid accidental
+        // tap-below-card dismissal that would clear an in-progress draft or attachments,
+        // while keeping focus inside the dialog so Escape stays functional without popping
+        // the on-screen keyboard back up.
+        const isMobile =
+          typeof window !== 'undefined' &&
+          (typeof window.matchMedia === 'function'
+            ? window.matchMedia(MOBILE_MEDIA_QUERY).matches
+            : isMobileViewportWidth(window.innerWidth));
+        if (isMobile) {
+          e.currentTarget.focus({ preventScroll: true });
+          return;
+        }
+        onClose();
       }}
       onKeyDown={(e) => {
         if (isImeComposing(e)) return;
+        if (e.key === 'Tab') {
+          const focusables = Array.from(
+            e.currentTarget.querySelectorAll<HTMLElement>(
+              'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [contenteditable="true"], [tabindex]:not([tabindex="-1"])',
+            ),
+          ).filter((el) => el.offsetParent !== null);
+          if (focusables.length === 0) {
+            e.preventDefault();
+            return;
+          }
+          const first = focusables[0]!;
+          const last = focusables[focusables.length - 1]!;
+          const active = document.activeElement as HTMLElement | null;
+          if (e.shiftKey) {
+            if (
+              !active ||
+              active === e.currentTarget ||
+              active === first ||
+              !e.currentTarget.contains(active)
+            ) {
+              e.preventDefault();
+              last.focus();
+            }
+          } else if (!active || active === last || !e.currentTarget.contains(active)) {
+            e.preventDefault();
+            first.focus();
+          }
+          return;
+        }
         if (e.key === 'Escape') {
           e.preventDefault();
           if (lightboxImage) {
@@ -983,7 +1028,7 @@ export function NewThreadModal({
             <div className="nara-send-tooltip-wrap">
               <button
                 type="button"
-                className="nara-send-circle"
+                className={`nara-send-circle${!hasSendableInput && !submitting ? ' is-empty' : ''}`}
                 disabled={!canSubmit}
                 onClick={() => void handleSubmit()}
                 aria-label={t('newThread.submitHint')}
