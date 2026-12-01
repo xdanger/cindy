@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { en } from './en';
 import { zhCN } from './zhCN';
-import { matchBrowserLocale, translate } from './index';
+import { findBestLocaleMatch, matchBrowserLocale, resolveLocaleMatch, translate } from './index';
 
 describe('Nara i18n', () => {
   it('matches browser language preferences and falls back to English for unsupported locales', () => {
@@ -13,6 +13,17 @@ describe('Nara i18n', () => {
     expect(matchBrowserLocale(['ja-JP', 'zh-CN'])).toBe('zh-CN');
     expect(matchBrowserLocale([])).toBe('en');
     expect(matchBrowserLocale(null)).toBe('en');
+  });
+
+  it('resolves multi-locale BCP-47 tags including Chinese script variants and primary language fallback', () => {
+    const multi = ['en', 'zh-CN', 'zh-TW', 'ja', 'pt-BR'] as const;
+    expect(findBestLocaleMatch('zh-HK', multi)).toBe('zh-TW');
+    expect(findBestLocaleMatch('zh-Hant-MO', multi)).toBe('zh-TW');
+    expect(findBestLocaleMatch('zh-Hans-SG', multi)).toBe('zh-CN');
+    expect(findBestLocaleMatch('ja-JP', multi)).toBe('ja');
+    expect(findBestLocaleMatch('pt-PT', multi)).toBe('pt-BR');
+    expect(findBestLocaleMatch('ko-KR', multi)).toBeNull();
+    expect(resolveLocaleMatch('ko-KR', multi)).toBe('en');
   });
 
   it('interpolates parameters cleanly across locales', () => {

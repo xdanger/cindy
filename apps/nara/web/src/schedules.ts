@@ -12,6 +12,7 @@ import type {
   UnifiedSchedule,
   UnifiedThread,
 } from './types';
+import type { SupportedLocale } from './i18n/locales';
 import { makeThreadKey } from './net/threads';
 import { collapseWorktreeDir, extractProjectBasename } from './net/projectNaming';
 
@@ -651,7 +652,7 @@ export function formatRelativeScheduleTime(
 
 export function formatAbsoluteScheduleTime(
   timestampMs: number | null | undefined,
-  locale: 'en' | 'zh-CN',
+  locale: SupportedLocale,
 ): string | null {
   if (!timestampMs || !Number.isFinite(timestampMs)) return null;
   const date = new Date(timestampMs);
