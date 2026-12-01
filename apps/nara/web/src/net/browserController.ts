@@ -105,6 +105,9 @@ const AGENT_NET_STORAGE_PREFIX = 'nara_agent_net_id_v2_';
 const RENEWAL_MARGIN_MS = 24 * 60 * 60_000;
 const APP_VERSION = '0.9.0-web';
 const DEFAULT_MEDIA_RETRY_DELAY_MS = 500;
+const FOREGROUND_SUSPEND_RESTART_THRESHOLD_MS = 20_000;
+const HIDDEN_SUSPEND_CHECK_INTERVAL_MS = 5_000;
+const FOREGROUND_RESUME_DEDUP_MS = 1_000;
 
 function raceWithAbort<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return work;
@@ -293,6 +296,7 @@ export function overlayPresenceOnDirectory({
 
 export class BrowserNaraController {
   private client: PeerLinks | null = null;
+  private routedClient: RoutedDeviceLinkClient | null = null;
   private agentNetSocket: AgentNetSocket | null = null;
   private agentNetApi: PortableAgentNetClient | null = null;
   private agentNetIdentity: BrowserAgentNetIdentity | null = null;
@@ -320,6 +324,14 @@ export class BrowserNaraController {
   private startGeneration = 0;
   private recentLogs: LogEntry[] = [];
   private connectedAt = new Map<string, number>();
+  private lifecycleListenersDispose: (() => void) | null = null;
+  private hiddenSuspendTimer: ReturnType<typeof setInterval> | null = null;
+  private lastHiddenTickAt: number | null = null;
+  private detectedSuspendWhileHidden = false;
+  private wasFrozen = false;
+  private wasOffline = false;
+  private lastForegroundRestartAt = 0;
+  private lastForegroundResumeAt = 0;
 
   constructor(private readonly auth: BrowserAuth) {}
 
@@ -633,18 +645,24 @@ export class BrowserNaraController {
     let encrypted = false;
     let facade: PeerLinks | null = null;
     let sessionLinks!: AgentNetSessionLinks;
+    let agentNetOpenAttempt = 0;
 
     const openAgentNetSocket = async (): Promise<AgentNetSocket | null> => {
       if (this.agentNetRefused || !isCurrent()) return null;
+      const attempt = ++agentNetOpenAttempt;
+      const isCurrentAttempt = () => isCurrent() && agentNetOpenAttempt === attempt;
+      const assertCurrentAttempt = () => {
+        if (!isCurrentAttempt()) throw new Error('AGENT_NET_OWNER_CHANGED');
+      };
       try {
         const [{ api, identity }, coreModule] = await Promise.all([
           this.ensureAgentNetMemberSingleFlight(region, userId, generation),
           loadCoreWasmModule(),
         ]);
-        assertCurrent();
+        assertCurrentAttempt();
         const socket = await AgentNetSocket.openWithBindings({
           client: api,
-          assertCurrent,
+          assertCurrent: assertCurrentAttempt,
           userId,
           lanDiscovery: false,
           bindings: {
@@ -669,23 +687,28 @@ export class BrowserNaraController {
             else this.connectedAt.delete(deviceId);
           },
           onRelayReplaced: () => {
-            if (!isCurrent()) return;
+            if (!isCurrentAttempt()) return;
             routed.setDuplicateIdentityCooldown(true);
             this.agentNetSocket?.setDuplicateIdentityCooldown(true);
             this.log('warn', 'Agent-Net relay connection replaced (4409); slowing reconnect to prevent multi-tab eviction');
           },
           onIdentityRefused: (reason) => {
+            if (!isCurrentAttempt()) return false;
             this.agentNetRefused = true;
             this.log('warn', `Agent-Net 拒绝此设备 (${reason})，回退到 Device Link Relay`);
             return true;
           },
         });
-        assertCurrent();
+        if (!isCurrentAttempt()) {
+          socket.close();
+          return null;
+        }
         this.agentNetSocket?.close();
         this.agentNetSocket = socket;
         socket.useSessions({ laneFor: agentNetSessionLane, handlers: (peer) => sessionLinks.handlers(peer) });
         return socket;
       } catch (error) {
+        if (!isCurrentAttempt()) return null;
         const msg = error instanceof Error ? error.message : String(error);
         if (/401|403|DEVICE_REENROLLMENT_REQUIRES_APPROVAL/.test(msg)) {
           this.agentNetRefused = true;
@@ -799,12 +822,16 @@ export class BrowserNaraController {
     facade = routeSessionPeers(routed, sessionLinks, { debug: () => undefined });
 
     facade.onStatusChange((status) => {
+      const prevStatus = this.status;
       this.status = status;
       this.log('info', `连接状态变更：${status}${this.primaryEncrypted ? ' (Agent-Net E2EE)' : ''}`);
       if (status !== 'online') {
         this.linkedDevices.clear();
         // Clear cached presence on disconnect so stale offline snapshots never survive reconnect.
         this.presenceById.clear();
+      } else if (prevStatus !== 'online') {
+        // A freshly established connection supersedes any earlier hidden suspension detection.
+        this.detectedSuspendWhileHidden = false;
       }
       this.emit({ type: 'status', data: this.getStatusSnapshot() });
     });
@@ -884,8 +911,259 @@ export class BrowserNaraController {
       }
     });
 
+    this.routedClient = routed;
     this.client = facade;
     facade.start();
+    this.installLifecycleListeners();
+  }
+
+  private startHiddenSuspendWatch(): void {
+    if (this.lastHiddenTickAt === null) {
+      this.lastHiddenTickAt = Date.now();
+    }
+    if (this.hiddenSuspendTimer !== null) return;
+    // While the tab is hidden on desktop (alive, not frozen), timers still fire every ~5s so
+    // wall-clock gap stays small. When iOS Safari / OS sleep freezes JS timers, wall time jumps
+    // past FOREGROUND_SUSPEND_RESTART_THRESHOLD_MS, giving direct evidence of suspension.
+    this.hiddenSuspendTimer = setInterval(() => {
+      const now = Date.now();
+      const gap = this.lastHiddenTickAt !== null ? now - this.lastHiddenTickAt : 0;
+      if (gap >= FOREGROUND_SUSPEND_RESTART_THRESHOLD_MS) {
+        this.detectedSuspendWhileHidden = true;
+      }
+      this.lastHiddenTickAt = now;
+    }, HIDDEN_SUSPEND_CHECK_INTERVAL_MS);
+  }
+
+  private clearHiddenSuspendWatch(): void {
+    if (this.hiddenSuspendTimer !== null) {
+      clearInterval(this.hiddenSuspendTimer);
+      this.hiddenSuspendTimer = null;
+    }
+    this.lastHiddenTickAt = null;
+    this.detectedSuspendWhileHidden = false;
+  }
+
+  private installLifecycleListeners(): void {
+    this.disposeLifecycleListeners();
+    const win =
+      typeof window !== 'undefined' && typeof window.addEventListener === 'function' ? window : null;
+    const doc =
+      typeof document !== 'undefined' && typeof document.addEventListener === 'function' ? document : null;
+    if (!win && !doc) return;
+
+    if (doc && doc.visibilityState === 'hidden') {
+      this.startHiddenSuspendWatch();
+    }
+    this.wasOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+
+    const onVisibilityChange = () => {
+      if (!doc) return;
+      if (doc.visibilityState === 'hidden') {
+        this.startHiddenSuspendWatch();
+        return;
+      }
+      if (doc.visibilityState === 'visible') {
+        this.handleForegroundResume({ source: 'visibility', persisted: false });
+      }
+    };
+    const onFreeze = () => {
+      this.wasFrozen = true;
+      this.startHiddenSuspendWatch();
+    };
+    const onPageHide = () => {
+      this.startHiddenSuspendWatch();
+    };
+    const onPageShow = (event: Event) => {
+      if (!(event as { persisted?: unknown } | undefined)?.persisted) return;
+      this.handleForegroundResume({ source: 'pageshow', persisted: true });
+    };
+    const onOffline = () => {
+      this.wasOffline = true;
+    };
+    const onOnline = () => {
+      this.handleNetworkOnline();
+    };
+
+    if (doc) {
+      doc.addEventListener('visibilitychange', onVisibilityChange);
+      doc.addEventListener('freeze', onFreeze);
+    }
+    if (win) {
+      win.addEventListener('pagehide', onPageHide);
+      win.addEventListener('pageshow', onPageShow);
+      win.addEventListener('offline', onOffline);
+      win.addEventListener('online', onOnline);
+    }
+
+    this.lifecycleListenersDispose = () => {
+      if (doc && typeof doc.removeEventListener === 'function') {
+        doc.removeEventListener('visibilitychange', onVisibilityChange);
+        doc.removeEventListener('freeze', onFreeze);
+      }
+      if (win && typeof win.removeEventListener === 'function') {
+        win.removeEventListener('pagehide', onPageHide);
+        win.removeEventListener('pageshow', onPageShow);
+        win.removeEventListener('offline', onOffline);
+        win.removeEventListener('online', onOnline);
+      }
+    };
+  }
+
+  private disposeLifecycleListeners(): void {
+    if (this.lifecycleListenersDispose) {
+      this.lifecycleListenersDispose();
+      this.lifecycleListenersDispose = null;
+    }
+    this.clearHiddenSuspendWatch();
+    this.wasFrozen = false;
+    this.wasOffline = false;
+    this.lastForegroundRestartAt = 0;
+    this.lastForegroundResumeAt = 0;
+  }
+
+  private nudgeAgentNetSocket(opts: { wakeDisconnectedRelay: boolean; networkChanged: boolean; probeRelay: boolean }): void {
+    const socket = this.agentNetSocket;
+    if (!socket || this.agentNetRefused) return;
+    // Only reset WebRTC retry backoff when the network actually changed, or wake a disconnected
+    // Agent-Net relay uplink on explicit foreground return / confirmed offline->online recovery.
+    if (opts.networkChanged || (opts.wakeDisconnectedRelay && !socket.relayConnected())) {
+      socket.networkChanged();
+    }
+    if (opts.probeRelay) {
+      socket.relayStalled();
+    }
+  }
+
+  private recoverStaleOnlineConnections(client: PeerLinks, reason: string): void {
+    const primaryEncrypted = this.primaryEncrypted && Boolean(this.agentNetSocket && !this.agentNetRefused);
+    if (primaryEncrypted) {
+      // Preserve live Agent-Net encrypted Noise sessions & direct WebRTC channels: replace only the
+      // potentially half-open Agent-Net relay WebSocket uplink.
+      this.agentNetSocket!.replaceRelayConnection();
+      const legacy = this.routedClient?.legacyConnection() ?? null;
+      if (legacy) {
+        const legacyStatus = legacy.getStatus();
+        if (legacyStatus === 'online') {
+          legacy.restartConnection(reason);
+        } else if (legacyStatus === 'connecting') {
+          // Legacy is already reconnecting: wake ordinary backoff without bypassing 1013/1012/4409 cooldowns.
+          legacy.connectNow(reason, { keepInFlightAttempt: true });
+        }
+      }
+      return;
+    }
+    client.restartConnections(reason);
+  }
+
+  notifyForegroundResume(): void {
+    this.handleForegroundResume({ source: 'visibility', persisted: false });
+  }
+
+  private handleForegroundResume(opts: { source: 'visibility' | 'pageshow'; persisted: boolean }): void {
+    const client = this.client;
+    if (!client) return;
+    const status = client.getStatus();
+    if (status === 'stopped') return;
+    const now = Date.now();
+    const suspendGapMs = this.lastHiddenTickAt !== null ? Math.max(0, now - this.lastHiddenTickAt) : 0;
+    const observedSuspend =
+      opts.persisted ||
+      this.wasFrozen ||
+      this.detectedSuspendWhileHidden ||
+      suspendGapMs >= FOREGROUND_SUSPEND_RESTART_THRESHOLD_MS;
+    this.clearHiddenSuspendWatch();
+    this.wasFrozen = false;
+    // Keep watching if this leader tab itself is still hidden (e.g. a standby tab resumed in foreground).
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      this.startHiddenSuspendWatch();
+    }
+
+    // Deduplicate paired pageshow(persisted) + visibilitychange(visible) events from the same resume.
+    // A stronger suspension trigger (persisted pageshow arriving right after a probe) is still allowed
+    // to upgrade to recovery, while trailing events right after recovery are ignored.
+    if (now - this.lastForegroundRestartAt < FOREGROUND_RESUME_DEDUP_MS) {
+      return;
+    }
+
+    if (status === 'online') {
+      if (observedSuspend) {
+        this.lastForegroundRestartAt = now;
+        this.lastForegroundResumeAt = now;
+        this.log(
+          'info',
+          `Foreground resume (${opts.source}, ${opts.persisted ? 'persisted' : `suspended ${Math.round(suspendGapMs / 1000)}s`}): recovering connection`,
+        );
+        this.recoverStaleOnlineConnections(client, 'foreground-resume');
+        return;
+      }
+      if (now - this.lastForegroundResumeAt < FOREGROUND_RESUME_DEDUP_MS) {
+        return;
+      }
+      this.lastForegroundResumeAt = now;
+      client.notifyNetworkChanged({ urgent: true });
+      this.nudgeAgentNetSocket({ wakeDisconnectedRelay: true, networkChanged: false, probeRelay: true });
+      return;
+    }
+
+    if (now - this.lastForegroundResumeAt < FOREGROUND_RESUME_DEDUP_MS) {
+      return;
+    }
+    this.lastForegroundResumeAt = now;
+    // Explicit user foreground return overrides 1013 congestion cooldown, but preserves 4409
+    // duplicate-identity cooldown so tab switching does not re-evict a winning session.
+    client.connectAllNow('foreground', {
+      overrideCongestionCooldown: this.issue?.kind !== 'replaced',
+      keepInFlightAttempt: true,
+    });
+    this.nudgeAgentNetSocket({
+      wakeDisconnectedRelay: this.issue?.kind !== 'replaced',
+      networkChanged: false,
+      probeRelay: false,
+    });
+  }
+
+  private handleNetworkOnline(): void {
+    const recoveredFromOffline = this.wasOffline;
+    this.wasOffline = false;
+    const client = this.client;
+    if (!client) return;
+    const status = client.getStatus();
+    if (status === 'stopped') return;
+    const isHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+    if (isHidden && !recoveredFromOffline) return;
+    const now = Date.now();
+
+    if (status === 'online') {
+      if (now - this.lastForegroundRestartAt < FOREGROUND_RESUME_DEDUP_MS) {
+        return;
+      }
+      if (recoveredFromOffline) {
+        this.lastForegroundRestartAt = now;
+        this.lastForegroundResumeAt = now;
+        this.log('info', 'Browser network back online after offline: recovering relay connection');
+        this.recoverStaleOnlineConnections(client, 'network-online');
+      } else {
+        client.notifyNetworkChanged({ urgent: true });
+        this.nudgeAgentNetSocket({
+          wakeDisconnectedRelay: false,
+          networkChanged: false,
+          probeRelay: true,
+        });
+      }
+      return;
+    }
+
+    // Automatic browser 'online' events wake ordinary reconnect backoff without bypassing
+    // server-imposed 1013 congestion, 1012 service-restart, or 4409 duplicate-identity cooldowns.
+    client.connectAllNow('network-online', {
+      keepInFlightAttempt: true,
+    });
+    this.nudgeAgentNetSocket({
+      wakeDisconnectedRelay: recoveredFromOffline,
+      networkChanged: recoveredFromOffline,
+      probeRelay: false,
+    });
   }
 
   private handleInboundPush(deviceId: string, payload: PushPayload | undefined): void {
@@ -914,6 +1192,7 @@ export class BrowserNaraController {
   }
 
   private async stopInternal(emitStatus: boolean): Promise<void> {
+    this.disposeLifecycleListeners();
     this.startedScope = null;
     this.linkedDevices.clear();
     this.openingLinks.clear();
@@ -930,6 +1209,7 @@ export class BrowserNaraController {
     remoteMediaCache.clear();
     this.client?.stop();
     this.client = null;
+    this.routedClient = null;
     this.agentNetSocket?.close();
     this.agentNetSocket = null;
     this.agentNetApi = null;

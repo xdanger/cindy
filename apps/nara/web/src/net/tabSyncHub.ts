@@ -97,6 +97,7 @@ type HubMessage<TEvent> =
       subscribedThreads: string[];
       retainedConfigDevices: string[];
       visible?: boolean;
+      foregroundResume?: boolean;
     }
   | {
       kind: 'peer-goodbye';
@@ -119,6 +120,7 @@ export interface TabSyncHubOptions<TEvent> {
   onLeaderReady?: (leaderTabId: string) => void;
   onThreadSubscriptionDiff?: (diff: { added: string[]; removed: string[] }) => void;
   onConfigRetainDiff?: (diff: { added: string[]; removed: string[] }) => void;
+  onPeerForegroundResume?: (fromTabId: string) => void;
 }
 
 interface PendingRpc {
@@ -183,6 +185,7 @@ export class TabSyncHub<TEvent> {
   private readonly onLeaderReadyFn: TabSyncHubOptions<TEvent>['onLeaderReady'];
   private readonly onThreadSubscriptionDiffFn: TabSyncHubOptions<TEvent>['onThreadSubscriptionDiff'];
   private readonly onConfigRetainDiffFn: TabSyncHubOptions<TEvent>['onConfigRetainDiff'];
+  private readonly onPeerForegroundResumeFn: TabSyncHubOptions<TEvent>['onPeerForegroundResume'];
 
   private channel: BroadcastChannel | null = null;
   private started = false;
@@ -208,6 +211,7 @@ export class TabSyncHub<TEvent> {
   private unsubscribeLeaderState: (() => void) | null = null;
   private unsubscribeLeaderId: (() => void) | null = null;
   private boundUnloadHandler: (() => void) | null = null;
+  private boundPageShowHandler: ((event: Event) => void) | null = null;
   private boundVisibilityHandler: (() => void) | null = null;
 
   constructor(opts: TabSyncHubOptions<TEvent>) {
@@ -221,6 +225,7 @@ export class TabSyncHub<TEvent> {
     this.onLeaderReadyFn = opts.onLeaderReady;
     this.onThreadSubscriptionDiffFn = opts.onThreadSubscriptionDiff;
     this.onConfigRetainDiffFn = opts.onConfigRetainDiff;
+    this.onPeerForegroundResumeFn = opts.onPeerForegroundResume;
   }
 
   isLeader(): boolean {
@@ -297,12 +302,19 @@ export class TabSyncHub<TEvent> {
       };
       window.addEventListener('pagehide', this.boundUnloadHandler);
       window.addEventListener('beforeunload', this.boundUnloadHandler);
+      this.boundPageShowHandler = (event: Event) => {
+        if (!this.isLeader() && Boolean((event as { persisted?: unknown } | undefined)?.persisted)) {
+          this.announcePeerState({ foregroundResume: true });
+        }
+      };
+      window.addEventListener('pageshow', this.boundPageShowHandler);
     }
 
     if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
       this.boundVisibilityHandler = () => {
         if (!this.isLeader()) {
-          this.announcePeerState();
+          const becameVisible = document.visibilityState === 'visible';
+          this.announcePeerState(becameVisible ? { foregroundResume: true } : undefined);
         }
       };
       document.addEventListener('visibilitychange', this.boundVisibilityHandler);
@@ -580,7 +592,7 @@ export class TabSyncHub<TEvent> {
     });
   }
 
-  private announcePeerState(): void {
+  private announcePeerState(opts?: { foregroundResume?: boolean }): void {
     if (!this.started || this.isLeader()) return;
     const visible = typeof document === 'undefined' || document.visibilityState !== 'hidden';
     this.post({
@@ -589,6 +601,7 @@ export class TabSyncHub<TEvent> {
       subscribedThreads: [...this.localSubscribedThreads],
       retainedConfigDevices: [...this.localRetainedConfigs.keys()],
       visible,
+      ...(opts?.foregroundResume ? { foregroundResume: true } : {}),
     });
   }
 
@@ -744,6 +757,9 @@ export class TabSyncHub<TEvent> {
         new Set(Array.isArray(msg.retainedConfigDevices) ? msg.retainedConfigDevices : []),
       );
       this.emitPeerDiffs(prevThreads, prevConfigs);
+      if (msg.foregroundResume) {
+        this.onPeerForegroundResumeFn?.(msg.fromTabId);
+      }
       return;
     }
 
@@ -841,6 +857,10 @@ export class TabSyncHub<TEvent> {
       window.removeEventListener('beforeunload', this.boundUnloadHandler);
     }
     this.boundUnloadHandler = null;
+    if (typeof window !== 'undefined' && this.boundPageShowHandler) {
+      window.removeEventListener('pageshow', this.boundPageShowHandler);
+    }
+    this.boundPageShowHandler = null;
     if (typeof document !== 'undefined' && this.boundVisibilityHandler) {
       document.removeEventListener('visibilitychange', this.boundVisibilityHandler);
     }

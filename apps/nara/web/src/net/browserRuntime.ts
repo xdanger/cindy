@@ -723,6 +723,10 @@ export class BrowserNaraRuntime {
           }
         }
       },
+      onPeerForegroundResume: () => {
+        if (!this.auth.getState().authenticated) return;
+        this.controller.notifyForegroundResume?.();
+      },
     });
 
     // Cross-tab logout/invalidation: immediately drop in-memory, aggregator, and local auth
