@@ -13,7 +13,7 @@ import History from '@tiptap/extension-history';
 import Paragraph from '@tiptap/extension-paragraph';
 import Placeholder from '@tiptap/extension-placeholder';
 import Text from '@tiptap/extension-text';
-import { lift, liftEmptyBlock } from '@tiptap/pm/commands';
+import { lift, liftEmptyBlock, splitBlock } from '@tiptap/pm/commands';
 import {
   Fragment,
   Slice,
@@ -657,6 +657,34 @@ export const ComposerOrderedList = Node.create({
   },
 });
 
+export const ComposerHardBreak = HardBreak.extend({
+  addKeyboardShortcuts() {
+    return {
+      // Mod-Enter is reserved for sending messages in MarkdownComposer.
+      'Shift-Enter': () => {
+        const { state, view } = this.editor;
+        if (state.selection.$from.parent.type.spec.code) {
+          return false;
+        }
+        const activeMarks = (
+          state.storedMarks ??
+          (state.selection.$to.parentOffset > 0 ? state.selection.$from.marks() : [])
+        ).filter((mark) => mark.type.name !== 'code');
+        if (state.selection.$from.parent.type.name === 'paragraph' && !isInsideListItem(state)) {
+          return splitBlock(state, (tr) => {
+            tr.setStoredMarks(activeMarks);
+            view.dispatch(tr.scrollIntoView());
+          });
+        }
+        const tr = state.tr.replaceSelectionWith(this.type.create(), false);
+        tr.setStoredMarks(activeMarks);
+        view.dispatch(tr.scrollIntoView());
+        return true;
+      },
+    };
+  },
+});
+
 export function createMarkdownComposerExtensions(
   placeholder: string | (() => string),
 ): Extensions {
@@ -664,7 +692,7 @@ export function createMarkdownComposerExtensions(
     Document,
     Paragraph,
     Text,
-    HardBreak,
+    ComposerHardBreak,
     History,
     ComposerHeading,
     ComposerCodeBlock,
@@ -1566,4 +1594,103 @@ export function serializeDocToMarkdown(doc: PMNode): string {
     return '';
   }
   return serializeFragmentToMarkdown(doc.content);
+}
+
+// ─── Smart Single-Line / Multiline Enter Resolution ─────────────────────────
+
+export type ComposerEnterAction = 'submit' | 'ignore' | 'passthrough';
+
+export interface ComposerEnterKeyEvent {
+  key: string;
+  metaKey: boolean;
+  ctrlKey: boolean;
+  shiftKey: boolean;
+  altKey: boolean;
+  repeat?: boolean;
+  isComposing?: boolean;
+}
+
+export interface ComposerEnterOptions {
+  hasAttachments?: boolean;
+  touchOnly?: boolean;
+}
+
+function isOpeningCodeFenceParagraph(doc: PMNode): boolean {
+  if (doc.childCount !== 1) return false;
+  const only = doc.firstChild;
+  if (!only || only.type.name !== 'paragraph' || only.childCount === 0) return false;
+  // Exclude literal inline-code spans (e.g. `` `~~~` is a fence ``), while still recognizing
+  // fence openers typed with non-code formatting like bold or italic.
+  let hasInlineCode = false;
+  only.forEach((child) => {
+    if (child.marks.some((mark) => mark.type.name === 'code')) {
+      hasInlineCode = true;
+    }
+  });
+  if (hasInlineCode) return false;
+  return matchFenceOpening(only.textContent) !== null;
+}
+
+export function isComposerDocMultiline(doc: PMNode): boolean {
+  if (doc.childCount !== 1) {
+    return true;
+  }
+  const only = doc.firstChild;
+  if (!only || only.type.name !== 'paragraph') {
+    // Structured blocks (code blocks, lists, blockquotes, headings) use Enter
+    // for block editing rather than immediately submitting.
+    return true;
+  }
+  let hasBreak = false;
+  only.descendants((node) => {
+    if (hasBreak) return false;
+    if (node.type.name === 'hardBreak') {
+      hasBreak = true;
+      return false;
+    }
+    if (node.isText && node.text && node.text.includes('\n')) {
+      hasBreak = true;
+      return false;
+    }
+    return true;
+  });
+  return hasBreak;
+}
+
+export function canPlainEnterSendDoc(doc: PMNode): boolean {
+  return !isComposerDocMultiline(doc) && !isOpeningCodeFenceParagraph(doc);
+}
+
+export function resolveComposerEnterAction(
+  state: EditorState,
+  event: ComposerEnterKeyEvent,
+  options: ComposerEnterOptions = {},
+): ComposerEnterAction {
+  if (event.key !== 'Enter') return 'passthrough';
+  if (event.isComposing) return 'passthrough';
+
+  const isModifierEnter = (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey;
+  if (isModifierEnter) {
+    return event.repeat ? 'ignore' : 'submit';
+  }
+
+  // Shift+Enter, Alt+Enter, other modifier combos, and touch-only virtual keyboards insert newlines.
+  if (event.shiftKey || event.altKey || event.metaKey || event.ctrlKey || options.touchOnly) {
+    return 'passthrough';
+  }
+
+  // Multiline content, structured blocks, or unfinished code-fence openers (``` / ~~~ / ````):
+  // Enter continues editing; Cmd/Ctrl+Enter sends.
+  if (!canPlainEnterSendDoc(state.doc)) {
+    return 'passthrough';
+  }
+
+  // Single-line plain paragraph: Enter sends when there is sendable text or attachments.
+  if (event.repeat) {
+    return 'ignore';
+  }
+  if (!docHasSendableText(state.doc) && !options.hasAttachments) {
+    return 'ignore';
+  }
+  return 'submit';
 }

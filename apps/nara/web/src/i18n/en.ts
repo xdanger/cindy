@@ -409,7 +409,7 @@ export const en = {
   'shortcuts.action.cycleTheme.label': 'Switch appearance',
   'shortcuts.action.cycleTheme.desc': 'Cycle between system, light, and dark themes',
   'shortcuts.action.sendMessage.label': 'Send message',
-  'shortcuts.action.sendMessage.desc': 'Send the message in the composer',
+  'shortcuts.action.sendMessage.desc': 'Enter sends single-line messages on desktop; multiline uses this shortcut',
 
   // Login View
   'login.kicker': 'RunCindy · Web',
