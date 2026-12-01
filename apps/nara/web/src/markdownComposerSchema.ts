@@ -13,20 +13,29 @@ import History from '@tiptap/extension-history';
 import Paragraph from '@tiptap/extension-paragraph';
 import Placeholder from '@tiptap/extension-placeholder';
 import Text from '@tiptap/extension-text';
-import { lift, liftEmptyBlock, splitBlock } from '@tiptap/pm/commands';
+import {
+  joinTextblockBackward,
+  joinTextblockForward,
+  lift,
+  liftEmptyBlock,
+  splitBlock,
+} from '@tiptap/pm/commands';
 import {
   Fragment,
   Slice,
   type Mark as PMMark,
   type MarkType,
   type Node as PMNode,
+  type NodeType,
   type Schema,
 } from '@tiptap/pm/model';
 import { liftListItem, sinkListItem, splitListItem } from '@tiptap/pm/schema-list';
-import { TextSelection, type EditorState } from '@tiptap/pm/state';
+import { TextSelection, type EditorState, type Transaction } from '@tiptap/pm/state';
+import { canJoin } from '@tiptap/pm/transform';
 import {
   DEFAULT_COMPOSER_SEND_MODE,
   SHORTCUT_DEFINITIONS,
+  detectIsMac,
   loadShortcutOverrides,
   normalizeCombo,
   resolveShortcutBindings,
@@ -544,6 +553,176 @@ function isEmptyListItem(state: EditorState): boolean {
   return false;
 }
 
+function isListNodeTypeName(name: string | undefined): boolean {
+  return name === 'bulletList' || name === 'orderedList';
+}
+
+function isDirectListItemParagraphEnd(listNode: PMNode): boolean {
+  let parent: PMNode | null = null;
+  let scan: PMNode | null = listNode;
+  while (scan && !scan.isTextblock) {
+    if (!isListNodeTypeName(scan.type.name) && scan.type.name !== 'listItem') {
+      return false;
+    }
+    parent = scan;
+    scan = scan.lastChild;
+  }
+  return scan?.type.name === 'paragraph' && parent?.type.name === 'listItem';
+}
+
+function isUnquotedListItemParagraphPath(
+  $from: EditorState['selection']['$from'],
+  listDepth: number,
+): boolean {
+  if ($from.parent.type.name !== 'paragraph' || $from.depth <= listDepth) {
+    return false;
+  }
+  if ($from.node($from.depth - 1).type.name !== 'listItem') {
+    return false;
+  }
+  for (let depth = $from.depth - 1; depth >= listDepth; depth -= 1) {
+    const name = $from.node(depth).type.name;
+    if (name !== 'listItem' && !isListNodeTypeName(name)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Tracks the exact gap paragraph position created when `liftListItem` splits a list into two
+// halves, keyed by the resulting immutable ProseMirror doc so removing that gap rejoins the
+// original list without merging independent renumbered lists (e.g. `1. first\n\n1. restart`).
+const splitListGapByDoc = new WeakMap<PMNode, number>();
+
+function liftListItemWithSplitTracking(
+  itemType: NodeType,
+  state: EditorState,
+  dispatch: (tr: Transaction) => void,
+): boolean {
+  return liftListItem(itemType)(state, (tr) => {
+    const $sel = tr.selection.$from;
+    if ($sel.depth >= 1) {
+      const gapPos = $sel.before();
+      const before = tr.doc.resolve(gapPos).nodeBefore;
+      const after = tr.doc.resolve($sel.after()).nodeAfter;
+      if (before && after && before.type === after.type && isListNodeTypeName(before.type.name)) {
+        splitListGapByDoc.set(tr.doc, gapPos);
+      }
+    }
+    dispatch(tr);
+  });
+}
+
+function canRejoinAdjacentLists(
+  before: PMNode | null,
+  after: PMNode | null,
+  isSplitGap: boolean,
+): boolean {
+  if (!before || !after || before.type !== after.type) return false;
+  if (before.type.name === 'bulletList') {
+    return before.attrs.marker === after.attrs.marker;
+  }
+  if (before.type.name === 'orderedList') {
+    if (isSplitGap) return true;
+    const beforeStart = Number(before.attrs.start) || 1;
+    const afterStart = Number(after.attrs.start) || 1;
+    return afterStart === beforeStart + before.childCount;
+  }
+  return false;
+}
+
+function dispatchWithListRejoin(
+  dispatch: (tr: Transaction) => void,
+  listDepth: number,
+  isSplitGap: boolean,
+): (tr: Transaction) => void {
+  return (tr) => {
+    const $sel = tr.selection.$from;
+    if ($sel.depth >= listDepth) {
+      const afterListPos = $sel.after(listDepth);
+      const $boundary = tr.doc.resolve(afterListPos);
+      if (
+        canRejoinAdjacentLists($boundary.nodeBefore, $boundary.nodeAfter, isSplitGap) &&
+        canJoin(tr.doc, afterListPos)
+      ) {
+        tr.join(afterListPos);
+      }
+    }
+    dispatch(tr);
+  };
+}
+
+function joinParagraphBackwardIntoList(
+  state: EditorState,
+  dispatch: (tr: Transaction) => void,
+): boolean {
+  const { $from, empty } = state.selection;
+  if (!empty || $from.parent.type.name !== 'paragraph' || $from.parentOffset !== 0) {
+    return false;
+  }
+  const gapPos = $from.before();
+  const prev = state.doc.resolve(gapPos).nodeBefore;
+  if (!prev || !isListNodeTypeName(prev.type.name)) {
+    return false;
+  }
+  // Never merge non-empty prose into a fenced code block, blockquote, or heading at the end
+  // of the preceding list, while still consuming Backspace so `deleteBarrier` cannot re-wrap
+  // it into a new `listItem`.
+  if ($from.parent.content.size > 0 && !isDirectListItemParagraphEnd(prev)) {
+    return true;
+  }
+  // ProseMirror's default `joinBackward` -> `deleteBarrier` wraps a trailing `paragraph`
+  // back into a preceding `bulletList`/`orderedList` via `findWrapping`, resurrecting the
+  // list marker right after `liftListItem`. Join directly into the list's last textblock,
+  // and rejoin split halves if removing the gap puts two compatible lists back together.
+  const listDepth = $from.depth;
+  const isSplitGap = splitListGapByDoc.get(state.doc) === gapPos;
+  if (joinTextblockBackward(state, dispatchWithListRejoin(dispatch, listDepth, isSplitGap))) {
+    return true;
+  }
+  // If the list ends with a node that rejects this paragraph's inline content, consume
+  // Backspace rather than letting `deleteBarrier` re-wrap the paragraph into a new `listItem`.
+  return true;
+}
+
+function joinParagraphForwardIntoList(
+  state: EditorState,
+  dispatch: (tr: Transaction) => void,
+): boolean {
+  const { $from, empty } = state.selection;
+  if (
+    !empty ||
+    $from.parent.content.size === 0 ||
+    $from.parentOffset !== $from.parent.content.size ||
+    !isInsideListItem(state)
+  ) {
+    return false;
+  }
+  for (let d = $from.depth; d > 0; d -= 1) {
+    const node = $from.node(d);
+    if ($from.index(d - 1) < $from.node(d - 1).childCount - 1) {
+      if (isListNodeTypeName(node.type.name)) {
+        const gapPos = $from.after(d);
+        const next = state.doc.resolve(gapPos).nodeAfter;
+        if (next?.type.name === 'paragraph') {
+          // Never pull non-empty prose into a fenced code block, blockquote, or heading at
+          // the end of a list item (including lists nested inside a blockquote).
+          if (next.content.size > 0 && !isUnquotedListItemParagraphPath($from, d)) {
+            return true;
+          }
+          const isSplitGap = splitListGapByDoc.get(state.doc) === gapPos;
+          if (joinTextblockForward(state, dispatchWithListRejoin(dispatch, d, isSplitGap))) {
+            return true;
+          }
+          return true;
+        }
+      }
+      return false;
+    }
+  }
+  return false;
+}
+
 export const ComposerListItem = Node.create({
   name: 'listItem',
   content: 'paragraph block*',
@@ -555,13 +734,39 @@ export const ComposerListItem = Node.create({
     return ['li', mergeAttributes(HTMLAttributes), 0];
   },
   addKeyboardShortcuts() {
+    const handleBackspace = () => {
+      const { state, view } = this.editor;
+      const { $from, empty } = state.selection;
+      if (!empty || $from.parentOffset !== 0) return false;
+      if (isInsideListItem(state)) {
+        if ($from.parent.type.spec.code) return false;
+        if (
+          $from.depth >= 2 &&
+          $from.node($from.depth - 1).type === this.type &&
+          $from.index($from.depth - 1) === 0
+        ) {
+          return liftListItemWithSplitTracking(this.type, state, view.dispatch);
+        }
+      }
+      return joinParagraphBackwardIntoList(state, view.dispatch);
+    };
+    const handleAfterListBackspace = () => {
+      const { state, view } = this.editor;
+      return joinParagraphBackwardIntoList(state, view.dispatch);
+    };
+    const handleAfterListDelete = () => {
+      const { state, view } = this.editor;
+      return joinParagraphForwardIntoList(state, view.dispatch);
+    };
+    const isMac = detectIsMac();
+
     return {
       Enter: () => {
         const { state, view } = this.editor;
         if (!isInsideListItem(state)) return false;
         if (state.selection.$from.parent.type.spec.code) return false;
         if (isEmptyListItem(state)) {
-          return liftListItem(this.type)(state, view.dispatch);
+          return liftListItemWithSplitTracking(this.type, state, view.dispatch);
         }
         return splitListItem(this.type)(state, view.dispatch);
       },
@@ -575,22 +780,36 @@ export const ComposerListItem = Node.create({
         const { state, view } = this.editor;
         if (!isInsideListItem(state)) return false;
         if (state.selection.$from.parent.type.spec.code) return false;
-        return liftListItem(this.type)(state, view.dispatch);
+        return liftListItemWithSplitTracking(this.type, state, view.dispatch);
       },
-      Backspace: () => {
-        const { state, view } = this.editor;
-        const { $from, empty } = state.selection;
-        if (!empty || $from.parentOffset !== 0 || !isInsideListItem(state)) return false;
-        if ($from.parent.type.spec.code) return false;
-        if (
-          $from.depth >= 2 &&
-          $from.node($from.depth - 1).type === this.type &&
-          $from.index($from.depth - 1) === 0
-        ) {
-          return liftListItem(this.type)(state, view.dispatch);
-        }
-        return false;
-      },
+      Backspace: handleBackspace,
+      'Shift-Backspace': () =>
+        isClaimedByGlobalInputShortcut('Shift+Backspace') ? true : handleAfterListBackspace(),
+      'Mod-Backspace': () =>
+        isClaimedByGlobalInputShortcut('Mod+Backspace') ? true : handleAfterListBackspace(),
+      Delete: handleAfterListDelete,
+      'Mod-Delete': () =>
+        isClaimedByGlobalInputShortcut('Mod+Delete') ? true : handleAfterListDelete(),
+      ...(isMac
+        ? {
+            'Alt-Backspace': () =>
+              isClaimedByGlobalInputShortcut('Alt+Backspace')
+                ? true
+                : handleAfterListBackspace(),
+            'Alt-Delete': () =>
+              isClaimedByGlobalInputShortcut('Alt+Delete') ? true : handleAfterListDelete(),
+            'Ctrl-h': () =>
+              isClaimedByGlobalInputShortcut('Ctrl+H') ? true : handleAfterListBackspace(),
+            'Ctrl-d': () =>
+              isClaimedByGlobalInputShortcut('Ctrl+D') ? true : handleAfterListDelete(),
+            'Alt-d': () =>
+              isClaimedByGlobalInputShortcut('Alt+D') ? true : handleAfterListDelete(),
+            'Ctrl-Alt-Backspace': () =>
+              isClaimedByGlobalInputShortcut('Ctrl+Alt+Backspace')
+                ? true
+                : handleAfterListDelete(),
+          }
+        : {}),
     };
   },
 });
