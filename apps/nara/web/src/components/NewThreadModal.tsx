@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ArrowRight, Loader2, Paperclip, X } from 'lucide-react';
 import { api } from '../api';
 import { useI18n } from '../i18n';
@@ -150,6 +150,7 @@ export function NewThreadModal({
     if (saved && onlineRunners.some((r) => r.deviceId === saved)) return saved;
     return onlineRunners[0]?.deviceId ?? '';
   });
+  const submitTooltipId = useId();
   const [prompt, setPrompt] = useState('');
   const [plainEnterSends, setPlainEnterSends] = useState(() => sendMode !== 'mod-enter');
   const isTouchOnly = useVirtualKeyboardActive();
@@ -985,6 +986,7 @@ export function NewThreadModal({
                 disabled={!canSubmit}
                 onClick={() => void handleSubmit()}
                 aria-label={t('newThread.submitHint')}
+                aria-describedby={submitTooltipId}
                 aria-keyshortcuts={submitTooltip.ariaShortcut ?? undefined}
               >
                 {submitting ? (
@@ -995,10 +997,12 @@ export function NewThreadModal({
                   <ArrowRight size={15} />
                 )}
               </button>
-              <div className="nara-send-tooltip" role="tooltip" aria-hidden="true">
+              <div id={submitTooltipId} className="nara-send-tooltip" role="tooltip">
                 <span>{submitTooltip.label}</span>
                 {submitTooltip.shortcut && (
-                  <kbd className="nara-update-kbd">{submitTooltip.shortcut}</kbd>
+                  <kbd className="nara-update-kbd" aria-hidden="true">
+                    {submitTooltip.shortcut}
+                  </kbd>
                 )}
               </div>
             </div>

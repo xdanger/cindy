@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import {
   AlertCircle,
   Archive,
@@ -485,6 +485,7 @@ export function ThreadView({
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
     return window.matchMedia('(hover: none), (pointer: coarse)').matches;
   });
+  const sendTooltipId = useId();
   const [plainEnterSends, setPlainEnterSends] = useState(() => sendMode !== 'mod-enter');
   const isTouchOnly = useVirtualKeyboardActive();
   const [sendError, setSendError] = useState<string | null>(null);
@@ -2058,6 +2059,7 @@ export function ThreadView({
                       aria-label={
                         actionButton.mode === 'enqueue' ? t('thread.queueSend') : t('thread.send')
                       }
+                      aria-describedby={sendTooltipId}
                       aria-keyshortcuts={sendTooltip.ariaShortcut ?? undefined}
                     >
                       {actionButton.loading ? (
@@ -2068,10 +2070,12 @@ export function ThreadView({
                         <ArrowUp size={15} />
                       )}
                     </button>
-                    <div className="nara-send-tooltip" role="tooltip" aria-hidden="true">
+                    <div id={sendTooltipId} className="nara-send-tooltip" role="tooltip">
                       <span>{sendTooltip.label}</span>
                       {sendTooltip.shortcut && (
-                        <kbd className="nara-update-kbd">{sendTooltip.shortcut}</kbd>
+                        <kbd className="nara-update-kbd" aria-hidden="true">
+                          {sendTooltip.shortcut}
+                        </kbd>
                       )}
                     </div>
                   </div>
