@@ -381,6 +381,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     const onLanguageChange = () => setBrowserLocale(detectBrowserLocale());
     const onStorage = (ev: StorageEvent) => {
       if (ev.key === LOCALE_STORAGE_KEY) {
+        loadSeqRef.current += 1;
         setPendingLocalePref(null);
         setLocaleLoadError(null);
         setLocalePrefState(loadLocalePreference());
@@ -399,6 +400,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (pendingLocalePref !== null) return;
     if (isLocaleLoaded(requestedLocale)) {
+      loadSeqRef.current += 1;
       setDisplayLocale(resolveLoadedLocale(requestedLocale));
       setLocaleLoadError((prev) => (prev && prev.locale === requestedLocale ? null : prev));
       return;

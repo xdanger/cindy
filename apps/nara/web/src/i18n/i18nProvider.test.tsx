@@ -153,4 +153,62 @@ describe('Nara i18n startup timeout & failed switch recovery', () => {
     expect(ctx!.localeLoadError).toBeNull();
     expect(document.documentElement.lang).toBe('fr');
   });
+
+  it('invalidates an in-flight switch when another tab updates localStorage to a loaded locale', async () => {
+    await loadLocaleCatalog('de');
+    localStorage.setItem(LOCALE_STORAGE_KEY, 'en');
+
+    let resolveFr: ((mod: { default: typeof import('./locales/fr').default }) => void) | null = null;
+    setLocaleLoaderForTests(
+      'fr',
+      () =>
+        new Promise((resolve) => {
+          resolveFr = resolve;
+        }),
+    );
+
+    let ctx: I18nContextValue | null = null;
+    function Probe() {
+      ctx = useI18n();
+      return null;
+    }
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root!.render(
+        <I18nProvider>
+          <Probe />
+        </I18nProvider>,
+      );
+    });
+
+    // Start slow switch to French in this tab.
+    await act(async () => {
+      ctx!.setLocalePref('fr');
+    });
+    expect(ctx!.pendingLocalePref).toBe('fr');
+
+    // Another tab switches to already-loaded German and emits storage event.
+    await act(async () => {
+      localStorage.setItem(LOCALE_STORAGE_KEY, 'de');
+      window.dispatchEvent(new StorageEvent('storage', { key: LOCALE_STORAGE_KEY, newValue: 'de' }));
+    });
+    expect(ctx!.locale).toBe('de');
+    expect(ctx!.localePref).toBe('de');
+
+    // When the stale French chunk finally finishes, it must NOT overwrite German or localStorage.
+    const realFr = await import('./locales/fr');
+    await act(async () => {
+      resolveFr?.(realFr);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(ctx!.locale).toBe('de');
+    expect(ctx!.localePref).toBe('de');
+    expect(localStorage.getItem(LOCALE_STORAGE_KEY)).toBe('de');
+  });
 });
