@@ -446,6 +446,20 @@ describe('markdownComposerSchema codec', () => {
     expect(canPlainEnterSendDoc(inlineFenceState.doc)).toBe(true);
     expect(resolveComposerEnterAction(inlineFenceState, plainEnter)).toBe('submit');
 
+    // Fence openers typed with non-code marks (bold/italic) still stay on the edit path for ComposerCodeBlock.
+    const boldFenceDoc = schema.nodes.doc!.create(null, [
+      schema.nodes.paragraph!.create(null, [
+        schema.text('```ts', [schema.marks.bold!.create()]),
+      ]),
+    ]);
+    const boldFenceState = EditorState.create({
+      doc: boldFenceDoc,
+      schema,
+      selection: TextSelection.atEnd(boldFenceDoc),
+    });
+    expect(canPlainEnterSendDoc(boldFenceDoc)).toBe(false);
+    expect(resolveComposerEnterAction(boldFenceState, plainEnter)).toBe('passthrough');
+
     // Multiline prose and structured Markdown blocks insert newlines on Enter and submit on Cmd/Ctrl+Enter.
     for (const md of ['line 1\nline 2', '- item 1', '1. item 1', '> quote', '# Title', '```\ncode\n```']) {
       const state = stateAtEnd(md);
@@ -548,6 +562,12 @@ describe('markdownComposerSchema codec', () => {
     expect(codePara.handled).toBe(true);
     const codeParaTyped = codePara.state.apply(codePara.state.tr.insertText('plain'));
     expect(serializeDocToMarkdown(codeParaTyped.doc)).toBe('`code`\nplain');
+
+    // Inside inline code within a heading or list item, Shift+Enter clears the code mark instead of inheriting it.
+    const headingCode = runShiftEnter('# `foobar`', { offset: 4 }); // between "foo" and "bar"
+    expect(headingCode.handled).toBe(true);
+    const headingCodeTyped = headingCode.state.apply(headingCode.state.tr.insertText('plain'));
+    expect(serializeDocToMarkdown(headingCodeTyped.doc)).toBe('# `foo`\nplain`bar`');
 
     // Heading keeps a single heading node with an inline hard break (does not split into two headings).
     const heading = runShiftEnter('# Hello world', { offset: 7 }); // after "Hello "

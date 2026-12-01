@@ -672,16 +672,12 @@ export const ComposerHardBreak = HardBreak.extend({
         ).filter((mark) => mark.type.name !== 'code');
         if (state.selection.$from.parent.type.name === 'paragraph' && !isInsideListItem(state)) {
           return splitBlock(state, (tr) => {
-            if (activeMarks.length > 0) {
-              tr.ensureMarks(activeMarks);
-            }
+            tr.setStoredMarks(activeMarks);
             view.dispatch(tr.scrollIntoView());
           });
         }
-        const tr = state.tr.replaceSelectionWith(this.type.create());
-        if (activeMarks.length > 0) {
-          tr.ensureMarks(activeMarks);
-        }
+        const tr = state.tr.replaceSelectionWith(this.type.create(), false);
+        tr.setStoredMarks(activeMarks);
         view.dispatch(tr.scrollIntoView());
         return true;
       },
@@ -1622,12 +1618,17 @@ export interface ComposerEnterOptions {
 function isOpeningCodeFenceParagraph(doc: PMNode): boolean {
   if (doc.childCount !== 1) return false;
   const only = doc.firstChild;
-  if (!only || only.type.name !== 'paragraph') return false;
-  // Require plain unformatted text so inline code like `` `~~~` is a fence `` is not mistaken for a fence opener.
-  if (only.childCount !== 1 || !only.firstChild?.isText || only.firstChild.marks.length > 0) {
-    return false;
-  }
-  return matchFenceOpening(only.firstChild.text ?? '') !== null;
+  if (!only || only.type.name !== 'paragraph' || only.childCount === 0) return false;
+  // Exclude literal inline-code spans (e.g. `` `~~~` is a fence ``), while still recognizing
+  // fence openers typed with non-code formatting like bold or italic.
+  let hasInlineCode = false;
+  only.forEach((child) => {
+    if (child.marks.some((mark) => mark.type.name === 'code')) {
+      hasInlineCode = true;
+    }
+  });
+  if (hasInlineCode) return false;
+  return matchFenceOpening(only.textContent) !== null;
 }
 
 export function isComposerDocMultiline(doc: PMNode): boolean {
