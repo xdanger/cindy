@@ -229,8 +229,11 @@ function isUnsupportedChannelError(error: unknown): boolean {
 }
 
 function isLocalControllerNotReadyError(error: unknown): boolean {
+  if (error && typeof error === 'object' && (error as { code?: unknown }).code === 'CONTROLLER_NOT_STARTED') {
+    return true;
+  }
   const msg = error instanceof Error ? error.message : String(error ?? '');
-  return /not connected to relay|远控客户端尚未启动|controller not started|relay not connected/i.test(msg);
+  return /not connected to relay|远控客户端尚未启动|controller not started|remote client is not ready|relay not connected/i.test(msg);
 }
 
 export interface BrowserThreadAggregatorOptions {
@@ -629,7 +632,7 @@ export class BrowserThreadAggregator {
       const pushedFields: LiveSessionFieldPatch = {};
       if (patch) {
         if ('title' in patch && typeof patch.title === 'string') {
-          pushedFields.title = patch.title.trim() || 'Untitled thread';
+          pushedFields.title = patch.title.trim();
         }
         if ('pinnedAt' in patch) {
           pushedFields.pinnedAt =
@@ -766,7 +769,7 @@ export class BrowserThreadAggregator {
           }
         }
         if ('title' in patch && typeof patch.title === 'string') {
-          const nextTitle = patch.title.trim() || 'Untitled thread';
+          const nextTitle = patch.title.trim();
           if (thread.title !== nextTitle) {
             thread.title = nextTitle;
             this.liveTouchedThreads.add(key);
@@ -1447,7 +1450,7 @@ export class BrowserThreadAggregator {
               (compKey ? projectNames.get(compKey) : null) ?? extractProjectBasename(projectDir);
             const needsYou = pendingInteractionCount > 0 || Boolean(activeMeta?.needsYou);
 
-            const rawTitle = (typeof row.title === 'string' && row.title.trim()) || 'Untitled thread';
+            const rawTitle = typeof row.title === 'string' ? row.title.trim() : '';
             const automationThread = isAutomationRow(row);
             const effectiveTitle =
               patchedFields && patchedFields.title !== undefined
@@ -1819,7 +1822,7 @@ export class BrowserThreadAggregator {
     const thread = this.cache.get(threadId);
     const liveFields: LiveSessionFieldPatch = {};
     if (patch.title !== undefined) {
-      liveFields.title = patch.title.trim() || 'Untitled thread';
+      liveFields.title = patch.title.trim();
     }
     if (patch.pinnedAt !== undefined) {
       liveFields.pinnedAt = patch.pinnedAt;

@@ -7,7 +7,7 @@ import {
   X,
 } from 'lucide-react';
 import type { UnifiedSchedule } from '../types';
-import { useI18n } from '../i18n';
+import { formatAutomationDisplayName, useI18n } from '../i18n';
 import {
   formatRelativeScheduleTime,
   formatScheduleCadence,
@@ -18,6 +18,7 @@ import {
   MobileDrawerHeader,
   type MobileDrawerChromeProps,
 } from './MobileDrawerChrome';
+import { focusFirstThreadListRow, handleThreadListKeyDown } from '../threadListNavigation';
 
 export type AutomationsStatusFilter = 'all' | 'active' | 'paused' | 'failed';
 
@@ -49,6 +50,7 @@ export function AutomationsSidebar({
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (searchOpen || (isMobile && mobileChrome?.searchOpen)) {
@@ -85,10 +87,11 @@ export function AutomationsSidebar({
         return false;
       }
       if (!effectiveQuery) return true;
-      const haystack = `${item.name} ${item.prompt} ${item.projectName ?? ''} ${item.cronExpr}`.toLowerCase();
+      const displayName = formatAutomationDisplayName(item.name, t);
+      const haystack = `${displayName} ${item.name} ${item.prompt} ${item.projectName ?? ''} ${item.cronExpr}`.toLowerCase();
       return haystack.includes(effectiveQuery);
     });
-  }, [schedules, statusFilter, effectiveQuery]);
+  }, [schedules, statusFilter, effectiveQuery, t]);
 
   const hideSidebarLabel = t('nav.hideSidebar', { shortcut: shortcuts.toggleSidebar });
   const translateFn = t as (k: string, p?: Record<string, string | number>) => string;
@@ -149,6 +152,16 @@ export function AutomationsSidebar({
                   } else if (e.key === 'Enter' && visibleSchedules[0]) {
                     e.preventDefault();
                     onSelectSchedule(visibleSchedules[0]);
+                  } else if (
+                    e.key === 'ArrowDown' &&
+                    !e.metaKey &&
+                    !e.ctrlKey &&
+                    !e.altKey &&
+                    !e.shiftKey
+                  ) {
+                    if (focusFirstThreadListRow(listRef.current)) {
+                      e.preventDefault();
+                    }
                   }
                 }}
               />
@@ -219,7 +232,33 @@ export function AutomationsSidebar({
       </div>
 
       {/* Flat, device-agnostic Automations list */}
-      <div className="nara-thread-list" role="list">
+      <div
+        ref={listRef}
+        className="nara-thread-list"
+        role="list"
+        onKeyDown={(e) => {
+          const activeSearchOpen = isMobile ? Boolean(mobileChrome?.searchOpen) : searchOpen;
+          const activeSearchQuery = isMobile ? (mobileChrome?.searchQuery ?? '') : searchQuery;
+          handleThreadListKeyDown(e, {
+            onEscape: activeSearchOpen
+              ? () => {
+                  if (activeSearchQuery) {
+                    if (isMobile && mobileChrome) {
+                      mobileChrome.onSearchChange('');
+                    } else {
+                      setSearchQuery('');
+                    }
+                    searchInputRef.current?.focus();
+                  } else if (isMobile && mobileChrome) {
+                    mobileChrome.onCloseSearch();
+                  } else {
+                    setSearchOpen(false);
+                  }
+                }
+              : undefined,
+          });
+        }}
+      >
         {visibleSchedules.length === 0 ? (
           <div className="nara-empty-muted">
             {loading && schedules.length === 0
@@ -273,7 +312,7 @@ export function AutomationsSidebar({
                   onClick={() => onSelectSchedule(schedule)}
                   title={
                     schedule.executorOnline
-                      ? `${schedule.name} · ${cadence}`
+                      ? `${formatAutomationDisplayName(schedule.name, t)} · ${cadence}`
                       : t('automations.action.offlineHint', { device: schedule.executorName })
                   }
                 >
@@ -292,7 +331,7 @@ export function AutomationsSidebar({
                     ) : null}
                   </div>
                   <div className="nara-thread-body">
-                    <div className="nara-thread-title">{schedule.name}</div>
+                    <div className="nara-thread-title">{formatAutomationDisplayName(schedule.name, t)}</div>
                     <div className="nara-auto-row-sub">
                       <span className="nara-auto-row-cadence">{subtitle}</span>
                     </div>
@@ -313,6 +352,7 @@ export function AutomationsSidebar({
           onSubmitSearch={() => {
             if (visibleSchedules[0]) onSelectSchedule(visibleSchedules[0]);
           }}
+          onFocusFirstResult={() => Boolean(focusFirstThreadListRow(listRef.current))}
         />
       )}
     </aside>

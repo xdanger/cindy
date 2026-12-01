@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { translate, type MessageKey } from './i18n';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { loadLocaleCatalog, translate, type MessageKey } from './i18n';
 import {
   applyScheduleBindingsToThreads,
   buildThreadScheduleIndex,
@@ -47,6 +47,10 @@ function makeThread(overrides: Partial<UnifiedThread> & { id: string; sessionId:
 }
 
 describe('Nara schedules model & Amp-style formatting', () => {
+  beforeAll(async () => {
+    await loadLocaleCatalog('zh-CN');
+  });
+
   // Basis: Remote schedule rows + sidebar index runs must map accurately into UnifiedSchedule
   // summaries (running via inflightRunIds, unread failure filtering excluding recovered/transientQuiet/skipped),
   // and bind back to target & generated threads without overriding `needsYou` priority.
@@ -202,7 +206,7 @@ describe('Nara schedules model & Amp-style formatting', () => {
         { manual: false, recurring: true, intervalMs: null, cronExpr: '0 9 * * 1-5', hasWebhook: false },
         tZh,
       ),
-    ).toBe('工作日 09:00');
+    ).toBe('周一至周五 09:00');
     expect(
       formatScheduleCadence(
         { manual: false, recurring: true, intervalMs: 30 * 60_000, cronExpr: '0 9 * * *', hasWebhook: false },
@@ -226,6 +230,7 @@ describe('Nara schedules model & Amp-style formatting', () => {
     expect(formatRelativeScheduleTime(now + 12 * 60_000, tEn, now)).toBe('in 12m');
     expect(formatRelativeScheduleTime(now - 2 * 3_600_000, tZh, now)).toBe('2 小时前');
     expect(formatScheduleRunDuration(now, now + 95_000, now + 100_000)).toBe('1m 35s');
+    expect(formatScheduleRunDuration(now, now + 95_000, now + 100_000, 'zh-CN')).toBe('1 分 35 秒');
     expect(stripScheduleTitlePrefix('[Schedule] Nightly audit')).toBe('Nightly audit');
   });
 

@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import type { RunScheduleNowResult, ScheduleRunEntry, UnifiedSchedule } from '../types';
-import { useI18n } from '../i18n';
+import { formatAutomationDisplayName, useI18n } from '../i18n';
 import {
   formatAbsoluteScheduleTime,
   formatRelativeScheduleTime,
@@ -397,8 +397,8 @@ export function AutomationDetailView({
                 <Clock size={14} style={{ color: 'var(--nara-fg-secondary)' }} />
               )}
             </span>
-            <h1 className="nara-mobile-topbar-title" title={schedule.name}>
-              {schedule.name}
+            <h1 className="nara-mobile-topbar-title" title={formatAutomationDisplayName(schedule.name, t)}>
+              {formatAutomationDisplayName(schedule.name, t)}
             </h1>
           </div>
           <div className="nara-mobile-topbar-right">{renderControls()}</div>
@@ -420,8 +420,8 @@ export function AutomationDetailView({
               ) : (
                 <Clock size={14} style={{ color: 'var(--nara-fg-muted)', flexShrink: 0 }} />
               )}
-              <h1 className="nara-auto-header-title" title={schedule.name}>
-                {schedule.name}
+              <h1 className="nara-auto-header-title" title={formatAutomationDisplayName(schedule.name, t)}>
+                {formatAutomationDisplayName(schedule.name, t)}
               </h1>
               <span
                 className={`nara-sched-status-pill ${
@@ -616,7 +616,7 @@ export function AutomationDetailView({
                   const abs = formatAbsoluteScheduleTime(run.firedAt, locale);
                   const duration =
                     run.status !== 'skipped'
-                      ? formatScheduleRunDuration(run.firedAt, run.finishedAt)
+                      ? formatScheduleRunDuration(run.firedAt, run.finishedAt, undefined, locale)
                       : null;
                   const statusLabel = t(`automations.runs.status.${run.status}`);
                   const preview = run.errorMsg ?? run.resultText;

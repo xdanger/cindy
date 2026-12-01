@@ -226,6 +226,7 @@ export function filterThreads(
     filters: ThreadFiltersState;
     searchQuery: string;
     now?: number;
+    resolveTitle?: (thread: UnifiedThread) => string;
   },
 ): UnifiedThread[] {
   const now = opts.now ?? Date.now();
@@ -252,7 +253,8 @@ export function filterThreads(
 
       if (q) {
         const proj = deriveThreadProject(t);
-        const hay = `${t.title} ${t.preview ?? ''} ${proj.label} ${t.workingDir ?? ''}`.toLowerCase();
+        const displayTitle = opts.resolveTitle ? opts.resolveTitle(t) : t.title;
+        const hay = `${displayTitle} ${t.title} ${t.preview ?? ''} ${proj.label} ${t.workingDir ?? ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
 

@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { Diamond, Loader2, MessageCircle, PanelLeftClose } from 'lucide-react';
-import { useI18n } from '../i18n';
+import { formatThreadDisplayTitle, useI18n } from '../i18n';
 import type { BuddyProfile, UnifiedThread } from '../types';
 import {
   MobileDrawerDock,
@@ -8,6 +8,7 @@ import {
   type MobileDrawerChromeProps,
 } from './MobileDrawerChrome';
 import { InlineThreadRename } from './ThreadContextMenu';
+import { handleThreadListKeyDown } from '../threadListNavigation';
 
 function isImageAvatar(avatar: string | null): boolean {
   if (!avatar) return false;
@@ -129,7 +130,14 @@ export function BuddySidebar({
         </div>
       </div>
 
-      <div className="nara-thread-list" role="list">
+      <div
+        className="nara-thread-list"
+        role="list"
+        onKeyDown={(e) => {
+          if (contextMenuThreadId) return;
+          handleThreadListKeyDown(e);
+        }}
+      >
         {threads.length === 0 ? (
           <div className="nara-empty-muted">{t('buddy.empty', { name: buddy.name })}</div>
         ) : (
@@ -146,7 +154,9 @@ export function BuddySidebar({
             ]
               .filter(Boolean)
               .join(' ');
-            const displayTitle = isMain ? t('buddy.mainChat', { name: buddy.name }) : thread.title;
+            const displayTitle = isMain
+              ? t('buddy.mainChat', { name: buddy.name })
+              : formatThreadDisplayTitle(thread.title, t);
             if (isRenaming) {
               return (
                 <div

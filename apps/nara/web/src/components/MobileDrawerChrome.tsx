@@ -114,7 +114,7 @@ export function MobileDrawerHeader({
                   type="button"
                   className={`nara-mobile-buddy-btn ${isSelected ? 'active' : ''}`}
                   onClick={() => onSelectBuddy(buddy)}
-                  title={`${buddy.name}${buddy.executorOnline ? '' : t('buddy.offlineSuffix')}`}
+                  title={buddy.executorOnline ? buddy.name : t('buddy.offlineLabel', { name: buddy.name })}
                   aria-label={t('buddy.ariaLabel', { name: buddy.name })}
                   aria-pressed={isSelected}
                 >
@@ -173,6 +173,7 @@ export function MobileDrawerDock({
   onSearchChange,
   onCloseSearch,
   onSubmitSearch,
+  onFocusFirstResult,
   onNewThread,
 }: Pick<
   MobileDrawerChromeProps,
@@ -194,6 +195,7 @@ export function MobileDrawerDock({
 > & {
   searchInputRef?: RefObject<HTMLInputElement | null>;
   onSubmitSearch?: () => void;
+  onFocusFirstResult?: () => boolean;
 }) {
   const { t } = useI18n();
   const tabsRef = useRef<HTMLDivElement | null>(null);
@@ -312,6 +314,15 @@ export function MobileDrawerDock({
               } else if (e.key === 'Enter' && onSubmitSearch) {
                 e.preventDefault();
                 onSubmitSearch();
+              } else if (
+                e.key === 'ArrowDown' &&
+                !e.metaKey &&
+                !e.ctrlKey &&
+                !e.altKey &&
+                !e.shiftKey &&
+                onFocusFirstResult?.()
+              ) {
+                e.preventDefault();
               }
             }}
           />

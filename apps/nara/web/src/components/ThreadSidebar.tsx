@@ -23,7 +23,7 @@ import {
   getSchedulesForThread,
   type ThreadScheduleIndex,
 } from '../schedules';
-import { useI18n, type MessageKey } from '../i18n';
+import { formatThreadDisplayTitle, useI18n, type MessageKey } from '../i18n';
 import { isImeComposing } from './ComposerPickers';
 import { InlineThreadRename, ThreadTagDots } from './ThreadContextMenu';
 import {
@@ -45,6 +45,7 @@ import {
   type TimeRangeFilter,
   type WaitingOnFilter,
 } from '../threadFilters';
+import { focusFirstThreadListRow, handleThreadListKeyDown } from '../threadListNavigation';
 
 const TIME_RANGE_LABEL_KEYS: Record<TimeRangeFilter, MessageKey> = {
   all: 'threads.filter.time.all',
@@ -146,6 +147,7 @@ export function ThreadSidebar({
   const { t } = useI18n();
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const filterWrapRef = useRef<HTMLDivElement | null>(null);
+  const threadListRef = useRef<HTMLDivElement | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [openSubmenu, setOpenSubmenu] = useState<OpenSubmenu>(null);
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => {
@@ -194,7 +196,7 @@ export function ThreadSidebar({
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !isImeComposing(e)) {
+      if (e.key === 'Escape' && !e.defaultPrevented && !isImeComposing(e)) {
         e.preventDefault();
         e.stopPropagation();
         setMenuOpen(false);
@@ -222,8 +224,9 @@ export function ThreadSidebar({
         statusFilter: filter,
         filters,
         searchQuery: effectiveSearchQuery,
+        resolveTitle: (thread) => formatThreadDisplayTitle(thread.title, t),
       }),
-    [threads, filter, filters, effectiveSearchQuery],
+    [threads, filter, filters, effectiveSearchQuery, t],
   );
 
   const pinnedThreads = useMemo(
@@ -344,9 +347,10 @@ export function ThreadSidebar({
     ]
       .filter(Boolean)
       .join(' ');
+    const displayTitle = formatThreadDisplayTitle(thread.title, t);
     const baseTooltip = thread.executorOnline
-      ? thread.title
-      : t('threads.offlineTooltip', { title: thread.title, device: thread.executorName });
+      ? displayTitle
+      : t('threads.offlineTooltip', { title: displayTitle, device: thread.executorName });
     if (isRenaming) {
       return (
         <div
@@ -440,7 +444,7 @@ export function ThreadSidebar({
         </div>
         <div className="nara-thread-body">
           <div className="nara-thread-title-row">
-            <div className="nara-thread-title">{thread.title}</div>
+            <div className="nara-thread-title">{displayTitle}</div>
             <ThreadTagDots tags={thread.tags} />
             {isSnoozed && (
               <span className="nara-thread-meta-icon" title={t('threadMenu.snooze.title')}>
@@ -531,6 +535,16 @@ export function ThreadSidebar({
                   } else if (e.key === 'Enter' && firstDisplayedThread) {
                     e.preventDefault();
                     onSelectThread(firstDisplayedThread);
+                  } else if (
+                    e.key === 'ArrowDown' &&
+                    !e.metaKey &&
+                    !e.ctrlKey &&
+                    !e.altKey &&
+                    !e.shiftKey
+                  ) {
+                    if (focusFirstThreadListRow(threadListRef.current)) {
+                      e.preventDefault();
+                    }
                   }
                 }}
               />
@@ -812,7 +826,34 @@ export function ThreadSidebar({
       </div>
 
       {/* Thread list: optional Pinned group + Grouped by Project or flat unified Threads */}
-      <div className="nara-thread-list" role="list">
+      <div
+        ref={threadListRef}
+        className="nara-thread-list"
+        role="list"
+        onKeyDown={(e) => {
+          if (contextMenuThreadId) return;
+          const activeSearchOpen = isMobile ? Boolean(mobileChrome?.searchOpen) : searchOpen;
+          const activeSearchQuery = isMobile ? (mobileChrome?.searchQuery ?? '') : searchQuery;
+          handleThreadListKeyDown(e, {
+            onEscape: activeSearchOpen
+              ? () => {
+                  if (activeSearchQuery) {
+                    if (isMobile && mobileChrome) {
+                      mobileChrome.onSearchChange('');
+                    } else {
+                      onSearchChange('');
+                    }
+                    searchInputRef.current?.focus();
+                  } else if (isMobile && mobileChrome) {
+                    mobileChrome.onCloseSearch();
+                  } else {
+                    onCloseSearch();
+                  }
+                }
+              : undefined,
+          });
+        }}
+      >
         {visibleThreads.length === 0 ? (
           <div className="nara-empty-muted">
             {initialLoading
@@ -1012,6 +1053,7 @@ export function ThreadSidebar({
           onSubmitSearch={() => {
             if (firstDisplayedThread) onSelectThread(firstDisplayedThread);
           }}
+          onFocusFirstResult={() => Boolean(focusFirstThreadListRow(threadListRef.current))}
         />
       )}
     </aside>

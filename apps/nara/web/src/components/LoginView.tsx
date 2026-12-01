@@ -632,7 +632,11 @@ export function LoginView({
               <span className="nara-spin" aria-hidden="true">
                 <Loader2 size={14} />
               </span>
-              <span>{t('login.ssoWaiting', { org: pending.orgName ?? '' })}</span>
+              <span>
+                {pending.orgName
+                  ? t('login.ssoWaiting', { org: pending.orgName })
+                  : t('login.ssoWaitingGeneric')}
+              </span>
             </div>
             <a
               href={pending.authorizeUrl}
@@ -642,7 +646,11 @@ export function LoginView({
               style={{ textDecoration: 'none', justifyContent: 'center' }}
             >
               <ExternalLink size={13} />
-              <span>{t('login.ssoOpenPage', { org: pending.orgName ?? '' })}</span>
+              <span>
+                {pending.orgName
+                  ? t('login.ssoOpenPage', { org: pending.orgName })
+                  : t('login.ssoOpenPageGeneric')}
+              </span>
             </a>
           </div>
         )}
@@ -661,7 +669,12 @@ export function LoginView({
               >
                 <span>{acc.displayName}</span>
                 <span style={{ fontSize: '0.71875rem', color: 'var(--nara-fg-muted)' }}>
-                  {acc.orgName || acc.kind || ''}
+                  {acc.orgName ||
+                    (acc.kind === 'personal'
+                      ? t('login.accountKind.personal')
+                      : acc.kind === 'org'
+                        ? t('login.accountKind.org')
+                        : acc.kind || '')}
                 </span>
               </button>
             ))}

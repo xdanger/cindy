@@ -23,7 +23,7 @@ import {
   readThemeMode,
 } from './appearance';
 import { en } from './i18n/en';
-import { zhCN } from './i18n/zhCN';
+import zhCN from './i18n/locales/zh-CN';
 import { syncThemeColorMeta } from './pwa';
 
 function makeMemoryStorage() {

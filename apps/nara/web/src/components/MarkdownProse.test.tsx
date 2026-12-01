@@ -22,7 +22,7 @@ vi.hoisted(() => {
   Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
 });
 
-import { I18nProvider } from '../i18n';
+import { I18nProvider, loadLocaleCatalog } from '../i18n';
 import type { TranscriptItem } from '../transcriptModel';
 import { MarkdownProse } from './MarkdownProse';
 import { TranscriptItemRow } from './ThreadView';
@@ -139,7 +139,7 @@ describe('User message Markdown rendering', () => {
     );
   });
 
-  it('renders block constructs, nested code blocks untouched, and localizes the code-block copy button', () => {
+  it('renders block constructs, nested code blocks untouched, and localizes the code-block copy button', async () => {
     localStorage.setItem('nara_locale', 'en');
     const enRoot = renderUserMessage(
       [
@@ -169,6 +169,7 @@ describe('User message Markdown rendering', () => {
       'Normal follow-up',
     ]);
 
+    await loadLocaleCatalog('zh-CN');
     localStorage.setItem('nara_locale', 'zh-CN');
     const zhRoot = renderUserMessage('```ts\nconst x = 1;\n```');
     expect(zhRoot.querySelector('.nara-code-copy')?.textContent).toBe('复制');

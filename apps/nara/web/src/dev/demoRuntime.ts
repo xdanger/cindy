@@ -2357,7 +2357,7 @@ export class DemoNaraRuntime {
       rec.thread.status = patch.status;
     }
     if (patch.title !== undefined) {
-      rec.thread.title = patch.title.trim() || 'Untitled thread';
+      rec.thread.title = patch.title.trim();
     }
     if (patch.pinnedAt !== undefined) {
       rec.thread.pinnedAt = patch.pinnedAt;

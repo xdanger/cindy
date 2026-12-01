@@ -1034,7 +1034,7 @@ export function ComposerAttachmentTray({
   onRetry: (localId: string) => void;
   onPreviewImage?: (target: LightboxImageTarget) => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   if (items.length === 0) return null;
 
   return (
@@ -1050,7 +1050,7 @@ export function ComposerAttachmentTray({
               key={item.localId}
               className={`nara-attach-thumb ${isUploading ? 'is-uploading' : ''} ${isError ? 'is-error' : ''}`}
               role="listitem"
-              title={isError && item.error ? `${item.name} — ${item.error}` : `${item.name} · ${formatAttachmentBytes(item.size)}`}
+              title={isError && item.error ? `${item.name} — ${item.error}` : `${item.name} · ${formatAttachmentBytes(item.size, locale)}`}
             >
               <button
                 type="button"
@@ -1109,7 +1109,7 @@ export function ComposerAttachmentTray({
             key={item.localId}
             className={`nara-attach-chip ${isUploading ? 'is-uploading' : ''} ${isError ? 'is-error' : ''}`}
             role="listitem"
-            title={isError && item.error ? `${item.name} — ${item.error}` : `${item.name} · ${formatAttachmentBytes(item.size)}`}
+            title={isError && item.error ? `${item.name} — ${item.error}` : `${item.name} · ${formatAttachmentBytes(item.size, locale)}`}
           >
             <span className="nara-attach-chip-icon" aria-hidden="true">
               {isUploading ? (
@@ -1129,7 +1129,7 @@ export function ComposerAttachmentTray({
                   ? t('composer.attachErrFailed')
                   : isUploading
                     ? t('composer.attachUploading')
-                    : formatAttachmentBytes(item.size)}
+                    : formatAttachmentBytes(item.size, locale)}
               </span>
             </span>
             {isError && (
@@ -1351,7 +1351,7 @@ function RemoteImageThumb({
             onError={() => setFailed(true)}
           />
         ) : executorOnline ? (
-          <span className="nara-msg-image-skeleton" aria-label={t('composer.attachUploading')}>
+          <span className="nara-msg-image-skeleton" aria-label={t('composer.imageLoading')}>
             <span className="nara-spin" aria-hidden="true">
               <Loader2 size={14} />
             </span>
@@ -1381,6 +1381,7 @@ export function UserMessageAttachments({
   visible?: boolean;
   onPreviewImage: (target: LightboxImageTarget) => void;
 }) {
+  const { locale } = useI18n();
   const hasImages = Boolean(images && images.length > 0);
   const hasFiles = Boolean(files && files.length > 0);
   if (!hasImages && !hasFiles) return null;
@@ -1409,14 +1410,14 @@ export function UserMessageAttachments({
               <div
                 key={`${file.path || file.name}-${idx}`}
                 className="nara-msg-attach-chip"
-                title={file.size ? `${file.name} · ${formatAttachmentBytes(file.size)}` : file.name}
+                title={file.size ? `${file.name} · ${formatAttachmentBytes(file.size, locale)}` : file.name}
               >
                 <span className="nara-msg-attach-chip-icon" aria-hidden="true">
                   <AttachmentCategoryIcon category={category} size={12.5} />
                 </span>
                 <span className="nara-msg-attach-chip-name">{file.name}</span>
                 {file.size ? (
-                  <span className="nara-msg-attach-chip-size">{formatAttachmentBytes(file.size)}</span>
+                  <span className="nara-msg-attach-chip-size">{formatAttachmentBytes(file.size, locale)}</span>
                 ) : null}
               </div>
             );

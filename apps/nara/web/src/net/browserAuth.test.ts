@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthApiError } from '@cindy/auth-client';
+import { loadLocaleCatalog, setActiveLocaleForTests } from '../i18n';
 import { BrowserAuth } from './browserAuth';
 
 function createMemoryStorage(): Storage {
@@ -307,11 +308,20 @@ describe('BrowserAuth social login & multi-region flows', () => {
     await auth.setRegion('cn');
 
     const wechat = await auth.startSocialLogin('wechat');
-    expect(wechat.orgName).toBe('微信');
+    expect(wechat.orgName).toBe('WeChat');
     const wUrl = new URL(wechat.authorizeUrl);
     expect(wUrl.origin).toBe('https://auth.cindy.com.cn');
     expect(wUrl.pathname).toBe('/api/auth/social/wechat/authorize');
     expect(wUrl.searchParams.get('redirect_uri')).toBe('https://auth.cindy.com.cn/api/auth/desktop/callback');
+
+    await loadLocaleCatalog('zh-CN');
+    setActiveLocaleForTests('zh-CN');
+    try {
+      const wechatZh = await auth.startSocialLogin('wechat');
+      expect(wechatZh.orgName).toBe('微信');
+    } finally {
+      setActiveLocaleForTests(null);
+    }
 
     const apple = await auth.startSocialLogin('apple');
     const aUrl = new URL(apple.authorizeUrl);

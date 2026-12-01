@@ -48,7 +48,7 @@ import {
   type NewThreadDraftSubmission,
   type PendingThreadCreation,
 } from './pendingThreadCreation';
-import { useI18n, type SupportedLocale } from './i18n';
+import { formatThreadDisplayTitle, useI18n, type SupportedLocale } from './i18n';
 import type {
   AuthState,
   BuddyProfile,
@@ -1070,16 +1070,23 @@ export function App() {
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (isImeComposing(e)) return;
-      if (e.key === 'Escape') {
+      if (
+        e.key === 'Escape' &&
+        !e.defaultPrevented &&
+        !newThreadOpenRef.current &&
+        activeAnnouncementRef.current === null &&
+        !isOverlayRoute(routeRef.current)
+      ) {
         e.preventDefault();
+        e.stopPropagation();
         setAccountOpen(false);
       }
     };
     window.addEventListener('pointerdown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown);
+    document.addEventListener('keydown', onKeyDown, true);
     return () => {
       window.removeEventListener('pointerdown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('keydown', onKeyDown, true);
     };
   }, [accountOpen]);
 
@@ -4437,6 +4444,7 @@ export function App() {
             setSidebarOpen((v) => !v);
             break;
           case 'newThread':
+            setAccountOpen(false);
             if (isMobile) setMobileDrawerOpen(false);
             if (isOverlayRoute(routeRef.current)) {
               closeOverlayPanel();
@@ -5406,7 +5414,7 @@ export function App() {
           { action: 'invite', sharedTaskId },
         );
         const text = res.invitationLink
-          ? `${title || thread.title}\n${res.invitationLink}`
+          ? `${formatThreadDisplayTitle(title || thread.title, t)}\n${res.invitationLink}`
           : res.invitation;
         const copied = await copyTextToClipboard(text);
         showToast(
@@ -5942,9 +5950,11 @@ export function App() {
       aria-label={t('account.menu')}
     >
       <div className="nara-account-head">
-        <div className="nara-account-name">{auth.user?.displayName || 'User'}</div>
+        <div className="nara-account-name">{auth.user?.displayName || t('account.defaultUser')}</div>
         <div className="nara-account-sub">
-          {auth.user?.orgName || auth.user?.email || auth.region.toUpperCase()}
+          {auth.user?.orgName ||
+            auth.user?.email ||
+            (auth.region === 'cn' ? t('login.regionCn') : t('login.regionGlobal'))}
         </div>
         <div className="nara-account-e2ee">
           <ShieldCheck
@@ -6097,7 +6107,7 @@ export function App() {
                   type="button"
                   className={`nara-rail-buddy-btn ${isSelected ? 'active' : ''}`}
                   onClick={() => selectBuddy(buddy)}
-                  title={`${buddy.name}${buddy.executorOnline ? '' : t('buddy.offlineSuffix')}${shortcutSuffix}`}
+                  title={`${buddy.executorOnline ? buddy.name : t('buddy.offlineLabel', { name: buddy.name })}${shortcutSuffix}`}
                   aria-label={t('buddy.ariaLabel', { name: buddy.name })}
                 >
                   <BuddyAvatar buddy={buddy} size={32} />

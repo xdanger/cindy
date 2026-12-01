@@ -6,6 +6,7 @@
  * per-runner sync errors.
  */
 
+import { getActiveLocale, translate } from './i18n';
 import type { RunnerSyncError } from './types';
 
 export type SyncTarget = 'threads' | 'messages';
@@ -92,7 +93,7 @@ export function pushSyncRun(
       ? record.outcome === 'ok'
         ? null
         : record.outcome === 'error'
-          ? (record.error ?? 'Unknown sync error')
+          ? (record.error ?? translate(getActiveLocale(), 'status.sync.unknownError'))
           : state.lastThreadsError
       : state.lastThreadsError;
   const nextLastRunnerErrors =

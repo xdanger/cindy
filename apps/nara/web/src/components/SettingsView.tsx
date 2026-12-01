@@ -28,9 +28,12 @@ import {
   type TextSize,
 } from '../appearance';
 import {
+  AUTO_MATCH_LOCALES,
+  CLASSICAL_LOCALE_MENU_LABEL,
   LOCALE_DISPLAY_NAMES,
-  SUPPORTED_LOCALES,
+  isClassicalLocale,
   useI18n,
+  type ClassicalLocale,
   type LocalePreference,
   type MessageKey,
 } from '../i18n';
@@ -146,7 +149,16 @@ export function SettingsView({
   onRecordingChange: (recording: boolean) => void;
   onClose: () => void;
 }) {
-  const { t, localePref, browserLocale, setLocalePref } = useI18n();
+  const {
+    t,
+    locale,
+    localePref,
+    pendingLocalePref,
+    localeLoadError,
+    browserLocale,
+    setLocalePref,
+    retryLocaleLoad,
+  } = useI18n();
   const isMac = useMemo(detectIsMac, []);
   const [search, setSearch] = useState('');
   const [recordingId, setRecordingId] = useState<ShortcutActionId | null>(null);
@@ -235,16 +247,35 @@ export function SettingsView({
     },
   ];
 
-  const localeOptions: ReadonlyArray<{ value: LocalePreference; label: string }> = [
+  const CLASSICAL_MENU_VALUE = 'classical' as const;
+  type LanguageMenuValue = LocalePreference | typeof CLASSICAL_MENU_VALUE;
+  const displayedLocalePref = pendingLocalePref ?? localePref;
+  const activeClassical: ClassicalLocale | null = isClassicalLocale(displayedLocalePref) ? displayedLocalePref : null;
+
+  const localeOptions: ReadonlyArray<{ value: LanguageMenuValue; label: string }> = [
     {
       value: 'auto',
       label: t('settings.general.languageAuto', { resolved: LOCALE_DISPLAY_NAMES[browserLocale] }),
     },
-    ...SUPPORTED_LOCALES.map((code) => ({
-      value: code,
+    ...AUTO_MATCH_LOCALES.map((code) => ({
+      value: code as LanguageMenuValue,
       label: LOCALE_DISPLAY_NAMES[code],
     })),
+    {
+      value: CLASSICAL_MENU_VALUE,
+      label: CLASSICAL_LOCALE_MENU_LABEL,
+    },
   ];
+
+  const handleLanguageSelect = (next: LanguageMenuValue) => {
+    if (next === CLASSICAL_MENU_VALUE) {
+      if (activeClassical) return;
+      // Preserve the Chinese script the user is currently reading (matches Desktop LanguageSection).
+      setLocalePref(locale === 'zh-TW' ? 'zh-Hant-x-lzh' : 'zh-Hans-x-lzh');
+      return;
+    }
+    setLocalePref(next);
+  };
 
   const generalShortcut = formatShortcutForDisplay(bindings.openPreferences, isMac);
   const shortcutsShortcut = formatShortcutForDisplay(bindings.openShortcuts, isMac);
@@ -317,12 +348,39 @@ export function SettingsView({
                     <span>{t('settings.general.languageTitle')}</span>
                   </div>
                   <div className="nara-shortcut-desc">{t('settings.general.languageDesc')}</div>
+                  {localeLoadError && (
+                    <div
+                      role="alert"
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 8,
+                        marginTop: 4,
+                        fontSize: 12,
+                        color: 'var(--nara-red)',
+                      }}
+                    >
+                      <span>
+                        {t('settings.general.languageLoadFailed', {
+                          language: LOCALE_DISPLAY_NAMES[localeLoadError.locale],
+                        })}
+                      </span>
+                      <button
+                        type="button"
+                        className="nara-btn nara-btn-ghost"
+                        style={{ height: 22, padding: '0 8px', fontSize: 12 }}
+                        onClick={retryLocaleLoad}
+                      >
+                        {t('settings.general.languageRetry')}
+                      </button>
+                    </div>
+                  )}
                 </div>
                 <select
                   className="nara-settings-select"
-                  value={localePref}
+                  value={activeClassical ? CLASSICAL_MENU_VALUE : displayedLocalePref}
                   aria-label={t('settings.general.languageTitle')}
-                  onChange={(e) => setLocalePref(e.target.value as LocalePreference)}
+                  onChange={(e) => handleLanguageSelect(e.target.value as LanguageMenuValue)}
                 >
                   {localeOptions.map((opt) => (
                     <option key={opt.value} value={opt.value}>
@@ -331,6 +389,24 @@ export function SettingsView({
                   ))}
                 </select>
               </div>
+
+              {activeClassical && (
+                <div className="nara-settings-row">
+                  <div className="nara-shortcut-info">
+                    <div className="nara-shortcut-label">{t('settings.general.classicalScriptTitle')}</div>
+                    <div className="nara-shortcut-desc">{t('settings.general.classicalScriptDesc')}</div>
+                  </div>
+                  <select
+                    className="nara-settings-select"
+                    value={activeClassical}
+                    aria-label={t('settings.general.classicalScriptTitle')}
+                    onChange={(e) => setLocalePref(e.target.value as ClassicalLocale)}
+                  >
+                    <option value="zh-Hans-x-lzh">{t('settings.general.classicalScriptHans')}</option>
+                    <option value="zh-Hant-x-lzh">{t('settings.general.classicalScriptHant')}</option>
+                  </select>
+                </div>
+              )}
 
               <div className="nara-settings-row">
                 <div className="nara-shortcut-info">
