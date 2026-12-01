@@ -69,8 +69,29 @@ describe('MarkdownComposer & NewThreadModal React #185 regression', () => {
       hasStaleWorkdirs: false,
       meta: {
         agents: [{ id: 'claude-code', name: 'Claude Code' }],
-        providers: [],
-        workdirs: [],
+        providers: [
+          {
+            id: 'anthropic',
+            name: 'Claude',
+            connected: true,
+            agents: ['claude-code'],
+            routing: {
+              'claude-code': { wireProtocol: 'anthropic-messages' },
+            },
+            models: {
+              'claude-code': [
+                {
+                  id: 'claude-sonnet-4-5',
+                  name: 'Sonnet 4.5',
+                  group: 'anthropic',
+                  efforts: ['low', 'medium', 'high'],
+                  defaultEffort: 'medium',
+                },
+              ],
+            },
+          },
+        ],
+        workdirs: ['/workspace/cindy'],
       },
     } as ReturnType<typeof api.getDeviceConfigSnapshot>);
     vi.spyOn(api, 'subscribeEvents').mockReturnValue(() => undefined);
@@ -95,6 +116,12 @@ describe('MarkdownComposer & NewThreadModal React #185 regression', () => {
       uncaughtErrors.push(e.error ?? e.message);
     };
     window.addEventListener('error', onError);
+
+    const createThreadSpy = vi.spyOn(api, 'createThread').mockResolvedValue({
+      threadId: 'thread-1',
+      executorId: 'dev-1',
+      sessionId: 'session-1',
+    });
 
     const runners = [
       {
@@ -125,6 +152,7 @@ describe('MarkdownComposer & NewThreadModal React #185 regression', () => {
 
     editorEl!.editor.commands.insertContent('a'.repeat(70));
     await flushUi();
+    expect(editorEl!.editor.state.doc.textContent).toBe('a'.repeat(70));
 
     // Simulate discrete browser input event context (SyncLane) while MutationObserver flushes deletions.
     Object.defineProperty(window, 'event', {
@@ -147,21 +175,38 @@ describe('MarkdownComposer & NewThreadModal React #185 regression', () => {
     window.removeEventListener('error', onError);
 
     expect(uncaughtErrors).toEqual([]);
+    expect(editorEl!.editor.state.doc.textContent).toBe('a'.repeat(10));
     expect(p.textContent).toBe('a'.repeat(10));
+
+    // Confirm NewThreadModal's React `prompt` state actually received the DOMObserver updates.
+    const submitBtn = container.querySelector('.nara-send-circle') as HTMLButtonElement | null;
+    expect(submitBtn).toBeTruthy();
+    expect(submitBtn!.disabled).toBe(false);
+    submitBtn!.click();
+    await flushUi();
+    expect(createThreadSpy).toHaveBeenCalledTimes(1);
+    expect(createThreadSpy).toHaveBeenCalledWith(expect.objectContaining({ prompt: 'a'.repeat(10) }));
   });
 
   it('does not call editor.setOptions on every keystroke render in MarkdownComposer', async () => {
+    const receivedValues: string[] = [];
     function ControlledComposer() {
       const [val, setVal] = useState('');
       const [, setPlainEnter] = useState(true);
       return (
-        <MarkdownComposer
-          value={val}
-          placeholder="Ask anything..."
-          ariaLabel="Ask anything..."
-          onChange={setVal}
-          onPlainEnterSendChange={setPlainEnter}
-        />
+        <>
+          <MarkdownComposer
+            value={val}
+            placeholder="Ask anything..."
+            ariaLabel="Ask anything..."
+            onChange={(next) => {
+              receivedValues.push(next);
+              setVal(next);
+            }}
+            onPlainEnterSendChange={setPlainEnter}
+          />
+          <output data-testid="controlled-value">{val}</output>
+        </>
       );
     }
 
@@ -175,6 +220,7 @@ describe('MarkdownComposer & NewThreadModal React #185 regression', () => {
 
     editor.commands.insertContent('hello world');
     await flushUi();
+    expect(editor.state.doc.textContent).toBe('hello world');
 
     const setOptionsSpy = vi.spyOn(editor, 'setOptions');
     const p = editorEl!.querySelector('p')!;
@@ -184,6 +230,9 @@ describe('MarkdownComposer & NewThreadModal React #185 regression', () => {
       await flushUi();
     }
 
+    expect(editor.state.doc.textContent).toBe('hello ');
+    expect(receivedValues.slice(-5)).toEqual(['hello worl', 'hello wor', 'hello wo', 'hello w', 'hello ']);
+    expect(container.querySelector('[data-testid="controlled-value"]')?.textContent).toBe('hello ');
     expect(setOptionsSpy).not.toHaveBeenCalled();
     expect(p.textContent).toBe('hello ');
   });
