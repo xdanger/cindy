@@ -859,5 +859,69 @@ describe('NewThreadDraftStore', () => {
     expect(finalBlobId).not.toBe(origBlobId);
     expect(finalDraft.attachments[0]!.cloudStored).toBe(true);
     expect(await bucket.get(`v1/global/u1/blobs/${finalBlobId}`)).not.toBeNull();
+
+    // 4. Removing an attachment while its FIRST R2 upload is in flight deletes the orphaned blob from R2
+    let holdFirstBlobPut = true;
+    let releaseFirstBlobPut!: () => void;
+    const gatedFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? `https://runcindy.com${input}` : String(input);
+      if (holdFirstBlobPut && (init?.method ?? 'GET').toUpperCase() === 'PUT' && url.includes('/blobs/')) {
+        holdFirstBlobPut = false;
+        const res = await fetchFn(input, init);
+        await new Promise<void>((resolve) => {
+          releaseFirstBlobPut = resolve;
+        });
+        return res;
+      }
+      return fetchFn(input, init);
+    };
+    const orphanTab = new NewThreadDraftStore({
+      tabId: 'orphan-tab',
+      channelName: 'test-orphan-mid-upload',
+      fetchFn: gatedFetch,
+      authProvider,
+      now: () => now,
+      disableIndexedDb: true,
+    });
+    storesToDispose.push(orphanTab);
+    await orphanTab.pullFromCloud('global:u1:', { force: true });
+    now = baseNow + 4_000;
+    const doomedBlobId = makeDraftBlobId();
+    const doomedFile = new File([new Uint8Array([1, 2, 3, 4, 5])], 'doomed.bin', {
+      type: 'application/octet-stream',
+    });
+    await orphanTab.putLocalBlob('global:u1:', doomedBlobId, doomedFile);
+    orphanTab.updateDraft(
+      'global:u1:',
+      {
+        prompt: 'Keep prompt text',
+        attachments: [
+          {
+            blobId: doomedBlobId,
+            name: 'doomed.bin',
+            size: doomedFile.size,
+            mimeType: doomedFile.type,
+            category: 'file',
+            cloudStored: false,
+          },
+        ],
+      },
+      { immediatePersist: true, skipCloudPush: true },
+    );
+    const flushPromise = orphanTab.flushCloudSync('global:u1:');
+    await vi.waitFor(async () => {
+      expect(await bucket.get(`v1/global/u1/blobs/${doomedBlobId}`)).not.toBeNull();
+    });
+    // User removes the attachment while its first R2 upload is still in flight, keeping prompt text
+    now = baseNow + 4_500;
+    orphanTab.updateDraft(
+      'global:u1:',
+      { prompt: 'Keep prompt text', attachments: [] },
+      { immediatePersist: true, skipCloudPush: true },
+    );
+    releaseFirstBlobPut();
+    await flushPromise;
+    expect(await bucket.get(`v1/global/u1/blobs/${doomedBlobId}`)).toBeNull();
+    expect(orphanTab.getDraft('global:u1:').attachments).toHaveLength(0);
   });
 });

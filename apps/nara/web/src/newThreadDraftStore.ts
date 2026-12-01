@@ -644,6 +644,7 @@ export class NewThreadDraftStore {
   private readonly blobDownloadInFlight = new Map<string, Promise<File | null>>();
   private readonly blobUploadInFlight = new Map<string, Promise<boolean>>();
   private readonly blobUploadBackoff = new Map<string, { attempts: number; nextRetryAt: number }>();
+  private readonly pendingOrphanBlobIds = new Map<string, Set<string>>();
   private readonly cloudBackoffUntil = new Map<string, number>();
   private readonly scopeGeneration = new Map<string, number>();
 
@@ -697,6 +698,7 @@ export class NewThreadDraftStore {
     for (const k of this.cloudPushReschedule) if (matchesScope(k)) matched.add(k);
     for (const k of this.lastCloudPullAt.keys()) if (matchesScope(k)) matched.add(k);
     for (const k of this.cloudBackoffUntil.keys()) if (matchesScope(k)) matched.add(k);
+    for (const k of this.pendingOrphanBlobIds.keys()) if (matchesScope(k)) matched.add(k);
     for (const k of this.listeners.keys()) if (matchesScope(k)) matched.add(k);
 
     for (const k of matched) {
@@ -707,6 +709,7 @@ export class NewThreadDraftStore {
       this.cloudPushReschedule.delete(k);
       this.lastCloudPullAt.delete(k);
       this.cloudBackoffUntil.delete(k);
+      this.pendingOrphanBlobIds.delete(k);
       this.cache.delete(k);
       if (hadCachedOrListener) {
         this.emitToListeners(k, EMPTY_NEW_THREAD_DRAFT);
@@ -1336,6 +1339,12 @@ export class NewThreadDraftStore {
         return;
       }
 
+      // Clean up any previously orphaned mid-upload blobs first so they do not eat into R2 quota.
+      if (!opts?.keepalive) {
+        await this.flushOrphanCloudBlobs(scope, gen);
+        if (this.getScopeGen(scope) !== gen) return;
+      }
+
       // Upload any eligible local attachment blobs that fit within the cloud R2 caps first.
       const attachmentsToSync = snapshot.attachments.map((att) => ({
         ...att,
@@ -1385,8 +1394,24 @@ export class NewThreadDraftStore {
 
       // Reflect cloudStored flags back into latest cached draft before metadata PUT,
       // then re-snapshot latest draft so any edits, removals, or clears made during blob upload are respected.
+      // Any freshly uploaded blob that was removed from the draft while its upload was in flight
+      // must be deleted from R2 so it does not leak against the 50 MiB / 20-blob account quota.
       if (newlyUploadedIds.length > 0) {
         const latestBeforePut = this.cache.get(scope);
+        const liveIds = new Set(
+          latestBeforePut && !latestBeforePut.cleared
+            ? latestBeforePut.attachments.map((a) => a.blobId)
+            : [],
+        );
+        const orphanIds = newlyUploadedIds.filter((id) => !liveIds.has(id));
+        if (orphanIds.length > 0) {
+          let orphanSet = this.pendingOrphanBlobIds.get(scope);
+          if (!orphanSet) {
+            orphanSet = new Set();
+            this.pendingOrphanBlobIds.set(scope, orphanSet);
+          }
+          for (const id of orphanIds) orphanSet.add(id);
+        }
         if (latestBeforePut && !latestBeforePut.cleared) {
           const uploadedSet = new Set(newlyUploadedIds);
           const updatedLatest: NewThreadDraft = {
@@ -1398,6 +1423,19 @@ export class NewThreadDraftStore {
           };
           this.cache.set(scope, updatedLatest);
           this.writeToStorage(scope, updatedLatest);
+        } else if (latestBeforePut?.cleared && orphanIds.length > 0) {
+          const withOrphans: NewThreadDraft = {
+            ...latestBeforePut,
+            pendingClearBlobIds: [
+              ...new Set([...(latestBeforePut.pendingClearBlobIds ?? []), ...orphanIds]),
+            ],
+          };
+          this.cache.set(scope, withOrphans);
+          this.writeToStorage(scope, withOrphans);
+        }
+        if (orphanIds.length > 0 && !opts?.keepalive) {
+          await this.flushOrphanCloudBlobs(scope, gen);
+          if (this.getScopeGen(scope) !== gen) return;
         }
       }
 
@@ -1647,7 +1685,10 @@ export class NewThreadDraftStore {
     snapshot: NewThreadDraft,
     opts?: { keepalive?: boolean },
   ): Promise<void> {
-    const validBlobIds = (snapshot.pendingClearBlobIds ?? [])
+    const orphanExtras = [...(this.pendingOrphanBlobIds.get(scope) ?? [])];
+    const validBlobIds = [
+      ...new Set([...(snapshot.pendingClearBlobIds ?? []), ...orphanExtras]),
+    ]
       .filter(isValidDraftBlobId)
       .slice(0, NEW_THREAD_DRAFT_MAX_ATTACHMENTS);
     const res = await this.authedFetch(
@@ -1691,6 +1732,13 @@ export class NewThreadDraftStore {
       return;
     }
     if (!res.ok) return;
+    if (orphanExtras.length > 0) {
+      const remaining = this.pendingOrphanBlobIds.get(scope);
+      if (remaining) {
+        for (const id of validBlobIds) remaining.delete(id);
+        if (remaining.size === 0) this.pendingOrphanBlobIds.delete(scope);
+      }
+    }
     const body = (await res.json().catch(() => null)) as { draft?: unknown } | null;
     if (this.getScopeGen(scope) !== gen) return;
     const tombstone = body?.draft ? sanitizeCloudPayload(body.draft) : null;
@@ -1747,6 +1795,38 @@ export class NewThreadDraftStore {
           this.cloudPushReschedule.add(scope);
         }
       }
+    }
+  }
+
+  private async deleteCloudBlob(scope: string, blobId: string): Promise<boolean> {
+    if (!isValidDraftBlobId(blobId)) return true;
+    const res = await this.authedFetch(
+      scope,
+      (region) =>
+        `${this.endpointBase}/blobs/${encodeURIComponent(blobId)}?region=${encodeURIComponent(region)}`,
+      { method: 'DELETE' },
+    );
+    return Boolean(res && (res.ok || res.status === 404));
+  }
+
+  private async flushOrphanCloudBlobs(scope: string, gen: number): Promise<void> {
+    const orphans = this.pendingOrphanBlobIds.get(scope);
+    if (!orphans || orphans.size === 0) return;
+    for (const blobId of [...orphans]) {
+      if (this.getScopeGen(scope) !== gen) return;
+      const latest = this.cache.get(scope);
+      if (latest && !latest.cleared && latest.attachments.some((a) => a.blobId === blobId)) {
+        orphans.delete(blobId);
+        continue;
+      }
+      const deleted = await this.deleteCloudBlob(scope, blobId);
+      if (this.getScopeGen(scope) !== gen) return;
+      if (deleted) {
+        orphans.delete(blobId);
+      }
+    }
+    if (orphans.size === 0) {
+      this.pendingOrphanBlobIds.delete(scope);
     }
   }
 

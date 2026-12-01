@@ -276,7 +276,7 @@ export function NewThreadModal({
   // and progressive live/remote catalog arrivals so an auto-fallback never overwrites user intent.
   const desiredSelectionRef = useRef<ModelSelectionState | null>(null);
   const draftExecutorIdRef = useRef<string>('');
-  const draftWorkingDirRef = useRef<string>('');
+  const draftWorkingDirRef = useRef<string | null>(null);
   const draftModelSelectionRef = useRef<ModelSelectionState | null>(null);
   const openRef = useRef(open);
   openRef.current = open;
@@ -511,7 +511,7 @@ export function NewThreadModal({
       const savedExec = synced.executorId || '';
       const savedDir = synced.cleared ? '' : synced.workingDir;
       draftExecutorIdRef.current = meaningful ? savedExec : '';
-      draftWorkingDirRef.current = meaningful ? savedDir : '';
+      draftWorkingDirRef.current = meaningful ? savedDir : null;
       draftModelSelectionRef.current = meaningful ? synced.modelSelection : null;
 
       setPrompt(synced.cleared ? '' : synced.prompt);
@@ -527,10 +527,12 @@ export function NewThreadModal({
       // Keep a restored work directory strictly tied to its Runner: if the saved Runner is
       // offline and another Runner is active, hold the path in draftWorkingDirRef until the
       // saved Runner is selected instead of passing it to a different computer.
+      // When a meaningful draft targets the active Runner, preserve an explicitly empty
+      // working directory (`""`) instead of falling back to another browser's saved workdir.
       const dirMatchesActiveRunner = !savedExec || !targetExec || targetExec === savedExec;
-      if (synced.cleared) {
+      if (synced.cleared || !meaningful) {
         setWorkingDir(targetExec ? readSavedWorkingDir(targetExec) : '');
-      } else if (dirMatchesActiveRunner && savedDir) {
+      } else if (dirMatchesActiveRunner) {
         setWorkingDir(savedDir);
       } else if (targetExec) {
         setWorkingDir(readSavedWorkingDir(targetExec));
@@ -713,7 +715,9 @@ export function NewThreadModal({
       {
         prompt: promptRef.current,
         executorId: retainOfflineTarget ? draftExecutorIdRef.current : activeExecutorIdRef.current,
-        workingDir: retainOfflineTarget ? draftWorkingDirRef.current : workingDirRef.current,
+        workingDir: retainOfflineTarget
+          ? (draftWorkingDirRef.current ?? '')
+          : workingDirRef.current,
         modelSelection: retainOfflineTarget
           ? draftModelSelectionRef.current
           : modelSelectionRef.current,
@@ -807,7 +811,7 @@ export function NewThreadModal({
     if (
       draftExecutorIdRef.current &&
       executorId === draftExecutorIdRef.current &&
-      draftWorkingDirRef.current
+      draftWorkingDirRef.current !== null
     ) {
       appliedSavedWorkdirKeyRef.current = workdirKey;
       if (workingDirRef.current !== draftWorkingDirRef.current) {
@@ -968,6 +972,7 @@ export function NewThreadModal({
       setWorkingDir(restoreDraft.workingDir ?? '');
       setError(restoreDraft.error ?? null);
       draftExecutorIdRef.current = executorId;
+      draftWorkingDirRef.current = restoreDraft.workingDir ?? '';
       if (restoreDraft.modelSelection) {
         desiredSelectionRef.current = restoreDraft.modelSelection;
         draftModelSelectionRef.current = restoreDraft.modelSelection;
@@ -1000,6 +1005,7 @@ export function NewThreadModal({
       setPrompt(stashed.prompt);
       setWorkingDir(stashed.workingDir);
       draftExecutorIdRef.current = executorId;
+      draftWorkingDirRef.current = stashed.workingDir;
       if (stashed.modelSelection) {
         desiredSelectionRef.current = stashed.modelSelection;
         draftModelSelectionRef.current = stashed.modelSelection;
@@ -1258,7 +1264,7 @@ export function NewThreadModal({
       restoreStashedOnNextOpenRef.current = Boolean(stashedDraftRef.current);
       suppressDraftSyncRef.current = true;
       draftExecutorIdRef.current = '';
-      draftWorkingDirRef.current = '';
+      draftWorkingDirRef.current = null;
       draftModelSelectionRef.current = null;
       savedLocalBlobsRef.current.clear();
       draftAttachmentMetaRef.current.clear();
@@ -1313,7 +1319,7 @@ export function NewThreadModal({
       pendingCreatedThreadRef.current = null;
       suppressDraftSyncRef.current = true;
       draftExecutorIdRef.current = '';
-      draftWorkingDirRef.current = '';
+      draftWorkingDirRef.current = null;
       draftModelSelectionRef.current = null;
       savedLocalBlobsRef.current.clear();
       draftAttachmentMetaRef.current.clear();
@@ -1531,7 +1537,7 @@ export function NewThreadModal({
                     ? draftExecutorIdRef.current
                     : activeExecutorIdRef.current,
                   workingDir: retainOfflineTarget
-                    ? draftWorkingDirRef.current
+                    ? (draftWorkingDirRef.current ?? '')
                     : workingDirRef.current,
                   modelSelection: retainOfflineTarget
                     ? draftModelSelectionRef.current
@@ -1627,7 +1633,7 @@ export function NewThreadModal({
                   pendingSendClientIdRef.current = null;
                   pendingCreatedThreadRef.current = null;
                   draftExecutorIdRef.current = nextId;
-                  draftWorkingDirRef.current = '';
+                  draftWorkingDirRef.current = null;
                   draftModelSelectionRef.current = null;
                   setWorkingDir('');
                 }
