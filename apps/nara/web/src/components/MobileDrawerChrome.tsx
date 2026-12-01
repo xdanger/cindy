@@ -2,6 +2,7 @@ import type { RefObject } from 'react';
 import { Activity, Clock, MessageSquare, PanelLeftOpen, Search, SquarePen, X } from 'lucide-react';
 import { useI18n } from '../i18n';
 import type { BuddyProfile } from '../types';
+import { AccountAvatarButton, type ServerConnectionState } from './AccountAvatarButton';
 import { BuddyAvatar } from './BuddySidebar';
 import { isImeComposing } from './ComposerPickers';
 
@@ -44,6 +45,7 @@ export interface MobileDrawerChromeProps {
   accountOpen: boolean;
   accountTriggerRef: RefObject<HTMLButtonElement | null>;
   connectionAlert: 'offline' | 'warn' | null;
+  serverConnectionState: ServerConnectionState;
   threadsNeedsYouCount: number;
   automationsAlertCount: number;
   onlineRunnerCount: number;
@@ -72,6 +74,8 @@ export function MobileDrawerHeader({
   accountOpen,
   accountTriggerRef,
   connectionAlert,
+  serverConnectionState,
+  onlineRunnerCount,
   onSelectBuddy,
   onToggleAccount,
   onCloseDrawer,
@@ -86,6 +90,8 @@ export function MobileDrawerHeader({
   | 'accountOpen'
   | 'accountTriggerRef'
   | 'connectionAlert'
+  | 'serverConnectionState'
+  | 'onlineRunnerCount'
   | 'onSelectBuddy'
   | 'onToggleAccount'
   | 'onCloseDrawer'
@@ -122,18 +128,17 @@ export function MobileDrawerHeader({
           </div>
         )}
 
-        <button
-          ref={accountTriggerRef}
-          type="button"
-          className={`nara-avatar-btn nara-mobile-avatar-btn ${accountOpen ? 'active' : ''}`}
+        <AccountAvatarButton
+          buttonRef={accountTriggerRef}
+          className="nara-mobile-avatar-btn"
+          initials={initials}
+          displayName={accountTitle}
+          accountOpen={accountOpen}
+          connectionState={serverConnectionState}
+          onlineRunnerCount={onlineRunnerCount}
+          partialSyncWarning={connectionAlert === 'warn'}
           onClick={onToggleAccount}
-          title={accountTitle}
-          aria-label={t('account.menu')}
-          aria-expanded={accountOpen}
-        >
-          <span>{initials}</span>
-          {connectionAlert && <span className={`nara-avatar-alert-dot ${connectionAlert}`} />}
-        </button>
+        />
 
         <button
           type="button"

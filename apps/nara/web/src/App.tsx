@@ -74,6 +74,12 @@ import {
   getSchedulesForThread,
 } from './schedules';
 import { LoginView } from './components/LoginView';
+import {
+  AccountAvatarButton,
+  reconcileRunnersWithNewerPresence,
+  resolveServerConnectionState,
+  type RecentPresenceSnapshot,
+} from './components/AccountAvatarButton';
 import { ThreadSidebar, type SidebarFilter } from './components/ThreadSidebar';
 import { AutomationsSidebar } from './components/AutomationsSidebar';
 import { AutomationDetailView } from './components/AutomationDetailView';
@@ -464,6 +470,10 @@ export function App() {
     return saved && saved.trim() ? saved.trim() : null;
   });
   const [runners, setRunners] = useState<RunnerDevice[]>([]);
+  const [runnersFresh, setRunnersFresh] = useState(false);
+  const onlineEpochRef = useRef(0);
+  const presenceEpochRef = useRef(0);
+  const recentPresenceByDeviceRef = useRef<Map<string, RecentPresenceSnapshot>>(new Map());
   const [syncDiag, setSyncDiag] = useState<SyncDiagnosticsState>(INITIAL_SYNC_DIAGNOSTICS);
   const [tabLeadership, setTabLeadership] = useState<'leader' | 'standby'>(() => api.getTabLeadership());
   const tabLeadershipRef = useRef<'leader' | 'standby'>(tabLeadership);
@@ -1575,6 +1585,8 @@ export function App() {
       const targetLimit = limit ?? limitPerRunnerRef.current;
       const runId = diagSeqRef.current++;
       const seq = ++threadsSyncSeqRef.current;
+      const syncOnlineEpoch = onlineEpochRef.current;
+      const syncPresenceEpoch = presenceEpochRef.current;
       const startedAt = Date.now();
       setSyncDiag((prev) =>
         pushSyncRun(prev, {
@@ -1612,8 +1624,23 @@ export function App() {
           liveSyncedStatusesRef.current.add(targetMode);
         }
         setLoadingStatusSwitch(false);
+        const reconciledRunners = reconcileRunnersWithNewerPresence(
+          res.runners,
+          recentPresenceByDeviceRef.current,
+          syncPresenceEpoch,
+        );
+        const reconciledOnlineCount = reconciledRunners.filter(
+          (r) => r.online && r.remoteControlEnabled,
+        ).length;
         setThreads(res.threads);
-        setRunners(res.runners);
+        setRunners(reconciledRunners);
+        if (
+          controllerStatusRef.current === 'online' &&
+          onlineEpochRef.current === syncOnlineEpoch &&
+          (res.directoryConfirmed !== false || reconciledOnlineCount > 0)
+        ) {
+          setRunnersFresh(true);
+        }
         const nextBuddies = res.buddies ?? [];
         setBuddies(nextBuddies);
         if (targetMode === 'active') {
@@ -2979,6 +3006,9 @@ export function App() {
           setFailedScheduleRunnerIds(new Set());
           setBuddies([]);
           setRunners([]);
+          onlineEpochRef.current += 1;
+          recentPresenceByDeviceRef.current.clear();
+          setRunnersFresh(false);
           setThreadTabsByThread({});
           setActiveThreadId(null);
           resetOlderMessagesState(false, null);
@@ -3014,6 +3044,9 @@ export function App() {
         }
         lastControllerIssueSigRef.current = issueSig;
         if (next.status !== 'online') {
+          onlineEpochRef.current += 1;
+          recentPresenceByDeviceRef.current.clear();
+          setRunnersFresh(false);
           needsThreadResubscribeRef.current = true;
         } else {
           scheduleThreadsSync('status:online', true);
@@ -3050,6 +3083,17 @@ export function App() {
                 ? Date.parse(snap.lastSeenAt) || 0
                 : 0;
           const fallbackOfflineAt = !snap.online ? Date.now() : 0;
+          const presenceEpoch = ++presenceEpochRef.current;
+          recentPresenceByDeviceRef.current.set(snap.deviceId, {
+            epoch: presenceEpoch,
+            online: Boolean(snap.online),
+            remoteControlEnabled:
+              typeof snap.remoteControlEnabled === 'boolean'
+                ? snap.remoteControlEnabled
+                : undefined,
+            busy: typeof snap.busy === 'boolean' ? snap.busy : undefined,
+            lastSeenAt: Math.max(parsedLastSeen, fallbackOfflineAt),
+          });
           setRunners((prev) =>
             prev.map((r) =>
               r.deviceId === snap.deviceId
@@ -4446,12 +4490,29 @@ export function App() {
   const handleRefreshRunners = useCallback(() => {
     const startScope = authScopeKeyRef.current;
     if (!startScope) return;
+    const syncOnlineEpoch = onlineEpochRef.current;
+    const syncPresenceEpoch = presenceEpochRef.current;
     void api
       .listRunners()
       .then((res) => {
         if (authScopeKeyRef.current !== startScope) return;
         if (Array.isArray(res.runners)) {
-          setRunners(res.runners);
+          const reconciledRunners = reconcileRunnersWithNewerPresence(
+            res.runners,
+            recentPresenceByDeviceRef.current,
+            syncPresenceEpoch,
+          );
+          const reconciledOnlineCount = reconciledRunners.filter(
+            (r) => r.online && r.remoteControlEnabled,
+          ).length;
+          setRunners(reconciledRunners);
+          if (
+            controllerStatusRef.current === 'online' &&
+            onlineEpochRef.current === syncOnlineEpoch &&
+            (res.directoryConfirmed !== false || reconciledOnlineCount > 0)
+          ) {
+            setRunnersFresh(true);
+          }
         }
       })
       .catch(() => undefined);
@@ -4861,10 +4922,27 @@ export function App() {
 
   const handleThreadCreated = async (res: { threadId: string; executorId: string; sessionId: string }) => {
     setStatusMode('active');
+    const syncOnlineEpoch = onlineEpochRef.current;
+    const syncPresenceEpoch = presenceEpochRef.current;
     const refreshed = await api.listThreads('active', 80).catch(() => null);
     if (refreshed) {
+      const reconciledRunners = reconcileRunnersWithNewerPresence(
+        refreshed.runners,
+        recentPresenceByDeviceRef.current,
+        syncPresenceEpoch,
+      );
+      const reconciledOnlineCount = reconciledRunners.filter(
+        (r) => r.online && r.remoteControlEnabled,
+      ).length;
       setThreads(refreshed.threads);
-      setRunners(refreshed.runners);
+      setRunners(reconciledRunners);
+      if (
+        controllerStatusRef.current === 'online' &&
+        onlineEpochRef.current === syncOnlineEpoch &&
+        (refreshed.directoryConfirmed !== false || reconciledOnlineCount > 0)
+      ) {
+        setRunnersFresh(true);
+      }
       const created = refreshed.threads.find((t) => t.id === res.threadId);
       if (created) {
         await openThread(created, 'threads');
@@ -5472,7 +5550,11 @@ export function App() {
   const activeSyncErrors = getActiveSyncErrorCount(syncDiag);
   const connectionAlert: 'offline' | 'warn' | null =
     controller?.status !== 'online' ? 'offline' : activeSyncErrors > 0 ? 'warn' : null;
-  const hasConnectionAlert = connectionAlert !== null;
+  const serverConnectionState = resolveServerConnectionState(
+    controller?.status,
+    onlineRunnerCount,
+    runnersFresh,
+  );
   const installHintKind = resolveInstallHintKind(pwaEnv, hasInstallPrompt);
   const themeOptions: ReadonlyArray<{ mode: ThemeMode; label: string; icon: typeof Laptop }> = [
     { mode: 'system', label: t('account.theme.system'), icon: Laptop },
@@ -5536,6 +5618,7 @@ export function App() {
     accountOpen,
     accountTriggerRef: mobileAccountTriggerRef,
     connectionAlert,
+    serverConnectionState,
     threadsNeedsYouCount,
     automationsAlertCount,
     onlineRunnerCount,
@@ -5996,20 +6079,16 @@ export function App() {
                 onTrigger={handleTriggerReload}
               />
             )}
-            <button
-              ref={accountTriggerRef}
-              type="button"
-              className={`nara-avatar-btn ${accountOpen ? 'active' : ''}`}
+            <AccountAvatarButton
+              buttonRef={accountTriggerRef}
+              initials={initials}
+              displayName={auth.user?.displayName || t('account.menu')}
+              accountOpen={accountOpen}
+              connectionState={serverConnectionState}
+              onlineRunnerCount={onlineRunnerCount}
+              partialSyncWarning={connectionAlert === 'warn'}
               onClick={() => setAccountOpen((v) => !v)}
-              title={auth.user?.displayName || t('account.menu')}
-              aria-label={t('account.menu')}
-              aria-expanded={accountOpen}
-            >
-              <span>{initials}</span>
-              {hasConnectionAlert && (
-                <span className={`nara-avatar-alert-dot ${connectionAlert}`} />
-              )}
-            </button>
+            />
           </div>
         </nav>
       )}
