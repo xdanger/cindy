@@ -321,6 +321,7 @@ export class BrowserNaraController {
   private pendingSubscribes = new Map<string, Map<Topic, Promise<void>>>();
   private rehydrateTopics = new Map<string, Set<Topic>>();
   private peerLinkEpochs = new Map<string, number>();
+  private explicitlyClosedPeers = new Set<string>();
   private listeners = new Set<(event: BrowserControllerEvent) => void>();
   private startedScope: string | null = null;
   private startInFlight: Promise<void> | null = null;
@@ -1317,6 +1318,7 @@ export class BrowserNaraController {
     this.pendingSubscribes.clear();
     this.rehydrateTopics.clear();
     this.peerLinkEpochs.clear();
+    this.explicitlyClosedPeers.clear();
     this.presenceById.clear();
     this.latestSeenAtByDevice.clear();
     this.partialV2Renames.clear();
@@ -1694,10 +1696,14 @@ export class BrowserNaraController {
     const startGen = this.startGeneration;
     const linkEpoch = this.peerLinkEpochs.get(deviceId) ?? 0;
     const autoRecovery = opts?.autoRecovery === true;
+    if (!autoRecovery) {
+      this.explicitlyClosedPeers.delete(deviceId);
+    }
     const isCurrentAttempt = () =>
       this.startGeneration === startGen &&
       this.client === client &&
       (this.peerLinkEpochs.get(deviceId) ?? 0) === linkEpoch &&
+      !this.explicitlyClosedPeers.has(deviceId) &&
       (!autoRecovery || !client.isOutboundExplicitlyClosed?.(deviceId));
 
     let work!: Promise<LinkAcceptPayload>;
@@ -1717,6 +1723,18 @@ export class BrowserNaraController {
         capabilities: CONTROLLER_CAPABILITIES,
       });
       if (!isCurrentAttempt()) {
+        // If this attempt ran through routeSessionPeers.sessionWait and opened the link after
+        // closeDevice() or permanent close invalidated it, undo the stray open when no newer
+        // link attempt has taken over.
+        if (
+          this.startGeneration === startGen &&
+          this.client === client &&
+          (autoRecovery || this.explicitlyClosedPeers.has(deviceId)) &&
+          !this.linkedDevices.has(deviceId) &&
+          !this.openingLinks.has(deviceId)
+        ) {
+          client.closeLink(deviceId, 'user', 'outbound');
+        }
         throw Object.assign(new Error('Control link attempt superseded or closed'), {
           code: 'LINK_NOT_OPEN',
         });
@@ -1839,14 +1857,38 @@ export class BrowserNaraController {
     for (const topic of topics) {
       devicePending.set(topic, run);
     }
+    const startGen = this.startGeneration;
+    const linkEpoch = this.peerLinkEpochs.get(deviceId) ?? 0;
     try {
-      await this.invoke(deviceId, DL_SUBSCRIBE_CHANNEL, [
+      await this.invoke(
+        deviceId,
+        DL_SUBSCRIBE_CHANNEL,
+        [
+          {
+            topics,
+            controllerName: this.auth.deviceName,
+            capabilities: CONTROLLER_CAPABILITIES,
+          },
+        ],
         {
-          topics,
-          controllerName: this.auth.deviceName,
-          capabilities: CONTROLLER_CAPABILITIES,
+          beforeDispatch: () => {
+            const currentPending = this.pendingSubscribes.get(deviceId);
+            const stillWanted =
+              currentPending !== undefined && topics.some((topic) => currentPending.get(topic) === run);
+            if (
+              this.startGeneration !== startGen ||
+              (this.peerLinkEpochs.get(deviceId) ?? 0) !== linkEpoch ||
+              this.explicitlyClosedPeers.has(deviceId) ||
+              this.client?.isOutboundExplicitlyClosed?.(deviceId) ||
+              !stillWanted
+            ) {
+              throw Object.assign(new Error('Subscription canceled before dispatch'), {
+                code: 'LINK_NOT_OPEN',
+              });
+            }
+          },
         },
-      ]);
+      );
       // Only mark subscribed if this request was not invalidated by a link-close or unsubscribe.
       const currentPending = this.pendingSubscribes.get(deviceId);
       const entry = this.linkedDevices.get(deviceId);
@@ -1912,6 +1954,7 @@ export class BrowserNaraController {
   async closeDevice(deviceId: string): Promise<void> {
     const client = this.client;
     if (!client) return;
+    this.explicitlyClosedPeers.add(deviceId);
     this.invalidatePeerLink(deviceId, { preserveTopics: false });
     this.authenticatedPeerAgentNetMode.delete(deviceId);
     client.closeLink(deviceId, 'user', 'outbound');

@@ -2423,6 +2423,44 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       await expect(pendingOpen).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
       // No stale link-open was sent on the wire
       expect(env.getHostLinkOpenCount('siena')).toBe(3);
+
+      // 5. closeDevice() during an in-flight client.openLink() (e.g. routeSessionPeers.sessionWait)
+      // undoes the stray open via closeLink() and rejects with LINK_NOT_OPEN
+      const clientWithOpenClose = internal.client as unknown as {
+        openLink: (...args: unknown[]) => Promise<unknown>;
+        closeLink: (...args: unknown[]) => void;
+      };
+      let resolveDelayedOpen!: (v: unknown) => void;
+      const delayedOpenSpy = vi
+        .spyOn(clientWithOpenClose, 'openLink')
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolveDelayedOpen = resolve;
+            }),
+        );
+      const closeLinkSpy = vi.spyOn(clientWithOpenClose, 'closeLink');
+      const delayedOpenPromise = controller.ensureLink('siena');
+      await Promise.resolve();
+      await Promise.resolve();
+      await controller.closeDevice('siena');
+      closeLinkSpy.mockClear();
+      resolveDelayedOpen({ appVersion: '0.1.151', allowlistHash: 'test-hash' });
+      await expect(delayedOpenPromise).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+      expect(closeLinkSpy).toHaveBeenCalledWith('siena', 'user', 'outbound');
+      delayedOpenSpy.mockRestore();
+      closeLinkSpy.mockRestore();
+
+      // 6. closeDevice() while a subscribe() / rehydrate is yielding on await ensureLink() aborts
+      // via beforeDispatch so device-link:subscribe is never sent for the closed peer
+      await controller.invoke('siena', 'local-db:sessions:list', []);
+      env.resetHostPeer('siena');
+      const subPromise = controller.subscribe('siena', ['sessions', 'session:t-4']);
+      // Yield right before invoke's beforeDispatch runs by closing synchronously after subscribe starts
+      await controller.closeDevice('siena');
+      await expect(subPromise).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+      await env.flushMicrotasks();
+      expect(env.getHostSubscribedTopics('siena')).toEqual([]);
     } finally {
       await controller.stop();
       openBindingsSpy.mockRestore();
