@@ -5,7 +5,6 @@ import {
   ArchiveRestore,
   ArrowDown,
   ArrowUp,
-  ChevronRight,
   ChevronDown,
   CornerDownRight,
   Diamond,
@@ -48,12 +47,11 @@ import type {
   UnifiedThread,
 } from '../types';
 import {
-  buildActivitySummary,
   buildTranscriptItems,
-  formatActivityVerb,
-  type ActivityStep,
+  type LiveStreamingEntry,
   type LiveStreamingTool,
 } from '../transcriptModel';
+import { ActivityGroup } from './ActivityGroup';
 import {
   THREAD_CHAT_TAB_ID,
   type ThreadFeatureTab,
@@ -101,96 +99,12 @@ export interface StreamingState {
   text: string;
   thinking: string;
   tools: LiveStreamingTool[];
+  timeline?: LiveStreamingEntry[];
+  nextTimelineSeq?: number;
   persistId?: string | null;
-}
-
-function ActivityStepRow({ step }: { step: ActivityStep }) {
-  const { t, locale } = useI18n();
-  const [expanded, setExpanded] = useState(false);
-  const hasDetail = Boolean(step.inputText || step.outputText);
-  const verbLabel = formatActivityVerb(step, locale);
-
-  return (
-    <div className="nara-activity-item">
-      <button
-        type="button"
-        className={`nara-activity-row ${step.running ? 'is-running' : ''} ${step.isError ? 'is-error' : ''}`}
-        onClick={() => {
-          if (hasDetail) setExpanded((v) => !v);
-        }}
-        disabled={!hasDetail}
-        title={step.target ? `${verbLabel} ${step.target}` : verbLabel}
-      >
-        <span className="nara-activity-verb">{verbLabel}</span>
-        {step.target && (
-          <span className={`nara-activity-target ${step.monoTarget ? 'mono' : ''}`}>
-            {step.target}
-          </span>
-        )}
-        {step.isError && <span className="nara-activity-err-badge">{t('thread.activity.error')}</span>}
-      </button>
-
-      {expanded && hasDetail && (
-        <div className={`nara-activity-detail ${step.category === 'thinking' ? 'prose' : 'mono'}`}>
-          {step.category === 'thinking' ? (
-            step.outputText
-          ) : (
-            <>
-              {step.inputText && (
-                <div className="nara-activity-detail-section">
-                  <div className="nara-activity-detail-label">{t('thread.activity.input')}</div>
-                  <pre className="nara-activity-detail-pre">{step.inputText}</pre>
-                </div>
-              )}
-              {step.outputText && (
-                <div className="nara-activity-detail-section">
-                  <div className="nara-activity-detail-label">
-                    {step.isError ? t('thread.activity.outputError') : t('thread.activity.output')}
-                  </div>
-                  <pre className="nara-activity-detail-pre">{step.outputText}</pre>
-                </div>
-              )}
-            </>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function ActivityGroup({
-  steps,
-  running,
-}: {
-  steps: ActivityStep[];
-  running: boolean;
-}) {
-  const { locale } = useI18n();
-  const [userToggled, setUserToggled] = useState<boolean | null>(null);
-  const expanded = userToggled ?? running;
-  const summary = buildActivitySummary(steps, running, locale);
-
-  return (
-    <div className="nara-activity-group">
-      <button
-        type="button"
-        className={`nara-activity-summary ${running ? 'is-running' : ''}`}
-        onClick={() => setUserToggled(!expanded)}
-        aria-expanded={expanded}
-      >
-        <span className="nara-activity-summary-text">{summary}</span>
-        {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-      </button>
-
-      {expanded && (
-        <div className="nara-activity-list">
-          {steps.map((step) => (
-            <ActivityStepRow key={step.id} step={step} />
-          ))}
-        </div>
-      )}
-    </div>
-  );
+  startedAtMs?: number | null;
+  textStartedAtMs?: number | null;
+  thinkingAtTail?: boolean;
 }
 
 function InteractionCard({
@@ -705,7 +619,14 @@ export function ThreadView({
       el.scrollTop = el.scrollHeight;
       hasScrolledThreadRef.current = activeThread.id;
     }
-  }, [activeThread.id, messages.length, streaming.text, streaming.thinking, streaming.tools.length]);
+  }, [
+    activeThread.id,
+    messages.length,
+    streaming.text,
+    streaming.thinking,
+    streaming.tools.length,
+    streaming.timeline?.length,
+  ]);
 
   useEffect(() => {
     if (!isChatTabActive || hasScrolledThreadRef.current === activeThread.id) return;
@@ -753,7 +674,12 @@ export function ThreadView({
   };
 
   const creationPending = Boolean(pendingCreation);
-  const hasStreaming = Boolean(streaming.text || streaming.thinking || streaming.tools.length > 0);
+  const hasStreaming = Boolean(
+    streaming.text ||
+      streaming.thinking ||
+      streaming.tools.length > 0 ||
+      (streaming.timeline?.length ?? 0) > 0,
+  );
   const isStreaming = isConfirmedStreamingState({
     inTurn,
     streamingHasContent: hasStreaming,
@@ -1231,6 +1157,9 @@ export function ThreadView({
       )
     : messages;
   const transcriptItems = buildTranscriptItems(visibleMessages, hasStreaming ? streaming : null, inTurn);
+  const trailingTranscriptItem = transcriptItems[transcriptItems.length - 1];
+  const hasTrailingRunningActivity =
+    trailingTranscriptItem?.kind === 'activity' && trailingTranscriptItem.running;
 
   const activeFeatureLabel = activeFeatureTab
     ? activeFeatureTab.title?.trim() || t(FEATURE_TAB_LABEL_KEYS[activeFeatureTab.kind])
@@ -1485,7 +1414,16 @@ export function ThreadView({
                     );
                   }
                   if (item.kind === 'activity') {
-                    return <ActivityGroup key={item.key} steps={item.steps} running={item.running} />;
+                    return (
+                      <ActivityGroup
+                        key={item.key}
+                        steps={item.steps}
+                        running={item.running}
+                        startedAtMs={item.startedAtMs}
+                        durationMs={item.durationMs}
+                        visible={isChatTabActive}
+                      />
+                    );
                   }
                   if (item.kind === 'error') {
                     return (
@@ -1502,7 +1440,7 @@ export function ThreadView({
                 })
               )}
 
-              {inTurn && (
+              {inTurn && !hasTrailingRunningActivity && (
                 <div className="nara-turn-pulse" aria-label={t('thread.runningLabel')}>
                   <span className="nara-turn-pulse-dot" />
                 </div>
