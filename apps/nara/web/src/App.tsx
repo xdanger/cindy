@@ -5538,20 +5538,31 @@ export function App() {
     connectionAlert,
     threadsNeedsYouCount,
     automationsAlertCount,
-    onlineRunnerCount,
+    automationsRunningCount,
     canCreateThread: onlineRunnerCount > 0,
     searchOpen,
     searchQuery,
     onSelectBuddy: (buddy) => {
       setSearchQuery('');
       setSearchOpen(false);
+      setAccountOpen(false);
       selectBuddy(buddy);
       const buddyThreads = listThreadsForBuddy(threads, buddy);
       if (buddyThreads.length <= 1) {
         setMobileDrawerOpen(false);
       }
     },
+    onSelectBuddies: () => {
+      setSearchQuery('');
+      setSearchOpen(false);
+      setAccountOpen(false);
+      if (workspaceNavSection === 'buddy' && activeBuddy) return;
+      const target = activeBuddy ?? pickDefaultBuddy(buddies, activeBuddyId);
+      if (!target) return;
+      selectBuddy(target);
+    },
     onSelectThreads: () => {
+      setAccountOpen(false);
       const currentNonBuddyId =
         activeThreadId && !threadById.get(activeThreadId)?.isBuddyThread
           ? activeThreadId
@@ -5573,14 +5584,6 @@ export function App() {
       setSearchOpen(false);
       setAccountOpen(false);
       navigate({ kind: 'automations' });
-    },
-    onSelectStatus: () => {
-      setSearchQuery('');
-      setSearchOpen(false);
-      setAccountOpen(false);
-      setNewThreadOpen(false);
-      setMobileDrawerOpen(false);
-      navigate({ kind: 'status', tab: statusTab });
     },
     onToggleAccount: () => setAccountOpen((v) => !v),
     onCloseDrawer: () => {
@@ -5827,7 +5830,11 @@ export function App() {
           onClick={() => {
             setAccountOpen(false);
             setNewThreadOpen(false);
-            if (isMobile) setMobileDrawerOpen(false);
+            if (isMobile) {
+              setSearchQuery('');
+              setSearchOpen(false);
+              setMobileDrawerOpen(false);
+            }
             navigate({ kind: 'status', tab: statusTab });
           }}
         >
