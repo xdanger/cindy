@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 240" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="640" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1A1836"/>
+      <stop offset="52%" stop-color="#2D2658"/>
+      <stop offset="100%" stop-color="#162744"/>
+    </linearGradient>
+    <radialGradient id="glowA" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(185 120) rotate(14) scale(230 140)">
+      <stop offset="0%" stop-color="#E8A16D" stop-opacity="0.3"/>
+      <stop offset="100%" stop-color="#E8A16D" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowB" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(495 112) rotate(-18) scale(210 135)">
+      <stop offset="0%" stop-color="#8EC7E4" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#8EC7E4" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+    </linearGradient>
+    <linearGradient id="syncArc" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#E8A16D"/>
+      <stop offset="100%" stop-color="#8EC7E4"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="640" height="240" fill="url(#bg)"/>
+  <rect width="640" height="240" fill="url(#glowA)"/>
+  <rect width="640" height="240" fill="url(#glowB)"/>
+
+  <!-- Subtle grid -->
+  <g stroke="#FFFFFF" stroke-opacity="0.06" stroke-width="1">
+    <path d="M0 60H640M0 120H640M0 180H640"/>
+    <path d="M128 0V240M256 0V240M384 0V240M512 0V240"/>
+  </g>
+
+  <!-- Main Markdown composer card -->
+  <rect x="64" y="40" width="328" height="160" rx="18" fill="url(#glass)" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="1.25"/>
+
+  <!-- Heading line -->
+  <rect x="86" y="60" width="118" height="10" rx="5" fill="#F2EFF9" fill-opacity="0.82"/>
+
+  <!-- Bullet list row with inline code pill -->
+  <circle cx="91" cy="88" r="3.2" fill="#E8A16D"/>
+  <rect x="104" y="84" width="84" height="7.5" rx="3.75" fill="#DFDAEE" fill-opacity="0.58"/>
+  <rect x="196" y="80" width="66" height="16" rx="6" fill="#171521" fill-opacity="0.58" stroke="#8EC7E4" stroke-opacity="0.52" stroke-width="1.1"/>
+  <rect x="206" y="85.5" width="46" height="5" rx="2.5" fill="#8EC7E4" fill-opacity="0.85"/>
+
+  <!-- Blockquote / code block preview -->
+  <rect x="86" y="108" width="284" height="36" rx="10" fill="#171521" fill-opacity="0.52" stroke="#FFFFFF" stroke-opacity="0.12"/>
+  <rect x="86" y="108" width="4" height="36" rx="2" fill="#E8A16D" fill-opacity="0.9"/>
+  <rect x="102" y="118" width="144" height="6" rx="3" fill="#B6B0CA" fill-opacity="0.72"/>
+  <rect x="102" y="130" width="96" height="5.5" rx="2.75" fill="#8EC7E4" fill-opacity="0.52"/>
+
+  <!-- Bottom bar: model switcher pill + send button -->
+  <rect x="86" y="158" width="136" height="26" rx="13" fill="#171521" fill-opacity="0.62" stroke="#E8A16D" stroke-opacity="0.48" stroke-width="1.15"/>
+  <!-- Sparkle / speed bolt mark inside model pill -->
+  <path d="M104 164L98 172H103L101 178L108 170H103L104 164Z" fill="#E8A16D"/>
+  <rect x="116" y="168" width="74" height="6" rx="3" fill="#F0EEF7" fill-opacity="0.78"/>
+  <path d="M202 169L206 173L210 169" stroke="#B6B0CA" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Effort dot pill -->
+  <rect x="230" y="158" width="54" height="26" rx="13" fill="#171521" fill-opacity="0.46" stroke="#FFFFFF" stroke-opacity="0.16"/>
+  <circle cx="246" cy="171" r="3" fill="#8EC7E4" fill-opacity="0.9"/>
+  <circle cx="257" cy="171" r="3" fill="#8EC7E4" fill-opacity="0.65"/>
+  <circle cx="268" cy="171" r="3" fill="#8EC7E4" fill-opacity="0.35"/>
+
+  <!-- Send pill -->
+  <rect x="336" y="158" width="34" height="26" rx="13" fill="#E8A16D"/>
+  <path d="M349 171H357M354 167L358 171L354 175" stroke="#171521" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Right side: real-time cross-browser draft sync pair -->
+  <!-- Sync arcs -->
+  <path d="M402 104C424 88 446 84 468 92" stroke="url(#syncArc)" stroke-width="2" stroke-linecap="round" stroke-dasharray="5 5"/>
+  <path d="M466 146C444 156 422 154 402 140" stroke="url(#syncArc)" stroke-width="2" stroke-linecap="round" stroke-dasharray="5 5"/>
+  <circle cx="436" cy="87" r="3.5" fill="#E8A16D"/>
+  <circle cx="432" cy="151" r="3.5" fill="#8EC7E4"/>
+
+  <!-- Back browser card -->
+  <rect x="466" y="54" width="112" height="80" rx="13" fill="#171521" fill-opacity="0.48" stroke="#8EC7E4" stroke-opacity="0.35" stroke-width="1.2"/>
+  <circle cx="480" cy="67" r="2.5" fill="#FFFFFF" fill-opacity="0.3"/>
+  <circle cx="489" cy="67" r="2.5" fill="#FFFFFF" fill-opacity="0.3"/>
+  <circle cx="498" cy="67" r="2.5" fill="#FFFFFF" fill-opacity="0.3"/>
+  <rect x="478" y="82" width="64" height="6" rx="3" fill="#8EC7E4" fill-opacity="0.65"/>
+  <rect x="478" y="96" width="84" height="6" rx="3" fill="#F0EEF7" fill-opacity="0.28"/>
+  <rect x="478" y="110" width="52" height="6" rx="3" fill="#E8A16D" fill-opacity="0.5"/>
+
+  <!-- Front browser card -->
+  <rect x="444" y="106" width="122" height="84" rx="14" fill="url(#glass)" stroke="#FFFFFF" stroke-opacity="0.26" stroke-width="1.25"/>
+  <circle cx="458" cy="119" r="2.5" fill="#E8A16D" fill-opacity="0.75"/>
+  <circle cx="467" cy="119" r="2.5" fill="#8EC7E4" fill-opacity="0.75"/>
+  <circle cx="476" cy="119" r="2.5" fill="#FFFFFF" fill-opacity="0.35"/>
+  <rect x="456" y="135" width="76" height="6.5" rx="3.25" fill="#F2EFF9" fill-opacity="0.76"/>
+  <rect x="456" y="149" width="94" height="6" rx="3" fill="#8EC7E4" fill-opacity="0.52"/>
+  <rect x="456" y="163" width="56" height="6" rx="3" fill="#E8A16D" fill-opacity="0.78"/>
+</svg>
