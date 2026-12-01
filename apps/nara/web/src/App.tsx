@@ -172,14 +172,19 @@ import {
   type ThreadTabsMap,
 } from './threadTabs';
 import {
+  SEND_MODE_STORAGE_KEY,
   SHORTCUT_DEFINITIONS,
   detectIsMac,
   formatShortcutForDisplay,
+  isComposerSendMode,
   isEditableEventTarget,
+  loadComposerSendMode,
   loadShortcutOverrides,
   matchesShortcut,
   resolveShortcutBindings,
+  saveComposerSendMode,
   saveShortcutOverrides,
+  type ComposerSendMode,
   type ShortcutActionId,
   type ShortcutOverrides,
 } from './shortcuts';
@@ -622,6 +627,7 @@ export function App() {
   tRef.current = t;
   const [shortcutOverrides, setShortcutOverrides] = useState<ShortcutOverrides>(loadShortcutOverrides);
   const shortcutBindings = useMemo(() => resolveShortcutBindings(shortcutOverrides), [shortcutOverrides]);
+  const [sendMode, setSendMode] = useState<ComposerSendMode>(loadComposerSendMode);
   const isRecordingShortcutRef = useRef(false);
 
   // Version update prompt & guarded idle auto-reload
@@ -788,6 +794,21 @@ export function App() {
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
   }, [authScopeKey, syncActiveThreadTabInUrl]);
+
+  const handleChangeSendMode = useCallback((next: ComposerSendMode) => {
+    setSendMode(next);
+    saveComposerSendMode(next);
+  }, []);
+
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === null || event.key === SEND_MODE_STORAGE_KEY) {
+        setSendMode(isComposerSendMode(event.newValue) ? event.newValue : loadComposerSendMode());
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
 
   const handleUpdateShortcut = useCallback((actionId: ShortcutActionId, combo: string) => {
     setShortcutOverrides((prev) => {
@@ -4472,10 +4493,12 @@ export function App() {
               colorBlind={colorBlind}
               bindings={shortcutBindings}
               overrides={shortcutOverrides}
+              sendMode={sendMode}
               leadingControl={sidebarToggleControl}
               notificationsEnabled={notificationsEnabled}
               notificationCapability={notificationCapability}
               installHintKind={installHintKind}
+              onChangeSendMode={handleChangeSendMode}
               onThemeChange={handleThemeChange}
               onPaletteChange={handlePaletteChange}
               onTextSizeChange={handleTextSizeChange}
@@ -4539,6 +4562,7 @@ export function App() {
                 sendMessage: displayShortcuts.sendMessage,
                 closeTab: displayShortcuts.closeTab,
               }}
+              sendMode={sendMode}
               onSelectTab={handleSelectThreadTab}
               onCloseTab={handleCloseFeatureTab}
               onEditPendingCreation={
@@ -4817,6 +4841,7 @@ export function App() {
         preferredExecutorId={newThreadExecutorId}
         restoreDraft={newThreadRestoreDraft}
         sendShortcut={displayShortcuts.sendMessage}
+        sendMode={sendMode}
         onRefreshRunners={handleRefreshRunners}
         onDraftBusyChange={handleNewThreadDraftBusyChange}
         onConsumeRestoreDraft={() => setNewThreadRestoreDraft(null)}

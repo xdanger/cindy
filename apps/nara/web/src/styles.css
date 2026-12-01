@@ -3338,6 +3338,42 @@ button:disabled {
   gap: 6px;
 }
 
+.nara-send-tooltip-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.nara-send-tooltip {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  transform: translateY(4px);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  border-radius: 9px;
+  background: var(--nara-elevated);
+  border: 1px solid var(--nara-border-strong);
+  box-shadow: var(--nara-shadow-popover);
+  color: var(--nara-fg);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  z-index: 50;
+  transition: opacity 0.14s ease, transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nara-send-tooltip-wrap:hover .nara-send-tooltip,
+.nara-send-tooltip-wrap:has(:focus-visible) .nara-send-tooltip {
+  opacity: 1;
+  transform: translateY(0);
+}
+
 .nara-send-circle {
   width: 30px;
   height: 30px;
@@ -6634,7 +6670,8 @@ button:disabled {
 /* Touch / Coarse-pointer ergonomics */
 @media (hover: none) and (pointer: coarse) {
   .nara-home-hint,
-  .nara-command-shortcut {
+  .nara-command-shortcut,
+  .nara-send-tooltip {
     display: none;
   }
   .nara-send-circle,
@@ -6665,6 +6702,7 @@ button:disabled {
   .nara-queue-action-btn,
   .nara-queue-menu-trigger,
   .nara-queue-menu-item,
+  .nara-send-tooltip,
   .nara-send-circle,
   .nara-stop-circle {
     transition: none;

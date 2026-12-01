@@ -393,6 +393,11 @@ export const zhCN: Record<MessageKey, string> = {
   'settings.general.languageTitle': '界面语言',
   'settings.general.languageDesc': '默认跟随浏览器语言，未匹配时使用英文。',
   'settings.general.languageAuto': '跟随浏览器（{resolved}）',
+  'settings.general.sendShortcutTitle': '发送快捷键',
+  'settings.general.sendShortcutDesc': '选择桌面端何时按 Enter 发送或换行（屏幕软键盘始终换行）。',
+  'settings.general.sendShortcutEnter': 'Enter',
+  'settings.general.sendShortcutMultiline': '多行内容时用 {mod} + Enter',
+  'settings.general.sendShortcutModAlways': '始终使用 {mod} + Enter',
   'settings.general.appearanceTitle': '外观主题',
   'settings.general.appearanceDesc': '选择亮色、暗色，或跟随系统主题。',
   'settings.general.urlHintTitle': '可分享 URL',
@@ -450,6 +455,8 @@ export const zhCN: Record<MessageKey, string> = {
   'shortcuts.action.cycleTheme.desc': '在跟随系统、亮色和暗色之间切换',
   'shortcuts.action.sendMessage.label': '发送消息',
   'shortcuts.action.sendMessage.desc': '桌面端单行按 Enter 发送；多行按 Enter 换行，此键发送',
+  'shortcuts.action.sendMessage.descEnter': '桌面端按 Enter 发送，Shift+Enter 换行',
+  'shortcuts.action.sendMessage.descModAlways': '始终使用此键发送，按 Enter 换行',
 
   // Login View
   'login.kicker': 'RunCindy · 网页版',

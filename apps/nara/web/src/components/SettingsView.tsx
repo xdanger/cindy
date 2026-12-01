@@ -3,6 +3,7 @@ import {
   AppWindow,
   Bell,
   Check,
+  CornerDownLeft,
   Download,
   Globe,
   Keyboard,
@@ -37,6 +38,7 @@ import {
   eventToCombo,
   findShortcutConflict,
   formatShortcutForDisplay,
+  type ComposerSendMode,
   type ShortcutActionId,
   type ShortcutBindings,
   type ShortcutCategory,
@@ -83,10 +85,12 @@ export function SettingsView({
   colorBlind,
   bindings,
   overrides,
+  sendMode,
   leadingControl,
   notificationsEnabled,
   notificationCapability,
   installHintKind,
+  onChangeSendMode,
   onThemeChange,
   onPaletteChange,
   onTextSizeChange,
@@ -107,10 +111,12 @@ export function SettingsView({
   colorBlind: boolean;
   bindings: ShortcutBindings;
   overrides: ShortcutOverrides;
+  sendMode: ComposerSendMode;
   leadingControl?: ReactNode;
   notificationsEnabled: boolean;
   notificationCapability: NotificationCapability;
   installHintKind: InstallHintKind;
+  onChangeSendMode: (next: ComposerSendMode) => void;
   onThemeChange: (next: ThemeMode) => void;
   onPaletteChange: (next: ColorPaletteId) => void;
   onTextSizeChange: (next: TextSize) => void;
@@ -167,19 +173,48 @@ export function SettingsView({
   const hasOverrides = Object.keys(overrides).length > 0;
   const query = search.trim().toLowerCase();
 
+  const sendMessageDescKey: MessageKey =
+    sendMode === 'enter'
+      ? 'shortcuts.action.sendMessage.descEnter'
+      : sendMode === 'mod-enter'
+        ? 'shortcuts.action.sendMessage.descModAlways'
+        : 'shortcuts.action.sendMessage.desc';
+
+  const sendMessageDisplay =
+    sendMode === 'enter'
+      ? 'Enter'
+      : formatShortcutForDisplay(bindings.sendMessage, isMac);
+
   const groupedShortcuts = useMemo(() => {
     return SHORTCUT_CATEGORIES.map((category) => {
       const items = SHORTCUT_DEFINITIONS.filter((def) => {
         if (def.category !== category) return false;
         if (!query) return true;
         const label = t(def.labelKey).toLowerCase();
-        const desc = t(def.descKey).toLowerCase();
-        const combo = formatShortcutForDisplay(bindings[def.id], isMac).toLowerCase();
+        const desc = t(def.id === 'sendMessage' ? sendMessageDescKey : def.descKey).toLowerCase();
+        const combo = (
+          def.id === 'sendMessage'
+            ? sendMessageDisplay
+            : formatShortcutForDisplay(bindings[def.id], isMac)
+        ).toLowerCase();
         return label.includes(query) || desc.includes(query) || combo.includes(query);
       });
       return { category, items };
     }).filter((g) => g.items.length > 0);
-  }, [query, bindings, isMac, t]);
+  }, [query, bindings, isMac, sendMessageDescKey, sendMessageDisplay, t]);
+
+  const modKeyLabel = isMac ? '⌘' : 'Ctrl';
+  const sendModeOptions: ReadonlyArray<{ value: ComposerSendMode; label: string }> = [
+    { value: 'enter', label: t('settings.general.sendShortcutEnter') },
+    {
+      value: 'multiline-mod-enter',
+      label: t('settings.general.sendShortcutMultiline', { mod: modKeyLabel }),
+    },
+    {
+      value: 'mod-enter',
+      label: t('settings.general.sendShortcutModAlways', { mod: modKeyLabel }),
+    },
+  ];
 
   const localeOptions: ReadonlyArray<{ value: LocalePreference; label: string }> = [
     {
@@ -284,6 +319,28 @@ export function SettingsView({
                   onChange={(e) => setLocalePref(e.target.value as LocalePreference)}
                 >
                   {localeOptions.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="nara-settings-row">
+                <div className="nara-shortcut-info">
+                  <div className="nara-shortcut-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <CornerDownLeft size={14} />
+                    <span>{t('settings.general.sendShortcutTitle')}</span>
+                  </div>
+                  <div className="nara-shortcut-desc">{t('settings.general.sendShortcutDesc')}</div>
+                </div>
+                <select
+                  className="nara-settings-select"
+                  value={sendMode}
+                  aria-label={t('settings.general.sendShortcutTitle')}
+                  onChange={(e) => onChangeSendMode(e.target.value as ComposerSendMode)}
+                >
+                  {sendModeOptions.map((opt) => (
                     <option key={opt.value} value={opt.value}>
                       {opt.label}
                     </option>
@@ -601,12 +658,16 @@ export function SettingsView({
                     {items.map((def) => {
                       const isRecording = recordingId === def.id;
                       const isCustomized = Boolean(overrides[def.id]);
-                      const display = formatShortcutForDisplay(bindings[def.id], isMac);
+                      const display =
+                        def.id === 'sendMessage'
+                          ? sendMessageDisplay
+                          : formatShortcutForDisplay(bindings[def.id], isMac);
+                      const descKey = def.id === 'sendMessage' ? sendMessageDescKey : def.descKey;
                       return (
                         <div key={def.id} className="nara-shortcut-row">
                           <div className="nara-shortcut-info">
                             <div className="nara-shortcut-label">{t(def.labelKey)}</div>
-                            <div className="nara-shortcut-desc">{t(def.descKey)}</div>
+                            <div className="nara-shortcut-desc">{t(descKey)}</div>
                           </div>
 
                           <div className="nara-shortcut-controls">
