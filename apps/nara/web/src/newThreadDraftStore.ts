@@ -938,20 +938,14 @@ export class NewThreadDraftStore {
     this.ensureStarted();
     const cachedPrev = this.cache.get(scope);
     const prev = cachedPrev ?? this.readFromStorage(scope) ?? EMPTY_NEW_THREAD_DRAFT;
-    // Anchor local edits just above an already-synced cloud draft/tombstone (single +1 step
-    // when transitioning from clean -> dirty, then preserve `prev.updatedAt` without drifting
-    // further ahead on every keystroke) so a slower local clock never falls behind a clock-ahead
-    // peer's tombstone without synthetically outrunning future peer edits.
+    // Keep local edit timestamps strictly monotonic above an already-observed/synced draft so a
+    // slower local clock editing on top of a clock-ahead peer's draft/tombstone preserves strict
+    // ordering across successive keystrokes (preventing an earlier in-flight HTTP PUT from
+    // matching and overwriting newer typing). `clearDraft` still uses real wall-clock time so
+    // uncommitted edits can never synthetically authorize deleting an unseen peer save.
     const rawNow = this.nowFn();
-    const minEditTs =
-      prev.updatedAt > 0
-        ? !prev.dirty
-          ? prev.updatedAt + 1
-          : cachedPrev !== undefined
-            ? prev.updatedAt
-            : 0
-        : 0;
-    const now = Math.max(rawNow, minEditTs);
+    const preserveMonotonicFloor = prev.updatedAt > 0 && (cachedPrev !== undefined || !prev.dirty);
+    const now = Math.max(rawNow, preserveMonotonicFloor ? prev.updatedAt + 1 : 0);
     const prevByBlobId = new Map(prev.attachments.map((att) => [att.blobId, att]));
     const nextAttachments =
       patch.attachments !== undefined

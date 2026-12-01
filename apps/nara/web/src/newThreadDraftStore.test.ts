@@ -1080,5 +1080,50 @@ describe('NewThreadDraftStore', () => {
     expect(afterReconcile.cleared).toBe(false);
     expect(afterReconcile.serverRev).toBe(1);
     expect(afterReconcile.incarnationId).toBe('fresh-do-inc');
+
+    // Successive edits on a slower clock after a clock-ahead synced draft advance `updatedAt`
+    // strictly (`T+1` -> `T+2`), so an earlier in-flight HTTP PUT echo at `T+1` cannot overwrite
+    // newer typing at `T+2` and instead rebases `serverRev`.
+    const futurePeerTs = legacyNow + 60_000;
+    legacyStore.applyCloudDraft(legacyScope, {
+      schemaVersion: 1,
+      incarnationId: 'fresh-do-inc',
+      prompt: 'From fast peer',
+      executorId: '',
+      workingDir: '',
+      modelSelection: null,
+      attachments: [],
+      serverRev: 2,
+      updatedAt: futurePeerTs,
+      cleared: false,
+    });
+    const firstEdit = legacyStore.updateDraft(
+      legacyScope,
+      { prompt: 'h' },
+      { immediatePersist: true, skipCloudPush: true },
+    );
+    const secondEdit = legacyStore.updateDraft(
+      legacyScope,
+      { prompt: 'hello' },
+      { immediatePersist: true, skipCloudPush: true },
+    );
+    expect(secondEdit.updatedAt).toBeGreaterThan(firstEdit.updatedAt);
+
+    legacyStore.applyCloudDraft(legacyScope, {
+      schemaVersion: 1,
+      incarnationId: 'fresh-do-inc',
+      prompt: firstEdit.prompt,
+      executorId: '',
+      workingDir: '',
+      modelSelection: null,
+      attachments: [],
+      serverRev: 3,
+      updatedAt: firstEdit.updatedAt,
+      cleared: false,
+    });
+    const afterEarlierPutEcho = legacyStore.getDraft(legacyScope);
+    expect(afterEarlierPutEcho.prompt).toBe('hello');
+    expect(afterEarlierPutEcho.serverRev).toBe(3);
+    expect(afterEarlierPutEcho.dirty).toBe(true);
   });
 });
