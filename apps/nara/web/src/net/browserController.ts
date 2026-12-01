@@ -31,6 +31,7 @@ import {
   type DeviceLinkConnectionIssue,
   type DeviceLinkStatus,
   type Envelope,
+  type InvokeResultPayload,
   type LinkAcceptPayload,
   type PresenceSnapshot,
   type PushPayload,
@@ -318,6 +319,8 @@ export class BrowserNaraController {
   private linkedDevices = new Map<string, { accepted: LinkAcceptPayload; topics: Set<Topic> }>();
   private openingLinks = new Map<string, Promise<LinkAcceptPayload>>();
   private pendingSubscribes = new Map<string, Map<Topic, Promise<void>>>();
+  private rehydrateTopics = new Map<string, Set<Topic>>();
+  private peerLinkEpochs = new Map<string, number>();
   private listeners = new Set<(event: BrowserControllerEvent) => void>();
   private startedScope: string | null = null;
   private startInFlight: Promise<void> | null = null;
@@ -811,6 +814,10 @@ export class BrowserNaraController {
         if (!this.agentNetSocket || !this.agentNetSocket.knowsPeer(peer)) return null;
         return this.agentNetSocket.canConnectSession(peer) ? 'online' : 'offline';
       },
+      reopenLink: (deviceId) => {
+        if (!isCurrent()) return;
+        this.recoverPeerLink(deviceId, 'session-reopen', { reopen: true });
+      },
       log: {
         debug: () => undefined,
         info: (msg, ...rest) => this.log('info', `[session] ${msg} ${rest.map(String).join(' ')}`.trim()),
@@ -826,7 +833,7 @@ export class BrowserNaraController {
       this.status = status;
       this.log('info', `连接状态变更：${status}${this.primaryEncrypted ? ' (Agent-Net E2EE)' : ''}`);
       if (status !== 'online') {
-        this.linkedDevices.clear();
+        this.invalidateAllPeerLinks({ preserveTopics: false });
         // Clear cached presence on disconnect so stale offline snapshots never survive reconnect.
         this.presenceById.clear();
       } else if (prevStatus !== 'online') {
@@ -834,6 +841,28 @@ export class BrowserNaraController {
         this.detectedSuspendWhileHidden = false;
       }
       this.emit({ type: 'status', data: this.getStatusSnapshot() });
+    });
+
+    facade.onPeerTransportReset(({ deviceId }) => {
+      if (!isCurrent()) return;
+      this.recoverPeerLink(deviceId, 'peer-transport-reset', { reopen: true });
+    });
+
+    facade.onReliableFrameBeforeLink((deviceId) => {
+      if (!isCurrent()) return false;
+      if (facade!.isOutboundExplicitlyClosed(deviceId)) {
+        return false;
+      }
+      if (this.openingLinks.has(deviceId)) {
+        return true;
+      }
+      const hasActiveLinkIntent =
+        this.linkedDevices.has(deviceId) || (this.rehydrateTopics.get(deviceId)?.size ?? 0) > 0;
+      if (!hasActiveLinkIntent) {
+        return false;
+      }
+      this.recoverPeerLink(deviceId, 'reliable-frame-before-link', { reopen: true });
+      return true;
     });
 
     facade.onConnectionIssue((issue) => {
@@ -888,7 +917,7 @@ export class BrowserNaraController {
         prev.deviceName !== normalizedSnap.deviceName;
       this.presenceById.set(snap.deviceId, { snap: normalizedSnap, epoch: ++this.presenceEpoch });
       if (!normalizedSnap.online) {
-        this.linkedDevices.delete(normalizedSnap.deviceId);
+        this.invalidatePeerLink(normalizedSnap.deviceId, { preserveTopics: false });
       }
       if (!changed) return;
       this.emit({
@@ -905,9 +934,13 @@ export class BrowserNaraController {
       if (env.kind === 'push' && env.src) {
         this.handleInboundPush(env.src, env.payload as PushPayload | undefined);
       } else if (env.kind === 'link-close' && env.src) {
-        this.linkedDevices.delete(env.src);
-        this.pendingSubscribes.delete(env.src);
+        const reason = (env.payload as { reason?: unknown } | undefined)?.reason;
+        const isTransient = reason === 'transport-timeout';
+        const hadLink = this.invalidatePeerLink(env.src, { preserveTopics: isTransient });
         this.emit({ type: 'link-closed', data: { deviceId: env.src, payload: env.payload } });
+        if (isTransient && (hadLink || (this.rehydrateTopics.get(env.src)?.size ?? 0) > 0)) {
+          this.reopenPeerLinkIfEligible(env.src, 'link-close:transport-timeout');
+        }
       }
     });
 
@@ -1035,12 +1068,94 @@ export class BrowserNaraController {
     }
   }
 
+  private bumpPeerLinkEpoch(deviceId: string): number {
+    const next = (this.peerLinkEpochs.get(deviceId) ?? 0) + 1;
+    this.peerLinkEpochs.set(deviceId, next);
+    return next;
+  }
+
+  private invalidatePeerLink(deviceId: string, opts: { preserveTopics: boolean }): boolean {
+    const existing = this.linkedDevices.get(deviceId);
+    const pendingTopics = this.pendingSubscribes.get(deviceId);
+    const hadLink = Boolean(existing || this.openingLinks.has(deviceId));
+    if (opts.preserveTopics) {
+      const hasTopics = Boolean((existing && existing.topics.size > 0) || (pendingTopics && pendingTopics.size > 0));
+      if (hasTopics) {
+        let saved = this.rehydrateTopics.get(deviceId);
+        if (!saved) {
+          saved = new Set();
+          this.rehydrateTopics.set(deviceId, saved);
+        }
+        if (existing) {
+          for (const topic of existing.topics) saved.add(topic);
+        }
+        if (pendingTopics) {
+          for (const topic of pendingTopics.keys()) saved.add(topic);
+        }
+      }
+    } else {
+      this.rehydrateTopics.delete(deviceId);
+    }
+    this.bumpPeerLinkEpoch(deviceId);
+    this.linkedDevices.delete(deviceId);
+    this.openingLinks.delete(deviceId);
+    this.pendingSubscribes.delete(deviceId);
+    return hadLink;
+  }
+
+  private invalidateAllPeerLinks(opts: { preserveTopics: boolean; reason?: string }): string[] {
+    const deviceIds = new Set<string>([
+      ...this.linkedDevices.keys(),
+      ...this.openingLinks.keys(),
+      ...this.pendingSubscribes.keys(),
+    ]);
+    if (!opts.preserveTopics) {
+      this.rehydrateTopics.clear();
+    }
+    const invalidated: string[] = [];
+    for (const deviceId of deviceIds) {
+      if (this.invalidatePeerLink(deviceId, { preserveTopics: opts.preserveTopics })) {
+        invalidated.push(deviceId);
+      }
+    }
+    if (opts.reason && invalidated.length > 0) {
+      this.log(
+        'info',
+        `Invalidated ${invalidated.length} cached Agent-Net peer link(s) for ${opts.reason} recovery`,
+      );
+    }
+    return invalidated;
+  }
+
+  private reopenPeerLinkIfEligible(deviceId: string, reason: string): void {
+    const client = this.client;
+    if (!client || client.getStatus() !== 'online') return;
+    if (client.isOutboundExplicitlyClosed?.(deviceId)) return;
+    const presence = this.presenceById.get(deviceId)?.snap;
+    if (presence && (!presence.online || !presence.remoteControlEnabled)) return;
+    this.log('info', `Re-opening peer link ${deviceId.slice(0, 8)}… (${reason})`);
+    void this.ensureLink(deviceId, { autoRecovery: true }).catch(() => undefined);
+  }
+
+  private recoverPeerLink(deviceId: string, reason: string, opts?: { reopen?: boolean }): void {
+    const hadLink = this.invalidatePeerLink(deviceId, { preserveTopics: true });
+    if (!opts?.reopen) return;
+    const hasTopicsToRestore = (this.rehydrateTopics.get(deviceId)?.size ?? 0) > 0;
+    if (!hadLink && !hasTopicsToRestore) return;
+    this.reopenPeerLinkIfEligible(deviceId, reason);
+  }
+
   private recoverStaleOnlineConnections(client: PeerLinks, reason: string): void {
     const primaryEncrypted = this.primaryEncrypted && Boolean(this.agentNetSocket && !this.agentNetRefused);
     if (primaryEncrypted) {
       // Preserve live Agent-Net encrypted Noise sessions & direct WebRTC channels: replace only the
       // potentially half-open Agent-Net relay WebSocket uplink.
       this.agentNetSocket!.replaceRelayConnection();
+      // While suspended or offline, remote hosts may have deactivated this controller and reset
+      // inbound link readiness while our Agent-Net primary stayed `status === 'online'`. Clear
+      // cached peer links (preserving active topics for rehydration) so the next ensureLink/invoke
+      // sends a fresh `link-open` instead of sending reliable payloads the host will drop.
+      this.invalidateAllPeerLinks({ preserveTopics: true, reason });
       const legacy = this.routedClient?.legacyConnection() ?? null;
       if (legacy) {
         const legacyStatus = legacy.getStatus();
@@ -1197,6 +1312,8 @@ export class BrowserNaraController {
     this.linkedDevices.clear();
     this.openingLinks.clear();
     this.pendingSubscribes.clear();
+    this.rehydrateTopics.clear();
+    this.peerLinkEpochs.clear();
     this.presenceById.clear();
     this.latestSeenAtByDevice.clear();
     this.partialV2Renames.clear();
@@ -1533,18 +1650,62 @@ export class BrowserNaraController {
     return this.client;
   }
 
-  async ensureLink(deviceId: string): Promise<LinkAcceptPayload> {
+  private flushRehydrateTopics(deviceId: string): void {
+    const topicsToRestore = this.rehydrateTopics.get(deviceId);
+    if (!topicsToRestore || topicsToRestore.size === 0) return;
+    const pending = this.pendingSubscribes.get(deviceId);
+    const remaining: Topic[] = [];
+    for (const topic of topicsToRestore) {
+      if (!pending?.has(topic)) remaining.push(topic);
+    }
+    if (remaining.length === 0) return;
+    void this.subscribe(deviceId, remaining).catch(() => undefined);
+  }
+
+  async ensureLink(
+    deviceId: string,
+    opts?: { autoRecovery?: boolean },
+  ): Promise<LinkAcceptPayload> {
     const client = this.requireClient();
     const existing = this.linkedDevices.get(deviceId);
     if (existing && !client.needsLinkRecovery(deviceId)) {
+      this.flushRehydrateTopics(deviceId);
       return existing.accepted;
     }
     const inflight = this.openingLinks.get(deviceId);
     if (inflight) return inflight;
+    if (existing) {
+      // Preserve confirmed topics from the stale link without clearing pendingSubscribes,
+      // because an active subscribe() call may be what triggered this ensureLink().
+      if (existing.topics.size > 0) {
+        let saved = this.rehydrateTopics.get(deviceId);
+        if (!saved) {
+          saved = new Set();
+          this.rehydrateTopics.set(deviceId, saved);
+        }
+        for (const topic of existing.topics) saved.add(topic);
+      }
+      this.linkedDevices.delete(deviceId);
+    }
 
-    const work = (async () => {
+    const startGen = this.startGeneration;
+    const linkEpoch = this.peerLinkEpochs.get(deviceId) ?? 0;
+    const autoRecovery = opts?.autoRecovery === true;
+    const isCurrentAttempt = () =>
+      this.startGeneration === startGen &&
+      this.client === client &&
+      (this.peerLinkEpochs.get(deviceId) ?? 0) === linkEpoch &&
+      (!autoRecovery || !client.isOutboundExplicitlyClosed?.(deviceId));
+
+    let work!: Promise<LinkAcceptPayload>;
+    work = (async () => {
       if (this.agentNetSocket && !this.agentNetRefused) {
-        await this.agentNetSocket.connectSession(deviceId).catch(() => false);
+        await this.agentNetSocket.connectSession?.(deviceId)?.catch(() => false);
+      }
+      if (!isCurrentAttempt()) {
+        throw Object.assign(new Error('Control link attempt superseded or closed'), {
+          code: 'LINK_NOT_OPEN',
+        });
       }
       const accepted = await client.openLink(deviceId, {
         controllerName: this.auth.deviceName,
@@ -1552,9 +1713,18 @@ export class BrowserNaraController {
         appVersion: APP_VERSION,
         capabilities: CONTROLLER_CAPABILITIES,
       });
+      if (!isCurrentAttempt()) {
+        throw Object.assign(new Error('Control link attempt superseded or closed'), {
+          code: 'LINK_NOT_OPEN',
+        });
+      }
       this.linkedDevices.set(deviceId, { accepted, topics: new Set() });
-      const path = this.agentNetSocket?.pathTo(deviceId) ?? 'relay';
+      if (this.openingLinks.get(deviceId) === work) {
+        this.openingLinks.delete(deviceId);
+      }
+      const path = this.agentNetSocket?.pathTo?.(deviceId) ?? 'relay';
       this.log('info', `已建链 ${deviceId.slice(0, 8)}… (appVersion=${accepted.appVersion}, path=${path})`);
+      this.flushRehydrateTopics(deviceId);
       return accepted;
     })();
 
@@ -1562,7 +1732,9 @@ export class BrowserNaraController {
     try {
       return await work;
     } finally {
-      this.openingLinks.delete(deviceId);
+      if (this.openingLinks.get(deviceId) === work) {
+        this.openingLinks.delete(deviceId);
+      }
     }
   }
 
@@ -1580,12 +1752,26 @@ export class BrowserNaraController {
       typeof opts?.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
         ? Math.max(defaultTimeoutMs ?? 0, opts.timeoutMs)
         : defaultTimeoutMs;
-    const result = await client.invoke(
-      deviceId,
-      { channel, args },
-      timeoutMs,
-      opts?.beforeDispatch ? { beforeDispatch: opts.beforeDispatch } : undefined,
-    );
+    const linkEpochBeforeInvoke = this.peerLinkEpochs.get(deviceId) ?? 0;
+    let result: InvokeResultPayload;
+    try {
+      result = await client.invoke(
+        deviceId,
+        { channel, args },
+        timeoutMs,
+        opts?.beforeDispatch ? { beforeDispatch: opts.beforeDispatch } : undefined,
+      );
+    } catch (error) {
+      const code =
+        error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+      if (
+        (code === 'PEER_RESET' || code === 'LINK_NOT_OPEN') &&
+        (this.peerLinkEpochs.get(deviceId) ?? 0) === linkEpochBeforeInvoke
+      ) {
+        this.invalidatePeerLink(deviceId, { preserveTopics: true });
+      }
+      throw error;
+    }
     if (!result.ok) {
       const code = result.error?.code ?? 'REMOTE_ERROR';
       const message = result.error?.message ?? 'Remote invocation failed';
@@ -1638,8 +1824,19 @@ export class BrowserNaraController {
       devicePending = new Map();
       this.pendingSubscribes.set(deviceId, devicePending);
     }
-    let run!: Promise<void>;
-    run = (async () => {
+    let resolveRun!: () => void;
+    let rejectRun!: (err: unknown) => void;
+    const run = new Promise<void>((resolve, reject) => {
+      resolveRun = resolve;
+      rejectRun = reject;
+    });
+    // Prevent unhandled-rejection noise when no concurrent caller joins `run`;
+    // the caller of subscribeTopicsNow receives the rethrown error directly.
+    run.catch(() => undefined);
+    for (const topic of topics) {
+      devicePending.set(topic, run);
+    }
+    try {
       await this.invoke(deviceId, DL_SUBSCRIBE_CHANNEL, [
         {
           topics,
@@ -1651,28 +1848,34 @@ export class BrowserNaraController {
       const currentPending = this.pendingSubscribes.get(deviceId);
       const entry = this.linkedDevices.get(deviceId);
       if (entry && currentPending) {
+        const rehydrate = this.rehydrateTopics.get(deviceId);
         for (const topic of topics) {
           if (currentPending.get(topic) === run) {
             entry.topics.add(topic);
+            rehydrate?.delete(topic);
           }
         }
-      }
-    })().finally(() => {
-      const currentPending = this.pendingSubscribes.get(deviceId);
-      if (!currentPending) return;
-      for (const topic of topics) {
-        if (currentPending.get(topic) === run) {
-          currentPending.delete(topic);
+        if (rehydrate && rehydrate.size === 0) {
+          this.rehydrateTopics.delete(deviceId);
         }
       }
-      if (currentPending.size === 0) {
-        this.pendingSubscribes.delete(deviceId);
+      resolveRun();
+    } catch (error) {
+      rejectRun(error);
+      throw error;
+    } finally {
+      const currentPending = this.pendingSubscribes.get(deviceId);
+      if (currentPending) {
+        for (const topic of topics) {
+          if (currentPending.get(topic) === run) {
+            currentPending.delete(topic);
+          }
+        }
+        if (currentPending.size === 0) {
+          this.pendingSubscribes.delete(deviceId);
+        }
       }
-    });
-    for (const topic of topics) {
-      devicePending.set(topic, run);
     }
-    await run;
   }
 
   async unsubscribe(deviceId: string, topics: Topic[]): Promise<void> {
@@ -1681,6 +1884,15 @@ export class BrowserNaraController {
     if (pendingForDevice) {
       for (const topic of topics) pendingForDevice.delete(topic);
       if (pendingForDevice.size === 0) this.pendingSubscribes.delete(deviceId);
+    }
+    const rehydrate = this.rehydrateTopics.get(deviceId);
+    if (rehydrate) {
+      for (const topic of topics) rehydrate.delete(topic);
+      if (rehydrate.size === 0) this.rehydrateTopics.delete(deviceId);
+    }
+    const existingEntry = this.linkedDevices.get(deviceId);
+    if (existingEntry) {
+      for (const topic of topics) existingEntry.topics.delete(topic);
     }
     await this.invoke(deviceId, DL_UNSUBSCRIBE_CHANNEL, [
       {
@@ -1697,8 +1909,7 @@ export class BrowserNaraController {
   async closeDevice(deviceId: string): Promise<void> {
     const client = this.client;
     if (!client) return;
-    this.linkedDevices.delete(deviceId);
-    this.pendingSubscribes.delete(deviceId);
+    this.invalidatePeerLink(deviceId, { preserveTopics: false });
     this.authenticatedPeerAgentNetMode.delete(deviceId);
     client.closeLink(deviceId, 'user', 'outbound');
   }

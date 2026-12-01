@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { PROTOCOL_VERSION, RoutedDeviceLinkClient } from '@cindy/device-link';
 import type { PresenceSnapshot } from '@cindy/device-link-protocol';
 import { certificatePayload } from '@cindy/agent-net-protocol';
-import { toBase64Url } from '@cindy/agent-net/portable';
+import { AgentNetSocket, toBase64Url } from '@cindy/agent-net/portable';
 import { ed25519 } from '@noble/curves/ed25519';
 import type { RunnerDevice } from '../types';
 import { BrowserNaraController, overlayPresenceOnDirectory } from './browserController';
@@ -1326,7 +1326,10 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
     serverClose(code: number, reason?: string): void;
   }
 
-  function installInMemoryRelayEnv(initialVisibility: DocumentVisibilityState = 'visible') {
+  function installInMemoryRelayEnv(
+    initialVisibility: DocumentVisibilityState = 'visible',
+    opts?: { requireLinkReadyForInvoke?: boolean; enableCoreWasm?: boolean },
+  ) {
     const winTarget = new EventTarget();
     const docTarget = new EventTarget();
     let visibilityState: DocumentVisibilityState = initialVisibility;
@@ -1335,6 +1338,11 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
     const storageMap = new Map<string, string>();
     const sockets: FakeRelaySocket[] = [];
     let ticketSeq = 0;
+    const requireLinkReady = opts?.requireLinkReadyForInvoke === true;
+    const hostLinkReady = new Set<string>();
+    const hostLinkOpenCounts = new Map<string, number>();
+    const hostSubscribedTopics = new Map<string, Set<string>>();
+    let hostDroppedBeforeLinkCount = 0;
 
     const wrapTarget = (target: EventTarget, counts: Map<string, number>) => ({
       addEventListener: (
@@ -1418,7 +1426,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
           kind?: string;
           id?: string;
           dst?: string;
-          payload?: { channel?: string };
+          payload?: { channel?: string; args?: unknown[] };
         };
         if (env.kind === 'hello') {
           this.deliver({
@@ -1434,6 +1442,8 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
           this.pings += 1;
           this.deliver({ v: PROTOCOL_VERSION, kind: 'pong' });
         } else if (env.kind === 'link-open' && env.id && env.dst) {
+          hostLinkReady.add(env.dst);
+          hostLinkOpenCounts.set(env.dst, (hostLinkOpenCounts.get(env.dst) ?? 0) + 1);
           this.deliver({
             v: PROTOCOL_VERSION,
             kind: 'link-accept',
@@ -1443,6 +1453,26 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
             payload: { appVersion: '0.1.151', allowlistHash: 'test-hash' },
           });
         } else if (env.kind === 'invoke' && env.id && env.dst) {
+          if (requireLinkReady && !hostLinkReady.has(env.dst)) {
+            hostDroppedBeforeLinkCount += 1;
+            return;
+          }
+          const channel = env.payload?.channel ?? '';
+          if (channel === 'device-link:subscribe') {
+            const topics = (env.payload?.args?.[0] as { topics?: string[] } | undefined)?.topics ?? [];
+            let set = hostSubscribedTopics.get(env.dst);
+            if (!set) {
+              set = new Set();
+              hostSubscribedTopics.set(env.dst, set);
+            }
+            for (const topic of topics) set.add(topic);
+          } else if (channel === 'device-link:unsubscribe') {
+            const topics = (env.payload?.args?.[0] as { topics?: string[] } | undefined)?.topics ?? [];
+            const set = hostSubscribedTopics.get(env.dst);
+            if (set) {
+              for (const topic of topics) set.delete(topic);
+            }
+          }
           this.deliver({
             v: PROTOCOL_VERSION,
             kind: 'invoke-result',
@@ -1451,7 +1481,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
             dst: 'web-self',
             payload: {
               ok: true,
-              result: { socketIndex: this.index, channel: env.payload?.channel ?? '' },
+              result: { socketIndex: this.index, channel },
             },
           });
         }
@@ -1492,6 +1522,13 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
           headers: { 'content-type': 'application/json' },
         });
       }
+      if (opts?.enableCoreWasm && url.endsWith('/core.wasm')) {
+        // Minimal valid 8-byte WebAssembly module (magic + version 1)
+        return new Response(new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]), {
+          status: 200,
+          headers: { 'content-type': 'application/wasm' },
+        });
+      }
       // Refuse Agent-Net enrollment so BrowserNaraController exercises the in-memory Device-Link WebSocket directly.
       return new Response(JSON.stringify({ code: 'FORBIDDEN', message: 'test fallback' }), {
         status: 403,
@@ -1507,7 +1544,28 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
 
     return {
       sockets,
+      createSocket(url = 'wss://agent-net.local/test') {
+        return new InMemoryWebSocket(url);
+      },
       flushMicrotasks,
+      resetHostPeer(deviceId: string) {
+        hostLinkReady.delete(deviceId);
+        hostSubscribedTopics.delete(deviceId);
+      },
+      deliverServerFrame(socketIndex: number, envelope: Record<string, unknown>) {
+        const sock = sockets[socketIndex];
+        if (!sock || sock.closed) return;
+        sock.onmessage?.({ data: JSON.stringify(envelope) });
+      },
+      getHostLinkOpenCount(deviceId: string) {
+        return hostLinkOpenCounts.get(deviceId) ?? 0;
+      },
+      getHostDroppedBeforeLinkCount() {
+        return hostDroppedBeforeLinkCount;
+      },
+      getHostSubscribedTopics(deviceId: string) {
+        return [...(hostSubscribedTopics.get(deviceId) ?? [])].sort();
+      },
       setVisibility(next: DocumentVisibilityState) {
         visibilityState = next;
         fakeDocument.dispatchEvent(new Event('visibilitychange'));
@@ -1933,6 +1991,388 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       expect(env.sockets).toHaveLength(2);
     } finally {
       await controller.stop();
+      env.restore();
+      vi.useRealTimers();
+    }
+  });
+
+  // Basis: When Agent-Net is the encrypted primary transport, recoverStaleOnlineConnections()
+  // replaces only the relay uplink while keeping controller status === 'online'. If the remote
+  // host deactivated this controller while the tab was suspended or offline, keeping cached
+  // linkedDevices causes foreground invokes to skip link-open and get dropped by the host until
+  // the 30s reliable ACK timeout fires (production 2026-12-01 SYNC_TIMEOUT + SYNC_PEER_RESET).
+  // Coverage gap: primaryEncrypted suspended/offline recovery with a linked peer whose host reset
+  // its inbound link, concurrent invoke coalescing on re-open, and active topic rehydration.
+  // Minimal failing input: primaryEncrypted=true, linked+subscribed peer 'siena', 35s suspended
+  // visibility return (and offline->online) while host drops payloads before link-open.
+  // Tier: unit
+  it('re-opens Agent-Net peer links and rehydrates active topics after suspended resume or offline recovery when host reset link state', async () => {
+    vi.useFakeTimers();
+    const env = installInMemoryRelayEnv('visible', {
+      requireLinkReadyForInvoke: true,
+      enableCoreWasm: true,
+    });
+    const restartPrimarySpy = vi.spyOn(RoutedDeviceLinkClient.prototype, 'restartConnection');
+    const controller = makeLiveController();
+    const fakeAnWs = env.createSocket('wss://agent-net.local/primary');
+    const wsListeners = new Map<string, Set<(...args: unknown[]) => void>>();
+    const emitWs = (event: string, ...args: unknown[]) => {
+      for (const fn of [...(wsListeners.get(event) ?? [])]) fn(...args);
+    };
+    fakeAnWs.onopen = () => emitWs('open');
+    fakeAnWs.onmessage = (ev) => emitWs('message', ev.data);
+    fakeAnWs.onerror = (err) => emitWs('error', err);
+    fakeAnWs.onclose = (ev) => emitWs('close', ev.code, ev.reason);
+    const fakeAnSocket = Object.assign(fakeAnWs, {
+      on(event: string, fn: (...args: unknown[]) => void) {
+        let set = wsListeners.get(event);
+        if (!set) {
+          set = new Set();
+          wsListeners.set(event, set);
+        }
+        set.add(fn);
+        return fakeAnSocket;
+      },
+      off(event: string, fn: (...args: unknown[]) => void) {
+        wsListeners.get(event)?.delete(fn);
+        return fakeAnSocket;
+      },
+      removeAllListeners() {
+        wsListeners.clear();
+        return fakeAnSocket;
+      },
+      terminate() {
+        fakeAnWs.close(1006, 'terminated');
+      },
+      useSessions: vi.fn(),
+      relayConnected: vi.fn(() => true),
+      networkChanged: vi.fn(),
+      relayStalled: vi.fn(),
+      replaceRelayConnection: vi.fn(),
+      setDuplicateIdentityCooldown: vi.fn(),
+      connectSession: vi.fn(async () => true),
+      pathTo: vi.fn(() => 'direct' as const),
+      session: vi.fn(() => null),
+      knowsPeer: vi.fn(() => true),
+      supports: vi.fn(() => true),
+      canConnectSession: vi.fn(() => false),
+      peerSnapshot: vi.fn(() => null),
+      certificateFor: vi.fn(() => undefined),
+    });
+    const closeSpy = vi.spyOn(fakeAnSocket, 'close');
+    const openBindingsSpy = vi
+      .spyOn(AgentNetSocket, 'openWithBindings')
+      .mockResolvedValue(fakeAnSocket as unknown as AgentNetSocket);
+    const internal = controller as unknown as {
+      ensureAgentNetMember: ReturnType<typeof vi.fn>;
+    };
+    internal.ensureAgentNetMember = vi.fn(async () => ({
+      api: { certificate: { expiresAt: Date.now() + 72 * 60 * 60_000 } },
+      identity: { deviceId: 'web-self', transportPrivateKey: new Uint8Array(32) },
+    }));
+    try {
+      vi.setSystemTime(new Date('2026-12-01T16:38:00.000Z'));
+      await controller.start();
+      await env.flushMicrotasks();
+      expect(controller.getStatusSnapshot().status).toBe('online');
+      expect(controller.getStatusSnapshot().primaryEncrypted).toBe(true);
+
+      // 1. Initial link + invoke + subscribe('sessions', 'session:t-1') succeeds over Agent-Net primary
+      const initial = await controller.invoke<{ channel: string }>('siena', 'local-db:sessions:list', []);
+      expect(initial.channel).toBe('local-db:sessions:list');
+      await controller.subscribe('siena', ['sessions', 'session:t-1']);
+      expect(env.getHostLinkOpenCount('siena')).toBe(1);
+      expect(env.getHostSubscribedTopics('siena')).toEqual(['session:t-1', 'sessions']);
+      expect(env.getHostDroppedBeforeLinkCount()).toBe(0);
+
+      // 2. iPhone Safari background suspension (35s wall-clock jump) while Desktop deactivates
+      // controller (presence-offline / ACK timeout) and resets inbound link & subscriptions
+      env.setVisibility('hidden');
+      vi.setSystemTime(Date.now() + 35_000);
+      env.resetHostPeer('siena');
+      env.setVisibility('visible');
+
+      // Primary Agent-Net socket stays online & unclosed; only relay uplink is replaced
+      expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(1);
+      expect(closeSpy).not.toHaveBeenCalled();
+      expect(restartPrimarySpy).not.toHaveBeenCalled();
+      expect(controller.getStatusSnapshot().status).toBe('online');
+
+      // 3. Concurrent foreground invokes must share ONE fresh link-open (no dropped frames, no timeout)
+      // and automatically rehydrate previously subscribed topics ('sessions', 'session:t-1')
+      const pList = controller.invoke<{ channel: string }>('siena', 'local-db:sessions:list', [], {
+        timeoutMs: 2_000,
+      });
+      const pMsgs = controller.invoke<{ channel: string }>('siena', 'local-db:messages:list', ['t-1'], {
+        timeoutMs: 2_000,
+      });
+      pList.catch(() => undefined);
+      pMsgs.catch(() => undefined);
+      await env.flushMicrotasks();
+      expect(env.getHostDroppedBeforeLinkCount()).toBe(0);
+      expect(env.getHostLinkOpenCount('siena')).toBe(2);
+      const [resList, resMsgs] = await Promise.all([pList, pMsgs]);
+      expect(resList.channel).toBe('local-db:sessions:list');
+      expect(resMsgs.channel).toBe('local-db:messages:list');
+      expect(env.getHostSubscribedTopics('siena')).toEqual(['session:t-1', 'sessions']);
+
+      // 4. Unsubscribing 'session:t-1' before a subsequent offline->online recovery must NOT
+      // re-subscribe the closed thread; only 'sessions' should be rehydrated
+      await controller.unsubscribe('siena', ['session:t-1']);
+      expect(env.getHostSubscribedTopics('siena')).toEqual(['sessions']);
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      env.dispatchOffline();
+      await vi.advanceTimersByTimeAsync(1_000);
+      env.resetHostPeer('siena');
+      env.dispatchOnline();
+      expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(2);
+
+      const pAfterOnline = controller.invoke<{ channel: string }>('siena', 'local-db:sessions:list', [], {
+        timeoutMs: 2_000,
+      });
+      pAfterOnline.catch(() => undefined);
+      await env.flushMicrotasks();
+      expect(env.getHostDroppedBeforeLinkCount()).toBe(0);
+      expect(env.getHostLinkOpenCount('siena')).toBe(3);
+      const resAfterOnline = await pAfterOnline;
+      expect(resAfterOnline.channel).toBe('local-db:sessions:list');
+      expect(env.getHostSubscribedTopics('siena')).toEqual(['sessions']);
+    } finally {
+      await controller.stop();
+      openBindingsSpy.mockRestore();
+      restartPrimarySpy.mockRestore();
+      env.restore();
+      vi.useRealTimers();
+    }
+  });
+
+  // Basis: Transient peer resets (link-close transport-timeout, PEER_RESET invoke failure) must
+  // invalidate cached link state, re-open the peer link, and rehydrate active topics; permanent
+  // link-close (revoked) must drop rehydration topics and must NOT auto-reopen.
+  // Coverage gap: transient vs permanent link-close and PEER_RESET cache invalidation on BrowserNaraController.
+  // Minimal failing input: inbound link-close(transport-timeout) vs link-close(revoked), and PEER_RESET error on invoke.
+  // Tier: unit
+  it('re-opens and rehydrates on transient link-close/PEER_RESET while never auto-reopening after revoked link-close', async () => {
+    vi.useFakeTimers();
+    const env = installInMemoryRelayEnv('visible', { requireLinkReadyForInvoke: true });
+    const controller = makeLiveController();
+    try {
+      vi.setSystemTime(new Date('2026-12-01T16:40:00.000Z'));
+      await controller.start();
+      await env.flushMicrotasks();
+
+      await controller.invoke('siena', 'local-db:sessions:list', []);
+      await controller.subscribe('siena', ['sessions', 'session:t-2']);
+      expect(env.getHostLinkOpenCount('siena')).toBe(1);
+      expect(env.getHostSubscribedTopics('siena')).toEqual(['session:t-2', 'sessions']);
+
+      // 1. Transient link-close(transport-timeout) from Desktop resets link -> controller proactively
+      // re-opens and rehydrates ['sessions', 'session:t-2'] without waiting for a 30s heartbeat
+      env.resetHostPeer('siena');
+      env.deliverServerFrame(0, {
+        v: PROTOCOL_VERSION,
+        kind: 'link-close',
+        src: 'siena',
+        dst: 'web-self',
+        payload: { reason: 'transport-timeout' },
+      });
+      await env.flushMicrotasks();
+      expect(env.getHostLinkOpenCount('siena')).toBe(2);
+      expect(env.getHostSubscribedTopics('siena')).toEqual(['session:t-2', 'sessions']);
+
+      // 2. PEER_RESET error on invoke invalidates cached link so next invoke immediately re-opens
+      // and rehydrates active topics with zero dropped frames
+      const internal = controller as unknown as {
+        client: { invoke: (...args: unknown[]) => Promise<unknown> };
+      };
+      env.resetHostPeer('siena');
+      const invokeOnceSpy = vi
+        .spyOn(internal.client, 'invoke')
+        .mockRejectedValueOnce(Object.assign(new Error('peer reset'), { code: 'PEER_RESET' }));
+      await expect(controller.invoke('siena', 'local-db:sessions:list', [])).rejects.toMatchObject({
+        code: 'PEER_RESET',
+      });
+      invokeOnceSpy.mockRestore();
+
+      const recovered = await controller.invoke<{ channel: string }>('siena', 'local-db:sessions:list', []);
+      await env.flushMicrotasks();
+      expect(recovered.channel).toBe('local-db:sessions:list');
+      expect(env.getHostLinkOpenCount('siena')).toBe(3);
+      expect(env.getHostDroppedBeforeLinkCount()).toBe(0);
+      expect(env.getHostSubscribedTopics('siena')).toEqual(['session:t-2', 'sessions']);
+
+      // 3. Permanent link-close(revoked) clears rehydration topics and must NOT auto-reopen
+      env.resetHostPeer('siena');
+      env.deliverServerFrame(0, {
+        v: PROTOCOL_VERSION,
+        kind: 'link-close',
+        src: 'siena',
+        dst: 'web-self',
+        payload: { reason: 'revoked' },
+      });
+      await env.flushMicrotasks();
+      expect(env.getHostLinkOpenCount('siena')).toBe(3);
+      expect(env.getHostSubscribedTopics('siena')).toEqual([]);
+    } finally {
+      await controller.stop();
+      env.restore();
+      vi.useRealTimers();
+    }
+  });
+
+  // Basis: Subscriptions that trigger a relink must still be tracked for subsequent recoveries,
+  // transiently failed topic restorations must retry on the next healthy link use, and a permanent
+  // close during connectSession() must abort before sending a stale link-open.
+  // Coverage gap: subscribe-triggered relink tracking, restore retry after transient error, and
+  // mid-connectSession close cancellation.
+  // Minimal failing input: needsLinkRecovery()=true during subscribe(), one-shot BACKPRESSURE on
+  // restore subscribe, and link-close(revoked) while connectSession() is pending.
+  // Tier: unit
+  it('tracks subscribe-triggered relinks, retries failed topic restores on next healthy use, and cancels superseded connectSession opens', async () => {
+    vi.useFakeTimers();
+    const env = installInMemoryRelayEnv('visible', {
+      requireLinkReadyForInvoke: true,
+      enableCoreWasm: true,
+    });
+    const controller = makeLiveController();
+    const fakeAnWs = env.createSocket('wss://agent-net.local/primary');
+    const wsListeners = new Map<string, Set<(...args: unknown[]) => void>>();
+    const emitWs = (event: string, ...args: unknown[]) => {
+      for (const fn of [...(wsListeners.get(event) ?? [])]) fn(...args);
+    };
+    fakeAnWs.onopen = () => emitWs('open');
+    fakeAnWs.onmessage = (ev) => emitWs('message', ev.data);
+    fakeAnWs.onerror = (err) => emitWs('error', err);
+    fakeAnWs.onclose = (ev) => emitWs('close', ev.code, ev.reason);
+    const fakeAnSocket = Object.assign(fakeAnWs, {
+      on(event: string, fn: (...args: unknown[]) => void) {
+        let set = wsListeners.get(event);
+        if (!set) {
+          set = new Set();
+          wsListeners.set(event, set);
+        }
+        set.add(fn);
+        return fakeAnSocket;
+      },
+      off(event: string, fn: (...args: unknown[]) => void) {
+        wsListeners.get(event)?.delete(fn);
+        return fakeAnSocket;
+      },
+      removeAllListeners() {
+        wsListeners.clear();
+        return fakeAnSocket;
+      },
+      terminate() {
+        fakeAnWs.close(1006, 'terminated');
+      },
+      useSessions: vi.fn(),
+      relayConnected: vi.fn(() => true),
+      networkChanged: vi.fn(),
+      relayStalled: vi.fn(),
+      replaceRelayConnection: vi.fn(),
+      setDuplicateIdentityCooldown: vi.fn(),
+      connectSession: vi.fn(async () => true),
+      pathTo: vi.fn(() => 'direct' as const),
+      session: vi.fn(() => null),
+      knowsPeer: vi.fn(() => true),
+      supports: vi.fn(() => true),
+      canConnectSession: vi.fn(() => false),
+      peerSnapshot: vi.fn(() => null),
+      certificateFor: vi.fn(() => undefined),
+    });
+    const openBindingsSpy = vi
+      .spyOn(AgentNetSocket, 'openWithBindings')
+      .mockResolvedValue(fakeAnSocket as unknown as AgentNetSocket);
+    const internal = controller as unknown as {
+      ensureAgentNetMember: ReturnType<typeof vi.fn>;
+      client: {
+        needsLinkRecovery: (id: string) => boolean;
+        invoke: (...args: unknown[]) => Promise<unknown>;
+      };
+    };
+    internal.ensureAgentNetMember = vi.fn(async () => ({
+      api: { certificate: { expiresAt: Date.now() + 72 * 60 * 60_000 } },
+      identity: { deviceId: 'web-self', transportPrivateKey: new Uint8Array(32) },
+    }));
+    try {
+      vi.setSystemTime(new Date('2026-12-01T16:45:00.000Z'));
+      await controller.start();
+      await env.flushMicrotasks();
+
+      // 1. Initial link established, then client reports needsLinkRecovery(true) right before subscribe()
+      await controller.invoke('siena', 'local-db:sessions:list', []);
+      env.resetHostPeer('siena');
+      const needsRecoverySpy = vi
+        .spyOn(internal.client, 'needsLinkRecovery')
+        .mockReturnValueOnce(true)
+        .mockReturnValueOnce(true);
+      await controller.subscribe('siena', ['sessions', 'session:t-3']);
+      needsRecoverySpy.mockRestore();
+      expect(env.getHostLinkOpenCount('siena')).toBe(2);
+      expect(env.getHostSubscribedTopics('siena')).toEqual(['session:t-3', 'sessions']);
+
+      // 2. Subsequent suspended recovery restores ['session:t-3', 'sessions']; if that restore
+      // fails transiently (BACKPRESSURE), the next healthy invoke retries and restores them
+      env.setVisibility('hidden');
+      vi.setSystemTime(Date.now() + 35_000);
+      env.resetHostPeer('siena');
+      env.setVisibility('visible');
+
+      const realInvoke = internal.client.invoke.bind(internal.client);
+      let failOneSubscribe = true;
+      const invokeSpy = vi.spyOn(internal.client, 'invoke').mockImplementation((...args: unknown[]) => {
+        const payload = args[1] as { channel?: string } | undefined;
+        if (failOneSubscribe && payload?.channel === 'device-link:subscribe') {
+          failOneSubscribe = false;
+          return Promise.reject(Object.assign(new Error('backpressure'), { code: 'BACKPRESSURE' }));
+        }
+        return realInvoke(...args);
+      });
+      await controller.invoke('siena', 'local-db:sessions:list', []);
+      await env.flushMicrotasks();
+      expect(env.getHostLinkOpenCount('siena')).toBe(3);
+      // Restore subscribe failed once, so host does not have topics yet
+      expect(env.getHostSubscribedTopics('siena')).toEqual([]);
+
+      // Next healthy invoke retries pending rehydration topics without sending another link-open
+      await controller.invoke('siena', 'local-db:sessions:list', []);
+      await env.flushMicrotasks();
+      invokeSpy.mockRestore();
+      expect(env.getHostLinkOpenCount('siena')).toBe(3);
+      expect(env.getHostSubscribedTopics('siena')).toEqual(['session:t-3', 'sessions']);
+
+      // 3. Permanent link-close(revoked) while connectSession() is pending cancels before link-open
+      env.resetHostPeer('siena');
+      await vi.advanceTimersByTimeAsync(2_000);
+      env.setVisibility('hidden');
+      vi.setSystemTime(Date.now() + 35_000);
+      env.setVisibility('visible');
+
+      let releaseConnect!: (v: boolean) => void;
+      fakeAnSocket.connectSession.mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            releaseConnect = resolve;
+          }),
+      );
+      const pendingOpen = controller.ensureLink('siena');
+      await Promise.resolve();
+      // Permanent close arrives while connectSession() is still awaiting
+      env.deliverServerFrame(0, {
+        v: PROTOCOL_VERSION,
+        kind: 'link-close',
+        src: 'siena',
+        dst: 'web-self',
+        payload: { reason: 'revoked' },
+      });
+      releaseConnect(true);
+      await expect(pendingOpen).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+      // No stale link-open was sent on the wire
+      expect(env.getHostLinkOpenCount('siena')).toBe(3);
+    } finally {
+      await controller.stop();
+      openBindingsSpy.mockRestore();
       env.restore();
       vi.useRealTimers();
     }
