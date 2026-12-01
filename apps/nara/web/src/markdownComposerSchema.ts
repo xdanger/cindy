@@ -1046,6 +1046,16 @@ export function isRecursiveGlobDoubleStar(text: string, idx: number): boolean {
   return false;
 }
 
+function countNonOverlapping(haystack: string, needle: string): number {
+  let count = 0;
+  let pos = 0;
+  while ((pos = haystack.indexOf(needle, pos)) !== -1) {
+    count += 1;
+    pos += needle.length;
+  }
+  return count;
+}
+
 function findMatchingDelimiter(
   text: string,
   from: number,
@@ -1067,15 +1077,20 @@ function findMatchingDelimiter(
       continue;
     }
 
-    // When preserving URLs, skip internal `*`/`~` inside URL destinations while keeping
-    // trailing `*`/`~` at the end of a bare URL eligible to close outer emphasis/strikethrough.
-    if (opts?.preserveUrls && (text[i] === 'h')) {
+    // When preserving URLs, skip internal `*`/`~` inside URL destinations. Only expose a
+    // trailing `delimiter` at the end of a bare URL when it is unpaired inside the URL itself
+    // (so `**https://example.com**` closes bold while `**Search https://example.com/?q=**test** now**` keeps the URL intact).
+    if (opts?.preserveUrls && text[i] === 'h') {
       const urlMatch = matchUrlAt(text, i);
       if (urlMatch) {
         let skipLen = urlMatch.length;
         if (!urlMatch.isExplicitDestination) {
-          while (skipLen > 0 && (text[i + skipLen - 1] === '*' || text[i + skipLen - 1] === '~')) {
-            skipLen -= 1;
+          const rawUrl = text.slice(i, i + urlMatch.length);
+          if (
+            rawUrl.endsWith(delimiter) &&
+            countNonOverlapping(rawUrl, delimiter) % 2 === 1
+          ) {
+            skipLen -= delimiter.length;
           }
         }
         if (skipLen > 0) {
@@ -1146,9 +1161,28 @@ function parseInlineToNodes(
   if (!text) return [];
   const nodes: PMNode[] = [];
   let plainBuffer = '';
-  const failedDelimiters = { '***': false, '**': false, '~~': false, '*': false };
-  const failedBacktickRuns = new Set<number>();
+  // Track the earliest search offset where each delimiter failed to find a closer in `text`.
+  // Any subsequent search starting at >= that offset is guaranteed to fail in O(1), while
+  // earlier offsets (e.g. `***first* rest**` backtracking from `***a**b*` to `***a*b**`) still run.
+  const failedFrom = { '***': Infinity, '**': Infinity, '~~': Infinity, '*': Infinity };
+  const failedBacktickFrom = new Map<number, number>();
   const preserveUrls = Boolean(opts?.preserveUrls);
+
+  const findDelim = (
+    searchFrom: number,
+    delim: '***' | '**' | '~~' | '*',
+    singleStar = false,
+  ): number => {
+    if (searchFrom >= failedFrom[delim]) return -1;
+    const found = findMatchingDelimiter(text, searchFrom, delim, {
+      singleStar,
+      preserveUrls,
+    });
+    if (found < 0 && searchFrom < failedFrom[delim]) {
+      failedFrom[delim] = searchFrom;
+    }
+    return found;
+  };
 
   const flushPlain = () => {
     if (!plainBuffer) return;
@@ -1164,12 +1198,14 @@ function parseInlineToNodes(
     if (ch === '`') {
       let ticks = 0;
       while (i + ticks < text.length && text[i + ticks] === '`') ticks += 1;
-      const closeIdx = failedBacktickRuns.has(ticks)
-        ? -1
-        : findClosingBackticks(text, i + ticks, ticks);
-      if (closeIdx < 0) failedBacktickRuns.add(ticks);
-      if (closeIdx > i + ticks && schema.marks.code) {
-        let codeContent = text.slice(i + ticks, closeIdx);
+      const searchFrom = i + ticks;
+      const minFailed = failedBacktickFrom.get(ticks) ?? Infinity;
+      const closeIdx = searchFrom >= minFailed ? -1 : findClosingBackticks(text, searchFrom, ticks);
+      if (closeIdx < 0 && searchFrom < minFailed) {
+        failedBacktickFrom.set(ticks, searchFrom);
+      }
+      if (closeIdx > searchFrom && schema.marks.code) {
+        let codeContent = text.slice(searchFrom, closeIdx);
         if (
           codeContent.length >= 2 &&
           codeContent.startsWith(' ') &&
@@ -1185,8 +1221,8 @@ function parseInlineToNodes(
           continue;
         }
       }
-      plainBuffer += text.slice(i, i + ticks);
-      i += ticks;
+      plainBuffer += text.slice(i, searchFrom);
+      i = searchFrom;
       continue;
     }
 
@@ -1209,10 +1245,7 @@ function parseInlineToNodes(
       schema.marks.bold &&
       schema.marks.italic
     ) {
-      const closeTriple = failedDelimiters['***']
-        ? -1
-        : findMatchingDelimiter(text, i + 3, '***', { preserveUrls });
-      if (closeTriple < 0) failedDelimiters['***'] = true;
+      const closeTriple = findDelim(i + 3, '***');
       if (closeTriple > i + 3) {
         flushPlain();
         const inner = text.slice(i + 3, closeTriple);
@@ -1225,18 +1258,9 @@ function parseInlineToNodes(
         continue;
       }
       // Check `***a**b*` (outer italic wrapping inner bold + trailing italic)
-      const innerDoubleClose = failedDelimiters['**']
-        ? -1
-        : findMatchingDelimiter(text, i + 3, '**', { preserveUrls });
-      if (innerDoubleClose < 0) failedDelimiters['**'] = true;
+      const innerDoubleClose = findDelim(i + 3, '**');
       if (innerDoubleClose > i + 3) {
-        const outerSingleClose = failedDelimiters['*']
-          ? -1
-          : findMatchingDelimiter(text, innerDoubleClose + 2, '*', {
-              singleStar: true,
-              preserveUrls,
-            });
-        if (outerSingleClose < 0) failedDelimiters['*'] = true;
+        const outerSingleClose = findDelim(innerDoubleClose + 2, '*', true);
         if (outerSingleClose > innerDoubleClose + 2) {
           flushPlain();
           const inner = text.slice(i + 1, outerSingleClose);
@@ -1247,15 +1271,9 @@ function parseInlineToNodes(
         }
       }
       // Check `***a*b**` (outer bold wrapping inner italic + trailing bold)
-      const innerSingleClose = failedDelimiters['*']
-        ? -1
-        : findMatchingDelimiter(text, i + 3, '*', { singleStar: true, preserveUrls });
-      if (innerSingleClose < 0) failedDelimiters['*'] = true;
+      const innerSingleClose = findDelim(i + 3, '*', true);
       if (innerSingleClose > i + 3) {
-        const outerDoubleClose = failedDelimiters['**']
-          ? -1
-          : findMatchingDelimiter(text, innerSingleClose + 1, '**', { preserveUrls });
-        if (outerDoubleClose < 0) failedDelimiters['**'] = true;
+        const outerDoubleClose = findDelim(innerSingleClose + 1, '**');
         if (outerDoubleClose > innerSingleClose + 1) {
           flushPlain();
           const inner = text.slice(i + 2, outerDoubleClose);
@@ -1270,15 +1288,13 @@ function parseInlineToNodes(
     // Bold (**...**) — skip recursive glob openers like `/**/` or `**/*.ts`
     if (
       text.startsWith('**', i) &&
-      !failedDelimiters['**'] &&
       !isRecursiveGlobDoubleStar(text, i) &&
       text[i + 2] !== '*' &&
       text[i + 2] !== ' ' &&
       text[i + 2] !== '\t' &&
       schema.marks.bold
     ) {
-      const closeIdx = findMatchingDelimiter(text, i + 2, '**', { preserveUrls });
-      if (closeIdx < 0) failedDelimiters['**'] = true;
+      const closeIdx = findDelim(i + 2, '**');
       if (closeIdx > i + 2) {
         flushPlain();
         const inner = text.slice(i + 2, closeIdx);
@@ -1292,14 +1308,12 @@ function parseInlineToNodes(
     // Strikethrough (~~...~~)
     if (
       text.startsWith('~~', i) &&
-      !failedDelimiters['~~'] &&
       text[i + 2] !== '~' &&
       text[i + 2] !== ' ' &&
       text[i + 2] !== '\t' &&
       schema.marks.strike
     ) {
-      const closeIdx = findMatchingDelimiter(text, i + 2, '~~', { preserveUrls });
-      if (closeIdx < 0) failedDelimiters['~~'] = true;
+      const closeIdx = findDelim(i + 2, '~~');
       if (closeIdx > i + 2) {
         flushPlain();
         const inner = text.slice(i + 2, closeIdx);
@@ -1313,7 +1327,6 @@ function parseInlineToNodes(
     // Italic (*...*) — avoid mid-identifier asterisks (a*b*c), glob paths (/*.ts), failed ** runs, and `* `
     if (
       ch === '*' &&
-      !failedDelimiters['*'] &&
       text[i - 1] !== '*' &&
       text[i - 1] !== '/' &&
       text[i + 1] !== '*' &&
@@ -1322,8 +1335,7 @@ function parseInlineToNodes(
       !isAsciiAlphaNum(text[i - 1]) &&
       schema.marks.italic
     ) {
-      const closeIdx = findMatchingDelimiter(text, i + 1, '*', { singleStar: true, preserveUrls });
-      if (closeIdx < 0) failedDelimiters['*'] = true;
+      const closeIdx = findDelim(i + 1, '*', true);
       if (closeIdx > i + 1) {
         flushPlain();
         const inner = text.slice(i + 1, closeIdx);

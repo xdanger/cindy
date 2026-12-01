@@ -125,6 +125,18 @@ describe('User message Markdown rendering', () => {
     expect(crossQuoteFenceRoot.querySelector('.nara-prose-user a')?.getAttribute('href')).toBe(
       'https://example.com/?q=**test**',
     );
+
+    // Bold containing a URL with paired trailing `**` followed by more bold text must keep URL intact
+    const boldInternalUrlRoot = renderUserMessage(
+      '**Search https://example.com/?q=**test** now** and ***first* rest**',
+    );
+    expect(boldInternalUrlRoot.querySelector('.nara-prose-user strong a')?.getAttribute('href')).toBe(
+      'https://example.com/?q=**test**',
+    );
+    expect(boldInternalUrlRoot.querySelector('.nara-prose-user strong em')?.textContent).toBe('first');
+    expect(boldInternalUrlRoot.querySelector('.nara-prose-user')?.textContent).toBe(
+      'Search https://example.com/?q=**test** now and first rest',
+    );
   });
 
   it('renders block constructs, nested code blocks untouched, and localizes the code-block copy button', () => {
