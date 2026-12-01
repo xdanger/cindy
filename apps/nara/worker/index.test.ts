@@ -535,7 +535,7 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
     const assetsFetch = vi.fn(async (req: Request) => {
       const { pathname } = new URL(req.url);
       if (pathname === '/site.webmanifest') {
-        return new Response(JSON.stringify({ name: 'RunCindy' }), {
+        return new Response(JSON.stringify({ name: 'Cindy' }), {
           status: 200,
           headers: { 'content-type': 'application/octet-stream', 'cache-control': 'public, max-age=3600' },
         });
