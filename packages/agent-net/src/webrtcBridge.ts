@@ -186,17 +186,17 @@ export function createAgentNetRtcBridge(options: { maxPeers?: number } = {}) {
         }
       } else if (e.type === 'ack' && typeof e.bytes === 'number' && Number.isFinite(e.bytes) && e.bytes > 0) {
         entry.inflightBytes = Math.max(0, entry.inflightBytes - e.bytes);
-        if (entry.ipcCongested && entry.writable && entry.inflightBytes <= MAX_IPC_INFLIGHT_BYTES / 2) {
+        if (entry.ipcCongested && entry.inflightBytes <= MAX_IPC_INFLIGHT_BYTES / 2) {
           entry.ipcCongested = false;
-          entry.events.writable?.(true);
+          if (entry.writable) entry.events.writable?.(true);
         }
       } else if (e.type === 'writable' && typeof e.ok === 'boolean') {
         entry.writable = e.ok;
-        if (e.ok) {
-          entry.inflightBytes = 0;
-          entry.ipcCongested = false;
+        if (!e.ok) {
+          entry.events.writable?.(false);
+        } else if (!entry.ipcCongested) {
+          entry.events.writable?.(true);
         }
-        entry.events.writable?.(e.ok);
       } else if (e.type === 'closed') {
         close(e.connection, false, typeof e.reason === 'string' ? e.reason : 'channel-closed');
       } else if (e.type === 'datagram') {
@@ -245,7 +245,13 @@ export function createAgentNetRtcHost(
             routeChanged: (route) => emit({ type: 'route', connection: c.connection, route }),
             datagram: (frame) => emit({ type: 'datagram', connection: c.connection, frame }),
             writable: (ok) => {
-              if (ok) pendingAckBytes.set(c.connection, 0);
+              if (ok) {
+                const bytes = pendingAckBytes.get(c.connection) ?? 0;
+                if (bytes > 0) {
+                  pendingAckBytes.set(c.connection, 0);
+                  emit({ type: 'ack', connection: c.connection, bytes });
+                }
+              }
               emit({ type: 'writable', connection: c.connection, ok });
             },
             closed: (reason) => {

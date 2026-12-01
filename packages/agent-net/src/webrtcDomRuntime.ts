@@ -239,7 +239,13 @@ export function createDomAgentNetRtcRuntime(options: DomAgentNetRtcRuntimeOption
           await pc.setRemoteDescription({ type: 'answer', sdp });
         },
         send(frame) {
-          if (closed || !dc || dc.readyState !== 'open') return false;
+          if (closed || !dc) return false;
+          if (dc.readyState !== 'open') {
+            if (dc.readyState === 'closing' || dc.readyState === 'closed') {
+              close('channel-closed');
+            }
+            return false;
+          }
           if (frame.byteLength < 1 || frame.byteLength > AGENT_NET_WEBRTC_MAX_DATAGRAM_BYTES) return false;
           if (dc.bufferedAmount > MAX_BUFFERED_BYTES) {
             if (!congested) {

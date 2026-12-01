@@ -14,6 +14,7 @@ import {
   parseAgentNetRtcSignal,
   validateAgentNetIceServers,
   type AgentNetIceServer,
+  type AgentNetRtcPeerPort,
   type AgentNetRtcRoute,
   type AgentNetRtcRuntime,
   type AgentNetRtcSession,
@@ -554,14 +555,22 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
   it('rejects oversized outbound SDP signaling before writing the control stream', async () => {
     const sentControls: Record<string, unknown>[] = [];
     const hugeSdp = `v=0\r\n${'a=candidate:1 1 udp 1 1.2.3.4 5 typ host\r\n'.repeat(1000)}`;
+    let offerResolved = false;
+    let sessionClosed = false;
     const runtime: AgentNetRtcRuntime = {
       create(_id, events): AgentNetRtcSession {
         return {
-          async offer() { return hugeSdp; },
+          async offer() {
+            offerResolved = true;
+            return hugeSdp;
+          },
           async accept() { return 'v=0\r\n'; },
           async answer() {},
           send() { return true; },
-          close() { events.closed('closed'); },
+          close() {
+            sessionClosed = true;
+            events.closed('closed');
+          },
         };
       },
     };
@@ -573,10 +582,12 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
     });
     overlay.onControl('peer-big-sdp', { rtc: [AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY] });
 
+    // Wait until offer() has resolved AND the overlay actively rejected & closed the attempt.
     await vi.waitFor(() => {
-      // Capability announcement was sent, but the oversized offer SDP must never hit sendControl.
-      expect(sentControls.some((m) => 'rtcSignal' in m)).toBe(false);
+      expect(offerResolved).toBe(true);
+      expect(sessionClosed).toBe(true);
     });
+    expect(sentControls.some((m) => 'rtcSignal' in m)).toBe(false);
     expect(overlay.isActive('peer-big-sdp')).toBe(false);
     overlay.close();
   });
@@ -851,6 +862,415 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
     simulatedLatencyMs = 200;
     initiatorEvents!.routeChanged?.('turn');
     await vi.waitFor(() => expect(initiator.isActive('peer-switch')).toBe(false));
+
+    initiator.close();
+    responder.close();
+  });
+
+  it('ignores an in-flight pre-TURN pong so a slower TURN probe still triggers relay downgrade', async () => {
+    vi.useFakeTimers();
+    try {
+      let clock = 1_000;
+      let initiatorEvents: AgentNetRtcSessionEvents | null = null;
+      let responderEvents: AgentNetRtcSessionEvents | null = null;
+      let holdNextPing = false;
+      let heldPingFrame: Uint8Array | null = null;
+      let pongDelayMs = 10;
+
+      const initiatorRuntime: AgentNetRtcRuntime = {
+        create(_id, events): AgentNetRtcSession {
+          initiatorEvents = events;
+          return {
+            async offer() { return 'v=0\r\n'; },
+            async accept() { return 'v=0\r\n'; },
+            async answer() { queueMicrotask(() => events.open({ route: 'direct' })); },
+            send(frame) {
+              if (frame[0] === 0x01 && holdNextPing) {
+                holdNextPing = false;
+                heldPingFrame = frame.slice();
+                return true;
+              }
+              clock += pongDelayMs;
+              queueMicrotask(() => responderEvents?.datagram(frame));
+              return true;
+            },
+            close() { events.closed('closed'); },
+          };
+        },
+      };
+      const responderRuntime: AgentNetRtcRuntime = {
+        create(_id, events): AgentNetRtcSession {
+          responderEvents = events;
+          return {
+            async offer() { return 'v=0\r\n'; },
+            async accept() {
+              queueMicrotask(() => events.open({ route: 'direct' }));
+              return 'v=0\r\n';
+            },
+            async answer() {},
+            send(frame) {
+              queueMicrotask(() => initiatorEvents?.datagram(frame));
+              return true;
+            },
+            close() { events.closed('closed'); },
+          };
+        },
+      };
+
+      const initiator = new AgentNetWebRtcOverlay({
+        runtime: initiatorRuntime,
+        role: 'initiator',
+        pingIntervalMs: 1_000,
+        rttHysteresisMs: 15,
+        slowerRetryMs: 60_000,
+        now: () => clock,
+      });
+      const responder = new AgentNetWebRtcOverlay({
+        runtime: responderRuntime,
+        role: 'responder',
+        now: () => clock,
+      });
+
+      initiator.attachPeer('peer-stale-pong', {
+        sendControl: (m) => responder.onControl('peer-stale-pong', m),
+        deliverDatagram: () => {},
+        relayRttMs: () => 50,
+      });
+      responder.attachPeer('peer-stale-pong', {
+        sendControl: (m) => initiator.onControl('peer-stale-pong', m),
+        deliverDatagram: () => {},
+        relayRttMs: () => 50,
+      });
+
+      await vi.advanceTimersByTimeAsync(100);
+      expect(initiator.isActive('peer-stale-pong')).toBe(true);
+
+      // Hold a direct-path keepalive ping in flight.
+      holdNextPing = true;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(heldPingFrame).not.toBeNull();
+
+      // Switch ICE to TURN: hold the TURN probe briefly while the stale direct pong returns first.
+      let turnPingFrame: Uint8Array | null = null;
+      const staleDirectPing = heldPingFrame!;
+      holdNextPing = true;
+      initiatorEvents!.routeChanged?.('turn');
+      turnPingFrame = heldPingFrame;
+      expect(turnPingFrame).not.toBeNull();
+
+      // Stale direct pong arrives with low RTT (10 ms): must NOT satisfy the TURN recheck.
+      clock += 10;
+      responderEvents!.datagram(staleDirectPing);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(initiator.isActive('peer-stale-pong')).toBe(true);
+
+      // Now the TURN probe returns with 200 ms RTT (> 50 ms relay baseline + 15 ms hysteresis) -> downgrades.
+      clock += 200;
+      responderEvents!.datagram(turnPingFrame!);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(initiator.isActive('peer-stale-pong')).toBe(false);
+
+      initiator.close();
+      responder.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ignores delayed control and preference updates from a retired peer port after replacement adoption', async () => {
+    const pair = createLinkedRtcRuntimes();
+    const initiator = new AgentNetWebRtcOverlay({ runtime: pair.initiatorRuntime, role: 'initiator', retryBaseMs: 60_000 });
+    const responder = new AgentNetWebRtcOverlay({ runtime: pair.responderRuntime, role: 'responder' });
+
+    const oldResponderPort: AgentNetRtcPeerPort = {
+      sendControl: () => {},
+      deliverDatagram: () => {},
+      relayRttMs: () => 200,
+    };
+    responder.attachPeer('peer-adopt', oldResponderPort);
+
+    const newResponderPort: AgentNetRtcPeerPort = {
+      sendControl: (m) => initiator.onControl('peer-adopt', m),
+      deliverDatagram: () => {},
+      relayRttMs: () => 200,
+    };
+    const initiatorPort: AgentNetRtcPeerPort = {
+      sendControl: (m) => responder.onControl('peer-adopt', m, newResponderPort),
+      deliverDatagram: () => {},
+      relayRttMs: () => 200,
+    };
+    initiator.attachPeer('peer-adopt', initiatorPort);
+    responder.attachPeer('peer-adopt', newResponderPort);
+
+    await vi.waitFor(() => {
+      expect(initiator.isActive('peer-adopt')).toBe(true);
+      expect(responder.isActive('peer-adopt')).toBe(true);
+    });
+
+    // Delayed relay preference and close/offer from the retired port must not disturb the replacement.
+    responder.setRelayPreferred('peer-adopt', true, oldResponderPort);
+    responder.onControl('peer-adopt', { rtcSignal: { v: 1, id: 'stale', action: 'offer', sdp: 'v=0\r\n' } }, oldResponderPort);
+    expect(responder.isActive('peer-adopt')).toBe(true);
+
+    initiator.close();
+    responder.close();
+  });
+
+  it('absorbs DataChannel backpressure as datagram drop without spilling to Relay WebSocket while open', async () => {
+    const pair = createLinkedRtcRuntimes();
+    let congested = false;
+    const gatedInitiator: AgentNetRtcRuntime = {
+      create(id, events) {
+        const inner = pair.initiatorRuntime.create(id, events);
+        return {
+          offer: (ice) => inner.offer(ice),
+          accept: (sdp, ice) => inner.accept(sdp, ice),
+          answer: (sdp) => inner.answer(sdp),
+          send: (frame) => (congested ? false : inner.send(frame)),
+          close: () => inner.close(),
+        };
+      },
+    };
+    const initiator = new AgentNetWebRtcOverlay({ runtime: gatedInitiator, role: 'initiator', retryBaseMs: 60_000 });
+    const responder = new AgentNetWebRtcOverlay({ runtime: pair.responderRuntime, role: 'responder' });
+
+    initiator.attachPeer('peer-drop', {
+      sendControl: (m) => responder.onControl('peer-drop', m),
+      deliverDatagram: () => {},
+      relayRttMs: () => 200,
+    });
+    responder.attachPeer('peer-drop', {
+      sendControl: (m) => initiator.onControl('peer-drop', m),
+      deliverDatagram: () => {},
+      relayRttMs: () => 200,
+    });
+
+    await vi.waitFor(() => expect(initiator.isActive('peer-drop')).toBe(true));
+
+    // While open and congested, send() returns true (dropped on active WebRTC path, no Relay WS spill).
+    congested = true;
+    expect(initiator.send('peer-drop', Uint8Array.of(1, 2, 3))).toBe(true);
+
+    // Once the session closes, send() returns false so callers fall back to Relay.
+    initiator.setRelayPreferred('peer-drop', true);
+    expect(initiator.send('peer-drop', Uint8Array.of(1, 2, 3))).toBe(false);
+
+    initiator.close();
+    responder.close();
+  });
+
+  it('falls back cleanly without throwing when session.send() synchronously closes and notifies peer', async () => {
+    const sentControls: Record<string, unknown>[] = [];
+    let initiatorEvents: AgentNetRtcSessionEvents | null = null;
+    let responderEvents: AgentNetRtcSessionEvents | null = null;
+    let triggerSyncClose = false;
+
+    const initiatorRuntime: AgentNetRtcRuntime = {
+      create(_id, events): AgentNetRtcSession {
+        initiatorEvents = events;
+        return {
+          async offer() { return 'v=0\r\n'; },
+          async accept() { return 'v=0\r\n'; },
+          async answer() { queueMicrotask(() => events.open({ route: 'direct' })); },
+          send(frame) {
+            if (triggerSyncClose) {
+              events.closed('channel-closed');
+              return false;
+            }
+            queueMicrotask(() => responderEvents?.datagram(frame));
+            return true;
+          },
+          close() { events.closed('closed'); },
+        };
+      },
+    };
+    const responderRuntime: AgentNetRtcRuntime = {
+      create(_id, events): AgentNetRtcSession {
+        responderEvents = events;
+        return {
+          async offer() { return 'v=0\r\n'; },
+          async accept() {
+            queueMicrotask(() => events.open({ route: 'direct' }));
+            return 'v=0\r\n';
+          },
+          async answer() {},
+          send(frame) {
+            queueMicrotask(() => initiatorEvents?.datagram(frame));
+            return true;
+          },
+          close() { events.closed('closed'); },
+        };
+      },
+    };
+
+    const initiator = new AgentNetWebRtcOverlay({ runtime: initiatorRuntime, role: 'initiator', retryBaseMs: 60_000 });
+    const responder = new AgentNetWebRtcOverlay({ runtime: responderRuntime, role: 'responder' });
+
+    initiator.attachPeer('peer-sync-close', {
+      sendControl: (m) => {
+        sentControls.push(m);
+        responder.onControl('peer-sync-close', m);
+      },
+      deliverDatagram: () => {},
+      relayRttMs: () => 200,
+    });
+    responder.attachPeer('peer-sync-close', {
+      sendControl: (m) => initiator.onControl('peer-sync-close', m),
+      deliverDatagram: () => {},
+      relayRttMs: () => 200,
+    });
+
+    await vi.waitFor(() => {
+      expect(initiator.isActive('peer-sync-close')).toBe(true);
+      expect(responder.isActive('peer-sync-close')).toBe(true);
+    });
+
+    // Synchronous close inside send() must not throw and must return false + notify peer to fall back immediately.
+    triggerSyncClose = true;
+    expect(initiator.send('peer-sync-close', Uint8Array.of(9, 8, 7))).toBe(false);
+    expect(initiator.isActive('peer-sync-close')).toBe(false);
+    expect(responder.isActive('peer-sync-close')).toBe(false);
+    expect(sentControls.some((m) => (m.rtcSignal as { action?: string } | undefined)?.action === 'close')).toBe(true);
+
+    initiator.close();
+    responder.close();
+  });
+
+  it('does not zero unacknowledged IPC inflightBytes on writable(true) and tears down overlay on notifyDirectUdp', async () => {
+    const bridge = createAgentNetRtcBridge();
+    const sentCmds: Array<Parameters<ReturnType<typeof createAgentNetRtcHost>['command']>[0]> = [];
+    const detach = bridge.attach((cmd) => sentCmds.push(cmd));
+    const session = bridge.runtime.create('c-inflight', {
+      open: () => {},
+      datagram: () => {},
+      closed: () => {},
+    });
+    const offerPromise = session.offer(DEFAULT_CLOUDFLARE_STUN_SERVERS);
+    const offerCmd = sentCmds.find((c) => c.action === 'offer')!;
+    bridge.receive({ type: 'reply', id: offerCmd.id, ok: true, value: 'v=0\r\n' });
+    await offerPromise;
+    bridge.receive({ type: 'open', connection: 'c-inflight', route: 'direct' });
+
+    // Fill IPC inflight budget (512 KiB) with 16 KiB datagrams without ACKs.
+    const chunk = new Uint8Array(16 * 1024);
+    for (let i = 0; i < 32; i++) expect(session.send(chunk)).toBe(true);
+    expect(session.send(chunk)).toBe(false); // 512 KiB reached
+
+    // A writable(true) without ACK must NOT wipe unacknowledged IPC bytes.
+    bridge.receive({ type: 'writable', connection: 'c-inflight', ok: true });
+    expect(session.send(chunk)).toBe(false);
+
+    // If DataChannel becomes unwritable while IPC is congested, ACK drains IPC while still
+    // unwritable, and subsequent writable(true) must wake up the session (no deadlock).
+    const writableEvents: boolean[] = [];
+    const session2 = bridge.runtime.create('c-both', {
+      open: () => {},
+      datagram: () => {},
+      writable: (ok) => writableEvents.push(ok),
+      closed: () => {},
+    });
+    const offer2 = session2.offer(DEFAULT_CLOUDFLARE_STUN_SERVERS);
+    const offer2Cmd = sentCmds.find((c) => c.connection === 'c-both' && c.action === 'offer')!;
+    bridge.receive({ type: 'reply', id: offer2Cmd.id, ok: true, value: 'v=0\r\n' });
+    await offer2;
+    bridge.receive({ type: 'open', connection: 'c-both', route: 'direct' });
+    for (let i = 0; i < 32; i++) expect(session2.send(chunk)).toBe(true);
+    expect(session2.send(chunk)).toBe(false); // ipcCongested = true
+    bridge.receive({ type: 'writable', connection: 'c-both', ok: false }); // writable = false
+    bridge.receive({ type: 'ack', connection: 'c-both', bytes: 512 * 1024 }); // IPC drained while writable=false
+    bridge.receive({ type: 'writable', connection: 'c-both', ok: true }); // DataChannel drained -> must wake!
+    expect(writableEvents.at(-1)).toBe(true);
+    expect(session2.send(chunk)).toBe(true);
+
+    // Only once ACKs arrive does inflight budget open up again.
+    bridge.receive({ type: 'ack', connection: 'c-inflight', bytes: 256 * 1024 });
+    expect(session.send(chunk)).toBe(true);
+    detach();
+
+    // Also verify setDirectUdp(true) tears down WebRTC and setDirectUdp(false) re-offers on relay fallback.
+    const pair = createLinkedRtcRuntimes();
+    let directUdp = false;
+    const initiator = new AgentNetWebRtcOverlay({ runtime: pair.initiatorRuntime, role: 'initiator', retryBaseMs: 60_000 });
+    const responder = new AgentNetWebRtcOverlay({ runtime: pair.responderRuntime, role: 'responder' });
+    initiator.attachPeer('peer-udp-takeover', {
+      sendControl: (m) => responder.onControl('peer-udp-takeover', m),
+      deliverDatagram: () => {},
+      relayRttMs: () => 200,
+      isDirectUdp: () => directUdp,
+    });
+    responder.attachPeer('peer-udp-takeover', {
+      sendControl: (m) => initiator.onControl('peer-udp-takeover', m),
+      deliverDatagram: () => {},
+      relayRttMs: () => 200,
+      isDirectUdp: () => directUdp,
+    });
+    await vi.waitFor(() => expect(initiator.isActive('peer-udp-takeover')).toBe(true));
+    directUdp = true;
+    initiator.setDirectUdp('peer-udp-takeover', true);
+    expect(initiator.isActive('peer-udp-takeover')).toBe(false);
+    expect(responder.isActive('peer-udp-takeover')).toBe(false);
+
+    // Native UDP drops back to relay -> initiator must re-offer WebRTC automatically.
+    directUdp = false;
+    initiator.setDirectUdp('peer-udp-takeover', false);
+    await vi.waitFor(() => {
+      expect(initiator.isActive('peer-udp-takeover')).toBe(true);
+      expect(responder.isActive('peer-udp-takeover')).toBe(true);
+    });
+    initiator.close();
+    responder.close();
+  });
+
+  it('activates direct WebRTC even when slower than Relay if user explicitly prefers direct', async () => {
+    let clock = 1_000;
+    let preferDirect = false;
+    const pair = createLinkedRtcRuntimes();
+    const slowDirectInitiator: AgentNetRtcRuntime = {
+      create(id, events) {
+        const inner = pair.initiatorRuntime.create(id, events);
+        return {
+          offer: (ice) => inner.offer(ice),
+          accept: (sdp, ice) => inner.accept(sdp, ice),
+          answer: (sdp) => inner.answer(sdp),
+          send(frame) {
+            if (frame[0] === 0x01) clock += 90; // 90 ms direct WebRTC vs 30 ms relay
+            return inner.send(frame);
+          },
+          close: () => inner.close(),
+        };
+      },
+    };
+
+    const initiator = new AgentNetWebRtcOverlay({
+      runtime: slowDirectInitiator,
+      role: 'initiator',
+      rttHysteresisMs: 15,
+      slowerRetryMs: 60_000,
+      now: () => clock,
+    });
+    const responder = new AgentNetWebRtcOverlay({ runtime: pair.responderRuntime, role: 'responder', now: () => clock });
+    const port: AgentNetRtcPeerPort = {
+      sendControl: (m) => responder.onControl('peer-direct-pref', m),
+      deliverDatagram: () => {},
+      relayRttMs: () => 30,
+      isDirectPreferred: () => preferDirect,
+    };
+    initiator.attachPeer('peer-direct-pref', port);
+    responder.attachPeer('peer-direct-pref', {
+      sendControl: (m) => initiator.onControl('peer-direct-pref', m),
+      deliverDatagram: () => {},
+      relayRttMs: () => 30,
+    });
+
+    // Under auto preference, 90 ms WebRTC vs 30 ms Relay is rejected.
+    await vi.waitFor(() => expect(pair.getAcceptedIce()).toBeDefined());
+    await new Promise((r) => setTimeout(r, 30));
+    expect(initiator.isActive('peer-direct-pref')).toBe(false);
+
+    // Switching explicitly to direct preference re-offers immediately and activates direct WebRTC.
+    preferDirect = true;
+    initiator.setDirectPreferred('peer-direct-pref', true, port);
+    await vi.waitFor(() => expect(initiator.isActive('peer-direct-pref')).toBe(true));
 
     initiator.close();
     responder.close();

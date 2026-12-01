@@ -33,10 +33,13 @@ const api: DesktopCaptureApi = {
     ipcRenderer.invoke(DESKTOP_LOCAL.LIVE_SCREEN_FRAMES, lease, keyframe),
 };
 // The one-shot reply port is held by this preload and carries only the final byte counts.
-function onFinishTraffic(channel: string, finish: () => Promise<{ sent: number; received: number }>): void {
+function onFinishTraffic(
+  channel: string,
+  finish: () => Promise<{ sent: number; received: number; agentNet?: { sent: number; received: number } }>,
+): void {
   ipcRenderer.once(channel, event => {
     const port = event.ports[0];
-    if (port) void finish().then(({ sent, received }) => port.postMessage({ sent, received })).finally(() => port.close());
+    if (port) void finish().then((result) => port.postMessage(result)).finally(() => port.close());
   });
 }
 if (location.search === '?mode=recording') {
@@ -50,6 +53,7 @@ if (location.search === '?mode=recording') {
   const direct: DirectLinkHostApi = {
     onFinishTraffic: finish => onFinishTraffic(DIRECT_LINK_LOCAL.FINISH_TRAFFIC, finish),
     traffic: (sent, received) => { void ipcRenderer.invoke(DIRECT_LINK_LOCAL.TRAFFIC, sent, received).catch(() => {}); },
+    agentNetTraffic: (sent, received) => { void ipcRenderer.invoke(AGENT_NET_RTC_LOCAL.TRAFFIC, sent, received).catch(() => {}); },
     register: () => ipcRenderer.invoke(DIRECT_LINK_LOCAL.REGISTER),
     event: (event) => { void ipcRenderer.invoke(DIRECT_LINK_LOCAL.EVENT, event).catch(() => {}); },
     onCommand: (listener) => {

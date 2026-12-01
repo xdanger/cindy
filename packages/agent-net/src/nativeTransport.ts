@@ -946,7 +946,6 @@ export class NativeTransport implements Transport {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
-    this.webrtcOverlay?.close();
     if (this.timer) clearTimeout(this.timer); this.timer = null;
     if (this.udpRefresh) clearInterval(this.udpRefresh); this.udpRefresh = null;
     await this.portMapper?.close().catch(() => undefined);
@@ -955,17 +954,22 @@ export class NativeTransport implements Transport {
     this.waiting.clear();
     this.parked = []; this.relayed = [];
     for (const done of [...this.relayUdpWaiters]) done();
-    for (const channel of [...this.channels.values()]) channel.close({ drain: false });
-    this.channels.clear();
     if (this.enhanced && ids.length) {
-      // The socket has already closed its WebSocket. Flush native UDP close packets
-      // while the engine is current, then destroy it.
+      // The socket has already closed its WebSocket. Flush native UDP and active WebRTC close
+      // packets while the engine and overlay are still live, then tear down channels and overlay.
       try {
         this.engine.assertCurrent?.();
         for (const id of ids) await this.engine.command({ op: 'close', id });
-        await this.engine.command({ op: 'poll' });
+        const polled = readPoll(await this.engine.command<WirePoll>({ op: 'poll' }), null);
+        for (const packet of polled.packets) {
+          const deviceId = this.deviceForLink.get(packet.link);
+          if (deviceId) this.webrtcOverlay?.send(deviceId, packet.data);
+        }
       } catch { /* Another account or a failed engine: nothing more may be sent. */ }
     }
+    for (const channel of [...this.channels.values()]) channel.close({ drain: false });
+    this.channels.clear();
+    this.webrtcOverlay?.close();
     await this.engine.destroy();
   }
 }
@@ -1029,6 +1033,7 @@ class NativeChannel implements PeerChannel {
   private reportedPath = '';
   private webrtcDeviceId: string | null = null;
   private webrtcPort: AgentNetRtcPeerPort | null = null;
+  private lastUnderlyingDirectUdp = false;
   private controlReady = false;
   private adopted = false;
   private earlyRtcControls: Record<string, unknown>[] = [];
@@ -1043,7 +1048,7 @@ class NativeChannel implements PeerChannel {
       closed: () => this.events.closed || this.disposed,
       path: () => (this.events.closed || !this.state?.path ? null : 'link' in this.state.path ? 'relay' : 'direct'),
       directAddress: () => this.directAddress(),
-      activeRttMs: () => (this.webrtcDeviceId && this.owner.webrtcOverlay?.isActive(this.webrtcDeviceId))
+      activeRttMs: () => (this.state?.path && 'link' in this.state.path && this.webrtcDeviceId && this.owner.webrtcOverlay?.isActive(this.webrtcDeviceId))
         ? null
         : ((this.state?.rttUs ?? 0) > 0 ? this.state!.rttUs / 1000 : null),
       relayAddress: () => { const link = owner.linkOf(remoteId); return link ? { link } : null; },
@@ -1086,6 +1091,7 @@ class NativeChannel implements PeerChannel {
       relayRttMs: () => (this.state?.rttUs ?? 0) > 0 ? this.state!.rttUs / 1000 : null,
       isDirectUdp: () => Boolean(this.state?.path && !('link' in this.state.path)),
       isRelayPreferred: () => this.router?.effectivePreferRelay() === true,
+      isDirectPreferred: () => this.router?.effectivePreferDirect() === true,
       onActiveChanged: () => {
         this.owner.noteWebRtcStateChanged();
         if (!this.events.closed && !this.disposed) {
@@ -1106,7 +1112,7 @@ class NativeChannel implements PeerChannel {
     this.webrtcPort = port;
     overlay.attachPeer(deviceId, port);
     for (const queued of this.earlyRtcControls.splice(0)) {
-      overlay.onControl(deviceId, queued);
+      overlay.onControl(deviceId, queued, port);
     }
   }
   /** This side's candidates changed (STUN answered, another network): tell the peer, as the Desktop re-announces. */
@@ -1336,7 +1342,15 @@ class NativeChannel implements PeerChannel {
   receive(state: NativeState): void {
     this.state = state;
     if (!this.events.closed && state.path) {
-      const rtcRoute = this.webrtcDeviceId ? (this.owner.webrtcOverlay?.webrtcRoute(this.webrtcDeviceId) ?? null) : null;
+      const isLink = 'link' in state.path;
+      const isDirectUdp = !isLink;
+      if (isDirectUdp !== this.lastUnderlyingDirectUdp) {
+        this.lastUnderlyingDirectUdp = isDirectUdp;
+        if (this.webrtcDeviceId && this.webrtcPort) {
+          this.owner.webrtcOverlay?.setDirectUdp(this.webrtcDeviceId, isDirectUdp, this.webrtcPort);
+        }
+      }
+      const rtcRoute = isLink && this.webrtcDeviceId ? (this.owner.webrtcOverlay?.webrtcRoute(this.webrtcDeviceId) ?? null) : null;
       const tag = rtcRoute ? `webrtc:${rtcRoute}` : 'link' in state.path ? 'relay' : `${state.path.address}:${state.path.port}`;
       if (tag !== this.reportedPath) {
         this.reportedPath = tag;
@@ -1431,17 +1445,26 @@ class NativeChannel implements PeerChannel {
     }
     if (value) {
       this.router?.onPeerPreference(value);
-      if (this.webrtcDeviceId && this.router) {
-        this.owner.webrtcOverlay?.setRelayPreferred(this.webrtcDeviceId, this.router.effectivePreferRelay());
+      if (!this.events.closed && this.webrtcDeviceId && this.webrtcPort && this.router) {
+        this.owner.webrtcOverlay?.setRelayPreferred(
+          this.webrtcDeviceId,
+          this.router.effectivePreferRelay(),
+          this.webrtcPort,
+        );
+        this.owner.webrtcOverlay?.setDirectPreferred(
+          this.webrtcDeviceId,
+          this.router.effectivePreferDirect(),
+          this.webrtcPort,
+        );
       }
     }
     if (value && typeof value === 'object') {
       this.router?.onPeerRelayVia(value);
       const record = value as Record<string, unknown>;
       if (record.rtc !== undefined || record.rtcSignal !== undefined) {
-        if (this.webrtcDeviceId && this.webrtcPort) {
-          this.owner.webrtcOverlay?.onControl(this.webrtcDeviceId, record);
-        } else if (this.earlyRtcControls.length < 8) {
+        if (!this.events.closed && this.webrtcDeviceId && this.webrtcPort) {
+          this.owner.webrtcOverlay?.onControl(this.webrtcDeviceId, record, this.webrtcPort);
+        } else if (!this.events.closed && this.earlyRtcControls.length < 8) {
           this.earlyRtcControls.push(record);
         }
       }
@@ -1449,8 +1472,9 @@ class NativeChannel implements PeerChannel {
   }
   /** Both paths' round trips as last measured and this side's preference (types.ts `PeerPathMetrics`). */
   pathMetrics(): PeerPathMetrics {
-    const rtcRoute = this.webrtcDeviceId ? (this.owner.webrtcOverlay?.webrtcRoute(this.webrtcDeviceId) ?? null) : null;
-    const webrtcRtt = this.webrtcDeviceId ? this.owner.webrtcOverlay?.rttMs(this.webrtcDeviceId) ?? null : null;
+    const isLink = Boolean(this.state?.path && 'link' in this.state.path);
+    const rtcRoute = isLink && this.webrtcDeviceId ? (this.owner.webrtcOverlay?.webrtcRoute(this.webrtcDeviceId) ?? null) : null;
+    const webrtcRtt = isLink && this.webrtcDeviceId ? this.owner.webrtcOverlay?.rttMs(this.webrtcDeviceId) ?? null : null;
     const coreRtt = (this.state?.rttUs ?? 0) > 0 ? this.state!.rttUs / 1000 : null;
     if (this.router) {
       const base = this.router.pathMetrics();
@@ -1458,14 +1482,14 @@ class NativeChannel implements PeerChannel {
         return { ...base, directRttMs: webrtcRtt ?? coreRtt ?? base.directRttMs, directTransport: 'webrtc' };
       }
       if (rtcRoute === 'turn') {
-        return { ...base, relayRttMs: webrtcRtt ?? coreRtt ?? base.relayRttMs, peerRelayVia: 'webrtc' };
+        return { ...base, peerRelayVia: 'webrtc' };
       }
       return base;
     }
     const path = this.path();
     return {
       directRttMs: path === 'direct' ? (rtcRoute === 'direct' ? (webrtcRtt ?? coreRtt) : coreRtt) : null,
-      relayRttMs: path === 'relay' ? (rtcRoute === 'turn' ? (webrtcRtt ?? coreRtt) : coreRtt) : null,
+      relayRttMs: path === 'relay' && rtcRoute !== 'turn' ? coreRtt : null,
       preference: 'auto',
       ...(rtcRoute === 'turn' ? { peerRelayVia: 'webrtc' as const } : {}),
       ...(rtcRoute === 'direct' ? { directTransport: 'webrtc' as const } : {}),
@@ -1474,8 +1498,17 @@ class NativeChannel implements PeerChannel {
   /** Prefer the direct or the relay path, or choose by round trip (`auto`); the peer is told and follows. */
   setPathPreference(preference: PathPreference): void {
     this.router?.setPathPreference(preference);
-    if (this.webrtcDeviceId && this.router) {
-      this.owner.webrtcOverlay?.setRelayPreferred(this.webrtcDeviceId, this.router.effectivePreferRelay());
+    if (!this.events.closed && this.webrtcDeviceId && this.webrtcPort && this.router) {
+      this.owner.webrtcOverlay?.setRelayPreferred(
+        this.webrtcDeviceId,
+        this.router.effectivePreferRelay(),
+        this.webrtcPort,
+      );
+      this.owner.webrtcOverlay?.setDirectPreferred(
+        this.webrtcDeviceId,
+        this.router.effectivePreferDirect(),
+        this.webrtcPort,
+      );
     }
   }
   onData(handler: (bytes: Uint8Array) => void): void { this.events.onData(handler); }
@@ -1503,6 +1536,9 @@ class NativeChannel implements PeerChannel {
   close(options?: { drain?: boolean }): void {
     if (this.disposed) return;
     this.events.close();
+    // Keep `webrtcPort` attached during graceful drain so Noise FIN/close packets can still go
+    // out over WebRTC; `dispose()` detaches it once drain finishes (and replacement `attachPeer`
+    // immediately supersedes the old port on adoption, while `!this.events.closed` guards control).
     if (options?.drain !== false) { this.closeDeadline ||= now() + 2_000; this.owner.wake(); return; }
     this.dispose();
   }
