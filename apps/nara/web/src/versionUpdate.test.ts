@@ -1,11 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   UPDATE_LAST_RELOAD_KEY,
-  UPDATE_NOTICE_LAST_SHOWN_KEY,
   createIdleReloadScheduler,
   createVersionUpdateController,
   extractAssetUrlsFromHtml,
-  getRemainingNoticeCooldownMs,
   prewarmLatestAssets,
 } from './versionUpdate';
 
@@ -152,20 +150,22 @@ describe('versionUpdate', () => {
     scheduler.dispose();
   });
 
-  it('respects 4h notice cooldown, pre-warms assets, and waits 320ms visual delay before reload', async () => {
+  it('shows update notice immediately without cooldown across consecutive releases, pre-warms assets, and waits 320ms visual delay before reload', async () => {
     let nowMs = 100_000_000;
     const storage = createMemoryStorage({
-      [UPDATE_NOTICE_LAST_SHOWN_KEY]: String(nowMs - 3 * 60 * 60 * 1000), // 1h remaining
+      // Legacy cooldown key and recent reload timestamp must never suppress the visible update notice.
+      nara_update_notice_last_shown_at_v1: String(nowMs - 60_000),
+      [UPDATE_LAST_RELOAD_KEY]: String(nowMs - 60_000),
     });
-    expect(getRemainingNoticeCooldownMs(storage, nowMs)).toBe(60 * 60 * 1000);
 
+    let remoteVersion = 'build-v2';
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url === '/version.json') {
-        return new Response(JSON.stringify({ version: 'build-v2' }), { status: 200 });
+        return new Response(JSON.stringify({ version: remoteVersion }), { status: 200 });
       }
       if (url === '/') {
-        return new Response('<script type="module" src="/assets/new-v2.js"></script>', { status: 200 });
+        return new Response(`<script type="module" src="/assets/new-${remoteVersion}.js"></script>`, { status: 200 });
       }
       return new Response('console.log(2)', { status: 200 });
     }) as unknown as typeof fetch;
@@ -192,15 +192,10 @@ describe('versionUpdate', () => {
     expect(detected).toBe(true);
     // Let background pre-warm microtasks settle.
     await vi.advanceTimersByTimeAsync(0);
-    // Update is detected & pre-warmed, but notice is still gated by the remaining 1h cooldown.
+    // Notice is visible immediately with zero cooldown wait.
     expect(controller.getState().updateAvailable).toBe(true);
-    expect(controller.getState().noticeVisible).toBe(false);
-    expect(controller.getState().prewarmed).toBe(true);
-
-    // Advance past remaining 1h cooldown -> notice becomes visible.
-    nowMs += 60 * 60 * 1000;
-    vi.advanceTimersByTime(60 * 60 * 1000);
     expect(controller.getState().noticeVisible).toBe(true);
+    expect(controller.getState().prewarmed).toBe(true);
 
     // Trigger manual reload -> enters updating state immediately, calls reloadFn after 320ms.
     const reloadPromise = controller.triggerReload();
@@ -212,8 +207,25 @@ describe('versionUpdate', () => {
     expect(reloadFn).toHaveBeenCalledTimes(1);
     expect(storage.getItem(UPDATE_LAST_RELOAD_KEY)).toBe(String(nowMs));
     expect(states.some((s) => s.updating)).toBe(true);
-
     controller.dispose();
+
+    // A subsequent release arriving minutes later still shows the notice immediately.
+    nowMs += 5 * 60 * 1000;
+    remoteVersion = 'build-v3';
+    const nextController = createVersionUpdateController({
+      currentVersion: 'build-v2',
+      fetchImpl: fetchMock,
+      storage,
+      reloadFn,
+      now: () => nowMs,
+      isBusy: () => true,
+      onStateChange: () => {},
+    });
+    expect(await nextController.checkNow()).toBe(true);
+    expect(nextController.getState().updateAvailable).toBe(true);
+    expect(nextController.getState().noticeVisible).toBe(true);
+
+    nextController.dispose();
   });
 
   it('returns false from prewarmLatestAssets when any asset fails HTTP download', async () => {

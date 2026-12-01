@@ -6,20 +6,19 @@
  * - Pre-warms newly deployed `/assets/*` JS/CSS bundles into browser HTTP cache BEFORE calling
  *   `window.location.reload()`, pairing with `index.html`'s inline theme + static app shell
  *   and IndexedDB SWR hydration so reloads feel instantaneous with zero white flash.
- * - Throttles visible notice prompts with a 4-hour cooldown unless the user is still on a stale
- *   build; auto-reloads cleanly after 15 min continuous idle (or 30 min background return) ONLY
- *   when the app is not busy (no streaming threads, no unsent draft, no open modal).
+ * - Shows the rail/sidebar update prompt immediately whenever a newer build is detected (no notice
+ *   cooldown); auto-reloads cleanly after 15 min continuous idle (or 30 min background return) ONLY
+ *   when the app is not busy (no streaming threads, no unsent draft, no open modal) and outside the
+ *   4-hour auto-reload minimum interval.
  */
 
 export const VERSION_POLL_INTERVAL_MS = 5 * 60 * 1000;
-export const UPDATE_NOTICE_COOLDOWN_MS = 4 * 60 * 60 * 1000;
 export const IDLE_AUTO_RELOAD_MS = 15 * 60 * 1000;
 export const LONG_ABSENCE_RELOAD_MS = 30 * 60 * 1000;
 export const AUTO_RELOAD_MIN_INTERVAL_MS = 4 * 60 * 60 * 1000;
 export const RELOAD_VISUAL_DELAY_MS = 320;
 export const PREWARM_TIMEOUT_MS = 1_500;
 
-export const UPDATE_NOTICE_LAST_SHOWN_KEY = 'nara_update_notice_last_shown_at_v1';
 export const UPDATE_LAST_RELOAD_KEY = 'nara_update_last_reload_at_v1';
 const UPDATE_SYNC_CHANNEL = 'nara_version_update_v1';
 
@@ -49,37 +48,6 @@ export function getCurrentBuildVersion(): string {
     // Fallback outside Vite define (e.g., vitest)
   }
   return 'dev';
-}
-
-export function getRemainingNoticeCooldownMs(
-  storage: Pick<Storage, 'getItem'> | null | undefined,
-  now = Date.now(),
-  cooldownMs = UPDATE_NOTICE_COOLDOWN_MS,
-): number {
-  if (!storage) return 0;
-  try {
-    const raw = storage.getItem(UPDATE_NOTICE_LAST_SHOWN_KEY);
-    if (raw === null) return 0;
-    const ts = Number(raw);
-    if (!Number.isFinite(ts)) return 0;
-    const elapsed = now - ts;
-    if (elapsed < 0 || elapsed >= cooldownMs) return 0;
-    return cooldownMs - elapsed;
-  } catch {
-    return 0;
-  }
-}
-
-export function markNoticeShownAt(
-  storage: Pick<Storage, 'setItem'> | null | undefined,
-  now = Date.now(),
-): void {
-  if (!storage) return;
-  try {
-    storage.setItem(UPDATE_NOTICE_LAST_SHOWN_KEY, String(now));
-  } catch {
-    // Ignore storage quota errors
-  }
 }
 
 export function readLastReloadAt(
@@ -329,7 +297,6 @@ export function createIdleReloadScheduler(
 export interface VersionUpdateControllerOptions {
   currentVersion?: string;
   pollIntervalMs?: number;
-  noticeCooldownMs?: number;
   idleAutoReloadMs?: number;
   longAbsenceReloadMs?: number;
   autoReloadMinIntervalMs?: number;
@@ -359,7 +326,6 @@ export function createVersionUpdateController(
 ): VersionUpdateController {
   const currentVersion = options.currentVersion ?? getCurrentBuildVersion();
   const pollIntervalMs = options.pollIntervalMs ?? VERSION_POLL_INTERVAL_MS;
-  const noticeCooldownMs = options.noticeCooldownMs ?? UPDATE_NOTICE_COOLDOWN_MS;
   const idleAutoReloadMs = options.idleAutoReloadMs ?? IDLE_AUTO_RELOAD_MS;
   const longAbsenceReloadMs = options.longAbsenceReloadMs ?? LONG_ABSENCE_RELOAD_MS;
   const autoReloadMinIntervalMs = options.autoReloadMinIntervalMs ?? AUTO_RELOAD_MIN_INTERVAL_MS;
@@ -393,7 +359,6 @@ export function createVersionUpdateController(
 
   let disposed = false;
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
-  let cooldownTimer: ReturnType<typeof setTimeout> | null = null;
   let shortcutResetTimer: ReturnType<typeof setTimeout> | null = null;
   let inFlightCheck: Promise<boolean> | null = null;
   let prewarmPromise: Promise<boolean> | null = null;
@@ -413,13 +378,6 @@ export function createVersionUpdateController(
     if (pollTimer !== null) {
       clearTimeout(pollTimer);
       pollTimer = null;
-    }
-  };
-
-  const clearCooldownTimer = () => {
-    if (cooldownTimer !== null) {
-      clearTimeout(cooldownTimer);
-      cooldownTimer = null;
     }
   };
 
@@ -444,34 +402,19 @@ export function createVersionUpdateController(
     return prewarmPromise;
   };
 
-  const revealNoticeRespectingCooldown = () => {
-    if (disposed || !state.updateAvailable || state.noticeVisible) return;
-    clearCooldownTimer();
-    const remaining = getRemainingNoticeCooldownMs(storage, now(), noticeCooldownMs);
-    if (remaining === 0) {
-      markNoticeShownAt(storage, now());
-      state = { ...state, noticeVisible: true };
-      emit();
-    } else {
-      cooldownTimer = setTimeout(() => {
-        cooldownTimer = null;
-        revealNoticeRespectingCooldown();
-      }, remaining);
-    }
-  };
-
   const markUpdateDetected = (remoteVersion: string, broadcast = true) => {
-    const alreadyDetected = state.updateAvailable && state.latestVersion === remoteVersion;
+    const alreadyDetected =
+      state.updateAvailable && state.noticeVisible && state.latestVersion === remoteVersion;
     state = {
       ...state,
       latestVersion: remoteVersion,
       updateAvailable: true,
+      noticeVisible: true,
     };
     if (!alreadyDetected) {
       emit();
     }
     void ensurePrewarm();
-    revealNoticeRespectingCooldown();
     idleScheduler?.notifyUpdateAvailable();
     if (broadcast && channel) {
       try {
@@ -552,7 +495,6 @@ export function createVersionUpdateController(
       return;
     }
 
-    markNoticeShownAt(storage, now());
     markLastReloadAt(storage, now());
     reloadFn();
   };
@@ -561,7 +503,6 @@ export function createVersionUpdateController(
     if (disposed || !state.noticeVisible || state.updating) return;
     state = { ...state, updating: true };
     emit();
-    markNoticeShownAt(storage, now());
     markLastReloadAt(storage, now());
     if (shortcutResetTimer !== null) clearTimeout(shortcutResetTimer);
     // Recover UI cleanly if the browser or a beforeunload prompt cancels the reload.
@@ -650,7 +591,6 @@ export function createVersionUpdateController(
     dispose() {
       disposed = true;
       clearPollTimer();
-      clearCooldownTimer();
       if (shortcutResetTimer !== null) {
         clearTimeout(shortcutResetTimer);
         shortcutResetTimer = null;
