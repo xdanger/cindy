@@ -22,6 +22,8 @@ export type InstallHintKind =
 export interface PwaEnvironment {
   isStandalone: boolean;
   isIos: boolean;
+  isAndroid: boolean;
+  isDesktop: boolean;
   isMac: boolean;
   isSafari: boolean;
   isSecureContext: boolean;
@@ -209,6 +211,12 @@ export function detectPwaEnvironment(opts?: {
     /iPad|iPhone|iPod/i.test(ua) ||
     (/Macintosh/i.test(ua) && maxTouchPoints > 1) ||
     (platform === 'MacIntel' && maxTouchPoints > 1);
+  const isAndroid = /Android/i.test(ua);
+  const isDesktop =
+    !isIos &&
+    !isAndroid &&
+    !/Mobile|Tablet|Silk|Kindle/i.test(ua) &&
+    (/Mac|Win|Linux|X11|CrOS/i.test(platform) || /Macintosh|Windows|Linux|CrOS/i.test(ua));
   const isMac = !isIos && (/Mac/i.test(platform) || /Macintosh/i.test(ua));
   const isSafari =
     /Safari/i.test(ua) &&
@@ -226,6 +234,8 @@ export function detectPwaEnvironment(opts?: {
   return {
     isStandalone: standaloneMatch || navigatorStandalone,
     isIos,
+    isAndroid,
+    isDesktop,
     isMac,
     isSafari,
     isSecureContext,
@@ -241,6 +251,15 @@ export function resolveInstallHintKind(
   if (env.isIos) return 'ios-safari';
   if (env.isMac && env.isSafari) return 'macos-safari';
   return 'browser-menu';
+}
+
+/**
+ * Whether the current runtime is a standalone desktop PWA whose host routes
+ * browser-reserved window shortcuts (such as `Cmd+N` / `Ctrl+N`) to page
+ * `keydown` listeners instead of intercepting them at the browser/menu layer.
+ */
+export function supportsStandaloneWindowShortcuts(env: PwaEnvironment): boolean {
+  return env.isStandalone && env.isDesktop && !env.isSafari;
 }
 
 export function syncThemeColorMeta(

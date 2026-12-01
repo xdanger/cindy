@@ -201,6 +201,7 @@ import {
   resolveInstallHintKind,
   showNaraNotification,
   subscribeInstallPrompt,
+  supportsStandaloneWindowShortcuts,
   syncThemeColorMeta,
   triggerPwaInstall,
   updateAppBadge,
@@ -226,13 +227,13 @@ import {
 } from './threadTabs';
 import {
   SEND_MODE_STORAGE_KEY,
-  SHORTCUT_DEFINITIONS,
   detectIsMac,
   formatShortcutForDisplay,
   isComposerSendMode,
   isEditableEventTarget,
   loadComposerSendMode,
   loadShortcutOverrides,
+  matchGlobalShortcutAction,
   matchesShortcut,
   resolveShortcutBindings,
   saveComposerSendMode,
@@ -4291,18 +4292,20 @@ export function App() {
     void versionControllerRef.current?.triggerReload();
   }, []);
 
+  const allowPwaShortcutAliases = supportsStandaloneWindowShortcuts(pwaEnv);
+
   // Global keyboard shortcut dispatcher driven by the extensible shortcut registry
   useEffect(() => {
     if (!auth?.authenticated) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (isRecordingShortcutRef.current || activeAnnouncementRef.current !== null) return;
-      const inInput = isEditableEventTarget(e.target);
-      for (const def of SHORTCUT_DEFINITIONS) {
-        if (def.id === 'sendMessage') continue;
-        if (inInput && !def.allowInInput) continue;
-        if (!matchesShortcut(e, shortcutBindings[def.id], isMac)) continue;
+      const actionId = matchGlobalShortcutAction(e, shortcutBindings, isMac, {
+        inInput: isEditableEventTarget(e.target),
+        allowPwaAliases: allowPwaShortcutAliases,
+      });
+      if (actionId) {
         e.preventDefault();
-        switch (def.id) {
+        switch (actionId) {
           case 'toggleSidebar':
             setSidebarOpen((v) => !v);
             break;
@@ -4425,6 +4428,7 @@ export function App() {
   }, [
     auth?.authenticated,
     shortcutBindings,
+    allowPwaShortcutAliases,
     isMac,
     isMobile,
     setSidebarOpen,
@@ -6462,6 +6466,7 @@ export function App() {
           colorBlind={colorBlind}
           bindings={shortcutBindings}
           overrides={shortcutOverrides}
+          allowPwaAliases={allowPwaShortcutAliases}
           sendMode={sendMode}
           notificationsEnabled={notificationsEnabled}
           notificationCapability={notificationCapability}

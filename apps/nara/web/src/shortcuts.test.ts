@@ -6,8 +6,10 @@ import {
   findShortcutConflict,
   formatShortcutForAria,
   formatShortcutForDisplay,
+  getActivePwaAliasCombos,
   isComposerSendMode,
   loadComposerSendMode,
+  matchGlobalShortcutAction,
   matchesShortcut,
   normalizeCombo,
   resolveShortcutBindings,
@@ -61,6 +63,60 @@ describe('Nara keyboard shortcuts registry', () => {
     });
     expect(overridden.toggleSidebar).toBe('Mod+Shift+B');
     expect(overridden.sendMessage).toBe('Mod+Enter');
+  });
+
+  it('supports Mod+N as a standalone PWA alias for newThread while keeping Mod+Shift+O primary', () => {
+    const defaults = resolveShortcutBindings({});
+    const macCmdN = { key: 'n', code: 'KeyN', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false };
+    const winCtrlN = { key: 'n', code: 'KeyN', metaKey: false, ctrlKey: true, altKey: false, shiftKey: false };
+    const macCmdShiftO = { key: 'O', code: 'KeyO', metaKey: true, ctrlKey: false, altKey: false, shiftKey: true };
+    const macCmdEnter = { key: 'Enter', code: 'Enter', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false };
+
+    // Primary binding remains Mod+Shift+O and works regardless of PWA mode.
+    expect(defaults.newThread).toBe('Mod+Shift+O');
+    expect(matchGlobalShortcutAction(macCmdShiftO, defaults, true, { allowPwaAliases: false })).toBe('newThread');
+    expect(matchGlobalShortcutAction(macCmdShiftO, defaults, true, { allowPwaAliases: true })).toBe('newThread');
+
+    // Mod+N alias only activates when standalone PWA aliases are enabled.
+    expect(matchGlobalShortcutAction(macCmdN, defaults, true, { allowPwaAliases: false })).toBeNull();
+    expect(matchGlobalShortcutAction(winCtrlN, defaults, false, { allowPwaAliases: false })).toBeNull();
+    expect(matchGlobalShortcutAction(macCmdN, defaults, true, { allowPwaAliases: true })).toBe('newThread');
+    expect(matchGlobalShortcutAction(macCmdN, defaults, true, { allowPwaAliases: true, inInput: true })).toBe(
+      'newThread',
+    );
+    expect(matchGlobalShortcutAction(winCtrlN, defaults, false, { allowPwaAliases: true })).toBe('newThread');
+
+    // Explicit primary bindings always win over PWA aliases, including when suppressed in inputs.
+    const sidebarClaimed = resolveShortcutBindings({ toggleSidebar: 'Mod+N' });
+    expect(matchGlobalShortcutAction(macCmdN, sidebarClaimed, true, { allowPwaAliases: true })).toBe('toggleSidebar');
+
+    const closeTabClaimed = resolveShortcutBindings({ closeTab: 'Mod+N' });
+    expect(matchGlobalShortcutAction(macCmdN, closeTabClaimed, true, { allowPwaAliases: true, inInput: false })).toBe(
+      'closeTab',
+    );
+    expect(matchGlobalShortcutAction(macCmdN, closeTabClaimed, true, { allowPwaAliases: true, inInput: true })).toBeNull();
+
+    // Legacy duplicate overrides: an ineligible primary match (inInput) must not block a later eligible primary match.
+    const macCmdShiftL = { key: 'L', code: 'KeyL', metaKey: true, ctrlKey: false, altKey: false, shiftKey: true };
+    const duplicateLegacy = resolveShortcutBindings({ closeTab: 'Mod+Shift+L' });
+    expect(matchGlobalShortcutAction(macCmdShiftL, duplicateLegacy, true, { inInput: true })).toBe('cycleTheme');
+
+    // On macOS, Ctrl+N (Emacs caret movement) is distinct from Cmd+N (Mod+N) and stays untouched.
+    const macCtrlN = { key: 'n', code: 'KeyN', metaKey: false, ctrlKey: true, altKey: false, shiftKey: false };
+    expect(matchGlobalShortcutAction(macCtrlN, defaults, true, { allowPwaAliases: true, inInput: true })).toBeNull();
+
+    // Composer-owned sendMessage is never dispatched globally.
+    expect(matchGlobalShortcutAction(macCmdEnter, defaults, true, { allowPwaAliases: true })).toBeNull();
+
+    // Active alias exposure stays in sync with runtime dispatch for `/settings/shortcuts`.
+    expect(getActivePwaAliasCombos('newThread', defaults, false)).toEqual([]);
+    expect(getActivePwaAliasCombos('newThread', defaults, true)).toEqual(['Mod+N']);
+    expect(getActivePwaAliasCombos('toggleSidebar', defaults, true)).toEqual([]);
+    expect(getActivePwaAliasCombos('newThread', sidebarClaimed, true)).toEqual([]);
+    expect(getActivePwaAliasCombos('newThread', resolveShortcutBindings({ newThread: 'Mod+N' }), true)).toEqual([]);
+    expect(getActivePwaAliasCombos('newThread', resolveShortcutBindings({ newThread: 'Mod+J' }), true)).toEqual([
+      'Mod+N',
+    ]);
   });
 
   it('matches macOS Option+W (∑) via physical key code and preserves literal Plus bindings', () => {

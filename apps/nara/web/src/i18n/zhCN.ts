@@ -445,6 +445,7 @@ export const zhCN: Record<MessageKey, string> = {
   'shortcuts.recordHint': '请按下组合键…（Esc 取消）',
   'shortcuts.clickToEdit': '点击自定义快捷键',
   'shortcuts.fixedHint': '内置快捷键',
+  'shortcuts.pwaAliasHint': 'PWA 别名',
   'shortcuts.conflict': '与「{other}」冲突',
   'shortcuts.emptySearch': '没有匹配「{query}」的快捷键。',
   'shortcuts.cat.navigation': '导航',
