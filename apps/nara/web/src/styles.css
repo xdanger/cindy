@@ -1242,7 +1242,7 @@ button:disabled {
 }
 
 .nara-filter-row-label {
-  font-weight: 450;
+  font-weight: 400;
   white-space: nowrap;
 }
 
@@ -1396,7 +1396,7 @@ button:disabled {
   padding: 4px 8px;
   border-radius: 6px;
   font-size: 0.78125rem;
-  font-weight: 450;
+  font-weight: 400;
   color: var(--nara-fg-muted);
   user-select: none;
   min-width: 0;
@@ -1606,7 +1606,7 @@ button:disabled {
 .nara-thread-title {
   font-size: 0.8125rem;
   line-height: 20px;
-  font-weight: 450;
+  font-weight: 400;
   color: var(--nara-fg);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1614,7 +1614,14 @@ button:disabled {
 }
 
 .nara-thread-row.active .nara-thread-title {
-  font-weight: 550;
+  font-weight: 500;
+}
+
+@media (forced-colors: active) {
+  .nara-thread-row.active {
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
+  }
 }
 
 .nara-thread-preview {
@@ -2402,7 +2409,7 @@ button:disabled {
 }
 
 .nara-prose h1 {
-  font-size: 1.4em;
+  font-size: 1.5em;
   font-weight: 700;
   line-height: 1.25;
   letter-spacing: -0.018em;
@@ -2410,17 +2417,25 @@ button:disabled {
 }
 
 .nara-prose h2 {
-  font-size: 1.18em;
-  font-weight: 650;
+  font-size: 1.25em;
+  font-weight: 600;
   line-height: 1.35;
   letter-spacing: -0.01em;
   margin: 1.4em 0 0.45em;
 }
 
 .nara-prose h3 {
-  font-size: 1.04em;
-  font-weight: 650;
+  font-size: 1em;
+  font-weight: 600;
   margin: 1.15em 0 0.35em;
+}
+
+.nara-prose h4,
+.nara-prose h5,
+.nara-prose h6 {
+  font-size: 0.95em;
+  font-weight: 600;
+  margin: 1em 0 0.3em;
 }
 
 .nara-prose ul,
@@ -2964,13 +2979,13 @@ button:disabled {
 
 .nara-icard-option-label {
   font-size: 0.8125rem;
-  font-weight: 450;
+  font-weight: 400;
   line-height: 1.45;
   color: var(--nara-fg);
 }
 
 .nara-icard-option.is-selected .nara-icard-option-label {
-  font-weight: 550;
+  font-weight: 500;
 }
 
 .nara-icard-option-desc {
@@ -3037,7 +3052,7 @@ button:disabled {
 
 .nara-icard-issue-title {
   font-size: 0.875rem;
-  font-weight: 550;
+  font-weight: 500;
   color: var(--nara-fg);
   line-height: 1.4;
 }
@@ -3310,7 +3325,7 @@ button:disabled {
   align-items: center;
   gap: 6px;
   font-size: 0.75rem;
-  font-weight: 550;
+  font-weight: 500;
   color: var(--nara-fg-muted);
   min-width: 0;
 }
@@ -4474,7 +4489,7 @@ button:disabled {
 
 .nara-md-editor h1 {
   font-size: 1.22em;
-  font-weight: 650;
+  font-weight: 700;
   line-height: 1.35;
   letter-spacing: -0.014em;
   margin: 4px 0 2px;
@@ -4482,7 +4497,7 @@ button:disabled {
 
 .nara-md-editor h2 {
   font-size: 1.12em;
-  font-weight: 650;
+  font-weight: 600;
   line-height: 1.38;
   letter-spacing: -0.01em;
   margin: 4px 0 2px;
@@ -4588,7 +4603,7 @@ button:disabled {
 }
 
 .nara-md-editor strong {
-  font-weight: 650;
+  font-weight: 700;
 }
 
 .nara-md-editor em {
@@ -5102,7 +5117,7 @@ button:disabled {
 .nara-popover-section-label {
   padding: 6px 10px 4px;
   font-size: 0.75rem;
-  font-weight: 480;
+  font-weight: 500;
   color: var(--nara-fg-muted);
 }
 
@@ -5149,7 +5164,7 @@ button:disabled {
 
 .nara-popover-row-title {
   font-size: 0.84375rem;
-  font-weight: 550;
+  font-weight: 500;
   line-height: 1.3;
   color: var(--nara-fg);
   overflow: hidden;
@@ -5192,7 +5207,7 @@ button:disabled {
   padding: 4px 8px;
   border-radius: 7px;
   font-size: 0.78125rem;
-  font-weight: 540;
+  font-weight: 500;
   color: var(--nara-fg-secondary);
   cursor: pointer;
 }
@@ -5316,7 +5331,7 @@ button:disabled {
 
 .nara-model-row-title {
   font-size: 0.84375rem;
-  font-weight: 560;
+  font-weight: 500;
   line-height: 1.3;
   color: var(--nara-fg);
   overflow: hidden;
@@ -5513,7 +5528,7 @@ button:disabled {
 
 .nara-model-pill-effort {
   font-size: 0.75rem;
-  font-weight: 450;
+  font-weight: 400;
   color: var(--nara-fg-muted);
   white-space: nowrap;
   flex-shrink: 0;
@@ -5553,7 +5568,7 @@ button:disabled {
 .nara-model-detail-subhead {
   padding: 4px 8px 6px;
   font-size: 0.75rem;
-  font-weight: 540;
+  font-weight: 500;
   color: var(--nara-fg-muted);
 }
 
@@ -5595,7 +5610,7 @@ button:disabled {
 
 .nara-model-subrow.is-selected {
   background: var(--nara-selected);
-  font-weight: 540;
+  font-weight: 500;
 }
 
 .nara-model-popover.is-compact {
@@ -5720,7 +5735,7 @@ button:disabled {
 .nara-page-title {
   margin: 0;
   font-size: 1.375rem;
-  font-weight: 650;
+  font-weight: 600;
   letter-spacing: -0.02em;
 }
 
@@ -6112,7 +6127,7 @@ button:disabled {
 .nara-login-card h1 {
   margin: 0;
   font-size: 1.25rem;
-  font-weight: 650;
+  font-weight: 600;
   letter-spacing: -0.02em;
 }
 
@@ -8210,6 +8225,10 @@ button:disabled {
   .nara-command-textarea {
     font-size: max(16px, 1.0625rem);
   }
+  .nara-icard-input,
+  .nara-icard-textarea {
+    font-size: max(16px, 0.875rem);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -9485,7 +9504,7 @@ button:disabled {
 .nara-announcement-modal-title {
   margin: 0 0 8px;
   font-size: 1.1875rem;
-  font-weight: 650;
+  font-weight: 600;
   line-height: 1.3;
   letter-spacing: -0.015em;
   color: var(--nara-fg);
@@ -9617,7 +9636,7 @@ button:disabled {
   outline: none;
   font-size: 0.8125rem;
   line-height: 20px;
-  font-weight: 450;
+  font-weight: 400;
   color: var(--nara-fg);
 }
 
@@ -9695,7 +9714,7 @@ button:disabled {
   align-items: center;
   gap: 8px;
   font-size: 0.8125rem;
-  font-weight: 450;
+  font-weight: 400;
   color: var(--nara-fg);
   text-align: left;
   transition: background 0.1s ease, color 0.1s ease;
@@ -10600,7 +10619,7 @@ button:disabled {
   padding: 1px 7px;
   border-radius: 999px;
   font-size: 0.6875rem;
-  font-weight: 550;
+  font-weight: 500;
   line-height: 1.5;
   background: var(--nara-subtle);
   color: var(--nara-fg-secondary);
@@ -11174,7 +11193,7 @@ button:disabled {
 
 .nara-auto-run-status {
   font-size: 0.8125rem;
-  font-weight: 550;
+  font-weight: 500;
   color: var(--nara-fg);
 }
 
