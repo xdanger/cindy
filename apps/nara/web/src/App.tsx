@@ -5619,6 +5619,7 @@ export function App() {
     accountTriggerRef: mobileAccountTriggerRef,
     connectionAlert,
     serverConnectionState,
+    onlineRunnerCount,
     threadsNeedsYouCount,
     automationsAlertCount,
     automationsRunningCount,

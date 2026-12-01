@@ -47,6 +47,7 @@ export interface MobileDrawerChromeProps {
   accountTriggerRef: RefObject<HTMLButtonElement | null>;
   connectionAlert: 'offline' | 'warn' | null;
   serverConnectionState: ServerConnectionState;
+  onlineRunnerCount: number;
   threadsNeedsYouCount: number;
   automationsAlertCount: number;
   automationsRunningCount?: number;
