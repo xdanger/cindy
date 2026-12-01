@@ -482,6 +482,8 @@ export const en = {
   'settings.general.notificationsTest': 'Test',
   'settings.general.notificationsTestTitle': 'Cindy',
   'settings.general.notificationsTestBody': 'Notifications are active.',
+  'settings.general.autoReloadTitle': 'Auto-reload updates',
+  'settings.general.autoReloadDesc': 'Automatically reload when a new version is available and you are idle.',
   'settings.general.diagnosticsTitle': 'Diagnostics',
   'settings.general.diagnosticsDesc': 'Send redacted web errors and connection diagnostics to help troubleshoot issues.',
   'settings.general.installTitle': 'App',
