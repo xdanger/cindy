@@ -962,14 +962,27 @@ function isRecursiveGlobDoubleStar(text: string, idx: number): boolean {
   if (text[idx + 2] !== '/') return false;
   // `/**/` (e.g. `src/**/*.ts`, `apps/**/index.ts`) is always a recursive glob segment.
   if (prev === '/') return true;
-  // Delimiter-separated `**/...` (e.g. `**/*.ts,**/*.tsx`) is a glob opener only when
-  // the path following `**/` contains a wildcard (`*` or `?`) in the same token.
-  if (prev === ',' || prev === ';' || prev === '(' || prev === '[' || prev === '{' || prev === '=') {
+  // Start-of-line, whitespace, or delimiter-prefixed `**/...` (e.g. `**/*.ts`, `**/*.ts,**/*.tsx`)
+  // is a recursive glob when the same path token contains a wildcard (`*` or `?`) outside a trailing `**` bold closer.
+  if (
+    prev === undefined ||
+    prev === ' ' ||
+    prev === '\t' ||
+    prev === ',' ||
+    prev === ';' ||
+    prev === '(' ||
+    prev === '[' ||
+    prev === '{' ||
+    prev === '='
+  ) {
     let end = idx + 3;
     while (end < text.length && !/[\s,;)\]}]/.test(text[end]!)) {
-      if (text[end] === '*' || text[end] === '?') return true;
       end += 1;
     }
+    const tokenBody = text
+      .slice(idx + 3, end)
+      .replace(/\*\*[.,:!?'"”’。，！？]*$/, '');
+    return tokenBody.includes('*') || tokenBody.includes('?');
   }
   return false;
 }
@@ -1140,10 +1153,10 @@ function parseInlineToNodes(text: string, schema: Schema, activeMarks: readonly 
       }
     }
 
-    // Bold (**...**) — skip recursive glob segments like `/**/`
+    // Bold (**...**) — skip recursive glob openers like `/**/` or `**/*.ts`
     if (
       text.startsWith('**', i) &&
-      !(text[i - 1] === '/' && text[i + 2] === '/') &&
+      !isRecursiveGlobDoubleStar(text, i) &&
       text[i + 2] !== '*' &&
       text[i + 2] !== ' ' &&
       text[i + 2] !== '\t' &&
