@@ -8,6 +8,7 @@ import { Check, Copy } from 'lucide-react';
 import { useI18n } from '../i18n';
 import {
   createMarkdownComposerExtensions,
+  isRecursiveGlobDoubleStar,
   parseMarkdownToDoc,
 } from '../markdownComposerSchema';
 
@@ -133,10 +134,7 @@ function exceedsUserMarkdownBudget(text: string): boolean {
 // (keeping full-width letters/digits U+FF10-FF19, U+FF21-FF3A, U+FF41-FF5A, and half-width kana).
 const BARE_URL_CHARS =
   '[^\\s<>\'"\\u3000-\\u3002\\u3008-\\u3011\\u3014-\\u301f\\u2018-\\u201f\\uff01-\\uff0f\\uff1a-\\uff20\\uff3b-\\uff40\\uff5b-\\uff65]';
-const BARE_URL_OR_INERT_IMG_RE = new RegExp(
-  `!\\[[^\\]\\n]*\\]\\(https?:\\/\\/[^\\s<>()]+(?:\\([^\\s<>()]*\\)[^\\s<>()]*)*\\)|(https?:\\/\\/${BARE_URL_CHARS}+)`,
-  'g',
-);
+const BARE_URL_RE = new RegExp(`https?:\\/\\/${BARE_URL_CHARS}+`, 'g');
 const MD_LINK_CLOSE_RE = /^\]\((https?:\/\/[^\s<>()]+(?:\([^\s<>()]*\)[^\s<>()]*)*)\)/;
 const TRAILING_URL_PUNCT_RE = /[.,;:!?'"\}]$/;
 const FENCE_OPEN_RE = /^[ ]{0,3}(?:>[ \t]*)*(`{3,}|~{3,})(.*)$/;
@@ -154,6 +152,16 @@ interface ProtectedUrlState {
   urls: readonly string[];
 }
 
+function isAsciiAlphaNumChar(ch: string | undefined): boolean {
+  if (!ch) return false;
+  const code = ch.charCodeAt(0);
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122)
+  );
+}
+
 function peelClosingInlineDelimiters(
   url: string,
   before: string,
@@ -166,14 +174,58 @@ function peelClosingInlineDelimiters(
   let openBold = false;
   let openItalic = false;
   for (let i = 0; i < before.length; i += 1) {
+    const prev = before[i - 1];
     if (before.startsWith('~~', i)) {
-      openStrike = !openStrike;
+      if (!openStrike) {
+        if (before[i + 2] !== '~' && before[i + 2] !== ' ' && before[i + 2] !== '\t') {
+          openStrike = true;
+        }
+      } else if (prev !== ' ' && prev !== '\t') {
+        openStrike = false;
+      }
       i += 1;
+    } else if (before.startsWith('***', i) && !openBold && !openItalic) {
+      if (before[i + 3] !== '*' && before[i + 3] !== ' ' && before[i + 3] !== '\t') {
+        openBold = true;
+        openItalic = true;
+        i += 2;
+      }
     } else if (before.startsWith('**', i)) {
-      openBold = !openBold;
+      if (isRecursiveGlobDoubleStar(before, i)) {
+        i += 1;
+        continue;
+      }
+      if (!openBold) {
+        if (before[i + 2] !== '*' && before[i + 2] !== ' ' && before[i + 2] !== '\t') {
+          openBold = true;
+        }
+      } else if (prev !== ' ' && prev !== '\t') {
+        openBold = false;
+      }
       i += 1;
     } else if (before[i] === '*') {
-      openItalic = !openItalic;
+      const next = before[i + 1];
+      if (!openItalic) {
+        if (
+          prev !== '*' &&
+          prev !== '/' &&
+          next !== '*' &&
+          next !== ' ' &&
+          next !== '\t' &&
+          !isAsciiAlphaNumChar(prev)
+        ) {
+          openItalic = true;
+        }
+      } else if (
+        prev !== '*' &&
+        next !== '*' &&
+        prev !== ' ' &&
+        prev !== '\t' &&
+        prev !== '/' &&
+        !isAsciiAlphaNumChar(next)
+      ) {
+        openItalic = false;
+      }
     }
   }
 
@@ -355,6 +407,20 @@ function trimBareUrl(raw: string): { url: string; trailing: string } {
   return { url: raw.slice(0, end), trailing: raw.slice(end) };
 }
 
+/** Check in O(distance since lastIndex) whether a URL at `start` is the destination of an inert `![alt](url)`. */
+function isInertMarkdownImageUrl(text: string, start: number, minScanIndex: number, trailing: string): boolean {
+  if (start < 3 || text[start - 1] !== '(' || text[start - 2] !== ']') return false;
+  if (!trailing.startsWith(')')) return false;
+  for (let i = start - 3; i >= minScanIndex; i -= 1) {
+    const ch = text[i];
+    if (ch === '\n' || ch === ']') return false;
+    if (ch === '[') {
+      return i > 0 && text[i - 1] === '!';
+    }
+  }
+  return false;
+}
+
 function linkifyBareUrls(text: string, keyPrefix: string, protectedUrls: readonly string[]): ReactNode {
   if (!text.includes('http://') && !text.includes('https://')) {
     return restoreProtectedUrls(text, protectedUrls);
@@ -362,32 +428,33 @@ function linkifyBareUrls(text: string, keyPrefix: string, protectedUrls: readonl
   const parts: ReactNode[] = [];
   let lastIndex = 0;
   let partIdx = 0;
-  BARE_URL_OR_INERT_IMG_RE.lastIndex = 0;
+  BARE_URL_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
-  while ((match = BARE_URL_OR_INERT_IMG_RE.exec(text)) !== null) {
+  while ((match = BARE_URL_RE.exec(text)) !== null) {
     const start = match.index;
+    const raw = match[0];
+    const { url, trailing } = trimBareUrl(raw);
+    if (isInertMarkdownImageUrl(text, start, lastIndex, trailing)) {
+      // Inert Markdown image syntax: keep literal text, never emit <img> or auto-link its URL.
+      parts.push(restoreProtectedUrls(text.slice(lastIndex, start + raw.length), protectedUrls));
+      lastIndex = start + raw.length;
+      continue;
+    }
     if (start > lastIndex) {
       parts.push(restoreProtectedUrls(text.slice(lastIndex, start), protectedUrls));
     }
-    const bareRaw = match[1];
-    if (bareRaw === undefined) {
-      // Inert Markdown image syntax: keep literal text, never emit <img> or auto-link its URL.
-      parts.push(restoreProtectedUrls(match[0], protectedUrls));
-    } else {
-      const { url, trailing } = trimBareUrl(bareRaw);
-      if (url) {
-        const restoredUrl = restoreProtectedUrls(url, protectedUrls);
-        parts.push(
-          <a key={`${keyPrefix}-u${partIdx++}`} href={restoredUrl} target="_blank" rel="noreferrer noopener">
-            {restoredUrl}
-          </a>,
-        );
-      }
-      if (trailing) {
-        parts.push(restoreProtectedUrls(trailing, protectedUrls));
-      }
+    if (url) {
+      const restoredUrl = restoreProtectedUrls(url, protectedUrls);
+      parts.push(
+        <a key={`${keyPrefix}-u${partIdx++}`} href={restoredUrl} target="_blank" rel="noreferrer noopener">
+          {restoredUrl}
+        </a>,
+      );
     }
-    lastIndex = start + match[0].length;
+    if (trailing) {
+      parts.push(restoreProtectedUrls(trailing, protectedUrls));
+    }
+    lastIndex = start + raw.length;
   }
   if (lastIndex === 0) return restoreProtectedUrls(text, protectedUrls);
   if (lastIndex < text.length) {

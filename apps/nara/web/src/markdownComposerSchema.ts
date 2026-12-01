@@ -957,7 +957,7 @@ function addMarkUnique(marks: readonly PMMark[], mark: PMMark): PMMark[] {
   return [...marks, mark];
 }
 
-function isRecursiveGlobDoubleStar(text: string, idx: number): boolean {
+export function isRecursiveGlobDoubleStar(text: string, idx: number): boolean {
   const prev = text[idx - 1];
   if (text[idx + 2] !== '/') return false;
   // `/**/` (e.g. `src/**/*.ts`, `apps/**/index.ts`) is always a recursive glob segment.

@@ -101,6 +101,15 @@ describe('User message Markdown rendering', () => {
     expect(unclosedFenceRoot.querySelector('.nara-prose-user a')?.getAttribute('href')).toBe(
       'https://example.com/?q=**test**',
     );
+
+    // Recursive glob before a URL with ** must not flip openBold state and strip trailing ** from the URL
+    const globBeforeUrlRoot = renderUserMessage(
+      'src/**/*.ts https://example.com/?q=**test**, and **bold**',
+    );
+    expect(globBeforeUrlRoot.querySelector('.nara-prose-user a')?.getAttribute('href')).toBe(
+      'https://example.com/?q=**test**',
+    );
+    expect(globBeforeUrlRoot.querySelector('.nara-prose-user strong')?.textContent).toBe('bold');
   });
 
   it('renders block constructs, nested code blocks untouched, and localizes the code-block copy button', () => {
@@ -223,6 +232,12 @@ describe('User message Markdown rendering', () => {
     // Many unmatched trailing `)` after a bare URL must trim linearly without stalling
     const manyParensRoot = renderUserMessage(`https://example.com/${')'.repeat(23_000)}`);
     expect(manyParensRoot.querySelector('.nara-prose-user a')?.getAttribute('href')).toBe(
+      'https://example.com/',
+    );
+
+    // Many unclosed `![` sequences before a URL must scan linearly without regex backtracking
+    const manyImgOpenersRoot = renderUserMessage(`${'!['.repeat(11_980)}https://example.com/`);
+    expect(manyImgOpenersRoot.querySelector('.nara-prose-user a')?.getAttribute('href')).toBe(
       'https://example.com/',
     );
   });
