@@ -141,16 +141,18 @@ export function extractProjectName(projectDir: string | null): string | null {
 
 function resolveWaitingOn(row: Record<string, unknown>, needsYou: boolean): ThreadWaitingOn {
   if (needsYou) return 'user';
-  const source = typeof row.source === 'string' ? row.source.toLowerCase() : '';
+  const source = typeof row.source === 'string' ? row.source.toLowerCase().trim() : '';
   const companion =
     row.companion && typeof row.companion === 'object'
       ? (row.companion as Record<string, unknown>)
       : null;
   const snoozedUntil = asTimestamp(row.snoozedUntil, 0);
   if (
+    source === 'scheduler' ||
     source === 'schedule' ||
     source === 'routine' ||
     Boolean(companion?.routineId) ||
+    (typeof row.title === 'string' && row.title.startsWith('[Schedule] ')) ||
     snoozedUntil > Date.now()
   ) {
     return 'schedule';

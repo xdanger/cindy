@@ -108,20 +108,37 @@ function extractPreview(row: Record<string, unknown>): string | null {
   return null;
 }
 
-function resolveWaitingOn(row: Record<string, unknown>, needsYou: boolean): ThreadWaitingOn {
-  if (needsYou) return 'user';
-  const source = typeof row.source === 'string' ? row.source.toLowerCase() : '';
+function isLegacyScheduleTitle(value: unknown): boolean {
+  return typeof value === 'string' && value.startsWith('[Schedule] ');
+}
+
+function stripLegacySchedulePrefix(title: string): string {
+  if (title.startsWith('[Schedule] ')) {
+    const stripped = title.slice('[Schedule] '.length).trim();
+    return stripped || title;
+  }
+  return title;
+}
+
+function isAutomationRow(row: Record<string, unknown>): boolean {
+  const source = typeof row.source === 'string' ? row.source.toLowerCase().trim() : '';
   const companion =
     row.companion && typeof row.companion === 'object'
       ? (row.companion as Record<string, unknown>)
       : null;
-  const snoozedUntil = asTimestamp(row.snoozedUntil, 0);
-  if (
+  return (
+    source === 'scheduler' ||
     source === 'schedule' ||
     source === 'routine' ||
     Boolean(companion?.routineId) ||
-    snoozedUntil > Date.now()
-  ) {
+    isLegacyScheduleTitle(row.title)
+  );
+}
+
+function resolveWaitingOn(row: Record<string, unknown>, needsYou: boolean): ThreadWaitingOn {
+  if (needsYou) return 'user';
+  const snoozedUntil = asTimestamp(row.snoozedUntil, 0);
+  if (isAutomationRow(row) || snoozedUntil > Date.now()) {
     return 'schedule';
   }
   return 'none';
@@ -1145,13 +1162,15 @@ export class BrowserThreadAggregator {
               (compKey ? projectNames.get(compKey) : null) ?? extractProjectBasename(projectDir);
             const needsYou = pendingInteractionCount > 0 || Boolean(activeMeta?.needsYou);
 
+            const rawTitle = (typeof row.title === 'string' && row.title.trim()) || 'Untitled thread';
+            const automationThread = isAutomationRow(row);
             const thread: UnifiedThread = {
               id: key,
               sessionId: sid,
               executorId: runner.deviceId,
               executorName: runner.name,
               executorOnline: true,
-              title: (typeof row.title === 'string' && row.title.trim()) || 'Untitled thread',
+              title: automationThread ? stripLegacySchedulePrefix(rawTitle) : rawTitle,
               preview: extractPreview(row) ?? prev?.preview ?? null,
               workingDir,
               projectDir,
@@ -1175,6 +1194,7 @@ export class BrowserThreadAggregator {
               remoteHostId,
               source:
                 typeof row.source === 'string' && row.source.trim() ? row.source.trim() : null,
+              ...(automationThread ? { isAutomationThread: true } : {}),
               status:
                 patchedStatus === 'archived' || patchedStatus === 'active'
                   ? patchedStatus

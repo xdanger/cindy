@@ -74,15 +74,27 @@ import type {
   RunnerDevice,
   RunnerMetaResponse,
   RunnerRemoteCatalogsResult,
+  RunnerSyncError,
+  RunScheduleNowResult,
+  ScheduleRunEntry,
+  SchedulesResponse,
   SsoDiscovery,
   SwitchThreadModelPayload,
   SwitchThreadModelResult,
   ThreadInputProjection,
   ThreadMessagesResponse,
+  UnifiedSchedule,
   UnifiedThread,
   ThreadModelSwitchIntent,
   ThreadsResponse,
 } from '../types';
+import {
+  parseRemoteSchedule,
+  parseScheduleRuns,
+  parseScheduleSidebarIndex,
+  shouldRefreshSchedulesForEvent,
+  sortUnifiedSchedules,
+} from '../schedules';
 
 export { extractVisibleWorkdirs, type ConfigDomain, type DeviceConfigSnapshot, type ThreadLiveSnapshot };
 
@@ -110,6 +122,7 @@ export type NaraRuntimeEvent =
     }
   | { type: 'thread-live-state'; data: ThreadLiveSnapshot }
   | { type: 'threads-changed'; data: { reason: string; threadId?: string } }
+  | { type: 'schedules-changed'; data: { reason: string; executorId?: string; scheduleId?: string } }
   | {
       type: 'pending-creations';
       data: {
@@ -601,6 +614,8 @@ export class BrowserNaraRuntime {
   private renameEpoch = 0;
   private readonly recentRenames = new Map<string, { name: string; epoch: number }>();
   private readonly inFlightRenames = new Set<string>();
+  private readonly schedulesCacheByDevice = new Map<string, UnifiedSchedule[]>();
+  private inFlightListSchedules: Promise<SchedulesResponse> | null = null;
   private readonly runnerMetaMemCache = new Map<string, RunnerMetaResponse>();
   private readonly runnerMetaLiveVersion = new Map<string, number>();
   private readonly threadMessagesMemCache = new Map<string, ThreadMessagesResponse>();
@@ -1486,6 +1501,36 @@ export class BrowserNaraRuntime {
         );
       case 'archiveThread':
         return this.archiveThread(args[0] as string, args[1] as 'active' | 'archived' | undefined);
+      case 'listSchedules':
+        return this.listSchedules(
+          args[0] as boolean | undefined,
+          args[1] as string | null | undefined,
+        );
+      case 'getSchedule':
+        return this.getSchedule(args[0] as string);
+      case 'getScheduleInflightCount':
+        return this.getScheduleInflightCount(args[0] as string);
+      case 'listScheduleRuns':
+        return this.listScheduleRuns(args[0] as string, args[1] as number | undefined);
+      case 'pauseSchedule':
+        return this.pauseSchedule(args[0] as string);
+      case 'resumeSchedule':
+        return this.resumeSchedule(args[0] as string);
+      case 'runScheduleNow':
+        return this.runScheduleNow(args[0] as string);
+      case 'deleteSchedule':
+        return this.deleteSchedule(
+          args[0] as string,
+          args[1] as
+            | {
+                source?: string | null;
+                workingDir?: string | null;
+                projectConfigId?: string | null;
+              }
+            | undefined,
+        );
+      case 'markScheduleRunsRead':
+        return this.markScheduleRunsRead(args[0] as string);
       case 'listRunners':
         return this.listRunners();
       case 'renameRunner':
@@ -1524,6 +1569,8 @@ export class BrowserNaraRuntime {
     this.mirroredPendingCreations = {};
     this.liveThreads.clear();
     this.recentRenames.clear();
+    this.schedulesCacheByDevice.clear();
+    this.inFlightListSchedules = null;
     this.runnerMetaMemCache.clear();
     this.runnerMetaLiveVersion.clear();
     this.deviceConfigs.clear();
@@ -1810,6 +1857,16 @@ export class BrowserNaraRuntime {
           }
         }
       }
+    }
+
+    if (channel === 'maker:schedule:event') {
+      if (!shouldRefreshSchedulesForEvent(p)) return;
+      const scheduleId = typeof p.scheduleId === 'string' ? p.scheduleId : undefined;
+      this.emit({
+        type: 'schedules-changed',
+        data: { reason: `push:${typeof p.type === 'string' ? p.type : 'event'}`, executorId: deviceId, scheduleId },
+      });
+      return;
     }
 
     const scope = this.activeScope;
@@ -4268,6 +4325,385 @@ export class BrowserNaraRuntime {
       if (!parsed) throw new Error('Invalid thread id');
       await this.controller.invoke(parsed.executorId, 'local-db:sessions:patch', [parsed.sessionId, { status }]);
       this.emit({ type: 'threads-changed', data: { reason: `archive:${status}`, threadId } });
+    });
+  }
+
+  async listSchedules(
+    force = false,
+    targetDeviceId?: string | null,
+  ): Promise<SchedulesResponse> {
+    return this.runOrProxy(
+      'listSchedules',
+      [force, targetDeviceId ?? null],
+      async () => {
+        if (!force && !targetDeviceId && this.inFlightListSchedules) {
+          return this.inFlightListSchedules;
+        }
+        const startGen = this.scopeGeneration;
+        const work = (async (): Promise<SchedulesResponse> => {
+          const runners = (await this.controller.listDevices()).filter((r) => !r.isSelf);
+          if (this.scopeGeneration !== startGen) {
+            return { schedules: [], errors: [] };
+          }
+          const runnerById = new Map(runners.map((r) => [r.deviceId, r]));
+          const onlineRunners = runners.filter(
+            (r) =>
+              r.online &&
+              r.remoteControlEnabled &&
+              (!targetDeviceId || r.deviceId === targetDeviceId),
+          );
+          const errors: RunnerSyncError[] = [];
+
+          await Promise.all(
+            onlineRunners.map(async (runner) => {
+              try {
+                await this.controller.ensureLink(runner.deviceId);
+                const [rawSchedules, rawSidebarIndex] = await Promise.all([
+                  this.controller.invoke(runner.deviceId, 'maker:schedule:list', [
+                    null,
+                    { summaryOnly: true },
+                  ]),
+                  this.controller
+                    .invoke(runner.deviceId, 'maker:schedule:list-sidebar-index-runs', [])
+                    .catch(() => null),
+                ]);
+                if (this.scopeGeneration !== startGen) return;
+                const prevById = new Map(
+                  (this.schedulesCacheByDevice.get(runner.deviceId) ?? []).map((item) => [
+                    item.scheduleId,
+                    item,
+                  ]),
+                );
+                const { byScheduleId } = parseScheduleSidebarIndex(rawSidebarIndex, runner.deviceId);
+                const rows = Array.isArray(rawSchedules) ? rawSchedules : [];
+                const parsed: UnifiedSchedule[] = [];
+                for (const row of rows) {
+                  const rowId =
+                    row && typeof row === 'object' && typeof (row as { id?: unknown }).id === 'string'
+                      ? (row as { id: string }).id
+                      : null;
+                  const item = parseRemoteSchedule(
+                    row,
+                    { id: runner.deviceId, name: runner.name, online: true },
+                    rowId ? byScheduleId.get(rowId) : undefined,
+                    {
+                      summaryOnly: true,
+                      previous: rowId ? prevById.get(rowId) ?? null : null,
+                    },
+                  );
+                  if (item) parsed.push(item);
+                }
+                this.schedulesCacheByDevice.set(runner.deviceId, parsed);
+              } catch (err) {
+                const message = err instanceof Error ? err.message : String(err ?? '');
+                if (/CHANNEL_NOT_ALLOWED|No handler|not supported|unsupported|not allowed|unknown channel/i.test(message)) {
+                  this.schedulesCacheByDevice.set(runner.deviceId, []);
+                  return;
+                }
+                errors.push({
+                  executorId: runner.deviceId,
+                  executorName: runner.name,
+                  error: message || 'Failed to sync automations',
+                });
+              }
+            }),
+          );
+
+          if (this.scopeGeneration !== startGen) {
+            return { schedules: [], errors: [] };
+          }
+
+          const merged: UnifiedSchedule[] = [];
+          for (const [deviceId, list] of this.schedulesCacheByDevice.entries()) {
+            const runner = runnerById.get(deviceId);
+            if (!runner) continue;
+            const online = Boolean(runner.online && runner.remoteControlEnabled);
+            for (const item of list) {
+              merged.push({
+                ...item,
+                executorName: runner.name,
+                executorOnline: online,
+                running: online ? item.running : false,
+              });
+            }
+          }
+
+          return {
+            schedules: sortUnifiedSchedules(merged),
+            errors,
+          };
+        })();
+
+        if (!targetDeviceId) {
+          this.inFlightListSchedules = work;
+        }
+        try {
+          return await work;
+        } finally {
+          if (this.inFlightListSchedules === work) {
+            this.inFlightListSchedules = null;
+          }
+        }
+      },
+      { retryOnFailover: true },
+    );
+  }
+
+  async getSchedule(scheduleKey: string): Promise<UnifiedSchedule | null> {
+    return this.runOrProxy(
+      'getSchedule',
+      [scheduleKey],
+      async () => {
+        const parsed = parseThreadKey(scheduleKey);
+        if (!parsed) throw new Error('Invalid schedule id');
+        await this.controller.ensureLink(parsed.executorId);
+        const raw = await this.controller.invoke(parsed.executorId, 'maker:schedule:get', [
+          parsed.sessionId,
+        ]);
+        if (!raw || typeof raw !== 'object') return null;
+        const cachedList = this.schedulesCacheByDevice.get(parsed.executorId) ?? [];
+        const existing = cachedList.find((item) => item.scheduleId === parsed.sessionId) ?? null;
+        const runners = await this.controller.listDevices().catch(() => []);
+        const runner = runners.find((r) => r.deviceId === parsed.executorId);
+        const full = parseRemoteSchedule(
+          raw,
+          {
+            id: parsed.executorId,
+            name: runner?.name ?? existing?.executorName ?? parsed.executorId,
+            online: runner ? Boolean(runner.online && runner.remoteControlEnabled) : true,
+          },
+          existing
+            ? {
+                running: existing.running,
+                unreadCount: existing.unreadCount,
+                unreadFailedCount: existing.unreadFailedCount,
+                latestRunStatus: existing.latestRunStatus,
+                latestRunAt: existing.latestRunAt,
+                latestRunSessionId: existing.latestRunSessionId,
+                recentRuns: existing.recentRuns,
+                sessionIds: new Set<string>(),
+              }
+            : null,
+          { summaryOnly: false, previous: existing },
+        );
+        if (!full) return null;
+        if (existing) {
+          this.schedulesCacheByDevice.set(
+            parsed.executorId,
+            cachedList.map((item) => (item.scheduleId === parsed.sessionId ? full : item)),
+          );
+        } else {
+          this.schedulesCacheByDevice.set(parsed.executorId, [...cachedList, full]);
+        }
+        return full;
+      },
+      { retryOnFailover: true },
+    );
+  }
+
+  async getScheduleInflightCount(scheduleKey: string): Promise<number> {
+    return this.runOrProxy(
+      'getScheduleInflightCount',
+      [scheduleKey],
+      async () => {
+        const parsed = parseThreadKey(scheduleKey);
+        if (!parsed) return 0;
+        await this.controller.ensureLink(parsed.executorId);
+        const raw = await this.controller.invoke(
+          parsed.executorId,
+          'maker:schedule:get-inflight-count',
+          [parsed.sessionId],
+        );
+        return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? Math.trunc(raw) : 0;
+      },
+      { retryOnFailover: true },
+    );
+  }
+
+  async listScheduleRuns(scheduleKey: string, limit = 30): Promise<ScheduleRunEntry[]> {
+    return this.runOrProxy(
+      'listScheduleRuns',
+      [scheduleKey, limit],
+      async () => {
+        const parsed = parseThreadKey(scheduleKey);
+        if (!parsed) throw new Error('Invalid schedule id');
+        await this.controller.ensureLink(parsed.executorId);
+        const raw = await this.controller.invoke(parsed.executorId, 'maker:schedule:list-runs', [
+          parsed.sessionId,
+          limit,
+        ]);
+        const runs = parseScheduleRuns(raw, parsed.executorId);
+        const latest = runs[0] ?? null;
+        if (latest) {
+          const cached = this.schedulesCacheByDevice.get(parsed.executorId);
+          if (cached) {
+            this.schedulesCacheByDevice.set(
+              parsed.executorId,
+              cached.map((s) =>
+                s.scheduleId === parsed.sessionId
+                  ? {
+                      ...s,
+                      latestRunStatus: latest.status,
+                      latestRunAt: latest.firedAt,
+                      latestRunSessionId: latest.sessionId,
+                      latestRunThreadId: latest.threadId,
+                      running: latest.status === 'running',
+                    }
+                  : s,
+              ),
+            );
+          }
+        }
+        return runs;
+      },
+      { retryOnFailover: true },
+    );
+  }
+
+  async pauseSchedule(scheduleKey: string): Promise<void> {
+    return this.runOrProxy('pauseSchedule', [scheduleKey], async () => {
+      const parsed = parseThreadKey(scheduleKey);
+      if (!parsed) throw new Error('Invalid schedule id');
+      await this.controller.ensureLink(parsed.executorId);
+      await this.controller.invoke(parsed.executorId, 'maker:schedule:pause', [parsed.sessionId]);
+      const cached = this.schedulesCacheByDevice.get(parsed.executorId);
+      if (cached) {
+        this.schedulesCacheByDevice.set(
+          parsed.executorId,
+          cached.map((s) =>
+            s.scheduleId === parsed.sessionId
+              ? { ...s, status: 'paused', running: false, unreadCount: 0, unreadFailedCount: 0 }
+              : s,
+          ),
+        );
+      }
+      this.emit({
+        type: 'schedules-changed',
+        data: { reason: 'pause', executorId: parsed.executorId, scheduleId: parsed.sessionId },
+      });
+    });
+  }
+
+  async resumeSchedule(scheduleKey: string): Promise<void> {
+    return this.runOrProxy('resumeSchedule', [scheduleKey], async () => {
+      const parsed = parseThreadKey(scheduleKey);
+      if (!parsed) throw new Error('Invalid schedule id');
+      await this.controller.ensureLink(parsed.executorId);
+      await this.controller.invoke(parsed.executorId, 'maker:schedule:resume', [parsed.sessionId]);
+      const cached = this.schedulesCacheByDevice.get(parsed.executorId);
+      if (cached) {
+        this.schedulesCacheByDevice.set(
+          parsed.executorId,
+          cached.map((s) => (s.scheduleId === parsed.sessionId ? { ...s, status: 'active' } : s)),
+        );
+      }
+      this.emit({
+        type: 'schedules-changed',
+        data: { reason: 'resume', executorId: parsed.executorId, scheduleId: parsed.sessionId },
+      });
+    });
+  }
+
+  async runScheduleNow(scheduleKey: string): Promise<RunScheduleNowResult> {
+    return this.runOrProxy('runScheduleNow', [scheduleKey], async () => {
+      const parsed = parseThreadKey(scheduleKey);
+      if (!parsed) throw new Error('Invalid schedule id');
+      await this.controller.ensureLink(parsed.executorId);
+      try {
+        await this.controller.invoke(parsed.executorId, 'maker:schedule:run-now', [parsed.sessionId]);
+        this.emit({
+          type: 'schedules-changed',
+          data: { reason: 'run-now', executorId: parsed.executorId, scheduleId: parsed.sessionId },
+        });
+        return {};
+      } catch (err) {
+        if (isTimeoutInvokeError(err)) {
+          // `maker:schedule:run-now` waits for run completion; a transport timeout means the run
+          // may still be executing on the host. Reconcile instead of prompting a duplicate retry.
+          const inflight = await this.controller
+            .invoke(parsed.executorId, 'maker:schedule:get-inflight-count', [parsed.sessionId])
+            .then((n) => (typeof n === 'number' && Number.isFinite(n) ? n : 0))
+            .catch(() => 1);
+          const cached = this.schedulesCacheByDevice.get(parsed.executorId);
+          if (cached && inflight > 0) {
+            this.schedulesCacheByDevice.set(
+              parsed.executorId,
+              cached.map((s) =>
+                s.scheduleId === parsed.sessionId ? { ...s, running: true } : s,
+              ),
+            );
+          }
+          this.emit({
+            type: 'schedules-changed',
+            data: { reason: 'run-now-timeout', executorId: parsed.executorId, scheduleId: parsed.sessionId },
+          });
+          return { uncertainTimeout: true };
+        }
+        throw err;
+      }
+    });
+  }
+
+  async deleteSchedule(
+    scheduleKey: string,
+    target?: {
+      source?: string | null;
+      workingDir?: string | null;
+      projectConfigId?: string | null;
+    },
+  ): Promise<void> {
+    return this.runOrProxy('deleteSchedule', [scheduleKey, target], async () => {
+      const parsed = parseThreadKey(scheduleKey);
+      if (!parsed) throw new Error('Invalid schedule id');
+      await this.controller.ensureLink(parsed.executorId);
+      const cached = this.schedulesCacheByDevice.get(parsed.executorId);
+      const existing = cached?.find((s) => s.scheduleId === parsed.sessionId);
+      const source = target?.source ?? existing?.source ?? null;
+      const workingDir = target?.workingDir ?? existing?.workingDir ?? null;
+      const projectConfigId = target?.projectConfigId ?? existing?.projectConfigId ?? null;
+      if (source === 'project' && workingDir && projectConfigId) {
+        await this.controller.invoke(
+          parsed.executorId,
+          'maker:project-automation:remove-schedule',
+          [{ workingDir, id: projectConfigId }],
+        );
+      } else {
+        await this.controller.invoke(parsed.executorId, 'maker:schedule:delete', [parsed.sessionId]);
+      }
+      if (cached) {
+        this.schedulesCacheByDevice.set(
+          parsed.executorId,
+          cached.filter((s) => s.scheduleId !== parsed.sessionId),
+        );
+      }
+      this.emit({
+        type: 'schedules-changed',
+        data: { reason: 'delete', executorId: parsed.executorId, scheduleId: parsed.sessionId },
+      });
+    });
+  }
+
+  async markScheduleRunsRead(scheduleKey: string): Promise<void> {
+    return this.runOrProxy('markScheduleRunsRead', [scheduleKey], async () => {
+      const parsed = parseThreadKey(scheduleKey);
+      if (!parsed) throw new Error('Invalid schedule id');
+      await this.controller.ensureLink(parsed.executorId);
+      await this.controller.invoke(parsed.executorId, 'maker:schedule:mark-schedule-runs-read', [
+        parsed.sessionId,
+      ]);
+      const cached = this.schedulesCacheByDevice.get(parsed.executorId);
+      if (cached) {
+        this.schedulesCacheByDevice.set(
+          parsed.executorId,
+          cached.map((s) =>
+            s.scheduleId === parsed.sessionId ? { ...s, unreadCount: 0, unreadFailedCount: 0 } : s,
+          ),
+        );
+      }
+      this.emit({
+        type: 'schedules-changed',
+        data: { reason: 'mark-read', executorId: parsed.executorId, scheduleId: parsed.sessionId },
+      });
     });
   }
 
