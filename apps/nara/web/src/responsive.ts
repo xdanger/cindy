@@ -165,9 +165,9 @@ export function isNearScrollBottom(
 
 /**
  * Updates follow-bottom state on a user scroll event.
- * Disengages immediately when the user scrolls upward away from the bottom (even inside
- * the 80px near-bottom threshold) so streaming updates do not snap them back down, while
- * ignoring bottom rubber-band bounce where the viewport settles back at `maxScrollTop`.
+ * Disengages immediately when the user scrolls upward away from the bottom (including
+ * consecutive <=1px trackpad steps via `upwardTravelPx`) so streaming updates do not snap
+ * them back down, while ignoring bottom rubber-band bounce settling back at `maxScrollTop`.
  */
 export function resolveNextNearBottom(input: {
   prevNearBottom: boolean;
@@ -175,20 +175,29 @@ export function resolveNextNearBottom(input: {
   scrollTop: number;
   clientHeight: number;
   scrollHeight: number;
+  prevUpwardTravelPx?: number;
   threshold?: number;
-}): { nearBottom: boolean; scrolledUp: boolean; atBottom: boolean } {
+}): { nearBottom: boolean; scrolledUp: boolean; atBottom: boolean; upwardTravelPx: number } {
   const maxScrollTop = Math.max(0, input.scrollHeight - input.clientHeight);
   if (maxScrollTop <= 0) {
-    return { nearBottom: true, scrolledUp: false, atBottom: true };
+    return { nearBottom: true, scrolledUp: false, atBottom: true, upwardTravelPx: 0 };
   }
   const distanceFromBottom = Math.max(0, maxScrollTop - input.scrollTop);
   const atBottom = distanceFromBottom <= 2;
   const effectivePrevTop = Math.min(input.prevScrollTop, maxScrollTop);
-  const scrolledUp = input.scrollTop < effectivePrevTop - 1 && distanceFromBottom > 4;
-  if (scrolledUp) {
-    return { nearBottom: false, scrolledUp: true, atBottom: false };
-  }
+  const prevUpward = Math.max(0, input.prevUpwardTravelPx ?? 0);
+  const upwardStep = input.scrollTop < effectivePrevTop ? effectivePrevTop - input.scrollTop : 0;
   const scrolledDown = input.scrollTop > input.prevScrollTop + 1;
+  const upwardTravelPx =
+    input.scrollTop > input.prevScrollTop || (atBottom && upwardStep === 0)
+      ? 0
+      : upwardStep > 0
+        ? prevUpward + upwardStep
+        : prevUpward;
+  const scrolledUp = upwardTravelPx > 1 && distanceFromBottom > 4;
+  if (scrolledUp) {
+    return { nearBottom: false, scrolledUp: true, atBottom: false, upwardTravelPx };
+  }
   const near = isNearScrollBottom(
     input.scrollTop,
     input.clientHeight,
@@ -198,9 +207,14 @@ export function resolveNextNearBottom(input: {
   if (!input.prevNearBottom) {
     // Stay detached on tiny (<=1px) upward or stationary scroll events until the user
     // explicitly scrolls back down into the near-bottom zone or reaches the bottom.
-    return { nearBottom: atBottom || (scrolledDown && near), scrolledUp: false, atBottom };
+    return {
+      nearBottom: atBottom || (scrolledDown && near),
+      scrolledUp: false,
+      atBottom,
+      upwardTravelPx,
+    };
   }
-  return { nearBottom: near, scrolledUp: false, atBottom };
+  return { nearBottom: near, scrolledUp: false, atBottom, upwardTravelPx };
 }
 
 /**

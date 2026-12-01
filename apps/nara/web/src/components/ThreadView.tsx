@@ -648,6 +648,7 @@ export function ThreadView({
   const tablistHadFocusRef = useRef(false);
   const nearBottomRef = useRef(true);
   const lastScrollTopRef = useRef(0);
+  const upwardScrollTravelRef = useRef(0);
   const smoothScrollingToBottomRef = useRef(false);
   const anchoredMessagesRef = useRef<RawMessage[] | null>(null);
   const clearProgrammaticScrollRafRef = useRef<number | null>(null);
@@ -786,6 +787,7 @@ export function ThreadView({
   const setScrollTopProgrammatically = useCallback(
     (el: HTMLDivElement, nextTop: number) => {
       smoothScrollingToBottomRef.current = false;
+      upwardScrollTravelRef.current = 0;
       const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
       const clamped = Math.max(0, Math.min(nextTop, maxTop));
       if (Math.abs(clamped - el.scrollTop) < 0.5) {
@@ -1023,13 +1025,15 @@ export function ThreadView({
     const prevScrollTop = lastScrollTopRef.current;
     lastScrollTopRef.current = el.scrollTop;
 
-    const { nearBottom, scrolledUp, atBottom } = resolveNextNearBottom({
+    const { nearBottom, scrolledUp, atBottom, upwardTravelPx } = resolveNextNearBottom({
       prevNearBottom: nearBottomRef.current,
       prevScrollTop,
       scrollTop: el.scrollTop,
       clientHeight: el.clientHeight,
       scrollHeight: el.scrollHeight,
+      prevUpwardTravelPx: upwardScrollTravelRef.current,
     });
+    upwardScrollTravelRef.current = upwardTravelPx;
     if (smoothScrollingToBottomRef.current) {
       if (scrolledUp || atBottom) {
         smoothScrollingToBottomRef.current = false;
@@ -1194,6 +1198,7 @@ export function ThreadView({
     }
     nearBottomRef.current = true;
     lastScrollTopRef.current = 0;
+    upwardScrollTravelRef.current = 0;
     smoothScrollingToBottomRef.current = false;
     anchoredMessagesRef.current = null;
     lastFollowTrimCheckedMessagesRef.current = null;

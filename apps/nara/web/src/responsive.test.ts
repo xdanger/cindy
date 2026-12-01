@@ -96,9 +96,9 @@ describe('responsive helpers', () => {
   });
 
   // Regression: scrolling up from the bottom during streaming or near-bottom updates must
-  // disengage auto-follow immediately instead of waiting until 80px away, stay detached across
-  // sub-pixel/1px upward deceleration ticks, ignore bottom rubber-band bounce, and report
-  // `atBottom` only once smooth scroll-to-bottom actually lands within 2px of the bottom.
+  // disengage auto-follow immediately instead of waiting until 80px away, accumulate consecutive
+  // <=1px upward trackpad steps, stay detached across tiny deceleration ticks, ignore bottom
+  // rubber-band bounce, and report `atBottom` only once smooth scroll-to-bottom lands within 2px.
   it('resolves follow-bottom state on upward scroll, downward return, and rubber-band bounce', () => {
     // Small upward nudge (15px) inside the 80px near-bottom zone disengages immediately
     expect(
@@ -109,7 +109,28 @@ describe('responsive helpers', () => {
         clientHeight: 800,
         scrollHeight: 2000,
       }),
-    ).toEqual({ nearBottom: false, scrolledUp: true, atBottom: false });
+    ).toEqual({ nearBottom: false, scrolledUp: true, atBottom: false, upwardTravelPx: 15 });
+
+    // Consecutive 1px upward trackpad steps from bottom (1200 -> 1199 -> ... -> 1190) detach
+    // as soon as cumulative upward travel clears the 4px bottom buffer
+    let near = true;
+    let prevTop = 1200;
+    let upwardTravelPx = 0;
+    for (let nextTop = 1199; nextTop >= 1190; nextTop -= 1) {
+      const step = resolveNextNearBottom({
+        prevNearBottom: near,
+        prevScrollTop: prevTop,
+        scrollTop: nextTop,
+        clientHeight: 800,
+        scrollHeight: 2000,
+        prevUpwardTravelPx: upwardTravelPx,
+      });
+      near = step.nearBottom;
+      prevTop = nextTop;
+      upwardTravelPx = step.upwardTravelPx;
+    }
+    expect(near).toBe(false);
+    expect(upwardTravelPx).toBe(10);
 
     // Subsequent 1px upward deceleration tick inside the 80px zone stays detached
     expect(
@@ -120,7 +141,7 @@ describe('responsive helpers', () => {
         clientHeight: 800,
         scrollHeight: 2000,
       }),
-    ).toEqual({ nearBottom: false, scrolledUp: false, atBottom: false });
+    ).toEqual({ nearBottom: false, scrolledUp: false, atBottom: false, upwardTravelPx: 1 });
 
     // Rubber-band bounce from past maxScrollTop (1224 -> 1200) stays pinned at bottom
     expect(
@@ -131,7 +152,7 @@ describe('responsive helpers', () => {
         clientHeight: 800,
         scrollHeight: 2000,
       }),
-    ).toEqual({ nearBottom: true, scrolledUp: false, atBottom: true });
+    ).toEqual({ nearBottom: true, scrolledUp: false, atBottom: true, upwardTravelPx: 0 });
 
     // Scrolling back down into the 80px near-bottom threshold re-engages follow-bottom
     // without falsely claiming smooth scroll has finished (`atBottom: false`)
@@ -142,8 +163,9 @@ describe('responsive helpers', () => {
         scrollTop: 1150,
         clientHeight: 800,
         scrollHeight: 2000,
+        prevUpwardTravelPx: 10,
       }),
-    ).toEqual({ nearBottom: true, scrolledUp: false, atBottom: false });
+    ).toEqual({ nearBottom: true, scrolledUp: false, atBottom: false, upwardTravelPx: 0 });
 
     // Non-overflowing container stays pinned
     expect(
@@ -154,7 +176,7 @@ describe('responsive helpers', () => {
         clientHeight: 800,
         scrollHeight: 500,
       }),
-    ).toEqual({ nearBottom: true, scrolledUp: false, atBottom: true });
+    ).toEqual({ nearBottom: true, scrolledUp: false, atBottom: true, upwardTravelPx: 0 });
   });
 
   // Regression: tool-heavy threads with >200 raw messages that collapse into a short DOM height
