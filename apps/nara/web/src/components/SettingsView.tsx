@@ -11,6 +11,7 @@ import {
   Monitor,
   Moon,
   Palette,
+  RefreshCw,
   RotateCcw,
   Search,
   Settings,
@@ -93,6 +94,7 @@ export function SettingsView({
   sendMode,
   notificationsEnabled,
   notificationCapability,
+  autoReloadOnUpdate,
   diagnosticsEnabled,
   installHintKind,
   onChangeSendMode,
@@ -102,6 +104,7 @@ export function SettingsView({
   onColorBlindChange,
   onToggleNotifications,
   onTestNotification,
+  onToggleAutoReload,
   onToggleDiagnostics,
   onInstallApp,
   onSectionChange,
@@ -122,6 +125,7 @@ export function SettingsView({
   sendMode: ComposerSendMode;
   notificationsEnabled: boolean;
   notificationCapability: NotificationCapability;
+  autoReloadOnUpdate: boolean;
   diagnosticsEnabled: boolean;
   installHintKind: InstallHintKind;
   onChangeSendMode: (next: ComposerSendMode) => void;
@@ -131,6 +135,7 @@ export function SettingsView({
   onColorBlindChange: (next: boolean) => void;
   onToggleNotifications: (next: boolean) => void | Promise<void>;
   onTestNotification: () => void | Promise<void>;
+  onToggleAutoReload: (next: boolean) => void;
   onToggleDiagnostics: (next: boolean) => void;
   onInstallApp: () => void | Promise<void>;
   onSectionChange: (next: SettingsSection) => void;
@@ -387,6 +392,28 @@ export function SettingsView({
                     onClick={() =>
                       void onToggleNotifications(!(notificationsEnabled && notificationCapability === 'granted'))
                     }
+                  >
+                    <span className="nara-switch-thumb" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="nara-settings-row">
+                <div className="nara-shortcut-info">
+                  <div className="nara-shortcut-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <RefreshCw size={14} />
+                    <span>{t('settings.general.autoReloadTitle')}</span>
+                  </div>
+                  <div className="nara-shortcut-desc">{t('settings.general.autoReloadDesc')}</div>
+                </div>
+                <div className="nara-settings-control-group">
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={autoReloadOnUpdate}
+                    aria-label={t('settings.general.autoReloadTitle')}
+                    className={`nara-switch ${autoReloadOnUpdate ? 'on' : ''}`}
+                    onClick={() => onToggleAutoReload(!autoReloadOnUpdate)}
                   >
                     <span className="nara-switch-thumb" />
                   </button>

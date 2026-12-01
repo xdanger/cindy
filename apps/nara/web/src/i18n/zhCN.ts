@@ -426,6 +426,8 @@ export const zhCN: Record<MessageKey, string> = {
   'settings.general.notificationsTest': '测试',
   'settings.general.notificationsTestTitle': 'Cindy',
   'settings.general.notificationsTestBody': '通知已开启。',
+  'settings.general.autoReloadTitle': '新版本自动刷新',
+  'settings.general.autoReloadDesc': '检测到新版本且页面空闲时自动刷新。',
   'settings.general.diagnosticsTitle': '诊断上报',
   'settings.general.diagnosticsDesc': '自动上报脱敏后的网页错误与连接诊断，用于排查问题。',
   'settings.general.installTitle': '桌面应用',

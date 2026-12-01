@@ -264,6 +264,8 @@ import {
 import {
   createVersionUpdateController,
   getCurrentBuildVersion,
+  readAutoReloadOnUpdate,
+  writeAutoReloadOnUpdate,
   type VersionUpdateController,
   type VersionUpdateState,
 } from './versionUpdate';
@@ -779,7 +781,7 @@ export function App() {
   const [sendMode, setSendMode] = useState<ComposerSendMode>(loadComposerSendMode);
   const isRecordingShortcutRef = useRef(false);
 
-  // Version update prompt & guarded idle auto-reload
+  // Version update prompt & opt-in guarded auto-reload
   const [versionUpdate, setVersionUpdate] = useState<VersionUpdateState>(() => ({
     currentVersion: getCurrentBuildVersion(),
     latestVersion: null,
@@ -788,6 +790,9 @@ export function App() {
     updating: false,
     prewarmed: false,
     lastCheckedAt: null,
+    autoReloadEnabled: readAutoReloadOnUpdate(
+      typeof window !== 'undefined' ? window.localStorage : null,
+    ),
   }));
   const versionControllerRef = useRef<VersionUpdateController | null>(null);
 
@@ -4378,6 +4383,15 @@ export function App() {
     void versionControllerRef.current?.triggerReload();
   }, []);
 
+  const handleToggleAutoReload = useCallback((next: boolean) => {
+    if (versionControllerRef.current) {
+      versionControllerRef.current.setAutoReloadEnabled(next);
+      return;
+    }
+    writeAutoReloadOnUpdate(next, typeof window !== 'undefined' ? window.localStorage : null);
+    setVersionUpdate((prev) => ({ ...prev, autoReloadEnabled: next }));
+  }, []);
+
   const allowPwaShortcutAliases = supportsStandaloneWindowShortcuts(pwaEnv);
 
   // Global keyboard shortcut dispatcher driven by the extensible shortcut registry
@@ -6603,6 +6617,7 @@ export function App() {
           sendMode={sendMode}
           notificationsEnabled={notificationsEnabled}
           notificationCapability={notificationCapability}
+          autoReloadOnUpdate={versionUpdate.autoReloadEnabled}
           diagnosticsEnabled={diagnosticsStatus.enabled}
           installHintKind={installHintKind}
           onChangeSendMode={handleChangeSendMode}
@@ -6612,6 +6627,7 @@ export function App() {
           onColorBlindChange={handleColorBlindChange}
           onToggleNotifications={handleToggleNotifications}
           onTestNotification={handleTestNotification}
+          onToggleAutoReload={handleToggleAutoReload}
           onToggleDiagnostics={(next) => diagnosticsReporter.setEnabled(next)}
           onInstallApp={handleInstallApp}
           onSectionChange={(nextSection) => navigate({ kind: 'settings', section: nextSection })}
