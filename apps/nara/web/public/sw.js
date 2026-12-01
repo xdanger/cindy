@@ -123,7 +123,7 @@ self.addEventListener('push', (event) => {
             : undefined;
       const options = {
         body: payload.body,
-        icon: typeof payload.icon === 'string' ? payload.icon : '/app-icon-192.png?v=1',
+        icon: typeof payload.icon === 'string' ? payload.icon : '/app-icon-192.png?v=2',
         badge: typeof payload.badge === 'string' ? payload.badge : '/app-icon-monochrome-512.png?v=1',
         tag,
         ...(tag ? { renotify: true } : {}),
