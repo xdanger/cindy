@@ -82,6 +82,7 @@ export function buildHostProjectKey(projectDir: string, remoteHostId?: string | 
 }
 
 export function projectComparisonKey(rawKey: string, platform: string): string | null {
+  if (rawKey.startsWith('device:')) return null;
   if (rawKey.startsWith('local:')) {
     const dir = collapseWorktreeDir(rawKey.slice(6));
     if (!dir) return null;
@@ -100,7 +101,10 @@ export function projectComparisonKey(rawKey: string, platform: string): string |
       return null;
     }
   }
-  return null;
+  const dir = collapseWorktreeDir(rawKey);
+  if (!dir) return null;
+  const isWinPath = /^[A-Za-z]:\//.test(dir) || dir.startsWith('//');
+  return `local:${platform === 'win32' && isWinPath ? dir.toLowerCase() : dir}`;
 }
 
 export interface ParsedHostProjectAliases {
@@ -140,6 +144,54 @@ export function parseHostProjectAliases(
     }
   }
   return { platform, aliases };
+}
+
+export function toProjectAliasMap(
+  snapshot:
+    | { platform?: string; aliases?: ReadonlyArray<readonly [string, string]> }
+    | null
+    | undefined,
+  fallbackPlatform = 'darwin',
+): ParsedHostProjectAliases {
+  const platform = snapshot?.platform?.trim() || fallbackPlatform || 'darwin';
+  const aliases = new Map<string, string>();
+  for (const entry of snapshot?.aliases ?? []) {
+    if (!Array.isArray(entry) || entry.length < 2) continue;
+    const [rawKey, rawAlias] = entry;
+    if (typeof rawKey !== 'string' || typeof rawAlias !== 'string') continue;
+    const trimmed = rawAlias.trim();
+    if (!trimmed || trimmed.length > 80) continue;
+    const comparison = projectComparisonKey(rawKey, platform);
+    if (comparison && !aliases.has(comparison)) {
+      aliases.set(comparison, trimmed);
+    }
+  }
+  return { platform, aliases };
+}
+
+export function resolveWorkdirDisplayName(
+  dir: string | null | undefined,
+  opts: {
+    resolvedNames?: ReadonlyMap<string, string>;
+    aliases?: ReadonlyMap<string, string>;
+    platform?: string;
+    remoteHostId?: string | null;
+  } = {},
+): string | null {
+  const collapsed = collapseWorktreeDir(dir);
+  if (!collapsed) return null;
+  const platform = opts.platform || 'darwin';
+  const compKey = projectComparisonKey(
+    buildHostProjectKey(collapsed, opts.remoteHostId ?? null),
+    platform,
+  );
+  if (compKey) {
+    const resolved = opts.resolvedNames?.get(compKey);
+    if (resolved) return resolved;
+    const alias = opts.aliases?.get(compKey);
+    if (alias) return alias;
+  }
+  return extractProjectBasename(collapsed);
 }
 
 export function extractRecentWorkdirPaths(raw: unknown): string[] {

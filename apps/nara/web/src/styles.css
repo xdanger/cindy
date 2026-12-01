@@ -6861,16 +6861,20 @@ button:disabled {
 }
 
 .nara-rail-update-btn {
-  background: var(--nara-subtle);
-  border: 1px solid var(--nara-border);
-  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), background 0.16s ease, border-color 0.16s ease;
+  background: transparent;
+  border: none;
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), background 0.16s ease;
 }
 
 .nara-rail-update-btn:hover:not(:disabled),
 .nara-rail-update-btn:focus-visible:not(:disabled) {
   background: var(--nara-hover);
-  border-color: var(--nara-border-strong);
   transform: scale(1.04);
+}
+
+.nara-rail-update-btn:focus-visible:not(:disabled) {
+  outline: 2px solid var(--nara-ring);
+  outline-offset: 2px;
 }
 
 .nara-rail-update-btn:active:not(:disabled) {

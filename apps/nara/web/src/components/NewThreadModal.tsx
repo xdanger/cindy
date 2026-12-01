@@ -20,12 +20,25 @@ import {
   type NewThreadDraft,
   type NewThreadDraftAttachment,
 } from '../newThreadDraftStore';
+import {
+  buildHostProjectKey,
+  collapseWorktreeDir,
+  projectComparisonKey,
+  resolveRunnerProjectNames,
+  resolveWorkdirDisplayName,
+  toProjectAliasMap,
+} from '../net/projectNaming';
 import type {
   NewThreadDraftRestore,
   NewThreadDraftSubmission,
   PreservedDraftAttachment,
 } from '../pendingThreadCreation';
-import type { RunnerDevice, RunnerMetaResponse } from '../types';
+import type {
+  RunnerDevice,
+  RunnerMetaResponse,
+  RunnerProjectAliasesSnapshot,
+  UnifiedThread,
+} from '../types';
 import {
   ComposerAttachmentTray,
   ImageLightbox,
@@ -76,32 +89,74 @@ function modelStorageKey(accountScope: string, executorId: string): string {
   return `${LAST_MODEL_STORAGE_PREFIX}${accountScope}:${executorId}`;
 }
 
+function readSavedExecutorId(): string | null {
+  const fromDb = api.getLastScopePrefs()?.lastExecutorId?.trim();
+  if (fromDb) return fromDb;
+  try {
+    const legacy = localStorage.getItem('nara_last_executor_id')?.trim();
+    return legacy || null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSavedExecutorId(executorId: string): void {
+  const trimmed = executorId.trim();
+  if (!trimmed) return;
+  void api.saveScopePrefs({ lastExecutorId: trimmed });
+  try {
+    localStorage.setItem('nara_last_executor_id', trimmed);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function readSavedWorkingDir(executorId: string): string {
+  if (!executorId) return '';
+  const saved = api.getLastExecutorComposerPrefs(executorId)?.lastWorkingDir;
+  return typeof saved === 'string' ? saved : '';
+}
+
+function writeSavedWorkingDir(executorId: string, workingDir: string): void {
+  if (!executorId) return;
+  void api.saveExecutorComposerPrefs(executorId, { lastWorkingDir: workingDir.trim() });
+}
+
+function normalizeSavedModelSelection(
+  raw: Partial<ModelSelectionState> | null | undefined,
+): ModelSelectionState | null {
+  if (
+    typeof raw?.itemId === 'string' &&
+    raw.itemId.trim() &&
+    (raw.harness === 'claude-code' ||
+      raw.harness === 'codex' ||
+      raw.harness === 'pi' ||
+      raw.harness === 'acp')
+  ) {
+    return {
+      itemId: raw.itemId,
+      harness: raw.harness,
+      effort: typeof raw.effort === 'string' ? raw.effort : '',
+      speed: raw.speed === true || raw.speed === 'ultrafast' ? raw.speed : false,
+    };
+  }
+  return null;
+}
+
 function readSavedModelSelection(
   accountScope: string,
   executorId: string,
 ): ModelSelectionState | null {
-  if (!accountScope || !executorId) return null;
+  if (!executorId) return null;
+  const fromDb = normalizeSavedModelSelection(
+    api.getLastExecutorComposerPrefs(executorId)?.lastModel,
+  );
+  if (fromDb) return fromDb;
+  if (!accountScope) return null;
   try {
     const raw = localStorage.getItem(modelStorageKey(accountScope, executorId));
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<ModelSelectionState>;
-    if (
-      typeof parsed?.itemId === 'string' &&
-      (parsed.harness === 'claude-code' ||
-        parsed.harness === 'codex' ||
-        parsed.harness === 'pi' ||
-        parsed.harness === 'acp')
-    ) {
-      return {
-        itemId: parsed.itemId,
-        harness: parsed.harness,
-        effort: typeof parsed.effort === 'string' ? parsed.effort : '',
-        speed:
-          parsed.speed === true || parsed.speed === 'ultrafast'
-            ? parsed.speed
-            : false,
-      };
-    }
+    return normalizeSavedModelSelection(JSON.parse(raw) as Partial<ModelSelectionState>);
   } catch {
     // ignore storage errors
   }
@@ -113,7 +168,9 @@ function writeSavedModelSelection(
   executorId: string,
   selection: ModelSelectionState,
 ): void {
-  if (!accountScope || !executorId) return;
+  if (!executorId) return;
+  void api.saveExecutorComposerPrefs(executorId, { lastModel: selection });
+  if (!accountScope) return;
   try {
     localStorage.setItem(
       modelStorageKey(accountScope, executorId),
@@ -128,6 +185,7 @@ export function NewThreadModal({
   open,
   accountScope = '',
   runners,
+  threads = [],
   preferredExecutorId,
   restoreDraft,
   sendShortcut,
@@ -142,6 +200,7 @@ export function NewThreadModal({
   open: boolean;
   accountScope?: string;
   runners: RunnerDevice[];
+  threads?: readonly UnifiedThread[];
   preferredExecutorId?: string | null;
   restoreDraft?: NewThreadDraftRestore | null;
   sendShortcut: string;
@@ -156,7 +215,7 @@ export function NewThreadModal({
   const { t } = useI18n();
   const onlineRunners = runners.filter((r) => r.online && r.remoteControlEnabled);
   const [executorId, setExecutorId] = useState<string>(() => {
-    const saved = localStorage.getItem('nara_last_executor_id');
+    const saved = readSavedExecutorId();
     if (saved && onlineRunners.some((r) => r.deviceId === saved)) return saved;
     return onlineRunners[0]?.deviceId ?? '';
   });
@@ -166,6 +225,7 @@ export function NewThreadModal({
   const isTouchOnly = useVirtualKeyboardActive();
   const [workingDir, setWorkingDir] = useState('');
   const [recentDirs, setRecentDirs] = useState<string[]>([]);
+  const [projectAliases, setProjectAliases] = useState<RunnerProjectAliasesSnapshot | null>(null);
   const [loadingWorkdirs, setLoadingWorkdirs] = useState(false);
   const [runnerMeta, setRunnerMeta] = useState<RunnerMetaResponse | null>(null);
   const [modelSelection, setModelSelection] = useState<ModelSelectionState | null>(null);
@@ -198,6 +258,7 @@ export function NewThreadModal({
   modelSelectionRef.current = modelSelection;
   const promptRef = useRef<string>(prompt);
   promptRef.current = prompt;
+  const appliedSavedWorkdirKeyRef = useRef<string>('');
 
   // Keep scopeKey bound to accountScope (not `open`) so closing/reopening the modal
   // preserves all attached files and in-flight uploads without discarding remote objects.
@@ -292,10 +353,77 @@ export function NewThreadModal({
     [modelSelection, catalog],
   );
 
+  const parsedProjectAliases = useMemo(
+    () => toProjectAliasMap(projectAliases, selectedRunner?.platform || 'darwin'),
+    [projectAliases, selectedRunner?.platform],
+  );
+  const runnerSessions = useMemo(
+    () =>
+      threads
+        .filter((th) => th.executorId === executorId)
+        .map((th) => ({
+          projectDir: th.projectDir ?? th.workingDir,
+          remoteHostId: th.remoteHostId ?? null,
+          createdAt: th.createdAt,
+        })),
+    [threads, executorId],
+  );
+  const fallbackThreadNamesByCompKey = useMemo(() => {
+    if (projectAliases !== null) return null;
+    const map = new Map<string, string>();
+    const platform = parsedProjectAliases.platform;
+    for (const th of threads) {
+      if (th.executorId !== executorId || th.remoteHostId) continue;
+      const name = th.projectName?.trim();
+      if (!name) continue;
+      const collapsed = collapseWorktreeDir(th.projectDir ?? th.workingDir);
+      if (!collapsed) continue;
+      const compKey = projectComparisonKey(buildHostProjectKey(collapsed, null), platform);
+      if (compKey && !map.has(compKey)) {
+        map.set(compKey, name);
+      }
+    }
+    return map;
+  }, [projectAliases, threads, executorId, parsedProjectAliases.platform]);
+  const resolvedProjectNames = useMemo(
+    () =>
+      resolveRunnerProjectNames({
+        platform: parsedProjectAliases.platform,
+        aliases: parsedProjectAliases.aliases,
+        persistentDirs: workingDir.trim() ? [workingDir.trim(), ...recentDirs] : recentDirs,
+        sessions: runnerSessions,
+      }),
+    [parsedProjectAliases, recentDirs, workingDir, runnerSessions],
+  );
+  const resolveDirName = useCallback(
+    (dir: string): string | null => {
+      if (fallbackThreadNamesByCompKey) {
+        const collapsed = collapseWorktreeDir(dir);
+        if (collapsed) {
+          const compKey = projectComparisonKey(
+            buildHostProjectKey(collapsed, null),
+            parsedProjectAliases.platform,
+          );
+          const fromThread = compKey ? fallbackThreadNamesByCompKey.get(compKey) : undefined;
+          if (fromThread) return fromThread;
+        }
+      }
+      return resolveWorkdirDisplayName(dir, {
+        resolvedNames: resolvedProjectNames,
+        aliases: parsedProjectAliases.aliases,
+        platform: parsedProjectAliases.platform,
+      });
+    },
+    [fallbackThreadNamesByCompKey, resolvedProjectNames, parsedProjectAliases],
+  );
+
   const applyMetaState = useCallback(
     (meta: RunnerMetaResponse, targetExecutorId: string, opts: { isLive: boolean }) => {
       if (activeExecutorIdRef.current !== targetExecutorId) return;
       setRecentDirs(extractVisibleWorkdirs(meta.workdirs));
+      if (meta.projectAliases !== undefined) {
+        setProjectAliases(meta.projectAliases);
+      }
 
       if (meta.agentsLoadError) {
         setRosterLoadError(t('newThread.errLoadRoster', { error: meta.agentsLoadError }));
@@ -329,6 +457,18 @@ export function NewThreadModal({
   const triggerWorkdirRefresh = useCallback((targetExecutorId: string) => {
     if (!targetExecutorId) return;
     setLoadingWorkdirs(true);
+    const snap = api.getDeviceConfigSnapshot(targetExecutorId);
+    if (!snap || snap.hasStaleProjectAliases) {
+      void api
+        .getRunnerProjectAliases(targetExecutorId)
+        .then((aliases) => {
+          if (activeExecutorIdRef.current !== targetExecutorId || !aliases) return;
+          setProjectAliases(aliases);
+        })
+        .catch(() => {
+          // Keep existing aliases on transient error
+        });
+    }
     void api
       .getRunnerWorkdirs(targetExecutorId)
       .then((dirs) => {
@@ -388,7 +528,15 @@ export function NewThreadModal({
       // offline and another Runner is active, hold the path in draftWorkingDirRef until the
       // saved Runner is selected instead of passing it to a different computer.
       const dirMatchesActiveRunner = !savedExec || !targetExec || targetExec === savedExec;
-      setWorkingDir(dirMatchesActiveRunner ? savedDir : '');
+      if (synced.cleared) {
+        setWorkingDir(targetExec ? readSavedWorkingDir(targetExec) : '');
+      } else if (dirMatchesActiveRunner && savedDir) {
+        setWorkingDir(savedDir);
+      } else if (targetExec) {
+        setWorkingDir(readSavedWorkingDir(targetExec));
+      } else {
+        setWorkingDir('');
+      }
 
       if (!synced.cleared && synced.modelSelection && dirMatchesActiveRunner) {
         desiredSelectionRef.current = synced.modelSelection;
@@ -602,13 +750,14 @@ export function NewThreadModal({
       dragDepthRef.current = 0;
       pendingSendClientIdRef.current = null;
       pendingCreatedThreadRef.current = null;
+      appliedSavedWorkdirKeyRef.current = '';
       setLightboxImage(null);
       return;
     }
     if (!restoreDraft || appliedRestoreNonceRef.current === restoreDraft.nonce) {
       setError(null);
     }
-    const saved = localStorage.getItem('nara_last_executor_id');
+    const saved = readSavedExecutorId();
     const restoreTarget =
       restoreDraft && appliedRestoreNonceRef.current !== restoreDraft.nonce
         ? onlineRunners.find((r) => r.deviceId === restoreDraft.executorId)
@@ -641,26 +790,23 @@ export function NewThreadModal({
     let liveSettled = false;
     const releaseDevice = api.retainDeviceConfig(executorId);
 
+    prevExecutorIdRef.current = executorId;
+    // Apply the draft's Runner-bound working directory if it belongs to this Runner;
+    // otherwise apply the Runner's own saved working directory when switching executors/accounts.
+    const workdirKey = `${accountScope}::${executorId}`;
     if (
       draftExecutorIdRef.current &&
-      executorId !== draftExecutorIdRef.current
-    ) {
-      setWorkingDir('');
-    } else if (
-      draftExecutorIdRef.current &&
       executorId === draftExecutorIdRef.current &&
-      draftWorkingDirRef.current &&
-      !workingDirRef.current
+      draftWorkingDirRef.current
     ) {
-      setWorkingDir(draftWorkingDirRef.current);
-    } else if (
-      prevExecutorIdRef.current &&
-      prevExecutorIdRef.current !== executorId &&
-      executorId !== draftExecutorIdRef.current
-    ) {
-      setWorkingDir('');
+      appliedSavedWorkdirKeyRef.current = workdirKey;
+      if (workingDirRef.current !== draftWorkingDirRef.current) {
+        setWorkingDir(draftWorkingDirRef.current);
+      }
+    } else if (appliedSavedWorkdirKeyRef.current !== workdirKey) {
+      appliedSavedWorkdirKeyRef.current = workdirKey;
+      setWorkingDir(readSavedWorkingDir(executorId));
     }
-    prevExecutorIdRef.current = executorId;
 
     const draftModel =
       draftModelSelectionRef.current &&
@@ -674,6 +820,7 @@ export function NewThreadModal({
     setRunnerMeta(null);
     setLoadingRemoteCatalogs(false);
     setRecentDirs(api.peekCachedRunnerWorkdirs(executorId) ?? []);
+    setProjectAliases(api.peekCachedRunnerProjectAliases(executorId));
     setModelSelection(savedSelection);
 
     // If the persistent DeviceConfigSyncStore already holds a clean live primary snapshot for
@@ -693,6 +840,14 @@ export function NewThreadModal({
       liveSettled = true;
       applyMetaState(existingSnap.meta, executorId, { isLive: true });
       setLoadingRoster(false);
+      if (existingSnap.hasStaleProjectAliases) {
+        void api
+          .getRunnerProjectAliases(executorId)
+          .then((aliases) => {
+            if (active && aliases) setProjectAliases(aliases);
+          })
+          .catch(() => undefined);
+      }
       if (!existingSnap.remoteCatalogsFresh) {
         setLoadingRemoteCatalogs(true);
         void api
@@ -924,8 +1079,18 @@ export function NewThreadModal({
           .catch(() => undefined);
       } else {
         void api.refreshRunnerPluginsIfStale(executorId, 2_000).catch(() => undefined);
-        if (openPickerRef.current === 'workdir' && (!snap || snap.hasStaleWorkdirs)) {
+        if (
+          openPickerRef.current === 'workdir' &&
+          (!snap || snap.hasStaleWorkdirs || snap.hasStaleProjectAliases)
+        ) {
           triggerWorkdirRefresh(executorId);
+        } else if (!snap || snap.hasStaleProjectAliases) {
+          void api
+            .getRunnerProjectAliases(executorId)
+            .then((aliases) => {
+              if (active && aliases) setProjectAliases(aliases);
+            })
+            .catch(() => undefined);
         }
         if (!loadingRosterRef.current && needsRemote) {
           void api.getRunnerRemoteCatalogs(executorId).catch(() => undefined);
@@ -1028,7 +1193,27 @@ export function NewThreadModal({
     }
     setSubmitting(true);
     setError(null);
-    localStorage.setItem('nara_last_executor_id', executorId);
+    writeSavedExecutorId(executorId);
+    const effectiveModelSelection: ModelSelectionState = modelSelection ?? {
+      itemId: resolvedModel.item.id,
+      harness: resolvedModel.harness.id,
+      effort: resolvedModel.effort,
+      speed: resolvedModel.item.kind === 'plugin' ? false : resolvedModel.speed,
+    };
+    void api.saveExecutorComposerPrefs(executorId, {
+      lastModel: effectiveModelSelection,
+      lastWorkingDir: workingDir.trim(),
+    });
+    if (accountScope) {
+      try {
+        localStorage.setItem(
+          modelStorageKey(accountScope, executorId),
+          JSON.stringify(effectiveModelSelection),
+        );
+      } catch {
+        // ignore storage errors
+      }
+    }
     const readyAttachments = attachments.readyAttachments;
     const clientId = pendingSendClientIdRef.current ?? randomUuid();
     pendingSendClientIdRef.current = clientId;
@@ -1069,7 +1254,6 @@ export function NewThreadModal({
       draftAttachmentMetaRef.current.clear();
       lastPersistedAttachmentsSigRef.current = '';
       setPrompt('');
-      setWorkingDir('');
       composerRef.current?.clear();
       setSubmitting(false);
       attachments.clearAll({ discardRemote: false });
@@ -1083,6 +1267,7 @@ export function NewThreadModal({
       onSubmitDraft({
         ...createConfig,
         runnerName: selectedRunner?.name ?? executorId.slice(0, 8),
+        projectName: createConfig.workingDir ? resolveDirName(createConfig.workingDir) : null,
         modelSelection,
         ...(draftFiles.length > 0 ? { draftFiles } : {}),
         prompt: trimmedPrompt || undefined,
@@ -1124,7 +1309,6 @@ export function NewThreadModal({
       draftAttachmentMetaRef.current.clear();
       lastPersistedAttachmentsSigRef.current = '';
       setPrompt('');
-      setWorkingDir('');
       composerRef.current?.clear();
       attachments.clearAll({ discardRemote: false });
       if (accountScope) {
@@ -1410,7 +1594,7 @@ export function NewThreadModal({
                   setWorkingDir('');
                 }
                 setExecutorId(nextId);
-                localStorage.setItem('nara_last_executor_id', nextId);
+                writeSavedExecutorId(nextId);
                 if (
                   changed &&
                   accountScope &&
@@ -1423,7 +1607,7 @@ export function NewThreadModal({
                     accountScope,
                     {
                       executorId: nextId,
-                      workingDir: '',
+                      workingDir: readSavedWorkingDir(nextId),
                       modelSelection: readSavedModelSelection(accountScope, nextId),
                     },
                     { immediatePersist: true },
@@ -1435,6 +1619,7 @@ export function NewThreadModal({
             <WorkdirPicker
               value={workingDir}
               recentDirs={recentDirs}
+              resolveDirName={resolveDirName}
               deviceName={selectedRunner?.name}
               loading={loadingWorkdirs}
               disabled={!executorId}
@@ -1445,6 +1630,7 @@ export function NewThreadModal({
                   pendingCreatedThreadRef.current = null;
                 }
                 setWorkingDir(nextDir);
+                writeSavedWorkingDir(executorId, nextDir);
                 if (accountScope && !suppressDraftSyncRef.current) {
                   draftExecutorIdRef.current = activeExecutorIdRef.current;
                   draftWorkingDirRef.current = nextDir;
