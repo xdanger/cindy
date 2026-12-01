@@ -997,6 +997,21 @@ function findMatchingDelimiter(
         i += 1;
         continue;
       } else if (delimiter === '**') {
+        // Recursive glob segment `/**/` or delimiter-prefixed `**/...` (e.g. `**/*.ts,**/*.tsx`) is literal, not a closing bold delimiter.
+        if (
+          text[i + 2] === '/' &&
+          (prev === '/' ||
+            prev === ',' ||
+            prev === ';' ||
+            prev === '(' ||
+            prev === '[' ||
+            prev === '{' ||
+            prev === ':' ||
+            prev === '=')
+        ) {
+          i += 2;
+          continue;
+        }
         // If closing `**` is part of a 3+ star run (e.g. `**hello *world***`),
         // match the trailing `**` so the inner `*` closes italic first.
         let runEnd = i;
@@ -1119,9 +1134,10 @@ function parseInlineToNodes(text: string, schema: Schema, activeMarks: readonly 
       }
     }
 
-    // Bold (**...**)
+    // Bold (**...**) — skip recursive glob segments like `/**/`
     if (
       text.startsWith('**', i) &&
+      !(text[i - 1] === '/' && text[i + 2] === '/') &&
       text[i + 2] !== '*' &&
       text[i + 2] !== ' ' &&
       text[i + 2] !== '\t' &&
