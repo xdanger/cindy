@@ -1112,13 +1112,13 @@ describe('BrowserNaraController device naming & rename', () => {
     expect(internal.officialFetch).not.toHaveBeenCalled();
   });
 
-  // Basis: Transient directory deadlines and definite pre-write chunk PUT rejections (503 / 429 busy)
+  // Basis: Transient directory deadlines and definite pre-write chunk PUT rejections (429 busy)
   // must retry once in-place without duplicating POST /media reservations; ambiguous POST /media
-  // timeouts, ambiguous 520 chunk errors, and permanent 403 errors must fail fast without retrying;
-  // upload logs must include HTTP status while omitting user filenames to avoid cross-account leakage.
+  // timeouts, post-write-capable 503/520 chunk errors, and permanent 403 errors must fail fast
+  // without retrying; upload logs must include HTTP status while omitting user filenames.
   // Coverage gap: prior tests did not cover pre-write chunk retry, non-retry of ambiguous writes,
   // or filename redaction in upload error logs.
-  // Minimal failing input: directory times out once, putMediaChunk hits 503 then 429 busy, ambiguous 520, createMedia times out, then 403.
+  // Minimal failing input: directory times out once, putMediaChunk hits 429 busy then 503/520, createMedia times out, then 403.
   // Tier: unit
   it('retries transient directory and pre-write chunk failures in-place, never replays ambiguous writes, and redacts filenames in logs', async () => {
     const { controller } = makeControllerHarness();
@@ -1164,19 +1164,13 @@ describe('BrowserNaraController device naming & rename', () => {
         putCalls += 1;
         if (putCalls === 1) {
           throw Object.assign(new Error('AGENT_NET_MEDIA_REQUEST_FAILED'), {
-            status: 503,
+            status: 429,
             code: 'AGENT_NET_MEDIA_REQUEST_FAILED',
           });
         }
         if (putCalls === 3) {
           throw Object.assign(new Error('AGENT_NET_MEDIA_REQUEST_FAILED'), {
-            status: 429,
-            code: 'AGENT_NET_MEDIA_REQUEST_FAILED',
-          });
-        }
-        if (putCalls === 5) {
-          throw Object.assign(new Error('AGENT_NET_MEDIA_REQUEST_FAILED'), {
-            status: 520,
+            status: 503,
             code: 'AGENT_NET_MEDIA_REQUEST_FAILED',
           });
         }
@@ -1197,37 +1191,31 @@ describe('BrowserNaraController device naming & rename', () => {
 
     const file = new File([new Uint8Array([5, 6, 7, 8])], 'private-payroll.txt', { type: 'text/plain' });
 
-    // 1. Directory TimeoutError + pre-write chunk 503 retry in-place with only 1 POST /media allocation
+    // 1. Directory TimeoutError + pre-write chunk 429 busy retry in-place with only 1 POST /media allocation
     const uploaded1 = await controller.uploadAttachment('peer-retry', file);
     expect(uploaded1.path).toContain('xdt-oss-attach://m/');
     expect(mockApi.directory).toHaveBeenCalledTimes(2);
     expect(mockApi.createMedia).toHaveBeenCalledTimes(1);
     expect(mockApi.putMediaChunk).toHaveBeenCalledTimes(2);
 
-    // 2. Chunk 429 busy (where PortableAgentNetClient masks code) retries once in-place
-    const uploaded2 = await controller.uploadAttachment('peer-retry', file);
-    expect(uploaded2.path).toContain('xdt-oss-attach://m/');
-    expect(mockApi.createMedia).toHaveBeenCalledTimes(2);
-    expect(mockApi.putMediaChunk).toHaveBeenCalledTimes(4);
-
-    // 3. Ambiguous 520 chunk error must NOT replay blindly (may already have committed)
+    // 2. Post-write-capable 503 chunk error must NOT replay blindly (relay may have appended before tx failed)
     await expect(controller.uploadAttachment('peer-retry', file)).rejects.toThrow('AGENT_NET_MEDIA_REQUEST_FAILED');
-    expect(mockApi.createMedia).toHaveBeenCalledTimes(3);
-    expect(mockApi.putMediaChunk).toHaveBeenCalledTimes(5);
+    expect(mockApi.createMedia).toHaveBeenCalledTimes(2);
+    expect(mockApi.putMediaChunk).toHaveBeenCalledTimes(3);
 
-    // 4. Ambiguous POST /media timeout must NOT retry (prevents leaking 8 GiB quota)
+    // 3. Ambiguous POST /media timeout must NOT retry (prevents leaking 8 GiB quota)
     mockApi.createMedia.mockRejectedValueOnce(
       Object.assign(new Error('AGENT_NET_REQUEST_TIMEOUT'), { status: 0, code: 'AGENT_NET_REQUEST_TIMEOUT' }),
     );
     await expect(controller.uploadAttachment('peer-retry', file)).rejects.toThrow('AGENT_NET_REQUEST_TIMEOUT');
-    expect(mockApi.createMedia).toHaveBeenCalledTimes(4);
+    expect(mockApi.createMedia).toHaveBeenCalledTimes(3);
 
-    // 5. Permanent 403 fails fast, logs HTTP status, and omits user filename from logs
+    // 4. Permanent 403 fails fast, logs HTTP status, and omits user filename from logs
     mockApi.createMedia.mockRejectedValueOnce(
       Object.assign(new Error('FORBIDDEN'), { status: 403, code: 'FORBIDDEN' }),
     );
     await expect(controller.uploadAttachment('peer-retry', file)).rejects.toThrow('FORBIDDEN');
-    expect(mockApi.createMedia).toHaveBeenCalledTimes(5);
+    expect(mockApi.createMedia).toHaveBeenCalledTimes(4);
     const logs = controller.getStatusSnapshot().recentLogs;
     expect(logs.some((entry) => entry.level === 'warn' && entry.message.includes('FORBIDDEN (HTTP 403)'))).toBe(true);
     expect(logs.some((entry) => entry.message.includes('private-payroll.txt'))).toBe(false);

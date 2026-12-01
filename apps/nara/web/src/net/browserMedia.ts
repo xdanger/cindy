@@ -110,9 +110,9 @@ export function isTransientAgentNetMediaError(
 
 /**
  * Classifies whether a binary chunk `PUT /media/:id?offset=...` failure is guaranteed to
- * have occurred before the relay stored the chunk (`429 MEDIA_UPLOAD_BUSY` checked before
- * reading the body, or `503` storage/service unavailable), making a single in-place replay
- * safe without risking redundant multi-MB uploads on an already-committed offset.
+ * have occurred before the relay stored the chunk (`429 MEDIA_UPLOAD_BUSY` is checked
+ * before reading the body). `503` is excluded because the relay can fail in its post-append
+ * store transaction after bytes have already been appended.
  */
 export function isPreWriteRetryableChunkError(error: unknown, callerSignal?: AbortSignal): boolean {
   if (!error || callerSignal?.aborted) return false;
@@ -121,7 +121,7 @@ export function isPreWriteRetryableChunkError(error: unknown, callerSignal?: Abo
   const code = typeof errObj?.code === 'string' ? errObj.code : '';
   if (code === 'SESSION_CHANGED' || code === 'AGENT_NET_OWNER_CHANGED') return false;
   const status = typeof errObj?.status === 'number' ? errObj.status : undefined;
-  return status === 429 || status === 503;
+  return status === 429;
 }
 
 export function formatMediaUploadError(error: unknown, fallback = 'Upload failed'): string {

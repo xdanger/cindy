@@ -307,8 +307,7 @@ export class BrowserNaraController {
   private readonly latestSeenAtByDevice = new Map<string, number>();
   private readonly knownAgentNetPeers = new Map<string, DeviceCertificate>();
   private readonly authenticatedPeerAgentNetMode = new Map<string, boolean>();
-  private directoryDiscoveryInFlight: Promise<boolean> | null = null;
-  private directoryDiscoveryWaiters = 0;
+  private directoryDiscoveryInFlight: { work: Promise<boolean>; waiters: number } | null = null;
   private lastDirectorySuccessAt = 0;
   private partialV2RenameEpoch = 0;
   private readonly partialV2Renames = new Map<string, { name: string; epoch: number }>();
@@ -922,7 +921,6 @@ export class BrowserNaraController {
     this.knownAgentNetPeers.clear();
     this.authenticatedPeerAgentNetMode.clear();
     this.directoryDiscoveryInFlight = null;
-    this.directoryDiscoveryWaiters = 0;
     this.lastDirectorySuccessAt = 0;
     sentMediaPreviewCache.clear();
     remoteMediaCache.clear();
@@ -1463,9 +1461,8 @@ export class BrowserNaraController {
     // caller's abort cancel sibling uploads; failures are never cached.
     const api = this.agentNetApi;
     const startGen = this.startGeneration;
-    let work = this.directoryDiscoveryInFlight;
-    this.directoryDiscoveryWaiters += 1;
-    if (!work) {
+    let flight = this.directoryDiscoveryInFlight;
+    if (!flight) {
       const runDirectoryOnce = async (): Promise<boolean> => {
         const directory = await api.directory(AbortSignal.timeout(8_000));
         if (this.startGeneration !== startGen) return false;
@@ -1477,19 +1474,23 @@ export class BrowserNaraController {
         this.lastDirectorySuccessAt = Date.now();
         return true;
       };
-      const nextWork = (async () => {
+      const nextFlight: { work: Promise<boolean>; waiters: number } = {
+        work: Promise.resolve(false),
+        waiters: 0,
+      };
+      nextFlight.work = (async () => {
         try {
           return await runDirectoryOnce();
         } catch (err) {
           if (
             this.startGeneration !== startGen ||
-            this.directoryDiscoveryWaiters <= 0 ||
+            nextFlight.waiters <= 0 ||
             !isTransientAgentNetMediaError(err, { treatUnabortedAbortAsTimeout: true })
           ) {
             return false;
           }
           await sleepWithAbort(this.mediaRetryDelayMs);
-          if (this.startGeneration !== startGen || this.directoryDiscoveryWaiters <= 0) {
+          if (this.startGeneration !== startGen || nextFlight.waiters <= 0) {
             return false;
           }
           try {
@@ -1499,19 +1500,20 @@ export class BrowserNaraController {
           }
         }
       })().finally(() => {
-        if (this.directoryDiscoveryInFlight === nextWork) {
+        if (this.directoryDiscoveryInFlight === nextFlight) {
           this.directoryDiscoveryInFlight = null;
         }
       });
-      this.directoryDiscoveryInFlight = nextWork;
-      work = nextWork;
+      this.directoryDiscoveryInFlight = nextFlight;
+      flight = nextFlight;
     }
 
+    flight.waiters += 1;
     let ok: boolean;
     try {
-      ok = await raceWithAbort(work, signal);
+      ok = await raceWithAbort(flight.work, signal);
     } finally {
-      this.directoryDiscoveryWaiters = Math.max(0, this.directoryDiscoveryWaiters - 1);
+      flight.waiters = Math.max(0, flight.waiters - 1);
     }
     assertCurrent();
     if (!ok) {
