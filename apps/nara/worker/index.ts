@@ -1,12 +1,15 @@
 /**
- * Thin zero-knowledge Cloudflare Worker edge proxy for Nara (`runcindy.com`).
+ * Thin Cloudflare Worker edge proxy for Nara (`runcindy.com`).
  *
  * Security & privacy invariants:
- * - Never holds user private keys, refresh tokens, or decrypted session data.
+ * - Never holds user private keys, refresh tokens, or decrypted session transcripts.
  * - Strictly proxies ONLY to the allowlisted official Cindy endpoints (`cn` / `global`).
  * - WebSocket connections use a 30s `HttpOnly; SameSite=Strict` cookie ticket to attach
  *   the upstream `Authorization` header, then pass the upgraded WebSocket straight through
  *   so encrypted Agent-Net frames flow untouched with zero Worker duration cost.
+ * - Dedicated `nara-drafts` R2 bucket stores only temporary unsent new-thread drafts &
+ *   draft attachments isolated by verified `(region, accountId)`, deleted on send/clear
+ *   and auto-expired by a 7-day bucket lifecycle rule.
  */
 
 export type ProxyRegion = 'cn' | 'global';
@@ -36,18 +39,52 @@ export interface DiagnosticsR2Bucket {
   ): Promise<unknown>;
 }
 
+export interface DraftsR2Object {
+  body: ReadableStream | null;
+  size: number;
+  etag?: string;
+  httpMetadata?: { contentType?: string };
+  customMetadata?: Record<string, string>;
+  text(): Promise<string>;
+}
+
+export interface DraftsR2Conditional {
+  etagMatches?: string;
+  etagDoesNotMatch?: string;
+}
+
+export interface DraftsR2Bucket {
+  get(key: string): Promise<DraftsR2Object | null>;
+  put(
+    key: string,
+    value: string | ArrayBuffer | ArrayBufferView | ReadableStream,
+    options?: {
+      httpMetadata?: { contentType?: string };
+      customMetadata?: Record<string, string>;
+      onlyIf?: DraftsR2Conditional;
+    },
+  ): Promise<unknown | null>;
+  delete(keys: string | string[]): Promise<unknown>;
+}
+
 export interface WorkerEnv {
   ASSETS?: {
     fetch(request: Request): Promise<Response>;
   };
   /** R2 bucket storing opt-in redacted web diagnostics NDJSON batches (`nara-diagnostics`). */
   DIAGNOSTICS_BUCKET?: DiagnosticsR2Bucket;
+  /** R2 bucket storing temporary unsent cross-browser new-thread drafts (`nara-drafts`). */
+  DRAFTS_BUCKET?: DraftsR2Bucket;
   /** Cloudflare Workers native edge rate limiter binding (enforced across isolates per PoP). */
   TURN_RATE_LIMITER?: {
     limit(options: { key: string }): Promise<{ success: boolean }>;
   };
   /** Edge rate limiter for opt-in web diagnostics ingestion. */
   DIAGNOSTICS_RATE_LIMITER?: {
+    limit(options: { key: string }): Promise<{ success: boolean }>;
+  };
+  /** Edge rate limiter for cross-browser new-thread draft sync. */
+  DRAFTS_RATE_LIMITER?: {
     limit(options: { key: string }): Promise<{ success: boolean }>;
   };
   /** Optional Cloudflare Realtime TURN Key ID (Phase 3 Anycast TURN). */
@@ -348,6 +385,320 @@ export function createDiagnosticsIngestLimiter(
 }
 
 const defaultDiagnosticsLimiter = createDiagnosticsIngestLimiter();
+const defaultDraftsLimiter = createDiagnosticsIngestLimiter({
+  maxRequestsPerWindow: 60,
+  maxUnverifiedPerWindow: 20,
+});
+
+const DRAFTS_MAX_JSON_BYTES = 128 * 1024;
+const DRAFTS_MAX_BLOB_BYTES = 25 * 1024 * 1024;
+const DRAFTS_MAX_TOTAL_CLOUD_BYTES = 50 * 1024 * 1024;
+const DRAFTS_MAX_ATTACHMENT_META_BYTES = 2 * 1024 * 1024 * 1024;
+const DRAFTS_MAX_ATTACHMENTS = 20;
+const DRAFTS_MAX_PROMPT_CHARS = 100_000;
+const DRAFTS_BLOB_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
+const DRAFTS_SHA256_RE = /^[a-fA-F0-9]{64}$/;
+const ALLOWED_DRAFT_HARNESSES = new Set(['claude-code', 'codex', 'pi', 'acp']);
+const ALLOWED_DRAFT_CATEGORIES = new Set(['image', 'pdf', 'text', 'office', 'file']);
+
+interface CloudDraftModelSelection {
+  itemId: string;
+  harness: 'claude-code' | 'codex' | 'pi' | 'acp';
+  effort: string;
+  speed: boolean | 'ultrafast';
+}
+
+interface CloudDraftUploadedAttachment {
+  id: string;
+  name: string;
+  path: string;
+  ext: string;
+  size: number;
+  sha256: string;
+  category: 'image' | 'pdf' | 'text' | 'office' | 'file';
+  mimeType: string;
+  originalName: string;
+  url?: string;
+  pathOrigin?: 'desktop-host';
+}
+
+interface CloudDraftAttachment {
+  blobId: string;
+  name: string;
+  size: number;
+  mimeType: string;
+  category: 'image' | 'pdf' | 'text' | 'office' | 'file';
+  sha256?: string;
+  cloudStored: boolean;
+  uploaded?: CloudDraftUploadedAttachment | null;
+  uploadedTargetDeviceId?: string;
+  uploadedAt?: number;
+}
+
+export interface CloudNewThreadDraft {
+  schemaVersion: 1;
+  prompt: string;
+  executorId: string;
+  workingDir: string;
+  modelSelection: CloudDraftModelSelection | null;
+  attachments: CloudDraftAttachment[];
+  serverRev: number;
+  updatedAt: number;
+  cleared: boolean;
+}
+
+function sanitizeMimeTypeHeader(raw: string | null): string {
+  if (!raw) return 'application/octet-stream';
+  const base = raw.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  if (/^[a-z0-9][a-z0-9.+-]{0,63}\/[a-z0-9][a-z0-9.+-]{0,63}$/.test(base)) {
+    return base;
+  }
+  return 'application/octet-stream';
+}
+
+function sanitizeCloudModelSelection(raw: unknown): CloudDraftModelSelection | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.itemId !== 'string' || !obj.itemId.trim() || obj.itemId.length > 256) return null;
+  if (typeof obj.harness !== 'string' || !ALLOWED_DRAFT_HARNESSES.has(obj.harness)) return null;
+  const effort = typeof obj.effort === 'string' ? obj.effort.slice(0, 64) : '';
+  const speed = obj.speed === true || obj.speed === 'ultrafast' ? obj.speed : false;
+  return {
+    itemId: obj.itemId.trim(),
+    harness: obj.harness as CloudDraftModelSelection['harness'],
+    effort,
+    speed,
+  };
+}
+
+function sanitizeCloudUploadedAttachment(raw: unknown): CloudDraftUploadedAttachment | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  if (
+    typeof obj.name !== 'string' ||
+    !obj.name.trim() ||
+    typeof obj.path !== 'string' ||
+    !obj.path.trim() ||
+    obj.path.length > 2048 ||
+    typeof obj.mimeType !== 'string' ||
+    typeof obj.size !== 'number' ||
+    !Number.isSafeInteger(obj.size) ||
+    obj.size <= 0 ||
+    obj.size > DRAFTS_MAX_ATTACHMENT_META_BYTES
+  ) {
+    return null;
+  }
+  const category =
+    typeof obj.category === 'string' && ALLOWED_DRAFT_CATEGORIES.has(obj.category)
+      ? (obj.category as CloudDraftUploadedAttachment['category'])
+      : 'file';
+  const name = obj.name.slice(0, 256);
+  const originalName =
+    typeof obj.originalName === 'string' && obj.originalName.trim()
+      ? obj.originalName.slice(0, 256)
+      : name;
+  return {
+    id: typeof obj.id === 'string' && obj.id.trim() ? obj.id.slice(0, 256) : obj.path.slice(0, 256),
+    name,
+    path: obj.path,
+    ext: typeof obj.ext === 'string' ? obj.ext.slice(0, 32) : '',
+    size: obj.size,
+    sha256: typeof obj.sha256 === 'string' ? obj.sha256.slice(0, 128) : '',
+    category,
+    mimeType: sanitizeMimeTypeHeader(obj.mimeType),
+    originalName,
+    ...(typeof obj.url === 'string' && obj.url.trim() && obj.url.length <= 2048 ? { url: obj.url } : {}),
+    ...(obj.pathOrigin === 'desktop-host' ? { pathOrigin: 'desktop-host' as const } : {}),
+  };
+}
+
+function sanitizeCloudDraftAttachments(raw: unknown): CloudDraftAttachment[] | null {
+  if (!Array.isArray(raw) || raw.length > DRAFTS_MAX_ATTACHMENTS) return null;
+  const seenBlobIds = new Set<string>();
+  const out: CloudDraftAttachment[] = [];
+  let totalCloudBytes = 0;
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') return null;
+    const obj = item as Record<string, unknown>;
+    if (typeof obj.blobId !== 'string' || !DRAFTS_BLOB_ID_RE.test(obj.blobId)) return null;
+    if (seenBlobIds.has(obj.blobId)) continue;
+    seenBlobIds.add(obj.blobId);
+    if (typeof obj.name !== 'string' || !obj.name.trim()) return null;
+    if (
+      typeof obj.size !== 'number' ||
+      !Number.isSafeInteger(obj.size) ||
+      obj.size <= 0 ||
+      obj.size > DRAFTS_MAX_ATTACHMENT_META_BYTES
+    ) {
+      return null;
+    }
+    const cloudStored = obj.cloudStored === true;
+    if (cloudStored) {
+      if (obj.size > DRAFTS_MAX_BLOB_BYTES) return null;
+      totalCloudBytes += obj.size;
+      if (totalCloudBytes > DRAFTS_MAX_TOTAL_CLOUD_BYTES) return null;
+    }
+    const category =
+      typeof obj.category === 'string' && ALLOWED_DRAFT_CATEGORIES.has(obj.category)
+        ? (obj.category as CloudDraftAttachment['category'])
+        : 'file';
+    const mimeType = sanitizeMimeTypeHeader(typeof obj.mimeType === 'string' ? obj.mimeType : null);
+    const sha256Val =
+      typeof obj.sha256 === 'string' && DRAFTS_SHA256_RE.test(obj.sha256)
+        ? obj.sha256.toLowerCase()
+        : undefined;
+    const uploaded = obj.uploaded ? sanitizeCloudUploadedAttachment(obj.uploaded) : null;
+    const uploadedTargetDeviceId =
+      typeof obj.uploadedTargetDeviceId === 'string' && obj.uploadedTargetDeviceId.trim()
+        ? obj.uploadedTargetDeviceId.trim().slice(0, 128)
+        : undefined;
+    const uploadedAt =
+      typeof obj.uploadedAt === 'number' && Number.isFinite(obj.uploadedAt) && obj.uploadedAt > 0
+        ? Math.floor(obj.uploadedAt)
+        : undefined;
+    out.push({
+      blobId: obj.blobId,
+      name: obj.name.slice(0, 256),
+      size: obj.size,
+      mimeType,
+      category,
+      ...(sha256Val ? { sha256: sha256Val } : {}),
+      cloudStored,
+      ...(uploaded ? { uploaded } : {}),
+      ...(uploaded && uploadedTargetDeviceId ? { uploadedTargetDeviceId } : {}),
+      ...(uploaded && uploadedAt ? { uploadedAt } : {}),
+    });
+  }
+  return out;
+}
+
+function parseStoredCloudDraft(raw: unknown): CloudNewThreadDraft | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  if (obj.schemaVersion !== 1) return null;
+  const prompt = typeof obj.prompt === 'string' ? obj.prompt.slice(0, DRAFTS_MAX_PROMPT_CHARS) : '';
+  const executorId = typeof obj.executorId === 'string' ? obj.executorId.trim().slice(0, 128) : '';
+  const workingDir = typeof obj.workingDir === 'string' ? obj.workingDir.slice(0, 1024) : '';
+  const modelSelection = sanitizeCloudModelSelection(obj.modelSelection);
+  const attachments = sanitizeCloudDraftAttachments(obj.attachments ?? []) ?? [];
+  const serverRev =
+    typeof obj.serverRev === 'number' && Number.isSafeInteger(obj.serverRev) && obj.serverRev >= 0
+      ? obj.serverRev
+      : 0;
+  const updatedAt =
+    typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt) && obj.updatedAt >= 0
+      ? Math.floor(obj.updatedAt)
+      : 0;
+  const cleared = obj.cleared === true;
+  return {
+    schemaVersion: 1,
+    prompt,
+    executorId,
+    workingDir,
+    modelSelection,
+    attachments,
+    serverRev,
+    updatedAt,
+    cleared,
+  };
+}
+
+function parsePutCloudDraftInput(
+  raw: unknown,
+  nowMs: number,
+): {
+  prompt: string;
+  executorId: string;
+  workingDir: string;
+  modelSelection: CloudDraftModelSelection | null;
+  attachments: CloudDraftAttachment[];
+  updatedAt: number;
+  expectedServerRev?: number;
+  force: boolean;
+} | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  if (obj.schemaVersion !== 1) return null;
+  if (typeof obj.prompt !== 'string' || obj.prompt.length > DRAFTS_MAX_PROMPT_CHARS) return null;
+  const executorId = typeof obj.executorId === 'string' ? obj.executorId.trim().slice(0, 128) : '';
+  const workingDir = typeof obj.workingDir === 'string' ? obj.workingDir.slice(0, 1024) : '';
+  const modelSelection = sanitizeCloudModelSelection(obj.modelSelection);
+  const attachments = sanitizeCloudDraftAttachments(obj.attachments ?? []);
+  if (!attachments) return null;
+  const updatedAt = normalizeDiagnosticTimestamp(obj.updatedAt, nowMs);
+  let expectedServerRev: number | undefined;
+  if (obj.expectedServerRev !== undefined && obj.expectedServerRev !== null) {
+    if (
+      typeof obj.expectedServerRev !== 'number' ||
+      !Number.isSafeInteger(obj.expectedServerRev) ||
+      obj.expectedServerRev < 0
+    ) {
+      return null;
+    }
+    expectedServerRev = obj.expectedServerRev;
+  }
+  const force = obj.force === true;
+  return {
+    prompt: obj.prompt,
+    executorId,
+    workingDir,
+    modelSelection,
+    attachments,
+    updatedAt,
+    expectedServerRev,
+    force,
+  };
+}
+
+async function readBytesWithLimit(
+  request: Request,
+  maxBytes: number,
+): Promise<{ ok: true; bytes: Uint8Array } | { ok: false; reason: 'empty' | 'too-large' | 'read-error' }> {
+  const rawLen = request.headers.get('content-length');
+  if (rawLen !== null) {
+    const declaredLength = Number(rawLen);
+    if (Number.isFinite(declaredLength)) {
+      if (declaredLength <= 0) return { ok: false, reason: 'empty' };
+      if (declaredLength > maxBytes) return { ok: false, reason: 'too-large' };
+    }
+  }
+  if (!request.body) {
+    try {
+      const buf = new Uint8Array(await request.arrayBuffer());
+      if (buf.byteLength === 0) return { ok: false, reason: 'empty' };
+      if (buf.byteLength > maxBytes) return { ok: false, reason: 'too-large' };
+      return { ok: true, bytes: buf };
+    } catch {
+      return { ok: false, reason: 'read-error' };
+    }
+  }
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return { ok: false, reason: 'too-large' };
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return { ok: false, reason: 'read-error' };
+  }
+  if (total === 0) return { ok: false, reason: 'empty' };
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { ok: true, bytes: merged };
+}
 
 async function readTextWithByteLimit(
   request: Request,
@@ -541,6 +892,29 @@ function extractVerifiedAccountId(payload: unknown): string | null {
   return null;
 }
 
+/**
+ * Extracts the active membership-scoped identifier from `GET /api/me` for per-membership
+ * draft isolation (a single passport may hold distinct personal and enterprise memberships).
+ */
+function extractVerifiedDraftNamespace(payload: unknown): string | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const obj = payload as Record<string, unknown>;
+  const membership = obj.membership && typeof obj.membership === 'object'
+    ? (obj.membership as Record<string, unknown>)
+    : null;
+  const membershipId = membership?.id;
+  if (typeof membershipId === 'string' && membershipId.trim().length > 0 && membershipId.length <= 256) {
+    const orgId =
+      typeof membership?.orgId === 'string' && membership.orgId.trim()
+        ? membership.orgId.trim()
+        : typeof membership?.organizationId === 'string' && membership.organizationId.trim()
+          ? membership.organizationId.trim()
+          : '';
+    return orgId ? `${membershipId.trim()}__${orgId}` : membershipId.trim();
+  }
+  return extractVerifiedAccountId(payload);
+}
+
 const HTTPS_COOKIE_NAME = '__Host-nara_ws_auth';
 const LOCAL_COOKIE_NAME = 'nara_ws_auth';
 const HTTPS_TICKET_PREFIX = '__Host-nara_wst_';
@@ -680,6 +1054,7 @@ export async function handleProxyRequest(
   upstreamFetch: typeof fetch = fetch,
   turnLimiter: TurnCredentialLimiter = defaultTurnLimiter,
   diagnosticsLimiter: DiagnosticsIngestLimiter = defaultDiagnosticsLimiter,
+  draftsLimiter: DiagnosticsIngestLimiter = defaultDraftsLimiter,
 ): Promise<Response> {
   const url = new URL(request.url);
 
@@ -1086,6 +1461,379 @@ export async function handleProxyRequest(
       batchId,
       stored: batch.events.length,
     });
+  }
+
+  // Cross-browser new-thread draft & attachment sync -> Cloudflare R2 (`nara-drafts`).
+  if (url.pathname === '/proxy/drafts/new-thread' || url.pathname.startsWith('/proxy/drafts/new-thread/blobs/')) {
+    const isBlobRoute = url.pathname.startsWith('/proxy/drafts/new-thread/blobs/');
+    const blobId = isBlobRoute ? url.pathname.slice('/proxy/drafts/new-thread/blobs/'.length) : null;
+    if (isBlobRoute && (!blobId || !DRAFTS_BLOB_ID_RE.test(blobId))) {
+      return jsonResponse(400, { error: 'Invalid draft blob identifier' });
+    }
+    if (request.method !== 'GET' && request.method !== 'PUT' && request.method !== 'DELETE') {
+      return jsonResponse(405, { error: 'Method not allowed' });
+    }
+    const fetchSite = request.headers.get('sec-fetch-site');
+    if (fetchSite && fetchSite !== 'same-origin' && !(isLocalhost(url.hostname) && fetchSite === 'same-site')) {
+      return jsonResponse(403, { error: 'Cross-site draft request rejected' });
+    }
+    if (!env.DRAFTS_BUCKET) {
+      return jsonResponse(503, { error: 'Draft storage not configured' });
+    }
+    const regionParam = url.searchParams.get('region') ?? request.headers.get('x-nara-region');
+    if (regionParam !== 'cn' && regionParam !== 'global') {
+      return jsonResponse(400, { error: 'Valid region ("cn" | "global") is required' });
+    }
+    const region: ProxyRegion = regionParam;
+    const authHeader = request.headers.get('authorization');
+    if (!isValidAuthorizationHeader(authHeader) || !authHeader.startsWith('Bearer ')) {
+      return jsonResponse(401, { error: 'Bearer authorization required for drafts' });
+    }
+    const nowMs = Date.now();
+    const tokenExpMs = parseBearerJwtExpMs(authHeader);
+    if (tokenExpMs !== null && tokenExpMs <= nowMs) {
+      return jsonResponse(401, { error: 'Expired account token' });
+    }
+
+    const tokenKey = `${region}:${await sha256Hex(authHeader)}`;
+    let accountId = draftsLimiter.getCachedAccount(tokenKey);
+    if (!accountId) {
+      const clientIp = request.headers.get('cf-connecting-ip')?.trim() || 'anonymous';
+      const admissionKey = `draft-auth:${region}:${clientIp}`;
+      if (env.DRAFTS_RATE_LIMITER) {
+        try {
+          const edgeAuthLimit = await env.DRAFTS_RATE_LIMITER.limit({ key: admissionKey });
+          if (!edgeAuthLimit.success) {
+            return jsonResponse(
+              429,
+              { error: 'Draft authentication rate limit exceeded' },
+              { 'retry-after': '60' },
+            );
+          }
+        } catch {
+          // Edge limiter unavailable: fall through to isolate admission budget.
+        }
+      }
+      const preVerifyBudget = draftsLimiter.checkUnverifiedAdmission(admissionKey);
+      if (!preVerifyBudget.allowed) {
+        return jsonResponse(
+          429,
+          { error: 'Draft authentication rate limit exceeded' },
+          { 'retry-after': String(preVerifyBudget.retryAfterSec ?? 60) },
+        );
+      }
+      try {
+        const verifyRes = await upstreamFetch(`${UPSTREAM_ORIGINS[region].auth}/api/me`, {
+          method: 'GET',
+          headers: { authorization: authHeader, accept: 'application/json' },
+          redirect: 'manual',
+          signal: AbortSignal.timeout(5_000),
+        });
+        if (verifyRes.status === 401 || verifyRes.status === 403) {
+          return jsonResponse(401, { error: 'Invalid or expired account token' });
+        }
+        if (!verifyRes.ok) {
+          return jsonResponse(503, { error: 'Account verification temporarily unavailable' });
+        }
+        const mePayload = await verifyRes.json().catch(() => null);
+        accountId = extractVerifiedDraftNamespace(mePayload);
+      } catch {
+        return jsonResponse(503, { error: 'Account verification temporarily unavailable' });
+      }
+      if (!accountId) {
+        return jsonResponse(401, { error: 'Unable to establish verified account identity' });
+      }
+      draftsLimiter.storeCachedAccount(tokenKey, accountId, tokenExpMs);
+    }
+
+    const accountKey = `${region}:${accountId}`;
+    if (env.DRAFTS_RATE_LIMITER) {
+      try {
+        const edgeLimit = await env.DRAFTS_RATE_LIMITER.limit({ key: `draft:${accountKey}` });
+        if (!edgeLimit.success) {
+          return jsonResponse(
+            429,
+            { error: 'Draft sync rate limit exceeded' },
+            { 'retry-after': '60' },
+          );
+        }
+      } catch {
+        // Edge limiter unavailable: fall through to isolate budget.
+      }
+    }
+    const budget = draftsLimiter.checkRequest(accountKey);
+    if (!budget.allowed) {
+      return jsonResponse(
+        429,
+        { error: 'Draft sync rate limit exceeded' },
+        { 'retry-after': String(budget.retryAfterSec ?? 60) },
+      );
+    }
+
+    const safeAccount = sanitizeAccountPathSegment(accountId);
+    const draftKey = `v1/${region}/${safeAccount}/new-thread.json`;
+    const blobKeyFor = (id: string) => `v1/${region}/${safeAccount}/blobs/${id}`;
+
+    if (isBlobRoute && blobId) {
+      const key = blobKeyFor(blobId);
+      if (request.method === 'GET') {
+        let obj: DraftsR2Object | null;
+        try {
+          obj = await env.DRAFTS_BUCKET.get(key);
+        } catch {
+          return jsonResponse(503, { error: 'Failed to read draft attachment' });
+        }
+        if (!obj || !obj.body) {
+          return jsonResponse(404, { error: 'Draft attachment not found' });
+        }
+        return new Response(obj.body, {
+          status: 200,
+          headers: {
+            'content-type': sanitizeMimeTypeHeader(obj.httpMetadata?.contentType ?? null),
+            'content-length': String(obj.size),
+            'cache-control': 'private, no-store',
+            'x-content-type-options': 'nosniff',
+            'content-disposition': 'attachment',
+          },
+        });
+      }
+      if (request.method === 'PUT') {
+        const readRes = await readBytesWithLimit(request, DRAFTS_MAX_BLOB_BYTES);
+        if (!readRes.ok) {
+          if (readRes.reason === 'too-large') {
+            return jsonResponse(413, { error: 'Draft attachment exceeds 25 MiB limit' });
+          }
+          return jsonResponse(400, {
+            error: readRes.reason === 'empty' ? 'Draft attachment cannot be empty' : 'Failed to read attachment body',
+          });
+        }
+        const contentType = sanitizeMimeTypeHeader(request.headers.get('content-type'));
+        const rawSha256 = request.headers.get('x-nara-sha256')?.trim() ?? '';
+        const sha256Meta = DRAFTS_SHA256_RE.test(rawSha256) ? rawSha256.toLowerCase() : undefined;
+        try {
+          await env.DRAFTS_BUCKET.put(key, readRes.bytes, {
+            httpMetadata: { contentType },
+            customMetadata: {
+              accountId: safeAccount,
+              region,
+              size: String(readRes.bytes.byteLength),
+              ...(sha256Meta ? { sha256: sha256Meta } : {}),
+            },
+          });
+        } catch {
+          return jsonResponse(503, { error: 'Failed to store draft attachment' });
+        }
+        return jsonResponse(200, { ok: true, blobId, size: readRes.bytes.byteLength });
+      }
+      // DELETE blob
+      try {
+        await env.DRAFTS_BUCKET.delete(key);
+      } catch {
+        return jsonResponse(503, { error: 'Failed to delete draft attachment' });
+      }
+      return jsonResponse(200, { ok: true, blobId });
+    }
+
+    // Metadata route: /proxy/drafts/new-thread
+    const readExistingDraftWithMeta = async (): Promise<{
+      draft: CloudNewThreadDraft | null;
+      etag: string | undefined;
+      exists: boolean;
+    }> => {
+      const obj = await env.DRAFTS_BUCKET!.get(draftKey);
+      if (!obj) return { draft: null, etag: undefined, exists: false };
+      try {
+        const text = await obj.text();
+        return { draft: parseStoredCloudDraft(JSON.parse(text)), etag: obj.etag, exists: true };
+      } catch {
+        return { draft: null, etag: obj.etag, exists: true };
+      }
+    };
+
+    if (request.method === 'GET') {
+      try {
+        const { draft: existing } = await readExistingDraftWithMeta();
+        return jsonResponse(200, { draft: existing });
+      } catch {
+        return jsonResponse(503, { error: 'Failed to read draft' });
+      }
+    }
+
+    if (request.method === 'PUT') {
+      const bodyRead = await readTextWithByteLimit(request, DRAFTS_MAX_JSON_BYTES);
+      if (!bodyRead.ok) {
+        return bodyRead.reason === 'too-large'
+          ? jsonResponse(413, { error: 'Draft payload exceeds 128 KiB limit' })
+          : jsonResponse(400, { error: 'Failed to read draft body' });
+      }
+      let parsedRaw: unknown;
+      try {
+        parsedRaw = JSON.parse(bodyRead.text);
+      } catch {
+        return jsonResponse(400, { error: 'Invalid JSON body' });
+      }
+      const input = parsePutCloudDraftInput(parsedRaw, nowMs);
+      if (!input) {
+        return jsonResponse(400, { error: 'Invalid draft payload schema' });
+      }
+
+      let existingSnap: { draft: CloudNewThreadDraft | null; etag: string | undefined; exists: boolean };
+      try {
+        existingSnap = await readExistingDraftWithMeta();
+      } catch {
+        return jsonResponse(503, { error: 'Failed to read existing draft' });
+      }
+      const existing = existingSnap.draft;
+      const currentRev = existing?.serverRev ?? 0;
+      if (!input.force && input.expectedServerRev !== undefined && input.expectedServerRev !== currentRev) {
+        return jsonResponse(409, { error: 'Draft conflict', draft: existing });
+      }
+
+      const stored: CloudNewThreadDraft = {
+        schemaVersion: 1,
+        prompt: input.prompt,
+        executorId: input.executorId,
+        workingDir: input.workingDir,
+        modelSelection: input.modelSelection,
+        attachments: input.attachments,
+        serverRev: currentRev + 1,
+        updatedAt: input.updatedAt,
+        cleared: false,
+      };
+
+      const onlyIf: DraftsR2Conditional | undefined = input.force
+        ? undefined
+        : existingSnap.exists
+          ? existingSnap.etag
+            ? { etagMatches: existingSnap.etag }
+            : undefined
+          : { etagDoesNotMatch: '*' };
+
+      try {
+        const putResult = await env.DRAFTS_BUCKET.put(draftKey, JSON.stringify(stored), {
+          httpMetadata: { contentType: 'application/json; charset=utf-8' },
+          customMetadata: {
+            accountId: safeAccount,
+            region,
+            serverRev: String(stored.serverRev),
+          },
+          ...(onlyIf ? { onlyIf } : {}),
+        });
+        if (onlyIf && putResult === null) {
+          const latest = await readExistingDraftWithMeta().catch(() => ({
+            draft: existing,
+            etag: undefined,
+            exists: existingSnap.exists,
+          }));
+          return jsonResponse(409, { error: 'Draft conflict', draft: latest.draft });
+        }
+      } catch {
+        return jsonResponse(503, { error: 'Failed to persist draft' });
+      }
+
+      // Only clean up removed blobs AFTER the winning conditional write commits.
+      if (existing?.attachments.length) {
+        const nextBlobIds = new Set(stored.attachments.map((att) => att.blobId));
+        const removedKeys = existing.attachments
+          .filter((att) => !nextBlobIds.has(att.blobId))
+          .map((att) => blobKeyFor(att.blobId));
+        if (removedKeys.length > 0) {
+          await env.DRAFTS_BUCKET.delete(removedKeys).catch(() => undefined);
+        }
+      }
+
+      return jsonResponse(200, { ok: true, draft: stored });
+    }
+
+    // DELETE /proxy/drafts/new-thread
+    let existingSnap: { draft: CloudNewThreadDraft | null; etag: string | undefined; exists: boolean };
+    try {
+      existingSnap = await readExistingDraftWithMeta();
+    } catch {
+      return jsonResponse(503, { error: 'Failed to read existing draft' });
+    }
+    const existing = existingSnap.draft;
+    const rawExpectedRev = url.searchParams.get('expectedServerRev');
+    let hasExpectedRev = false;
+    if (rawExpectedRev !== null && rawExpectedRev !== '') {
+      const expectedRev = Number(rawExpectedRev);
+      if (!Number.isSafeInteger(expectedRev) || expectedRev < 0) {
+        return jsonResponse(400, { error: 'Invalid expectedServerRev' });
+      }
+      hasExpectedRev = true;
+      if (existing && !existing.cleared && existing.serverRev !== expectedRev) {
+        return jsonResponse(409, { error: 'Draft conflict', draft: existing });
+      }
+    }
+
+    const keysToDelete = new Set<string>();
+    if (existing?.attachments.length) {
+      for (const att of existing.attachments) {
+        keysToDelete.add(blobKeyFor(att.blobId));
+      }
+    }
+    const extraBlobIds = url.searchParams.get('blobIds');
+    if (extraBlobIds) {
+      for (const rawId of extraBlobIds.split(',').slice(0, DRAFTS_MAX_ATTACHMENTS)) {
+        const trimmed = rawId.trim();
+        if (DRAFTS_BLOB_ID_RE.test(trimmed)) {
+          keysToDelete.add(blobKeyFor(trimmed));
+        }
+      }
+    }
+
+    if (existing?.cleared && keysToDelete.size === 0) {
+      return jsonResponse(200, { ok: true, draft: existing });
+    }
+
+    const tombstone: CloudNewThreadDraft = {
+      schemaVersion: 1,
+      prompt: '',
+      executorId: '',
+      workingDir: '',
+      modelSelection: null,
+      attachments: [],
+      serverRev: (existing?.serverRev ?? 0) + 1,
+      updatedAt: nowMs,
+      cleared: true,
+    };
+    const deleteOnlyIf: DraftsR2Conditional | undefined = !hasExpectedRev
+      ? undefined
+      : existingSnap.exists
+        ? existingSnap.etag
+          ? { etagMatches: existingSnap.etag }
+          : undefined
+        : { etagDoesNotMatch: '*' };
+
+    try {
+      const putResult = await env.DRAFTS_BUCKET.put(draftKey, JSON.stringify(tombstone), {
+        httpMetadata: { contentType: 'application/json; charset=utf-8' },
+        customMetadata: {
+          accountId: safeAccount,
+          region,
+          serverRev: String(tombstone.serverRev),
+          cleared: '1',
+        },
+        ...(deleteOnlyIf ? { onlyIf: deleteOnlyIf } : {}),
+      });
+      if (deleteOnlyIf && putResult === null) {
+        const latest = await readExistingDraftWithMeta().catch(() => ({
+          draft: existing,
+          etag: undefined,
+          exists: existingSnap.exists,
+        }));
+        return jsonResponse(409, { error: 'Draft conflict', draft: latest.draft });
+      }
+    } catch {
+      return jsonResponse(503, { error: 'Failed to clear draft' });
+    }
+
+    // Only delete attachment blobs AFTER the tombstone commit wins.
+    if (keysToDelete.size > 0) {
+      await env.DRAFTS_BUCKET.delete([...keysToDelete]).catch(() => undefined);
+    }
+
+    return jsonResponse(200, { ok: true, draft: tombstone });
   }
 
   const target = parseProxyTarget(url.pathname);

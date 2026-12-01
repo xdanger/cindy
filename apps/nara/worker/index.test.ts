@@ -4,6 +4,8 @@ import {
   createTurnCredentialLimiter,
   handleProxyRequest,
   type DiagnosticsR2Bucket,
+  type DraftsR2Bucket,
+  type DraftsR2Object,
 } from './index.ts';
 
 describe('Nara Cloudflare Worker thin edge proxy', () => {
@@ -906,5 +908,374 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
       createDiagnosticsIngestLimiter(),
     );
     expect(expiredRes.status).toBe(401);
+  });
+
+  // Basis: Cross-browser new-thread draft + attachment R2 storage API (`/proxy/drafts/new-thread`).
+  // Coverage gap: New Worker routes for R2 draft metadata CRUD, binary blob streaming, optimistic concurrency (409),
+  //               orphan blob cleanup, tombstone deletion, and per-account isolation had no test coverage.
+  // Minimal failing input: PUT draft + blob under user A, conflict on stale expectedServerRev, DELETE tombstone, and
+  //                        cross-account GET isolation check.
+  // Tier: unit (in-memory DraftsR2Bucket fake).
+  it('stores, serves, reconciles conflicts, cleans up blobs, and isolates per-account new-thread drafts in R2', async () => {
+    const store = new Map<
+      string,
+      {
+        bytes: Uint8Array;
+        etag: string;
+        httpMetadata?: { contentType?: string };
+        customMetadata?: Record<string, string>;
+      }
+    >();
+    let etagSeq = 1;
+    const bucket: DraftsR2Bucket = {
+      async get(key: string): Promise<DraftsR2Object | null> {
+        const entry = store.get(key);
+        if (!entry) return null;
+        const copy = new Uint8Array(entry.bytes);
+        return {
+          size: copy.byteLength,
+          etag: entry.etag,
+          httpMetadata: entry.httpMetadata,
+          customMetadata: entry.customMetadata,
+          body: new ReadableStream({
+            start(controller) {
+              controller.enqueue(copy);
+              controller.close();
+            },
+          }),
+          async text() {
+            return new TextDecoder().decode(copy);
+          },
+        };
+      },
+      async put(key, value, options) {
+        const existing = store.get(key);
+        if (options?.onlyIf?.etagMatches !== undefined) {
+          if (!existing || existing.etag !== options.onlyIf.etagMatches) {
+            return null;
+          }
+        }
+        if (options?.onlyIf?.etagDoesNotMatch === '*') {
+          if (existing) {
+            return null;
+          }
+        }
+        let bytes: Uint8Array;
+        if (typeof value === 'string') {
+          bytes = new TextEncoder().encode(value);
+        } else if (value instanceof Uint8Array) {
+          bytes = new Uint8Array(value);
+        } else if (ArrayBuffer.isView(value)) {
+          bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+        } else if (value instanceof ArrayBuffer) {
+          bytes = new Uint8Array(value);
+        } else {
+          bytes = new Uint8Array(await new Response(value).arrayBuffer());
+        }
+        const etag = `etag-${etagSeq++}`;
+        store.set(key, {
+          bytes,
+          etag,
+          httpMetadata: options?.httpMetadata,
+          customMetadata: options?.customMetadata,
+        });
+        return { etag };
+      },
+      async delete(keys) {
+        const list = Array.isArray(keys) ? keys : [keys];
+        for (const k of list) store.delete(k);
+      },
+    };
+
+    const upstream = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const auth = new Headers(init?.headers).get('authorization');
+      if (auth === 'Bearer tok-alice') {
+        return new Response(
+          JSON.stringify({ passportId: 'passport-shared', membership: { id: 'user-alice' } }),
+          { status: 200 },
+        );
+      }
+      if (auth === 'Bearer tok-alice-org') {
+        return new Response(
+          JSON.stringify({
+            passportId: 'passport-shared',
+            membership: { id: 'user-alice-org', orgId: 'org-9' },
+          }),
+          { status: 200 },
+        );
+      }
+      if (auth === 'Bearer tok-bob') {
+        return new Response(
+          JSON.stringify({ passportId: 'passport-bob', membership: { id: 'user-bob' } }),
+          { status: 200 },
+        );
+      }
+      return new Response('Unauthorized', { status: 401 });
+    });
+
+    const limiter = createDiagnosticsIngestLimiter({ maxRequestsPerWindow: 60 });
+    const call = (req: Request) =>
+      handleProxyRequest(req, { DRAFTS_BUCKET: bucket }, upstream as typeof fetch, undefined, undefined, limiter);
+
+    // 1. Initial GET returns null draft
+    const initialRes = await call(
+      new Request('https://runcindy.com/proxy/drafts/new-thread?region=global', {
+        method: 'GET',
+        headers: { origin: 'https://runcindy.com', authorization: 'Bearer tok-alice' },
+      }),
+    );
+    expect(initialRes.status).toBe(200);
+    expect(await initialRes.json()).toEqual({ draft: null });
+
+    // 2. Upload two attachment blobs and save draft metadata
+    const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+    const putBlob1 = await call(
+      new Request('https://runcindy.com/proxy/drafts/new-thread/blobs/nd_blob0001?region=global', {
+        method: 'PUT',
+        headers: {
+          origin: 'https://runcindy.com',
+          authorization: 'Bearer tok-alice',
+          'content-type': 'image/png',
+        },
+        body: pngBytes,
+      }),
+    );
+    expect(putBlob1.status).toBe(200);
+
+    const putBlob2 = await call(
+      new Request('https://runcindy.com/proxy/drafts/new-thread/blobs/nd_blob0002?region=global', {
+        method: 'PUT',
+        headers: {
+          origin: 'https://runcindy.com',
+          authorization: 'Bearer tok-alice',
+          'content-type': 'text/plain',
+        },
+        body: new TextEncoder().encode('notes'),
+      }),
+    );
+    expect(putBlob2.status).toBe(200);
+
+    const putDraft1 = await call(
+      new Request('https://runcindy.com/proxy/drafts/new-thread?region=global', {
+        method: 'PUT',
+        headers: {
+          origin: 'https://runcindy.com',
+          authorization: 'Bearer tok-alice',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          schemaVersion: 1,
+          prompt: 'Draft prompt',
+          executorId: 'dev-1',
+          workingDir: '/repo/cindy',
+          modelSelection: { itemId: 'claude-sonnet', harness: 'claude-code', effort: 'high', speed: false },
+          attachments: [
+            { blobId: 'nd_blob0001', name: 'shot.png', size: 8, mimeType: 'image/png', category: 'image', cloudStored: true },
+            { blobId: 'nd_blob0002', name: 'notes.txt', size: 5, mimeType: 'text/plain', category: 'text', cloudStored: true },
+          ],
+          updatedAt: Date.now(),
+          expectedServerRev: 0,
+        }),
+      }),
+    );
+    expect(putDraft1.status).toBe(200);
+    const putDraft1Json = (await putDraft1.json()) as { ok: boolean; draft: { serverRev: number; prompt: string } };
+    expect(putDraft1Json.draft.serverRev).toBe(1);
+    expect(putDraft1Json.draft.prompt).toBe('Draft prompt');
+
+    // 3. Download blob verifies headers & bytes, while another account (Bob) is isolated and cannot read Alice's blob or draft
+    const getBlob1 = await call(
+      new Request('https://runcindy.com/proxy/drafts/new-thread/blobs/nd_blob0001?region=global', {
+        method: 'GET',
+        headers: { origin: 'https://runcindy.com', authorization: 'Bearer tok-alice' },
+      }),
+    );
+    expect(getBlob1.status).toBe(200);
+    expect(getBlob1.headers.get('content-type')).toBe('image/png');
+    expect(getBlob1.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(getBlob1.headers.get('cache-control')).toBe('private, no-store');
+    expect(new Uint8Array(await getBlob1.arrayBuffer())).toEqual(pngBytes);
+
+    const bobDraft = await call(
+      new Request('https://runcindy.com/proxy/drafts/new-thread?region=global', {
+        method: 'GET',
+        headers: { origin: 'https://runcindy.com', authorization: 'Bearer tok-bob' },
+      }),
+    );
+    expect(await bobDraft.json()).toEqual({ draft: null });
+    const bobBlob = await call(
+      new Request('https://runcindy.com/proxy/drafts/new-thread/blobs/nd_blob0001?region=global', {
+        method: 'GET',
+        headers: { origin: 'https://runcindy.com', authorization: 'Bearer tok-bob' },
+      }),
+    );
+    expect(bobBlob.status).toBe(404);
+
+    // 3b. Same passport under a different organization membership is isolated from personal drafts
+    const aliceOrgDraft = await call(
+      new Request('https://runcindy.com/proxy/drafts/new-thread?region=global', {
+        method: 'GET',
+        headers: { origin: 'https://runcindy.com', authorization: 'Bearer tok-alice-org' },
+      }),
+    );
+    expect(await aliceOrgDraft.json()).toEqual({ draft: null });
+
+    // 4. Stale expectedServerRev (and DELETE with expectedServerRev=0 against serverRev=1) return 409 Conflict
+    const unseenDel = await call(
+      new Request('https://runcindy.com/proxy/drafts/new-thread?region=global&expectedServerRev=0', {
+        method: 'DELETE',
+        headers: { origin: 'https://runcindy.com', authorization: 'Bearer tok-alice' },
+      }),
+    );
+    expect(unseenDel.status).toBe(409);
+    expect(store.has('v1/global/user-alice/blobs/nd_blob0001')).toBe(true);
+
+    const stalePut = await call(
+      new Request('https://runcindy.com/proxy/drafts/new-thread?region=global', {
+        method: 'PUT',
+        headers: {
+          origin: 'https://runcindy.com',
+          authorization: 'Bearer tok-alice',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          schemaVersion: 1,
+          prompt: 'Stale overwrite',
+          executorId: 'dev-1',
+          workingDir: '',
+          modelSelection: null,
+          attachments: [],
+          updatedAt: Date.now(),
+          expectedServerRev: 0,
+        }),
+      }),
+    );
+    expect(stalePut.status).toBe(409);
+
+    // 5. Updating draft with nd_blob0002 removed cleans up nd_blob0002 from R2 immediately
+    const putDraft2 = await call(
+      new Request('https://runcindy.com/proxy/drafts/new-thread?region=global', {
+        method: 'PUT',
+        headers: {
+          origin: 'https://runcindy.com',
+          authorization: 'Bearer tok-alice',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          schemaVersion: 1,
+          prompt: 'Draft prompt v2',
+          executorId: 'dev-1',
+          workingDir: '/repo/cindy',
+          modelSelection: null,
+          attachments: [
+            { blobId: 'nd_blob0001', name: 'shot.png', size: 8, mimeType: 'image/png', category: 'image', cloudStored: true },
+          ],
+          updatedAt: Date.now(),
+          expectedServerRev: 1,
+        }),
+      }),
+    );
+    expect(putDraft2.status).toBe(200);
+    expect(store.has('v1/global/user-alice/blobs/nd_blob0002')).toBe(false);
+    expect(store.has('v1/global/user-alice/blobs/nd_blob0001')).toBe(true);
+
+    // 6. DELETE with stale expectedServerRev returns 409; matching expectedServerRev deletes remaining blobs and writes tombstone
+    const staleDel = await call(
+      new Request('https://runcindy.com/proxy/drafts/new-thread?region=global&expectedServerRev=1', {
+        method: 'DELETE',
+        headers: { origin: 'https://runcindy.com', authorization: 'Bearer tok-alice' },
+      }),
+    );
+    expect(staleDel.status).toBe(409);
+
+    const okDel = await call(
+      new Request('https://runcindy.com/proxy/drafts/new-thread?region=global&expectedServerRev=2', {
+        method: 'DELETE',
+        headers: { origin: 'https://runcindy.com', authorization: 'Bearer tok-alice' },
+      }),
+    );
+    expect(okDel.status).toBe(200);
+    const delJson = (await okDel.json()) as { draft: { cleared: boolean; serverRev: number } };
+    expect(delJson.draft.cleared).toBe(true);
+    expect(delJson.draft.serverRev).toBe(3);
+    expect(store.has('v1/global/user-alice/blobs/nd_blob0001')).toBe(false);
+
+    // 7. Rejects invalid blobId traversal, empty blob, cross-site request, and unconfigured bucket
+    const badId = await call(
+      new Request('https://runcindy.com/proxy/drafts/new-thread/blobs/..%2Fevil?region=global', {
+        method: 'GET',
+        headers: { origin: 'https://runcindy.com', authorization: 'Bearer tok-alice' },
+      }),
+    );
+    expect(badId.status).toBe(400);
+
+    const emptyBlob = await call(
+      new Request('https://runcindy.com/proxy/drafts/new-thread/blobs/nd_empty001?region=global', {
+        method: 'PUT',
+        headers: { origin: 'https://runcindy.com', authorization: 'Bearer tok-alice' },
+        body: new Uint8Array(0),
+      }),
+    );
+    expect(emptyBlob.status).toBe(400);
+
+    const crossSite = await call(
+      new Request('https://runcindy.com/proxy/drafts/new-thread?region=global', {
+        method: 'GET',
+        headers: {
+          origin: 'https://runcindy.com',
+          'sec-fetch-site': 'cross-site',
+          authorization: 'Bearer tok-alice',
+        },
+      }),
+    );
+    expect(crossSite.status).toBe(403);
+
+    const unconfigured = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/drafts/new-thread?region=global', {
+        method: 'GET',
+        headers: { origin: 'https://runcindy.com', authorization: 'Bearer tok-alice' },
+      }),
+      {},
+      upstream as typeof fetch,
+    );
+    expect(unconfigured.status).toBe(503);
+
+    // 8. Concurrent conditional write race (ETag changed between GET and PUT) returns 409 and preserves blobs
+    const racingBucket: DraftsR2Bucket = {
+      get: bucket.get,
+      delete: bucket.delete,
+      async put(key, value, options) {
+        if (key.endsWith('/new-thread.json') && options?.onlyIf) {
+          return null; // Simulate another isolate committing first
+        }
+        return bucket.put(key, value, options);
+      },
+    };
+    const racedRes = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/drafts/new-thread?region=global', {
+        method: 'PUT',
+        headers: {
+          origin: 'https://runcindy.com',
+          authorization: 'Bearer tok-alice',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          schemaVersion: 1,
+          prompt: 'Raced edit',
+          executorId: 'dev-1',
+          workingDir: '',
+          modelSelection: null,
+          attachments: [],
+          updatedAt: Date.now(),
+          expectedServerRev: 3,
+        }),
+      }),
+      { DRAFTS_BUCKET: racingBucket },
+      upstream as typeof fetch,
+      undefined,
+      undefined,
+      limiter,
+    );
+    expect(racedRes.status).toBe(409);
   });
 });
