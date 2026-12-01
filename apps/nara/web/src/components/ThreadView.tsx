@@ -450,6 +450,7 @@ export function ThreadView({
   const [aborting, setAborting] = useState(false);
   const [lockingEditClientId, setLockingEditClientId] = useState<string | null>(null);
   const pendingLockRef = useRef<{ threadId: string; clientId: string } | null>(null);
+  const uncertainEditLocksRef = useRef<Map<string, { threadId: string; clientId: string }>>(new Map());
   const mountedRef = useRef(true);
   const [editingQueuedItem, setEditingQueuedItem] = useState<{
     threadId: string;
@@ -613,8 +614,45 @@ export function ThreadView({
           ?.(pendingLock.threadId, pendingLock.clientId, false)
           .catch(() => undefined);
       }
+      if (uncertainEditLocksRef.current.size > 0) {
+        const pendingCleanup = [...uncertainEditLocksRef.current.values()];
+        uncertainEditLocksRef.current.clear();
+        for (const entry of pendingCleanup) {
+          void onSetQueuedInputEditLockRef.current
+            ?.(entry.threadId, entry.clientId, false)
+            .catch(() => undefined);
+        }
+      }
     };
   }, []);
+
+  // Automatically retry releasing any uncertain edit lock (from an earlier timed-out/disconnected
+  // acquisition) once the executor is online and Desktop still reports that clientId locked.
+  useEffect(() => {
+    if (!activeThread.executorOnline || !inputProjection?.queueEditLocks?.length) return;
+    const activeLocks = new Set(inputProjection.queueEditLocks);
+    for (const [key, entry] of uncertainEditLocksRef.current.entries()) {
+      if (entry.threadId !== activeThread.id) continue;
+      if (!activeLocks.has(entry.clientId)) {
+        uncertainEditLocksRef.current.delete(key);
+        continue;
+      }
+      if (
+        editingQueuedItemRef.current?.clientId === entry.clientId ||
+        pendingLockRef.current?.clientId === entry.clientId
+      ) {
+        continue;
+      }
+      void onSetQueuedInputEditLockRef.current
+        ?.(entry.threadId, entry.clientId, false)
+        .then((proj) => {
+          if (!proj?.queueEditLocks?.includes(entry.clientId)) {
+            uncertainEditLocksRef.current.delete(key);
+          }
+        })
+        .catch(() => undefined);
+    }
+  }, [activeThread.executorOnline, activeThread.id, inputProjection?.queueEditLocks]);
 
   // Clear local edit state if the edited queued row disappears externally (e.g. cleared from Desktop)
   useEffect(() => {
@@ -964,6 +1002,17 @@ export function ThreadView({
       if (pendingLockRef.current === pendingToken) {
         pendingLockRef.current = null;
       }
+      // If Desktop already acquired the lock before the reply timed out or disconnected,
+      // try releasing it immediately and retain a retryable recovery marker until confirmed clear.
+      const lockKey = `${targetThreadId}::${item.clientId}`;
+      uncertainEditLocksRef.current.set(lockKey, { threadId: targetThreadId, clientId: item.clientId });
+      void onSetQueuedInputEditLock(targetThreadId, item.clientId, false)
+        .then((proj) => {
+          if (!proj?.queueEditLocks?.includes(item.clientId)) {
+            uncertainEditLocksRef.current.delete(lockKey);
+          }
+        })
+        .catch(() => undefined);
       if (mountedRef.current) {
         setSendError(err instanceof Error ? err.message : String(err));
       }
