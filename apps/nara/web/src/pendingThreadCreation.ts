@@ -51,6 +51,10 @@ export function buildOptimisticThread(input: {
   workingDir?: string;
   agentKind?: string;
   model?: string;
+  providerId?: string | null;
+  agentDeviceId?: string | null;
+  effort?: string | null;
+  fastMode?: import('./types').ModelSpeed;
   prompt?: string;
   attachments?: readonly NaraSerializedAttachment[];
   fallbackTitle: string;
@@ -85,6 +89,10 @@ export function buildOptimisticThread(input: {
     projectName,
     agentKind: input.agentKind ?? null,
     model: input.model ?? null,
+    ...(input.providerId !== undefined ? { providerId: input.providerId } : {}),
+    ...(input.agentDeviceId !== undefined ? { agentDeviceId: input.agentDeviceId } : {}),
+    ...(input.effort !== undefined ? { effort: input.effort } : {}),
+    ...(input.fastMode !== undefined ? { fastMode: input.fastMode } : {}),
     status: 'active',
     pinned: false,
     running: hasInitialInput,

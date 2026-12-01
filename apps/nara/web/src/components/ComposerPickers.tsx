@@ -44,16 +44,18 @@ export function usePopoverViewportLayout(
   anchorRef: RefObject<HTMLElement | null>,
   popoverRef: RefObject<HTMLElement | null>,
   depsKey = '',
-): { openUpward: boolean; style: CSSProperties | undefined } {
+): { openUpward: boolean; compact: boolean; style: CSSProperties | undefined } {
   const [layout, setLayout] = useState<{
     openUpward: boolean;
+    compact: boolean;
     maxHeight: number | null;
+    maxWidth: number | null;
     shiftX: number;
-  }>({ openUpward: false, maxHeight: null, shiftX: 0 });
+  }>({ openUpward: false, compact: false, maxHeight: null, maxWidth: null, shiftX: 0 });
 
   useLayoutEffect(() => {
     if (!open || typeof window === 'undefined') {
-      setLayout({ openUpward: false, maxHeight: null, shiftX: 0 });
+      setLayout({ openUpward: false, compact: false, maxHeight: null, maxWidth: null, shiftX: 0 });
       return;
     }
     const update = () => {
@@ -63,29 +65,50 @@ export function usePopoverViewportLayout(
 
       const pad = 16;
       const gap = 12;
+      const clipBoundary = anchor.closest<HTMLElement>('.nara-main-surface');
+      const clipRect = clipBoundary?.getBoundingClientRect() ?? null;
+      const minX = clipRect ? Math.max(pad, clipRect.left + pad) : pad;
+      const maxX = clipRect
+        ? Math.min(window.innerWidth - pad, clipRect.right - pad)
+        : window.innerWidth - pad;
+      const minY = clipRect ? Math.max(pad, clipRect.top + pad) : pad;
+      const maxY = clipRect
+        ? Math.min(window.innerHeight - pad, clipRect.bottom - pad)
+        : window.innerHeight - pad;
+
       const anchorRect = anchor.getBoundingClientRect();
-      const spaceBelow = Math.max(0, window.innerHeight - anchorRect.bottom - gap - pad);
-      const spaceAbove = Math.max(0, anchorRect.top - gap - pad);
+      const spaceBelow = Math.max(0, maxY - anchorRect.bottom - gap);
+      const spaceAbove = Math.max(0, anchorRect.top - gap - minY);
       const openUpward = spaceBelow < 320 && spaceAbove > spaceBelow;
       const availableHeight = openUpward ? spaceAbove : spaceBelow;
       const maxHeight = Math.max(180, Math.floor(availableHeight));
+      const availableWidth = clipRect ? Math.max(240, Math.floor(maxX - minX)) : null;
+      const compact =
+        window.innerWidth > MOBILE_BREAKPOINT_PX &&
+        availableWidth !== null &&
+        availableWidth < 520;
 
       let shiftX = 0;
       if (window.innerWidth > MOBILE_BREAKPOINT_PX) {
         const prevTransform = popover.style.transform;
+        const prevMaxWidth = popover.style.maxWidth;
         popover.style.transform = '';
+        if (availableWidth !== null) {
+          popover.style.maxWidth = `${availableWidth}px`;
+        }
         const popRect = popover.getBoundingClientRect();
         popover.style.transform = prevTransform;
-        if (popRect.right > window.innerWidth - pad) {
-          shiftX = window.innerWidth - pad - popRect.right;
+        popover.style.maxWidth = prevMaxWidth;
+        if (popRect.right > maxX) {
+          shiftX = maxX - popRect.right;
         }
-        if (popRect.left + shiftX < pad) {
-          shiftX += pad - (popRect.left + shiftX);
+        if (popRect.left + shiftX < minX) {
+          shiftX += minX - (popRect.left + shiftX);
         }
         shiftX = Math.round(shiftX);
       }
 
-      setLayout({ openUpward, maxHeight, shiftX });
+      setLayout({ openUpward, compact, maxHeight, maxWidth: availableWidth, shiftX });
     };
     update();
     window.addEventListener('resize', update);
@@ -94,6 +117,8 @@ export function usePopoverViewportLayout(
     if (resizeObserver) {
       if (anchorRef.current) resizeObserver.observe(anchorRef.current);
       if (anchorRef.current?.parentElement) resizeObserver.observe(anchorRef.current.parentElement);
+      const clipBoundary = anchorRef.current?.closest<HTMLElement>('.nara-main-surface');
+      if (clipBoundary) resizeObserver.observe(clipBoundary);
     }
     return () => {
       window.removeEventListener('resize', update);
@@ -102,14 +127,15 @@ export function usePopoverViewportLayout(
   }, [open, anchorRef, popoverRef, depsKey]);
 
   const style: CSSProperties | undefined =
-    layout.maxHeight !== null || layout.shiftX !== 0
+    layout.maxHeight !== null || layout.maxWidth !== null || layout.shiftX !== 0
       ? {
           ...(layout.maxHeight !== null ? { maxHeight: `${layout.maxHeight}px` } : {}),
+          ...(layout.maxWidth !== null ? { maxWidth: `${layout.maxWidth}px` } : {}),
           ...(layout.shiftX !== 0 ? { transform: `translateX(${layout.shiftX}px)` } : {}),
         }
       : undefined;
 
-  return { openUpward: layout.openUpward, style };
+  return { openUpward: layout.openUpward, compact: layout.compact, style };
 }
 
 function formatPlatform(platform: string): string {
