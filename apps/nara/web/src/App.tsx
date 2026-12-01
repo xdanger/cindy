@@ -1070,7 +1070,13 @@ export function App() {
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (isImeComposing(e)) return;
-      if (e.key === 'Escape' && !e.defaultPrevented) {
+      if (
+        e.key === 'Escape' &&
+        !e.defaultPrevented &&
+        !newThreadOpenRef.current &&
+        activeAnnouncementRef.current === null &&
+        !isOverlayRoute(routeRef.current)
+      ) {
         e.preventDefault();
         e.stopPropagation();
         setAccountOpen(false);
@@ -4438,6 +4444,7 @@ export function App() {
             setSidebarOpen((v) => !v);
             break;
           case 'newThread':
+            setAccountOpen(false);
             if (isMobile) setMobileDrawerOpen(false);
             if (isOverlayRoute(routeRef.current)) {
               closeOverlayPanel();
