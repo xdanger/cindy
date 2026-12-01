@@ -7,6 +7,7 @@ import {
   MobileDrawerHeader,
   type MobileDrawerChromeProps,
 } from './MobileDrawerChrome';
+import { InlineThreadRename } from './ThreadContextMenu';
 
 function isImageAvatar(avatar: string | null): boolean {
   if (!avatar) return false;
@@ -56,6 +57,12 @@ export function BuddySidebar({
   sidebarBottomSlot,
   onToggleSidebar,
   onSelectThread,
+  contextMenuThreadId = null,
+  renamingThreadId = null,
+  onThreadContextMenu,
+  onCommitRenameThread,
+  onCancelRenameThread,
+  onRenameError,
 }: {
   buddy: BuddyProfile;
   threads: UnifiedThread[];
@@ -66,6 +73,16 @@ export function BuddySidebar({
   sidebarBottomSlot?: ReactNode;
   onToggleSidebar: () => void;
   onSelectThread: (thread: UnifiedThread) => void;
+  contextMenuThreadId?: string | null;
+  renamingThreadId?: string | null;
+  onThreadContextMenu?: (
+    thread: UnifiedThread,
+    position: { x: number; y: number },
+    isMain: boolean,
+  ) => void;
+  onCommitRenameThread?: (thread: UnifiedThread, nextTitle: string) => void;
+  onCancelRenameThread?: () => void;
+  onRenameError?: (message: string) => void;
 }) {
   const { t } = useI18n();
   const hideLabel = t('nav.hideSidebar', { shortcut: toggleSidebarShortcut });
@@ -119,6 +136,8 @@ export function BuddySidebar({
           threads.map((thread) => {
             const active = thread.id === selectedThreadId;
             const isMain = thread.id === buddy.canonicalThreadId;
+            const isRenaming = !isMain && renamingThreadId === thread.id;
+            const isContextOpen = contextMenuThreadId === thread.id;
             const iconClass = [
               'nara-thread-icon-wrap',
               thread.running ? 'running' : '',
@@ -128,13 +147,48 @@ export function BuddySidebar({
               .filter(Boolean)
               .join(' ');
             const displayTitle = isMain ? t('buddy.mainChat', { name: buddy.name }) : thread.title;
+            if (isRenaming) {
+              return (
+                <div
+                  key={thread.id}
+                  role="listitem"
+                  className={`nara-thread-row editing ${active ? 'active' : ''}`}
+                >
+                  <div className={iconClass}>
+                    {thread.running ? (
+                      <span className="nara-spin" aria-hidden="true">
+                        <Loader2 size={13} />
+                      </span>
+                    ) : (
+                      <Diamond size={13} strokeWidth={1.75} />
+                    )}
+                    {thread.needsYou && <span className="nara-thread-badge-dot needs" />}
+                  </div>
+                  <div className="nara-thread-body">
+                    <InlineThreadRename
+                      thread={thread}
+                      initialTitle={thread.title}
+                      onCommit={(nextTitle) => onCommitRenameThread?.(thread, nextTitle)}
+                      onCancel={() => onCancelRenameThread?.()}
+                      onError={onRenameError}
+                    />
+                  </div>
+                </div>
+              );
+            }
             return (
               <button
                 key={thread.id}
                 type="button"
                 role="listitem"
-                className={`nara-thread-row ${active ? 'active' : ''}`}
+                className={`nara-thread-row ${active ? 'active' : ''} ${isContextOpen ? 'context-open' : ''}`}
                 onClick={() => onSelectThread(thread)}
+                onContextMenu={(e) => {
+                  if (!onThreadContextMenu) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onThreadContextMenu(thread, { x: e.clientX, y: e.clientY }, isMain);
+                }}
                 title={displayTitle}
               >
                 <div className={iconClass}>

@@ -2,13 +2,28 @@
  * Unified browser-direct runtime wiring `BrowserAuth`, `BrowserNaraController`,
  * and `BrowserThreadAggregator` into one event-emitting facade for the React UI.
  */
-import { projectionContainsInput, type Topic } from '@cindy/device-link';
+import {
+  buildSharedTaskInvitationLink,
+  confirmRemoteSessionDeletion,
+  projectionContainsInput,
+  SESSION_DELETE_STATUS_CHANNEL,
+  SHARED_TASK_HOST_CHANNEL,
+  TASK_MIGRATION_CHANNEL,
+  type SharedTaskHostCommand,
+  type TaskMigrationView,
+  type Topic,
+} from '@cindy/device-link';
 import {
   isAsyncQuestionReplyClientId,
   isAutoSentQueueItem,
   isOrcaQueueItem,
   isSyntheticTriggerText,
+  normalizeTaskTags,
+  patchSessionWithDeleteTarget,
   queueItemVisibleText,
+  type SessionDeleteTarget,
+  type TaskTagRequest,
+  type TaskTagResult,
 } from '@cindy/maker-shared';
 import type { AuthRegion, ProviderConfig, SocialProvider } from '@cindy/auth-client';
 import {
@@ -21,7 +36,7 @@ import {
   type NaraPersistImageRef,
   type NaraSerializedAttachment,
 } from '../attachments';
-import { BrowserAuth } from './browserAuth';
+import { BrowserAuth, REGION_PUBLIC_ENDPOINTS } from './browserAuth';
 import { randomUuid } from './browserCrypto';
 import { BrowserNaraController, type BrowserControllerEvent } from './browserController';
 import {
@@ -74,12 +89,14 @@ import type {
   AppStateResponse,
   AuthState,
   CreateThreadPayload,
+  MovedThreadProjectResult,
   OlderThreadMessagesResponse,
   PendingSsoLogin,
   RawMessage,
   RunnerDevice,
   RunnerMetaResponse,
   RunnerProjectAliasesSnapshot,
+  RunnerProjectOption,
   RunnerRemoteCatalogsResult,
   RunnerSyncError,
   RunScheduleNowResult,
@@ -90,10 +107,12 @@ import type {
   SwitchThreadModelResult,
   ThreadInputProjection,
   ThreadMessagesResponse,
+  ThreadMetaPatch,
   UnifiedSchedule,
   UnifiedThread,
   ThreadModelSwitchIntent,
   ThreadsResponse,
+  WorktreeRemovalPreflight,
 } from '../types';
 import {
   parseRemoteSchedule,
@@ -1465,7 +1484,30 @@ export class BrowserNaraRuntime {
             }
           }
         }
+      } else if (
+        push.channel === 'local-db:sessions:patched' &&
+        push.payload &&
+        typeof push.payload === 'object'
+      ) {
+        const p = push.payload as { sessionId?: unknown; patch?: unknown };
+        if (
+          typeof p.sessionId === 'string' &&
+          p.patch &&
+          typeof p.patch === 'object' &&
+          (p.patch as Record<string, unknown>).status === 'deleted'
+        ) {
+          const threadKey = makeThreadKey(push.deviceId, p.sessionId);
+          this.aggregator.applyLocalThreadPatch(threadKey, { status: 'deleted' });
+          this.purgeDeletedThreadCache(threadKey);
+        }
       }
+    } else if (
+      ev.type === 'threads-changed' &&
+      ev.data?.reason === 'delete' &&
+      typeof ev.data.threadId === 'string'
+    ) {
+      this.aggregator.applyLocalThreadPatch(ev.data.threadId, { status: 'deleted' });
+      this.purgeDeletedThreadCache(ev.data.threadId);
     }
     this.emitLocal(ev);
   }
@@ -1636,7 +1678,30 @@ export class BrowserNaraRuntime {
           args[1] as { clientId: string; text: string; files?: readonly NaraSerializedAttachment[] },
         );
       case 'archiveThread':
-        return this.archiveThread(args[0] as string, args[1] as 'active' | 'archived' | undefined);
+        return this.archiveThread(
+          args[0] as string,
+          args[1] as 'active' | 'archived' | undefined,
+          args[2] as { discardWorktreeChanges?: true } | undefined,
+        );
+      case 'patchThreadMeta':
+        return this.patchThreadMeta(args[0] as string, args[1] as ThreadMetaPatch);
+      case 'deleteThread':
+        return this.deleteThread(
+          args[0] as string,
+          args[1] as { deleteTarget?: SessionDeleteTarget } | undefined,
+        );
+      case 'regenerateThreadTitle':
+        return this.regenerateThreadTitle(args[0] as string);
+      case 'getWorktreeRemovalPreview':
+        return this.getWorktreeRemovalPreview(args[0] as string);
+      case 'executeTaskTags':
+        return this.executeTaskTags(args[0] as string, args[1] as TaskTagRequest);
+      case 'moveThreadToProject':
+        return this.moveThreadToProject(args[0] as string, args[1] as string | null);
+      case 'getRunnerProjects':
+        return this.getRunnerProjects(args[0] as string);
+      case 'invokeSharedTaskHost':
+        return this.invokeSharedTaskHost(args[0] as string, args[1] as SharedTaskHostCommand);
       case 'listSchedules':
         return this.listSchedules(
           args[0] as boolean | undefined,
@@ -2141,6 +2206,10 @@ export class BrowserNaraRuntime {
 
     if (channel === 'local-db:sessions:patched' && threadKey && p.patch && typeof p.patch === 'object') {
       const patch = p.patch as Record<string, unknown>;
+      if (patch.status === 'deleted') {
+        this.purgeDeletedThreadCache(threadKey, scope);
+        return;
+      }
       if ('clearedAt' in patch) {
         const nextClearedAt = parseMessageTimestamp(patch.clearedAt);
         const existing = this.threadMessagesMemCache.get(threadKey);
@@ -3474,19 +3543,31 @@ export class BrowserNaraRuntime {
 
   async getThreadMessages(threadId: string, limit = 80): Promise<ThreadMessagesResponse> {
     if (this.isFollowerProxy()) {
+      const startGen = this.scopeGeneration;
+      const startHistoryGen = this.threadHistoryGeneration.get(threadId) ?? 0;
       const startedAtSeq = this.liveThreads.getEventSeq(threadId);
-      const liveResult = await this.runOrProxy<ThreadMessagesResponse>(
-        'getThreadMessages',
-        [threadId, limit],
-        () => this.getThreadMessages(threadId, limit),
-        { retryOnFailover: true },
-      );
-      this.setMemThreadMessages(
-        threadId,
-        boundThreadMessagesResponse(liveResult, DEFAULT_MAX_MESSAGES_PER_THREAD),
-      );
-      this.liveThreads.applyMessagesResponse(threadId, liveResult, { startedAtSeq });
-      return liveResult;
+      this.beginThreadOp(threadId);
+      try {
+        const liveResult = await this.runOrProxy<ThreadMessagesResponse>(
+          'getThreadMessages',
+          [threadId, limit],
+          () => this.getThreadMessages(threadId, limit),
+          { retryOnFailover: true },
+        );
+        if (
+          this.scopeGeneration === startGen &&
+          (this.threadHistoryGeneration.get(threadId) ?? 0) === startHistoryGen
+        ) {
+          this.setMemThreadMessages(
+            threadId,
+            boundThreadMessagesResponse(liveResult, DEFAULT_MAX_MESSAGES_PER_THREAD),
+          );
+          this.liveThreads.applyMessagesResponse(threadId, liveResult, { startedAtSeq });
+        }
+        return liveResult;
+      } finally {
+        this.endThreadOp(threadId);
+      }
     }
     return this.getThreadMessagesForCaller(threadId, limit, this.tabLeader.tabId);
   }
@@ -4888,12 +4969,326 @@ export class BrowserNaraRuntime {
     });
   }
 
-  async archiveThread(threadId: string, status: 'active' | 'archived' = 'archived'): Promise<void> {
-    return this.runOrProxy('archiveThread', [threadId, status], async () => {
+  private purgeDeletedThreadCache(threadId: string, scopeOverride?: string | null): void {
+    // Advance fetch/history/live generations first so any in-flight history read or
+    // revalidation discards its stale payload instead of repopulating memory or IndexedDB.
+    this.threadMessagesFetchSeq.set(threadId, (this.threadMessagesFetchSeq.get(threadId) ?? 0) + 1);
+    this.threadHistoryGeneration.set(
+      threadId,
+      (this.threadHistoryGeneration.get(threadId) ?? 0) + 1,
+    );
+    this.threadMessagesLiveVersion.set(
+      threadId,
+      (this.threadMessagesLiveVersion.get(threadId) ?? 0) + 1,
+    );
+    this.threadMessagesMemCache.delete(threadId);
+    this.lastPersistedThreadMessagesFp.delete(threadId);
+    this.validatedOlderAnchors.delete(threadId);
+    this.pendingOfflineRevalidations.delete(threadId);
+    this.inFlightPushedMessages.delete(threadId);
+    this.liveThreads.clearThread(threadId);
+    const scope = scopeOverride ?? this.activeScope ?? this.getCurrentScope();
+    if (scope) {
+      void this.localCache.deleteThreadData(scope, threadId);
+    }
+  }
+
+  async archiveThread(
+    threadId: string,
+    status: 'active' | 'archived' = 'archived',
+    opts?: { discardWorktreeChanges?: true },
+  ): Promise<void> {
+    await this.patchThreadMeta(threadId, {
+      status,
+      ...(opts?.discardWorktreeChanges ? { discardWorktreeChanges: true } : {}),
+    });
+  }
+
+  async patchThreadMeta(
+    threadId: string,
+    patch: ThreadMetaPatch,
+  ): Promise<Record<string, unknown> | null> {
+    if (patch.status === 'deleted') {
+      await this.deleteThread(
+        threadId,
+        patch.deleteTarget ? { deleteTarget: patch.deleteTarget } : undefined,
+      );
+      const parsed = parseThreadKey(threadId);
+      return parsed ? { id: parsed.sessionId, status: 'deleted' } : null;
+    }
+    return this.runOrProxy('patchThreadMeta', [threadId, patch], async () => {
       const parsed = parseThreadKey(threadId);
       if (!parsed) throw new Error('Invalid thread id');
-      await this.controller.invoke(parsed.executorId, 'local-db:sessions:patch', [parsed.sessionId, { status }]);
-      this.emit({ type: 'threads-changed', data: { reason: `archive:${status}`, threadId } });
+      const updated = (await this.controller.invoke<Record<string, unknown> | null>(
+        parsed.executorId,
+        'local-db:sessions:patch-meta',
+        [parsed.sessionId, patch],
+      )) ?? null;
+      const localPatch: Parameters<BrowserThreadAggregator['applyLocalThreadPatch']>[1] = {};
+      if (patch.status !== undefined) {
+        localPatch.status =
+          updated?.status === 'active' || updated?.status === 'archived'
+            ? updated.status
+            : patch.status;
+      }
+      if (patch.title !== undefined) {
+        localPatch.title = typeof updated?.title === 'string' ? updated.title : patch.title;
+      }
+      if (patch.pinnedAt !== undefined) {
+        localPatch.pinnedAt =
+          updated && 'pinnedAt' in updated
+            ? typeof updated.pinnedAt === 'string' && updated.pinnedAt.trim()
+              ? updated.pinnedAt
+              : null
+            : patch.pinnedAt;
+      }
+      if (patch.snoozedUntil !== undefined) {
+        localPatch.snoozedUntil =
+          updated && 'snoozedUntil' in updated
+            ? typeof updated.snoozedUntil === 'string' && updated.snoozedUntil.trim()
+              ? updated.snoozedUntil
+              : null
+            : patch.snoozedUntil;
+        if (updated && 'snoozedAt' in updated) {
+          localPatch.snoozedAt =
+            typeof updated.snoozedAt === 'string' && updated.snoozedAt.trim()
+              ? updated.snoozedAt
+              : null;
+        }
+      }
+      this.aggregator.applyLocalThreadPatch(threadId, localPatch);
+      this.emit({ type: 'threads-changed', data: { reason: 'patch-meta', threadId } });
+      return updated;
+    });
+  }
+
+  async deleteThread(
+    threadId: string,
+    opts?: { deleteTarget?: SessionDeleteTarget },
+  ): Promise<void> {
+    const wasFollower = this.isFollowerProxy();
+    await this.runOrProxy('deleteThread', [threadId, opts], async () => {
+      const parsed = parseThreadKey(threadId);
+      if (!parsed) throw new Error('Invalid thread id');
+      const startGen = this.scopeGeneration;
+      const startScope = this.activeScope ?? this.getCurrentScope();
+      const assertCurrent = () => {
+        if (
+          this.scopeGeneration !== startGen ||
+          (startScope && this.activeScope !== startScope)
+        ) {
+          throw Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' });
+        }
+      };
+
+      await confirmRemoteSessionDeletion(parsed.sessionId, {
+        assertCurrent,
+        write: () =>
+          patchSessionWithDeleteTarget({ status: 'deleted' as const }, opts?.deleteTarget, (body) =>
+            this.controller.invoke<Record<string, unknown> | null>(
+              parsed.executorId,
+              'local-db:sessions:patch-meta',
+              [parsed.sessionId, body],
+            ),
+          ),
+        readStatus: () =>
+          this.controller.invoke(parsed.executorId, SESSION_DELETE_STATUS_CHANNEL, [
+            parsed.sessionId,
+          ]),
+      });
+
+      assertCurrent();
+      this.aggregator.applyLocalThreadPatch(threadId, { status: 'deleted' });
+      this.purgeDeletedThreadCache(threadId, startScope);
+      if (startScope && this.activeScope === startScope) {
+        for (const status of ['active', 'archived'] as const) {
+          const snap = this.buildCachedThreadsSnapshot(status);
+          if (!snap) continue;
+          const fpKey = `${startScope}::${status}`;
+          const nextFp = computeThreadsSnapshotFingerprint(snap);
+          if (this.lastPersistedSnapshotFp.get(fpKey) !== nextFp) {
+            void this.localCache.putThreadsSnapshot(startScope, status, snap).then((ok) => {
+              if (ok && this.scopeGeneration === startGen && this.activeScope === startScope) {
+                this.lastPersistedSnapshotFp.set(fpKey, nextFp);
+              }
+            });
+          }
+        }
+      }
+      this.emit({ type: 'threads-changed', data: { reason: 'delete', threadId } });
+    });
+    if (wasFollower) {
+      this.aggregator.applyLocalThreadPatch(threadId, { status: 'deleted' });
+      this.purgeDeletedThreadCache(threadId);
+    }
+  }
+
+  async regenerateThreadTitle(threadId: string): Promise<{ title: string | null }> {
+    return this.runOrProxy('regenerateThreadTitle', [threadId], async () => {
+      const parsed = parseThreadKey(threadId);
+      if (!parsed) throw new Error('Invalid thread id');
+      const res = (await this.controller.invoke<{ title?: unknown } | null>(
+        parsed.executorId,
+        'maker:regenerate-title',
+        [{ sessionId: parsed.sessionId }],
+      )) ?? null;
+      const title = typeof res?.title === 'string' && res.title.trim() ? res.title.trim() : null;
+      return { title };
+    });
+  }
+
+  async getWorktreeRemovalPreview(threadId: string): Promise<WorktreeRemovalPreflight> {
+    return this.runOrProxy('getWorktreeRemovalPreview', [threadId], async () => {
+      const parsed = parseThreadKey(threadId);
+      if (!parsed) return 'unknown';
+      try {
+        const preview = (await this.controller.invoke<{
+          hasWorktree?: boolean;
+          dirty?: boolean;
+          unmerged?: boolean;
+          canDiscardChanges?: boolean;
+        }>(parsed.executorId, 'worktree:removal-preview', [parsed.sessionId])) ?? null;
+        if (!preview || !preview.hasWorktree || !preview.dirty) return 'clean';
+        if (preview.unmerged === true) {
+          return preview.canDiscardChanges === true ? 'unmerged-discardable' : 'unmerged';
+        }
+        return preview.canDiscardChanges === true ? 'dirty-discardable' : 'dirty';
+      } catch {
+        return 'unknown';
+      }
+    });
+  }
+
+  async executeTaskTags(executorId: string, request: TaskTagRequest): Promise<TaskTagResult> {
+    return this.runOrProxy('executeTaskTags', [executorId, request], async () => {
+      const raw = (await this.controller.invoke<TaskTagResult>(
+        executorId,
+        'local-db:task-tags:execute',
+        [request],
+      )) as TaskTagResult;
+      const tags = normalizeTaskTags(raw?.tags, 256);
+      const sessions = Array.isArray(raw?.sessions)
+        ? raw.sessions.map((row) => ({
+            sessionId: row.sessionId,
+            tags: normalizeTaskTags(row.tags),
+          }))
+        : [];
+      const catalogChanged = this.aggregator.applyRunnerTagCatalog(executorId, tags);
+      let sessionChanged = false;
+      for (const row of sessions) {
+        if (this.aggregator.applySessionTags(makeThreadKey(executorId, row.sessionId), row.tags)) {
+          sessionChanged = true;
+        }
+      }
+      if (
+        catalogChanged ||
+        sessionChanged ||
+        !['get', 'list', 'find', 'previewDelete'].includes(request.action)
+      ) {
+        this.emit({
+          type: 'threads-changed',
+          data: { reason: `task-tags:${request.action}` },
+        });
+      }
+      return {
+        ...raw,
+        tags,
+        sessions,
+      };
+    });
+  }
+
+  async moveThreadToProject(
+    threadId: string,
+    workingDir: string | null,
+  ): Promise<MovedThreadProjectResult> {
+    return this.runOrProxy('moveThreadToProject', [threadId, workingDir], async () => {
+      const parsed = parseThreadKey(threadId);
+      if (!parsed) throw new Error('Invalid thread id');
+      const result = await this.controller.invoke<TaskMigrationView>(
+        parsed.executorId,
+        TASK_MIGRATION_CHANNEL,
+        [
+          {
+            action: 'move-project',
+            sessionId: parsed.sessionId,
+            workingDir,
+          },
+        ],
+      );
+      if (result?.projectMove?.sessionId !== parsed.sessionId) {
+        throw new Error('MIGRATION_FAILED');
+      }
+      let row: Record<string, unknown> | null = null;
+      try {
+        row = (await this.controller.invoke<Record<string, unknown> | null>(
+          parsed.executorId,
+          'local-db:sessions:get',
+          [parsed.sessionId],
+        )) ?? null;
+      } catch {
+        // Fallback to projectMove payload below.
+      }
+      const nextWorkspaceKind =
+        typeof row?.workspaceKind === 'string'
+          ? row.workspaceKind
+          : result.projectMove.workspaceKind;
+      const nextWorkingDir =
+        typeof row?.workingDir === 'string'
+          ? row.workingDir
+          : (result.projectMove.workingDir ?? null);
+      const nextProjectDir =
+        nextWorkspaceKind === 'dialogue'
+          ? null
+          : typeof row?.projectDir === 'string'
+            ? row.projectDir
+            : (result.projectMove.projectDir ?? result.projectMove.workingDir ?? null);
+      const patched = this.aggregator.applyLocalThreadPatch(threadId, {
+        workingDir: nextWorkingDir,
+        projectDir: nextProjectDir,
+        workspaceKind: nextWorkspaceKind,
+      });
+      this.emit({ type: 'threads-changed', data: { reason: 'move-project', threadId } });
+      return {
+        workingDir: patched?.workingDir ?? nextWorkingDir,
+        projectDir: patched?.projectDir ?? nextProjectDir,
+        projectName: patched?.projectName ?? null,
+        workspaceKind: patched?.workspaceKind ?? nextWorkspaceKind,
+      };
+    });
+  }
+
+  async getRunnerProjects(deviceId: string): Promise<RunnerProjectOption[]> {
+    return this.runOrProxy('getRunnerProjects', [deviceId], async () => {
+      const workdirs = await this.getRunnerWorkdirs(deviceId).catch(() => []);
+      return this.aggregator.getRunnerProjectOptions(deviceId, workdirs);
+    });
+  }
+
+  async invokeSharedTaskHost<T = unknown>(
+    executorId: string,
+    command: SharedTaskHostCommand,
+  ): Promise<T> {
+    return this.runOrProxy('invokeSharedTaskHost', [executorId, command], async () => {
+      const res = await this.controller.invoke<T>(executorId, SHARED_TASK_HOST_CHANNEL, [command]);
+      if (command.action === 'invite' && res && typeof res === 'object' && !Array.isArray(res)) {
+        const rec = res as { invitation?: unknown; invitationLink?: unknown };
+        if (
+          typeof rec.invitation === 'string' &&
+          (typeof rec.invitationLink !== 'string' || !rec.invitationLink.trim())
+        ) {
+          try {
+            const region = this.auth.getRegion();
+            const server = REGION_PUBLIC_ENDPOINTS[region].deviceLinkApiBaseUrl;
+            const app = region === 'cn' ? 'cindycn' : 'cindy';
+            const invitationLink = buildSharedTaskInvitationLink(rec.invitation, server, app);
+            return { ...rec, invitationLink } as T;
+          } catch {
+            // Fall back to the bare invitation token if non-standard.
+          }
+        }
+      }
+      return res;
     });
   }
 

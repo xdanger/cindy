@@ -62,6 +62,14 @@ export function deriveThreadProject(thread: UnifiedThread): {
   fullPath: string | null;
   hasProject: boolean;
 } {
+  if (thread.workspaceKind === 'dialogue') {
+    return {
+      key: NO_PROJECT_KEY,
+      label: 'No Project',
+      fullPath: null,
+      hasProject: false,
+    };
+  }
   if (thread.projectName && thread.projectName.trim()) {
     const name = thread.projectName.trim();
     return {

@@ -1,4 +1,6 @@
 import type { AuthRegion, ProviderConfig, SocialProvider } from '@cindy/auth-client';
+import type { SharedTaskHostCommand } from '@cindy/device-link';
+import type { SessionDeleteTarget, TaskTagRequest, TaskTagResult } from '@cindy/maker-shared';
 import type { NaraSerializedAttachment } from './attachments';
 import {
   browserRuntime,
@@ -15,11 +17,13 @@ import type { PendingThreadCreation } from './pendingThreadCreation';
 import type {
   AppStateResponse,
   CreateThreadPayload,
+  MovedThreadProjectResult,
   OlderThreadMessagesResponse,
   PendingSsoLogin,
   RunnerDevice,
   RunnerMetaResponse,
   RunnerProjectAliasesSnapshot,
+  RunnerProjectOption,
   RunnerRemoteCatalogsResult,
   RunScheduleNowResult,
   ScheduleRunEntry,
@@ -29,9 +33,11 @@ import type {
   SwitchThreadModelResult,
   ThreadInputProjection,
   ThreadMessagesResponse,
+  ThreadMetaPatch,
   ThreadModelSwitchIntent,
   ThreadsResponse,
   UnifiedSchedule,
+  WorktreeRemovalPreflight,
 } from './types';
 import type { ThreadModelRoute } from './modelPicker';
 
@@ -219,10 +225,46 @@ export const api = {
   archiveThread: async (
     threadId: string,
     status: 'active' | 'archived' = 'archived',
+    opts?: { discardWorktreeChanges?: true },
   ): Promise<{ ok: boolean }> => {
-    await runtime.archiveThread(threadId, status);
+    await runtime.archiveThread(threadId, status, opts);
     return { ok: true };
   },
+
+  patchThreadMeta: (
+    threadId: string,
+    patch: ThreadMetaPatch,
+  ): Promise<Record<string, unknown> | null> => runtime.patchThreadMeta(threadId, patch),
+
+  deleteThread: async (
+    threadId: string,
+    opts?: { deleteTarget?: SessionDeleteTarget },
+  ): Promise<{ ok: boolean }> => {
+    await runtime.deleteThread(threadId, opts);
+    return { ok: true };
+  },
+
+  regenerateThreadTitle: (threadId: string): Promise<{ title: string | null }> =>
+    runtime.regenerateThreadTitle(threadId),
+
+  getWorktreeRemovalPreview: (threadId: string): Promise<WorktreeRemovalPreflight> =>
+    runtime.getWorktreeRemovalPreview(threadId),
+
+  executeTaskTags: (executorId: string, request: TaskTagRequest): Promise<TaskTagResult> =>
+    runtime.executeTaskTags(executorId, request),
+
+  moveThreadToProject: (
+    threadId: string,
+    workingDir: string | null,
+  ): Promise<MovedThreadProjectResult> => runtime.moveThreadToProject(threadId, workingDir),
+
+  getRunnerProjects: (deviceId: string): Promise<RunnerProjectOption[]> =>
+    runtime.getRunnerProjects(deviceId),
+
+  invokeSharedTaskHost: <T = unknown>(
+    executorId: string,
+    command: SharedTaskHostCommand,
+  ): Promise<T> => runtime.invokeSharedTaskHost<T>(executorId, command),
 
   listSchedules: (
     force = false,

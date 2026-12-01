@@ -1565,6 +1565,58 @@ export class NaraLocalCache {
     }
   }
 
+  /**
+   * Purges all persisted transcript data for a deleted thread: cancels any pending
+   * debounced message write and deletes its latest transcript, LRU access record,
+   * and older history pages from IndexedDB.
+   */
+  async deleteThreadData(scope: string, threadKey: string): Promise<void> {
+    if (!scope || !threadKey) return;
+    const scopedKey = makeScopedKey(scope, threadKey);
+    const pending = this.pendingThreadWrites.get(scopedKey);
+    if (pending) {
+      if (pending.timer !== null) clearTimeout(pending.timer);
+      this.pendingThreadWrites.delete(scopedKey);
+      pending.onCommitted?.(false);
+    }
+    const token = this.captureEpoch(scope);
+    const db = await this.openDb();
+    if (!db || !this.isEpochCurrent(scope, token)) return;
+
+    const storesToOpen: string[] = [];
+    if (db.objectStoreNames.contains(STORE_THREAD_MESSAGES)) storesToOpen.push(STORE_THREAD_MESSAGES);
+    if (db.objectStoreNames.contains(STORE_THREAD_ACCESS)) storesToOpen.push(STORE_THREAD_ACCESS);
+    if (db.objectStoreNames.contains(STORE_THREAD_HISTORY)) storesToOpen.push(STORE_THREAD_HISTORY);
+    if (storesToOpen.length === 0) return;
+
+    try {
+      const tx = db.transaction(storesToOpen, 'readwrite');
+      if (!this.isEpochCurrent(scope, token)) return;
+      if (storesToOpen.includes(STORE_THREAD_MESSAGES)) {
+        tx.objectStore(STORE_THREAD_MESSAGES).delete(scopedKey);
+      }
+      if (storesToOpen.includes(STORE_THREAD_ACCESS)) {
+        tx.objectStore(STORE_THREAD_ACCESS).delete(scopedKey);
+      }
+      if (storesToOpen.includes(STORE_THREAD_HISTORY)) {
+        const histStore = tx.objectStore(STORE_THREAD_HISTORY);
+        const keysReq = histStore
+          .index(INDEX_BY_SCOPE_THREAD)
+          .getAllKeys(scopedKey) as IDBRequest<IDBValidKey[]>;
+        keysReq.onsuccess = () => {
+          const keys = keysReq.result;
+          if (!Array.isArray(keys)) return;
+          for (const k of keys) {
+            histStore.delete(k);
+          }
+        };
+      }
+      await waitForTransaction(tx);
+    } catch {
+      // silently degrade on storage failure
+    }
+  }
+
   scheduleThreadMessagesWrite(
     scope: string,
     threadKey: string,

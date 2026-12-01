@@ -1228,6 +1228,173 @@ describe('BrowserThreadAggregator per-runner failure backoff', () => {
     expect('errorCode' in r4.errors[0]!).toBe(false);
   });
 
+  // Basis: thread context menu mutations (pin, rename, snooze, tags, move project, delete) and push updates must keep BrowserThreadAggregator consistent without waiting for a full resync.
+  // Coverage gap: prior tests did not cover title/pinnedAt/snoozedUntil/tags/workspaceKind patches, task-tags:changed reconciliation, or getRunnerProjectOptions deduplication.
+  // Minimal failing input: a synced thread patched via local-db:sessions:patched and local-db:task-tags:changed, plus runner workdirs containing duplicates and a teammate project path.
+  // Tier: unit
+  it('syncs and live-patches pinnedAt, snoozedUntil, title, tags, project moves, and runner project options', async () => {
+    const now = 200_000;
+    const tagA = { id: 'tag-1', name: 'Urgent', color: 'red' as const, favoriteOrder: 0, revision: 1 };
+    const runners = [makeRunner('dev-1', 'Mac Studio', true)];
+    const controller: ThreadControllerPort = {
+      listDevices: vi.fn(async () => runners),
+      ensureLink: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async (_deviceId, channel) => {
+        if (channel === 'local-db:sessions:list') {
+          return [
+            {
+              id: 's1',
+              title: 'Initial',
+              workingDir: '/Users/dev/cindy',
+              projectDir: '/Users/dev/cindy',
+              workspaceKind: 'project',
+              tags: [tagA],
+              updatedAt: now,
+              createdAt: now,
+            },
+          ];
+        }
+        if (channel === 'local-db:recent-workdirs:list') {
+          return [
+            '/Users/dev/cindy',
+            '/Users/dev/other',
+            '/Users/dev/Library/Application Support/Cindy/owners/owner-1/bots/bot-1/workspace',
+          ];
+        }
+        return [];
+      }),
+    };
+
+    const agg = new BrowserThreadAggregator(controller, () => now);
+    const res = await agg.syncAll({ status: 'active' });
+    expect(res.threads[0]?.tags).toEqual([tagA]);
+    expect(res.threads[0]?.workspaceKind).toBe('project');
+
+    // Live patch updates title, pinnedAt, snoozedUntil, and moves thread to dialogue.
+    const snoozeIso = new Date(Date.now() + 3_600_000).toISOString();
+    expect(
+      agg.applyRemotePush('dev-1', 'local-db:sessions:patched', {
+        sessionId: 's1',
+        patch: {
+          title: 'Renamed Thread',
+          pinnedAt: '2026-12-01T10:00:00.000Z',
+          snoozedUntil: snoozeIso,
+          workspaceKind: 'dialogue',
+          workingDir: null,
+        },
+      }),
+    ).toBe(true);
+
+    const patched = agg.getCachedThread('dev-1::s1');
+    expect(patched?.title).toBe('Renamed Thread');
+    expect(patched?.pinned).toBe(true);
+    expect(patched?.pinnedAt).toBe('2026-12-01T10:00:00.000Z');
+    expect(patched?.snoozedUntil).toBe(snoozeIso);
+    expect(patched?.waitingOn).toBe('schedule');
+    expect(patched?.workspaceKind).toBe('dialogue');
+    expect(patched?.projectDir).toBeNull();
+
+    // Task tag catalog push reconciles renamed/removed tags across threads on that runner.
+    const renamedTagA = { ...tagA, name: 'P0', revision: 2 };
+    expect(
+      agg.applyRemotePush('dev-1', 'local-db:task-tags:changed', { tags: [renamedTagA] }),
+    ).toBe(true);
+    expect(agg.getCachedThread('dev-1::s1')?.tags).toEqual([renamedTagA]);
+    // Identical tag snapshot reports false so read-only tag fetches do not fan out syncs.
+    expect(agg.applySessionTags('dev-1::s1', [renamedTagA])).toBe(false);
+
+    // Dialogue threads keep their execution workingDir without being assigned to a project group.
+    expect(
+      agg.applyRemotePush('dev-1', 'local-db:sessions:patched', {
+        sessionId: 's1',
+        patch: { workspaceKind: 'dialogue', workingDir: '/Users/dev/.cindy/dialogue/2026-12-01' },
+      }),
+    ).toBe(true);
+    expect(agg.getCachedThread('dev-1::s1')?.workingDir).toBe('/Users/dev/.cindy/dialogue/2026-12-01');
+    expect(agg.getCachedThread('dev-1::s1')?.projectDir).toBeNull();
+    expect(agg.getCachedThread('dev-1::s1')?.projectName).toBeNull();
+
+    // Runner project options deduplicate paths and exclude teammate paths.
+    const projects = agg.getRunnerProjectOptions('dev-1', ['/Users/dev/cindy/']);
+    expect(projects.map((p) => p.path)).toEqual(['/Users/dev/cindy', '/Users/dev/other']);
+
+    // Local delete removes thread from cache immediately.
+    agg.applyLocalThreadPatch('dev-1::s1', { status: 'deleted' });
+    expect(agg.getCachedThread('dev-1::s1')).toBeUndefined();
+  });
+
+  // Basis: an in-flight `syncAll` that started before a local context-menu edit (rename, pin, snooze, tags, project move) must not clobber the newer values with stale row data.
+  // Coverage gap: prior aggregator tests only verified `status`/`activityAt` preservation across in-flight `syncAll`, not metadata fields patched by `applyLocalThreadPatch` or `applySessionTags`.
+  // Minimal failing input: start `syncAll`, pause its `sessions:list` response, apply local title/pin/snooze/tag/project mutations, then resolve `sessions:list` with the stale pre-edit row.
+  // Tier: unit
+  it('preserves local metadata edits when an earlier in-flight syncAll resolves with stale rows', async () => {
+    let resolveList!: (rows: unknown[]) => void;
+    let listCalls = 0;
+    const staleRow = {
+      id: 's1',
+      title: 'Old Title',
+      workingDir: '/Users/dev/old-proj',
+      workspaceKind: 'project',
+      status: 'active',
+      pinnedAt: null,
+      snoozedUntil: null,
+      tags: [],
+      createdAt: 1000,
+      updatedAt: 2000,
+    };
+
+    const controller: ThreadControllerPort = {
+      listDevices: async () => [makeRunner('dev-1', 'Mac')],
+      ensureLink: async () => undefined,
+      subscribe: async () => undefined,
+      invoke: async (_deviceId, channel) => {
+        if (channel === 'local-db:sessions:list') {
+          listCalls += 1;
+          if (listCalls === 1) return [staleRow];
+          return new Promise((resolve) => {
+            resolveList = resolve;
+          });
+        }
+        return [];
+      },
+    };
+
+    const agg = new BrowserThreadAggregator(controller);
+    await agg.syncAll('active');
+
+    // Start a second syncAll that pauses before returning the stale pre-edit row.
+    const inFlightSync = agg.syncAll('active');
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const newTag = { id: 'tag-new', name: 'Urgent', color: 'red' as const, favoriteOrder: 0, revision: 1 };
+    const snoozeIso = new Date(Date.now() + 3_600_000).toISOString();
+    agg.applyLocalThreadPatch('dev-1::s1', {
+      title: 'New Title',
+      pinnedAt: '2026-12-01T12:00:00.000Z',
+      snoozedUntil: snoozeIso,
+      workspaceKind: 'dialogue',
+      workingDir: '/Users/dev/.cindy/dialogue/1',
+      projectDir: null,
+    });
+    agg.applySessionTags('dev-1::s1', [newTag]);
+
+    // Now the earlier syncAll completes with the stale row.
+    resolveList([staleRow]);
+    await inFlightSync;
+
+    const after = agg.getCachedThread('dev-1::s1');
+    expect(after?.title).toBe('New Title');
+    expect(after?.pinned).toBe(true);
+    expect(after?.pinnedAt).toBe('2026-12-01T12:00:00.000Z');
+    expect(after?.snoozedUntil).toBe(snoozeIso);
+    expect(after?.waitingOn).toBe('schedule');
+    expect(after?.workspaceKind).toBe('dialogue');
+    expect(after?.projectDir).toBeNull();
+    expect(after?.tags).toEqual([newTag]);
+  });
+
   // Basis: Desktop marks automation-generated sessions with `source: 'scheduler'` or a legacy
   // `[Schedule] ` title prefix; Nara must classify them as `waitingOn: 'schedule'` / `isAutomationThread`
   // and strip the legacy `[Schedule] ` prefix from display titles.

@@ -226,6 +226,11 @@ export class ThreadLiveStateStore {
     this.eventSeqs.clear();
   }
 
+  clearThread(threadId: string): void {
+    this.entries.delete(threadId);
+    this.eventSeqs.delete(threadId);
+  }
+
   applyMessagesResponse(
     threadId: string,
     data: ThreadMessagesResponse,

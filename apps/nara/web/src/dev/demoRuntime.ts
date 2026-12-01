@@ -6,7 +6,18 @@
  * this module completely out of production bundles.
  */
 import type { AuthRegion, ProviderConfig, SocialProvider } from '@cindy/auth-client';
-import { SESSION_SYNC_CHANNEL } from '@cindy/device-link';
+import {
+  SESSION_SYNC_CHANNEL,
+  type SharedTaskHostCommand,
+  type SharedTaskHostState,
+} from '@cindy/device-link';
+import {
+  TASK_TAG_PRESETS,
+  type SessionDeleteTarget,
+  type TaskTag,
+  type TaskTagRequest,
+  type TaskTagResult,
+} from '@cindy/maker-shared';
 import {
   buildUploadedAttachment,
   effectiveUploadMimeType,
@@ -35,12 +46,14 @@ import type {
   ControllerStatus,
   CreateThreadPayload,
   LogEntry,
+  MovedThreadProjectResult,
   PendingInteractionEntry,
   PendingSsoLogin,
   RawMessage,
   RunnerDevice,
   RunnerMetaResponse,
   RunnerProjectAliasesSnapshot,
+  RunnerProjectOption,
   RunnerRemoteCatalogsResult,
   RunScheduleNowResult,
   ScheduleRunEntry,
@@ -49,10 +62,12 @@ import type {
   SwitchThreadModelPayload,
   SwitchThreadModelResult,
   ThreadMessagesResponse,
+  ThreadMetaPatch,
   ThreadModelSwitchIntent,
   ThreadsResponse,
   UnifiedSchedule,
   UnifiedThread,
+  WorktreeRemovalPreflight,
 } from '../types';
 import { sortUnifiedSchedules } from '../schedules';
 
@@ -1391,7 +1406,30 @@ export class DemoNaraRuntime {
       case 'abortThread':
         return this.abortThread(args[0] as string);
       case 'archiveThread':
-        return this.archiveThread(args[0] as string, args[1] as 'active' | 'archived' | undefined);
+        return this.archiveThread(
+          args[0] as string,
+          args[1] as 'active' | 'archived' | undefined,
+          args[2] as { discardWorktreeChanges?: true } | undefined,
+        );
+      case 'patchThreadMeta':
+        return this.patchThreadMeta(args[0] as string, args[1] as ThreadMetaPatch);
+      case 'deleteThread':
+        return this.deleteThread(
+          args[0] as string,
+          args[1] as { deleteTarget?: SessionDeleteTarget } | undefined,
+        );
+      case 'regenerateThreadTitle':
+        return this.regenerateThreadTitle(args[0] as string);
+      case 'getWorktreeRemovalPreview':
+        return this.getWorktreeRemovalPreview(args[0] as string);
+      case 'executeTaskTags':
+        return this.executeTaskTags(args[0] as string, args[1] as TaskTagRequest);
+      case 'moveThreadToProject':
+        return this.moveThreadToProject(args[0] as string, args[1] as string | null);
+      case 'getRunnerProjects':
+        return this.getRunnerProjects(args[0] as string);
+      case 'invokeSharedTaskHost':
+        return this.invokeSharedTaskHost(args[0] as string, args[1] as SharedTaskHostCommand);
       case 'listRunners':
         return this.listRunners();
       case 'renameRunner':
@@ -2238,15 +2276,271 @@ export class DemoNaraRuntime {
     return { steered: false, inputProjection: null };
   }
 
-  async archiveThread(threadId: string, status: 'active' | 'archived' = 'archived'): Promise<void> {
+  private readonly demoTagsByRunner = new Map<string, TaskTag[]>();
+  private readonly demoSharedTasks = new Map<string, { sharedTaskId: string; title: string }>();
+
+  private ensureDemoTags(executorId: string): TaskTag[] {
+    let list = this.demoTagsByRunner.get(executorId);
+    if (!list) {
+      list = TASK_TAG_PRESETS.map((preset, idx) => ({
+        id: preset.id,
+        name: preset.name,
+        color: preset.color,
+        favoriteOrder: idx,
+        sortOrder: idx,
+        revision: 1,
+      }));
+      this.demoTagsByRunner.set(executorId, list);
+    }
+    return list;
+  }
+
+  async archiveThread(
+    threadId: string,
+    status: 'active' | 'archived' = 'archived',
+    opts?: { discardWorktreeChanges?: true },
+  ): Promise<void> {
+    await this.patchThreadMeta(threadId, {
+      status,
+      ...(opts?.discardWorktreeChanges ? { discardWorktreeChanges: true } : {}),
+    });
+  }
+
+  async patchThreadMeta(
+    threadId: string,
+    patch: ThreadMetaPatch,
+  ): Promise<Record<string, unknown> | null> {
     if (this.isFollowerProxy()) {
-      return this.tabHub.callRpc('archiveThread', [threadId, status]);
+      return this.tabHub.callRpc('patchThreadMeta', [threadId, patch]);
     }
     const rec = this.records.get(threadId);
-    if (!rec) return;
-    rec.thread.status = status;
-    rec.thread.updatedAt = Date.now();
-    this.emit({ type: 'threads-changed', data: { reason: `archive:${status}`, threadId } });
+    if (!rec) return null;
+    if (patch.status === 'deleted') {
+      this.records.delete(threadId);
+      this.emit({ type: 'threads-changed', data: { reason: 'patch-meta', threadId } });
+      return { id: rec.thread.sessionId, status: 'deleted' };
+    }
+    if (patch.status === 'active' || patch.status === 'archived') {
+      rec.thread.status = patch.status;
+    }
+    if (patch.title !== undefined) {
+      rec.thread.title = patch.title.trim() || 'Untitled thread';
+    }
+    if (patch.pinnedAt !== undefined) {
+      rec.thread.pinnedAt = patch.pinnedAt;
+      rec.thread.pinned = patch.pinnedAt !== null;
+    }
+    if (patch.snoozedUntil !== undefined) {
+      rec.thread.snoozedUntil = patch.snoozedUntil;
+      rec.thread.snoozedAt = patch.snoozedUntil ? new Date().toISOString() : null;
+      rec.thread.waitingOn = patch.snoozedUntil ? 'schedule' : rec.thread.needsYou ? 'user' : 'none';
+    }
+    this.emit({ type: 'threads-changed', data: { reason: 'patch-meta', threadId } });
+    return {
+      id: rec.thread.sessionId,
+      status: rec.thread.status,
+      title: rec.thread.title,
+      pinnedAt: rec.thread.pinnedAt ?? null,
+      snoozedUntil: rec.thread.snoozedUntil ?? null,
+      snoozedAt: rec.thread.snoozedAt ?? null,
+    };
+  }
+
+  async deleteThread(
+    threadId: string,
+    opts?: { deleteTarget?: SessionDeleteTarget },
+  ): Promise<void> {
+    await this.patchThreadMeta(threadId, {
+      status: 'deleted',
+      ...(opts?.deleteTarget ? { deleteTarget: opts.deleteTarget } : {}),
+    });
+  }
+
+  async regenerateThreadTitle(threadId: string): Promise<{ title: string | null }> {
+    if (this.isFollowerProxy()) {
+      return this.tabHub.callRpc('regenerateThreadTitle', [threadId]);
+    }
+    const rec = this.records.get(threadId);
+    return { title: rec ? `${rec.thread.title} (AI)` : null };
+  }
+
+  async getWorktreeRemovalPreview(threadId: string): Promise<WorktreeRemovalPreflight> {
+    if (this.isFollowerProxy()) {
+      return this.tabHub.callRpc('getWorktreeRemovalPreview', [threadId]);
+    }
+    return 'clean';
+  }
+
+  async executeTaskTags(executorId: string, request: TaskTagRequest): Promise<TaskTagResult> {
+    if (this.isFollowerProxy()) {
+      return this.tabHub.callRpc('executeTaskTags', [executorId, request]);
+    }
+    const catalog = this.ensureDemoTags(executorId);
+    if (request.action === 'create') {
+      const next: TaskTag = {
+        id: `demo-tag-${Date.now()}`,
+        name: request.name.trim(),
+        nameCustomized: true,
+        color: request.color,
+        favoriteOrder: catalog.length,
+        sortOrder: catalog.length,
+        revision: 1,
+      };
+      catalog.push(next);
+    } else if (request.action === 'update') {
+      const idx = catalog.findIndex((t) => t.id === request.tagId);
+      if (idx >= 0) {
+        catalog[idx] = {
+          ...catalog[idx]!,
+          ...(request.name !== undefined ? { name: request.name.trim(), nameCustomized: true } : {}),
+          ...(request.color !== undefined ? { color: request.color } : {}),
+          revision: catalog[idx]!.revision + 1,
+        };
+      }
+    } else if (request.action === 'delete') {
+      const idx = catalog.findIndex((t) => t.id === request.tagId);
+      if (idx >= 0) catalog.splice(idx, 1);
+      for (const rec of this.records.values()) {
+        if (rec.thread.executorId === executorId && rec.thread.tags) {
+          rec.thread.tags = rec.thread.tags.filter((t) => t.id !== request.tagId);
+        }
+      }
+    } else if (request.action === 'previewDelete') {
+      const tag = catalog.find((t) => t.id === request.tagId);
+      let count = 0;
+      for (const rec of this.records.values()) {
+        if (rec.thread.executorId === executorId && rec.thread.tags?.some((t) => t.id === request.tagId)) {
+          count += 1;
+        }
+      }
+      return {
+        tags: [...catalog],
+        sessions: [],
+        deletion: tag ? { tagId: tag.id, revision: tag.revision, count } : undefined,
+      };
+    } else if (request.action === 'attach' || request.action === 'detach') {
+      for (const sid of request.sessionIds) {
+        const rec = this.records.get(`${executorId}::${sid}`);
+        if (!rec) continue;
+        const current = new Map((rec.thread.tags ?? []).map((t) => [t.id, t]));
+        for (const tagId of request.tagIds) {
+          if (request.action === 'attach') {
+            const tag = catalog.find((t) => t.id === tagId);
+            if (tag) current.set(tag.id, tag);
+          } else {
+            current.delete(tagId);
+          }
+        }
+        rec.thread.tags = [...current.values()];
+      }
+    }
+    const sessions: Array<{ sessionId: string; tags: TaskTag[] }> = [];
+    if ('sessionIds' in request && Array.isArray(request.sessionIds)) {
+      for (const sid of request.sessionIds) {
+        const rec = this.records.get(`${executorId}::${sid}`);
+        sessions.push({ sessionId: sid, tags: [...(rec?.thread.tags ?? [])] });
+      }
+    }
+    this.emit({ type: 'threads-changed', data: { reason: `task-tags:${request.action}` } });
+    return { tags: [...catalog], sessions };
+  }
+
+  async moveThreadToProject(
+    threadId: string,
+    workingDir: string | null,
+  ): Promise<MovedThreadProjectResult> {
+    if (this.isFollowerProxy()) {
+      return this.tabHub.callRpc('moveThreadToProject', [threadId, workingDir]);
+    }
+    const rec = this.records.get(threadId);
+    if (!rec) {
+      return {
+        workingDir,
+        projectDir: workingDir,
+        projectName: workingDir ? workingDir.split(/[\\/]/).filter(Boolean).pop() ?? null : null,
+        workspaceKind: workingDir ? 'project' : 'dialogue',
+      };
+    }
+    rec.thread.workingDir = workingDir;
+    rec.thread.projectDir = workingDir;
+    rec.thread.workspaceKind = workingDir ? 'project' : 'dialogue';
+    rec.thread.projectName = workingDir
+      ? workingDir.split(/[\\/]/).filter(Boolean).pop() ?? null
+      : null;
+    this.emit({ type: 'threads-changed', data: { reason: 'move-project', threadId } });
+    return {
+      workingDir: rec.thread.workingDir,
+      projectDir: rec.thread.projectDir,
+      projectName: rec.thread.projectName,
+      workspaceKind: rec.thread.workspaceKind,
+    };
+  }
+
+  async getRunnerProjects(deviceId: string): Promise<RunnerProjectOption[]> {
+    if (this.isFollowerProxy()) {
+      return this.tabHub.callRpc('getRunnerProjects', [deviceId]);
+    }
+    const seen = new Map<string, RunnerProjectOption>();
+    for (const rec of this.records.values()) {
+      if (rec.thread.executorId !== deviceId) continue;
+      const dir = rec.thread.projectDir ?? rec.thread.workingDir;
+      if (dir && !seen.has(dir)) {
+        seen.set(dir, { path: dir, name: rec.thread.projectName || dir.split('/').pop() || dir });
+      }
+    }
+    return [...seen.values()];
+  }
+
+  async invokeSharedTaskHost<T = unknown>(
+    executorId: string,
+    command: SharedTaskHostCommand,
+  ): Promise<T> {
+    if (this.isFollowerProxy()) {
+      return this.tabHub.callRpc('invokeSharedTaskHost', [executorId, command]);
+    }
+    if (command.action === 'state') {
+      const existing = this.demoSharedTasks.get(command.sessionId);
+      const state: SharedTaskHostState = {
+        available: true,
+        detail: existing
+          ? {
+              sharedTaskId: existing.sharedTaskId,
+              sessionId: command.sessionId,
+              ownerAccountId: 'demo-user',
+              hostDeviceId: executorId,
+              revision: 1,
+              status: 'active',
+              guests: [],
+              title: existing.title,
+              memberLabels: [],
+            }
+          : null,
+      };
+      return state as T;
+    }
+    if (command.action === 'open') {
+      const rec = this.records.get(`${executorId}::${command.sessionId}`);
+      const sharedTaskId = `demo-share-${command.sessionId}`;
+      this.demoSharedTasks.set(command.sessionId, {
+        sharedTaskId,
+        title: rec?.thread.title ?? 'Thread',
+      });
+      return { sharedTaskId } as T;
+    }
+    if (command.action === 'invite') {
+      const demoToken = 'DemoSharedTaskInviteToken0123456789abcdefgh';
+      return {
+        invitation: demoToken,
+        invitationLink: `https://device-link.cindy.app/shared-task/join#${demoToken}`,
+      } as T;
+    }
+    if (command.action === 'close') {
+      for (const [sid, val] of this.demoSharedTasks.entries()) {
+        if (val.sharedTaskId === command.sharedTaskId) this.demoSharedTasks.delete(sid);
+      }
+      return { ok: true } as T;
+    }
+    return { ok: true } as T;
   }
 
   async listRunners(): Promise<{ runners: RunnerDevice[] }> {
