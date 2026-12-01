@@ -1,6 +1,7 @@
-import type { RefObject } from 'react';
-import { Activity, Clock, MessageSquare, PanelLeftOpen, Search, SquarePen, X } from 'lucide-react';
+import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { Clock, MessageSquare, PanelLeftOpen, Search, SquarePen, Users, X } from 'lucide-react';
 import { useI18n } from '../i18n';
+import { resolveHorizontalScrollEdges, type HorizontalScrollEdges } from '../responsive';
 import type { BuddyProfile } from '../types';
 import { BuddyAvatar } from './BuddySidebar';
 import { isImeComposing } from './ComposerPickers';
@@ -46,14 +47,14 @@ export interface MobileDrawerChromeProps {
   connectionAlert: 'offline' | 'warn' | null;
   threadsNeedsYouCount: number;
   automationsAlertCount: number;
-  onlineRunnerCount: number;
+  automationsRunningCount?: number;
   canCreateThread: boolean;
   searchOpen: boolean;
   searchQuery: string;
   onSelectBuddy: (buddy: BuddyProfile) => void;
+  onSelectBuddies: () => void;
   onSelectThreads: () => void;
   onSelectAutomations: () => void;
-  onSelectStatus: () => void;
   onToggleAccount: () => void;
   onCloseDrawer: () => void;
   onToggleSearch: () => void;
@@ -151,17 +152,17 @@ export function MobileDrawerHeader({
 
 export function MobileDrawerDock({
   navSection,
+  buddies,
   threadsNeedsYouCount,
   automationsAlertCount,
-  connectionAlert,
-  onlineRunnerCount,
+  automationsRunningCount = 0,
   canCreateThread,
   searchOpen,
   searchQuery,
   searchInputRef,
+  onSelectBuddies,
   onSelectThreads,
   onSelectAutomations,
-  onSelectStatus,
   onToggleSearch,
   onSearchChange,
   onCloseSearch,
@@ -170,16 +171,16 @@ export function MobileDrawerDock({
 }: Pick<
   MobileDrawerChromeProps,
   | 'navSection'
+  | 'buddies'
   | 'threadsNeedsYouCount'
   | 'automationsAlertCount'
-  | 'connectionAlert'
-  | 'onlineRunnerCount'
+  | 'automationsRunningCount'
   | 'canCreateThread'
   | 'searchOpen'
   | 'searchQuery'
+  | 'onSelectBuddies'
   | 'onSelectThreads'
   | 'onSelectAutomations'
-  | 'onSelectStatus'
   | 'onToggleSearch'
   | 'onSearchChange'
   | 'onCloseSearch'
@@ -189,6 +190,96 @@ export function MobileDrawerDock({
   onSubmitSearch?: () => void;
 }) {
   const { t } = useI18n();
+  const tabsRef = useRef<HTMLDivElement | null>(null);
+  const [scrollEdges, setScrollEdges] = useState<HorizontalScrollEdges>({ left: false, right: false });
+
+  const syncScrollEdges = useCallback(() => {
+    const container = tabsRef.current;
+    if (!container) {
+      setScrollEdges((prev) => (prev.left || prev.right ? { left: false, right: false } : prev));
+      return;
+    }
+    const next = resolveHorizontalScrollEdges(
+      container.scrollLeft,
+      container.clientWidth,
+      container.scrollWidth,
+    );
+    setScrollEdges((prev) =>
+      prev.left === next.left && prev.right === next.right ? prev : next,
+    );
+  }, []);
+
+  useLayoutEffect(() => {
+    if (searchOpen) return;
+    const container = tabsRef.current;
+    if (!container) return;
+
+    const revealActiveTab = () => {
+      const activeTab = container.querySelector<HTMLElement>('[aria-current="page"]');
+      if (activeTab && typeof activeTab.scrollIntoView === 'function') {
+        activeTab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      }
+    };
+
+    revealActiveTab();
+    syncScrollEdges();
+
+    let prevClientWidth = container.clientWidth;
+
+    const handleWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) return;
+      if (container.scrollWidth <= container.clientWidth + 1) return;
+      if (Math.abs(e.deltaY) <= Math.abs(e.deltaX) || e.deltaY === 0) return;
+      const prevLeft = container.scrollLeft;
+      container.scrollLeft += e.deltaY;
+      if (container.scrollLeft !== prevLeft) {
+        e.preventDefault();
+        syncScrollEdges();
+      }
+    };
+
+    container.addEventListener('wheel', handleWheel, { passive: false });
+
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(() => {
+        const nextWidth = container.clientWidth;
+        if (nextWidth > 0 && (prevClientWidth === 0 || nextWidth < prevClientWidth)) {
+          revealActiveTab();
+        }
+        prevClientWidth = nextWidth;
+        syncScrollEdges();
+      });
+      observer.observe(container);
+    }
+
+    return () => {
+      container.removeEventListener('wheel', handleWheel);
+      observer?.disconnect();
+    };
+  }, [searchOpen, navSection, buddies.length, syncScrollEdges]);
+
+  const buddiesNeedsYou = buddies.some((b) => b.needsYou);
+  const buddiesRunning = buddies.some((b) => b.running);
+  const threadsStatusDesc = threadsNeedsYouCount > 0 ? t('threads.needYou') : undefined;
+  const buddiesStatusDesc = buddiesNeedsYou
+    ? t('threads.needYou')
+    : buddiesRunning
+      ? t('threads.running')
+      : undefined;
+  const automationsStatusDesc =
+    automationsAlertCount > 0
+      ? t('automations.filter.failed')
+      : automationsRunningCount > 0
+        ? t('automations.status.running')
+        : undefined;
+  const tabsClassName = [
+    'nara-mobile-dock-tabs',
+    scrollEdges.left ? 'can-scroll-left' : '',
+    scrollEdges.right ? 'can-scroll-right' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
 
   if (searchOpen) {
     return (
@@ -244,48 +335,65 @@ export function MobileDrawerDock({
 
   return (
     <div className="nara-mobile-dock">
-      <div className="nara-mobile-dock-tabs" role="navigation" aria-label={t('nav.primary')}>
+      <div
+        ref={tabsRef}
+        className={tabsClassName}
+        role="navigation"
+        aria-label={t('nav.primary')}
+        onScroll={syncScrollEdges}
+      >
         <button
           type="button"
           className={`nara-mobile-dock-tab ${navSection === 'threads' ? 'active' : ''}`}
           onClick={onSelectThreads}
           aria-current={navSection === 'threads' ? 'page' : undefined}
+          aria-description={threadsStatusDesc}
         >
           <span className="nara-mobile-dock-tab-icon">
             <MessageSquare size={18} />
-            {threadsNeedsYouCount > 0 && <span className="nara-mobile-dock-badge needs" />}
+            {threadsNeedsYouCount > 0 && (
+              <span className="nara-mobile-dock-badge needs" aria-hidden="true" />
+            )}
           </span>
           <span className="nara-mobile-dock-tab-label">{t('nav.threads')}</span>
         </button>
+
+        {buddies.length > 0 && (
+          <button
+            type="button"
+            className={`nara-mobile-dock-tab ${navSection === 'buddy' ? 'active' : ''}`}
+            onClick={onSelectBuddies}
+            aria-current={navSection === 'buddy' ? 'page' : undefined}
+            aria-description={buddiesStatusDesc}
+          >
+            <span className="nara-mobile-dock-tab-icon">
+              <Users size={18} />
+              {buddiesNeedsYou ? (
+                <span className="nara-mobile-dock-badge needs" aria-hidden="true" />
+              ) : buddiesRunning ? (
+                <span className="nara-mobile-dock-badge running" aria-hidden="true" />
+              ) : null}
+            </span>
+            <span className="nara-mobile-dock-tab-label">{t('nav.buddies')}</span>
+          </button>
+        )}
 
         <button
           type="button"
           className={`nara-mobile-dock-tab ${navSection === 'automations' ? 'active' : ''}`}
           onClick={onSelectAutomations}
           aria-current={navSection === 'automations' ? 'page' : undefined}
+          aria-description={automationsStatusDesc}
         >
           <span className="nara-mobile-dock-tab-icon">
             <Clock size={18} />
-            {automationsAlertCount > 0 && <span className="nara-mobile-dock-badge offline" />}
-          </span>
-          <span className="nara-mobile-dock-tab-label">{t('nav.automations')}</span>
-        </button>
-
-        <button
-          type="button"
-          className={`nara-mobile-dock-tab ${navSection === 'status' ? 'active' : ''}`}
-          onClick={onSelectStatus}
-          aria-current={navSection === 'status' ? 'page' : undefined}
-        >
-          <span className="nara-mobile-dock-tab-icon">
-            <Activity size={18} />
-            {connectionAlert ? (
-              <span className={`nara-mobile-dock-badge ${connectionAlert}`} />
-            ) : onlineRunnerCount > 0 ? (
-              <span className="nara-mobile-dock-badge online" />
+            {automationsAlertCount > 0 ? (
+              <span className="nara-mobile-dock-badge offline" aria-hidden="true" />
+            ) : automationsRunningCount > 0 ? (
+              <span className="nara-mobile-dock-badge running" aria-hidden="true" />
             ) : null}
           </span>
-          <span className="nara-mobile-dock-tab-label">{t('nav.status')}</span>
+          <span className="nara-mobile-dock-tab-label">{t('nav.automations')}</span>
         </button>
       </div>
 

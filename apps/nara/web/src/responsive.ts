@@ -107,6 +107,31 @@ export function classifyDrawerSwipe(input: HorizontalSwipeInput): 'open' | 'clos
   return null;
 }
 
+export interface HorizontalScrollEdges {
+  left: boolean;
+  right: boolean;
+}
+
+export function resolveHorizontalScrollEdges(
+  scrollLeft: number,
+  clientWidth: number,
+  scrollWidth: number,
+  threshold = 2,
+): HorizontalScrollEdges {
+  if (
+    !Number.isFinite(scrollLeft) ||
+    !Number.isFinite(clientWidth) ||
+    !Number.isFinite(scrollWidth) ||
+    scrollWidth <= clientWidth + threshold
+  ) {
+    return { left: false, right: false };
+  }
+  return {
+    left: scrollLeft > threshold,
+    right: scrollLeft + clientWidth < scrollWidth - threshold,
+  };
+}
+
 export function hasScrollableHorizontalOverflow(
   scrollWidth: number,
   clientWidth: number,

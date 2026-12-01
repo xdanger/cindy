@@ -15,6 +15,7 @@ import {
   hasScrollableHorizontalOverflow,
   isMobileViewportWidth,
   isNearScrollBottom,
+  resolveHorizontalScrollEdges,
   resolveNextNearBottom,
   shouldAutoOpenMobileDrawer,
   shouldTrimTranscriptToRecentWindow,
@@ -250,6 +251,15 @@ describe('responsive helpers', () => {
     expect(hasScrollableHorizontalOverflow(180, 180, 'auto')).toBe(false);
     expect(hasScrollableHorizontalOverflow(320, 180, 'hidden')).toBe(false);
     expect(hasScrollableHorizontalOverflow(320, 180, 'visible')).toBe(false);
+  });
+
+  it('computes horizontal scroll edge flags for scrollable mobile dock tabs', () => {
+    expect(resolveHorizontalScrollEdges(0, 200, 180)).toEqual({ left: false, right: false });
+    expect(resolveHorizontalScrollEdges(0, 200, 202)).toEqual({ left: false, right: false });
+    expect(resolveHorizontalScrollEdges(0, 200, 260)).toEqual({ left: false, right: true });
+    expect(resolveHorizontalScrollEdges(24, 200, 260)).toEqual({ left: true, right: true });
+    expect(resolveHorizontalScrollEdges(60, 200, 260)).toEqual({ left: true, right: false });
+    expect(resolveHorizontalScrollEdges(Number.NaN, 200, 260)).toEqual({ left: false, right: false });
   });
 
   it('cycles overlay panel tabs cleanly on arrow, Home, and End keys', () => {

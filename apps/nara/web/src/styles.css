@@ -6274,18 +6274,56 @@ button:disabled {
 }
 
 .nara-mobile-dock-tabs {
-  flex: 1;
+  flex: 1 1 auto;
   min-width: 0;
-  display: grid;
-  grid-auto-flow: column;
-  grid-auto-columns: minmax(0, 1fr);
+  display: flex;
+  align-items: center;
   gap: 4px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.nara-mobile-dock-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.nara-mobile-dock-tabs.can-scroll-left:not(.can-scroll-right) {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 14px, #000 100%);
+  mask-image: linear-gradient(to right, transparent 0, #000 14px, #000 100%);
+}
+
+.nara-mobile-dock-tabs.can-scroll-right:not(.can-scroll-left) {
+  -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 14px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 14px), transparent 100%);
+}
+
+.nara-mobile-dock-tabs.can-scroll-left.can-scroll-right {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    #000 14px,
+    #000 calc(100% - 14px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    #000 14px,
+    #000 calc(100% - 14px),
+    transparent 100%
+  );
 }
 
 .nara-mobile-dock-tab {
+  flex: 0 0 auto;
+  min-width: 58px;
   height: 48px;
+  padding: 0 10px;
   border-radius: 12px;
-  display: flex;
+  display: inline-flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
@@ -6293,6 +6331,7 @@ button:disabled {
   color: var(--nara-fg-secondary);
   font-size: 0.6875rem;
   font-weight: 500;
+  white-space: nowrap;
   transition: background 0.12s ease, color 0.12s ease;
 }
 
@@ -6316,10 +6355,7 @@ button:disabled {
 
 .nara-mobile-dock-tab-label {
   line-height: 1.1;
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 100%;
 }
 
 .nara-mobile-dock-badge {
@@ -6336,12 +6372,9 @@ button:disabled {
   background: var(--nara-blue);
 }
 
-.nara-mobile-dock-badge.online {
+.nara-mobile-dock-badge.running {
   background: var(--nara-green);
-}
-
-.nara-mobile-dock-badge.warn {
-  background: var(--nara-amber);
+  animation: nara-sched-pulse 1.8s ease-in-out infinite;
 }
 
 .nara-mobile-dock-badge.offline {
@@ -9843,6 +9876,7 @@ button:disabled {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .nara-mobile-dock-badge.running,
   .nara-rail-indicator-dot.running,
   .nara-sched-status-dot.running,
   .nara-sched-run-dot.is-running,
