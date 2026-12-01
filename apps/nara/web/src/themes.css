@@ -1,0 +1,855 @@
+/* ─── Amp Color Palettes, Text Sizes & Color-Blindness Accommodation ───────── */
+
+/* Text Size scale tokens (matching Amp's 5-step scale) */
+:root {
+  --nara-text-scale: 1;
+  --nara-accent: #462b7e;
+  --nara-ring: #462b7e;
+  --nara-diff-add-standard: #2f8052;
+  --nara-diff-remove-standard: #c44f4a;
+  --nara-diff-add-filtered: #3a72b8;
+  --nara-diff-remove-filtered: #a65514;
+}
+
+:root[data-theme="dark"] {
+  --nara-accent: #a28fe1;
+  --nara-ring: #a28fe1;
+  --nara-diff-add-standard: #4ba86e;
+  --nara-diff-remove-standard: #d67670;
+  --nara-diff-add-filtered: #5b9be0;
+  --nara-diff-remove-filtered: #d98a4a;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --nara-accent: #a28fe1;
+    --nara-ring: #a28fe1;
+    --nara-diff-add-standard: #4ba86e;
+    --nara-diff-remove-standard: #d67670;
+    --nara-diff-add-filtered: #5b9be0;
+    --nara-diff-remove-filtered: #d98a4a;
+  }
+}
+
+:root[data-text-size="small"] {
+  --nara-text-scale: 0.9;
+}
+
+:root[data-text-size="large"] {
+  --nara-text-scale: 1.1;
+}
+
+:root[data-text-size="x-large"] {
+  --nara-text-scale: 1.25;
+}
+
+:root[data-text-size="xx-large"] {
+  --nara-text-scale: 1.4;
+}
+
+/* ─── Theme 0: Daydream (Faintly green, pleasantly elsewhere) ─────────────── */
+:root[data-palette="theme-0"] {
+  --nara-shell: #fafaf8;
+  --nara-surface: #ffffff;
+  --nara-elevated: #ffffff;
+  --nara-subtle: #eff1ef;
+  --nara-border: rgba(135, 139, 134, 0.2);
+  --nara-border-strong: rgba(12, 14, 12, 0.22);
+  --nara-hover: rgba(11, 13, 11, 0.065);
+  --nara-selected: rgba(79, 132, 87, 0.13);
+
+  --nara-fg: #0b0d0b;
+  --nara-fg-secondary: #3f443f;
+  --nara-fg-muted: #595959;
+  --nara-fg-placeholder: #878b86;
+
+  --nara-cta-bg: #171a17;
+  --nara-cta-fg: #fafaf8;
+  --nara-cta-hover: #262c26;
+
+  --nara-user-bubble-bg: #e8eee8;
+  --nara-user-bubble-border: rgba(79, 132, 87, 0.18);
+
+  --nara-code-bg: #f3f4f2;
+  --nara-code-header: #e9ece9;
+  --nara-inline-code-bg: rgba(11, 13, 11, 0.075);
+
+  --nara-blue: #286bbd;
+  --nara-green: #2f8052;
+  --nara-amber: #a07013;
+  --nara-red: #c44f4a;
+  --nara-accent: #4f8457;
+  --nara-ring: #4f8457;
+
+  --nara-shimmer-base: #595959;
+  --nara-shimmer-mid: #4f8457;
+  --nara-shimmer-peak: #0b0d0b;
+
+  --nara-shadow-modal: 0 20px 50px -12px rgba(11, 13, 11, 0.18), 0 0 0 1px var(--nara-border);
+  --nara-shadow-popover: 0 10px 30px -8px rgba(11, 13, 11, 0.14), 0 0 0 1px var(--nara-border);
+}
+
+:root[data-theme="dark"][data-palette="theme-0"] {
+  --nara-shell: #121512;
+  --nara-surface: #0b0d0b;
+  --nara-elevated: #171b17;
+  --nara-subtle: #1e231e;
+  --nara-border: rgba(135, 139, 134, 0.2);
+  --nara-border-strong: rgba(246, 255, 245, 0.2);
+  --nara-hover: rgba(246, 255, 245, 0.07);
+  --nara-selected: rgba(151, 204, 154, 0.14);
+
+  --nara-fg: #f6fff5;
+  --nara-fg-secondary: #c5cec4;
+  --nara-fg-muted: #9ca49c;
+  --nara-fg-placeholder: #6e766e;
+
+  --nara-cta-bg: #eef7ed;
+  --nara-cta-fg: #0b0d0b;
+  --nara-cta-hover: #d3d9d3;
+
+  --nara-user-bubble-bg: #1e261e;
+  --nara-user-bubble-border: rgba(151, 204, 154, 0.18);
+
+  --nara-code-bg: #131713;
+  --nara-code-header: #1a1f1a;
+  --nara-inline-code-bg: rgba(246, 255, 245, 0.11);
+
+  --nara-blue: #6ca0e0;
+  --nara-green: #54b879;
+  --nara-amber: #d6a038;
+  --nara-red: #d67670;
+  --nara-accent: #97cc9a;
+  --nara-ring: #97cc9a;
+
+  --nara-shimmer-base: #838e83;
+  --nara-shimmer-mid: #97cc9a;
+  --nara-shimmer-peak: #f6fff5;
+
+  --nara-shadow-modal: 0 24px 60px -12px rgba(0, 0, 0, 0.65), 0 0 0 1px var(--nara-border-strong);
+  --nara-shadow-popover: 0 12px 32px -8px rgba(0, 0, 0, 0.55), 0 0 0 1px var(--nara-border-strong);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"])[data-palette="theme-0"] {
+    --nara-shell: #121512;
+    --nara-surface: #0b0d0b;
+    --nara-elevated: #171b17;
+    --nara-subtle: #1e231e;
+    --nara-border: rgba(135, 139, 134, 0.2);
+    --nara-border-strong: rgba(246, 255, 245, 0.2);
+    --nara-hover: rgba(246, 255, 245, 0.07);
+    --nara-selected: rgba(151, 204, 154, 0.14);
+
+    --nara-fg: #f6fff5;
+    --nara-fg-secondary: #c5cec4;
+    --nara-fg-muted: #9ca49c;
+    --nara-fg-placeholder: #6e766e;
+
+    --nara-cta-bg: #eef7ed;
+    --nara-cta-fg: #0b0d0b;
+    --nara-cta-hover: #d3d9d3;
+
+    --nara-user-bubble-bg: #1e261e;
+    --nara-user-bubble-border: rgba(151, 204, 154, 0.18);
+
+    --nara-code-bg: #131713;
+    --nara-code-header: #1a1f1a;
+    --nara-inline-code-bg: rgba(246, 255, 245, 0.11);
+
+    --nara-blue: #6ca0e0;
+    --nara-green: #54b879;
+    --nara-amber: #d6a038;
+    --nara-red: #d67670;
+    --nara-accent: #97cc9a;
+    --nara-ring: #97cc9a;
+
+    --nara-shimmer-base: #838e83;
+    --nara-shimmer-mid: #97cc9a;
+    --nara-shimmer-peak: #f6fff5;
+
+    --nara-shadow-modal: 0 24px 60px -12px rgba(0, 0, 0, 0.65), 0 0 0 1px var(--nara-border-strong);
+    --nara-shadow-popover: 0 12px 32px -8px rgba(0, 0, 0, 0.55), 0 0 0 1px var(--nara-border-strong);
+  }
+}
+
+/* ─── Theme 1: Deadpan (Just greys. No comment) ───────────────────────────── */
+:root[data-palette="theme-1"] {
+  --nara-shell: #fafafa;
+  --nara-surface: #ffffff;
+  --nara-elevated: #ffffff;
+  --nara-subtle: #ebebeb;
+  --nara-border: rgba(137, 137, 137, 0.18);
+  --nara-border-strong: rgba(13, 13, 13, 0.2);
+  --nara-hover: rgba(12, 12, 12, 0.065);
+  --nara-selected: rgba(12, 12, 12, 0.11);
+
+  --nara-fg: #0c0c0c;
+  --nara-fg-secondary: #404040;
+  --nara-fg-muted: #595959;
+  --nara-fg-placeholder: #8a8a8a;
+
+  --nara-cta-bg: #181818;
+  --nara-cta-fg: #fafafa;
+  --nara-cta-hover: #292929;
+
+  --nara-user-bubble-bg: #eeeeee;
+  --nara-user-bubble-border: rgba(12, 12, 12, 0.12);
+
+  --nara-code-bg: #f4f4f4;
+  --nara-code-header: #eaeaea;
+  --nara-inline-code-bg: rgba(12, 12, 12, 0.08);
+
+  --nara-blue: #286bbd;
+  --nara-green: #2f8052;
+  --nara-amber: #a07013;
+  --nara-red: #c44f4a;
+  --nara-accent: #0c0c0c;
+  --nara-ring: #0c0c0c;
+
+  --nara-shimmer-base: #6b6b6b;
+  --nara-shimmer-mid: #3a3a3a;
+  --nara-shimmer-peak: #0c0c0c;
+
+  --nara-shadow-modal: 0 20px 50px -12px rgba(0, 0, 0, 0.18), 0 0 0 1px var(--nara-border);
+  --nara-shadow-popover: 0 10px 30px -8px rgba(0, 0, 0, 0.14), 0 0 0 1px var(--nara-border);
+}
+
+:root[data-theme="dark"][data-palette="theme-1"] {
+  --nara-shell: #141414;
+  --nara-surface: #0c0c0c;
+  --nara-elevated: #1a1a1a;
+  --nara-subtle: #222222;
+  --nara-border: rgba(137, 137, 137, 0.18);
+  --nara-border-strong: rgba(250, 250, 250, 0.2);
+  --nara-hover: rgba(250, 250, 250, 0.07);
+  --nara-selected: rgba(250, 250, 250, 0.13);
+
+  --nara-fg: #fafafa;
+  --nara-fg-secondary: #cbcbcb;
+  --nara-fg-muted: #a3a3a3;
+  --nara-fg-placeholder: #737373;
+
+  --nara-cta-bg: #f0f0f0;
+  --nara-cta-fg: #0c0c0c;
+  --nara-cta-hover: #d6d6d6;
+
+  --nara-user-bubble-bg: #222222;
+  --nara-user-bubble-border: rgba(250, 250, 250, 0.13);
+
+  --nara-code-bg: #141414;
+  --nara-code-header: #1d1d1d;
+  --nara-inline-code-bg: rgba(250, 250, 250, 0.11);
+
+  --nara-blue: #6ca0e0;
+  --nara-green: #54b879;
+  --nara-amber: #d6a038;
+  --nara-red: #d67670;
+  --nara-accent: #fafafa;
+  --nara-ring: #fafafa;
+
+  --nara-shimmer-base: #8a8a8a;
+  --nara-shimmer-mid: #d4d4d4;
+  --nara-shimmer-peak: #ffffff;
+
+  --nara-shadow-modal: 0 24px 60px -12px rgba(0, 0, 0, 0.68), 0 0 0 1px var(--nara-border-strong);
+  --nara-shadow-popover: 0 12px 32px -8px rgba(0, 0, 0, 0.56), 0 0 0 1px var(--nara-border-strong);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"])[data-palette="theme-1"] {
+    --nara-shell: #141414;
+    --nara-surface: #0c0c0c;
+    --nara-elevated: #1a1a1a;
+    --nara-subtle: #222222;
+    --nara-border: rgba(137, 137, 137, 0.18);
+    --nara-border-strong: rgba(250, 250, 250, 0.2);
+    --nara-hover: rgba(250, 250, 250, 0.07);
+    --nara-selected: rgba(250, 250, 250, 0.13);
+
+    --nara-fg: #fafafa;
+    --nara-fg-secondary: #cbcbcb;
+    --nara-fg-muted: #a3a3a3;
+    --nara-fg-placeholder: #737373;
+
+    --nara-cta-bg: #f0f0f0;
+    --nara-cta-fg: #0c0c0c;
+    --nara-cta-hover: #d6d6d6;
+
+    --nara-user-bubble-bg: #222222;
+    --nara-user-bubble-border: rgba(250, 250, 250, 0.13);
+
+    --nara-code-bg: #141414;
+    --nara-code-header: #1d1d1d;
+    --nara-inline-code-bg: rgba(250, 250, 250, 0.11);
+
+    --nara-blue: #6ca0e0;
+    --nara-green: #54b879;
+    --nara-amber: #d6a038;
+    --nara-red: #d67670;
+    --nara-accent: #fafafa;
+    --nara-ring: #fafafa;
+
+    --nara-shimmer-base: #8a8a8a;
+    --nara-shimmer-mid: #d4d4d4;
+    --nara-shimmer-peak: #ffffff;
+
+    --nara-shadow-modal: 0 24px 60px -12px rgba(0, 0, 0, 0.68), 0 0 0 1px var(--nara-border-strong);
+    --nara-shadow-popover: 0 12px 32px -8px rgba(0, 0, 0, 0.56), 0 0 0 1px var(--nara-border-strong);
+  }
+}
+
+/* ─── Theme 2: Reibey Red (Sydney red, softened for long sessions) ────────── */
+:root[data-palette="theme-2"] {
+  --nara-shell: #fffafa;
+  --nara-surface: #ffffff;
+  --nara-elevated: #ffffff;
+  --nara-subtle: #f5eded;
+  --nara-border: rgba(150, 78, 76, 0.18);
+  --nara-border-strong: rgba(102, 28, 25, 0.24);
+  --nara-hover: rgba(218, 23, 16, 0.065);
+  --nara-selected: rgba(218, 23, 16, 0.115);
+
+  --nara-fg: #241011;
+  --nara-fg-secondary: #533332;
+  --nara-fg-muted: #6c4b49;
+  --nara-fg-placeholder: #9d7d7b;
+
+  --nara-cta-bg: #241011;
+  --nara-cta-fg: #fffafa;
+  --nara-cta-hover: #4a1d1b;
+
+  --nara-user-bubble-bg: #f6e4e3;
+  --nara-user-bubble-border: rgba(185, 21, 16, 0.18);
+
+  --nara-code-bg: #faf2f2;
+  --nara-code-header: #f2e5e5;
+  --nara-inline-code-bg: rgba(150, 78, 76, 0.1);
+
+  --nara-blue: #286bbd;
+  --nara-green: #2f8052;
+  --nara-amber: #a07013;
+  --nara-red: #b91510;
+  --nara-accent: #b91510;
+  --nara-ring: #b91510;
+
+  --nara-shimmer-base: #7a5856;
+  --nara-shimmer-mid: #b91510;
+  --nara-shimmer-peak: #241011;
+
+  --nara-shadow-modal: 0 20px 50px -12px rgba(36, 16, 17, 0.18), 0 0 0 1px var(--nara-border);
+  --nara-shadow-popover: 0 10px 30px -8px rgba(36, 16, 17, 0.14), 0 0 0 1px var(--nara-border);
+}
+
+:root[data-theme="dark"][data-palette="theme-2"] {
+  --nara-shell: #1e1112;
+  --nara-surface: #160b0c;
+  --nara-elevated: #261516;
+  --nara-subtle: #2e1a1b;
+  --nara-border: rgba(225, 132, 128, 0.18);
+  --nara-border-strong: rgba(255, 246, 245, 0.22);
+  --nara-hover: rgba(239, 98, 93, 0.1);
+  --nara-selected: rgba(239, 98, 93, 0.18);
+
+  --nara-fg: #fff6f5;
+  --nara-fg-secondary: #dcc8c6;
+  --nara-fg-muted: #b9a09f;
+  --nara-fg-placeholder: #846a69;
+
+  --nara-cta-bg: #fff6f5;
+  --nara-cta-fg: #160b0c;
+  --nara-cta-hover: #ead8d6;
+
+  --nara-user-bubble-bg: #321a1a;
+  --nara-user-bubble-border: rgba(239, 98, 93, 0.22);
+
+  --nara-code-bg: #1d1011;
+  --nara-code-header: #271617;
+  --nara-inline-code-bg: rgba(239, 98, 93, 0.14);
+
+  --nara-blue: #6ca0e0;
+  --nara-green: #54b879;
+  --nara-amber: #d6a038;
+  --nara-red: #ef625d;
+  --nara-accent: #ef625d;
+  --nara-ring: #ef625d;
+
+  --nara-shimmer-base: #a38584;
+  --nara-shimmer-mid: #ef625d;
+  --nara-shimmer-peak: #fff6f5;
+
+  --nara-shadow-modal: 0 24px 60px -12px rgba(0, 0, 0, 0.68), 0 0 0 1px var(--nara-border-strong);
+  --nara-shadow-popover: 0 12px 32px -8px rgba(0, 0, 0, 0.56), 0 0 0 1px var(--nara-border-strong);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"])[data-palette="theme-2"] {
+    --nara-shell: #1e1112;
+    --nara-surface: #160b0c;
+    --nara-elevated: #261516;
+    --nara-subtle: #2e1a1b;
+    --nara-border: rgba(225, 132, 128, 0.18);
+    --nara-border-strong: rgba(255, 246, 245, 0.22);
+    --nara-hover: rgba(239, 98, 93, 0.1);
+    --nara-selected: rgba(239, 98, 93, 0.18);
+
+    --nara-fg: #fff6f5;
+    --nara-fg-secondary: #dcc8c6;
+    --nara-fg-muted: #b9a09f;
+    --nara-fg-placeholder: #846a69;
+
+    --nara-cta-bg: #fff6f5;
+    --nara-cta-fg: #160b0c;
+    --nara-cta-hover: #ead8d6;
+
+    --nara-user-bubble-bg: #321a1a;
+    --nara-user-bubble-border: rgba(239, 98, 93, 0.22);
+
+    --nara-code-bg: #1d1011;
+    --nara-code-header: #271617;
+    --nara-inline-code-bg: rgba(239, 98, 93, 0.14);
+
+    --nara-blue: #6ca0e0;
+    --nara-green: #54b879;
+    --nara-amber: #d6a038;
+    --nara-red: #ef625d;
+    --nara-accent: #ef625d;
+    --nara-ring: #ef625d;
+
+    --nara-shimmer-base: #a38584;
+    --nara-shimmer-mid: #ef625d;
+    --nara-shimmer-peak: #fff6f5;
+
+    --nara-shadow-modal: 0 24px 60px -12px rgba(0, 0, 0, 0.68), 0 0 0 1px var(--nara-border-strong);
+    --nara-shadow-popover: 0 12px 32px -8px rgba(0, 0, 0, 0.56), 0 0 0 1px var(--nara-border-strong);
+  }
+}
+
+/* ─── Theme 3: Remarkable Dusk (Violet alpenglow over Queenstown) ─────────── */
+/* Matches Nara's default :root tokens; explicitly anchored for clarity. */
+:root[data-palette="theme-3"] {
+  --nara-accent: #462b7e;
+  --nara-ring: #462b7e;
+  --nara-green: #059669;
+  --nara-red: #dc2626;
+}
+
+:root[data-theme="dark"][data-palette="theme-3"] {
+  --nara-surface: #0e0c17;
+  --nara-accent: #a28fe1;
+  --nara-ring: #a28fe1;
+  --nara-green: #34d399;
+  --nara-red: #f87171;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"])[data-palette="theme-3"] {
+    --nara-surface: #0e0c17;
+    --nara-accent: #a28fe1;
+    --nara-ring: #a28fe1;
+    --nara-green: #34d399;
+    --nara-red: #f87171;
+  }
+}
+
+/* ─── Theme 4: Downtown (Taxi yellow on Lower Manhattan asphalt) ──────────── */
+:root[data-palette="theme-4"] {
+  --nara-shell: #fcfbf6;
+  --nara-surface: #ffffff;
+  --nara-elevated: #ffffff;
+  --nara-subtle: #efede6;
+  --nara-border: rgba(79, 80, 87, 0.17);
+  --nara-border-strong: rgba(9, 13, 18, 0.22);
+  --nara-hover: rgba(237, 193, 45, 0.16);
+  --nara-selected: rgba(237, 193, 45, 0.26);
+
+  --nara-fg: #090d12;
+  --nara-fg-secondary: #393c42;
+  --nara-fg-muted: #4f5057;
+  --nara-fg-placeholder: #82848c;
+
+  --nara-cta-bg: #090d12;
+  --nara-cta-fg: #fcfbf6;
+  --nara-cta-hover: #262c35;
+
+  --nara-user-bubble-bg: #f8ecc0;
+  --nara-user-bubble-border: rgba(138, 101, 0, 0.2);
+
+  --nara-code-bg: #f5f3ec;
+  --nara-code-header: #ece8dc;
+  --nara-inline-code-bg: rgba(138, 101, 0, 0.1);
+
+  --nara-blue: #286bbd;
+  --nara-green: #2f8052;
+  --nara-amber: #8a6500;
+  --nara-red: #c44f4a;
+  --nara-accent: #8a6500;
+  --nara-ring: #8a6500;
+
+  --nara-shimmer-base: #62646c;
+  --nara-shimmer-mid: #b38600;
+  --nara-shimmer-peak: #090d12;
+
+  --nara-shadow-modal: 0 20px 50px -12px rgba(9, 13, 18, 0.18), 0 0 0 1px var(--nara-border);
+  --nara-shadow-popover: 0 10px 30px -8px rgba(9, 13, 18, 0.14), 0 0 0 1px var(--nara-border);
+}
+
+:root[data-theme="dark"][data-palette="theme-4"] {
+  --nara-shell: #11161d;
+  --nara-surface: #090d12;
+  --nara-elevated: #171d26;
+  --nara-subtle: #1e2530;
+  --nara-border: rgba(157, 159, 166, 0.18);
+  --nara-border-strong: rgba(246, 247, 249, 0.22);
+  --nara-hover: rgba(255, 196, 46, 0.11);
+  --nara-selected: rgba(255, 196, 46, 0.18);
+
+  --nara-fg: #f6f7f9;
+  --nara-fg-secondary: #ccd0d7;
+  --nara-fg-muted: #a3a6ad;
+  --nara-fg-placeholder: #70747d;
+
+  --nara-cta-bg: #f6f7f9;
+  --nara-cta-fg: #090d12;
+  --nara-cta-hover: #dcdfe4;
+
+  --nara-user-bubble-bg: #2c2718;
+  --nara-user-bubble-border: rgba(255, 213, 74, 0.22);
+
+  --nara-code-bg: #11161e;
+  --nara-code-header: #1a202b;
+  --nara-inline-code-bg: rgba(255, 213, 74, 0.13);
+
+  --nara-blue: #6ca0e0;
+  --nara-green: #54b879;
+  --nara-amber: #ffd54a;
+  --nara-red: #d67670;
+  --nara-accent: #ffd54a;
+  --nara-ring: #ffd54a;
+
+  --nara-shimmer-base: #8a8e96;
+  --nara-shimmer-mid: #ffd54a;
+  --nara-shimmer-peak: #f6f7f9;
+
+  --nara-shadow-modal: 0 24px 60px -12px rgba(0, 0, 0, 0.7), 0 0 0 1px var(--nara-border-strong);
+  --nara-shadow-popover: 0 12px 32px -8px rgba(0, 0, 0, 0.58), 0 0 0 1px var(--nara-border-strong);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"])[data-palette="theme-4"] {
+    --nara-shell: #11161d;
+    --nara-surface: #090d12;
+    --nara-elevated: #171d26;
+    --nara-subtle: #1e2530;
+    --nara-border: rgba(157, 159, 166, 0.18);
+    --nara-border-strong: rgba(246, 247, 249, 0.22);
+    --nara-hover: rgba(255, 196, 46, 0.11);
+    --nara-selected: rgba(255, 196, 46, 0.18);
+
+    --nara-fg: #f6f7f9;
+    --nara-fg-secondary: #ccd0d7;
+    --nara-fg-muted: #a3a6ad;
+    --nara-fg-placeholder: #70747d;
+
+    --nara-cta-bg: #f6f7f9;
+    --nara-cta-fg: #090d12;
+    --nara-cta-hover: #dcdfe4;
+
+    --nara-user-bubble-bg: #2c2718;
+    --nara-user-bubble-border: rgba(255, 213, 74, 0.22);
+
+    --nara-code-bg: #11161e;
+    --nara-code-header: #1a202b;
+    --nara-inline-code-bg: rgba(255, 213, 74, 0.13);
+
+    --nara-blue: #6ca0e0;
+    --nara-green: #54b879;
+    --nara-amber: #ffd54a;
+    --nara-red: #d67670;
+    --nara-accent: #ffd54a;
+    --nara-ring: #ffd54a;
+
+    --nara-shimmer-base: #8a8e96;
+    --nara-shimmer-mid: #ffd54a;
+    --nara-shimmer-peak: #f6f7f9;
+
+    --nara-shadow-modal: 0 24px 60px -12px rgba(0, 0, 0, 0.7), 0 0 0 1px var(--nara-border-strong);
+    --nara-shadow-popover: 0 12px 32px -8px rgba(0, 0, 0, 0.58), 0 0 0 1px var(--nara-border-strong);
+  }
+}
+
+/* ─── Theme 5: Glass-Steagall Blue (Investment-grade navy) ────────────────── */
+:root[data-palette="theme-5"] {
+  --nara-shell: #f8fafc;
+  --nara-surface: #ffffff;
+  --nara-elevated: #ffffff;
+  --nara-subtle: #e9eef3;
+  --nara-border: rgba(57, 85, 110, 0.18);
+  --nara-border-strong: rgba(8, 42, 73, 0.24);
+  --nara-hover: rgba(60, 100, 140, 0.085);
+  --nara-selected: rgba(60, 100, 140, 0.145);
+
+  --nara-fg: #0e1d2c;
+  --nara-fg-secondary: #34475a;
+  --nara-fg-muted: #4e5d6c;
+  --nara-fg-placeholder: #7e8e9e;
+
+  --nara-cta-bg: #082a49;
+  --nara-cta-fg: #f8fafc;
+  --nara-cta-hover: #163c5f;
+
+  --nara-user-bubble-bg: #e1eaf2;
+  --nara-user-bubble-border: rgba(68, 111, 153, 0.2);
+
+  --nara-code-bg: #f1f5f9;
+  --nara-code-header: #e6edf4;
+  --nara-inline-code-bg: rgba(60, 100, 140, 0.1);
+
+  --nara-blue: #2877aa;
+  --nara-green: #2f8052;
+  --nara-amber: #a07013;
+  --nara-red: #c44f4a;
+  --nara-accent: #446f99;
+  --nara-ring: #446f99;
+
+  --nara-shimmer-base: #5b6d7e;
+  --nara-shimmer-mid: #2877aa;
+  --nara-shimmer-peak: #082a49;
+
+  --nara-shadow-modal: 0 20px 50px -12px rgba(8, 42, 73, 0.18), 0 0 0 1px var(--nara-border);
+  --nara-shadow-popover: 0 10px 30px -8px rgba(8, 42, 73, 0.14), 0 0 0 1px var(--nara-border);
+}
+
+:root[data-theme="dark"][data-palette="theme-5"] {
+  --nara-shell: #111b26;
+  --nara-surface: #0b121a;
+  --nara-elevated: #162230;
+  --nara-subtle: #1d2b3b;
+  --nara-border: rgba(139, 150, 167, 0.2);
+  --nara-border-strong: rgba(243, 246, 249, 0.22);
+  --nara-hover: rgba(125, 145, 170, 0.12);
+  --nara-selected: rgba(125, 145, 170, 0.2);
+
+  --nara-fg: #f3f6f9;
+  --nara-fg-secondary: #c5d0dc;
+  --nara-fg-muted: #a3b0bf;
+  --nara-fg-placeholder: #6e7f91;
+
+  --nara-cta-bg: #f3f6f9;
+  --nara-cta-fg: #0b121a;
+  --nara-cta-hover: #d8e0e8;
+
+  --nara-user-bubble-bg: #1c2a3a;
+  --nara-user-bubble-border: rgba(133, 155, 180, 0.24);
+
+  --nara-code-bg: #111b26;
+  --nara-code-header: #182534;
+  --nara-inline-code-bg: rgba(125, 145, 170, 0.16);
+
+  --nara-blue: #6ca0e0;
+  --nara-green: #54b879;
+  --nara-amber: #d6a038;
+  --nara-red: #d67670;
+  --nara-accent: #859bb4;
+  --nara-ring: #859bb4;
+
+  --nara-shimmer-base: #7c8d9f;
+  --nara-shimmer-mid: #859bb4;
+  --nara-shimmer-peak: #f3f6f9;
+
+  --nara-shadow-modal: 0 24px 60px -12px rgba(0, 0, 0, 0.7), 0 0 0 1px var(--nara-border-strong);
+  --nara-shadow-popover: 0 12px 32px -8px rgba(0, 0, 0, 0.58), 0 0 0 1px var(--nara-border-strong);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"])[data-palette="theme-5"] {
+    --nara-shell: #111b26;
+    --nara-surface: #0b121a;
+    --nara-elevated: #162230;
+    --nara-subtle: #1d2b3b;
+    --nara-border: rgba(139, 150, 167, 0.2);
+    --nara-border-strong: rgba(243, 246, 249, 0.22);
+    --nara-hover: rgba(125, 145, 170, 0.12);
+    --nara-selected: rgba(125, 145, 170, 0.2);
+
+    --nara-fg: #f3f6f9;
+    --nara-fg-secondary: #c5d0dc;
+    --nara-fg-muted: #a3b0bf;
+    --nara-fg-placeholder: #6e7f91;
+
+    --nara-cta-bg: #f3f6f9;
+    --nara-cta-fg: #0b121a;
+    --nara-cta-hover: #d8e0e8;
+
+    --nara-user-bubble-bg: #1c2a3a;
+    --nara-user-bubble-border: rgba(133, 155, 180, 0.24);
+
+    --nara-code-bg: #111b26;
+    --nara-code-header: #182534;
+    --nara-inline-code-bg: rgba(125, 145, 170, 0.16);
+
+    --nara-blue: #6ca0e0;
+    --nara-green: #54b879;
+    --nara-amber: #d6a038;
+    --nara-red: #d67670;
+    --nara-accent: #859bb4;
+    --nara-ring: #859bb4;
+
+    --nara-shimmer-base: #7c8d9f;
+    --nara-shimmer-mid: #859bb4;
+    --nara-shimmer-peak: #f3f6f9;
+
+    --nara-shadow-modal: 0 24px 60px -12px rgba(0, 0, 0, 0.7), 0 0 0 1px var(--nara-border-strong);
+    --nara-shadow-popover: 0 12px 32px -8px rgba(0, 0, 0, 0.58), 0 0 0 1px var(--nara-border-strong);
+  }
+}
+
+/* ─── Theme 6: Lights Out (True black for AMOLED screens) ─────────────────── */
+:root[data-palette="theme-6"] {
+  --nara-shell: #ffffff;
+  --nara-surface: #ffffff;
+  --nara-elevated: #ffffff;
+  --nara-subtle: #ebebeb;
+  --nara-border: rgba(137, 137, 137, 0.22);
+  --nara-border-strong: rgba(13, 13, 13, 0.24);
+  --nara-hover: rgba(12, 12, 12, 0.065);
+  --nara-selected: rgba(12, 12, 12, 0.11);
+
+  --nara-fg: #0c0c0c;
+  --nara-fg-secondary: #383838;
+  --nara-fg-muted: #595959;
+  --nara-fg-placeholder: #8a8a8a;
+
+  --nara-cta-bg: #141414;
+  --nara-cta-fg: #ffffff;
+  --nara-cta-hover: #292929;
+
+  --nara-user-bubble-bg: #f0f0f0;
+  --nara-user-bubble-border: rgba(12, 12, 12, 0.14);
+
+  --nara-code-bg: #f5f5f5;
+  --nara-code-header: #ebebeb;
+  --nara-inline-code-bg: rgba(12, 12, 12, 0.08);
+
+  --nara-blue: #286bbd;
+  --nara-green: #2f8052;
+  --nara-amber: #a07013;
+  --nara-red: #c44f4a;
+  --nara-accent: #0c0c0c;
+  --nara-ring: #0c0c0c;
+
+  --nara-shimmer-base: #666666;
+  --nara-shimmer-mid: #333333;
+  --nara-shimmer-peak: #000000;
+
+  --nara-shadow-modal: 0 20px 50px -12px rgba(0, 0, 0, 0.2), 0 0 0 1px var(--nara-border-strong);
+  --nara-shadow-popover: 0 10px 30px -8px rgba(0, 0, 0, 0.16), 0 0 0 1px var(--nara-border-strong);
+}
+
+:root[data-theme="dark"][data-palette="theme-6"] {
+  --nara-shell: #000000;
+  --nara-surface: #000000;
+  --nara-elevated: #0d0d0d;
+  --nara-subtle: #161616;
+  --nara-border: rgba(150, 150, 150, 0.24);
+  --nara-border-strong: rgba(245, 245, 245, 0.26);
+  --nara-hover: rgba(245, 245, 245, 0.08);
+  --nara-selected: rgba(245, 245, 245, 0.14);
+
+  --nara-fg: #f5f5f5;
+  --nara-fg-secondary: #d1d1d1;
+  --nara-fg-muted: #a3a3a3;
+  --nara-fg-placeholder: #707070;
+
+  --nara-cta-bg: #ebebeb;
+  --nara-cta-fg: #000000;
+  --nara-cta-hover: #d1d1d1;
+
+  --nara-user-bubble-bg: #171717;
+  --nara-user-bubble-border: rgba(245, 245, 245, 0.16);
+
+  --nara-code-bg: #0c0c0c;
+  --nara-code-header: #161616;
+  --nara-inline-code-bg: rgba(245, 245, 245, 0.12);
+
+  --nara-blue: #6ca0e0;
+  --nara-green: #54b879;
+  --nara-amber: #d6a038;
+  --nara-red: #d67670;
+  --nara-accent: #f5f5f5;
+  --nara-ring: #f5f5f5;
+
+  --nara-shimmer-base: #858585;
+  --nara-shimmer-mid: #cfcfcf;
+  --nara-shimmer-peak: #ffffff;
+
+  --nara-shadow-modal: 0 24px 60px -12px rgba(0, 0, 0, 0.85), 0 0 0 1px var(--nara-border-strong);
+  --nara-shadow-popover: 0 12px 32px -8px rgba(0, 0, 0, 0.78), 0 0 0 1px var(--nara-border-strong);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"])[data-palette="theme-6"] {
+    --nara-shell: #000000;
+    --nara-surface: #000000;
+    --nara-elevated: #0d0d0d;
+    --nara-subtle: #161616;
+    --nara-border: rgba(150, 150, 150, 0.24);
+    --nara-border-strong: rgba(245, 245, 245, 0.26);
+    --nara-hover: rgba(245, 245, 245, 0.08);
+    --nara-selected: rgba(245, 245, 245, 0.14);
+
+    --nara-fg: #f5f5f5;
+    --nara-fg-secondary: #d1d1d1;
+    --nara-fg-muted: #a3a3a3;
+    --nara-fg-placeholder: #707070;
+
+    --nara-cta-bg: #ebebeb;
+    --nara-cta-fg: #000000;
+    --nara-cta-hover: #d1d1d1;
+
+    --nara-user-bubble-bg: #171717;
+    --nara-user-bubble-border: rgba(245, 245, 245, 0.16);
+
+    --nara-code-bg: #0c0c0c;
+    --nara-code-header: #161616;
+    --nara-inline-code-bg: rgba(245, 245, 245, 0.12);
+
+    --nara-blue: #6ca0e0;
+    --nara-green: #54b879;
+    --nara-amber: #d6a038;
+    --nara-red: #d67670;
+    --nara-accent: #f5f5f5;
+    --nara-ring: #f5f5f5;
+
+    --nara-shimmer-base: #858585;
+    --nara-shimmer-mid: #cfcfcf;
+    --nara-shimmer-peak: #ffffff;
+
+    --nara-shadow-modal: 0 24px 60px -12px rgba(0, 0, 0, 0.85), 0 0 0 1px var(--nara-border-strong);
+    --nara-shadow-popover: 0 12px 32px -8px rgba(0, 0, 0, 0.78), 0 0 0 1px var(--nara-border-strong);
+  }
+}
+
+/* ─── Accommodate Color Blindness (Blue / Orange / Violet semantic triad) ─── */
+:root[data-color-filters="on"],
+:root[data-palette][data-color-filters="on"] {
+  --nara-green: var(--nara-diff-add-filtered);
+  --nara-red: var(--nara-diff-remove-filtered);
+  --nara-amber: #7c3aed;
+}
+
+:root[data-theme="dark"][data-color-filters="on"],
+:root[data-theme="dark"][data-palette][data-color-filters="on"] {
+  --nara-green: var(--nara-diff-add-filtered);
+  --nara-red: var(--nara-diff-remove-filtered);
+  --nara-amber: #c084fc;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"])[data-color-filters="on"],
+  :root:not([data-theme="light"])[data-palette][data-color-filters="on"] {
+    --nara-green: var(--nara-diff-add-filtered);
+    --nara-red: var(--nara-diff-remove-filtered);
+    --nara-amber: #c084fc;
+  }
+}

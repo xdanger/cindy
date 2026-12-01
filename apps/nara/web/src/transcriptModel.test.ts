@@ -1,9 +1,25 @@
 import { describe, expect, it } from 'vitest';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { ActivityGroup } from './components/ActivityGroup';
+import { I18nProvider } from './i18n';
 import {
+  applyStreamingText,
+  applyStreamingThinking,
+  applyStreamingToolUse,
+  EMPTY_STREAMING,
+  reconcileStreamingOnAssistantMessage,
+  reconcileStreamingWithMessages,
+} from './streamingReconcile';
+import {
+  buildActivityHeaderLabel,
   buildActivitySummary,
   buildTranscriptItems,
   describeToolCall,
+  formatActivityDuration,
   formatActivityVerb,
+  MAX_LIVE_ACTIVITY_STEPS,
+  resolveActivityGroupView,
 } from './transcriptModel';
 
 describe('transcriptModel (Amp-style tool activity grouping)', () => {
@@ -239,5 +255,963 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
       images: [{ url: 'cindy-media://sha256/def.webp', name: 'shot.webp', mimeType: 'image/webp' }],
       files: [{ name: 'README.md', path: '/work/README.md' }],
     });
+  });
+
+  // Basis: Running activity groups must cap the live preview to the latest 5 steps while letting
+  // users click to expand all, and completed groups must default to collapsed (0 visible rows).
+  // Coverage gap: prior tests never covered rolling live-preview windowing or canToggle boundaries.
+  // Minimal failing input: running group with 7 steps collapsed (would render all 7 instead of latest 5).
+  // Tier: unit
+  it('windows running activity previews to the latest steps and collapses completed groups', () => {
+    const steps = Array.from({ length: MAX_LIVE_ACTIVITY_STEPS + 2 }, (_, idx) =>
+      describeToolCall({
+        id: `step-${idx + 1}`,
+        toolName: 'Read',
+        input: { file_path: `/workspace/file-${idx + 1}.ts` },
+      }),
+    );
+
+    const shortRunning = resolveActivityGroupView({
+      steps: steps.slice(0, MAX_LIVE_ACTIVITY_STEPS),
+      running: true,
+      expanded: false,
+    });
+    expect(shortRunning.canToggle).toBe(false);
+    expect(shortRunning.isLivePreview).toBe(true);
+    expect(shortRunning.visibleSteps.map((s) => s.id)).toEqual([
+      'step-1',
+      'step-2',
+      'step-3',
+      'step-4',
+      'step-5',
+    ]);
+
+    const longRunningPreview = resolveActivityGroupView({
+      steps,
+      running: true,
+      expanded: false,
+    });
+    expect(longRunningPreview.canToggle).toBe(true);
+    expect(longRunningPreview.isLivePreview).toBe(true);
+    expect(longRunningPreview.hiddenCount).toBe(2);
+    expect(longRunningPreview.visibleSteps.map((s) => s.id)).toEqual([
+      'step-3',
+      'step-4',
+      'step-5',
+      'step-6',
+      'step-7',
+    ]);
+
+    const longRunningExpanded = resolveActivityGroupView({
+      steps,
+      running: true,
+      expanded: true,
+    });
+    expect(longRunningExpanded.canToggle).toBe(true);
+    expect(longRunningExpanded.effectiveExpanded).toBe(true);
+    expect(longRunningExpanded.isLivePreview).toBe(false);
+    expect(longRunningExpanded.visibleSteps).toHaveLength(steps.length);
+
+    const doneCollapsed = resolveActivityGroupView({
+      steps,
+      running: false,
+      expanded: false,
+    });
+    expect(doneCollapsed.canToggle).toBe(true);
+    expect(doneCollapsed.isLivePreview).toBe(false);
+    expect(doneCollapsed.visibleSteps).toEqual([]);
+
+    const doneExpanded = resolveActivityGroupView({
+      steps,
+      running: false,
+      expanded: true,
+    });
+    expect(doneExpanded.visibleSteps).toHaveLength(steps.length);
+  });
+
+  // Basis: Once assistant text begins streaming after live tool calls, the preceding activity group
+  // must settle to running=false and freeze its duration at textStartedAtMs instead of dropping to 1s.
+  // Coverage gap: prior tests only checked inTurn=true with no trailing streaming text.
+  // Minimal failing input: streaming={ tools: [Read, Read], thinking: '...', text: 'Done!', startedAtMs, textStartedAtMs }.
+  // Tier: unit
+  it('settles preceding live tool activity once assistant text begins streaming and tracks duration', () => {
+    const t0 = 1_796_100_000_000;
+    const liveItems = buildTranscriptItems(
+      [{ id: 'u1', role: 'user', content: 'Inspect files', createdAt: t0 }],
+      {
+        thinking: 'Checking build config',
+        tools: [
+          { name: 'Read', input: { file_path: '/workspace/vite.config.ts' } },
+          { name: 'Read', input: { file_path: '/workspace/App.tsx' } },
+        ],
+        text: 'Here is what I found.',
+        startedAtMs: t0 + 1_000,
+        textStartedAtMs: t0 + 91_000,
+      },
+      true,
+    );
+
+    expect(liveItems.map((i) => i.kind)).toEqual(['user', 'activity', 'assistant']);
+    const liveAct = liveItems[1]!;
+    expect(liveAct.kind).toBe('activity');
+    if (liveAct.kind === 'activity') {
+      expect(liveAct.running).toBe(false);
+      expect(liveAct.steps.every((s) => !s.running)).toBe(true);
+      expect(liveAct.startedAtMs).toBe(t0 + 1_000);
+      expect(liveAct.durationMs).toBe(90_000);
+    }
+
+    // Without textStartedAtMs, multiple live tools sharing startedAtMs must not fabricate a 1s duration.
+    const liveNoEndItems = buildTranscriptItems(
+      [{ id: 'u1', role: 'user', content: 'Inspect files', createdAt: t0 }],
+      {
+        thinking: '',
+        tools: [
+          { name: 'Read', input: { file_path: '/workspace/a.ts' } },
+          { name: 'Read', input: { file_path: '/workspace/b.ts' } },
+        ],
+        text: 'Done.',
+        startedAtMs: t0 + 1_000,
+      },
+      true,
+    );
+    const liveNoEndAct = liveNoEndItems[1]!;
+    expect(liveNoEndAct.kind).toBe('activity');
+    if (liveNoEndAct.kind === 'activity') {
+      expect(liveNoEndAct.durationMs).toBeUndefined();
+    }
+
+    const timedItems = buildTranscriptItems([
+      { id: 'u1', role: 'user', content: 'Check logs', createdAt: t0 },
+      {
+        id: 'tu1',
+        toolUseId: 'call_1',
+        role: 'tool_use',
+        content: { toolName: 'Bash', input: { command: 'git status' } },
+        createdAt: t0 + 2_000,
+      },
+      {
+        id: 'tr1',
+        toolUseId: 'call_1',
+        role: 'tool_result',
+        content: 'clean',
+        createdAt: t0 + 128_000,
+      },
+      { id: 'a1', role: 'assistant', content: 'Clean tree.', createdAt: t0 + 128_000 },
+    ]);
+
+    const timedAct = timedItems[1]!;
+    expect(timedAct.kind).toBe('activity');
+    if (timedAct.kind === 'activity') {
+      expect(timedAct.running).toBe(false);
+      expect(timedAct.startedAtMs).toBe(t0 + 2_000);
+      expect(timedAct.durationMs).toBe(126_000);
+      expect(formatActivityDuration(timedAct.durationMs!, 'en')).toBe('2m 6s');
+      expect(formatActivityDuration(timedAct.durationMs!, 'zh-CN')).toBe('2 分 6 秒');
+      expect(buildActivityHeaderLabel(timedAct.steps, true, 'en')).toBe('Working…');
+      expect(buildActivityHeaderLabel(timedAct.steps, true, 'zh-CN')).toBe('处理中…');
+      expect(buildActivityHeaderLabel(timedAct.steps, false, 'en')).toBe('Ran 1 command');
+    }
+
+    expect(formatActivityDuration(400, 'en')).toBe('1s');
+    expect(formatActivityDuration(400, 'zh-CN')).toBe('1 秒');
+    expect(formatActivityDuration(120_000, 'en')).toBe('2m');
+    expect(formatActivityDuration(120_000, 'zh-CN')).toBe('2 分');
+    expect(formatActivityDuration(3_900_000, 'en')).toBe('1h 5m');
+    expect(formatActivityDuration(3_900_000, 'zh-CN')).toBe('1 小时 5 分');
+    expect(formatActivityDuration(93_780_000, 'en')).toBe('1d 2h 3m');
+    expect(formatActivityDuration(93_780_000, 'zh-CN')).toBe('1 天 2 小时 3 分');
+  });
+
+  // Basis: Resumed live thinking after >=5 tool calls must stay visible in the rolling preview;
+  // late tool_results from an earlier group must not distort a newer group's timer; and standalone
+  // thinking rows must retain their persisted finishedAt/durationMs.
+  // Coverage gap: prior tests did not cover thinkingAtTail ordering, cross-group tool_result timing,
+  // or standalone thinking metadata.
+  // Minimal failing input: 6 live tools + thinkingAtTail=true, or late tool_result for call_bg inside group 2.
+  // Tier: unit
+  it('keeps resumed thinking in the live preview, isolates late tool results, and retains thinking duration', () => {
+    const t0 = 1_796_200_000_000;
+
+    // 1. Live thinking resumed after 6 live tools stays at the tail of the 5-row preview
+    const resumedItems = buildTranscriptItems(
+      [{ id: 'u1', role: 'user', content: 'Investigate' }],
+      {
+        thinking: 'Synthesizing findings from all six reads',
+        tools: Array.from({ length: 6 }, (_, i) => ({
+          name: 'Read',
+          input: { file_path: `/workspace/f${i + 1}.ts` },
+        })),
+        text: '',
+        startedAtMs: t0,
+        thinkingAtTail: true,
+      },
+      true,
+    );
+    const resumedAct = resumedItems[1]!;
+    expect(resumedAct.kind).toBe('activity');
+    if (resumedAct.kind === 'activity') {
+      const preview = resolveActivityGroupView({
+        steps: resumedAct.steps,
+        running: resumedAct.running,
+        expanded: false,
+      });
+      expect(preview.visibleSteps).toHaveLength(MAX_LIVE_ACTIVITY_STEPS);
+      expect(preview.visibleSteps[preview.visibleSteps.length - 1]?.id).toBe('live-thinking');
+    }
+
+    // 2. Late tool_result from group 1 arriving during group 2 does not pollute group 2's duration
+    const crossGroupItems = buildTranscriptItems([
+      { id: 'u1', role: 'user', content: 'Start background task', createdAt: t0 },
+      {
+        id: 'tu-bg',
+        toolUseId: 'call_bg',
+        role: 'tool_use',
+        content: { toolName: 'Bash', input: { command: 'long-task' } },
+        createdAt: t0 + 1_000,
+      },
+      { id: 'a1', role: 'assistant', content: 'Running in background.', createdAt: t0 + 5_000 },
+      {
+        id: 'tu-2',
+        toolUseId: 'call_2',
+        role: 'tool_use',
+        content: { toolName: 'Read', input: { file_path: '/workspace/a.ts' } },
+        createdAt: t0 + 10_000,
+      },
+      {
+        id: 'tr-2',
+        toolUseId: 'call_2',
+        role: 'tool_result',
+        content: 'ok',
+        createdAt: t0 + 12_000,
+      },
+      {
+        id: 'tr-bg',
+        toolUseId: 'call_bg',
+        role: 'tool_result',
+        content: 'bg finished',
+        createdAt: t0 + 300_000,
+      },
+    ]);
+    const group1 = crossGroupItems[1]!;
+    const group2 = crossGroupItems[3]!;
+    expect(group1.kind).toBe('activity');
+    expect(group2.kind).toBe('activity');
+    if (group1.kind === 'activity' && group2.kind === 'activity') {
+      expect(group1.steps[0]?.outputText).toBe('bg finished');
+      expect(group2.durationMs).toBe(2_000);
+    }
+
+    // 3. Standalone persisted thinking row retains its recorded finishedAt/durationMs
+    const thinkingOnlyItems = buildTranscriptItems([
+      { id: 'u1', role: 'user', content: 'Think about it', createdAt: t0 },
+      {
+        id: 'th-only',
+        role: 'thinking',
+        content: {
+          kind: 'thinking',
+          text: 'Careful reasoning before abort.',
+          durationMs: 14_000,
+          finishedAt: new Date(t0 + 15_000).toISOString(),
+        },
+        createdAt: t0 + 1_000,
+      },
+    ]);
+    const thinkingAct = thinkingOnlyItems[1]!;
+    expect(thinkingAct.kind).toBe('activity');
+    if (thinkingAct.kind === 'activity') {
+      expect(thinkingAct.running).toBe(false);
+      expect(thinkingAct.durationMs).toBe(14_000);
+    }
+  });
+
+  // Basis: Live streaming must preserve chronological order across progress text, thinking, and tools,
+  // deduplicate live tools against persisted rows before capping the 5-row preview, and never subtract
+  // browser-clock timestamps from runner-clock timestamps.
+  // Coverage gap: prior tests did not cover progress-text -> tool_use, tool -> thinking -> tool ordering,
+  // persisted+live tool reconciliation, or host/local clock skew.
+  // Minimal failing input: live progress text followed by a tool call, or 3 persisted + 3 live copies, or skewed clocks.
+  // Tier: unit
+  it('preserves live timeline order across progress text and thinking, deduplicates persisted tools, and isolates clocks', () => {
+    const hostT0 = 1_796_200_000_000;
+    const localT0 = hostT0 + 90_000; // simulate 90s clock skew between browser and runner
+
+    // 1. Intermediate progress text followed by a tool call keeps the trailing tool running & visible
+    let live = applyStreamingText(EMPTY_STREAMING, {
+      chunk: "I'll check the logs.",
+      full: false,
+      persistId: 'msg-progress',
+      now: localT0,
+    });
+    live = applyStreamingToolUse(live, {
+      tool: { name: 'Read', input: { file_path: '/work/app.log' }, toolUseId: 'call_log' },
+      now: localT0 + 1_000,
+    });
+
+    const progressItems = buildTranscriptItems(
+      [{ id: 'u1', role: 'user', content: 'Check logs', createdAt: hostT0 }],
+      live,
+      true,
+    );
+    expect(progressItems.map((i) => i.kind)).toEqual(['user', 'assistant', 'activity']);
+    const progressAct = progressItems[2]!;
+    expect(progressAct.kind).toBe('activity');
+    if (progressAct.kind === 'activity') {
+      expect(progressAct.running).toBe(true);
+      expect(progressAct.steps.map((s) => s.target)).toEqual(['app.log']);
+      expect(progressAct.steps[0]?.running).toBe(true);
+    }
+
+    // Reconciling the persisted progress assistant row keeps the trailing live tool intact
+    const reconciledAfterProgress = reconcileStreamingOnAssistantMessage(live, {
+      id: 'msg-progress',
+    });
+    expect(reconciledAfterProgress.tools).toHaveLength(1);
+    expect(reconciledAfterProgress.text).toBe('');
+
+    // 2. Five tools -> resumed thinking -> sixth tool keeps thinking at index 5 (second-most-recent in 5-row preview)
+    let ordered = EMPTY_STREAMING;
+    for (let i = 1; i <= 5; i += 1) {
+      ordered = applyStreamingToolUse(ordered, {
+        tool: { name: 'Read', input: { file_path: `/work/file-${i}.ts` } },
+        now: localT0 + i * 1_000,
+      });
+    }
+    ordered = applyStreamingThinking(ordered, {
+      chunk: 'Need to inspect one more file',
+      full: false,
+      now: localT0 + 6_000,
+    });
+    ordered = applyStreamingToolUse(ordered, {
+      tool: { name: 'Read', input: { file_path: '/work/file-6.ts' } },
+      now: localT0 + 7_000,
+    });
+    const orderedItems = buildTranscriptItems([], ordered, true);
+    const orderedAct = orderedItems[0]!;
+    expect(orderedAct.kind).toBe('activity');
+    if (orderedAct.kind === 'activity') {
+      const preview = resolveActivityGroupView({
+        steps: orderedAct.steps,
+        running: orderedAct.running,
+        expanded: false,
+      });
+      expect(preview.visibleSteps.map((s) => s.target)).toEqual([
+        'file-3.ts',
+        'file-4.ts',
+        'file-5.ts',
+        'Need to inspect one more file',
+        'file-6.ts',
+      ]);
+    }
+
+    // 3. Persisted + live duplicates reconcile to 3 steps instead of 6 so completed outputs stay visible
+    const persistedMsgs = [1, 2, 3].flatMap((i) => [
+      {
+        id: `tu-${i}`,
+        toolUseId: `call-${i}`,
+        role: 'tool_use',
+        content: { toolName: 'Read', input: { file_path: `/work/f${i}.ts` } },
+        createdAt: hostT0 + i * 1_000,
+      },
+      {
+        id: `tr-${i}`,
+        toolUseId: `call-${i}`,
+        role: 'tool_result',
+        content: `contents-${i}`,
+        createdAt: hostT0 + i * 1_000 + 500,
+      },
+    ]);
+    let dupLive = EMPTY_STREAMING;
+    for (let i = 1; i <= 3; i += 1) {
+      dupLive = applyStreamingToolUse(dupLive, {
+        tool: { name: 'Read', input: { file_path: `/work/f${i}.ts` } },
+        now: localT0 + i * 1_000,
+      });
+    }
+    const dedupedItems = buildTranscriptItems(persistedMsgs, dupLive, true);
+    const dedupedAct = dedupedItems[0]!;
+    expect(dedupedAct.kind).toBe('activity');
+    if (dedupedAct.kind === 'activity') {
+      expect(dedupedAct.steps).toHaveLength(3);
+      expect(dedupedAct.steps.map((s) => s.outputText)).toEqual([
+        'contents-1',
+        'contents-2',
+        'contents-3',
+      ]);
+    }
+
+    // 4. Clock skew: persisted host tool at hostT0 + 1s matched to live tool at localT0 + 1s followed
+    // by live text at localT0 + 5s computes same-clock 4s (not skewed ~95s); without a live tool start,
+    // cross-clock endpoints omit duration instead of producing a skewed value.
+    let skewedLive = applyStreamingToolUse(EMPTY_STREAMING, {
+      tool: { name: 'Read', input: { file_path: '/work/f1.ts' }, toolUseId: 'call-skew' },
+      now: localT0 + 1_000,
+    });
+    skewedLive = applyStreamingText(skewedLive, {
+      chunk: 'Done.',
+      full: false,
+      now: localT0 + 5_000,
+    });
+    const skewedItems = buildTranscriptItems(
+      [
+        {
+          id: 'tu-skew',
+          toolUseId: 'call-skew',
+          role: 'tool_use',
+          content: { toolName: 'Read', input: { file_path: '/work/f1.ts' } },
+          createdAt: hostT0 + 1_000,
+        },
+      ],
+      skewedLive,
+      true,
+    );
+    const skewedAct = skewedItems[0]!;
+    expect(skewedAct.kind).toBe('activity');
+    if (skewedAct.kind === 'activity') {
+      expect(skewedAct.running).toBe(false);
+      expect(skewedAct.durationMs).toBe(4_000);
+    }
+
+    const crossClockOnly = buildTranscriptItems(
+      [
+        {
+          id: 'tu-host-only',
+          toolUseId: 'call-host-only',
+          role: 'tool_use',
+          content: { toolName: 'Read', input: { file_path: '/work/f1.ts' } },
+          createdAt: hostT0 + 1_000,
+        },
+      ],
+      applyStreamingText(EMPTY_STREAMING, { chunk: 'Done.', full: false, now: localT0 + 5_000 }),
+      true,
+    );
+    const crossClockAct = crossClockOnly[0]!;
+    expect(crossClockAct.kind).toBe('activity');
+    if (crossClockAct.kind === 'activity') {
+      expect(crossClockAct.durationMs).toBeUndefined();
+    }
+  });
+
+  // Basis: Same-id text snapshots after thinking must update in place without duplicating; distinct
+  // toolUseIds reading the same file must both appear; persisted thinking reconciles by blockId;
+  // running timers stay strictly on the browser clock; and timeline keys never collide after trimming.
+  // Coverage gap: prior tests did not cover same-id snapshot updates, repeated same-file distinct IDs,
+  // thinking blockId reconciliation, running browser-clock preservation, or post-trim key uniqueness.
+  // Minimal failing input: text(p1) -> thinking -> full text(p1), or Read(call-1) persisted + Read(call-2) live.
+  // Tier: unit
+  it('updates same-id text snapshots in place, preserves distinct repeated tool IDs, reconciles thinking by blockId, and avoids key collisions', () => {
+    const hostT0 = 1_796_300_000_000;
+    const localT0 = hostT0 + 45_000;
+
+    // 1. Full-text snapshot with the same persistId after thinking replaces the earlier block in place
+    let snap = applyStreamingText(EMPTY_STREAMING, {
+      chunk: 'Draft prefix',
+      full: false,
+      persistId: 'msg-1',
+      now: localT0,
+    });
+    snap = applyStreamingThinking(snap, {
+      chunk: 'Reasoning',
+      full: false,
+      blockId: 'blk-1',
+      now: localT0 + 1_000,
+    });
+    snap = applyStreamingText(snap, {
+      chunk: 'Draft prefix expanded',
+      full: true,
+      persistId: 'msg-1',
+      now: localT0 + 2_000,
+    });
+    const snapItems = buildTranscriptItems([], snap, true);
+    expect(snapItems.map((i) => i.kind)).toEqual(['assistant', 'activity']);
+    if (snapItems[0]?.kind === 'assistant') {
+      expect(snapItems[0].text).toBe('Draft prefix expanded');
+    }
+
+    // 2. Repeated Read of the same file with distinct toolUseIds keeps the second running call visible
+    const repeatedLive = applyStreamingToolUse(EMPTY_STREAMING, {
+      tool: { name: 'Read', input: { file_path: '/work/App.tsx' }, toolUseId: 'call-2' },
+      now: localT0 + 5_000,
+    });
+    const repeatedItems = buildTranscriptItems(
+      [
+        {
+          id: 'tu-1',
+          toolUseId: 'call-1',
+          role: 'tool_use',
+          content: { toolName: 'Read', input: { file_path: '/work/App.tsx' } },
+          createdAt: hostT0 + 1_000,
+        },
+        {
+          id: 'tr-1',
+          toolUseId: 'call-1',
+          role: 'tool_result',
+          content: 'v1',
+          createdAt: hostT0 + 2_000,
+        },
+      ],
+      repeatedLive,
+      true,
+    );
+    const repeatedAct = repeatedItems[0]!;
+    expect(repeatedAct.kind).toBe('activity');
+    if (repeatedAct.kind === 'activity') {
+      expect(repeatedAct.steps).toHaveLength(2);
+      expect(repeatedAct.steps[0]?.running).toBe(false);
+      expect(repeatedAct.steps[1]?.running).toBe(true);
+    }
+
+    // 3. Persisted thinking row matching blockId deduplicates the live thinking entry & preserves local startedAtMs
+    let reconciledLive = applyStreamingThinking(EMPTY_STREAMING, {
+      chunk: 'Initial analysis',
+      full: true,
+      blockId: 'think-blk-1',
+      now: localT0 + 1_000,
+    });
+    reconciledLive = applyStreamingToolUse(reconciledLive, {
+      tool: { name: 'Read', input: { file_path: '/work/a.ts' }, toolUseId: 'call-a' },
+      now: localT0 + 2_000,
+    });
+    const reconciledItems = buildTranscriptItems(
+      [
+        {
+          id: 'db-th-1',
+          clientId: 'think-blk-1',
+          role: 'thinking',
+          content: { kind: 'thinking', text: 'Initial analysis', durationMs: 1_000 },
+          createdAt: hostT0 + 1_000,
+        },
+        {
+          id: 'db-tu-a',
+          toolUseId: 'call-a',
+          role: 'tool_use',
+          content: { toolName: 'Read', input: { file_path: '/work/a.ts' } },
+          createdAt: hostT0 + 2_000,
+        },
+      ],
+      reconciledLive,
+      true,
+    );
+    const reconciledAct = reconciledItems[0]!;
+    expect(reconciledAct.kind).toBe('activity');
+    if (reconciledAct.kind === 'activity') {
+      expect(reconciledAct.steps).toHaveLength(2);
+      expect(reconciledAct.steps.map((s) => s.category)).toEqual(['thinking', 'read']);
+      // Preserves browser-clock local start time instead of falling back to skewed host createdAt
+      expect(reconciledAct.startedAtMs).toBe(localT0 + 1_000);
+    }
+
+    // 4. Running group with only host timestamps omits startedAtMs rather than subtracting host from Date.now()
+    const hostOnlyRunning = buildTranscriptItems(
+      [
+        {
+          id: 'db-only',
+          toolUseId: 'call-host-only',
+          role: 'tool_use',
+          content: { toolName: 'Read', input: { file_path: '/work/b.ts' } },
+          createdAt: hostT0 + 1_000,
+        },
+      ],
+      null,
+      true,
+    );
+    const hostOnlyAct = hostOnlyRunning[0]!;
+    expect(hostOnlyAct.kind).toBe('activity');
+    if (hostOnlyAct.kind === 'activity') {
+      expect(hostOnlyAct.running).toBe(true);
+      expect(hostOnlyAct.startedAtMs).toBeUndefined();
+    }
+
+    // 5. Monotonic timeline keys never collide after reconciliation trims an earlier progress message
+    let k = applyStreamingText(EMPTY_STREAMING, {
+      chunk: 'Progress update',
+      full: false,
+      persistId: 'progress',
+      now: localT0,
+    });
+    k = applyStreamingThinking(k, {
+      chunk: 'Reasoning after progress',
+      full: false,
+      now: localT0 + 1_000,
+    });
+    k = reconcileStreamingOnAssistantMessage(k, { id: 'progress' });
+    k = applyStreamingToolUse(k, {
+      tool: { name: 'Read', input: { file_path: '/work/t1.ts' }, toolUseId: 't1' },
+      now: localT0 + 2_000,
+    });
+    k = applyStreamingThinking(k, {
+      chunk: 'Reasoning after tool',
+      full: false,
+      now: localT0 + 3_000,
+    });
+    const keyItems = buildTranscriptItems(
+      [{ id: 'progress', role: 'assistant', content: 'Progress update' }],
+      k,
+      true,
+    );
+    const keyAct = keyItems[1]!;
+    expect(keyAct.kind).toBe('activity');
+    if (keyAct.kind === 'activity') {
+      const ids = keyAct.steps.map((step) => step.id);
+      expect(new Set(ids).size).toBe(ids.length);
+    }
+  });
+
+  // Basis: Saving a tool call while earlier thinking is still live must preserve thinking -> tool order;
+  // late text corrections with matching persistId must update the persisted assistant row; deduplicated
+  // ACP tools must retain their live acpKind category; and ActivityGroup must avoid disabled buttons on
+  // non-toggleable running headers and avoid showing a success checkmark on unsettled tools.
+  // Coverage gap: prior tests did not cover thinking-before-persisted-tool anchoring, late text snapshot
+  // correction, ACP acpKind merge, or ActivityGroup rendered header/icon semantics.
+  // Minimal failing input: live thinking + persisted tool_use, late text(msg-1), ACP edit tool without
+  // persisted acpKind, or rendering ActivityGroup with 1 unsettled non-running tool.
+  // Tier: unit
+  it('anchors live thinking before persisted tools, applies late text corrections, preserves ACP categories, and renders readable headers/icons', () => {
+    const hostT0 = 1_796_400_000_000;
+    const localT0 = hostT0 + 10_000;
+
+    // 1. Live thinking followed by an already-persisted ACP tool preserves thinking -> tool order & ACP edit category
+    let live = applyStreamingThinking(EMPTY_STREAMING, {
+      chunk: 'Planning the file edit',
+      full: false,
+      blockId: 'blk-live',
+      now: localT0,
+    });
+    live = applyStreamingToolUse(live, {
+      tool: {
+        name: 'Edit main.ts',
+        acpKind: 'edit',
+        input: { path: '/work/main.ts' },
+        toolUseId: 'call-acp-1',
+      },
+      now: localT0 + 1_000,
+    });
+    const mergedItems = buildTranscriptItems(
+      [
+        { id: 'u1', role: 'user', content: 'Update main.ts', createdAt: hostT0 },
+        {
+          id: 'db-tu-1',
+          toolUseId: 'call-acp-1',
+          role: 'tool_use',
+          content: { toolName: 'Edit main.ts', input: { path: '/work/main.ts' } },
+          createdAt: hostT0 + 1_000,
+        },
+      ],
+      live,
+      true,
+    );
+    const mergedAct = mergedItems[1]!;
+    expect(mergedAct.kind).toBe('activity');
+    if (mergedAct.kind === 'activity') {
+      expect(mergedAct.steps.map((s) => s.category)).toEqual(['thinking', 'edit']);
+      expect(mergedAct.steps[0]?.running).toBe(false);
+      expect(mergedAct.steps[1]?.running).toBe(true);
+      expect(mergedAct.steps[1]?.verb).toBe('Edited');
+    }
+
+    // 2. Late corrected final text snapshot updates the matching persisted assistant row in place
+    const correctedLive = applyStreamingText(EMPTY_STREAMING, {
+      chunk: 'Corrected final wording.',
+      full: true,
+      persistId: 'asst-1',
+      now: localT0 + 5_000,
+    });
+    const correctedItems = buildTranscriptItems(
+      [
+        { id: 'u1', role: 'user', content: 'Answer', createdAt: hostT0 },
+        { id: 'asst-1', role: 'assistant', content: 'Old draft wording.', createdAt: hostT0 + 2_000 },
+      ],
+      correctedLive,
+      true,
+    );
+    expect(correctedItems.map((i) => i.kind)).toEqual(['user', 'assistant']);
+    if (correctedItems[1]?.kind === 'assistant') {
+      expect(correctedItems[1].text).toBe('Corrected final wording.');
+    }
+
+    // 3. ActivityGroup: <=5 running steps render a non-disabled header div; unsettled non-running tool
+    // renders neutral CircleDashed instead of a success checkmark
+    const unsettledStep = describeToolCall({
+      id: 's-unsettled',
+      toolName: 'Read',
+      input: { file_path: '/work/main.ts' },
+      running: false,
+    });
+    const runningMarkup = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        null,
+        createElement(ActivityGroup, {
+          steps: [unsettledStep],
+          running: true,
+          startedAtMs: localT0,
+        }),
+      ),
+    );
+    expect(runningMarkup).toContain('nara-activity-header is-static is-running');
+    expect(runningMarkup).not.toContain('<button type="button" class="nara-activity-header');
+    expect(runningMarkup).toContain('lucide-circle-dashed');
+    expect(runningMarkup).not.toContain('lucide-check');
+
+    const settledStep = { ...unsettledStep, id: 's-settled', outputText: 'ok', isError: false };
+    const settledMarkup = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        null,
+        createElement(ActivityGroup, {
+          steps: [settledStep],
+          running: true,
+          startedAtMs: localT0,
+        }),
+      ),
+    );
+    expect(settledMarkup).toContain('lucide-check');
+
+    // 4. History refresh prunes persisted reply A from timeline while keeping live reply B intact,
+    // subsequent live update_plan snapshot updates persisted tool input, initial live ACP event does NOT
+    // overwrite a newer persisted acpInputPatch, and backdated thinking stays ahead of tool.
+    let multiReply = applyStreamingText(EMPTY_STREAMING, {
+      chunk: 'Prefix A',
+      full: false,
+      persistId: 'reply-a',
+      now: localT0,
+    });
+    multiReply = applyStreamingToolUse(multiReply, {
+      tool: {
+        name: 'update_plan',
+        input: { steps: [{ step: 'Done', status: 'in_progress' }] },
+        toolUseId: 'plan-1',
+      },
+      now: localT0 + 1_000,
+    });
+    multiReply = applyStreamingToolUse(multiReply, {
+      tool: {
+        name: 'update_plan',
+        input: { steps: [{ step: 'Done', status: 'completed' }] },
+        toolUseId: 'plan-1',
+      },
+      now: localT0 + 1_500,
+    });
+    multiReply = applyStreamingToolUse(multiReply, {
+      tool: {
+        name: 'Edit file',
+        acpKind: 'edit',
+        input: { path: '/work/initial.ts' },
+        toolUseId: 'acp-patch-1',
+      },
+      now: localT0 + 1_700,
+    });
+    multiReply = applyStreamingText(multiReply, {
+      chunk: 'Reply B streaming',
+      full: false,
+      persistId: 'reply-b',
+      now: localT0 + 2_000,
+    });
+    const refreshedHistory = [
+      { id: 'reply-a', role: 'assistant', content: 'Complete A from history', createdAt: hostT0 },
+      {
+        id: 'db-plan-1',
+        toolUseId: 'plan-1',
+        role: 'tool_use',
+        content: { toolName: 'update_plan', input: { steps: [{ step: 'Done', status: 'in_progress' }] } },
+        createdAt: hostT0 + 1_000,
+      },
+      {
+        id: 'db-acp-patch-1',
+        toolUseId: 'acp-patch-1',
+        role: 'tool_use',
+        content: { toolName: 'Edit file', input: { path: '/work/patched.ts' } },
+        createdAt: hostT0 + 1_700,
+      },
+    ];
+    const refreshed = reconcileStreamingWithMessages(multiReply, refreshedHistory, true);
+    // A live update_plan snapshot arriving AFTER history refresh supersedes the refreshed row
+    const refreshedWithNewerPlan = applyStreamingToolUse(refreshed, {
+      tool: {
+        name: 'update_plan',
+        input: { steps: [{ step: 'Done', status: 'completed' }] },
+        toolUseId: 'plan-1',
+      },
+      now: localT0 + 2_500,
+    });
+    const refreshedItems = buildTranscriptItems(refreshedHistory, refreshedWithNewerPlan, true);
+    expect(refreshedItems.map((i) => i.kind)).toEqual(['assistant', 'activity', 'assistant']);
+    if (refreshedItems[0]?.kind === 'assistant' && refreshedItems[1]?.kind === 'activity' && refreshedItems[2]?.kind === 'assistant') {
+      expect(refreshedItems[0].text).toBe('Complete A from history');
+      expect(refreshedItems[1].steps[0]?.inputText).toContain('"completed"');
+      expect(refreshedItems[1].steps[1]?.category).toBe('edit');
+      expect(refreshedItems[1].steps[1]?.inputText).toContain('/work/patched.ts');
+      expect(refreshedItems[1].steps[1]?.target).toBe('patched.ts');
+      expect(refreshedItems[2].text).toBe('Reply B streaming');
+    }
+
+    // Stale pre-refresh live update_plan snapshot must NOT overwrite newer history after refresh
+    const staleRefreshItems = buildTranscriptItems(
+      [
+        {
+          id: 'db-plan-1',
+          toolUseId: 'plan-1',
+          role: 'tool_use',
+          content: { toolName: 'update_plan', input: { steps: [{ step: 'Done', status: 'verified_in_history' }] } },
+          createdAt: hostT0 + 3_000,
+        },
+      ],
+      refreshed,
+      true,
+    );
+    const stalePlanAct = staleRefreshItems[0]!;
+    expect(stalePlanAct.kind).toBe('activity');
+    if (stalePlanAct.kind === 'activity') {
+      expect(stalePlanAct.steps[0]?.inputText).toContain('"verified_in_history"');
+    }
+
+    // Partial persistence: (a) text -> persisted thinking keeps text before thinking;
+    // (b) thinking -> persisted text keeps reconciled text anchor so thinking stays before text & settled.
+    let textBeforeThinking = applyStreamingText(EMPTY_STREAMING, {
+      chunk: 'Preamble text',
+      full: false,
+      persistId: 'pre-1',
+      now: localT0,
+    });
+    textBeforeThinking = applyStreamingThinking(textBeforeThinking, {
+      chunk: 'Reasoning after preamble',
+      full: false,
+      blockId: 'th-after-pre',
+      now: localT0 + 1_000,
+    });
+    const tbtItems = buildTranscriptItems(
+      [
+        {
+          id: 'db-th-after-pre',
+          clientId: 'th-after-pre',
+          role: 'thinking',
+          content: { kind: 'thinking', text: 'Reasoning after preamble', durationMs: 500 },
+          createdAt: hostT0 + 1_000,
+        },
+      ],
+      textBeforeThinking,
+      true,
+    );
+    expect(tbtItems.map((i) => i.kind)).toEqual(['assistant', 'activity']);
+    if (tbtItems[1]?.kind === 'activity') {
+      expect(tbtItems[1].running).toBe(true);
+    }
+
+    let thinkingBeforePersistedText = applyStreamingThinking(EMPTY_STREAMING, {
+      chunk: 'Earlier reasoning',
+      full: false,
+      now: localT0,
+    });
+    thinkingBeforePersistedText = applyStreamingText(thinkingBeforePersistedText, {
+      chunk: 'Final answer',
+      full: false,
+      persistId: 'ans-final',
+      now: localT0 + 2_000,
+    });
+    const persistedAnswer = [
+      { id: 'ans-final', role: 'assistant', content: 'Final answer from history', createdAt: hostT0 + 2_000 },
+    ];
+    const reconciledBeforeAnswer = reconcileStreamingWithMessages(
+      thinkingBeforePersistedText,
+      persistedAnswer,
+      true,
+    );
+    const tbaItems = buildTranscriptItems(persistedAnswer, reconciledBeforeAnswer, true);
+    expect(tbaItems.map((i) => i.kind)).toEqual(['activity', 'assistant']);
+    if (tbaItems[0]?.kind === 'activity' && tbaItems[1]?.kind === 'assistant') {
+      expect(tbaItems[0].running).toBe(false);
+      expect(tbaItems[1].text).toBe('Final answer from history');
+    }
+
+    // Subsequent full-text correction with the same persistId clears reconciled and renders the correction
+    const correctedAfterReconcile = applyStreamingText(reconciledBeforeAnswer, {
+      chunk: 'Corrected final answer',
+      full: true,
+      persistId: 'ans-final',
+      now: localT0 + 3_000,
+    });
+    const correctedAfterItems = buildTranscriptItems(persistedAnswer, correctedAfterReconcile, true);
+    expect(correctedAfterItems.map((i) => i.kind)).toEqual(['activity', 'assistant']);
+    if (correctedAfterItems[1]?.kind === 'assistant') {
+      expect(correctedAfterItems[1].text).toBe('Corrected final answer');
+    }
+
+    // Backdated thinking delivered after tool stays ahead of the tool
+    let backdatedLive = applyStreamingThinking(EMPTY_STREAMING, {
+      chunk: 'Started first',
+      full: false,
+      blockId: 'th-backdated',
+      now: localT0,
+    });
+    backdatedLive = applyStreamingToolUse(backdatedLive, {
+      tool: { name: 'Read', input: { file_path: '/work/a.ts' }, toolUseId: 'call-after-th' },
+      now: localT0 + 1_000,
+    });
+    const backdatedItems = buildTranscriptItems(
+      [
+        {
+          id: 'db-tool',
+          toolUseId: 'call-after-th',
+          role: 'tool_use',
+          content: { toolName: 'Read', input: { file_path: '/work/a.ts' } },
+          createdAt: hostT0 + 2_000,
+        },
+        {
+          id: 'db-th',
+          clientId: 'th-backdated',
+          role: 'thinking',
+          content: { kind: 'thinking', text: 'Started first', durationMs: 500 },
+          createdAt: hostT0 + 1_000,
+        },
+      ],
+      backdatedLive,
+      true,
+    );
+    const backdatedAct = backdatedItems[0]!;
+    expect(backdatedAct.kind).toBe('activity');
+    if (backdatedAct.kind === 'activity') {
+      expect(backdatedAct.steps.map((s) => s.category)).toEqual(['thinking', 'read']);
+    }
+
+    // Parallel tools with only host start timestamps closed by live text must use the closed local span (90s), not 1s
+    let parallelLive = applyStreamingToolUse(EMPTY_STREAMING, {
+      tool: { name: 'Read', input: { file_path: '/work/p1.ts' }, toolUseId: 'p-1' },
+      now: localT0,
+    });
+    parallelLive = applyStreamingToolUse(parallelLive, {
+      tool: { name: 'Read', input: { file_path: '/work/p2.ts' }, toolUseId: 'p-2' },
+      now: localT0 + 1_000,
+    });
+    parallelLive = applyStreamingText(parallelLive, {
+      chunk: 'Both files checked.',
+      full: false,
+      now: localT0 + 90_000,
+    });
+    const parallelItems = buildTranscriptItems(
+      [
+        {
+          id: 'db-p1',
+          toolUseId: 'p-1',
+          role: 'tool_use',
+          content: { toolName: 'Read', input: { file_path: '/work/p1.ts' } },
+          createdAt: hostT0,
+        },
+        {
+          id: 'db-p2',
+          toolUseId: 'p-2',
+          role: 'tool_use',
+          content: { toolName: 'Read', input: { file_path: '/work/p2.ts' } },
+          createdAt: hostT0 + 1_000,
+        },
+      ],
+      parallelLive,
+      true,
+    );
+    const parallelAct = parallelItems[0]!;
+    expect(parallelAct.kind).toBe('activity');
+    if (parallelAct.kind === 'activity') {
+      expect(parallelAct.running).toBe(false);
+      expect(parallelAct.durationMs).toBe(90_000);
+    }
   });
 });

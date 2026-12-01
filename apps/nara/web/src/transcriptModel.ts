@@ -9,6 +9,10 @@
  */
 import type { RawMessage } from './types';
 import { translate, type MessageKey, type SupportedLocale } from './i18n';
+import { parseMessageTimestamp } from './messageOrder';
+
+/** Number of recent activity rows visible in the rolling live preview while running. */
+export const MAX_LIVE_ACTIVITY_STEPS = 5;
 
 export type ActivityCategory = 'command' | 'search' | 'read' | 'edit' | 'thinking' | 'other';
 
@@ -94,19 +98,101 @@ export type TranscriptItem =
     }
   | { kind: 'assistant'; key: string; text: string }
   | { kind: 'error'; key: string; text: string }
-  | { kind: 'activity'; key: string; steps: ActivityStep[]; running: boolean };
+  | {
+      kind: 'activity';
+      key: string;
+      steps: ActivityStep[];
+      running: boolean;
+      startedAtMs?: number;
+      durationMs?: number;
+    };
 
 export interface LiveStreamingTool {
   name: string;
   input?: unknown;
   acpKind?: string;
   detail?: string;
+  toolUseId?: string;
 }
+
+export type LiveStreamingEntry =
+  | { kind: 'thinking'; key: string; text: string; blockId?: string | null; atMs?: number }
+  | { kind: 'tool_use'; key: string; tool: LiveStreamingTool; atMs?: number; updatedLive?: boolean }
+  | {
+      kind: 'text';
+      key: string;
+      text: string;
+      persistId?: string | null;
+      atMs?: number;
+      reconciled?: boolean;
+    };
 
 export interface LiveStreamingInput {
   text: string;
   thinking: string;
   tools: LiveStreamingTool[];
+  timeline?: readonly LiveStreamingEntry[];
+  startedAtMs?: number | null;
+  textStartedAtMs?: number | null;
+  thinkingAtTail?: boolean;
+}
+
+export interface ActivityGroupView {
+  canToggle: boolean;
+  effectiveExpanded: boolean;
+  isLivePreview: boolean;
+  visibleSteps: readonly ActivityStep[];
+  hiddenCount: number;
+}
+
+/**
+ * Resolves what an activity group displays in both running and completed states:
+ * - Running + collapsed: rolling live preview of the latest `maxLiveSteps` steps (never hides live progress).
+ * - Running + expanded: all steps (only toggleable when total steps exceed `maxLiveSteps`).
+ * - Completed + collapsed: empty list (header summary only).
+ * - Completed + expanded: all steps.
+ */
+export function resolveActivityGroupView(opts: {
+  steps: readonly ActivityStep[];
+  running: boolean;
+  expanded: boolean;
+  maxLiveSteps?: number;
+}): ActivityGroupView {
+  const maxLive = Math.max(1, opts.maxLiveSteps ?? MAX_LIVE_ACTIVITY_STEPS);
+  const canToggle = !opts.running || opts.steps.length > maxLive;
+  const effectiveExpanded = opts.expanded && canToggle;
+  const isLivePreview = opts.running && !effectiveExpanded;
+  const visibleSteps = effectiveExpanded
+    ? opts.steps
+    : isLivePreview
+      ? opts.steps.slice(-maxLive)
+      : [];
+  const hiddenCount = Math.max(0, opts.steps.length - visibleSteps.length);
+  return { canToggle, effectiveExpanded, isLivePreview, visibleSteps, hiddenCount };
+}
+
+/**
+ * Formats an elapsed activity duration in the active UI locale:
+ * e.g. `1s`, `42s`, `2m 6s`, `1h 5m` (en) or `42 秒`, `2 分 6 秒`, `1 小时 5 分` (zh-CN).
+ */
+export function formatActivityDuration(ms: number, locale: SupportedLocale = 'en'): string {
+  const totalSec = Math.max(1, Math.round((Number.isFinite(ms) ? ms : 0) / 1000));
+  if (totalSec < 60) {
+    return translate(locale, 'thread.activity.duration.seconds', { seconds: totalSec });
+  }
+  if (totalSec >= 3_600) {
+    const days = Math.floor(totalSec / 86_400);
+    const hours = Math.floor((totalSec % 86_400) / 3_600);
+    const minutes = Math.floor((totalSec % 3_600) / 60);
+    return days > 0
+      ? translate(locale, 'thread.activity.duration.daysHoursMinutes', { days, hours, minutes })
+      : translate(locale, 'thread.activity.duration.hoursMinutes', { hours, minutes });
+  }
+  const minutes = Math.floor(totalSec / 60);
+  const seconds = totalSec % 60;
+  return seconds === 0
+    ? translate(locale, 'thread.activity.duration.minutes', { minutes })
+    : translate(locale, 'thread.activity.duration.minutesSeconds', { minutes, seconds });
 }
 
 function parseContent(raw: unknown): unknown {
@@ -545,6 +631,28 @@ export function buildActivitySummary(
   return locale === 'en' ? joined.charAt(0).toUpperCase() + joined.slice(1) : joined;
 }
 
+/**
+ * Formats the activity group header title:
+ * - While running: concise status (`Working…` / `Thinking…`), matching the live preview header.
+ * - Once completed: full categorized summary (`Ran 3 commands, read 2 files`) for the collapsed row.
+ */
+export function buildActivityHeaderLabel(
+  steps: readonly ActivityStep[],
+  running: boolean,
+  locale: SupportedLocale = 'en',
+): string {
+  if (!running) {
+    return buildActivitySummary(steps, false, locale);
+  }
+  const thinkingOnly = steps.length > 0 && steps.every((step) => step.category === 'thinking');
+  return translate(
+    locale,
+    thinkingOnly ? 'thread.activity.summary.thinkingRunning' : 'thread.activity.summary.workingRunning',
+  );
+}
+
+type TimestampClock = 'host' | 'local';
+
 type FlatEvent =
   | {
       kind: 'user';
@@ -552,12 +660,39 @@ type FlatEvent =
       text: string;
       images?: TranscriptUserImage[];
       files?: TranscriptUserFile[];
+      timestampMs?: number;
+      clock?: TimestampClock;
     }
-  | { kind: 'assistant'; key: string; text: string }
-  | { kind: 'error'; key: string; text: string }
-  | { kind: 'thinking'; key: string; text: string; running?: boolean }
-  | { kind: 'tool_use'; key: string; step: ActivityStep }
-  | { kind: 'tool_result'; key: string; toolUseId?: string; outputText: string; isError: boolean };
+  | { kind: 'assistant'; key: string; text: string; timestampMs?: number; clock?: TimestampClock }
+  | { kind: 'error'; key: string; text: string; timestampMs?: number; clock?: TimestampClock }
+  | {
+      kind: 'thinking';
+      key: string;
+      text: string;
+      running?: boolean;
+      timestampMs?: number;
+      clock?: TimestampClock;
+      localAtMs?: number;
+      finishedAtMs?: number;
+      durationMs?: number;
+    }
+  | {
+      kind: 'tool_use';
+      key: string;
+      step: ActivityStep;
+      timestampMs?: number;
+      clock?: TimestampClock;
+      localAtMs?: number;
+    }
+  | {
+      kind: 'tool_result';
+      key: string;
+      toolUseId?: string;
+      outputText: string;
+      isError: boolean;
+      timestampMs?: number;
+      clock?: TimestampClock;
+    };
 
 function parseTranscriptUserImages(raw: unknown): TranscriptUserImage[] {
   if (!Array.isArray(raw)) return [];
@@ -692,14 +827,29 @@ function flattenMessage(msg: RawMessage, idx: number): FlatEvent[] {
   }
 
   if (role === 'thinking') {
+    const obj = asRecord(parsed);
     const text =
       typeof parsed === 'string'
         ? parsed.trim()
-        : readString(asRecord(parsed)?.thinking) ??
-          readString(asRecord(parsed)?.text) ??
+        : readString(obj?.thinking) ??
+          readString(obj?.text) ??
           formatJsonOrText(parsed) ??
           '';
-    return text ? [{ kind: 'thinking', key, text }] : [];
+    if (!text) return [];
+    const finishedAtMs = parseMessageTimestamp(obj?.finishedAt) ?? undefined;
+    const durationMs =
+      typeof obj?.durationMs === 'number' && Number.isFinite(obj.durationMs) && obj.durationMs > 0
+        ? obj.durationMs
+        : undefined;
+    return [
+      {
+        kind: 'thinking',
+        key,
+        text,
+        ...(finishedAtMs !== undefined ? { finishedAtMs } : {}),
+        ...(durationMs !== undefined ? { durationMs } : {}),
+      },
+    ];
   }
 
   if (role === 'tool_use') {
@@ -762,7 +912,20 @@ function flattenMessage(msg: RawMessage, idx: number): FlatEvent[] {
         if (obj.text.trim()) events.push({ kind: 'assistant', key: bKey, text: obj.text });
       } else if (obj.type === 'thinking') {
         const body = readString(obj.thinking) ?? readString(obj.text);
-        if (body) events.push({ kind: 'thinking', key: bKey, text: body });
+        if (body) {
+          const finishedAtMs = parseMessageTimestamp(obj.finishedAt) ?? undefined;
+          const durationMs =
+            typeof obj.durationMs === 'number' && Number.isFinite(obj.durationMs) && obj.durationMs > 0
+              ? obj.durationMs
+              : undefined;
+          events.push({
+            kind: 'thinking',
+            key: bKey,
+            text: body,
+            ...(finishedAtMs !== undefined ? { finishedAtMs } : {}),
+            ...(durationMs !== undefined ? { durationMs } : {}),
+          });
+        }
       } else if (obj.type === 'tool_use') {
         const toolUseId = readString(obj.id) ?? readString(obj.toolUseId) ?? undefined;
         const toolName = readString(obj.name) ?? readString(obj.toolName) ?? 'Tool';
@@ -834,53 +997,445 @@ export function buildTranscriptItems(
   inTurn = false,
 ): TranscriptItem[] {
   const flat: FlatEvent[] = [];
+  const persistedAssistantById = new Map<string, Extract<FlatEvent, { kind: 'assistant' }>>();
+  const persistedToolByIdSinceUser = new Map<string, Extract<FlatEvent, { kind: 'tool_use' }>>();
+  const persistedToolsBySigSinceUser = new Map<string, Array<Extract<FlatEvent, { kind: 'tool_use' }>>>();
+  const persistedThinkingByIdSinceUser = new Map<string, Extract<FlatEvent, { kind: 'thinking' }>>();
+
+  const toolSignature = (step: Pick<ActivityStep, 'category' | 'verb' | 'target'>) =>
+    `${step.category}\0${step.verb}\0${step.target}`;
+
+  const attachLocalAtMs = (
+    ev: Extract<FlatEvent, { kind: 'thinking' | 'tool_use' }>,
+    atMs?: number,
+  ) => {
+    if (atMs === undefined || !Number.isFinite(atMs)) return;
+    ev.localAtMs = ev.localAtMs === undefined ? atMs : Math.min(ev.localAtMs, atMs);
+  };
+
   messages.forEach((msg, idx) => {
-    flat.push(...flattenMessage(msg, idx));
+    const ts = parseMessageTimestamp(msg.createdAt) ?? undefined;
+    const events = flattenMessage(msg, idx);
+    for (const ev of events) {
+      if (ts !== undefined) {
+        ev.timestampMs = ts;
+        ev.clock = 'host';
+      } else if (ev.kind === 'thinking' && ev.finishedAtMs !== undefined) {
+        ev.clock = 'host';
+      }
+      if (ev.kind === 'user') {
+        persistedToolByIdSinceUser.clear();
+        persistedToolsBySigSinceUser.clear();
+        persistedThinkingByIdSinceUser.clear();
+      } else if (ev.kind === 'assistant') {
+        if (typeof msg.id === 'string' && msg.id) persistedAssistantById.set(msg.id, ev);
+        if (typeof msg.clientId === 'string' && msg.clientId) persistedAssistantById.set(msg.clientId, ev);
+      } else if (ev.kind === 'tool_use') {
+        if (ev.step.toolUseId) {
+          persistedToolByIdSinceUser.set(ev.step.toolUseId, ev);
+        }
+        const sig = toolSignature(ev.step);
+        const list = persistedToolsBySigSinceUser.get(sig);
+        if (list) list.push(ev);
+        else persistedToolsBySigSinceUser.set(sig, [ev]);
+      } else if (ev.kind === 'thinking') {
+        if (typeof msg.id === 'string' && msg.id) persistedThinkingByIdSinceUser.set(msg.id, ev);
+        if (typeof msg.clientId === 'string' && msg.clientId) persistedThinkingByIdSinceUser.set(msg.clientId, ev);
+      }
+    }
+    flat.push(...events);
   });
 
-  if (streaming) {
-    if (streaming.thinking.trim()) {
-      flat.push({ kind: 'thinking', key: 'live-thinking', text: streaming.thinking, running: inTurn });
+  const mergeToolClassification = (
+    persisted: ActivityStep,
+    live: ActivityStep,
+    liveUpdated = false,
+  ) => {
+    const canAdoptLiveInput =
+      liveUpdated || !persisted.inputText;
+    // Desktop's persisted tool_use rows omit `acpKind`, so an ACP tool titled e.g. `Edit main.ts`
+    // can deserialize as generic `other`. Preserve the live event's richer classification without
+    // overwriting newer persisted ACP input patches (`acpInputPatch`) with an older initial live event.
+    if (persisted.category === 'other' && live.category !== 'other') {
+      persisted.category = live.category;
+      persisted.verb = live.verb;
+      persisted.verbKey = live.verbKey;
+      persisted.monoTarget = live.monoTarget;
+      if (canAdoptLiveInput || persisted.inputText === live.inputText) {
+        persisted.target = live.target;
+      }
     }
-    streaming.tools.forEach((tool, idx) => {
-      const parsedInput = tool.input !== undefined ? tool.input : parseContent(tool.detail ?? null);
-      flat.push({
-        kind: 'tool_use',
-        key: `live-tool-${idx}`,
-        step: describeToolCall({
-          id: `live-tool-${idx}`,
-          toolName: tool.name,
-          input: parsedInput,
-          acpKind: tool.acpKind,
-          running: inTurn,
-        }),
-      });
-    });
-    if (streaming.text.trim()) {
-      flat.push({ kind: 'assistant', key: 'live-text', text: streaming.text });
+    if (canAdoptLiveInput && live.inputText && live.inputText !== persisted.inputText) {
+      persisted.inputText = live.inputText;
+      if (live.target && live.category === persisted.category) {
+        persisted.target = live.target;
+      }
+    }
+  };
+
+  const reconcileLiveTool = (
+    step: ActivityStep,
+    liveUpdated = false,
+  ): Extract<FlatEvent, { kind: 'tool_use' }> | null => {
+    if (step.toolUseId) {
+      const matched = persistedToolByIdSinceUser.get(step.toolUseId);
+      if (!matched) {
+        return null;
+      }
+      const persistedSig = toolSignature(matched.step);
+      const list = persistedToolsBySigSinceUser.get(persistedSig);
+      if (list) {
+        const idx = list.indexOf(matched);
+        if (idx >= 0) list.splice(idx, 1);
+      }
+      mergeToolClassification(matched.step, step, liveUpdated);
+      return matched;
+    }
+    const sig = toolSignature(step);
+    const list = persistedToolsBySigSinceUser.get(sig);
+    const matched = list && list.length > 0 ? list.shift()! : null;
+    if (matched) {
+      mergeToolClassification(matched.step, step, liveUpdated);
+    }
+    return matched;
+  };
+
+  if (streaming) {
+    if (streaming.timeline && streaming.timeline.length > 0) {
+      type ResolvedTimelineSlot =
+        | { kind: 'matched_activity'; anchor: Extract<FlatEvent, { kind: 'thinking' | 'tool_use' }> }
+        | { kind: 'matched_text'; anchor: Extract<FlatEvent, { kind: 'assistant' }> }
+        | { kind: 'insert'; event: FlatEvent };
+
+      const resolvedSlots: ResolvedTimelineSlot[] = [];
+      for (const entry of streaming.timeline) {
+        const atMs =
+          typeof entry.atMs === 'number' && Number.isFinite(entry.atMs) ? entry.atMs : undefined;
+        if (entry.kind === 'thinking') {
+          if (!entry.text.trim()) continue;
+          const matchedThinking = entry.blockId
+            ? persistedThinkingByIdSinceUser.get(entry.blockId)
+            : undefined;
+          if (matchedThinking) {
+            attachLocalAtMs(matchedThinking, atMs);
+            resolvedSlots.push({ kind: 'matched_activity', anchor: matchedThinking });
+            continue;
+          }
+          resolvedSlots.push({
+            kind: 'insert',
+            event: {
+              kind: 'thinking',
+              key: entry.key,
+              text: entry.text,
+              running: false,
+              ...(atMs !== undefined ? { timestampMs: atMs, clock: 'local' as const } : {}),
+            },
+          });
+        } else if (entry.kind === 'tool_use') {
+          const parsedInput =
+            entry.tool.input !== undefined ? entry.tool.input : parseContent(entry.tool.detail ?? null);
+          const step = describeToolCall({
+            id: entry.key,
+            toolName: entry.tool.name,
+            input: parsedInput,
+            acpKind: entry.tool.acpKind,
+            toolUseId: entry.tool.toolUseId,
+            running: false,
+          });
+          const matchedTool = reconcileLiveTool(step, Boolean(entry.updatedLive));
+          if (matchedTool) {
+            attachLocalAtMs(matchedTool, atMs);
+            resolvedSlots.push({ kind: 'matched_activity', anchor: matchedTool });
+            continue;
+          }
+          resolvedSlots.push({
+            kind: 'insert',
+            event: {
+              kind: 'tool_use',
+              key: entry.key,
+              step,
+              ...(atMs !== undefined ? { timestampMs: atMs, clock: 'local' as const } : {}),
+            },
+          });
+        } else if (entry.kind === 'text') {
+          const matchedAssistant = entry.persistId
+            ? persistedAssistantById.get(entry.persistId)
+            : undefined;
+          if (entry.reconciled) {
+            if (matchedAssistant) {
+              resolvedSlots.push({ kind: 'matched_text', anchor: matchedAssistant });
+            }
+            continue;
+          }
+          if (!entry.text.trim()) continue;
+          if (matchedAssistant) {
+            if (matchedAssistant.text !== entry.text) {
+              matchedAssistant.text = entry.text;
+            }
+            resolvedSlots.push({ kind: 'matched_text', anchor: matchedAssistant });
+            continue;
+          }
+          resolvedSlots.push({
+            kind: 'insert',
+            event: {
+              kind: 'assistant',
+              key: entry.key,
+              text: entry.text,
+              ...(atMs !== undefined ? { timestampMs: atMs, clock: 'local' as const } : {}),
+            },
+          });
+        }
+      }
+
+      // Compute insertion anchors in reverse timeline order:
+      // - Activity inserts (`thinking` / `tool_use`) anchor before the next matched activity OR text row.
+      // - Unpersisted text inserts anchor before the next matched activity row (so `text -> thinking`
+      //   doesn't flip when only `thinking` persists), but never before an older matched text row.
+      let nextAnyAnchor: FlatEvent | null = null;
+      let nextActivityAnchor: Extract<FlatEvent, { kind: 'thinking' | 'tool_use' }> | null = null;
+      const nextAnchors: Array<FlatEvent | null> = new Array(resolvedSlots.length).fill(null);
+      for (let i = resolvedSlots.length - 1; i >= 0; i -= 1) {
+        const slot = resolvedSlots[i]!;
+        if (slot.kind === 'matched_activity') {
+          if (
+            slot.anchor.kind === 'thinking' &&
+            nextActivityAnchor &&
+            nextActivityAnchor.kind === 'tool_use' &&
+            slot.anchor.timestampMs !== undefined &&
+            nextActivityAnchor.timestampMs !== undefined &&
+            slot.anchor.timestampMs <= nextActivityAnchor.timestampMs
+          ) {
+            const thIdx = flat.indexOf(slot.anchor);
+            const toolIdx = flat.indexOf(nextActivityAnchor);
+            if (thIdx > toolIdx && toolIdx >= 0) {
+              flat.splice(thIdx, 1);
+              flat.splice(toolIdx, 0, slot.anchor);
+            }
+          }
+          nextActivityAnchor = slot.anchor;
+          nextAnyAnchor = slot.anchor;
+        } else if (slot.kind === 'matched_text') {
+          nextActivityAnchor = null;
+          nextAnyAnchor = slot.anchor;
+        } else if (slot.event.kind === 'thinking' || slot.event.kind === 'tool_use') {
+          nextAnchors[i] = nextAnyAnchor;
+        } else {
+          // Assistant text insert anchors only ahead of a subsequent matched activity row,
+          // never ahead of an older matched assistant row (e.g. a late correction).
+          nextAnchors[i] = nextActivityAnchor;
+        }
+      }
+
+      for (let i = 0; i < resolvedSlots.length; i += 1) {
+        const slot = resolvedSlots[i]!;
+        if (slot.kind !== 'insert') continue;
+        const anchor = nextAnchors[i];
+        if (anchor) {
+          const anchorIdx = flat.indexOf(anchor);
+          if (anchorIdx >= 0) {
+            flat.splice(anchorIdx, 0, slot.event);
+            continue;
+          }
+        }
+        flat.push(slot.event);
+      }
+    } else {
+      const hasLiveText = Boolean(streaming.text.trim());
+      const liveTs =
+        typeof streaming.startedAtMs === 'number' && Number.isFinite(streaming.startedAtMs)
+          ? streaming.startedAtMs
+          : undefined;
+      const liveTextTs =
+        typeof streaming.textStartedAtMs === 'number' && Number.isFinite(streaming.textStartedAtMs)
+          ? streaming.textStartedAtMs
+          : undefined;
+      const textPrecedesActivity =
+        hasLiveText && liveTs !== undefined && liveTextTs !== undefined && liveTextTs < liveTs;
+      let attachedLiveStartTs = false;
+      const nextLiveTs = (): number | undefined => {
+        if (liveTs === undefined || attachedLiveStartTs) return undefined;
+        attachedLiveStartTs = true;
+        return liveTs;
+      };
+
+      const pushLiveText = () => {
+        if (!hasLiveText) return;
+        flat.push({
+          kind: 'assistant',
+          key: 'live-text',
+          text: streaming.text,
+          ...(liveTextTs !== undefined ? { timestampMs: liveTextTs, clock: 'local' as const } : {}),
+        });
+      };
+
+      const pushLiveThinking = () => {
+        if (!streaming.thinking.trim()) return;
+        const ts = nextLiveTs();
+        flat.push({
+          kind: 'thinking',
+          key: 'live-thinking',
+          text: streaming.thinking,
+          running: false,
+          ...(ts !== undefined ? { timestampMs: ts, clock: 'local' as const } : {}),
+        });
+      };
+
+      const pushLiveTools = () => {
+        streaming.tools.forEach((tool, idx) => {
+          const parsedInput = tool.input !== undefined ? tool.input : parseContent(tool.detail ?? null);
+          const step = describeToolCall({
+            id: `live-tool-${idx}`,
+            toolName: tool.name,
+            input: parsedInput,
+            acpKind: tool.acpKind,
+            toolUseId: tool.toolUseId,
+            running: false,
+          });
+          const matched = reconcileLiveTool(step);
+          if (matched) {
+            attachLocalAtMs(matched, nextLiveTs());
+            return;
+          }
+          const ts = nextLiveTs();
+          flat.push({
+            kind: 'tool_use',
+            key: `live-tool-${idx}`,
+            step,
+            ...(ts !== undefined ? { timestampMs: ts, clock: 'local' as const } : {}),
+          });
+        });
+      };
+
+      if (textPrecedesActivity) {
+        pushLiveText();
+      }
+      if (streaming.thinkingAtTail) {
+        pushLiveTools();
+        pushLiveThinking();
+      } else {
+        pushLiveThinking();
+        pushLiveTools();
+      }
+      if (!textPrecedesActivity) {
+        pushLiveText();
+      }
     }
   }
 
-  const items: TranscriptItem[] = [];
-  const stepByToolUseId = new Map<string, ActivityStep>();
-  let currentGroup: { key: string; steps: ActivityStep[]; running: boolean } | null = null;
-  let lastToolStep: ActivityStep | null = null;
+  interface ClockRange {
+    start?: number;
+    end?: number;
+    count: number;
+    hasEnd: boolean;
+  }
 
-  const flushGroup = () => {
+  interface PendingActivityGroup {
+    key: string;
+    steps: ActivityStep[];
+    running: boolean;
+    host: ClockRange;
+    local: ClockRange;
+    fallbackDurationMs?: number;
+  }
+
+  const items: TranscriptItem[] = [];
+  const stepByToolUseId = new Map<string, { step: ActivityStep; group: PendingActivityGroup }>();
+  let currentGroup: PendingActivityGroup | null = null;
+  let lastToolStep: { step: ActivityStep; group: PendingActivityGroup } | null = null;
+
+  const recordClockTimestamp = (range: ClockRange, ts?: number, isEnd = false) => {
+    if (ts === undefined || !Number.isFinite(ts)) return;
+    range.start = range.start === undefined ? ts : Math.min(range.start, ts);
+    range.end = range.end === undefined ? ts : Math.max(range.end, ts);
+    range.count += 1;
+    if (isEnd) range.hasEnd = true;
+  };
+
+  const recordGroupTimestamp = (
+    group: PendingActivityGroup,
+    ts?: number,
+    clock: TimestampClock = 'host',
+    isEnd = false,
+  ) => {
+    recordClockTimestamp(clock === 'local' ? group.local : group.host, ts, isEnd);
+  };
+
+  const flushGroup = (opts?: {
+    settle?: boolean;
+    closingTimestampMs?: number;
+    closingClock?: TimestampClock;
+  }) => {
     if (currentGroup && currentGroup.steps.length > 0) {
+      if (opts?.settle) {
+        currentGroup.running = false;
+        for (const step of currentGroup.steps) {
+          if (step.running) {
+            step.running = false;
+            if (step.category === 'thinking' && step.verbKey === 'thinking') {
+              step.verb = 'Thought';
+              step.verbKey = 'thought';
+            }
+          }
+        }
+        if (opts.closingTimestampMs !== undefined) {
+          const closingRange = opts.closingClock === 'local' ? currentGroup.local : currentGroup.host;
+          if (closingRange.start !== undefined && opts.closingTimestampMs >= closingRange.start) {
+            closingRange.end = Math.max(closingRange.end ?? opts.closingTimestampMs, opts.closingTimestampMs);
+            closingRange.count += 1;
+            closingRange.hasEnd = true;
+          }
+        }
+      }
+      const hostDurationMs =
+        !currentGroup.running &&
+        currentGroup.host.start !== undefined &&
+        currentGroup.host.end !== undefined &&
+        currentGroup.host.count >= 2
+          ? Math.max(0, currentGroup.host.end - currentGroup.host.start)
+          : undefined;
+      const localDurationMs =
+        !currentGroup.running &&
+        currentGroup.local.start !== undefined &&
+        currentGroup.local.end !== undefined &&
+        currentGroup.local.count >= 2
+          ? Math.max(0, currentGroup.local.end - currentGroup.local.start)
+          : undefined;
+      const durationMs =
+        hostDurationMs !== undefined && currentGroup.host.hasEnd
+          ? hostDurationMs
+          : localDurationMs !== undefined && currentGroup.local.hasEnd
+            ? localDurationMs
+            : hostDurationMs !== undefined
+              ? hostDurationMs
+              : localDurationMs !== undefined
+                ? localDurationMs
+                : !currentGroup.running && currentGroup.fallbackDurationMs !== undefined
+                  ? currentGroup.fallbackDurationMs
+                  : undefined;
+      const startedAtMs = currentGroup.running
+        ? currentGroup.local.start
+        : (currentGroup.host.start ?? currentGroup.local.start);
       items.push({
         kind: 'activity',
         key: currentGroup.key,
         steps: currentGroup.steps,
         running: currentGroup.running,
+        ...(startedAtMs !== undefined ? { startedAtMs } : {}),
+        ...(durationMs !== undefined ? { durationMs } : {}),
       });
     }
     currentGroup = null;
   };
 
-  const ensureGroup = (key: string, running = false) => {
+  const ensureGroup = (key: string, running = false): PendingActivityGroup => {
     if (!currentGroup) {
-      currentGroup = { key: `act-${key}`, steps: [], running };
+      currentGroup = {
+        key: `act-${key}`,
+        steps: [],
+        running,
+        host: { count: 0, hasEnd: false },
+        local: { count: 0, hasEnd: false },
+      };
     } else if (running) {
       currentGroup.running = true;
     }
@@ -889,7 +1444,7 @@ export function buildTranscriptItems(
 
   for (const ev of flat) {
     if (ev.kind === 'user') {
-      flushGroup();
+      flushGroup({ settle: true });
       lastToolStep = null;
       items.push({
         kind: 'user',
@@ -901,19 +1456,36 @@ export function buildTranscriptItems(
       continue;
     }
     if (ev.kind === 'assistant') {
-      flushGroup();
+      flushGroup({ settle: true, closingTimestampMs: ev.timestampMs, closingClock: ev.clock });
       lastToolStep = null;
       items.push({ kind: 'assistant', key: ev.key, text: ev.text });
       continue;
     }
     if (ev.kind === 'error') {
-      flushGroup();
+      flushGroup({ settle: true, closingTimestampMs: ev.timestampMs, closingClock: ev.clock });
       lastToolStep = null;
       items.push({ kind: 'error', key: ev.key, text: ev.text });
       continue;
     }
     if (ev.kind === 'thinking') {
       const group = ensureGroup(ev.key, Boolean(ev.running));
+      const clock = ev.clock ?? 'host';
+      recordGroupTimestamp(group, ev.timestampMs, clock);
+      if (ev.localAtMs !== undefined) {
+        recordGroupTimestamp(group, ev.localAtMs, 'local');
+      }
+      if (ev.finishedAtMs !== undefined) {
+        if (ev.timestampMs === undefined && ev.durationMs !== undefined) {
+          recordGroupTimestamp(group, ev.finishedAtMs - ev.durationMs, clock);
+        }
+        recordGroupTimestamp(group, ev.finishedAtMs, clock, true);
+      } else if (ev.durationMs !== undefined) {
+        if (ev.timestampMs !== undefined) {
+          recordGroupTimestamp(group, ev.timestampMs + ev.durationMs, clock, true);
+        } else {
+          group.fallbackDurationMs = (group.fallbackDurationMs ?? 0) + ev.durationMs;
+        }
+      }
       const preview = collapseSingleLine(ev.text);
       group.steps.push({
         id: ev.key,
@@ -929,23 +1501,32 @@ export function buildTranscriptItems(
     }
     if (ev.kind === 'tool_use') {
       const group = ensureGroup(ev.key, Boolean(ev.step.running));
-      group.steps.push(ev.step);
-      if (ev.step.toolUseId) {
-        stepByToolUseId.set(ev.step.toolUseId, ev.step);
+      recordGroupTimestamp(group, ev.timestampMs, ev.clock ?? 'host');
+      if (ev.localAtMs !== undefined) {
+        recordGroupTimestamp(group, ev.localAtMs, 'local');
       }
-      lastToolStep = ev.step;
+      group.steps.push(ev.step);
+      const entry = { step: ev.step, group };
+      if (ev.step.toolUseId) {
+        stepByToolUseId.set(ev.step.toolUseId, entry);
+      }
+      lastToolStep = entry;
       continue;
     }
     if (ev.kind === 'tool_result') {
-      const targetStep =
+      const targetEntry =
         (ev.toolUseId ? stepByToolUseId.get(ev.toolUseId) : undefined) ??
-        (lastToolStep && lastToolStep.outputText === undefined ? lastToolStep : undefined);
-      if (targetStep) {
-        targetStep.outputText = ev.outputText;
-        targetStep.isError = ev.isError;
-        targetStep.running = false;
+        (lastToolStep && lastToolStep.step.outputText === undefined ? lastToolStep : undefined);
+      if (targetEntry) {
+        if (currentGroup && targetEntry.group === currentGroup) {
+          recordGroupTimestamp(currentGroup, ev.timestampMs, ev.clock ?? 'host', true);
+        }
+        targetEntry.step.outputText = ev.outputText;
+        targetEntry.step.isError = ev.isError;
+        targetEntry.step.running = false;
       } else {
         const group = ensureGroup(ev.key, false);
+        recordGroupTimestamp(group, ev.timestampMs, ev.clock ?? 'host');
         group.steps.push({
           id: ev.key,
           category: 'other',
@@ -963,21 +1544,20 @@ export function buildTranscriptItems(
   // If the turn is still running and the trailing item is an activity group, mark it active
   // and mark any unsettled tool step (or trailing thinking step) as `running` so the UI
   // highlights the currently executing line with the luminance/color shimmer animation.
-  const trailing = currentGroup as { key: string; steps: ActivityStep[]; running: boolean } | null;
+  const trailing = currentGroup as PendingActivityGroup | null;
   if (trailing && inTurn) {
     trailing.running = true;
+    const last = trailing.steps[trailing.steps.length - 1];
+    if (last && last.category === 'thinking') {
+      last.running = true;
+      last.verb = 'Thinking';
+      last.verbKey = 'thinking';
+    }
     const unsettled = trailing.steps.filter(
       (s) => s.category !== 'thinking' && s.outputText === undefined,
     );
-    if (unsettled.length > 0) {
-      for (const step of unsettled) {
-        step.running = true;
-      }
-    } else {
-      const last = trailing.steps[trailing.steps.length - 1];
-      if (last && last.category === 'thinking') {
-        last.running = true;
-      }
+    for (const step of unsettled) {
+      step.running = true;
     }
   }
   flushGroup();
