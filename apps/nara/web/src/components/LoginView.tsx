@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { Building2, ExternalLink, Globe, Loader2, Mail, ShieldCheck, Smartphone } from 'lucide-react';
+import { Building2, ExternalLink, Globe, Info, Loader2, Mail, ShieldCheck, Smartphone } from 'lucide-react';
 import type { ProviderConfig, SocialProvider } from '@cindy/auth-client';
 import { api } from '../api';
 import { useI18n, type MessageKey } from '../i18n';
@@ -86,7 +86,7 @@ export function LoginView({
   onAuthenticated,
 }: {
   region: 'cn' | 'global';
-  onRegionChange: (next: 'cn' | 'global') => Promise<void>;
+  onRegionChange: (next: 'cn' | 'global', opts?: { skipSessionRestore?: boolean }) => Promise<void>;
   onAuthenticated: () => void;
 }) {
   const { t, locale } = useI18n();
@@ -99,6 +99,7 @@ export function LoginView({
     () => localStorage.getItem('nara_last_org') || localStorage.getItem('cindy_wc_last_org') || '',
   );
   const [discovery, setDiscovery] = useState<SsoDiscovery | null>(null);
+  const [regionNotice, setRegionNotice] = useState<{ orgName: string; region: 'cn' | 'global' } | null>(null);
   const [pending, setPending] = useState<PendingSsoLogin | null>(null);
   const [verifyCode, setVerifyCode] = useState('');
   const [captchaAction, setCaptchaAction] = useState<'email_request_code' | 'phone_request_code' | null>(null);
@@ -158,6 +159,7 @@ export function LoginView({
   const resetTransient = () => {
     setPending(null);
     setDiscovery(null);
+    setRegionNotice(null);
     setError(null);
     setCodeSent(false);
     setLoginCode('');
@@ -198,6 +200,7 @@ export function LoginView({
     if (busy) return;
     setBusy(true);
     setError(null);
+    setRegionNotice(null);
     setPending(null);
     setDiscovery(null);
     try {
@@ -277,12 +280,18 @@ export function LoginView({
     localStorage.setItem('nara_last_org', trimmed);
     setBusy(true);
     setError(null);
+    setRegionNotice(null);
     setPending(null);
+    setDiscovery(null);
     try {
       const res = await api.discoverSso(trimmed);
+      if (res.region && res.region !== region) {
+        await onRegionChange(res.region, { skipSessionRestore: true });
+        setRegionNotice({ orgName: res.orgName, region: res.region });
+      }
       setDiscovery(res);
       if (res.connections.length === 1) {
-        const started = await api.startSso(trimmed, res.connections[0]!.connectionId);
+        const started = await api.startSso(trimmed, res.connections[0]!.connectionId, res);
         setPending(started);
         if (started.authorizeUrl) {
           window.open(started.authorizeUrl, '_blank', 'noopener,noreferrer');
@@ -300,7 +309,11 @@ export function LoginView({
     setError(null);
     setPending(null);
     try {
-      const started = await api.startSso(org.trim(), connectionId);
+      const started = await api.startSso(
+        org.trim(),
+        connectionId,
+        discovery && discovery.region === region ? discovery : undefined,
+      );
       setPending(started);
       if (started.authorizeUrl) {
         window.open(started.authorizeUrl, '_blank', 'noopener,noreferrer');
@@ -538,7 +551,10 @@ export function LoginView({
                       className="nara-input"
                       placeholder={t('login.ssoOrgPlaceholder')}
                       value={org}
-                      onChange={(e) => setOrg(e.target.value)}
+                      onChange={(e) => {
+                        setOrg(e.target.value);
+                        if (discovery) setDiscovery(null);
+                      }}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter') void handleDiscover();
                       }}
@@ -561,6 +577,18 @@ export function LoginView({
                     </button>
                   </div>
                 </div>
+
+                {regionNotice && (
+                  <div className="nara-login-notice" role="status" aria-live="polite">
+                    <Info size={14} className="nara-login-notice-icon" aria-hidden="true" />
+                    <span>
+                      {t('login.ssoRegionSwitched', {
+                        org: regionNotice.orgName,
+                        region: t(regionNotice.region === 'cn' ? 'login.regionCn' : 'login.regionGlobal'),
+                      })}
+                    </span>
+                  </div>
+                )}
 
                 {discovery && discovery.connections.length > 1 && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>

@@ -1183,7 +1183,10 @@ export class BrowserNaraRuntime {
       try {
         // Reconcile the latest persisted/mirrored region before restoring session so a
         // follower opened before a region switch never reconnects to the stale region.
-        this.auth.syncRegionFromStorage(this.mirroredAppState?.auth.region);
+        this.auth.syncRegionFromStorage(
+          this.mirroredAppState?.auth.region,
+          this.mirroredAppState?.auth.skipSessionRestore ? { skipSessionRestore: true } : undefined,
+        );
         let startedBgRestore = false;
         if (!this.auth.getState().authenticated) {
           this.invalidatedAllDuringRestore = false;
@@ -1386,7 +1389,10 @@ export class BrowserNaraRuntime {
         }
       } else {
         this.authInvalidationGen += 1;
-        this.auth.syncRegionFromStorage(ev.data.region);
+        this.auth.syncRegionFromStorage(
+          ev.data.region,
+          ev.data.skipSessionRestore ? { skipSessionRestore: true } : undefined,
+        );
         const definitiveLogout = !this.auth.hasPersistedSession();
         if (definitiveLogout) {
           this.scopeGeneration += 1;
@@ -1548,7 +1554,10 @@ export class BrowserNaraRuntime {
         return payload;
       }
       case 'setRegion':
-        return this.setRegion(args[0] as AuthRegion);
+        return this.setRegion(
+          args[0] as AuthRegion,
+          args[1] as { skipSessionRestore?: boolean } | undefined,
+        );
       case 'getDiagnosticsAuthContext':
         return this.getDiagnosticsAuthContext(args[0] as { forceRefresh?: boolean } | undefined);
       case 'getProviders':
@@ -1558,7 +1567,11 @@ export class BrowserNaraRuntime {
       case 'discoverSso':
         return this.discoverSso(args[0] as string);
       case 'startSso':
-        return this.startSso(args[0] as string, args[1] as string | undefined);
+        return this.startSso(
+          args[0] as string,
+          args[1] as string | undefined,
+          args[2] as SsoDiscovery | undefined,
+        );
       case 'getSsoStatus':
         return this.getSsoStatus(args[0] as string);
       case 'requestCode':
@@ -2761,8 +2774,11 @@ export class BrowserNaraRuntime {
     };
   }
 
-  async setRegion(region: AuthRegion): Promise<AppStateResponse> {
-    return this.runOrProxy('setRegion', [region], async () => {
+  async setRegion(
+    region: AuthRegion,
+    opts?: { skipSessionRestore?: boolean },
+  ): Promise<AppStateResponse> {
+    return this.runOrProxy('setRegion', [region, opts], async () => {
       this.clearBackgroundAuthRetry(true);
       if (this.activeScope) {
         await this.localCache.flushPendingWrites(this.activeScope);
@@ -2774,7 +2790,7 @@ export class BrowserNaraRuntime {
       this.controller.clearLogs();
       this.clearMemoryCaches();
       await this.controller.stop();
-      await this.auth.setRegion(region);
+      await this.auth.setRegion(region, opts);
       if (this.auth.getState().authenticated) {
         if (this.tabLeader.getState() === 'leader') {
           void this.controller.start();
@@ -2801,9 +2817,13 @@ export class BrowserNaraRuntime {
     });
   }
 
-  startSso(org: string, connectionId?: string): Promise<PendingSsoLogin> {
-    return this.runOrProxy('startSso', [org, connectionId], () =>
-      this.auth.startSsoLogin({ org, connectionId }),
+  startSso(
+    org: string,
+    connectionId?: string,
+    discovery?: SsoDiscovery,
+  ): Promise<PendingSsoLogin> {
+    return this.runOrProxy('startSso', [org, connectionId, discovery], () =>
+      this.auth.startSsoLogin({ org, connectionId, discovery }),
     );
   }
 
@@ -2872,7 +2892,10 @@ export class BrowserNaraRuntime {
     // `localCache.clearScope` fails with VersionError, ensure this v6 tab purges the
     // persisted IndexedDB records before logout resolves.
     if (followerScope) {
-      this.auth.syncRegionFromStorage(this.mirroredAppState?.auth.region);
+      this.auth.syncRegionFromStorage(
+        this.mirroredAppState?.auth.region,
+        this.mirroredAppState?.auth.skipSessionRestore ? { skipSessionRestore: true } : undefined,
+      );
       if (!this.auth.hasPersistedSession()) {
         if (this.activeScope === followerScope) {
           this.scopeGeneration += 1;

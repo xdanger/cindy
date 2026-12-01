@@ -56,7 +56,10 @@ const runtime = (() => {
 export const api = {
   getState: (): Promise<AppStateResponse> => runtime.bootstrap(),
 
-  setRegion: (region: AuthRegion): Promise<AppStateResponse> => runtime.setRegion(region),
+  setRegion: (
+    region: AuthRegion,
+    opts?: { skipSessionRestore?: boolean },
+  ): Promise<AppStateResponse> => runtime.setRegion(region, opts),
 
   getProviders: (): Promise<ProviderConfig> => runtime.getProviders(),
 
@@ -71,8 +74,11 @@ export const api = {
 
   discoverSso: (org: string): Promise<SsoDiscovery> => runtime.discoverSso(org),
 
-  startSso: (org: string, connectionId?: string): Promise<PendingSsoLogin> =>
-    runtime.startSso(org, connectionId),
+  startSso: (
+    org: string,
+    connectionId?: string,
+    discovery?: SsoDiscovery,
+  ): Promise<PendingSsoLogin> => runtime.startSso(org, connectionId, discovery),
 
   getSsoStatus: async (loginId: string): Promise<PendingSsoLogin> => runtime.getSsoStatus(loginId),
 
