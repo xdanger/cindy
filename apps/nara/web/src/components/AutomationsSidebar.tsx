@@ -18,6 +18,7 @@ import {
   MobileDrawerHeader,
   type MobileDrawerChromeProps,
 } from './MobileDrawerChrome';
+import { focusFirstThreadListRow, handleThreadListKeyDown } from '../threadListNavigation';
 
 export type AutomationsStatusFilter = 'all' | 'active' | 'paused' | 'failed';
 
@@ -49,6 +50,7 @@ export function AutomationsSidebar({
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (searchOpen || (isMobile && mobileChrome?.searchOpen)) {
@@ -149,6 +151,16 @@ export function AutomationsSidebar({
                   } else if (e.key === 'Enter' && visibleSchedules[0]) {
                     e.preventDefault();
                     onSelectSchedule(visibleSchedules[0]);
+                  } else if (
+                    e.key === 'ArrowDown' &&
+                    !e.metaKey &&
+                    !e.ctrlKey &&
+                    !e.altKey &&
+                    !e.shiftKey
+                  ) {
+                    if (focusFirstThreadListRow(listRef.current)) {
+                      e.preventDefault();
+                    }
                   }
                 }}
               />
@@ -219,7 +231,33 @@ export function AutomationsSidebar({
       </div>
 
       {/* Flat, device-agnostic Automations list */}
-      <div className="nara-thread-list" role="list">
+      <div
+        ref={listRef}
+        className="nara-thread-list"
+        role="list"
+        onKeyDown={(e) => {
+          const activeSearchOpen = isMobile ? Boolean(mobileChrome?.searchOpen) : searchOpen;
+          const activeSearchQuery = isMobile ? (mobileChrome?.searchQuery ?? '') : searchQuery;
+          handleThreadListKeyDown(e, {
+            onEscape: activeSearchOpen
+              ? () => {
+                  if (activeSearchQuery) {
+                    if (isMobile && mobileChrome) {
+                      mobileChrome.onSearchChange('');
+                    } else {
+                      setSearchQuery('');
+                    }
+                    searchInputRef.current?.focus();
+                  } else if (isMobile && mobileChrome) {
+                    mobileChrome.onCloseSearch();
+                  } else {
+                    setSearchOpen(false);
+                  }
+                }
+              : undefined,
+          });
+        }}
+      >
         {visibleSchedules.length === 0 ? (
           <div className="nara-empty-muted">
             {loading && schedules.length === 0
@@ -313,6 +351,7 @@ export function AutomationsSidebar({
           onSubmitSearch={() => {
             if (visibleSchedules[0]) onSelectSchedule(visibleSchedules[0]);
           }}
+          onFocusFirstResult={() => Boolean(focusFirstThreadListRow(listRef.current))}
         />
       )}
     </aside>
