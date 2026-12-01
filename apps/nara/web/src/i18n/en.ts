@@ -150,6 +150,7 @@ export const en = {
   'thread.inputEdit': 'Edit',
   'thread.inputRetry': 'Retry',
   'thread.inputDismiss': 'Dismiss',
+  'thread.modelSwitchLockedReview': 'Model is fixed for review threads',
   'composer.attach': 'Attach images or files',
   'composer.attachRemove': 'Remove {name}',
   'composer.attachRetry': 'Retry upload',

@@ -2514,17 +2514,68 @@ button:disabled {
 .nara-composer-box {
   position: relative;
   border: 1px solid var(--nara-border-strong);
-  border-radius: 16px;
-  background: var(--nara-surface);
-  padding: 12px 12px 9px 14px;
+  border-radius: 18px;
+  background: var(--nara-elevated);
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+  overflow: visible;
+  box-shadow:
+    0 6px 20px -10px rgba(23, 20, 40, 0.14),
+    0 1px 2px rgba(23, 20, 40, 0.05),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
+}
+
+:root[data-theme="dark"] .nara-composer-box {
+  background: color-mix(in srgb, var(--nara-elevated) 92%, var(--nara-fg) 8%);
+  border-color: rgba(186, 174, 224, 0.18);
+  box-shadow:
+    0 10px 28px -12px rgba(0, 0, 0, 0.56),
+    0 1px 2px rgba(0, 0, 0, 0.34),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .nara-composer-box {
+    background: color-mix(in srgb, var(--nara-elevated) 92%, var(--nara-fg) 8%);
+    border-color: rgba(186, 174, 224, 0.18);
+    box-shadow:
+      0 10px 28px -12px rgba(0, 0, 0, 0.56),
+      0 1px 2px rgba(0, 0, 0, 0.34),
+      inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  }
+}
+
+.nara-composer-box.nara-command-card.is-inline {
+  max-width: none;
+  width: 100%;
+  border-radius: 18px;
 }
 
 .nara-composer-box:focus-within {
-  border-color: color-mix(in srgb, var(--nara-fg) 38%, transparent);
+  border-color: color-mix(in srgb, var(--nara-fg) 30%, transparent);
+  box-shadow:
+    0 8px 24px -10px rgba(23, 20, 40, 0.18),
+    0 0 0 1px color-mix(in srgb, var(--nara-fg) 9%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+}
+
+:root[data-theme="dark"] .nara-composer-box:focus-within {
+  border-color: rgba(186, 174, 224, 0.32);
+  box-shadow:
+    0 12px 32px -12px rgba(0, 0, 0, 0.66),
+    0 0 0 1px rgba(186, 174, 224, 0.12),
+    inset 0 1px 0 rgba(255, 255, 255, 0.085);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .nara-composer-box:focus-within {
+    border-color: rgba(186, 174, 224, 0.32);
+    box-shadow:
+      0 12px 32px -12px rgba(0, 0, 0, 0.66),
+      0 0 0 1px rgba(186, 174, 224, 0.12),
+      inset 0 1px 0 rgba(255, 255, 255, 0.085);
+  }
 }
 
 .nara-composer-box.is-drag-over,
@@ -2972,10 +3023,10 @@ button:disabled {
   outline: none;
   resize: none;
   background: transparent;
-  font-size: 14px;
+  font-size: 14.5px;
   line-height: 1.55;
-  min-height: 24px;
-  max-height: 240px;
+  min-height: 44px;
+  max-height: 220px;
   color: var(--nara-fg);
 }
 
@@ -3263,7 +3314,7 @@ button:disabled {
   width: 100%;
   max-width: 680px;
   background: var(--nara-elevated);
-  border-radius: 16px;
+  border-radius: 18px;
   box-shadow: var(--nara-shadow-modal);
   display: flex;
   flex-direction: column;
@@ -3277,6 +3328,11 @@ button:disabled {
   gap: 8px;
 }
 
+.nara-composer-body {
+  padding: 13px 16px 10px;
+  gap: 8px;
+}
+
 .nara-command-body-tools {
   display: flex;
   align-items: center;
@@ -3287,6 +3343,13 @@ button:disabled {
   width: 30px;
   height: 30px;
   margin-left: -6px;
+  color: var(--nara-fg-secondary);
+}
+
+.nara-composer-attach-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 9999px;
   color: var(--nara-fg-secondary);
 }
 
@@ -3350,10 +3413,16 @@ button:disabled {
   padding: 10px 14px;
   border-top: 1px solid var(--nara-border);
   background: color-mix(in srgb, var(--nara-subtle) 58%, var(--nara-elevated));
-  border-radius: 0 0 16px 16px;
+  border-radius: 0 0 17px 17px;
 }
 
-.nara-command-footer .nara-send-circle {
+.nara-composer-footer {
+  padding: 9px 12px;
+  flex-wrap: nowrap;
+}
+
+.nara-command-footer .nara-send-circle,
+.nara-command-footer .nara-stop-circle {
   width: 32px;
   height: 32px;
 }
@@ -3413,6 +3482,15 @@ button:disabled {
 .nara-composer-pill.is-open {
   background: var(--nara-hover);
   border-color: var(--nara-border-strong);
+}
+
+.nara-composer-pill:focus {
+  outline: none;
+}
+
+.nara-composer-pill:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--nara-fg) 26%, transparent);
+  outline-offset: 1px;
 }
 
 :root[data-theme="dark"] .nara-composer-pill:hover:not(:disabled),
@@ -3938,6 +4016,18 @@ button:disabled {
   border: 1px solid var(--nara-border);
 }
 
+.nara-model-pill {
+  max-width: 280px;
+}
+
+.nara-model-pill-effort {
+  font-size: 12px;
+  font-weight: 450;
+  color: var(--nara-fg-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .nara-model-pill-speed {
   display: inline-flex;
   align-items: center;
@@ -4015,6 +4105,34 @@ button:disabled {
 .nara-model-subrow.is-selected {
   background: var(--nara-selected);
   font-weight: 540;
+}
+
+.nara-model-popover.is-compact {
+  width: 340px;
+}
+
+.nara-model-popover.is-compact .nara-model-body {
+  grid-template-columns: minmax(0, 1fr);
+  overflow-y: auto;
+}
+
+.nara-model-popover.is-compact .nara-model-left {
+  min-height: auto;
+}
+
+.nara-model-popover.is-compact .nara-model-list,
+.nara-model-popover.is-compact .nara-model-list-tall {
+  flex: 0 0 auto;
+  max-height: none;
+  overflow-y: visible;
+}
+
+.nara-model-popover.is-compact .nara-model-right {
+  display: none;
+}
+
+.nara-model-popover.is-compact .nara-model-inline-submenu {
+  display: flex;
 }
 
 @media (max-width: 767px) {
@@ -6016,11 +6134,21 @@ button:disabled {
     max-height: 72px;
   }
   .nara-composer-box {
-    padding: 10px 10px 8px 12px;
+    border-radius: 16px;
+  }
+  .nara-composer-body {
+    padding: 11px 13px 8px;
+  }
+  .nara-composer-footer {
+    padding: 8px 10px;
+    border-radius: 0 0 15px 15px;
   }
   .nara-composer-textarea,
   .nara-command-textarea {
     font-size: 16px;
+  }
+  .nara-composer-textarea {
+    min-height: 36px;
   }
   .nara-interactions-wrap {
     padding: 0 10px 8px;
@@ -6071,6 +6199,13 @@ button:disabled {
   .nara-composer-pill {
     height: 36px;
     max-width: 170px;
+  }
+  .nara-model-pill {
+    max-width: 215px;
+  }
+  .nara-composer-footer .nara-send-circle,
+  .nara-composer-footer .nara-stop-circle {
+    flex-shrink: 0;
   }
   .nara-filter-menu {
     right: 0;

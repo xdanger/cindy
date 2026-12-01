@@ -16,6 +16,7 @@ import {
   resolveSelectedModel,
   selectionForItem,
   switchSelectionHarness,
+  type FallbackModelDisplay,
   type ModelIconKind,
   type ModelPickerCatalog,
   type ModelPickerItem,
@@ -224,16 +225,22 @@ function groupItemsByProvider(items: readonly ModelPickerItem[]): Array<{
 export function ModelPicker({
   catalog,
   selection,
+  fallbackDisplay = null,
   loading,
+  switching = false,
   disabled,
+  disabledTitle = null,
   open: controlledOpen,
   onOpenChange,
   onSelect,
 }: {
   catalog: ModelPickerCatalog;
   selection: ModelSelectionState | null;
+  fallbackDisplay?: FallbackModelDisplay | null;
   loading: boolean;
+  switching?: boolean;
   disabled: boolean;
+  disabledTitle?: string | null;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   onSelect: (next: ModelSelectionState) => void;
@@ -292,7 +299,7 @@ export function ModelPicker({
 
   const hasModels = catalog.allItems.length > 0;
   const layoutDepsKey = `${showOtherModels ? 'other' : 'main'}:${resolved?.item.id ?? ''}:${String(resolved?.speed ?? false)}`;
-  const { openUpward, style: popoverStyle } = usePopoverViewportLayout(
+  const { openUpward, compact, style: popoverStyle } = usePopoverViewportLayout(
     open && hasModels,
     anchorRef,
     popoverRef,
@@ -625,52 +632,79 @@ export function ModelPicker({
     );
   };
 
+  const displayName = resolved
+    ? resolved.item.displayName
+    : fallbackDisplay
+      ? fallbackDisplay.displayName
+      : loading || hasModels
+        ? t('newThread.modelTitle')
+        : t('newThread.noAvailableModel');
+  const displayIconKind: ModelIconKind =
+    resolved?.item.iconKind ?? fallbackDisplay?.iconKind ?? 'other';
+  const displayEffort = resolved
+    ? resolved.harness.efforts.length > 0
+      ? resolved.effort
+      : ''
+    : (fallbackDisplay?.effort ?? '');
+  const displaySpeed: ModelSpeed = resolved
+    ? resolved.speed
+    : (fallbackDisplay?.speed ?? false);
+  const hasDisplayModel = Boolean(resolved || fallbackDisplay);
+
+  const pillTooltipParts: string[] = [];
+  if (disabled && disabledTitle) {
+    pillTooltipParts.push(disabledTitle);
+  } else if (hasDisplayModel) {
+    pillTooltipParts.push(displayName);
+    if (displayEffort) pillTooltipParts.push(effortLabel(displayEffort, t));
+    if (displaySpeed !== false) pillTooltipParts.push(speedLabel(displaySpeed, t));
+  } else {
+    pillTooltipParts.push(t('newThread.modelTitle'));
+  }
+  const pillTitle = pillTooltipParts.join(' · ');
+
   return (
     <div className="nara-composer-picker-anchor nara-model-picker-anchor" ref={anchorRef}>
       <button
         ref={triggerRef}
         type="button"
-        className={`nara-composer-pill nara-model-pill${open ? ' is-open' : ''}${!resolved ? ' is-muted' : ''}`}
+        className={`nara-composer-pill nara-model-pill${open ? ' is-open' : ''}${!hasDisplayModel ? ' is-muted' : ''}`}
         disabled={disabled || (!hasModels && !loading)}
         aria-haspopup="dialog"
         aria-expanded={open}
+        aria-busy={switching || undefined}
         aria-label={
-          resolved && resolved.speed !== false
-            ? `${t('newThread.modelLabel')}: ${resolved.item.displayName}, ${speedLabel(resolved.speed, t)}`
+          hasDisplayModel
+            ? `${t('newThread.modelLabel')}: ${pillTooltipParts.join(', ')}`
             : t('newThread.modelLabel')
         }
-        title={
-          resolved && resolved.speed !== false
-            ? `${resolved.item.displayName} · ${speedLabel(resolved.speed, t)}`
-            : t('newThread.modelTitle')
-        }
+        title={pillTitle}
         onClick={() => {
           if (!hasModels) return;
           setOpen(!open);
         }}
       >
-        {loading && !resolved ? (
+        {switching || (loading && !hasDisplayModel) ? (
           <span className="nara-spin nara-composer-pill-icon" aria-hidden="true">
             <Loader2 size={14} />
           </span>
         ) : (
           <span className="nara-composer-pill-icon">
-            <ModelBrandIcon kind={resolved?.item.iconKind ?? 'other'} size={14} />
+            <ModelBrandIcon kind={displayIconKind} size={14} />
           </span>
         )}
-        <span className="nara-composer-pill-label">
-          {resolved
-            ? resolved.item.displayName
-            : loading || hasModels
-              ? t('newThread.modelTitle')
-              : t('newThread.noAvailableModel')}
-        </span>
-        {resolved && resolved.speed !== false && (
+        <span className="nara-composer-pill-label">{displayName}</span>
+        {displayEffort && (
+          <span className="nara-model-pill-effort" aria-hidden="true">
+            {effortLabel(displayEffort, t)}
+          </span>
+        )}
+        {displaySpeed !== false && (
           <span
-            className={`nara-model-pill-speed${resolved.speed === 'ultrafast' ? ' is-ultrafast' : ''}`}
+            className={`nara-model-pill-speed${displaySpeed === 'ultrafast' ? ' is-ultrafast' : ''}`}
             aria-hidden="true"
           >
-            <ModelSpeedIcon mode={resolved.speed} size={13} />
+            <ModelSpeedIcon mode={displaySpeed} size={13} />
           </span>
         )}
       </button>
@@ -679,7 +713,7 @@ export function ModelPicker({
         <div
           ref={popoverRef}
           tabIndex={-1}
-          className={`nara-composer-popover nara-model-popover${openUpward ? ' is-upward' : ''}`}
+          className={`nara-composer-popover nara-model-popover${openUpward ? ' is-upward' : ''}${compact ? ' is-compact' : ''}`}
           style={popoverStyle}
           role="dialog"
           aria-label={t('newThread.modelTitle')}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AlertCircle,
   Archive,
@@ -37,6 +37,14 @@ import {
   resolveComposerActionButton,
   type StashedComposerDraft,
 } from '../composerState';
+import {
+  filterCatalogForThread,
+  formatFallbackModelDisplay,
+  matchThreadModelSelection,
+  resolveSelectedModel,
+  type ModelSelectionState,
+  type ThreadModelRoute,
+} from '../modelPicker';
 import { randomUuid } from '../net/browserCrypto';
 import type { PendingThreadCreation } from '../pendingThreadCreation';
 import type {
@@ -44,9 +52,13 @@ import type {
   PendingInteractionEntry,
   QueuedInputItem,
   RawMessage,
+  SwitchThreadModelPayload,
+  SwitchThreadModelResult,
   ThreadInputProjection,
+  ThreadModelSwitchIntent,
   UnifiedThread,
 } from '../types';
+import { useRunnerModelCatalog } from '../useRunnerModelCatalog';
 import {
   buildActivitySummary,
   buildTranscriptItems,
@@ -76,6 +88,7 @@ import {
   type MarkdownComposerHandle,
 } from './MarkdownComposer';
 import { MarkdownProse } from './MarkdownProse';
+import { ModelPicker } from './ModelPicker';
 
 const FEATURE_TAB_LABEL_KEYS: Record<ThreadFeatureTabKind, MessageKey> = {
   portal: 'thread.tab.portal',
@@ -370,6 +383,7 @@ export function ThreadView({
   streaming,
   pendingInteractions,
   inputProjection = null,
+  modelSwitchIntent = null,
   pendingCreation = null,
   inTurn,
   awaitingTurnStart = false,
@@ -380,6 +394,7 @@ export function ThreadView({
   onSelectTab,
   onCloseTab,
   onNewThread,
+  onSwitchModel,
   renderFeatureTab,
   onSend,
   onAbort,
@@ -403,6 +418,7 @@ export function ThreadView({
   streaming: StreamingState;
   pendingInteractions: PendingInteractionEntry[];
   inputProjection?: ThreadInputProjection | null;
+  modelSwitchIntent?: ThreadModelSwitchIntent | null;
   pendingCreation?: PendingThreadCreation | null;
   inTurn: boolean;
   awaitingTurnStart?: boolean;
@@ -417,6 +433,7 @@ export function ThreadView({
   onSelectTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
   onNewThread?: () => void;
+  onSwitchModel?: (payload: SwitchThreadModelPayload) => Promise<SwitchThreadModelResult>;
   renderFeatureTab?: (tab: ThreadFeatureTab, thread: UnifiedThread) => ReactNode;
   onSend: (
     text: string,
@@ -480,6 +497,17 @@ export function ThreadView({
   const [plainEnterSends, setPlainEnterSends] = useState(true);
   const isTouchOnly = useVirtualKeyboardActive();
   const [sendError, setSendError] = useState<string | null>(null);
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [switchingModel, setSwitchingModel] = useState(false);
+  const [optimisticModelSelection, setOptimisticModelSelection] =
+    useState<ModelSelectionState | null>(null);
+  const modelSwitchInFlightRef = useRef(false);
+  const queuedModelSwitchRef = useRef<{
+    threadId: string;
+    selection: ModelSelectionState;
+  } | null>(null);
+  const onSwitchModelRef = useRef(onSwitchModel);
+  onSwitchModelRef.current = onSwitchModel;
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<LightboxImageTarget | null>(null);
@@ -686,6 +714,10 @@ export function ThreadView({
     nearBottomRef.current = true;
     setShowScrollToBottom(false);
     setSendError(null);
+    setModelPickerOpen(false);
+    setSwitchingModel(false);
+    setOptimisticModelSelection(null);
+    queuedModelSwitchRef.current = null;
     setIsDragOver(false);
     setAborting(false);
     setLockingEditClientId(null);
@@ -759,6 +791,140 @@ export function ThreadView({
   };
 
   const creationPending = Boolean(pendingCreation);
+  const isReviewThread = activeThread.source === 'review';
+  const canSwitchModel =
+    Boolean(onSwitchModel) && activeThread.executorOnline && !creationPending && !isReviewThread;
+
+  const { catalog: rawModelCatalog, loading: loadingModelCatalog } = useRunnerModelCatalog({
+    executorId: activeThread.executorId,
+    enabled: activeThread.executorOnline && !creationPending,
+    pickerOpen: modelPickerOpen,
+  });
+
+  const modelCatalog = useMemo(
+    () =>
+      filterCatalogForThread(rawModelCatalog, {
+        remoteHostId: activeThread.remoteHostId,
+        agentKind: activeThread.agentKind,
+      }),
+    [rawModelCatalog, activeThread.remoteHostId, activeThread.agentKind],
+  );
+  const modelCatalogRef = useRef(modelCatalog);
+  modelCatalogRef.current = modelCatalog;
+
+  const effectiveModelRoute = useMemo<ThreadModelRoute>(() => {
+    if (modelSwitchIntent) {
+      return {
+        agentKind: modelSwitchIntent.targetAgentKind,
+        model: modelSwitchIntent.model,
+        providerId: modelSwitchIntent.providerId,
+        agentDeviceId:
+          modelSwitchIntent.agentDeviceId !== undefined
+            ? modelSwitchIntent.agentDeviceId
+            : (activeThread.agentDeviceId ?? null),
+        effort: modelSwitchIntent.effort ?? null,
+        fastMode: modelSwitchIntent.fastMode ?? false,
+      };
+    }
+    return {
+      agentKind: activeThread.agentKind,
+      model: activeThread.model,
+      providerId: activeThread.providerId ?? null,
+      agentDeviceId: activeThread.agentDeviceId ?? null,
+      effort: activeThread.effort ?? null,
+      fastMode: activeThread.fastMode ?? false,
+    };
+  }, [
+    modelSwitchIntent,
+    activeThread.agentKind,
+    activeThread.model,
+    activeThread.providerId,
+    activeThread.agentDeviceId,
+    activeThread.effort,
+    activeThread.fastMode,
+  ]);
+
+  const matchedModelSelection = useMemo(
+    () =>
+      matchThreadModelSelection(effectiveModelRoute, modelCatalog, {
+        localDeviceId: activeThread.executorId,
+      }),
+    [effectiveModelRoute, modelCatalog, activeThread.executorId],
+  );
+  const displayedModelSelection = optimisticModelSelection ?? matchedModelSelection;
+  const fallbackModelDisplay = useMemo(
+    () => formatFallbackModelDisplay(effectiveModelRoute),
+    [effectiveModelRoute],
+  );
+
+  const drainModelSwitchQueue = useCallback(() => {
+    if (modelSwitchInFlightRef.current) return;
+    const queued = queuedModelSwitchRef.current;
+    if (!queued) return;
+    queuedModelSwitchRef.current = null;
+    if (!mountedRef.current || activeThreadIdRef.current !== queued.threadId) {
+      if (mountedRef.current) {
+        setOptimisticModelSelection(null);
+        setSwitchingModel(false);
+      }
+      return;
+    }
+    const resolved = resolveSelectedModel(queued.selection, modelCatalogRef.current);
+    const switchFn = onSwitchModelRef.current;
+    if (!resolved || !switchFn) {
+      setOptimisticModelSelection(null);
+      setSwitchingModel(false);
+      return;
+    }
+    modelSwitchInFlightRef.current = true;
+    setSwitchingModel(true);
+    setSendError(null);
+    void switchFn({
+      targetAgentKind: resolved.harness.id,
+      model: resolved.harness.wireModelId || resolved.item.modelId,
+      providerId: resolved.item.providerId || null,
+      agentDeviceId: resolved.item.agentDeviceId ?? null,
+      effort: resolved.effort || null,
+      fastMode: resolved.item.kind === 'plugin' ? false : resolved.speed,
+    })
+      .catch((err) => {
+        if (mountedRef.current && activeThreadIdRef.current === queued.threadId) {
+          setSendError(err instanceof Error ? err.message : String(err));
+        }
+      })
+      .finally(() => {
+        modelSwitchInFlightRef.current = false;
+        if (!mountedRef.current) return;
+        if (
+          queuedModelSwitchRef.current &&
+          queuedModelSwitchRef.current.threadId === activeThreadIdRef.current
+        ) {
+          drainModelSwitchQueue();
+        } else {
+          queuedModelSwitchRef.current = null;
+          if (activeThreadIdRef.current === queued.threadId) {
+            setOptimisticModelSelection(null);
+            setSwitchingModel(false);
+          }
+        }
+      });
+  }, []);
+
+  const handleSelectModel = useCallback(
+    (next: ModelSelectionState) => {
+      if (!canSwitchModel || !onSwitchModelRef.current) return;
+      if (!resolveSelectedModel(next, modelCatalogRef.current)) return;
+      setOptimisticModelSelection(next);
+      queuedModelSwitchRef.current = { threadId: activeThread.id, selection: next };
+      if (!modelSwitchInFlightRef.current) {
+        drainModelSwitchQueue();
+      } else {
+        setSwitchingModel(true);
+      }
+    },
+    [activeThread.id, canSwitchModel, drainModelSwitchQueue],
+  );
+
   const hasStreaming = Boolean(streaming.text || streaming.thinking || streaming.tools.length > 0);
   const isStreaming = isConfirmedStreamingState({
     inTurn,
@@ -776,7 +942,7 @@ export function ThreadView({
   const actionButton = resolveComposerActionButton({
     executorOnline: activeThread.executorOnline,
     creationPending,
-    sending,
+    sending: sending || switchingModel,
     aborting,
     awaitingTurnStart,
     isStreaming,
@@ -834,6 +1000,7 @@ export function ThreadView({
   );
 
   const handleSubmit = async () => {
+    if (switchingModel || modelSwitchInFlightRef.current) return;
     if (actionButton.kind !== 'send' || actionButton.disabled) return;
     const text = draft.trim();
     const ready = attachments.readyAttachments;
@@ -1915,7 +2082,7 @@ export function ThreadView({
             </div>
           )}
           <div
-            className={`nara-composer-box ${isDragOver ? 'is-drag-over' : ''}`}
+            className={`nara-composer-box nara-command-card is-inline ${isDragOver ? 'is-drag-over' : ''}`}
             data-composer-busy={
               composerLocked ||
               activeEditingQueued !== null ||
@@ -1927,75 +2094,77 @@ export function ThreadView({
             }
           >
             {isDragOver && (
-              <div className="nara-composer-drop-overlay" aria-hidden="true">
+              <div className="nara-composer-drop-overlay is-card" aria-hidden="true">
                 <Paperclip size={15} />
                 <span>{t('composer.attachDropHint')}</span>
               </div>
             )}
-            <ComposerAttachmentTray
-              items={attachments.items}
-              disabled={composerLocked}
-              onRemove={(id) => {
-                invalidatePendingSend();
-                attachments.removeItem(id);
-              }}
-              onRetry={attachments.retryItem}
-              onPreviewImage={setLightboxImage}
-            />
-            <input
-              ref={fileInputRef}
-              type="file"
-              multiple
-              hidden
-              tabIndex={-1}
-              disabled={composerLocked}
-              onChange={(e) => {
-                if (!composerLocked && e.target.files && e.target.files.length > 0) {
+            <div className="nara-command-body nara-composer-body">
+              <ComposerAttachmentTray
+                items={attachments.items}
+                disabled={composerLocked}
+                onRemove={(id) => {
                   invalidatePendingSend();
-                  attachments.addFiles(e.target.files);
+                  attachments.removeItem(id);
+                }}
+                onRetry={attachments.retryItem}
+                onPreviewImage={setLightboxImage}
+              />
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                hidden
+                tabIndex={-1}
+                disabled={composerLocked}
+                onChange={(e) => {
+                  if (!composerLocked && e.target.files && e.target.files.length > 0) {
+                    invalidatePendingSend();
+                    attachments.addFiles(e.target.files);
+                  }
+                  e.target.value = '';
+                }}
+              />
+              <MarkdownComposer
+                ref={composerRef}
+                className="nara-composer-textarea"
+                placeholder={
+                  activeThread.executorOnline
+                    ? isStreaming
+                      ? t('thread.composerInTurnPlaceholder')
+                      : t('thread.composerPlaceholder')
+                    : t('thread.composerOfflinePlaceholder', { device: activeThread.executorName })
                 }
-                e.target.value = '';
-              }}
-            />
-            <MarkdownComposer
-              ref={composerRef}
-              className="nara-composer-textarea"
-              placeholder={
-                activeThread.executorOnline
-                  ? isStreaming
-                    ? t('thread.composerInTurnPlaceholder')
-                    : t('thread.composerPlaceholder')
-                  : t('thread.composerOfflinePlaceholder', { device: activeThread.executorName })
-              }
-              ariaLabel={
-                activeThread.executorOnline
-                  ? isStreaming
-                    ? t('thread.composerInTurnPlaceholder')
-                    : t('thread.composerPlaceholder')
-                  : t('thread.composerOfflinePlaceholder', { device: activeThread.executorName })
-              }
-              value={draft}
-              disabled={!activeThread.executorOnline || composerLocked}
-              hasAttachments={attachments.readyAttachments.length > 0}
-              onChange={(nextValue) => {
-                invalidatePendingSend();
-                setDraft(nextValue);
-              }}
-              onPlainEnterSendChange={setPlainEnterSends}
-              onPasteFiles={(files) => {
-                if (composerLocked) return;
-                invalidatePendingSend();
-                attachments.addFiles(files);
-              }}
-              onSubmit={() => {
-                void handleSubmit();
-              }}
-            />
-            <div className="nara-composer-bar">
-              <div className="nara-composer-left">
+                ariaLabel={
+                  activeThread.executorOnline
+                    ? isStreaming
+                      ? t('thread.composerInTurnPlaceholder')
+                      : t('thread.composerPlaceholder')
+                    : t('thread.composerOfflinePlaceholder', { device: activeThread.executorName })
+                }
+                value={draft}
+                disabled={!activeThread.executorOnline || composerLocked}
+                hasAttachments={attachments.readyAttachments.length > 0}
+                onChange={(nextValue) => {
+                  invalidatePendingSend();
+                  setDraft(nextValue);
+                }}
+                onPlainEnterSendChange={setPlainEnterSends}
+                onPasteFiles={(files) => {
+                  if (composerLocked) return;
+                  invalidatePendingSend();
+                  attachments.addFiles(files);
+                }}
+                onSubmit={() => {
+                  void handleSubmit();
+                }}
+              />
+            </div>
+            <div className="nara-command-footer nara-composer-footer">
+              <div className="nara-command-pills nara-composer-left">
                 <button
                   type="button"
-                  className="nara-attach-btn"
+                  className="nara-attach-btn nara-composer-attach-btn"
                   disabled={!activeThread.executorOnline || composerLocked}
                   onClick={() => fileInputRef.current?.click()}
                   title={t('composer.attach')}
@@ -2003,13 +2172,21 @@ export function ThreadView({
                 >
                   <Paperclip size={15} />
                 </button>
-                <span className="nara-composer-hint">
-                  {[activeThread.agentKind, activeThread.model].filter(Boolean).join(' · ') ||
-                    t('thread.sendShortcutHint', { shortcut: activeSendShortcut })}
-                </span>
+                <ModelPicker
+                  catalog={modelCatalog}
+                  selection={displayedModelSelection}
+                  fallbackDisplay={fallbackModelDisplay}
+                  loading={loadingModelCatalog}
+                  switching={switchingModel}
+                  disabled={!canSwitchModel}
+                  disabledTitle={isReviewThread ? t('thread.modelSwitchLockedReview') : null}
+                  open={modelPickerOpen}
+                  onOpenChange={setModelPickerOpen}
+                  onSelect={handleSelectModel}
+                />
               </div>
 
-              <div className="nara-composer-right">
+              <div className="nara-command-footer-actions nara-composer-right">
                 {actionButton.kind === 'stop' ? (
                   <button
                     type="button"

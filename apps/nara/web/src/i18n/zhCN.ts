@@ -152,6 +152,7 @@ export const zhCN: Record<MessageKey, string> = {
   'thread.inputEdit': '编辑',
   'thread.inputRetry': '重试',
   'thread.inputDismiss': '关闭',
+  'thread.modelSwitchLockedReview': '审阅任务不支持切换模型',
   'composer.attach': '添加图片或文件',
   'composer.attachRemove': '移除 {name}',
   'composer.attachRetry': '重试上传',
