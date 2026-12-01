@@ -37,7 +37,13 @@ import {
   boundThreadMessagesResponse,
   resolveAuthCacheScope,
   type CacheInvalidationSnapshot,
+  type CachedComposerModelPref,
+  type CachedExecutorComposerPrefs,
+  type CachedLastViewedRoute,
+  type CachedScopePrefs,
   type CachedThreadsSnapshotEntry,
+  type ExecutorComposerPrefsPatch,
+  type ScopePrefsPatch,
   type ThreadsSnapshotStatus,
 } from './localCache';
 import { TabConnectionLeader, type TabLeadershipState } from './tabLeader';
@@ -84,12 +90,30 @@ import type {
   ThreadsResponse,
 } from '../types';
 
-export { extractVisibleWorkdirs, type ConfigDomain, type DeviceConfigSnapshot, type ThreadLiveSnapshot };
+export {
+  extractVisibleWorkdirs,
+  type CachedComposerModelPref,
+  type CachedExecutorComposerPrefs,
+  type CachedLastViewedRoute,
+  type CachedScopePrefs,
+  type ConfigDomain,
+  type DeviceConfigSnapshot,
+  type ExecutorComposerPrefsPatch,
+  type ScopePrefsPatch,
+  type ThreadLiveSnapshot,
+};
 
 export type NaraRuntimeEvent =
   | { type: 'auth'; data: AuthState }
   | { type: 'tab-leadership'; data: TabLeadershipState }
   | { type: 'cache-hydrated'; data: { scope: string } }
+  | {
+      type: 'user-prefs';
+      data: {
+        scopePrefs?: CachedScopePrefs | null;
+        executorPrefs?: { deviceId: string; prefs: CachedExecutorComposerPrefs };
+      };
+    }
   | {
       type: 'device-config';
       data: {
@@ -133,6 +157,8 @@ interface FullSyncStatePayload {
   deviceConfigs: Array<[string, DeviceConfigSnapshot]>;
   pendingCreations: Record<string, PendingThreadCreation>;
   cachedRunners: RunnerDevice[];
+  scopePrefs: CachedScopePrefs | null;
+  executorPrefs: Array<[string, CachedExecutorComposerPrefs]>;
 }
 
 function sanitizePendingCreationsForBroadcast(
@@ -651,7 +677,12 @@ export class BrowserNaraRuntime {
   private readonly lastPersistedSnapshotFp = new Map<string, string>();
   private readonly lastPersistedRunnerMetaFp = new Map<string, string>();
   private readonly lastPersistedThreadMessagesFp = new Map<string, string>();
+  private cachedScopePrefs: CachedScopePrefs | null = null;
+  private scopePrefsTouched = false;
+  private readonly cachedExecutorPrefs = new Map<string, CachedExecutorComposerPrefs>();
+  private readonly executorPrefsTouched = new Set<string>();
   private isRestoringSession = false;
+  private backgroundAuthRestorePromise: Promise<void> | null = null;
   private restoreInvalidationSnapshot: CacheInvalidationSnapshot | null = null;
   private readonly invalidatedDuringRestore = new Set<string>();
   private invalidatedAllDuringRestore = false;
@@ -763,19 +794,38 @@ export class BrowserNaraRuntime {
       const onFlush = () => {
         void this.localCache.flushPendingWrites();
       };
+      const maybeRetryCachedAuth = () => {
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+        if (
+          this.hasCompletedInitialBootstrap &&
+          this.tabLeader.getState() === 'leader' &&
+          this.auth.getState().authenticated &&
+          this.auth.isSessionCachedOnly() &&
+          !this.backgroundAuthRestorePromise
+        ) {
+          this.startBackgroundAuthRestore(
+            this.activeScope ?? this.getCurrentScope(),
+            this.localCache.snapshotInvalidationState(),
+          );
+        }
+      };
       const onVisibilityChange = () => {
         if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
           onFlush();
+        } else {
+          maybeRetryCachedAuth();
         }
       };
       window.addEventListener('blur', onFlush);
       window.addEventListener('pagehide', onFlush);
+      window.addEventListener('online', maybeRetryCachedAuth);
       if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
         document.addEventListener('visibilitychange', onVisibilityChange);
       }
       this.flushListenersDispose = () => {
         window.removeEventListener('blur', onFlush);
         window.removeEventListener('pagehide', onFlush);
+        window.removeEventListener('online', maybeRetryCachedAuth);
         if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
           document.removeEventListener('visibilitychange', onVisibilityChange);
         }
@@ -805,8 +855,10 @@ export class BrowserNaraRuntime {
       this.mirroredAppState = null;
       this.emit({ type: 'auth', data: state });
       if (state.authenticated) {
-        if (this.tabLeader.getState() === 'leader') {
-          void this.controller.start();
+        if (this.tabLeader.getState() === 'leader' && !this.isRestoringSession) {
+          if (!this.auth.isSessionCachedOnly()) {
+            void this.controller.start();
+          }
           this.tabHub.announceLeaderReady();
         }
         const nextScope = resolveAuthCacheScope(state);
@@ -1047,16 +1099,28 @@ export class BrowserNaraRuntime {
         // Reconcile the latest persisted/mirrored region before restoring session so a
         // follower opened before a region switch never reconnects to the stale region.
         this.auth.syncRegionFromStorage(this.mirroredAppState?.auth.region);
+        let startedBgRestore = false;
         if (!this.auth.getState().authenticated) {
-          this.isRestoringSession = true;
           this.invalidatedAllDuringRestore = false;
           this.invalidatedDuringRestore.clear();
-          this.restoreInvalidationSnapshot = this.localCache.snapshotInvalidationState();
-          try {
-            await this.auth.restoreSession();
-          } finally {
-            this.isRestoringSession = false;
-            this.restoreInvalidationSnapshot = null;
+          const snap = this.localCache.snapshotInvalidationState();
+          const hydrated = this.auth.hydratePersistedSession();
+          if (hydrated?.authenticated) {
+            const scope = resolveAuthCacheScope(hydrated);
+            if (scope && scope !== this.activeScope) {
+              await this.activateScope(scope);
+            }
+            this.startBackgroundAuthRestore(scope, snap);
+            startedBgRestore = true;
+          } else {
+            this.isRestoringSession = true;
+            this.restoreInvalidationSnapshot = snap;
+            try {
+              await this.auth.restoreSession();
+            } finally {
+              this.isRestoringSession = false;
+              this.restoreInvalidationSnapshot = null;
+            }
           }
         }
         if (this.tabLeader.getState() !== 'leader') return;
@@ -1066,9 +1130,13 @@ export class BrowserNaraRuntime {
           if (scope && scope !== this.activeScope) {
             await this.activateScope(scope);
           }
-          void this.controller.start();
-          this.resubscribeAllHubPeers();
-          this.emit({ type: 'threads-changed', data: { reason: 'leader-failover' } });
+          if (!this.auth.isSessionCachedOnly()) {
+            void this.controller.start();
+            this.resubscribeAllHubPeers();
+            this.emit({ type: 'threads-changed', data: { reason: 'leader-failover' } });
+          } else if (!startedBgRestore && !this.backgroundAuthRestorePromise) {
+            this.startBackgroundAuthRestore(scope, this.localCache.snapshotInvalidationState());
+          }
         }
         this.tabHub.announceLeaderReady();
       } finally {
@@ -1207,6 +1275,16 @@ export class BrowserNaraRuntime {
     if (Array.isArray(full.cachedRunners) && full.cachedRunners.length > 0) {
       this.cachedRunners = full.cachedRunners.map((r) => ({ ...r }));
     }
+    if (full.scopePrefs && !this.scopePrefsTouched) {
+      this.cachedScopePrefs = { ...full.scopePrefs };
+    }
+    if (Array.isArray(full.executorPrefs)) {
+      for (const [deviceId, prefs] of full.executorPrefs) {
+        if (!this.executorPrefsTouched.has(deviceId)) {
+          this.cachedExecutorPrefs.set(deviceId, { ...prefs });
+        }
+      }
+    }
   }
 
   private handleRemoteHubEvent(ev: NaraRuntimeEvent): void {
@@ -1290,6 +1368,15 @@ export class BrowserNaraRuntime {
       this.cachedRunners = this.cachedRunners.map((r) =>
         r.deviceId === ev.data.deviceId ? { ...r, name: ev.data.name } : r,
       );
+    } else if (ev.type === 'user-prefs') {
+      if (ev.data.scopePrefs !== undefined) {
+        this.cachedScopePrefs = ev.data.scopePrefs ? { ...ev.data.scopePrefs } : null;
+      }
+      if (ev.data.executorPrefs) {
+        this.cachedExecutorPrefs.set(ev.data.executorPrefs.deviceId, {
+          ...ev.data.executorPrefs.prefs,
+        });
+      }
     } else if (ev.type === 'remote-push' && ev.data && typeof ev.data === 'object') {
       const push = ev.data as { deviceId: string; channel: string; payload: unknown };
       const liveSnap = this.liveThreads.applyRemotePush(push.deviceId, push.channel, push.payload);
@@ -1336,6 +1423,8 @@ export class BrowserNaraRuntime {
           deviceConfigs: this.deviceConfigs.exportAllSnapshots(),
           pendingCreations: sanitizePendingCreationsForBroadcast(this.mirroredPendingCreations),
           cachedRunners: this.cachedRunners.map((r) => ({ ...r })),
+          scopePrefs: this.cachedScopePrefs ? { ...this.cachedScopePrefs } : null,
+          executorPrefs: [...this.cachedExecutorPrefs.entries()].map(([id, p]) => [id, { ...p }]),
         };
         return payload;
       }
@@ -1504,6 +1593,19 @@ export class BrowserNaraRuntime {
         this.applyPendingCreationPatchOnLeader(patch, senderTabId);
         return { ok: true };
       }
+      case 'saveScopePrefs':
+        await this.saveScopePrefs(
+          args[0] as ScopePrefsPatch,
+          args[1] as string | null | undefined,
+        );
+        return { ok: true };
+      case 'saveExecutorComposerPrefs':
+        await this.saveExecutorComposerPrefs(
+          args[0] as string,
+          args[1] as ExecutorComposerPrefsPatch,
+          args[2] as string | null | undefined,
+        );
+        return { ok: true };
       default:
         throw Object.assign(new Error(`Unknown cross-tab RPC method: ${method}`), {
           code: 'UNKNOWN_RPC',
@@ -1539,6 +1641,10 @@ export class BrowserNaraRuntime {
     this.lastPersistedSnapshotFp.clear();
     this.lastPersistedRunnerMetaFp.clear();
     this.lastPersistedThreadMessagesFp.clear();
+    this.cachedScopePrefs = null;
+    this.scopePrefsTouched = false;
+    this.cachedExecutorPrefs.clear();
+    this.executorPrefsTouched.clear();
   }
 
   private wasRestoredScopeInvalidated(scope: string | null): boolean {
@@ -1605,10 +1711,11 @@ export class BrowserNaraRuntime {
     startGen: number,
     threadId: string,
     bounded: ThreadMessagesResponse,
+    opts?: { immediate?: boolean },
   ): void {
     const nextFp = computeThreadMessagesFingerprint(bounded);
     const scheduleWrite = () => {
-      this.localCache.scheduleThreadMessagesWrite(scope, threadId, bounded, undefined, (ok) => {
+      const onCommitted = (ok: boolean) => {
         if (
           ok &&
           this.scopeGeneration === startGen &&
@@ -1617,7 +1724,14 @@ export class BrowserNaraRuntime {
         ) {
           this.lastPersistedThreadMessagesFp.set(threadId, nextFp);
         }
-      });
+      };
+      this.localCache.scheduleThreadMessagesWrite(
+        scope,
+        threadId,
+        bounded,
+        opts?.immediate ? 0 : undefined,
+        onCommitted,
+      );
     };
 
     if (this.lastPersistedThreadMessagesFp.get(threadId) === nextFp) {
@@ -1663,14 +1777,30 @@ export class BrowserNaraRuntime {
 
   private async hydrateFromLocalCache(scope: string, gen: number): Promise<void> {
     try {
-      const [activeSnap, archivedSnap, allRunnerMeta] = await Promise.all([
+      const [activeSnap, archivedSnap, allRunnerMeta, allUserPrefs] = await Promise.all([
         this.localCache.getThreadsSnapshot(scope, 'active'),
         this.localCache.getThreadsSnapshot(scope, 'archived'),
         this.localCache.getAllRunnerMeta(scope),
+        this.localCache.getAllUserPrefs(scope),
       ]);
       if (this.scopeGeneration !== gen || this.activeScope !== scope) return;
 
       let hydratedAny = false;
+
+      for (const pref of allUserPrefs) {
+        if (pref.kind === 'scope' && pref.scopePrefs && !this.scopePrefsTouched) {
+          this.cachedScopePrefs = { ...pref.scopePrefs };
+          hydratedAny = true;
+        } else if (
+          pref.kind === 'executor' &&
+          pref.deviceId &&
+          pref.executorPrefs &&
+          !this.executorPrefsTouched.has(pref.deviceId)
+        ) {
+          this.cachedExecutorPrefs.set(pref.deviceId, { ...pref.executorPrefs });
+          hydratedAny = true;
+        }
+      }
 
       if (activeSnap) {
         this.hydratedStatuses.add('active');
@@ -2116,6 +2246,59 @@ export class BrowserNaraRuntime {
     this.applyPendingCreationPatchOnLeader(patch, this.tabLeader.tabId);
   }
 
+  private startBackgroundAuthRestore(
+    expectedScope: string | null,
+    snapshot: CacheInvalidationSnapshot | null,
+  ): void {
+    if (this.backgroundAuthRestorePromise) return;
+    this.isRestoringSession = true;
+    this.restoreInvalidationSnapshot = snapshot ?? this.localCache.snapshotInvalidationState();
+    const startRegion = this.auth.getRegion();
+    let work: Promise<void> | null = null;
+    work = (async () => {
+      try {
+        await this.auth.restoreSession();
+        if (this.auth.getRegion() !== startRegion) return;
+        if (this.auth.getState().authenticated) {
+          const restoredScope = this.getCurrentScope();
+          if (this.wasRestoredScopeInvalidated(restoredScope)) {
+            this.aggregator.clear();
+            this.clearMemoryCaches();
+            void this.controller.stop();
+            const emitted = this.auth.clearLocalSession();
+            if (!emitted) {
+              this.emit({
+                type: 'auth',
+                data: { ...this.auth.getState(), authenticated: false, user: null },
+              });
+            }
+            return;
+          }
+          if (restoredScope && restoredScope !== this.activeScope) {
+            await this.activateScope(restoredScope);
+          }
+          if (!this.auth.isSessionCachedOnly() && this.tabLeader.getState() === 'leader') {
+            void this.controller.start();
+            this.tabHub.announceLeaderReady();
+          }
+        } else if (expectedScope && this.tabLeader.getState() === 'leader') {
+          this.tabHub.announceLeaderReady();
+        }
+      } catch {
+        // Keep hydrated offline session usable on transient refresh errors.
+      } finally {
+        this.isRestoringSession = false;
+        this.restoreInvalidationSnapshot = null;
+        this.invalidatedAllDuringRestore = false;
+        this.invalidatedDuringRestore.clear();
+        if (this.backgroundAuthRestorePromise === work) {
+          this.backgroundAuthRestorePromise = null;
+        }
+      }
+    })();
+    this.backgroundAuthRestorePromise = work;
+  }
+
   async bootstrap(): Promise<AppStateResponse> {
     if (!this.initPromise) {
       this.isRestoringSession = true;
@@ -2145,6 +2328,38 @@ export class BrowserNaraRuntime {
             return;
           }
           this.isRestoringSession = true;
+        }
+
+        // Fast cold-start path: hydrate persisted membership synchronously and load IndexedDB
+        // caches immediately so killing & reopening the browser renders sessions/messages right
+        // away without blocking on network token refresh or desktop reconnection.
+        const hydrated = this.auth.hydratePersistedSession();
+        if (hydrated?.authenticated) {
+          const hydratedScope = resolveAuthCacheScope(hydrated);
+          if (this.wasRestoredScopeInvalidated(hydratedScope)) {
+            this.isRestoringSession = false;
+            this.invalidatedAllDuringRestore = false;
+            this.invalidatedDuringRestore.clear();
+            this.restoreInvalidationSnapshot = null;
+            this.aggregator.clear();
+            this.clearMemoryCaches();
+            void this.controller.stop();
+            const emitted = this.auth.clearLocalSession();
+            if (!emitted) {
+              this.emit({
+                type: 'auth',
+                data: { ...this.auth.getState(), authenticated: false, user: null },
+              });
+            }
+            return;
+          }
+          await this.activateScope(hydratedScope);
+          if (this.tabLeader.getState() === 'leader') {
+            this.tabHub.announceLeaderReady();
+          }
+          const bgSnapshot = this.restoreInvalidationSnapshot;
+          this.startBackgroundAuthRestore(hydratedScope, bgSnapshot);
+          return;
         }
 
         try {
@@ -2364,6 +2579,143 @@ export class BrowserNaraRuntime {
 
   getCachedThreads(status: ThreadsSnapshotStatus = 'active'): ThreadsResponse | null {
     return this.buildCachedThreadsSnapshot(status);
+  }
+
+  getLastScopePrefs(): CachedScopePrefs | null {
+    return this.cachedScopePrefs ? { ...this.cachedScopePrefs } : null;
+  }
+
+  getLastExecutorComposerPrefs(deviceId: string): CachedExecutorComposerPrefs | null {
+    const trimmed = deviceId.trim();
+    if (!trimmed) return null;
+    const entry = this.cachedExecutorPrefs.get(trimmed);
+    return entry ? { ...entry } : null;
+  }
+
+  async saveScopePrefs(
+    patch: ScopePrefsPatch,
+    expectedScope?: string | null,
+  ): Promise<void> {
+    const originScope = expectedScope ?? this.activeScope ?? this.getCurrentScope();
+    const currentScopeBefore = this.activeScope ?? this.getCurrentScope();
+    if (!originScope || !currentScopeBefore || currentScopeBefore !== originScope) {
+      return;
+    }
+    const buildNextScopePrefs = (): CachedScopePrefs => {
+      const next: CachedScopePrefs = {
+        ...(this.cachedScopePrefs ?? {}),
+        updatedAt: Date.now(),
+      };
+      if (patch.lastExecutorId !== undefined) {
+        const trimmed = patch.lastExecutorId.trim();
+        if (trimmed) next.lastExecutorId = trimmed;
+      }
+      if (patch.lastViewedRoute === null) {
+        delete next.lastViewedRoute;
+      } else if (patch.lastViewedRoute !== undefined) {
+        next.lastViewedRoute = { ...patch.lastViewedRoute };
+      }
+      return next;
+    };
+
+    if (this.isFollowerProxy()) {
+      this.scopePrefsTouched = true;
+      this.cachedScopePrefs = buildNextScopePrefs();
+    }
+
+    const persistOnLeader = async () => {
+      const activeScope = this.activeScope ?? this.getCurrentScope();
+      if (!activeScope || activeScope !== originScope) return;
+      const next = buildNextScopePrefs();
+      this.scopePrefsTouched = true;
+      this.cachedScopePrefs = next;
+      await this.localCache.putScopePrefs(originScope, patch);
+      this.emit({ type: 'user-prefs', data: { scopePrefs: { ...next } } });
+    };
+
+    try {
+      await this.runOrProxy('saveScopePrefs', [patch, originScope], persistOnLeader, {
+        retryOnFailover: true,
+      });
+    } catch (err) {
+      // Rolling upgrade fallback: a pre-update leader tab rejects unknown RPC methods,
+      // so persist directly into shared IndexedDB from this updated tab if scope still matches.
+      const code = err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined;
+      if (code === 'UNKNOWN_RPC') {
+        const activeScope = this.activeScope ?? this.getCurrentScope();
+        if (activeScope === originScope) {
+          await this.localCache.putScopePrefs(originScope, patch);
+        }
+      }
+    }
+  }
+
+  async saveExecutorComposerPrefs(
+    deviceId: string,
+    patch: ExecutorComposerPrefsPatch,
+    expectedScope?: string | null,
+  ): Promise<void> {
+    const trimmed = deviceId.trim();
+    if (!trimmed) return;
+    const originScope = expectedScope ?? this.activeScope ?? this.getCurrentScope();
+    const currentScopeBefore = this.activeScope ?? this.getCurrentScope();
+    if (!originScope || !currentScopeBefore || currentScopeBefore !== originScope) {
+      return;
+    }
+    const buildNextExecutorPrefs = (): CachedExecutorComposerPrefs => {
+      const prev = this.cachedExecutorPrefs.get(trimmed);
+      const next: CachedExecutorComposerPrefs = {
+        ...(prev ?? {}),
+        updatedAt: Date.now(),
+      };
+      if (patch.lastModel !== undefined) {
+        next.lastModel = {
+          itemId: patch.lastModel.itemId,
+          harness: patch.lastModel.harness,
+          effort: patch.lastModel.effort,
+          speed: patch.lastModel.speed,
+        };
+      }
+      if (patch.lastWorkingDir !== undefined) {
+        next.lastWorkingDir = patch.lastWorkingDir.trim();
+      }
+      return next;
+    };
+
+    if (this.isFollowerProxy()) {
+      this.executorPrefsTouched.add(trimmed);
+      this.cachedExecutorPrefs.set(trimmed, buildNextExecutorPrefs());
+    }
+
+    const persistOnLeader = async () => {
+      const activeScope = this.activeScope ?? this.getCurrentScope();
+      if (!activeScope || activeScope !== originScope) return;
+      const next = buildNextExecutorPrefs();
+      this.executorPrefsTouched.add(trimmed);
+      this.cachedExecutorPrefs.set(trimmed, next);
+      await this.localCache.putExecutorComposerPrefs(originScope, trimmed, patch);
+      this.emit({
+        type: 'user-prefs',
+        data: { executorPrefs: { deviceId: trimmed, prefs: { ...next } } },
+      });
+    };
+
+    try {
+      await this.runOrProxy(
+        'saveExecutorComposerPrefs',
+        [trimmed, patch, originScope],
+        persistOnLeader,
+        { retryOnFailover: true },
+      );
+    } catch (err) {
+      const code = err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined;
+      if (code === 'UNKNOWN_RPC') {
+        const activeScope = this.activeScope ?? this.getCurrentScope();
+        if (activeScope === originScope) {
+          await this.localCache.putExecutorComposerPrefs(originScope, trimmed, patch);
+        }
+      }
+    }
   }
 
   peekCachedThreadMessages(threadId: string): ThreadMessagesResponse | null {
@@ -3021,7 +3373,9 @@ export class BrowserNaraRuntime {
           });
           this.emit({ type: 'thread-live-state', data: liveSnap });
           if (startScope && this.activeScope === startScope) {
-            this.persistThreadMessagesIfChanged(startScope, startGen, threadId, bounded);
+            this.persistThreadMessagesIfChanged(startScope, startGen, threadId, bounded, {
+              immediate: true,
+            });
           }
 
           // Revalidate any preserved hot-cache prefix older than the fresh latest page once

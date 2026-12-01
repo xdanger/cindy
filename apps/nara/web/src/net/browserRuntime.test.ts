@@ -3522,5 +3522,213 @@ describe('BrowserNaraRuntime & review regressions', () => {
 
       rt.dispose();
     });
+
+    // Basis: Killing and reopening the browser must render cached sessions, transcripts, and
+    // persisted last-used model/workingDir/executor/route immediately from IndexedDB without
+    // blocking on network token refresh or desktop reconnection, then start controller once online.
+    // Coverage gap: Prior tests always mocked restoreSession() as resolved and never exercised
+    // cold-start bootstrap with hanging network + persisted IndexedDB prefs.
+    // Minimal failing input: Persisted session + IndexedDB snapshot/messages/prefs reopened with a hanging fetch.
+    // Tier: unit
+    it('hydrates cached sessions, messages, and last-used model/workdir immediately on cold restart before network refresh completes', async () => {
+      const sharedIdb = createSharedInMemoryIdb();
+
+      // 1. Seed a real persisted auth session with membership in localStorage
+      const rt1 = new BrowserNaraRuntime({
+        localCache: new NaraLocalCache({ indexedDBFactory: sharedIdb, writeDebounceMs: 0 }),
+      });
+      const region = rt1.auth.getRegion();
+      localStorage.setItem(
+        `nara_auth_session_v1_${region}`,
+        JSON.stringify({
+          version: 1,
+          region,
+          deviceId: rt1.auth.deviceId,
+          refreshToken: 'rt-live-1',
+          membership: {
+            id: 'user-cold',
+            displayName: 'Cold User',
+            email: 'cold@example.com',
+            kind: 'personal',
+            orgId: null,
+            orgName: null,
+            role: 'owner',
+          },
+        }),
+      );
+
+      // Seed IndexedDB caches as if Session 1 had synced threads, opened a thread, and chosen model/workdir
+      const scope = `${region}:user-cold`;
+      await rt1.localCache.putThreadsSnapshot(scope, 'active', {
+        threads: [
+          {
+            id: 'dev-1::s-cached',
+            sessionId: 's-cached',
+            executorId: 'dev-1',
+            executorName: 'Mac Studio',
+            executorOnline: true,
+            title: 'Cached conversation',
+            preview: 'Hello from cache',
+            workingDir: '/Users/dev/cindy',
+            projectDir: '/Users/dev/cindy',
+            projectName: 'cindy',
+            agentKind: 'claude-code',
+            model: 'claude-sonnet-4-5',
+            status: 'active',
+            pinned: false,
+            running: false,
+            needsYou: false,
+            waitingOn: 'none',
+            pendingInteractionCount: 0,
+            createdAt: 1000,
+            updatedAt: 2000,
+          },
+        ],
+        buddies: [],
+        counts: { total: 1, running: 0, needsYou: 0 },
+        runners: [
+          {
+            deviceId: 'dev-1',
+            name: 'Mac Studio',
+            online: true,
+            remoteControlEnabled: true,
+            busy: false,
+            platform: 'darwin',
+            appVersion: '1.0.0',
+            lastSeenAt: 2000,
+            transport: 'agent-net',
+            path: 'direct',
+            rttMs: 12,
+            linked: true,
+            isSelf: false,
+          },
+        ],
+        errors: [],
+        unhealthyRunners: [],
+      });
+      await rt1.localCache.putThreadMessages(scope, 'dev-1::s-cached', {
+        threadId: 'dev-1::s-cached',
+        executorId: 'dev-1',
+        sessionId: 's-cached',
+        session: {
+          id: 's-cached',
+          title: 'Cached conversation',
+          workingDir: '/Users/dev/cindy',
+          agentKind: 'claude-code',
+          model: 'claude-sonnet-4-5',
+        },
+        messages: [
+          { id: 'm1', role: 'user', content: 'Question', createdAt: 1000 },
+          { id: 'm2', role: 'assistant', content: 'Cached answer', createdAt: 1500 },
+        ],
+        pendingInteractions: [],
+        inTurn: false,
+        hasMoreOlder: false,
+      });
+      await rt1.localCache.putScopePrefs(scope, {
+        lastExecutorId: 'dev-1',
+        lastViewedRoute: {
+          kind: 'threads',
+          statusMode: 'active',
+          threadId: 'dev-1::s-cached',
+        },
+      });
+      await rt1.localCache.putExecutorComposerPrefs(scope, 'dev-1', {
+        lastModel: {
+          itemId: 'builtin:anthropic:claude-sonnet-4-5',
+          harness: 'claude-code',
+          effort: 'high',
+          speed: false,
+        },
+        lastWorkingDir: '/Users/dev/cindy',
+      });
+      rt1.dispose();
+
+      // 2. Simulate full browser kill & reopen while network token refresh is STILL pending
+      let resolveRefresh!: (res: Response) => void;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(
+          () =>
+            new Promise<Response>((resolve) => {
+              resolveRefresh = resolve;
+            }),
+        ),
+      );
+      const rt2 = new BrowserNaraRuntime({
+        localCache: new NaraLocalCache({ indexedDBFactory: sharedIdb, writeDebounceMs: 0 }),
+      });
+      const startSpy = vi.spyOn(rt2.controller, 'start').mockResolvedValue(undefined);
+
+      // bootstrap() MUST resolve immediately without waiting for the hanging auth refresh
+      const state = await rt2.bootstrap();
+      expect(state.auth.authenticated).toBe(true);
+      expect(state.auth.user?.id).toBe('user-cold');
+      expect(startSpy).not.toHaveBeenCalled();
+
+      // Cached threads, messages, last-viewed route, and last-used model/workingDir are ready immediately
+      const cachedThreads = rt2.getCachedThreads('active');
+      expect(cachedThreads?.threads.map((t) => t.id)).toEqual(['dev-1::s-cached']);
+      expect(cachedThreads?.runners[0]?.online).toBe(false);
+
+      const cachedMessages = await rt2.getCachedThreadMessages('dev-1::s-cached');
+      expect((cachedMessages?.messages as Array<{ content: string }>).map((m) => m.content)).toEqual([
+        'Question',
+        'Cached answer',
+      ]);
+
+      expect(rt2.getLastScopePrefs()).toMatchObject({
+        lastExecutorId: 'dev-1',
+        lastViewedRoute: {
+          kind: 'threads',
+          statusMode: 'active',
+          threadId: 'dev-1::s-cached',
+        },
+      });
+      expect(rt2.getLastExecutorComposerPrefs('dev-1')).toMatchObject({
+        lastModel: {
+          itemId: 'builtin:anthropic:claude-sonnet-4-5',
+          harness: 'claude-code',
+          effort: 'high',
+          speed: false,
+        },
+        lastWorkingDir: '/Users/dev/cindy',
+      });
+
+      // 3. Once the background token refresh resolves, controller.start() fires automatically
+      resolveRefresh(
+        new Response(
+          JSON.stringify({
+            accessToken: 'at-live-2',
+            refreshToken: 'rt-live-2',
+            membership: {
+              id: 'user-cold',
+              displayName: 'Cold User',
+              email: 'cold@example.com',
+              kind: 'personal',
+              orgId: null,
+              orgName: null,
+              role: 'owner',
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+      );
+      await vi.waitFor(() => {
+        expect(startSpy).toHaveBeenCalledTimes(1);
+      });
+
+      // 4. Scope-bound preference saves reject writes originating from a different account scope
+      await rt2.saveScopePrefs({ lastExecutorId: 'dev-other' }, `${region}:other-user`);
+      await rt2.saveExecutorComposerPrefs(
+        'dev-1',
+        { lastWorkingDir: '/wrong/account/dir' },
+        `${region}:other-user`,
+      );
+      expect(rt2.getLastScopePrefs()?.lastExecutorId).toBe('dev-1');
+      expect(rt2.getLastExecutorComposerPrefs('dev-1')?.lastWorkingDir).toBe('/Users/dev/cindy');
+
+      rt2.dispose();
+    });
   });
 });
