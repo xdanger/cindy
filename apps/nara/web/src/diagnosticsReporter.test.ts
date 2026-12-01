@@ -47,6 +47,7 @@ describe('diagnosticsReporter redaction & sanitization', () => {
     const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyLTEifQ.signature12345678';
     const raw = [
       'token=Bearer super-secret-token-value',
+      'token=bare_opaque_tok auth=opaque_auth_val session_key=sess_opaque_999',
       'access_token="opaque_1234567890" password=\'my-secret-pw\' api_key="bare_quoted_key"',
       '{"x-api-key":"sk-live-secret-999999999999","refreshToken":"rt_abcdef123456"}',
       'Authorization: AgentNet signed-payload-1234567890',
@@ -57,6 +58,9 @@ describe('diagnosticsReporter redaction & sanitization', () => {
 
     const redacted = redactDiagnosticText(raw, 2000);
     expect(redacted).not.toContain('super-secret-token-value');
+    expect(redacted).not.toContain('bare_opaque_tok');
+    expect(redacted).not.toContain('opaque_auth_val');
+    expect(redacted).not.toContain('sess_opaque_999');
     expect(redacted).not.toContain('opaque_1234567890');
     expect(redacted).not.toContain('my-secret-pw');
     expect(redacted).not.toContain('bare_quoted_key');
@@ -499,13 +503,18 @@ describe('DiagnosticsReporter lifecycle, batching & concurrency', () => {
     suspendedTab.setAuthProvider(async () => ({ token: 'tok', region: 'cn', accountScope: 'cn:u1' }));
     suspendedTab.record({ level: 'error', category: 'runtime-error', message: 'Persisted before suspend' });
     expect(listQueueKeys(sharedStorage)).toHaveLength(1);
-    // Simulate another tab adopting and deleting the key while this tab was suspended.
+    // Simulate another tab adopting and deleting the key while this tab was suspended, then recording a new error.
     for (const k of listQueueKeys(sharedStorage)) sharedStorage.removeItem(k);
+    suspendedTab.record({ level: 'error', category: 'runtime-error', message: 'New error after resume' });
 
+    expect(suspendedTab.getStatus().pendingCount).toBe(1);
     const resumedFlush = await suspendedTab.flush({ force: true });
-    expect(resumedFlush).toEqual({ ok: true, stored: 0 });
-    expect(suspendedFetch).not.toHaveBeenCalled();
-    expect(suspendedTab.getStatus().pendingCount).toBe(0);
+    expect(resumedFlush).toEqual({ ok: true, stored: 1, batchId: undefined });
+    expect(suspendedFetch).toHaveBeenCalledTimes(1);
+    const uploadedBody = JSON.parse(String((suspendedFetch.mock.calls[0] as unknown as [string, RequestInit])[1].body)) as {
+      events: Array<{ message: string }>;
+    };
+    expect(uploadedBody.events.map((e) => e.message)).toEqual(['New error after resume']);
     suspendedTab.dispose();
   });
 });

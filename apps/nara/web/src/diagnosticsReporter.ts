@@ -159,14 +159,14 @@ const REDACTION_RULES: ReadonlyArray<readonly [RegExp, string]> = [
     /(['"])([A-Za-z0-9_.-]*(?:token|secret|password|passwd|pwd|api[_-]?key|private[_-]?key|signing[_-]?key|authorization|cookie|credential|session[_-]?key|ws[_-]?ticket)[A-Za-z0-9_.-]*)\1\s*:\s*(['"])(?:\\.|[^\\])*?\3/gi,
     '$1$2$1:$3[REDACTED]$3',
   ],
-  // 3a. Bare sensitive keys with quoted values (e.g. access_token="opaque_123", password='...')
+  // 3a. Bare sensitive keys with quoted values (e.g. token="...", access_token="opaque_123", session_key='...')
   [
-    /\b(access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|x-api-key|private[_-]?key|signing[_-]?key|password|passwd|pwd|secret|ws[_-]?ticket|authorization|cookie|credential)\s*[:=]\s*(['"])(?:\\.|[^\\])*?\2/gi,
+    /\b([A-Za-z0-9_.-]*(?:token|secret|password|passwd|pwd|api[_-]?key|private[_-]?key|signing[_-]?key|session[_-]?key|ws[_-]?ticket|authorization|cookie|credential)[A-Za-z0-9_.-]*|auth)\s*[:=]\s*(['"])(?:\\.|[^\\])*?\2/gi,
     '$1=$2[REDACTED]$2',
   ],
   // 3b. Bare key=value or key: value for sensitive names
   [
-    /\b(access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|x-api-key|private[_-]?key|signing[_-]?key|password|passwd|pwd|secret|ws[_-]?ticket|authorization|cookie|credential)\s*[:=]\s*[^\s&"',;}\]]+/gi,
+    /\b([A-Za-z0-9_.-]*(?:token|secret|password|passwd|pwd|api[_-]?key|private[_-]?key|signing[_-]?key|session[_-]?key|ws[_-]?ticket|authorization|cookie|credential)[A-Za-z0-9_.-]*|auth)\s*[:=]\s*[^\s&"',;}\]]+/gi,
     '$1=[REDACTED]',
   ],
   // 4. Standalone auth headers / schemes
@@ -494,6 +494,9 @@ export class DiagnosticsReporter {
 
   record(input: DiagnosticEventInput): void {
     if (!this.enabled) return;
+    // Reconcile transferred ownership before modifying or persisting so a resumed tab never
+    // resurrects entries already adopted by another tab.
+    this.reconcileAdoptedEntries();
 
     const ts = typeof input.ts === 'number' && Number.isFinite(input.ts) ? input.ts : this.now();
     const message = redactDiagnosticText(input.message, MAX_MESSAGE_CHARS);
