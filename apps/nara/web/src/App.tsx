@@ -2355,30 +2355,34 @@ export function App() {
         const keptBefore = beforeAnchor.filter(
           (m) => !(m.id && prevIdSet.has(m.id)) && !(m.clientId && prevIdSet.has(m.clientId)),
         );
-        // Deduplicate against BOTH `fromAnchor` and `keptBefore` so a shifted remote window
-        // (e.g. a deleted row causing an older row already in `keptBefore` to enter the page)
-        // never produces duplicate messages.
-        const existingIds = new Set<string>();
+        // Deduplicate against `fromAnchor` first (newer live state wins), then drop any
+        // overlapping rows from `keptBefore` so freshly revalidated rows win when a remote
+        // deletion shifts the revalidated window backward into earlier loaded pages.
+        const fromAnchorIds = new Set<string>();
         for (const m of fromAnchor) {
-          if (m.id) existingIds.add(m.id);
-          if (m.clientId) existingIds.add(m.clientId);
-        }
-        for (const m of keptBefore) {
-          if (m.id) existingIds.add(m.id);
-          if (m.clientId) existingIds.add(m.clientId);
+          if (m.id) fromAnchorIds.add(m.id);
+          if (m.clientId) fromAnchorIds.add(m.clientId);
         }
         const replacementSlice = reval.messages.filter(
-          (m) => !(m.id && existingIds.has(m.id)) && !(m.clientId && existingIds.has(m.clientId)),
+          (m) => !(m.id && fromAnchorIds.has(m.id)) && !(m.clientId && fromAnchorIds.has(m.clientId)),
         );
-        const nextPrefix = unwrapMessages([...keptBefore, ...replacementSlice]);
+        const replacementIds = new Set<string>();
+        for (const m of replacementSlice) {
+          if (m.id) replacementIds.add(m.id);
+          if (m.clientId) replacementIds.add(m.clientId);
+        }
+        const dedupedKeptBefore = keptBefore.filter(
+          (m) => !(m.id && replacementIds.has(m.id)) && !(m.clientId && replacementIds.has(m.clientId)),
+        );
+        const nextPrefix = unwrapMessages([...dedupedKeptBefore, ...replacementSlice]);
         const nextMessages = [...nextPrefix, ...fromAnchor];
         // Capture current scroll height/offset before mutating so ThreadView compensates
         // seamlessly for both insertions and deletions above the viewport.
         captureScrollAnchorRef.current?.();
         messagesRef.current = nextMessages;
         setMessages(nextMessages);
-        // If this revalidated slice was the oldest loaded segment, sync `hasMoreOlder` too.
-        if (keptBefore.length === 0) {
+        // If this revalidated slice is now the oldest loaded segment, sync `hasMoreOlder` too.
+        if (dedupedKeptBefore.length === 0) {
           hasMoreOlderRef.current = reval.hasMoreOlder;
           setHasMoreOlderMessages(reval.hasMoreOlder);
         }
