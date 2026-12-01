@@ -797,12 +797,20 @@ async function downloadToFile(
         .finally(() => controller.signal.removeEventListener('abort', onAbort));
     });
   try {
+    const noteTransferProgress = (bytes: number) => {
+      if (bytes <= 0) return;
+      clearTimeout(startWatchdog);
+      startWatchdog = undefined;
+      expectProgressWithin(DOWNLOAD_STALL_TIMEOUT_MS);
+    };
     startWatchdog = setTimeout(abortStalled, DOWNLOAD_START_TIMEOUT_MS);
     expectProgressWithin(DOWNLOAD_PRESIGN_TIMEOUT_MS);
     // 请求自身的超时只是兜底回收被放弃的连接,晚于上面的计时触发,用户看到的是明确的超时。
     const signed = isAgentNetMediaReference(key) ? null : await untilAborted(presignGet(key, DOWNLOAD_PRESIGN_TIMEOUT_MS + 1_000));
     expectProgressWithin(DOWNLOAD_STALL_TIMEOUT_MS);
-    const resp = await untilAborted(signed ? ports.fetch(signed.getUrl, { method: 'GET', signal: controller.signal }) : openThroughAgentNet(key, undefined, controller.signal));
+    const resp = await untilAborted(signed
+      ? ports.fetch(signed.getUrl, { method: 'GET', signal: controller.signal })
+      : openThroughAgentNet(key, undefined, controller.signal, noteTransferProgress));
     if (!resp.ok) throw Object.assign(new Error(`OSS GET 失败 (${resp.status})`), { code: 'OSS_DOWNLOAD_FAILED', status: resp.status });
     if (!resp.body) throw Object.assign(new Error('OSS GET 响应无 body'), { code: 'OSS_DOWNLOAD_EMPTY', status: resp.status });
     expectProgressWithin(DOWNLOAD_STALL_TIMEOUT_MS);
@@ -811,11 +819,7 @@ async function downloadToFile(
     let size = 0;
     const counter = new Transform({
       transform(chunk: Buffer, _enc, cb) {
-        if (chunk.length > 0) {
-          clearTimeout(startWatchdog);
-          startWatchdog = undefined;
-          expectProgressWithin(DOWNLOAD_STALL_TIMEOUT_MS);
-        }
+        noteTransferProgress(chunk.length);
         size += chunk.length;
         if (expected && size > expected.size) {
           cb(new AttachmentIntegrityError('size', '附件下载超出声明大小。'));

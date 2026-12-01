@@ -289,6 +289,56 @@ describe('direct media transfer', () => {
     expect(blocked).toBe(2);
     expect(direct.counts.storageReads).toBe(0); expect(direct.counts.relayReads).toBeGreaterThan(0);
   });
+
+  it('streams full encrypted downloads in one read with raw byte progress and falls back when direct storage stalls', async () => {
+    const direct = await directStorage();
+    const f = await fixture({ mediaStorage: direct.storage }), member = await f.join();
+    const plain = randomBytes(1024 * 1024 + 99);
+    const uploaded = await uploadEncryptedMedia(f.client, 'member', member.identity.transportKey, plain.length, async (offset, size) => plain.subarray(offset, offset + size));
+    const progressChunks: number[] = [];
+    const opened = await openEncryptedMedia(member.client, uploaded.id, uploaded.headerSha256, undefined, 'image/png', {
+      onByteProgress: (bytes) => progressChunks.push(bytes),
+    });
+    expect(Buffer.from(await opened.arrayBuffer())).toEqual(plain);
+    expect(direct.counts.storageReads).toBe(1);
+    expect(progressChunks.reduce((sum, n) => sum + n, 0)).toBeGreaterThan(plain.length);
+
+    // Range-capable direct storage returning a chunked 200 without Content-Length must fall back to ranged reads.
+    direct.flags.chunkedFullReads = true;
+    try {
+      const beforeReads = direct.counts.storageReads;
+      const chunkedOpened = await openEncryptedMedia(member.client, uploaded.id, uploaded.headerSha256, undefined, 'image/png');
+      expect(Buffer.from(await chunkedOpened.arrayBuffer())).toEqual(plain);
+      expect(direct.counts.storageReads - beforeReads).toBe(3); // 1 chunked 200 + 2 ranged 206s
+    } finally {
+      direct.flags.chunkedFullReads = false;
+    }
+
+    // Direct storage hanging past its header deadline must fall back to the relay inside the caller budget.
+    const stalledTransport = {
+      directReadTimeoutMs: 60,
+      fetch: (async (input, init) => {
+        if (String(input).startsWith(direct.base)) {
+          return await new Promise<Response>((_resolve, reject) => {
+            const abort = () => reject(init?.signal?.reason ?? new DOMException('Aborted', 'AbortError'));
+            if (init?.signal?.aborted) abort();
+            else init?.signal?.addEventListener('abort', abort, { once: true });
+          });
+        }
+        return fetch(input, init);
+      }) as typeof fetch,
+    };
+    const stalledReader = new AgentNetClient(f.relay.url, member.identity, member.certificate, f.rootPublicKey, undefined, stalledTransport);
+    const outer = new AbortController();
+    const outerTimer = setTimeout(() => outer.abort(new Error('OUTER_TIMEOUT')), 2_000);
+    try {
+      const recovered = await openEncryptedMedia(stalledReader, uploaded.id, uploaded.headerSha256, undefined, 'image/png', { signal: outer.signal });
+      expect(Buffer.from(await recovered.arrayBuffer())).toEqual(plain);
+      expect(direct.counts.relayReads).toBeGreaterThan(0);
+    } finally {
+      clearTimeout(outerTimer);
+    }
+  });
 });
 
 /** In-memory object storage over local HTTP standing in for an object store such as OSS. */
@@ -323,7 +373,15 @@ async function directStorage() {
     if (!object) return done(404);
     counts.storageReads++;
     const match = /^bytes=(\d+)-(\d*)$/.exec(String(req.headers.range ?? ''));
-    if (!match) return done(200, { 'content-length': object.length }, object);
+    if (!match) {
+      if (flags.chunkedFullReads) {
+        res.writeHead(200, { 'transfer-encoding': 'chunked' });
+        res.write(object.subarray(0, 64));
+        res.end(object.subarray(64));
+        return;
+      }
+      return done(200, { 'content-length': object.length }, object);
+    }
     const start = Number(match[1]), end = Math.min(object.length - 1, match[2] ? Number(match[2]) : object.length - 1);
     if (start >= object.length) return done(416);
     done(206, { 'content-range': `bytes ${start}-${end}/${object.length}`, 'content-length': end - start + 1 }, object.subarray(start, end + 1));
@@ -331,7 +389,7 @@ async function directStorage() {
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   cleanups.push(() => new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()); }));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/objects/`;
-  const flags = { unsafeReads: false, broken: false, refuseReads: false };
+  const flags = { unsafeReads: false, broken: false, refuseReads: false, chunkedFullReads: false };
   return {
     objects, counts, base, flags,
     rotate() { generation++; },
