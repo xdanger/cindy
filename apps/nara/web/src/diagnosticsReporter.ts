@@ -154,10 +154,15 @@ const REDACTION_RULES: ReadonlyArray<readonly [RegExp, string]> = [
     /\b(authorization|auth|token|access[_-]?token|refresh[_-]?token|secret|api[_-]?key)\s*[:=]\s*(?:Bearer|Basic|AgentNetGuest|AgentNet)\s+[^\r\n"',;}\]]+/gi,
     '$1=[REDACTED]',
   ],
-  // 2. Quoted object / JSON keys with sensitive names (including x-api-key, set-cookie, etc.)
+  // 2a. Quoted object / JSON keys with sensitive names (including x-api-key, set-cookie, auth, etc.)
   [
-    /(['"])([A-Za-z0-9_.-]*(?:token|secret|password|passwd|pwd|api[_-]?key|private[_-]?key|signing[_-]?key|authorization|cookie|credential|session[_-]?key|ws[_-]?ticket)[A-Za-z0-9_.-]*)\1\s*:\s*(['"])(?:\\.|[^\\])*?\3/gi,
+    /(['"])([A-Za-z0-9_.-]*(?:token|secret|password|passwd|pwd|api[_-]?key|private[_-]?key|signing[_-]?key|authorization|cookie|credential|session[_-]?key|ws[_-]?ticket)[A-Za-z0-9_.-]*|auth)\1\s*:\s*(['"])(?:\\.|[^\\])*?\3/gi,
     '$1$2$1:$3[REDACTED]$3',
+  ],
+  // 2b. Escaped JSON keys with sensitive names (e.g. {\"access_token\":\"opaque_123\"})
+  [
+    /(\\+['"])([A-Za-z0-9_.-]*(?:token|secret|password|passwd|pwd|api[_-]?key|private[_-]?key|signing[_-]?key|authorization|cookie|credential|session[_-]?key|ws[_-]?ticket)[A-Za-z0-9_.-]*|auth)\1\s*:\s*\1(?:(?!\1).)*?\1/gi,
+    '$1$2$1:$1[REDACTED]$1',
   ],
   // 3a. Bare sensitive keys with quoted values (e.g. token="...", access_token="opaque_123", session_key='...')
   [

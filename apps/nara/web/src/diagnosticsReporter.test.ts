@@ -49,7 +49,8 @@ describe('diagnosticsReporter redaction & sanitization', () => {
       'token=Bearer super-secret-token-value',
       'token=bare_opaque_tok auth=opaque_auth_val session_key=sess_opaque_999',
       'access_token="opaque_1234567890" password=\'my-secret-pw\' api_key="bare_quoted_key"',
-      '{"x-api-key":"sk-live-secret-999999999999","refreshToken":"rt_abcdef123456"}',
+      '{"x-api-key":"sk-live-secret-999999999999","refreshToken":"rt_abcdef123456","auth":"quoted_auth_secret"}',
+      'Failed response: {\\"access_token\\":\\"escaped_opaque_1234567890\\",\\"x-api-key\\":\\"escaped_key_999\\"}',
       'Authorization: AgentNet signed-payload-1234567890',
       `jwt=${jwt}`,
       'https://runcindy.com/proxy/cn/device-link/ws?ws_ticket=abc12345&foo=bar',
@@ -66,6 +67,9 @@ describe('diagnosticsReporter redaction & sanitization', () => {
     expect(redacted).not.toContain('bare_quoted_key');
     expect(redacted).not.toContain('sk-live-secret-999999999999');
     expect(redacted).not.toContain('rt_abcdef123456');
+    expect(redacted).not.toContain('quoted_auth_secret');
+    expect(redacted).not.toContain('escaped_opaque_1234567890');
+    expect(redacted).not.toContain('escaped_key_999');
     expect(redacted).not.toContain('signed-payload-1234567890');
     expect(redacted).not.toContain(jwt);
     expect(redacted).not.toContain('abc12345');

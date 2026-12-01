@@ -716,7 +716,7 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
               level: 'error',
               category: 'runtime-error',
               code: 'WINDOW_ERROR',
-              message: 'Failed with Bearer leaked-token-99999999 and sk-live-secret-1234567890',
+              message: 'Failed with Bearer leaked-token-99999999, sk-live-secret-1234567890, and {\\"access_token\\":\\"escaped_worker_secret_123\\"}',
               route: '/threads/:id',
               runnerId: 'dev_mac_01',
               meta: { repeatCount: 2, ok: false },
@@ -754,6 +754,7 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
     expect(parsedLine.runnerId).toBe('dev_mac_01');
     expect(String(parsedLine.message)).not.toContain('leaked-token-99999999');
     expect(String(parsedLine.message)).not.toContain('sk-live-secret-1234567890');
+    expect(String(parsedLine.message)).not.toContain('escaped_worker_secret_123');
 
     // Second batch with the same token hits the account cache instead of calling /api/me again.
     const second = await handleProxyRequest(
