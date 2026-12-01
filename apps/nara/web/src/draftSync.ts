@@ -74,6 +74,15 @@ type DraftSyncMessage =
       fromCloud?: boolean;
     }
   | {
+      type: 'draft-ack';
+      senderTabId: string;
+      scope: string;
+      threadId: string;
+      serverSeq: number;
+      ackedRev?: number;
+      serverDraft?: SyncedThreadDraft | null;
+    }
+  | {
       type: 'draft-sync-request';
       senderTabId: string;
       scope: string;
@@ -522,8 +531,35 @@ export class ThreadDraftSyncStore {
     return this.cloudSeqByKey.get(mapKey(scope, threadId)) ?? 0;
   }
 
-  ackCloudUpdate(scope: string, threadId: string, serverSeq: number, ackedRev?: number): void {
+  ackCloudUpdate(
+    scope: string,
+    threadId: string,
+    serverSeq: number,
+    ackedRev?: number,
+    rawServerDraft?: unknown,
+  ): void {
     if (!scope || !threadId || !Number.isFinite(serverSeq) || serverSeq <= 0) return;
+    const serverDraft = rawServerDraft ? sanitizeDraft(rawServerDraft) : null;
+    this.applyAckCalibration(scope, threadId, serverSeq, ackedRev, serverDraft, true);
+    this.broadcast({
+      type: 'draft-ack',
+      senderTabId: this.tabId,
+      scope,
+      threadId,
+      serverSeq,
+      ...(ackedRev !== undefined ? { ackedRev } : {}),
+      ...(serverDraft ? { serverDraft } : {}),
+    });
+  }
+
+  private applyAckCalibration(
+    scope: string,
+    threadId: string,
+    serverSeq: number,
+    ackedRev: number | undefined,
+    serverDraft: SyncedThreadDraft | null,
+    persist: boolean,
+  ): void {
     const k = mapKey(scope, threadId);
     const prev = this.cloudSeqByKey.get(k) ?? 0;
     if (serverSeq > prev) {
@@ -531,11 +567,91 @@ export class ThreadDraftSyncStore {
     }
     this.bumpScopeRevFloor(scope, serverSeq);
     const cached = this.cache.get(k);
-    if (cached && cached.dirty !== false && (ackedRev === undefined || cached.rev <= ackedRev)) {
-      const cleaned: SyncedThreadDraft = { ...cached, dirty: false };
-      this.cache.set(k, cleaned);
-      if (!this.persistTimers.has(k)) {
-        this.writeToStorage(scope, threadId, cleaned);
+    if (!cached) return;
+
+    const fullyAcked = ackedRev === undefined || cached.rev <= ackedRev;
+    let nextDraft = cached;
+    let changed = false;
+    let contentChanged = false;
+
+    if (serverDraft) {
+      const curF = getFieldStamps(cached);
+      const srvF = getFieldStamps(serverDraft);
+      const shouldAdoptField = (cur: DraftFieldStamp, srv: DraftFieldStamp): boolean => {
+        if (ackedRev !== undefined && cur.rev > ackedRev) return false;
+        if (srv.updatedAt === 0 && srv.rev === 0 && (cur.updatedAt > 0 || cur.rev > 0)) return false;
+        return true;
+      };
+      const adoptText = shouldAdoptField(curF.text, srvF.text);
+      const adoptAttachments = shouldAdoptField(curF.attachments, srvF.attachments);
+      const adoptStashed = shouldAdoptField(curF.stashedDrafts, srvF.stashedDrafts);
+
+      const nextText = adoptText ? serverDraft.text : cached.text;
+      const nextAttachments = adoptAttachments
+        ? serverDraft.attachments.map((a) => ({ ...a }))
+        : cached.attachments;
+      const nextStashed = adoptStashed
+        ? serverDraft.stashedDrafts.map((s) => ({
+            ...s,
+            attachments: s.attachments.map((a) => ({ ...a })),
+          }))
+        : cached.stashedDrafts;
+
+      contentChanged =
+        (adoptText && nextText !== cached.text) ||
+        (adoptAttachments && JSON.stringify(nextAttachments) !== JSON.stringify(cached.attachments)) ||
+        (adoptStashed && JSON.stringify(nextStashed) !== JSON.stringify(cached.stashedDrafts));
+
+      const nextFields: DraftFieldStamps = {
+        text: adoptText ? { ...srvF.text } : { ...curF.text },
+        attachments: adoptAttachments ? { ...srvF.attachments } : { ...curF.attachments },
+        stashedDrafts: adoptStashed ? { ...srvF.stashedDrafts } : { ...curF.stashedDrafts },
+      };
+      const nextUpdatedAt = fullyAcked
+        ? serverDraft.updatedAt
+        : Math.max(
+            serverDraft.updatedAt,
+            nextFields.text.updatedAt,
+            nextFields.attachments.updatedAt,
+            nextFields.stashedDrafts.updatedAt,
+          );
+      const nextRev = Math.max(cached.rev, serverDraft.rev, serverSeq);
+      const metadataChanged =
+        nextFields.text.updatedAt !== curF.text.updatedAt ||
+        nextFields.text.rev !== curF.text.rev ||
+        nextFields.attachments.updatedAt !== curF.attachments.updatedAt ||
+        nextFields.attachments.rev !== curF.attachments.rev ||
+        nextFields.stashedDrafts.updatedAt !== curF.stashedDrafts.updatedAt ||
+        nextFields.stashedDrafts.rev !== curF.stashedDrafts.rev ||
+        nextUpdatedAt !== cached.updatedAt ||
+        nextRev !== cached.rev;
+      if (metadataChanged || contentChanged) {
+        nextDraft = {
+          ...nextDraft,
+          text: nextText,
+          attachments: nextAttachments,
+          stashedDrafts: nextStashed,
+          rev: nextRev,
+          updatedAt: nextUpdatedAt,
+          fields: nextFields,
+        };
+        changed = true;
+      }
+    }
+
+    if (fullyAcked && nextDraft.dirty !== false) {
+      nextDraft = { ...nextDraft, dirty: false };
+      changed = true;
+    }
+
+    if (changed) {
+      this.cache.set(k, nextDraft);
+      this.bumpScopeRevFloor(scope, nextDraft.rev);
+      if (persist && !this.persistTimers.has(k)) {
+        this.writeToStorage(scope, threadId, nextDraft);
+      }
+      if (contentChanged) {
+        this.emitToListeners(k, nextDraft);
       }
     }
   }
@@ -819,6 +935,24 @@ export class ThreadDraftSyncStore {
       return;
     }
     if (
+      msg.type === 'draft-ack' &&
+      typeof msg.scope === 'string' &&
+      typeof msg.threadId === 'string' &&
+      typeof msg.serverSeq === 'number' &&
+      msg.serverSeq > 0
+    ) {
+      const serverDraft = msg.serverDraft ? sanitizeDraft(msg.serverDraft) : null;
+      this.applyAckCalibration(
+        msg.scope,
+        msg.threadId,
+        msg.serverSeq,
+        typeof msg.ackedRev === 'number' ? msg.ackedRev : undefined,
+        serverDraft,
+        false,
+      );
+      return;
+    }
+    if (
       msg.type === 'draft-update' &&
       typeof msg.scope === 'string' &&
       typeof msg.threadId === 'string'
@@ -894,9 +1028,24 @@ export class ThreadDraftSyncStore {
     const takeAttachments = compare(incF.attachments, curF.attachments);
     const takeStashed = compare(incF.stashedDrafts, curF.stashedDrafts);
 
+    const wasUnsynced = current.dirty !== false;
+    const localBeatCloud =
+      useCloudMerge &&
+      wasUnsynced &&
+      ((!takeText && isCloudStampNewer(curF.text, incF.text)) ||
+        (!takeAttachments && isCloudStampNewer(curF.attachments, incF.attachments)) ||
+        (!takeStashed && isCloudStampNewer(curF.stashedDrafts, incF.stashedDrafts)));
+
     if (!takeText && !takeAttachments && !takeStashed && incoming.rev <= current.rev) {
       if (seqFloor > current.rev) {
         this.bumpScopeRevFloor(scope, seqFloor);
+      }
+      if (useCloudMerge) {
+        if (localBeatCloud && current.dirty !== true) {
+          this.cache.set(k, { ...current, dirty: true });
+        } else if (!localBeatCloud && incoming.dirty === false && current.dirty !== false) {
+          this.cache.set(k, { ...current, dirty: false });
+        }
       }
       return null;
     }
@@ -908,12 +1057,6 @@ export class ThreadDraftSyncStore {
         : takeText || takeAttachments || takeStashed
           ? current.rev + 1
           : current.rev;
-    const localBeatCloud =
-      useCloudMerge &&
-      current.dirty === true &&
-      ((!takeText && isCloudStampNewer(curF.text, incF.text)) ||
-        (!takeAttachments && isCloudStampNewer(curF.attachments, incF.attachments)) ||
-        (!takeStashed && isCloudStampNewer(curF.stashedDrafts, incF.stashedDrafts)));
     const nextDirty = useCloudMerge
       ? localBeatCloud
       : incoming.dirty === true || current.dirty === true;

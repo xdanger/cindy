@@ -596,6 +596,38 @@ describe('DraftSyncHub Durable Object & Worker live draft sync routes', () => {
     expect(snapBody.threads['lru-thread-54']).toBeDefined();
     expect(snapBody.threads['lru-thread-0']).toBeUndefined();
 
+    // 7b. Clock-behind browser writing a brand-new thread at the 50-thread cap is NOT immediately LRU-evicted
+    now += 100;
+    await harness.hub.webSocketMessage(
+      serverWsB,
+      JSON.stringify({
+        type: 'upsert-thread',
+        clientMutationId: 'lag-lru',
+        threadId: 'lru-lagging-client',
+        draft: {
+          threadId: 'lru-lagging-client',
+          text: 'Written by lagging clock at 50-thread cap',
+          attachments: [],
+          stashedDrafts: [],
+          rev: 1,
+          baseServerSeq: 0,
+          updatedAt: now - 60_000,
+        },
+      }),
+    );
+    const snapAfterLag = (await (
+      await callWorker(
+        new Request('https://runcindy.com/proxy/drafts/snapshot?region=cn', {
+          method: 'GET',
+          headers: { origin: 'https://runcindy.com', authorization: 'Bearer tok-alice' },
+        }),
+      )
+    ).json()) as { threads: Record<string, { text: string }> };
+    expect(Object.keys(snapAfterLag.threads).length).toBe(50);
+    expect(snapAfterLag.threads['lru-lagging-client']?.text).toBe(
+      'Written by lagging clock at 50-thread cap',
+    );
+
     // 8. 7-day alarm expires all old rows and deletes the orphaned R2 attachment blob
     await harness.drainWaitUntil();
     expect(harness.getAlarmAt()).not.toBeNull();
@@ -908,5 +940,125 @@ describe('DraftSyncHub Durable Object & Worker live draft sync routes', () => {
     await harness.hub.webSocketMessage(serverWsC, JSON.stringify({ type: 'request-snapshot' }));
     expect(serverWsC.closed).toBe(true);
     expect(serverWsC.closeCode).toBe(4401);
+
+    // 7. Preserves >10 stashed drafts intact and explicitly rejects >100 stashed drafts instead of silently truncating
+    const fifteenStashed = Array.from({ length: 15 }, (_, idx) => ({
+      id: `stash-${idx + 1}`,
+      text: `Stashed note ${idx + 1}`,
+      attachments: [],
+      createdAt: now + idx,
+    }));
+    await harness.hub.webSocketMessage(
+      serverWsB,
+      JSON.stringify({
+        type: 'upsert-thread',
+        clientMutationId: 'stash-15',
+        threadId: 't-stash',
+        draft: {
+          threadId: 't-stash',
+          text: '',
+          attachments: [],
+          stashedDrafts: fifteenStashed,
+          rev: 1,
+          baseServerSeq: 0,
+          updatedAt: now,
+        },
+      }),
+    );
+    const stashAck = JSON.parse(serverWsB.sent.at(-1)!);
+    expect(stashAck.type).toBe('ack');
+    expect(stashAck.draft.stashedDrafts).toHaveLength(15);
+    expect(stashAck.draft.stashedDrafts[14].id).toBe('stash-15');
+
+    const tooManyStashed = Array.from({ length: 101 }, (_, idx) => ({
+      id: `stash-over-${idx + 1}`,
+      text: `x`,
+      attachments: [],
+      createdAt: now + idx,
+    }));
+    await harness.hub.webSocketMessage(
+      serverWsB,
+      JSON.stringify({
+        type: 'upsert-thread',
+        clientMutationId: 'stash-101',
+        threadId: 't-stash',
+        draft: {
+          threadId: 't-stash',
+          text: '',
+          attachments: [],
+          stashedDrafts: tooManyStashed,
+          rev: 2,
+          baseServerSeq: stashAck.serverSeq,
+          updatedAt: now + 10,
+        },
+      }),
+    );
+    const stashErr = JSON.parse(serverWsB.sent.at(-1)!);
+    expect(stashErr.type).toBe('error');
+    expect(stashErr.clientMutationId).toBe('stash-101');
+
+    // 8. Transient R2 error during initial legacy migration fails closed (503) and retries cleanly once R2 recovers
+    let r2ShouldFail = true;
+    const flakyHarness = createFakeDoHarness({ now: () => now });
+    await flakyHarness.bucket.put(
+      'v1/cn/u-bob/new-thread.json',
+      JSON.stringify({
+        schemaVersion: 1,
+        incarnationId: 'bob-legacy-1',
+        prompt: 'Must not be masked by failed migration',
+        executorId: '',
+        workingDir: '',
+        modelSelection: null,
+        attachments: [],
+        serverRev: 2,
+        updatedAt: now - 1_000,
+        cleared: false,
+      }),
+    );
+    const origGet = flakyHarness.bucket.get.bind(flakyHarness.bucket);
+    flakyHarness.bucket.get = async (key) => {
+      if (r2ShouldFail) throw new Error('R2 transient 503');
+      return origGet(key);
+    };
+    const failedGet = await flakyHarness.hub.fetch(
+      new Request('https://draft-sync.internal/new-thread', {
+        method: 'GET',
+        headers: { 'x-nara-region': 'cn', 'x-nara-account': 'u-bob' },
+      }),
+    );
+    expect(failedGet.status).toBe(503);
+    const failedPut = await flakyHarness.hub.fetch(
+      new Request('https://draft-sync.internal/new-thread', {
+        method: 'PUT',
+        headers: {
+          'x-nara-region': 'cn',
+          'x-nara-account': 'u-bob',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          schemaVersion: 1,
+          prompt: 'Should not overwrite legacy draft while R2 is down',
+          executorId: '',
+          workingDir: '',
+          modelSelection: null,
+          attachments: [],
+          updatedAt: now,
+          expectedServerRev: 0,
+        }),
+      }),
+    );
+    expect(failedPut.status).toBe(503);
+
+    r2ShouldFail = false;
+    const recoveredGet = await flakyHarness.hub.fetch(
+      new Request('https://draft-sync.internal/new-thread', {
+        method: 'GET',
+        headers: { 'x-nara-region': 'cn', 'x-nara-account': 'u-bob' },
+      }),
+    );
+    expect(recoveredGet.status).toBe(200);
+    expect(((await recoveredGet.json()) as { draft: { prompt: string } }).draft.prompt).toBe(
+      'Must not be masked by failed migration',
+    );
   });
 });

@@ -167,7 +167,7 @@ const MAX_HTTP_BODY_BYTES = 192 * 1024;
 const MAX_PROMPT_CHARS = 100_000;
 const MAX_THREAD_ID_CHARS = 256;
 const MAX_ATTACHMENTS = 20;
-const MAX_STASHED_DRAFTS = 10;
+const MAX_STASHED_DRAFTS = 100;
 const MAX_BLOB_BYTES = 25 * 1024 * 1024;
 const MAX_TOTAL_CLOUD_BYTES = 50 * 1024 * 1024;
 const MAX_ATTACHMENT_META_BYTES = 2 * 1024 * 1024 * 1024;
@@ -415,40 +415,57 @@ function parseThreadUpsertInput(
   const threadId = rawThreadId.trim();
   if (!threadId || threadId.length > MAX_THREAD_ID_CHARS || threadId.includes('\u0000')) return null;
   if (typeof obj.text !== 'string' || obj.text.length > MAX_PROMPT_CHARS) return null;
-  const attachments = Array.isArray(obj.attachments)
-    ? obj.attachments
-        .slice(0, MAX_ATTACHMENTS)
-        .map(sanitizeUploadedAttachment)
-        .filter((a): a is DraftSyncUploadedAttachment => a !== null)
-    : [];
-  const stashedDrafts: DraftSyncStashedDraft[] = Array.isArray(obj.stashedDrafts)
-    ? obj.stashedDrafts
-        .slice(0, MAX_STASHED_DRAFTS)
-        .map((entry): DraftSyncStashedDraft | null => {
-          if (!entry || typeof entry !== 'object') return null;
-          const e = entry as Record<string, unknown>;
-          if (typeof e.id !== 'string' || !e.id.trim() || e.id.length > 128) return null;
-          const text = typeof e.text === 'string' ? e.text.slice(0, MAX_PROMPT_CHARS) : '';
-          const stashedAtts = Array.isArray(e.attachments)
-            ? e.attachments
-                .slice(0, MAX_ATTACHMENTS)
-                .map(sanitizeUploadedAttachment)
-                .filter((a): a is DraftSyncUploadedAttachment => a !== null)
-            : [];
-          const createdAt =
-            typeof e.createdAt === 'number' && Number.isFinite(e.createdAt) && e.createdAt >= 0
-              ? Math.floor(e.createdAt)
-              : 0;
-          return {
-            id: e.id.trim(),
-            text,
-            attachments: stashedAtts,
-            createdAt,
-            ...(e.reuploadOnRestore === true ? { reuploadOnRestore: true } : {}),
-          };
-        })
-        .filter((s): s is DraftSyncStashedDraft => s !== null)
-    : [];
+  if (obj.attachments !== undefined && (!Array.isArray(obj.attachments) || obj.attachments.length > MAX_ATTACHMENTS)) {
+    return null;
+  }
+  const attachments: DraftSyncUploadedAttachment[] = [];
+  if (Array.isArray(obj.attachments)) {
+    for (const item of obj.attachments) {
+      const sanitized = sanitizeUploadedAttachment(item);
+      if (!sanitized) return null;
+      attachments.push(sanitized);
+    }
+  }
+  if (
+    obj.stashedDrafts !== undefined &&
+    (!Array.isArray(obj.stashedDrafts) || obj.stashedDrafts.length > MAX_STASHED_DRAFTS)
+  ) {
+    return null;
+  }
+  const stashedDrafts: DraftSyncStashedDraft[] = [];
+  if (Array.isArray(obj.stashedDrafts)) {
+    for (const entry of obj.stashedDrafts) {
+      if (!entry || typeof entry !== 'object') return null;
+      const e = entry as Record<string, unknown>;
+      if (typeof e.id !== 'string' || !e.id.trim() || e.id.length > 128) return null;
+      if (e.text !== undefined && (typeof e.text !== 'string' || e.text.length > MAX_PROMPT_CHARS)) {
+        return null;
+      }
+      const text = typeof e.text === 'string' ? e.text : '';
+      if (e.attachments !== undefined && (!Array.isArray(e.attachments) || e.attachments.length > MAX_ATTACHMENTS)) {
+        return null;
+      }
+      const stashedAtts: DraftSyncUploadedAttachment[] = [];
+      if (Array.isArray(e.attachments)) {
+        for (const attItem of e.attachments) {
+          const sanitizedAtt = sanitizeUploadedAttachment(attItem);
+          if (!sanitizedAtt) return null;
+          stashedAtts.push(sanitizedAtt);
+        }
+      }
+      const createdAt =
+        typeof e.createdAt === 'number' && Number.isFinite(e.createdAt) && e.createdAt >= 0
+          ? Math.floor(e.createdAt)
+          : 0;
+      stashedDrafts.push({
+        id: e.id.trim(),
+        text,
+        attachments: stashedAtts,
+        createdAt,
+        ...(e.reuploadOnRestore === true ? { reuploadOnRestore: true } : {}),
+      });
+    }
+  }
   const rev =
     typeof obj.rev === 'number' && Number.isSafeInteger(obj.rev) && obj.rev >= 0 ? obj.rev : 1;
   const baseServerSeq =
@@ -566,7 +583,7 @@ export class DraftSyncHub {
   private readonly env: DraftSyncHubEnv;
   private readonly nowFn: () => number;
   private readonly socketRateWindows = new WeakMap<DraftSyncWebSocket, number[]>();
-  private legacyImportPromise: Promise<void> | null = null;
+  private legacyImportPromise: Promise<boolean> | null = null;
 
   constructor(
     ctx: DraftSyncDurableObjectState,
@@ -763,28 +780,27 @@ export class DraftSyncHub {
     region: 'cn' | 'global',
     safeAccount: string,
     nowMs: number,
-  ): Promise<void> {
-    if (this.getMeta('legacy_r2_imported') === '1') return;
+  ): Promise<boolean> {
+    if (this.getMeta('legacy_r2_imported') === '1') return true;
     if (!this.env.DRAFTS_BUCKET?.get) {
       this.setMeta('legacy_r2_imported', '1');
-      return;
+      return true;
     }
     if (this.readDraftRow(NEW_THREAD_KEY)) {
       this.setMeta('legacy_r2_imported', '1');
-      return;
+      return true;
     }
     if (this.legacyImportPromise) {
-      await this.legacyImportPromise;
-      return;
+      return this.legacyImportPromise;
     }
-    const task = (async () => {
+    const task = (async (): Promise<boolean> => {
       try {
         const obj = await this.env.DRAFTS_BUCKET!.get!(
           this.legacyR2NewThreadKeyFor(region, safeAccount),
         );
         if (this.getMeta('legacy_r2_imported') === '1' || this.readDraftRow(NEW_THREAD_KEY)) {
           this.setMeta('legacy_r2_imported', '1');
-          return;
+          return true;
         }
         if (obj) {
           const text = await obj.text();
@@ -829,13 +845,16 @@ export class DraftSyncHub {
           }
         }
         this.setMeta('legacy_r2_imported', '1');
+        return true;
       } catch {
-        // Leave `legacy_r2_imported` unset on transient R2 errors so a subsequent request retries.
+        // Fail closed on transient R2 errors so callers return retryable 503 instead of
+        // exposing an empty draft or allowing writes to permanently mask the legacy R2 draft.
+        return false;
       }
     })();
     this.legacyImportPromise = task;
     try {
-      await task;
+      return await task;
     } finally {
       if (this.legacyImportPromise === task) {
         this.legacyImportPromise = null;
@@ -1253,7 +1272,7 @@ export class DraftSyncHub {
       draftKey,
       JSON.stringify(merged),
       merged.serverSeq,
-      merged.updatedAt,
+      nowMs,
       nowMs + DRAFTS_TTL_MS,
       clearedFlag,
     );
@@ -1302,7 +1321,9 @@ export class DraftSyncHub {
         return jsonResponse(401, { error: 'Expired account token' });
       }
 
-      await this.ensureLegacyR2Imported(region, safeAccount, nowMs);
+      if (!(await this.ensureLegacyR2Imported(region, safeAccount, nowMs))) {
+        return jsonResponse(503, { error: 'Draft storage temporarily unavailable' });
+      }
 
       const WebSocketPairCtor = (
         globalThis as unknown as {
@@ -1360,12 +1381,16 @@ export class DraftSyncHub {
     }
 
     if (url.pathname === '/snapshot' && request.method === 'GET') {
-      await this.ensureLegacyR2Imported(region, safeAccount, this.nowFn());
+      if (!(await this.ensureLegacyR2Imported(region, safeAccount, this.nowFn()))) {
+        return jsonResponse(503, { error: 'Draft storage temporarily unavailable' });
+      }
       return jsonResponse(200, this.buildSnapshot(this.nowFn()));
     }
 
     if (url.pathname === '/new-thread') {
-      await this.ensureLegacyR2Imported(region, safeAccount, this.nowFn());
+      if (!(await this.ensureLegacyR2Imported(region, safeAccount, this.nowFn()))) {
+        return jsonResponse(503, { error: 'Draft storage temporarily unavailable' });
+      }
       if (request.method === 'GET') {
         return jsonResponse(200, { draft: this.readNewThreadOnly(this.nowFn()) });
       }
