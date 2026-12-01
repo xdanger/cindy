@@ -1,11 +1,17 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  DEFAULT_COMPOSER_SEND_MODE,
+  SEND_MODE_STORAGE_KEY,
   eventToCombo,
   findShortcutConflict,
+  formatShortcutForAria,
   formatShortcutForDisplay,
+  isComposerSendMode,
+  loadComposerSendMode,
   matchesShortcut,
   normalizeCombo,
   resolveShortcutBindings,
+  saveComposerSendMode,
 } from './shortcuts';
 
 describe('Nara keyboard shortcuts registry', () => {
@@ -33,6 +39,9 @@ describe('Nara keyboard shortcuts registry', () => {
     expect(formatShortcutForDisplay('Alt+W', true)).toBe('⌥W');
     expect(formatShortcutForDisplay('Mod+Shift+O', false)).toBe('Ctrl+Shift+O');
     expect(formatShortcutForDisplay('Mod+Shift+K', false)).toBe('Ctrl+Shift+K');
+    expect(formatShortcutForAria('Mod+Enter', true)).toBe('Meta+Enter');
+    expect(formatShortcutForAria('Mod+Enter', false)).toBe('Control+Enter');
+    expect(formatShortcutForAria('Enter', true)).toBe('Enter');
   });
 
   it('resolves overrides, keeps Mod+K reserved, and detects binding conflicts', () => {
@@ -81,5 +90,36 @@ describe('Nara keyboard shortcuts registry', () => {
     expect(matchesShortcut(ctrlShiftPlus, recorded!, false)).toBe(true);
     expect(formatShortcutForDisplay(recorded!, true)).toBe('⌘⇧+');
     expect(formatShortcutForDisplay(recorded!, false)).toBe('Ctrl+Shift++');
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('persists composer send mode with multiline-mod-enter as default and rejects invalid values', () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, val: string) => {
+        store.set(key, val);
+      },
+      removeItem: (key: string) => {
+        store.delete(key);
+      },
+    });
+
+    expect(DEFAULT_COMPOSER_SEND_MODE).toBe('multiline-mod-enter');
+    expect(loadComposerSendMode()).toBe('multiline-mod-enter');
+
+    saveComposerSendMode('enter');
+    expect(store.get(SEND_MODE_STORAGE_KEY)).toBe('enter');
+    expect(loadComposerSendMode()).toBe('enter');
+
+    saveComposerSendMode('mod-enter');
+    expect(loadComposerSendMode()).toBe('mod-enter');
+
+    store.set(SEND_MODE_STORAGE_KEY, 'unknown-mode');
+    expect(isComposerSendMode('unknown-mode')).toBe(false);
+    expect(loadComposerSendMode()).toBe('multiline-mod-enter');
   });
 });

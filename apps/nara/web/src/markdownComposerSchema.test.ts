@@ -4,8 +4,10 @@ import { EditorState, TextSelection } from '@tiptap/pm/state';
 import { describe, expect, it } from 'vitest';
 import {
   ComposerBoldMark,
+  ComposerCodeBlock,
   ComposerHardBreak,
   canPlainEnterSendDoc,
+  canPlainEnterSendState,
   createMarkdownComposerExtensions,
   isClaimedByGlobalInputShortcut,
   isComposerDocMultiline,
@@ -485,6 +487,72 @@ describe('markdownComposerSchema codec', () => {
     expect(canPlainEnterSendDoc(hardBreakDoc)).toBe(false);
     expect(resolveComposerEnterAction(hardBreakState, plainEnter)).toBe('passthrough');
     expect(resolveComposerEnterAction(hardBreakState, cmdEnter)).toBe('submit');
+
+    // Mode 'enter': plain Enter submits both single-line and multiline drafts,
+    // while fenced code blocks and unfinished fence openers stay on the edit path.
+    const multi = stateAtEnd('line 1\nline 2');
+    const codeBlockState = stateAtEnd('```ts\nconst x = 1;\n```');
+    const fenceOpenerState = stateAtEnd('```ts');
+    const multilineFenceOpenerState = stateAtEnd('intro line\n```ts');
+    expect(canPlainEnterSendState(single, 'enter')).toBe(true);
+    expect(canPlainEnterSendState(multi, 'enter')).toBe(true);
+    expect(canPlainEnterSendState(codeBlockState, 'enter')).toBe(false);
+    expect(canPlainEnterSendState(fenceOpenerState, 'enter')).toBe(false);
+    expect(canPlainEnterSendState(multilineFenceOpenerState, 'enter')).toBe(false);
+    expect(resolveComposerEnterAction(multi, plainEnter, { sendMode: 'enter' })).toBe('submit');
+    expect(resolveComposerEnterAction(codeBlockState, plainEnter, { sendMode: 'enter' })).toBe('passthrough');
+    expect(resolveComposerEnterAction(fenceOpenerState, plainEnter, { sendMode: 'enter' })).toBe('passthrough');
+    expect(resolveComposerEnterAction(multilineFenceOpenerState, plainEnter, { sendMode: 'enter' })).toBe('passthrough');
+    expect(resolveComposerEnterAction(codeBlockState, cmdEnter, { sendMode: 'enter' })).toBe('submit');
+
+    // Unclosed raw tilde/backtick fences across paragraphs also stay on the edit path in 'enter' mode,
+    // and ComposerCodeBlock's Enter converts ~~~ts / ````ts openers directly into code blocks.
+    const unclosedRawTildeDoc = schema.nodes.doc!.create(null, [
+      schema.nodes.paragraph!.create(null, [schema.text('~~~ts')]),
+      schema.nodes.paragraph!.create(null, [schema.text('const x = 1;')]),
+    ]);
+    const unclosedRawTildeState = EditorState.create({
+      doc: unclosedRawTildeDoc,
+      schema,
+      selection: TextSelection.atEnd(unclosedRawTildeDoc),
+    });
+    expect(canPlainEnterSendState(unclosedRawTildeState, 'enter')).toBe(false);
+    expect(resolveComposerEnterAction(unclosedRawTildeState, plainEnter, { sendMode: 'enter' })).toBe('passthrough');
+
+    for (const opener of ['~~~ts', '````ts']) {
+      let openerState = stateAtEnd(opener);
+      const shortcuts = ComposerCodeBlock.config.addKeyboardShortcuts!.call({
+        name: 'codeBlock',
+        type: schema.nodes.codeBlock!,
+        options: {},
+        storage: {},
+        editor: {
+          get state() {
+            return openerState;
+          },
+          view: {
+            dispatch(tr: Parameters<EditorState['apply']>[0]) {
+              openerState = openerState.apply(tr);
+            },
+          },
+        } as never,
+        parent: null,
+      });
+      expect(shortcuts.Enter!({ editor: {} as never })).toBe(true);
+      expect(openerState.doc.firstChild?.type.name).toBe('codeBlock');
+      expect(openerState.doc.firstChild?.attrs.language).toBe('ts');
+    }
+    expect(resolveComposerEnterAction(multi, shiftEnter, { sendMode: 'enter' })).toBe('passthrough');
+    expect(resolveComposerEnterAction(multi, plainEnter, { sendMode: 'enter', touchOnly: true })).toBe('passthrough');
+    expect(resolveComposerEnterAction(empty, plainEnter, { sendMode: 'enter' })).toBe('ignore');
+    expect(resolveComposerEnterAction(empty, plainEnter, { sendMode: 'enter', hasAttachments: true })).toBe('submit');
+
+    // Mode 'mod-enter': plain Enter always stays on the edit path, even for single-line drafts; Cmd/Ctrl+Enter sends.
+    expect(canPlainEnterSendState(single, 'mod-enter')).toBe(false);
+    expect(canPlainEnterSendState(multi, 'mod-enter')).toBe(false);
+    expect(resolveComposerEnterAction(single, plainEnter, { sendMode: 'mod-enter' })).toBe('passthrough');
+    expect(resolveComposerEnterAction(single, cmdEnter, { sendMode: 'mod-enter' })).toBe('submit');
+    expect(resolveComposerEnterAction(single, ctrlEnter, { sendMode: 'mod-enter' })).toBe('submit');
   });
 
   it('splits plain paragraphs on Shift+Enter while preserving headings and list items with hard breaks', () => {

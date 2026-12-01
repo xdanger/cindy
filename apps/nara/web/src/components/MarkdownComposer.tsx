@@ -2,7 +2,7 @@ import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState }
 import { EditorContent, useEditor } from '@tiptap/react';
 import { TextSelection } from '@tiptap/pm/state';
 import {
-  canPlainEnterSendDoc,
+  canPlainEnterSendState,
   createMarkdownComposerExtensions,
   isSelectionInsideInlineCode,
   looksLikeMarkdown,
@@ -12,6 +12,7 @@ import {
   serializeDocToMarkdown,
   serializeSliceToMarkdown,
 } from '../markdownComposerSchema';
+import { DEFAULT_COMPOSER_SEND_MODE, type ComposerSendMode } from '../shortcuts';
 import { extractClipboardFiles, hasDraggedFiles } from './ComposerAttachments';
 import { isImeComposing } from './ComposerPickers';
 
@@ -94,6 +95,7 @@ export interface MarkdownComposerProps {
   value: string;
   placeholder?: string;
   disabled?: boolean;
+  sendMode?: ComposerSendMode;
   hasAttachments?: boolean;
   className?: string;
   ariaLabel?: string;
@@ -122,6 +124,7 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
       value,
       placeholder = '',
       disabled = false,
+      sendMode = DEFAULT_COMPOSER_SEND_MODE,
       hasAttachments = false,
       className = '',
       ariaLabel,
@@ -136,6 +139,8 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
     placeholderRef.current = placeholder;
     const disabledRef = useRef(disabled);
     disabledRef.current = disabled;
+    const sendModeRef = useRef(sendMode);
+    sendModeRef.current = sendMode;
     const hasAttachmentsRef = useRef(hasAttachments);
     hasAttachmentsRef.current = hasAttachments;
     const onChangeRef = useRef(onChange);
@@ -151,8 +156,8 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
     const lastPlainEnterSendsRef = useRef<boolean | null>(null);
     const suppressUpdateRef = useRef(false);
 
-    const syncPlainEnterSend = (doc: Parameters<typeof canPlainEnterSendDoc>[0]) => {
-      const next = canPlainEnterSendDoc(doc);
+    const syncPlainEnterSend = (state: Parameters<typeof canPlainEnterSendState>[0]) => {
+      const next = canPlainEnterSendState(state, sendModeRef.current);
       if (next !== lastPlainEnterSendsRef.current) {
         lastPlainEnterSendsRef.current = next;
         onPlainEnterSendChangeRef.current?.(next);
@@ -183,6 +188,7 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
           if (disabledRef.current) return true;
           if (isImeComposing(event)) return false;
           const action = resolveComposerEnterAction(view.state, event, {
+            sendMode: sendModeRef.current,
             hasAttachments: hasAttachmentsRef.current,
             touchOnly: isVirtualKeyboardActive(),
           });
@@ -270,11 +276,14 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
             suppressUpdateRef.current = false;
           }
         }
-        syncPlainEnterSend(createdEditor.state.doc);
+        syncPlainEnterSend(createdEditor.state);
+      },
+      onSelectionUpdate({ editor: updatedEditor }) {
+        syncPlainEnterSend(updatedEditor.state);
       },
       onUpdate({ editor: updatedEditor }) {
         if (suppressUpdateRef.current) return;
-        syncPlainEnterSend(updatedEditor.state.doc);
+        syncPlainEnterSend(updatedEditor.state);
         const md = serializeDocToMarkdown(updatedEditor.state.doc);
         if (md !== lastEmittedRef.current) {
           lastEmittedRef.current = md;
@@ -295,6 +304,12 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
       if (!editor) return;
       editor.setEditable(!disabled, false);
     }, [editor, disabled]);
+
+    // Recompute plain-Enter send hint immediately when the send mode preference changes.
+    useEffect(() => {
+      if (!editor) return;
+      syncPlainEnterSend(editor.state);
+    }, [editor, sendMode]);
 
     // Keep aria-label and aria-disabled synced.
     useEffect(() => {
@@ -319,7 +334,7 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
       lastEmittedRef.current = value;
       const nextDoc = parseMarkdownToDoc(value, editor.schema);
       if (editor.state.doc.eq(nextDoc)) {
-        syncPlainEnterSend(editor.state.doc);
+        syncPlainEnterSend(editor.state);
         return;
       }
       suppressUpdateRef.current = true;
@@ -335,7 +350,7 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
       } finally {
         suppressUpdateRef.current = false;
       }
-      syncPlainEnterSend(editor.state.doc);
+      syncPlainEnterSend(editor.state);
     }, [editor, value]);
 
     useImperativeHandle(
@@ -356,7 +371,7 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
           const emptyDoc = parseMarkdownToDoc('', editor.schema);
           lastEmittedRef.current = '';
           if (editor.state.doc.eq(emptyDoc)) {
-            syncPlainEnterSend(emptyDoc);
+            syncPlainEnterSend(editor.state);
             return;
           }
           suppressUpdateRef.current = true;
@@ -372,7 +387,7 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
           } finally {
             suppressUpdateRef.current = false;
           }
-          syncPlainEnterSend(editor.state.doc);
+          syncPlainEnterSend(editor.state);
         },
       }),
       [editor],
