@@ -429,3 +429,76 @@ export function mergeFreshLatestPage(input: {
     preservedOlder: true,
   };
 }
+
+/**
+ * Applies a background SWR revalidation result for an older history page onto the
+ * currently loaded transcript.
+ *
+ * When `anchorId` is still present, splits strictly before `anchorId`. If `anchorId`
+ * itself was already deleted by another concurrent revalidation or latest-page refresh,
+ * falls back to the surviving boundary of `previousIds` so revalidated deletions inside
+ * the earlier page are never dropped. Returns `null` if the revalidated span is no
+ * longer loaded in `current` (e.g. trimmed away).
+ */
+export function applyRevalidatedOlderPage(
+  current: readonly RawMessage[],
+  reval: {
+    anchorId: string;
+    previousIds: readonly string[];
+    messages: readonly RawMessage[];
+    hasMoreOlder: boolean;
+  },
+): { messages: RawMessage[]; syncHasMoreOlder: boolean; hasMoreOlder: boolean } | null {
+  const prevIdSet = new Set(reval.previousIds);
+  const anchorIdx = current.findIndex((m) => m.id === reval.anchorId);
+  let splitIdx = anchorIdx;
+
+  if (splitIdx >= 0) {
+    if (splitIdx === 0 && reval.previousIds.length > 0) {
+      return null;
+    }
+  } else {
+    if (prevIdSet.size === 0) return null;
+    let lastPrevIdx = -1;
+    for (let i = current.length - 1; i >= 0; i -= 1) {
+      const m = current[i]!;
+      if ((m.id && prevIdSet.has(m.id)) || (m.clientId && prevIdSet.has(m.clientId))) {
+        lastPrevIdx = i;
+        break;
+      }
+    }
+    if (lastPrevIdx < 0) return null;
+    splitIdx = lastPrevIdx + 1;
+  }
+
+  const beforeAnchor = current.slice(0, splitIdx);
+  const fromAnchor = current.slice(splitIdx);
+  const keptBefore = beforeAnchor.filter(
+    (m) => !(m.id && prevIdSet.has(m.id)) && !(m.clientId && prevIdSet.has(m.clientId)),
+  );
+  // Deduplicate against `fromAnchor` first (newer live state wins), then drop any
+  // overlapping rows from `keptBefore` so freshly revalidated rows win when a remote
+  // deletion shifts the revalidated window backward into earlier loaded pages.
+  const fromAnchorIds = new Set<string>();
+  for (const m of fromAnchor) {
+    if (m.id) fromAnchorIds.add(m.id);
+    if (m.clientId) fromAnchorIds.add(m.clientId);
+  }
+  const replacementSlice = reval.messages.filter(
+    (m) => !(m.id && fromAnchorIds.has(m.id)) && !(m.clientId && fromAnchorIds.has(m.clientId)),
+  );
+  const replacementIds = new Set<string>();
+  for (const m of replacementSlice) {
+    if (m.id) replacementIds.add(m.id);
+    if (m.clientId) replacementIds.add(m.clientId);
+  }
+  const dedupedKeptBefore = keptBefore.filter(
+    (m) => !(m.id && replacementIds.has(m.id)) && !(m.clientId && replacementIds.has(m.clientId)),
+  );
+  const nextPrefix = unwrapMessages([...dedupedKeptBefore, ...replacementSlice]);
+  return {
+    messages: [...nextPrefix, ...fromAnchor],
+    syncHasMoreOlder: dedupedKeptBefore.length === 0,
+    hasMoreOlder: reval.hasMoreOlder,
+  };
+}

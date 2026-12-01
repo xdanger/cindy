@@ -7,6 +7,7 @@
 // Tier: unit
 import { describe, expect, it } from 'vitest';
 import {
+  applyRevalidatedOlderPage,
   extractDeletedMessageIds,
   extractSessionClearedAt,
   filterStrictlyOlderMessages,
@@ -197,5 +198,75 @@ describe('messageOrder', () => {
       deleted,
     );
     expect(remaining.map((m) => m.id)).toEqual(['m-3']);
+  });
+
+  it('merges revalidated older pages even when the page boundary anchor was deleted by another revalidation', () => {
+    const baseMs = 1_795_900_000_000;
+    const mk = (n: number, content = `msg-${n}`) => ({
+      id: `m-${n}`,
+      rowid: n,
+      role: 'user',
+      content,
+      createdAt: baseMs + n * 1_000,
+    });
+
+    // Loaded: page 1 (m-1..m-4), page 2 (m-5..m-8), latest (m-9..m-10).
+    // Remote deleted m-2 (inside page 1) AND m-5 (boundary anchor of page 1).
+    // Suppose page 2 (anchored at m-9) revalidates first, removing m-5 and pulling m-4 into page 2:
+    const loaded = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => mk(n));
+    const afterPage2 = applyRevalidatedOlderPage(loaded, {
+      anchorId: 'm-9',
+      previousIds: ['m-5', 'm-6', 'm-7', 'm-8'],
+      messages: [mk(4, 'msg-4-fresh'), mk(6), mk(7), mk(8)],
+      hasMoreOlder: true,
+    });
+    expect(afterPage2).not.toBeNull();
+    // m-4 must not be duplicated and should prefer the freshly revalidated copy; m-5 is gone.
+    expect(afterPage2!.messages.map((m) => m.id)).toEqual([
+      'm-1',
+      'm-2',
+      'm-3',
+      'm-4',
+      'm-6',
+      'm-7',
+      'm-8',
+      'm-9',
+      'm-10',
+    ]);
+    expect(afterPage2!.messages.find((m) => m.id === 'm-4')?.content).toBe('msg-4-fresh');
+    expect(afterPage2!.syncHasMoreOlder).toBe(false);
+
+    // Now page 1 (originally anchored at m-5, which is no longer in `afterPage2.messages`)
+    // finishes revalidating via `beforeTs` fallback and removes m-2:
+    const afterPage1 = applyRevalidatedOlderPage(afterPage2!.messages, {
+      anchorId: 'm-5',
+      previousIds: ['m-1', 'm-2', 'm-3', 'm-4'],
+      messages: [mk(1), mk(3), mk(4, 'msg-4-fresh')],
+      hasMoreOlder: false,
+    });
+    expect(afterPage1).not.toBeNull();
+    expect(afterPage1!.messages.map((m) => m.id)).toEqual([
+      'm-1',
+      'm-3',
+      'm-4',
+      'm-6',
+      'm-7',
+      'm-8',
+      'm-9',
+      'm-10',
+    ]);
+    expect(afterPage1!.syncHasMoreOlder).toBe(true);
+    expect(afterPage1!.hasMoreOlder).toBe(false);
+
+    // If neither anchor nor any previousIds remain (trimmed window), return null (no-op).
+    const trimmed = [mk(9), mk(10)];
+    expect(
+      applyRevalidatedOlderPage(trimmed, {
+        anchorId: 'm-5',
+        previousIds: ['m-1', 'm-2', 'm-3', 'm-4'],
+        messages: [mk(1), mk(3)],
+        hasMoreOlder: false,
+      }),
+    ).toBeNull();
   });
 });
