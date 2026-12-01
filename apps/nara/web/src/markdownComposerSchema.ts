@@ -162,7 +162,7 @@ export const ComposerBoldMark = Mark.create({
   addInputRules() {
     return [
       createInlineMarkInputRule({
-        find: /(?:^|[^*])(\*\*([^*\n]+)\*\*)$/,
+        find: /(?:^|[^*])(\*\*([^\s*\n](?:[^*\n]*[^\s*\n])?)\*\*)$/,
         type: this.type,
         fullMatchIndex: 1,
         captureIndex: 2,
@@ -200,7 +200,7 @@ export const ComposerItalicMark = Mark.create({
   addInputRules() {
     return [
       createInlineMarkInputRule({
-        find: /(?:^|[^*a-zA-Z0-9])(\*([^*\s\n](?:[^*\n]*[^*\s\n])?)\*)$/,
+        find: /(?:^|[^*a-zA-Z0-9/])(\*([^*\s\n](?:[^*\n]*[^*\s\n/])?)\*)$/,
         type: this.type,
         fullMatchIndex: 1,
         captureIndex: 2,
@@ -231,7 +231,7 @@ export const ComposerStrikeMark = Mark.create({
   addInputRules() {
     return [
       createInlineMarkInputRule({
-        find: /(?:^|[^~])(~~([^~\n]+)~~)$/,
+        find: /(?:^|[^~])(~~([^\s~\n](?:[^~\n]*[^\s~\n])?)~~)$/,
         type: this.type,
         fullMatchIndex: 1,
         captureIndex: 2,

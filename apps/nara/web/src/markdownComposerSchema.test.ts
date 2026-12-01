@@ -331,6 +331,19 @@ describe('markdownComposerSchema codec', () => {
     expect(para.childCount).toBe(1);
     expect(para.firstChild?.marks).toHaveLength(0);
     expect(serializeDocToMarkdown(doc)).toBe(input);
+
+    // Live bold input rule also rejects whitespace-bounded globs like `**/src **`.
+    const boldRule = ComposerBoldMark.config.addInputRules!.call({
+      name: 'bold',
+      type: schema.marks.bold!,
+      options: {},
+      storage: {},
+      editor: {} as never,
+      parent: null,
+    })[0]!;
+    expect((boldRule.find as RegExp).exec('**/src **')).toBeNull();
+    expect((boldRule.find as RegExp).exec('** spaced **')).toBeNull();
+    expect((boldRule.find as RegExp).exec('**bold**')).not.toBeNull();
   });
 
   it('detects selections strictly inside inline code so paste preserves the code mark', () => {
