@@ -266,7 +266,7 @@ export function NewThreadModal({
   const runnerSessions = useMemo(
     () =>
       threads
-        .filter((th) => th.executorId === executorId && !th.isBuddyThread)
+        .filter((th) => th.executorId === executorId)
         .map((th) => ({
           projectDir: th.projectDir ?? th.workingDir,
           remoteHostId: th.remoteHostId ?? null,
@@ -279,7 +279,7 @@ export function NewThreadModal({
     const map = new Map<string, string>();
     const platform = parsedProjectAliases.platform;
     for (const th of threads) {
-      if (th.executorId !== executorId || th.isBuddyThread || th.remoteHostId) continue;
+      if (th.executorId !== executorId || th.remoteHostId) continue;
       const name = th.projectName?.trim();
       if (!name) continue;
       const collapsed = collapseWorktreeDir(th.projectDir ?? th.workingDir);
