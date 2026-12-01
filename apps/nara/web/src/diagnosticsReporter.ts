@@ -961,13 +961,25 @@ export class DiagnosticsReporter {
   private ensurePeriodicTimer(): void {
     if (this.periodicTimer || !this.enabled) return;
     this.periodicTimer = setInterval(() => {
-      if (!this.enabled || this.queue.length === 0) return;
+      if (!this.enabled) return;
       // Check ownership BEFORE refreshing our heartbeat so a resumed tab never resurrects an adopted queue.
       this.reconcileAdoptedEntries();
+      // Also adopt any orphaned or lease-expired queues left behind by departed tabs.
+      this.adoptPendingOrphanedQueues();
       if (this.queue.length === 0) return;
       this.persistQueue(false);
       void this.flush();
     }, PERIODIC_FLUSH_MS);
+  }
+
+  private adoptPendingOrphanedQueues(): number {
+    if (!this.storage || !this.enabled) return 0;
+    const adopted = this.adoptOrphanedQueues();
+    if (adopted.length === 0) return 0;
+    this.queue = [...adopted, ...this.queue].slice(-MAX_MEMORY_QUEUE);
+    this.persistQueue(false);
+    this.emitStatus();
+    return adopted.length;
   }
 
   private reconcileAdoptedEntries(): void {

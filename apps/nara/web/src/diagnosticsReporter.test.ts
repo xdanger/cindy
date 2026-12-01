@@ -550,4 +550,51 @@ describe('DiagnosticsReporter lifecycle, batching & concurrency', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     reporter.dispose();
   });
+
+  it('adopts a departed in-flight tab queue once its 60s lease expires on periodic tick', async () => {
+    vi.useFakeTimers();
+    try {
+      let clock = 1_700_000_000_000;
+      const storage = createMemoryStorage();
+      storage.setItem(DIAGNOSTICS_ENABLED_KEY, '1');
+      // Seed a departed tab queue that was still non-orphaned (in-flight when old tab closed).
+      storage.setItem(
+        `${DIAGNOSTICS_QUEUE_PREFIX}departed-tab`,
+        JSON.stringify({
+          updatedAt: clock,
+          orphaned: false,
+          entries: [
+            {
+              buildVersion: 'v1',
+              clientSessionId: 'departed-tab',
+              accountScope: 'cn:u1',
+              event: { ts: clock, level: 'error', category: 'runtime-error', message: 'Stranded in-flight error' },
+            },
+          ],
+        }),
+      );
+
+      const fetchMock = vi.fn(async () => new Response(JSON.stringify({ ok: true, batchId: 'b-adopted', stored: 1 }), { status: 202 }));
+      const reporter = new DiagnosticsReporter({
+        storage,
+        fetchImpl: fetchMock as unknown as typeof fetch,
+        now: () => clock,
+        getOnline: () => true,
+      });
+      reporter.setAuthProvider(async () => ({ token: 'tok', region: 'cn', accountScope: 'cn:u1' }));
+      // Immediately on startup, queue is fresh (< 60s), so it is not prematurely stolen.
+      expect(reporter.getStatus().pendingCount).toBe(0);
+
+      // Start periodic timer via enable transition or global listeners; advance past 60s lease.
+      (reporter as unknown as { ensurePeriodicTimer(): void }).ensurePeriodicTimer();
+      clock += 65_000;
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(reporter.getStatus().pendingCount).toBe(0);
+      reporter.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
