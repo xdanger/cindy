@@ -1624,22 +1624,23 @@ export function App() {
           liveSyncedStatusesRef.current.add(targetMode);
         }
         setLoadingStatusSwitch(false);
-        const reconciledRunners = reconcileRunnersWithNewerPresence(
-          res.runners,
-          recentPresenceByDeviceRef.current,
-          syncPresenceEpoch,
-        );
-        const reconciledOnlineCount = reconciledRunners.filter(
-          (r) => r.online && r.remoteControlEnabled,
-        ).length;
         setThreads(res.threads);
-        setRunners(reconciledRunners);
-        if (
-          controllerStatusRef.current === 'online' &&
-          onlineEpochRef.current === syncOnlineEpoch &&
-          (res.directoryConfirmed !== false || reconciledOnlineCount > 0)
-        ) {
-          setRunnersFresh(true);
+        if (onlineEpochRef.current === syncOnlineEpoch) {
+          const reconciledRunners = reconcileRunnersWithNewerPresence(
+            res.runners,
+            recentPresenceByDeviceRef.current,
+            syncPresenceEpoch,
+          );
+          const reconciledOnlineCount = reconciledRunners.filter(
+            (r) => r.online && r.remoteControlEnabled,
+          ).length;
+          setRunners(reconciledRunners);
+          if (
+            controllerStatusRef.current === 'online' &&
+            (res.directoryConfirmed !== false || reconciledOnlineCount > 0)
+          ) {
+            setRunnersFresh(true);
+          }
         }
         const nextBuddies = res.buddies ?? [];
         setBuddies(nextBuddies);
@@ -4496,6 +4497,7 @@ export function App() {
       .listRunners()
       .then((res) => {
         if (authScopeKeyRef.current !== startScope) return;
+        if (onlineEpochRef.current !== syncOnlineEpoch) return;
         if (Array.isArray(res.runners)) {
           const reconciledRunners = reconcileRunnersWithNewerPresence(
             res.runners,
@@ -4508,7 +4510,6 @@ export function App() {
           setRunners(reconciledRunners);
           if (
             controllerStatusRef.current === 'online' &&
-            onlineEpochRef.current === syncOnlineEpoch &&
             (res.directoryConfirmed !== false || reconciledOnlineCount > 0)
           ) {
             setRunnersFresh(true);
@@ -4926,22 +4927,23 @@ export function App() {
     const syncPresenceEpoch = presenceEpochRef.current;
     const refreshed = await api.listThreads('active', 80).catch(() => null);
     if (refreshed) {
-      const reconciledRunners = reconcileRunnersWithNewerPresence(
-        refreshed.runners,
-        recentPresenceByDeviceRef.current,
-        syncPresenceEpoch,
-      );
-      const reconciledOnlineCount = reconciledRunners.filter(
-        (r) => r.online && r.remoteControlEnabled,
-      ).length;
       setThreads(refreshed.threads);
-      setRunners(reconciledRunners);
-      if (
-        controllerStatusRef.current === 'online' &&
-        onlineEpochRef.current === syncOnlineEpoch &&
-        (refreshed.directoryConfirmed !== false || reconciledOnlineCount > 0)
-      ) {
-        setRunnersFresh(true);
+      if (onlineEpochRef.current === syncOnlineEpoch) {
+        const reconciledRunners = reconcileRunnersWithNewerPresence(
+          refreshed.runners,
+          recentPresenceByDeviceRef.current,
+          syncPresenceEpoch,
+        );
+        const reconciledOnlineCount = reconciledRunners.filter(
+          (r) => r.online && r.remoteControlEnabled,
+        ).length;
+        setRunners(reconciledRunners);
+        if (
+          controllerStatusRef.current === 'online' &&
+          (refreshed.directoryConfirmed !== false || reconciledOnlineCount > 0)
+        ) {
+          setRunnersFresh(true);
+        }
       }
       const created = refreshed.threads.find((t) => t.id === res.threadId);
       if (created) {
