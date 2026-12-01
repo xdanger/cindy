@@ -11,12 +11,10 @@
  * automatically re-expands.
  */
 
-import type { SupportedLocale } from './i18n';
+import { DEFAULT_LOCALE, resolveLocaleMatch, type SupportedLocale } from './i18n/locales';
 
-export interface LocalizedText {
-  en: string;
-  'zh-CN': string;
-}
+export type LocalizedText = Record<string, string>;
+export type AnnouncementText = string | LocalizedText;
 
 export interface NaraAnnouncement {
   slug: string;
@@ -25,9 +23,9 @@ export interface NaraAnnouncement {
   imageUrl?: string;
   featured: boolean;
   href?: string;
-  title: LocalizedText;
-  summary: LocalizedText;
-  body?: LocalizedText;
+  title: AnnouncementText;
+  summary: AnnouncementText;
+  body?: AnnouncementText;
 }
 
 export interface LocalizedAnnouncementContent {
@@ -126,17 +124,45 @@ export function filterUnreadAnnouncements(
   return sortAnnouncements(filtered).slice(0, maxVisible);
 }
 
+function getAvailableLocales(field: AnnouncementText | undefined): string[] {
+  if (!field || typeof field === 'string') return [];
+  return Object.entries(field)
+    .filter(([, val]) => typeof val === 'string' && val.trim().length > 0)
+    .map(([key]) => key);
+}
+
 export function localizeAnnouncement(
   item: NaraAnnouncement,
-  locale: SupportedLocale,
+  locale: SupportedLocale | string,
 ): LocalizedAnnouncementContent {
-  const pick = (text: LocalizedText): string =>
-    locale === 'zh-CN' ? text['zh-CN'] || text.en : text.en || text['zh-CN'];
+  const available = getAvailableLocales(item.title);
+  const matchedLocale =
+    available.length > 0
+      ? resolveLocaleMatch(locale, available, DEFAULT_LOCALE)
+      : null;
+
+  const pickRequired = (field: AnnouncementText): string => {
+    if (typeof field === 'string') return field;
+    if (matchedLocale && field[matchedLocale]) return field[matchedLocale]!;
+    const fallbackLocale = resolveLocaleMatch(locale, getAvailableLocales(field), DEFAULT_LOCALE);
+    return (fallbackLocale ? field[fallbackLocale] : undefined) ?? field[DEFAULT_LOCALE] ?? Object.values(field)[0] ?? '';
+  };
+
+  let body: string | null = null;
+  if (typeof item.body === 'string') {
+    body = item.body.trim() ? item.body : null;
+  } else if (item.body) {
+    // Only pull body from the same matched locale as title/summary to avoid mixed-language modals.
+    const bodyLocale =
+      matchedLocale ?? resolveLocaleMatch(locale, getAvailableLocales(item.body), DEFAULT_LOCALE);
+    const candidate = bodyLocale ? item.body[bodyLocale] : undefined;
+    body = candidate && candidate.trim() ? candidate : null;
+  }
 
   return {
-    title: pick(item.title),
-    summary: pick(item.summary),
-    body: item.body ? pick(item.body) : null,
+    title: pickRequired(item.title),
+    summary: pickRequired(item.summary),
+    body,
   };
 }
 
@@ -210,10 +236,19 @@ export function saveCollapsedTopSlug(
   }
 }
 
-function isLocalizedText(value: unknown): value is LocalizedText {
-  if (!value || typeof value !== 'object') return false;
+function parseAnnouncementText(value: unknown): AnnouncementText | null {
+  if (typeof value === 'string') {
+    return value.trim() ? value : null;
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const obj = value as Record<string, unknown>;
-  return typeof obj.en === 'string' && typeof obj['zh-CN'] === 'string';
+  const cleaned: LocalizedText = {};
+  for (const [key, entry] of Object.entries(obj)) {
+    if (typeof entry === 'string' && entry.trim().length > 0) {
+      cleaned[key] = entry;
+    }
+  }
+  return Object.keys(cleaned).length > 0 ? cleaned : null;
 }
 
 function parseAnnouncementRecord(raw: unknown): NaraAnnouncement | null {
@@ -221,7 +256,9 @@ function parseAnnouncementRecord(raw: unknown): NaraAnnouncement | null {
   const obj = raw as Record<string, unknown>;
   if (typeof obj.slug !== 'string' || !obj.slug.trim()) return null;
   if (typeof obj.publishedAt !== 'string' || parseIsoDateToUtcMs(obj.publishedAt) === null) return null;
-  if (!isLocalizedText(obj.title) || !isLocalizedText(obj.summary)) return null;
+  const title = parseAnnouncementText(obj.title);
+  const summary = parseAnnouncementText(obj.summary);
+  if (!title || !summary) return null;
 
   const imageUrl =
     typeof obj.imageUrl === 'string' && isSafeAnnouncementHref(obj.imageUrl)
@@ -233,7 +270,7 @@ function parseAnnouncementRecord(raw: unknown): NaraAnnouncement | null {
     typeof obj.expiresAt === 'string' && parseIsoDateToUtcMs(obj.expiresAt) !== null
       ? obj.expiresAt.trim()
       : undefined;
-  const body = isLocalizedText(obj.body) ? obj.body : undefined;
+  const body = parseAnnouncementText(obj.body) ?? undefined;
   const featured = typeof obj.featured === 'boolean' ? obj.featured : Boolean(imageUrl);
 
   return {
@@ -243,41 +280,71 @@ function parseAnnouncementRecord(raw: unknown): NaraAnnouncement | null {
     ...(imageUrl ? { imageUrl } : {}),
     featured,
     ...(href ? { href } : {}),
-    title: obj.title,
-    summary: obj.summary,
+    title,
+    summary,
     ...(body ? { body } : {}),
   };
 }
 
+export function getAnnouncementManifestUrls(locale?: string): string[] {
+  const trimmed = locale?.trim();
+  if (!trimmed) return ['/announcements.json'];
+  const urls = [`/announcements/${encodeURIComponent(trimmed)}.json`];
+  if (trimmed.toLowerCase() !== DEFAULT_LOCALE) {
+    urls.push(`/announcements/${DEFAULT_LOCALE}.json`);
+  }
+  urls.push('/announcements.json');
+  return urls;
+}
+
+function extractManifestList(data: unknown): unknown[] | null {
+  if (Array.isArray(data)) return data;
+  if (
+    data &&
+    typeof data === 'object' &&
+    Array.isArray((data as { announcements?: unknown }).announcements)
+  ) {
+    return (data as { announcements: unknown[] }).announcements;
+  }
+  return null;
+}
+
 export async function fetchAnnouncementsManifest(
   fetchImpl: typeof fetch = fetch,
-  url = '/announcements.json',
+  urlOrOptions?: string | { locale?: string; url?: string },
 ): Promise<NaraAnnouncement[]> {
-  try {
-    const res = await fetchImpl(url, {
-      cache: 'no-cache',
-      headers: { 'cache-control': 'no-cache' },
-      credentials: 'same-origin',
-    });
-    if (!res.ok) return [];
-    const data = (await res.json()) as unknown;
-    const list =
-      data && typeof data === 'object' && Array.isArray((data as { announcements?: unknown }).announcements)
-        ? (data as { announcements: unknown[] }).announcements
-        : Array.isArray(data)
-          ? data
-          : [];
-    const parsed: NaraAnnouncement[] = [];
-    const seen = new Set<string>();
-    for (const entry of list) {
-      const item = parseAnnouncementRecord(entry);
-      if (item && !seen.has(item.slug)) {
-        seen.add(item.slug);
-        parsed.push(item);
+  const candidateUrls =
+    typeof urlOrOptions === 'string'
+      ? [urlOrOptions]
+      : urlOrOptions?.url
+        ? [urlOrOptions.url]
+        : getAnnouncementManifestUrls(urlOrOptions?.locale);
+
+  for (const url of candidateUrls) {
+    try {
+      const res = await fetchImpl(url, {
+        cache: 'no-cache',
+        headers: { 'cache-control': 'no-cache' },
+        credentials: 'same-origin',
+      });
+      if (!res.ok) continue;
+      const data = (await res.json()) as unknown;
+      const list = extractManifestList(data);
+      if (!list) continue;
+
+      const parsed: NaraAnnouncement[] = [];
+      const seen = new Set<string>();
+      for (const entry of list) {
+        const item = parseAnnouncementRecord(entry);
+        if (item && !seen.has(item.slug)) {
+          seen.add(item.slug);
+          parsed.push(item);
+        }
       }
+      return sortAnnouncements(parsed);
+    } catch {
+      // Try next fallback manifest URL (e.g. SPA HTML fallback for unbuilt locale)
     }
-    return sortAnnouncements(parsed);
-  } catch {
-    return [];
   }
+  return [];
 }

@@ -1,35 +1,53 @@
 # Nara Release Announcements
 
-One Markdown file per announcement. Vite validates and compiles this directory into `/announcements.json` during both `dev` and `build`.
+One directory per announcement. Vite validates and compiles this directory into per-locale manifests (`/announcements/<locale>.json`), a full fallback manifest (`/announcements.json`), and cover assets during both `dev` and `build`.
 
-## Format
+## Directory Layout
 
-Create `YYYY-MM-DD-short-slug.md` (cover images go in `covers/`):
+Create `YYYY-MM-DD-short-slug/` (the directory name is the `slug`, lowercase kebab-case):
+
+```text
+2026-12-01-feature-name/
+├── meta.yaml       # required: shared non-translatable metadata
+├── cover.svg       # optional: cover artwork shared across all locales
+├── en.md           # required: fallback locale copy
+├── zh-CN.md        # optional: additional BCP-47 locale files (ja.md, zh-TW.md, ...)
+```
+
+### `meta.yaml`
+
+```yaml
+publishedAt: 2026-12-01
+expiresAt: 2027-02-01   # optional YYYY-MM-DD (default visibility window: 60 days)
+image: ./cover.svg      # optional: relative to this folder, or https://...
+featured: true          # optional: defaults to true when image is set
+href: /automations      # optional: root-relative path or https://...
+```
+
+### `<locale>.md`
 
 ```markdown
 ---
-slug: 2026-11-30-feature-name
-publishedAt: 2026-11-30
-image: ./covers/feature-name.svg
-featured: true
-href: https://runcindy.com
-title:
-  en: Short English Title
-  zh-CN: 简短中文标题
-summary:
-  en: Concise one-line English summary.
-  zh-CN: 一句话中文摘要。
+title: Short Localized Title
+summary: Concise one-line localized summary.
 ---
 
-<!-- lang: en -->
-Markdown release notes in English.
-
-<!-- lang: zh-CN -->
-中文 Markdown 更新说明。
+Optional Markdown release notes in this locale.
 ```
 
-## Ordering Rules
+- `en.md` is required and serves as the fallback locale.
+- Add other `<locale>.md` files using BCP-47 tags (e.g., `zh-CN.md`, `zh-TW.md`, `ja.md`, `ko.md`). Missing locales resolve at build time by exact match → script/region family → `en`, without mixing fields across languages.
 
-1. Announcements with a cover `image` (or `featured: true`) appear ahead of plain-text announcements.
-2. Within the same tier, newer `publishedAt` dates appear first.
-3. Ties break deterministically by `slug` descending.
+## Cover Artwork
+
+Covers are **shared across all locales** (not localized):
+
+- Do **not** embed informational copy, UI labels, or feature explanations in cover images; communicate through visual composition, abstract UI shapes, and iconography.
+- Purely decorative or artistic lettering (e.g., a short typographic motif, symbol, or brand mark) is fine.
+- Prefer lightweight SVG at `640×240` (`viewBox="0 0 640 240"`), placed inside the announcement's own directory as `cover.svg`.
+
+## Ordering & Visibility
+
+1. Announcements with a cover `image` (or `featured: true`) sort ahead of plain-text announcements.
+2. Within the same tier, newer `publishedAt` dates sort first; ties break by `slug` descending.
+3. Up to 6 unread announcements are shown at once; items older than 60 days (or past `expiresAt`) are hidden.
