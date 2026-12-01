@@ -75,6 +75,69 @@ export function encryptedMediaSize(plaintextSize: number): number {
   return HEADER + plaintextSize + Math.ceil(plaintextSize / BLOCK) * TAG_BYTES;
 }
 
+/**
+ * Classifies whether an Agent-Net media/directory error is a transient transport/server
+ * failure safe for a single bounded retry. Never retries caller aborts, session changes,
+ * client 4xx rejections, or quota errors.
+ *
+ * When `callerSignal` is provided and not aborted, an `AbortError` indicates an internal
+ * request deadline (e.g. `PortableAgentNetClient`'s 60 s media timeout) rather than caller
+ * cancellation, so it is treated as retryable.
+ */
+export function isTransientAgentNetMediaError(
+  error: unknown,
+  opts?: { callerSignal?: AbortSignal; treatUnabortedAbortAsTimeout?: boolean; allowBusy429?: boolean },
+): boolean {
+  if (!error || opts?.callerSignal?.aborted) return false;
+  const errObj = typeof error === 'object' ? (error as { name?: unknown; code?: unknown; status?: unknown }) : null;
+  const name = typeof errObj?.name === 'string' ? errObj.name : '';
+  if (name === 'TimeoutError') return true;
+  if (name === 'AbortError') {
+    return opts?.treatUnabortedAbortAsTimeout === true && !opts?.callerSignal?.aborted;
+  }
+  const code = typeof errObj?.code === 'string' ? errObj.code : '';
+  if (code === 'SESSION_CHANGED' || code === 'AGENT_NET_OWNER_CHANGED') return false;
+  if (error instanceof TypeError) return true;
+  if (code === 'AGENT_NET_NETWORK_ERROR' || code === 'AGENT_NET_REQUEST_TIMEOUT') return true;
+  const status = typeof errObj?.status === 'number' ? errObj.status : undefined;
+  if (status !== undefined) {
+    if (status === 0 || status === 408 || status >= 500) return true;
+    if (status === 429 && opts?.allowBusy429 === true) return true;
+    return false;
+  }
+  return false;
+}
+
+/**
+ * Classifies whether a binary chunk `PUT /media/:id?offset=...` failure is guaranteed to
+ * have occurred before the relay stored the chunk (`429 MEDIA_UPLOAD_BUSY` is checked
+ * before reading the body). `503` is excluded because the relay can fail in its post-append
+ * store transaction after bytes have already been appended.
+ */
+export function isPreWriteRetryableChunkError(error: unknown, callerSignal?: AbortSignal): boolean {
+  if (!error || callerSignal?.aborted) return false;
+  const errObj = typeof error === 'object' ? (error as { name?: unknown; code?: unknown; status?: unknown }) : null;
+  if (errObj?.name === 'AbortError') return false;
+  const code = typeof errObj?.code === 'string' ? errObj.code : '';
+  if (code === 'SESSION_CHANGED' || code === 'AGENT_NET_OWNER_CHANGED') return false;
+  const status = typeof errObj?.status === 'number' ? errObj.status : undefined;
+  return status === 429;
+}
+
+export function formatMediaUploadError(error: unknown, fallback = 'Upload failed'): string {
+  if (error instanceof Error) {
+    const status = (error as { status?: unknown }).status;
+    const code = (error as { code?: unknown }).code;
+    const base = error.message.trim() || (typeof code === 'string' && code.trim() ? code.trim() : fallback);
+    if (typeof status === 'number' && status > 0 && !base.includes(`HTTP ${status}`) && !base.includes(`(${status})`)) {
+      return `${base} (HTTP ${status})`;
+    }
+    return base;
+  }
+  const text = String(error ?? '').trim();
+  return text || fallback;
+}
+
 function concatBytes(parts: readonly Uint8Array[], totalLength?: number): Uint8Array {
   const len = totalLength ?? parts.reduce((sum, p) => sum + p.byteLength, 0);
   const out = new Uint8Array(len);
@@ -164,6 +227,8 @@ export async function uploadBrowserEncryptedMedia(opts: {
   onProgress?: (loadedBytes: number) => void;
   assertCurrent?: () => void;
   binding?: string;
+  chunkRetryDelayMs?: number;
+  onChunkRetry?: (error: unknown) => void;
 }): Promise<{ key: string; size: number; contentType: string; sha256: string }> {
   const { api, identity, slot, recipientDeviceId, recipientTransportKey, size, contentType, read } = opts;
   if (!Number.isSafeInteger(size) || size <= 0 || size > MAX_PLAINTEXT_BYTES) {
@@ -227,7 +292,43 @@ export async function uploadBrowserEncryptedMedia(opts: {
     const flush = async () => {
       check();
       const body = concatBytes(batch, batchBytes);
-      const result = await api.putMediaChunk(mediaId!, written, body, opts.signal);
+      let result!: { received: number; complete: boolean };
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        check();
+        try {
+          result = await api.putMediaChunk(mediaId!, written, body, opts.signal);
+          break;
+        } catch (err) {
+          if (
+            attempt === 0 &&
+            !opts.signal?.aborted &&
+            isPreWriteRetryableChunkError(err, opts.signal)
+          ) {
+            opts.onChunkRetry?.(err);
+            const delayMs = opts.chunkRetryDelayMs ?? 500;
+            if (delayMs > 0) {
+              await new Promise<void>((resolve, reject) => {
+                if (opts.signal?.aborted) {
+                  reject(opts.signal.reason ?? new DOMException('Aborted', 'AbortError'));
+                  return;
+                }
+                const timer = setTimeout(() => {
+                  opts.signal?.removeEventListener('abort', onAbort);
+                  resolve();
+                }, delayMs);
+                const onAbort = () => {
+                  clearTimeout(timer);
+                  reject(opts.signal!.reason ?? new DOMException('Aborted', 'AbortError'));
+                };
+                opts.signal?.addEventListener('abort', onAbort, { once: true });
+              });
+            }
+            check();
+            continue;
+          }
+          throw err;
+        }
+      }
       check();
       written += batchBytes;
       if (result.received !== written) throw new Error('MEDIA_OFFSET_MISMATCH');
