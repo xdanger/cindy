@@ -2624,7 +2624,28 @@ export function App() {
             resolvedThreadId = res.threadId;
           }
         }
-        if (!isSamePending()) return;
+        if (authScopeKeyRef.current !== startScope) return;
+        const stillPending = pendingCreationsRef.current[threadId]?.clientId === entry.clientId;
+        if (!stillPending) {
+          // Even if `local-db:messages:created` already reconciled (or the user dismissed) the
+          // pending entry before `createThread` resolved, `createThread` subscribed to
+          // `session:<sessionId>` on Desktop — ensure we register or release that subscription.
+          if (activeThreadIdRef.current === resolvedThreadId) {
+            if (
+              subscribedThreadIdRef.current !== resolvedThreadId &&
+              controllerStatusRef.current === 'online'
+            ) {
+              void subscribeActiveThread(resolvedThreadId, subscribedThreadIdRef.current);
+            }
+          } else if (
+            entry.optimisticMessage &&
+            subscribedThreadIdRef.current !== resolvedThreadId &&
+            controllerStatusRef.current === 'online'
+          ) {
+            void api.unsubscribeThread(resolvedThreadId).catch(() => undefined);
+          }
+          return;
+        }
 
         const finalizedThread: UnifiedThread = {
           ...entry.optimisticThread,
@@ -2675,18 +2696,29 @@ export function App() {
         }
         scheduleThreadsSync('thread-created', true);
       } catch (err) {
-        if (!isSamePending()) return;
-        const msg = err instanceof Error ? err.message : String(err);
-        const isCancelledByStop = Boolean(
-          err && typeof err === 'object' && (err as { code?: unknown }).code === 'CANCELLED_BY_STOP',
-        );
-        const isUncertainTimeout = /timed?\s*out|timeout/i.test(msg);
+        if (authScopeKeyRef.current !== startScope) return;
         const createdThread =
           err && typeof err === 'object'
             ? (err as { createdThread?: { threadId: string; executorId: string; sessionId: string } })
                 .createdThread
             : undefined;
         const actualThreadId = createdThread?.threadId || threadId;
+        if (!isSamePending()) {
+          if (
+            createdThread &&
+            activeThreadIdRef.current !== actualThreadId &&
+            subscribedThreadIdRef.current !== actualThreadId &&
+            controllerStatusRef.current === 'online'
+          ) {
+            void api.unsubscribeThread(actualThreadId).catch(() => undefined);
+          }
+          return;
+        }
+        const msg = err instanceof Error ? err.message : String(err);
+        const isCancelledByStop = Boolean(
+          err && typeof err === 'object' && (err as { code?: unknown }).code === 'CANCELLED_BY_STOP',
+        );
+        const isUncertainTimeout = /timed?\s*out|timeout/i.test(msg);
         const sessionCreated = entry.sessionCreated || Boolean(createdThread);
 
         if (isCancelledByStop) {
@@ -2727,6 +2759,11 @@ export function App() {
               if (controllerStatusRef.current === 'online') {
                 void subscribeActiveThread(actualThreadId, subscribedThreadIdRef.current);
               }
+            } else if (
+              subscribedThreadIdRef.current !== actualThreadId &&
+              controllerStatusRef.current === 'online'
+            ) {
+              void api.unsubscribeThread(actualThreadId).catch(() => undefined);
             }
             scheduleThreadsSync('thread-created-stopped', true);
           } else {
@@ -2769,6 +2806,19 @@ export function App() {
             navigate({ kind: 'threads', statusMode: 'active', threadId: actualThreadId }, true);
           }
           setInTurn(false);
+          if (
+            sessionCreated &&
+            subscribedThreadIdRef.current !== actualThreadId &&
+            controllerStatusRef.current === 'online'
+          ) {
+            void subscribeActiveThread(actualThreadId, subscribedThreadIdRef.current);
+          }
+        } else if (
+          sessionCreated &&
+          subscribedThreadIdRef.current !== actualThreadId &&
+          controllerStatusRef.current === 'online'
+        ) {
+          void api.unsubscribeThread(actualThreadId).catch(() => undefined);
         }
         if (sessionCreated) {
           scheduleThreadsSync('thread-created-partial', true);
