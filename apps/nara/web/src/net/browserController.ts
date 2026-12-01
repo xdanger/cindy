@@ -344,6 +344,10 @@ export class BrowserNaraController {
     this.log(level, message);
   }
 
+  clearLogs(): void {
+    this.recentLogs = [];
+  }
+
   private log(level: 'info' | 'warn' | 'error', message: string): void {
     const entry: LogEntry = { at: Date.now(), level, message };
     this.recentLogs.push(entry);

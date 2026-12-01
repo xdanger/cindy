@@ -1,0 +1,335 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  DIAGNOSTICS_ENABLED_KEY,
+  DIAGNOSTICS_QUEUE_PREFIX,
+  DiagnosticsReporter,
+  classifySyncErrorCode,
+  redactDiagnosticText,
+  sanitizeDiagnosticRoute,
+} from './diagnosticsReporter';
+import { INITIAL_SYNC_DIAGNOSTICS } from './syncDiagnostics';
+
+function createMemoryStorage(): Storage {
+  const map = new Map<string, string>();
+  return {
+    get length() {
+      return map.size;
+    },
+    clear() {
+      map.clear();
+    },
+    getItem(key: string) {
+      return map.has(key) ? map.get(key)! : null;
+    },
+    key(index: number) {
+      return [...map.keys()][index] ?? null;
+    },
+    removeItem(key: string) {
+      map.delete(key);
+    },
+    setItem(key: string, value: string) {
+      map.set(key, String(value));
+    },
+  };
+}
+
+function listQueueKeys(storage: Storage): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < storage.length; i += 1) {
+    const k = storage.key(i);
+    if (k && k.startsWith(DIAGNOSTICS_QUEUE_PREFIX)) out.push(k);
+  }
+  return out;
+}
+
+describe('diagnosticsReporter redaction & sanitization', () => {
+  it('redacts auth schemes, quoted keys, JWTs, API keys, URL query secrets, emails, and user home paths', () => {
+    const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyLTEifQ.signature12345678';
+    const raw = [
+      'token=Bearer super-secret-token-value',
+      '{"x-api-key":"sk-live-secret-999999999999","refreshToken":"rt_abcdef123456"}',
+      'Authorization: AgentNet signed-payload-1234567890',
+      `jwt=${jwt}`,
+      'https://runcindy.com/proxy/cn/device-link/ws?ws_ticket=abc12345&foo=bar',
+      'user alice@example.com failed at /Users/xdanger/Work/secret/file.ts and C:\\Users\\alice\\docs\\a.txt',
+    ].join('\n');
+
+    const redacted = redactDiagnosticText(raw, 2000);
+    expect(redacted).not.toContain('super-secret-token-value');
+    expect(redacted).not.toContain('sk-live-secret-999999999999');
+    expect(redacted).not.toContain('rt_abcdef123456');
+    expect(redacted).not.toContain('signed-payload-1234567890');
+    expect(redacted).not.toContain(jwt);
+    expect(redacted).not.toContain('abc12345');
+    expect(redacted).not.toContain('alice@example.com');
+    expect(redacted).not.toContain('/Users/xdanger/');
+    expect(redacted).not.toContain('C:\\Users\\alice\\');
+    expect(redacted).toContain('foo=bar');
+    expect(redacted).toContain('/Users/[REDACTED]/');
+    expect(redacted).toContain('C:\\Users\\[REDACTED]\\');
+  });
+
+  it('sanitizes dynamic routes and classifies sync error strings into bounded codes', () => {
+    expect(sanitizeDiagnosticRoute('/threads/ses_abc123?token=secret#top')).toBe('/threads/:id');
+    expect(sanitizeDiagnosticRoute('/buddy/dev-123/chat')).toBe('/buddy/:id');
+    expect(sanitizeDiagnosticRoute('/status/logs?filter=err')).toBe('/status/logs');
+    expect(classifySyncErrorCode('Request timed out after 15000ms')).toBe('SYNC_TIMEOUT');
+    expect(classifySyncErrorCode('CHANNEL_NOT_ALLOWED on My MacBook')).toBe('SYNC_CHANNEL_NOT_ALLOWED');
+    expect(classifySyncErrorCode('Device offline')).toBe('SYNC_OFFLINE');
+    expect(classifySyncErrorCode('Arbitrary user device error')).toBe('SYNC_FAILED');
+  });
+});
+
+describe('DiagnosticsReporter lifecycle, batching & concurrency', () => {
+  it('stays disabled by default and ignores events until enabled', () => {
+    const storage = createMemoryStorage();
+    const fetchMock = vi.fn();
+    const reporter = new DiagnosticsReporter({
+      storage,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      getRoute: () => '/status/logs',
+    });
+
+    expect(reporter.isEnabled()).toBe(false);
+    reporter.record({ level: 'error', category: 'runtime-error', message: 'Boom' });
+    expect(reporter.getStatus().pendingCount).toBe(0);
+    expect(listQueueKeys(storage)).toHaveLength(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+    reporter.dispose();
+  });
+
+  it('deduplicates burst errors, flushes authenticated batches, and purges queue when disabled', async () => {
+    let clock = 1_700_000_000_000;
+    const storage = createMemoryStorage();
+    storage.setItem(DIAGNOSTICS_ENABLED_KEY, '1');
+
+    const sentPayloads: unknown[] = [];
+    const fetchMock = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      expect(headers.get('authorization')).toBe('Bearer tok-user-1');
+      sentPayloads.push(JSON.parse(String(init?.body)));
+      return new Response(JSON.stringify({ ok: true, batchId: 'b-1', stored: 1 }), {
+        status: 202,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    const reporter = new DiagnosticsReporter({
+      storage,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      now: () => clock,
+      getBuildVersion: () => '20261201-abc1234',
+      getRoute: () => '/threads/thread-secret-999',
+      getLocale: () => 'zh-CN',
+      getUserAgent: () => 'TestAgent/1.0',
+      getOnline: () => true,
+    });
+
+    reporter.setAuthProvider(async () => ({ token: 'tok-user-1', region: 'cn' }));
+
+    reporter.record({ level: 'error', category: 'sync-error', code: 'SYNC_TIMEOUT', message: 'Runner timeout Bearer secret12345' });
+    clock += 2_000;
+    reporter.record({ level: 'error', category: 'sync-error', code: 'SYNC_TIMEOUT', message: 'Runner timeout Bearer secret12345' });
+    expect(reporter.getStatus().pendingCount).toBe(1);
+
+    const outcome = await reporter.flush({ force: true });
+    expect(outcome).toEqual({ ok: true, stored: 1, batchId: 'b-1' });
+    expect(reporter.getStatus().pendingCount).toBe(0);
+    expect(sentPayloads).toHaveLength(1);
+    const batch = sentPayloads[0] as { region: string; buildVersion: string; events: Array<{ message: string; route: string; meta?: { repeatCount?: number } }> };
+    expect(batch.region).toBe('cn');
+    expect(batch.buildVersion).toBe('20261201-abc1234');
+    expect(batch.events).toHaveLength(1);
+    expect(batch.events[0]!.message).not.toContain('secret12345');
+    expect(batch.events[0]!.route).toBe('/threads/:id');
+    expect(batch.events[0]!.meta?.repeatCount).toBe(2);
+
+    // Turning the switch off purges any buffered events from memory and storage.
+    reporter.record({ level: 'warn', category: 'transport-issue', code: 'OFFLINE', message: 'Controller issue: OFFLINE' });
+    expect(reporter.getStatus().pendingCount).toBe(1);
+    expect(listQueueKeys(storage)).toHaveLength(1);
+
+    reporter.setEnabled(false);
+    expect(reporter.getStatus().pendingCount).toBe(0);
+    expect(storage.getItem(DIAGNOSTICS_ENABLED_KEY)).toBeNull();
+    expect(listQueueKeys(storage)).toHaveLength(0);
+    reporter.dispose();
+  });
+
+  it('bounds batch payload below 28 KiB UTF-8 so large error bursts split cleanly without 413', async () => {
+    const storage = createMemoryStorage();
+    storage.setItem(DIAGNOSTICS_ENABLED_KEY, '1');
+    const bodySizes: number[] = [];
+
+    const fetchMock = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const body = String(init?.body ?? '');
+      const bytes = new TextEncoder().encode(body).byteLength;
+      bodySizes.push(bytes);
+      expect(bytes).toBeLessThanOrEqual(28 * 1024);
+      const parsed = JSON.parse(body) as { events: unknown[] };
+      return new Response(JSON.stringify({ ok: true, batchId: `b-${bodySizes.length}`, stored: parsed.events.length }), {
+        status: 202,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    const reporter = new DiagnosticsReporter({
+      storage,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      getBuildVersion: () => '20261201-bytecap',
+      getOnline: () => true,
+    });
+    reporter.setAuthProvider(async () => ({ token: 'tok', region: 'cn' }));
+
+    // 20 distinct large events (~2.4 KiB each = ~48 KiB total) must split into multiple <= 28 KiB batches.
+    for (let i = 0; i < 20; i += 1) {
+      reporter.record({
+        level: 'error',
+        category: 'runtime-error',
+        code: `ERR_${i}`,
+        message: `Error #${i} ${'m'.repeat(550)}`,
+        stack: `Stack #${i}\n${'at fn (app.js:1:1)\n'.repeat(90)}`,
+      });
+    }
+
+    while (reporter.getStatus().pendingCount > 0) {
+      const res = await reporter.flush({ force: true });
+      expect(res.ok).toBe(true);
+    }
+    expect(bodySizes.length).toBeGreaterThanOrEqual(2);
+    expect(reporter.getStatus().pendingCount).toBe(0);
+    reporter.dispose();
+  });
+
+  it('prevents concurrent overlapping flush calls while auth resolves and removes only acknowledged IDs', async () => {
+    const storage = createMemoryStorage();
+    storage.setItem(DIAGNOSTICS_ENABLED_KEY, '1');
+
+    let resolveAuth!: (val: { token: string; region: 'cn' }) => void;
+    let resolvePost!: (val: Response) => void;
+    const fetchMock = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolvePost = resolve;
+        }),
+    );
+
+    const reporter = new DiagnosticsReporter({
+      storage,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      getOnline: () => true,
+    });
+    reporter.setAuthProvider(
+      () =>
+        new Promise((resolve) => {
+          resolveAuth = resolve;
+        }),
+    );
+
+    reporter.record({ level: 'error', category: 'runtime-error', message: 'First crash' });
+
+    const p1 = reporter.flush({ force: true });
+    const p2 = reporter.flush({ force: true });
+    expect(await p2).toEqual({ ok: false, stored: 0, error: 'Upload already in flight' });
+
+    resolveAuth({ token: 'tok-concurrent', region: 'cn' });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Clear queue mid-flight and add a brand-new event: the old 202 must NOT delete the new event.
+    reporter.clearPendingQueue();
+    reporter.record({ level: 'error', category: 'runtime-error', message: 'Second crash after clear' });
+
+    resolvePost(new Response(JSON.stringify({ ok: true, batchId: 'old', stored: 1 }), { status: 202 }));
+    await p1;
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(reporter.getStatus().pendingCount).toBe(1);
+    reporter.dispose();
+  });
+
+  it('honors Retry-After deadlines, preserves provenance across orphaned reload adoption, and avoids live-tab duplication', async () => {
+    let clock = 1_700_000_000_000;
+    const storage = createMemoryStorage();
+    storage.setItem(DIAGNOSTICS_ENABLED_KEY, '1');
+
+    const sentBatches: Array<{ buildVersion: string; clientSessionId: string; events: unknown[] }> = [];
+    let nextStatus = 429;
+    const fetchMock = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      if (nextStatus === 429) {
+        return new Response(JSON.stringify({ error: 'limited' }), {
+          status: 429,
+          headers: { 'retry-after': '60' },
+        });
+      }
+      sentBatches.push(JSON.parse(String(init?.body)));
+      return new Response(JSON.stringify({ ok: true, batchId: 'ok-1', stored: 1 }), { status: 202 });
+    });
+
+    const tabA = new DiagnosticsReporter({
+      storage,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      now: () => clock,
+      getBuildVersion: () => 'build-old-v1',
+      getOnline: () => true,
+    });
+    tabA.setAuthProvider(async () => ({ token: 'tok', region: 'global' }));
+    tabA.record({ level: 'error', category: 'runtime-error', message: 'Old build crash' });
+
+    // 429 with Retry-After: 60s must prevent automatic retry at +30s
+    const rateLimited = await tabA.flush({ force: true });
+    expect(rateLimited.ok).toBe(false);
+    clock += 30_000;
+    const stillBackedOff = await tabA.flush();
+    expect(stillBackedOff.error).toBe('Backed off');
+
+    // A live sibling tab opened while tabA is active does NOT steal tabA's active queue.
+    const liveSibling = new DiagnosticsReporter({
+      storage,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      now: () => clock,
+      getBuildVersion: () => 'build-new-v2',
+      getOnline: () => true,
+    });
+    expect(liveSibling.getStatus().pendingCount).toBe(0);
+    liveSibling.dispose();
+
+    // After tabA becomes stale (> 60s without heartbeat), a reloaded tab on build-new-v2 adopts
+    // tabA's queue once and preserves `build-old-v1` provenance in the uploaded envelope.
+    clock += 70_000;
+    nextStatus = 202;
+    const reloadedTab = new DiagnosticsReporter({
+      storage,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      now: () => clock,
+      getBuildVersion: () => 'build-new-v2',
+      getOnline: () => true,
+    });
+    reloadedTab.setAuthProvider(async () => ({ token: 'tok', region: 'global' }));
+    expect(reloadedTab.getStatus().pendingCount).toBe(1);
+
+    const adoptedRes = await reloadedTab.flush({ force: true });
+    expect(adoptedRes.ok).toBe(true);
+    expect(sentBatches).toHaveLength(1);
+    expect(sentBatches[0]!.buildVersion).toBe('build-old-v1');
+
+    // Manual snapshot works cleanly with structured status only
+    const snapOutcome = await reloadedTab.sendSnapshot({
+      controller: {
+        status: 'online',
+        primaryEncrypted: true,
+        agentNetActive: true,
+        issue: null,
+        linkedDeviceIds: ['dev-1'],
+        recentLogs: [],
+      },
+      syncDiag: INITIAL_SYNC_DIAGNOSTICS,
+      onlineRunners: 1,
+      totalRunners: 2,
+    });
+    expect(snapOutcome.ok).toBe(true);
+
+    tabA.dispose();
+    reloadedTab.dispose();
+  });
+});

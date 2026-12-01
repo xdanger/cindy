@@ -1701,6 +1701,10 @@ export class DemoNaraRuntime {
     // Demo runtime is always leader
   }
 
+  async getDiagnosticsAuthContext(): Promise<{ token: string; region: 'cn' | 'global' } | null> {
+    return null;
+  }
+
   async resolveInteraction(executorId: string, requestId: string, _decision: unknown): Promise<void> {
     for (const rec of this.records.values()) {
       if (rec.thread.executorId !== executorId) continue;

@@ -191,6 +191,11 @@ import {
   type SyncDiagnosticsState,
 } from './syncDiagnostics';
 import {
+  classifySyncErrorCode,
+  diagnosticsReporter,
+  type DiagnosticsReporterStatus,
+} from './diagnosticsReporter';
+import {
   createVersionUpdateController,
   getCurrentBuildVersion,
   type VersionUpdateController,
@@ -454,6 +459,10 @@ export function App() {
   const [pwaEnv, setPwaEnv] = useState<PwaEnvironment>(() => detectPwaEnvironment());
   const [hasInstallPrompt, setHasInstallPrompt] = useState<boolean>(() => Boolean(getDeferredInstallPrompt()));
   const [notificationsEnabled, setNotificationsEnabled] = useState<boolean>(() => readNotificationsEnabled());
+  const [diagnosticsStatus, setDiagnosticsStatus] = useState<DiagnosticsReporterStatus>(() =>
+    diagnosticsReporter.getStatus(),
+  );
+  const lastControllerIssueSigRef = useRef<string | null>(null);
   const [notificationCapability, setNotificationCapability] = useState<NotificationCapability>(() =>
     getNotificationCapability(detectPwaEnvironment()),
   );
@@ -1339,13 +1348,42 @@ export function App() {
             unhealthyRunners: res.unhealthyRunners ?? res.errors,
           }),
         );
+        if (res.errors && res.errors.length > 0) {
+          for (const runnerErr of res.errors) {
+            const errorCode = classifySyncErrorCode(runnerErr.error);
+            diagnosticsReporter.record({
+              ts: finishedAt,
+              level: 'error',
+              category: 'sync-error',
+              code: errorCode,
+              runnerId: runnerErr.executorId,
+              message: `Runner sync failed (${errorCode})`,
+              meta: {
+                reason,
+                durationMs: finishedAt - startedAt,
+              },
+            });
+          }
+        }
       } catch (err) {
         if (seq === threadsSyncSeqRef.current) {
           setLoadingStatusSwitch(false);
         }
         const finishedAt = Date.now();
         const message = err instanceof Error ? err.message : String(err);
+        const errorCode = classifySyncErrorCode(message);
         appendLog({ at: finishedAt, level: 'error', message: `同步 Thread 失败 (${reason}): ${message}` });
+        diagnosticsReporter.record({
+          ts: finishedAt,
+          level: 'error',
+          category: 'sync-error',
+          code: errorCode,
+          message: `Threads sync failed (${errorCode})`,
+          meta: {
+            reason,
+            durationMs: finishedAt - startedAt,
+          },
+        });
         setSyncDiag((prev) =>
           pushSyncRun(prev, {
             id: runId,
@@ -2010,7 +2048,13 @@ export function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, [updateThreadTabs]);
 
-  // Real-time events from browser-side WASM Agent-Net / Device-Link runtime
+  // Subscribe UI state to diagnostics reporter (global listeners & auth provider are initialized in main.tsx)
+  useEffect(() => {
+    const unsubStatus = diagnosticsReporter.subscribeStatus(setDiagnosticsStatus);
+    setDiagnosticsStatus(diagnosticsReporter.getStatus());
+    return unsubStatus;
+  }, []);
+
   useEffect(() => {
     return api.subscribeEvents((event) => {
       if (event.type === 'tab-leadership') {
@@ -2046,6 +2090,12 @@ export function App() {
       if (event.type === 'auth') {
         const next = event.data;
         setAuth(next);
+        if (!next.authenticated) {
+          diagnosticsReporter.clearPendingQueue();
+          lastControllerIssueSigRef.current = null;
+          setLogs([]);
+          setSyncDiag(INITIAL_SYNC_DIAGNOSTICS);
+        }
         if (next.authenticated && tabLeadershipRef.current === 'leader') {
           if (controllerStatusRef.current === 'online') {
             scheduleThreadsSync('event:auth', true);
@@ -2078,6 +2128,21 @@ export function App() {
         const next = event.data as ControllerStatus;
         setController(next);
         controllerStatusRef.current = next.status;
+        const issueSig = next.issue ? next.issue.kind : null;
+        if (issueSig && issueSig !== lastControllerIssueSigRef.current) {
+          diagnosticsReporter.record({
+            level: 'warn',
+            category: 'transport-issue',
+            code: next.issue!.kind,
+            message: `Controller issue: ${next.issue!.kind}`,
+            meta: {
+              controllerStatus: next.status,
+              agentNetActive: next.agentNetActive,
+              primaryEncrypted: next.primaryEncrypted,
+            },
+          });
+        }
+        lastControllerIssueSigRef.current = issueSig;
         if (next.status !== 'online') {
           needsThreadResubscribeRef.current = true;
         } else {
@@ -4015,6 +4080,10 @@ export function App() {
             liveSyncedStatusesRef.current.clear();
             subscribedThreadIdRef.current = null;
             pendingSubscribeThreadIdRef.current = null;
+            diagnosticsReporter.clearPendingQueue();
+            lastControllerIssueSigRef.current = null;
+            setLogs([]);
+            setSyncDiag(INITIAL_SYNC_DIAGNOSTICS);
             await api.logout();
             await bootstrap();
           }}
@@ -4218,6 +4287,7 @@ export function App() {
               credentialStorageMode={credentialStorageMode}
               logs={logs}
               diag={syncDiag}
+              diagnosticsStatus={diagnosticsStatus}
               canRename={tabLeadership === 'leader'}
               onRenameRunner={async (deviceId, name) => {
                 const applyRenamedToUi = (targetId: string, nextName: string) => {
@@ -4262,6 +4332,15 @@ export function App() {
               }}
               onForceSync={() => void runThreadsSyncNow('debug:manual', undefined, undefined, true)}
               onClearSyncDiag={() => setSyncDiag(INITIAL_SYNC_DIAGNOSTICS)}
+              onSendDiagnosticsNow={async () => {
+                if (!controller) return;
+                await diagnosticsReporter.sendSnapshot({
+                  controller,
+                  syncDiag,
+                  onlineRunners: runners.filter((r) => r.online).length,
+                  totalRunners: runners.length,
+                });
+              }}
             />
           ) : navSection === 'settings' ? (
             <SettingsView
@@ -4276,6 +4355,7 @@ export function App() {
               leadingControl={sidebarToggleControl}
               notificationsEnabled={notificationsEnabled}
               notificationCapability={notificationCapability}
+              diagnosticsEnabled={diagnosticsStatus.enabled}
               installHintKind={installHintKind}
               onChangeSendMode={handleChangeSendMode}
               onThemeChange={handleThemeChange}
@@ -4284,6 +4364,7 @@ export function App() {
               onColorBlindChange={handleColorBlindChange}
               onToggleNotifications={handleToggleNotifications}
               onTestNotification={handleTestNotification}
+              onToggleDiagnostics={(next) => diagnosticsReporter.setEnabled(next)}
               onInstallApp={handleInstallApp}
               onSectionChange={(nextSection) => navigate({ kind: 'settings', section: nextSection })}
               onUpdateShortcut={handleUpdateShortcut}

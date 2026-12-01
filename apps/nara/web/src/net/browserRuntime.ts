@@ -1089,6 +1089,20 @@ export class BrowserNaraRuntime {
     this.tabLeader.claim();
   }
 
+  async getDiagnosticsAuthContext(): Promise<{ token: string; region: 'cn' | 'global' } | null> {
+    if (this.initPromise) {
+      await this.initPromise.catch(() => undefined);
+    } else if (!this.auth.getState().authenticated) {
+      await this.auth.restoreSession().catch(() => undefined);
+    }
+    if (!this.auth.getState().authenticated) return null;
+    const region = this.auth.getRegion();
+    if (region !== 'cn' && region !== 'global') return null;
+    const token = await this.auth.getAccessToken();
+    if (!token) return null;
+    return { token, region };
+  }
+
   getStateSnapshot(): AppStateResponse {
     const endpoints = this.auth.getPublicEndpoints();
     return {
@@ -1112,6 +1126,7 @@ export class BrowserNaraRuntime {
     this.activeScope = null;
     this.hydrationPromise = null;
     this.aggregator.clear();
+    this.controller.clearLogs();
     this.clearMemoryCaches();
     await this.controller.stop();
     await this.auth.setRegion(region);
@@ -1172,6 +1187,7 @@ export class BrowserNaraRuntime {
     this.activeScope = null;
     this.hydrationPromise = null;
     this.aggregator.clear();
+    this.controller.clearLogs();
     this.clearMemoryCaches();
     if (prevScope) {
       await this.localCache.clearScope(prevScope);

@@ -14,6 +14,7 @@ import {
   ShieldOff,
   Smartphone,
   Trash2,
+  UploadCloud,
   Wifi,
   WifiOff,
   X,
@@ -22,6 +23,7 @@ import {
 import { useI18n } from '../i18n';
 import type { StatusTab } from '../router';
 import { getActiveSyncErrorCount, type SyncDiagnosticsState } from '../syncDiagnostics';
+import type { DiagnosticsReporterStatus } from '../diagnosticsReporter';
 import type { ControllerStatus, LogEntry, RunnerDevice } from '../types';
 
 type LogLevelFilter = 'all' | 'warn' | 'error';
@@ -199,11 +201,13 @@ export function StatusView({
   credentialStorageMode,
   logs,
   diag,
+  diagnosticsStatus,
   canRename = true,
   leadingControl,
   onRenameRunner,
   onForceSync,
   onClearSyncDiag,
+  onSendDiagnosticsNow,
 }: {
   tab: StatusTab;
   onTabChange: (next: StatusTab) => void;
@@ -212,11 +216,13 @@ export function StatusView({
   credentialStorageMode: string;
   logs: LogEntry[];
   diag: SyncDiagnosticsState;
+  diagnosticsStatus?: DiagnosticsReporterStatus;
   canRename?: boolean;
   leadingControl?: ReactNode;
   onRenameRunner: (deviceId: string, name: string) => Promise<void>;
   onForceSync: () => void;
   onClearSyncDiag: () => void;
+  onSendDiagnosticsNow?: () => void | Promise<void>;
 }) {
   const { t } = useI18n();
   const [logLevel, setLogLevel] = useState<LogLevelFilter>('all');
@@ -1000,6 +1006,42 @@ export function StatusView({
                 {t('status.logs.title', { count: filteredLogs.length })}
               </span>
               <div className="nara-diag-level-group">
+                {diagnosticsStatus?.enabled && onSendDiagnosticsNow && (
+                  <>
+                    {(diagnosticsStatus.lastError ||
+                      diagnosticsStatus.pendingCount > 0 ||
+                      diagnosticsStatus.lastUploadedAt) && (
+                      <span
+                        className={`nara-diag-badge ${diagnosticsStatus.lastError ? 'err' : diagnosticsStatus.pendingCount > 0 ? 'busy' : 'ok'}`}
+                        title={diagnosticsStatus.lastError ?? diagnosticsStatus.lastBatchId ?? undefined}
+                        style={{ marginRight: 6 }}
+                      >
+                        {diagnosticsStatus.uploading
+                          ? t('status.logs.reporting')
+                          : diagnosticsStatus.lastError
+                            ? t('status.logs.reportFailed')
+                            : diagnosticsStatus.pendingCount > 0
+                              ? t('status.logs.reportQueued', { count: diagnosticsStatus.pendingCount })
+                              : t('status.logs.reportedAt', { time: formatClock(diagnosticsStatus.lastUploadedAt) })}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      className="nara-icon-btn"
+                      disabled={diagnosticsStatus.uploading}
+                      title={t('status.logs.reportNow')}
+                      aria-label={t('status.logs.reportNow')}
+                      onClick={() => void onSendDiagnosticsNow()}
+                      style={{ marginRight: 6 }}
+                    >
+                      {diagnosticsStatus.uploading ? (
+                        <Loader2 size={13} className="nara-spin" />
+                      ) : (
+                        <UploadCloud size={13} />
+                      )}
+                    </button>
+                  </>
+                )}
                 {(['all', 'warn', 'error'] as const).map((lv) => (
                   <button
                     key={lv}
