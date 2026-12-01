@@ -79,10 +79,39 @@ const TAG_QUICK_ERROR_MAP: Record<string, MessageKey> = {
   failed: 'tags.err.failed',
 };
 
+let tagCatalogAuthScope = '';
+let tagCatalogGeneration = 0;
 const tagCatalogCache = new Map<string, TaskTag[]>();
 
-export function updateCachedTagCatalog(executorId: string, tags: TaskTag[]): void {
-  tagCatalogCache.set(executorId, tags);
+function tagCatalogCacheKey(authScopeKey: string, executorId: string): string {
+  return `${authScopeKey}\0${executorId}`;
+}
+
+export function syncTagCatalogAuthScope(authScopeKey: string): void {
+  if (authScopeKey === tagCatalogAuthScope) return;
+  tagCatalogAuthScope = authScopeKey;
+  tagCatalogGeneration += 1;
+  tagCatalogCache.clear();
+}
+
+export function getTagCatalogGeneration(): number {
+  return tagCatalogGeneration;
+}
+
+export function getCachedTagCatalog(authScopeKey: string, executorId: string): TaskTag[] {
+  if (!authScopeKey || authScopeKey !== tagCatalogAuthScope) return [];
+  return tagCatalogCache.get(tagCatalogCacheKey(authScopeKey, executorId)) ?? [];
+}
+
+export function updateCachedTagCatalog(
+  authScopeKey: string,
+  executorId: string,
+  tags: TaskTag[],
+  expectedGeneration?: number,
+): void {
+  if (!authScopeKey || authScopeKey !== tagCatalogAuthScope) return;
+  if (expectedGeneration !== undefined && expectedGeneration !== tagCatalogGeneration) return;
+  tagCatalogCache.set(tagCatalogCacheKey(authScopeKey, executorId), tags);
 }
 
 function tagSwatchColor(color: TaskTagColor): string {
@@ -259,6 +288,7 @@ export function InlineThreadRename({
 
 export interface ThreadContextMenuProps {
   thread: UnifiedThread;
+  authScopeKey: string;
   position: Point;
   isMainBuddyThread?: boolean;
   onClose: () => void;
@@ -287,6 +317,7 @@ export interface ThreadContextMenuProps {
 
 export function ThreadContextMenu({
   thread,
+  authScopeKey,
   position,
   isMainBuddyThread = false,
   onClose,
@@ -313,6 +344,9 @@ export function ThreadContextMenu({
   const shareTriggerRef = useRef<HTMLButtonElement | null>(null);
   const moveTriggerRef = useRef<HTMLButtonElement | null>(null);
   const closeSubmenuTimerRef = useRef<number | null>(null);
+  const previouslyFocusedRef = useRef<HTMLElement | null>(null);
+  const didInitialFocusRef = useRef(false);
+  const focusSubmenuPendingRef = useRef(false);
 
   const [menuNow] = useState(() => new Date());
   const [coords, setCoords] = useState<Point>(position);
@@ -321,7 +355,9 @@ export function ThreadContextMenu({
   const [submenuCoords, setSubmenuCoords] = useState<Point | null>(null);
 
   // Lazy-loaded metadata for the targeted thread
-  const [tags, setTags] = useState<TaskTag[]>(() => tagCatalogCache.get(thread.executorId) ?? []);
+  const [tags, setTags] = useState<TaskTag[]>(() =>
+    getCachedTagCatalog(authScopeKey, thread.executorId),
+  );
   const [selectedTags, setSelectedTags] = useState<TaskTag[]>(thread.tags ?? []);
   const [tagsUnavailable, setTagsUnavailable] = useState(false);
   const [tagsBusy, setTagsBusy] = useState(false);
@@ -345,11 +381,40 @@ export function ThreadContextMenu({
 
   const snoozePresets = useMemo(() => taskSnoozeOptions(menuNow), [menuNow]);
 
+  // Capture the trigger element that had focus when the menu opened and restore it on dismiss
+  // unless an action moved focus to another interactive surface (e.g. a modal or inline rename).
+  useEffect(() => {
+    previouslyFocusedRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    return () => {
+      const restoreTarget = previouslyFocusedRef.current;
+      const active = document.activeElement;
+      const menuEl = menuRef.current;
+      const subEl = submenuRef.current;
+      const focusWasInMenu =
+        !active ||
+        active === document.body ||
+        Boolean(menuEl?.contains(active)) ||
+        Boolean(subEl?.contains(active));
+      if (focusWasInMenu && restoreTarget?.isConnected) {
+        queueMicrotask(() => {
+          const current = document.activeElement;
+          if (restoreTarget.isConnected && (!current || current === document.body)) {
+            restoreTarget.focus();
+          }
+        });
+      }
+    };
+  }, []);
+
   // Reset per-thread state when right-clicking a different thread while open.
   useEffect(() => {
+    didInitialFocusRef.current = false;
+    focusSubmenuPendingRef.current = false;
+    setPositioned(false);
     setOpenSubmenu(null);
     setSubmenuCoords(null);
-    setTags(tagCatalogCache.get(thread.executorId) ?? []);
+    setTags(getCachedTagCatalog(authScopeKey, thread.executorId));
     setSelectedTags(thread.tags ?? []);
     setTagsUnavailable(false);
     setHoveredTagId(null);
@@ -358,7 +423,7 @@ export function ThreadContextMenu({
     setProjectsLoading(false);
     setProjectsError(false);
     preflightRef.current = null;
-  }, [thread.id, thread.executorId]);
+  }, [thread.id, thread.executorId, authScopeKey]);
 
   // Prefetch dirty worktree check on menu open (non-blocking).
   useEffect(() => {
@@ -377,13 +442,15 @@ export function ThreadContextMenu({
 
   // Load task tags for this runner/session when menu opens.
   useEffect(() => {
-    if (!caps.canTag || caps.writesBlocked) return;
+    if (!caps.canTag || caps.writesBlocked || !authScopeKey) return;
     let alive = true;
+    const capturedScope = authScopeKey;
+    const capturedGen = getTagCatalogGeneration();
     void api
       .executeTaskTags(thread.executorId, { action: 'get', sessionIds: [thread.sessionId] })
       .then((res) => {
-        if (!alive) return;
-        updateCachedTagCatalog(thread.executorId, res.tags);
+        if (!alive || capturedGen !== getTagCatalogGeneration()) return;
+        updateCachedTagCatalog(capturedScope, thread.executorId, res.tags, capturedGen);
         setTags(res.tags);
         const row = res.sessions.find((s) => s.sessionId === thread.sessionId);
         if (row) {
@@ -393,7 +460,7 @@ export function ThreadContextMenu({
         }
       })
       .catch((err) => {
-        if (!alive) return;
+        if (!alive || capturedGen !== getTagCatalogGeneration()) return;
         if (taskTagErrorKey(err, 'get') === 'unavailable') {
           setTagsUnavailable(true);
         }
@@ -401,7 +468,7 @@ export function ThreadContextMenu({
     return () => {
       alive = false;
     };
-  }, [caps.canTag, caps.writesBlocked, thread.executorId, thread.sessionId]);
+  }, [caps.canTag, caps.writesBlocked, authScopeKey, thread.executorId, thread.sessionId]);
 
   // Load shared task state lazily when menu opens.
   useEffect(() => {
@@ -492,6 +559,50 @@ export function ThreadContextMenu({
     );
   }, [openSubmenu, projects, projectsLoading, projectsError, coords]);
 
+  // Move keyboard focus into the root menu once visible so Arrow/Enter/Escape work immediately.
+  useEffect(() => {
+    if (!positioned || didInitialFocusRef.current) return;
+    const menuEl = menuRef.current;
+    if (!menuEl) return;
+    didInitialFocusRef.current = true;
+    const first = menuEl.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)');
+    if (first) {
+      first.focus();
+    } else {
+      menuEl.focus();
+    }
+  }, [positioned]);
+
+  // Focus the first enabled item in an opened submenu once it is visible and positioned.
+  useEffect(() => {
+    if (!openSubmenu || !submenuCoords) return;
+    const subEl = submenuRef.current;
+    if (!subEl) return;
+    if (focusSubmenuPendingRef.current) {
+      focusSubmenuPendingRef.current = false;
+      const first = subEl.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)');
+      if (first) {
+        first.focus();
+      } else {
+        subEl.focus();
+      }
+      return;
+    }
+    if (openSubmenu === 'move' && !projectsLoading && document.activeElement === subEl) {
+      const first = subEl.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)');
+      first?.focus();
+    }
+  }, [openSubmenu, submenuCoords, projects, projectsLoading, projectsError]);
+
+  const getSubmenuTrigger = (sub: OpenSubmenu): HTMLButtonElement | null =>
+    sub === 'snooze'
+      ? snoozeTriggerRef.current
+      : sub === 'share'
+        ? shareTriggerRef.current
+        : sub === 'move'
+          ? moveTriggerRef.current
+          : null;
+
   // Dismiss on outside click, Escape, scroll, blur, or resize.
   useEffect(() => {
     const onPointerDown = (e: PointerEvent) => {
@@ -509,7 +620,9 @@ export function ThreadContextMenu({
         e.preventDefault();
         e.stopPropagation();
         if (openSubmenu) {
+          const trigger = getSubmenuTrigger(openSubmenu);
           setOpenSubmenu(null);
+          trigger?.focus();
         } else {
           onClose();
         }
@@ -564,14 +677,32 @@ export function ThreadContextMenu({
     }, 160);
   };
 
-  const activateSubmenu = (sub: OpenSubmenu) => {
+  const activateSubmenu = (sub: OpenSubmenu, focusFirst = false) => {
     cancelPendingSubmenuClose();
+    focusSubmenuPendingRef.current = Boolean(sub && focusFirst);
+    if (sub && sub === openSubmenu && focusFirst) {
+      const subEl = submenuRef.current;
+      if (subEl) {
+        focusSubmenuPendingRef.current = false;
+        const first = subEl.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)');
+        if (first) first.focus();
+        else subEl.focus();
+      }
+      return;
+    }
     setOpenSubmenu(sub);
   };
 
   const handleMenuKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     const container = e.currentTarget;
     const items = [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')];
+    if (e.key === 'ArrowLeft' && container === submenuRef.current) {
+      e.preventDefault();
+      const returnTarget = getSubmenuTrigger(openSubmenu);
+      setOpenSubmenu(null);
+      returnTarget?.focus();
+      return;
+    }
     if (items.length === 0) return;
     const idx = items.indexOf(document.activeElement as HTMLButtonElement);
     if (e.key === 'ArrowDown') {
@@ -582,23 +713,21 @@ export function ThreadContextMenu({
       e.preventDefault();
       const prev = items[(idx - 1 + items.length) % items.length];
       prev?.focus();
-    } else if (e.key === 'ArrowLeft' && container === submenuRef.current) {
+    } else if (e.key === 'Home') {
       e.preventDefault();
-      const returnTarget =
-        openSubmenu === 'snooze'
-          ? snoozeTriggerRef.current
-          : openSubmenu === 'share'
-            ? shareTriggerRef.current
-            : moveTriggerRef.current;
-      setOpenSubmenu(null);
-      returnTarget?.focus();
+      items[0]?.focus();
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      items[items.length - 1]?.focus();
     }
   };
 
   const toggleTagQuick = async (tag: TaskTag) => {
-    if (tagsBusy || caps.writesBlocked) return;
+    if (tagsBusy || caps.writesBlocked || !authScopeKey) return;
     const attached = selectedTags.some((tItem) => tItem.id === tag.id);
     const action = attached ? 'detach' : 'attach';
+    const capturedScope = authScopeKey;
+    const capturedGen = getTagCatalogGeneration();
     setTagsBusy(true);
     try {
       const res = await api.executeTaskTags(thread.executorId, {
@@ -606,12 +735,14 @@ export function ThreadContextMenu({
         sessionIds: [thread.sessionId],
         tagIds: [tag.id],
       });
-      updateCachedTagCatalog(thread.executorId, res.tags);
+      if (capturedGen !== getTagCatalogGeneration()) return;
+      updateCachedTagCatalog(capturedScope, thread.executorId, res.tags, capturedGen);
       setTags(res.tags);
       const next = res.sessions.find((s) => s.sessionId === thread.sessionId)?.tags ?? [];
       setSelectedTags(next);
       onTagsChanged(thread, next, res.tags);
     } catch (err) {
+      if (capturedGen !== getTagCatalogGeneration()) return;
       const errKey = taskTagErrorKey(err, action);
       onError?.(t(TAG_QUICK_ERROR_MAP[errKey] ?? 'tags.err.failed'));
     } finally {
@@ -649,6 +780,7 @@ export function ThreadContextMenu({
       <div
         ref={menuRef}
         role="menu"
+        tabIndex={-1}
         aria-label={t('threadMenu.ariaLabel')}
         className="nara-ctx-menu"
         style={{
@@ -696,11 +828,11 @@ export function ThreadContextMenu({
                 disabled={caps.writesBlocked}
                 onMouseEnter={() => activateSubmenu('snooze')}
                 onMouseLeave={() => scheduleSubmenuClose()}
-                onClick={() => activateSubmenu(openSubmenu === 'snooze' ? null : 'snooze')}
+                onClick={() => activateSubmenu(openSubmenu === 'snooze' ? null : 'snooze', true)}
                 onKeyDown={(e) => {
-                  if (e.key === 'ArrowRight') {
+                  if (e.key === 'ArrowRight' || e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault();
-                    activateSubmenu('snooze');
+                    activateSubmenu('snooze', true);
                   }
                 }}
               >
@@ -851,11 +983,11 @@ export function ThreadContextMenu({
                   disabled={caps.writesBlocked}
                   onMouseEnter={() => activateSubmenu('share')}
                   onMouseLeave={() => scheduleSubmenuClose()}
-                  onClick={() => activateSubmenu(openSubmenu === 'share' ? null : 'share')}
+                  onClick={() => activateSubmenu(openSubmenu === 'share' ? null : 'share', true)}
                   onKeyDown={(e) => {
-                    if (e.key === 'ArrowRight') {
+                    if (e.key === 'ArrowRight' || e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
-                      activateSubmenu('share');
+                      activateSubmenu('share', true);
                     }
                   }}
                 >
@@ -896,11 +1028,11 @@ export function ThreadContextMenu({
                 title={thread.running ? t('threadMenu.move.runningBlocked') : undefined}
                 onMouseEnter={() => activateSubmenu('move')}
                 onMouseLeave={() => scheduleSubmenuClose()}
-                onClick={() => activateSubmenu(openSubmenu === 'move' ? null : 'move')}
+                onClick={() => activateSubmenu(openSubmenu === 'move' ? null : 'move', true)}
                 onKeyDown={(e) => {
-                  if (e.key === 'ArrowRight') {
+                  if (e.key === 'ArrowRight' || e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault();
-                    activateSubmenu('move');
+                    activateSubmenu('move', true);
                   }
                 }}
               >
@@ -982,6 +1114,7 @@ export function ThreadContextMenu({
         <div
           ref={submenuRef}
           role="menu"
+          tabIndex={-1}
           aria-label={t('threadMenu.snooze.title')}
           className="nara-ctx-menu nara-ctx-submenu"
           style={{
@@ -1063,6 +1196,7 @@ export function ThreadContextMenu({
         <div
           ref={submenuRef}
           role="menu"
+          tabIndex={-1}
           aria-label={t('threadMenu.share.manage')}
           className="nara-ctx-menu nara-ctx-submenu"
           style={{
@@ -1128,6 +1262,7 @@ export function ThreadContextMenu({
         <div
           ref={submenuRef}
           role="menu"
+          tabIndex={-1}
           aria-label={t('threadMenu.move.action')}
           className="nara-ctx-menu nara-ctx-submenu nara-ctx-submenu-projects"
           style={{

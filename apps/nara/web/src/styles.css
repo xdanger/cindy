@@ -7813,6 +7813,10 @@ button:disabled {
   z-index: 120;
   min-width: 212px;
   max-width: 264px;
+  max-height: calc(100vh - 16px);
+  max-height: calc(100dvh - 16px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 4px;
   border-radius: 12px;
   background: var(--nara-elevated);

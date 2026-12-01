@@ -3,6 +3,7 @@
  * and `BrowserThreadAggregator` into one event-emitting facade for the React UI.
  */
 import {
+  buildSharedTaskInvitationLink,
   confirmRemoteSessionDeletion,
   projectionContainsInput,
   SESSION_DELETE_STATUS_CHANNEL,
@@ -35,7 +36,7 @@ import {
   type NaraPersistImageRef,
   type NaraSerializedAttachment,
 } from '../attachments';
-import { BrowserAuth } from './browserAuth';
+import { BrowserAuth, REGION_PUBLIC_ENDPOINTS } from './browserAuth';
 import { randomUuid } from './browserCrypto';
 import { BrowserNaraController, type BrowserControllerEvent } from './browserController';
 import {
@@ -1461,7 +1462,30 @@ export class BrowserNaraRuntime {
             }
           }
         }
+      } else if (
+        push.channel === 'local-db:sessions:patched' &&
+        push.payload &&
+        typeof push.payload === 'object'
+      ) {
+        const p = push.payload as { sessionId?: unknown; patch?: unknown };
+        if (
+          typeof p.sessionId === 'string' &&
+          p.patch &&
+          typeof p.patch === 'object' &&
+          (p.patch as Record<string, unknown>).status === 'deleted'
+        ) {
+          const threadKey = makeThreadKey(push.deviceId, p.sessionId);
+          this.aggregator.applyLocalThreadPatch(threadKey, { status: 'deleted' });
+          this.purgeDeletedThreadCache(threadKey);
+        }
       }
+    } else if (
+      ev.type === 'threads-changed' &&
+      ev.data?.reason === 'delete' &&
+      typeof ev.data.threadId === 'string'
+    ) {
+      this.aggregator.applyLocalThreadPatch(ev.data.threadId, { status: 'deleted' });
+      this.purgeDeletedThreadCache(ev.data.threadId);
     }
     this.emitLocal(ev);
   }
@@ -3455,19 +3479,31 @@ export class BrowserNaraRuntime {
 
   async getThreadMessages(threadId: string, limit = 80): Promise<ThreadMessagesResponse> {
     if (this.isFollowerProxy()) {
+      const startGen = this.scopeGeneration;
+      const startHistoryGen = this.threadHistoryGeneration.get(threadId) ?? 0;
       const startedAtSeq = this.liveThreads.getEventSeq(threadId);
-      const liveResult = await this.runOrProxy<ThreadMessagesResponse>(
-        'getThreadMessages',
-        [threadId, limit],
-        () => this.getThreadMessages(threadId, limit),
-        { retryOnFailover: true },
-      );
-      this.setMemThreadMessages(
-        threadId,
-        boundThreadMessagesResponse(liveResult, DEFAULT_MAX_MESSAGES_PER_THREAD),
-      );
-      this.liveThreads.applyMessagesResponse(threadId, liveResult, { startedAtSeq });
-      return liveResult;
+      this.beginThreadOp(threadId);
+      try {
+        const liveResult = await this.runOrProxy<ThreadMessagesResponse>(
+          'getThreadMessages',
+          [threadId, limit],
+          () => this.getThreadMessages(threadId, limit),
+          { retryOnFailover: true },
+        );
+        if (
+          this.scopeGeneration === startGen &&
+          (this.threadHistoryGeneration.get(threadId) ?? 0) === startHistoryGen
+        ) {
+          this.setMemThreadMessages(
+            threadId,
+            boundThreadMessagesResponse(liveResult, DEFAULT_MAX_MESSAGES_PER_THREAD),
+          );
+          this.liveThreads.applyMessagesResponse(threadId, liveResult, { startedAtSeq });
+        }
+        return liveResult;
+      } finally {
+        this.endThreadOp(threadId);
+      }
     }
     return this.getThreadMessagesForCaller(threadId, limit, this.tabLeader.tabId);
   }
@@ -4966,7 +5002,8 @@ export class BrowserNaraRuntime {
     threadId: string,
     opts?: { deleteTarget?: SessionDeleteTarget },
   ): Promise<void> {
-    return this.runOrProxy('deleteThread', [threadId, opts], async () => {
+    const wasFollower = this.isFollowerProxy();
+    await this.runOrProxy('deleteThread', [threadId, opts], async () => {
       const parsed = parseThreadKey(threadId);
       if (!parsed) throw new Error('Invalid thread id');
       const startGen = this.scopeGeneration;
@@ -5016,6 +5053,10 @@ export class BrowserNaraRuntime {
       }
       this.emit({ type: 'threads-changed', data: { reason: 'delete', threadId } });
     });
+    if (wasFollower) {
+      this.aggregator.applyLocalThreadPatch(threadId, { status: 'deleted' });
+      this.purgeDeletedThreadCache(threadId);
+    }
   }
 
   async regenerateThreadTitle(threadId: string): Promise<{ title: string | null }> {
@@ -5165,7 +5206,25 @@ export class BrowserNaraRuntime {
     command: SharedTaskHostCommand,
   ): Promise<T> {
     return this.runOrProxy('invokeSharedTaskHost', [executorId, command], async () => {
-      return this.controller.invoke<T>(executorId, SHARED_TASK_HOST_CHANNEL, [command]);
+      const res = await this.controller.invoke<T>(executorId, SHARED_TASK_HOST_CHANNEL, [command]);
+      if (command.action === 'invite' && res && typeof res === 'object' && !Array.isArray(res)) {
+        const rec = res as { invitation?: unknown; invitationLink?: unknown };
+        if (
+          typeof rec.invitation === 'string' &&
+          (typeof rec.invitationLink !== 'string' || !rec.invitationLink.trim())
+        ) {
+          try {
+            const region = this.auth.getRegion();
+            const server = REGION_PUBLIC_ENDPOINTS[region].deviceLinkApiBaseUrl;
+            const app = region === 'cn' ? 'cindycn' : 'cindy';
+            const invitationLink = buildSharedTaskInvitationLink(rec.invitation, server, app);
+            return { ...rec, invitationLink } as T;
+          } catch {
+            // Fall back to the bare invitation token if non-standard.
+          }
+        }
+      }
+      return res;
     });
   }
 

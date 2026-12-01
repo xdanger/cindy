@@ -1043,13 +1043,23 @@ export function ThreadShareModal({
     setBusy(true);
     setError(null);
     try {
-      const next = await api.invokeSharedTaskHost<SharedTaskHostState>(thread.executorId, {
+      const opened = await api.invokeSharedTaskHost<{ sharedTaskId?: string }>(thread.executorId, {
         action: 'open',
         sessionId: thread.sessionId,
       });
+      const next = await api.invokeSharedTaskHost<SharedTaskHostState>(thread.executorId, {
+        action: 'state',
+        sessionId: thread.sessionId,
+      });
       setState(next);
-      if (next?.detail?.status === 'active') {
-        await copyInviteFor(next.detail.sharedTaskId, next.detail.title);
+      const sharedTaskId =
+        next?.detail?.status === 'active'
+          ? next.detail.sharedTaskId
+          : typeof opened?.sharedTaskId === 'string' && opened.sharedTaskId.trim()
+            ? opened.sharedTaskId
+            : null;
+      if (sharedTaskId) {
+        await copyInviteFor(sharedTaskId, next?.detail?.title || thread.title);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : t('threadMenu.share.failed'));

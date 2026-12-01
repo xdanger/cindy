@@ -67,7 +67,11 @@ import type {
 import { LoginView } from './components/LoginView';
 import { ThreadSidebar, type SidebarFilter } from './components/ThreadSidebar';
 import { BuddyAvatar, BuddySidebar } from './components/BuddySidebar';
-import { ThreadContextMenu, updateCachedTagCatalog } from './components/ThreadContextMenu';
+import {
+  ThreadContextMenu,
+  syncTagCatalogAuthScope,
+  updateCachedTagCatalog,
+} from './components/ThreadContextMenu';
 import {
   ThreadArchiveConfirmModal,
   ThreadCustomSnoozeModal,
@@ -780,6 +784,7 @@ export function App() {
   useEffect(() => {
     const prevScope = prevAuthScopeKeyRef.current;
     prevAuthScopeKeyRef.current = authScopeKey;
+    syncTagCatalogAuthScope(authScopeKey);
     const nextPending = authScopeKey ? api.peekPendingCreations() : {};
     pendingCreationsRef.current = nextPending;
     setPendingCreationsById(nextPending);
@@ -789,6 +794,9 @@ export function App() {
     // Always drop synthesized deep-link fallback state on any account/region boundary change
     // so cached task metadata from a prior account can never leak into a newly signed-in account.
     if (prevScope !== authScopeKey) {
+      setThreadContextMenu(null);
+      setThreadModal(null);
+      setRenamingThreadId(null);
       deepLinkThreadRef.current = null;
       setDeepLinkThread(null);
       setDeepLinkUnavailableId(null);
@@ -2934,7 +2942,7 @@ export function App() {
 
         if (channel === 'local-db:task-tags:changed') {
           const catalog = normalizeTaskTags(payload.tags, 256);
-          updateCachedTagCatalog(deviceId, catalog);
+          updateCachedTagCatalog(authScopeKeyRef.current, deviceId, catalog);
           setThreads((prev) => {
             let changed = false;
             const next = prev.map((th) => {
@@ -4749,7 +4757,7 @@ export function App() {
 
   const handleThreadTagsChanged = useCallback(
     (thread: UnifiedThread, nextTags: TaskTag[], catalog: TaskTag[]) => {
-      updateCachedTagCatalog(thread.executorId, catalog);
+      updateCachedTagCatalog(authScopeKeyRef.current, thread.executorId, catalog);
       setThreads((prev) => {
         const next = prev.map((th) => {
           if (th.id === thread.id) return { ...th, tags: nextTags };
@@ -4941,8 +4949,7 @@ export function App() {
   const executeDeleteThread = useCallback(
     async (thread: UnifiedThread) => {
       const targetId = thread.id;
-      const deleteTarget =
-        thread.source === 'side-chat' && thread.sideChatPromoted ? ('task' as const) : undefined;
+      const deleteTarget = thread.sideChatPromoted ? ('task' as const) : undefined;
       await api.deleteThread(targetId, deleteTarget ? { deleteTarget } : undefined);
       setThreads((prev) => {
         const filtered = prev.filter((item) => item.id !== targetId);
@@ -6005,6 +6012,7 @@ export function App() {
         return (
           <ThreadContextMenu
             thread={target}
+            authScopeKey={authScopeKey}
             position={threadContextMenu.position}
             isMainBuddyThread={threadContextMenu.isMainBuddyThread}
             onClose={() => setThreadContextMenu(null)}

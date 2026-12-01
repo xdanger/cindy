@@ -3810,6 +3810,70 @@ describe('BrowserNaraRuntime & review regressions', () => {
       rt.dispose();
     });
 
+    // Basis: Desktop hosts returning only `{ invitation }` from `maker:shared-task` `invite` must still yield a clickable `invitationLink` built via `buildSharedTaskInvitationLink`, while preserving host-provided links.
+    // Coverage gap: prior tests only checked `maker:shared-task` `state` and never exercised `invite` link synthesis or cross-tab follower cache invalidation on deletion.
+    // Minimal failing input: `invite` returning `{ invitation: '<43-char-token>' }` without `invitationLink`, and a follower tab holding a cached transcript receiving a `threads-changed` delete broadcast.
+    // Tier: unit
+    it('builds clickable shared-task invitationLink fallback and purges follower memory cache on deletion broadcast', async () => {
+      const sharedIdb = createSharedInMemoryIdb();
+      const rt = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
+      await rt.bootstrap();
+
+      const validToken = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcdefg';
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel, args) => {
+        if (channel === 'maker:shared-task') {
+          const cmd = (args?.[0] ?? {}) as { action?: string; sharedTaskId?: string };
+          if (cmd.action === 'invite' && cmd.sharedTaskId === 'share-bare') {
+            return { invitation: validToken, expiresAt: Date.now() + 60_000 };
+          }
+          if (cmd.action === 'invite' && cmd.sharedTaskId === 'share-link') {
+            return {
+              invitation: validToken,
+              invitationLink: 'https://agent-net.example/shared-task/join#' + validToken,
+            };
+          }
+        }
+        return null;
+      });
+
+      const bareRes = await rt.invokeSharedTaskHost<{ invitation: string; invitationLink?: string }>(
+        'dev-1',
+        { action: 'invite', sharedTaskId: 'share-bare' },
+      );
+      expect(bareRes.invitationLink).toBe(
+        `https://device-link.cindy.com.cn/shared-task/join#${validToken}?app=cindycn`,
+      );
+
+      const linkRes = await rt.invokeSharedTaskHost<{ invitation: string; invitationLink?: string }>(
+        'dev-1',
+        { action: 'invite', sharedTaskId: 'share-link' },
+      );
+      expect(linkRes.invitationLink).toBe('https://agent-net.example/shared-task/join#' + validToken);
+
+      // Seed in-memory transcript cache on a runtime simulating a follower tab, then deliver a delete hub event.
+      (rt as unknown as {
+        setMemThreadMessages: (k: string, v: unknown) => void;
+        handleRemoteHubEvent: (ev: unknown) => void;
+      }).setMemThreadMessages('dev-1::s-follower', {
+        threadId: 'dev-1::s-follower',
+        executorId: 'dev-1',
+        sessionId: 's-follower',
+        session: { id: 's-follower', title: 'Secret' },
+        messages: [{ id: 'm1', role: 'user', content: 'hi', createdAt: 1000 }],
+        pendingInteractions: [],
+        inTurn: false,
+      });
+      expect(await rt.getCachedThreadMessages('dev-1::s-follower')).not.toBeNull();
+
+      (rt as unknown as { handleRemoteHubEvent: (ev: unknown) => void }).handleRemoteHubEvent({
+        type: 'threads-changed',
+        data: { reason: 'delete', threadId: 'dev-1::s-follower' },
+      });
+      expect(await rt.getCachedThreadMessages('dev-1::s-follower')).toBeNull();
+
+      rt.dispose();
+    });
+
     // Basis: Killing and reopening the browser must render cached sessions, transcripts, and
     // persisted last-used model/workingDir/executor/route immediately from IndexedDB without
     // blocking on network token refresh or desktop reconnection, then start controller once online.

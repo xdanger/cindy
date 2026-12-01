@@ -1323,4 +1323,75 @@ describe('BrowserThreadAggregator per-runner failure backoff', () => {
     agg.applyLocalThreadPatch('dev-1::s1', { status: 'deleted' });
     expect(agg.getCachedThread('dev-1::s1')).toBeUndefined();
   });
+
+  // Basis: an in-flight `syncAll` that started before a local context-menu edit (rename, pin, snooze, tags, project move) must not clobber the newer values with stale row data.
+  // Coverage gap: prior aggregator tests only verified `status`/`activityAt` preservation across in-flight `syncAll`, not metadata fields patched by `applyLocalThreadPatch` or `applySessionTags`.
+  // Minimal failing input: start `syncAll`, pause its `sessions:list` response, apply local title/pin/snooze/tag/project mutations, then resolve `sessions:list` with the stale pre-edit row.
+  // Tier: unit
+  it('preserves local metadata edits when an earlier in-flight syncAll resolves with stale rows', async () => {
+    let resolveList!: (rows: unknown[]) => void;
+    let listCalls = 0;
+    const staleRow = {
+      id: 's1',
+      title: 'Old Title',
+      workingDir: '/Users/dev/old-proj',
+      workspaceKind: 'project',
+      status: 'active',
+      pinnedAt: null,
+      snoozedUntil: null,
+      tags: [],
+      createdAt: 1000,
+      updatedAt: 2000,
+    };
+
+    const controller: ThreadControllerPort = {
+      listDevices: async () => [makeRunner('dev-1', 'Mac')],
+      ensureLink: async () => undefined,
+      subscribe: async () => undefined,
+      invoke: async (_deviceId, channel) => {
+        if (channel === 'local-db:sessions:list') {
+          listCalls += 1;
+          if (listCalls === 1) return [staleRow];
+          return new Promise((resolve) => {
+            resolveList = resolve;
+          });
+        }
+        return [];
+      },
+    };
+
+    const agg = new BrowserThreadAggregator(controller);
+    await agg.syncAll('active');
+
+    // Start a second syncAll that pauses before returning the stale pre-edit row.
+    const inFlightSync = agg.syncAll('active');
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const newTag = { id: 'tag-new', name: 'Urgent', color: 'red' as const, favoriteOrder: 0, revision: 1 };
+    const snoozeIso = new Date(Date.now() + 3_600_000).toISOString();
+    agg.applyLocalThreadPatch('dev-1::s1', {
+      title: 'New Title',
+      pinnedAt: '2026-12-01T12:00:00.000Z',
+      snoozedUntil: snoozeIso,
+      workspaceKind: 'dialogue',
+      workingDir: '/Users/dev/.cindy/dialogue/1',
+      projectDir: null,
+    });
+    agg.applySessionTags('dev-1::s1', [newTag]);
+
+    // Now the earlier syncAll completes with the stale row.
+    resolveList([staleRow]);
+    await inFlightSync;
+
+    const after = agg.getCachedThread('dev-1::s1');
+    expect(after?.title).toBe('New Title');
+    expect(after?.pinned).toBe(true);
+    expect(after?.pinnedAt).toBe('2026-12-01T12:00:00.000Z');
+    expect(after?.snoozedUntil).toBe(snoozeIso);
+    expect(after?.waitingOn).toBe('schedule');
+    expect(after?.workspaceKind).toBe('dialogue');
+    expect(after?.projectDir).toBeNull();
+    expect(after?.tags).toEqual([newTag]);
+  });
 });

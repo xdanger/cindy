@@ -2226,12 +2226,13 @@ export class DemoNaraRuntime {
         sharedTaskId,
         title: rec?.thread.title ?? 'Thread',
       });
-      return this.invokeSharedTaskHost<T>(executorId, { action: 'state', sessionId: command.sessionId });
+      return { sharedTaskId } as T;
     }
     if (command.action === 'invite') {
+      const demoToken = 'DemoSharedTaskInviteToken0123456789abcdefgh';
       return {
-        invitation: `cindy-share-${command.sharedTaskId}`,
-        invitationLink: `https://runcindy.com/shared/${command.sharedTaskId}`,
+        invitation: demoToken,
+        invitationLink: `https://device-link.cindy.app/shared-task/join#${demoToken}`,
       } as T;
     }
     if (command.action === 'close') {

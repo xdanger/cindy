@@ -160,11 +160,24 @@ const META_CACHE_TTL_MS = 120_000;
 const MAX_LIVE_PATCH_ENTRIES = 256;
 const LIVE_PATCH_TTL_MS = 60_000;
 
+interface LiveSessionFieldPatch {
+  title?: string;
+  pinnedAt?: string | null;
+  snoozedUntil?: string | null;
+  snoozedAt?: string | null;
+  userSendAt?: string | null;
+  workingDir?: string | null;
+  projectDir?: string | null;
+  workspaceKind?: string | null;
+  tags?: TaskTag[];
+}
+
 interface LiveSessionPatch {
   deviceId: string;
   seq: number;
   activityAt: number | null;
   status: 'active' | 'archived' | 'deleted' | null;
+  fields: LiveSessionFieldPatch;
   recordedAtMs: number;
 }
 
@@ -266,7 +279,11 @@ export class BrowserThreadAggregator {
   private recordLivePatch(
     deviceId: string,
     key: string,
-    update: { activityAt?: number | null; status?: 'active' | 'archived' | 'deleted' | null },
+    update: {
+      activityAt?: number | null;
+      status?: 'active' | 'archived' | 'deleted' | null;
+      fields?: LiveSessionFieldPatch;
+    },
   ): void {
     const prev = this.liveSessionPatches.get(key);
     const nextStatus = update.status !== undefined ? update.status : (prev?.status ?? null);
@@ -274,12 +291,20 @@ export class BrowserThreadAggregator {
       nextStatus === 'deleted'
         ? null
         : Math.max(prev?.activityAt ?? 0, update.activityAt ?? 0) || null;
+    const nextFields: LiveSessionFieldPatch =
+      nextStatus === 'deleted'
+        ? {}
+        : {
+            ...(prev?.fields ?? {}),
+            ...(update.fields ?? {}),
+          };
     this.liveSessionPatches.delete(key);
     this.liveSessionPatches.set(key, {
       deviceId,
       seq: ++this.patchPushSeq,
       activityAt: nextActivityAt,
       status: nextStatus,
+      fields: nextFields,
       recordedAtMs: this.nowFn(),
     });
     while (this.liveSessionPatches.size > MAX_LIVE_PATCH_ENTRIES) {
@@ -579,10 +604,69 @@ export class BrowserThreadAggregator {
           ? patch.status
           : null;
       const activityTs = patch ? asTimestamp(patch.lastActivityAt ?? patch.userSendAt, 0) : 0;
-      if (patchStatus !== null || activityTs > 0) {
+      const pushedFields: LiveSessionFieldPatch = {};
+      if (patch) {
+        if ('title' in patch && typeof patch.title === 'string') {
+          pushedFields.title = patch.title.trim() || 'Untitled thread';
+        }
+        if ('pinnedAt' in patch) {
+          pushedFields.pinnedAt =
+            typeof patch.pinnedAt === 'string' && patch.pinnedAt.trim() ? patch.pinnedAt : null;
+        }
+        if ('snoozedUntil' in patch) {
+          pushedFields.snoozedUntil =
+            typeof patch.snoozedUntil === 'string' && patch.snoozedUntil.trim()
+              ? patch.snoozedUntil
+              : null;
+        }
+        if ('snoozedAt' in patch) {
+          pushedFields.snoozedAt =
+            typeof patch.snoozedAt === 'string' && patch.snoozedAt.trim() ? patch.snoozedAt : null;
+        } else if ('snoozedUntil' in patch) {
+          pushedFields.snoozedAt = pushedFields.snoozedUntil
+            ? (thread?.snoozedAt ?? new Date(this.nowFn()).toISOString())
+            : null;
+        }
+        if ('userSendAt' in patch) {
+          pushedFields.userSendAt =
+            typeof patch.userSendAt === 'string' && patch.userSendAt.trim()
+              ? patch.userSendAt
+              : typeof patch.userSendAt === 'number' && Number.isFinite(patch.userSendAt)
+                ? new Date(patch.userSendAt).toISOString()
+                : null;
+        }
+        if ('workspaceKind' in patch) {
+          pushedFields.workspaceKind =
+            typeof patch.workspaceKind === 'string' && patch.workspaceKind.trim()
+              ? patch.workspaceKind.trim()
+              : null;
+        }
+        if ('workingDir' in patch) {
+          pushedFields.workingDir =
+            typeof patch.workingDir === 'string' && patch.workingDir.trim()
+              ? patch.workingDir.trim()
+              : null;
+        }
+        if ('projectDir' in patch) {
+          pushedFields.projectDir =
+            typeof patch.projectDir === 'string' && patch.projectDir.trim()
+              ? patch.projectDir.trim()
+              : null;
+        } else if (pushedFields.workspaceKind === 'dialogue') {
+          pushedFields.projectDir = null;
+        } else if ('workingDir' in patch) {
+          pushedFields.projectDir = pushedFields.workingDir ?? null;
+        }
+        if ('tags' in patch) {
+          pushedFields.tags = normalizeTaskTags(patch.tags);
+        }
+      }
+      const hasPushedFields = Object.keys(pushedFields).length > 0;
+      if (patchStatus !== null || activityTs > 0 || hasPushedFields) {
         this.recordLivePatch(deviceId, key, {
           ...(patchStatus !== null ? { status: patchStatus } : {}),
           ...(activityTs > 0 ? { activityAt: activityTs } : {}),
+          ...(hasPushedFields ? { fields: pushedFields } : {}),
         });
       }
       if (patchStatus === 'deleted') {
@@ -1253,17 +1337,26 @@ export class BrowserThreadAggregator {
                 Boolean(companionId) ||
                 (typeof row.source === 'string' && row.source.toLowerCase() === 'bot');
               const patchedStatus = mayPredatePatch ? livePatch.status : null;
+              const patchedFields = mayPredatePatch ? livePatch.fields : null;
               if (!isBuddyThread && patchedStatus !== null && patchedStatus !== status) return null;
+              const effectiveWorkingDir =
+                patchedFields && 'workingDir' in patchedFields
+                  ? (patchedFields.workingDir ?? null)
+                  : workingDir;
               const workspaceKind =
-                typeof row.workspaceKind === 'string' && row.workspaceKind.trim()
-                  ? row.workspaceKind.trim()
-                  : null;
+                patchedFields && 'workspaceKind' in patchedFields
+                  ? (patchedFields.workspaceKind ?? null)
+                  : typeof row.workspaceKind === 'string' && row.workspaceKind.trim()
+                    ? row.workspaceKind.trim()
+                    : null;
               const rawProjectDir =
                 workspaceKind === 'dialogue'
                   ? null
-                  : (typeof row.projectDir === 'string' && row.projectDir.trim()) ||
-                    (typeof companion?.taskProjectDir === 'string' && companion.taskProjectDir.trim()) ||
-                    workingDir;
+                  : patchedFields && 'projectDir' in patchedFields
+                    ? (patchedFields.projectDir ?? null)
+                    : (typeof row.projectDir === 'string' && row.projectDir.trim()) ||
+                      (typeof companion?.taskProjectDir === 'string' && companion.taskProjectDir.trim()) ||
+                      effectiveWorkingDir;
               const projectDir = collapseWorktreeDir(rawProjectDir);
               const remoteHostId =
                 typeof row.remoteHostId === 'string' && row.remoteHostId.trim()
@@ -1276,12 +1369,14 @@ export class BrowserThreadAggregator {
                 prev,
                 updatedAt,
                 createdAt,
-                workingDir,
+                workingDir: effectiveWorkingDir,
                 projectDir,
+                workspaceKind,
                 remoteHostId,
                 companionId,
                 isBuddyThread,
                 patchedStatus,
+                patchedFields,
               };
             })
             .filter((item): item is NonNullable<typeof item> => item !== null);
@@ -1308,10 +1403,12 @@ export class BrowserThreadAggregator {
             createdAt,
             workingDir,
             projectDir,
+            workspaceKind,
             remoteHostId,
             companionId,
             isBuddyThread,
             patchedStatus,
+            patchedFields,
           } of preparedSessions) {
             seenIds.add(key);
 
@@ -1325,13 +1422,54 @@ export class BrowserThreadAggregator {
               (compKey ? projectNames.get(compKey) : null) ?? extractProjectBasename(projectDir);
             const needsYou = pendingInteractionCount > 0 || Boolean(activeMeta?.needsYou);
 
+            const effectiveTitle =
+              patchedFields && patchedFields.title !== undefined
+                ? patchedFields.title
+                : (typeof row.title === 'string' && row.title.trim()) || 'Untitled thread';
+            const effectivePinnedAt =
+              patchedFields && 'pinnedAt' in patchedFields
+                ? (patchedFields.pinnedAt ?? null)
+                : typeof row.pinnedAt === 'string' && row.pinnedAt.trim()
+                  ? row.pinnedAt
+                  : null;
+            const effectivePinned =
+              patchedFields && 'pinnedAt' in patchedFields
+                ? effectivePinnedAt !== null
+                : Boolean(row.pinned ?? row.isPinned ?? row.pinnedAt);
+            const effectiveSnoozedUntil =
+              patchedFields && 'snoozedUntil' in patchedFields
+                ? (patchedFields.snoozedUntil ?? null)
+                : typeof row.snoozedUntil === 'string' && row.snoozedUntil.trim()
+                  ? row.snoozedUntil
+                  : null;
+            const effectiveSnoozedAt =
+              patchedFields && 'snoozedAt' in patchedFields
+                ? (patchedFields.snoozedAt ?? null)
+                : typeof row.snoozedAt === 'string' && row.snoozedAt.trim()
+                  ? row.snoozedAt
+                  : null;
+            const effectiveUserSendAt =
+              patchedFields && 'userSendAt' in patchedFields
+                ? (patchedFields.userSendAt ?? null)
+                : typeof row.userSendAt === 'string' && row.userSendAt.trim()
+                  ? row.userSendAt
+                  : typeof row.userSendAt === 'number' && Number.isFinite(row.userSendAt)
+                    ? new Date(row.userSendAt).toISOString()
+                    : null;
+            const effectiveTags =
+              patchedFields && patchedFields.tags !== undefined
+                ? patchedFields.tags
+                : 'tags' in row
+                  ? normalizeTaskTags(row.tags)
+                  : (prev?.tags ?? []);
+
             const thread: UnifiedThread = {
               id: key,
               sessionId: sid,
               executorId: runner.deviceId,
               executorName: runner.name,
               executorOnline: true,
-              title: (typeof row.title === 'string' && row.title.trim()) || 'Untitled thread',
+              title: effectiveTitle,
               preview: extractPreview(row) ?? prev?.preview ?? null,
               workingDir,
               projectDir,
@@ -1355,10 +1493,7 @@ export class BrowserThreadAggregator {
               remoteHostId,
               source:
                 typeof row.source === 'string' && row.source.trim() ? row.source.trim() : null,
-              workspaceKind:
-                typeof row.workspaceKind === 'string' && row.workspaceKind.trim()
-                  ? row.workspaceKind.trim()
-                  : null,
+              workspaceKind,
               orcaRole:
                 typeof row.orcaRole === 'string' && row.orcaRole.trim()
                   ? row.orcaRole.trim()
@@ -1372,25 +1507,23 @@ export class BrowserThreadAggregator {
                     : isBuddyThread
                       ? 'active'
                       : status,
-              pinned: Boolean(row.pinned ?? row.isPinned ?? row.pinnedAt),
-              pinnedAt:
-                typeof row.pinnedAt === 'string' && row.pinnedAt.trim() ? row.pinnedAt : null,
-              snoozedUntil:
-                typeof row.snoozedUntil === 'string' && row.snoozedUntil.trim()
-                  ? row.snoozedUntil
-                  : null,
-              snoozedAt:
-                typeof row.snoozedAt === 'string' && row.snoozedAt.trim() ? row.snoozedAt : null,
-              userSendAt:
-                typeof row.userSendAt === 'string' && row.userSendAt.trim()
-                  ? row.userSendAt
-                  : typeof row.userSendAt === 'number' && Number.isFinite(row.userSendAt)
-                    ? new Date(row.userSendAt).toISOString()
-                    : null,
-              tags: 'tags' in row ? normalizeTaskTags(row.tags) : (prev?.tags ?? []),
+              pinned: effectivePinned,
+              pinnedAt: effectivePinnedAt,
+              snoozedUntil: effectiveSnoozedUntil,
+              snoozedAt: effectiveSnoozedAt,
+              userSendAt: effectiveUserSendAt,
+              tags: effectiveTags,
               running: activeMeta?.running ?? false,
               needsYou,
-              waitingOn: resolveWaitingOn(row, needsYou),
+              waitingOn: resolveWaitingOn(
+                {
+                  ...row,
+                  snoozedUntil: effectiveSnoozedUntil,
+                  snoozedAt: effectiveSnoozedAt,
+                  userSendAt: effectiveUserSendAt,
+                },
+                needsYou,
+              ),
               pendingInteractionCount,
               createdAt,
               updatedAt,
@@ -1642,64 +1775,91 @@ export class BrowserThreadAggregator {
   ): UnifiedThread | null {
     const parsed = parseThreadKey(threadId);
     if (!parsed) return null;
-    if (patch.status !== undefined) {
-      this.recordLivePatch(parsed.executorId, threadId, { status: patch.status });
-    }
-    if (patch.status === 'deleted') {
-      this.cache.delete(threadId);
-      this.liveTouchedThreads.add(threadId);
-      return null;
-    }
     const thread = this.cache.get(threadId);
-    if (!thread) return null;
-    if (patch.status === 'active' || patch.status === 'archived') {
-      thread.status = patch.status;
-    }
+    const liveFields: LiveSessionFieldPatch = {};
     if (patch.title !== undefined) {
-      thread.title = patch.title.trim() || 'Untitled thread';
+      liveFields.title = patch.title.trim() || 'Untitled thread';
     }
     if (patch.pinnedAt !== undefined) {
-      thread.pinnedAt = patch.pinnedAt;
-      thread.pinned = patch.pinnedAt !== null;
+      liveFields.pinnedAt = patch.pinnedAt;
     }
     if (patch.snoozedUntil !== undefined || patch.snoozedAt !== undefined) {
       const nextUntil =
-        patch.snoozedUntil !== undefined ? patch.snoozedUntil : (thread.snoozedUntil ?? null);
+        patch.snoozedUntil !== undefined ? patch.snoozedUntil : (thread?.snoozedUntil ?? null);
       const nextAt =
         patch.snoozedAt !== undefined
           ? patch.snoozedAt
           : nextUntil
             ? new Date(this.nowFn()).toISOString()
             : null;
-      thread.snoozedUntil = nextUntil;
-      thread.snoozedAt = nextAt;
-      thread.waitingOn = resolveWaitingOn(
-        {
-          source: thread.source,
-          snoozedUntil: nextUntil,
-          snoozedAt: nextAt,
-          userSendAt: thread.userSendAt,
-        },
-        thread.needsYou,
-      );
+      liveFields.snoozedUntil = nextUntil;
+      liveFields.snoozedAt = nextAt;
     }
     if (
       patch.workingDir !== undefined ||
       patch.projectDir !== undefined ||
       patch.workspaceKind !== undefined
     ) {
-      if (patch.workspaceKind !== undefined) {
-        thread.workspaceKind = patch.workspaceKind;
-      }
-      if (patch.workingDir !== undefined) {
-        thread.workingDir = patch.workingDir;
-      }
+      const nextWorkspaceKind =
+        patch.workspaceKind !== undefined ? patch.workspaceKind : (thread?.workspaceKind ?? null);
+      const nextWorkingDir =
+        patch.workingDir !== undefined ? patch.workingDir : (thread?.workingDir ?? null);
       const rawDir =
-        thread.workspaceKind === 'dialogue'
+        nextWorkspaceKind === 'dialogue'
           ? null
-          : (patch.projectDir !== undefined ? patch.projectDir : thread.projectDir) ??
-            thread.workingDir;
-      thread.projectDir = collapseWorktreeDir(rawDir);
+          : (patch.projectDir !== undefined ? patch.projectDir : thread?.projectDir) ??
+            nextWorkingDir;
+      liveFields.workspaceKind = nextWorkspaceKind;
+      liveFields.workingDir = nextWorkingDir;
+      liveFields.projectDir = collapseWorktreeDir(rawDir);
+    }
+    if (patch.tags !== undefined) {
+      liveFields.tags = normalizeTaskTags(patch.tags);
+    }
+    const hasLiveFields = Object.keys(liveFields).length > 0;
+    if (patch.status !== undefined || hasLiveFields) {
+      this.recordLivePatch(parsed.executorId, threadId, {
+        ...(patch.status !== undefined ? { status: patch.status } : {}),
+        ...(hasLiveFields ? { fields: liveFields } : {}),
+      });
+    }
+    if (patch.status === 'deleted') {
+      this.cache.delete(threadId);
+      this.liveTouchedThreads.add(threadId);
+      return null;
+    }
+    if (!thread) return null;
+    if (patch.status === 'active' || patch.status === 'archived') {
+      thread.status = patch.status;
+    }
+    if (liveFields.title !== undefined) {
+      thread.title = liveFields.title;
+    }
+    if ('pinnedAt' in liveFields) {
+      thread.pinnedAt = liveFields.pinnedAt ?? null;
+      thread.pinned = thread.pinnedAt !== null;
+    }
+    if ('snoozedUntil' in liveFields || 'snoozedAt' in liveFields) {
+      thread.snoozedUntil = liveFields.snoozedUntil ?? null;
+      thread.snoozedAt = liveFields.snoozedAt ?? null;
+      thread.waitingOn = resolveWaitingOn(
+        {
+          source: thread.source,
+          snoozedUntil: thread.snoozedUntil,
+          snoozedAt: thread.snoozedAt,
+          userSendAt: thread.userSendAt,
+        },
+        thread.needsYou,
+      );
+    }
+    if (
+      'workingDir' in liveFields ||
+      'projectDir' in liveFields ||
+      'workspaceKind' in liveFields
+    ) {
+      thread.workspaceKind = liveFields.workspaceKind ?? null;
+      thread.workingDir = liveFields.workingDir ?? null;
+      thread.projectDir = liveFields.projectDir ?? null;
       const aliases = this.runnerAliasesCache.get(parsed.executorId);
       const compKey =
         thread.projectDir && aliases
@@ -1712,8 +1872,8 @@ export class BrowserThreadAggregator {
         (compKey && aliases ? aliases.aliases.get(compKey) : null) ??
         extractProjectBasename(thread.projectDir);
     }
-    if (patch.tags !== undefined) {
-      thread.tags = normalizeTaskTags(patch.tags);
+    if (liveFields.tags !== undefined) {
+      thread.tags = liveFields.tags;
     }
     this.liveTouchedThreads.add(threadId);
     return { ...thread };
@@ -1736,6 +1896,7 @@ export class BrowserThreadAggregator {
         );
       if (!same) {
         thread.tags = next;
+        this.recordLivePatch(deviceId, key, { fields: { tags: next } });
         this.liveTouchedThreads.add(key);
         changed = true;
       }
@@ -1744,6 +1905,7 @@ export class BrowserThreadAggregator {
   }
 
   applySessionTags(threadId: string, tags: readonly TaskTag[]): boolean {
+    const parsed = parseThreadKey(threadId);
     const thread = this.cache.get(threadId);
     if (!thread) return false;
     const next = normalizeTaskTags(tags);
@@ -1760,6 +1922,9 @@ export class BrowserThreadAggregator {
       );
     if (same) return false;
     thread.tags = next;
+    if (parsed) {
+      this.recordLivePatch(parsed.executorId, threadId, { fields: { tags: next } });
+    }
     this.liveTouchedThreads.add(threadId);
     return true;
   }
