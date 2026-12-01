@@ -1056,6 +1056,13 @@ export class BrowserNaraController {
     client.restartConnections(reason);
   }
 
+  notifyForegroundResume(opts?: { persisted?: boolean }): void {
+    this.handleForegroundResume({
+      source: opts?.persisted ? 'pageshow' : 'visibility',
+      persisted: opts?.persisted === true,
+    });
+  }
+
   private handleForegroundResume(opts: { source: 'visibility' | 'pageshow'; persisted: boolean }): void {
     const client = this.client;
     if (!client) return;
@@ -1070,6 +1077,10 @@ export class BrowserNaraController {
       suspendGapMs >= FOREGROUND_SUSPEND_RESTART_THRESHOLD_MS;
     this.clearHiddenSuspendWatch();
     this.wasFrozen = false;
+    // Keep watching if this leader tab itself is still hidden (e.g. a standby tab resumed in foreground).
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      this.startHiddenSuspendWatch();
+    }
 
     // Deduplicate paired pageshow(persisted) + visibilitychange(visible) events from the same resume.
     // A stronger suspension trigger (persisted pageshow arriving right after a probe) is still allowed

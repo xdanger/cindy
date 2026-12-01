@@ -401,4 +401,84 @@ describe('Multi-window Leader-Hub sync (BrowserNaraRuntime + TabSyncHub + Thread
     expect(store.getSnapshot('dev-1::s1')?.pendingInteractions).toEqual([]);
     expect(store.getSnapshot('dev-1::s2')?.streaming.text).toBe('Hydrated s2');
   });
+
+  // Basis: When a user returns to a standby tab while the sticky leader stays hidden (e.g. after
+  // desktop sleep), TabSyncHub must forward the foreground-resume signal to the leader's controller
+  // without starting a second connection on the standby tab.
+  // Coverage gap: prior tabSyncHub tests did not cover standby visibility/pageshow forwarding.
+  // Minimal failing input: standby tab dispatches visibilitychange(visible) and pageshow(persisted=true).
+  // Tier: unit
+  it('forwards standby tab foreground resume hints to the leader controller without starting a standby connection', async () => {
+    const docTarget = new EventTarget();
+    let visibilityState: DocumentVisibilityState = 'hidden';
+    const prevDocument = globalThis.document;
+    const winTarget = new EventTarget();
+    const prevWindow = globalThis.window;
+
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      writable: true,
+      value: {
+        get visibilityState() {
+          return visibilityState;
+        },
+        addEventListener: docTarget.addEventListener.bind(docTarget),
+        removeEventListener: docTarget.removeEventListener.bind(docTarget),
+        dispatchEvent: docTarget.dispatchEvent.bind(docTarget),
+      },
+    });
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      writable: true,
+      value: {
+        location: { origin: 'https://runcindy.com', protocol: 'https:' },
+        isSecureContext: false,
+        addEventListener: winTarget.addEventListener.bind(winTarget),
+        removeEventListener: winTarget.removeEventListener.bind(winTarget),
+        dispatchEvent: winTarget.dispatchEvent.bind(winTarget),
+      },
+    });
+
+    const channelPrefix = `nara_fg_forward_${Date.now()}`;
+    const rtLeader = createStubbedRuntime({ tabId: 'tab-leader', userId: 'u1', channelPrefix });
+    const rtStandby = createStubbedRuntime({ tabId: 'tab-standby', userId: 'u1', channelPrefix });
+    const leaderNotifySpy = vi.spyOn(rtLeader.controller, 'notifyForegroundResume').mockImplementation(() => undefined);
+    const standbyNotifySpy = vi.spyOn(rtStandby.controller, 'notifyForegroundResume').mockImplementation(() => undefined);
+
+    try {
+      await rtLeader.bootstrap();
+      await new Promise((r) => setTimeout(r, 15));
+      await rtStandby.bootstrap();
+      await new Promise((r) => setTimeout(r, 15));
+
+      expect(rtLeader.getTabLeadership()).toBe('leader');
+      expect(rtStandby.getTabLeadership()).toBe('standby');
+      expect(rtStandby.controller.start).not.toHaveBeenCalled();
+
+      // Standby tab returns to foreground -> forwarded to leader controller, not standby controller
+      visibilityState = 'visible';
+      docTarget.dispatchEvent(new Event('visibilitychange'));
+      await new Promise((r) => setTimeout(r, 15));
+      expect(leaderNotifySpy).toHaveBeenCalledTimes(1);
+      expect(leaderNotifySpy).toHaveBeenLastCalledWith({ persisted: false });
+      expect(standbyNotifySpy).not.toHaveBeenCalled();
+      expect(rtStandby.controller.start).not.toHaveBeenCalled();
+
+      // Standby bfcache pageshow(persisted=true) -> forwarded with persisted: true
+      winTarget.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
+      await new Promise((r) => setTimeout(r, 15));
+      expect(leaderNotifySpy).toHaveBeenCalledTimes(2);
+      expect(leaderNotifySpy).toHaveBeenLastCalledWith({ persisted: true });
+      expect(standbyNotifySpy).not.toHaveBeenCalled();
+    } finally {
+      rtLeader.dispose();
+      rtStandby.dispose();
+      if (prevDocument === undefined) {
+        delete (globalThis as Record<string, unknown>).document;
+      } else {
+        Object.defineProperty(globalThis, 'document', { configurable: true, writable: true, value: prevDocument });
+      }
+      Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: prevWindow });
+    }
+  });
 });
