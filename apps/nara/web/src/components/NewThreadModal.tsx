@@ -1538,7 +1538,26 @@ export function NewThreadModal({
               invalidatePendingSend();
               attachments.removeItem(id);
             }}
-            onRetry={attachments.retryItem}
+            onRetry={(id) => {
+              const target = attachments.items.find((entry) => entry.localId === id);
+              if (target && !target.file && accountScope) {
+                const currentDraft = newThreadDraftStore.getDraft(accountScope);
+                const draftAtt = currentDraft.attachments.find((a) => a.blobId === id);
+                if (draftAtt && draftAtt.cloudStored) {
+                  attachments.markDownloading(id);
+                  const gen = hydrationGenRef.current;
+                  void newThreadDraftStore
+                    .ensureAttachmentFile(accountScope, draftAtt, { allowCloudDownload: true })
+                    .then((file) => {
+                      if (hydrationGenRef.current !== gen) return;
+                      if (file) savedLocalBlobsRef.current.add(id);
+                      attachResolvedFileRef.current(id, file, activeExecutorIdRef.current);
+                    });
+                  return;
+                }
+              }
+              attachments.retryItem(id);
+            }}
             onPreviewImage={setLightboxImage}
           />
 

@@ -928,6 +928,16 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
     >();
     let etagSeq = 1;
     const bucket: DraftsR2Bucket = {
+      async list(options) {
+        const prefix = options?.prefix ?? '';
+        const objects: Array<{ key: string; size: number }> = [];
+        for (const [k, v] of store.entries()) {
+          if (k.startsWith(prefix)) {
+            objects.push({ key: k, size: v.bytes.byteLength });
+          }
+        }
+        return { objects, truncated: false };
+      },
       async get(key: string): Promise<DraftsR2Object | null> {
         const entry = store.get(key);
         if (!entry) return null;
@@ -1277,5 +1287,39 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
       limiter,
     );
     expect(racedRes.status).toBe(409);
+
+    // 9. Per-account 50 MiB stored-blob quota is enforced directly on blob PUT against stored R2 objects
+    //    even without saving draft metadata first.
+    const quotaBucket: DraftsR2Bucket = {
+      async list() {
+        return {
+          objects: [
+            { key: 'v1/global/user-alice/blobs/nd_existing1', size: 25 * 1024 * 1024 },
+            { key: 'v1/global/user-alice/blobs/nd_existing2', size: 25 * 1024 * 1024 },
+          ],
+          truncated: false,
+        };
+      },
+      get: bucket.get,
+      put: bucket.put,
+      delete: bucket.delete,
+    };
+    const overQuotaBlob = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/drafts/new-thread/blobs/nd_thirdblob?region=global', {
+        method: 'PUT',
+        headers: {
+          origin: 'https://runcindy.com',
+          authorization: 'Bearer tok-alice',
+          'content-type': 'application/octet-stream',
+        },
+        body: new Uint8Array([1, 2, 3, 4]),
+      }),
+      { DRAFTS_BUCKET: quotaBucket },
+      upstream as typeof fetch,
+      undefined,
+      undefined,
+      limiter,
+    );
+    expect(overQuotaBlob.status).toBe(413);
   });
 });

@@ -53,8 +53,15 @@ export interface DraftsR2Conditional {
   etagDoesNotMatch?: string;
 }
 
+export interface DraftsR2ListResult {
+  objects: ReadonlyArray<{ key: string; size: number }>;
+  truncated: boolean;
+  cursor?: string;
+}
+
 export interface DraftsR2Bucket {
   get(key: string): Promise<DraftsR2Object | null>;
+  list?(options?: { prefix?: string; cursor?: string; limit?: number }): Promise<DraftsR2ListResult>;
   put(
     key: string,
     value: string | ArrayBuffer | ArrayBufferView | ReadableStream,
@@ -1610,6 +1617,46 @@ export async function handleProxyRequest(
         const contentType = sanitizeMimeTypeHeader(request.headers.get('content-type'));
         const rawSha256 = request.headers.get('x-nara-sha256')?.trim() ?? '';
         const sha256Meta = DRAFTS_SHA256_RE.test(rawSha256) ? rawSha256.toLowerCase() : undefined;
+
+        // Enforce per-account stored-blob quota (50 MiB total / 20 blobs max) against actual R2 objects
+        // so direct blob PUTs without metadata saves cannot bypass storage limits.
+        if (typeof env.DRAFTS_BUCKET.list === 'function') {
+          const blobsPrefix = `v1/${region}/${safeAccount}/blobs/`;
+          let storedBytes = 0;
+          let storedCount = 0;
+          let replacingExisting = false;
+          let cursor: string | undefined;
+          let pages = 0;
+          try {
+            while (pages < 10) {
+              pages += 1;
+              const page = await env.DRAFTS_BUCKET.list({
+                prefix: blobsPrefix,
+                cursor,
+                limit: 100,
+              });
+              for (const item of page.objects) {
+                if (item.key === key) {
+                  replacingExisting = true;
+                  continue;
+                }
+                storedCount += 1;
+                storedBytes += Number.isFinite(item.size) && item.size > 0 ? item.size : 0;
+              }
+              if (!page.truncated || !page.cursor) break;
+              cursor = page.cursor;
+            }
+          } catch {
+            return jsonResponse(503, { error: 'Failed to verify draft storage quota' });
+          }
+          if (!replacingExisting && storedCount >= DRAFTS_MAX_ATTACHMENTS) {
+            return jsonResponse(413, { error: 'Draft attachment count limit exceeded' });
+          }
+          if (storedBytes + readRes.bytes.byteLength > DRAFTS_MAX_TOTAL_CLOUD_BYTES) {
+            return jsonResponse(413, { error: 'Draft storage exceeds 50 MiB total limit' });
+          }
+        }
+
         try {
           await env.DRAFTS_BUCKET.put(key, readRes.bytes, {
             httpMetadata: { contentType },

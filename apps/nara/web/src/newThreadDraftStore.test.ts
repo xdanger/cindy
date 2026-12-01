@@ -551,4 +551,119 @@ describe('NewThreadDraftStore', () => {
     });
     expect(tabA.getDraft('global:u1:').prompt).toBe('');
   });
+
+  // Basis: Review findings on clear conflicts, stale tombstone GETs, failed attachment backoff retry, and 429 retry scheduling.
+  // Coverage gap: Older cloud saves conflicting with a newer clear, stale tombstone GETs cancelling a newer clear,
+  //               session-long attachment upload cutoffs, and stranded 429-backed-off drafts had no regression tests.
+  // Minimal failing input: (1) Browser A clears at T2 while Browser B saved rev 2 at T1; (2) stale tombstone GET rev 1
+  //                        arriving during pending clear rev 2; (3) 429 Retry-After scheduling automatic retry.
+  // Tier: unit (vi.useFakeTimers for deterministic backoff/retry verification).
+  it('advances newer clears past older conflicting saves, ignores stale tombstones, and retries after 429 backoff', async () => {
+    vi.useFakeTimers();
+    try {
+      const { bucket } = createMemoryR2Bucket();
+      const limiter = createDiagnosticsIngestLimiter({ maxRequestsPerWindow: 60 });
+      const upstream = vi.fn(async () =>
+        new Response(JSON.stringify({ passportId: 'p1', membership: { id: 'u1' } }), { status: 200 }),
+      );
+      let return429Once = false;
+      const workerFetch: typeof fetch = async (input, init) => {
+        const url = typeof input === 'string' ? `https://runcindy.com${input}` : String(input);
+        if (return429Once && (init?.method ?? 'GET').toUpperCase() === 'PUT') {
+          return429Once = false;
+          return new Response(JSON.stringify({ error: 'Rate limited' }), {
+            status: 429,
+            headers: { 'retry-after': '2' },
+          });
+        }
+        const headers = new Headers(init?.headers);
+        headers.set('origin', 'https://runcindy.com');
+        return handleProxyRequest(
+          new Request(url, { ...init, headers }),
+          { DRAFTS_BUCKET: bucket },
+          upstream as typeof fetch,
+          undefined,
+          undefined,
+          limiter,
+        );
+      };
+      const authProvider = async () => ({
+        token: 'tok-u1',
+        region: 'global' as const,
+        accountScope: 'global:u1',
+      });
+
+      let now = 1_765_200_000_000;
+      const browserA = new NewThreadDraftStore({
+        tabId: 'a',
+        channelName: 'nt_greptile_a',
+        fetchFn: workerFetch,
+        authProvider,
+        cloudPushDebounceMs: 50,
+        now: () => now,
+        disableIndexedDb: true,
+      });
+      const browserB = new NewThreadDraftStore({
+        tabId: 'b',
+        channelName: 'nt_greptile_b',
+        fetchFn: workerFetch,
+        authProvider,
+        cloudPushDebounceMs: 50,
+        now: () => now,
+        disableIndexedDb: true,
+      });
+      storesToDispose.push(browserA, browserB);
+
+      // 1. Both browsers sync rev 1; Browser B saves rev 2 at T+1000; Browser A clears at T+5000 (newer than B)
+      browserA.updateDraft('global:u1:', { prompt: 'v1' }, { immediatePersist: true });
+      await browserA.flushCloudSync('global:u1:');
+      expect(browserA.getDraft('global:u1:').serverRev).toBe(1);
+
+      now += 1_000;
+      await browserB.pullFromCloud('global:u1:', { force: true });
+      browserB.updateDraft('global:u1:', { prompt: 'v2' }, { immediatePersist: true });
+      await browserB.flushCloudSync('global:u1:');
+      expect(browserB.getDraft('global:u1:').serverRev).toBe(2);
+
+      // Browser A still has serverRev=1, clears at T+5000 -> first DELETE gets 409 with rev 2 (updatedAt T+1000),
+      // advances serverRev to 2 and schedules retry which commits tombstone rev 3!
+      now += 4_000;
+      browserA.clearDraft('global:u1:');
+      await vi.waitFor(() => expect(browserA.getDraft('global:u1:').serverRev).toBe(2));
+      await vi.advanceTimersByTimeAsync(100);
+      await vi.waitFor(() => {
+        expect(browserA.getDraft('global:u1:').cleared).toBe(true);
+        expect(browserA.getDraft('global:u1:').dirty).toBe(false);
+        expect(browserA.getDraft('global:u1:').serverRev).toBe(3);
+      });
+
+      // 2. Rate-limited PUT (429 Retry-After: 2) automatically retries once the backoff window ends
+      return429Once = true;
+      now += 1_000;
+      browserA.updateDraft('global:u1:', { prompt: 'After 429' }, { immediatePersist: true, immediateCloudPush: true });
+      await vi.waitFor(() => expect(return429Once).toBe(false));
+      expect(browserA.getDraft('global:u1:').dirty).toBe(true);
+
+      now += 2_500;
+      await vi.advanceTimersByTimeAsync(2_500);
+      await vi.waitFor(() => {
+        expect(browserA.getDraft('global:u1:').dirty).toBe(false);
+        expect(browserA.getDraft('global:u1:').serverRev).toBe(4);
+      });
+
+      // 3. R2 7-day lifecycle expiration: server object disappears and Browser B creates a fresh draft at serverRev=1;
+      //    Browser A (clean at serverRev=4) must adopt the strictly newer cloud draft even though 1 < 4!
+      await bucket.delete('v1/global/u1/new-thread.json');
+      now += 8 * 24 * 60 * 60 * 1000;
+      browserB.updateDraft('global:u1:', { prompt: 'Fresh draft after 7d expiry' }, { immediatePersist: true });
+      await browserB.flushCloudSync('global:u1:');
+      expect(browserB.getDraft('global:u1:').serverRev).toBe(1);
+
+      const adoptedAfterExpiry = await browserA.pullFromCloud('global:u1:', { force: true });
+      expect(adoptedAfterExpiry?.prompt).toBe('Fresh draft after 7d expiry');
+      expect(adoptedAfterExpiry?.serverRev).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

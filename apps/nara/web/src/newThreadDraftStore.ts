@@ -33,7 +33,8 @@ export const AGENT_NET_UPLOAD_REUSE_TTL_MS = 20 * 60 * 60 * 1000;
 const DEFAULT_LOCAL_PERSIST_DEBOUNCE_MS = 180;
 const DEFAULT_CLOUD_PUSH_DEBOUNCE_MS = 1000;
 const DEFAULT_CLOUD_PULL_COOLDOWN_MS = 10_000;
-const MAX_BLOB_UPLOAD_FAILURES_PER_SESSION = 2;
+const BLOB_RETRY_BASE_DELAY_MS = 5_000;
+const BLOB_RETRY_MAX_DELAY_MS = 120_000;
 const BLOB_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 
 export interface NewThreadDraftAttachment {
@@ -624,7 +625,7 @@ export class NewThreadDraftStore {
   private readonly lastCloudPullAt = new Map<string, number>();
   private readonly blobDownloadInFlight = new Map<string, Promise<File | null>>();
   private readonly blobUploadInFlight = new Map<string, Promise<boolean>>();
-  private readonly blobUploadFailures = new Map<string, number>();
+  private readonly blobUploadBackoff = new Map<string, { attempts: number; nextRetryAt: number }>();
   private readonly cloudBackoffUntil = new Map<string, number>();
   private readonly scopeGeneration = new Map<string, number>();
 
@@ -1028,6 +1029,12 @@ export class NewThreadDraftStore {
         this.emitToListeners(k, EMPTY_NEW_THREAD_DRAFT);
       }
     }
+    for (const k of [...this.blobUploadBackoff.keys()]) {
+      const sep = k.indexOf('\u0000');
+      if (sep > 0 && matchesScope(k.slice(0, sep))) {
+        this.blobUploadBackoff.delete(k);
+      }
+    }
     this.bumpScopeGen(scope);
     this.clearStorageScope(scope);
     void this.blobStore.clearScope(scope);
@@ -1081,15 +1088,23 @@ export class NewThreadDraftStore {
 
     if (cloud.cleared) {
       if (local.cleared && local.dirty) {
-        const settled: NewThreadDraft = {
-          ...cloneDraft(local),
-          serverRev: Math.max(local.serverRev, cloud.serverRev),
-          dirty: false,
-          pendingClearBlobIds: undefined,
-        };
-        this.cache.set(scope, settled);
-        this.writeToStorage(scope, settled);
-        return cloneDraft(settled);
+        // Only settle a pending local clear when the cloud tombstone actually covers or supersedes
+        // the pending clear's revision & timestamp (prevents an older in-flight GET from cancelling a newer clear).
+        const tombstoneCoversClear =
+          cloud.serverRev > local.serverRev ||
+          (cloud.serverRev === local.serverRev && cloud.updatedAt >= local.updatedAt);
+        if (tombstoneCoversClear) {
+          const settled: NewThreadDraft = {
+            ...cloneDraft(local),
+            serverRev: Math.max(local.serverRev, cloud.serverRev),
+            dirty: false,
+            pendingClearBlobIds: undefined,
+          };
+          this.cache.set(scope, settled);
+          this.writeToStorage(scope, settled);
+          return cloneDraft(settled);
+        }
+        return cloneDraft(local);
       }
       if (cloudIsNewerRev && (!local.dirty || !localHasContent || cloud.updatedAt >= local.updatedAt)) {
         const adopted: NewThreadDraft = {
@@ -1120,13 +1135,34 @@ export class NewThreadDraftStore {
       return cloneDraft(local);
     }
 
-    // Pending local clear against a matching serverRev should be retried instead of resurrecting the cleared draft.
-    if (local.cleared && local.dirty && cloud.serverRev === local.serverRev) {
-      this.scheduleCloudPush(scope);
-      return cloneDraft(local);
+    // Reconcile a pending local clear against a non-cleared cloud draft:
+    // - If we already observed the cloud draft (`local.serverRev > 0`) and the cloud revision is
+    //   equal OR older than our clear, advance serverRev and retry DELETE so sent drafts don't linger.
+    // - If `local.serverRev === 0` (never observed cloud) or another browser wrote a strictly newer
+    //   draft AFTER our clear, fall through and preserve their draft.
+    if (local.cleared && local.dirty && local.serverRev > 0) {
+      if (cloud.serverRev === local.serverRev || cloud.updatedAt <= local.updatedAt) {
+        const rebasedClear: NewThreadDraft = {
+          ...cloneDraft(local),
+          serverRev: Math.max(local.serverRev, cloud.serverRev),
+        };
+        this.cache.set(scope, rebasedClear);
+        this.writeToStorage(scope, rebasedClear);
+        this.scheduleCloudPush(scope);
+        return cloneDraft(rebasedClear);
+      }
     }
 
-    if ((cloudIsNewerRev && cloudNewerOrLocalClean) || (!localHasContent && !local.cleared && cloud.serverRev >= local.serverRev)) {
+    // Also handle R2 7-day lifecycle expiration: when the server object expires and another browser
+    // recreates a fresh draft starting back at `serverRev: 1`, a clean local browser holding an older
+    // `serverRev` must adopt the strictly newer cloud draft rather than ignoring it forever.
+    const cloudRecreatedAfterExpiry =
+      !local.dirty && cloud.updatedAt > local.updatedAt && cloud.serverRev <= local.serverRev;
+    if (
+      (cloudIsNewerRev && cloudNewerOrLocalClean) ||
+      cloudRecreatedAfterExpiry ||
+      (!localHasContent && !local.cleared && cloud.serverRev >= local.serverRev)
+    ) {
       const adopted: NewThreadDraft = {
         prompt: cloud.prompt,
         executorId: cloud.executorId,
@@ -1171,31 +1207,46 @@ export class NewThreadDraftStore {
     this.emitToListeners(scope, adopted);
   }
 
-  private hasEligibleUnuploadedBlobs(
+  /**
+   * Returns `null` when no eligible unuploaded local blobs remain within the 50 MiB cloud quota,
+   * `0` when at least one eligible blob is ready to upload immediately, or a positive delay (ms)
+   * until the earliest failed blob's backoff window expires.
+   */
+  private nextEligibleBlobDelayMs(
     scope: string,
     attachments: readonly NewThreadDraftAttachment[],
-  ): boolean {
+    nowMs: number,
+  ): number | null {
     let totalCloudBytes = attachments
       .filter((att) => att.cloudStored)
       .reduce((sum, att) => sum + att.size, 0);
+    let minDelay: number | null = null;
     for (const att of attachments) {
       if (att.cloudStored) continue;
       if (att.size > NEW_THREAD_DRAFT_CLOUD_MAX_BLOB_BYTES) continue;
       if (totalCloudBytes + att.size > NEW_THREAD_DRAFT_CLOUD_MAX_TOTAL_BYTES) continue;
-      const failures = this.blobUploadFailures.get(makeBlobKey(scope, att.blobId)) ?? 0;
-      if (failures >= MAX_BLOB_UPLOAD_FAILURES_PER_SESSION) continue;
-      if (this.blobStore.peekMemory(scope, att.blobId)) {
-        return true;
-      }
       totalCloudBytes += att.size;
+      if (!this.blobStore.peekMemory(scope, att.blobId)) continue;
+      const backoff = this.blobUploadBackoff.get(makeBlobKey(scope, att.blobId));
+      const delay = backoff && backoff.nextRetryAt > nowMs ? backoff.nextRetryAt - nowMs : 0;
+      if (minDelay === null || delay < minDelay) {
+        minDelay = delay;
+      }
     }
-    return false;
+    return minDelay;
   }
 
   private async pushToCloud(scope: string, opts?: { keepalive?: boolean }): Promise<void> {
     if (!scope || !this.authProvider) return;
     const now = this.nowFn();
-    if ((this.cloudBackoffUntil.get(scope) ?? 0) > now) return;
+    const backoffUntil = this.cloudBackoffUntil.get(scope) ?? 0;
+    if (backoffUntil > now) {
+      const pending = this.cache.get(scope);
+      if (pending?.dirty && (pending.cleared || hasMeaningfulNewThreadDraft(pending))) {
+        this.scheduleCloudPush(scope, Math.max(this.cloudPushDebounceMs, backoffUntil - now));
+      }
+      return;
+    }
 
     if (this.cloudPushInFlight.has(scope)) {
       this.cloudPushReschedule.add(scope);
@@ -1236,8 +1287,8 @@ export class NewThreadDraftStore {
           if (att.size > NEW_THREAD_DRAFT_CLOUD_MAX_BLOB_BYTES) continue;
           if (totalCloudBytes + att.size > NEW_THREAD_DRAFT_CLOUD_MAX_TOTAL_BYTES) continue;
           const failKey = makeBlobKey(scope, att.blobId);
-          const failures = this.blobUploadFailures.get(failKey) ?? 0;
-          if (failures >= MAX_BLOB_UPLOAD_FAILURES_PER_SESSION) continue;
+          const backoff = this.blobUploadBackoff.get(failKey);
+          if (backoff && backoff.nextRetryAt > this.nowFn()) continue;
           const file = await this.blobStore.get(scope, att.blobId, {
             name: att.name,
             mimeType: att.mimeType,
@@ -1249,9 +1300,17 @@ export class NewThreadDraftStore {
             att.cloudStored = true;
             totalCloudBytes += att.size;
             newlyUploadedIds.push(att.blobId);
-            this.blobUploadFailures.delete(failKey);
+            this.blobUploadBackoff.delete(failKey);
           } else {
-            this.blobUploadFailures.set(failKey, failures + 1);
+            const attempts = (backoff?.attempts ?? 0) + 1;
+            const retryDelay = Math.min(
+              BLOB_RETRY_MAX_DELAY_MS,
+              BLOB_RETRY_BASE_DELAY_MS * Math.pow(3, Math.min(attempts - 1, 4)),
+            );
+            this.blobUploadBackoff.set(failKey, {
+              attempts,
+              nextRetryAt: this.nowFn() + retryDelay,
+            });
           }
         }
       }
@@ -1291,7 +1350,6 @@ export class NewThreadDraftStore {
         ...att,
         ...(att.uploaded ? { uploaded: { ...att.uploaded } } : {}),
       }));
-      const remainingEligibleBlobs = this.hasEligibleUnuploadedBlobs(scope, putAttachments);
 
       const sendPut = async (expectedServerRev: number) =>
         this.authedFetch(
@@ -1379,12 +1437,13 @@ export class NewThreadDraftStore {
         return;
       }
 
-      const stillHasEligibleBlobs =
-        remainingEligibleBlobs || this.hasEligibleUnuploadedBlobs(scope, latest.attachments);
+      const nowAfterPut = this.nowFn();
+      const blobDelayMs = this.nextEligibleBlobDelayMs(scope, latest.attachments, nowAfterPut);
+      const stillHasEligibleBlobs = blobDelayMs !== null;
       const unchangedWhileInFlight = latest.rev === putRev && !stillHasEligibleBlobs;
       const updated: NewThreadDraft = {
         ...latest,
-        serverRev: Math.max(latest.serverRev, stored.serverRev),
+        serverRev: stored.serverRev,
         dirty: !unchangedWhileInFlight,
       };
       this.cache.set(scope, updated);
@@ -1400,7 +1459,11 @@ export class NewThreadDraftStore {
         stillDirty: !unchangedWhileInFlight,
       });
       if (!unchangedWhileInFlight && !opts?.keepalive) {
-        this.cloudPushReschedule.add(scope);
+        if (latest.rev !== putRev || blobDelayMs === 0) {
+          this.cloudPushReschedule.add(scope);
+        } else if (blobDelayMs !== null && blobDelayMs > 0) {
+          this.scheduleCloudPush(scope, blobDelayMs);
+        }
       }
     })()
       .catch(() => undefined)
@@ -1410,7 +1473,11 @@ export class NewThreadDraftStore {
         }
         if (this.cloudPushReschedule.delete(scope) && this.getScopeGen(scope) === gen) {
           const latestAfter = this.cache.get(scope);
-          if (latestAfter?.cleared && latestAfter.dirty) {
+          const backoffUntilAfter = this.cloudBackoffUntil.get(scope) ?? 0;
+          const nowAfter = this.nowFn();
+          if (backoffUntilAfter > nowAfter) {
+            this.scheduleCloudPush(scope, Math.max(this.cloudPushDebounceMs, backoffUntilAfter - nowAfter));
+          } else if (latestAfter?.cleared && latestAfter.dirty) {
             void this.pushToCloud(scope);
           } else {
             this.scheduleCloudPush(scope);
@@ -1585,6 +1652,10 @@ export class NewThreadDraftStore {
       if (res.status === 429) {
         const retryMs = parseRetryAfterMs(res.headers.get('retry-after'));
         this.cloudBackoffUntil.set(scope, this.nowFn() + retryMs);
+        const pending = this.cache.get(scope);
+        if (pending?.dirty && (pending.cleared || hasMeaningfulNewThreadDraft(pending))) {
+          this.scheduleCloudPush(scope, Math.max(this.cloudPushDebounceMs, retryMs));
+        }
       }
       return res;
     } catch {
@@ -1727,12 +1798,16 @@ export class NewThreadDraftStore {
     }
   }
 
-  private scheduleCloudPush(scope: string): void {
+  private scheduleCloudPush(scope: string, delayMs?: number): void {
     this.cancelCloudPushTimer(scope);
+    const effectiveDelay =
+      typeof delayMs === 'number' && Number.isFinite(delayMs) && delayMs >= 0
+        ? delayMs
+        : this.cloudPushDebounceMs;
     const timer = setTimeout(() => {
       this.cloudPushTimers.delete(scope);
       void this.pushToCloud(scope);
-    }, this.cloudPushDebounceMs);
+    }, effectiveDelay);
     this.cloudPushTimers.set(scope, timer);
   }
 

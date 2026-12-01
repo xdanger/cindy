@@ -766,6 +766,18 @@ export function useComposerAttachments({
           if (controllersRef.current.has(existing.localId)) {
             return { ...existing, file, previewUrl };
           }
+          if (entry.uploaded && !entry.needsUpload) {
+            return {
+              ...existing,
+              file,
+              previewUrl,
+              status: 'ready',
+              progress: 1,
+              error: null,
+              uploaded: entry.uploaded,
+              targetDeviceId: entry.uploadedTargetDeviceId || targetDeviceId || existing.targetDeviceId,
+            };
+          }
           if (
             existing.status === 'ready' &&
             existing.uploaded &&
@@ -914,6 +926,23 @@ export function useComposerAttachments({
     [t],
   );
 
+  const markDownloading = useCallback((localId: string) => {
+    const updated = itemsRef.current.map((item) =>
+      item.localId === localId
+        ? {
+            ...item,
+            status: 'uploading' as const,
+            progress: 0.08,
+            error: null,
+          }
+        : item,
+    );
+    itemsRef.current = updated;
+    setItems(updated);
+    uploadErrorNoticeRef.current = null;
+    setNotice(null);
+  }, []);
+
   const revalidateExpiredAttachments = useCallback(
     (isExpired: (localId: string, uploaded: NaraSerializedAttachment) => boolean): boolean => {
       const current = itemsRef.current;
@@ -984,6 +1013,7 @@ export function useComposerAttachments({
     syncReadyAttachments,
     hydrateDraftAttachments,
     attachResolvedFile,
+    markDownloading,
     revalidateExpiredAttachments,
     clearAll,
   };
