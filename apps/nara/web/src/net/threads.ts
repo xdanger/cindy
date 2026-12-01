@@ -852,9 +852,14 @@ export class BrowserThreadAggregator {
                 return parsed;
               }
               metaTransientError = true;
-              return shared.snapshot
-                ? toProjectAliasMap(shared.snapshot, runner.platform || 'darwin')
-                : fallbackCached;
+              const fallbackShared =
+                shared.snapshot ?? this.options.peekProjectAliases?.(runner.deviceId) ?? null;
+              if (fallbackShared) {
+                const parsed = toProjectAliasMap(fallbackShared, runner.platform || 'darwin');
+                this.runnerAliasesCache.set(runner.deviceId, parsed);
+                return parsed;
+              }
+              return fallbackCached;
             }
             try {
               const res = await this.controller.invoke(runner.deviceId, 'sidebar-settings:get-project-aliases', []);

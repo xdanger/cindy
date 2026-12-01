@@ -1681,6 +1681,28 @@ describe('BrowserNaraRuntime & review regressions', () => {
       await rt1.listThreads('active', 80, null, true);
       expect(rt1.peekCachedRunnerProjectAliases('dev-1')?.aliases).toEqual([]);
       expect(rt1.getDeviceConfigSnapshot('dev-1')?.hasStaleProjectAliases).toBe(false);
+
+      // Cross-writer A (empty via listThreads) -> B (via modal/picker) -> A (empty via listThreads)
+      // MUST NOT skip writing A back to IndexedDB even when workdirs/buddies are unchanged.
+      hostAliases = [{ projectKey: 'local:/Users/dev/Work/xdanger/cindy', alias: 'Transient B' }];
+      await rt1.getRunnerProjectAliases('dev-1');
+      await rt1.flushCache();
+      expect(rt1.peekCachedRunnerProjectAliases('dev-1')?.aliases).toEqual([
+        ['local:/Users/dev/Work/xdanger/cindy', 'Transient B'],
+      ]);
+      // Timeout during listThreads MUST preserve the config store's latest `Transient B` (not revert to aggregator's earlier `[]`)
+      failAliasRead = true;
+      const timedOutSync = await rt1.listThreads('active', 80, null, true);
+      expect(timedOutSync.authoritative).toBe(true);
+      expect(rt1.aggregator.peekRunnerProjectAliases('dev-1')?.aliases).toEqual([
+        ['local:/Users/dev/Work/xdanger/cindy', 'Transient B'],
+      ]);
+
+      // Now delete again via listThreads (A -> B -> A) and confirm cold reload stays empty
+      failAliasRead = false;
+      hostAliases = [];
+      await rt1.listThreads('active', 80, null, true);
+      expect(rt1.peekCachedRunnerProjectAliases('dev-1')?.aliases).toEqual([]);
       release();
       await rt1.flushCache();
       rt1.dispose();

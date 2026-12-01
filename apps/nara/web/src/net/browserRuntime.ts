@@ -1696,17 +1696,22 @@ export class BrowserNaraRuntime {
       }
 
       for (const entry of allRunnerMeta) {
-        if (entry.projectAliases || entry.recentWorkdirs || entry.buddies) {
+        const persistedAliases = entry.projectAliases ?? entry.meta?.projectAliases;
+        if (persistedAliases) {
+          this.lastPersistedRunnerMetaFp.set(
+            `${scope}::${entry.deviceId}::projectAliases`,
+            JSON.stringify(persistedAliases),
+          );
+        }
+        if (entry.recentWorkdirs || entry.buddies) {
           this.lastPersistedRunnerMetaFp.set(
             `${scope}::${entry.deviceId}::agg`,
             JSON.stringify({
-              projectAliases: entry.projectAliases ?? null,
               recentWorkdirs: entry.recentWorkdirs ?? null,
               buddies: entry.buddies ?? [],
             }),
           );
         }
-        const persistedAliases = entry.projectAliases ?? entry.meta?.projectAliases;
         if (entry.meta && !entry.meta.agentsLoadError) {
           const { projectAliases: _legacyMetaAliases, ...baseMeta } = entry.meta;
           const hydratedMeta: RunnerMetaResponse = persistedAliases
@@ -1716,7 +1721,6 @@ export class BrowserNaraRuntime {
             `${scope}::${entry.deviceId}::modal`,
             JSON.stringify({
               result: baseMeta,
-              projectAliases: persistedAliases ?? null,
               preserveMetaWorkdirs: false,
               preserveMetaAgents: false,
               preserveMetaProviders: false,
@@ -2722,15 +2726,27 @@ export class BrowserNaraRuntime {
               continue;
             }
             const metaFpKey = `${startScope}::${deviceId}::agg`;
-            const metaFp = JSON.stringify({
-              projectAliases: patch.projectAliases ?? null,
+            const aliasFpKey = `${startScope}::${deviceId}::projectAliases`;
+            const aggNonAliasFp = JSON.stringify({
               recentWorkdirs: patch.recentWorkdirs ?? null,
               buddies: patch.buddies ?? null,
             });
-            if (this.lastPersistedRunnerMetaFp.get(metaFpKey) !== metaFp) {
+            const nextAliasFp =
+              patch.projectAliases !== undefined ? JSON.stringify(patch.projectAliases) : null;
+            const aggNonAliasChanged =
+              (patch.recentWorkdirs !== undefined || patch.buddies !== undefined) &&
+              this.lastPersistedRunnerMetaFp.get(metaFpKey) !== aggNonAliasFp;
+            const aliasChanged =
+              nextAliasFp !== null && this.lastPersistedRunnerMetaFp.get(aliasFpKey) !== nextAliasFp;
+            if (aggNonAliasChanged || aliasChanged) {
               void this.localCache.putRunnerMeta(startScope, deviceId, patch).then((ok) => {
                 if (ok && this.scopeGeneration === startGen && this.activeScope === startScope) {
-                  this.lastPersistedRunnerMetaFp.set(metaFpKey, metaFp);
+                  if (patch.recentWorkdirs !== undefined || patch.buddies !== undefined) {
+                    this.lastPersistedRunnerMetaFp.set(metaFpKey, aggNonAliasFp);
+                  }
+                  if (nextAliasFp !== null) {
+                    this.lastPersistedRunnerMetaFp.set(aliasFpKey, nextAliasFp);
+                  }
                 }
               });
             }
@@ -4463,6 +4479,8 @@ export class BrowserNaraRuntime {
     if (!startScope || this.activeScope !== startScope) return;
     const { projectAliases: persistedAliases, ...metaWithoutAliases } = result;
     const writeAliases = !preserve.projectAliases && persistedAliases !== undefined;
+    const aliasFpKey = `${startScope}::${deviceId}::projectAliases`;
+    const nextAliasFp = writeAliases ? JSON.stringify(persistedAliases) : null;
     const allOtherMetaUnconfirmed =
       preserve.workdirs &&
       preserve.agents &&
@@ -4470,15 +4488,13 @@ export class BrowserNaraRuntime {
       preserve.favorites &&
       preserve.pluginEngines &&
       preserve.remoteCatalogs;
-    if (allOtherMetaUnconfirmed && writeAliases) {
-      const aliasOnlyFpKey = `${startScope}::${deviceId}::aliases`;
-      const aliasOnlyFp = JSON.stringify(persistedAliases);
-      if (this.lastPersistedRunnerMetaFp.get(aliasOnlyFpKey) !== aliasOnlyFp) {
+    if (allOtherMetaUnconfirmed && writeAliases && nextAliasFp !== null) {
+      if (this.lastPersistedRunnerMetaFp.get(aliasFpKey) !== nextAliasFp) {
         void this.localCache
           .putRunnerMeta(startScope, deviceId, { projectAliases: persistedAliases })
           .then((ok) => {
             if (ok && this.scopeGeneration === startGen && this.activeScope === startScope) {
-              this.lastPersistedRunnerMetaFp.set(aliasOnlyFpKey, aliasOnlyFp);
+              this.lastPersistedRunnerMetaFp.set(aliasFpKey, nextAliasFp);
             }
           });
       }
@@ -4487,7 +4503,6 @@ export class BrowserNaraRuntime {
     const metaFpKey = `${startScope}::${deviceId}::modal`;
     const metaFp = JSON.stringify({
       result: metaWithoutAliases,
-      projectAliases: writeAliases ? persistedAliases : null,
       preserveMetaWorkdirs: preserve.workdirs,
       preserveMetaAgents: preserve.agents,
       preserveMetaProviders: preserve.providers,
@@ -4495,7 +4510,10 @@ export class BrowserNaraRuntime {
       preserveMetaPluginEngines: preserve.pluginEngines,
       preserveMetaRemoteCatalogs: preserve.remoteCatalogs,
     });
-    if (this.lastPersistedRunnerMetaFp.get(metaFpKey) !== metaFp) {
+    const modalMetaChanged = this.lastPersistedRunnerMetaFp.get(metaFpKey) !== metaFp;
+    const aliasChanged =
+      nextAliasFp !== null && this.lastPersistedRunnerMetaFp.get(aliasFpKey) !== nextAliasFp;
+    if (modalMetaChanged || aliasChanged) {
       void this.localCache
         .putRunnerMeta(startScope, deviceId, {
           meta: metaWithoutAliases,
@@ -4510,6 +4528,9 @@ export class BrowserNaraRuntime {
         .then((ok) => {
           if (ok && this.scopeGeneration === startGen && this.activeScope === startScope) {
             this.lastPersistedRunnerMetaFp.set(metaFpKey, metaFp);
+            if (nextAliasFp !== null) {
+              this.lastPersistedRunnerMetaFp.set(aliasFpKey, nextAliasFp);
+            }
           }
         });
     }

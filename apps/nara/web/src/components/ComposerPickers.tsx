@@ -167,6 +167,10 @@ export function isExplicitPathWorkdirQuery(query: string): boolean {
     trimmed.startsWith('/') ||
     trimmed.startsWith('\\\\') ||
     trimmed.startsWith('~') ||
+    trimmed.startsWith('./') ||
+    trimmed.startsWith('../') ||
+    trimmed.startsWith('.\\') ||
+    trimmed.startsWith('..\\') ||
     /^[A-Za-z]:[\\/]/.test(trimmed)
   );
 }

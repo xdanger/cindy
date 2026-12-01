@@ -212,18 +212,20 @@ describe('projectNaming (aligned with Cindy Desktop)', () => {
       }),
     ).toBe('~/Work/new-repo');
 
-    // Explicit absolute path is never shadowed by another directory's alias
-    const shadowedDirs = ['/srv/other'];
-    const shadowedResolver = () => '/srv/app';
-    const shadowedFiltered = filterWorkdirDirs(shadowedDirs, '/srv/app', shadowedResolver);
-    expect(
-      resolveWorkdirEnterSelection({
-        query: '/srv/app',
-        filteredDirs: shadowedFiltered,
-        showCustomRow: true,
-        showNoDirRow: false,
-        resolveDirName: shadowedResolver,
-      }),
-    ).toBe('/srv/app');
+    // Explicit absolute and dot-relative paths are never shadowed by another directory's alias
+    for (const explicitPath of ['/srv/app', '../repo', './repo', '.\\repo']) {
+      const shadowedDirs = ['/srv/other'];
+      const shadowedResolver = () => explicitPath;
+      const shadowedFiltered = filterWorkdirDirs(shadowedDirs, explicitPath, shadowedResolver);
+      expect(
+        resolveWorkdirEnterSelection({
+          query: explicitPath,
+          filteredDirs: shadowedFiltered,
+          showCustomRow: true,
+          showNoDirRow: false,
+          resolveDirName: shadowedResolver,
+        }),
+      ).toBe(explicitPath);
+    }
   });
 });
