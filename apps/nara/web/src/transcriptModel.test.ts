@@ -1214,4 +1214,58 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
       expect(parallelAct.durationMs).toBe(90_000);
     }
   });
+
+  // Basis: Automation-triggered user messages must carry their scheduler `automationOrigin` so
+  // ThreadView can render the origin badge, while Hook channel messages (`hook:*`) must not.
+  // Coverage gap: Prior transcript tests never passed `agentMeta.origin` on user rows.
+  // Minimal failing input: user message with `agentMeta.origin = { kind: 'scheduler', scheduleId: 'sch-1', scheduleName: 'Morning check' }`.
+  // Tier: unit
+  it('preserves scheduler automationOrigin on user transcript items and excludes hook origins', () => {
+    const items = buildTranscriptItems(
+      [
+        {
+          id: 'u-sched',
+          role: 'user',
+          content: 'Check open PRs',
+          agentMeta: {
+            origin: {
+              kind: 'scheduler',
+              scheduleId: 'sch-1',
+              scheduleName: 'Morning check',
+              runId: 'run-1',
+            },
+          },
+        },
+        {
+          id: 'u-hook',
+          role: 'user',
+          content: 'Slack message',
+          agentMeta: {
+            origin: {
+              kind: 'scheduler',
+              scheduleId: 'hook:slack-1',
+              scheduleName: 'Hook · Slack',
+            },
+          },
+        },
+      ],
+      null,
+      false,
+    );
+    expect(items).toHaveLength(2);
+    expect(items[0]).toMatchObject({
+      kind: 'user',
+      text: 'Check open PRs',
+      automationOrigin: {
+        kind: 'scheduler',
+        scheduleId: 'sch-1',
+        scheduleName: 'Morning check',
+        runId: 'run-1',
+      },
+    });
+    expect(items[1]).toMatchObject({ kind: 'user', text: 'Slack message' });
+    if (items[1]?.kind === 'user') {
+      expect(items[1].automationOrigin).toBeUndefined();
+    }
+  });
 });

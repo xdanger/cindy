@@ -20,10 +20,11 @@ export type NaraRoute =
   | { kind: 'root' }
   | { kind: 'buddy'; buddyId: string; threadId?: string; tabId?: string }
   | { kind: 'threads'; statusMode: 'active' | 'archived'; threadId?: string; tabId?: string }
+  | { kind: 'automations'; scheduleId?: string }
   | { kind: 'status'; tab: StatusTab }
   | { kind: 'settings'; section: SettingsSection };
 
-export type WorkspaceRoute = Extract<NaraRoute, { kind: 'buddy' | 'threads' }>;
+export type WorkspaceRoute = Extract<NaraRoute, { kind: 'buddy' | 'threads' | 'automations' }>;
 export type OverlayRoute = Extract<NaraRoute, { kind: 'status' | 'settings' }>;
 
 export function isOverlayRoute(route: NaraRoute): route is OverlayRoute {
@@ -31,7 +32,7 @@ export function isOverlayRoute(route: NaraRoute): route is OverlayRoute {
 }
 
 export function isWorkspaceRoute(route: NaraRoute): route is WorkspaceRoute {
-  return route.kind === 'buddy' || route.kind === 'threads';
+  return route.kind === 'buddy' || route.kind === 'threads' || route.kind === 'automations';
 }
 
 /**
@@ -162,6 +163,18 @@ export function parseNaraUrl(pathname: string, search = ''): NaraRoute {
     return { kind: 'threads', statusMode: archivedFromQuery ? 'archived' : 'active' };
   }
 
+  // /automations | /automations/:executorId/:scheduleId
+  if (head === 'automations' || head === 'automation') {
+    const rest = segments.slice(1);
+    if (rest.length >= 2 && rest[0] && rest[1]) {
+      return {
+        kind: 'automations',
+        scheduleId: makeThreadKey(rest[0], rest[1]),
+      };
+    }
+    return { kind: 'automations' };
+  }
+
   // /status | /status/:tab
   if (head === 'status') {
     const rawTab = (segments[1] ?? '').toLowerCase();
@@ -245,6 +258,19 @@ export function formatNaraUrl(route: NaraRoute, currentSearch = ''): string {
       }
       break;
     }
+    case 'automations': {
+      if (route.scheduleId) {
+        const parsed = parseThreadKey(route.scheduleId);
+        if (parsed) {
+          pathname = `/automations/${encodeSeg(parsed.executorId)}/${encodeSeg(parsed.sessionId)}`;
+        } else {
+          pathname = '/automations';
+        }
+      } else {
+        pathname = '/automations';
+      }
+      break;
+    }
     case 'status':
       pathname = `/status/${route.tab}`;
       break;
@@ -276,6 +302,8 @@ export function routesEqual(a: NaraRoute, b: NaraRoute): boolean {
         (a.threadId ?? null) === (b.threadId ?? null) &&
         (a.tabId ?? null) === (b.tabId ?? null)
       );
+    case 'automations':
+      return b.kind === 'automations' && (a.scheduleId ?? null) === (b.scheduleId ?? null);
     case 'status':
       return b.kind === 'status' && a.tab === b.tab;
     case 'settings':

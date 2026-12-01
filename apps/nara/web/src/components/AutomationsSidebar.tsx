@@ -1,0 +1,320 @@
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  Clock,
+  Loader2,
+  PanelLeftClose,
+  Search,
+  X,
+} from 'lucide-react';
+import type { UnifiedSchedule } from '../types';
+import { useI18n } from '../i18n';
+import {
+  formatRelativeScheduleTime,
+  formatScheduleCadence,
+} from '../schedules';
+import { isImeComposing } from './ComposerPickers';
+import {
+  MobileDrawerDock,
+  MobileDrawerHeader,
+  type MobileDrawerChromeProps,
+} from './MobileDrawerChrome';
+
+export type AutomationsStatusFilter = 'all' | 'active' | 'paused' | 'failed';
+
+export function AutomationsSidebar({
+  schedules,
+  selectedScheduleId,
+  loading,
+  shortcuts,
+  isMobile = false,
+  mobileChrome,
+  sidebarBottomSlot,
+  onToggleSidebar,
+  onSelectSchedule,
+}: {
+  schedules: readonly UnifiedSchedule[];
+  selectedScheduleId: string | null;
+  loading: boolean;
+  shortcuts: {
+    toggleSidebar: string;
+  };
+  isMobile?: boolean;
+  mobileChrome?: MobileDrawerChromeProps;
+  sidebarBottomSlot?: ReactNode;
+  onToggleSidebar: () => void;
+  onSelectSchedule: (schedule: UnifiedSchedule) => void;
+}) {
+  const { t } = useI18n();
+  const [statusFilter, setStatusFilter] = useState<AutomationsStatusFilter>('all');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (searchOpen || (isMobile && mobileChrome?.searchOpen)) {
+      searchInputRef.current?.focus();
+    }
+  }, [searchOpen, isMobile, mobileChrome?.searchOpen]);
+
+  const counts = useMemo(() => {
+    let active = 0;
+    let paused = 0;
+    let failed = 0;
+    for (const item of schedules) {
+      if (item.status === 'active') active += 1;
+      if (item.status === 'paused') paused += 1;
+      if (item.unreadFailedCount > 0 || item.latestRunStatus === 'failed' || item.latestRunStatus === 'interrupted') {
+        failed += 1;
+      }
+    }
+    return { active, paused, failed };
+  }, [schedules]);
+
+  const effectiveQuery = (isMobile ? mobileChrome?.searchQuery ?? '' : searchOpen ? searchQuery : '').trim().toLowerCase();
+
+  const visibleSchedules = useMemo(() => {
+    return schedules.filter((item) => {
+      if (statusFilter === 'active' && item.status !== 'active') return false;
+      if (statusFilter === 'paused' && item.status !== 'paused') return false;
+      if (
+        statusFilter === 'failed' &&
+        item.unreadFailedCount === 0 &&
+        item.latestRunStatus !== 'failed' &&
+        item.latestRunStatus !== 'interrupted'
+      ) {
+        return false;
+      }
+      if (!effectiveQuery) return true;
+      const haystack = `${item.name} ${item.prompt} ${item.projectName ?? ''} ${item.cronExpr}`.toLowerCase();
+      return haystack.includes(effectiveQuery);
+    });
+  }, [schedules, statusFilter, effectiveQuery]);
+
+  const hideSidebarLabel = t('nav.hideSidebar', { shortcut: shortcuts.toggleSidebar });
+  const translateFn = t as (k: string, p?: Record<string, string | number>) => string;
+
+  return (
+    <aside className={`nara-sidebar ${isMobile ? 'is-mobile' : ''}`} aria-label={t('automations.title')}>
+      {isMobile && mobileChrome ? (
+        <MobileDrawerHeader {...mobileChrome} title={t('automations.title')} />
+      ) : (
+        <div className="nara-sidebar-top">
+          <button
+            type="button"
+            className="nara-icon-btn"
+            onClick={onToggleSidebar}
+            title={hideSidebarLabel}
+            aria-label={hideSidebarLabel}
+          >
+            <PanelLeftClose size={16} />
+          </button>
+
+          <div className="nara-sidebar-top-right">
+            <button
+              type="button"
+              className={`nara-icon-btn ${searchOpen ? 'active' : ''}`}
+              onClick={() => {
+                setSearchOpen((v) => {
+                  if (v) setSearchQuery('');
+                  return !v;
+                });
+              }}
+              title={t('threads.searchShort')}
+              aria-label={t('threads.searchShort')}
+            >
+              <Search size={15} />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {!isMobile && searchOpen && (
+        <div className="nara-search-wrap">
+          <div className="nara-search-row">
+            <div className="nara-search-box" style={{ flex: 1 }}>
+              <Search size={13} className="nara-search-icon" />
+              <input
+                ref={searchInputRef}
+                className="nara-search-input"
+                placeholder={t('automations.searchPlaceholder')}
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (isImeComposing(e)) return;
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (searchQuery) setSearchQuery('');
+                    else setSearchOpen(false);
+                  } else if (e.key === 'Enter' && visibleSchedules[0]) {
+                    e.preventDefault();
+                    onSelectSchedule(visibleSchedules[0]);
+                  }
+                }}
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  className="nara-icon-btn"
+                  style={{ position: 'absolute', right: 2, width: 24, height: 24 }}
+                  onClick={() => setSearchQuery('')}
+                  aria-label={t('threads.clearSearch')}
+                >
+                  <X size={12} />
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              className="nara-icon-btn nara-search-close-btn"
+              onClick={() => {
+                setSearchOpen(false);
+                setSearchQuery('');
+              }}
+              title={t('threads.closeSearch')}
+              aria-label={t('threads.closeSearch')}
+            >
+              <X size={13} />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Amp-style status filter strip */}
+      <div className="nara-status-strip">
+        <div className="nara-status-pills">
+          <button
+            type="button"
+            className={`nara-status-btn ${statusFilter === 'active' ? 'active' : ''}`}
+            onClick={() => setStatusFilter((v) => (v === 'active' ? 'all' : 'active'))}
+            aria-pressed={statusFilter === 'active'}
+          >
+            <span className="nara-status-count">{counts.active}</span>
+            <span>{t('automations.filter.active')}</span>
+          </button>
+
+          <button
+            type="button"
+            className={`nara-status-btn ${statusFilter === 'paused' ? 'active' : ''}`}
+            onClick={() => setStatusFilter((v) => (v === 'paused' ? 'all' : 'paused'))}
+            aria-pressed={statusFilter === 'paused'}
+          >
+            <span className="nara-status-count">{counts.paused}</span>
+            <span>{t('automations.filter.paused')}</span>
+          </button>
+
+          {counts.failed > 0 && (
+            <button
+              type="button"
+              className={`nara-status-btn ${statusFilter === 'failed' ? 'active' : ''}`}
+              onClick={() => setStatusFilter((v) => (v === 'failed' ? 'all' : 'failed'))}
+              aria-pressed={statusFilter === 'failed'}
+            >
+              <span className="nara-status-count">{counts.failed}</span>
+              <span>{t('automations.filter.failed')}</span>
+              <span className="nara-sched-alert-dot inline" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Flat, device-agnostic Automations list */}
+      <div className="nara-thread-list" role="list">
+        {visibleSchedules.length === 0 ? (
+          <div className="nara-empty-muted">
+            {loading && schedules.length === 0
+              ? t('automations.loading')
+              : statusFilter !== 'all' || effectiveQuery
+                ? t('automations.emptyFiltered')
+                : t('automations.empty')}
+          </div>
+        ) : (
+          <div className="nara-project-group expanded">
+            <div className="nara-group-header nara-group-header-static">
+              <span className="nara-group-title-wrap">
+                <span className="nara-group-label">{t('automations.title')}</span>
+              </span>
+              <span className="nara-group-rule" aria-hidden="true" />
+              <span className="nara-group-meta">
+                <span className="nara-group-count">{visibleSchedules.length}</span>
+              </span>
+            </div>
+            {visibleSchedules.map((schedule) => {
+              const active = schedule.id === selectedScheduleId;
+              const cadence = formatScheduleCadence(schedule, translateFn);
+              const nextRel =
+                schedule.status === 'active' && !schedule.manual
+                  ? formatRelativeScheduleTime(schedule.nextFireAt, translateFn)
+                  : null;
+              const subtitle = schedule.running
+                ? t('automations.status.running')
+                : schedule.status === 'paused'
+                  ? `${cadence} · ${t('automations.status.paused')}`
+                  : nextRel
+                    ? `${cadence} · ${nextRel}`
+                    : cadence;
+              const hasFailed = schedule.unreadFailedCount > 0;
+              const iconClass = [
+                'nara-thread-icon-wrap',
+                schedule.running ? 'running' : '',
+                !schedule.running && schedule.status === 'active' ? 'scheduled-active' : '',
+                !schedule.running && schedule.status !== 'active' ? 'scheduled-paused' : '',
+                !schedule.executorOnline ? 'offline' : '',
+              ]
+                .filter(Boolean)
+                .join(' ');
+
+              return (
+                <button
+                  key={schedule.id}
+                  type="button"
+                  role="listitem"
+                  className={`nara-thread-row nara-auto-row ${active ? 'active' : ''}`}
+                  onClick={() => onSelectSchedule(schedule)}
+                  title={
+                    schedule.executorOnline
+                      ? `${schedule.name} · ${cadence}`
+                      : t('automations.action.offlineHint', { device: schedule.executorName })
+                  }
+                >
+                  <div className={iconClass}>
+                    {schedule.running ? (
+                      <span className="nara-spin" aria-hidden="true">
+                        <Loader2 size={13} />
+                      </span>
+                    ) : (
+                      <Clock size={13} strokeWidth={1.85} />
+                    )}
+                    {hasFailed ? (
+                      <span className="nara-thread-badge-dot failed" />
+                    ) : schedule.unreadCount > 0 ? (
+                      <span className="nara-thread-badge-dot unread" />
+                    ) : null}
+                  </div>
+                  <div className="nara-thread-body">
+                    <div className="nara-thread-title">{schedule.name}</div>
+                    <div className="nara-auto-row-sub">
+                      <span className="nara-auto-row-cadence">{subtitle}</span>
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {sidebarBottomSlot}
+
+      {isMobile && mobileChrome && (
+        <MobileDrawerDock
+          {...mobileChrome}
+          searchInputRef={searchInputRef}
+          onSubmitSearch={() => {
+            if (visibleSchedules[0]) onSelectSchedule(visibleSchedules[0]);
+          }}
+        />
+      )}
+    </aside>
+  );
+}

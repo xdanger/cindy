@@ -6,6 +6,7 @@ import {
   ArrowDown,
   ArrowUp,
   ChevronDown,
+  Clock,
   CornerDownRight,
   Diamond,
   FileText,
@@ -64,12 +65,15 @@ import type {
   PendingInteractionEntry,
   QueuedInputItem,
   RawMessage,
+  RunScheduleNowResult,
   SwitchThreadModelPayload,
   SwitchThreadModelResult,
   ThreadInputProjection,
   ThreadModelSwitchIntent,
+  UnifiedSchedule,
   UnifiedThread,
 } from '../types';
+import { ThreadSchedulePopover } from './ThreadSchedulePopover';
 import { useRunnerModelCatalog } from '../useRunnerModelCatalog';
 import {
   buildTranscriptItems,
@@ -314,17 +318,49 @@ const TranscriptItemRow = memo(
     executorOnline,
     visible,
     onPreviewImage,
+    onOpenAutomationById,
   }: {
     item: TranscriptItem;
     executorId: string;
     executorOnline: boolean;
     visible: boolean;
     onPreviewImage: (target: LightboxImageTarget) => void;
+    onOpenAutomationById?: (executorId: string, scheduleId: string) => void;
   }) {
+    const { t } = useI18n();
     if (item.kind === 'user') {
       const hasAttachments = Boolean(item.images?.length || item.files?.length);
+      const origin = item.automationOrigin;
+      const originLabel = origin
+        ? origin.scheduleName
+          ? t('automations.thread.originNamed', { name: origin.scheduleName })
+          : t('automations.thread.originLabel')
+        : null;
       return (
-        <div className="nara-msg-user-row" data-transcript-key={item.key}>
+        <div
+          className={`nara-msg-user-row ${origin && originLabel ? 'has-origin' : ''}`}
+          data-transcript-key={item.key}
+        >
+          {origin && originLabel && (
+            <div className="nara-msg-origin-row">
+              {origin.scheduleId && onOpenAutomationById ? (
+                <button
+                  type="button"
+                  className="nara-msg-origin-chip is-interactive"
+                  onClick={() => onOpenAutomationById(executorId, origin.scheduleId!)}
+                  title={t('automations.action.openDetail')}
+                >
+                  <Clock size={11} strokeWidth={1.9} />
+                  <span>{originLabel}</span>
+                </button>
+              ) : (
+                <span className="nara-msg-origin-chip">
+                  <Clock size={11} strokeWidth={1.9} />
+                  <span>{originLabel}</span>
+                </span>
+              )}
+            </div>
+          )}
           <div className={`nara-msg-user-bubble ${hasAttachments ? 'has-attachments' : ''}`}>
             {hasAttachments && (
               <UserMessageAttachments
@@ -372,7 +408,8 @@ const TranscriptItemRow = memo(
       prev.executorId !== next.executorId ||
       prev.executorOnline !== next.executorOnline ||
       prev.visible !== next.visible ||
-      prev.onPreviewImage !== next.onPreviewImage
+      prev.onPreviewImage !== next.onPreviewImage ||
+      prev.onOpenAutomationById !== next.onOpenAutomationById
     ) {
       return false;
     }
@@ -384,6 +421,12 @@ const TranscriptItemRow = memo(
     if (a.kind === 'error' && b.kind === 'error') return a.text === b.text;
     if (a.kind === 'user' && b.kind === 'user') {
       if (a.text !== b.text) return false;
+      if (
+        a.automationOrigin?.scheduleId !== b.automationOrigin?.scheduleId ||
+        a.automationOrigin?.scheduleName !== b.automationOrigin?.scheduleName
+      ) {
+        return false;
+      }
       const imgsA = a.images ?? [];
       const imgsB = b.images ?? [];
       if (imgsA.length !== imgsB.length) return false;
@@ -500,6 +543,13 @@ export function ThreadView({
   onDismissPendingCreation,
   onArchiveToggle,
   onResolveInteraction,
+  threadSchedules,
+  onToggleSchedulePause,
+  onRunScheduleNow,
+  onDeleteSchedule,
+  onOpenAutomation,
+  onOpenAutomationById,
+  onScheduleHydrated,
 }: {
   accountScope?: string;
   featureTabs: readonly ThreadFeatureTab[];
@@ -569,6 +619,13 @@ export function ThreadView({
   onDismissPendingCreation?: () => void;
   onArchiveToggle: () => Promise<void>;
   onResolveInteraction: (requestId: string, decision: unknown) => Promise<void>;
+  threadSchedules?: readonly UnifiedSchedule[];
+  onToggleSchedulePause?: (schedule: UnifiedSchedule) => Promise<void>;
+  onRunScheduleNow?: (schedule: UnifiedSchedule) => Promise<RunScheduleNowResult>;
+  onDeleteSchedule?: (schedule: UnifiedSchedule) => Promise<void>;
+  onOpenAutomation?: (schedule: UnifiedSchedule) => void;
+  onOpenAutomationById?: (executorId: string, scheduleId: string) => void;
+  onScheduleHydrated?: (schedule: UnifiedSchedule) => void;
 }) {
   const { t } = useI18n();
   const [draft, setDraft] = useState(() =>
@@ -2438,6 +2495,22 @@ export function ThreadView({
             </div>
 
             <div className="nara-mobile-topbar-right">
+              {threadSchedules &&
+                threadSchedules.length > 0 &&
+                onToggleSchedulePause &&
+                onRunScheduleNow &&
+                onDeleteSchedule &&
+                onOpenAutomation && (
+                  <ThreadSchedulePopover
+                    schedules={threadSchedules}
+                    compact={true}
+                    onTogglePause={onToggleSchedulePause}
+                    onRunNow={onRunScheduleNow}
+                    onDelete={onDeleteSchedule}
+                    onOpenAutomation={onOpenAutomation}
+                    onScheduleHydrated={onScheduleHydrated}
+                  />
+                )}
               <span
                 className={`nara-mobile-device-pill ${activeThread.executorOnline ? 'online' : ''}`}
                 title={`${t('thread.deviceMeta', { device: activeThread.executorName })}${activeThread.agentKind ? ` · ${activeThread.agentKind}` : ''}`}
@@ -2489,6 +2562,21 @@ export function ThreadView({
 
           {/* Quiet right-side context metadata */}
           <div className="nara-tabbar-meta">
+            {threadSchedules &&
+              threadSchedules.length > 0 &&
+              onToggleSchedulePause &&
+              onRunScheduleNow &&
+              onDeleteSchedule &&
+              onOpenAutomation && (
+                <ThreadSchedulePopover
+                  schedules={threadSchedules}
+                  onTogglePause={onToggleSchedulePause}
+                  onRunNow={onRunScheduleNow}
+                  onDelete={onDeleteSchedule}
+                  onOpenAutomation={onOpenAutomation}
+                  onScheduleHydrated={onScheduleHydrated}
+                />
+              )}
             {projectBadgeLabel && (
               <span
                 className="nara-meta-chip nara-meta-project"
@@ -2572,6 +2660,7 @@ export function ThreadView({
                     executorOnline={activeThread.executorOnline}
                     visible={isChatTabActive}
                     onPreviewImage={setLightboxImage}
+                    onOpenAutomationById={onOpenAutomationById}
                   />
                 ))
               )}

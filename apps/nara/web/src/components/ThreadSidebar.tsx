@@ -15,6 +15,12 @@ import {
   X,
 } from 'lucide-react';
 import type { UnifiedThread } from '../types';
+import {
+  formatRelativeScheduleTime,
+  formatScheduleCadence,
+  getSchedulesForThread,
+  type ThreadScheduleIndex,
+} from '../schedules';
 import { useI18n, type MessageKey } from '../i18n';
 import { isImeComposing } from './ComposerPickers';
 import {
@@ -65,6 +71,7 @@ type OpenSubmenu = 'time' | 'project' | 'waiting' | null;
 
 export function ThreadSidebar({
   threads,
+  scheduleIndex,
   selectedThreadId,
   statusMode,
   filter,
@@ -90,6 +97,7 @@ export function ThreadSidebar({
   onNewThread,
 }: {
   threads: UnifiedThread[];
+  scheduleIndex?: ThreadScheduleIndex;
   selectedThreadId: string | null;
   statusMode: 'active' | 'archived';
   filter: SidebarFilter;
@@ -267,17 +275,55 @@ export function ThreadSidebar({
 
   const renderThreadRow = (thread: UnifiedThread) => {
     const active = thread.id === selectedThreadId;
+    const associatedSchedules = scheduleIndex ? getSchedulesForThread(thread, scheduleIndex) : [];
+    const boundSchedules = scheduleIndex?.byTargetThreadId.get(thread.id) ?? [];
+    const primarySchedule = boundSchedules[0] ?? associatedSchedules[0] ?? null;
+    const hasActiveSchedule =
+      boundSchedules.some((s) => s.status === 'active') ||
+      (thread.waitingOn === 'schedule' && boundSchedules.length === 0);
+    const hasPausedOnlySchedule =
+      boundSchedules.length > 0 && boundSchedules.every((s) => s.status !== 'active');
+    const hasScheduleFailed = associatedSchedules.some((s) => s.unreadFailedCount > 0);
+    const isScheduledRow =
+      boundSchedules.length > 0 || Boolean(thread.isAutomationThread) || thread.waitingOn === 'schedule';
     const iconClass = [
       'nara-thread-icon-wrap',
       thread.running ? 'running' : '',
       thread.needsYou ? 'needs-you' : '',
+      !thread.running && hasActiveSchedule ? 'scheduled-active' : '',
+      !thread.running && hasPausedOnlySchedule ? 'scheduled-paused' : '',
       !thread.executorOnline ? 'offline' : '',
     ]
       .filter(Boolean)
       .join(' ');
-    const tooltip = thread.executorOnline
+    const baseTooltip = thread.executorOnline
       ? thread.title
       : t('threads.offlineTooltip', { title: thread.title, device: thread.executorName });
+    let scheduleHint = '';
+    if (primarySchedule) {
+      const cadence = formatScheduleCadence(
+        primarySchedule,
+        t as (k: string, p?: Record<string, string | number>) => string,
+      );
+      const nextRel =
+        primarySchedule.status === 'active' && !primarySchedule.manual
+          ? formatRelativeScheduleTime(
+              primarySchedule.nextFireAt,
+              t as (k: string, p?: Record<string, string | number>) => string,
+            )
+          : null;
+      scheduleHint = nextRel
+        ? t('automations.thread.rowTooltipNext', {
+            name: primarySchedule.name,
+            cadence,
+            next: nextRel,
+          })
+        : t('automations.thread.rowTooltip', {
+            name: primarySchedule.name,
+            cadence,
+          });
+    }
+    const tooltip = scheduleHint ? `${baseTooltip}\n${scheduleHint}` : baseTooltip;
     return (
       <button
         key={thread.id}
@@ -292,10 +338,16 @@ export function ThreadSidebar({
             <span className="nara-spin" aria-hidden="true">
               <Loader2 size={13} />
             </span>
+          ) : isScheduledRow ? (
+            <Clock size={13} strokeWidth={1.85} />
           ) : (
             <Diamond size={13} strokeWidth={1.75} />
           )}
-          {thread.needsYou && <span className="nara-thread-badge-dot needs" />}
+          {thread.needsYou ? (
+            <span className="nara-thread-badge-dot needs" />
+          ) : hasScheduleFailed ? (
+            <span className="nara-thread-badge-dot failed" />
+          ) : null}
         </div>
         <div className="nara-thread-body">
           <div className="nara-thread-title">{thread.title}</div>
