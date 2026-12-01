@@ -43,6 +43,12 @@ import {
 import { TabConnectionLeader, type TabLeadershipState } from './tabLeader';
 import { BrowserThreadAggregator, makeThreadKey, parseThreadKey } from './threads';
 import { unwrapMessages } from '../messageOrder';
+import {
+  normalizeAgentKindToHarness,
+  normalizeModelSpeed,
+  planThreadModelSwitch,
+  type ThreadModelRoute,
+} from '../modelPicker';
 import type {
   AppStateResponse,
   AuthState,
@@ -53,8 +59,11 @@ import type {
   RunnerMetaResponse,
   RunnerRemoteCatalogsResult,
   SsoDiscovery,
+  SwitchThreadModelPayload,
+  SwitchThreadModelResult,
   ThreadInputProjection,
   ThreadMessagesResponse,
+  ThreadModelSwitchIntent,
   ThreadsResponse,
 } from '../types';
 
@@ -184,6 +193,33 @@ function normalizeQueuedFileRef(raw: unknown, idx: number): NaraSerializedAttach
     ...(url ? { url } : {}),
     originalName,
     ...(!isRemoteRef ? { pathOrigin: 'desktop-host' as const } : {}),
+  };
+}
+
+export function normalizeThreadModelSwitchIntent(raw: unknown): ThreadModelSwitchIntent | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  const targetAgentKind = normalizeAgentKindToHarness(
+    typeof rec.targetAgentKind === 'string' ? rec.targetAgentKind : null,
+  );
+  const model = typeof rec.model === 'string' ? rec.model.trim() : '';
+  if (!targetAgentKind || !model) return null;
+  const providerId =
+    typeof rec.providerId === 'string' && rec.providerId.trim() ? rec.providerId.trim() : null;
+  const effort = typeof rec.effort === 'string' && rec.effort.trim() ? rec.effort.trim() : undefined;
+  const hasFastMode = rec.fastMode === true || rec.fastMode === false || rec.fastMode === 'ultrafast';
+  const hasAgentDeviceId = 'agentDeviceId' in rec;
+  const agentDeviceId =
+    typeof rec.agentDeviceId === 'string' && rec.agentDeviceId.trim()
+      ? rec.agentDeviceId.trim()
+      : null;
+  return {
+    targetAgentKind,
+    model,
+    providerId,
+    ...(effort ? { effort } : {}),
+    ...(hasFastMode ? { fastMode: normalizeModelSpeed(rec.fastMode) } : {}),
+    ...(hasAgentDeviceId ? { agentDeviceId } : {}),
   };
 }
 
@@ -451,6 +487,7 @@ export class BrowserNaraRuntime {
   private readonly threadMessagesMemCache = new Map<string, ThreadMessagesResponse>();
   private readonly threadMessagesLiveVersion = new Map<string, number>();
   private readonly threadMessagesFetchSeq = new Map<string, number>();
+  private readonly sessionModelPatchVersion = new Map<string, number>();
   private readonly threadStopGeneration = new Map<string, number>();
   private readonly pendingEnqueueClientIds = new Map<string, Set<string>>();
   private readonly cancelledEnqueueClientIds = new Set<string>();
@@ -660,6 +697,7 @@ export class BrowserNaraRuntime {
     this.threadMessagesMemCache.clear();
     this.threadMessagesLiveVersion.clear();
     this.threadMessagesFetchSeq.clear();
+    this.sessionModelPatchVersion.clear();
     this.activeThreadOps.clear();
     this.inFlightFetchCount.clear();
     this.inFlightPushedMessages.clear();
@@ -919,6 +957,39 @@ export class BrowserNaraRuntime {
         threadKey,
         (this.threadMessagesLiveVersion.get(threadKey) ?? 0) + 1,
       );
+    }
+
+    if (channel === 'local-db:sessions:patched' && threadKey && p.patch && typeof p.patch === 'object') {
+      const patch = p.patch as Record<string, unknown>;
+      const hasModelField =
+        'agentKind' in patch ||
+        'model' in patch ||
+        'providerId' in patch ||
+        'agentDeviceId' in patch ||
+        'effort' in patch ||
+        'fastMode' in patch;
+      if (hasModelField) {
+        this.sessionModelPatchVersion.set(
+          threadKey,
+          (this.sessionModelPatchVersion.get(threadKey) ?? 0) + 1,
+        );
+      }
+      const existing = this.threadMessagesMemCache.get(threadKey);
+      if (existing?.session && typeof existing.session === 'object') {
+        let sessionChanged = false;
+        const nextSession: Record<string, unknown> = { ...existing.session };
+        for (const field of ['agentKind', 'model', 'providerId', 'agentDeviceId', 'effort', 'fastMode'] as const) {
+          if (field in patch && nextSession[field] !== patch[field]) {
+            nextSession[field] = patch[field];
+            sessionChanged = true;
+          }
+        }
+        if (sessionChanged) {
+          const updated = { ...existing, session: nextSession };
+          this.setMemThreadMessages(threadKey, updated);
+          this.persistThreadMessagesIfChanged(scope, this.scopeGeneration, threadKey, updated);
+        }
+      }
     }
 
     if (channel === 'local-db:messages:created' && threadKey && p.message && typeof p.message === 'object') {
@@ -2263,6 +2334,318 @@ export class BrowserNaraRuntime {
 
   async resolveInteraction(executorId: string, requestId: string, decision: unknown): Promise<void> {
     await this.controller.invoke(executorId, 'maker:resolve-interaction', [requestId, decision]);
+  }
+
+  async getThreadModelSwitchIntent(threadId: string): Promise<ThreadModelSwitchIntent | null> {
+    const parsed = parseThreadKey(threadId);
+    if (!parsed) throw new Error('Invalid thread id');
+    try {
+      const raw = await this.controller.invoke<unknown>(
+        parsed.executorId,
+        'maker:get-session-agent-switch-intent',
+        [parsed.sessionId],
+      );
+      return normalizeThreadModelSwitchIntent(raw);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error ?? '');
+      if (/CHANNEL_NOT_ALLOWED|No handler|not supported|unsupported|not allowed|unknown channel/i.test(msg)) {
+        return null;
+      }
+      throw error;
+    }
+  }
+
+  private applyCommittedThreadModelLocally(
+    threadId: string,
+    patch: {
+      agentKind?: string;
+      model?: string;
+      providerId?: string | null;
+      agentDeviceId?: string | null;
+      effort?: string | null;
+      fastMode?: boolean | 'ultrafast';
+    },
+  ): void {
+    const parsed = parseThreadKey(threadId);
+    if (!parsed) return;
+    const cachedThread = this.aggregator.getCachedThread(threadId);
+    if (cachedThread) {
+      if (patch.agentKind !== undefined) cachedThread.agentKind = patch.agentKind;
+      if (patch.model !== undefined) cachedThread.model = patch.model;
+      if (patch.providerId !== undefined) cachedThread.providerId = patch.providerId;
+      if (patch.agentDeviceId !== undefined) cachedThread.agentDeviceId = patch.agentDeviceId;
+      if (patch.effort !== undefined) cachedThread.effort = patch.effort;
+      if (patch.fastMode !== undefined) cachedThread.fastMode = patch.fastMode;
+    }
+    const existing = this.threadMessagesMemCache.get(threadId);
+    if (existing?.session && typeof existing.session === 'object') {
+      const nextSession: Record<string, unknown> = { ...existing.session };
+      if (patch.agentKind !== undefined) nextSession.agentKind = patch.agentKind;
+      if (patch.model !== undefined) nextSession.model = patch.model;
+      if (patch.providerId !== undefined) nextSession.providerId = patch.providerId;
+      if (patch.agentDeviceId !== undefined) nextSession.agentDeviceId = patch.agentDeviceId;
+      if (patch.effort !== undefined) nextSession.effort = patch.effort;
+      if (patch.fastMode !== undefined) nextSession.fastMode = patch.fastMode;
+      const updated = { ...existing, session: nextSession };
+      this.setMemThreadMessages(threadId, updated);
+      const scope = this.activeScope;
+      if (scope) {
+        this.persistThreadMessagesIfChanged(scope, this.scopeGeneration, threadId, updated);
+      }
+    }
+  }
+
+  async switchThreadModel(
+    threadId: string,
+    payload: SwitchThreadModelPayload,
+    opts?: {
+      current?: ThreadModelRoute;
+      pendingIntent?: ThreadModelSwitchIntent | null;
+    },
+  ): Promise<SwitchThreadModelResult> {
+    const parsed = parseThreadKey(threadId);
+    if (!parsed) throw new Error('Invalid thread id');
+    const cachedThread = this.aggregator.getCachedThread(threadId);
+    const cachedSession = this.threadMessagesMemCache.get(threadId)?.session ?? null;
+    const committed: ThreadModelRoute = {
+      agentKind:
+        opts?.current?.agentKind ??
+        (typeof cachedSession?.agentKind === 'string' ? cachedSession.agentKind : null) ??
+        cachedThread?.agentKind ??
+        null,
+      model:
+        opts?.current?.model ??
+        (typeof cachedSession?.model === 'string' ? cachedSession.model : null) ??
+        cachedThread?.model ??
+        null,
+      providerId:
+        opts?.current?.providerId !== undefined
+          ? opts.current.providerId
+          : typeof cachedSession?.providerId === 'string'
+            ? cachedSession.providerId
+            : (cachedThread?.providerId ?? null),
+      agentDeviceId:
+        opts?.current?.agentDeviceId !== undefined
+          ? opts.current.agentDeviceId
+          : typeof cachedSession?.agentDeviceId === 'string'
+            ? cachedSession.agentDeviceId
+            : (cachedThread?.agentDeviceId ?? null),
+      effort:
+        opts?.current?.effort !== undefined
+          ? opts.current.effort
+          : typeof cachedSession?.effort === 'string'
+            ? cachedSession.effort
+            : (cachedThread?.effort ?? null),
+      fastMode:
+        opts?.current?.fastMode !== undefined
+          ? opts.current.fastMode
+          : cachedSession && 'fastMode' in cachedSession
+            ? normalizeModelSpeed(cachedSession.fastMode)
+            : (cachedThread?.fastMode ?? false),
+    };
+
+    const plan = planThreadModelSwitch({
+      committed,
+      pendingIntent: opts?.pendingIntent ?? null,
+      target: payload,
+      localDeviceId: parsed.executorId,
+    });
+
+    if (plan.kind === 'noop') {
+      return {
+        deferred: false,
+        kind: 'noop',
+        intent: opts?.pendingIntent ?? null,
+      };
+    }
+
+    const patchVerBefore = this.sessionModelPatchVersion.get(threadId) ?? 0;
+    const hostPatched = () =>
+      (this.sessionModelPatchVersion.get(threadId) ?? 0) !== patchVerBefore;
+
+    if (plan.kind === 'set-effort') {
+      await this.controller.invoke(parsed.executorId, 'maker:set-effort', [
+        parsed.sessionId,
+        plan.effort!,
+      ]);
+      const patched = hostPatched();
+      if (!patched) {
+        this.applyCommittedThreadModelLocally(threadId, { effort: plan.effort });
+      }
+      return { deferred: false, hostPatchedDuringSwitch: patched, kind: 'set-effort', intent: null };
+    }
+
+    if (plan.kind === 'set-fast-mode') {
+      await this.controller.invoke(parsed.executorId, 'maker:set-fast-mode', [
+        parsed.sessionId,
+        plan.fastMode,
+      ]);
+      const patched = hostPatched();
+      if (!patched) {
+        this.applyCommittedThreadModelLocally(threadId, { fastMode: plan.fastMode });
+      }
+      return { deferred: false, hostPatchedDuringSwitch: patched, kind: 'set-fast-mode', intent: null };
+    }
+
+    if (plan.kind === 'set-model') {
+      let expectedRevision: number | null = null;
+      if (plan.cancelPendingIntentFirst) {
+        const cancelRes = await this.controller.invoke<
+          {
+            switched?: boolean;
+            sameEngineRevision?: number;
+            sameEngineSuperseded?: boolean;
+          } | null
+        >(parsed.executorId, 'maker:switch-session-agent', [
+          parsed.sessionId,
+          'acp',
+          plan.model,
+          plan.providerId,
+          plan.effort,
+          false,
+        ]);
+        if (cancelRes?.sameEngineSuperseded === true) {
+          return {
+            deferred: false,
+            superseded: true,
+            kind: 'set-model',
+            intent: opts?.pendingIntent ?? null,
+          };
+        }
+        if (plan.sameCommittedAcpRoute) {
+          return {
+            deferred: false,
+            hostPatchedDuringSwitch: hostPatched(),
+            kind: 'set-model',
+            intent: null,
+          };
+        }
+        expectedRevision =
+          typeof cancelRes?.sameEngineRevision === 'number' ? cancelRes.sameEngineRevision : null;
+      }
+
+      const result = await this.controller.invoke<
+        { deferred?: boolean; superseded?: boolean } | Record<string, unknown> | undefined
+      >(parsed.executorId, 'maker:set-model', [
+        parsed.sessionId,
+        plan.model,
+        plan.providerId,
+        expectedRevision,
+        {
+          effort: plan.effort,
+          fastMode: plan.fastMode,
+        },
+      ]);
+      if (
+        result !== null &&
+        typeof result === 'object' &&
+        ('contextWindowConfirmationRequired' in result || 'contextTokensForConfirmation' in result)
+      ) {
+        throw Object.assign(
+          new Error(
+            'Switching to a smaller context window requires confirmation on the host device.',
+          ),
+          { code: 'PRECONDITION_FAILED' },
+        );
+      }
+      if (result && typeof result === 'object' && result.superseded === true) {
+        return {
+          deferred: false,
+          superseded: true,
+          kind: 'set-model',
+          intent: opts?.pendingIntent ?? null,
+        };
+      }
+      const deferred = Boolean(result && typeof result === 'object' && result.deferred === true);
+      if (deferred) {
+        return {
+          deferred: true,
+          hostPatchedDuringSwitch: hostPatched(),
+          kind: 'set-model',
+          intent: {
+            targetAgentKind: plan.targetAgentKind,
+            model: plan.model,
+            providerId: plan.providerId,
+            ...(plan.effort ? { effort: plan.effort } : {}),
+            fastMode: plan.fastMode,
+            ...(plan.agentDeviceId !== null ? { agentDeviceId: plan.agentDeviceId } : {}),
+          },
+        };
+      }
+      const patched = hostPatched();
+      if (!patched) {
+        this.applyCommittedThreadModelLocally(threadId, {
+          agentKind: plan.targetAgentKind === 'claude-code' ? 'cc' : plan.targetAgentKind,
+          model: plan.model,
+          providerId: plan.providerId,
+          effort: plan.effort,
+          fastMode: plan.fastMode,
+        });
+      }
+      return { deferred: false, hostPatchedDuringSwitch: patched, kind: 'set-model', intent: null };
+    }
+
+    const switchArgs = plan.relocateAgentDevice
+      ? [
+          parsed.sessionId,
+          plan.targetAgentKind,
+          plan.model,
+          plan.providerId,
+          plan.effort,
+          plan.fastMode,
+          { agentDeviceId: plan.agentDeviceId },
+        ]
+      : [
+          parsed.sessionId,
+          plan.targetAgentKind,
+          plan.model,
+          plan.providerId,
+          plan.effort,
+          plan.fastMode,
+        ];
+    const result = await this.controller.invoke<
+      {
+        switched?: boolean;
+        deferred?: boolean;
+        sameEngineSuperseded?: boolean;
+      } | null
+    >(parsed.executorId, 'maker:switch-session-agent', switchArgs);
+    if (result?.sameEngineSuperseded === true) {
+      return {
+        deferred: false,
+        superseded: true,
+        kind: 'switch-agent',
+        intent: opts?.pendingIntent ?? null,
+      };
+    }
+    const deferred = result?.deferred !== false && result?.switched !== true;
+    if (deferred) {
+      return {
+        deferred: true,
+        hostPatchedDuringSwitch: hostPatched(),
+        kind: 'switch-agent',
+        intent: {
+          targetAgentKind: plan.targetAgentKind,
+          model: plan.model,
+          providerId: plan.providerId,
+          ...(plan.effort ? { effort: plan.effort } : {}),
+          fastMode: plan.fastMode,
+          ...(plan.relocateAgentDevice ? { agentDeviceId: plan.agentDeviceId } : {}),
+        },
+      };
+    }
+    const patched = hostPatched();
+    if (!patched) {
+      this.applyCommittedThreadModelLocally(threadId, {
+        agentKind: plan.targetAgentKind === 'claude-code' ? 'cc' : plan.targetAgentKind,
+        model: plan.model,
+        providerId: plan.providerId,
+        agentDeviceId: plan.agentDeviceId,
+        effort: plan.effort,
+        fastMode: plan.fastMode,
+      });
+    }
+    return { deferred: false, hostPatchedDuringSwitch: patched, kind: 'switch-agent', intent: null };
   }
 }
 
