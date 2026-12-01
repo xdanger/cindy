@@ -308,6 +308,7 @@ export class BrowserNaraController {
   private primaryEncrypted = false;
   private presenceById = new Map<string, PresenceCacheEntry>();
   private presenceEpoch = 0;
+  private lastListDevicesConfirmed = false;
   private readonly latestSeenAtByDevice = new Map<string, number>();
   private readonly knownAgentNetPeers = new Map<string, DeviceCertificate>();
   private readonly authenticatedPeerAgentNetMode = new Map<string, boolean>();
@@ -365,6 +366,10 @@ export class BrowserNaraController {
     this.recentLogs.push(entry);
     if (this.recentLogs.length > 120) this.recentLogs.shift();
     this.emit({ type: 'log', data: entry });
+  }
+
+  wasLastListDevicesConfirmed(): boolean {
+    return this.lastListDevicesConfirmed;
   }
 
   getStatusSnapshot(): ControllerStatus {
@@ -1262,6 +1267,8 @@ export class BrowserNaraController {
             })
         : Promise.resolve({ ok: false as const, directory: [] }),
     ]);
+
+    this.lastListDevicesConfirmed = dlResult.ok || anResult.ok;
 
     // 1. Official Device-Link directory
     const legacyNameMetaById = new Map<string, { name: string; selfName?: string | null }>();

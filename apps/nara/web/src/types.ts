@@ -207,6 +207,8 @@ export interface ThreadsResponse {
   unhealthyRunners?: RunnerSyncError[];
   /** True when the response reflects authoritative live runner data (not an all-failed sync). */
   authoritative?: boolean;
+  /** True when at least one device directory endpoint succeeded for this snapshot. */
+  directoryConfirmed?: boolean;
 }
 
 export interface RawMessage {

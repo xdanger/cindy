@@ -59,6 +59,7 @@ export interface SyncAllDetailedResult {
 
 export interface ThreadControllerPort {
   listDevices(): Promise<RunnerDevice[]>;
+  wasLastListDevicesConfirmed?(): boolean;
   ensureLink(deviceId: string): Promise<unknown>;
   subscribe(deviceId: string, topics: Topic[]): Promise<void>;
   invoke<T = unknown>(deviceId: string, channel: string, args?: unknown[]): Promise<T>;
@@ -946,6 +947,7 @@ export class BrowserThreadAggregator {
     const startGen = this.generation;
 
     const runners = await this.controller.listDevices();
+    const directoryConfirmed = this.controller.wasLastListDevicesConfirmed?.() ?? true;
     if (this.generation !== startGen) {
       return {
         response: {
@@ -1762,7 +1764,7 @@ export class BrowserThreadAggregator {
         unhealthyRunners.length === 0);
 
     return {
-      response: { threads, buddies, counts, runners, errors, unhealthyRunners },
+      response: { threads, buddies, counts, runners, errors, unhealthyRunners, directoryConfirmed },
       authoritativeRunnerIds,
       hasAuthoritativeUpdate,
     };

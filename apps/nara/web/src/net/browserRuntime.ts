@@ -5735,7 +5735,7 @@ export class BrowserNaraRuntime {
     });
   }
 
-  async listRunners(): Promise<{ runners: RunnerDevice[] }> {
+  async listRunners(): Promise<{ runners: RunnerDevice[]; directoryConfirmed?: boolean }> {
     return this.runOrProxy(
       'listRunners',
       [],
@@ -5743,18 +5743,19 @@ export class BrowserNaraRuntime {
         const startGen = this.scopeGeneration;
         const startRenameEpoch = this.renameEpoch;
         const rawRunners = await this.controller.listDevices();
+        const directoryConfirmed = this.controller.wasLastListDevicesConfirmed();
         if (this.scopeGeneration !== startGen) {
           throw Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' });
         }
         const overrides = this.collectRenameOverrides(startRenameEpoch);
         if (overrides.size === 0) {
-          return { runners: rawRunners };
+          return { runners: rawRunners, directoryConfirmed };
         }
         const runners = rawRunners.map((r) => {
           const nextName = overrides.get(r.deviceId);
           return nextName ? { ...r, name: nextName } : r;
         });
-        return { runners };
+        return { runners, directoryConfirmed };
       },
       { retryOnFailover: true },
     );
