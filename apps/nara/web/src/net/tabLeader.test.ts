@@ -413,6 +413,12 @@ describe('TabConnectionLeader', () => {
       vi.advanceTimersByTime(2500);
       expect(tabNew.getState()).toBe('standby');
       expect(tabNew.getLeaderTabId()).toBe('legacy-tab');
+      expect(tabNew.isLegacyLeader()).toBe(true);
+
+      // Reclaiming from a runtime legacy takeover restores a hub-capable leader cleanly
+      expect(await tabNew.claimFromLegacy()).toBe('leader');
+      expect(tabNew.getState()).toBe('leader');
+      expect(tabNew.isLegacyLeader()).toBe(false);
 
       tabNew.dispose();
     } finally {

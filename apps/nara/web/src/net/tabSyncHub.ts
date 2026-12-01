@@ -24,7 +24,24 @@ export interface SerializedRpcError {
   code?: string;
   status?: number;
   appliedName?: string;
+  uncertainDelivery?: boolean;
   createdThread?: unknown;
+}
+
+/**
+ * Returns true when an RPC/send error leaves Desktop delivery status uncertain
+ * (e.g. request timeout or leader tab closed/changed while the write was already in flight).
+ * Callers must keep uploaded attachments protected and preserve the original `clientId`.
+ */
+export function isUncertainDeliveryError(err: unknown): boolean {
+  if (err && typeof err === 'object') {
+    const rec = err as { code?: unknown; uncertainDelivery?: unknown };
+    if (rec.uncertainDelivery === true) return true;
+    if (rec.uncertainDelivery === false) return false;
+    if (rec.code === 'RPC_TIMEOUT' || rec.code === 'LEADER_CHANGED') return true;
+  }
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return /timed?\s*out|timeout/i.test(msg);
 }
 
 type HubMessage<TEvent> =
@@ -120,6 +137,7 @@ function serializeError(err: unknown): SerializedRpcError {
       code?: unknown;
       status?: unknown;
       appliedName?: unknown;
+      uncertainDelivery?: unknown;
       createdThread?: unknown;
     };
     return {
@@ -127,6 +145,7 @@ function serializeError(err: unknown): SerializedRpcError {
       ...(typeof e.code === 'string' ? { code: e.code } : {}),
       ...(typeof e.status === 'number' ? { status: e.status } : {}),
       ...(typeof e.appliedName === 'string' ? { appliedName: e.appliedName } : {}),
+      ...(typeof e.uncertainDelivery === 'boolean' ? { uncertainDelivery: e.uncertainDelivery } : {}),
       ...(e.createdThread !== undefined ? { createdThread: e.createdThread } : {}),
     };
   }
@@ -143,6 +162,9 @@ function deserializeError(payload: SerializedRpcError): Error {
   }
   if (payload.appliedName !== undefined) {
     (err as Error & { appliedName?: string }).appliedName = payload.appliedName;
+  }
+  if (typeof payload.uncertainDelivery === 'boolean') {
+    (err as Error & { uncertainDelivery?: boolean }).uncertainDelivery = payload.uncertainDelivery;
   }
   if (payload.createdThread !== undefined) {
     (err as Error & { createdThread?: unknown }).createdThread = payload.createdThread;
@@ -253,9 +275,13 @@ export class TabSyncHub<TEvent> {
       const prev = this.knownLeaderTabId;
       this.knownLeaderTabId = nextLeaderId;
       if (prev && prev !== nextLeaderId && !this.isLeader()) {
-        // Previous leader went away; fail any pending RPCs stuck on that dead leader.
+        // Previous leader went away while RPCs may already have been dispatched to Desktop;
+        // mark delivery status as uncertain so write callers preserve attachments and clientId.
         this.rejectPendingRpcs(
-          Object.assign(new Error('Tab leader changed'), { code: 'LEADER_CHANGED' }),
+          Object.assign(new Error('Tab leader changed while request was in flight'), {
+            code: 'LEADER_CHANGED',
+            uncertainDelivery: true,
+          }),
         );
       }
       if (nextLeaderId) {
@@ -509,7 +535,12 @@ export class TabSyncHub<TEvent> {
           cleanup();
           // Abort the leader-side operation so timed-out uploads/calls cannot complete in the background.
           this.post({ kind: 'rpc-abort', reqId, fromTabId: this.tabId });
-          reject(Object.assign(new Error(`Cross-tab RPC timed out (${method})`), { code: 'RPC_TIMEOUT' }));
+          reject(
+            Object.assign(new Error(`Cross-tab RPC timed out (${method})`), {
+              code: 'RPC_TIMEOUT',
+              uncertainDelivery: true,
+            }),
+          );
         }, timeoutMs);
 
       const timer = armTimer();
@@ -732,14 +763,18 @@ export class TabSyncHub<TEvent> {
       if (!this.isLeader() || msg.fromTabId === this.tabId) return;
       if (msg.toLeaderTabId && msg.toLeaderTabId !== this.tabId) {
         // Never execute an RPC addressed to an older leader (prevents double-executing writes
-        // across leader handoff). Callers with `retryOnFailover` safely retry idempotent reads.
+        // across leader handoff). Explicitly mark `uncertainDelivery: false` since it was never dispatched.
         this.post({
           kind: 'rpc-res',
           reqId: msg.reqId,
           fromTabId: this.tabId,
           toTabId: msg.fromTabId,
           ok: false,
-          error: { message: 'Tab leader changed', code: 'LEADER_CHANGED' },
+          error: {
+            message: 'Tab leader changed before dispatch',
+            code: 'LEADER_CHANGED_BEFORE_DISPATCH',
+            uncertainDelivery: false,
+          },
         });
         return;
       }

@@ -913,6 +913,15 @@ export class BrowserNaraRuntime {
       retryOnFailover?: boolean;
     },
   ): Promise<T> {
+    if (this.tabLeader.isLegacyLeader()) {
+      // A pre-update tab without TabSyncHub took over at runtime; reclaim leadership so
+      // this hub-capable tab serves requests cleanly while the legacy tab yields into standby.
+      const nextState = await this.tabLeader.claimFromLegacy().catch(() => this.tabLeader.getState());
+      if (nextState === 'leader') {
+        if (this.promotionPromise) await this.promotionPromise;
+        return localFn();
+      }
+    }
     if (!this.isFollowerProxy()) {
       if (this.promotionPromise) await this.promotionPromise;
       return localFn();
@@ -925,7 +934,10 @@ export class BrowserNaraRuntime {
         if (this.promotionPromise) await this.promotionPromise;
         return localFn();
       }
-      if (code === 'LEADER_CHANGED' && opts?.retryOnFailover) {
+      if (
+        code === 'LEADER_CHANGED_BEFORE_DISPATCH' ||
+        (code === 'LEADER_CHANGED' && opts?.retryOnFailover)
+      ) {
         const role = await this.tabHub.waitForLeader().catch(() => null);
         if (role === 'leader') {
           if (this.promotionPromise) await this.promotionPromise;
@@ -940,9 +952,14 @@ export class BrowserNaraRuntime {
   }
 
   private async syncFromLeader(reason: string): Promise<AppStateResponse | null> {
+    if (this.tabLeader.isLegacyLeader()) {
+      await this.tabLeader.claimFromLegacy().catch(() => undefined);
+      return null;
+    }
     if (!this.isFollowerProxy()) return null;
     const startInvalidationGen = this.authInvalidationGen;
     const startLeaderId = this.tabLeader.getLeaderTabId();
+    const preSyncSeqs = this.liveThreads.snapshotEventSeqs();
     try {
       const full = await this.tabHub.callRpc<FullSyncStatePayload>('getFullSyncState', [], {
         timeoutMs: 12_000,
@@ -956,9 +973,11 @@ export class BrowserNaraRuntime {
       }
       // Activate the account scope BEFORE hydrating mirrored live/config snapshots so
       // `activateScope()`'s `clearMemoryCaches()` cannot wipe the fresh state just fetched.
+      let switchedScope = false;
       if (full.state.auth.authenticated) {
         const nextScope = resolveAuthCacheScope(full.state.auth);
         if (nextScope && nextScope !== this.activeScope) {
+          switchedScope = true;
           await this.activateScope(nextScope);
         }
         if (
@@ -969,7 +988,11 @@ export class BrowserNaraRuntime {
           return null;
         }
       }
-      this.applyFullSyncState(full);
+      // Preserve any live push events that arrived during `getFullSyncState` or `activateScope`:
+      // if `activateScope` cleared `liveThreads` synchronously before awaiting IndexedDB, any event
+      // arriving during hydration has `eventSeq > 0` (baseline `new Map()`); otherwise compare vs `preSyncSeqs`.
+      const baselineSeqs = switchedScope ? new Map<string, number>() : preSyncSeqs;
+      this.applyFullSyncState(full, baselineSeqs);
       this.emitLocal({ type: 'auth', data: full.state.auth });
       this.emitLocal({ type: 'status', data: full.state.controller });
       this.emitLocal({
@@ -987,9 +1010,12 @@ export class BrowserNaraRuntime {
     }
   }
 
-  private applyFullSyncState(full: FullSyncStatePayload): void {
+  private applyFullSyncState(
+    full: FullSyncStatePayload,
+    baselineSeqs?: ReadonlyMap<string, number>,
+  ): void {
     this.mirroredAppState = full.state;
-    this.liveThreads.hydrateAll(full.liveSnapshots ?? []);
+    this.liveThreads.hydrateAll(full.liveSnapshots ?? [], { baselineSeqs });
     this.mirroredDeviceConfigs.clear();
     for (const [deviceId, snap] of full.deviceConfigs ?? []) {
       this.mirroredDeviceConfigs.set(deviceId, snap);

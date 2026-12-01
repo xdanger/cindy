@@ -25,6 +25,7 @@ import {
 import { api } from './api';
 import { randomUuid } from './net/browserCrypto';
 import { normalizeInputProjection, shouldAcceptInputProjection } from './net/browserRuntime';
+import { isUncertainDeliveryError } from './net/tabSyncHub';
 import {
   buildOptimisticThread,
   buildOptimisticUserMessage,
@@ -3406,7 +3407,7 @@ export function App() {
         const isCancelledByStop = Boolean(
           err && typeof err === 'object' && (err as { code?: unknown }).code === 'CANCELLED_BY_STOP',
         );
-        const isUncertainTimeout = /timed?\s*out|timeout/i.test(msg);
+        const isUncertainTimeout = isUncertainDeliveryError(err);
         const sessionCreated = entry.sessionCreated || Boolean(createdThread);
 
         if (isCancelledByStop) {

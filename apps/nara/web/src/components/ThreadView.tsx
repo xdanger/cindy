@@ -42,6 +42,7 @@ import {
   threadDraftSync,
 } from '../draftSync';
 import { randomUuid } from '../net/browserCrypto';
+import { isUncertainDeliveryError } from '../net/tabSyncHub';
 import type { PendingThreadCreation } from '../pendingThreadCreation';
 import type { StreamingState } from '../streamingReconcile';
 
@@ -1002,7 +1003,7 @@ export function ThreadView({
       const msg = err instanceof Error ? err.message : String(err);
       const cancelledByStop =
         err && typeof err === 'object' && (err as { code?: unknown }).code === 'CANCELLED_BY_STOP';
-      const isUncertainTimeout = /timed?\s*out|timeout/i.test(msg);
+      const isUncertainTimeout = isUncertainDeliveryError(err);
       attachments.endSubmission(ready, {
         accepted: false,
         keepProtected: isUncertainTimeout,

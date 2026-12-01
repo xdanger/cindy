@@ -88,6 +88,7 @@ export class TabConnectionLeader {
   private lockGeneration = 0;
   private lockAbortController: AbortController | null = null;
   private lockReleaseResolve: (() => void) | null = null;
+  private activeLockRequestPromise: Promise<unknown> | null = null;
   private electionReadyPromise: Promise<TabLeadershipState> | null = null;
 
   constructor(opts: TabLeaderOptions = {}) {
@@ -105,6 +106,27 @@ export class TabConnectionLeader {
   }
 
   getState(): TabLeadershipState {
+    return this.state;
+  }
+
+  isLegacyLeader(): boolean {
+    return this.state === 'standby' && this.isActiveLegacyLease(this.readLease());
+  }
+
+  async claimFromLegacy(): Promise<TabLeadershipState> {
+    if (!this.active || this.released) return this.state;
+    if (!this.isLegacyLeader()) return this.state;
+    this.stopHeartbeat();
+    if (this.usingWebLocks) {
+      // Wait for any just-released Web Lock request promise to finalize in the LockManager.
+      const prevLock = this.activeLockRequestPromise;
+      if (prevLock) {
+        await prevLock.catch(() => undefined);
+      }
+      if (!this.active || this.released) return this.state;
+      return this.startWebLockElection();
+    }
+    this.claim();
     return this.state;
   }
 
@@ -417,7 +439,7 @@ export class TabConnectionLeader {
       if (!this.active || this.released || this.lockGeneration !== gen) return;
       const ac = new AbortController();
       this.lockAbortController = ac;
-      void locks
+      const req = locks
         .request(this.lockName, { mode: 'exclusive', signal: ac.signal }, async () => {
           if (this.lockAbortController === ac) {
             this.lockAbortController = null;
@@ -426,7 +448,13 @@ export class TabConnectionLeader {
         })
         .catch(() => {
           // Expected AbortError when released/disposed while waiting.
+        })
+        .finally(() => {
+          if (this.activeLockRequestPromise === req) {
+            this.activeLockRequestPromise = null;
+          }
         });
+      this.activeLockRequestPromise = req;
     };
 
     const ready = new Promise<TabLeadershipState>((resolveReady) => {
@@ -437,7 +465,7 @@ export class TabConnectionLeader {
         resolveReady(st);
       };
 
-      void locks
+      const probeReq = locks
         .request(this.lockName, { mode: 'exclusive', ifAvailable: true }, async (lock) => {
           if (!this.active || this.released || this.lockGeneration !== gen) {
             finish('standby');
@@ -468,7 +496,13 @@ export class TabConnectionLeader {
           this.usingWebLocks = false;
           const fallbackState = this.startLeaseElection();
           finish(fallbackState);
+        })
+        .finally(() => {
+          if (this.activeLockRequestPromise === probeReq) {
+            this.activeLockRequestPromise = null;
+          }
         });
+      this.activeLockRequestPromise = probeReq;
     });
 
     this.electionReadyPromise = ready;

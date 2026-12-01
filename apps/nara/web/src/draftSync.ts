@@ -714,9 +714,16 @@ export class ThreadDraftSyncStore {
         stashedDrafts: takeStashed ? { ...incF.stashedDrafts } : { ...curF.stashedDrafts },
       },
     };
+    const hadPendingLocalPersist = this.persistTimers.has(k);
+    const mergedWithLocalField =
+      (takeText || takeAttachments || takeStashed) &&
+      (!takeText || !takeAttachments || !takeStashed);
     this.cancelPersistTimer(k);
     this.cache.set(k, merged);
     this.bumpScopeRevFloor(scope, merged.rev);
+    if (mergedWithLocalField || (hadPendingLocalPersist && (!takeText || !takeAttachments || !takeStashed))) {
+      this.schedulePersist(scope, threadId, k);
+    }
     if (takeText || takeAttachments || takeStashed) {
       this.emitToListeners(k, merged);
     }

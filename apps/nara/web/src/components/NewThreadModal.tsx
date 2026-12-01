@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ArrowRight, Loader2, Paperclip, X } from 'lucide-react';
 import { api } from '../api';
+import { isUncertainDeliveryError } from '../net/tabSyncHub';
 import { useI18n } from '../i18n';
 import {
   buildModelPickerCatalog,
@@ -737,7 +738,7 @@ export function NewThreadModal({
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      const isUncertainTimeout = /timed?\s*out|timeout/i.test(msg);
+      const isUncertainTimeout = isUncertainDeliveryError(err);
       attachments.endSubmission(readyAttachments, {
         accepted: false,
         keepProtected: isUncertainTimeout,

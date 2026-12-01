@@ -275,8 +275,14 @@ describe('ThreadDraftSyncStore', () => {
     expect(winB.getDraft('cn:u1', 'dev-1::s1').text).toBe('Typed in A');
     expect(winB.getDraft('cn:u1', 'dev-1::s1').attachments[0]?.path).toBe(sampleAttachment.path);
 
+    // Closing both windows within the debounce window must flush and persist the merged draft
     winA.dispose();
     winB.dispose();
+    const winC = new ThreadDraftSyncStore({ tabId: 'win-c', channelName: 'draft_merge_c', now: () => now });
+    const reopened = winC.getDraft('cn:u1', 'dev-1::s1');
+    expect(reopened.text).toBe('Typed in A');
+    expect(reopened.attachments[0]?.path).toBe(sampleAttachment.path);
+    winC.dispose();
   });
 
   // Basis: Revision monotonicity after LRU storage eviction — when quota evicts a thread from

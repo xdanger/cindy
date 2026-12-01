@@ -183,13 +183,36 @@ export class ThreadLiveStateStore {
     return [...this.entries.values()].map(cloneSnapshot);
   }
 
-  hydrateAll(snapshots: readonly ThreadLiveSnapshot[]): void {
-    this.entries.clear();
+  snapshotEventSeqs(): Map<string, number> {
+    return new Map(this.eventSeqs);
+  }
+
+  hydrateAll(
+    snapshots: readonly ThreadLiveSnapshot[],
+    opts?: { baselineSeqs?: ReadonlyMap<string, number> },
+  ): void {
+    const incomingIds = new Set<string>();
+    const baseline = opts?.baselineSeqs;
     for (const snap of snapshots) {
-      if (snap && typeof snap.threadId === 'string' && snap.threadId) {
-        this.entries.set(snap.threadId, cloneSnapshot(snap));
+      if (!snap || typeof snap.threadId !== 'string' || !snap.threadId) continue;
+      incomingIds.add(snap.threadId);
+      const currentSeq = this.eventSeqs.get(snap.threadId) ?? 0;
+      const baseSeq = baseline ? (baseline.get(snap.threadId) ?? 0) : currentSeq;
+      if (baseline && currentSeq > baseSeq) {
+        // Newer live push events arrived for this thread after the full sync began; keep live state.
+        continue;
+      }
+      this.entries.set(snap.threadId, cloneSnapshot(snap));
+    }
+    for (const existingId of [...this.entries.keys()]) {
+      if (incomingIds.has(existingId)) continue;
+      const currentSeq = this.eventSeqs.get(existingId) ?? 0;
+      const baseSeq = baseline ? (baseline.get(existingId) ?? 0) : currentSeq;
+      if (!baseline || currentSeq <= baseSeq) {
+        this.entries.delete(existingId);
       }
     }
+    this.pruneIfNeeded();
   }
 
   applySnapshot(snapshot: ThreadLiveSnapshot): void {

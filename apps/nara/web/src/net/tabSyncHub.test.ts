@@ -43,6 +43,8 @@ const { createMemoryStorage } = vi.hoisted(() => {
 import { BrowserNaraRuntime, type NaraRuntimeEvent } from './browserRuntime';
 import { NaraLocalCache } from './localCache';
 import { TabConnectionLeader } from './tabLeader';
+import { isUncertainDeliveryError } from './tabSyncHub';
+import { ThreadLiveStateStore } from './threadLiveState';
 import type { AuthState, RunnerDevice } from '../types';
 
 class SharedBroadcastChannel {
@@ -352,5 +354,51 @@ describe('Multi-window Leader-Hub sync (BrowserNaraRuntime + TabSyncHub + Thread
 
     rtA.dispose();
     rtB.dispose();
+  });
+
+  // Basis: Review regressions — `isUncertainDeliveryError` distinguishes in-flight leader failover
+  // from pre-dispatch rejection, and `ThreadLiveStateStore.hydrateAll` preserves newer live events
+  // that arrived after `baselineSeqs`.
+  // Coverage gap: Copilot PR #42 review findings on uncertain delivery and full-sync snapshot races.
+  // Minimal failing input: `hydrateAll` called with older snapshot after a newer `maker:event` arrived.
+  // Tier: unit
+  it('classifies uncertain failover delivery errors and preserves newer live events across full-sync hydration', () => {
+    expect(isUncertainDeliveryError(Object.assign(new Error('fail'), { code: 'LEADER_CHANGED', uncertainDelivery: true }))).toBe(true);
+    expect(isUncertainDeliveryError(Object.assign(new Error('fail'), { code: 'RPC_TIMEOUT', uncertainDelivery: true }))).toBe(true);
+    expect(isUncertainDeliveryError(Object.assign(new Error('fail'), { code: 'LEADER_CHANGED_BEFORE_DISPATCH', uncertainDelivery: false }))).toBe(false);
+
+    const store = new ThreadLiveStateStore();
+    const baseline = store.snapshotEventSeqs();
+    // Newer live streaming text arrives while full-sync hydration is in flight
+    store.applyRemotePush('dev-1', 'maker:event', {
+      sessionId: 's1',
+      event: { type: 'text', data: { text: 'Newer live delta' } },
+    });
+    // Older full-sync snapshot arrives with stale text for s1 and valid state for s2
+    store.hydrateAll(
+      [
+        {
+          threadId: 'dev-1::s1',
+          streaming: { text: 'Stale snapshot', thinking: '', tools: [], persistId: null },
+          inTurn: true,
+          pendingInteractions: [{ requestId: 'stale-req' }],
+          inputProjection: null,
+          updatedAt: 1000,
+        },
+        {
+          threadId: 'dev-1::s2',
+          streaming: { text: 'Hydrated s2', thinking: '', tools: [], persistId: null },
+          inTurn: true,
+          pendingInteractions: [],
+          inputProjection: null,
+          updatedAt: 1000,
+        },
+      ],
+      { baselineSeqs: baseline },
+    );
+
+    expect(store.getSnapshot('dev-1::s1')?.streaming.text).toBe('Newer live delta');
+    expect(store.getSnapshot('dev-1::s1')?.pendingInteractions).toEqual([]);
+    expect(store.getSnapshot('dev-1::s2')?.streaming.text).toBe('Hydrated s2');
   });
 });
