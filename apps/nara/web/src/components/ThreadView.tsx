@@ -472,6 +472,7 @@ export function ThreadView({
   shortcuts,
   sendMode = DEFAULT_COMPOSER_SEND_MODE,
   isMobile = false,
+  covered = false,
   leadingControl,
   onSelectTab,
   onCloseTab,
@@ -524,6 +525,7 @@ export function ThreadView({
   };
   sendMode?: ComposerSendMode;
   isMobile?: boolean;
+  covered?: boolean;
   leadingControl?: ReactNode;
   onSelectTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
@@ -1250,8 +1252,12 @@ export function ThreadView({
   const { catalog: rawModelCatalog, loading: loadingModelCatalog } = useRunnerModelCatalog({
     executorId: activeThread.executorId,
     enabled:
-      activeThread.executorOnline && !creationPending && isChatTabActive && !isSshCodexThread,
-    pickerOpen: modelPickerOpen && isChatTabActive && !isSshCodexThread,
+      !covered &&
+      activeThread.executorOnline &&
+      !creationPending &&
+      isChatTabActive &&
+      !isSshCodexThread,
+    pickerOpen: !covered && modelPickerOpen && isChatTabActive && !isSshCodexThread,
   });
 
   const modelCatalog = useMemo(
@@ -1495,8 +1501,13 @@ export function ThreadView({
                 ariaShortcut: activeSendAriaShortcut,
               };
 
+  const coveredRef = useRef(covered);
+  coveredRef.current = covered;
+
   const focusComposerEnd = useCallback(() => {
+    if (coveredRef.current) return;
     window.requestAnimationFrame(() => {
+      if (coveredRef.current) return;
       composerRef.current?.focus('end');
     });
   }, []);
@@ -1604,6 +1615,49 @@ export function ThreadView({
     },
     [attachments, focusComposerEnd],
   );
+
+  // When a floating overlay covers this chat, dismiss transient popovers/lightboxes and
+  // release any Desktop queued-message edit lock so queued turns are never stalled behind it.
+  useEffect(() => {
+    if (!covered) return;
+    setLightboxImage(null);
+    setModelPickerOpen(false);
+    setOpenQueueMenu(null);
+
+    const activeEdit = editingQueuedItemRef.current;
+    if (activeEdit) {
+      editingQueuedItemRef.current = null;
+      setEditingQueuedItem(null);
+      const lockKey = `${activeEdit.threadId}::${activeEdit.clientId}`;
+      void onSetQueuedInputEditLockRef.current
+        ?.(activeEdit.threadId, activeEdit.clientId, false)
+        .catch(() => {
+          uncertainEditLocksRef.current.set(lockKey, {
+            threadId: activeEdit.threadId,
+            clientId: activeEdit.clientId,
+          });
+        });
+      restoreTopStashedOrClear(activeEdit.threadId, activeThread.executorId, false, {
+        expectedRev: activeEdit.enteredDraftRev,
+        scope: accountScopeRef.current,
+        hydrateIfDiverged: true,
+      });
+    }
+
+    const pendingLock = pendingLockRef.current;
+    if (pendingLock) {
+      pendingLockRef.current = null;
+      const lockKey = `${pendingLock.threadId}::${pendingLock.clientId}`;
+      void onSetQueuedInputEditLockRef.current
+        ?.(pendingLock.threadId, pendingLock.clientId, false)
+        .catch(() => {
+          uncertainEditLocksRef.current.set(lockKey, {
+            threadId: pendingLock.threadId,
+            clientId: pendingLock.clientId,
+          });
+        });
+    }
+  }, [covered, activeThread.executorId, restoreTopStashedOrClear]);
 
   const handleSubmit = async () => {
     if (switchingModel || inFlightModelSwitchThreadsRef.current.has(activeThread.id)) return;
@@ -1731,7 +1785,7 @@ export function ThreadView({
       if (pendingLockRef.current === pendingToken) {
         pendingLockRef.current = null;
       }
-      if (!mountedRef.current || activeThreadIdRef.current !== targetThreadId) {
+      if (!mountedRef.current || activeThreadIdRef.current !== targetThreadId || coveredRef.current) {
         void onSetQueuedInputEditLock(targetThreadId, item.clientId, false).catch(() => undefined);
         return;
       }
