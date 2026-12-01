@@ -91,8 +91,17 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onLanguageChange = () => setBrowserLocale(detectBrowserLocale());
+    const onStorage = (ev: StorageEvent) => {
+      if (ev.key === STORAGE_KEY) {
+        setLocalePrefState(loadLocalePreference());
+      }
+    };
     window.addEventListener('languagechange', onLanguageChange);
-    return () => window.removeEventListener('languagechange', onLanguageChange);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener('languagechange', onLanguageChange);
+      window.removeEventListener('storage', onStorage);
+    };
   }, []);
 
   const locale: SupportedLocale = localePref === 'auto' ? browserLocale : localePref;

@@ -86,6 +86,8 @@ export interface DeviceConfigStoreDeps {
     },
   ) => void;
   onChanged: (deviceId: string, domains: readonly ConfigDomain[]) => void;
+  /** Optional cross-tab visibility override (true when any leader/follower retaining this device is visible). */
+  isDeviceVisible?: (deviceId: string) => boolean;
 }
 
 export interface DeviceConfigSnapshot {
@@ -694,7 +696,8 @@ export class DeviceConfigSyncStore {
   }
 
   private isDeviceActive(deviceId: string): boolean {
-    return (this.activeConsumers.get(deviceId) ?? 0) > 0 && isDocumentVisible();
+    if ((this.activeConsumers.get(deviceId) ?? 0) <= 0) return false;
+    return this.deps.isDeviceVisible ? this.deps.isDeviceVisible(deviceId) : isDocumentVisible();
   }
 
   subscribe(listener: (deviceId: string, domains: readonly ConfigDomain[]) => void): () => void {
@@ -871,6 +874,15 @@ export class DeviceConfigSyncStore {
       hasStalePrimary,
       hasStaleWorkdirs: !state.workdirsLive || state.staleDomains.has('workdirs'),
     };
+  }
+
+  exportAllSnapshots(): Array<[string, DeviceConfigSnapshot]> {
+    const out: Array<[string, DeviceConfigSnapshot]> = [];
+    for (const deviceId of this.devices.keys()) {
+      const snap = this.getSnapshot(deviceId);
+      if (snap) out.push([deviceId, snap]);
+    }
+    return out;
   }
 
   peekMeta(deviceId: string): RunnerMetaResponse | null {

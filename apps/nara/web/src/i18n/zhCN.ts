@@ -101,8 +101,6 @@ export const zhCN: Record<MessageKey, string> = {
   'route.threadUnavailableTitle': '无法打开此任务',
   'route.threadUnavailableDesc': '该任务所在设备可能已离线，或当前账号没有访问权限。',
   'route.backToThreads': '返回任务列表',
-  'tab.standbyBanner': '已在其他标签页连接',
-  'tab.useHere': '在此连接',
 
   // Thread View & Composer
   'thread.closeTab': '关闭 {title}',

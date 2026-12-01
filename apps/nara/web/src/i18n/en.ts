@@ -99,8 +99,6 @@ export const en = {
   'route.threadUnavailableTitle': 'Thread unavailable',
   'route.threadUnavailableDesc': 'This thread could not be opened. Its device may be offline or you may not have access.',
   'route.backToThreads': 'Back to threads',
-  'tab.standbyBanner': 'Active in another tab',
-  'tab.useHere': 'Use here',
 
   // Thread View & Composer
   'thread.closeTab': 'Close {title}',

@@ -29,6 +29,7 @@ import {
   normalizeThreadModelSwitchIntent,
   shouldAcceptInputProjection,
 } from './net/browserRuntime';
+import { isUncertainDeliveryError } from './net/tabSyncHub';
 import {
   buildOptimisticThread,
   buildOptimisticUserMessage,
@@ -161,11 +162,9 @@ import {
   THREAD_CHAT_TAB_ID,
   closeThreadFeatureTab,
   getThreadTabsState,
-  loadThreadTabsEntry,
   loadThreadTabsMap,
   openThreadFeatureTab,
   parseFeatureTabFromId,
-  parseThreadIdFromStorageKey,
   persistThreadTabsEntry,
   resolveActiveThreadTabId,
   selectThreadTab,
@@ -665,9 +664,19 @@ export function App() {
         prev: Record<string, PendingThreadCreation>,
       ) => Record<string, PendingThreadCreation>,
     ) => {
-      const next = updater(pendingCreationsRef.current);
+      const prev = pendingCreationsRef.current;
+      const next = updater(prev);
       pendingCreationsRef.current = next;
       setPendingCreationsById(next);
+      // Broadcast only the per-thread delta so concurrent creations in two windows merge cleanly.
+      const patch: Record<string, PendingThreadCreation | null> = {};
+      for (const id of Object.keys(prev)) {
+        if (!(id in next)) patch[id] = null;
+      }
+      for (const [id, entry] of Object.entries(next)) {
+        if (prev[id] !== entry) patch[id] = entry;
+      }
+      api.publishPendingCreationsPatch(patch);
     },
     [],
   );
@@ -675,8 +684,9 @@ export function App() {
   useEffect(() => {
     const prevScope = prevAuthScopeKeyRef.current;
     prevAuthScopeKeyRef.current = authScopeKey;
-    pendingCreationsRef.current = {};
-    setPendingCreationsById({});
+    const nextPending = authScopeKey ? api.peekPendingCreations() : {};
+    pendingCreationsRef.current = nextPending;
+    setPendingCreationsById(nextPending);
     notificationTrackerRef.current.clear();
     activeAttentionThreadIdsRef.current.clear();
     setActiveAttentionCount(0);
@@ -753,47 +763,7 @@ export function App() {
     const loaded = authScopeKey ? loadThreadTabsMap(authScopeKey) : {};
     threadTabsRef.current = loaded;
     setThreadTabsByThread(loaded);
-    if (!authScopeKey) return;
-    const onStorage = (e: StorageEvent) => {
-      if (e.key === null) {
-        const synced = loadThreadTabsMap(authScopeKey);
-        threadTabsRef.current = synced;
-        setThreadTabsByThread(synced);
-        const cur = routeRef.current;
-        if ((cur.kind === 'threads' || cur.kind === 'buddy') && cur.threadId && cur.tabId) {
-          const syncedState = getThreadTabsState(synced, cur.threadId);
-          if (!syncedState.tabs.some((t) => t.id === cur.tabId)) {
-            syncActiveThreadTabInUrl(cur.threadId, resolveActiveThreadTabId(syncedState), true);
-          }
-        }
-        return;
-      }
-      const changedThreadId = parseThreadIdFromStorageKey(authScopeKey, e.key);
-      if (!changedThreadId) return;
-      const updatedEntry = loadThreadTabsEntry(authScopeKey, changedThreadId);
-      const nextMap = { ...threadTabsRef.current };
-      if (updatedEntry) {
-        nextMap[changedThreadId] = updatedEntry;
-      } else {
-        delete nextMap[changedThreadId];
-      }
-      threadTabsRef.current = nextMap;
-      setThreadTabsByThread(nextMap);
-      const cur = routeRef.current;
-      if (
-        (cur.kind === 'threads' || cur.kind === 'buddy') &&
-        cur.threadId === changedThreadId &&
-        cur.tabId
-      ) {
-        const syncedState = getThreadTabsState(nextMap, changedThreadId);
-        if (!syncedState.tabs.some((t) => t.id === cur.tabId)) {
-          syncActiveThreadTabInUrl(changedThreadId, resolveActiveThreadTabId(syncedState), true);
-        }
-      }
-    };
-    window.addEventListener('storage', onStorage);
-    return () => window.removeEventListener('storage', onStorage);
-  }, [authScopeKey, syncActiveThreadTabInUrl]);
+  }, [authScopeKey]);
 
   const handleChangeSendMode = useCallback((next: ComposerSendMode) => {
     setSendMode(next);
@@ -1235,6 +1205,24 @@ export function App() {
     const onStorage = (event: StorageEvent) => {
       if (event.key === NOTIFICATIONS_ENABLED_KEY) {
         setNotificationsEnabled(readNotificationsEnabled());
+      } else if (event.key === 'nara_theme') {
+        const nextTheme = event.newValue;
+        setTheme(nextTheme === 'light' || nextTheme === 'dark' ? nextTheme : 'system');
+      } else if (event.key === 'nara_group_by_project') {
+        const nextGroup = event.newValue === null ? true : event.newValue === 'true';
+        setFilters((prev) => (prev.groupByProject === nextGroup ? prev : { ...prev, groupByProject: nextGroup }));
+      } else if (event.key === 'nara_shortcuts_v1') {
+        setShortcutOverrides(loadShortcutOverrides());
+      } else if (event.key === 'nara_sidebar_width') {
+        setSidebarWidth(loadSidebarWidth());
+      } else if (event.key === ANNOUNCEMENTS_DISMISSED_KEY) {
+        setDismissedAnnouncementSlugs(
+          loadDismissedAnnouncementSlugs(typeof window !== 'undefined' ? window.localStorage : null),
+        );
+      } else if (event.key === ANNOUNCEMENTS_COLLAPSED_TOP_KEY) {
+        setCollapsedAnnouncementTopSlug(
+          loadCollapsedTopSlug(typeof window !== 'undefined' ? window.localStorage : null),
+        );
       }
     };
     const onFocusOrVisible = () => {
@@ -1452,8 +1440,7 @@ export function App() {
         if (
           pendingSubId &&
           pendingSubId === activeThreadIdRef.current &&
-          controllerStatusRef.current === 'online' &&
-          tabLeadershipRef.current === 'leader'
+          controllerStatusRef.current === 'online'
         ) {
           const parsedPending = parseThreadKey(pendingSubId);
           const runnerNowOnline = parsedPending
@@ -1767,8 +1754,7 @@ export function App() {
     ) => {
       const prevId = activeThreadIdRef.current;
       const sameThread = prevId === thread.id;
-      const isOfflineOrStandby =
-        controllerStatusRef.current !== 'online' || tabLeadershipRef.current !== 'leader';
+      const isOffline = controllerStatusRef.current !== 'online';
       if (!sameThread && prevId) {
         void api.flushCache();
       }
@@ -1782,7 +1768,7 @@ export function App() {
       const openEpoch = threadOpenEpochRef.current;
       const startFreshRev = threadFreshRevisionRef.current;
       const openSeq =
-        sameThread && isOfflineOrStandby && !opts?.prefetchedData
+        sameThread && isOffline && !opts?.prefetchedData
           ? messageLoadSeqRef.current
           : ++messageLoadSeqRef.current;
       setDeepLinkUnavailableId(null);
@@ -1790,17 +1776,22 @@ export function App() {
 
       let hasImmediateCache = false;
       const pendingForThread = pendingCreationsRef.current[thread.id];
+      const liveSnapshot = api.peekThreadLiveState(thread.id);
       if (!sameThread) {
         if (!opts?.prefetchedData) {
           const memCached = api.peekCachedThreadMessages(thread.id);
           if (pendingForThread && !memCached) {
             hasImmediateCache = true;
             setMessages(mergeMessagesWithPendingCreation([], pendingForThread));
-            setPendingInteractions([]);
+            setPendingInteractions(liveSnapshot?.pendingInteractions ?? []);
             resetInputProjection();
-            setStreaming(EMPTY_STREAMING);
+            if (liveSnapshot?.inputProjection) {
+              applyInputProjection(thread.id, liveSnapshot.inputProjection);
+            }
+            setStreaming(liveSnapshot?.streaming ?? EMPTY_STREAMING);
             setInTurn(
-              pendingForThread.status !== 'error' && Boolean(pendingForThread.optimisticMessage),
+              Boolean(liveSnapshot?.inTurn) ||
+                (pendingForThread.status !== 'error' && Boolean(pendingForThread.optimisticMessage)),
             );
             setLoadingMessages(false);
           } else if (memCached) {
@@ -1811,12 +1802,20 @@ export function App() {
             );
             setMessages(cachedMsgs);
             setPendingInteractions(
-              Array.isArray(memCached.pendingInteractions) ? memCached.pendingInteractions : [],
+              liveSnapshot && liveSnapshot.pendingInteractions.length > 0
+                ? liveSnapshot.pendingInteractions
+                : Array.isArray(memCached.pendingInteractions)
+                  ? memCached.pendingInteractions
+                  : [],
             );
             resetInputProjection();
-            setStreaming(EMPTY_STREAMING);
+            if (liveSnapshot?.inputProjection) {
+              applyInputProjection(thread.id, liveSnapshot.inputProjection);
+            }
+            setStreaming(liveSnapshot?.streaming ?? EMPTY_STREAMING);
             setInTurn(
-              Boolean(memCached.inTurn) ||
+              Boolean(liveSnapshot?.inTurn) ||
+                Boolean(memCached.inTurn) ||
                 Boolean(
                   pendingForThread &&
                     pendingForThread.status !== 'error' &&
@@ -1826,11 +1825,14 @@ export function App() {
             setLoadingMessages(false);
           } else {
             setMessages([]);
-            setPendingInteractions([]);
+            setPendingInteractions(liveSnapshot?.pendingInteractions ?? []);
             resetInputProjection();
-            setStreaming(EMPTY_STREAMING);
-            setInTurn(thread.running);
-            if (isOfflineOrStandby) {
+            if (liveSnapshot?.inputProjection) {
+              applyInputProjection(thread.id, liveSnapshot.inputProjection);
+            }
+            setStreaming(liveSnapshot?.streaming ?? EMPTY_STREAMING);
+            setInTurn(Boolean(liveSnapshot?.inTurn) || thread.running);
+            if (isOffline) {
               setLoadingMessages(true);
             }
             // Hydrate asynchronously from IndexedDB without clobbering fresher network data or live pushes.
@@ -1850,17 +1852,17 @@ export function App() {
                   setPendingInteractions(
                     Array.isArray(cached.pendingInteractions) ? cached.pendingInteractions : [],
                   );
-                  setInTurn(Boolean(cached.inTurn));
+                  setInTurn(Boolean(cached.inTurn) || Boolean(api.peekThreadLiveState(thread.id)?.inTurn));
                   setLoadingMessages(false);
-                } else if (isOfflineOrStandby) {
-                  // End the loading spinner on an offline/standby cache miss while keeping
+                } else if (isOffline) {
+                  // End the loading spinner on an offline cache miss while keeping
                   // `needsThreadResubscribeRef` armed to fetch live history on reconnect.
                   setLoadingMessages(false);
                 }
               })
               .catch(() => {
                 if (
-                  isOfflineOrStandby &&
+                  isOffline &&
                   activeThreadIdRef.current === thread.id &&
                   threadOpenEpochRef.current === openEpoch
                 ) {
@@ -1870,10 +1872,13 @@ export function App() {
           }
         } else {
           setMessages([]);
-          setPendingInteractions([]);
+          setPendingInteractions(liveSnapshot?.pendingInteractions ?? []);
           resetInputProjection();
-          setStreaming(EMPTY_STREAMING);
-          setInTurn(thread.running);
+          if (liveSnapshot?.inputProjection) {
+            applyInputProjection(thread.id, liveSnapshot.inputProjection);
+          }
+          setStreaming(liveSnapshot?.streaming ?? EMPTY_STREAMING);
+          setInTurn(Boolean(liveSnapshot?.inTurn) || thread.running);
         }
       }
 
@@ -1936,9 +1941,8 @@ export function App() {
         const prevSub = subscribedThreadIdRef.current;
         if (prevSub && prevSub !== thread.id) {
           subscribedThreadIdRef.current = null;
-          if (controllerStatusRef.current === 'online' && tabLeadershipRef.current === 'leader') {
-            void api.unsubscribeThread(prevSub).catch(() => undefined);
-          }
+          // Always clear local hub interest even while offline so reconnect never re-subscribes left threads.
+          void api.unsubscribeThread(prevSub).catch(() => undefined);
         }
       };
 
@@ -1988,8 +1992,10 @@ export function App() {
       }
 
       // If the relay controller is not online yet (e.g. cold reload with IndexedDB cache),
-      // show cached messages immediately and defer network refresh until `status:online`.
-      if (isOfflineOrStandby) {
+      // show cached messages immediately, release the previous thread's subscription intent,
+      // and defer network refresh until `status:online`.
+      if (isOffline) {
+        releasePreviousSubscription();
         needsThreadResubscribeRef.current = true;
         pendingSubscribeThreadIdRef.current = thread.id;
         return;
@@ -1997,6 +2003,7 @@ export function App() {
 
       if (pendingForThread && !pendingForThread.sessionCreated) {
         releasePreviousSubscription();
+        pendingSubscribeThreadIdRef.current = thread.id;
         return;
       }
 
@@ -2104,7 +2111,7 @@ export function App() {
       setBootstrapped(true);
       // Wait for `status:online` when the relay socket is still connecting so bootstrap does not
       // fail with `not connected to relay` before the initial handshake completes.
-      if (state.auth.authenticated && leadership === 'leader' && state.controller?.status === 'online') {
+      if (state.auth.authenticated && state.controller?.status === 'online') {
         scheduleThreadsSync('bootstrap', true);
       }
     } catch {
@@ -2133,20 +2140,18 @@ export function App() {
           // Clear previous mode's rows immediately on a cache miss so Active threads
           // are never mislabeled under Archived while the target list is loading.
           setThreads([]);
-          setLoadingStatusSwitch(
-            controllerStatusRef.current === 'online' && tabLeadershipRef.current === 'leader',
-          );
+          setLoadingStatusSwitch(controllerStatusRef.current === 'online');
         }
         scheduleThreadsSync(`status-mode:${statusMode}`, true);
       }
     }
   }, [statusMode, scheduleThreadsSync]);
 
-  // Silent background refresh on tab visibility regain, network online, and gentle 30s heartbeat
+  // Silent background refresh on tab visibility regain, network online, and leader-only 30s heartbeat
   useEffect(() => {
-    if (!auth?.authenticated || tabLeadership !== 'leader') return;
+    if (!auth?.authenticated) return;
     const onVisible = () => {
-      if (document.visibilityState !== 'visible' || tabLeadershipRef.current !== 'leader') return;
+      if (document.visibilityState !== 'visible') return;
       scheduleThreadsSync('visibility:visible');
       const curId = activeThreadIdRef.current;
       if (curId) {
@@ -2157,7 +2162,6 @@ export function App() {
       }
     };
     const onOnline = () => {
-      if (tabLeadershipRef.current !== 'leader') return;
       scheduleThreadsSync('network:online');
     };
     document.addEventListener('visibilitychange', onVisible);
@@ -2172,7 +2176,7 @@ export function App() {
       window.removeEventListener('online', onOnline);
       window.clearInterval(heartbeat);
     };
-  }, [auth?.authenticated, tabLeadership, scheduleThreadsSync, loadMessagesForThread]);
+  }, [auth?.authenticated, scheduleThreadsSync, loadMessagesForThread]);
 
   // Browser Back / Forward URL synchronization
   useEffect(() => {
@@ -2214,21 +2218,116 @@ export function App() {
     return api.subscribeEvents((event) => {
       if (event.type === 'tab-leadership') {
         setTabLeadership(event.data);
-        if (event.data === 'standby') {
-          needsThreadResubscribeRef.current = true;
-        } else if (event.data === 'leader' && authRef.current?.authenticated) {
+        tabLeadershipRef.current = event.data;
+        if (event.data === 'leader' && authRef.current?.authenticated) {
           if (controllerStatusRef.current === 'online') {
             scheduleThreadsSync('tab:leader', true);
-            if (needsThreadResubscribeRef.current) {
-              needsThreadResubscribeRef.current = false;
-              const curId = activeThreadIdRef.current;
-              if (curId) {
-                void subscribeActiveThread(curId);
-                void loadMessagesForThread(curId, 'leader:resubscribe', { silent: true });
-              }
+            const curId = activeThreadIdRef.current;
+            if (curId) {
+              void subscribeActiveThread(curId);
+              void loadMessagesForThread(curId, 'leader:resubscribe', { silent: true });
             }
           }
         }
+        return;
+      }
+
+      if (event.type === 'thread-live-state') {
+        const snap = event.data;
+        if (snap.threadId === activeThreadIdRef.current) {
+          liveStreamRevisionRef.current += 1;
+          threadFreshRevisionRef.current += 1;
+          setStreaming(snap.streaming);
+          setInTurn(snap.inTurn);
+          if (snap.inTurn || snap.streaming.text || snap.streaming.thinking || snap.streaming.tools.length > 0) {
+            clearAwaitingTurnStart();
+          }
+          pendingInteractionsRef.current = snap.pendingInteractions;
+          setPendingInteractions(snap.pendingInteractions);
+          if (snap.inputProjection) {
+            applyInputProjection(snap.threadId, snap.inputProjection);
+          }
+        }
+        return;
+      }
+
+      if (event.type === 'threads-changed') {
+        if (authRef.current?.authenticated && controllerStatusRef.current === 'online') {
+          scheduleThreadsSync(`hub:${event.data.reason}`, true);
+        }
+        return;
+      }
+
+      if (event.type === 'pending-creations') {
+        const payload = event.data;
+        const prev = pendingCreationsRef.current;
+        let next: Record<string, PendingThreadCreation>;
+        if (payload.snapshot) {
+          next = { ...payload.snapshot };
+          // Preserve any local pending creations and their local `File` handles.
+          for (const [id, existing] of Object.entries(prev)) {
+            if (next[id] && existing.draftFiles?.some((f) => f.file !== null)) {
+              next[id] = { ...next[id]!, draftFiles: existing.draftFiles };
+            }
+          }
+        } else if (payload.patch) {
+          next = { ...prev };
+          for (const [id, entry] of Object.entries(payload.patch)) {
+            if (entry === null) {
+              delete next[id];
+            } else {
+              const existing = prev[id];
+              next[id] =
+                existing?.draftFiles?.some((f) => f.file !== null)
+                  ? { ...entry, draftFiles: existing.draftFiles }
+                  : entry;
+            }
+          }
+        } else {
+          return;
+        }
+        pendingCreationsRef.current = next;
+        setPendingCreationsById(next);
+        const curActiveId = activeThreadIdRef.current;
+        if (
+          curActiveId &&
+          pendingSubscribeThreadIdRef.current === curActiveId &&
+          controllerStatusRef.current === 'online'
+        ) {
+          const prevEntry = prev[curActiveId];
+          const nextEntry = next[curActiveId];
+          const becameReady =
+            (nextEntry?.sessionCreated === true && !prevEntry?.sessionCreated) ||
+            (Boolean(prevEntry && !prevEntry.sessionCreated) && !nextEntry);
+          if (becameReady) {
+            pendingSubscribeThreadIdRef.current = null;
+            void subscribeActiveThread(curActiveId, subscribedThreadIdRef.current);
+            void loadMessagesForThread(curActiveId, 'pending-created', { silent: true });
+          }
+        }
+        return;
+      }
+
+      if (event.type === 'runner-renamed') {
+        const { deviceId: targetId, name: nextName } = event.data;
+        setRunners((prev) =>
+          prev.map((r) => (r.deviceId === targetId ? { ...r, name: nextName } : r)),
+        );
+        setThreads((prev) =>
+          prev.map((th) =>
+            th.executorId === targetId ? { ...th, executorName: nextName } : th,
+          ),
+        );
+        setBuddies((prev) =>
+          prev.map((b) => {
+            if (b.executorId !== targetId) return b;
+            const extraCount = (b.memberKeys?.length ?? 1) - 1;
+            return {
+              ...b,
+              executorName: extraCount > 0 ? `${nextName} (+${extraCount})` : nextName,
+            };
+          }),
+        );
         return;
       }
 
@@ -2245,7 +2344,7 @@ export function App() {
       if (event.type === 'auth') {
         const next = event.data;
         setAuth(next);
-        if (next.authenticated && tabLeadershipRef.current === 'leader') {
+        if (next.authenticated) {
           if (controllerStatusRef.current === 'online') {
             scheduleThreadsSync('event:auth', true);
           }
@@ -2281,7 +2380,7 @@ export function App() {
           needsThreadResubscribeRef.current = true;
         } else {
           scheduleThreadsSync('status:online', true);
-          if (needsThreadResubscribeRef.current && tabLeadershipRef.current === 'leader') {
+          if (needsThreadResubscribeRef.current) {
             needsThreadResubscribeRef.current = false;
             const curId = activeThreadIdRef.current;
             if (curId) {
@@ -2361,8 +2460,7 @@ export function App() {
           snap?.deviceId &&
           snap.online &&
           snap.remoteControlEnabled !== false &&
-          controllerStatusRef.current === 'online' &&
-          tabLeadershipRef.current === 'leader'
+          controllerStatusRef.current === 'online'
         ) {
           const pendingSubId = pendingSubscribeThreadIdRef.current;
           if (
@@ -2760,55 +2858,16 @@ export function App() {
           liveStreamRevisionRef.current += 1;
           threadFreshRevisionRef.current += 1;
           const ev = payload.event as { type?: string; data?: Record<string, unknown> };
-          const persistId =
-            typeof payload.persistId === 'string' && payload.persistId.trim()
-              ? payload.persistId.trim()
-              : null;
-          if (ev.type === 'text' && typeof ev.data?.text === 'string') {
-            const chunk = ev.data.text;
-            const full = Boolean(ev.data.isFullText);
-            setStreaming((prev) => applyStreamingText(prev, { chunk, full, persistId }));
+          // Live streaming text / thinking / tools / inTurn are applied authoritatively via
+          // `thread-live-state` snapshots from `ThreadLiveStateStore` so Leader & Follower windows
+          // never double-append deltas. Here we only trigger history reconciliation on turn end.
+          if (ev.type === 'status' && ev.data?.isRunning === false) {
             clearAwaitingTurnStart();
-            setInTurn(true);
-          } else if (ev.type === 'thinking' && (typeof ev.data?.text === 'string' || typeof ev.data?.thinking === 'string')) {
-            const chunk = String(ev.data.text ?? ev.data.thinking ?? '');
-            const full = Boolean(ev.data.isFullText) || ev.data.stage === 'final';
-            const rawBlockId = ev.data.blockId;
-            const blockId =
-              typeof rawBlockId === 'string' && rawBlockId.trim() ? rawBlockId.trim() : null;
-            setStreaming((prev) => applyStreamingThinking(prev, { chunk, full, blockId }));
-            clearAwaitingTurnStart();
-            setInTurn(true);
-          } else if (ev.type === 'tool_use') {
-            const name = String(ev.data?.name ?? ev.data?.toolName ?? 'tool');
-            const input = ev.data?.input ?? ev.data?.arguments ?? ev.data;
-            const acpKind = typeof ev.data?.acpKind === 'string' ? ev.data.acpKind : undefined;
-            const rawToolUseId = ev.data?.toolUseId ?? ev.data?.id ?? ev.data?.callId;
-            const toolUseId =
-              typeof rawToolUseId === 'string' && rawToolUseId.trim()
-                ? rawToolUseId.trim()
-                : undefined;
-            const detail = JSON.stringify(input ?? {}, null, 2);
-            setStreaming((prev) =>
-              applyStreamingToolUse(prev, {
-                tool: { name, input, acpKind, detail, ...(toolUseId ? { toolUseId } : {}) },
-              }),
-            );
-            clearAwaitingTurnStart();
-            setInTurn(true);
-          } else if (ev.type === 'status' && typeof ev.data?.isRunning === 'boolean') {
-            clearAwaitingTurnStart();
-            setInTurn(ev.data.isRunning);
-            if (!ev.data.isRunning) {
-              markInputProjectionTurnIdle(threadKey);
-              setStreaming(EMPTY_STREAMING);
-              void loadMessagesForThread(threadKey, 'maker:status-idle', { silent: true });
-            }
+            markInputProjectionTurnIdle(threadKey);
+            void loadMessagesForThread(threadKey, 'maker:status-idle', { silent: true });
           } else if (ev.type === 'done' || ev.type === 'error') {
             clearAwaitingTurnStart();
-            setInTurn(false);
             markInputProjectionTurnIdle(threadKey);
-            setStreaming(EMPTY_STREAMING);
             void loadMessagesForThread(threadKey, `maker:${ev.type}`, { silent: true });
           }
         }
@@ -3116,9 +3175,7 @@ export function App() {
       }
       if (subscribedThreadIdRef.current === targetThreadId) {
         subscribedThreadIdRef.current = null;
-        if (controllerStatusRef.current === 'online' && tabLeadershipRef.current === 'leader') {
-          void api.unsubscribeThread(targetThreadId).catch(() => undefined);
-        }
+        void api.unsubscribeThread(targetThreadId).catch(() => undefined);
       }
       if (pendingSubscribeThreadIdRef.current === targetThreadId) {
         pendingSubscribeThreadIdRef.current = null;
@@ -3567,7 +3624,7 @@ export function App() {
         const isCancelledByStop = Boolean(
           err && typeof err === 'object' && (err as { code?: unknown }).code === 'CANCELLED_BY_STOP',
         );
-        const isUncertainTimeout = /timed?\s*out|timeout/i.test(msg);
+        const isUncertainTimeout = isUncertainDeliveryError(err);
         const sessionCreated = entry.sessionCreated || Boolean(createdThread);
 
         if (isCancelledByStop) {
@@ -3740,9 +3797,7 @@ export function App() {
         const prevSub = subscribedThreadIdRef.current;
         if (prevSub && prevSub !== threadId) {
           subscribedThreadIdRef.current = null;
-          if (controllerStatusRef.current === 'online' && tabLeadershipRef.current === 'leader') {
-            void api.unsubscribeThread(prevSub).catch(() => undefined);
-          }
+          void api.unsubscribeThread(prevSub).catch(() => undefined);
         }
       }
       setStatusMode('active');
@@ -4414,21 +4469,6 @@ export function App() {
       {/* Main Inset Surface (Desktop: rounded card; Mobile: full-bleed) */}
       <div className="nara-main-wrap" inert={isMobile && mobileDrawerOpen}>
         <main className="nara-main-surface">
-          {tabLeadership === 'standby' && (
-            <div className="nara-standby-bar" role="status">
-              <span className="nara-dot busy" />
-              <span>{t('tab.standbyBanner')}</span>
-              <button
-                type="button"
-                className="nara-btn-secondary"
-                style={{ height: 24, padding: '0 10px', fontSize: 12 }}
-                onClick={() => api.claimTabLeadership()}
-              >
-                {t('tab.useHere')}
-              </button>
-            </div>
-          )}
-
           {navSection === 'status' ? (
             <StatusView
               tab={statusTab}
@@ -4439,7 +4479,7 @@ export function App() {
               credentialStorageMode={credentialStorageMode}
               logs={logs}
               diag={syncDiag}
-              canRename={tabLeadership === 'leader'}
+              canRename={true}
               onRenameRunner={async (deviceId, name) => {
                 const applyRenamedToUi = (targetId: string, nextName: string) => {
                   setRunners((prev) =>
@@ -4543,6 +4583,7 @@ export function App() {
             </div>
           ) : activeThread ? (
             <ThreadView
+              accountScope={auth?.authenticated && auth.user?.id ? `${auth.region}:${auth.user.id}` : ''}
               featureTabs={activeThreadTabsState.tabs}
               activeTabId={activeThreadTabId}
               activeThread={activeThread}

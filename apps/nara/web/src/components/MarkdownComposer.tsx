@@ -155,6 +155,7 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
     const lastEmittedRef = useRef(value);
     const lastPlainEnterSendsRef = useRef<boolean | null>(null);
     const suppressUpdateRef = useRef(false);
+    const pendingExternalValueRef = useRef<string | null>(null);
 
     const syncPlainEnterSend = (state: Parameters<typeof canPlainEnterSendState>[0]) => {
       const next = canPlainEnterSendState(state, sendModeRef.current);
@@ -287,6 +288,7 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
         const md = serializeDocToMarkdown(updatedEditor.state.doc);
         if (md !== lastEmittedRef.current) {
           lastEmittedRef.current = md;
+          pendingExternalValueRef.current = null;
           onChangeRef.current(md);
         }
       },
@@ -327,31 +329,63 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
       }
     }, [editor, accessibleName, disabled]);
 
-    // Sync external programmatic `value` changes (draft restore, thread switch, queue edit, clear).
-    useEffect(() => {
+    // Sync external programmatic `value` changes (draft restore, cross-window sync, thread switch, queue edit, clear).
+    const applyExternalValue = useRef<(nextValue: string) => void>(() => undefined);
+    applyExternalValue.current = (nextValue: string) => {
       if (!editor) return;
-      if (value === lastEmittedRef.current) return;
-      lastEmittedRef.current = value;
-      const nextDoc = parseMarkdownToDoc(value, editor.schema);
+      if (nextValue === lastEmittedRef.current) return;
+      if (editor.view.composing) {
+        pendingExternalValueRef.current = nextValue;
+        return;
+      }
+      pendingExternalValueRef.current = null;
+      lastEmittedRef.current = nextValue;
+      const nextDoc = parseMarkdownToDoc(nextValue, editor.schema);
       if (editor.state.doc.eq(nextDoc)) {
         syncPlainEnterSend(editor.state);
         return;
       }
       suppressUpdateRef.current = true;
       try {
+        const wasFocused = editor.isFocused;
+        const prevPos = editor.state.selection.to;
         const tr = editor.state.tr.replaceWith(
           0,
           editor.state.doc.content.size,
           nextDoc.content,
         );
         tr.setMeta('addToHistory', false);
-        tr.setSelection(TextSelection.atEnd(tr.doc));
+        if (wasFocused) {
+          const clampedPos = Math.min(prevPos, tr.doc.content.size);
+          tr.setSelection(TextSelection.near(tr.doc.resolve(clampedPos)));
+        } else {
+          tr.setSelection(TextSelection.atEnd(tr.doc));
+        }
         editor.view.dispatch(tr);
       } finally {
         suppressUpdateRef.current = false;
       }
       syncPlainEnterSend(editor.state);
+    };
+
+    useEffect(() => {
+      applyExternalValue.current(value);
     }, [editor, value]);
+
+    // Flush any deferred external sync update once IME composition finishes.
+    useEffect(() => {
+      if (!editor) return;
+      const dom = editor.view.dom;
+      const onCompositionEnd = () => {
+        const pending = pendingExternalValueRef.current;
+        if (pending !== null) {
+          pendingExternalValueRef.current = null;
+          queueMicrotask(() => applyExternalValue.current(pending));
+        }
+      };
+      dom.addEventListener('compositionend', onCompositionEnd);
+      return () => dom.removeEventListener('compositionend', onCompositionEnd);
+    }, [editor]);
 
     useImperativeHandle(
       ref,
