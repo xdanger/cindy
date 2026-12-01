@@ -51,6 +51,7 @@
   --nara-shadow-modal: 0 20px 50px -12px rgba(23, 20, 40, 0.18), 0 0 0 1px var(--nara-border);
   --nara-shadow-popover: 0 10px 30px -8px rgba(23, 20, 40, 0.14), 0 0 0 1px var(--nara-border);
   --nara-scrim: rgba(248, 250, 252, 0.78);
+  --nara-new-thread-scrim: rgba(0, 0, 0, 0.25);
 
   --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", Roboto, sans-serif;
   --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
@@ -103,6 +104,7 @@
   --nara-shadow-modal: 0 24px 60px -12px rgba(0, 0, 0, 0.65), 0 0 0 1px var(--nara-border-strong);
   --nara-shadow-popover: 0 12px 32px -8px rgba(0, 0, 0, 0.55), 0 0 0 1px var(--nara-border-strong);
   --nara-scrim: rgba(10, 10, 14, 0.64);
+  --nara-new-thread-scrim: var(--nara-scrim);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -145,6 +147,7 @@
     --nara-shadow-modal: 0 24px 60px -12px rgba(0, 0, 0, 0.65), 0 0 0 1px var(--nara-border-strong);
     --nara-shadow-popover: 0 12px 32px -8px rgba(0, 0, 0, 0.55), 0 0 0 1px var(--nara-border-strong);
     --nara-scrim: rgba(10, 10, 14, 0.64);
+    --nara-new-thread-scrim: var(--nara-scrim);
   }
 }
 
@@ -4676,6 +4679,12 @@ button:disabled {
   outline: none;
 }
 
+.nara-modal-backdrop.nara-new-thread-backdrop {
+  background: var(--nara-new-thread-scrim);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
 .nara-command-card {
   position: relative;
   width: 100%;
@@ -4782,6 +4791,10 @@ button:disabled {
   border-top: 1px solid var(--nara-border);
   background: color-mix(in srgb, var(--nara-subtle) 58%, var(--nara-elevated));
   border-radius: 0 0 17px 17px;
+}
+
+.nara-new-thread-backdrop .nara-command-footer {
+  background: var(--nara-subtle);
 }
 
 .nara-composer-footer {
@@ -7948,8 +7961,6 @@ button:disabled {
   }
   .nara-modal-backdrop.nara-new-thread-backdrop {
     background: var(--nara-shell);
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
   }
   .nara-new-thread-backdrop .nara-command-card {
     background: var(--nara-shell);
@@ -7958,9 +7969,6 @@ button:disabled {
   }
   .nara-new-thread-backdrop .nara-command-close {
     color: var(--nara-fg-secondary);
-  }
-  .nara-new-thread-backdrop .nara-command-footer {
-    background: var(--nara-subtle);
   }
   .nara-new-thread-backdrop .nara-composer-pill {
     background: var(--nara-shell);
