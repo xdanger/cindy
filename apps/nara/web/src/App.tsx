@@ -3468,6 +3468,7 @@ export function App() {
 
       if (!deepLinkCacheCheckedRef.current.has(targetId)) {
         const startAuthScope = authScopeKeyRef.current;
+        const startModelPatchRev = sessionModelPatchRevRef.current.get(targetId) ?? 0;
         deepLinkCacheCheckedRef.current.add(targetId);
         deepLinkInFlightRef.current.add(targetId);
         void api
@@ -3482,9 +3483,15 @@ export function App() {
               if (synth) {
                 deepLinkFailedKeyRef.current.delete(targetId);
                 if (navKind === 'buddy') synth.isBuddyThread = true;
+                deepLinkThreadRef.current = synth;
                 setDeepLinkThread(synth);
+                if (cached.session) {
+                  applySessionModelFieldsToThread(targetId, cached.session, {
+                    readStartedAtRev: startModelPatchRev,
+                  });
+                }
                 reconcileUrlTabForResolvedThread(targetId, cur.tabId);
-                void openThread(synth, navKind, { syncUrl: false });
+                void openThread(deepLinkThreadRef.current ?? synth, navKind, { syncUrl: false });
                 return;
               }
             }
@@ -3654,6 +3661,7 @@ export function App() {
     syncDiag.lastThreadsSyncAt,
     navigate,
     openThread,
+    applySessionModelFieldsToThread,
     updateThreadTabs,
   ]);
 
