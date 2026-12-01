@@ -4,6 +4,7 @@ import { EditorState, TextSelection } from '@tiptap/pm/state';
 import { describe, expect, it } from 'vitest';
 import {
   ComposerBoldMark,
+  ComposerCodeBlock,
   ComposerHardBreak,
   canPlainEnterSendDoc,
   canPlainEnterSendState,
@@ -503,6 +504,44 @@ describe('markdownComposerSchema codec', () => {
     expect(resolveComposerEnterAction(fenceOpenerState, plainEnter, { sendMode: 'enter' })).toBe('passthrough');
     expect(resolveComposerEnterAction(multilineFenceOpenerState, plainEnter, { sendMode: 'enter' })).toBe('passthrough');
     expect(resolveComposerEnterAction(codeBlockState, cmdEnter, { sendMode: 'enter' })).toBe('submit');
+
+    // Unclosed raw tilde/backtick fences across paragraphs also stay on the edit path in 'enter' mode,
+    // and ComposerCodeBlock's Enter converts ~~~ts / ````ts openers directly into code blocks.
+    const unclosedRawTildeDoc = schema.nodes.doc!.create(null, [
+      schema.nodes.paragraph!.create(null, [schema.text('~~~ts')]),
+      schema.nodes.paragraph!.create(null, [schema.text('const x = 1;')]),
+    ]);
+    const unclosedRawTildeState = EditorState.create({
+      doc: unclosedRawTildeDoc,
+      schema,
+      selection: TextSelection.atEnd(unclosedRawTildeDoc),
+    });
+    expect(canPlainEnterSendState(unclosedRawTildeState, 'enter')).toBe(false);
+    expect(resolveComposerEnterAction(unclosedRawTildeState, plainEnter, { sendMode: 'enter' })).toBe('passthrough');
+
+    for (const opener of ['~~~ts', '````ts']) {
+      let openerState = stateAtEnd(opener);
+      const shortcuts = ComposerCodeBlock.config.addKeyboardShortcuts!.call({
+        name: 'codeBlock',
+        type: schema.nodes.codeBlock!,
+        options: {},
+        storage: {},
+        editor: {
+          get state() {
+            return openerState;
+          },
+          view: {
+            dispatch(tr: Parameters<EditorState['apply']>[0]) {
+              openerState = openerState.apply(tr);
+            },
+          },
+        } as never,
+        parent: null,
+      });
+      expect(shortcuts.Enter!({ editor: {} as never })).toBe(true);
+      expect(openerState.doc.firstChild?.type.name).toBe('codeBlock');
+      expect(openerState.doc.firstChild?.attrs.language).toBe('ts');
+    }
     expect(resolveComposerEnterAction(multi, shiftEnter, { sendMode: 'enter' })).toBe('passthrough');
     expect(resolveComposerEnterAction(multi, plainEnter, { sendMode: 'enter', touchOnly: true })).toBe('passthrough');
     expect(resolveComposerEnterAction(empty, plainEnter, { sendMode: 'enter' })).toBe('ignore');

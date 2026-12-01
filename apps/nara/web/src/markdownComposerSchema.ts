@@ -303,8 +303,6 @@ export const ComposerHeading = Node.create({
   },
 });
 
-const CODE_FENCE_LINE_RE = /^```([a-zA-Z0-9_+#.-]*)$/;
-
 export const ComposerCodeBlock = Node.create({
   name: 'codeBlock',
   group: 'block',
@@ -353,9 +351,13 @@ export const ComposerCodeBlock = Node.create({
         const { state, view } = this.editor;
         const { $from, empty } = state.selection;
 
-        // Typing ``` or ```lang and pressing Enter turns the paragraph into a code block.
-        if (empty && $from.parent.type.name === 'paragraph' && $from.parentOffset === $from.parent.content.size) {
-          const fenceMatch = CODE_FENCE_LINE_RE.exec($from.parent.textContent);
+        // Typing any supported opening fence (```, ````, ~~~) and pressing Enter turns the paragraph into a code block.
+        if (
+          empty &&
+          $from.parentOffset === $from.parent.content.size &&
+          isParagraphOpeningCodeFence($from.parent)
+        ) {
+          const fenceMatch = matchFenceOpening($from.parent.textContent);
           const parentDepth = $from.depth - 1;
           const indexInParent = $from.index(parentDepth);
           if (
@@ -364,7 +366,7 @@ export const ComposerCodeBlock = Node.create({
           ) {
             const blockStart = $from.before();
             const blockEnd = $from.after();
-            const codeBlockNode = this.type.create({ language: fenceMatch[1] ?? '' });
+            const codeBlockNode = this.type.create({ language: fenceMatch.language });
             const tr = state.tr.replaceWith(blockStart, blockEnd, codeBlockNode);
             tr.setSelection(TextSelection.create(tr.doc, blockStart + 1));
             view.dispatch(tr.scrollIntoView());
@@ -379,8 +381,13 @@ export const ComposerCodeBlock = Node.create({
         const currentLine = textBeforeCaret.slice(lastNewlineIdx + 1);
         const textAfterCaret = $from.parent.textContent.slice($from.parentOffset);
 
-        // Typing a closing ``` fence on its own line and pressing Enter exits the code block.
-        if (empty && !textAfterCaret.includes('\n') && /^ {0,3}`{3,}[ \t]*$/.test(currentLine) && textAfterCaret.trim() === '') {
+        // Typing a closing ``` or ~~~ fence on its own line and pressing Enter exits the code block.
+        if (
+          empty &&
+          !textAfterCaret.includes('\n') &&
+          /^ {0,3}(?:`{3,}|~{3,})[ \t]*$/.test(currentLine) &&
+          textAfterCaret.trim() === ''
+        ) {
           const paragraphType = state.schema.nodes.paragraph;
           if (!paragraphType) return false;
           const lineDeleteStart =
@@ -1664,15 +1671,46 @@ export function canPlainEnterSendDoc(doc: PMNode): boolean {
   return Boolean(only && !isParagraphOpeningCodeFence(only));
 }
 
+function isInsideUnclosedParagraphFence(state: EditorState): boolean {
+  const { $from } = state.selection;
+  const parentDepth = $from.depth - 1;
+  if (parentDepth < 0) return false;
+  const container = $from.node(parentDepth);
+  const currentIdx = $from.index(parentDepth);
+  let openFence: { char: '`' | '~'; length: number } | null = null;
+  for (let i = 0; i <= currentIdx; i += 1) {
+    const child = container.child(i);
+    if (child.type.name !== 'paragraph') {
+      openFence = null;
+      continue;
+    }
+    if (openFence) {
+      if (isFenceClosingLine(child.textContent, openFence.char, openFence.length)) {
+        openFence = null;
+      }
+    } else if (isParagraphOpeningCodeFence(child)) {
+      const opening = matchFenceOpening(child.textContent);
+      if (opening) {
+        openFence = { char: opening.char, length: opening.length };
+      }
+    }
+  }
+  return openFence !== null;
+}
+
 export function canPlainEnterSendState(
   state: EditorState,
   sendMode: ComposerSendMode = DEFAULT_COMPOSER_SEND_MODE,
 ): boolean {
   if (sendMode === 'mod-enter') return false;
   const parent = state.selection.$from.parent;
-  // Inside a fenced code block or on an unfinished fence-opener paragraph,
-  // plain Enter always stays on the editing path regardless of send mode.
-  if (parent.type.spec.code || isParagraphOpeningCodeFence(parent)) {
+  // Inside a fenced code block, on an unfinished fence-opener paragraph, or inside an unclosed
+  // raw fence block, plain Enter always stays on the editing path regardless of send mode.
+  if (
+    parent.type.spec.code ||
+    isParagraphOpeningCodeFence(parent) ||
+    isInsideUnclosedParagraphFence(state)
+  ) {
     return false;
   }
   if (sendMode === 'enter') return true;
