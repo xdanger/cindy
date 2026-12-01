@@ -618,7 +618,10 @@ export function ThreadView({
   >({});
   const inFlightModelSwitchThreadsRef = useRef<Set<string>>(new Set());
   const queuedModelSwitchesRef = useRef<
-    Map<string, { selection: ModelSelectionState; catalog: ModelPickerCatalog }>
+    Map<
+      string,
+      { executorId: string; selection: ModelSelectionState; catalog: ModelPickerCatalog }
+    >
   >(new Map());
   const onSwitchModelRef = useRef(onSwitchModel);
   onSwitchModelRef.current = onSwitchModel;
@@ -1391,6 +1394,13 @@ export function ThreadView({
         effort: resolved.effort || null,
         fastMode: resolved.item.kind === 'plugin' ? false : resolved.speed,
       })
+        .then((res) => {
+          if (!res.superseded && queued.executorId) {
+            void api.saveExecutorComposerPrefs(queued.executorId, {
+              lastModel: queued.selection,
+            });
+          }
+        })
         .catch((err) => {
           if (mountedRef.current && activeThreadIdRef.current === targetThreadId) {
             const errCode = (err as { code?: unknown } | null)?.code;
@@ -1424,6 +1434,7 @@ export function ThreadView({
       const targetThreadId = activeThread.id;
       setOptimisticModelByThread((prev) => ({ ...prev, [targetThreadId]: next }));
       queuedModelSwitchesRef.current.set(targetThreadId, {
+        executorId: activeThread.executorId,
         selection: next,
         catalog: catalogSnapshot,
       });
