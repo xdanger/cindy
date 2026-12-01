@@ -3892,8 +3892,11 @@ export function App() {
               }}
               onUpdateQueuedInput={async (clientId, text, attachments) => {
                 const targetId = activeThread.id;
-                const proj = await api.updateQueuedInput(targetId, clientId, text, attachments);
-                applyInputProjection(targetId, proj);
+                const res = await api.updateQueuedInput(targetId, clientId, text, attachments);
+                if (res.inputProjection) {
+                  applyInputProjection(targetId, res.inputProjection);
+                }
+                return res.updated;
               }}
               onSteerQueuedInput={async (item) => {
                 const targetId = activeThread.id;

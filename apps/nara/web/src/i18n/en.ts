@@ -139,6 +139,7 @@ export const en = {
   'thread.queueEditingLabel': 'Editing queued message',
   'thread.queueEditCancel': 'Cancel editing',
   'thread.queueEditRemove': 'Delete queued message',
+  'thread.queueEditRowGone': 'Queued message is no longer pending. Your draft was kept so you can send it again.',
   'thread.queueAttachmentCount': '{count} attachment(s)',
   'thread.queueAutoContinue': 'Auto-continue',
   'thread.queueCancelAutoContinue': 'Cancel auto-continue',

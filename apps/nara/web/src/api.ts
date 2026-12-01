@@ -163,7 +163,7 @@ export const api = {
     clientId: string,
     text: string,
     attachments: readonly NaraSerializedAttachment[] = [],
-  ): Promise<ThreadInputProjection | null> =>
+  ): Promise<{ updated: boolean; inputProjection: ThreadInputProjection | null }> =>
     runtime.updateQueuedInput(threadId, clientId, text, attachments),
 
   steerQueuedInput: (

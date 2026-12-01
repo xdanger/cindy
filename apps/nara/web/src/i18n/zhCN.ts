@@ -141,6 +141,7 @@ export const zhCN: Record<MessageKey, string> = {
   'thread.queueEditingLabel': '正在编辑排队消息',
   'thread.queueEditCancel': '取消编辑',
   'thread.queueEditRemove': '删除排队消息',
+  'thread.queueEditRowGone': '该排队消息已不在队列中，已为你保留当前编辑内容，可直接重新发送。',
   'thread.queueAttachmentCount': '{count} 个附件',
   'thread.queueAutoContinue': '自动继续',
   'thread.queueCancelAutoContinue': '取消自动继续',

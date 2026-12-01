@@ -26,6 +26,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { api } from '../api';
 import type { NaraSerializedAttachment } from '../attachments';
 import {
   hasDraftContent,
@@ -433,7 +434,7 @@ export function ThreadView({
     clientId: string,
     text: string,
     attachments?: readonly NaraSerializedAttachment[],
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   onSteerQueuedInput?: (item: QueuedInputItem) => Promise<boolean>;
   onEditPendingCreation?: () => void;
   onRetryPendingCreation?: () => void;
@@ -448,6 +449,8 @@ export function ThreadView({
   const [sending, setSending] = useState(false);
   const [aborting, setAborting] = useState(false);
   const [lockingEditClientId, setLockingEditClientId] = useState<string | null>(null);
+  const pendingLockRef = useRef<{ threadId: string; clientId: string } | null>(null);
+  const mountedRef = useRef(true);
   const [editingQueuedItem, setEditingQueuedItem] = useState<{
     threadId: string;
     clientId: string;
@@ -591,14 +594,23 @@ export function ThreadView({
     }
   }, [inputProjection?.pendingQueue, openQueueMenu]);
 
-  // Release any active Desktop edit lock when unmounting (e.g. navigating to Settings)
+  // Release any active or in-flight Desktop edit lock when unmounting (e.g. navigating to Settings)
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       const activeEdit = editingQueuedItemRef.current;
       if (activeEdit) {
         editingQueuedItemRef.current = null;
         void onSetQueuedInputEditLockRef.current
           ?.(activeEdit.threadId, activeEdit.clientId, false)
+          .catch(() => undefined);
+      }
+      const pendingLock = pendingLockRef.current;
+      if (pendingLock) {
+        pendingLockRef.current = null;
+        void onSetQueuedInputEditLockRef.current
+          ?.(pendingLock.threadId, pendingLock.clientId, false)
           .catch(() => undefined);
       }
     };
@@ -810,7 +822,18 @@ export function ThreadView({
     attachments.beginSubmission(ready);
     try {
       if (editingTarget && onUpdateQueuedInput) {
-        await onUpdateQueuedInput(editingTarget.clientId, text, ready);
+        const updated = await onUpdateQueuedInput(editingTarget.clientId, text, ready);
+        if (!updated) {
+          if (editingQueuedItemRef.current?.clientId === editingTarget.clientId) {
+            editingQueuedItemRef.current = null;
+            setEditingQueuedItem(null);
+          }
+          attachments.endSubmission(ready, { accepted: false });
+          if (mountedRef.current && activeThreadIdRef.current === targetThreadId) {
+            setSendError(t('thread.queueEditRowGone'));
+          }
+          return;
+        }
         if (editingQueuedItemRef.current?.clientId === editingTarget.clientId) {
           editingQueuedItemRef.current = null;
           setEditingQueuedItem(null);
@@ -820,7 +843,7 @@ export function ThreadView({
       }
       attachments.endSubmission(ready, { accepted: true });
       pendingSendClientIdRef.current = null;
-      if (activeThreadIdRef.current === targetThreadId) {
+      if (mountedRef.current && activeThreadIdRef.current === targetThreadId) {
         restoreTopStashedOrClear(targetThreadId, targetExecutorId, true);
         scrollToBottom('auto');
       }
@@ -874,12 +897,17 @@ export function ThreadView({
     }
     const targetThreadId = activeThread.id;
     const targetExecutorId = activeThread.executorId;
+    const pendingToken = { threadId: targetThreadId, clientId: item.clientId };
+    pendingLockRef.current = pendingToken;
     setOpenQueueMenu(null);
     setLockingEditClientId(item.clientId);
     setSendError(null);
     try {
       const lockedProjection = await onSetQueuedInputEditLock(targetThreadId, item.clientId, true);
-      if (activeThreadIdRef.current !== targetThreadId) {
+      if (pendingLockRef.current === pendingToken) {
+        pendingLockRef.current = null;
+      }
+      if (!mountedRef.current || activeThreadIdRef.current !== targetThreadId) {
         void onSetQueuedInputEditLock(targetThreadId, item.clientId, false).catch(() => undefined);
         return;
       }
@@ -921,9 +949,19 @@ export function ThreadView({
       );
       focusComposerEnd();
     } catch (err) {
-      setSendError(err instanceof Error ? err.message : String(err));
+      if (pendingLockRef.current === pendingToken) {
+        pendingLockRef.current = null;
+      }
+      if (mountedRef.current) {
+        setSendError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
-      setLockingEditClientId((prev) => (prev === item.clientId ? null : prev));
+      if (pendingLockRef.current === pendingToken) {
+        pendingLockRef.current = null;
+      }
+      if (mountedRef.current) {
+        setLockingEditClientId((prev) => (prev === item.clientId ? null : prev));
+      }
     }
   };
 
@@ -1037,13 +1075,41 @@ export function ThreadView({
 
   const handleDiscardStashedDraft = (id: string) => {
     const targetThreadId = activeThread.id;
+    const allCurrent = stashedDraftsRef.current;
+    const targetList = allCurrent[targetThreadId] ?? EMPTY_STASHED_DRAFTS;
+    const discarded = targetList.find((entry) => entry.id === id);
+    const remaining = removeStashedDraft(targetList, id);
     setStashedDraftsByThread((prev) => {
-      const remaining = removeStashedDraft(prev[targetThreadId] ?? EMPTY_STASHED_DRAFTS, id);
+      const nextRemaining = removeStashedDraft(prev[targetThreadId] ?? EMPTY_STASHED_DRAFTS, id);
       const next = { ...prev };
-      if (remaining.length > 0) next[targetThreadId] = remaining;
+      if (nextRemaining.length > 0) next[targetThreadId] = nextRemaining;
       else delete next[targetThreadId];
       return next;
     });
+    if (!discarded || discarded.attachments.length === 0) return;
+    // Collect every attachment path still referenced by any remaining draft, active composer, or queued item.
+    const retainedPaths = new Set<string>();
+    for (const [tid, list] of Object.entries(allCurrent)) {
+      const entries = tid === targetThreadId ? remaining : list;
+      for (const entry of entries) {
+        for (const att of entry.attachments) {
+          if (att.uploaded.path) retainedPaths.add(att.uploaded.path);
+        }
+      }
+    }
+    for (const item of attachmentsItemsRef.current) {
+      if (item.uploaded?.path) retainedPaths.add(item.uploaded.path);
+    }
+    for (const queued of inputProjection?.pendingQueue ?? []) {
+      for (const file of queued.files ?? []) {
+        if (file.path) retainedPaths.add(file.path);
+      }
+    }
+    for (const att of discarded.attachments) {
+      if (att.uploaded.pathOrigin === 'desktop-host') continue;
+      if (!att.uploaded.path || retainedPaths.has(att.uploaded.path)) continue;
+      void api.discardUploadedAttachment({ path: att.uploaded.path }).catch(() => undefined);
+    }
   };
 
   const handleDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
@@ -1582,22 +1648,32 @@ export function ThreadView({
                               </span>
                             )}
                           </div>
-                          {item.synthetic && onRemoveQueuedInput && activeThread.executorOnline && (
-                            <button
-                              type="button"
-                              className="nara-input-icon-btn"
-                              title={t('thread.queueCancelAutoContinue')}
-                              aria-label={t('thread.queueCancelAutoContinue')}
-                              disabled={isBusyThis}
-                              onClick={() =>
-                                void onRemoveQueuedInput(item.clientId).catch((err) =>
-                                  setSendError(err instanceof Error ? err.message : String(err)),
-                                )
-                              }
-                            >
-                              <X size={12} />
-                            </button>
-                          )}
+                          {(item.synthetic || item.nonEditable) &&
+                            onRemoveQueuedInput &&
+                            activeThread.executorOnline && (
+                              <button
+                                type="button"
+                                className="nara-input-icon-btn"
+                                title={
+                                  item.synthetic
+                                    ? t('thread.queueCancelAutoContinue')
+                                    : t('thread.queueEditRemove')
+                                }
+                                aria-label={
+                                  item.synthetic
+                                    ? t('thread.queueCancelAutoContinue')
+                                    : t('thread.queueEditRemove')
+                                }
+                                disabled={isBusyThis}
+                                onClick={() =>
+                                  void onRemoveQueuedInput(item.clientId).catch((err) =>
+                                    setSendError(err instanceof Error ? err.message : String(err)),
+                                  )
+                                }
+                              >
+                                <X size={12} />
+                              </button>
+                            )}
                           {canAct &&
                             (useQueueDropdownMenu ? (
                               <button

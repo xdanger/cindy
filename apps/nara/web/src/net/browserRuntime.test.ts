@@ -2207,6 +2207,11 @@ describe('BrowserNaraRuntime & review regressions', () => {
             text: 'Team handoff',
             origin: { kind: 'orca' },
           },
+          {
+            clientId: 'c-refs',
+            text: 'Check linked session',
+            sessionRefs: [{ sessionId: 's-other' }],
+          },
         ],
         queuePaused: false,
         turnInProgress: false,
@@ -2248,6 +2253,11 @@ describe('BrowserNaraRuntime & review regressions', () => {
         nonEditable: true,
       });
       expect(idleWithFiles?.pendingQueue[2]?.nonSteerable).toBeUndefined();
+      expect(idleWithFiles?.pendingQueue[3]).toMatchObject({
+        clientId: 'c-refs',
+        nonEditable: true,
+      });
+      expect(idleWithFiles?.pendingQueue[3]?.nonSteerable).toBeUndefined();
 
       // 11. steerQueuedInput sends a full Desktop-compatible AgentInputQueuedMessage payload to maker:input:steer
       const steerCalls: unknown[][] = [];
@@ -2315,7 +2325,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
       // 12. setQueuedInputEditLock & updateQueuedInput preserve Desktop attachment ownership in place
       const lockedProj = await rt.setQueuedInputEditLock('dev-1::s-1', 'c-edit', true);
       expect(lockedProj?.queueEditLocks).toEqual(['c-edit']);
-      const updatedProj = await rt.updateQueuedInput('dev-1::s-1', 'c-edit', 'Updated follow-up', [
+      const updatedRes = await rt.updateQueuedInput('dev-1::s-1', 'c-edit', 'Updated follow-up', [
         {
           name: 'report.pdf',
           path: '/Users/demo/report.pdf',
@@ -2326,7 +2336,8 @@ describe('BrowserNaraRuntime & review regressions', () => {
           pathOrigin: 'desktop-host',
         },
       ]);
-      expect(updatedProj?.queueEditLocks).toBeUndefined();
+      expect(updatedRes.updated).toBe(true);
+      expect(updatedRes.inputProjection?.queueEditLocks).toBeUndefined();
       expect(editCalls.map((c) => c.channel)).toEqual([
         'maker:input:set-edit-lock',
         'maker:input:update-content',
@@ -2341,6 +2352,43 @@ describe('BrowserNaraRuntime & review regressions', () => {
         files: [expect.objectContaining({ path: '/Users/demo/report.pdf', pathOrigin: 'desktop-host' })],
       });
       expect(editCalls[2]?.args).toEqual(['s-1', 'c-edit', false]);
+
+      // 13. updateQueuedInput reports updated: false if the row vanished on Desktop and propagates unlock errors
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+        if (channel === 'local-db:sessions:get') {
+          return { id: 's-1', agentKind: 'codex', workingDir: '/work/demo' };
+        }
+        if (channel === 'maker:input:update-content') {
+          return { pendingQueue: [], queuePaused: false, turnInProgress: true, error: null, errorRetryText: null };
+        }
+        return null;
+      });
+      const vanishedRes = await rt.updateQueuedInput('dev-1::s-1', 'c-gone', 'Unsaved draft');
+      expect(vanishedRes.updated).toBe(false);
+      expect(vanishedRes.inputProjection?.pendingQueue).toEqual([]);
+
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+        if (channel === 'local-db:sessions:get') {
+          return { id: 's-1', agentKind: 'codex', workingDir: '/work/demo' };
+        }
+        if (channel === 'maker:input:update-content') {
+          return {
+            pendingQueue: [{ clientId: 'c-unlock-fail', text: 'Saved text' }],
+            queuePaused: false,
+            turnInProgress: true,
+            queueEditLocks: ['c-unlock-fail'],
+            error: null,
+            errorRetryText: null,
+          };
+        }
+        if (channel === 'maker:input:set-edit-lock') {
+          throw new Error('Device link disconnected');
+        }
+        return null;
+      });
+      await expect(
+        rt.updateQueuedInput('dev-1::s-1', 'c-unlock-fail', 'Saved text'),
+      ).rejects.toThrow('Device link disconnected');
 
       rt.dispose();
     });

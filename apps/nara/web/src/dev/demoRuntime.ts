@@ -1426,8 +1426,8 @@ export class DemoNaraRuntime {
     _clientId: string,
     _text: string,
     _attachments: readonly unknown[] = [],
-  ): Promise<null> {
-    return null;
+  ): Promise<{ updated: boolean; inputProjection: null }> {
+    return { updated: false, inputProjection: null };
   }
 
   async steerQueuedInput(

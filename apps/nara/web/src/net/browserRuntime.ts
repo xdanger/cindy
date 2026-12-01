@@ -205,7 +205,11 @@ export function normalizeInputProjection(raw: unknown): ThreadInputProjection | 
       const answeredQuestion = isAsyncQuestionReplyClientId(clientId);
       const orcaOrigin = isOrcaQueueItem(item);
       const autoSent = !orcaOrigin && isAutoSentQueueItem(item);
-      const nonEditable = synthetic || answeredQuestion || autoSent || orcaOrigin;
+      const hasStructuredRefs =
+        (Array.isArray(item.sessionRefs) && item.sessionRefs.length > 0) ||
+        (Array.isArray(item.agentReferences) && item.agentReferences.length > 0) ||
+        (Array.isArray(item.mentions) && item.mentions.length > 0);
+      const nonEditable = synthetic || answeredQuestion || autoSent || orcaOrigin || hasStructuredRefs;
       const nonSteerable = synthetic || answeredQuestion || autoSent;
       const rawFiles = Array.isArray(item.files) ? item.files : [];
       const filesCount = rawFiles.length;
@@ -1997,7 +2001,7 @@ export class BrowserNaraRuntime {
     clientId: string,
     text: string,
     attachments: readonly NaraSerializedAttachment[] = [],
-  ): Promise<ThreadInputProjection | null> {
+  ): Promise<{ updated: boolean; inputProjection: ThreadInputProjection | null }> {
     const parsed = parseThreadKey(threadId);
     if (!parsed) throw new Error('Invalid thread id');
     const trimmed = text.trim();
@@ -2017,10 +2021,28 @@ export class BrowserNaraRuntime {
       [parsed.sessionId, clientId, queued],
       invokeOpts,
     );
-    const unlockedRaw = await this.controller
-      .invoke<unknown>(parsed.executorId, 'maker:input:set-edit-lock', [parsed.sessionId, clientId, false])
-      .catch(() => null);
-    return normalizeInputProjection(unlockedRaw) ?? normalizeInputProjection(updatedRaw);
+    const updatedProjection = normalizeInputProjection(updatedRaw);
+    const rowStillPending = Boolean(
+      updatedProjection?.pendingQueue.some((entry) => entry.clientId === clientId),
+    );
+    const rowSteering = Boolean(
+      updatedProjection?.steeringQueueClientIds?.includes(clientId),
+    );
+    if (updatedProjection && (!rowStillPending || rowSteering)) {
+      void this.controller
+        .invoke<unknown>(parsed.executorId, 'maker:input:set-edit-lock', [parsed.sessionId, clientId, false])
+        .catch(() => undefined);
+      return { updated: false, inputProjection: updatedProjection };
+    }
+    const unlockedRaw = await this.controller.invoke<unknown>(
+      parsed.executorId,
+      'maker:input:set-edit-lock',
+      [parsed.sessionId, clientId, false],
+    );
+    return {
+      updated: true,
+      inputProjection: normalizeInputProjection(unlockedRaw) ?? updatedProjection,
+    };
   }
 
   async steerQueuedInput(
