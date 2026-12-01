@@ -1793,10 +1793,16 @@ export function ThreadView({
     setSendError(null);
     try {
       const lockedProjection = await onSetQueuedInputEditLock(targetThreadId, item.clientId, true);
-      if (pendingLockRef.current === pendingToken) {
+      const tokenStillCurrent = pendingLockRef.current === pendingToken;
+      if (tokenStillCurrent) {
         pendingLockRef.current = null;
       }
-      if (!mountedRef.current || activeThreadIdRef.current !== targetThreadId || coveredRef.current) {
+      if (
+        !tokenStillCurrent ||
+        !mountedRef.current ||
+        activeThreadIdRef.current !== targetThreadId ||
+        coveredRef.current
+      ) {
         void onSetQueuedInputEditLock(targetThreadId, item.clientId, false).catch(() => undefined);
         return;
       }

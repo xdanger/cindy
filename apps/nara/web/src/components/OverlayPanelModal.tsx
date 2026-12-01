@@ -58,7 +58,7 @@ export function resolveNextOverlayTabIndex(
 
 function getVisibleFocusables(root: HTMLElement): HTMLElement[] {
   return [...root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)].filter(
-    (el) => el.offsetParent !== null || el === document.activeElement,
+    (el) => el.tabIndex >= 0 && (el.offsetParent !== null || el === document.activeElement),
   );
 }
 
