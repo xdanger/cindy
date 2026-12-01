@@ -223,21 +223,160 @@ export function sanitizeDiagnosticRoute(rawPath: string): string {
   return truncate(normalized || '/', 120);
 }
 
+const STRUCTURED_SYNC_ERROR_CODES: ReadonlyMap<string, string> = new Map([
+  ['INVOKE_TIMEOUT', 'SYNC_TIMEOUT'],
+  ['TIMEOUT', 'SYNC_TIMEOUT'],
+  ['REQUEST_TIMEOUT', 'SYNC_TIMEOUT'],
+  ['RPC_TIMEOUT', 'SYNC_TIMEOUT'],
+  ['LEADER_TIMEOUT', 'SYNC_TIMEOUT'],
+  ['AGENT_NET_REQUEST_TIMEOUT', 'SYNC_TIMEOUT'],
+  ['ABORTED', 'SYNC_TIMEOUT'],
+  ['BACKPRESSURE', 'SYNC_BACKPRESSURE'],
+  ['PEER_RESET', 'SYNC_PEER_RESET'],
+  ['LINK_NOT_OPEN', 'SYNC_LINK_CLOSED'],
+  ['NOT_CONNECTED', 'SYNC_NOT_CONNECTED'],
+  ['DEVICE_OFFLINE', 'SYNC_OFFLINE'],
+  ['DEVICE_LINK_UNAVAILABLE', 'SYNC_OFFLINE'],
+  ['AGENT_NET_UNAVAILABLE', 'SYNC_OFFLINE'],
+  ['REMOTE_DISABLED', 'SYNC_REMOTE_DISABLED'],
+  ['CHANNEL_NOT_ALLOWED', 'SYNC_CHANNEL_NOT_ALLOWED'],
+  ['ACCESS_REVOKED', 'SYNC_UNAUTHORIZED'],
+  ['UNAUTHORIZED', 'SYNC_UNAUTHORIZED'],
+  ['FORBIDDEN', 'SYNC_UNAUTHORIZED'],
+  ['HTTP_401', 'SYNC_UNAUTHORIZED'],
+  ['HTTP_403', 'SYNC_UNAUTHORIZED'],
+  ['RATE_LIMITED', 'SYNC_RATE_LIMITED'],
+  ['HTTP_429', 'SYNC_RATE_LIMITED'],
+  ['HTTP_502', 'SYNC_NETWORK_ERROR'],
+  ['HTTP_503', 'SYNC_NETWORK_ERROR'],
+  ['HTTP_504', 'SYNC_NETWORK_ERROR'],
+  ['PAYLOAD_TOO_LARGE', 'SYNC_PROTOCOL_ERROR'],
+  ['VERSION_MISMATCH', 'SYNC_PROTOCOL_ERROR'],
+  ['BAD_REQUEST', 'SYNC_PROTOCOL_ERROR'],
+]);
+
+const RECOVERY_WRAPPER_ERROR_CODES: ReadonlySet<string> = new Set([
+  'DEVICE_OFFLINE',
+  'PEER_RESET',
+  'LINK_NOT_OPEN',
+]);
+
+function hasExplicitAuthFailureText(text: string): boolean {
+  return (
+    text.includes('access_revoked') ||
+    text.includes('unauthorized') ||
+    text.includes('forbidden') ||
+    /\b(?:401|403)\b/.test(text)
+  );
+}
+
+function classifyWrappedErrorText(normalizedCode: string, text: string): string | null {
+  if (!text) return null;
+  // Agent-Net session disposal wraps auth loss, receive overload, and frame/protocol faults
+  // in recovery-oriented codes (DEVICE_OFFLINE / PEER_RESET / LINK_NOT_OPEN); preserve the
+  // explicit underlying cause so telemetry distinguishes them from lost connectivity.
+  if (RECOVERY_WRAPPER_ERROR_CODES.has(normalizedCode)) {
+    if (hasExplicitAuthFailureText(text)) return 'SYNC_UNAUTHORIZED';
+    if (text.includes('agent_net_session_backlog')) return 'SYNC_BACKPRESSURE';
+    if (
+      text.includes('agent_net_session_frame_too_large') ||
+      text.includes('agent_net_session_frame_invalid')
+    ) {
+      return 'SYNC_PROTOCOL_ERROR';
+    }
+  }
+  // Device-Link `abandonReliablePending()` cancels sibling in-flight requests with
+  // `NOT_CONNECTED` while carrying the peer/link rejection cause in the message.
+  if (normalizedCode === 'NOT_CONNECTED') {
+    if (hasExplicitAuthFailureText(text) || text.includes('revoked')) {
+      return 'SYNC_UNAUTHORIZED';
+    }
+    if (text.includes('relay rejected reliable link')) {
+      if (text.includes('remote_disabled')) return 'SYNC_REMOTE_DISABLED';
+      if (text.includes('device_offline')) return 'SYNC_OFFLINE';
+    }
+    if (
+      text.includes('control link closed') ||
+      text.includes('control link is closed') ||
+      text.includes('reliable link stalled') ||
+      text.includes('peer no longer supports reliable transport')
+    ) {
+      return 'SYNC_LINK_CLOSED';
+    }
+  }
+  return null;
+}
+
 /**
- * Classifies a raw sync/transport error string into a bounded diagnostic code so
- * arbitrary runner text or user-chosen device names never leave the browser.
+ * Classifies a raw sync/transport error (preferring its structured code when present)
+ * into a bounded diagnostic code so arbitrary runner text or user-chosen device names
+ * never leave the browser.
  */
-export function classifySyncErrorCode(rawError: string | undefined): string {
-  const text = (rawError ?? '').toLowerCase();
-  if (!text) return 'SYNC_UNKNOWN';
-  if (text.includes('timeout') || text.includes('timed out') || text.includes('abort')) return 'SYNC_TIMEOUT';
-  if (text.includes('offline') || text.includes('not connected') || text.includes('disconnect')) return 'SYNC_OFFLINE';
+export function classifySyncErrorCode(
+  rawError: string | undefined,
+  rawCode?: string | undefined,
+): string {
+  const text = (rawError ?? '').trim().toLowerCase();
+  const normalizedCode = (rawCode ?? '').trim().toUpperCase();
+  if (normalizedCode) {
+    const wrapped = classifyWrappedErrorText(normalizedCode, text);
+    if (wrapped) return wrapped;
+    const mapped = STRUCTURED_SYNC_ERROR_CODES.get(normalizedCode);
+    if (mapped) return mapped;
+  }
+
+  if (!text) return normalizedCode ? 'SYNC_FAILED' : 'SYNC_UNKNOWN';
+  if (
+    text.includes('expired before socket write') ||
+    text.includes('backpressure') ||
+    text.includes('agent_net_session_backlog')
+  ) {
+    return 'SYNC_BACKPRESSURE';
+  }
+  if (
+    text.includes('agent_net_session_frame_too_large') ||
+    text.includes('agent_net_session_frame_invalid') ||
+    text.includes('payload_too_large') ||
+    text.includes('version_mismatch')
+  ) {
+    return 'SYNC_PROTOCOL_ERROR';
+  }
+  if (
+    text.includes('timeout') ||
+    text.includes('timed out') ||
+    text.includes('abort') ||
+    text.includes('no invoke-result within') ||
+    text.includes('no link-accept within')
+  ) {
+    return 'SYNC_TIMEOUT';
+  }
+  if (text.includes('peer_reset') || text.includes('peer reset')) return 'SYNC_PEER_RESET';
+  if (text.includes('remote_disabled') || text.includes('remote control is disabled')) {
+    return 'SYNC_REMOTE_DISABLED';
+  }
+  if (
+    text.includes('link_not_open') ||
+    text.includes('control link is closed') ||
+    text.includes('control link closed') ||
+    text.includes('reliable link stalled') ||
+    text.includes('peer no longer supports reliable transport')
+  ) {
+    return 'SYNC_LINK_CLOSED';
+  }
+  if (text.includes('not connected') || text.includes('disconnect')) {
+    return 'SYNC_NOT_CONNECTED';
+  }
+  if (text.includes('offline') || text.includes('device_link_unavailable')) {
+    return 'SYNC_OFFLINE';
+  }
   if (text.includes('channel_not_allowed') || text.includes('not allowed')) return 'SYNC_CHANNEL_NOT_ALLOWED';
-  if (text.includes('401') || text.includes('403') || text.includes('unauthorized') || text.includes('forbidden')) {
+  if (hasExplicitAuthFailureText(text)) {
     return 'SYNC_UNAUTHORIZED';
   }
-  if (text.includes('429') || text.includes('rate limit')) return 'SYNC_RATE_LIMITED';
-  if (text.includes('502') || text.includes('503') || text.includes('504') || text.includes('network')) {
+  if (/\b429\b/.test(text) || text.includes('rate limit') || text.includes('rate_limited')) {
+    return 'SYNC_RATE_LIMITED';
+  }
+  if (/\b(?:502|503|504)\b/.test(text) || text.includes('network')) {
     return 'SYNC_NETWORK_ERROR';
   }
   if (text.includes('decrypt') || text.includes('crypto') || text.includes('cipher')) return 'SYNC_CRYPTO_ERROR';

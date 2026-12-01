@@ -90,6 +90,79 @@ describe('diagnosticsReporter redaction & sanitization', () => {
     expect(classifySyncErrorCode('Device offline')).toBe('SYNC_OFFLINE');
     expect(classifySyncErrorCode('Arbitrary user device error')).toBe('SYNC_FAILED');
   });
+
+  // Test value (§3.2):
+  // - Entry & observable behavior: `classifySyncErrorCode(rawError, rawCode)` returns bounded `SYNC_*` codes.
+  // - Bug basis: Production Nara diagnostics (`buildVersion: 73721b42c1`) misclassified Device-Link
+  //   `INVOKE_TIMEOUT` ("no invoke-result within 12000ms after first socket write") and `BACKPRESSURE`
+  //   ("request expired before socket write within 12000ms") as generic `SYNC_FAILED`.
+  // - Coverage gap: Existing test only checked 4 raw strings with no structured `rawCode` or Device-Link wording.
+  // - Minimal failing input: `classifySyncErrorCode('no invoke-result within 12000ms after first socket write', 'INVOKE_TIMEOUT')`.
+  // - Tier: unit (pure function, <10ms).
+  it.each<[string | undefined, string | undefined, string]>([
+    // Structured error codes take precedence over wording and never leak arbitrary strings
+    ['no invoke-result within 12000ms after first socket write', 'INVOKE_TIMEOUT', 'SYNC_TIMEOUT'],
+    ['opaque failure', 'RPC_TIMEOUT', 'SYNC_TIMEOUT'],
+    ['opaque failure', 'LEADER_TIMEOUT', 'SYNC_TIMEOUT'],
+    ['opaque failure', 'AGENT_NET_REQUEST_TIMEOUT', 'SYNC_TIMEOUT'],
+    ['opaque failure', 'TIMEOUT', 'SYNC_TIMEOUT'],
+    ['opaque failure', 'REQUEST_TIMEOUT', 'SYNC_TIMEOUT'],
+    ['opaque failure', 'ABORTED', 'SYNC_TIMEOUT'],
+    ['opaque failure', '  invoke_timeout  ', 'SYNC_TIMEOUT'],
+    ['relay authentication timed out before socket write', 'BACKPRESSURE', 'SYNC_BACKPRESSURE'],
+    ['opaque failure', 'PEER_RESET', 'SYNC_PEER_RESET'],
+    ['opaque failure', 'DEVICE_OFFLINE', 'SYNC_OFFLINE'],
+    ['not online within 15000ms', 'NOT_CONNECTED', 'SYNC_NOT_CONNECTED'],
+    ['control link is closed', 'LINK_NOT_OPEN', 'SYNC_LINK_CLOSED'],
+    // Agent-Net recovery wrappers carrying explicit auth/backlog/protocol causes preserve them
+    ['session UNAUTHORIZED', 'DEVICE_OFFLINE', 'SYNC_UNAUTHORIZED'],
+    ['Agent-Net session lost: session UNAUTHORIZED', 'PEER_RESET', 'SYNC_UNAUTHORIZED'],
+    ['Agent-Net session lost: ACCESS_REVOKED', 'LINK_NOT_OPEN', 'SYNC_UNAUTHORIZED'],
+    ['session AGENT_NET_SESSION_BACKLOG', 'DEVICE_OFFLINE', 'SYNC_BACKPRESSURE'],
+    ['Agent-Net session lost: session AGENT_NET_SESSION_BACKLOG', 'PEER_RESET', 'SYNC_BACKPRESSURE'],
+    ['session AGENT_NET_SESSION_FRAME_INVALID', 'DEVICE_OFFLINE', 'SYNC_PROTOCOL_ERROR'],
+    ['session AGENT_NET_SESSION_FRAME_TOO_LARGE', 'PEER_RESET', 'SYNC_PROTOCOL_ERROR'],
+    // Device-Link abandonReliablePending() wraps per-runner/link failures in NOT_CONNECTED
+    ['relay rejected reliable link (DEVICE_OFFLINE)', 'NOT_CONNECTED', 'SYNC_OFFLINE'],
+    ['relay rejected reliable link (REMOTE_DISABLED)', 'NOT_CONNECTED', 'SYNC_REMOTE_DISABLED'],
+    ['control link closed by peer', 'NOT_CONNECTED', 'SYNC_LINK_CLOSED'],
+    ['control link closed locally (revoked)', 'NOT_CONNECTED', 'SYNC_UNAUTHORIZED'],
+    ['reliable link stalled; pending abandoned', 'NOT_CONNECTED', 'SYNC_LINK_CLOSED'],
+    ['opaque failure', 'DEVICE_LINK_UNAVAILABLE', 'SYNC_OFFLINE'],
+    ['opaque failure', 'AGENT_NET_UNAVAILABLE', 'SYNC_OFFLINE'],
+    ['remote control is disabled by the target', 'REMOTE_DISABLED', 'SYNC_REMOTE_DISABLED'],
+    ['opaque failure', 'CHANNEL_NOT_ALLOWED', 'SYNC_CHANNEL_NOT_ALLOWED'],
+    ['opaque failure', 'ACCESS_REVOKED', 'SYNC_UNAUTHORIZED'],
+    ['opaque failure', 'UNAUTHORIZED', 'SYNC_UNAUTHORIZED'],
+    ['opaque failure', 'FORBIDDEN', 'SYNC_UNAUTHORIZED'],
+    ['opaque failure', 'HTTP_401', 'SYNC_UNAUTHORIZED'],
+    ['opaque failure', 'HTTP_403', 'SYNC_UNAUTHORIZED'],
+    ['opaque failure', 'RATE_LIMITED', 'SYNC_RATE_LIMITED'],
+    ['opaque failure', 'HTTP_429', 'SYNC_RATE_LIMITED'],
+    ['opaque failure', 'HTTP_502', 'SYNC_NETWORK_ERROR'],
+    ['opaque failure', 'HTTP_503', 'SYNC_NETWORK_ERROR'],
+    ['opaque failure', 'HTTP_504', 'SYNC_NETWORK_ERROR'],
+    [undefined, 'INVOKE_TIMEOUT', 'SYNC_TIMEOUT'],
+    // Unknown or prototype-like codes must fall back safely without leaking raw code text
+    ['Request timed out on My MacBook', 'CUSTOM_DEVICE_ERR', 'SYNC_TIMEOUT'],
+    ['Arbitrary failure on My MacBook', 'CUSTOM_DEVICE_ERR', 'SYNC_FAILED'],
+    ['Arbitrary failure', '__proto__', 'SYNC_FAILED'],
+    ['Arbitrary failure', 'constructor', 'SYNC_FAILED'],
+    [undefined, 'CUSTOM_DEVICE_ERR', 'SYNC_FAILED'],
+    // Device-Link raw message patterns when structured code is absent
+    ['no invoke-result within 12000ms after first socket write', undefined, 'SYNC_TIMEOUT'],
+    ['no link-accept within 12000ms after first socket write', undefined, 'SYNC_TIMEOUT'],
+    ['request expired before socket write within 12000ms', undefined, 'SYNC_BACKPRESSURE'],
+    ['control link is closed', undefined, 'SYNC_LINK_CLOSED'],
+    ['not connected to relay', undefined, 'SYNC_NOT_CONNECTED'],
+    ['peer_reset during sync', undefined, 'SYNC_PEER_RESET'],
+    ['remote control is disabled by the target', undefined, 'SYNC_REMOTE_DISABLED'],
+    ['access_revoked by host', undefined, 'SYNC_UNAUTHORIZED'],
+    [undefined, undefined, 'SYNC_UNKNOWN'],
+    ['   ', '   ', 'SYNC_UNKNOWN'],
+  ])('classifies (%s, %s) -> %s', (rawError, rawCode, expected) => {
+    expect(classifySyncErrorCode(rawError, rawCode)).toBe(expected);
+  });
 });
 
 describe('DiagnosticsReporter lifecycle, batching & concurrency', () => {
