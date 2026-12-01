@@ -1,16 +1,22 @@
 import { describe, expect, it } from 'vitest';
 import {
   MOBILE_BREAKPOINT_PX,
+  OLDER_LOAD_THRESHOLD_PX,
   SIDEBAR_DEFAULT_WIDTH,
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
+  TRANSCRIPT_TRIM_LOAD_HYSTERESIS_PX,
+  TRANSCRIPT_TRIM_MIN_MESSAGES,
   clampSidebarWidth,
   classifyDrawerSwipe,
   computeNextSidebarWidthForKey,
+  computeOlderLoadThreshold,
   hasScrollableHorizontalOverflow,
   isMobileViewportWidth,
   isNearScrollBottom,
+  resolveNextNearBottom,
   shouldAutoOpenMobileDrawer,
+  shouldTrimTranscriptToRecentWindow,
 } from './responsive';
 
 describe('responsive helpers', () => {
@@ -87,6 +93,132 @@ describe('responsive helpers', () => {
     expect(isNearScrollBottom(950, 600, 1600)).toBe(true);
     expect(isNearScrollBottom(920, 600, 1600)).toBe(true);
     expect(isNearScrollBottom(800, 600, 1600)).toBe(false);
+  });
+
+  // Regression: scrolling up from the bottom during streaming or near-bottom updates must
+  // disengage auto-follow immediately instead of waiting until 80px away, stay detached across
+  // sub-pixel/1px upward deceleration ticks, ignore bottom rubber-band bounce, and report
+  // `atBottom` only once smooth scroll-to-bottom actually lands within 2px of the bottom.
+  it('resolves follow-bottom state on upward scroll, downward return, and rubber-band bounce', () => {
+    // Small upward nudge (15px) inside the 80px near-bottom zone disengages immediately
+    expect(
+      resolveNextNearBottom({
+        prevNearBottom: true,
+        prevScrollTop: 1200,
+        scrollTop: 1185,
+        clientHeight: 800,
+        scrollHeight: 2000,
+      }),
+    ).toEqual({ nearBottom: false, scrolledUp: true, atBottom: false });
+
+    // Subsequent 1px upward deceleration tick inside the 80px zone stays detached
+    expect(
+      resolveNextNearBottom({
+        prevNearBottom: false,
+        prevScrollTop: 1185,
+        scrollTop: 1184,
+        clientHeight: 800,
+        scrollHeight: 2000,
+      }),
+    ).toEqual({ nearBottom: false, scrolledUp: false, atBottom: false });
+
+    // Rubber-band bounce from past maxScrollTop (1224 -> 1200) stays pinned at bottom
+    expect(
+      resolveNextNearBottom({
+        prevNearBottom: true,
+        prevScrollTop: 1224,
+        scrollTop: 1200,
+        clientHeight: 800,
+        scrollHeight: 2000,
+      }),
+    ).toEqual({ nearBottom: true, scrolledUp: false, atBottom: true });
+
+    // Scrolling back down into the 80px near-bottom threshold re-engages follow-bottom
+    // without falsely claiming smooth scroll has finished (`atBottom: false`)
+    expect(
+      resolveNextNearBottom({
+        prevNearBottom: false,
+        prevScrollTop: 1100,
+        scrollTop: 1150,
+        clientHeight: 800,
+        scrollHeight: 2000,
+      }),
+    ).toEqual({ nearBottom: true, scrolledUp: false, atBottom: false });
+
+    // Non-overflowing container stays pinned
+    expect(
+      resolveNextNearBottom({
+        prevNearBottom: false,
+        prevScrollTop: 0,
+        scrollTop: 0,
+        clientHeight: 800,
+        scrollHeight: 500,
+      }),
+    ).toEqual({ nearBottom: true, scrolledUp: false, atBottom: true });
+  });
+
+  // Regression: tool-heavy threads with >200 raw messages that collapse into a short DOM height
+  // must not trim into the older-load trigger zone (which caused a trim <-> reload flicker loop),
+  // while tall threads with sufficient retained-tail height remain eligible to trim.
+  it('guards transcript trimming against short tool-heavy threads, upward scroll, and reload oscillation', () => {
+    expect(computeOlderLoadThreshold(800)).toBe(OLDER_LOAD_THRESHOLD_PX);
+    expect(computeOlderLoadThreshold(200)).toBe(240);
+
+    // Compact tool-heavy thread (263 raw messages collapsed into short 1200px DOM height)
+    expect(
+      shouldTrimTranscriptToRecentWindow({
+        messageCount: 263,
+        scrollTop: 400,
+        clientHeight: 800,
+        scrollHeight: 1200,
+        retainedTailHeight: 950,
+        nearBottom: true,
+        scrolledUp: false,
+        olderLoadInFlight: false,
+      }),
+    ).toBe(false);
+
+    // Tall old history + short recent tail: trimming would land inside older-load threshold
+    expect(
+      shouldTrimTranscriptToRecentWindow({
+        messageCount: 300,
+        scrollTop: 9400,
+        clientHeight: 800,
+        scrollHeight: 10200,
+        retainedTailHeight: 800 + OLDER_LOAD_THRESHOLD_PX + TRANSCRIPT_TRIM_LOAD_HYSTERESIS_PX,
+        nearBottom: true,
+        scrolledUp: false,
+        olderLoadInFlight: false,
+      }),
+    ).toBe(false);
+
+    // Upward scroll near bottom must never trim
+    expect(
+      shouldTrimTranscriptToRecentWindow({
+        messageCount: 400,
+        scrollTop: 14000,
+        clientHeight: 800,
+        scrollHeight: 14820,
+        retainedTailHeight: 6000,
+        nearBottom: true,
+        scrolledUp: true,
+        olderLoadInFlight: false,
+      }),
+    ).toBe(false);
+
+    // Tall transcript returning downward to bottom with plenty of retained tail height trims
+    expect(
+      shouldTrimTranscriptToRecentWindow({
+        messageCount: TRANSCRIPT_TRIM_MIN_MESSAGES + 80,
+        scrollTop: 14000,
+        clientHeight: 800,
+        scrollHeight: 14800,
+        retainedTailHeight: 6000,
+        nearBottom: true,
+        scrolledUp: false,
+        olderLoadInFlight: false,
+      }),
+    ).toBe(true);
   });
 
   it('detects horizontally scrollable overflow to protect nested scrollers from drawer swipes', () => {

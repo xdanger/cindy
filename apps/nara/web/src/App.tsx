@@ -114,6 +114,8 @@ import {
   SIDEBAR_DEFAULT_WIDTH,
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
+  TRANSCRIPT_TRIM_KEEP_MESSAGES,
+  TRANSCRIPT_TRIM_MIN_MESSAGES,
   clampSidebarWidth,
   classifyDrawerSwipe,
   computeNextSidebarWidthForKey,
@@ -1960,8 +1962,8 @@ export function App() {
     const targetThreadId = activeThreadIdRef.current;
     if (!targetThreadId || loadingOlderThreadRef.current === targetThreadId) return;
     const current = messagesRef.current;
-    if (current.length <= 200) return;
-    const trimmed = current.slice(current.length - 120);
+    if (current.length <= TRANSCRIPT_TRIM_MIN_MESSAGES) return;
+    const trimmed = current.slice(current.length - TRANSCRIPT_TRIM_KEEP_MESSAGES);
     messagesRef.current = trimmed;
     hasMoreOlderRef.current = true;
     setHasMoreOlderMessages(true);

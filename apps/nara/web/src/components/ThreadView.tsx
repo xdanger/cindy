@@ -84,7 +84,15 @@ import {
   type ThreadFeatureTabKind,
 } from '../threadTabs';
 import { useI18n, type MessageKey } from '../i18n';
-import { isNearScrollBottom } from '../responsive';
+import {
+  TRANSCRIPT_TRIM_KEEP_MESSAGES,
+  TRANSCRIPT_TRIM_LOAD_HYSTERESIS_PX,
+  TRANSCRIPT_TRIM_MIN_MESSAGES,
+  computeOlderLoadThreshold,
+  isNearScrollBottom,
+  resolveNextNearBottom,
+  shouldTrimTranscriptToRecentWindow,
+} from '../responsive';
 import {
   ComposerAttachmentTray,
   ImageLightbox,
@@ -444,7 +452,6 @@ const TranscriptItemRow = memo(
 );
 
 const EMPTY_STASHED_DRAFTS: readonly StashedComposerDraft[] = [];
-const OLDER_LOAD_THRESHOLD_PX = 480;
 const MAX_AUTO_BACKFILL_PAGES = 5;
 const MAX_FAILED_AUTO_RETRIES = 3;
 const OLDER_RETRY_COOLDOWN_MS = 5_000;
@@ -640,11 +647,16 @@ export function ThreadView({
   const prevFeatureTabIdsRef = useRef<readonly string[]>(featureTabs.map((t) => t.id));
   const tablistHadFocusRef = useRef(false);
   const nearBottomRef = useRef(true);
+  const lastScrollTopRef = useRef(0);
+  const smoothScrollingToBottomRef = useRef(false);
+  const anchoredMessagesRef = useRef<RawMessage[] | null>(null);
+  const clearProgrammaticScrollRafRef = useRef<number | null>(null);
   const pendingPrependAnchorRef = useRef<{
     threadId: string;
     mode: 'prepend' | 'revalidate';
     prevScrollHeight: number;
     prevScrollTop: number;
+    prevDistanceFromBottom: number;
     wasNearBottom: boolean;
     visibleAnchors: Array<{ key: string; offsetFromContainerTop: number }>;
   } | null>(null);
@@ -659,8 +671,12 @@ export function ThreadView({
   hasMoreOlderRef.current = hasMoreOlder;
   const loadingMessagesRef = useRef(loadingMessages);
   loadingMessagesRef.current = loadingMessages;
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
   const messagesLengthRef = useRef(messages.length);
   messagesLengthRef.current = messages.length;
+  const visibleMessagesRef = useRef<RawMessage[]>(messages);
+  const lastFollowTrimCheckedMessagesRef = useRef<RawMessage[] | null>(null);
   const onLoadOlderRef = useRef(onLoadOlder);
   onLoadOlderRef.current = onLoadOlder;
   const onTrimToRecentWindowRef = useRef(onTrimToRecentWindow);
@@ -753,33 +769,40 @@ export function ThreadView({
   const isChatTabActiveRef = useRef(isChatTabActive);
   isChatTabActiveRef.current = isChatTabActive;
 
-  const scrollToBottom = useCallback((behavior: ScrollBehavior = 'auto') => {
-    const el = scrollRef.current;
-    if (!el) return;
-    nearBottomRef.current = true;
-    setShowScrollToBottom(false);
-    const reducedMotion =
-      typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const effectiveBehavior: ScrollBehavior =
-      behavior === 'smooth' && !reducedMotion ? 'smooth' : 'auto';
-    if (effectiveBehavior === 'smooth' && typeof el.scrollTo === 'function') {
-      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
-    } else {
-      el.scrollTop = el.scrollHeight;
-    }
-    if (messagesLengthRef.current > 200 && !olderLoadInFlightRef.current) {
-      onTrimToRecentWindowRef.current?.();
-    }
-  }, []);
-
   const clearOlderRetryTimer = useCallback(() => {
     if (olderRetryTimerRef.current !== null) {
       window.clearTimeout(olderRetryTimerRef.current);
       olderRetryTimerRef.current = null;
     }
   }, []);
+
+  const clearProgrammaticScrollRaf = useCallback(() => {
+    if (clearProgrammaticScrollRafRef.current !== null) {
+      window.cancelAnimationFrame(clearProgrammaticScrollRafRef.current);
+      clearProgrammaticScrollRafRef.current = null;
+    }
+  }, []);
+
+  const setScrollTopProgrammatically = useCallback(
+    (el: HTMLDivElement, nextTop: number) => {
+      smoothScrollingToBottomRef.current = false;
+      const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+      const clamped = Math.max(0, Math.min(nextTop, maxTop));
+      if (Math.abs(clamped - el.scrollTop) < 0.5) {
+        lastScrollTopRef.current = el.scrollTop;
+        return;
+      }
+      ignoreProgrammaticScrollRef.current = true;
+      el.scrollTop = clamped;
+      lastScrollTopRef.current = el.scrollTop;
+      clearProgrammaticScrollRaf();
+      clearProgrammaticScrollRafRef.current = window.requestAnimationFrame(() => {
+        clearProgrammaticScrollRafRef.current = null;
+        ignoreProgrammaticScrollRef.current = false;
+      });
+    },
+    [clearProgrammaticScrollRaf],
+  );
 
   const captureScrollAnchor = useCallback(
     (threadId: string, mode: 'prepend' | 'revalidate') => {
@@ -803,16 +826,116 @@ export function ThreadView({
           }
         }
       }
+      const prevDistanceFromBottom = Math.max(
+        0,
+        currentEl.scrollHeight - currentEl.scrollTop - currentEl.clientHeight,
+      );
       pendingPrependAnchorRef.current = {
         threadId,
         mode,
         prevScrollHeight: currentEl.scrollHeight,
         prevScrollTop: currentEl.scrollTop,
+        prevDistanceFromBottom,
         wasNearBottom: nearBottomRef.current,
         visibleAnchors,
       };
     },
     [],
+  );
+
+  const measureRetainedTailHeight = useCallback((el: HTMLDivElement): number => {
+    const allMessages = messagesRef.current;
+    if (allMessages.length <= TRANSCRIPT_TRIM_MIN_MESSAGES) return 0;
+    const retainedMessages = new Set(
+      allMessages.slice(allMessages.length - TRANSCRIPT_TRIM_KEEP_MESSAGES),
+    );
+    const retainedBaseKeys = new Set<string>();
+    const vis = visibleMessagesRef.current;
+    for (let i = 0; i < vis.length; i += 1) {
+      const m = vis[i]!;
+      if (!retainedMessages.has(m)) continue;
+      retainedBaseKeys.add(m.id || m.clientId || `msg-${i}`);
+    }
+    if (retainedBaseKeys.size === 0) return 0;
+    const containerRect = el.getBoundingClientRect();
+    if (containerRect.height <= 0) return 0;
+    const matchesRetained = (rawKey: string): boolean => {
+      const base = rawKey.startsWith('act-') ? rawKey.slice(4) : rawKey;
+      if (retainedBaseKeys.has(base)) return true;
+      const lastDash = base.lastIndexOf('-');
+      if (lastDash > 0 && /^\d+$/.test(base.slice(lastDash + 1))) {
+        return retainedBaseKeys.has(base.slice(0, lastDash));
+      }
+      return false;
+    };
+    for (const node of el.querySelectorAll<HTMLElement>('[data-transcript-key]')) {
+      const key = node.dataset.transcriptKey;
+      if (!key || !matchesRetained(key)) continue;
+      const nodeRect = node.getBoundingClientRect();
+      const offsetFromContentTop = el.scrollTop + (nodeRect.top - containerRect.top);
+      return Math.max(0, el.scrollHeight - offsetFromContentTop);
+    }
+    return 0;
+  }, []);
+
+  const maybeTrimToRecentWindow = useCallback(
+    (el: HTMLDivElement, opts: { nearBottom: boolean; scrolledUp: boolean }) => {
+      if (
+        !opts.nearBottom ||
+        opts.scrolledUp ||
+        olderLoadInFlightRef.current ||
+        messagesLengthRef.current <= TRANSCRIPT_TRIM_MIN_MESSAGES
+      ) {
+        return;
+      }
+      const minSafeScrollTop =
+        computeOlderLoadThreshold(el.clientHeight) + TRANSCRIPT_TRIM_LOAD_HYSTERESIS_PX;
+      if (el.scrollTop <= minSafeScrollTop) {
+        return;
+      }
+      const retainedTailHeight = measureRetainedTailHeight(el);
+      if (
+        !shouldTrimTranscriptToRecentWindow({
+          messageCount: messagesLengthRef.current,
+          scrollTop: el.scrollTop,
+          clientHeight: el.clientHeight,
+          scrollHeight: el.scrollHeight,
+          retainedTailHeight,
+          nearBottom: opts.nearBottom,
+          scrolledUp: opts.scrolledUp,
+          olderLoadInFlight: olderLoadInFlightRef.current,
+        })
+      ) {
+        return;
+      }
+      captureScrollAnchor(activeThreadIdRef.current, 'revalidate');
+      onTrimToRecentWindowRef.current?.();
+    },
+    [captureScrollAnchor, measureRetainedTailHeight],
+  );
+
+  const scrollToBottom = useCallback(
+    (behavior: ScrollBehavior = 'auto') => {
+      const el = scrollRef.current;
+      if (!el) return;
+      nearBottomRef.current = true;
+      setShowScrollToBottom(false);
+      const reducedMotion =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const effectiveBehavior: ScrollBehavior =
+        behavior === 'smooth' && !reducedMotion ? 'smooth' : 'auto';
+      if (effectiveBehavior === 'smooth' && typeof el.scrollTo === 'function') {
+        smoothScrollingToBottomRef.current = true;
+        el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+      } else {
+        smoothScrollingToBottomRef.current = false;
+        setScrollTopProgrammatically(el, el.scrollHeight);
+        maybeTrimToRecentWindow(el, { nearBottom: true, scrolledUp: false });
+      }
+    },
+    [maybeTrimToRecentWindow, setScrollTopProgrammatically],
   );
 
   const maybeTriggerLoadOlder = useCallback(
@@ -828,10 +951,7 @@ export function ThreadView({
 
       const el = scrollRef.current;
       if (!el) return;
-      const threshold = Math.max(
-        240,
-        Math.min(OLDER_LOAD_THRESHOLD_PX, Math.round(el.clientHeight * 0.75)),
-      );
+      const threshold = computeOlderLoadThreshold(el.clientHeight);
       if (el.scrollTop > threshold) return;
 
       const targetThreadId = activeThreadIdRef.current;
@@ -891,20 +1011,43 @@ export function ThreadView({
   const handleTranscriptScroll = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
-    const near = isNearScrollBottom(el.scrollTop, el.clientHeight, el.scrollHeight);
-    nearBottomRef.current = near;
-    setShowScrollToBottom(!near && el.scrollHeight - el.clientHeight > 120);
-    if (ignoreProgrammaticScrollRef.current) {
+    if (
+      ignoreProgrammaticScrollRef.current &&
+      Math.abs(el.scrollTop - lastScrollTopRef.current) < 1.5
+    ) {
       ignoreProgrammaticScrollRef.current = false;
+      lastScrollTopRef.current = el.scrollTop;
       return;
     }
+    ignoreProgrammaticScrollRef.current = false;
+    const prevScrollTop = lastScrollTopRef.current;
+    lastScrollTopRef.current = el.scrollTop;
+
+    const { nearBottom, scrolledUp, atBottom } = resolveNextNearBottom({
+      prevNearBottom: nearBottomRef.current,
+      prevScrollTop,
+      scrollTop: el.scrollTop,
+      clientHeight: el.clientHeight,
+      scrollHeight: el.scrollHeight,
+    });
+    if (smoothScrollingToBottomRef.current) {
+      if (scrolledUp || atBottom) {
+        smoothScrollingToBottomRef.current = false;
+      } else {
+        nearBottomRef.current = true;
+        return;
+      }
+    }
+    nearBottomRef.current = nearBottom;
+    setShowScrollToBottom(!nearBottom && el.scrollHeight - el.clientHeight > 120);
     autoBackfillCountRef.current = 0;
     failedAutoRetryCountRef.current = 0;
-    if (near && messagesLengthRef.current > 200 && !olderLoadInFlightRef.current) {
-      onTrimToRecentWindowRef.current?.();
+    maybeTrimToRecentWindow(el, { nearBottom, scrolledUp });
+    const scrolledDown = el.scrollTop > prevScrollTop + 1;
+    if (!scrolledDown) {
+      maybeTriggerLoadOlder('scroll');
     }
-    maybeTriggerLoadOlder('scroll');
-  }, [maybeTriggerLoadOlder]);
+  }, [maybeTriggerLoadOlder, maybeTrimToRecentWindow]);
 
   // Track coarse/touch pointers so touch tablets also get the explicit dropdown menu
   useEffect(() => {
@@ -972,6 +1115,7 @@ export function ThreadView({
     return () => {
       mountedRef.current = false;
       clearOlderRetryTimer();
+      clearProgrammaticScrollRaf();
       const activeEdit = editingQueuedItemRef.current;
       if (activeEdit) {
         editingQueuedItemRef.current = null;
@@ -1049,6 +1193,10 @@ export function ThreadView({
         .catch(() => undefined);
     }
     nearBottomRef.current = true;
+    lastScrollTopRef.current = 0;
+    smoothScrollingToBottomRef.current = false;
+    anchoredMessagesRef.current = null;
+    lastFollowTrimCheckedMessagesRef.current = null;
     pendingPrependAnchorRef.current = null;
     olderLoadInFlightRef.current = false;
     autoBackfillCountRef.current = 0;
@@ -1056,6 +1204,7 @@ export function ThreadView({
     offlineCacheExhaustedRef.current = false;
     olderRetryAfterRef.current = 0;
     clearOlderRetryTimer();
+    clearProgrammaticScrollRaf();
     ignoreProgrammaticScrollRef.current = false;
     setShowScrollToBottom(false);
     setSendError(null);
@@ -1071,10 +1220,10 @@ export function ThreadView({
     if (!isChatTabActiveRef.current) return;
     const el = scrollRef.current;
     if (el) {
-      el.scrollTop = el.scrollHeight;
+      setScrollTopProgrammatically(el, el.scrollHeight);
       hasScrolledThreadRef.current = activeThread.id;
     }
-  }, [activeThread.id]);
+  }, [activeThread.id, clearOlderRetryTimer, clearProgrammaticScrollRaf, setScrollTopProgrammatically]);
 
   // Register pre-mutation scroll anchor capture so external history mutations (e.g. SWR
   // revalidation replacing/removing rows) preserve exact reading position anchored to a
@@ -1090,7 +1239,7 @@ export function ThreadView({
     };
   }, [captureScrollAnchor, onRegisterScrollAnchorCapture]);
 
-  // Restore exact viewport scroll position before paint when older messages are prepended or revalidated.
+  // Restore exact viewport scroll position before paint when older messages are prepended, trimmed, or revalidated.
   useLayoutEffect(() => {
     const anchor = pendingPrependAnchorRef.current;
     if (!anchor) return;
@@ -1100,8 +1249,12 @@ export function ThreadView({
     if (!el) return;
     const prevTop = el.scrollTop;
     let nextTop = prevTop;
-    if (anchor.wasNearBottom) {
-      nextTop = el.scrollHeight;
+    const shouldStickToBottom =
+      smoothScrollingToBottomRef.current ||
+      (anchor.wasNearBottom &&
+        (anchor.prevScrollHeight <= el.clientHeight || anchor.prevDistanceFromBottom <= 2));
+    if (shouldStickToBottom) {
+      nextTop = Math.max(0, el.scrollHeight - el.clientHeight);
       nearBottomRef.current = true;
     } else {
       let anchoredByVisibleItem = false;
@@ -1132,16 +1285,14 @@ export function ThreadView({
           nextTop = Math.max(0, anchor.prevScrollTop + delta);
         }
       }
-      nearBottomRef.current = isNearScrollBottom(nextTop, el.clientHeight, el.scrollHeight);
+      nearBottomRef.current = anchor.wasNearBottom
+        ? isNearScrollBottom(nextTop, el.clientHeight, el.scrollHeight)
+        : false;
+      anchoredMessagesRef.current = messages;
     }
-    if (Math.abs(nextTop - prevTop) >= 0.5) {
-      ignoreProgrammaticScrollRef.current = true;
-      el.scrollTop = nextTop;
-      window.requestAnimationFrame(() => {
-        ignoreProgrammaticScrollRef.current = false;
-      });
-    }
-  }, [activeThread.id, messages]);
+    setScrollTopProgrammatically(el, nextTop);
+    setShowScrollToBottom(!nearBottomRef.current && el.scrollHeight - el.clientHeight > 120);
+  }, [activeThread.id, messages, setScrollTopProgrammatically]);
 
   // Resume older-history loading automatically once remote connectivity returns, and
   // silently backfill when the initial visible window doesn't yet fill the scroll buffer.
@@ -1177,26 +1328,36 @@ export function ThreadView({
     if (!isChatTabActiveRef.current) return;
     const el = scrollRef.current;
     if (!el) return;
+    if (anchoredMessagesRef.current === messages) {
+      anchoredMessagesRef.current = null;
+      return;
+    }
     if (nearBottomRef.current) {
-      el.scrollTop = el.scrollHeight;
+      setScrollTopProgrammatically(el, el.scrollHeight);
       hasScrolledThreadRef.current = activeThread.id;
+      if (lastFollowTrimCheckedMessagesRef.current !== messages) {
+        lastFollowTrimCheckedMessagesRef.current = messages;
+        maybeTrimToRecentWindow(el, { nearBottom: true, scrolledUp: false });
+      }
     }
   }, [
     activeThread.id,
-    messages.length,
+    messages,
     streaming.text,
     streaming.thinking,
     streaming.tools.length,
     streaming.timeline?.length,
+    maybeTrimToRecentWindow,
+    setScrollTopProgrammatically,
   ]);
 
   useEffect(() => {
     if (!isChatTabActive || hasScrolledThreadRef.current === activeThread.id) return;
     const el = scrollRef.current;
     if (!el) return;
-    el.scrollTop = el.scrollHeight;
+    setScrollTopProgrammatically(el, el.scrollHeight);
     hasScrolledThreadRef.current = activeThread.id;
-  }, [activeThread.id, isChatTabActive]);
+  }, [activeThread.id, isChatTabActive, setScrollTopProgrammatically]);
 
   // Restore focus to the surviving active tab when a removed tab (via close button or
   // global close-tab shortcut) previously held focus inside the tab strip.
@@ -2080,6 +2241,7 @@ export function ThreadView({
         : messages,
     [messages, activeErrorPersistId],
   );
+  visibleMessagesRef.current = visibleMessages;
   const transcriptItems = useMemo(
     () => buildTranscriptItems(visibleMessages, hasStreaming ? streaming : null, inTurn),
     [visibleMessages, hasStreaming, streaming, inTurn],
