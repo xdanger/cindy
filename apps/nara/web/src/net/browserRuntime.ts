@@ -1183,7 +1183,10 @@ export class BrowserNaraRuntime {
       try {
         // Reconcile the latest persisted/mirrored region before restoring session so a
         // follower opened before a region switch never reconnects to the stale region.
-        this.auth.syncRegionFromStorage(this.mirroredAppState?.auth.region);
+        this.auth.syncRegionFromStorage(
+          this.mirroredAppState?.auth.region,
+          this.mirroredAppState?.auth.skipSessionRestore ? { skipSessionRestore: true } : undefined,
+        );
         let startedBgRestore = false;
         if (!this.auth.getState().authenticated) {
           this.invalidatedAllDuringRestore = false;
@@ -1386,7 +1389,10 @@ export class BrowserNaraRuntime {
         }
       } else {
         this.authInvalidationGen += 1;
-        this.auth.syncRegionFromStorage(ev.data.region);
+        this.auth.syncRegionFromStorage(
+          ev.data.region,
+          ev.data.skipSessionRestore ? { skipSessionRestore: true } : undefined,
+        );
         const definitiveLogout = !this.auth.hasPersistedSession();
         if (definitiveLogout) {
           this.scopeGeneration += 1;
@@ -2886,7 +2892,10 @@ export class BrowserNaraRuntime {
     // `localCache.clearScope` fails with VersionError, ensure this v6 tab purges the
     // persisted IndexedDB records before logout resolves.
     if (followerScope) {
-      this.auth.syncRegionFromStorage(this.mirroredAppState?.auth.region);
+      this.auth.syncRegionFromStorage(
+        this.mirroredAppState?.auth.region,
+        this.mirroredAppState?.auth.skipSessionRestore ? { skipSessionRestore: true } : undefined,
+      );
       if (!this.auth.hasPersistedSession()) {
         if (this.activeScope === followerScope) {
           this.scopeGeneration += 1;

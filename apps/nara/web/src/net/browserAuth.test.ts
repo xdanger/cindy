@@ -669,6 +669,7 @@ describe('BrowserAuth social login & multi-region flows', () => {
     const switchedState = await auth.setRegion('cn', { skipSessionRestore: true });
     expect(switchedState.region).toBe('cn');
     expect(switchedState.authenticated).toBe(false);
+    expect(switchedState.skipSessionRestore).toBe(true);
     expect(localStorage.getItem('nara_region_v1')).toBe('global');
     expect(new BrowserAuth().getRegion()).toBe('global');
     expect(calledUrls).toEqual([]);

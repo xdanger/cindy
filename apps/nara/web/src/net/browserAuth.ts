@@ -284,10 +284,15 @@ export class BrowserAuth {
    * Synchronizes this instance's region from `localStorage` without clearing persisted
    * credentials (used before a Follower promoted to Leader restores the shared session).
    */
-  syncRegionFromStorage(preferredRegion?: AuthRegion): AuthRegion {
+  syncRegionFromStorage(
+    preferredRegion?: AuthRegion,
+    opts?: { skipSessionRestore?: boolean },
+  ): AuthRegion {
     const initial = readInitialRegionState(this.deviceId);
     const target = preferredRegion ?? initial.region;
-    if (preferredRegion || !initial.skipImplicitAutoRestore) {
+    if (opts?.skipSessionRestore) {
+      this.skipImplicitAutoRestore = true;
+    } else if (preferredRegion || !initial.skipImplicitAutoRestore) {
       this.skipImplicitAutoRestore = false;
     }
     if (this.region !== target) {
@@ -308,7 +313,9 @@ export class BrowserAuth {
   }
 
   async setRegion(next: AuthRegion, opts?: { skipSessionRestore?: boolean }): Promise<AuthState> {
-    if (this.region === next) return this.getState();
+    if (this.region === next && (opts?.skipSessionRestore || !this.skipImplicitAutoRestore)) {
+      return this.getState();
+    }
     this.sessionGeneration += 1;
     for (const pending of this.pendingLogins.values()) pending.abort.abort();
     this.pendingLogins.clear();
@@ -340,6 +347,7 @@ export class BrowserAuth {
     return {
       authenticated: Boolean(this.membership && (this.accessToken || this.refreshToken)),
       region: this.region,
+      ...(this.skipImplicitAutoRestore ? { skipSessionRestore: true } : {}),
       deviceId: this.deviceId,
       deviceName: this.deviceName,
       user: projectUser(this.membership),

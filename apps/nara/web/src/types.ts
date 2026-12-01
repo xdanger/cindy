@@ -14,6 +14,8 @@ export interface AuthUser {
 export interface AuthState {
   authenticated: boolean;
   region: 'cn' | 'global';
+  /** True while `region` is a temporary cross-region SSO switch whose stored session must not auto-restore. */
+  skipSessionRestore?: boolean;
   deviceId: string;
   deviceName: string;
   user: AuthUser | null;
