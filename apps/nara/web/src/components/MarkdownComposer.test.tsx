@@ -288,4 +288,259 @@ describe('MarkdownComposer & NewThreadModal React #185 regression', () => {
     expect(closeCalls).toBe(1);
     expect(container.querySelector('.nara-lightbox-backdrop')).toBeNull();
   });
+
+  // Basis: Pressing Enter after a bullet (`-`) or ordered (`1.`) list item creates an empty second
+  // item; pressing Backspace once lifts it out (removing the marker), and pressing Backspace a second
+  // time previously triggered ProseMirror's default `joinBackward` -> `deleteBarrier` `findWrapping`
+  // path, wrapping the paragraph right back into a new `listItem` so `2.` / `-` reappeared.
+  // Coverage gap: Existing schema tests did not mount the full Tiptap keymap chain (`ComposerListItem`
+  // + `@tiptap/core` base keymap) to test repeated Backspace / Delete across list boundaries.
+  // Minimal failing input: `1. 水电费` (or `- 水电费`) -> Enter -> Backspace -> Backspace.
+  // Tier: unit
+  it.each([
+    { label: 'ordered list', initial: '1. 水电费', afterEnter: '1. 水电费\n2. ', listType: 'orderedList' },
+    { label: 'bullet list', initial: '- 水电费', afterEnter: '- 水电费\n- ', listType: 'bulletList' },
+  ])(
+    'does not resurrect the list marker on repeated Backspace after lifting an empty $label item',
+    async ({ initial, afterEnter, listType }) => {
+      let latestValue = initial;
+      function ControlledComposer() {
+        const [val, setVal] = useState(initial);
+        return (
+          <MarkdownComposer
+            value={val}
+            onChange={(next) => {
+              latestValue = next;
+              setVal(next);
+            }}
+          />
+        );
+      }
+
+      root.render(<ControlledComposer />);
+      await flushUi();
+
+      const editorEl = container.querySelector('.ProseMirror') as (HTMLElement & { editor?: any }) | null;
+      const editor = editorEl?.editor;
+      expect(editor).toBeTruthy();
+
+      editor.commands.focus('end');
+      await flushUi();
+
+      const pressKey = (key: string, init: KeyboardEventInit = {}) => {
+        editorEl!.dispatchEvent(
+          new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init }),
+        );
+      };
+
+      // Enter creates an empty second list item (`2. ` or `- `).
+      pressKey('Enter');
+      await flushUi();
+      expect(editor.state.doc.childCount).toBe(1);
+      expect(editor.state.doc.firstChild?.type.name).toBe(listType);
+      expect(editor.state.doc.firstChild?.childCount).toBe(2);
+      expect(latestValue).toBe(afterEnter);
+
+      // 1st Backspace lifts the empty second item out of the list (marker disappears).
+      pressKey('Backspace');
+      await flushUi();
+      expect(editor.state.doc.childCount).toBe(2);
+      expect(editor.state.doc.child(0).type.name).toBe(listType);
+      expect(editor.state.doc.child(0).childCount).toBe(1);
+      expect(editor.state.doc.child(1).type.name).toBe('paragraph');
+      expect(latestValue).toBe(`${initial}\n`);
+
+      // 2nd Backspace deletes the empty trailing paragraph and returns caret to end of item 1
+      // instead of re-wrapping the paragraph into a new `listItem`.
+      pressKey('Backspace');
+      await flushUi();
+      expect(editor.state.doc.childCount).toBe(1);
+      expect(editor.state.doc.firstChild?.type.name).toBe(listType);
+      expect(editor.state.doc.firstChild?.childCount).toBe(1);
+      expect(editor.state.selection.$from.parent.textContent).toBe('水电费');
+      expect(editor.state.selection.$from.parentOffset).toBe('水电费'.length);
+      expect(latestValue).toBe(initial);
+    },
+  );
+
+  it('merges paragraphs across list boundaries without re-wrapping on Backspace or Delete', async () => {
+    let latestValue = '';
+    let setControlledValue: ((next: string) => void) | null = null;
+    function ControlledComposer() {
+      const [val, setVal] = useState('1. 水电费\n继续');
+      setControlledValue = setVal;
+      return (
+        <MarkdownComposer
+          value={val}
+          onChange={(next) => {
+            latestValue = next;
+            setVal(next);
+          }}
+        />
+      );
+    }
+
+    root.render(<ControlledComposer />);
+    await flushUi();
+
+    const editorEl = container.querySelector('.ProseMirror') as (HTMLElement & { editor?: any }) | null;
+    const editor = editorEl?.editor;
+    expect(editor).toBeTruthy();
+
+    const pressKey = (key: string, init: KeyboardEventInit = {}) => {
+      editorEl!.dispatchEvent(
+        new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init }),
+      );
+    };
+
+    // 1. Non-empty paragraph right after a list: Backspace at offset 0 merges into item 1.
+    const secondBlockStart = editor.state.doc.child(0).nodeSize + 1;
+    editor.commands.focus(secondBlockStart);
+    await flushUi();
+    pressKey('Backspace');
+    await flushUi();
+    expect(editor.state.doc.childCount).toBe(1);
+    expect(editor.state.doc.firstChild?.childCount).toBe(1);
+    expect(latestValue).toBe('1. 水电费继续');
+
+    // 2. Forward Delete at end of last list item followed by paragraph merges instead of wrapping.
+    setControlledValue!('1. 水电费\n继续');
+    await flushUi();
+    const firstItemEnd = editor.state.doc.child(0).nodeSize - 3;
+    editor.commands.focus(firstItemEnd);
+    await flushUi();
+    pressKey('Delete');
+    await flushUi();
+    expect(editor.state.doc.childCount).toBe(1);
+    expect(editor.state.doc.firstChild?.childCount).toBe(1);
+    expect(latestValue).toBe('1. 水电费继续');
+
+    // 3. List inside a blockquote: Enter -> Backspace -> Backspace returns to item 1.
+    setControlledValue!('> 1. 水电费');
+    await flushUi();
+    editor.commands.focus('end');
+    await flushUi();
+    pressKey('Enter');
+    pressKey('Backspace');
+    pressKey('Backspace');
+    await flushUi();
+    expect(latestValue).toBe('> 1. 水电费');
+    expect(editor.state.doc.firstChild?.type.name).toBe('blockquote');
+    expect(editor.state.doc.firstChild?.childCount).toBe(1);
+    expect(editor.state.doc.firstChild?.firstChild?.childCount).toBe(1);
+
+    // 4. List ending in a codeBlock followed by prose: Backspace/Delete must keep prose out of fenced code
+    // without re-wrapping it into `2. `, while still removing an empty trailing paragraph.
+    const { schema } = editor;
+    const codeListWithProse = schema.nodes.doc!.create(null, [
+      schema.nodes.orderedList!.create({ start: 1 }, [
+        schema.nodes.listItem!.create(null, [
+          schema.nodes.paragraph!.create(null, [schema.text('item')]),
+          schema.nodes.codeBlock!.create({ language: 'ts' }, [schema.text('const x = 1;')]),
+        ]),
+      ]),
+      schema.nodes.paragraph!.create(null, [schema.text('Explanation')]),
+    ]);
+    editor.view.dispatch(
+      editor.state.tr.replaceWith(0, editor.state.doc.content.size, codeListWithProse.content),
+    );
+    const trailingParaStart = editor.state.doc.child(0).nodeSize + 1;
+    editor.commands.focus(trailingParaStart);
+    await flushUi();
+    pressKey('Backspace');
+    await flushUi();
+    expect(editor.state.doc.childCount).toBe(2);
+    expect(editor.state.doc.child(0).childCount).toBe(1);
+    expect(editor.state.doc.child(0).firstChild?.child(1).textContent).toBe('const x = 1;');
+    expect(editor.state.doc.child(1).type.name).toBe('paragraph');
+    expect(editor.state.doc.child(1).textContent).toBe('Explanation');
+
+    const codeBlockEnd = editor.state.doc.child(0).nodeSize - 3;
+    editor.commands.focus(codeBlockEnd);
+    await flushUi();
+    pressKey('Delete');
+    await flushUi();
+    expect(editor.state.doc.childCount).toBe(2);
+    expect(editor.state.doc.child(0).firstChild?.child(1).textContent).toBe('const x = 1;');
+    expect(editor.state.doc.child(1).textContent).toBe('Explanation');
+
+    const codeListWithEmpty = schema.nodes.doc!.create(null, [
+      schema.nodes.orderedList!.create({ start: 1 }, [
+        schema.nodes.listItem!.create(null, [
+          schema.nodes.paragraph!.create(null, [schema.text('item')]),
+          schema.nodes.codeBlock!.create({ language: 'ts' }, [schema.text('const x = 1;')]),
+        ]),
+      ]),
+      schema.nodes.paragraph!.create(),
+    ]);
+    editor.view.dispatch(
+      editor.state.tr.replaceWith(0, editor.state.doc.content.size, codeListWithEmpty.content),
+    );
+    editor.commands.focus(editor.state.doc.child(0).nodeSize + 1);
+    await flushUi();
+    pressKey('Backspace');
+    await flushUi();
+    expect(editor.state.doc.childCount).toBe(1);
+    expect(editor.state.doc.child(0).childCount).toBe(1);
+    expect(editor.state.selection.$from.parent.type.name).toBe('codeBlock');
+    expect(editor.state.selection.$from.parent.textContent).toBe('const x = 1;');
+
+    // 5. List ending in a blockquote (including a list nested inside that blockquote) followed by prose:
+    // Backspace/Delete keep unquoted prose out of the quote.
+    const quotedListWithProse = schema.nodes.doc!.create(null, [
+      schema.nodes.orderedList!.create({ start: 1 }, [
+        schema.nodes.listItem!.create(null, [
+          schema.nodes.paragraph!.create(null, [schema.text('item')]),
+          schema.nodes.blockquote!.create(null, [
+            schema.nodes.bulletList!.create({ marker: '-' }, [
+              schema.nodes.listItem!.create(null, [
+                schema.nodes.paragraph!.create(null, [schema.text('quoted item')]),
+              ]),
+            ]),
+          ]),
+        ]),
+      ]),
+      schema.nodes.paragraph!.create(null, [schema.text('My response')]),
+    ]);
+    editor.view.dispatch(
+      editor.state.tr.replaceWith(0, editor.state.doc.content.size, quotedListWithProse.content),
+    );
+    editor.commands.focus(editor.state.doc.child(0).nodeSize + 1);
+    pressKey('Backspace');
+    expect(editor.state.doc.childCount).toBe(2);
+    expect(editor.state.doc.child(0).firstChild?.child(1).textContent).toBe('quoted item');
+    expect(editor.state.doc.child(1).textContent).toBe('My response');
+
+    editor.commands.focus(editor.state.doc.child(0).nodeSize - 6);
+    pressKey('Delete');
+    expect(editor.state.doc.childCount).toBe(2);
+    expect(editor.state.doc.child(0).firstChild?.child(1).textContent).toBe('quoted item');
+    expect(editor.state.doc.child(1).textContent).toBe('My response');
+
+    // 6. Removing an empty middle list item rejoins split ordered-list halves (including start > 1).
+    const middleEmptyList = schema.nodes.doc!.create(null, [
+      schema.nodes.orderedList!.create({ start: 3 }, [
+        schema.nodes.listItem!.create(null, [
+          schema.nodes.paragraph!.create(null, [schema.text('first')]),
+        ]),
+        schema.nodes.listItem!.create(null, [schema.nodes.paragraph!.create()]),
+        schema.nodes.listItem!.create(null, [
+          schema.nodes.paragraph!.create(null, [schema.text('third')]),
+        ]),
+      ]),
+    ]);
+    editor.view.dispatch(
+      editor.state.tr.replaceWith(0, editor.state.doc.content.size, middleEmptyList.content),
+    );
+    const secondItemPos = 1 + editor.state.doc.firstChild!.child(0).nodeSize + 2;
+    editor.commands.focus(secondItemPos);
+    pressKey('Backspace');
+    pressKey('Backspace');
+    await flushUi();
+    expect(editor.state.doc.childCount).toBe(1);
+    expect(editor.state.doc.firstChild?.type.name).toBe('orderedList');
+    expect(editor.state.doc.firstChild?.attrs.start).toBe(3);
+    expect(editor.state.doc.firstChild?.childCount).toBe(2);
+    expect(latestValue).toBe('3. first\n4. third');
+  });
 });
