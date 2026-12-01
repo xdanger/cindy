@@ -808,6 +808,16 @@ export function createVersionUpdateController(
     return inFlightCheck;
   };
 
+  const syncManifestPolling = () => {
+    if (shouldPollManifest()) {
+      if (pollTimer === null && !options.previewUpdate) {
+        scheduleNextPoll();
+      }
+    } else {
+      clearPollTimer();
+    }
+  };
+
   const triggerReload = async (
     reloadOptions?: { visualDelayMs?: number; auto?: boolean },
   ): Promise<void> => {
@@ -820,9 +830,12 @@ export function createVersionUpdateController(
         !state.autoReloadEnabled ||
         !state.updateAvailable ||
         options.previewUpdate ||
-        !isOnline() ||
-        getAutoReloadCooldownRemainingMs() !== null
+        !isOnline()
       ) {
+        return;
+      }
+      if (getAutoReloadCooldownRemainingMs() !== null) {
+        syncManifestPolling();
         return;
       }
       autoReloadInFlight = true;
@@ -872,6 +885,7 @@ export function createVersionUpdateController(
           !isDocumentVisible() ||
           getAutoReloadCooldownRemainingMs() !== null
         ) {
+          syncManifestPolling();
           idleScheduler?.activity();
           return;
         }
@@ -924,11 +938,7 @@ export function createVersionUpdateController(
     state = { ...state, autoReloadEnabled: next };
     emit();
     idleScheduler?.setEnabled(next);
-    if (shouldPollManifest() && pollTimer === null && !options.previewUpdate) {
-      scheduleNextPoll();
-    } else if (!shouldPollManifest()) {
-      clearPollTimer();
-    }
+    syncManifestPolling();
   };
 
   const setAutoReloadEnabled = (enabled: boolean) => {
@@ -1020,8 +1030,13 @@ export function createVersionUpdateController(
     if (event.storageArea && typeof window !== 'undefined' && event.storageArea !== window.localStorage) {
       return;
     }
-    if (event.key !== null && event.key !== AUTO_RELOAD_ON_UPDATE_KEY) return;
-    applyAutoReloadEnabled(readAutoReloadOnUpdate(storage), false);
+    if (event.key === null || event.key === AUTO_RELOAD_ON_UPDATE_KEY) {
+      applyAutoReloadEnabled(readAutoReloadOnUpdate(storage), false);
+    }
+    if (event.key === null || event.key === UPDATE_LAST_AUTO_RELOAD_KEY) {
+      syncManifestPolling();
+      idleScheduler?.notifyUpdateAvailable({ forceReschedule: true });
+    }
   };
 
   if (typeof window !== 'undefined') {

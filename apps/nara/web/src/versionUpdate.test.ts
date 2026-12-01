@@ -908,6 +908,62 @@ describe('versionUpdate', () => {
       expect(c3.getState().prewarmed).toBe(true);
       expect(reloadFn3).toHaveBeenCalledTimes(1);
       c3.dispose();
+
+      // 5. Existing tab that already paused polling on v2 resumes `/version.json` polling when a
+      // sibling tab writes UPDATE_LAST_AUTO_RELOAD_KEY for v2, discovering v3 on the next poll.
+      let sharedRemote = 'build-v2';
+      let tabBBusy = true;
+      const sharedFetch = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === '/version.json') {
+          return new Response(JSON.stringify({ version: sharedRemote }), { status: 200 });
+        }
+        if (url === '/') {
+          return new Response(`<script type="module" src="/assets/${sharedRemote}.js"></script>`, { status: 200 });
+        }
+        return new Response('ok', { status: 200 });
+      }) as unknown as typeof fetch;
+
+      const tabBStorage = createMemoryStorage({ [AUTO_RELOAD_ON_UPDATE_KEY]: '1' });
+      const reloadTabB = vi.fn();
+      const tabB = createVersionUpdateController({
+        currentVersion: 'build-v1',
+        fetchImpl: sharedFetch,
+        storage: tabBStorage,
+        reloadFn: reloadTabB,
+        now: () => nowMs,
+        isBusy: () => tabBBusy,
+        isOnline: () => true,
+        onStateChange: () => {},
+      });
+
+      // Tab B detects build-v2 while busy (manifest polling pauses)
+      await tabB.checkNow();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(tabB.getState().latestVersion).toBe('build-v2');
+
+      // Sibling Tab A auto-reloads for build-v2 and writes UPDATE_LAST_AUTO_RELOAD_KEY
+      tabBStorage.setItem(
+        UPDATE_LAST_AUTO_RELOAD_KEY,
+        JSON.stringify({ version: 'build-v2', at: nowMs }),
+      );
+      for (const fn of listeners.get('storage') ?? []) {
+        fn({ key: UPDATE_LAST_AUTO_RELOAD_KEY } as unknown as Event);
+      }
+
+      // Tab B becomes idle -> blocked by v2 same-version cooldown, but polling MUST have resumed
+      tabBBusy = false;
+      nowMs += IDLE_AUTO_RELOAD_MS * 2;
+      await vi.advanceTimersByTimeAsync(IDLE_AUTO_RELOAD_MS * 2);
+      expect(reloadTabB).not.toHaveBeenCalled();
+
+      // Next build (build-v3) ships -> Tab B's resumed poll discovers it and reloads cleanly!
+      sharedRemote = 'build-v3';
+      nowMs += VERSION_POLL_INTERVAL_MS;
+      await vi.advanceTimersByTimeAsync(VERSION_POLL_INTERVAL_MS);
+      expect(tabB.getState().latestVersion).toBe('build-v3');
+      expect(reloadTabB).toHaveBeenCalledTimes(1);
+      tabB.dispose();
     } finally {
       vi.stubGlobal('window', origWindow);
       vi.stubGlobal('BroadcastChannel', origBC);
