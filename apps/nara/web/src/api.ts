@@ -316,7 +316,8 @@ export const api = {
     return { ok: true };
   },
 
-  listRunners: (): Promise<{ runners: RunnerDevice[] }> => runtime.listRunners(),
+  listRunners: (): Promise<{ runners: RunnerDevice[]; directoryConfirmed?: boolean }> =>
+    runtime.listRunners(),
 
   renameRunner: (deviceId: string, name: string): Promise<{ deviceId: string; name: string }> =>
     runtime.renameRunner(deviceId, name),

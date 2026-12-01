@@ -38,7 +38,11 @@ import {
 } from '../attachments';
 import { BrowserAuth, REGION_PUBLIC_ENDPOINTS } from './browserAuth';
 import { randomUuid } from './browserCrypto';
-import { BrowserNaraController, type BrowserControllerEvent } from './browserController';
+import {
+  BrowserNaraController,
+  getDeviceListSnapshotMeta,
+  type BrowserControllerEvent,
+} from './browserController';
 import {
   DeviceConfigSyncStore,
   extractVisibleWorkdirs,
@@ -1439,6 +1443,11 @@ export class BrowserNaraRuntime {
               }
             : r,
         );
+      }
+    } else if (ev.type === 'devices' && ev.data && typeof ev.data === 'object') {
+      const snap = ev.data as { runners?: RunnerDevice[]; directoryConfirmed?: boolean };
+      if (Array.isArray(snap.runners) && (snap.directoryConfirmed !== false || snap.runners.length > 0)) {
+        this.cachedRunners = snap.runners.map((r) => ({ ...r }));
       }
     } else if (ev.type === 'device-config') {
       if (ev.data.snapshot) {
@@ -5786,7 +5795,7 @@ export class BrowserNaraRuntime {
     });
   }
 
-  async listRunners(): Promise<{ runners: RunnerDevice[] }> {
+  async listRunners(): Promise<{ runners: RunnerDevice[]; directoryConfirmed?: boolean }> {
     return this.runOrProxy(
       'listRunners',
       [],
@@ -5794,18 +5803,19 @@ export class BrowserNaraRuntime {
         const startGen = this.scopeGeneration;
         const startRenameEpoch = this.renameEpoch;
         const rawRunners = await this.controller.listDevices();
+        const directoryConfirmed = getDeviceListSnapshotMeta(rawRunners)?.directoryConfirmed ?? true;
         if (this.scopeGeneration !== startGen) {
           throw Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' });
         }
         const overrides = this.collectRenameOverrides(startRenameEpoch);
         if (overrides.size === 0) {
-          return { runners: rawRunners };
+          return { runners: rawRunners, directoryConfirmed };
         }
         const runners = rawRunners.map((r) => {
           const nextName = overrides.get(r.deviceId);
           return nextName ? { ...r, name: nextName } : r;
         });
-        return { runners };
+        return { runners, directoryConfirmed };
       },
       { retryOnFailover: true },
     );
