@@ -3719,10 +3719,22 @@ export function App() {
                     setInTurn(Boolean(res.inputProjection?.turnInProgress));
                   }
                 } catch (err) {
-                  // Stop bumps `threadStopGeneration` synchronously before IPC so any in-flight
-                  // `createThread` cancels before dispatching `maker:input:enqueue`; swallow
-                  // startup NOT_FOUND while Desktop has not finished creating the session yet.
-                  if (pendingBefore && pendingBefore.status !== 'error') {
+                  // Only swallow startup NOT_FOUND before Desktop creates the session (in which
+                  // case `threadStopGeneration` was already incremented synchronously to cancel
+                  // `maker:input:enqueue` before dispatch). Surface all other Stop failures.
+                  const errCode =
+                    err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined;
+                  const errMsg = err instanceof Error ? err.message : String(err);
+                  const isNotFound =
+                    errCode === 'NOT_FOUND' ||
+                    /\bnot[\s_-]?found\b|session.*not\s+exist/i.test(errMsg);
+                  const pendingNow = pendingCreationsRef.current[targetId] ?? pendingBefore;
+                  if (
+                    isNotFound &&
+                    pendingNow &&
+                    pendingNow.status === 'creating' &&
+                    !pendingNow.sessionCreated
+                  ) {
                     if (activeThreadIdRef.current === targetId) {
                       setInTurn(false);
                     }

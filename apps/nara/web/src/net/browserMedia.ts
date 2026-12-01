@@ -529,7 +529,8 @@ export async function isAnimatedPng(blob: Blob, signal?: AbortSignal): Promise<b
     if (sig[i] !== PNG_SIGNATURE[i]) return false;
   }
   let offset = 8;
-  for (let i = 0; i < MAX_PNG_HEADER_CHUNKS && offset + 8 <= blob.size; i += 1) {
+  let scanned = 0;
+  for (; scanned < MAX_PNG_HEADER_CHUNKS && offset + 8 <= blob.size; scanned += 1) {
     signal?.throwIfAborted();
     const headerBuf = await blob.slice(offset, offset + 8).arrayBuffer();
     signal?.throwIfAborted();
@@ -547,6 +548,11 @@ export async function isAnimatedPng(blob: Blob, signal?: AbortSignal): Promise<b
     const nextOffset = offset + 12 + length;
     if (!Number.isSafeInteger(nextOffset) || nextOffset <= offset) return false;
     offset = nextOffset;
+  }
+  // If we hit the chunk scan cap without seeing IDAT/IEND while unread chunks remain,
+  // conservatively skip compression so an APNG with >63 metadata chunks before acTL is preserved.
+  if (scanned >= MAX_PNG_HEADER_CHUNKS && offset + 8 <= blob.size) {
+    return true;
   }
   return false;
 }

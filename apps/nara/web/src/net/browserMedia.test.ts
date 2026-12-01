@@ -397,12 +397,24 @@ describe('browserMedia & client-aligned attachment protocol', () => {
     const staticPng = new Blob([sig, pngChunk('IHDR', 13), pngChunk('IDAT', 2048)], {
       type: 'image/png',
     });
+    const deepMetadataApng = new Blob(
+      [
+        sig,
+        pngChunk('IHDR', 13),
+        ...Array.from({ length: 64 }, () => pngChunk('tEXt', 8)),
+        pngChunk('acTL', 8),
+        pngChunk('IDAT', 2048),
+      ],
+      { type: 'image/png' },
+    );
 
     expect(await isAnimatedPng(apng)).toBe(true);
+    expect(await isAnimatedPng(deepMetadataApng)).toBe(true);
     expect(await isAnimatedPng(staticPng)).toBe(false);
 
     const transform = vi.fn(async () => new Blob([new Uint8Array(128)], { type: 'image/png' }));
     expect(await compressBrowserImageForUpload(apng, 'image/png', { transform })).toBeNull();
+    expect(await compressBrowserImageForUpload(deepMetadataApng, 'image/png', { transform })).toBeNull();
     expect(transform).not.toHaveBeenCalled();
 
     const compressedStatic = await compressBrowserImageForUpload(staticPng, 'image/png', { transform });

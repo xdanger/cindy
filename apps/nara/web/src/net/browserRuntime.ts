@@ -346,6 +346,8 @@ export class BrowserNaraRuntime {
   private readonly threadMessagesLiveVersion = new Map<string, number>();
   private readonly threadMessagesFetchSeq = new Map<string, number>();
   private readonly threadStopGeneration = new Map<string, number>();
+  private readonly pendingInitialClientId = new Map<string, string>();
+  private readonly cancelledInitialClientIds = new Set<string>();
   private readonly pendingTimedOutSteers = new Set<string>();
   private readonly inFlightProjectionFetches = new Map<
     string,
@@ -1356,6 +1358,8 @@ export class BrowserNaraRuntime {
         ...(attachments.length > 0 ? { timeoutMs: attachmentInvokeTimeoutMs(attachments) } : {}),
         beforeDispatch: () => assertNotStopped(createdThread.threadId, createdThread),
       };
+      const cancelKey = `${createdThread.threadId}::${queued.clientId}`;
+      this.pendingInitialClientId.set(createdThread.threadId, queued.clientId);
       try {
         await this.controller.invoke(
           executorId,
@@ -1363,10 +1367,23 @@ export class BrowserNaraRuntime {
           [sessionId, queued, { sendAtMs: Date.now() }],
           invokeOpts,
         );
+        if (this.cancelledInitialClientIds.delete(cancelKey)) {
+          throw Object.assign(new Error('Message cancelled by Stop'), {
+            code: 'CANCELLED_BY_STOP',
+            createdThread,
+          });
+        }
       } catch (err) {
         if (err && typeof err === 'object' && (err as { code?: unknown }).code === 'CANCELLED_BY_STOP') {
+          this.cancelledInitialClientIds.delete(cancelKey);
           (err as Error & { createdThread?: typeof createdThread }).createdThread = createdThread;
           throw err;
+        }
+        if (this.cancelledInitialClientIds.delete(cancelKey)) {
+          throw Object.assign(new Error('Message cancelled by Stop'), {
+            code: 'CANCELLED_BY_STOP',
+            createdThread,
+          });
         }
         const accepted =
           isTimeoutInvokeError(err) &&
@@ -1375,6 +1392,10 @@ export class BrowserNaraRuntime {
           const wrapped = err instanceof Error ? err : new Error(String(err));
           (wrapped as Error & { createdThread?: typeof createdThread }).createdThread = createdThread;
           throw wrapped;
+        }
+      } finally {
+        if (this.pendingInitialClientId.get(createdThread.threadId) === queued.clientId) {
+          this.pendingInitialClientId.delete(createdThread.threadId);
         }
       }
     }
@@ -1780,11 +1801,31 @@ export class BrowserNaraRuntime {
     const parsed = parseThreadKey(threadId);
     if (!parsed) throw new Error('Invalid thread id');
     this.threadStopGeneration.set(threadId, (this.threadStopGeneration.get(threadId) ?? 0) + 1);
+    const initialClientId = this.pendingInitialClientId.get(threadId);
+    let cancelledProjection: ThreadInputProjection | null = null;
+    if (initialClientId) {
+      // If the initial `maker:input:enqueue` is already in flight on Desktop (e.g. downloading
+      // OSS attachments before enqueueing), persist a durable cancellation tombstone so Desktop
+      // discards the input once materialization finishes instead of running it after Stop.
+      const removeRaw = await this.controller.invoke<unknown>(
+        parsed.executorId,
+        'maker:input:remove',
+        [parsed.sessionId, initialClientId, { durableDelivery: true }],
+      );
+      if (
+        removeRaw &&
+        typeof removeRaw === 'object' &&
+        (removeRaw as { inputDeliveryCancelled?: unknown }).inputDeliveryCancelled === true
+      ) {
+        this.cancelledInitialClientIds.add(`${threadId}::${initialClientId}`);
+        cancelledProjection = normalizeInputProjection(removeRaw);
+      }
+    }
     const raw = await this.controller.invoke<unknown>(parsed.executorId, 'maker:input:stop', [
       parsed.sessionId,
       { keepQueue: true, pauseQueue: true, stopRequestId: randomUuid() },
     ]);
-    return normalizeInputProjection(raw);
+    return normalizeInputProjection(raw) ?? cancelledProjection;
   }
 
   async resumeThreadQueue(threadId: string): Promise<ThreadInputProjection | null> {

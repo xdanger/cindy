@@ -178,6 +178,11 @@ export function NewThreadModal({
   // and progressive live/remote catalog arrivals so an auto-fallback never overwrites user intent.
   const desiredSelectionRef = useRef<ModelSelectionState | null>(null);
   const appliedRestoreNonceRef = useRef<number | null>(null);
+  const stashedDraftRef = useRef<{
+    prompt: string;
+    workingDir: string;
+    modelSelection: ModelSelectionState | null;
+  } | null>(null);
   const onConsumeRestoreDraftRef = useRef(onConsumeRestoreDraft);
   activeExecutorIdRef.current = executorId;
   openPickerRef.current = openPicker;
@@ -424,7 +429,16 @@ export function NewThreadModal({
     if (targetOnline && executorId !== restoreDraft.executorId) return;
     appliedRestoreNonceRef.current = restoreDraft.nonce;
     prevExecutorIdRef.current = executorId;
-    setPrompt(restoreDraft.prompt ?? '');
+    // Preserve any existing unsent modal draft so editing a failed submission never discards it.
+    const nextPrompt = restoreDraft.prompt ?? '';
+    if (prompt.trim().length > 0 && prompt.trim() !== nextPrompt.trim() && !stashedDraftRef.current) {
+      stashedDraftRef.current = {
+        prompt,
+        workingDir,
+        modelSelection,
+      };
+    }
+    setPrompt(nextPrompt);
     setWorkingDir(restoreDraft.workingDir ?? '');
     setError(restoreDraft.error ?? null);
     if (restoreDraft.modelSelection) {
@@ -438,7 +452,7 @@ export function NewThreadModal({
       });
     }
     onConsumeRestoreDraftRef.current?.();
-  }, [open, restoreDraft, executorId, onlineRunners, attachments]);
+  }, [open, restoreDraft, executorId, onlineRunners, attachments, prompt, workingDir, modelSelection]);
 
   // Refresh the matching list when opening a popover only when stale/expired or not yet fresh,
   // avoiding duplicate Device Link traffic while the store is already synced via live pushes.
@@ -600,7 +614,16 @@ export function NewThreadModal({
       attachments.endSubmission(readyAttachments, { accepted: true });
       pendingSendClientIdRef.current = null;
       pendingCreatedThreadRef.current = null;
-      setPrompt('');
+      const stashed = stashedDraftRef.current;
+      stashedDraftRef.current = null;
+      setPrompt(stashed ? stashed.prompt : '');
+      if (stashed) {
+        setWorkingDir(stashed.workingDir);
+        if (stashed.modelSelection) {
+          desiredSelectionRef.current = stashed.modelSelection;
+          setModelSelection(stashed.modelSelection);
+        }
+      }
       setSubmitting(false);
       attachments.clearAll({ discardRemote: false });
       onClose();

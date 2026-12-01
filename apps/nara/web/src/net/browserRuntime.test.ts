@@ -1736,6 +1736,63 @@ describe('BrowserNaraRuntime & review regressions', () => {
       });
       expect(invokedChannels).not.toContain('maker:input:enqueue');
 
+      // 6. Stop while initial maker:input:enqueue is in flight (downloading attachments on Desktop)
+      //    persists durableDelivery cancellation via maker:input:remove and surfaces CANCELLED_BY_STOP
+      let releaseEnqueue!: () => void;
+      const inFlightCalls: Array<{ channel: string; args: unknown[] }> = [];
+      const enqueueStarted = new Promise<void>((resolve) => {
+        vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel, args) => {
+          inFlightCalls.push({ channel, args });
+          if (channel === 'maker:create-session') {
+            return { id: 'pre-gen-inflight-1', sessionId: 'pre-gen-inflight-1', workDir: '/work/app' };
+          }
+          if (channel === 'maker:input:enqueue') {
+            resolve();
+            await new Promise<void>((r) => {
+              releaseEnqueue = r;
+            });
+            return { pendingQueue: [], queuePaused: false, turnInProgress: false };
+          }
+          if (channel === 'maker:input:remove') {
+            return {
+              pendingQueue: [],
+              queuePaused: false,
+              turnInProgress: false,
+              inputDeliveryCancelled: true,
+            };
+          }
+          if (channel === 'maker:input:stop') {
+            return { pendingQueue: [], queuePaused: false, turnInProgress: false };
+          }
+          return null;
+        });
+      });
+      const inFlightCreate = rt.createThread({
+        executorId: 'dev-1',
+        sessionId: 'pre-gen-inflight-1',
+        workingDir: '/work/app',
+        agentKind: 'codex',
+        prompt: 'cancel during attachment download',
+        attachments: [img],
+        clientId: 'cid-inflight-stop-1',
+      });
+      await enqueueStarted;
+      await rt.abortThread('dev-1::pre-gen-inflight-1');
+      releaseEnqueue();
+      await expect(inFlightCreate).rejects.toMatchObject({
+        code: 'CANCELLED_BY_STOP',
+        createdThread: {
+          threadId: 'dev-1::pre-gen-inflight-1',
+          executorId: 'dev-1',
+          sessionId: 'pre-gen-inflight-1',
+        },
+      });
+      expect(inFlightCalls.find((c) => c.channel === 'maker:input:remove')?.args).toEqual([
+        'pre-gen-inflight-1',
+        'cid-inflight-stop-1',
+        { durableDelivery: true },
+      ]);
+
       rt.dispose();
     });
 
