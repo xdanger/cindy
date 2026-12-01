@@ -957,6 +957,23 @@ function addMarkUnique(marks: readonly PMMark[], mark: PMMark): PMMark[] {
   return [...marks, mark];
 }
 
+function isRecursiveGlobDoubleStar(text: string, idx: number): boolean {
+  const prev = text[idx - 1];
+  if (text[idx + 2] !== '/') return false;
+  // `/**/` (e.g. `src/**/*.ts`, `apps/**/index.ts`) is always a recursive glob segment.
+  if (prev === '/') return true;
+  // Delimiter-separated `**/...` (e.g. `**/*.ts,**/*.tsx`) is a glob opener only when
+  // the path following `**/` contains a wildcard (`*` or `?`) in the same token.
+  if (prev === ',' || prev === ';' || prev === '(' || prev === '[' || prev === '{' || prev === '=') {
+    let end = idx + 3;
+    while (end < text.length && !/[\s,;)\]}]/.test(text[end]!)) {
+      if (text[end] === '*' || text[end] === '?') return true;
+      end += 1;
+    }
+  }
+  return false;
+}
+
 function findMatchingDelimiter(
   text: string,
   from: number,
@@ -997,18 +1014,7 @@ function findMatchingDelimiter(
         i += 1;
         continue;
       } else if (delimiter === '**') {
-        // Recursive glob segment `/**/` or delimiter-prefixed `**/...` (e.g. `**/*.ts,**/*.tsx`) is literal, not a closing bold delimiter.
-        if (
-          text[i + 2] === '/' &&
-          (prev === '/' ||
-            prev === ',' ||
-            prev === ';' ||
-            prev === '(' ||
-            prev === '[' ||
-            prev === '{' ||
-            prev === ':' ||
-            prev === '=')
-        ) {
+        if (isRecursiveGlobDoubleStar(text, i)) {
           i += 2;
           continue;
         }

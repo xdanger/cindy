@@ -151,10 +151,10 @@ describe('User message Markdown rendering', () => {
     expect(globRoot.querySelector('.nara-prose-user strong')).toBeNull();
     expect(globRoot.querySelector('.nara-prose-user em')).toBeNull();
 
-    const boldPathRoot = renderUserMessage('See **/path/to/file**, please.');
+    const boldPathRoot = renderUserMessage('See **/path/to/file**, please. **label:**/path');
     expect(
       Array.from(boldPathRoot.querySelectorAll('.nara-prose-user strong')).map((el) => el.textContent),
-    ).toEqual(['/path/to/file']);
+    ).toEqual(['/path/to/file', 'label:']);
 
     const literalRoot = renderUserMessage('[project]: /home/me/project\nNote[^1]\n[^1]: detail');
     expect(literalRoot.querySelector('.nara-prose-user')?.textContent).toContain(
