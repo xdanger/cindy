@@ -14,33 +14,40 @@
  * rewrite full transcript payloads; LRU access timestamps live in a dedicated
  * lightweight `threadAccess` store updated asynchronously.
  */
-import { unwrapMessages } from '../messageOrder';
+import { parseMessageTimestamp, unwrapMessages } from '../messageOrder';
 import { randomUuid } from './browserCrypto';
 import type {
   AuthState,
   BuddyProfile,
+  RawMessage,
   RunnerMetaResponse,
   ThreadMessagesResponse,
   ThreadsResponse,
 } from '../types';
 
 export const NARA_CACHE_DB_NAME = 'nara_local_cache_v1';
-export const NARA_CACHE_DB_VERSION = 3;
+export const NARA_CACHE_DB_VERSION = 5;
 export const DEFAULT_MAX_THREAD_MESSAGES = 40;
 export const DEFAULT_MAX_MESSAGES_PER_THREAD = 120;
+export const DEFAULT_MAX_HISTORY_PAGES_PER_THREAD = 200;
 export const DEFAULT_WRITE_DEBOUNCE_MS = 500;
 
 const DEFAULT_SYNC_CHANNEL_NAME = 'nara_local_cache_sync_v1';
 const DEFAULT_INVALIDATION_STORAGE_KEY = 'nara_local_cache_invalidation_v1';
 const GLOBAL_INVALIDATION_KEY = '*';
 const MAX_SEEN_EVENT_IDS = 64;
+const MAX_HISTORY_CHAIN_HOPS = 100;
 
 const STORE_THREADS_SNAPSHOT = 'threadsSnapshot';
 const STORE_RUNNER_META = 'runnerMeta';
 const STORE_THREAD_MESSAGES = 'threadMessages';
 const STORE_THREAD_ACCESS = 'threadAccess';
+const STORE_THREAD_HISTORY = 'threadHistoryPages';
 const INDEX_BY_SCOPE = 'by_scope';
 const INDEX_BY_SCOPE_ACCESS = 'by_scope_access';
+const INDEX_BY_SCOPE_THREAD = 'by_scope_thread';
+const INDEX_BY_SCOPED_MSG = 'by_scoped_msg';
+const INDEX_BY_THREAD_NEWEST = 'by_thread_newest';
 
 export type ThreadsSnapshotStatus = 'active' | 'archived';
 
@@ -103,10 +110,27 @@ interface ThreadAccessEntry {
   lastAccessedAt: number;
 }
 
+export interface CachedThreadHistoryPageEntry {
+  key: string;
+  scope: string;
+  threadKey: string;
+  scopeThread: string;
+  anchorId: string;
+  messages: RawMessage[];
+  /** MultiEntry index keys (`${scopeThread}::${msgId}`) for O(1) mid-chunk lookup without scanning bodies. */
+  scopedMsgIds: string[];
+  /** Timestamp of the newest message in this chunk (used to evict from the far end of the history chain). */
+  newestTs: number;
+  reachedStart: boolean;
+  clearedAt: number | null;
+  savedAt: number;
+}
+
 export interface NaraLocalCacheOptions {
   dbName?: string;
   maxThreadMessages?: number;
   maxMessagesPerThread?: number;
+  maxHistoryPagesPerThread?: number;
   writeDebounceMs?: number;
   nowFn?: () => number;
   /** Override IndexedDB factory (primarily for unit tests). */
@@ -192,10 +216,18 @@ export function boundThreadMessagesResponse(
 ): ThreadMessagesResponse {
   const limit = Math.max(1, maxMessages);
   const unwrapped = unwrapMessages(data.messages);
-  const bounded = unwrapped.length > limit ? unwrapped.slice(unwrapped.length - limit) : unwrapped;
+  const truncated = unwrapped.length > limit;
+  const bounded = truncated ? unwrapped.slice(unwrapped.length - limit) : unwrapped;
+  const hasMoreOlder =
+    data.hasMoreOlder === true || truncated
+      ? true
+      : data.hasMoreOlder === false
+        ? false
+        : undefined;
   return {
     ...data,
     messages: bounded,
+    ...(hasMoreOlder !== undefined ? { hasMoreOlder } : {}),
     pendingInteractions: [],
     inTurn: false,
   };
@@ -203,6 +235,10 @@ export function boundThreadMessagesResponse(
 
 function makeScopedKey(scope: string, suffix: string): string {
   return `${scope}::${suffix}`;
+}
+
+function makeHistoryPageKey(scope: string, threadKey: string, anchorId: string): string {
+  return `${scope}::${threadKey}::${anchorId}`;
 }
 
 function sanitizeThreadsResponse(data: ThreadsResponse): ThreadsResponse {
@@ -291,6 +327,7 @@ export class NaraLocalCache {
   private readonly dbName: string;
   private readonly maxThreadMessages: number;
   private readonly maxMessagesPerThread: number;
+  private readonly maxHistoryPagesPerThread: number;
   private readonly writeDebounceMs: number;
   private readonly nowFn: () => number;
   private readonly explicitFactory: IDBFactory | null | undefined;
@@ -321,6 +358,10 @@ export class NaraLocalCache {
     this.maxMessagesPerThread = Math.max(
       1,
       opts.maxMessagesPerThread ?? DEFAULT_MAX_MESSAGES_PER_THREAD,
+    );
+    this.maxHistoryPagesPerThread = Math.max(
+      1,
+      opts.maxHistoryPagesPerThread ?? DEFAULT_MAX_HISTORY_PAGES_PER_THREAD,
     );
     this.writeDebounceMs = Math.max(0, opts.writeDebounceMs ?? DEFAULT_WRITE_DEBOUNCE_MS);
     this.nowFn = opts.nowFn ?? (() => Date.now());
@@ -583,6 +624,23 @@ export class NaraLocalCache {
           const accessStore = ensureStoreWithScopeIndex(db, upgradeTx, STORE_THREAD_ACCESS);
           if (accessStore && !accessStore.indexNames.contains(INDEX_BY_SCOPE_ACCESS)) {
             accessStore.createIndex(INDEX_BY_SCOPE_ACCESS, ['scope', 'lastAccessedAt'], {
+              unique: false,
+            });
+          }
+          const historyStore = ensureStoreWithScopeIndex(db, upgradeTx, STORE_THREAD_HISTORY);
+          if (historyStore && !historyStore.indexNames.contains(INDEX_BY_SCOPE_THREAD)) {
+            historyStore.createIndex(INDEX_BY_SCOPE_THREAD, 'scopeThread', {
+              unique: false,
+            });
+          }
+          if (historyStore && !historyStore.indexNames.contains(INDEX_BY_SCOPED_MSG)) {
+            historyStore.createIndex(INDEX_BY_SCOPED_MSG, 'scopedMsgIds', {
+              unique: false,
+              multiEntry: true,
+            });
+          }
+          if (historyStore && !historyStore.indexNames.contains(INDEX_BY_THREAD_NEWEST)) {
+            historyStore.createIndex(INDEX_BY_THREAD_NEWEST, ['scopeThread', 'newestTs'], {
               unique: false,
             });
           }
@@ -1041,10 +1099,29 @@ export class NaraLocalCache {
     }
 
     try {
-      const tx = db.transaction([STORE_THREAD_MESSAGES, STORE_THREAD_ACCESS], 'readwrite');
+      const hasHistoryStore = db.objectStoreNames.contains(STORE_THREAD_HISTORY);
+      const txStores = hasHistoryStore
+        ? [STORE_THREAD_MESSAGES, STORE_THREAD_ACCESS, STORE_THREAD_HISTORY]
+        : [STORE_THREAD_MESSAGES, STORE_THREAD_ACCESS];
+      const tx = db.transaction(txStores, 'readwrite');
       if (!this.isEpochCurrent(scope, token)) return false;
       const msgStore = tx.objectStore(STORE_THREAD_MESSAGES);
       const accessStore = tx.objectStore(STORE_THREAD_ACCESS);
+      const historyStore = hasHistoryStore ? tx.objectStore(STORE_THREAD_HISTORY) : null;
+
+      const deleteThreadHistoryForPrimaryKey = (primaryKey: IDBValidKey) => {
+        if (!historyStore || typeof primaryKey !== 'string') return;
+        const hKeysReq = historyStore
+          .index(INDEX_BY_SCOPE_THREAD)
+          .getAllKeys(primaryKey) as IDBRequest<IDBValidKey[]>;
+        hKeysReq.onsuccess = () => {
+          const hKeys = hKeysReq.result;
+          if (!Array.isArray(hKeys)) return;
+          for (const hk of hKeys) {
+            historyStore.delete(hk);
+          }
+        };
+      };
 
       msgStore.put(entry);
       accessStore.put(accessEntry);
@@ -1101,6 +1178,7 @@ export class NaraLocalCache {
             if (!useAccessIndex) {
               msgStore.delete(primaryKey);
               accessStore.delete(primaryKey);
+              deleteThreadHistoryForPrimaryKey(primaryKey);
               deleted += 1;
               if (deleted < excess) cursor.continue();
               return;
@@ -1112,6 +1190,7 @@ export class NaraLocalCache {
               accessStore.delete(primaryKey);
               if (existsReq.result !== undefined) {
                 msgStore.delete(primaryKey);
+                deleteThreadHistoryForPrimaryKey(primaryKey);
                 deleted += 1;
               }
               if (deleted < excess) {
@@ -1129,6 +1208,298 @@ export class NaraLocalCache {
     } catch {
       // silently degrade on quota/storage failure
       return false;
+    }
+  }
+
+  /**
+   * Reads a contiguous cached older history page preceding `beforeId` for a thread
+   * in a single `readonly` transaction. Returns `null` on a cache miss (or when
+   * `clearedAt` no longer matches).
+   *
+   * Fast path: O(1) lookup by `anchorId === beforeId`, chaining across small spill
+   * chunks up to `targetCount`. Fallback: scans this thread's chunks to reconnect
+   * if `beforeId` falls inside an already-cached chunk (e.g. after a tail shift).
+   */
+  async getOlderThreadHistoryPage(
+    scope: string,
+    threadKey: string,
+    beforeId: string,
+    clearedAt: number | null,
+    targetCount = 80,
+  ): Promise<{ messages: RawMessage[]; hasMoreOlder: boolean } | null> {
+    if (!scope || !threadKey || !beforeId) return null;
+    const token = this.captureEpoch(scope);
+    const db = await this.openDb();
+    if (!db || !this.isEpochCurrent(scope, token)) return null;
+    if (!db.objectStoreNames.contains(STORE_THREAD_HISTORY)) return null;
+
+    const scopeThread = makeScopedKey(scope, threadKey);
+    const safeTarget = Math.max(1, targetCount);
+
+    const prependDedup = (
+      older: readonly RawMessage[],
+      acc: RawMessage[],
+      seenIds: Set<string>,
+      seenClientIds: Set<string>,
+    ): RawMessage[] => {
+      const prefix: RawMessage[] = [];
+      for (const msg of older) {
+        if (msg.id && seenIds.has(msg.id)) continue;
+        if (msg.clientId && seenClientIds.has(msg.clientId)) continue;
+        if (msg.id) seenIds.add(msg.id);
+        if (msg.clientId) seenClientIds.add(msg.clientId);
+        prefix.push(msg);
+      }
+      return prefix.length > 0 ? [...prefix, ...acc] : acc;
+    };
+
+    try {
+      const result = await new Promise<{ messages: RawMessage[]; hasMoreOlder: boolean } | null>(
+        (resolve) => {
+          const tx = db.transaction(STORE_THREAD_HISTORY, 'readonly');
+          const store = tx.objectStore(STORE_THREAD_HISTORY);
+          let settled = false;
+          const done = (value: { messages: RawMessage[]; hasMoreOlder: boolean } | null) => {
+            if (settled) return;
+            settled = true;
+            resolve(value);
+          };
+          tx.onerror = () => done(null);
+          tx.onabort = () => done(null);
+
+          const maxHops = Math.min(MAX_HISTORY_CHAIN_HOPS, Math.max(16, safeTarget));
+          const seenAnchors = new Set<string>([beforeId]);
+          const seenIds = new Set<string>([beforeId]);
+          const seenClientIds = new Set<string>();
+          let collected: RawMessage[] = [];
+          let matchedAny = false;
+          let reachedStart = false;
+          let hop = 0;
+
+          const stepFast = (anchor: string, allowIndexedFallback: boolean) => {
+            const req = store.get(
+              makeHistoryPageKey(scope, threadKey, anchor),
+            ) as IDBRequest<CachedThreadHistoryPageEntry | undefined>;
+            req.onsuccess = () => {
+              const entry = req.result;
+              if (!entry || entry.scope !== scope || entry.clearedAt !== clearedAt) {
+                if (matchedAny) {
+                  done({ messages: collected, hasMoreOlder: !reachedStart });
+                  return;
+                }
+                if (!allowIndexedFallback || !store.indexNames.contains(INDEX_BY_SCOPED_MSG)) {
+                  done(null);
+                  return;
+                }
+                // O(1) multiEntry index lookup to find a chunk containing `beforeId`
+                // without loading or sorting unrelated cached message bodies.
+                const msgLookupKey = `${scopeThread}::${beforeId}`;
+                const msgReq = store
+                  .index(INDEX_BY_SCOPED_MSG)
+                  .get(msgLookupKey) as IDBRequest<CachedThreadHistoryPageEntry | undefined>;
+                msgReq.onsuccess = () => {
+                  const containing = msgReq.result;
+                  if (
+                    !containing ||
+                    containing.scope !== scope ||
+                    containing.scopeThread !== scopeThread ||
+                    containing.clearedAt !== clearedAt
+                  ) {
+                    done(null);
+                    return;
+                  }
+                  const msgs = unwrapMessages(containing.messages);
+                  const idx = msgs.findIndex((m) => m.id === beforeId);
+                  if (idx < 0) {
+                    done(null);
+                    return;
+                  }
+                  if (idx === 0) {
+                    done(containing.reachedStart ? { messages: [], hasMoreOlder: false } : null);
+                    return;
+                  }
+                  matchedAny = true;
+                  const initialSlice = msgs.slice(0, idx);
+                  collected = prependDedup(initialSlice, collected, seenIds, seenClientIds);
+                  if (containing.reachedStart) {
+                    reachedStart = true;
+                    done({ messages: collected, hasMoreOlder: false });
+                    return;
+                  }
+                  hop += 1;
+                  if (collected.length >= safeTarget || hop >= maxHops) {
+                    done({ messages: collected, hasMoreOlder: true });
+                    return;
+                  }
+                  const nextAnchor = collected[0]?.id?.trim() || null;
+                  if (!nextAnchor || seenAnchors.has(nextAnchor)) {
+                    done({ messages: collected, hasMoreOlder: true });
+                    return;
+                  }
+                  seenAnchors.add(nextAnchor);
+                  stepFast(nextAnchor, false);
+                };
+                msgReq.onerror = () => done(null);
+                return;
+              }
+              matchedAny = true;
+              const pageMsgs = unwrapMessages(entry.messages);
+              collected = prependDedup(pageMsgs, collected, seenIds, seenClientIds);
+              if (entry.reachedStart) {
+                reachedStart = true;
+                done({ messages: collected, hasMoreOlder: false });
+                return;
+              }
+              hop += 1;
+              if (collected.length >= safeTarget || hop >= maxHops) {
+                done({ messages: collected, hasMoreOlder: true });
+                return;
+              }
+              const oldestId = pageMsgs[0]?.id?.trim() || null;
+              if (!oldestId || seenAnchors.has(oldestId)) {
+                done({ messages: collected, hasMoreOlder: true });
+                return;
+              }
+              seenAnchors.add(oldestId);
+              stepFast(oldestId, false);
+            };
+            req.onerror = () =>
+              done(matchedAny ? { messages: collected, hasMoreOlder: !reachedStart } : null);
+          };
+
+          stepFast(beforeId, true);
+        },
+      );
+
+      if (result && this.isEpochCurrent(scope, token)) {
+        this.scheduleAccessTouch(scope, threadKey, this.nowFn(), token);
+      }
+      return result;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Persists an older history page anchored at `anchorId` (the message ID passed as
+   * `before` to `local-db:messages:list`). Silently degrades on quota/storage errors.
+   *
+   * When per-thread page count exceeds `maxHistoryPagesPerThread`, evicts from the
+   * far end of the history chain (lowest `newestTs`) via a key-only cursor so the
+   * contiguous range linked to the latest-page cache stays intact and no bodies are read.
+   */
+  async putOlderThreadHistoryPage(
+    scope: string,
+    threadKey: string,
+    page: {
+      anchorId: string;
+      messages: readonly RawMessage[];
+      reachedStart: boolean;
+      clearedAt: number | null;
+    },
+  ): Promise<boolean> {
+    const anchorId = page.anchorId.trim();
+    if (!scope || !threadKey || !anchorId) return false;
+    if (page.messages.length === 0 && !page.reachedStart) return false;
+
+    const token = this.captureEpoch(scope);
+    if (!this.isEpochCurrent(scope, token)) return false;
+
+    const db = await this.openDb();
+    if (!db || !this.isEpochCurrent(scope, token)) return false;
+    if (!db.objectStoreNames.contains(STORE_THREAD_HISTORY)) return false;
+
+    const scopeThread = makeScopedKey(scope, threadKey);
+    const ordered = unwrapMessages(page.messages);
+    let newestTs = -Number.MAX_SAFE_INTEGER;
+    const msgKeySet = new Set<string>();
+    for (const msg of ordered) {
+      const ts = parseMessageTimestamp(msg.createdAt);
+      if (ts !== null && ts > newestTs) newestTs = ts;
+      const id = typeof msg.id === 'string' ? msg.id.trim() : '';
+      if (id) msgKeySet.add(`${scopeThread}::${id}`);
+    }
+
+    const entry: CachedThreadHistoryPageEntry = {
+      key: makeHistoryPageKey(scope, threadKey, anchorId),
+      scope,
+      threadKey,
+      scopeThread,
+      anchorId,
+      messages: ordered,
+      scopedMsgIds: [...msgKeySet],
+      newestTs,
+      reachedStart: page.reachedStart,
+      clearedAt: page.clearedAt,
+      savedAt: this.nowFn(),
+    };
+
+    try {
+      const tx = db.transaction(STORE_THREAD_HISTORY, 'readwrite');
+      if (!this.isEpochCurrent(scope, token)) return false;
+      const store = tx.objectStore(STORE_THREAD_HISTORY);
+      store.put(entry);
+
+      const countReq = store.index(INDEX_BY_SCOPE_THREAD).count(scopeThread);
+      countReq.onsuccess = () => {
+        const excess = (countReq.result ?? 0) - this.maxHistoryPagesPerThread;
+        if (excess <= 0 || !store.indexNames.contains(INDEX_BY_THREAD_NEWEST)) return;
+        const range =
+          typeof IDBKeyRange !== 'undefined' && typeof IDBKeyRange.bound === 'function'
+            ? IDBKeyRange.bound([scopeThread, -Infinity], [scopeThread, Infinity])
+            : undefined;
+        let deleted = 0;
+        const cursorReq = store.index(INDEX_BY_THREAD_NEWEST).openKeyCursor(range, 'next');
+        cursorReq.onsuccess = () => {
+          const cursor = cursorReq.result;
+          if (!cursor || deleted >= excess) return;
+          const tuple = cursor.key;
+          if (!Array.isArray(tuple) || tuple[0] !== scopeThread) {
+            if (!range) cursor.continue();
+            return;
+          }
+          store.delete(cursor.primaryKey);
+          deleted += 1;
+          if (deleted < excess) cursor.continue();
+        };
+      };
+
+      await waitForTransaction(tx);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Removes all cached older history pages for a single thread (e.g. after `/clear`,
+   * message deletion/rewind, or when the latest page covers the entire conversation).
+   */
+  async clearThreadHistoryPages(scope: string, threadKey: string): Promise<void> {
+    if (!scope || !threadKey) return;
+    const token = this.captureEpoch(scope);
+    const db = await this.openDb();
+    if (!db || !this.isEpochCurrent(scope, token)) return;
+    if (!db.objectStoreNames.contains(STORE_THREAD_HISTORY)) return;
+
+    const scopeThread = makeScopedKey(scope, threadKey);
+    try {
+      const tx = db.transaction(STORE_THREAD_HISTORY, 'readwrite');
+      if (!this.isEpochCurrent(scope, token)) return;
+      const store = tx.objectStore(STORE_THREAD_HISTORY);
+      const keysReq = store
+        .index(INDEX_BY_SCOPE_THREAD)
+        .getAllKeys(scopeThread) as IDBRequest<IDBValidKey[]>;
+      keysReq.onsuccess = () => {
+        const keys = keysReq.result;
+        if (!Array.isArray(keys)) return;
+        for (const k of keys) {
+          store.delete(k);
+        }
+      };
+      await waitForTransaction(tx);
+    } catch {
+      // silently degrade on storage failure
     }
   }
 
@@ -1251,7 +1622,8 @@ export class NaraLocalCache {
       STORE_RUNNER_META,
       STORE_THREAD_MESSAGES,
       STORE_THREAD_ACCESS,
-    ] as const;
+      STORE_THREAD_HISTORY,
+    ].filter((name) => db.objectStoreNames.contains(name));
     try {
       const tx = db.transaction([...storeNames], 'readwrite');
       for (const name of storeNames) {
@@ -1293,7 +1665,8 @@ export class NaraLocalCache {
       STORE_RUNNER_META,
       STORE_THREAD_MESSAGES,
       STORE_THREAD_ACCESS,
-    ] as const;
+      STORE_THREAD_HISTORY,
+    ].filter((name) => db.objectStoreNames.contains(name));
     try {
       const tx = db.transaction([...storeNames], 'readwrite');
       for (const name of storeNames) {

@@ -5,6 +5,7 @@ import { createDemoRuntime, parseDemoScenario } from './dev/demoRuntime';
 import type {
   AppStateResponse,
   CreateThreadPayload,
+  OlderThreadMessagesResponse,
   PendingSsoLogin,
   RunnerDevice,
   RunnerMetaResponse,
@@ -83,6 +84,18 @@ export const api = {
 
   getThreadMessages: (threadId: string, limit = 80): Promise<ThreadMessagesResponse> =>
     runtime.getThreadMessages(threadId, limit),
+
+  loadOlderThreadMessages: (
+    threadId: string,
+    opts: {
+      beforeId?: string;
+      beforeTs?: number;
+      beforeRowid?: number;
+      limit?: number;
+      clearedAt?: number | null;
+      cacheOnly?: boolean;
+    },
+  ): Promise<OlderThreadMessagesResponse> => runtime.loadOlderThreadMessages(threadId, opts),
 
   getThreadInputProjection: (threadId: string): Promise<ThreadInputProjection | null> =>
     runtime.getThreadInputProjection(threadId),

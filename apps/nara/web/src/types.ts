@@ -171,6 +171,7 @@ export interface RawMessage {
   role: string;
   content: unknown;
   createdAt?: string | number;
+  agentMeta?: Record<string, unknown> | null;
 }
 
 export interface InteractionQuestionOption {
@@ -233,6 +234,15 @@ export interface ThreadMessagesResponse {
   messages: unknown;
   pendingInteractions: PendingInteractionEntry[];
   inTurn: boolean;
+  /** True when older persisted messages exist before the oldest message in `messages`. */
+  hasMoreOlder?: boolean;
+}
+
+export interface OlderThreadMessagesResponse {
+  threadId: string;
+  messages: RawMessage[];
+  hasMoreOlder: boolean;
+  source: 'cache' | 'remote';
 }
 
 export interface NaraPluginEngineModel {

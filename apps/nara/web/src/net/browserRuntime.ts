@@ -42,11 +42,21 @@ import {
 } from './localCache';
 import { TabConnectionLeader, type TabLeadershipState } from './tabLeader';
 import { BrowserThreadAggregator, makeThreadKey, parseThreadKey } from './threads';
-import { unwrapMessages } from '../messageOrder';
+import {
+  extractDeletedMessageIds,
+  extractSessionClearedAt,
+  filterStrictlyOlderMessages,
+  mergeFreshLatestPage,
+  parseMessageTimestamp,
+  removeDeletedMessages,
+  resolvePagedMessages,
+  unwrapMessages,
+} from '../messageOrder';
 import type {
   AppStateResponse,
   AuthState,
   CreateThreadPayload,
+  OlderThreadMessagesResponse,
   PendingSsoLogin,
   RawMessage,
   RunnerDevice,
@@ -65,6 +75,16 @@ export type NaraRuntimeEvent =
   | { type: 'tab-leadership'; data: TabLeadershipState }
   | { type: 'cache-hydrated'; data: { scope: string } }
   | { type: 'device-config'; data: { deviceId: string; domains: readonly ConfigDomain[] } }
+  | {
+      type: 'thread-history-revalidated';
+      data: {
+        threadId: string;
+        anchorId: string;
+        previousIds: string[];
+        messages: RawMessage[];
+        hasMoreOlder: boolean;
+      };
+    }
   | BrowserControllerEvent;
 
 export interface BrowserNaraRuntimeOptions {
@@ -417,6 +437,7 @@ function computeThreadMessagesFingerprint(data: ThreadMessagesResponse): string 
   return JSON.stringify({
     session: data.session ?? null,
     messages: data.messages,
+    hasMoreOlder: data.hasMoreOlder ?? null,
   });
 }
 
@@ -451,6 +472,9 @@ export class BrowserNaraRuntime {
   private readonly threadMessagesMemCache = new Map<string, ThreadMessagesResponse>();
   private readonly threadMessagesLiveVersion = new Map<string, number>();
   private readonly threadMessagesFetchSeq = new Map<string, number>();
+  private readonly threadHistoryGeneration = new Map<string, number>();
+  private readonly validatedOlderAnchors = new Map<string, Set<string>>();
+  private readonly inFlightOlderRevalidations = new Set<string>();
   private readonly threadStopGeneration = new Map<string, number>();
   private readonly pendingEnqueueClientIds = new Map<string, Set<string>>();
   private readonly cancelledEnqueueClientIds = new Set<string>();
@@ -626,6 +650,9 @@ export class BrowserNaraRuntime {
             becameConnectable,
           });
           this.deviceConfigs.handleDevicePresence(snap.deviceId, connectable, becameConnectable);
+          if (!connectable) {
+            this.clearValidatedAnchorsForDevice(snap.deviceId);
+          }
           this.cachedRunners = this.cachedRunners.map((r) =>
             r.deviceId === snap.deviceId
               ? {
@@ -644,10 +671,29 @@ export class BrowserNaraRuntime {
         const closedDeviceId = (ev.data as { deviceId?: unknown }).deviceId;
         if (typeof closedDeviceId === 'string' && closedDeviceId) {
           this.deviceConfigs.handleLinkClosed(closedDeviceId);
+          this.clearValidatedAnchorsForDevice(closedDeviceId);
         }
       }
       this.emit(ev);
     });
+  }
+
+  private clearValidatedAnchorsForDevice(deviceId: string): void {
+    const prefix = `${deviceId}::`;
+    for (const key of [...this.validatedOlderAnchors.keys()]) {
+      if (key.startsWith(prefix)) {
+        this.validatedOlderAnchors.delete(key);
+      }
+    }
+  }
+
+  private markOlderAnchorValidated(threadId: string, anchorId: string): void {
+    let set = this.validatedOlderAnchors.get(threadId);
+    if (!set) {
+      set = new Set<string>();
+      this.validatedOlderAnchors.set(threadId, set);
+    }
+    set.add(anchorId);
   }
 
   private clearMemoryCaches(): void {
@@ -660,6 +706,9 @@ export class BrowserNaraRuntime {
     this.threadMessagesMemCache.clear();
     this.threadMessagesLiveVersion.clear();
     this.threadMessagesFetchSeq.clear();
+    this.threadHistoryGeneration.clear();
+    this.validatedOlderAnchors.clear();
+    this.inFlightOlderRevalidations.clear();
     this.activeThreadOps.clear();
     this.inFlightFetchCount.clear();
     this.inFlightPushedMessages.clear();
@@ -696,6 +745,7 @@ export class BrowserNaraRuntime {
       if (!this.threadMessagesMemCache.has(threadId)) {
         this.threadMessagesLiveVersion.delete(threadId);
         this.threadMessagesFetchSeq.delete(threadId);
+        this.threadHistoryGeneration.delete(threadId);
         this.lastPersistedThreadMessagesFp.delete(threadId);
       }
     } else {
@@ -717,6 +767,7 @@ export class BrowserNaraRuntime {
       if (!this.activeThreadOps.has(oldestKey)) {
         this.threadMessagesLiveVersion.delete(oldestKey);
         this.threadMessagesFetchSeq.delete(oldestKey);
+        this.threadHistoryGeneration.delete(oldestKey);
         this.lastPersistedThreadMessagesFp.delete(oldestKey);
       }
     }
@@ -911,6 +962,7 @@ export class BrowserNaraRuntime {
       threadKey &&
       this.activeThreadOps.has(threadKey) &&
       (channel === 'local-db:messages:created' ||
+        channel === 'local-db:messages:deleted' ||
         channel === 'local-db:sessions:activity' ||
         channel === 'maker:interaction-request' ||
         channel === 'maker:interaction-dismissed')
@@ -919,6 +971,88 @@ export class BrowserNaraRuntime {
         threadKey,
         (this.threadMessagesLiveVersion.get(threadKey) ?? 0) + 1,
       );
+    }
+
+    if (channel === 'local-db:messages:deleted' && threadKey) {
+      if (this.activeThreadOps.has(threadKey) || this.threadMessagesMemCache.has(threadKey)) {
+        this.threadHistoryGeneration.set(
+          threadKey,
+          (this.threadHistoryGeneration.get(threadKey) ?? 0) + 1,
+        );
+      }
+      this.validatedOlderAnchors.delete(threadKey);
+      void this.localCache.clearThreadHistoryPages(scope, threadKey);
+      const deletedIds = extractDeletedMessageIds(p);
+      const inFlightBuf = this.inFlightPushedMessages.get(threadKey);
+      if (inFlightBuf && deletedIds.size > 0) {
+        const filteredBuf = removeDeletedMessages(inFlightBuf, deletedIds);
+        if (filteredBuf !== inFlightBuf) {
+          inFlightBuf.splice(0, inFlightBuf.length, ...filteredBuf);
+        }
+      }
+      const existing = this.threadMessagesMemCache.get(threadKey);
+      if (existing) {
+        if (deletedIds.size > 0) {
+          const prevList = unwrapMessages(existing.messages);
+          const nextList = removeDeletedMessages(prevList, deletedIds);
+          if (nextList !== prevList) {
+            const updated = boundThreadMessagesResponse(
+              { ...existing, messages: nextList },
+              DEFAULT_MAX_MESSAGES_PER_THREAD,
+            );
+            this.setMemThreadMessages(threadKey, updated);
+            this.persistThreadMessagesIfChanged(scope, this.scopeGeneration, threadKey, updated);
+          }
+        } else {
+          // Unscoped / bulk deletion: drop cached latest page so stale rows cannot be served or merged.
+          this.threadMessagesMemCache.delete(threadKey);
+          this.lastPersistedThreadMessagesFp.delete(threadKey);
+        }
+      }
+    }
+
+    if (channel === 'local-db:sessions:patched' && threadKey && p.patch && typeof p.patch === 'object') {
+      const patch = p.patch as Record<string, unknown>;
+      if ('clearedAt' in patch) {
+        const nextClearedAt = parseMessageTimestamp(patch.clearedAt);
+        const existing = this.threadMessagesMemCache.get(threadKey);
+        const prevClearedAt = extractSessionClearedAt(existing?.session);
+        if (!existing || nextClearedAt !== prevClearedAt) {
+          if (this.activeThreadOps.has(threadKey) || existing) {
+            this.threadHistoryGeneration.set(
+              threadKey,
+              (this.threadHistoryGeneration.get(threadKey) ?? 0) + 1,
+            );
+          }
+          this.validatedOlderAnchors.delete(threadKey);
+          void this.localCache.clearThreadHistoryPages(scope, threadKey);
+          if (existing) {
+            const prevList = unwrapMessages(existing.messages);
+            const surviving =
+              nextClearedAt !== null
+                ? prevList.filter((m) => {
+                    const ts = parseMessageTimestamp(m.createdAt);
+                    return ts !== null && ts > nextClearedAt;
+                  })
+                : prevList;
+            const nextSession = {
+              ...(existing.session ?? {}),
+              clearedAt: patch.clearedAt ?? null,
+            };
+            const updated = boundThreadMessagesResponse(
+              {
+                ...existing,
+                session: nextSession,
+                messages: surviving,
+                hasMoreOlder: false,
+              },
+              DEFAULT_MAX_MESSAGES_PER_THREAD,
+            );
+            this.setMemThreadMessages(threadKey, updated);
+            this.persistThreadMessagesIfChanged(scope, this.scopeGeneration, threadKey, updated);
+          }
+        }
+      }
     }
 
     if (channel === 'local-db:messages:created' && threadKey && p.message && typeof p.message === 'object') {
@@ -944,13 +1078,29 @@ export class BrowserNaraRuntime {
           (m) => (m.id && m.id === msg.id) || (m.clientId && m.clientId === msg.clientId),
         );
         if (!dup) {
+          // Sort before truncating so delayed out-of-order pushes spill the exact rows
+          // dropped from the front of the chronologically ordered tail.
+          const sorted = unwrapMessages([...prevList, msg]);
           const updated = boundThreadMessagesResponse(
             {
               ...existing,
-              messages: [...prevList, msg],
+              messages: sorted,
             },
             DEFAULT_MAX_MESSAGES_PER_THREAD,
           );
+          const boundedList = unwrapMessages(updated.messages);
+          if (sorted.length > boundedList.length) {
+            const anchorId = boundedList[0]?.id?.trim();
+            const overflow = sorted.slice(0, sorted.length - boundedList.length);
+            if (anchorId && overflow.length > 0) {
+              void this.localCache.putOlderThreadHistoryPage(scope, threadKey, {
+                anchorId,
+                messages: overflow,
+                reachedStart: existing.hasMoreOlder === false,
+                clearedAt: extractSessionClearedAt(existing.session),
+              });
+            }
+          }
           this.setMemThreadMessages(threadKey, updated);
           this.persistThreadMessagesIfChanged(scope, this.scopeGeneration, threadKey, updated);
         }
@@ -1534,20 +1684,31 @@ export class BrowserNaraRuntime {
     this.beginThreadOp(threadId);
     const fetchSeq = (this.threadMessagesFetchSeq.get(threadId) ?? 0) + 1;
     this.threadMessagesFetchSeq.set(threadId, fetchSeq);
+    const startHistoryGen = this.threadHistoryGeneration.get(threadId) ?? 0;
     this.inFlightFetchCount.set(threadId, (this.inFlightFetchCount.get(threadId) ?? 0) + 1);
     if (!this.inFlightPushedMessages.has(threadId)) {
       this.inFlightPushedMessages.set(threadId, []);
     }
-    const opts = { limit: Math.min(Math.max(1, limit), 100) };
+    const pageSize = Math.min(Math.max(1, limit), 100);
+    const fetchLimit = pageSize < 100 ? pageSize + 1 : 100;
+    const opts = { limit: fetchLimit };
 
     try {
-      const [messages, session, pendingInteractions, inTurn] = await Promise.all([
+      let sessionFetchFailed = false;
+      const [messages, rawSession, pendingInteractions, inTurn] = await Promise.all([
         this.controller.invoke(executorId, 'local-db:messages:list', [sessionId, opts]),
-        this.controller.invoke<Record<string, unknown> | null>(executorId, 'local-db:sessions:get', [sessionId]).catch(() => null),
+        this.controller
+          .invoke<Record<string, unknown> | null>(executorId, 'local-db:sessions:get', [sessionId])
+          .catch(() => {
+            sessionFetchFailed = true;
+            return null;
+          }),
         this.controller.invoke<ThreadMessagesResponse['pendingInteractions']>(executorId, 'maker:get-pending-interactions', [sessionId]).catch(() => []),
         this.controller.invoke<boolean>(executorId, 'maker:session-in-turn', [sessionId]).catch(() => false),
       ]);
-      const baseList = unwrapMessages(messages);
+      const prevCached = this.threadMessagesMemCache.get(threadId);
+      const session = sessionFetchFailed ? (prevCached?.session ?? null) : rawSession;
+      const { messages: baseList, hasMoreOlder } = resolvePagedMessages(messages, pageSize, fetchLimit);
       const midFlightPushes = this.inFlightPushedMessages.get(threadId) ?? [];
       const mergedList = [...baseList];
       for (const pushed of midFlightPushes) {
@@ -1561,9 +1722,10 @@ export class BrowserNaraRuntime {
         executorId,
         sessionId,
         session,
-        messages: midFlightPushes.length > 0 ? mergedList : messages,
+        messages: mergedList,
         pendingInteractions,
         inTurn,
+        hasMoreOlder,
       };
       const isNewestFetch = this.threadMessagesFetchSeq.get(threadId) === fetchSeq;
       if (this.scopeGeneration === startGen && isNewestFetch) {
@@ -1571,10 +1733,66 @@ export class BrowserNaraRuntime {
           threadId,
           (this.threadMessagesLiveVersion.get(threadId) ?? 0) + 1,
         );
+        const prevClearedAt = extractSessionClearedAt(prevCached?.session);
+        const freshClearedAt = sessionFetchFailed ? prevClearedAt : extractSessionClearedAt(session);
+        const clearedBoundaryChanged =
+          !sessionFetchFailed && Boolean(prevCached) && prevClearedAt !== freshClearedAt;
+
+        if (
+          startScope &&
+          this.activeScope === startScope &&
+          (!hasMoreOlder || clearedBoundaryChanged)
+        ) {
+          this.validatedOlderAnchors.delete(threadId);
+          void this.localCache.clearThreadHistoryPages(startScope, threadId);
+        }
+
+        let cacheCandidateMessages = mergedList;
+        let cacheHasMoreOlder = hasMoreOlder;
+        const deletedMidFetch = (this.threadHistoryGeneration.get(threadId) ?? 0) !== startHistoryGen;
+        if (prevCached && hasMoreOlder && !clearedBoundaryChanged && !deletedMidFetch) {
+          const reconciled = mergeFreshLatestPage({
+            prevMessages: unwrapMessages(prevCached.messages),
+            prevHasMoreOlder: prevCached.hasMoreOlder,
+            prevClearedAt,
+            freshPage: mergedList,
+            freshHasMoreOlder: hasMoreOlder,
+            freshClearedAt,
+          });
+          cacheCandidateMessages = reconciled.messages;
+          cacheHasMoreOlder = reconciled.hasMoreOlder;
+        }
+
+        const sortedCandidates = unwrapMessages(cacheCandidateMessages);
         const bounded = boundThreadMessagesResponse(
-          { ...liveResult, messages: mergedList },
+          { ...liveResult, messages: sortedCandidates, hasMoreOlder: cacheHasMoreOlder },
           DEFAULT_MAX_MESSAGES_PER_THREAD,
         );
+        const boundedList = unwrapMessages(bounded.messages);
+
+        // If merging a fresh tail pushed older contiguous messages past the hot-tail cap,
+        // spill them into `threadHistoryPages` so they remain instantly available offline.
+        if (
+          startScope &&
+          this.activeScope === startScope &&
+          !sessionFetchFailed &&
+          sortedCandidates.length > boundedList.length
+        ) {
+          const anchorId = boundedList[0]?.id?.trim();
+          const overflow = sortedCandidates.slice(
+            0,
+            sortedCandidates.length - boundedList.length,
+          );
+          if (anchorId && overflow.length > 0) {
+            void this.localCache.putOlderThreadHistoryPage(startScope, threadId, {
+              anchorId,
+              messages: overflow,
+              reachedStart: !cacheHasMoreOlder,
+              clearedAt: freshClearedAt,
+            });
+          }
+        }
+
         this.setMemThreadMessages(threadId, bounded);
         if (startScope && this.activeScope === startScope) {
           this.persistThreadMessagesIfChanged(startScope, startGen, threadId, bounded);
@@ -1595,7 +1813,278 @@ export class BrowserNaraRuntime {
     }
   }
 
+  /**
+   * Loads the next older page of messages strictly before the given cursor, checking
+   * the local IndexedDB chunk cache first (zero latency, works offline) before falling
+   * back to `local-db:messages:list` over device-link and persisting fetched pages locally.
+   */
+  async loadOlderThreadMessages(
+    threadId: string,
+    opts: {
+      beforeId?: string;
+      beforeTs?: number;
+      beforeRowid?: number;
+      limit?: number;
+      clearedAt?: number | null;
+      cacheOnly?: boolean;
+    },
+  ): Promise<OlderThreadMessagesResponse> {
+    const parsed = parseThreadKey(threadId);
+    if (!parsed) throw new Error('Invalid thread id');
+    const { executorId, sessionId } = parsed;
+    const pageSize = Math.min(Math.max(1, opts.limit ?? 80), 100);
+    const startGen = this.scopeGeneration;
+    const startScope = this.activeScope ?? this.getCurrentScope();
+    const beforeId = typeof opts.beforeId === 'string' && opts.beforeId.trim() ? opts.beforeId.trim() : undefined;
+    const beforeTs = typeof opts.beforeTs === 'number' && Number.isFinite(opts.beforeTs) ? opts.beforeTs : undefined;
+    const beforeRowid =
+      typeof opts.beforeRowid === 'number' && Number.isFinite(opts.beforeRowid) ? opts.beforeRowid : undefined;
+    const clearedAt =
+      opts.clearedAt !== undefined
+        ? opts.clearedAt
+        : extractSessionClearedAt(this.threadMessagesMemCache.get(threadId)?.session);
+
+    if (!beforeId && beforeTs === undefined) {
+      return { threadId, messages: [], hasMoreOlder: false, source: 'cache' };
+    }
+
+    this.beginThreadOp(threadId);
+    const startHistoryGen = this.threadHistoryGeneration.get(threadId) ?? 0;
+
+    try {
+      // 1. Local IndexedDB cache lookup (instant, works even when runner is offline).
+      if (startScope && beforeId) {
+        const cached = await this.localCache.getOlderThreadHistoryPage(
+          startScope,
+          threadId,
+          beforeId,
+          clearedAt,
+          pageSize,
+        );
+        if (
+          this.scopeGeneration !== startGen ||
+          this.activeScope !== startScope ||
+          (this.threadHistoryGeneration.get(threadId) ?? 0) !== startHistoryGen
+        ) {
+          return { threadId, messages: [], hasMoreOlder: false, source: 'cache' };
+        }
+        if (cached !== null) {
+          // Stale-While-Revalidate: serve cached history instantaneously, and when online
+          // after a subscription gap silently revalidate once against the runner so turns
+          // deleted while disconnected cannot stay visible.
+          if (!opts.cacheOnly && !this.validatedOlderAnchors.get(threadId)?.has(beforeId)) {
+            this.scheduleOlderAnchorRevalidation({
+              scope: startScope,
+              startGen,
+              startHistoryGen,
+              threadId,
+              executorId,
+              sessionId,
+              beforeId,
+              beforeTs,
+              beforeRowid,
+              pageSize,
+              clearedAt,
+              cachedMessages: cached.messages,
+              cachedHasMoreOlder: cached.hasMoreOlder,
+            });
+          }
+          return {
+            threadId,
+            messages: cached.messages,
+            hasMoreOlder: cached.hasMoreOlder,
+            source: 'cache',
+          };
+        }
+      }
+
+      if (opts.cacheOnly) {
+        return { threadId, messages: [], hasMoreOlder: true, source: 'cache' };
+      }
+
+      // 2. Remote fetch from runner over device-link with `limit + 1` probe.
+      const remote = await this.fetchOlderRemotePage({
+        executorId,
+        sessionId,
+        beforeId,
+        beforeTs,
+        beforeRowid,
+        pageSize,
+      });
+
+      if (
+        this.scopeGeneration !== startGen ||
+        (this.threadHistoryGeneration.get(threadId) ?? 0) !== startHistoryGen
+      ) {
+        return { threadId, messages: [], hasMoreOlder: true, source: 'remote' };
+      }
+
+      if (beforeId && !remote.rejectedNewerThanCursor) {
+        this.markOlderAnchorValidated(threadId, beforeId);
+      }
+
+      // 3. Persist fetched page into IndexedDB so future scroll-ups & offline reads are instant.
+      if (
+        startScope &&
+        beforeId &&
+        this.scopeGeneration === startGen &&
+        this.activeScope === startScope &&
+        !remote.rejectedNewerThanCursor
+      ) {
+        void this.localCache.putOlderThreadHistoryPage(startScope, threadId, {
+          anchorId: beforeId,
+          messages: remote.messages,
+          reachedStart: !remote.hasMoreOlder,
+          clearedAt,
+        });
+      }
+
+      return {
+        threadId,
+        messages: remote.messages,
+        hasMoreOlder: remote.hasMoreOlder,
+        source: 'remote',
+      };
+    } finally {
+      if (this.scopeGeneration === startGen) {
+        this.endThreadOp(threadId);
+      }
+    }
+  }
+
+  private async fetchOlderRemotePage(params: {
+    executorId: string;
+    sessionId: string;
+    beforeId?: string;
+    beforeTs?: number;
+    beforeRowid?: number;
+    pageSize: number;
+  }): Promise<{
+    messages: RawMessage[];
+    hasMoreOlder: boolean;
+    rejectedNewerThanCursor: boolean;
+  }> {
+    const { executorId, sessionId, beforeId, beforeTs, beforeRowid, pageSize } = params;
+    const fetchLimit = pageSize < 100 ? pageSize + 1 : 100;
+    const invokeList = async (query: { before?: string; beforeTs?: number }) => {
+      const listOpts: Record<string, unknown> = { limit: fetchLimit, ...query };
+      const raw = await this.controller.invoke(executorId, 'local-db:messages:list', [sessionId, listOpts]);
+      return resolvePagedMessages(raw, pageSize, fetchLimit);
+    };
+
+    const cursor = { beforeId, beforeTs, beforeRowid };
+    let page = await invokeList(beforeId ? { before: beforeId } : { beforeTs });
+    let filtered = filterStrictlyOlderMessages(page.messages, cursor);
+
+    // If `beforeId` was missing on Desktop (so Desktop fell back to the newest page —
+    // even if that page partially straddles `beforeTs`), retry once using `beforeTs`
+    // so older history remains reachable.
+    if (beforeId && beforeTs !== undefined && filtered.rejectedNewerThanCursor) {
+      page = await invokeList({ beforeTs });
+      filtered = filterStrictlyOlderMessages(page.messages, { beforeTs, beforeRowid });
+    }
+
+    const effectiveMessages = filtered.messages;
+    const effectiveHasMore =
+      effectiveMessages.length === 0
+        ? false
+        : page.hasMoreOlder && !filtered.rejectedNewerThanCursor;
+
+    return {
+      messages: effectiveMessages,
+      hasMoreOlder: effectiveHasMore,
+      rejectedNewerThanCursor: filtered.rejectedNewerThanCursor,
+    };
+  }
+
+  private scheduleOlderAnchorRevalidation(params: {
+    scope: string;
+    startGen: number;
+    startHistoryGen: number;
+    threadId: string;
+    executorId: string;
+    sessionId: string;
+    beforeId: string;
+    beforeTs?: number;
+    beforeRowid?: number;
+    pageSize: number;
+    clearedAt: number | null;
+    cachedMessages: RawMessage[];
+    cachedHasMoreOlder: boolean;
+  }): void {
+    const inflightKey = `${params.threadId}::${params.beforeId}`;
+    if (this.inFlightOlderRevalidations.has(inflightKey)) return;
+    this.inFlightOlderRevalidations.add(inflightKey);
+    this.beginThreadOp(params.threadId);
+
+    void this.fetchOlderRemotePage({
+      executorId: params.executorId,
+      sessionId: params.sessionId,
+      beforeId: params.beforeId,
+      beforeTs: params.beforeTs,
+      beforeRowid: params.beforeRowid,
+      pageSize: params.pageSize,
+    })
+      .then((remote) => {
+        if (
+          this.scopeGeneration !== params.startGen ||
+          this.activeScope !== params.scope ||
+          (this.threadHistoryGeneration.get(params.threadId) ?? 0) !== params.startHistoryGen ||
+          remote.rejectedNewerThanCursor
+        ) {
+          return;
+        }
+        this.markOlderAnchorValidated(params.threadId, params.beforeId);
+
+        const sameHasMore = remote.hasMoreOlder === params.cachedHasMoreOlder;
+        const sameLength = remote.messages.length === params.cachedMessages.length;
+        const samePayload =
+          sameHasMore &&
+          sameLength &&
+          remote.messages.every((m, idx) => {
+            const prev = params.cachedMessages[idx];
+            return (
+              prev !== undefined &&
+              prev.id === m.id &&
+              prev.clientId === m.clientId &&
+              JSON.stringify(prev.content) === JSON.stringify(m.content)
+            );
+          });
+
+        if (samePayload) return;
+
+        void this.localCache.putOlderThreadHistoryPage(params.scope, params.threadId, {
+          anchorId: params.beforeId,
+          messages: remote.messages,
+          reachedStart: !remote.hasMoreOlder,
+          clearedAt: params.clearedAt,
+        });
+
+        const previousIds = params.cachedMessages
+          .map((m) => m.id || m.clientId || '')
+          .filter((id) => Boolean(id));
+        this.emit({
+          type: 'thread-history-revalidated',
+          data: {
+            threadId: params.threadId,
+            anchorId: params.beforeId,
+            previousIds,
+            messages: remote.messages,
+            hasMoreOlder: remote.hasMoreOlder,
+          },
+        });
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        this.inFlightOlderRevalidations.delete(inflightKey);
+        if (this.scopeGeneration === params.startGen) {
+          this.endThreadOp(params.threadId);
+        }
+      });
+  }
+
   async unsubscribeThread(threadId: string): Promise<void> {
+    this.validatedOlderAnchors.delete(threadId);
     const parsed = parseThreadKey(threadId);
     if (!parsed) return;
     await this.controller
@@ -1607,6 +2096,7 @@ export class BrowserNaraRuntime {
     const parsed = parseThreadKey(threadId);
     if (!parsed) throw new Error('Invalid thread id');
     if (previousThreadId && previousThreadId !== threadId) {
+      this.validatedOlderAnchors.delete(previousThreadId);
       void this.localCache.flushPendingWrites(this.activeScope ?? undefined);
       const prevParsed = parseThreadKey(previousThreadId);
       if (prevParsed) {
