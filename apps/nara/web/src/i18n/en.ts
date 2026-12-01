@@ -443,6 +443,7 @@ export const en = {
   'shortcuts.recordHint': 'Press keys… (Esc to cancel)',
   'shortcuts.clickToEdit': 'Click to customize shortcut',
   'shortcuts.fixedHint': 'Built-in shortcut',
+  'shortcuts.pwaAliasHint': 'PWA alias',
   'shortcuts.conflict': 'Conflicts with "{other}"',
   'shortcuts.emptySearch': 'No shortcuts match "{query}".',
   'shortcuts.cat.navigation': 'Navigation',

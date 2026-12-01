@@ -41,6 +41,7 @@ import {
   eventToCombo,
   findShortcutConflict,
   formatShortcutForDisplay,
+  getActivePwaAliasCombos,
   type ComposerSendMode,
   type ShortcutActionId,
   type ShortcutBindings,
@@ -88,6 +89,7 @@ export function SettingsView({
   colorBlind,
   bindings,
   overrides,
+  allowPwaAliases,
   sendMode,
   notificationsEnabled,
   notificationCapability,
@@ -116,6 +118,7 @@ export function SettingsView({
   colorBlind: boolean;
   bindings: ShortcutBindings;
   overrides: ShortcutOverrides;
+  allowPwaAliases: boolean;
   sendMode: ComposerSendMode;
   notificationsEnabled: boolean;
   notificationCapability: NotificationCapability;
@@ -204,11 +207,14 @@ export function SettingsView({
             ? sendMessageDisplay
             : formatShortcutForDisplay(bindings[def.id], isMac)
         ).toLowerCase();
-        return label.includes(query) || desc.includes(query) || combo.includes(query);
+        const aliasMatch = getActivePwaAliasCombos(def.id, bindings, allowPwaAliases).some((alias) =>
+          formatShortcutForDisplay(alias, isMac).toLowerCase().includes(query),
+        );
+        return label.includes(query) || desc.includes(query) || combo.includes(query) || aliasMatch;
       });
       return { category, items };
     }).filter((g) => g.items.length > 0);
-  }, [query, bindings, isMac, sendMessageDescKey, sendMessageDisplay, t]);
+  }, [query, bindings, allowPwaAliases, isMac, sendMessageDescKey, sendMessageDisplay, t]);
 
   const modKeyLabel = isMac ? '⌘' : 'Ctrl';
   const sendModeOptions: ReadonlyArray<{ value: ComposerSendMode; label: string }> = [
@@ -676,6 +682,7 @@ export function SettingsView({
                         def.id === 'sendMessage'
                           ? sendMessageDisplay
                           : formatShortcutForDisplay(bindings[def.id], isMac);
+                      const activeAliases = getActivePwaAliasCombos(def.id, bindings, allowPwaAliases);
                       const descKey = def.id === 'sendMessage' ? sendMessageDescKey : def.descKey;
                       return (
                         <div key={def.id} className="nara-shortcut-row">
@@ -708,6 +715,15 @@ export function SettingsView({
                                 <RotateCcw size={12} />
                               </button>
                             )}
+                            {activeAliases.map((aliasCombo) => (
+                              <span
+                                key={aliasCombo}
+                                className="nara-shortcut-cap fixed"
+                                title={t('shortcuts.pwaAliasHint')}
+                              >
+                                {formatShortcutForDisplay(aliasCombo, isMac)}
+                              </span>
+                            ))}
                             {def.editable ? (
                               <button
                                 type="button"

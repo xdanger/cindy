@@ -9,6 +9,7 @@ import {
   sanitizeNotificationTargetUrl,
   shouldDispatchNotificationForThread,
   showNaraNotification,
+  supportsStandaloneWindowShortcuts,
   type NotificationDispatchContext,
 } from './pwa';
 
@@ -96,6 +97,90 @@ describe('PWA environment & capability detection', () => {
     expect(chromeDesktop.isSafari).toBe(false);
     expect(resolveInstallHintKind(chromeDesktop, true)).toBe('prompt');
     expect(resolveInstallHintKind(chromeDesktop, false)).toBe('browser-menu');
+    expect(supportsStandaloneWindowShortcuts(chromeDesktop)).toBe(false);
+  });
+
+  it('enables standalone window shortcut aliases only in desktop non-Safari standalone PWAs', () => {
+    const chromeMacStandalone = detectPwaEnvironment({
+      userAgent:
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      platform: 'MacIntel',
+      maxTouchPoints: 0,
+      standaloneMatch: true,
+      navigatorStandalone: false,
+      isSecureContext: true,
+    });
+    expect(supportsStandaloneWindowShortcuts(chromeMacStandalone)).toBe(true);
+
+    const edgeWinStandalone = detectPwaEnvironment({
+      userAgent:
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0',
+      platform: 'Win32',
+      maxTouchPoints: 0,
+      standaloneMatch: true,
+      navigatorStandalone: false,
+      isSecureContext: true,
+    });
+    expect(supportsStandaloneWindowShortcuts(edgeWinStandalone)).toBe(true);
+
+    const chromeLinuxStandalone = detectPwaEnvironment({
+      userAgent:
+        'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      platform: 'Linux x86_64',
+      maxTouchPoints: 0,
+      standaloneMatch: true,
+      navigatorStandalone: false,
+      isSecureContext: true,
+    });
+    expect(supportsStandaloneWindowShortcuts(chromeLinuxStandalone)).toBe(true);
+
+    const androidPhoneStandalone = detectPwaEnvironment({
+      userAgent:
+        'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
+      platform: 'Linux armv8l',
+      maxTouchPoints: 5,
+      standaloneMatch: true,
+      navigatorStandalone: false,
+      isSecureContext: true,
+    });
+    expect(androidPhoneStandalone.isAndroid).toBe(true);
+    expect(androidPhoneStandalone.isDesktop).toBe(false);
+    expect(supportsStandaloneWindowShortcuts(androidPhoneStandalone)).toBe(false);
+
+    const androidTabletStandalone = detectPwaEnvironment({
+      userAgent:
+        'Mozilla/5.0 (Linux; Android 14; Pixel Tablet) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      platform: 'Linux armv8l',
+      maxTouchPoints: 5,
+      standaloneMatch: true,
+      navigatorStandalone: false,
+      isSecureContext: true,
+    });
+    expect(androidTabletStandalone.isAndroid).toBe(true);
+    expect(androidTabletStandalone.isDesktop).toBe(false);
+    expect(supportsStandaloneWindowShortcuts(androidTabletStandalone)).toBe(false);
+
+    const safariMacStandalone = detectPwaEnvironment({
+      userAgent:
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15',
+      platform: 'MacIntel',
+      maxTouchPoints: 0,
+      standaloneMatch: true,
+      navigatorStandalone: false,
+      isSecureContext: true,
+    });
+    expect(supportsStandaloneWindowShortcuts(safariMacStandalone)).toBe(false);
+
+    const ipadStandalone = detectPwaEnvironment({
+      userAgent:
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15',
+      platform: 'MacIntel',
+      maxTouchPoints: 5,
+      standaloneMatch: true,
+      navigatorStandalone: true,
+      isSecureContext: true,
+    });
+    expect(supportsStandaloneWindowShortcuts(ipadStandalone)).toBe(false);
   });
 
   it('sanitizes notification target URLs and classifies activity phases strictly', () => {

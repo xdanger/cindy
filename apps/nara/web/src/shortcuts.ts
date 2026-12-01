@@ -28,6 +28,8 @@ export interface ShortcutDefinition {
   labelKey: MessageKey;
   descKey: MessageKey;
   defaultCombo: string;
+  /** Optional fallback combos enabled in standalone PWAs when no primary binding claims them. */
+  pwaAliasCombos?: readonly string[];
   /** Whether the global shortcut fires while focus is inside an input/textarea. */
   allowInInput: boolean;
   /** Whether users can rebind this shortcut in Settings. */
@@ -112,6 +114,7 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     labelKey: 'shortcuts.action.newThread.label',
     descKey: 'shortcuts.action.newThread.desc',
     defaultCombo: 'Mod+Shift+O',
+    pwaAliasCombos: ['Mod+N'],
     allowInInput: true,
     editable: true,
   },
@@ -295,6 +298,74 @@ export function matchesShortcut(
   const actual = eventToCombo(event, isMac, false);
   if (!actual) return false;
   return actual === normalizeCombo(combo);
+}
+
+export interface ShortcutMatchOptions {
+  /** Whether the keydown target is inside an editable input/textarea/contenteditable. */
+  inInput?: boolean;
+  /** Whether standalone PWA fallback aliases (e.g. `Mod+N` for `newThread`) are enabled. */
+  allowPwaAliases?: boolean;
+}
+
+/**
+ * Matches a global keydown event to a shortcut action (excluding `sendMessage`,
+ * which is handled directly by the composer). Primary bindings always take
+ * precedence over `pwaAliasCombos`; if any primary binding claims the combo,
+ * no PWA alias may steal it even when the primary action is suppressed in inputs.
+ */
+export function matchGlobalShortcutAction(
+  event: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'> & { code?: string },
+  bindings: ShortcutBindings,
+  isMac: boolean,
+  options: ShortcutMatchOptions = {},
+): Exclude<ShortcutActionId, 'sendMessage'> | null {
+  const actual = eventToCombo(event, isMac, false);
+  if (!actual) return null;
+
+  const inInput = Boolean(options.inInput);
+  let claimedByPrimary = false;
+
+  for (const def of SHORTCUT_DEFINITIONS) {
+    if (normalizeCombo(bindings[def.id]) !== actual) continue;
+    claimedByPrimary = true;
+    if (def.id === 'sendMessage') continue;
+    if (inInput && !def.allowInInput) continue;
+    return def.id;
+  }
+
+  if (!options.allowPwaAliases || claimedByPrimary) {
+    return null;
+  }
+
+  for (const def of SHORTCUT_DEFINITIONS) {
+    if (def.id === 'sendMessage') continue;
+    if (inInput && !def.allowInInput) continue;
+    if (def.pwaAliasCombos?.some((alias) => normalizeCombo(alias) === actual)) {
+      return def.id;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Returns active PWA alias combos for `actionId` that are enabled in the current
+ * environment and not claimed by any primary binding.
+ */
+export function getActivePwaAliasCombos(
+  actionId: ShortcutActionId,
+  bindings: ShortcutBindings,
+  allowPwaAliases: boolean,
+): string[] {
+  if (!allowPwaAliases || actionId === 'sendMessage') return [];
+  const def = SHORTCUT_DEFINITIONS.find((entry) => entry.id === actionId);
+  if (!def?.pwaAliasCombos?.length) return [];
+  const claimedPrimary = new Set(
+    SHORTCUT_DEFINITIONS.map((entry) => normalizeCombo(bindings[entry.id])),
+  );
+  return def.pwaAliasCombos
+    .map((alias) => normalizeCombo(alias))
+    .filter((alias) => alias && !claimedPrimary.has(alias));
 }
 
 export function formatShortcutForDisplay(combo: string, isMac: boolean): string {
