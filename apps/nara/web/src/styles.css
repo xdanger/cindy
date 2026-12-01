@@ -2031,6 +2031,7 @@ button:disabled {
 
 .nara-msg-user-bubble {
   max-width: 78%;
+  min-width: 0;
   padding: 11px 15px;
   border-radius: 14px;
   background: var(--nara-user-bubble-bg);
@@ -2038,8 +2039,8 @@ button:disabled {
   color: var(--nara-fg);
   font-size: 0.875rem;
   line-height: 1.55;
-  white-space: pre-wrap;
   word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 /* Collapsible work-activity group (rolling latest-5 live preview while running, auto-collapses when done) */
@@ -4136,8 +4137,72 @@ button:disabled {
 }
 
 .nara-msg-user-text {
+  min-width: 0;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.nara-msg-user-plain {
   white-space: pre-wrap;
   word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.nara-prose-user :not(pre) > code {
+  background: var(--nara-inline-code-bg);
+}
+
+.nara-prose-user p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.nara-prose-user li > p {
+  margin: 0;
+}
+
+.nara-prose-user .nara-prose-user-empty {
+  min-height: 1.55em;
+}
+
+.nara-prose-user h1 {
+  font-size: 1.2em;
+  margin: 0.7em 0 0.3em;
+}
+
+.nara-prose-user h2 {
+  font-size: 1.1em;
+  margin: 0.65em 0 0.25em;
+}
+
+.nara-prose-user h3 {
+  font-size: 1.02em;
+  margin: 0.55em 0 0.2em;
+}
+
+.nara-prose-user ul,
+.nara-prose-user ol {
+  margin: 0.35em 0;
+}
+
+.nara-prose-user li {
+  margin: 0.15em 0;
+}
+
+.nara-prose-user blockquote {
+  margin: 0.45em 0;
+}
+
+.nara-prose-user .nara-code-block {
+  margin: 0.55em 0;
+}
+
+.nara-prose.nara-prose-user > *:first-child {
+  margin-top: 0;
+}
+
+.nara-prose.nara-prose-user > *:last-child {
+  margin-bottom: 0;
 }
 
 .nara-msg-attachments {

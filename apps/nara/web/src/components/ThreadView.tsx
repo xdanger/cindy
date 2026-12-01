@@ -121,7 +121,7 @@ import {
   useVirtualKeyboardActive,
   type MarkdownComposerHandle,
 } from './MarkdownComposer';
-import { MarkdownProse } from './MarkdownProse';
+import { MarkdownProse, UserMessageMarkdown } from './MarkdownProse';
 import { ModelPicker } from './ModelPicker';
 
 const FEATURE_TAB_LABEL_KEYS: Record<ThreadFeatureTabKind, MessageKey> = {
@@ -148,7 +148,7 @@ function FeatureTabIcon({ kind, size = 12 }: { kind: ThreadFeatureTabKind; size?
   }
 }
 
-const TranscriptItemRow = memo(
+export const TranscriptItemRow = memo(
   function TranscriptItemRow({
     item,
     executorId,
@@ -209,7 +209,11 @@ const TranscriptItemRow = memo(
                 onPreviewImage={onPreviewImage}
               />
             )}
-            {item.text && <div className="nara-msg-user-text">{item.text}</div>}
+            {item.text && (
+              <div className="nara-msg-user-text">
+                <UserMessageMarkdown text={item.text} />
+              </div>
+            )}
           </div>
         </div>
       );
