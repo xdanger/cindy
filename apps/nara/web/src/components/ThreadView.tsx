@@ -61,7 +61,6 @@ import type { StreamingState } from '../streamingReconcile';
 
 export type { StreamingState };
 import type {
-  InteractionRequest,
   PendingInteractionEntry,
   QueuedInputItem,
   RawMessage,
@@ -82,6 +81,11 @@ import {
   type TranscriptItem,
 } from '../transcriptModel';
 import { ActivityGroup } from './ActivityGroup';
+import {
+  InteractionCard,
+  TranscriptAskUserCard,
+  TranscriptPlanReviewCard,
+} from './InteractionCard';
 import {
   THREAD_CHAT_TAB_ID,
   type ThreadFeatureTab,
@@ -142,173 +146,6 @@ function FeatureTabIcon({ kind, size = 12 }: { kind: ThreadFeatureTabKind; size?
     case 'artifacts':
       return <Layers size={size} style={style} />;
   }
-}
-
-function InteractionCard({
-  entry,
-  onResolve,
-}: {
-  entry: PendingInteractionEntry;
-  onResolve: (requestId: string, decision: unknown) => Promise<void>;
-}) {
-  const { t } = useI18n();
-  const req = (entry.request ?? entry) as InteractionRequest;
-  const [answers, setAnswers] = useState<Record<string, string>>({});
-  const [submitting, setSubmitting] = useState(false);
-
-  if (!req?.requestId) return null;
-
-  const submit = async (decision: unknown) => {
-    setSubmitting(true);
-    try {
-      await onResolve(req.requestId, decision);
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const hasPendingDraft =
-    submitting || Object.values(answers).some((value) => value.trim().length > 0);
-
-  if (req.kind === 'permission') {
-    return (
-      <div className="nara-interaction-card" data-composer-busy={hasPendingDraft ? 'true' : undefined}>
-        <div className="nara-interaction-title">
-          <AlertCircle size={15} style={{ color: 'var(--nara-amber)' }} />
-          <span>{t('thread.interaction.permissionTitle', { tool: req.displayName || req.toolName || 'Tool' })}</span>
-        </div>
-        {req.description && (
-          <div style={{ fontSize: '0.78125rem', color: 'var(--nara-fg-secondary)' }}>
-            {req.description}
-          </div>
-        )}
-        {req.input !== undefined && (
-          <pre className="nara-interaction-pre">{JSON.stringify(req.input, null, 2)}</pre>
-        )}
-        <div style={{ display: 'flex', gap: 8 }}>
-          <button
-            type="button"
-            className="nara-btn-primary"
-            disabled={submitting}
-            onClick={() => void submit({ kind: 'permission', behavior: 'allow' })}
-          >
-            {t('thread.interaction.allow')}
-          </button>
-          <button
-            type="button"
-            className="nara-btn-danger"
-            disabled={submitting}
-            onClick={() => void submit({ kind: 'permission', behavior: 'deny', reason: 'Denied from Nara' })}
-          >
-            {t('thread.interaction.deny')}
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  if (req.kind === 'plan_review') {
-    return (
-      <div className="nara-interaction-card" data-composer-busy={hasPendingDraft ? 'true' : undefined}>
-        <div className="nara-interaction-title">
-          <AlertCircle size={15} style={{ color: 'var(--nara-amber)' }} />
-          <span>{t('thread.interaction.planTitle')}</span>
-        </div>
-        {req.plan && (
-          <div
-            style={{
-              maxHeight: 220,
-              overflow: 'auto',
-              padding: '8px 10px',
-              borderRadius: 8,
-              background: 'var(--nara-code-bg)',
-              border: '1px solid var(--nara-border)',
-              fontSize: '0.8125rem',
-            }}
-          >
-            <MarkdownProse text={req.plan} />
-          </div>
-        )}
-        <div style={{ display: 'flex', gap: 8 }}>
-          <button
-            type="button"
-            className="nara-btn-primary"
-            disabled={submitting}
-            onClick={() => void submit({ kind: 'plan_review', behavior: 'allow' })}
-          >
-            {t('thread.interaction.approvePlan')}
-          </button>
-          <button
-            type="button"
-            className="nara-btn-danger"
-            disabled={submitting}
-            onClick={() => void submit({ kind: 'plan_review', behavior: 'deny', reason: 'Rejected from Nara' })}
-          >
-            {t('thread.interaction.deny')}
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  if (req.kind === 'ask_user_question' && Array.isArray(req.questions)) {
-    return (
-      <div className="nara-interaction-card" data-composer-busy={hasPendingDraft ? 'true' : undefined}>
-        <div className="nara-interaction-title">
-          <AlertCircle size={15} style={{ color: 'var(--nara-blue)' }} />
-          <span>{t('thread.interaction.questionTitle')}</span>
-        </div>
-        {req.questions.map((q, idx) => {
-          const key = q.id || q.question || q.header || `q_${idx}`;
-          const val = answers[key] ?? '';
-          return (
-            <div key={key} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <div style={{ fontSize: '0.8125rem', fontWeight: 500 }}>{q.question || key}</div>
-              {Array.isArray(q.options) && q.options.length > 0 && (
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                  {q.options.map((opt) => (
-                    <button
-                      key={opt.label}
-                      type="button"
-                      className={`nara-mode-pill ${val === opt.label ? 'active' : ''}`}
-                      title={opt.description}
-                      onClick={() => setAnswers((prev) => ({ ...prev, [key]: opt.label }))}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              )}
-              <input
-                className="nara-input"
-                style={{ minHeight: 32, fontSize: '0.8125rem' }}
-                placeholder={t('thread.interaction.answerPlaceholder')}
-                value={val}
-                onChange={(e) => setAnswers((prev) => ({ ...prev, [key]: e.target.value }))}
-              />
-            </div>
-          );
-        })}
-        <div>
-          <button
-            type="button"
-            className="nara-btn-primary"
-            disabled={submitting}
-            onClick={() => void submit({ kind: 'ask_user_question', answers })}
-          >
-            {t('thread.interaction.submitAnswer')}
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="nara-interaction-card">
-      <div className="nara-interaction-title">{t('thread.interaction.genericTitle', { kind: req.kind })}</div>
-      <pre className="nara-interaction-pre">{JSON.stringify(req, null, 2)}</pre>
-    </div>
-  );
 }
 
 const TranscriptItemRow = memo(
@@ -397,6 +234,25 @@ const TranscriptItemRow = memo(
         </div>
       );
     }
+    if (item.kind === 'ask_user') {
+      return (
+        <div data-transcript-key={item.key}>
+          <TranscriptAskUserCard classification={item.classification} />
+        </div>
+      );
+    }
+    if (item.kind === 'plan_review') {
+      return (
+        <div data-transcript-key={item.key}>
+          <TranscriptPlanReviewCard
+            status={item.status}
+            plan={item.plan}
+            planFilePath={item.planFilePath}
+            feedback={item.feedback}
+          />
+        </div>
+      );
+    }
     return (
       <div className="nara-msg-assistant" data-transcript-key={item.key}>
         <MarkdownProse text={item.text} />
@@ -419,6 +275,39 @@ const TranscriptItemRow = memo(
     if (a.kind !== b.kind || a.key !== b.key) return false;
     if (a.kind === 'assistant' && b.kind === 'assistant') return a.text === b.text;
     if (a.kind === 'error' && b.kind === 'error') return a.text === b.text;
+    if (a.kind === 'plan_review' && b.kind === 'plan_review') {
+      return (
+        a.requestId === b.requestId &&
+        a.status === b.status &&
+        a.plan === b.plan &&
+        a.planFilePath === b.planFilePath &&
+        a.feedback === b.feedback
+      );
+    }
+    if (a.kind === 'ask_user' && b.kind === 'ask_user') {
+      if (
+        a.requestId !== b.requestId ||
+        a.classification.kind !== b.classification.kind ||
+        a.classification.withdrawalReason !== b.classification.withdrawalReason ||
+        a.classification.items.length !== b.classification.items.length
+      ) {
+        return false;
+      }
+      for (let i = 0; i < a.classification.items.length; i += 1) {
+        const ia = a.classification.items[i]!;
+        const ib = b.classification.items[i]!;
+        if (
+          ia.key !== ib.key ||
+          ia.status !== ib.status ||
+          ia.question.question !== ib.question.question ||
+          ia.answerItems.length !== ib.answerItems.length ||
+          ia.answerItems.some((ans, j) => ans !== ib.answerItems[j])
+        ) {
+          return false;
+        }
+      }
+      return true;
+    }
     if (a.kind === 'user' && b.kind === 'user') {
       if (a.text !== b.text) return false;
       if (
@@ -507,6 +396,7 @@ export function ThreadView({
   messages,
   streaming,
   pendingInteractions,
+  pendingInteractionsKnown = true,
   inputProjection = null,
   modelSwitchIntent = null,
   pendingCreation = null,
@@ -558,6 +448,7 @@ export function ThreadView({
   messages: RawMessage[];
   streaming: StreamingState;
   pendingInteractions: PendingInteractionEntry[];
+  pendingInteractionsKnown?: boolean;
   inputProjection?: ThreadInputProjection | null;
   modelSwitchIntent?: ThreadModelSwitchIntent | null;
   pendingCreation?: PendingThreadCreation | null;
@@ -2375,9 +2266,21 @@ export function ThreadView({
     [messages, activeErrorPersistId],
   );
   visibleMessagesRef.current = visibleMessages;
+  const pendingInteractionIds = useMemo(() => {
+    if (!pendingInteractionsKnown) return undefined;
+    const ids = new Set<string>();
+    for (const entry of pendingInteractions) {
+      const reqId = entry.request?.requestId ?? entry.requestId;
+      if (typeof reqId === 'string' && reqId) ids.add(reqId);
+    }
+    return ids;
+  }, [pendingInteractions, pendingInteractionsKnown]);
   const transcriptItems = useMemo(
-    () => buildTranscriptItems(visibleMessages, hasStreaming ? streaming : null, inTurn),
-    [visibleMessages, hasStreaming, streaming, inTurn],
+    () =>
+      buildTranscriptItems(visibleMessages, hasStreaming ? streaming : null, inTurn, {
+        pendingInteractionIds,
+      }),
+    [visibleMessages, hasStreaming, streaming, inTurn, pendingInteractionIds],
   );
   const trailingTranscriptItem = transcriptItems[transcriptItems.length - 1];
   const hasTrailingRunningActivity =

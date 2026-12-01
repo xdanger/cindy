@@ -1268,4 +1268,137 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
       expect(items[1].automationOrigin).toBeUndefined();
     }
   });
+
+  // Basis: Persisted ask_user and plan_review rows must render as structured transcript cards (or be suppressed while still pending in the live bottom panel) instead of falling through to raw fenced JSON blocks.
+  // Coverage gap: Prior transcript tests never exercised role='ask_user' or role='plan_review', allowing raw JSON objects to leak into the message stream.
+  // Minimal failing input: Messages containing role='ask_user' (pending & answered) and role='plan_review' (pending & approved) passed to buildTranscriptItems.
+  // Tier: unit
+  it('normalizes ask_user and plan_review rows into structured items and suppresses active pending duplicates', () => {
+    const messages = [
+      {
+        id: 'ask-pending',
+        role: 'ask_user',
+        content: {
+          requestId: 'acp-elicitation-1',
+          questions: [
+            {
+              id: 'q1',
+              header: 'Choose path',
+              question: 'The agent has a question.\n\nWhich path should we take?',
+              options: [{ label: 'Option A' }],
+              multiSelect: false,
+            },
+          ],
+          status: 'pending',
+          answers: null,
+        },
+      },
+      {
+        id: 'ask-answered',
+        role: 'ask_user',
+        content: {
+          requestId: 'acp-elicitation-2',
+          questions: [
+            {
+              id: 'q1',
+              question: 'The agent has a question.\n\nConfirm scope?',
+              options: [{ label: 'Both' }],
+            },
+          ],
+          status: 'answered',
+          answers: { q1: 'Both' },
+        },
+      },
+      {
+        id: 'plan-pending',
+        role: 'plan_review',
+        content: {
+          requestId: 'plan-1',
+          plan: '# Draft plan',
+          planFilePath: '/work/plan.md',
+          status: 'pending',
+        },
+      },
+      {
+        id: 'plan-approved',
+        role: 'plan_review',
+        content: {
+          requestId: 'plan-2',
+          plan: '# Final plan',
+          planFilePath: '/work/plan.md',
+          status: 'approved',
+        },
+      },
+    ];
+
+    const withActivePending = buildTranscriptItems(messages, null, false, {
+      pendingInteractionIds: new Set(['acp-elicitation-1', 'plan-1']),
+    });
+    expect(withActivePending.map((item) => item.kind)).toEqual(['ask_user', 'plan_review']);
+    const answered = withActivePending[0];
+    expect(answered?.kind).toBe('ask_user');
+    if (answered?.kind === 'ask_user') {
+      expect(answered.classification.kind).toBe('answered');
+      // Original question text is kept for text-key fallback lookup; prefix is stripped only at render time.
+      expect(answered.classification.items[0]?.question.question).toBe(
+        'The agent has a question.\n\nConfirm scope?',
+      );
+      expect(answered.classification.items[0]?.answerItems).toEqual(['Both']);
+    }
+    const approved = withActivePending[1];
+    expect(approved?.kind).toBe('plan_review');
+    if (approved?.kind === 'plan_review') {
+      expect(approved.status).toBe('approved');
+      expect(approved.plan).toBe('# Final plan');
+      expect(approved.planFilePath).toBe('/work/plan.md');
+    }
+
+    // When a historical pending row is no longer active in pendingInteractionIds, show it as expired (never raw JSON).
+    const withoutActivePending = buildTranscriptItems([messages[0]!], null, false, {
+      pendingInteractionIds: new Set(),
+    });
+    expect(withoutActivePending).toHaveLength(1);
+    expect(withoutActivePending[0]?.kind).toBe('ask_user');
+    if (withoutActivePending[0]?.kind === 'ask_user') {
+      expect(withoutActivePending[0].classification.kind).toBe('unanswered');
+      expect(withoutActivePending[0].classification.items[0]?.question.question).toBe(
+        'The agent has a question.\n\nWhich path should we take?',
+      );
+    }
+
+    // Without an ID, answer lookup relies on the original stored question text, and __proto__ keys survive.
+    const protoAnswers = JSON.parse('{"__proto__":"Yes"}') as Record<string, string>;
+    const textKeyed = buildTranscriptItems([
+      {
+        id: 'ask-text-keyed',
+        role: 'ask_user',
+        content: {
+          requestId: 'acp-text-keyed',
+          questions: [{ question: 'The agent has a question.\n\nDeploy now?' }],
+          status: 'answered',
+          answers: { 'The agent has a question.\n\nDeploy now?': 'Yes' },
+        },
+      },
+      {
+        id: 'ask-proto-keyed',
+        role: 'ask_user',
+        content: {
+          requestId: 'acp-proto-keyed',
+          questions: [{ id: '__proto__', question: 'Proto field?' }],
+          status: 'answered',
+          answers: protoAnswers,
+        },
+      },
+    ]);
+    expect(textKeyed[0]?.kind).toBe('ask_user');
+    if (textKeyed[0]?.kind === 'ask_user') {
+      expect(textKeyed[0].classification.kind).toBe('answered');
+      expect(textKeyed[0].classification.items[0]?.answerItems).toEqual(['Yes']);
+    }
+    expect(textKeyed[1]?.kind).toBe('ask_user');
+    if (textKeyed[1]?.kind === 'ask_user') {
+      expect(textKeyed[1].classification.kind).toBe('answered');
+      expect(textKeyed[1].classification.items[0]?.answerItems).toEqual(['Yes']);
+    }
+  });
 });
