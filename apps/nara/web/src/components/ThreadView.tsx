@@ -790,7 +790,9 @@ export function ThreadView({
           return next;
         });
         setDraft(restored.text);
-        attachments.restoreReadyAttachments(restored.attachments, targetExecutorId);
+        attachments.restoreReadyAttachments(restored.attachments, targetExecutorId, {
+          reupload: Boolean(restored.reuploadOnRestore),
+        });
         if (focusAfter) focusComposerEnd();
       } else {
         setDraft('');
@@ -871,7 +873,11 @@ export function ThreadView({
     try {
       await onAbort();
     } catch (err) {
-      setSendError(err instanceof Error ? err.message : String(err));
+      const cancelledByStop =
+        err && typeof err === 'object' && (err as { code?: unknown }).code === 'CANCELLED_BY_STOP';
+      if (!cancelledByStop) {
+        setSendError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
       setAborting(false);
     }
@@ -930,12 +936,14 @@ export function ThreadView({
       const currentReadyAttachments = attachmentsItemsRef.current
         .filter((entry) => entry.status === 'ready' && entry.uploaded !== null)
         .map((entry) => ({ file: entry.file, uploaded: entry.uploaded! }));
+      const hadUncertainPendingSend = pendingSendClientIdRef.current !== null;
       if (hasDraftContent(currentText, currentReadyAttachments)) {
         const stashed: StashedComposerDraft = {
           id: randomUuid(),
           text: currentText,
           attachments: currentReadyAttachments,
           createdAt: Date.now(),
+          ...(hadUncertainPendingSend ? { reuploadOnRestore: true } : {}),
         };
         setStashedDraftsByThread((prev) => ({
           ...prev,
@@ -945,7 +953,7 @@ export function ThreadView({
       const nextEdit = { threadId: targetThreadId, clientId: lockedRow.clientId };
       editingQueuedItemRef.current = nextEdit;
       setEditingQueuedItem(nextEdit);
-      invalidatePendingSend();
+      pendingSendClientIdRef.current = null;
       setDraft(lockedRow.text);
       attachments.restoreReadyAttachments(
         (lockedRow.files ?? []).map((uploaded) => ({ file: null, uploaded })),
@@ -984,7 +992,11 @@ export function ThreadView({
       }
       restoreTopStashedOrClear(targetThreadId, targetExecutorId, true);
     } catch (err) {
-      setSendError(err instanceof Error ? err.message : String(err));
+      const cancelledByStop =
+        err && typeof err === 'object' && (err as { code?: unknown }).code === 'CANCELLED_BY_STOP';
+      if (!cancelledByStop) {
+        setSendError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
       setLockingEditClientId((prev) => (prev === activeEdit.clientId ? null : prev));
     }
@@ -1005,7 +1017,11 @@ export function ThreadView({
       }
       restoreTopStashedOrClear(targetThreadId, targetExecutorId, true);
     } catch (err) {
-      setSendError(err instanceof Error ? err.message : String(err));
+      const cancelledByStop =
+        err && typeof err === 'object' && (err as { code?: unknown }).code === 'CANCELLED_BY_STOP';
+      if (!cancelledByStop) {
+        setSendError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
       setLockingEditClientId((prev) => (prev === activeEdit.clientId ? null : prev));
     }
@@ -1036,7 +1052,11 @@ export function ThreadView({
         setSendError(t('thread.steerUnsupportedNotice'));
       }
     } catch (err) {
-      setSendError(err instanceof Error ? err.message : String(err));
+      const cancelledByStop =
+        err && typeof err === 'object' && (err as { code?: unknown }).code === 'CANCELLED_BY_STOP';
+      if (!cancelledByStop) {
+        setSendError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
       setSteeringClientId((prev) => (prev === item.clientId ? null : prev));
     }
@@ -1057,6 +1077,7 @@ export function ThreadView({
     const currentReadyAttachments = attachments.items
       .filter((entry) => entry.status === 'ready' && entry.uploaded !== null)
       .map((entry) => ({ file: entry.file, uploaded: entry.uploaded! }));
+    const hadUncertainPendingSend = pendingSendClientIdRef.current !== null;
     setStashedDraftsByThread((prev) => {
       const withoutTarget = removeStashedDraft(prev[targetThreadId] ?? EMPTY_STASHED_DRAFTS, target.id);
       const nextList = hasDraftContent(currentText, currentReadyAttachments)
@@ -1065,6 +1086,7 @@ export function ThreadView({
             text: currentText,
             attachments: currentReadyAttachments,
             createdAt: Date.now(),
+            ...(hadUncertainPendingSend ? { reuploadOnRestore: true } : {}),
           })
         : withoutTarget;
       const next = { ...prev };
@@ -1072,9 +1094,11 @@ export function ThreadView({
       else delete next[targetThreadId];
       return next;
     });
-    invalidatePendingSend();
+    pendingSendClientIdRef.current = null;
     setDraft(target.text);
-    attachments.restoreReadyAttachments(target.attachments, activeThread.executorId);
+    attachments.restoreReadyAttachments(target.attachments, activeThread.executorId, {
+      reupload: Boolean(target.reuploadOnRestore),
+    });
     focusComposerEnd();
   };
 

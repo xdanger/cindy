@@ -2223,6 +2223,15 @@ describe('BrowserNaraRuntime & review regressions', () => {
               },
             ],
           },
+          {
+            clientId: 'c-many-files',
+            text: 'Batch upload',
+            files: Array.from({ length: 21 }, (_, idx) => ({
+              name: `file-${idx}.txt`,
+              path: `/Users/demo/file-${idx}.txt`,
+              mimeType: 'text/plain',
+            })),
+          },
         ],
         queuePaused: false,
         turnInProgress: false,
@@ -2274,6 +2283,12 @@ describe('BrowserNaraRuntime & review regressions', () => {
         nonEditable: true,
       });
       expect(idleWithFiles?.pendingQueue[4]?.nonSteerable).toBeUndefined();
+      expect(idleWithFiles?.pendingQueue[5]).toMatchObject({
+        clientId: 'c-many-files',
+        filesCount: 21,
+        nonEditable: true,
+      });
+      expect(idleWithFiles?.pendingQueue[5]?.nonSteerable).toBeUndefined();
 
       // 11. steerQueuedInput sends a full Desktop-compatible AgentInputQueuedMessage payload to maker:input:steer
       const steerCalls: unknown[][] = [];
@@ -2405,6 +2420,30 @@ describe('BrowserNaraRuntime & review regressions', () => {
       await expect(
         rt.updateQueuedInput('dev-1::s-1', 'c-unlock-fail', 'Saved text'),
       ).rejects.toThrow('Device link disconnected');
+
+      // 14. Stop during steerQueuedInput hydration cancels the queued steer before dispatch
+      let resolveSteerSession!: (value: unknown) => void;
+      const steerDispatchSpy = vi.fn();
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel, args) => {
+        if (channel === 'local-db:sessions:get') {
+          return new Promise((resolve) => {
+            resolveSteerSession = resolve;
+          });
+        }
+        if (channel === 'maker:input:stop') {
+          return { pendingQueue: [], queuePaused: true, error: null, errorRetryText: null };
+        }
+        steerDispatchSpy(channel, args);
+        return true;
+      });
+      const pendingSteer = rt.steerQueuedInput('dev-1::s-steer-fence', {
+        clientId: 'c-steer-fence',
+        text: 'Late steer',
+      });
+      await rt.abortThread('dev-1::s-steer-fence');
+      resolveSteerSession({ id: 's-steer-fence', agentKind: 'codex' });
+      await expect(pendingSteer).rejects.toMatchObject({ code: 'CANCELLED_BY_STOP' });
+      expect(steerDispatchSpy).not.toHaveBeenCalled();
 
       rt.dispose();
     });

@@ -36,6 +36,7 @@ export interface StashedComposerDraft {
   text: string;
   attachments: readonly StashedDraftAttachment[];
   createdAt: number;
+  reuploadOnRestore?: boolean;
 }
 
 /**

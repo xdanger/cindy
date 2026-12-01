@@ -15,6 +15,7 @@ import {
   buildPersistFileRefs,
   buildPersistImageRefs,
   categorizeAttachment,
+  MAX_ATTACHMENTS,
   stringifyPersistedUserContent,
   type NaraPersistFileRef,
   type NaraPersistImageRef,
@@ -215,6 +216,7 @@ export function normalizeInputProjection(raw: unknown): ThreadInputProjection | 
         .map((f, idx) => normalizeQueuedFileRef(f, idx))
         .filter((f): f is NaraSerializedAttachment => f !== null);
       const hasNonRoundTripAttachments =
+        filesCount > MAX_ATTACHMENTS ||
         files.length !== filesCount ||
         rawFiles.some((f) => {
           if (!f || typeof f !== 'object' || Array.isArray(f)) return true;
@@ -2068,7 +2070,14 @@ export class BrowserNaraRuntime {
   ): Promise<{ steered: boolean; inputProjection: ThreadInputProjection | null }> {
     const parsed = parseThreadKey(threadId);
     if (!parsed) throw new Error('Invalid thread id');
+    const stopGen = this.threadStopGeneration.get(threadId) ?? 0;
+    const assertNotStopped = () => {
+      if ((this.threadStopGeneration.get(threadId) ?? 0) !== stopGen) {
+        throw Object.assign(new Error('Message cancelled by Stop'), { code: 'CANCELLED_BY_STOP' });
+      }
+    };
     const ctx = await this.hydrateQueuedContext(threadId, parsed.executorId, parsed.sessionId);
+    assertNotStopped();
     const queued = buildQueuedMessagePayload({
       text: item.text,
       attachments: item.files ?? [],
@@ -2079,6 +2088,7 @@ export class BrowserNaraRuntime {
       parsed.executorId,
       'maker:input:steer',
       [parsed.sessionId, queued, { removeFromQueue: true, touchUserSend: true }],
+      { beforeDispatch: assertNotStopped },
     );
     const inputProjection = await this.getThreadInputProjection(threadId).catch(() => null);
     return { steered: steered !== false, inputProjection };
