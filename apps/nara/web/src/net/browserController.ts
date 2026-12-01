@@ -330,6 +330,8 @@ export class BrowserNaraController {
   private presenceById = new Map<string, PresenceCacheEntry>();
   private presenceEpoch = 0;
   private statusOnlineEpoch = 0;
+  private deviceRenameEpoch = 0;
+  private readonly recentDeviceRenames = new Map<string, { name: string; epoch: number }>();
   private readonly latestSeenAtByDevice = new Map<string, number>();
   private readonly knownAgentNetPeers = new Map<string, DeviceCertificate>();
   private readonly authenticatedPeerAgentNetMode = new Map<string, boolean>();
@@ -1264,6 +1266,7 @@ export class BrowserNaraController {
     this.presenceById.clear();
     this.latestSeenAtByDevice.clear();
     this.partialV2Renames.clear();
+    this.recentDeviceRenames.clear();
     this.connectedAt.clear();
     this.knownAgentNetPeers.clear();
     this.authenticatedPeerAgentNetMode.clear();
@@ -1294,6 +1297,7 @@ export class BrowserNaraController {
     const listEpoch = this.presenceEpoch;
     const listOnlineEpoch = this.statusOnlineEpoch;
     const listPartialRenameEpoch = this.partialV2RenameEpoch;
+    const listRenameEpoch = this.deviceRenameEpoch;
 
     // Fetch official Device-Link directory and Agent-Net signed directory in parallel
     // to avoid paying two sequential cross-border RTTs on every sync.
@@ -1433,6 +1437,17 @@ export class BrowserNaraController {
       }
     }
 
+    if (this.deviceRenameEpoch !== listRenameEpoch) {
+      for (const [id, entry] of this.recentDeviceRenames.entries()) {
+        if (entry.epoch > listRenameEpoch) {
+          const cur = byId.get(id);
+          if (cur && cur.name !== entry.name) {
+            byId.set(id, { ...cur, name: entry.name });
+          }
+        }
+      }
+    }
+
     const devices = [...byId.values()]
       .filter((d) => !d.isSelf)
       .sort(
@@ -1565,6 +1580,7 @@ export class BrowserNaraController {
       } else if (v2Updated) {
         // Agent-Net already saved the new name while Device-Link failed, timed out, or lost tab leadership.
         this.partialV2Renames.set(id, { name: trimmed, epoch: ++this.partialV2RenameEpoch });
+        this.recentDeviceRenames.set(id, { name: trimmed, epoch: ++this.deviceRenameEpoch });
         const existingPresence = this.presenceById.get(id);
         if (existingPresence) {
           this.presenceById.set(id, {
@@ -1595,6 +1611,7 @@ export class BrowserNaraController {
 
     assertAccountCurrent();
     this.partialV2Renames.delete(id);
+    this.recentDeviceRenames.set(id, { name: resolvedName, epoch: ++this.deviceRenameEpoch });
     const existingPresence = this.presenceById.get(id);
     if (existingPresence) {
       this.presenceById.set(id, {
