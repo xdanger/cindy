@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import {
   AppWindow,
   Bell,
@@ -13,10 +13,12 @@ import {
   Palette,
   RotateCcw,
   Search,
-  Sliders,
+  Settings,
+  SlidersHorizontal,
   Sun,
   X,
 } from 'lucide-react';
+import { OverlayPanelModal, type OverlayPanelNavItem } from './OverlayPanelModal';
 import {
   COLOR_PALETTES,
   TEXT_SIZES,
@@ -87,7 +89,6 @@ export function SettingsView({
   bindings,
   overrides,
   sendMode,
-  leadingControl,
   notificationsEnabled,
   notificationCapability,
   diagnosticsEnabled,
@@ -106,6 +107,7 @@ export function SettingsView({
   onResetShortcut,
   onResetAllShortcuts,
   onRecordingChange,
+  onClose,
 }: {
   section: SettingsSection;
   theme: ThemeMode;
@@ -115,7 +117,6 @@ export function SettingsView({
   bindings: ShortcutBindings;
   overrides: ShortcutOverrides;
   sendMode: ComposerSendMode;
-  leadingControl?: ReactNode;
   notificationsEnabled: boolean;
   notificationCapability: NotificationCapability;
   diagnosticsEnabled: boolean;
@@ -134,6 +135,7 @@ export function SettingsView({
   onResetShortcut: (actionId: ShortcutActionId) => void;
   onResetAllShortcuts: () => void;
   onRecordingChange: (recording: boolean) => void;
+  onClose: () => void;
 }) {
   const { t, localePref, browserLocale, setLocalePref } = useI18n();
   const isMac = useMemo(detectIsMac, []);
@@ -244,67 +246,52 @@ export function SettingsView({
     { mode: 'dark', label: t('settings.appearance.scheme.dark'), icon: Moon },
   ];
 
+  const navItems: readonly OverlayPanelNavItem<SettingsSection>[] = [
+    {
+      id: 'general',
+      label: t('settings.tab.general'),
+      icon: <SlidersHorizontal size={15} />,
+      title: `${t('settings.tab.general')} (${generalShortcut})`,
+    },
+    {
+      id: 'appearance',
+      label: t('settings.tab.appearance'),
+      icon: <Palette size={15} />,
+      title: t('settings.tab.appearance'),
+    },
+    {
+      id: 'shortcuts',
+      label: t('settings.tab.shortcuts'),
+      icon: <Keyboard size={15} />,
+      badge: SHORTCUT_DEFINITIONS.length,
+      title: `${t('settings.tab.shortcuts')} (${shortcutsShortcut})`,
+    },
+  ];
+
+  const activeTitle =
+    section === 'appearance'
+      ? t('settings.tab.appearance')
+      : section === 'shortcuts'
+        ? t('settings.tab.shortcuts')
+        : t('settings.tab.general');
+
   return (
-    <div className="nara-page-scroll">
-      <div className="nara-page-inner">
-        <div className="nara-page-head">
-          <div className="nara-page-head-left">
-            {leadingControl}
-            <h1 className="nara-page-title">{t('settings.title')}</h1>
-          </div>
-        </div>
-
-        {/* Section tabs: General, Appearance, Shortcuts (each mapped to /settings/:section) */}
-        <div className="nara-status-tabs" role="tablist" aria-label={t('settings.sectionsAria')}>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={section === 'general'}
-            className={`nara-status-tab ${section === 'general' ? 'active' : ''}`}
-            title={`${t('settings.tab.general')} (${generalShortcut})`}
-            onClick={() => {
-              setRecordingId(null);
-              setConflictMsg(null);
-              onSectionChange('general');
-            }}
-          >
-            <Sliders size={13} />
-            <span>{t('settings.tab.general')}</span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={section === 'appearance'}
-            className={`nara-status-tab ${section === 'appearance' ? 'active' : ''}`}
-            title={t('settings.tab.appearance')}
-            onClick={() => {
-              setRecordingId(null);
-              setConflictMsg(null);
-              onSectionChange('appearance');
-            }}
-          >
-            <Palette size={13} />
-            <span>{t('settings.tab.appearance')}</span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={section === 'shortcuts'}
-            className={`nara-status-tab ${section === 'shortcuts' ? 'active' : ''}`}
-            title={`${t('settings.tab.shortcuts')} (${shortcutsShortcut})`}
-            onClick={() => {
-              setRecordingId(null);
-              setConflictMsg(null);
-              onSectionChange('shortcuts');
-            }}
-          >
-            <Keyboard size={13} />
-            <span>{t('settings.tab.shortcuts')}</span>
-            <span className="nara-status-tab-count">{SHORTCUT_DEFINITIONS.length}</span>
-          </button>
-        </div>
+    <OverlayPanelModal
+      title={t('settings.title')}
+      titleIcon={<Settings size={16} />}
+      navAriaLabel={t('settings.sectionsAria')}
+      items={navItems}
+      activeId={section}
+      activeTitle={activeTitle}
+      closeLabel={t('overlay.close')}
+      testId="nara-settings-modal"
+      onSelect={(nextSection) => {
+        setRecordingId(null);
+        setConflictMsg(null);
+        onSectionChange(nextSection);
+      }}
+      onClose={onClose}
+    >
 
         {section === 'general' && (
           <div className="nara-settings-stack">
@@ -751,7 +738,6 @@ export function SettingsView({
             )}
           </div>
         )}
-      </div>
-    </div>
+    </OverlayPanelModal>
   );
 }

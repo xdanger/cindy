@@ -16,14 +16,15 @@ export const zhCN: Record<MessageKey, string> = {
   'nav.automationsWithShortcut': '自动化 ({shortcut})',
   'nav.status': '状态',
   'nav.statusWithShortcut': '状态 ({shortcut})',
-  'nav.preferences': '偏好设置',
-  'nav.preferencesWithShortcut': '偏好设置 ({shortcut})',
-  'nav.settings': '偏好设置',
+  'nav.preferences': '设置',
+  'nav.preferencesWithShortcut': '设置 ({shortcut})',
+  'nav.settings': '设置',
   'nav.shortcuts': '快捷键',
   'nav.showSidebar': '展开侧栏 ({shortcut})',
   'nav.showSidebarUnread': '展开侧栏（{count} 项待处理）',
   'nav.hideSidebar': '收起侧栏 ({shortcut})',
   'nav.closeDrawer': '关闭导航',
+  'overlay.close': '关闭',
   'sidebar.resize': '拖拽调整侧栏宽度（双击恢复默认）',
 
   // Account Menu
@@ -39,7 +40,7 @@ export const zhCN: Record<MessageKey, string> = {
   'account.statusBadgeOnline': '{count} 台在线',
   'account.statusBadgeError': '{count} 项异常',
   'account.shortcuts': '快捷键',
-  'account.preferences': '偏好设置',
+  'account.preferences': '设置',
   'account.signOut': '退出登录',
 
   // Buddy Sidebar
@@ -373,9 +374,9 @@ export const zhCN: Record<MessageKey, string> = {
   'errorBoundary.reload': '重新加载',
 
   // Settings & Keyboard Shortcuts
-  'settings.kicker': '偏好设置',
-  'settings.title': '偏好设置',
-  'settings.sectionsAria': '偏好设置分区',
+  'settings.kicker': '设置',
+  'settings.title': '设置',
+  'settings.sectionsAria': '设置分区',
   'settings.tab.general': '通用',
   'settings.tab.appearance': '外观',
   'settings.tab.shortcuts': '快捷键',
@@ -462,8 +463,8 @@ export const zhCN: Record<MessageKey, string> = {
   'shortcuts.action.goThreads.desc': '跳转到任务列表工作区',
   'shortcuts.action.goStatus.label': '打开状态页',
   'shortcuts.action.goStatus.desc': '查看设备连接与同步状态',
-  'shortcuts.action.openPreferences.label': '偏好设置',
-  'shortcuts.action.openPreferences.desc': '打开通用偏好设置',
+  'shortcuts.action.openPreferences.label': '设置',
+  'shortcuts.action.openPreferences.desc': '打开设置',
   'shortcuts.action.openShortcuts.label': '快捷键设置',
   'shortcuts.action.openShortcuts.desc': '打开快捷键配置页面',
   'shortcuts.action.closeTab.label': '关闭当前标签页',

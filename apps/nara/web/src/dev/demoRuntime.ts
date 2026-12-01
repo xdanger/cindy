@@ -40,6 +40,7 @@ import type {
   RawMessage,
   RunnerDevice,
   RunnerMetaResponse,
+  RunnerProjectAliasesSnapshot,
   RunnerRemoteCatalogsResult,
   RunScheduleNowResult,
   ScheduleRunEntry,
@@ -1397,6 +1398,8 @@ export class DemoNaraRuntime {
         return this.renameRunner(args[0] as string, args[1] as string);
       case 'getRunnerMeta':
         return this.getRunnerMeta(args[0] as string, args[1] as { onlyStale?: boolean } | undefined);
+      case 'getRunnerProjectAliases':
+        return this.getRunnerProjectAliases(args[0] as string);
       case 'resolveInteraction':
         return this.resolveInteraction(args[0] as string, args[1] as string, args[2]);
       case 'getThreadModelSwitchIntent':
@@ -2536,6 +2539,15 @@ export class DemoNaraRuntime {
     return (Array.isArray(meta.workdirs) ? meta.workdirs : []).filter(
       (d): d is string => typeof d === 'string' && d.trim().length > 0,
     );
+  }
+
+  peekCachedRunnerProjectAliases(_deviceId: string): RunnerProjectAliasesSnapshot | null {
+    return null;
+  }
+
+  async getRunnerProjectAliases(deviceId: string): Promise<RunnerProjectAliasesSnapshot | null> {
+    const meta = await this.getRunnerMeta(deviceId);
+    return meta.projectAliases ?? null;
   }
 
   async getRunnerRemoteCatalogs(_deviceId: string): Promise<RunnerRemoteCatalogsResult> {

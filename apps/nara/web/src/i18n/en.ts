@@ -14,14 +14,15 @@ export const en = {
   'nav.automationsWithShortcut': 'Automations ({shortcut})',
   'nav.status': 'Status',
   'nav.statusWithShortcut': 'Status ({shortcut})',
-  'nav.preferences': 'Preferences',
-  'nav.preferencesWithShortcut': 'Preferences ({shortcut})',
-  'nav.settings': 'Preferences',
+  'nav.preferences': 'Settings',
+  'nav.preferencesWithShortcut': 'Settings ({shortcut})',
+  'nav.settings': 'Settings',
   'nav.shortcuts': 'Keyboard shortcuts',
   'nav.showSidebar': 'Show sidebar ({shortcut})',
   'nav.showSidebarUnread': 'Show sidebar ({count} need you)',
   'nav.hideSidebar': 'Hide sidebar ({shortcut})',
   'nav.closeDrawer': 'Close navigation',
+  'overlay.close': 'Close',
   'sidebar.resize': 'Drag to resize sidebar (double-click to reset)',
 
   // Account Menu
@@ -37,7 +38,7 @@ export const en = {
   'account.statusBadgeOnline': '{count} online',
   'account.statusBadgeError': '{count} err',
   'account.shortcuts': 'Shortcuts',
-  'account.preferences': 'Preferences',
+  'account.preferences': 'Settings',
   'account.signOut': 'Sign out',
 
   // Buddy Sidebar
@@ -371,9 +372,9 @@ export const en = {
   'errorBoundary.reload': 'Reload',
 
   // Settings & Keyboard Shortcuts
-  'settings.kicker': 'Preferences',
-  'settings.title': 'Preferences',
-  'settings.sectionsAria': 'Preference sections',
+  'settings.kicker': 'Settings',
+  'settings.title': 'Settings',
+  'settings.sectionsAria': 'Settings sections',
   'settings.tab.general': 'General',
   'settings.tab.appearance': 'Appearance',
   'settings.tab.shortcuts': 'Shortcuts',
@@ -460,8 +461,8 @@ export const en = {
   'shortcuts.action.goThreads.desc': 'Jump to the Threads workspace',
   'shortcuts.action.goStatus.label': 'Open Status',
   'shortcuts.action.goStatus.desc': 'Open device and sync status',
-  'shortcuts.action.openPreferences.label': 'Preferences',
-  'shortcuts.action.openPreferences.desc': 'Open general preferences',
+  'shortcuts.action.openPreferences.label': 'Settings',
+  'shortcuts.action.openPreferences.desc': 'Open Settings',
   'shortcuts.action.openShortcuts.label': 'Keyboard shortcuts',
   'shortcuts.action.openShortcuts.desc': 'Open keyboard shortcut settings',
   'shortcuts.action.closeTab.label': 'Close active tab',

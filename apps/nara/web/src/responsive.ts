@@ -144,6 +144,16 @@ export function isInsideHorizontalScroller(
   return false;
 }
 
+export const OLDER_LOAD_THRESHOLD_PX = 480;
+export const TRANSCRIPT_TRIM_MIN_MESSAGES = 200;
+export const TRANSCRIPT_TRIM_KEEP_MESSAGES = 120;
+export const TRANSCRIPT_TRIM_LOAD_HYSTERESIS_PX = 240;
+
+export function computeOlderLoadThreshold(clientHeight: number): number {
+  const safeHeight = Number.isFinite(clientHeight) && clientHeight > 0 ? clientHeight : 0;
+  return Math.max(240, Math.min(OLDER_LOAD_THRESHOLD_PX, Math.round(safeHeight * 0.75)));
+}
+
 export function isNearScrollBottom(
   scrollTop: number,
   clientHeight: number,
@@ -152,6 +162,85 @@ export function isNearScrollBottom(
 ): boolean {
   if (scrollHeight <= clientHeight) return true;
   return scrollHeight - scrollTop - clientHeight <= threshold;
+}
+
+/**
+ * Updates follow-bottom state on a user scroll event.
+ * Disengages immediately when the user scrolls upward away from the bottom (including
+ * consecutive <=1px trackpad steps via `upwardTravelPx`) so streaming updates do not snap
+ * them back down, while ignoring bottom rubber-band bounce settling back at `maxScrollTop`.
+ */
+export function resolveNextNearBottom(input: {
+  prevNearBottom: boolean;
+  prevScrollTop: number;
+  scrollTop: number;
+  clientHeight: number;
+  scrollHeight: number;
+  prevUpwardTravelPx?: number;
+  threshold?: number;
+}): { nearBottom: boolean; scrolledUp: boolean; atBottom: boolean; upwardTravelPx: number } {
+  const maxScrollTop = Math.max(0, input.scrollHeight - input.clientHeight);
+  if (maxScrollTop <= 0) {
+    return { nearBottom: true, scrolledUp: false, atBottom: true, upwardTravelPx: 0 };
+  }
+  const distanceFromBottom = Math.max(0, maxScrollTop - input.scrollTop);
+  const atBottom = distanceFromBottom <= 2;
+  const effectivePrevTop = Math.min(input.prevScrollTop, maxScrollTop);
+  const prevUpward = Math.max(0, input.prevUpwardTravelPx ?? 0);
+  const upwardStep = input.scrollTop < effectivePrevTop ? effectivePrevTop - input.scrollTop : 0;
+  const scrolledDown = input.scrollTop > input.prevScrollTop + 1;
+  const upwardTravelPx =
+    input.scrollTop > input.prevScrollTop || (atBottom && upwardStep === 0)
+      ? 0
+      : upwardStep > 0
+        ? prevUpward + upwardStep
+        : prevUpward;
+  const scrolledUp = upwardTravelPx > 1 && distanceFromBottom > 4;
+  if (scrolledUp) {
+    return { nearBottom: false, scrolledUp: true, atBottom: false, upwardTravelPx };
+  }
+  const near = isNearScrollBottom(
+    input.scrollTop,
+    input.clientHeight,
+    input.scrollHeight,
+    input.threshold,
+  );
+  if (!input.prevNearBottom) {
+    // Stay detached on tiny (<=1px) upward or stationary scroll events until the user
+    // explicitly scrolls back down into the near-bottom zone or reaches the bottom.
+    return {
+      nearBottom: atBottom || (scrolledDown && near),
+      scrolledUp: false,
+      atBottom,
+      upwardTravelPx,
+    };
+  }
+  return { nearBottom: near, scrolledUp: false, atBottom, upwardTravelPx };
+}
+
+/**
+ * Guards trimming older messages when returning to the bottom so compact, tool-heavy threads
+ * (many raw messages collapsed into few activity rows) do not trim into the older-load trigger
+ * zone and enter a trim <-> reload oscillation loop.
+ */
+export function shouldTrimTranscriptToRecentWindow(input: {
+  messageCount: number;
+  scrollTop: number;
+  clientHeight: number;
+  scrollHeight: number;
+  retainedTailHeight: number;
+  nearBottom: boolean;
+  scrolledUp: boolean;
+  olderLoadInFlight: boolean;
+}): boolean {
+  if (input.olderLoadInFlight || !input.nearBottom || input.scrolledUp) return false;
+  if (input.messageCount <= TRANSCRIPT_TRIM_MIN_MESSAGES) return false;
+  if (!Number.isFinite(input.retainedTailHeight) || input.retainedTailHeight <= 0) return false;
+  const minSafeScrollTop =
+    computeOlderLoadThreshold(input.clientHeight) + TRANSCRIPT_TRIM_LOAD_HYSTERESIS_PX;
+  if (input.scrollTop <= minSafeScrollTop) return false;
+  const projectedBottomScrollTop = input.retainedTailHeight - input.clientHeight;
+  return projectedBottomScrollTop > minSafeScrollTop;
 }
 
 export function useIsMobileViewport(): boolean {

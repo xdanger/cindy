@@ -24,6 +24,31 @@ export type NaraRoute =
   | { kind: 'status'; tab: StatusTab }
   | { kind: 'settings'; section: SettingsSection };
 
+export type WorkspaceRoute = Extract<NaraRoute, { kind: 'buddy' | 'threads' | 'automations' }>;
+export type OverlayRoute = Extract<NaraRoute, { kind: 'status' | 'settings' }>;
+
+export function isOverlayRoute(route: NaraRoute): route is OverlayRoute {
+  return route.kind === 'status' || route.kind === 'settings';
+}
+
+export function isWorkspaceRoute(route: NaraRoute): route is WorkspaceRoute {
+  return route.kind === 'buddy' || route.kind === 'threads' || route.kind === 'automations';
+}
+
+/**
+ * Resolves the workspace route rendered behind a floating Status/Settings overlay.
+ * Preserves the last active buddy/thread route when opening an overlay, and falls back
+ * to the default Threads home route when landing directly on `/status/*` or `/settings/*`.
+ */
+export function resolveBackgroundWorkspaceRoute(
+  route: NaraRoute,
+  lastWorkspace: WorkspaceRoute | null,
+  statusMode: 'active' | 'archived' = 'active',
+): WorkspaceRoute {
+  if (isWorkspaceRoute(route)) return route;
+  return lastWorkspace ?? resolveDefaultHomeRoute(statusMode);
+}
+
 /**
  * Default landing route for authenticated sessions visiting `/` (or unknown paths).
  * Always lands on the Threads list view rather than auto-opening a Buddy conversation.
@@ -286,20 +311,64 @@ export function routesEqual(a: NaraRoute, b: NaraRoute): boolean {
   }
 }
 
+export interface NaraOverlayHistoryMeta {
+  openedInApp: boolean;
+  backgroundUrl: string;
+}
+
+export interface NaraHistoryState {
+  naraOverlay?: NaraOverlayHistoryMeta;
+}
+
+export function readOverlayHistoryMeta(state: unknown): NaraOverlayHistoryMeta | null {
+  if (!state || typeof state !== 'object') return null;
+  const raw = (state as { naraOverlay?: unknown }).naraOverlay;
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as { openedInApp?: unknown; backgroundUrl?: unknown };
+  if (typeof obj.openedInApp !== 'boolean' || typeof obj.backgroundUrl !== 'string') {
+    return null;
+  }
+  return {
+    openedInApp: obj.openedInApp,
+    backgroundUrl: obj.backgroundUrl,
+  };
+}
+
+export function parseBackgroundWorkspaceUrl(url: string): WorkspaceRoute | null {
+  if (!url || typeof url !== 'string') return null;
+  try {
+    const parsed = new URL(url, 'https://runcindy.local');
+    const route = parseNaraUrl(parsed.pathname, parsed.search);
+    return isWorkspaceRoute(route) ? route : null;
+  } catch {
+    return null;
+  }
+}
+
 export function readCurrentRoute(): NaraRoute {
   if (typeof window === 'undefined') return { kind: 'root' };
   return parseNaraUrl(window.location.pathname, window.location.search);
 }
 
-export function writeRouteToHistory(route: NaraRoute, replace = false): void {
+export function writeRouteToHistory(
+  route: NaraRoute,
+  replace = false,
+  state?: NaraHistoryState | null,
+): void {
   if (typeof window === 'undefined') return;
   const target = formatNaraUrl(route, window.location.search);
   const current = `${window.location.pathname}${window.location.search}`;
-  if (target === current) return;
+  const nextState = state ?? null;
+  if (target === current) {
+    if (state !== undefined) {
+      window.history.replaceState(nextState, '', target);
+    }
+    return;
+  }
   if (replace) {
-    window.history.replaceState(null, '', target);
+    window.history.replaceState(nextState, '', target);
   } else {
-    window.history.pushState(null, '', target);
+    window.history.pushState(nextState, '', target);
   }
 }
 
