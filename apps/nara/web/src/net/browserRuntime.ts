@@ -3674,6 +3674,7 @@ export class BrowserNaraRuntime {
     work = (async () => {
       try {
         let sessionFetchFailed = false;
+        let pendingFetchFailed = false;
         const [messages, rawSession, pendingInteractions, inTurn] = await Promise.all([
           this.controller.invoke(executorId, 'local-db:messages:list', [sessionId, opts]),
           this.controller
@@ -3682,7 +3683,16 @@ export class BrowserNaraRuntime {
               sessionFetchFailed = true;
               return null;
             }),
-          this.controller.invoke<ThreadMessagesResponse['pendingInteractions']>(executorId, 'maker:get-pending-interactions', [sessionId]).catch(() => []),
+          this.controller
+            .invoke<ThreadMessagesResponse['pendingInteractions']>(
+              executorId,
+              'maker:get-pending-interactions',
+              [sessionId],
+            )
+            .catch(() => {
+              pendingFetchFailed = true;
+              return [];
+            }),
           this.controller.invoke<boolean>(executorId, 'maker:session-in-turn', [sessionId]).catch(() => false),
         ]);
         const prevCached = this.threadMessagesMemCache.get(threadId);
@@ -3708,6 +3718,7 @@ export class BrowserNaraRuntime {
           session,
           messages: mergedList,
           pendingInteractions,
+          pendingInteractionsKnown: !pendingFetchFailed,
           inTurn,
           hasMoreOlder,
         };
@@ -6020,7 +6031,13 @@ export class BrowserNaraRuntime {
     return this.runOrProxy('resolveInteraction', [executorId, requestId, decision], async () => {
       const sessionId = this.liveThreads.findSessionIdForInteraction(executorId, requestId);
       await this.controller.invoke(executorId, 'maker:resolve-interaction', [requestId, decision]);
-      if (sessionId) {
+      const decisionKind =
+        decision && typeof decision === 'object' && !Array.isArray(decision)
+          ? (decision as { kind?: unknown }).kind
+          : undefined;
+      // Plugin setup cancellation is revision-gated on the host; wait for the host's
+      // real dismissal push instead of synthesizing a local dismissal.
+      if (sessionId && decisionKind !== 'plugin_setup') {
         const dismissedPayload = { requestId, sessionId };
         const liveSnap = this.liveThreads.applyRemotePush(
           executorId,

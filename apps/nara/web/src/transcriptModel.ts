@@ -17,6 +17,25 @@ import {
   type SupportedLocale,
 } from './i18n';
 import { parseMessageTimestamp } from './messageOrder';
+import {
+  classifyAskUserCard,
+  normalizeAskQuestionResponder,
+  normalizeAskQuestions,
+  normalizeAskSkippedKeys,
+  type AskUserCardClassification,
+} from '@cindy/maker-shared/interaction';
+
+export type TranscriptPlanReviewStatus = 'pending' | 'approved' | 'revised' | 'cancelled' | 'expired';
+
+/**
+ * Strips the generic ACP elicitation boilerplate prefix ("The agent has a question.")
+ * when followed by actual question text.
+ */
+export function stripRedundantQuestionPrefix(text: string): string {
+  const trimmed = text.trim();
+  const stripped = trimmed.replace(/^the agent has a question\.?\s*/i, '').trim();
+  return stripped || trimmed;
+}
 
 /** Number of recent activity rows visible in the rolling live preview while running. */
 export const MAX_LIVE_ACTIVITY_STEPS = 5;
@@ -106,6 +125,21 @@ export type TranscriptItem =
     }
   | { kind: 'assistant'; key: string; text: string }
   | { kind: 'error'; key: string; text: string }
+  | {
+      kind: 'ask_user';
+      key: string;
+      requestId?: string;
+      classification: AskUserCardClassification;
+    }
+  | {
+      kind: 'plan_review';
+      key: string;
+      requestId?: string;
+      status: TranscriptPlanReviewStatus;
+      plan: string;
+      planFilePath?: string;
+      feedback?: string;
+    }
   | {
       kind: 'activity';
       key: string;
@@ -685,6 +719,25 @@ type FlatEvent =
   | { kind: 'assistant'; key: string; text: string; timestampMs?: number; clock?: TimestampClock }
   | { kind: 'error'; key: string; text: string; timestampMs?: number; clock?: TimestampClock }
   | {
+      kind: 'ask_user';
+      key: string;
+      requestId?: string;
+      classification: AskUserCardClassification;
+      timestampMs?: number;
+      clock?: TimestampClock;
+    }
+  | {
+      kind: 'plan_review';
+      key: string;
+      requestId?: string;
+      status: TranscriptPlanReviewStatus;
+      plan: string;
+      planFilePath?: string;
+      feedback?: string;
+      timestampMs?: number;
+      clock?: TimestampClock;
+    }
+  | {
       kind: 'thinking';
       key: string;
       text: string;
@@ -757,7 +810,31 @@ function parseTranscriptUserFiles(raw: unknown): TranscriptUserFile[] {
   return out;
 }
 
-function flattenMessage(msg: RawMessage, idx: number): FlatEvent[] {
+function readStringRecord(raw: unknown): Record<string, string> | undefined {
+  const obj = asRecord(raw);
+  if (!obj) return undefined;
+  const out = Object.create(null) as Record<string, string>;
+  let count = 0;
+  for (const [k, v] of Object.entries(obj)) {
+    if (typeof v === 'string') {
+      out[k] = v;
+      count += 1;
+    } else if (Array.isArray(v)) {
+      const items = v.map((item) => (typeof item === 'string' ? item.trim() : '')).filter(Boolean);
+      if (items.length > 0) {
+        out[k] = JSON.stringify(items);
+        count += 1;
+      }
+    }
+  }
+  return count > 0 ? out : undefined;
+}
+
+function flattenMessage(
+  msg: RawMessage,
+  idx: number,
+  pendingInteractionIds?: ReadonlySet<string>,
+): FlatEvent[] {
   const key = msg.id || msg.clientId || `msg-${idx}`;
   const role = msg.role;
   const parsed = parseContent(msg.content);
@@ -901,6 +978,78 @@ function flattenMessage(msg: RawMessage, idx: number): FlatEvent[] {
     return [{ kind: 'tool_result', key, toolUseId, outputText: text, isError }];
   }
 
+  if (role === 'ask_user') {
+    const obj = asRecord(parsed);
+    if (!obj) return [];
+    const requestId = readString(obj.requestId) ?? undefined;
+    const rawStatus = readString(obj.status);
+    if (
+      rawStatus === 'pending' &&
+      (pendingInteractionIds === undefined || !requestId || pendingInteractionIds.has(requestId))
+    ) {
+      return [];
+    }
+    const questions = normalizeAskQuestions(obj.questions);
+    const answers = readStringRecord(obj.answers);
+    const skippedKeys = normalizeAskSkippedKeys(obj.skippedKeys);
+    const answeredBy = normalizeAskQuestionResponder(obj.answeredBy);
+    const withdrawalReason = rawStatus === 'cancelled' ? (readString(obj.withdrawalReason) ?? undefined) : undefined;
+    const legacyQuestion = readString(obj.question) ?? undefined;
+    const legacyReply = readString(obj.reply);
+    const effectiveStatus = rawStatus === 'answered' ? 'answered' : 'expired';
+    const classification = classifyAskUserCard({
+      status: effectiveStatus,
+      questions,
+      legacyQuestion,
+      legacyReply,
+      answers,
+      skippedKeys,
+      withdrawalReason,
+      answeredBy,
+    });
+    if (classification.items.length === 0) return [];
+    return [
+      {
+        kind: 'ask_user',
+        key,
+        ...(requestId ? { requestId } : {}),
+        classification,
+      },
+    ];
+  }
+
+  if (role === 'plan_review') {
+    const obj = asRecord(parsed);
+    if (!obj) return [];
+    const requestId = readString(obj.requestId) ?? undefined;
+    const rawStatus = readString(obj.status);
+    if (
+      rawStatus === 'pending' &&
+      (pendingInteractionIds === undefined || !requestId || pendingInteractionIds.has(requestId))
+    ) {
+      return [];
+    }
+    const status: TranscriptPlanReviewStatus =
+      rawStatus === 'approved' || rawStatus === 'revised' || rawStatus === 'cancelled'
+        ? rawStatus
+        : 'expired';
+    const plan = readString(obj.plan) ?? '';
+    const planFilePath = readString(obj.planFilePath) ?? undefined;
+    const feedback = readString(obj.feedback) ?? undefined;
+    if (!plan && !feedback) return [];
+    return [
+      {
+        kind: 'plan_review',
+        key,
+        ...(requestId ? { requestId } : {}),
+        status,
+        plan,
+        ...(planFilePath ? { planFilePath } : {}),
+        ...(feedback ? { feedback } : {}),
+      },
+    ];
+  }
+
   if (role === 'error') {
     const text =
       typeof parsed === 'string'
@@ -1014,10 +1163,15 @@ function flattenMessage(msg: RawMessage, idx: number): FlatEvent[] {
 /**
  * Converts persisted messages + live streaming state into grouped Amp-style transcript items.
  */
+export interface BuildTranscriptOptions {
+  pendingInteractionIds?: ReadonlySet<string>;
+}
+
 export function buildTranscriptItems(
   messages: readonly RawMessage[],
   streaming?: LiveStreamingInput | null,
   inTurn = false,
+  options?: BuildTranscriptOptions,
 ): TranscriptItem[] {
   const flat: FlatEvent[] = [];
   const persistedAssistantById = new Map<string, Extract<FlatEvent, { kind: 'assistant' }>>();
@@ -1038,7 +1192,7 @@ export function buildTranscriptItems(
 
   messages.forEach((msg, idx) => {
     const ts = parseMessageTimestamp(msg.createdAt) ?? undefined;
-    const events = flattenMessage(msg, idx);
+    const events = flattenMessage(msg, idx, options?.pendingInteractionIds);
     for (const ev of events) {
       if (ts !== undefined) {
         ev.timestampMs = ts;
@@ -1489,6 +1643,31 @@ export function buildTranscriptItems(
       flushGroup({ settle: true, closingTimestampMs: ev.timestampMs, closingClock: ev.clock });
       lastToolStep = null;
       items.push({ kind: 'error', key: ev.key, text: ev.text });
+      continue;
+    }
+    if (ev.kind === 'ask_user') {
+      flushGroup({ settle: true, closingTimestampMs: ev.timestampMs, closingClock: ev.clock });
+      lastToolStep = null;
+      items.push({
+        kind: 'ask_user',
+        key: ev.key,
+        ...(ev.requestId ? { requestId: ev.requestId } : {}),
+        classification: ev.classification,
+      });
+      continue;
+    }
+    if (ev.kind === 'plan_review') {
+      flushGroup({ settle: true, closingTimestampMs: ev.timestampMs, closingClock: ev.clock });
+      lastToolStep = null;
+      items.push({
+        kind: 'plan_review',
+        key: ev.key,
+        ...(ev.requestId ? { requestId: ev.requestId } : {}),
+        status: ev.status,
+        plan: ev.plan,
+        ...(ev.planFilePath ? { planFilePath: ev.planFilePath } : {}),
+        ...(ev.feedback ? { feedback: ev.feedback } : {}),
+      });
       continue;
     }
     if (ev.kind === 'thinking') {

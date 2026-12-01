@@ -235,17 +235,82 @@ export interface InteractionQuestion {
   question?: string;
   header?: string;
   options?: InteractionQuestionOption[];
+  multiSelect?: boolean;
+}
+
+export type GhostGrantLane =
+  | 'attachments'
+  | 'handoff'
+  | 'dir'
+  | 'save_dir'
+  | 'reveal_path'
+  | 'fs_write'
+  | 'workspace'
+  | 'forge_source'
+  | 'outside_workdir';
+
+export interface GhostGrantFileItem {
+  name: string;
+  absPath: string;
+  size: number;
+  mimeType?: string;
+  previewDataUrl?: string;
+  isDirectory?: boolean;
+  fileCount?: number;
+}
+
+export interface InteractionIssueDraft {
+  title?: string;
+  body?: string;
+  type?: 'bug' | 'feature' | string;
+}
+
+export interface InteractionIssueIdentity {
+  kind?: 'github-user' | 'platform' | string;
+  login?: string;
 }
 
 export interface InteractionRequest {
   requestId: string;
-  kind: 'permission' | 'plan_review' | 'ask_user_question' | string;
+  kind:
+    | 'permission'
+    | 'plan_review'
+    | 'ask_user_question'
+    | 'ghost_grant_confirm'
+    | 'issue_confirm'
+    | 'plugin_setup'
+    | 'rename_sessions_confirm'
+    | 'input_handoff'
+    | string;
   displayName?: string;
   toolName?: string;
+  title?: string;
   description?: string;
+  reason?: string;
+  autoReviewReason?: string;
   input?: unknown;
+  suggestions?: unknown[];
+  permissionSuggestions?: unknown[];
+  metadata?: Record<string, unknown>;
   plan?: string;
+  planFilePath?: string;
   questions?: InteractionQuestion[];
+  remoteConfirmSupported?: boolean;
+  ghostId?: string;
+  ghostName?: string;
+  lane?: GhostGrantLane | string;
+  items?: GhostGrantFileItem[];
+  sourceTool?: string;
+  operation?: 'read' | 'write' | string;
+  draft?: InteractionIssueDraft;
+  submissionIdentity?: InteractionIssueIdentity;
+  githubUserIdentity?: InteractionIssueIdentity;
+  suggestedPublicName?: string;
+  revision?: number;
+  terminal?: boolean;
+  ghost?: { id?: string; name?: string; iconDataUrl?: string };
+  intro?: string;
+  steps?: unknown[];
 }
 
 export interface PendingInteractionEntry {
@@ -284,6 +349,8 @@ export interface ThreadMessagesResponse {
   session: Record<string, unknown> | null;
   messages: unknown;
   pendingInteractions: PendingInteractionEntry[];
+  /** False when `maker:get-pending-interactions` failed during hydration so callers keep pending rows hidden. */
+  pendingInteractionsKnown?: boolean;
   inTurn: boolean;
   /** True when older persisted messages exist before the oldest message in `messages`. */
   hasMoreOlder?: boolean;

@@ -1,32 +1,47 @@
 /**
- * Client-side version update detector, asset pre-warmer, and guarded idle auto-reloader for Nara.
+ * Client-side version update detector, asset pre-warmer, and opt-in guarded auto-reloader for Nara.
  *
  * Design notes (modeled after Amp's update flow, adapted for Nara's pure SPA + Cloudflare Assets):
- * - Polls `/version.json` (`cache: 'no-cache'`) every 5 minutes and on long-absence return.
+ * - Polls `/version.json` (`cache: 'no-cache'`) every 5 minutes and on tab return.
  * - Pre-warms newly deployed `/assets/*` JS/CSS bundles into browser HTTP cache BEFORE calling
  *   `window.location.reload()`, pairing with `index.html`'s inline theme + static app shell
  *   and IndexedDB SWR hydration so reloads feel instantaneous with zero white flash.
  * - Shows the rail/sidebar update prompt immediately whenever a newer build is detected (no notice
- *   cooldown); auto-reloads cleanly after 15 min continuous idle (or 30 min background return) ONLY
- *   when the app is not busy (no streaming threads, no unsent draft, no open modal) and outside the
- *   4-hour auto-reload minimum interval.
+ *   cooldown).
+ * - Automatic reload is strictly opt-in (off by default via `AUTO_RELOAD_ON_UPDATE_KEY`). When
+ *   enabled, reloads cleanly after a short idle pause (or long background return) ONLY when online,
+ *   assets are pre-warmed, the app is not busy (no running threads, no unsent draft, no open modal),
+ *   and loop-protection / backoff cooldowns allow it.
  */
 
 export const VERSION_POLL_INTERVAL_MS = 5 * 60 * 1000;
-export const IDLE_AUTO_RELOAD_MS = 15 * 60 * 1000;
+export const IDLE_AUTO_RELOAD_MS = 10 * 1000;
 export const LONG_ABSENCE_RELOAD_MS = 30 * 60 * 1000;
-export const AUTO_RELOAD_MIN_INTERVAL_MS = 4 * 60 * 60 * 1000;
+export const AUTO_RELOAD_MIN_INTERVAL_MS = 60 * 1000;
+export const AUTO_RELOAD_SAME_VERSION_COOLDOWN_MS = 4 * 60 * 60 * 1000;
+export const AUTO_RELOAD_PREWARM_RETRY_BASE_MS = 60 * 1000;
 export const RELOAD_VISUAL_DELAY_MS = 320;
 export const PREWARM_TIMEOUT_MS = 1_500;
+export const PREWARM_STALL_TIMEOUT_MS = 10_000;
 
 export const UPDATE_LAST_RELOAD_KEY = 'nara_update_last_reload_at_v1';
+export const UPDATE_LAST_AUTO_RELOAD_KEY = 'nara_update_last_auto_reload_v1';
+export const AUTO_RELOAD_ON_UPDATE_KEY = 'nara_auto_reload_on_update_v1';
 const UPDATE_SYNC_CHANNEL = 'nara_version_update_v1';
 
 export type AutoReloadReason = 'idle' | 'return';
 
+export type VersionUpdateStorage = Pick<Storage, 'getItem' | 'setItem'> &
+  Partial<Pick<Storage, 'removeItem'>>;
+
 export interface VersionManifest {
   version: string;
   builtAt?: string;
+}
+
+export interface LastAutoReloadRecord {
+  version: string;
+  at: number;
 }
 
 export interface VersionUpdateState {
@@ -37,6 +52,7 @@ export interface VersionUpdateState {
   updating: boolean;
   prewarmed: boolean;
   lastCheckedAt: number | null;
+  autoReloadEnabled: boolean;
 }
 
 export function getCurrentBuildVersion(): string {
@@ -48,6 +64,35 @@ export function getCurrentBuildVersion(): string {
     // Fallback outside Vite define (e.g., vitest)
   }
   return 'dev';
+}
+
+export function readAutoReloadOnUpdate(
+  storage: Pick<Storage, 'getItem'> | null | undefined,
+): boolean {
+  if (!storage) return false;
+  try {
+    return storage.getItem(AUTO_RELOAD_ON_UPDATE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function writeAutoReloadOnUpdate(
+  enabled: boolean,
+  storage: (Pick<Storage, 'setItem'> & Partial<Pick<Storage, 'removeItem'>>) | null | undefined,
+): void {
+  if (!storage) return;
+  try {
+    if (enabled) {
+      storage.setItem(AUTO_RELOAD_ON_UPDATE_KEY, '1');
+    } else if (typeof storage.removeItem === 'function') {
+      storage.removeItem(AUTO_RELOAD_ON_UPDATE_KEY);
+    } else {
+      storage.setItem(AUTO_RELOAD_ON_UPDATE_KEY, '0');
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
 }
 
 export function readLastReloadAt(
@@ -71,6 +116,41 @@ export function markLastReloadAt(
   if (!storage) return;
   try {
     storage.setItem(UPDATE_LAST_RELOAD_KEY, String(now));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function readLastAutoReload(
+  storage: Pick<Storage, 'getItem'> | null | undefined,
+): LastAutoReloadRecord | null {
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(UPDATE_LAST_AUTO_RELOAD_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object') return null;
+    const version = (parsed as { version?: unknown }).version;
+    const at = (parsed as { at?: unknown }).at;
+    if (typeof version !== 'string' || !version.trim()) return null;
+    if (typeof at !== 'number' || !Number.isFinite(at)) return null;
+    return { version: version.trim(), at };
+  } catch {
+    return null;
+  }
+}
+
+export function markLastAutoReload(
+  storage: Pick<Storage, 'setItem'> | null | undefined,
+  version: string,
+  now = Date.now(),
+): void {
+  if (!storage || !version.trim()) return;
+  try {
+    storage.setItem(
+      UPDATE_LAST_AUTO_RELOAD_KEY,
+      JSON.stringify({ version: version.trim(), at: now }),
+    );
   } catch {
     // Ignore storage quota errors
   }
@@ -117,6 +197,88 @@ export async function fetchVersionManifest(
   }
 }
 
+function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    return Promise.reject(new Error('aborted'));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(new Error('aborted'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
+async function readTextWithProgress(
+  res: Response,
+  signal: AbortSignal | undefined,
+  onProgress?: () => void,
+): Promise<string> {
+  onProgress?.();
+  const body = res.body;
+  if (!body || typeof body.getReader !== 'function') {
+    const text = await raceWithAbort(res.text(), signal);
+    onProgress?.();
+    return text;
+  }
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let html = '';
+  try {
+    while (true) {
+      const { done, value } = await raceWithAbort(reader.read(), signal);
+      if (done) break;
+      if (value && value.byteLength > 0) {
+        onProgress?.();
+        html += decoder.decode(value, { stream: true });
+      }
+    }
+    html += decoder.decode();
+  } catch (err) {
+    void reader.cancel().catch(() => undefined);
+    throw err;
+  }
+  return html;
+}
+
+async function drainBodyWithProgress(
+  res: Response,
+  signal: AbortSignal | undefined,
+  onProgress?: () => void,
+): Promise<void> {
+  onProgress?.();
+  const body = res.body;
+  if (!body || typeof body.getReader !== 'function') {
+    await raceWithAbort(res.arrayBuffer(), signal);
+    onProgress?.();
+    return;
+  }
+  const reader = body.getReader();
+  try {
+    while (true) {
+      const { done, value } = await raceWithAbort(reader.read(), signal);
+      if (done) break;
+      if (value && value.byteLength > 0) {
+        onProgress?.();
+      }
+    }
+  } catch (err) {
+    void reader.cancel().catch(() => undefined);
+    throw err;
+  }
+}
+
 /**
  * Pre-warms the newly deployed index HTML and its hashed `/assets/*.js` / `.css` bundles into the
  * browser's HTTP cache so the subsequent `window.location.reload()` completes almost instantaneously.
@@ -125,32 +287,43 @@ export async function fetchVersionManifest(
 export async function prewarmLatestAssets(
   fetchImpl: typeof fetch = fetch,
   indexUrl = '/',
+  prewarmOptions?: { signal?: AbortSignal; onProgress?: () => void },
 ): Promise<boolean> {
+  const signal = prewarmOptions?.signal;
+  const onProgress = prewarmOptions?.onProgress;
   try {
-    const htmlRes = await fetchImpl(indexUrl, {
-      cache: 'no-cache',
-      credentials: 'same-origin',
-    });
+    const htmlRes = await raceWithAbort(
+      fetchImpl(indexUrl, {
+        cache: 'no-cache',
+        credentials: 'same-origin',
+        ...(signal ? { signal } : {}),
+      }),
+      signal,
+    );
     if (!htmlRes.ok) return false;
-    const html = await htmlRes.text();
+    const html = await readTextWithProgress(htmlRes, signal, onProgress);
     const assets = extractAssetUrlsFromHtml(html);
     if (assets.length === 0) return false;
     const outcomes = await Promise.all(
       assets.map(async (assetUrl) => {
         try {
-          const res = await fetchImpl(assetUrl, {
-            cache: 'default',
-            credentials: 'same-origin',
-          });
+          const res = await raceWithAbort(
+            fetchImpl(assetUrl, {
+              cache: 'default',
+              credentials: 'same-origin',
+              ...(signal ? { signal } : {}),
+            }),
+            signal,
+          );
           if (!res.ok) return false;
-          await res.arrayBuffer();
+          await drainBodyWithProgress(res, signal, onProgress);
           return true;
         } catch {
           return false;
         }
       }),
     );
-    return outcomes.every(Boolean);
+    return !signal?.aborted && outcomes.every(Boolean);
   } catch {
     return false;
   }
@@ -161,29 +334,34 @@ export interface IdleReloadSchedulerOptions {
   longAbsenceMs: number | null;
   minIntervalMs: number | null;
   now?: () => number;
+  isEnabled?: () => boolean;
   isVisible: () => boolean;
   isBusy: () => boolean;
   isUpdatePending: () => boolean;
   lastReloadAt: () => number | null;
+  getCooldownRemainingMs?: () => number | null;
   checkForUpdate: () => Promise<boolean>;
   onReload: (reason: AutoReloadReason) => void;
 }
 
 export interface IdleReloadScheduler {
   activity(): void;
-  notifyUpdateAvailable(): void;
+  notifyUpdateAvailable(options?: { forceReschedule?: boolean }): void;
+  setEnabled(enabled: boolean): void;
+  scheduleRetry(delayMs: number): void;
   visibilityChanged(): void;
   dispose(): void;
 }
 
 /**
- * Schedules unattended reloads when a new version is pending and the user is idle or returns
- * after a long absence, while strictly respecting `isBusy()` and `minIntervalMs` guards.
+ * Schedules unattended reloads when opted in, a new version is pending, and the user is idle or
+ * returns after a long absence, while strictly respecting `isBusy()` and cooldown guards.
  */
 export function createIdleReloadScheduler(
   options: IdleReloadSchedulerOptions,
 ): IdleReloadScheduler {
   const now = options.now ?? (() => Date.now());
+  const isEnabled = () => (options.isEnabled ? options.isEnabled() : true);
   let timer: ReturnType<typeof setTimeout> | null = null;
   let hiddenAt: number | null = options.isVisible() ? null : now();
   let lastActivityAt = now();
@@ -196,27 +374,43 @@ export function createIdleReloadScheduler(
     }
   };
 
-  const withinMinInterval = (): boolean => {
-    if (options.minIntervalMs === null) return false;
-    const last = options.lastReloadAt();
-    if (last === null) return false;
-    const elapsed = now() - last;
-    return elapsed >= 0 && elapsed < options.minIntervalMs;
+  const getBlockDelayMs = (): number | null => {
+    let remaining = 0;
+    if (options.minIntervalMs !== null) {
+      const last = options.lastReloadAt();
+      if (last !== null) {
+        const elapsed = now() - last;
+        if (elapsed >= 0 && elapsed < options.minIntervalMs) {
+          remaining = Math.max(remaining, options.minIntervalMs - elapsed);
+        }
+      }
+    }
+    const customRemaining = options.getCooldownRemainingMs?.() ?? 0;
+    if (customRemaining > 0) {
+      remaining = Math.max(remaining, customRemaining);
+    }
+    return remaining > 0 ? remaining : null;
   };
 
   const scheduleCheck = (delayMs: number) => {
     clearTimer();
+    if (disposed || !isEnabled() || !options.isVisible() || !options.isUpdatePending()) return;
     timer = setTimeout(() => {
       timer = null;
-      if (disposed || !options.isVisible()) return;
+      if (disposed || !isEnabled() || !options.isVisible() || !options.isUpdatePending()) return;
       const remaining = options.idleMs - (now() - lastActivityAt);
       if (remaining > 0) {
         scheduleCheck(Math.min(remaining, options.idleMs));
         return;
       }
-      if (!options.isUpdatePending()) return;
-      if (options.isBusy() || withinMinInterval()) {
-        resetActivity();
+      const blockDelay = getBlockDelayMs();
+      if (blockDelay !== null) {
+        scheduleCheck(blockDelay);
+        return;
+      }
+      if (options.isBusy()) {
+        lastActivityAt = now();
+        scheduleCheck(options.idleMs);
         return;
       }
       options.onReload('idle');
@@ -226,19 +420,33 @@ export function createIdleReloadScheduler(
   const resetActivity = () => {
     if (disposed) return;
     lastActivityAt = now();
-    if (options.isVisible()) {
+    if (isEnabled() && options.isVisible() && options.isUpdatePending()) {
       if (timer === null) {
-        scheduleCheck(options.idleMs);
+        const blockDelay = getBlockDelayMs();
+        scheduleCheck(blockDelay !== null ? Math.max(options.idleMs, blockDelay) : options.idleMs);
       }
     } else {
       clearTimer();
     }
   };
 
+  const armFromCurrentIdle = (forceReschedule = false) => {
+    if (disposed || !isEnabled() || !options.isVisible() || !options.isUpdatePending()) return;
+    if (forceReschedule || timer === null) {
+      const idleRemaining = Math.max(0, options.idleMs - (now() - lastActivityAt));
+      const blockDelay = getBlockDelayMs() ?? 0;
+      scheduleCheck(Math.max(idleRemaining, blockDelay));
+    }
+  };
+
   const handleLongAbsenceReturn = async () => {
-    if (disposed) return;
-    if (options.isBusy() || withinMinInterval()) {
-      resetActivity();
+    if (disposed || !isEnabled()) return;
+    const initialBlock = getBlockDelayMs();
+    if (options.isBusy() || initialBlock !== null) {
+      lastActivityAt = now();
+      if (options.isUpdatePending()) {
+        scheduleCheck(initialBlock !== null ? Math.max(options.idleMs, initialBlock) : options.idleMs);
+      }
       return;
     }
     if (options.isUpdatePending()) {
@@ -251,11 +459,15 @@ export function createIdleReloadScheduler(
     } catch {
       hasUpdate = false;
     }
-    if (disposed || !options.isVisible()) return;
-    if (hasUpdate && !options.isBusy() && !withinMinInterval()) {
+    if (disposed || !isEnabled() || !options.isVisible()) return;
+    const afterCheckBlock = getBlockDelayMs();
+    if (hasUpdate && !options.isBusy() && afterCheckBlock === null) {
       options.onReload('return');
-    } else {
-      resetActivity();
+    } else if (options.isUpdatePending()) {
+      lastActivityAt = now();
+      scheduleCheck(
+        afterCheckBlock !== null ? Math.max(options.idleMs, afterCheckBlock) : options.idleMs,
+      );
     }
   };
 
@@ -265,12 +477,21 @@ export function createIdleReloadScheduler(
     activity() {
       resetActivity();
     },
-    notifyUpdateAvailable() {
-      if (disposed || !options.isVisible()) return;
-      if (timer === null) {
-        const remaining = Math.max(0, options.idleMs - (now() - lastActivityAt));
-        scheduleCheck(remaining);
+    notifyUpdateAvailable(notifyOptions) {
+      armFromCurrentIdle(Boolean(notifyOptions?.forceReschedule));
+    },
+    setEnabled(enabled: boolean) {
+      if (disposed) return;
+      if (!enabled) {
+        clearTimer();
+        return;
       }
+      armFromCurrentIdle(true);
+    },
+    scheduleRetry(delayMs: number) {
+      if (disposed || !isEnabled() || !options.isVisible() || !options.isUpdatePending()) return;
+      const blockDelay = getBlockDelayMs() ?? 0;
+      scheduleCheck(Math.max(delayMs, blockDelay));
     },
     visibilityChanged() {
       if (disposed) return;
@@ -281,6 +502,11 @@ export function createIdleReloadScheduler(
       }
       const absentFor = hiddenAt === null ? 0 : now() - hiddenAt;
       hiddenAt = null;
+      if (!isEnabled()) {
+        lastActivityAt = now();
+        clearTimer();
+        return;
+      }
       if (options.longAbsenceMs !== null && absentFor >= options.longAbsenceMs) {
         void handleLongAbsenceReturn();
       } else {
@@ -300,10 +526,14 @@ export interface VersionUpdateControllerOptions {
   idleAutoReloadMs?: number;
   longAbsenceReloadMs?: number;
   autoReloadMinIntervalMs?: number;
+  autoReloadSameVersionCooldownMs?: number;
+  prewarmStallTimeoutMs?: number;
+  autoReloadEnabled?: boolean;
   previewUpdate?: boolean;
   isBusy: () => boolean;
+  isOnline?: () => boolean;
   fetchImpl?: typeof fetch;
-  storage?: Pick<Storage, 'getItem' | 'setItem'> | null;
+  storage?: VersionUpdateStorage | null;
   reloadFn?: () => void;
   now?: () => number;
   onStateChange: (state: VersionUpdateState) => void;
@@ -311,6 +541,7 @@ export interface VersionUpdateControllerOptions {
 
 export interface VersionUpdateController {
   getState(): VersionUpdateState;
+  setAutoReloadEnabled(enabled: boolean): void;
   checkNow(): Promise<boolean>;
   /** Triggers the 320ms visual feedback + pre-warmed seamless reload. */
   triggerReload(options?: { visualDelayMs?: number }): Promise<void>;
@@ -329,6 +560,9 @@ export function createVersionUpdateController(
   const idleAutoReloadMs = options.idleAutoReloadMs ?? IDLE_AUTO_RELOAD_MS;
   const longAbsenceReloadMs = options.longAbsenceReloadMs ?? LONG_ABSENCE_RELOAD_MS;
   const autoReloadMinIntervalMs = options.autoReloadMinIntervalMs ?? AUTO_RELOAD_MIN_INTERVAL_MS;
+  const autoReloadSameVersionCooldownMs =
+    options.autoReloadSameVersionCooldownMs ?? AUTO_RELOAD_SAME_VERSION_COOLDOWN_MS;
+  const prewarmStallTimeoutMs = options.prewarmStallTimeoutMs ?? PREWARM_STALL_TIMEOUT_MS;
   const fetchImpl = options.fetchImpl ?? ((...args) => fetch(...args));
   const storage =
     options.storage !== undefined
@@ -337,6 +571,9 @@ export function createVersionUpdateController(
         ? window.localStorage
         : null;
   const now = options.now ?? (() => Date.now());
+  const isOnline =
+    options.isOnline ??
+    (() => typeof navigator === 'undefined' || navigator.onLine !== false);
   const reloadFn =
     options.reloadFn ??
     (() => {
@@ -346,6 +583,10 @@ export function createVersionUpdateController(
     });
 
   const isDev = currentVersion === 'dev' && !options.previewUpdate;
+  const initialAutoReloadEnabled =
+    options.autoReloadEnabled !== undefined
+      ? Boolean(options.autoReloadEnabled)
+      : readAutoReloadOnUpdate(storage);
 
   let state: VersionUpdateState = {
     currentVersion,
@@ -355,6 +596,7 @@ export function createVersionUpdateController(
     updating: false,
     prewarmed: false,
     lastCheckedAt: null,
+    autoReloadEnabled: initialAutoReloadEnabled,
   };
 
   let disposed = false;
@@ -362,6 +604,12 @@ export function createVersionUpdateController(
   let shortcutResetTimer: ReturnType<typeof setTimeout> | null = null;
   let inFlightCheck: Promise<boolean> | null = null;
   let prewarmPromise: Promise<boolean> | null = null;
+  let prewarmAbortController: AbortController | null = null;
+  let prewarmStallTimer: ReturnType<typeof setTimeout> | null = null;
+  let prewarmGen = 0;
+  let autoReloadInFlight = false;
+  let prewarmFailureCount = 0;
+  let nextPrewarmRetryAt: number | null = null;
   let channel: BroadcastChannel | null = null;
   let activitySeq = 0;
 
@@ -381,21 +629,111 @@ export function createVersionUpdateController(
     }
   };
 
+  const clearPrewarmStallTimer = () => {
+    if (prewarmStallTimer !== null) {
+      clearTimeout(prewarmStallTimer);
+      prewarmStallTimer = null;
+    }
+  };
+
+  const abortInFlightPrewarm = () => {
+    clearPrewarmStallTimer();
+    if (prewarmAbortController) {
+      try {
+        prewarmAbortController.abort();
+      } catch {
+        // Ignore abort errors
+      }
+      prewarmAbortController = null;
+    }
+    prewarmPromise = null;
+    prewarmGen += 1;
+  };
+
+  const isSameVersionCooldownActive = (): boolean => {
+    if (!state.autoReloadEnabled || !state.updateAvailable || !state.latestVersion) return false;
+    const lastAuto = readLastAutoReload(storage);
+    if (!lastAuto || lastAuto.version !== state.latestVersion) return false;
+    const elapsed = now() - lastAuto.at;
+    return elapsed >= 0 && elapsed < autoReloadSameVersionCooldownMs;
+  };
+
+  const shouldPollManifest = (): boolean =>
+    !state.updateAvailable || isSameVersionCooldownActive();
+
+  const getAutoReloadCooldownRemainingMs = (): number | null => {
+    let remaining = 0;
+    const nowMs = now();
+    if (nextPrewarmRetryAt !== null) {
+      const retryRemaining = nextPrewarmRetryAt - nowMs;
+      if (retryRemaining > 0) {
+        remaining = Math.max(remaining, retryRemaining);
+      } else {
+        nextPrewarmRetryAt = null;
+      }
+    }
+    const lastAuto = readLastAutoReload(storage);
+    if (lastAuto) {
+      const elapsed = nowMs - lastAuto.at;
+      if (elapsed >= 0) {
+        if (
+          state.latestVersion &&
+          lastAuto.version === state.latestVersion &&
+          elapsed < autoReloadSameVersionCooldownMs
+        ) {
+          remaining = Math.max(remaining, autoReloadSameVersionCooldownMs - elapsed);
+        }
+        if (elapsed < autoReloadMinIntervalMs) {
+          remaining = Math.max(remaining, autoReloadMinIntervalMs - elapsed);
+        }
+      }
+    }
+    return remaining > 0 ? remaining : null;
+  };
+
   const ensurePrewarm = (): Promise<boolean> => {
     if (state.prewarmed) return Promise.resolve(true);
     if (options.previewUpdate) return Promise.resolve(false);
     if (!prewarmPromise) {
-      prewarmPromise = prewarmLatestAssets(fetchImpl)
+      const gen = ++prewarmGen;
+      const abortController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      prewarmAbortController = abortController;
+      const armStallTimer = () => {
+        if (!abortController || prewarmStallTimeoutMs <= 0) return;
+        if (prewarmGen !== gen || prewarmAbortController !== abortController) return;
+        clearPrewarmStallTimer();
+        prewarmStallTimer = setTimeout(() => {
+          if (prewarmGen === gen && prewarmAbortController === abortController) {
+            abortController.abort();
+          }
+        }, prewarmStallTimeoutMs);
+      };
+      armStallTimer();
+      prewarmPromise = prewarmLatestAssets(fetchImpl, '/', {
+        signal: abortController?.signal,
+        onProgress: armStallTimer,
+      })
         .then((ok) => {
-          if (ok && !disposed) {
+          if (ok && !disposed && prewarmGen === gen) {
+            prewarmFailureCount = 0;
+            nextPrewarmRetryAt = null;
             state = { ...state, prewarmed: true };
             emit();
+            if (state.autoReloadEnabled && state.updateAvailable && !options.previewUpdate) {
+              idleScheduler?.notifyUpdateAvailable({ forceReschedule: true });
+            }
           }
-          return ok;
+          return ok && prewarmGen === gen;
         })
         .finally(() => {
-          if (!state.prewarmed) {
-            prewarmPromise = null;
+          if (prewarmGen === gen) {
+            clearPrewarmStallTimer();
+            if (prewarmAbortController === abortController) {
+              prewarmAbortController = null;
+            }
+            if (!state.prewarmed) {
+              prewarmPromise = null;
+            }
           }
         });
     }
@@ -403,19 +741,29 @@ export function createVersionUpdateController(
   };
 
   const markUpdateDetected = (remoteVersion: string, broadcast = true) => {
+    const versionChanged = state.latestVersion !== remoteVersion;
     const alreadyDetected =
-      state.updateAvailable && state.noticeVisible && state.latestVersion === remoteVersion;
+      state.updateAvailable && state.noticeVisible && !versionChanged;
+    if (versionChanged) {
+      abortInFlightPrewarm();
+      prewarmFailureCount = 0;
+      nextPrewarmRetryAt = null;
+    }
     state = {
       ...state,
       latestVersion: remoteVersion,
       updateAvailable: true,
       noticeVisible: true,
+      ...(versionChanged ? { prewarmed: false } : {}),
     };
     if (!alreadyDetected) {
       emit();
     }
-    void ensurePrewarm();
-    idleScheduler?.notifyUpdateAvailable();
+    const inBackoff = nextPrewarmRetryAt !== null && now() < nextPrewarmRetryAt;
+    if (versionChanged || (!state.prewarmed && !inBackoff && isOnline())) {
+      void ensurePrewarm();
+    }
+    idleScheduler?.notifyUpdateAvailable({ forceReschedule: versionChanged });
     if (broadcast && channel) {
       try {
         channel.postMessage({ type: 'update-available', version: remoteVersion });
@@ -427,7 +775,7 @@ export function createVersionUpdateController(
 
   const scheduleNextPoll = (delayMs = pollIntervalMs) => {
     clearPollTimer();
-    if (disposed || isDev || state.updateAvailable || !isDocumentVisible()) return;
+    if (disposed || isDev || !shouldPollManifest() || !isDocumentVisible()) return;
     pollTimer = setTimeout(() => {
       pollTimer = null;
       void checkNow();
@@ -436,7 +784,7 @@ export function createVersionUpdateController(
 
   const checkNow = async (): Promise<boolean> => {
     if (disposed || isDev) return state.updateAvailable;
-    if (state.updateAvailable) return true;
+    if (state.updateAvailable && !isSameVersionCooldownActive()) return true;
     if (inFlightCheck) return inFlightCheck;
 
     clearPollTimer();
@@ -452,7 +800,7 @@ export function createVersionUpdateController(
       return false;
     })().finally(() => {
       inFlightCheck = null;
-      if (!state.updateAvailable) {
+      if (shouldPollManifest()) {
         scheduleNextPoll();
       }
     });
@@ -460,12 +808,102 @@ export function createVersionUpdateController(
     return inFlightCheck;
   };
 
+  const syncManifestPolling = () => {
+    if (shouldPollManifest()) {
+      if (pollTimer === null && !options.previewUpdate) {
+        scheduleNextPoll();
+      }
+    } else {
+      clearPollTimer();
+    }
+  };
+
   const triggerReload = async (
     reloadOptions?: { visualDelayMs?: number; auto?: boolean },
   ): Promise<void> => {
     if (disposed || state.updating) return;
     const isAuto = Boolean(reloadOptions?.auto);
-    const startActivitySeq = activitySeq;
+
+    if (isAuto) {
+      if (
+        autoReloadInFlight ||
+        !state.autoReloadEnabled ||
+        !state.updateAvailable ||
+        options.previewUpdate ||
+        !isOnline()
+      ) {
+        return;
+      }
+      if (getAutoReloadCooldownRemainingMs() !== null) {
+        syncManifestPolling();
+        return;
+      }
+      autoReloadInFlight = true;
+      const startActivitySeq = activitySeq;
+      const targetVersion = state.latestVersion;
+      try {
+        const prewarmAttempt = ensurePrewarm();
+        const attemptGen = prewarmGen;
+        const prewarmOk = await Promise.race([
+          prewarmAttempt,
+          new Promise<boolean>((resolve) => setTimeout(() => resolve(false), PREWARM_TIMEOUT_MS)),
+        ]);
+        if (disposed) return;
+
+        // If this attempt was superseded (e.g. reconnect or newer version arrived), do not apply backoff.
+        if (prewarmGen !== attemptGen || state.latestVersion !== targetVersion) {
+          return;
+        }
+
+        // Never reload while offline (route HTML may not be cached); wait for `online` event to retry.
+        if (!isOnline()) {
+          return;
+        }
+
+        // Require confirmed asset prewarm so offline/failing reloads never break a working session.
+        if (!prewarmOk) {
+          prewarmFailureCount += 1;
+          const backoffMs = Math.min(
+            pollIntervalMs,
+            AUTO_RELOAD_PREWARM_RETRY_BASE_MS * 2 ** (prewarmFailureCount - 1),
+          );
+          nextPrewarmRetryAt = now() + backoffMs;
+          idleScheduler?.scheduleRetry(backoffMs);
+          return;
+        }
+        prewarmFailureCount = 0;
+        nextPrewarmRetryAt = null;
+
+        // Recheck opt-in, connectivity, busy state, intervening user activity, visibility, and cooldown
+        // right before committing navigation so typing/attachments or disabling the toggle are respected.
+        if (
+          !state.autoReloadEnabled ||
+          state.updating ||
+          !isOnline() ||
+          options.isBusy() ||
+          activitySeq !== startActivitySeq ||
+          !isDocumentVisible() ||
+          getAutoReloadCooldownRemainingMs() !== null
+        ) {
+          syncManifestPolling();
+          idleScheduler?.activity();
+          return;
+        }
+
+        state = { ...state, updating: true };
+        emit();
+        const reloadAt = now();
+        markLastReloadAt(storage, reloadAt);
+        if (targetVersion) {
+          markLastAutoReload(storage, targetVersion, reloadAt);
+        }
+        reloadFn();
+      } finally {
+        autoReloadInFlight = false;
+      }
+      return;
+    }
+
     const delayMs = reloadOptions?.visualDelayMs ?? RELOAD_VISUAL_DELAY_MS;
     state = { ...state, updating: true };
     emit();
@@ -479,24 +917,32 @@ export function createVersionUpdateController(
         ? new Promise<void>((resolve) => setTimeout(resolve, delayMs))
         : Promise.resolve();
 
-    const [prewarmOk] = await Promise.all([prewarmWithCap, visualDelay]);
+    await Promise.all([prewarmWithCap, visualDelay]);
     if (disposed) return;
-
-    // For automatic reloads, require a confirmed asset prewarm AND recheck busy state /
-    // intervening user activity right before committing navigation so an offline reload
-    // never breaks a working page and typing/attachments during prewarm are never lost.
-    if (
-      isAuto &&
-      (!prewarmOk || options.isBusy() || activitySeq !== startActivitySeq || !isDocumentVisible())
-    ) {
-      state = { ...state, updating: false };
-      emit();
-      idleScheduler?.activity();
-      return;
-    }
 
     markLastReloadAt(storage, now());
     reloadFn();
+  };
+
+  const applyAutoReloadEnabled = (enabled: boolean, persist: boolean) => {
+    if (disposed) return;
+    const next = Boolean(enabled);
+    if (persist) {
+      writeAutoReloadOnUpdate(next, storage);
+    }
+    if (state.autoReloadEnabled === next) return;
+    if (next) {
+      prewarmFailureCount = 0;
+      nextPrewarmRetryAt = null;
+    }
+    state = { ...state, autoReloadEnabled: next };
+    emit();
+    idleScheduler?.setEnabled(next);
+    syncManifestPolling();
+  };
+
+  const setAutoReloadEnabled = (enabled: boolean) => {
+    applyAutoReloadEnabled(enabled, true);
   };
 
   const notifyNativeReloadShortcut = () => {
@@ -534,17 +980,19 @@ export function createVersionUpdateController(
     }
   }
 
-  // Idle & background-return auto-reload scheduler
+  // Opt-in idle & background-return auto-reload scheduler
   const idleScheduler: IdleReloadScheduler | null = !isDev
     ? createIdleReloadScheduler({
         idleMs: idleAutoReloadMs,
         longAbsenceMs: longAbsenceReloadMs,
-        minIntervalMs: autoReloadMinIntervalMs,
+        minIntervalMs: null,
         now,
+        isEnabled: () => state.autoReloadEnabled,
         isVisible: isDocumentVisible,
         isBusy: options.isBusy,
         isUpdatePending: () => state.updateAvailable && !options.previewUpdate,
         lastReloadAt: () => readLastReloadAt(storage),
+        getCooldownRemainingMs: getAutoReloadCooldownRemainingMs,
         checkForUpdate: checkNow,
         onReload: () => {
           void triggerReload({ visualDelayMs: 0, auto: true });
@@ -559,7 +1007,7 @@ export function createVersionUpdateController(
   const onVisibilityChange = () => {
     if (!isDocumentVisible()) {
       clearPollTimer();
-    } else if (!isDev && !options.previewUpdate && !state.updateAvailable) {
+    } else if (!isDev && !options.previewUpdate && shouldPollManifest()) {
       const elapsed = state.lastCheckedAt === null ? pollIntervalMs : now() - state.lastCheckedAt;
       if (elapsed >= pollIntervalMs) {
         void checkNow();
@@ -569,13 +1017,38 @@ export function createVersionUpdateController(
     }
     idleScheduler?.visibilityChanged();
   };
-
-  if (typeof window !== 'undefined' && idleScheduler) {
-    for (const eventName of ACTIVITY_EVENTS) {
-      window.addEventListener(eventName, onActivity, { passive: true });
+  const onOnline = () => {
+    if (disposed || !state.updateAvailable || !state.autoReloadEnabled) return;
+    if (!state.prewarmed) {
+      abortInFlightPrewarm();
     }
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', onVisibilityChange);
+    prewarmFailureCount = 0;
+    nextPrewarmRetryAt = null;
+    idleScheduler?.scheduleRetry(0);
+  };
+  const onStorage = (event: StorageEvent) => {
+    if (event.storageArea && typeof window !== 'undefined' && event.storageArea !== window.localStorage) {
+      return;
+    }
+    if (event.key === null || event.key === AUTO_RELOAD_ON_UPDATE_KEY) {
+      applyAutoReloadEnabled(readAutoReloadOnUpdate(storage), false);
+    }
+    if (event.key === null || event.key === UPDATE_LAST_AUTO_RELOAD_KEY) {
+      syncManifestPolling();
+      idleScheduler?.notifyUpdateAvailable({ forceReschedule: true });
+    }
+  };
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('storage', onStorage);
+    if (idleScheduler) {
+      for (const eventName of ACTIVITY_EVENTS) {
+        window.addEventListener(eventName, onActivity, { passive: true });
+      }
+      window.addEventListener('online', onOnline);
+      if (typeof document !== 'undefined') {
+        document.addEventListener('visibilitychange', onVisibilityChange);
+      }
     }
   }
 
@@ -585,23 +1058,29 @@ export function createVersionUpdateController(
 
   return {
     getState: () => ({ ...state }),
+    setAutoReloadEnabled,
     checkNow,
     triggerReload,
     notifyNativeReloadShortcut,
     dispose() {
       disposed = true;
       clearPollTimer();
+      abortInFlightPrewarm();
       if (shortcutResetTimer !== null) {
         clearTimeout(shortcutResetTimer);
         shortcutResetTimer = null;
       }
       idleScheduler?.dispose();
-      if (typeof window !== 'undefined' && idleScheduler) {
-        for (const eventName of ACTIVITY_EVENTS) {
-          window.removeEventListener(eventName, onActivity);
-        }
-        if (typeof document !== 'undefined') {
-          document.removeEventListener('visibilitychange', onVisibilityChange);
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('storage', onStorage);
+        if (idleScheduler) {
+          for (const eventName of ACTIVITY_EVENTS) {
+            window.removeEventListener(eventName, onActivity);
+          }
+          window.removeEventListener('online', onOnline);
+          if (typeof document !== 'undefined') {
+            document.removeEventListener('visibilitychange', onVisibilityChange);
+          }
         }
       }
       if (channel) {
