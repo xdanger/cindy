@@ -199,6 +199,11 @@ export const zhCN: Record<MessageKey, string> = {
   'thread.activity.summary.workingRunning': '处理中…',
   'thread.activity.summary.workingDone': '执行记录',
   'thread.activity.summary.separator': '，',
+  'thread.activity.duration.seconds': '{seconds} 秒',
+  'thread.activity.duration.minutes': '{minutes} 分',
+  'thread.activity.duration.minutesSeconds': '{minutes} 分 {seconds} 秒',
+  'thread.activity.duration.hoursMinutes': '{hours} 小时 {minutes} 分',
+  'thread.activity.duration.daysHoursMinutes': '{days} 天 {hours} 小时 {minutes} 分',
   'thread.interaction.permissionTitle': '需要工具授权：{tool}',
   'thread.interaction.allow': '允许',
   'thread.interaction.deny': '拒绝',
@@ -412,7 +417,7 @@ export const zhCN: Record<MessageKey, string> = {
   'shortcuts.action.cycleTheme.label': '切换外观主题',
   'shortcuts.action.cycleTheme.desc': '在跟随系统、亮色和暗色之间切换',
   'shortcuts.action.sendMessage.label': '发送消息',
-  'shortcuts.action.sendMessage.desc': '在输入框中发送当前消息',
+  'shortcuts.action.sendMessage.desc': '桌面端单行按 Enter 发送；多行按 Enter 换行，此键发送',
 
   // Login View
   'login.kicker': 'RunCindy · 网页版',

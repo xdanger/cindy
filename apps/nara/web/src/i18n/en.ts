@@ -197,6 +197,11 @@ export const en = {
   'thread.activity.summary.workingRunning': 'Working…',
   'thread.activity.summary.workingDone': 'Activity',
   'thread.activity.summary.separator': ', ',
+  'thread.activity.duration.seconds': '{seconds}s',
+  'thread.activity.duration.minutes': '{minutes}m',
+  'thread.activity.duration.minutesSeconds': '{minutes}m {seconds}s',
+  'thread.activity.duration.hoursMinutes': '{hours}h {minutes}m',
+  'thread.activity.duration.daysHoursMinutes': '{days}d {hours}h {minutes}m',
   'thread.interaction.permissionTitle': 'Approval required: {tool}',
   'thread.interaction.allow': 'Allow',
   'thread.interaction.deny': 'Deny',
@@ -410,7 +415,7 @@ export const en = {
   'shortcuts.action.cycleTheme.label': 'Switch appearance',
   'shortcuts.action.cycleTheme.desc': 'Cycle between system, light, and dark themes',
   'shortcuts.action.sendMessage.label': 'Send message',
-  'shortcuts.action.sendMessage.desc': 'Send the message in the composer',
+  'shortcuts.action.sendMessage.desc': 'Enter sends single-line messages on desktop; multiline uses this shortcut',
 
   // Login View
   'login.kicker': 'RunCindy · Web',

@@ -1,17 +1,89 @@
-import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { EditorContent, useEditor } from '@tiptap/react';
 import { TextSelection } from '@tiptap/pm/state';
 import {
+  canPlainEnterSendDoc,
   createMarkdownComposerExtensions,
   isSelectionInsideInlineCode,
   looksLikeMarkdown,
   parseMarkdownToDoc,
   parseMarkdownToSlice,
+  resolveComposerEnterAction,
   serializeDocToMarkdown,
   serializeSliceToMarkdown,
 } from '../markdownComposerSchema';
 import { extractClipboardFiles, hasDraggedFiles } from './ComposerAttachments';
 import { isImeComposing } from './ComposerPickers';
+
+type VirtualKeyboardLike = {
+  boundingRect?: { height?: number };
+  addEventListener?: (type: 'geometrychange', listener: () => void) => void;
+  removeEventListener?: (type: 'geometrychange', listener: () => void) => void;
+};
+
+function getVirtualKeyboard(): VirtualKeyboardLike | undefined {
+  if (typeof navigator === 'undefined') return undefined;
+  return (navigator as Navigator & { virtualKeyboard?: VirtualKeyboardLike }).virtualKeyboard;
+}
+
+export function isTouchOnlyPointer(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return false;
+  }
+  return window.matchMedia('(hover: none) and (pointer: coarse)').matches;
+}
+
+export function isVirtualKeyboardActive(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (isTouchOnlyPointer()) return true;
+  if ((getVirtualKeyboard()?.boundingRect?.height ?? 0) > 0) {
+    return true;
+  }
+  const vv = window.visualViewport;
+  if (
+    vv &&
+    typeof navigator !== 'undefined' &&
+    navigator.maxTouchPoints > 0 &&
+    window.innerHeight - vv.height > 120
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function useVirtualKeyboardActive(): boolean {
+  const [active, setActive] = useState(isVirtualKeyboardActive);
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const update = () => setActive(isVirtualKeyboardActive());
+    update();
+    const cleanups: Array<() => void> = [];
+    if (typeof window.matchMedia === 'function') {
+      const mq = window.matchMedia('(hover: none) and (pointer: coarse)');
+      if (typeof mq.addEventListener === 'function') {
+        mq.addEventListener('change', update);
+        cleanups.push(() => mq.removeEventListener('change', update));
+      } else {
+        mq.addListener(update);
+        cleanups.push(() => mq.removeListener(update));
+      }
+    }
+    const vk = getVirtualKeyboard();
+    if (vk?.addEventListener && vk.removeEventListener) {
+      vk.addEventListener('geometrychange', update);
+      cleanups.push(() => vk.removeEventListener?.('geometrychange', update));
+    }
+    const vv = window.visualViewport;
+    if (vv && typeof vv.addEventListener === 'function') {
+      vv.addEventListener('resize', update);
+      cleanups.push(() => vv.removeEventListener('resize', update));
+    }
+    return () => {
+      for (const cleanup of cleanups) cleanup();
+    };
+  }, []);
+  return active;
+}
 
 export interface MarkdownComposerHandle {
   focus: (position?: 'start' | 'end') => void;
@@ -22,9 +94,11 @@ export interface MarkdownComposerProps {
   value: string;
   placeholder?: string;
   disabled?: boolean;
+  hasAttachments?: boolean;
   className?: string;
   ariaLabel?: string;
   onChange: (value: string) => void;
+  onPlainEnterSendChange?: (plainEnterSends: boolean) => void;
   onSubmit?: () => void;
   onPasteFiles?: (files: File[]) => void;
 }
@@ -48,9 +122,11 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
       value,
       placeholder = '',
       disabled = false,
+      hasAttachments = false,
       className = '',
       ariaLabel,
       onChange,
+      onPlainEnterSendChange,
       onSubmit,
       onPasteFiles,
     },
@@ -60,15 +136,28 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
     placeholderRef.current = placeholder;
     const disabledRef = useRef(disabled);
     disabledRef.current = disabled;
+    const hasAttachmentsRef = useRef(hasAttachments);
+    hasAttachmentsRef.current = hasAttachments;
     const onChangeRef = useRef(onChange);
     onChangeRef.current = onChange;
+    const onPlainEnterSendChangeRef = useRef(onPlainEnterSendChange);
+    onPlainEnterSendChangeRef.current = onPlainEnterSendChange;
     const onSubmitRef = useRef(onSubmit);
     onSubmitRef.current = onSubmit;
     const onPasteFilesRef = useRef(onPasteFiles);
     onPasteFilesRef.current = onPasteFiles;
 
     const lastEmittedRef = useRef(value);
+    const lastPlainEnterSendsRef = useRef<boolean | null>(null);
     const suppressUpdateRef = useRef(false);
+
+    const syncPlainEnterSend = (doc: Parameters<typeof canPlainEnterSendDoc>[0]) => {
+      const next = canPlainEnterSendDoc(doc);
+      if (next !== lastPlainEnterSendsRef.current) {
+        lastPlainEnterSendsRef.current = next;
+        onPlainEnterSendChangeRef.current?.(next);
+      }
+    };
 
     const extensions = useMemo(
       () => createMarkdownComposerExtensions(() => placeholderRef.current),
@@ -90,12 +179,20 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
         clipboardTextSerializer(slice) {
           return serializeSliceToMarkdown(slice);
         },
-        handleKeyDown(_view, event) {
+        handleKeyDown(view, event) {
           if (disabledRef.current) return true;
           if (isImeComposing(event)) return false;
-          if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+          const action = resolveComposerEnterAction(view.state, event, {
+            hasAttachments: hasAttachmentsRef.current,
+            touchOnly: isVirtualKeyboardActive(),
+          });
+          if (action === 'submit') {
             event.preventDefault();
             onSubmitRef.current?.();
+            return true;
+          }
+          if (action === 'ignore') {
+            event.preventDefault();
             return true;
           }
           return false;
@@ -173,9 +270,11 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
             suppressUpdateRef.current = false;
           }
         }
+        syncPlainEnterSend(createdEditor.state.doc);
       },
       onUpdate({ editor: updatedEditor }) {
         if (suppressUpdateRef.current) return;
+        syncPlainEnterSend(updatedEditor.state.doc);
         const md = serializeDocToMarkdown(updatedEditor.state.doc);
         if (md !== lastEmittedRef.current) {
           lastEmittedRef.current = md;
@@ -219,7 +318,10 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
       if (value === lastEmittedRef.current) return;
       lastEmittedRef.current = value;
       const nextDoc = parseMarkdownToDoc(value, editor.schema);
-      if (editor.state.doc.eq(nextDoc)) return;
+      if (editor.state.doc.eq(nextDoc)) {
+        syncPlainEnterSend(editor.state.doc);
+        return;
+      }
       suppressUpdateRef.current = true;
       try {
         const tr = editor.state.tr.replaceWith(
@@ -233,6 +335,7 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
       } finally {
         suppressUpdateRef.current = false;
       }
+      syncPlainEnterSend(editor.state.doc);
     }, [editor, value]);
 
     useImperativeHandle(
@@ -252,7 +355,10 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
           if (!editor) return;
           const emptyDoc = parseMarkdownToDoc('', editor.schema);
           lastEmittedRef.current = '';
-          if (editor.state.doc.eq(emptyDoc)) return;
+          if (editor.state.doc.eq(emptyDoc)) {
+            syncPlainEnterSend(emptyDoc);
+            return;
+          }
           suppressUpdateRef.current = true;
           try {
             const tr = editor.state.tr.replaceWith(
@@ -266,6 +372,7 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
           } finally {
             suppressUpdateRef.current = false;
           }
+          syncPlainEnterSend(editor.state.doc);
         },
       }),
       [editor],

@@ -5,7 +5,6 @@ import {
   ArchiveRestore,
   ArrowDown,
   ArrowUp,
-  ChevronRight,
   ChevronDown,
   CornerDownRight,
   Diamond,
@@ -48,13 +47,12 @@ import type {
   UnifiedThread,
 } from '../types';
 import {
-  buildActivitySummary,
   buildTranscriptItems,
-  formatActivityVerb,
-  type ActivityStep,
+  type LiveStreamingEntry,
   type LiveStreamingTool,
   type TranscriptItem,
 } from '../transcriptModel';
+import { ActivityGroup } from './ActivityGroup';
 import {
   THREAD_CHAT_TAB_ID,
   type ThreadFeatureTab,
@@ -71,7 +69,11 @@ import {
   type LightboxImageTarget,
 } from './ComposerAttachments';
 import { isImeComposing } from './ComposerPickers';
-import { MarkdownComposer, type MarkdownComposerHandle } from './MarkdownComposer';
+import {
+  MarkdownComposer,
+  useVirtualKeyboardActive,
+  type MarkdownComposerHandle,
+} from './MarkdownComposer';
 import { MarkdownProse } from './MarkdownProse';
 
 const FEATURE_TAB_LABEL_KEYS: Record<ThreadFeatureTabKind, MessageKey> = {
@@ -102,96 +104,12 @@ export interface StreamingState {
   text: string;
   thinking: string;
   tools: LiveStreamingTool[];
+  timeline?: LiveStreamingEntry[];
+  nextTimelineSeq?: number;
   persistId?: string | null;
-}
-
-function ActivityStepRow({ step }: { step: ActivityStep }) {
-  const { t, locale } = useI18n();
-  const [expanded, setExpanded] = useState(false);
-  const hasDetail = Boolean(step.inputText || step.outputText);
-  const verbLabel = formatActivityVerb(step, locale);
-
-  return (
-    <div className="nara-activity-item">
-      <button
-        type="button"
-        className={`nara-activity-row ${step.running ? 'is-running' : ''} ${step.isError ? 'is-error' : ''}`}
-        onClick={() => {
-          if (hasDetail) setExpanded((v) => !v);
-        }}
-        disabled={!hasDetail}
-        title={step.target ? `${verbLabel} ${step.target}` : verbLabel}
-      >
-        <span className="nara-activity-verb">{verbLabel}</span>
-        {step.target && (
-          <span className={`nara-activity-target ${step.monoTarget ? 'mono' : ''}`}>
-            {step.target}
-          </span>
-        )}
-        {step.isError && <span className="nara-activity-err-badge">{t('thread.activity.error')}</span>}
-      </button>
-
-      {expanded && hasDetail && (
-        <div className={`nara-activity-detail ${step.category === 'thinking' ? 'prose' : 'mono'}`}>
-          {step.category === 'thinking' ? (
-            step.outputText
-          ) : (
-            <>
-              {step.inputText && (
-                <div className="nara-activity-detail-section">
-                  <div className="nara-activity-detail-label">{t('thread.activity.input')}</div>
-                  <pre className="nara-activity-detail-pre">{step.inputText}</pre>
-                </div>
-              )}
-              {step.outputText && (
-                <div className="nara-activity-detail-section">
-                  <div className="nara-activity-detail-label">
-                    {step.isError ? t('thread.activity.outputError') : t('thread.activity.output')}
-                  </div>
-                  <pre className="nara-activity-detail-pre">{step.outputText}</pre>
-                </div>
-              )}
-            </>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function ActivityGroup({
-  steps,
-  running,
-}: {
-  steps: ActivityStep[];
-  running: boolean;
-}) {
-  const { locale } = useI18n();
-  const [userToggled, setUserToggled] = useState<boolean | null>(null);
-  const expanded = userToggled ?? running;
-  const summary = buildActivitySummary(steps, running, locale);
-
-  return (
-    <div className="nara-activity-group">
-      <button
-        type="button"
-        className={`nara-activity-summary ${running ? 'is-running' : ''}`}
-        onClick={() => setUserToggled(!expanded)}
-        aria-expanded={expanded}
-      >
-        <span className="nara-activity-summary-text">{summary}</span>
-        {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-      </button>
-
-      {expanded && (
-        <div className="nara-activity-list">
-          {steps.map((step) => (
-            <ActivityStepRow key={step.id} step={step} />
-          ))}
-        </div>
-      )}
-    </div>
-  );
+  startedAtMs?: number | null;
+  textStartedAtMs?: number | null;
+  thinkingAtTail?: boolean;
 }
 
 function InteractionCard({
@@ -392,7 +310,15 @@ const TranscriptItemRow = memo(
       );
     }
     if (item.kind === 'activity') {
-      return <ActivityGroup steps={item.steps} running={item.running} />;
+      return (
+        <ActivityGroup
+          steps={item.steps}
+          running={item.running}
+          startedAtMs={item.startedAtMs}
+          durationMs={item.durationMs}
+          visible={visible}
+        />
+      );
     }
     if (item.kind === 'error') {
       return <div className="nara-msg-error">{item.text}</div>;
@@ -426,15 +352,29 @@ const TranscriptItemRow = memo(
       );
     }
     if (a.kind === 'activity' && b.kind === 'activity') {
-      if (a.running !== b.running || a.steps.length !== b.steps.length) return false;
-      const lastA = a.steps[a.steps.length - 1];
-      const lastB = b.steps[b.steps.length - 1];
-      return (
-        lastA?.id === lastB?.id &&
-        lastA?.running === lastB?.running &&
-        lastA?.outputText === lastB?.outputText &&
-        lastA?.isError === lastB?.isError
-      );
+      if (
+        a.running !== b.running ||
+        a.startedAtMs !== b.startedAtMs ||
+        a.durationMs !== b.durationMs ||
+        a.steps.length !== b.steps.length
+      ) {
+        return false;
+      }
+      for (let i = 0; i < a.steps.length; i += 1) {
+        const sa = a.steps[i]!;
+        const sb = b.steps[i]!;
+        if (
+          sa.id !== sb.id ||
+          sa.running !== sb.running ||
+          sa.target !== sb.target ||
+          sa.inputText !== sb.inputText ||
+          sa.outputText !== sb.outputText ||
+          sa.isError !== sb.isError
+        ) {
+          return false;
+        }
+      }
+      return true;
     }
     return false;
   },
@@ -576,6 +516,8 @@ export function ThreadView({
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
     return window.matchMedia('(hover: none), (pointer: coarse)').matches;
   });
+  const [plainEnterSends, setPlainEnterSends] = useState(true);
+  const isTouchOnly = useVirtualKeyboardActive();
   const [sendError, setSendError] = useState<string | null>(null);
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
@@ -998,7 +940,14 @@ export function ThreadView({
       el.scrollTop = el.scrollHeight;
       hasScrolledThreadRef.current = activeThread.id;
     }
-  }, [activeThread.id, messages.length, streaming.text, streaming.thinking, streaming.tools.length]);
+  }, [
+    activeThread.id,
+    messages.length,
+    streaming.text,
+    streaming.thinking,
+    streaming.tools.length,
+    streaming.timeline?.length,
+  ]);
 
   useEffect(() => {
     if (!isChatTabActive || hasScrolledThreadRef.current === activeThread.id) return;
@@ -1046,7 +995,12 @@ export function ThreadView({
   };
 
   const creationPending = Boolean(pendingCreation);
-  const hasStreaming = Boolean(streaming.text || streaming.thinking || streaming.tools.length > 0);
+  const hasStreaming = Boolean(
+    streaming.text ||
+      streaming.thinking ||
+      streaming.tools.length > 0 ||
+      (streaming.timeline?.length ?? 0) > 0,
+  );
   const isStreaming = isConfirmedStreamingState({
     inTurn,
     streamingHasContent: hasStreaming,
@@ -1075,6 +1029,9 @@ export function ThreadView({
     hasFailedAttachments: attachments.hasFailed,
   });
 
+  const activeSendShortcut =
+    !plainEnterSends || isTouchOnly ? shortcuts.sendMessage : 'Enter';
+
   const sendButtonTitle = attachments.hasUploading
     ? t('composer.attachPendingSend')
     : attachments.hasFailed
@@ -1082,8 +1039,8 @@ export function ThreadView({
       : !isStreaming && awaitingTurnStart && !activeEditingQueued
         ? t('thread.awaitingStartTitle')
         : actionButton.mode === 'enqueue'
-          ? t('thread.queueSendTitle', { shortcut: shortcuts.sendMessage })
-          : t('thread.sendTitle', { shortcut: shortcuts.sendMessage });
+          ? t('thread.queueSendTitle', { shortcut: activeSendShortcut })
+          : t('thread.sendTitle', { shortcut: activeSendShortcut });
 
   const focusComposerEnd = useCallback(() => {
     window.requestAnimationFrame(() => {
@@ -1531,6 +1488,9 @@ export function ThreadView({
     () => buildTranscriptItems(visibleMessages, hasStreaming ? streaming : null, inTurn),
     [visibleMessages, hasStreaming, streaming, inTurn],
   );
+  const trailingTranscriptItem = transcriptItems[transcriptItems.length - 1];
+  const hasTrailingRunningActivity =
+    trailingTranscriptItem?.kind === 'activity' && trailingTranscriptItem.running;
 
   const activeFeatureLabel = activeFeatureTab
     ? activeFeatureTab.title?.trim() || t(FEATURE_TAB_LABEL_KEYS[activeFeatureTab.kind])
@@ -1782,7 +1742,7 @@ export function ThreadView({
                 ))
               )}
 
-              {inTurn && (
+              {inTurn && !hasTrailingRunningActivity && (
                 <div className="nara-turn-pulse" aria-label={t('thread.runningLabel')}>
                   <span className="nara-turn-pulse-dot" />
                 </div>
@@ -2247,10 +2207,12 @@ export function ThreadView({
               }
               value={draft}
               disabled={!activeThread.executorOnline || composerLocked}
+              hasAttachments={attachments.readyAttachments.length > 0}
               onChange={(nextValue) => {
                 invalidatePendingSend();
                 setDraft(nextValue);
               }}
+              onPlainEnterSendChange={setPlainEnterSends}
               onPasteFiles={(files) => {
                 if (composerLocked) return;
                 invalidatePendingSend();
@@ -2274,7 +2236,7 @@ export function ThreadView({
                 </button>
                 <span className="nara-composer-hint">
                   {[activeThread.agentKind, activeThread.model].filter(Boolean).join(' · ') ||
-                    t('thread.sendShortcutHint', { shortcut: shortcuts.sendMessage })}
+                    t('thread.sendShortcutHint', { shortcut: activeSendShortcut })}
                 </span>
               </div>
 

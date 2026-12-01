@@ -26,7 +26,11 @@ import {
   type LightboxImageTarget,
 } from './ComposerAttachments';
 import { DevicePicker, WorkdirPicker, isImeComposing } from './ComposerPickers';
-import { MarkdownComposer, type MarkdownComposerHandle } from './MarkdownComposer';
+import {
+  MarkdownComposer,
+  useVirtualKeyboardActive,
+  type MarkdownComposerHandle,
+} from './MarkdownComposer';
 import { ModelPicker } from './ModelPicker';
 
 type OpenComposerPicker = 'device' | 'workdir' | 'model' | null;
@@ -139,6 +143,8 @@ export function NewThreadModal({
     return onlineRunners[0]?.deviceId ?? '';
   });
   const [prompt, setPrompt] = useState('');
+  const [plainEnterSends, setPlainEnterSends] = useState(true);
+  const isTouchOnly = useVirtualKeyboardActive();
   const [workingDir, setWorkingDir] = useState('');
   const [recentDirs, setRecentDirs] = useState<string[]>([]);
   const [loadingWorkdirs, setLoadingWorkdirs] = useState(false);
@@ -597,11 +603,15 @@ export function NewThreadModal({
     !attachments.hasFailed &&
     Boolean(resolvedModel);
 
+  const hasSendableInput = Boolean(prompt.trim()) || attachments.readyAttachments.length > 0;
+  const activeSendShortcut =
+    !plainEnterSends || isTouchOnly || !hasSendableInput ? sendShortcut : 'Enter';
+
   const submitButtonTitle = attachments.hasUploading
     ? t('composer.attachPendingSend')
     : attachments.hasFailed
       ? t('composer.attachFailedSend')
-      : t('newThread.createTitle', { shortcut: sendShortcut });
+      : t('newThread.createTitle', { shortcut: activeSendShortcut });
 
   const handleSelectModel = (next: ModelSelectionState) => {
     desiredSelectionRef.current = next;
@@ -817,7 +827,7 @@ export function NewThreadModal({
               <span>{t('newThread.close')}</span>
             </button>
             <span className="nara-command-shortcut">
-              <span className="nara-kbd">{sendShortcut}</span> {t('newThread.submitHint')}
+              <span className="nara-kbd">{activeSendShortcut}</span> {t('newThread.submitHint')}
             </span>
           </div>
 
@@ -844,11 +854,13 @@ export function NewThreadModal({
             ariaLabel={t('newThread.promptPlaceholder')}
             value={prompt}
             disabled={submitting}
+            hasAttachments={attachments.readyAttachments.length > 0}
             onChange={(nextValue) => {
               if (submitting) return;
               invalidatePendingSend();
               setPrompt(nextValue);
             }}
+            onPlainEnterSendChange={setPlainEnterSends}
             onPasteFiles={(files) => {
               if (submitting) return;
               invalidatePendingSend();

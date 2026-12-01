@@ -55,7 +55,14 @@ import { ThreadSidebar, type SidebarFilter } from './components/ThreadSidebar';
 import { BuddyAvatar, BuddySidebar } from './components/BuddySidebar';
 import { DEFAULT_THREAD_FILTERS, type ThreadFiltersState } from './threadFilters';
 import { ThreadView, type StreamingState } from './components/ThreadView';
-import { EMPTY_STREAMING, reconcileStreamingWithMessages } from './streamingReconcile';
+import {
+  applyStreamingText,
+  applyStreamingThinking,
+  applyStreamingToolUse,
+  EMPTY_STREAMING,
+  reconcileStreamingOnAssistantMessage,
+  reconcileStreamingWithMessages,
+} from './streamingReconcile';
 import {
   extractDeletedMessageIds,
   extractSessionClearedAt,
@@ -2556,11 +2563,13 @@ export function App() {
             liveStreamRevisionRef.current += 1;
             threadFreshRevisionRef.current += 1;
             const snapshotText = ev.data.text;
-            setStreaming((prev) => ({
-              ...prev,
-              text: snapshotText,
-              persistId: persistId ?? prev.persistId ?? null,
-            }));
+            setStreaming((prev) =>
+              applyStreamingText(prev, {
+                chunk: snapshotText,
+                full: true,
+                persistId,
+              }),
+            );
             const stillRunning = ev.data.isFinal !== true;
             clearAwaitingTurnStart();
             setInTurn(stillRunning);
@@ -2746,17 +2755,7 @@ export function App() {
             threadFreshRevisionRef.current += 1;
             setMessages((prev) => upsertPushedMessage(prev, msg));
             if (msg.role === 'assistant') {
-              setStreaming((prev) => {
-                if (
-                  prev.persistId &&
-                  (msg.clientId || msg.id) &&
-                  msg.clientId !== prev.persistId &&
-                  msg.id !== prev.persistId
-                ) {
-                  return prev;
-                }
-                return EMPTY_STREAMING;
-              });
+              setStreaming((prev) => reconcileStreamingOnAssistantMessage(prev, msg));
             }
           }
           return;
@@ -2773,31 +2772,33 @@ export function App() {
           if (ev.type === 'text' && typeof ev.data?.text === 'string') {
             const chunk = ev.data.text;
             const full = Boolean(ev.data.isFullText);
-            setStreaming((prev) => {
-              const nextText =
-                full || (persistId && prev.persistId && prev.persistId !== persistId)
-                  ? chunk
-                  : prev.text + chunk;
-              return {
-                ...prev,
-                text: nextText,
-                persistId: persistId ?? prev.persistId ?? null,
-              };
-            });
+            setStreaming((prev) => applyStreamingText(prev, { chunk, full, persistId }));
             clearAwaitingTurnStart();
             setInTurn(true);
           } else if (ev.type === 'thinking' && (typeof ev.data?.text === 'string' || typeof ev.data?.thinking === 'string')) {
             const chunk = String(ev.data.text ?? ev.data.thinking ?? '');
-            const full = Boolean(ev.data.isFullText);
-            setStreaming((prev) => ({ ...prev, thinking: full ? chunk : prev.thinking + chunk }));
+            const full = Boolean(ev.data.isFullText) || ev.data.stage === 'final';
+            const rawBlockId = ev.data.blockId;
+            const blockId =
+              typeof rawBlockId === 'string' && rawBlockId.trim() ? rawBlockId.trim() : null;
+            setStreaming((prev) => applyStreamingThinking(prev, { chunk, full, blockId }));
             clearAwaitingTurnStart();
             setInTurn(true);
           } else if (ev.type === 'tool_use') {
             const name = String(ev.data?.name ?? ev.data?.toolName ?? 'tool');
             const input = ev.data?.input ?? ev.data?.arguments ?? ev.data;
             const acpKind = typeof ev.data?.acpKind === 'string' ? ev.data.acpKind : undefined;
+            const rawToolUseId = ev.data?.toolUseId ?? ev.data?.id ?? ev.data?.callId;
+            const toolUseId =
+              typeof rawToolUseId === 'string' && rawToolUseId.trim()
+                ? rawToolUseId.trim()
+                : undefined;
             const detail = JSON.stringify(input ?? {}, null, 2);
-            setStreaming((prev) => ({ ...prev, tools: [...prev.tools, { name, input, acpKind, detail }] }));
+            setStreaming((prev) =>
+              applyStreamingToolUse(prev, {
+                tool: { name, input, acpKind, detail, ...(toolUseId ? { toolUseId } : {}) },
+              }),
+            );
             clearAwaitingTurnStart();
             setInTurn(true);
           } else if (ev.type === 'status' && typeof ev.data?.isRunning === 'boolean') {
@@ -3883,7 +3884,7 @@ export function App() {
   if (!auth?.authenticated) {
     return (
       <LoginView
-        region={auth?.region ?? 'cn'}
+        region={auth?.region ?? 'global'}
         onRegionChange={async (next) => {
           liveSyncedStatusesRef.current.clear();
           const state = await api.setRegion(next);
