@@ -1025,7 +1025,16 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
       },
     ];
     const refreshed = reconcileStreamingWithMessages(multiReply, refreshedHistory, true);
-    const refreshedItems = buildTranscriptItems(refreshedHistory, refreshed, true);
+    // A live update_plan snapshot arriving AFTER history refresh supersedes the refreshed row
+    const refreshedWithNewerPlan = applyStreamingToolUse(refreshed, {
+      tool: {
+        name: 'update_plan',
+        input: { steps: [{ step: 'Done', status: 'completed' }] },
+        toolUseId: 'plan-1',
+      },
+      now: localT0 + 2_500,
+    });
+    const refreshedItems = buildTranscriptItems(refreshedHistory, refreshedWithNewerPlan, true);
     expect(refreshedItems.map((i) => i.kind)).toEqual(['assistant', 'activity', 'assistant']);
     if (refreshedItems[0]?.kind === 'assistant' && refreshedItems[1]?.kind === 'activity' && refreshedItems[2]?.kind === 'assistant') {
       expect(refreshedItems[0].text).toBe('Complete A from history');
@@ -1034,6 +1043,84 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
       expect(refreshedItems[1].steps[1]?.inputText).toContain('/work/patched.ts');
       expect(refreshedItems[1].steps[1]?.target).toBe('patched.ts');
       expect(refreshedItems[2].text).toBe('Reply B streaming');
+    }
+
+    // Stale pre-refresh live update_plan snapshot must NOT overwrite newer history after refresh
+    const staleRefreshItems = buildTranscriptItems(
+      [
+        {
+          id: 'db-plan-1',
+          toolUseId: 'plan-1',
+          role: 'tool_use',
+          content: { toolName: 'update_plan', input: { steps: [{ step: 'Done', status: 'verified_in_history' }] } },
+          createdAt: hostT0 + 3_000,
+        },
+      ],
+      refreshed,
+      true,
+    );
+    const stalePlanAct = staleRefreshItems[0]!;
+    expect(stalePlanAct.kind).toBe('activity');
+    if (stalePlanAct.kind === 'activity') {
+      expect(stalePlanAct.steps[0]?.inputText).toContain('"verified_in_history"');
+    }
+
+    // Partial persistence: (a) text -> persisted thinking keeps text before thinking;
+    // (b) thinking -> persisted text keeps reconciled text anchor so thinking stays before text & settled.
+    let textBeforeThinking = applyStreamingText(EMPTY_STREAMING, {
+      chunk: 'Preamble text',
+      full: false,
+      persistId: 'pre-1',
+      now: localT0,
+    });
+    textBeforeThinking = applyStreamingThinking(textBeforeThinking, {
+      chunk: 'Reasoning after preamble',
+      full: false,
+      blockId: 'th-after-pre',
+      now: localT0 + 1_000,
+    });
+    const tbtItems = buildTranscriptItems(
+      [
+        {
+          id: 'db-th-after-pre',
+          clientId: 'th-after-pre',
+          role: 'thinking',
+          content: { kind: 'thinking', text: 'Reasoning after preamble', durationMs: 500 },
+          createdAt: hostT0 + 1_000,
+        },
+      ],
+      textBeforeThinking,
+      true,
+    );
+    expect(tbtItems.map((i) => i.kind)).toEqual(['assistant', 'activity']);
+    if (tbtItems[1]?.kind === 'activity') {
+      expect(tbtItems[1].running).toBe(true);
+    }
+
+    let thinkingBeforePersistedText = applyStreamingThinking(EMPTY_STREAMING, {
+      chunk: 'Earlier reasoning',
+      full: false,
+      now: localT0,
+    });
+    thinkingBeforePersistedText = applyStreamingText(thinkingBeforePersistedText, {
+      chunk: 'Final answer',
+      full: false,
+      persistId: 'ans-final',
+      now: localT0 + 2_000,
+    });
+    const persistedAnswer = [
+      { id: 'ans-final', role: 'assistant', content: 'Final answer from history', createdAt: hostT0 + 2_000 },
+    ];
+    const reconciledBeforeAnswer = reconcileStreamingWithMessages(
+      thinkingBeforePersistedText,
+      persistedAnswer,
+      true,
+    );
+    const tbaItems = buildTranscriptItems(persistedAnswer, reconciledBeforeAnswer, true);
+    expect(tbaItems.map((i) => i.kind)).toEqual(['activity', 'assistant']);
+    if (tbaItems[0]?.kind === 'activity' && tbaItems[1]?.kind === 'assistant') {
+      expect(tbaItems[0].running).toBe(false);
+      expect(tbaItems[1].text).toBe('Final answer from history');
     }
 
     // Backdated thinking delivered after tool stays ahead of the tool

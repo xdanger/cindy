@@ -118,7 +118,14 @@ export interface LiveStreamingTool {
 export type LiveStreamingEntry =
   | { kind: 'thinking'; key: string; text: string; blockId?: string | null; atMs?: number }
   | { kind: 'tool_use'; key: string; tool: LiveStreamingTool; atMs?: number; updatedLive?: boolean }
-  | { kind: 'text'; key: string; text: string; persistId?: string | null; atMs?: number };
+  | {
+      kind: 'text';
+      key: string;
+      text: string;
+      persistId?: string | null;
+      atMs?: number;
+      reconciled?: boolean;
+    };
 
 export interface LiveStreamingInput {
   text: string;
@@ -1097,7 +1104,7 @@ export function buildTranscriptItems(
     if (streaming.timeline && streaming.timeline.length > 0) {
       type ResolvedTimelineSlot =
         | { kind: 'matched_activity'; anchor: Extract<FlatEvent, { kind: 'thinking' | 'tool_use' }> }
-        | { kind: 'matched_text' }
+        | { kind: 'matched_text'; anchor: Extract<FlatEvent, { kind: 'assistant' }> }
         | { kind: 'insert'; event: FlatEvent };
 
       const resolvedSlots: ResolvedTimelineSlot[] = [];
@@ -1151,15 +1158,21 @@ export function buildTranscriptItems(
             },
           });
         } else if (entry.kind === 'text') {
-          if (!entry.text.trim()) continue;
           const matchedAssistant = entry.persistId
             ? persistedAssistantById.get(entry.persistId)
             : undefined;
+          if (entry.reconciled) {
+            if (matchedAssistant) {
+              resolvedSlots.push({ kind: 'matched_text', anchor: matchedAssistant });
+            }
+            continue;
+          }
+          if (!entry.text.trim()) continue;
           if (matchedAssistant) {
             if (matchedAssistant.text !== entry.text) {
               matchedAssistant.text = entry.text;
             }
-            resolvedSlots.push({ kind: 'matched_text' });
+            resolvedSlots.push({ kind: 'matched_text', anchor: matchedAssistant });
             continue;
           }
           resolvedSlots.push({
@@ -1174,11 +1187,13 @@ export function buildTranscriptItems(
         }
       }
 
-      // If a thinking block started before a tool but persisted after it (backdated by the host),
-      // keep it ahead of the matched tool in `flat` so the preview doesn't flip thinking -> tool to tool -> thinking.
+      // Compute insertion anchors in reverse timeline order:
+      // - Activity inserts (`thinking` / `tool_use`) anchor before the next matched activity OR text row.
+      // - Unpersisted text inserts anchor before the next matched activity row (so `text -> thinking`
+      //   doesn't flip when only `thinking` persists), but never before an older matched text row.
+      let nextAnyAnchor: FlatEvent | null = null;
       let nextActivityAnchor: Extract<FlatEvent, { kind: 'thinking' | 'tool_use' }> | null = null;
-      const nextAnchors: Array<Extract<FlatEvent, { kind: 'thinking' | 'tool_use' }> | null> =
-        new Array(resolvedSlots.length).fill(null);
+      const nextAnchors: Array<FlatEvent | null> = new Array(resolvedSlots.length).fill(null);
       for (let i = resolvedSlots.length - 1; i >= 0; i -= 1) {
         const slot = resolvedSlots[i]!;
         if (slot.kind === 'matched_activity') {
@@ -1198,13 +1213,16 @@ export function buildTranscriptItems(
             }
           }
           nextActivityAnchor = slot.anchor;
+          nextAnyAnchor = slot.anchor;
         } else if (slot.kind === 'matched_text') {
           nextActivityAnchor = null;
+          nextAnyAnchor = slot.anchor;
         } else if (slot.event.kind === 'thinking' || slot.event.kind === 'tool_use') {
-          nextAnchors[i] = nextActivityAnchor;
+          nextAnchors[i] = nextAnyAnchor;
         } else {
-          // Assistant text entries never anchor ahead of activity rows.
-          nextActivityAnchor = null;
+          // Assistant text insert anchors only ahead of a subsequent matched activity row,
+          // never ahead of an older matched assistant row (e.g. a late correction).
+          nextAnchors[i] = nextActivityAnchor;
         }
       }
 

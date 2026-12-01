@@ -285,29 +285,72 @@ export function reconcileStreamingWithMessages(
   }
 
   const persistedIds = new Set<string>();
+  const persistedToolUseIds = new Set<string>();
   for (const m of messages) {
     if (typeof m.clientId === 'string' && m.clientId) persistedIds.add(m.clientId);
     if (typeof m.id === 'string' && m.id) persistedIds.add(m.id);
+    if (typeof m.toolUseId === 'string' && m.toolUseId) persistedToolUseIds.add(m.toolUseId);
   }
 
   const timeline = streaming.timeline ?? [];
   const activePersisted = Boolean(streaming.persistId && persistedIds.has(streaming.persistId));
-  const remainingTimeline = timeline.filter((entry) => {
-    if (entry.kind !== 'text') return true;
-    if (entry.persistId && persistedIds.has(entry.persistId)) return false;
-    if (activePersisted && !entry.persistId) return false;
-    return true;
-  });
+  let timelineChanged = false;
+  let sawEarlierUnreconciledEntry = false;
+  const remainingTimeline: LiveStreamingEntry[] = [];
 
-  if (activePersisted || remainingTimeline.length !== timeline.length) {
+  for (const entry of timeline) {
+    if (entry.kind === 'tool_use') {
+      sawEarlierUnreconciledEntry = true;
+      if (entry.updatedLive && entry.tool.toolUseId && persistedToolUseIds.has(entry.tool.toolUseId)) {
+        // Fresh history snapshot supersedes any pre-refresh live snapshot for this toolUseId.
+        remainingTimeline.push({ ...entry, updatedLive: false });
+        timelineChanged = true;
+      } else {
+        remainingTimeline.push(entry);
+      }
+      continue;
+    }
+    if (entry.kind === 'thinking') {
+      sawEarlierUnreconciledEntry = true;
+      remainingTimeline.push(entry);
+      continue;
+    }
+    // Text entry
+    const entryPersisted =
+      (entry.persistId && persistedIds.has(entry.persistId)) || (activePersisted && !entry.persistId);
+    if (entryPersisted) {
+      if (sawEarlierUnreconciledEntry && entry.persistId) {
+        // Preserve a lightweight positional anchor so earlier unpersisted thinking/tools stay
+        // ahead of this persisted assistant row without overwriting its authoritative text.
+        if (!entry.reconciled || entry.text !== '') {
+          timelineChanged = true;
+        }
+        remainingTimeline.push({
+          kind: 'text',
+          key: entry.key,
+          text: '',
+          persistId: entry.persistId,
+          reconciled: true,
+        });
+      } else {
+        timelineChanged = true;
+      }
+      continue;
+    }
+    sawEarlierUnreconciledEntry = true;
+    remainingTimeline.push(entry);
+  }
+
+  if (activePersisted || timelineChanged) {
     const preservedSeq = nextSeq(streaming);
-    if (activePersisted && !streaming.thinking && streaming.tools.length === 0 && remainingTimeline.length === 0) {
+    const hasLiveEntries = remainingTimeline.some((e) => !(e.kind === 'text' && e.reconciled));
+    if (activePersisted && !streaming.thinking && streaming.tools.length === 0 && !hasLiveEntries) {
       return EMPTY_STREAMING;
     }
     return {
       ...streaming,
       text: activePersisted ? '' : streaming.text,
-      timeline: remainingTimeline,
+      timeline: hasLiveEntries ? remainingTimeline : [],
       nextTimelineSeq: preservedSeq,
       persistId: activePersisted ? null : streaming.persistId,
       textStartedAtMs: activePersisted ? null : streaming.textStartedAtMs,
