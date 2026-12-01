@@ -557,5 +557,34 @@ describe('MarkdownComposer & NewThreadModal React #185 regression', () => {
     expect(editor.state.doc.child(1).type.name).toBe('orderedList');
     expect(editor.state.doc.child(1).attrs.start).toBe(1);
     expect(latestValue).toBe('1. first\n1. restart');
+
+    // 8. When a modified Backspace alias is bound to a global input shortcut, the composer consumes it
+    // without mutating the draft while still letting the keydown bubble to window listeners.
+    localStorage.setItem('nara_shortcuts_v1', JSON.stringify({ toggleSidebar: 'Mod+Backspace' }));
+    try {
+      setControlledValue!('1. 水电费\n');
+      await flushUi();
+      const pmMac = /Mac|iP(hone|[oa]d)/.test(navigator.platform);
+      let bubbledToWindow = false;
+      let prevented = false;
+      const onWindowKeyDown = (e: KeyboardEvent) => {
+        bubbledToWindow = true;
+        prevented = e.defaultPrevented;
+      };
+      window.addEventListener('keydown', onWindowKeyDown);
+      try {
+        editor.commands.focus(editor.state.doc.child(0).nodeSize + 1);
+        pressKey('Backspace', pmMac ? { metaKey: true } : { ctrlKey: true });
+      } finally {
+        window.removeEventListener('keydown', onWindowKeyDown);
+      }
+      expect(bubbledToWindow).toBe(true);
+      expect(prevented).toBe(true);
+      expect(editor.state.doc.childCount).toBe(2);
+      expect(editor.state.doc.child(0).childCount).toBe(1);
+      expect(editor.state.doc.child(1).type.name).toBe('paragraph');
+    } finally {
+      localStorage.removeItem('nara_shortcuts_v1');
+    }
   });
 });

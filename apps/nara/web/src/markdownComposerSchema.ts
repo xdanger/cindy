@@ -784,29 +784,29 @@ export const ComposerListItem = Node.create({
       },
       Backspace: handleBackspace,
       'Shift-Backspace': () =>
-        isClaimedByGlobalInputShortcut('Shift+Backspace') ? false : handleAfterListBackspace(),
+        isClaimedByGlobalInputShortcut('Shift+Backspace') ? true : handleAfterListBackspace(),
       'Mod-Backspace': () =>
-        isClaimedByGlobalInputShortcut('Mod+Backspace') ? false : handleAfterListBackspace(),
+        isClaimedByGlobalInputShortcut('Mod+Backspace') ? true : handleAfterListBackspace(),
       Delete: handleAfterListDelete,
       'Mod-Delete': () =>
-        isClaimedByGlobalInputShortcut('Mod+Delete') ? false : handleAfterListDelete(),
+        isClaimedByGlobalInputShortcut('Mod+Delete') ? true : handleAfterListDelete(),
       ...(isMac
         ? {
             'Alt-Backspace': () =>
               isClaimedByGlobalInputShortcut('Alt+Backspace')
-                ? false
+                ? true
                 : handleAfterListBackspace(),
             'Alt-Delete': () =>
-              isClaimedByGlobalInputShortcut('Alt+Delete') ? false : handleAfterListDelete(),
+              isClaimedByGlobalInputShortcut('Alt+Delete') ? true : handleAfterListDelete(),
             'Ctrl-h': () =>
-              isClaimedByGlobalInputShortcut('Ctrl+H') ? false : handleAfterListBackspace(),
+              isClaimedByGlobalInputShortcut('Ctrl+H') ? true : handleAfterListBackspace(),
             'Ctrl-d': () =>
-              isClaimedByGlobalInputShortcut('Ctrl+D') ? false : handleAfterListDelete(),
+              isClaimedByGlobalInputShortcut('Ctrl+D') ? true : handleAfterListDelete(),
             'Alt-d': () =>
-              isClaimedByGlobalInputShortcut('Alt+D') ? false : handleAfterListDelete(),
+              isClaimedByGlobalInputShortcut('Alt+D') ? true : handleAfterListDelete(),
             'Ctrl-Alt-Backspace': () =>
               isClaimedByGlobalInputShortcut('Ctrl+Alt+Backspace')
-                ? false
+                ? true
                 : handleAfterListDelete(),
           }
         : {}),
