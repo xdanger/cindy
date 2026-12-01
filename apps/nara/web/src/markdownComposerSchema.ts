@@ -26,6 +26,7 @@ import {
   type Mark as PMMark,
   type MarkType,
   type Node as PMNode,
+  type NodeType,
   type Schema,
 } from '@tiptap/pm/model';
 import { liftListItem, sinkListItem, splitListItem } from '@tiptap/pm/schema-list';
@@ -588,15 +589,44 @@ function isUnquotedListItemParagraphPath(
   return true;
 }
 
-function canRejoinAdjacentLists(before: PMNode | null, after: PMNode | null): boolean {
+// Tracks the exact gap paragraph position created when `liftListItem` splits a list into two
+// halves, keyed by the resulting immutable ProseMirror doc so removing that gap rejoins the
+// original list without merging independent renumbered lists (e.g. `1. first\n\n1. restart`).
+const splitListGapByDoc = new WeakMap<PMNode, number>();
+
+function liftListItemWithSplitTracking(
+  itemType: NodeType,
+  state: EditorState,
+  dispatch: (tr: Transaction) => void,
+): boolean {
+  return liftListItem(itemType)(state, (tr) => {
+    const $sel = tr.selection.$from;
+    if ($sel.depth >= 1) {
+      const gapPos = $sel.before();
+      const before = tr.doc.resolve(gapPos).nodeBefore;
+      const after = tr.doc.resolve($sel.after()).nodeAfter;
+      if (before && after && before.type === after.type && isListNodeTypeName(before.type.name)) {
+        splitListGapByDoc.set(tr.doc, gapPos);
+      }
+    }
+    dispatch(tr);
+  });
+}
+
+function canRejoinAdjacentLists(
+  before: PMNode | null,
+  after: PMNode | null,
+  isSplitGap: boolean,
+): boolean {
   if (!before || !after || before.type !== after.type) return false;
   if (before.type.name === 'bulletList') {
     return before.attrs.marker === after.attrs.marker;
   }
   if (before.type.name === 'orderedList') {
+    if (isSplitGap) return true;
     const beforeStart = Number(before.attrs.start) || 1;
     const afterStart = Number(after.attrs.start) || 1;
-    return afterStart === beforeStart || afterStart === beforeStart + before.childCount;
+    return afterStart === beforeStart + before.childCount;
   }
   return false;
 }
@@ -604,6 +634,7 @@ function canRejoinAdjacentLists(before: PMNode | null, after: PMNode | null): bo
 function dispatchWithListRejoin(
   dispatch: (tr: Transaction) => void,
   listDepth: number,
+  isSplitGap: boolean,
 ): (tr: Transaction) => void {
   return (tr) => {
     const $sel = tr.selection.$from;
@@ -611,7 +642,7 @@ function dispatchWithListRejoin(
       const afterListPos = $sel.after(listDepth);
       const $boundary = tr.doc.resolve(afterListPos);
       if (
-        canRejoinAdjacentLists($boundary.nodeBefore, $boundary.nodeAfter) &&
+        canRejoinAdjacentLists($boundary.nodeBefore, $boundary.nodeAfter, isSplitGap) &&
         canJoin(tr.doc, afterListPos)
       ) {
         tr.join(afterListPos);
@@ -629,7 +660,8 @@ function joinParagraphBackwardIntoList(
   if (!empty || $from.parent.type.name !== 'paragraph' || $from.parentOffset !== 0) {
     return false;
   }
-  const prev = state.doc.resolve($from.before()).nodeBefore;
+  const gapPos = $from.before();
+  const prev = state.doc.resolve(gapPos).nodeBefore;
   if (!prev || !isListNodeTypeName(prev.type.name)) {
     return false;
   }
@@ -644,7 +676,8 @@ function joinParagraphBackwardIntoList(
   // list marker right after `liftListItem`. Join directly into the list's last textblock,
   // and rejoin split halves if removing the gap puts two compatible lists back together.
   const listDepth = $from.depth;
-  if (joinTextblockBackward(state, dispatchWithListRejoin(dispatch, listDepth))) {
+  const isSplitGap = splitListGapByDoc.get(state.doc) === gapPos;
+  if (joinTextblockBackward(state, dispatchWithListRejoin(dispatch, listDepth, isSplitGap))) {
     return true;
   }
   // If the list ends with a node that rejects this paragraph's inline content, consume
@@ -669,14 +702,16 @@ function joinParagraphForwardIntoList(
     const node = $from.node(d);
     if ($from.index(d - 1) < $from.node(d - 1).childCount - 1) {
       if (isListNodeTypeName(node.type.name)) {
-        const next = state.doc.resolve($from.after(d)).nodeAfter;
+        const gapPos = $from.after(d);
+        const next = state.doc.resolve(gapPos).nodeAfter;
         if (next?.type.name === 'paragraph') {
           // Never pull non-empty prose into a fenced code block, blockquote, or heading at
           // the end of a list item (including lists nested inside a blockquote).
           if (next.content.size > 0 && !isUnquotedListItemParagraphPath($from, d)) {
             return true;
           }
-          if (joinTextblockForward(state, dispatchWithListRejoin(dispatch, d))) {
+          const isSplitGap = splitListGapByDoc.get(state.doc) === gapPos;
+          if (joinTextblockForward(state, dispatchWithListRejoin(dispatch, d, isSplitGap))) {
             return true;
           }
           return true;
@@ -710,7 +745,7 @@ export const ComposerListItem = Node.create({
           $from.node($from.depth - 1).type === this.type &&
           $from.index($from.depth - 1) === 0
         ) {
-          return liftListItem(this.type)(state, view.dispatch);
+          return liftListItemWithSplitTracking(this.type, state, view.dispatch);
         }
       }
       return joinParagraphBackwardIntoList(state, view.dispatch);
@@ -731,7 +766,7 @@ export const ComposerListItem = Node.create({
         if (!isInsideListItem(state)) return false;
         if (state.selection.$from.parent.type.spec.code) return false;
         if (isEmptyListItem(state)) {
-          return liftListItem(this.type)(state, view.dispatch);
+          return liftListItemWithSplitTracking(this.type, state, view.dispatch);
         }
         return splitListItem(this.type)(state, view.dispatch);
       },
@@ -745,7 +780,7 @@ export const ComposerListItem = Node.create({
         const { state, view } = this.editor;
         if (!isInsideListItem(state)) return false;
         if (state.selection.$from.parent.type.spec.code) return false;
-        return liftListItem(this.type)(state, view.dispatch);
+        return liftListItemWithSplitTracking(this.type, state, view.dispatch);
       },
       Backspace: handleBackspace,
       'Shift-Backspace': () =>

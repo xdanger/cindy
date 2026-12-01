@@ -542,5 +542,20 @@ describe('MarkdownComposer & NewThreadModal React #185 regression', () => {
     expect(editor.state.doc.firstChild?.attrs.start).toBe(3);
     expect(editor.state.doc.firstChild?.childCount).toBe(2);
     expect(latestValue).toBe('3. first\n4. third');
+
+    // 7. Deleting a blank line between two independent renumbered ordered lists (`1. first\n\n1. restart`)
+    // preserves the second list's explicit restart instead of merging it into `2. restart`.
+    setControlledValue!('1. first\n\n1. restart');
+    await flushUi();
+    const blankParaPos = editor.state.doc.child(0).nodeSize + 1;
+    editor.commands.focus(blankParaPos);
+    pressKey('Backspace');
+    await flushUi();
+    expect(editor.state.doc.childCount).toBe(2);
+    expect(editor.state.doc.child(0).type.name).toBe('orderedList');
+    expect(editor.state.doc.child(0).attrs.start).toBe(1);
+    expect(editor.state.doc.child(1).type.name).toBe('orderedList');
+    expect(editor.state.doc.child(1).attrs.start).toBe(1);
+    expect(latestValue).toBe('1. first\n1. restart');
   });
 });
