@@ -14,6 +14,17 @@ import {
   serializeSliceToMarkdown,
 } from '../markdownComposerSchema';
 import { DEFAULT_COMPOSER_SEND_MODE, type ComposerSendMode } from '../shortcuts';
+import { isSlashCommandUnavailable, type NaraSlashCommand } from '../slashCommands';
+import {
+  commandPaletteReplacementNames,
+  detectSlashTrigger,
+  replaceSlashCommandRunWithText,
+  resolveSlashCommandRunEnd,
+  setSlashCommandRoster,
+  slashTriggersEqual,
+  type SlashCommandRoster,
+  type SlashTriggerState,
+} from '../slashCommandEditor';
 import { extractClipboardFiles, hasDraggedFiles } from './ComposerAttachments';
 import { isImeComposing } from './ComposerPickers';
 
@@ -90,6 +101,10 @@ export function useVirtualKeyboardActive(): boolean {
 export interface MarkdownComposerHandle {
   focus: (position?: 'start' | 'end') => void;
   clear: () => void;
+  insertSlashCommand: (
+    trigger: { from: number; query: string },
+    command: NaraSlashCommand,
+  ) => boolean;
 }
 
 export interface MarkdownComposerProps {
@@ -100,8 +115,14 @@ export interface MarkdownComposerProps {
   hasAttachments?: boolean;
   className?: string;
   ariaLabel?: string;
+  ariaControls?: string;
+  ariaActiveDescendant?: string;
+  ariaExpanded?: boolean;
+  slashCommands?: SlashCommandRoster;
   onChange: (value: string) => void;
   onPlainEnterSendChange?: (plainEnterSends: boolean) => void;
+  onSlashTriggerChange?: (trigger: SlashTriggerState) => void;
+  onKeyDownIntercept?: (event: KeyboardEvent) => boolean;
   onSubmit?: () => void;
   onPasteFiles?: (files: File[]) => void;
 }
@@ -129,8 +150,14 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
       hasAttachments = false,
       className = '',
       ariaLabel,
+      ariaControls,
+      ariaActiveDescendant,
+      ariaExpanded,
+      slashCommands,
       onChange,
       onPlainEnterSendChange,
+      onSlashTriggerChange,
+      onKeyDownIntercept,
       onSubmit,
       onPasteFiles,
     },
@@ -148,6 +175,10 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
     onChangeRef.current = onChange;
     const onPlainEnterSendChangeRef = useRef(onPlainEnterSendChange);
     onPlainEnterSendChangeRef.current = onPlainEnterSendChange;
+    const onSlashTriggerChangeRef = useRef(onSlashTriggerChange);
+    onSlashTriggerChangeRef.current = onSlashTriggerChange;
+    const onKeyDownInterceptRef = useRef(onKeyDownIntercept);
+    onKeyDownInterceptRef.current = onKeyDownIntercept;
     const onSubmitRef = useRef(onSubmit);
     onSubmitRef.current = onSubmit;
     const onPasteFilesRef = useRef(onPasteFiles);
@@ -155,6 +186,7 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
 
     const lastEmittedRef = useRef(value);
     const lastPlainEnterSendsRef = useRef<boolean | null>(null);
+    const lastSlashTriggerRef = useRef<SlashTriggerState>({ kind: 'none' });
     const suppressUpdateRef = useRef(false);
     const pendingExternalValueRef = useRef<string | null>(null);
 
@@ -163,6 +195,15 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
       if (next !== lastPlainEnterSendsRef.current) {
         lastPlainEnterSendsRef.current = next;
         onPlainEnterSendChangeRef.current?.(next);
+      }
+    };
+
+    const syncSlashTrigger = (state: Parameters<typeof detectSlashTrigger>[0]) => {
+      if (!onSlashTriggerChangeRef.current) return;
+      const next = disabledRef.current ? ({ kind: 'none' } as const) : detectSlashTrigger(state);
+      if (!slashTriggersEqual(lastSlashTriggerRef.current, next)) {
+        lastSlashTriggerRef.current = next;
+        onSlashTriggerChangeRef.current(next);
       }
     };
 
@@ -189,6 +230,9 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
         handleKeyDown(view, event) {
           if (disabledRef.current) return true;
           if (isImeComposing(event)) return false;
+          if (onKeyDownInterceptRef.current?.(event)) {
+            return true;
+          }
           const action = resolveComposerEnterAction(view.state, event, {
             sendMode: sendModeRef.current,
             hasAttachments: hasAttachmentsRef.current,
@@ -286,13 +330,16 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
           }
         }
         syncPlainEnterSend(createdEditor.state);
+        syncSlashTrigger(createdEditor.state);
       },
       onSelectionUpdate({ editor: updatedEditor }) {
         syncPlainEnterSend(updatedEditor.state);
+        syncSlashTrigger(updatedEditor.state);
       },
       onUpdate({ editor: updatedEditor }) {
         if (suppressUpdateRef.current) return;
         syncPlainEnterSend(updatedEditor.state);
+        syncSlashTrigger(updatedEditor.state);
         const md = serializeDocToMarkdown(updatedEditor.state.doc);
         if (md !== lastEmittedRef.current) {
           lastEmittedRef.current = md;
@@ -313,7 +360,13 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
     useEffect(() => {
       if (!editor) return;
       editor.setEditable(!disabled, false);
+      syncSlashTrigger(editor.state);
     }, [editor, disabled]);
+
+    // Push the available slash command roster into ProseMirror decoration state.
+    useEffect(() => {
+      setSlashCommandRoster(editor, slashCommands ?? []);
+    }, [editor, slashCommands]);
 
     // Recompute plain-Enter send hint immediately when the send mode preference changes.
     useEffect(() => {
@@ -321,7 +374,7 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
       syncPlainEnterSend(editor.state);
     }, [editor, sendMode]);
 
-    // Keep aria-label and aria-disabled synced.
+    // Keep aria-label, aria-disabled, and slash-palette combobox ARIA attributes synced.
     useEffect(() => {
       if (!editor) return;
       const dom = editor.view.dom;
@@ -335,7 +388,22 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
       } else {
         dom.removeAttribute('aria-disabled');
       }
-    }, [editor, accessibleName, disabled]);
+      if (ariaExpanded && ariaControls) {
+        dom.setAttribute('aria-haspopup', 'listbox');
+        dom.setAttribute('aria-expanded', 'true');
+        dom.setAttribute('aria-controls', ariaControls);
+        if (ariaActiveDescendant) {
+          dom.setAttribute('aria-activedescendant', ariaActiveDescendant);
+        } else {
+          dom.removeAttribute('aria-activedescendant');
+        }
+      } else {
+        dom.removeAttribute('aria-haspopup');
+        dom.removeAttribute('aria-expanded');
+        dom.removeAttribute('aria-controls');
+        dom.removeAttribute('aria-activedescendant');
+      }
+    }, [editor, accessibleName, disabled, ariaExpanded, ariaControls, ariaActiveDescendant]);
 
     // Sync external programmatic `value` changes (draft restore, cross-window sync, thread switch, queue edit, clear).
     const applyExternalValue = useRef<(nextValue: string) => void>(() => undefined);
@@ -351,6 +419,7 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
       const nextDoc = parseMarkdownToDoc(nextValue, editor.schema);
       if (editor.state.doc.eq(nextDoc)) {
         syncPlainEnterSend(editor.state);
+        syncSlashTrigger(editor.state);
         return;
       }
       suppressUpdateRef.current = true;
@@ -374,6 +443,7 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
         suppressUpdateRef.current = false;
       }
       syncPlainEnterSend(editor.state);
+      syncSlashTrigger(editor.state);
     };
 
     useEffect(() => {
@@ -430,6 +500,39 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
             suppressUpdateRef.current = false;
           }
           syncPlainEnterSend(editor.state);
+          syncSlashTrigger(editor.state);
+        },
+        insertSlashCommand(trigger, command) {
+          if (
+            !editor ||
+            editor.isDestroyed ||
+            disabledRef.current ||
+            editor.view.composing ||
+            isSlashCommandUnavailable(command)
+          ) {
+            return false;
+          }
+          const runEnd = resolveSlashCommandRunEnd(
+            editor.state.doc,
+            trigger.from,
+            trigger.query,
+            commandPaletteReplacementNames(command),
+          );
+          if (trigger.from < 0 || runEnd > editor.state.doc.content.size || runEnd < trigger.from) {
+            return false;
+          }
+          const applied = editor
+            .chain()
+            .focus()
+            .command(({ tr }) => {
+              replaceSlashCommandRunWithText(tr, editor.schema, trigger.from, runEnd, command.name);
+              return true;
+            })
+            .run();
+          if (applied) {
+            syncSlashTrigger(editor.state);
+          }
+          return applied;
         },
       }),
       [editor],

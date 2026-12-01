@@ -1,3 +1,4 @@
+import { projectSlashCommandsInText } from '@cindy/maker-shared/composer-palette';
 import { stringifyPersistedUserContent, type NaraSerializedAttachment } from './attachments';
 import type { ModelSelectionState } from './modelPicker';
 import type { CreateThreadPayload, RawMessage, UnifiedThread } from './types';
@@ -59,11 +60,16 @@ export function buildOptimisticThread(input: {
   fastMode?: import('./types').ModelSpeed;
   prompt?: string;
   attachments?: readonly NaraSerializedAttachment[];
+  slashCommandRanges?: readonly { start: number; end: number }[];
   fallbackTitle: string;
   now?: number;
 }): UnifiedThread {
   const now = input.now ?? Date.now();
-  const trimmedPrompt = input.prompt?.trim() ?? '';
+  const rawTrimmedPrompt = input.prompt?.trim() ?? '';
+  const trimmedPrompt =
+    rawTrimmedPrompt && input.slashCommandRanges?.length
+      ? projectSlashCommandsInText(rawTrimmedPrompt, input.slashCommandRanges)
+      : rawTrimmedPrompt;
   const firstAttachmentName = input.attachments?.[0]?.name?.trim() ?? '';
   const rawTitle = trimmedPrompt || firstAttachmentName || input.fallbackTitle;
   const title = rawTitle.replace(/\s+/g, ' ').trim().slice(0, 64) || input.fallbackTitle;
@@ -110,6 +116,7 @@ export function buildOptimisticUserMessage(input: {
   clientId: string;
   prompt?: string;
   attachments?: readonly NaraSerializedAttachment[];
+  slashCommandRanges?: readonly { start: number; end: number }[];
   now?: number;
 }): RawMessage | null {
   const trimmedPrompt = input.prompt?.trim() ?? '';
@@ -119,7 +126,7 @@ export function buildOptimisticUserMessage(input: {
   return {
     clientId: input.clientId,
     role: 'user',
-    content: stringifyPersistedUserContent(trimmedPrompt, attachments),
+    content: stringifyPersistedUserContent(trimmedPrompt, attachments, input.slashCommandRanges),
     createdAt: new Date(now).toISOString(),
   };
 }

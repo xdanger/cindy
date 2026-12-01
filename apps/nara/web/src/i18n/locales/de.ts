@@ -852,6 +852,26 @@ const de: MessageCatalog = {
   'automations.unavailableTitle': 'Automatisierung nicht verfügbar',
   'automations.unavailableDesc': 'Diese Automatisierung wurde möglicherweise gelöscht oder das Gerät ist offline.',
   'automations.backToList': 'Zurück zu Automatisierungen',
+
+  'commandPalette.ariaLabel': 'Slash-Befehle',
+  'commandPalette.noMatchingCommands': 'Keine passenden Befehle',
+  'commandPalette.official': 'Offiziell',
+  'commandPalette.officialDetail': 'Von Cindy mitgeliefert und gepflegt.',
+  'commandPalette.source.user': 'Benutzer',
+  'commandPalette.source.skill': 'Skill',
+  'commandPalette.source.agentCmd': 'Befehl',
+  'commandPalette.projectSkillNotLoaded':
+    'Diese Pi-Aufgabe hat diesen Projekt-Skill noch nicht geladen. Neue Aufgaben versuchen automatisch, ihn zu laden.',
+  'commandPalette.buddyNewHint':
+    'Starte den Freund in den Desktop-Einstellungen neu, um den Arbeitskontext neu aufzubauen und den Verlauf zu behalten.',
+  'commandPalette.builtIn.skillCreator':
+    'Erstelle oder aktualisiere einen Cindy-Skill mit klaren Anweisungen und unterstützenden Ressourcen.',
+  'commandPalette.builtIn.learn':
+    'Leite über Cindys Prüfablauf einen wiederverwendbaren Skill aus dieser Aufgabe, einem beschriebenen Workflow oder einem SkillHub-Skill ab.',
+  'commandPalette.builtIn.pluginCreator':
+    'Erstelle, bearbeite, debugge und packe Cindy-Plugins oder veröffentliche sie auf Wunsch.',
+  'commandPalette.builtIn.themeCreator':
+    'Cindys Farben, Bildmaterial und Darstellungseinstellungen erstellen und prüfen.',
 };
 
 export default de;

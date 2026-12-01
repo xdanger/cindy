@@ -8,7 +8,7 @@ const reactDomDir = path.dirname(require.resolve('react-dom/package.json'));
 
 export default defineConfig({
   resolve: {
-    dedupe: ['react', 'react-dom'],
+    dedupe: ['react', 'react-dom', 'prosemirror-model', 'prosemirror-state', 'prosemirror-view'],
     alias: {
       react: reactDir,
       'react-dom': reactDomDir,
@@ -23,6 +23,14 @@ export default defineConfig({
             '@tiptap/react',
             'use-sync-external-store/shim/index.js',
             'use-sync-external-store/shim/with-selector.js',
+          ],
+          exclude: [
+            '@tiptap/core',
+            '@tiptap/pm',
+            'prosemirror-model',
+            'prosemirror-state',
+            'prosemirror-transform',
+            'prosemirror-view',
           ],
         },
       },

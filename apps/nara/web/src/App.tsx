@@ -4644,7 +4644,12 @@ export function App() {
               entry.payload.prompt ?? '',
               'send',
               entry.payload.attachments ?? [],
-              { clientId: entry.clientId },
+              {
+                clientId: entry.clientId,
+                ...(entry.payload.slashCommandRanges
+                  ? { slashCommandRanges: entry.payload.slashCommandRanges }
+                  : {}),
+              },
             );
           }
         } else {
@@ -4890,6 +4895,7 @@ export function App() {
         fastMode: draft.fastMode,
         prompt: draft.prompt,
         attachments: draft.attachments,
+        slashCommandRanges: draft.slashCommandRanges,
         fallbackTitle: t('newThread.title'),
         now,
       });
@@ -4897,6 +4903,7 @@ export function App() {
         clientId,
         prompt: draft.prompt,
         attachments: draft.attachments,
+        slashCommandRanges: draft.slashCommandRanges,
         now,
       });
       const entry: PendingThreadCreation = {
@@ -6519,9 +6526,15 @@ export function App() {
                 applyInputProjection(targetId, proj);
                 return proj;
               }}
-              onUpdateQueuedInput={async (clientId, text, attachments) => {
+              onUpdateQueuedInput={async (clientId, text, attachments, slashCommandRanges) => {
                 const targetId = activeThread.id;
-                const res = await api.updateQueuedInput(targetId, clientId, text, attachments);
+                const res = await api.updateQueuedInput(
+                  targetId,
+                  clientId,
+                  text,
+                  attachments,
+                  slashCommandRanges,
+                );
                 if (res.inputProjection) {
                   applyInputProjection(targetId, res.inputProjection);
                 }

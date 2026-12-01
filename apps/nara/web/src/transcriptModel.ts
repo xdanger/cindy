@@ -17,6 +17,7 @@ import {
   type SupportedLocale,
 } from './i18n';
 import { parseMessageTimestamp } from './messageOrder';
+import { projectSlashCommandsInText } from '@cindy/maker-shared/composer-palette';
 import {
   classifyAskUserCard,
   normalizeAskQuestionResponder,
@@ -906,20 +907,40 @@ function flattenMessage(
     if (obj) {
       const images = parseTranscriptUserImages(obj.images);
       const files = parseTranscriptUserFiles(obj.files);
+      const slashRanges = Array.isArray(obj.slashCommandRanges)
+        ? (obj.slashCommandRanges as unknown[])
+            .map((entry) => asRecord(entry))
+            .filter(
+              (entry): entry is { start: number; end: number } =>
+                entry !== null &&
+                typeof entry.start === 'number' &&
+                typeof entry.end === 'number' &&
+                Number.isInteger(entry.start) &&
+                Number.isInteger(entry.end),
+            )
+        : undefined;
       const rawText = typeof obj.text === 'string' ? obj.text : typeof obj.content === 'string' ? obj.content : null;
+      const projectedRawText =
+        rawText !== null && slashRanges && slashRanges.length > 0
+          ? projectSlashCommandsInText(rawText, slashRanges)
+          : rawText;
       if (images.length > 0 || files.length > 0) {
         return [
           {
             kind: 'user',
             key,
-            text: rawText?.trim() ? rawText : '',
+            text: projectedRawText?.trim() ? projectedRawText : '',
             ...(images.length > 0 ? { images } : {}),
             ...(files.length > 0 ? { files } : {}),
             ...originField,
           },
         ];
       }
-      const text = readString(obj.text) ?? readString(obj.content) ?? formatJsonOrText(parsed);
+      const text =
+        (projectedRawText && projectedRawText.trim() ? projectedRawText.trim() : null) ??
+        readString(obj.text) ??
+        readString(obj.content) ??
+        formatJsonOrText(parsed);
       return text ? [{ kind: 'user', key, text, ...originField }] : [];
     }
     const text = formatJsonOrText(parsed);

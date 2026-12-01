@@ -324,6 +324,7 @@ export interface QueuedInputItem {
   text: string;
   filesCount?: number;
   files?: NaraSerializedAttachment[];
+  slashCommandRanges?: Array<{ start: number; end: number }>;
   synthetic?: boolean;
   nonEditable?: boolean;
   nonSteerable?: boolean;
@@ -476,6 +477,7 @@ export interface CreateThreadPayload {
   permissionMode?: string;
   prompt?: string;
   attachments?: readonly import('./attachments').NaraSerializedAttachment[];
+  slashCommandRanges?: readonly { start: number; end: number }[];
   clientId?: string;
 }
 

@@ -62,6 +62,8 @@ import {
   type MarkdownComposerHandle,
 } from './MarkdownComposer';
 import { ModelPicker } from './ModelPicker';
+import { SlashCommandPalette } from './SlashCommandPalette';
+import { useSlashCommands } from '../useSlashCommands';
 
 type OpenComposerPicker = 'device' | 'workdir' | 'model' | null;
 
@@ -240,6 +242,7 @@ export function NewThreadModal({
   const [isDragOver, setIsDragOver] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<LightboxImageTarget | null>(null);
   const composerRef = useRef<MarkdownComposerHandle | null>(null);
+  const composerCardRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const dragDepthRef = useRef(0);
   const pendingSendClientIdRef = useRef<string | null>(null);
@@ -281,6 +284,8 @@ export function NewThreadModal({
   const draftModelSelectionRef = useRef<ModelSelectionState | null>(null);
   const openRef = useRef(open);
   openRef.current = open;
+  const accountScopeRef = useRef(accountScope);
+  accountScopeRef.current = accountScope;
   const suppressDraftSyncRef = useRef(false);
   const hydrationGenRef = useRef(0);
   const savedLocalBlobsRef = useRef<Set<string>>(new Set());
@@ -353,6 +358,17 @@ export function NewThreadModal({
     () => resolveSelectedModel(modelSelection, catalog),
     [modelSelection, catalog],
   );
+
+  const slash = useSlashCommands({
+    enabled: open && Boolean(executorId),
+    accountScope,
+    executorId,
+    agentKind: resolvedModel?.harness.id ?? 'claude-code',
+    workingDir: workingDir.trim() || null,
+    pluginEngineActive: resolvedModel?.item.kind === 'plugin',
+    agentDeviceId: resolvedModel?.item.agentDeviceId ?? null,
+    composerRef,
+  });
 
   const parsedProjectAliases = useMemo(
     () => toProjectAliasMap(projectAliases, selectedRunner?.platform || 'darwin'),
@@ -1220,8 +1236,25 @@ export function NewThreadModal({
       setError(t('newThread.errNoAgent'));
       return;
     }
+    const submittedAccountScope = accountScope;
+    const submittedExecutorId = executorId;
+    const rawTrimmedPrompt = prompt.trim();
     setSubmitting(true);
     setError(null);
+    const resolvedSend = rawTrimmedPrompt
+      ? await slash.resolveSendPayload(rawTrimmedPrompt, { isNewThread: true })
+      : { text: '' };
+    if (
+      resolvedSend.cancelled ||
+      !openRef.current ||
+      accountScopeRef.current !== submittedAccountScope ||
+      activeExecutorIdRef.current !== submittedExecutorId
+    ) {
+      setSubmitting(false);
+      return;
+    }
+    const trimmedPrompt = resolvedSend.text;
+    const slashCommandRanges = resolvedSend.slashCommandRanges;
     writeSavedExecutorId(executorId);
     const effectiveModelSelection: ModelSelectionState = modelSelection ?? {
       itemId: resolvedModel.item.id,
@@ -1261,7 +1294,6 @@ export function NewThreadModal({
         ? { permissionMode: resolvedModel.item.defaultPermissionMode }
         : {}),
     };
-    const trimmedPrompt = prompt.trim();
     if (onSubmitDraft) {
       // Attachments are already uploaded to OSS/Agent-Net; hand off creation + first-message
       // delivery to the conversation view immediately instead of blocking inside the modal.
@@ -1300,6 +1332,7 @@ export function NewThreadModal({
         modelSelection,
         ...(draftFiles.length > 0 ? { draftFiles } : {}),
         prompt: trimmedPrompt || undefined,
+        ...(slashCommandRanges ? { slashCommandRanges } : {}),
         ...(trimmedPrompt || readyAttachments.length > 0 ? { clientId } : {}),
         ...(readyAttachments.length > 0 ? { attachments: readyAttachments } : {}),
       });
@@ -1316,13 +1349,14 @@ export function NewThreadModal({
           trimmedPrompt,
           'send',
           readyAttachments,
-          { clientId },
+          { clientId, ...(slashCommandRanges ? { slashCommandRanges } : {}) },
         );
         res = existingCreated;
       } else {
         res = await api.createThread({
           ...createConfig,
           prompt: trimmedPrompt || undefined,
+          ...(slashCommandRanges ? { slashCommandRanges } : {}),
           ...(trimmedPrompt || readyAttachments.length > 0 ? { clientId } : {}),
           ...(readyAttachments.length > 0 ? { attachments: readyAttachments } : {}),
         });
@@ -1441,7 +1475,7 @@ export function NewThreadModal({
         onClose();
       }}
       onKeyDown={(e) => {
-        if (isImeComposing(e)) return;
+        if (isImeComposing(e) || e.defaultPrevented) return;
         if (e.key === 'Tab') {
           const focusables = Array.from(
             e.currentTarget.querySelectorAll<HTMLElement>(
@@ -1475,6 +1509,8 @@ export function NewThreadModal({
           e.preventDefault();
           if (lightboxImage) {
             setLightboxImage(null);
+          } else if (slash.open) {
+            slash.onClosePalette();
           } else if (openPicker) {
             setOpenPicker(null);
           } else {
@@ -1484,12 +1520,27 @@ export function NewThreadModal({
       }}
     >
       <div
+        ref={composerCardRef}
         className={`nara-command-card ${isDragOver ? 'is-drag-over' : ''}`}
         onDragEnter={handleDragEnter}
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
       >
+        {slash.open && slash.trigger.kind === 'slash' && (
+          <SlashCommandPalette
+            query={slash.trigger.query}
+            commands={slash.filteredCommands}
+            loading={slash.loading}
+            focusedIndex={slash.focusedIndex}
+            listboxId={slash.listboxId}
+            onFocusedIndexChange={slash.setFocusedIndex}
+            onSelect={slash.onSelectCommand}
+            onClose={slash.onClosePalette}
+            composerContainerRef={composerCardRef}
+            maxHeight={300}
+          />
+        )}
         {isDragOver && (
           <div className="nara-composer-drop-overlay is-card" aria-hidden="true">
             <Paperclip size={16} />
@@ -1536,6 +1587,12 @@ export function NewThreadModal({
             disabled={submitting}
             sendMode={sendMode}
             hasAttachments={attachments.readyAttachments.length > 0}
+            ariaExpanded={slash.open}
+            ariaControls={slash.open ? slash.listboxId : undefined}
+            ariaActiveDescendant={slash.activeOptionId}
+            slashCommands={slash.availableCommands}
+            onSlashTriggerChange={slash.onTriggerChange}
+            onKeyDownIntercept={slash.onKeyDownIntercept}
             onChange={(nextValue) => {
               if (submitting) return;
               invalidatePendingSend();

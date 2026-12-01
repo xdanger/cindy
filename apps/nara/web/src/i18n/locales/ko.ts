@@ -852,6 +852,26 @@ const ko: MessageCatalog = {
   'automations.unavailableTitle': '자동화를 열 수 없습니다',
   'automations.unavailableDesc': '이 자동화가 삭제되었거나 기기가 오프라인일 수 있습니다.',
   'automations.backToList': '자동화 목록으로 돌아가기',
+
+  'commandPalette.ariaLabel': 'Slash 명령',
+  'commandPalette.noMatchingCommands': '일치하는 명령이 없습니다',
+  'commandPalette.official': '공식',
+  'commandPalette.officialDetail': 'Cindy가 앱에 포함하고 관리합니다.',
+  'commandPalette.source.user': '사용자',
+  'commandPalette.source.skill': '스킬',
+  'commandPalette.source.agentCmd': '명령',
+  'commandPalette.projectSkillNotLoaded':
+    '현재 Pi 작업에는 이 프로젝트 Skill이 아직 로드되지 않았습니다. 새 작업에서는 자동으로 로드를 시도합니다.',
+  'commandPalette.buddyNewHint':
+    '데스크톱 설정에서 동반자를 다시 시작하면 기록을 유지하면서 작업 맥락을 다시 구성할 수 있습니다.',
+  'commandPalette.builtIn.skillCreator':
+    '명확한 지침과 필요한 지원 리소스를 갖춘 Cindy 스킬을 만들거나 업데이트합니다.',
+  'commandPalette.builtIn.learn':
+    '현재 작업, 설명한 워크플로 또는 SkillHub 스킬에서 재사용 가능한 스킬을 추출하고 Cindy 검토 절차를 거쳐 저장합니다.',
+  'commandPalette.builtIn.pluginCreator':
+    'Cindy 플러그인을 생성, 수정, 디버깅, 패키징하고 요청에 따라 게시합니다.',
+  'commandPalette.builtIn.themeCreator':
+    'Cindy의 색상, 시각 자료, 외관 설정을 만들고 검증합니다.',
 };
 
 export default ko;

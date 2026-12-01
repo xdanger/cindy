@@ -92,6 +92,16 @@ import {
   planThreadModelSwitch,
   type ThreadModelRoute,
 } from '../modelPicker';
+import {
+  mergeSlashCommands,
+  normalizeAgentBuiltinCommands,
+  normalizeAgentSkillCommands,
+  normalizePiRuntimeStatus,
+  resetSlashCommandCache,
+  type ListSlashCommandsParams,
+  type ListSlashCommandsResult,
+  type SlashCommandRange,
+} from '../slashCommands';
 import type {
   AppStateResponse,
   AuthState,
@@ -289,6 +299,7 @@ export interface QueuedMessagePayload {
     content: string;
     images?: NaraPersistImageRef[];
     files?: NaraPersistFileRef[];
+    slashCommandRanges?: SlashCommandRange[];
     createdAt: string;
   };
   createOpts: {
@@ -433,6 +444,28 @@ export function normalizeInputProjection(raw: unknown): ThreadInputProjection | 
             (Array.isArray(rec.annotationRegions) && rec.annotationRegions.length > 0)
           );
         });
+      const rawSlashRanges = Array.isArray(item.slashCommandRanges)
+        ? item.slashCommandRanges
+        : item.chatMessage &&
+            typeof item.chatMessage === 'object' &&
+            !Array.isArray(item.chatMessage) &&
+            Array.isArray((item.chatMessage as Record<string, unknown>).slashCommandRanges)
+          ? ((item.chatMessage as Record<string, unknown>).slashCommandRanges as unknown[])
+          : null;
+      const slashCommandRanges = rawSlashRanges
+        ? rawSlashRanges
+            .map((r) => {
+              if (!r || typeof r !== 'object' || Array.isArray(r)) return null;
+              const rec = r as Record<string, unknown>;
+              return typeof rec.start === 'number' &&
+                typeof rec.end === 'number' &&
+                Number.isInteger(rec.start) &&
+                Number.isInteger(rec.end)
+                ? { start: rec.start, end: rec.end }
+                : null;
+            })
+            .filter((r): r is SlashCommandRange => r !== null)
+        : undefined;
       const nonEditable =
         synthetic ||
         answeredQuestion ||
@@ -446,6 +479,7 @@ export function normalizeInputProjection(raw: unknown): ThreadInputProjection | 
         text: synthetic ? '' : visible,
         ...(filesCount > 0 ? { filesCount } : {}),
         ...(files.length > 0 ? { files } : {}),
+        ...(slashCommandRanges !== undefined ? { slashCommandRanges } : {}),
         ...(synthetic ? { synthetic: true } : {}),
         ...(nonEditable && !synthetic ? { nonEditable: true } : {}),
         ...(nonSteerable && !synthetic ? { nonSteerable: true } : {}),
@@ -531,6 +565,7 @@ export function buildQueuedMessagePayload(opts: {
   resumeSessionId?: unknown;
   providerId?: unknown;
   remoteHostId?: unknown;
+  slashCommandRanges?: readonly SlashCommandRange[];
   clientId?: string;
   createdAt?: string;
 }): QueuedMessagePayload {
@@ -563,7 +598,15 @@ export function buildQueuedMessagePayload(opts: {
   const createdAt = opts.createdAt ?? new Date().toISOString();
   const persistedImages = buildPersistImageRefs(attachments);
   const persistedFiles = buildPersistFileRefs(attachments);
-  const persistedContent = stringifyPersistedUserContent(trimmed, attachments);
+  const hasSlashCommandRanges = Array.isArray(opts.slashCommandRanges);
+  const slashCommandRanges = hasSlashCommandRanges
+    ? opts.slashCommandRanges!.map((r) => ({ start: r.start, end: r.end }))
+    : undefined;
+  const persistedContent = stringifyPersistedUserContent(
+    trimmed,
+    attachments,
+    slashCommandRanges,
+  );
 
   return {
     durableDelivery: true,
@@ -581,6 +624,7 @@ export function buildQueuedMessagePayload(opts: {
       content: trimmed,
       ...(persistedImages.length > 0 ? { images: persistedImages } : {}),
       ...(persistedFiles.length > 0 ? { files: persistedFiles } : {}),
+      ...(slashCommandRanges !== undefined ? { slashCommandRanges } : {}),
       createdAt,
     },
     createOpts: {
@@ -1390,9 +1434,11 @@ export class BrowserNaraRuntime {
       if (ev.data.authenticated) {
         const nextScope = resolveAuthCacheScope(ev.data);
         if (nextScope && nextScope !== this.activeScope) {
+          resetSlashCommandCache();
           void this.activateScope(nextScope);
         }
       } else {
+        resetSlashCommandCache();
         this.authInvalidationGen += 1;
         this.auth.syncRegionFromStorage(
           ev.data.region,
@@ -1705,11 +1751,17 @@ export class BrowserNaraRuntime {
           args[1] as string,
           args[2] as string,
           args[3] as readonly NaraSerializedAttachment[] | undefined,
+          args[4] as readonly SlashCommandRange[] | undefined,
         );
       case 'steerQueuedInput':
         return this.steerQueuedInput(
           args[0] as string,
-          args[1] as { clientId: string; text: string; files?: readonly NaraSerializedAttachment[] },
+          args[1] as {
+            clientId: string;
+            text: string;
+            files?: readonly NaraSerializedAttachment[];
+            slashCommandRanges?: readonly SlashCommandRange[];
+          },
         );
       case 'archiveThread':
         return this.archiveThread(
@@ -1778,6 +1830,8 @@ export class BrowserNaraRuntime {
         return this.getRunnerProjectAliases(args[0] as string);
       case 'getRunnerRemoteCatalogs':
         return this.getRunnerRemoteCatalogs(args[0] as string);
+      case 'listSlashCommands':
+        return this.listSlashCommands(args[0] as ListSlashCommandsParams);
       case 'refreshRunnerPluginsForPicker':
         return this.refreshRunnerPluginsForPicker(args[0] as string);
       case 'refreshRunnerPluginsIfStale':
@@ -2794,6 +2848,7 @@ export class BrowserNaraRuntime {
         await this.localCache.flushPendingWrites(this.activeScope);
       }
       this.scopeGeneration += 1;
+      resetSlashCommandCache();
       this.activeScope = null;
       this.hydrationPromise = null;
       this.aggregator.clear();
@@ -2876,6 +2931,7 @@ export class BrowserNaraRuntime {
   }
 
   async logout(): Promise<void> {
+    resetSlashCommandCache();
     const followerScope = this.isFollowerProxy()
       ? (this.activeScope ?? this.getCurrentScope())
       : null;
@@ -2883,6 +2939,7 @@ export class BrowserNaraRuntime {
       this.clearBackgroundAuthRetry(true);
       const prevScope = this.activeScope ?? this.getCurrentScope();
       this.scopeGeneration += 1;
+      resetSlashCommandCache();
       this.activeScope = null;
       this.hydrationPromise = null;
       this.mirroredAppState = null;
@@ -3555,6 +3612,7 @@ export class BrowserNaraRuntime {
         permissionMode,
         fastMode,
         providerId,
+        slashCommandRanges: payload.slashCommandRanges,
         clientId: payload.clientId,
       });
       const invokeOpts = {
@@ -4626,7 +4684,7 @@ export class BrowserNaraRuntime {
     text: string,
     mode: 'send' | 'steer' | 'enqueue' = 'send',
     attachments: readonly NaraSerializedAttachment[] = [],
-    opts?: { clientId?: string },
+    opts?: { clientId?: string; slashCommandRanges?: readonly SlashCommandRange[] },
   ): Promise<ThreadInputProjection | null> {
     return this.runOrProxy(
       'sendMessage',
@@ -4649,7 +4707,7 @@ export class BrowserNaraRuntime {
     text: string,
     mode: 'send' | 'steer' | 'enqueue' = 'send',
     attachments: readonly NaraSerializedAttachment[] = [],
-    opts?: { clientId?: string },
+    opts?: { clientId?: string; slashCommandRanges?: readonly SlashCommandRange[] },
   ): Promise<ThreadInputProjection | null> {
     const parsed = parseThreadKey(threadId);
     if (!parsed) throw new Error('Invalid thread id');
@@ -4670,6 +4728,7 @@ export class BrowserNaraRuntime {
       text: trimmed,
       attachments,
       clientId: opts?.clientId,
+      slashCommandRanges: opts?.slashCommandRanges,
       ...ctx,
     });
     const invokeOpts = {
@@ -4956,10 +5015,11 @@ export class BrowserNaraRuntime {
     clientId: string,
     text: string,
     attachments: readonly NaraSerializedAttachment[] = [],
+    slashCommandRanges?: readonly SlashCommandRange[],
   ): Promise<{ updated: boolean; inputProjection: ThreadInputProjection | null }> {
     return this.runOrProxy(
       'updateQueuedInput',
-      [threadId, clientId, text, attachments],
+      [threadId, clientId, text, attachments, slashCommandRanges],
       async () => {
         const parsed = parseThreadKey(threadId);
         if (!parsed) throw new Error('Invalid thread id');
@@ -4970,6 +5030,7 @@ export class BrowserNaraRuntime {
         const queued = buildQueuedMessagePayload({
           text: trimmed,
           attachments,
+          slashCommandRanges,
           clientId,
           ...ctx,
         });
@@ -5016,7 +5077,12 @@ export class BrowserNaraRuntime {
 
   async steerQueuedInput(
     threadId: string,
-    item: { clientId: string; text: string; files?: readonly NaraSerializedAttachment[] },
+    item: {
+      clientId: string;
+      text: string;
+      files?: readonly NaraSerializedAttachment[];
+      slashCommandRanges?: readonly SlashCommandRange[];
+    },
   ): Promise<{ steered: boolean; inputProjection: ThreadInputProjection | null }> {
     return this.runOrProxy('steerQueuedInput', [threadId, item], async () => {
       const parsed = parseThreadKey(threadId);
@@ -5032,6 +5098,7 @@ export class BrowserNaraRuntime {
       const queued = buildQueuedMessagePayload({
         text: item.text,
         attachments: item.files ?? [],
+        slashCommandRanges: item.slashCommandRanges,
         clientId: item.clientId,
         ...ctx,
       });
@@ -6025,6 +6092,92 @@ export class BrowserNaraRuntime {
       () => this.deviceConfigs.refreshRemoteCatalogs(deviceId),
       { retryOnFailover: true },
     );
+  }
+
+  async listSlashCommands(params: ListSlashCommandsParams): Promise<ListSlashCommandsResult> {
+    return this.runOrProxy(
+      'listSlashCommands',
+      [params],
+      () => this.listSlashCommandsLocal(params),
+      { retryOnFailover: true },
+    );
+  }
+
+  private async listSlashCommandsLocal(
+    params: ListSlashCommandsParams,
+  ): Promise<ListSlashCommandsResult> {
+    const executorId = params.executorId.trim();
+    if (!executorId) return { commands: [] };
+    const pluginEngineActive = Boolean(params.pluginEngineActive);
+    const normalizedAgentKind = normalizeAgentKindToHarness(params.agentKind) ?? 'claude-code';
+    const workingDir = params.workingDir?.trim() || undefined;
+    const sessionId = params.sessionId?.trim() || undefined;
+    const isRemoteSession = Boolean(params.remoteHostId?.trim());
+    const agentDeviceId = params.agentDeviceId?.trim() || undefined;
+    const pluginEngineSkillsListed =
+      pluginEngineActive && (!agentDeviceId || agentDeviceId === executorId);
+    const skipAgentCommands = pluginEngineActive;
+    const skipAgentSkills = isRemoteSession || (pluginEngineActive && !pluginEngineSkillsListed);
+    const skillAgentKind = pluginEngineActive ? 'acp' : normalizedAgentKind;
+
+    type BuiltinRes = {
+      success?: boolean;
+      commands?: unknown[];
+      runtimeStatus?: unknown;
+    };
+    type SkillRes = {
+      success?: boolean;
+      skills?: unknown[];
+    };
+
+    const builtinP: Promise<BuiltinRes> = skipAgentCommands
+      ? Promise.resolve({ success: true, commands: [] })
+      : this.controller
+          .invoke<BuiltinRes>(executorId, 'maker:list-agent-commands', [
+            normalizedAgentKind,
+            {
+              ...(sessionId ? { sessionId } : {}),
+              allowManagedPiPackagePreview: !isRemoteSession,
+            },
+          ])
+          .catch(() => ({ success: false }));
+
+    const skillParams: Record<string, unknown> = {
+      ...(workingDir ? { workingDir } : {}),
+      ...(params.forceReload === true ? { forceReload: true } : {}),
+      ...(sessionId ? { sessionId } : {}),
+    };
+
+    const skillP: Promise<SkillRes> = skipAgentSkills
+      ? Promise.resolve({ success: true, skills: [] })
+      : this.controller
+          .invoke<SkillRes>(executorId, 'maker:list-agent-skills', [skillAgentKind, skillParams])
+          .catch(() => ({ success: false }));
+
+    const [builtinRes, skillRes] = await Promise.all([builtinP, skillP]);
+    const builtinOk = skipAgentCommands || Boolean(builtinRes?.success);
+    const skillOk = skipAgentSkills || Boolean(skillRes?.success);
+    const agentBuiltin =
+      builtinRes?.success && Array.isArray(builtinRes.commands)
+        ? normalizeAgentBuiltinCommands(builtinRes.commands)
+        : [];
+    const agentSkill =
+      skillRes?.success && Array.isArray(skillRes.skills)
+        ? normalizeAgentSkillCommands(skillRes.skills)
+        : [];
+    const piRuntimeStatus =
+      !skipAgentCommands && builtinOk && normalizedAgentKind === 'pi'
+        ? normalizePiRuntimeStatus(builtinRes?.runtimeStatus)
+        : undefined;
+
+    return {
+      commands: mergeSlashCommands([], agentBuiltin, agentSkill),
+      ...(piRuntimeStatus ? { piRuntimeStatus } : {}),
+      agentBuiltin,
+      agentSkill,
+      builtinOk,
+      skillOk,
+    };
   }
 
   async resolveInteraction(executorId: string, requestId: string, decision: unknown): Promise<void> {
