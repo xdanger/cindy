@@ -67,6 +67,7 @@ import { ThreadLiveStateStore, type ThreadLiveSnapshot } from './threadLiveState
 import { BrowserThreadAggregator, makeThreadKey, parseThreadKey } from './threads';
 import { threadDraftSync } from '../draftSync';
 import { newThreadDraftStore } from '../newThreadDraftStore';
+import { draftCloudSocket, makeDraftScopeFromAuth } from '../draftCloudSocket';
 import {
   applyRevalidatedOlderPage,
   extractDeletedMessageIds,
@@ -826,6 +827,7 @@ export class BrowserNaraRuntime {
       const currentScope = this.activeScope ?? this.getCurrentScope();
       if (invalidatedScope === null || (currentScope !== null && invalidatedScope === currentScope)) {
         this.authInvalidationGen += 1;
+        draftCloudSocket.disconnect();
         if (currentScope) {
           threadDraftSync.clearScope(currentScope);
           newThreadDraftStore.clearScope(currentScope);
@@ -915,6 +917,7 @@ export class BrowserNaraRuntime {
         this.clearBackgroundAuthRetry(true);
         this.confirmedThreadSubscriptions.clear();
         this.releaseAllLeaderConfigRetainers();
+        draftCloudSocket.setSession(null);
         void this.controller.stop();
       }
     });
@@ -957,6 +960,7 @@ export class BrowserNaraRuntime {
           this.hydrationPromise = null;
           this.aggregator.clear();
           this.clearMemoryCaches();
+          draftCloudSocket.disconnect();
           if (prevScope) {
             threadDraftSync.clearScope(prevScope);
             newThreadDraftStore.clearScope(prevScope);
@@ -964,6 +968,7 @@ export class BrowserNaraRuntime {
           }
         }
       }
+      this.syncDraftCloudSocket();
     });
 
     this.controller.onEvent((ev) => {
@@ -1219,6 +1224,7 @@ export class BrowserNaraRuntime {
           }
         }
         this.tabHub.announceLeaderReady();
+        this.syncDraftCloudSocket();
       } finally {
         if (this.promotionPromise === work) {
           this.promotionPromise = null;
@@ -1388,6 +1394,7 @@ export class BrowserNaraRuntime {
           this.hydrationPromise = null;
           this.aggregator.clear();
           this.clearMemoryCaches();
+          draftCloudSocket.disconnect();
           if (prevScope) {
             threadDraftSync.clearScope(prevScope);
             newThreadDraftStore.clearScope(prevScope);
@@ -2678,7 +2685,27 @@ export class BrowserNaraRuntime {
     if (currentScope && currentScope !== this.activeScope) {
       await this.activateScope(currentScope);
     }
+    this.syncDraftCloudSocket();
     return this.getStateSnapshot();
+  }
+
+  private syncDraftCloudSocket(): void {
+    const isLeader = this.tabLeader.getState() === 'leader';
+    if (!isLeader) {
+      draftCloudSocket.setSession(null);
+      return;
+    }
+    const resolved = makeDraftScopeFromAuth(this.auth.getState());
+    if (!resolved) {
+      draftCloudSocket.setSession(null);
+      return;
+    }
+    draftCloudSocket.setSession({
+      scope: resolved.scope,
+      threadScope: resolved.threadScope,
+      region: resolved.region,
+      isLeader: true,
+    });
   }
 
   getTabLeadership(): TabLeadershipState {
@@ -2833,6 +2860,7 @@ export class BrowserNaraRuntime {
       this.aggregator.clear();
       this.controller.clearLogs();
       this.clearMemoryCaches();
+      draftCloudSocket.disconnect();
       if (prevScope) {
         threadDraftSync.clearScope(prevScope);
         newThreadDraftStore.clearScope(prevScope);

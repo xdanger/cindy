@@ -32,6 +32,7 @@ export const AGENT_NET_UPLOAD_REUSE_TTL_MS = 20 * 60 * 60 * 1000;
 
 const DEFAULT_LOCAL_PERSIST_DEBOUNCE_MS = 180;
 const DEFAULT_CLOUD_PUSH_DEBOUNCE_MS = 1000;
+const DEFAULT_LIVE_WS_PUSH_DEBOUNCE_MS = 200;
 const DEFAULT_CLOUD_PULL_COOLDOWN_MS = 10_000;
 const BLOB_RETRY_BASE_DELAY_MS = 5_000;
 const BLOB_RETRY_MAX_DELAY_MS = 120_000;
@@ -102,12 +103,34 @@ export interface NewThreadDraftStoreOptions {
   disableIndexedDb?: boolean;
 }
 
+export interface NewThreadDraftLiveTransport {
+  isConnected(scope: string): boolean;
+  upsertNewThread(
+    scope: string,
+    payload: {
+      schemaVersion: 1;
+      prompt: string;
+      executorId: string;
+      workingDir: string;
+      modelSelection: ModelSelectionState | null;
+      attachments: NewThreadDraftAttachment[];
+      updatedAt: number;
+      expectedServerRev: number;
+    },
+  ): Promise<{ status: number; draft: unknown } | null>;
+  clearNewThread(
+    scope: string,
+    opts: { expectedServerRev: number; updatedAt: number; blobIds?: string[] },
+  ): Promise<{ status: number; draft: unknown } | null>;
+}
+
 type SyncChannelMessage =
   | {
       type: 'draft-update';
       senderTabId: string;
       scope: string;
       draft: NewThreadDraft;
+      fromCloud?: boolean;
     }
   | {
       type: 'server-ack';
@@ -631,6 +654,7 @@ export class NewThreadDraftStore {
   private readonly nowFn: () => number;
   private readonly fetchFn: typeof fetch;
   private authProvider: DraftCloudAuthProvider | null;
+  private liveTransport: NewThreadDraftLiveTransport | null = null;
   private readonly blobStore: LocalDraftBlobStore;
 
   private readonly cache = new Map<string, NewThreadDraft>();
@@ -670,6 +694,29 @@ export class NewThreadDraftStore {
 
   setAuthProvider(provider: DraftCloudAuthProvider | null): void {
     this.authProvider = provider;
+  }
+
+  setLiveTransport(transport: NewThreadDraftLiveTransport | null): void {
+    this.liveTransport = transport;
+  }
+
+  /**
+   * Reconciles a live `DraftSyncHub` WebSocket snapshot or `new-thread-updated` event into
+   * local cache, `localStorage`, sibling tabs, and open modal listeners.
+   */
+  applyCloudDraft(scope: string, rawCloud: unknown): NewThreadDraft | null {
+    if (!scope) return null;
+    this.ensureStarted();
+    const local = this.cache.get(scope) ?? this.readFromStorage(scope) ?? EMPTY_NEW_THREAD_DRAFT;
+    if (rawCloud === null || rawCloud === undefined) {
+      if (local.dirty && hasMeaningfulNewThreadDraft(local)) {
+        this.scheduleCloudPush(scope);
+      }
+      return cloneDraft(local);
+    }
+    const cloud = sanitizeCloudPayload(rawCloud);
+    if (!cloud) return null;
+    return this.reconcileWithCloud(scope, local, cloud);
   }
 
   private getScopeGen(scope: string): number {
@@ -1282,7 +1329,13 @@ export class NewThreadDraftStore {
     this.writeToStorage(scope, adopted);
     const keepIds = new Set(adopted.attachments.map((a) => a.blobId));
     void this.blobStore.pruneScopeExcept(scope, keepIds);
-    this.broadcast({ type: 'draft-update', senderTabId: this.tabId, scope, draft: adopted });
+    this.broadcast({
+      type: 'draft-update',
+      senderTabId: this.tabId,
+      scope,
+      draft: adopted,
+      fromCloud: true,
+    });
     this.emitToListeners(scope, adopted);
   }
 
@@ -1466,34 +1519,50 @@ export class NewThreadDraftStore {
         ...(att.uploaded ? { uploaded: { ...att.uploaded } } : {}),
       }));
 
-      const sendPut = async (expectedServerRev: number) =>
-        this.authedFetch(
+      const sendPut = async (
+        expectedServerRev: number,
+      ): Promise<{ ok: boolean; status: number; draft: unknown } | null> => {
+        const putPayload = {
+          schemaVersion: 1 as const,
+          prompt: currentForPut.prompt,
+          executorId: currentForPut.executorId,
+          workingDir: currentForPut.workingDir,
+          modelSelection: currentForPut.modelSelection,
+          attachments: putAttachments,
+          updatedAt: currentForPut.updatedAt,
+          expectedServerRev,
+        };
+        if (!opts?.keepalive && this.liveTransport?.isConnected(scope)) {
+          const wsRes = await this.liveTransport.upsertNewThread(scope, putPayload);
+          if (wsRes) {
+            return {
+              ok: wsRes.status >= 200 && wsRes.status < 300,
+              status: wsRes.status,
+              draft: wsRes.draft,
+            };
+          }
+        }
+        const httpRes = await this.authedFetch(
           scope,
           (region) => `${this.endpointBase}?region=${encodeURIComponent(region)}`,
           {
             method: 'PUT',
             headers: { 'content-type': 'application/json' },
             keepalive: opts?.keepalive === true,
-            body: JSON.stringify({
-              schemaVersion: 1,
-              prompt: currentForPut.prompt,
-              executorId: currentForPut.executorId,
-              workingDir: currentForPut.workingDir,
-              modelSelection: currentForPut.modelSelection,
-              attachments: putAttachments,
-              updatedAt: currentForPut.updatedAt,
-              expectedServerRev,
-            }),
+            body: JSON.stringify(putPayload),
           },
         );
+        if (!httpRes) return null;
+        const parsed = (await httpRes.json().catch(() => null)) as { draft?: unknown } | null;
+        return { ok: httpRes.ok, status: httpRes.status, draft: parsed?.draft ?? null };
+      };
 
       let res = await sendPut(currentForPut.serverRev);
       if (!res || this.getScopeGen(scope) !== gen) return;
 
       if (res.status === 409) {
-        const conflictBody = (await res.json().catch(() => null)) as { draft?: unknown } | null;
         if (this.getScopeGen(scope) !== gen) return;
-        const remote = conflictBody?.draft ? sanitizeCloudPayload(conflictBody.draft) : null;
+        const remote = res.draft ? sanitizeCloudPayload(res.draft) : null;
         if (!remote) {
           res = await sendPut(0);
           if (!res || this.getScopeGen(scope) !== gen) return;
@@ -1604,9 +1673,8 @@ export class NewThreadDraftStore {
       }
 
       if (!res.ok) return;
-      const body = (await res.json().catch(() => null)) as { draft?: unknown } | null;
       if (this.getScopeGen(scope) !== gen) return;
-      const stored = body?.draft ? sanitizeCloudPayload(body.draft) : null;
+      const stored = res.draft ? sanitizeCloudPayload(res.draft) : null;
       if (!stored) return;
 
       const latest = this.cache.get(scope);
@@ -1729,23 +1797,43 @@ export class NewThreadDraftStore {
     ]
       .filter(isValidDraftBlobId)
       .slice(0, NEW_THREAD_DRAFT_MAX_ATTACHMENTS);
-    const res = await this.authedFetch(
-      scope,
-      (region) => {
-        const params = new URLSearchParams({ region });
-        // Always pass expectedServerRev (including 0) so an unseen cloud draft from another browser
-        // is never unconditionally wiped before being observed.
-        params.set('expectedServerRev', String(snapshot.serverRev));
-        if (validBlobIds.length > 0) params.set('blobIds', validBlobIds.join(','));
-        return `${this.endpointBase}?${params.toString()}`;
-      },
-      { method: 'DELETE', keepalive: opts?.keepalive === true },
-    );
+    let res: { ok: boolean; status: number; draft: unknown } | null = null;
+    if (!opts?.keepalive && this.liveTransport?.isConnected(scope)) {
+      const wsRes = await this.liveTransport.clearNewThread(scope, {
+        expectedServerRev: snapshot.serverRev,
+        updatedAt: snapshot.updatedAt,
+        blobIds: validBlobIds,
+      });
+      if (wsRes) {
+        res = {
+          ok: wsRes.status >= 200 && wsRes.status < 300,
+          status: wsRes.status,
+          draft: wsRes.draft,
+        };
+      }
+    }
+    if (!res) {
+      const httpRes = await this.authedFetch(
+        scope,
+        (region) => {
+          const params = new URLSearchParams({ region });
+          // Always pass expectedServerRev (including 0) so an unseen cloud draft from another browser
+          // is never unconditionally wiped before being observed.
+          params.set('expectedServerRev', String(snapshot.serverRev));
+          if (validBlobIds.length > 0) params.set('blobIds', validBlobIds.join(','));
+          return `${this.endpointBase}?${params.toString()}`;
+        },
+        { method: 'DELETE', keepalive: opts?.keepalive === true },
+      );
+      if (httpRes) {
+        const parsed = (await httpRes.json().catch(() => null)) as { draft?: unknown } | null;
+        res = { ok: httpRes.ok, status: httpRes.status, draft: parsed?.draft ?? null };
+      }
+    }
     if (!res || this.getScopeGen(scope) !== gen) return;
     if (res.status === 409) {
-      const conflictBody = (await res.json().catch(() => null)) as { draft?: unknown } | null;
       if (this.getScopeGen(scope) !== gen) return;
-      const remote = conflictBody?.draft ? sanitizeCloudPayload(conflictBody.draft) : null;
+      const remote = res.draft ? sanitizeCloudPayload(res.draft) : null;
       const latestLocal = this.cache.get(scope);
       if (remote && !remote.cleared) {
         if (!latestLocal || latestLocal.cleared) {
@@ -1777,9 +1865,8 @@ export class NewThreadDraftStore {
         if (remaining.size === 0) this.pendingOrphanBlobIds.delete(scope);
       }
     }
-    const body = (await res.json().catch(() => null)) as { draft?: unknown } | null;
     if (this.getScopeGen(scope) !== gen) return;
-    const tombstone = body?.draft ? sanitizeCloudPayload(body.draft) : null;
+    const tombstone = res.draft ? sanitizeCloudPayload(res.draft) : null;
     const latest = this.cache.get(scope);
     if (tombstone && latest) {
       const nextServerRev = tombstone.serverRev;
@@ -2008,12 +2095,23 @@ export class NewThreadDraftStore {
     if (msg.type === 'draft-update' && typeof msg.scope === 'string') {
       const sanitized = sanitizeDraft(msg.draft);
       if (sanitized) {
-        this.applySiblingDraft(msg.scope, sanitized);
+        const adopted = this.applySiblingDraft(msg.scope, sanitized);
+        // When a sibling Follower tab edits the draft, the Leader tab holding the live DO WS
+        // forwards it immediately over the socket (never echo cloud-originated updates).
+        if (
+          adopted &&
+          !msg.fromCloud &&
+          sanitized.dirty &&
+          (sanitized.cleared || hasMeaningfulNewThreadDraft(sanitized)) &&
+          this.liveTransport?.isConnected(msg.scope)
+        ) {
+          this.scheduleCloudPush(msg.scope);
+        }
       }
     }
   }
 
-  private applySiblingDraft(scope: string, incoming: NewThreadDraft): void {
+  private applySiblingDraft(scope: string, incoming: NewThreadDraft): boolean {
     const current = this.cache.get(scope);
     if (current) {
       // Never let an older sibling snapshot clobber a newer local dirty edit solely because
@@ -2022,7 +2120,7 @@ export class NewThreadDraftStore {
         if (incoming.serverRev > current.serverRev) {
           this.cache.set(scope, { ...current, serverRev: incoming.serverRev });
         }
-        return;
+        return false;
       }
       const incomingNewer =
         incoming.rev > current.rev ||
@@ -2032,13 +2130,14 @@ export class NewThreadDraftStore {
         if (incoming.serverRev > current.serverRev) {
           this.cache.set(scope, { ...current, serverRev: incoming.serverRev });
         }
-        return;
+        return false;
       }
     }
     this.cancelLocalPersistTimer(scope);
     this.cancelCloudPushTimer(scope);
     this.cache.set(scope, incoming);
     this.emitToListeners(scope, incoming);
+    return true;
   }
 
   private emitToListeners(scope: string, draft: NewThreadDraft): void {
@@ -2090,10 +2189,13 @@ export class NewThreadDraftStore {
 
   private scheduleCloudPush(scope: string, delayMs?: number): void {
     this.cancelCloudPushTimer(scope);
+    const defaultDelay = this.liveTransport?.isConnected(scope)
+      ? Math.min(this.cloudPushDebounceMs, DEFAULT_LIVE_WS_PUSH_DEBOUNCE_MS)
+      : this.cloudPushDebounceMs;
     const baseDelay =
       typeof delayMs === 'number' && Number.isFinite(delayMs) && delayMs >= 0
         ? delayMs
-        : this.cloudPushDebounceMs;
+        : defaultDelay;
     const backoffRemaining = Math.max(0, (this.cloudBackoffUntil.get(scope) ?? 0) - this.nowFn());
     const effectiveDelay = Math.max(baseDelay, backoffRemaining);
     const timer = setTimeout(() => {

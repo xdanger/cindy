@@ -24,6 +24,20 @@
       "bucket_name": "nara-drafts"
     }
   ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "DRAFT_SYNC_HUB",
+        "class_name": "DraftSyncHub"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["DraftSyncHub"]
+    }
+  ],
   "ratelimits": [
     {
       "name": "TURN_RATE_LIMITER",

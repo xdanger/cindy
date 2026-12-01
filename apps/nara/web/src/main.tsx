@@ -5,6 +5,7 @@ import './themes.css';
 import { api } from './api';
 import { diagnosticsReporter } from './diagnosticsReporter';
 import { newThreadDraftStore } from './newThreadDraftStore';
+import { draftCloudSocket } from './draftCloudSocket';
 import { I18nProvider } from './i18n';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { App } from './App';
@@ -14,6 +15,8 @@ import { App } from './App';
 diagnosticsReporter.setAuthProvider((opts) => api.getDiagnosticsAuthContext(opts));
 diagnosticsReporter.installGlobalListeners();
 newThreadDraftStore.setAuthProvider((opts) => api.getDiagnosticsAuthContext(opts));
+draftCloudSocket.setAuthProvider((opts) => api.getDiagnosticsAuthContext(opts));
+draftCloudSocket.start();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
