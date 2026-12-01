@@ -59,6 +59,7 @@ export interface HydratableDraftAttachment {
   file: File | null;
   uploaded: NaraSerializedAttachment | null;
   uploadedTargetDeviceId?: string;
+  staleUploadedPath?: string;
   needsUpload: boolean;
   loadingRemoteBlob?: boolean;
 }
@@ -781,6 +782,7 @@ export function useComposerAttachments({
           if (
             existing.status === 'ready' &&
             existing.uploaded &&
+            (!entry.staleUploadedPath || existing.uploaded.path !== entry.staleUploadedPath) &&
             (!targetDeviceId || existing.targetDeviceId === targetDeviceId)
           ) {
             return { ...existing, file, previewUrl };

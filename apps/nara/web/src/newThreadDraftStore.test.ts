@@ -104,6 +104,11 @@ function createMemoryR2Bucket(): { bucket: DraftsR2Bucket; store: Map<string, Ui
         },
       };
     },
+    async head(key: string) {
+      const bytes = store.get(key);
+      if (!bytes) return null;
+      return { size: bytes.byteLength, etag: meta.get(key)?.etag };
+    },
     async put(key, value, options) {
       const existing = meta.get(key);
       if (options?.onlyIf?.etagMatches !== undefined) {
@@ -662,8 +667,197 @@ describe('NewThreadDraftStore', () => {
       const adoptedAfterExpiry = await browserA.pullFromCloud('global:u1:', { force: true });
       expect(adoptedAfterExpiry?.prompt).toBe('Fresh draft after 7d expiry');
       expect(adoptedAfterExpiry?.serverRev).toBe(1);
+
+      // 4. R2 7-day expiry followed by a newer clear tombstone at a lower serverRev must clear a
+      //    clean non-cleared local draft (incarnationId change).
+      // First advance browserA cleanly to serverRev=2 in incarnation 2
+      now += 1_000;
+      browserA.updateDraft('global:u1:', { prompt: 'Clean rev 2 before expiry' }, { immediatePersist: true });
+      await browserA.flushCloudSync('global:u1:');
+      expect(browserA.getDraft('global:u1:').dirty).toBe(false);
+      expect(browserA.getDraft('global:u1:').serverRev).toBe(2);
+
+      // Now expire R2 and have browserB write + clear a new incarnation ending at serverRev=1 (direct tombstone)
+      await bucket.delete('v1/global/u1/new-thread.json');
+      now += 8 * 24 * 60 * 60 * 1000;
+      browserB.clearDraft('global:u1:');
+      await browserB.flushCloudSync('global:u1:');
+      expect(browserB.getDraft('global:u1:').serverRev).toBe(1);
+
+      const clearedAfterExpiry = await browserA.pullFromCloud('global:u1:', { force: true });
+      expect(clearedAfterExpiry?.cleared).toBe(true);
+      expect(clearedAfterExpiry?.prompt).toBe('');
+      expect(clearedAfterExpiry?.serverRev).toBe(1);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  // Basis: Review findings on uncached child-scope sign-out race, equal-rev sibling mutationId collisions,
+  //        and re-uploading removed blobs under fresh IDs on 409 rebase.
+  // Coverage gap: Parent clearScope during uncached child pull, distinct sibling rev-1 server-ack collisions,
+  //               and rebase over remote blob removal had no regression coverage.
+  // Minimal failing input: (1) pullFromCloud('global:u1:') pending when clearScope('global:u1') runs;
+  //                        (2) two tabs each at rev=1 with different prompts while tabA acks;
+  //                        (3) tabA deletes blob X then tabB rebases newer edit retaining X.
+  // Tier: unit.
+  it('invalidates uncached child-scope in-flight pulls on parent sign-out and isolates concurrent equal-rev sibling mutations', async () => {
+    // 1. Parent clearScope('global:u1') cancels an in-flight pull for uncached 'global:u1:'
+    let releaseFetch!: (res: Response) => void;
+    const delayedFetch = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          releaseFetch = resolve;
+        }),
+    ) as unknown as typeof fetch;
+
+    const freshBrowser = new NewThreadDraftStore({
+      channelName: 'test-parent-signout-race',
+      fetchFn: delayedFetch,
+      authProvider: async () => ({ token: 'tok', region: 'global', accountScope: 'global:u1' }),
+      disableIndexedDb: true,
+    });
+    storesToDispose.push(freshBrowser);
+
+    const pendingPull = freshBrowser.pullFromCloud('global:u1:', { force: true });
+    await vi.waitFor(() => expect(delayedFetch).toHaveBeenCalledTimes(1));
+
+    // Sign out parent scope BEFORE the response resolves (child scope has no cache entry yet)
+    freshBrowser.clearScope('global:u1');
+
+    releaseFetch(
+      new Response(
+        JSON.stringify({
+          draft: {
+            schemaVersion: 1,
+            incarnationId: 'inc-1',
+            prompt: 'Private draft that must not leak',
+            executorId: 'exec-1',
+            workingDir: '/secret',
+            modelSelection: null,
+            attachments: [],
+            serverRev: 3,
+            updatedAt: Date.now(),
+            cleared: false,
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    );
+    const pullResult = await pendingPull;
+    expect(pullResult).toBeNull();
+    expect(freshBrowser.getDraft('global:u1:').prompt).toBe('');
+    expect(localStorage.getItem('nara_new_thread_draft_v1::global%3Au1%3A')).toBeNull();
+
+    // 2. Two tabs independently produce different rev-1 edits; Tab A's server-ack must NOT mark
+    //    Tab B's distinct rev-1 edit clean.
+    const { bucket } = createMemoryR2Bucket();
+    const limiter = createDiagnosticsIngestLimiter({ maxRequestsPerWindow: 60 });
+    const upstream = vi.fn(async () =>
+      new Response(JSON.stringify({ passportId: 'p1', membership: { id: 'u1' } }), { status: 200 }),
+    );
+    const fetchFn: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? `https://runcindy.com${input}` : String(input);
+      const headers = new Headers(init?.headers);
+      headers.set('origin', 'https://runcindy.com');
+      return handleProxyRequest(
+        new Request(url, { ...init, headers }),
+        { DRAFTS_BUCKET: bucket },
+        upstream as typeof fetch,
+        undefined,
+        undefined,
+        limiter,
+      );
+    };
+    const authProvider = async () => ({ token: 'tok-u1', region: 'global' as const, accountScope: 'global:u1' });
+    const baseNow = Date.now() - 5_000;
+    let now = baseNow;
+    const tabA = new NewThreadDraftStore({
+      tabId: 'tab-a-mut',
+      channelName: 'test-mut-id-collision',
+      fetchFn,
+      authProvider,
+      now: () => now,
+      disableIndexedDb: true,
+    });
+    const tabB = new NewThreadDraftStore({
+      tabId: 'tab-b-mut',
+      channelName: 'test-mut-id-collision',
+      fetchFn,
+      authProvider,
+      now: () => now,
+      disableIndexedDb: true,
+    });
+    storesToDispose.push(tabA, tabB);
+
+    // Tab B edits at T+500 (rev=1), Tab A edits at T (rev=1) with an older timestamp so Tab B keeps its own rev=1 edit
+    now = baseNow + 500;
+    tabB.updateDraft('global:u1:', { prompt: 'Tab B newer edit' }, { immediatePersist: true, skipCloudPush: true });
+    now = baseNow;
+    tabA.updateDraft('global:u1:', { prompt: 'Tab A older edit' }, { immediatePersist: true, skipCloudPush: true });
+    await tabA.flushCloudSync('global:u1:');
+
+    // Tab B still has its distinct rev=1 edit and MUST remain dirty so its edit is not lost
+    expect(tabB.getDraft('global:u1:').prompt).toBe('Tab B newer edit');
+    expect(tabB.getDraft('global:u1:').dirty).toBe(true);
+
+    // 3. Rebase over a remote draft that removed a blob re-uploads retained local bytes under a fresh blobId
+    now = baseNow + 1_000;
+    const origBlobId = makeDraftBlobId();
+    const file = new File([new Uint8Array([9, 8, 7, 6])], 'keep.bin', { type: 'application/octet-stream' });
+    await tabB.putLocalBlob('global:u1:', origBlobId, file);
+    tabB.updateDraft(
+      'global:u1:',
+      {
+        prompt: 'Keep file',
+        attachments: [
+          {
+            blobId: origBlobId,
+            name: 'keep.bin',
+            size: file.size,
+            mimeType: file.type,
+            category: 'file',
+            cloudStored: false,
+          },
+        ],
+      },
+      { immediatePersist: true, skipCloudPush: true },
+    );
+    await tabB.flushCloudSync('global:u1:');
+    const syncedRev = tabB.getDraft('global:u1:').serverRev;
+    expect(tabB.getDraft('global:u1:').attachments[0]?.cloudStored).toBe(true);
+
+    // Browser A removes the attachment and commits syncedRev + 1 (deleting origBlobId from R2)
+    const otherBrowser = new NewThreadDraftStore({
+      tabId: 'other-browser',
+      channelName: 'test-other-browser-rebase',
+      fetchFn,
+      authProvider,
+      now: () => now,
+      disableIndexedDb: true,
+    });
+    storesToDispose.push(otherBrowser);
+    await otherBrowser.pullFromCloud('global:u1:', { force: true });
+    now = baseNow + 2_000;
+    otherBrowser.updateDraft(
+      'global:u1:',
+      { prompt: 'Removed file', attachments: [] },
+      { immediatePersist: true, skipCloudPush: true },
+    );
+    await otherBrowser.flushCloudSync('global:u1:');
+    expect(await bucket.get(`v1/global/u1/blobs/${origBlobId}`)).toBeNull();
+
+    // Tab B makes a newer edit while still at syncedRev retaining the attachment; on 409 rebase
+    // it must re-upload under a fresh blobId so R2 holds a valid blob for the committed metadata!
+    now = baseNow + 3_000;
+    tabB.updateDraft('global:u1:', { prompt: 'Keep file + newer edit' }, { immediatePersist: true, skipCloudPush: true });
+    await tabB.flushCloudSync('global:u1:');
+    const finalDraft = tabB.getDraft('global:u1:');
+    expect(finalDraft.serverRev).toBe(syncedRev + 2);
+    expect(finalDraft.attachments).toHaveLength(1);
+    const finalBlobId = finalDraft.attachments[0]!.blobId;
+    expect(finalBlobId).not.toBe(origBlobId);
+    expect(finalDraft.attachments[0]!.cloudStored).toBe(true);
+    expect(await bucket.get(`v1/global/u1/blobs/${finalBlobId}`)).not.toBeNull();
   });
 });

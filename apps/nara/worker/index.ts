@@ -61,6 +61,7 @@ export interface DraftsR2ListResult {
 
 export interface DraftsR2Bucket {
   get(key: string): Promise<DraftsR2Object | null>;
+  head?(key: string): Promise<{ size: number; etag?: string } | null>;
   list?(options?: { prefix?: string; cursor?: string; limit?: number }): Promise<DraftsR2ListResult>;
   put(
     key: string,
@@ -444,6 +445,7 @@ interface CloudDraftAttachment {
 
 export interface CloudNewThreadDraft {
   schemaVersion: 1;
+  incarnationId?: string;
   prompt: string;
   executorId: string;
   workingDir: string;
@@ -596,9 +598,14 @@ function parseStoredCloudDraft(raw: unknown): CloudNewThreadDraft | null {
     typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt) && obj.updatedAt >= 0
       ? Math.floor(obj.updatedAt)
       : 0;
+  const incarnationId =
+    typeof obj.incarnationId === 'string' && obj.incarnationId.trim().length > 0 && obj.incarnationId.length <= 128
+      ? obj.incarnationId.trim()
+      : undefined;
   const cleared = obj.cleared === true;
   return {
     schemaVersion: 1,
+    ...(incarnationId ? { incarnationId } : {}),
     prompt,
     executorId,
     workingDir,
@@ -1736,13 +1743,33 @@ export async function handleProxyRequest(
         return jsonResponse(409, { error: 'Draft conflict', draft: existing });
       }
 
+      // Verify that blobs marked `cloudStored: true` still exist in R2 (protects against
+      // 7-day blob lifecycle expiry or concurrent deletion before a rebased metadata commit).
+      let verifiedAttachments = input.attachments;
+      if (typeof env.DRAFTS_BUCKET.head === 'function' && input.attachments.some((att) => att.cloudStored)) {
+        const checked = await Promise.all(
+          input.attachments.map(async (att) => {
+            if (!att.cloudStored) return att;
+            try {
+              const head = await env.DRAFTS_BUCKET!.head!(blobKeyFor(att.blobId));
+              return head ? att : { ...att, cloudStored: false };
+            } catch {
+              return att;
+            }
+          }),
+        );
+        verifiedAttachments = checked;
+      }
+
+      const incarnationId = existing?.incarnationId ?? crypto.randomUUID();
       const stored: CloudNewThreadDraft = {
         schemaVersion: 1,
+        incarnationId,
         prompt: input.prompt,
         executorId: input.executorId,
         workingDir: input.workingDir,
         modelSelection: input.modelSelection,
-        attachments: input.attachments,
+        attachments: verifiedAttachments,
         serverRev: currentRev + 1,
         updatedAt: input.updatedAt,
         cleared: false,
@@ -1778,14 +1805,29 @@ export async function handleProxyRequest(
         return jsonResponse(503, { error: 'Failed to persist draft' });
       }
 
-      // Only clean up removed blobs AFTER the winning conditional write commits.
+      // Only clean up removed blobs AFTER the winning conditional write commits,
+      // and re-check the latest committed metadata so a concurrent rebase retaining a blob
+      // is never left with a dangling reference.
       if (existing?.attachments.length) {
         const nextBlobIds = new Set(stored.attachments.map((att) => att.blobId));
-        const removedKeys = existing.attachments
+        const candidateRemoved = existing.attachments
           .filter((att) => !nextBlobIds.has(att.blobId))
-          .map((att) => blobKeyFor(att.blobId));
-        if (removedKeys.length > 0) {
-          await env.DRAFTS_BUCKET.delete(removedKeys).catch(() => undefined);
+          .map((att) => att.blobId);
+        if (candidateRemoved.length > 0) {
+          const latestAfterCommit = await readExistingDraftWithMeta().catch(() => ({
+            draft: stored,
+            etag: undefined,
+            exists: true,
+          }));
+          const liveBlobIds = new Set(
+            (latestAfterCommit.draft?.attachments ?? stored.attachments).map((att) => att.blobId),
+          );
+          const removedKeys = candidateRemoved
+            .filter((id) => !liveBlobIds.has(id))
+            .map((id) => blobKeyFor(id));
+          if (removedKeys.length > 0) {
+            await env.DRAFTS_BUCKET.delete(removedKeys).catch(() => undefined);
+          }
         }
       }
 
@@ -1835,6 +1877,7 @@ export async function handleProxyRequest(
 
     const tombstone: CloudNewThreadDraft = {
       schemaVersion: 1,
+      incarnationId: existing?.incarnationId ?? crypto.randomUUID(),
       prompt: '',
       executorId: '',
       workingDir: '',

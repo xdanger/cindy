@@ -958,6 +958,11 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
           },
         };
       },
+      async head(key: string) {
+        const entry = store.get(key);
+        if (!entry) return null;
+        return { size: entry.bytes.byteLength, etag: entry.etag };
+      },
       async put(key, value, options) {
         const existing = store.get(key);
         if (options?.onlyIf?.etagMatches !== undefined) {
@@ -1321,5 +1326,72 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
       limiter,
     );
     expect(overQuotaBlob.status).toBe(413);
+
+    // 10. PUT metadata clears `cloudStored` if an attachment's R2 blob is missing/expired, and mints
+    //     a fresh `incarnationId` when the metadata object is recreated after expiry.
+    const expiredBlobPut = await call(
+      new Request('https://runcindy.com/proxy/drafts/new-thread?region=global', {
+        method: 'PUT',
+        headers: {
+          origin: 'https://runcindy.com',
+          authorization: 'Bearer tok-alice',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          schemaVersion: 1,
+          prompt: 'With expired blob',
+          executorId: 'dev-1',
+          workingDir: '',
+          modelSelection: null,
+          attachments: [
+            {
+              blobId: 'nd_missing_blob_1',
+              name: 'gone.png',
+              size: 123,
+              mimeType: 'image/png',
+              category: 'image',
+              cloudStored: true,
+            },
+          ],
+          updatedAt: Date.now(),
+          force: true,
+        }),
+      }),
+    );
+    expect(expiredBlobPut.status).toBe(200);
+    const expiredBody = (await expiredBlobPut.json()) as {
+      draft: { incarnationId?: string; attachments: Array<{ cloudStored: boolean }> };
+    };
+    expect(expiredBody.draft.attachments[0]?.cloudStored).toBe(false);
+    const firstIncarnation = expiredBody.draft.incarnationId;
+    expect(typeof firstIncarnation).toBe('string');
+
+    await bucket.delete('v1/global/user-alice/new-thread.json');
+    const reincarnatedPut = await call(
+      new Request('https://runcindy.com/proxy/drafts/new-thread?region=global', {
+        method: 'PUT',
+        headers: {
+          origin: 'https://runcindy.com',
+          authorization: 'Bearer tok-alice',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          schemaVersion: 1,
+          prompt: 'After expiry',
+          executorId: 'dev-1',
+          workingDir: '',
+          modelSelection: null,
+          attachments: [],
+          updatedAt: Date.now(),
+          expectedServerRev: 0,
+        }),
+      }),
+    );
+    expect(reincarnatedPut.status).toBe(200);
+    const reincarnatedBody = (await reincarnatedPut.json()) as {
+      draft: { serverRev: number; incarnationId?: string };
+    };
+    expect(reincarnatedBody.draft.serverRev).toBe(1);
+    expect(reincarnatedBody.draft.incarnationId).not.toBe(firstIncarnation);
   });
 });

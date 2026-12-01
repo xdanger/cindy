@@ -587,6 +587,7 @@ export function NewThreadModal({
           file: memFile,
           uploaded: reusable ? att.uploaded ?? null : null,
           uploadedTargetDeviceId: att.uploadedTargetDeviceId,
+          staleUploadedPath: !reusable ? att.uploaded?.path : undefined,
           needsUpload: !reusable,
           loadingRemoteBlob: !memFile && !reusable && (allowCloudDownload || !att.cloudStored),
         });
@@ -700,13 +701,22 @@ export function NewThreadModal({
       if (!keepIds.has(id)) draftAttachmentMetaRef.current.delete(id);
     }
 
+    // If the draft belongs to a currently offline Runner while another Runner is displayed as a
+    // fallback, preserve the saved Runner / workingDir / modelSelection during automatic attachment
+    // hydration or re-uploads until the user explicitly changes the target.
+    const retainOfflineTarget =
+      Boolean(draftExecutorIdRef.current) &&
+      draftExecutorIdRef.current !== activeExecutorIdRef.current;
+
     newThreadDraftStore.updateDraft(
       accountScope,
       {
         prompt: promptRef.current,
-        executorId: activeExecutorIdRef.current,
-        workingDir: workingDirRef.current,
-        modelSelection: modelSelectionRef.current,
+        executorId: retainOfflineTarget ? draftExecutorIdRef.current : activeExecutorIdRef.current,
+        workingDir: retainOfflineTarget ? draftWorkingDirRef.current : workingDirRef.current,
+        modelSelection: retainOfflineTarget
+          ? draftModelSelectionRef.current
+          : modelSelectionRef.current,
         attachments: nextDraftAtts,
       },
       { immediatePersist: true, immediateCloudPush: true },
@@ -1512,11 +1522,20 @@ export function NewThreadModal({
               invalidatePendingSend();
               setPrompt(nextValue);
               if (accountScope && !suppressDraftSyncRef.current) {
+                const retainOfflineTarget =
+                  Boolean(draftExecutorIdRef.current) &&
+                  draftExecutorIdRef.current !== activeExecutorIdRef.current;
                 newThreadDraftStore.updateDraft(accountScope, {
                   prompt: nextValue,
-                  executorId: activeExecutorIdRef.current,
-                  workingDir: workingDirRef.current,
-                  modelSelection: modelSelectionRef.current,
+                  executorId: retainOfflineTarget
+                    ? draftExecutorIdRef.current
+                    : activeExecutorIdRef.current,
+                  workingDir: retainOfflineTarget
+                    ? draftWorkingDirRef.current
+                    : workingDirRef.current,
+                  modelSelection: retainOfflineTarget
+                    ? draftModelSelectionRef.current
+                    : modelSelectionRef.current,
                 });
               }
             }}

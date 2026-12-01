@@ -58,6 +58,8 @@ export interface NewThreadDraft {
   attachments: NewThreadDraftAttachment[];
   rev: number;
   serverRev: number;
+  incarnationId?: string;
+  mutationId?: string;
   cleared: boolean;
   updatedAt: number;
   dirty: boolean;
@@ -112,7 +114,9 @@ type SyncChannelMessage =
       senderTabId: string;
       scope: string;
       ackedRev: number;
+      ackedMutationId?: string;
       serverRev: number;
+      incarnationId?: string;
       cleared: boolean;
       cloudStoredBlobIds: string[];
       stillDirty?: boolean;
@@ -141,6 +145,7 @@ interface StoredBlobEntry {
 
 interface CloudDraftPayload {
   schemaVersion: 1;
+  incarnationId?: string;
   prompt: string;
   executorId: string;
   workingDir: string;
@@ -325,6 +330,14 @@ function sanitizeDraft(raw: unknown): NewThreadDraft | null {
         .filter((id): id is string => typeof id === 'string' && BLOB_ID_RE.test(id))
         .slice(0, NEW_THREAD_DRAFT_MAX_ATTACHMENTS)
     : undefined;
+  const incarnationId =
+    typeof obj.incarnationId === 'string' && obj.incarnationId.trim().length > 0 && obj.incarnationId.length <= 128
+      ? obj.incarnationId.trim()
+      : undefined;
+  const mutationId =
+    typeof obj.mutationId === 'string' && obj.mutationId.trim().length > 0 && obj.mutationId.length <= 128
+      ? obj.mutationId.trim()
+      : undefined;
   return {
     prompt: typeof obj.prompt === 'string' ? obj.prompt : '',
     executorId: typeof obj.executorId === 'string' ? obj.executorId : '',
@@ -333,6 +346,8 @@ function sanitizeDraft(raw: unknown): NewThreadDraft | null {
     attachments,
     rev,
     serverRev,
+    ...(incarnationId ? { incarnationId } : {}),
+    ...(mutationId ? { mutationId } : {}),
     cleared: obj.cleared === true,
     updatedAt,
     dirty: obj.dirty === true,
@@ -348,6 +363,7 @@ function sanitizeCloudPayload(raw: unknown): CloudDraftPayload | null {
   if (!sanitized) return null;
   return {
     schemaVersion: 1,
+    ...(sanitized.incarnationId ? { incarnationId: sanitized.incarnationId } : {}),
     prompt: sanitized.prompt,
     executorId: sanitized.executorId,
     workingDir: sanitized.workingDir,
@@ -371,6 +387,8 @@ function cloneDraft(d: NewThreadDraft): NewThreadDraft {
     })),
     rev: d.rev,
     serverRev: d.serverRev,
+    ...(d.incarnationId ? { incarnationId: d.incarnationId } : {}),
+    ...(d.mutationId ? { mutationId: d.mutationId } : {}),
     cleared: d.cleared,
     updatedAt: d.updatedAt,
     dirty: d.dirty,
@@ -654,13 +672,52 @@ export class NewThreadDraftStore {
   }
 
   private getScopeGen(scope: string): number {
-    return this.scopeGeneration.get(scope) ?? 0;
+    const existing = this.scopeGeneration.get(scope);
+    if (existing !== undefined) return existing;
+    this.scopeGeneration.set(scope, 0);
+    return 0;
   }
 
   private bumpScopeGen(scope: string): number {
     const next = this.getScopeGen(scope) + 1;
     this.scopeGeneration.set(scope, next);
     return next;
+  }
+
+  private invalidateMatchingScopes(scope: string): void {
+    const matchesScope = (candidate: string) =>
+      candidate === scope || candidate.startsWith(`${scope}:`);
+    const matched = new Set<string>([scope]);
+    for (const k of this.cache.keys()) if (matchesScope(k)) matched.add(k);
+    for (const k of this.scopeGeneration.keys()) if (matchesScope(k)) matched.add(k);
+    for (const k of this.cloudPullInFlight.keys()) if (matchesScope(k)) matched.add(k);
+    for (const k of this.cloudPushInFlight.keys()) if (matchesScope(k)) matched.add(k);
+    for (const k of this.localPersistTimers.keys()) if (matchesScope(k)) matched.add(k);
+    for (const k of this.cloudPushTimers.keys()) if (matchesScope(k)) matched.add(k);
+    for (const k of this.cloudPushReschedule) if (matchesScope(k)) matched.add(k);
+    for (const k of this.lastCloudPullAt.keys()) if (matchesScope(k)) matched.add(k);
+    for (const k of this.cloudBackoffUntil.keys()) if (matchesScope(k)) matched.add(k);
+    for (const k of this.listeners.keys()) if (matchesScope(k)) matched.add(k);
+
+    for (const k of matched) {
+      const hadCachedOrListener = this.cache.has(k) || this.listeners.has(k);
+      this.bumpScopeGen(k);
+      this.cancelLocalPersistTimer(k);
+      this.cancelCloudPushTimer(k);
+      this.cloudPushReschedule.delete(k);
+      this.lastCloudPullAt.delete(k);
+      this.cloudBackoffUntil.delete(k);
+      this.cache.delete(k);
+      if (hadCachedOrListener) {
+        this.emitToListeners(k, EMPTY_NEW_THREAD_DRAFT);
+      }
+    }
+    for (const k of [...this.blobUploadBackoff.keys()]) {
+      const sep = k.indexOf('\u0000');
+      if (sep > 0 && matchesScope(k.slice(0, sep))) {
+        this.blobUploadBackoff.delete(k);
+      }
+    }
   }
 
   private ensureStarted(): void {
@@ -845,6 +902,8 @@ export class NewThreadDraftStore {
       attachments: nextAttachments,
       rev: prev.rev + 1,
       serverRev: prev.serverRev,
+      ...(prev.incarnationId ? { incarnationId: prev.incarnationId } : {}),
+      mutationId: randomUuid(),
       cleared: false,
       updatedAt: now,
       dirty: true,
@@ -919,6 +978,8 @@ export class NewThreadDraftStore {
       attachments: [],
       rev: prev.rev + 1,
       serverRev: prev.serverRev,
+      ...(prev.incarnationId ? { incarnationId: prev.incarnationId } : {}),
+      mutationId: randomUuid(),
       cleared: true,
       updatedAt: now,
       dirty: shouldSyncCloud,
@@ -1015,27 +1076,7 @@ export class NewThreadDraftStore {
   clearScope(scope: string): void {
     if (!scope) return;
     this.ensureStarted();
-    const matchesScope = (candidate: string) =>
-      candidate === scope || candidate.startsWith(`${scope}:`);
-    for (const k of [...this.cache.keys()]) {
-      if (matchesScope(k)) {
-        this.bumpScopeGen(k);
-        this.cancelLocalPersistTimer(k);
-        this.cancelCloudPushTimer(k);
-        this.cloudPushReschedule.delete(k);
-        this.lastCloudPullAt.delete(k);
-        this.cloudBackoffUntil.delete(k);
-        this.cache.delete(k);
-        this.emitToListeners(k, EMPTY_NEW_THREAD_DRAFT);
-      }
-    }
-    for (const k of [...this.blobUploadBackoff.keys()]) {
-      const sep = k.indexOf('\u0000');
-      if (sep > 0 && matchesScope(k.slice(0, sep))) {
-        this.blobUploadBackoff.delete(k);
-      }
-    }
-    this.bumpScopeGen(scope);
+    this.invalidateMatchingScopes(scope);
     this.clearStorageScope(scope);
     void this.blobStore.clearScope(scope);
     this.broadcast({ type: 'clear-scope', senderTabId: this.tabId, scope });
@@ -1083,20 +1124,37 @@ export class NewThreadDraftStore {
     cloud: CloudDraftPayload,
   ): NewThreadDraft {
     const localHasContent = hasMeaningfulNewThreadDraft(local);
-    const cloudIsNewerRev = cloud.serverRev > local.serverRev;
+    const isNewIncarnation = Boolean(
+      cloud.incarnationId && local.incarnationId && cloud.incarnationId !== local.incarnationId,
+    );
+    const cloudIsNewerRev = !isNewIncarnation && cloud.serverRev > local.serverRev;
     const cloudNewerOrLocalClean = !local.dirty || cloud.updatedAt >= local.updatedAt;
+    // Handle R2 7-day lifecycle expiration: when the server object expires and another browser
+    // recreates a fresh draft or tombstone starting back at `serverRev: 1` (with a new
+    // `incarnationId`), a clean local browser holding an older `serverRev` must adopt the
+    // strictly newer cloud state rather than ignoring it forever.
+    const cloudRecreatedAfterExpiry =
+      !local.dirty &&
+      cloud.updatedAt > local.updatedAt &&
+      (isNewIncarnation || cloud.serverRev <= local.serverRev);
+    const nextRebasedServerRev = isNewIncarnation
+      ? cloud.serverRev
+      : Math.max(local.serverRev, cloud.serverRev);
+    const nextIncarnationId = cloud.incarnationId ?? local.incarnationId;
 
     if (cloud.cleared) {
       if (local.cleared && local.dirty) {
         // Only settle a pending local clear when the cloud tombstone actually covers or supersedes
         // the pending clear's revision & timestamp (prevents an older in-flight GET from cancelling a newer clear).
-        const tombstoneCoversClear =
-          cloud.serverRev > local.serverRev ||
-          (cloud.serverRev === local.serverRev && cloud.updatedAt >= local.updatedAt);
+        const tombstoneCoversClear = isNewIncarnation
+          ? cloud.updatedAt >= local.updatedAt
+          : cloud.serverRev > local.serverRev ||
+            (cloud.serverRev === local.serverRev && cloud.updatedAt >= local.updatedAt);
         if (tombstoneCoversClear) {
           const settled: NewThreadDraft = {
             ...cloneDraft(local),
-            serverRev: Math.max(local.serverRev, cloud.serverRev),
+            serverRev: nextRebasedServerRev,
+            ...(nextIncarnationId ? { incarnationId: nextIncarnationId } : {}),
             dirty: false,
             pendingClearBlobIds: undefined,
           };
@@ -1106,7 +1164,10 @@ export class NewThreadDraftStore {
         }
         return cloneDraft(local);
       }
-      if (cloudIsNewerRev && (!local.dirty || !localHasContent || cloud.updatedAt >= local.updatedAt)) {
+      if (
+        (cloudIsNewerRev || cloudRecreatedAfterExpiry || (isNewIncarnation && cloudNewerOrLocalClean)) &&
+        (!local.dirty || !localHasContent || cloud.updatedAt >= local.updatedAt)
+      ) {
         const adopted: NewThreadDraft = {
           prompt: '',
           executorId: local.executorId,
@@ -1115,6 +1176,7 @@ export class NewThreadDraftStore {
           attachments: [],
           rev: local.rev + 1,
           serverRev: cloud.serverRev,
+          ...(cloud.incarnationId ? { incarnationId: cloud.incarnationId } : {}),
           cleared: true,
           updatedAt: cloud.updatedAt,
           dirty: false,
@@ -1125,7 +1187,8 @@ export class NewThreadDraftStore {
       if (local.dirty && localHasContent) {
         const rebased: NewThreadDraft = {
           ...cloneDraft(local),
-          serverRev: Math.max(local.serverRev, cloud.serverRev),
+          serverRev: nextRebasedServerRev,
+          ...(nextIncarnationId ? { incarnationId: nextIncarnationId } : {}),
         };
         this.cache.set(scope, rebased);
         this.writeToStorage(scope, rebased);
@@ -1137,14 +1200,19 @@ export class NewThreadDraftStore {
 
     // Reconcile a pending local clear against a non-cleared cloud draft:
     // - If we already observed the cloud draft (`local.serverRev > 0`) and the cloud revision is
-    //   equal OR older than our clear, advance serverRev and retry DELETE so sent drafts don't linger.
+    //   equal (in the same incarnation) OR older than our clear, advance serverRev and retry DELETE
+    //   so sent drafts don't linger.
     // - If `local.serverRev === 0` (never observed cloud) or another browser wrote a strictly newer
     //   draft AFTER our clear, fall through and preserve their draft.
     if (local.cleared && local.dirty && local.serverRev > 0) {
-      if (cloud.serverRev === local.serverRev || cloud.updatedAt <= local.updatedAt) {
+      if (
+        (!isNewIncarnation && cloud.serverRev === local.serverRev) ||
+        cloud.updatedAt <= local.updatedAt
+      ) {
         const rebasedClear: NewThreadDraft = {
           ...cloneDraft(local),
-          serverRev: Math.max(local.serverRev, cloud.serverRev),
+          serverRev: nextRebasedServerRev,
+          ...(nextIncarnationId ? { incarnationId: nextIncarnationId } : {}),
         };
         this.cache.set(scope, rebasedClear);
         this.writeToStorage(scope, rebasedClear);
@@ -1153,15 +1221,11 @@ export class NewThreadDraftStore {
       }
     }
 
-    // Also handle R2 7-day lifecycle expiration: when the server object expires and another browser
-    // recreates a fresh draft starting back at `serverRev: 1`, a clean local browser holding an older
-    // `serverRev` must adopt the strictly newer cloud draft rather than ignoring it forever.
-    const cloudRecreatedAfterExpiry =
-      !local.dirty && cloud.updatedAt > local.updatedAt && cloud.serverRev <= local.serverRev;
     if (
       (cloudIsNewerRev && cloudNewerOrLocalClean) ||
       cloudRecreatedAfterExpiry ||
-      (!localHasContent && !local.cleared && cloud.serverRev >= local.serverRev)
+      (isNewIncarnation && cloudNewerOrLocalClean) ||
+      (!localHasContent && !local.cleared && (isNewIncarnation || cloud.serverRev >= local.serverRev))
     ) {
       const adopted: NewThreadDraft = {
         prompt: cloud.prompt,
@@ -1174,6 +1238,7 @@ export class NewThreadDraftStore {
         })),
         rev: local.rev + 1,
         serverRev: cloud.serverRev,
+        ...(cloud.incarnationId ? { incarnationId: cloud.incarnationId } : {}),
         cleared: false,
         updatedAt: cloud.updatedAt,
         dirty: false,
@@ -1185,7 +1250,8 @@ export class NewThreadDraftStore {
     if (local.dirty && localHasContent) {
       const rebased: NewThreadDraft = {
         ...cloneDraft(local),
-        serverRev: Math.max(local.serverRev, cloud.serverRev),
+        serverRev: nextRebasedServerRev,
+        ...(nextIncarnationId ? { incarnationId: nextIncarnationId } : {}),
       };
       this.cache.set(scope, rebased);
       this.writeToStorage(scope, rebased);
@@ -1346,6 +1412,7 @@ export class NewThreadDraftStore {
       if (!hasMeaningfulNewThreadDraft(currentForPut)) return;
 
       const putRev = currentForPut.rev;
+      const putMutationId = currentForPut.mutationId;
       const putAttachments = currentForPut.attachments.map((att) => ({
         ...att,
         ...(att.uploaded ? { uploaded: { ...att.uploaded } } : {}),
@@ -1393,6 +1460,68 @@ export class NewThreadDraftStore {
             this.reconcileWithCloud(scope, latestLocal, remote);
             return;
           }
+          // If the remote draft removed (or never referenced) a blob we still mark cloudStored,
+          // the remote writer's cleanup may have deleted or be about to delete that blobId.
+          // Re-upload retained local bytes under a fresh blobId before publishing rebased metadata.
+          const remoteBlobIds = new Set(remote.attachments.map((att) => att.blobId));
+          const reboundMap = new Map<string, string>();
+          let anyAttachmentChanged = false;
+          for (const att of putAttachments) {
+            if (!att.cloudStored || remoteBlobIds.has(att.blobId)) continue;
+            if (!opts?.keepalive) {
+              const localFile = await this.blobStore.get(scope, att.blobId, {
+                name: att.name,
+                mimeType: att.mimeType,
+              });
+              if (this.getScopeGen(scope) !== gen) return;
+              if (localFile) {
+                const freshBlobId = makeDraftBlobId();
+                await this.blobStore.put(scope, freshBlobId, localFile);
+                if (this.getScopeGen(scope) !== gen) return;
+                const reuploaded = await this.uploadCloudBlob(scope, freshBlobId, localFile, att.sha256);
+                if (this.getScopeGen(scope) !== gen) return;
+                if (reuploaded) {
+                  reboundMap.set(att.blobId, freshBlobId);
+                  att.blobId = freshBlobId;
+                  att.cloudStored = true;
+                  anyAttachmentChanged = true;
+                  continue;
+                }
+              }
+            }
+            att.cloudStored = false;
+            anyAttachmentChanged = true;
+          }
+          if (anyAttachmentChanged) {
+            const curAfterRebind = this.cache.get(scope);
+            if (curAfterRebind && !curAfterRebind.cleared) {
+              const updatedLocal: NewThreadDraft = {
+                ...curAfterRebind,
+                attachments: curAfterRebind.attachments.map((a) => {
+                  const freshId = reboundMap.get(a.blobId);
+                  if (freshId) return { ...a, blobId: freshId, cloudStored: true };
+                  if (a.cloudStored && !remoteBlobIds.has(a.blobId)) {
+                    return { ...a, cloudStored: false };
+                  }
+                  return a;
+                }),
+              };
+              this.cache.set(scope, updatedLocal);
+              this.writeToStorage(scope, updatedLocal);
+              if (reboundMap.size > 0) {
+                for (const oldId of reboundMap.keys()) {
+                  void this.blobStore.delete(scope, oldId);
+                }
+                this.broadcast({
+                  type: 'draft-update',
+                  senderTabId: this.tabId,
+                  scope,
+                  draft: updatedLocal,
+                });
+                this.emitToListeners(scope, updatedLocal);
+              }
+            }
+          }
           res = await sendPut(remote.serverRev);
           if (!res || this.getScopeGen(scope) !== gen) return;
         }
@@ -1409,9 +1538,13 @@ export class NewThreadDraftStore {
       // If user submitted/cleared while our own PUT was in flight, advance serverRev on the
       // cleared draft so the queued DELETE uses the exact serverRev we just committed!
       if (latest.cleared) {
+        const isNewIncarnation = Boolean(
+          stored.incarnationId && latest.incarnationId && stored.incarnationId !== latest.incarnationId,
+        );
         const advancedClear: NewThreadDraft = {
           ...latest,
-          serverRev: Math.max(latest.serverRev, stored.serverRev),
+          serverRev: isNewIncarnation ? stored.serverRev : Math.max(latest.serverRev, stored.serverRev),
+          ...(stored.incarnationId ? { incarnationId: stored.incarnationId } : {}),
           pendingClearBlobIds: [
             ...new Set([
               ...(latest.pendingClearBlobIds ?? []),
@@ -1426,7 +1559,9 @@ export class NewThreadDraftStore {
           senderTabId: this.tabId,
           scope,
           ackedRev: putRev,
+          ...(putMutationId ? { ackedMutationId: putMutationId } : {}),
           serverRev: advancedClear.serverRev,
+          ...(advancedClear.incarnationId ? { incarnationId: advancedClear.incarnationId } : {}),
           cleared: false,
           cloudStoredBlobIds: newlyUploadedIds,
           stillDirty: true,
@@ -1437,13 +1572,28 @@ export class NewThreadDraftStore {
         return;
       }
 
+      // Reconcile authoritative server `cloudStored` flags (e.g., if a previously uploaded blob
+      // expired in R2 and the Worker cleared `cloudStored` on commit, allow local re-upload).
+      const storedCloudById = new Map(stored.attachments.map((att) => [att.blobId, att.cloudStored]));
+      const reconciledAttachments = latest.attachments.map((att) => {
+        if (storedCloudById.has(att.blobId) && storedCloudById.get(att.blobId) === false && att.cloudStored) {
+          return { ...att, cloudStored: false };
+        }
+        return att;
+      });
+
       const nowAfterPut = this.nowFn();
-      const blobDelayMs = this.nextEligibleBlobDelayMs(scope, latest.attachments, nowAfterPut);
+      const blobDelayMs = this.nextEligibleBlobDelayMs(scope, reconciledAttachments, nowAfterPut);
       const stillHasEligibleBlobs = blobDelayMs !== null;
-      const unchangedWhileInFlight = latest.rev === putRev && !stillHasEligibleBlobs;
+      const unchangedWhileInFlight =
+        latest.rev === putRev &&
+        latest.mutationId === putMutationId &&
+        !stillHasEligibleBlobs;
       const updated: NewThreadDraft = {
         ...latest,
+        attachments: reconciledAttachments,
         serverRev: stored.serverRev,
+        ...(stored.incarnationId ? { incarnationId: stored.incarnationId } : {}),
         dirty: !unchangedWhileInFlight,
       };
       this.cache.set(scope, updated);
@@ -1453,13 +1603,15 @@ export class NewThreadDraftStore {
         senderTabId: this.tabId,
         scope,
         ackedRev: putRev,
+        ...(putMutationId ? { ackedMutationId: putMutationId } : {}),
         serverRev: updated.serverRev,
+        ...(updated.incarnationId ? { incarnationId: updated.incarnationId } : {}),
         cleared: false,
-        cloudStoredBlobIds: putAttachments.filter((a) => a.cloudStored).map((a) => a.blobId),
+        cloudStoredBlobIds: stored.attachments.filter((a) => a.cloudStored).map((a) => a.blobId),
         stillDirty: !unchangedWhileInFlight,
       });
       if (!unchangedWhileInFlight && !opts?.keepalive) {
-        if (latest.rev !== putRev || blobDelayMs === 0) {
+        if (latest.rev !== putRev || latest.mutationId !== putMutationId || blobDelayMs === 0) {
           this.cloudPushReschedule.add(scope);
         } else if (blobDelayMs !== null && blobDelayMs > 0) {
           this.scheduleCloudPush(scope, blobDelayMs);
@@ -1521,9 +1673,15 @@ export class NewThreadDraftStore {
           this.reconcileWithCloud(scope, latestLocal ?? EMPTY_NEW_THREAD_DRAFT, remote);
         }
       } else if (latestLocal && latestLocal.cleared) {
+        const isNewInc = Boolean(
+          remote?.incarnationId && latestLocal.incarnationId && remote.incarnationId !== latestLocal.incarnationId,
+        );
         const settled: NewThreadDraft = {
           ...latestLocal,
-          serverRev: Math.max(latestLocal.serverRev, remote?.serverRev ?? latestLocal.serverRev),
+          serverRev: isNewInc
+            ? (remote?.serverRev ?? latestLocal.serverRev)
+            : Math.max(latestLocal.serverRev, remote?.serverRev ?? latestLocal.serverRev),
+          ...(remote?.incarnationId ? { incarnationId: remote.incarnationId } : {}),
           dirty: false,
           pendingClearBlobIds: undefined,
         };
@@ -1538,11 +1696,17 @@ export class NewThreadDraftStore {
     const tombstone = body?.draft ? sanitizeCloudPayload(body.draft) : null;
     const latest = this.cache.get(scope);
     if (tombstone && latest) {
-      const nextServerRev = Math.max(latest.serverRev, tombstone.serverRev);
-      if (latest.cleared && latest.rev === snapshot.rev) {
+      const nextServerRev = tombstone.serverRev;
+      const nextIncarnationId = tombstone.incarnationId ?? latest.incarnationId;
+      if (
+        latest.cleared &&
+        latest.rev === snapshot.rev &&
+        latest.mutationId === snapshot.mutationId
+      ) {
         const settled: NewThreadDraft = {
           ...latest,
           serverRev: nextServerRev,
+          ...(nextIncarnationId ? { incarnationId: nextIncarnationId } : {}),
           dirty: false,
           pendingClearBlobIds: undefined,
         };
@@ -1553,7 +1717,9 @@ export class NewThreadDraftStore {
           senderTabId: this.tabId,
           scope,
           ackedRev: snapshot.rev,
+          ...(snapshot.mutationId ? { ackedMutationId: snapshot.mutationId } : {}),
           serverRev: nextServerRev,
+          ...(nextIncarnationId ? { incarnationId: nextIncarnationId } : {}),
           cleared: true,
           cloudStoredBlobIds: [],
         });
@@ -1561,6 +1727,7 @@ export class NewThreadDraftStore {
         const rebased: NewThreadDraft = {
           ...latest,
           serverRev: nextServerRev,
+          ...(nextIncarnationId ? { incarnationId: nextIncarnationId } : {}),
         };
         this.cache.set(scope, rebased);
         this.writeToStorage(scope, rebased);
@@ -1569,7 +1736,9 @@ export class NewThreadDraftStore {
           senderTabId: this.tabId,
           scope,
           ackedRev: snapshot.rev,
+          ...(snapshot.mutationId ? { ackedMutationId: snapshot.mutationId } : {}),
           serverRev: nextServerRev,
+          ...(nextIncarnationId ? { incarnationId: nextIncarnationId } : {}),
           cleared: true,
           cloudStoredBlobIds: [],
           stillDirty: rebased.dirty,
@@ -1666,17 +1835,7 @@ export class NewThreadDraftStore {
   private handleChannelMessage(msg: SyncChannelMessage): void {
     if (!msg || typeof msg !== 'object' || msg.senderTabId === this.tabId) return;
     if (msg.type === 'clear-scope' && typeof msg.scope === 'string') {
-      const matchesScope = (candidate: string) =>
-        candidate === msg.scope || candidate.startsWith(`${msg.scope}:`);
-      for (const k of [...this.cache.keys()]) {
-        if (matchesScope(k)) {
-          this.bumpScopeGen(k);
-          this.cancelLocalPersistTimer(k);
-          this.cancelCloudPushTimer(k);
-          this.cache.delete(k);
-          this.emitToListeners(k, EMPTY_NEW_THREAD_DRAFT);
-        }
-      }
+      this.invalidateMatchingScopes(msg.scope);
       return;
     }
     if (msg.type === 'draft-sync-request' && typeof msg.scope === 'string') {
@@ -1694,7 +1853,13 @@ export class NewThreadDraftStore {
     if (msg.type === 'server-ack' && typeof msg.scope === 'string') {
       const current = this.cache.get(msg.scope);
       if (!current) return;
-      const nextServerRev = Math.max(current.serverRev, msg.serverRev);
+      const isNewInc = Boolean(
+        msg.incarnationId && current.incarnationId && msg.incarnationId !== current.incarnationId,
+      );
+      const nextServerRev = isNewInc
+        ? msg.serverRev
+        : Math.max(current.serverRev, msg.serverRev);
+      const nextIncarnationId = msg.incarnationId ?? current.incarnationId;
       const storedSet = new Set(Array.isArray(msg.cloudStoredBlobIds) ? msg.cloudStoredBlobIds : []);
       const nextAttachments =
         storedSet.size > 0
@@ -1703,11 +1868,18 @@ export class NewThreadDraftStore {
               cloudStored: att.cloudStored || storedSet.has(att.blobId),
             }))
           : current.attachments;
+      const ackMatchesMutation = msg.ackedMutationId
+        ? current.mutationId === msg.ackedMutationId
+        : current.rev <= msg.ackedRev;
       const ackCoversCurrent =
-        current.rev <= msg.ackedRev && current.cleared === msg.cleared && !msg.stillDirty;
+        ackMatchesMutation &&
+        current.rev <= msg.ackedRev &&
+        current.cleared === msg.cleared &&
+        !msg.stillDirty;
       const updated: NewThreadDraft = {
         ...current,
         serverRev: nextServerRev,
+        ...(nextIncarnationId ? { incarnationId: nextIncarnationId } : {}),
         attachments: nextAttachments,
         dirty: ackCoversCurrent ? false : current.dirty,
         ...(ackCoversCurrent ? { pendingClearBlobIds: undefined } : {}),
@@ -1800,10 +1972,12 @@ export class NewThreadDraftStore {
 
   private scheduleCloudPush(scope: string, delayMs?: number): void {
     this.cancelCloudPushTimer(scope);
-    const effectiveDelay =
+    const baseDelay =
       typeof delayMs === 'number' && Number.isFinite(delayMs) && delayMs >= 0
         ? delayMs
         : this.cloudPushDebounceMs;
+    const backoffRemaining = Math.max(0, (this.cloudBackoffUntil.get(scope) ?? 0) - this.nowFn());
+    const effectiveDelay = Math.max(baseDelay, backoffRemaining);
     const timer = setTimeout(() => {
       this.cloudPushTimers.delete(scope);
       void this.pushToCloud(scope);
