@@ -1070,4 +1070,90 @@ describe('NaraLocalCache (IndexedDB SWR cache)', () => {
 
     cache.dispose();
   });
+
+  // Basis: Persisting user preferences (last-used model, working directory, executor, and last-viewed route)
+  // in IndexedDB with strict account-scope isolation and sign-out cleanup.
+  // Coverage gap: Prior tests did not cover the v6 `userPrefs` object store or partial patch merging.
+  // Minimal failing input: Patching `lastWorkingDir` after `lastModel` (including explicit `""` for Dialogue),
+  // reading across two scopes, or calling `clearScope`.
+  // Tier: unit
+  it('persists account-scoped userPrefs (model, workingDir, executor, lastViewedRoute) and wipes on clearScope', async () => {
+    const idb = createFakeIdbFactory();
+    let now = 5_000;
+    const cache = new NaraLocalCache({
+      indexedDBFactory: idb,
+      nowFn: () => now,
+      writeDebounceMs: 0,
+    });
+
+    // Save scope prefs (executor + last viewed route) and per-executor model + workingDir
+    await cache.putScopePrefs('cn:u1', {
+      lastExecutorId: 'dev-mac',
+      lastViewedRoute: {
+        kind: 'threads',
+        statusMode: 'active',
+        threadId: 'dev-mac::sess-42',
+      },
+    });
+    await cache.putExecutorComposerPrefs('cn:u1', 'dev-mac', {
+      lastModel: {
+        itemId: 'builtin:anthropic:claude-sonnet-4-5',
+        harness: 'claude-code',
+        effort: 'high',
+        speed: false,
+      },
+    });
+    // Patching only workingDir must preserve lastModel
+    now = 6_000;
+    await cache.putExecutorComposerPrefs('cn:u1', 'dev-mac', {
+      lastWorkingDir: '/Users/dev/cindy',
+    });
+    // Explicit empty string "" must be persisted (Dialogue / no directory)
+    await cache.putExecutorComposerPrefs('cn:u1', 'dev-win', {
+      lastWorkingDir: '',
+    });
+    // Different scope must be isolated
+    await cache.putExecutorComposerPrefs('global:u2', 'dev-mac', {
+      lastWorkingDir: '/Users/other/repo',
+    });
+
+    const u1Prefs = await cache.getAllUserPrefs('cn:u1');
+    const scopeRow = u1Prefs.find((p) => p.kind === 'scope');
+    const macRow = u1Prefs.find((p) => p.kind === 'executor' && p.deviceId === 'dev-mac');
+    const winRow = u1Prefs.find((p) => p.kind === 'executor' && p.deviceId === 'dev-win');
+
+    expect(scopeRow?.scopePrefs).toMatchObject({
+      lastExecutorId: 'dev-mac',
+      lastViewedRoute: {
+        kind: 'threads',
+        statusMode: 'active',
+        threadId: 'dev-mac::sess-42',
+      },
+    });
+    expect(macRow?.executorPrefs).toMatchObject({
+      lastModel: {
+        itemId: 'builtin:anthropic:claude-sonnet-4-5',
+        harness: 'claude-code',
+        effort: 'high',
+        speed: false,
+      },
+      lastWorkingDir: '/Users/dev/cindy',
+    });
+    expect(winRow?.executorPrefs?.lastWorkingDir).toBe('');
+
+    // Clearing lastViewedRoute with null removes it while preserving lastExecutorId
+    await cache.putScopePrefs('cn:u1', { lastViewedRoute: null });
+    const afterClearRoute = (await cache.getAllUserPrefs('cn:u1')).find((p) => p.kind === 'scope');
+    expect(afterClearRoute?.scopePrefs?.lastExecutorId).toBe('dev-mac');
+    expect(afterClearRoute?.scopePrefs?.lastViewedRoute).toBeUndefined();
+
+    // clearScope removes cn:u1 prefs without affecting global:u2
+    await cache.clearScope('cn:u1');
+    expect(await cache.getAllUserPrefs('cn:u1')).toEqual([]);
+    const u2Prefs = await cache.getAllUserPrefs('global:u2');
+    expect(u2Prefs).toHaveLength(1);
+    expect(u2Prefs[0]?.executorPrefs?.lastWorkingDir).toBe('/Users/other/repo');
+
+    cache.dispose();
+  });
 });

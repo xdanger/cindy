@@ -26,7 +26,7 @@ import type {
 } from '../types';
 
 export const NARA_CACHE_DB_NAME = 'nara_local_cache_v1';
-export const NARA_CACHE_DB_VERSION = 5;
+export const NARA_CACHE_DB_VERSION = 6;
 export const DEFAULT_MAX_THREAD_MESSAGES = 40;
 export const DEFAULT_MAX_MESSAGES_PER_THREAD = 120;
 export const DEFAULT_MAX_HISTORY_PAGES_PER_THREAD = 200;
@@ -43,6 +43,7 @@ const STORE_RUNNER_META = 'runnerMeta';
 const STORE_THREAD_MESSAGES = 'threadMessages';
 const STORE_THREAD_ACCESS = 'threadAccess';
 const STORE_THREAD_HISTORY = 'threadHistoryPages';
+const STORE_USER_PREFS = 'userPrefs';
 const INDEX_BY_SCOPE = 'by_scope';
 const INDEX_BY_SCOPE_ACCESS = 'by_scope_access';
 const INDEX_BY_SCOPE_THREAD = 'by_scope_thread';
@@ -124,6 +125,54 @@ export interface CachedThreadHistoryPageEntry {
   reachedStart: boolean;
   clearedAt: number | null;
   savedAt: number;
+}
+
+export interface CachedComposerModelPref {
+  itemId: string;
+  harness: 'claude-code' | 'codex' | 'pi' | 'acp';
+  effort: string;
+  speed: false | true | 'ultrafast';
+}
+
+export interface CachedLastViewedRoute {
+  kind: 'threads' | 'buddy';
+  statusMode?: 'active' | 'archived';
+  buddyId?: string;
+  threadId?: string;
+  tabId?: string;
+}
+
+export interface CachedExecutorComposerPrefs {
+  lastModel?: CachedComposerModelPref;
+  /** Explicit empty string `""` means Dialogue (no directory); `undefined` means never chosen yet. */
+  lastWorkingDir?: string;
+  updatedAt: number;
+}
+
+export interface CachedScopePrefs {
+  lastExecutorId?: string;
+  lastViewedRoute?: CachedLastViewedRoute;
+  updatedAt: number;
+}
+
+export interface CachedUserPrefEntry {
+  key: string;
+  scope: string;
+  kind: 'scope' | 'executor';
+  deviceId?: string;
+  scopePrefs?: CachedScopePrefs;
+  executorPrefs?: CachedExecutorComposerPrefs;
+  savedAt: number;
+}
+
+export interface ScopePrefsPatch {
+  lastExecutorId?: string;
+  lastViewedRoute?: CachedLastViewedRoute | null;
+}
+
+export interface ExecutorComposerPrefsPatch {
+  lastModel?: CachedComposerModelPref;
+  lastWorkingDir?: string;
 }
 
 export interface NaraLocalCacheOptions {
@@ -644,6 +693,7 @@ export class NaraLocalCache {
               unique: false,
             });
           }
+          ensureStoreWithScopeIndex(db, upgradeTx, STORE_USER_PREFS);
         } catch {
           // handled by onerror / abort
         }
@@ -1615,6 +1665,221 @@ export class NaraLocalCache {
     }
   }
 
+  async getAllUserPrefs(scope: string): Promise<CachedUserPrefEntry[]> {
+    if (!scope) return [];
+    const token = this.captureEpoch(scope);
+    const db = await this.openDb();
+    if (!db || !this.isEpochCurrent(scope, token)) return [];
+    if (!db.objectStoreNames.contains(STORE_USER_PREFS)) return [];
+    try {
+      const tx = db.transaction(STORE_USER_PREFS, 'readonly');
+      const index = tx.objectStore(STORE_USER_PREFS).index(INDEX_BY_SCOPE);
+      const entries = await requestToPromise<CachedUserPrefEntry[]>(index.getAll(scope));
+      if (!this.isEpochCurrent(scope, token)) return [];
+      return Array.isArray(entries) ? entries.filter((e) => e && e.scope === scope) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async putScopePrefs(scope: string, patch: ScopePrefsPatch): Promise<boolean> {
+    if (!scope) return false;
+    const token = this.captureEpoch(scope);
+    if (!this.isEpochCurrent(scope, token)) return false;
+
+    const db = await this.openDb();
+    if (!db || !this.isEpochCurrent(scope, token)) return false;
+    if (!db.objectStoreNames.contains(STORE_USER_PREFS)) return false;
+
+    const key = makeScopedKey(scope, 'scope');
+    let wrote = false;
+    try {
+      const tx = db.transaction(STORE_USER_PREFS, 'readwrite');
+      const store = tx.objectStore(STORE_USER_PREFS);
+      const getReq = store.get(key) as IDBRequest<CachedUserPrefEntry | undefined>;
+      getReq.onsuccess = () => {
+        if (!this.isEpochCurrent(scope, token)) return;
+        const existing = getReq.result;
+        const prev =
+          existing && existing.scope === scope && existing.kind === 'scope'
+            ? existing.scopePrefs
+            : undefined;
+        const now = this.nowFn();
+        const nextScopePrefs: CachedScopePrefs = {
+          ...(prev ?? {}),
+          updatedAt: now,
+        };
+        if (patch.lastExecutorId !== undefined) {
+          const trimmed = patch.lastExecutorId.trim();
+          if (trimmed) nextScopePrefs.lastExecutorId = trimmed;
+        }
+        if (patch.lastViewedRoute === null) {
+          delete nextScopePrefs.lastViewedRoute;
+        } else if (patch.lastViewedRoute !== undefined) {
+          nextScopePrefs.lastViewedRoute = { ...patch.lastViewedRoute };
+        }
+        const entry: CachedUserPrefEntry = {
+          key,
+          scope,
+          kind: 'scope',
+          scopePrefs: nextScopePrefs,
+          savedAt: now,
+        };
+        store.put(entry);
+        wrote = true;
+      };
+      await waitForTransaction(tx);
+      return wrote;
+    } catch {
+      return false;
+    }
+  }
+
+  async putExecutorComposerPrefs(
+    scope: string,
+    deviceId: string,
+    patch: ExecutorComposerPrefsPatch,
+  ): Promise<boolean> {
+    const trimmedDeviceId = deviceId.trim();
+    if (!scope || !trimmedDeviceId) return false;
+    const token = this.captureEpoch(scope);
+    if (!this.isEpochCurrent(scope, token)) return false;
+
+    const db = await this.openDb();
+    if (!db || !this.isEpochCurrent(scope, token)) return false;
+    if (!db.objectStoreNames.contains(STORE_USER_PREFS)) return false;
+
+    const key = makeScopedKey(scope, `executor::${trimmedDeviceId}`);
+    let wrote = false;
+    try {
+      const tx = db.transaction(STORE_USER_PREFS, 'readwrite');
+      const store = tx.objectStore(STORE_USER_PREFS);
+      const getReq = store.get(key) as IDBRequest<CachedUserPrefEntry | undefined>;
+      getReq.onsuccess = () => {
+        if (!this.isEpochCurrent(scope, token)) return;
+        const existing = getReq.result;
+        const prev =
+          existing && existing.scope === scope && existing.kind === 'executor'
+            ? existing.executorPrefs
+            : undefined;
+        const now = this.nowFn();
+        const nextExecutorPrefs: CachedExecutorComposerPrefs = {
+          ...(prev ?? {}),
+          updatedAt: now,
+        };
+        if (patch.lastModel !== undefined) {
+          nextExecutorPrefs.lastModel = {
+            itemId: patch.lastModel.itemId,
+            harness: patch.lastModel.harness,
+            effort: patch.lastModel.effort,
+            speed: patch.lastModel.speed,
+          };
+        }
+        if (patch.lastWorkingDir !== undefined) {
+          nextExecutorPrefs.lastWorkingDir = patch.lastWorkingDir.trim();
+        }
+        const entry: CachedUserPrefEntry = {
+          key,
+          scope,
+          kind: 'executor',
+          deviceId: trimmedDeviceId,
+          executorPrefs: nextExecutorPrefs,
+          savedAt: now,
+        };
+        store.put(entry);
+        wrote = true;
+      };
+      await waitForTransaction(tx);
+      return wrote;
+    } catch {
+      return false;
+    }
+  }
+
+  private async deleteScopeFromDb(
+    db: IDBDatabase,
+    scope: string,
+    shouldDelete?: () => boolean,
+  ): Promise<void> {
+    const storeNames = [
+      STORE_THREADS_SNAPSHOT,
+      STORE_RUNNER_META,
+      STORE_THREAD_MESSAGES,
+      STORE_THREAD_ACCESS,
+      STORE_THREAD_HISTORY,
+      STORE_USER_PREFS,
+    ].filter((name) => db.objectStoreNames.contains(name));
+    if (storeNames.length === 0) return;
+    try {
+      if (shouldDelete && !shouldDelete()) return;
+      const tx = db.transaction([...storeNames], 'readwrite');
+      for (const name of storeNames) {
+        const store = tx.objectStore(name);
+        const keysReq = store.index(INDEX_BY_SCOPE).getAllKeys(scope) as IDBRequest<IDBValidKey[]>;
+        keysReq.onsuccess = () => {
+          if (shouldDelete && !shouldDelete()) return;
+          const keys = keysReq.result;
+          if (!Array.isArray(keys)) return;
+          for (const key of keys) {
+            store.delete(key);
+          }
+        };
+      }
+      await waitForTransaction(tx);
+    } catch {
+      // silently degrade on storage failure
+    }
+  }
+
+  private async clearAllFromDb(
+    db: IDBDatabase,
+    shouldDelete?: () => boolean,
+  ): Promise<void> {
+    const storeNames = [
+      STORE_THREADS_SNAPSHOT,
+      STORE_RUNNER_META,
+      STORE_THREAD_MESSAGES,
+      STORE_THREAD_ACCESS,
+      STORE_THREAD_HISTORY,
+      STORE_USER_PREFS,
+    ].filter((name) => db.objectStoreNames.contains(name));
+    if (storeNames.length === 0) return;
+    try {
+      if (shouldDelete && !shouldDelete()) return;
+      const tx = db.transaction([...storeNames], 'readwrite');
+      for (const name of storeNames) {
+        tx.objectStore(name).clear();
+      }
+      await waitForTransaction(tx);
+    } catch {
+      // silently degrade on storage failure
+    }
+  }
+
+  /**
+   * Deletes persisted IndexedDB entries for `scope` without emitting another
+   * cross-tab invalidation broadcast. Used by newer-schema tabs during rolling
+   * upgrades when an older leader tab cannot open the upgraded database.
+   */
+  async purgeScopeFromStorage(scope: string, shouldDelete?: () => boolean): Promise<void> {
+    if (!scope) return;
+    if (shouldDelete && !shouldDelete()) return;
+    const db = await this.openDb();
+    if (!db) return;
+    await this.deleteScopeFromDb(db, scope, shouldDelete);
+  }
+
+  /**
+   * Clears all persisted IndexedDB stores without emitting another cross-tab
+   * invalidation broadcast.
+   */
+  async purgeAllFromStorage(shouldDelete?: () => boolean): Promise<void> {
+    if (shouldDelete && !shouldDelete()) return;
+    const db = await this.openDb();
+    if (!db) return;
+    await this.clearAllFromDb(db, shouldDelete);
+  }
+
   async clearScope(scope: string): Promise<void> {
     if (!scope) return;
     this.scopeEpochs.set(scope, (this.scopeEpochs.get(scope) ?? 0) + 1);
@@ -1629,31 +1894,7 @@ export class NaraLocalCache {
 
     const db = await this.openDb();
     if (!db) return;
-
-    const storeNames = [
-      STORE_THREADS_SNAPSHOT,
-      STORE_RUNNER_META,
-      STORE_THREAD_MESSAGES,
-      STORE_THREAD_ACCESS,
-      STORE_THREAD_HISTORY,
-    ].filter((name) => db.objectStoreNames.contains(name));
-    try {
-      const tx = db.transaction([...storeNames], 'readwrite');
-      for (const name of storeNames) {
-        const store = tx.objectStore(name);
-        const keysReq = store.index(INDEX_BY_SCOPE).getAllKeys(scope) as IDBRequest<IDBValidKey[]>;
-        keysReq.onsuccess = () => {
-          const keys = keysReq.result;
-          if (!Array.isArray(keys)) return;
-          for (const key of keys) {
-            store.delete(key);
-          }
-        };
-      }
-      await waitForTransaction(tx);
-    } catch {
-      // silently degrade on storage failure
-    }
+    await this.deleteScopeFromDb(db, scope);
   }
 
   async clearAll(): Promise<void> {
@@ -1672,23 +1913,7 @@ export class NaraLocalCache {
 
     const db = await this.openDb();
     if (!db) return;
-
-    const storeNames = [
-      STORE_THREADS_SNAPSHOT,
-      STORE_RUNNER_META,
-      STORE_THREAD_MESSAGES,
-      STORE_THREAD_ACCESS,
-      STORE_THREAD_HISTORY,
-    ].filter((name) => db.objectStoreNames.contains(name));
-    try {
-      const tx = db.transaction([...storeNames], 'readwrite');
-      for (const name of storeNames) {
-        tx.objectStore(name).clear();
-      }
-      await waitForTransaction(tx);
-    } catch {
-      // silently degrade on storage failure
-    }
+    await this.clearAllFromDb(db);
   }
 
   dispose(): void {

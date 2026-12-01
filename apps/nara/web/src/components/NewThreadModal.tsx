@@ -68,32 +68,74 @@ function modelStorageKey(accountScope: string, executorId: string): string {
   return `${LAST_MODEL_STORAGE_PREFIX}${accountScope}:${executorId}`;
 }
 
+function readSavedExecutorId(): string | null {
+  const fromDb = api.getLastScopePrefs()?.lastExecutorId?.trim();
+  if (fromDb) return fromDb;
+  try {
+    const legacy = localStorage.getItem('nara_last_executor_id')?.trim();
+    return legacy || null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSavedExecutorId(executorId: string): void {
+  const trimmed = executorId.trim();
+  if (!trimmed) return;
+  void api.saveScopePrefs({ lastExecutorId: trimmed });
+  try {
+    localStorage.setItem('nara_last_executor_id', trimmed);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function readSavedWorkingDir(executorId: string): string {
+  if (!executorId) return '';
+  const saved = api.getLastExecutorComposerPrefs(executorId)?.lastWorkingDir;
+  return typeof saved === 'string' ? saved : '';
+}
+
+function writeSavedWorkingDir(executorId: string, workingDir: string): void {
+  if (!executorId) return;
+  void api.saveExecutorComposerPrefs(executorId, { lastWorkingDir: workingDir.trim() });
+}
+
+function normalizeSavedModelSelection(
+  raw: Partial<ModelSelectionState> | null | undefined,
+): ModelSelectionState | null {
+  if (
+    typeof raw?.itemId === 'string' &&
+    raw.itemId.trim() &&
+    (raw.harness === 'claude-code' ||
+      raw.harness === 'codex' ||
+      raw.harness === 'pi' ||
+      raw.harness === 'acp')
+  ) {
+    return {
+      itemId: raw.itemId,
+      harness: raw.harness,
+      effort: typeof raw.effort === 'string' ? raw.effort : '',
+      speed: raw.speed === true || raw.speed === 'ultrafast' ? raw.speed : false,
+    };
+  }
+  return null;
+}
+
 function readSavedModelSelection(
   accountScope: string,
   executorId: string,
 ): ModelSelectionState | null {
-  if (!accountScope || !executorId) return null;
+  if (!executorId) return null;
+  const fromDb = normalizeSavedModelSelection(
+    api.getLastExecutorComposerPrefs(executorId)?.lastModel,
+  );
+  if (fromDb) return fromDb;
+  if (!accountScope) return null;
   try {
     const raw = localStorage.getItem(modelStorageKey(accountScope, executorId));
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<ModelSelectionState>;
-    if (
-      typeof parsed?.itemId === 'string' &&
-      (parsed.harness === 'claude-code' ||
-        parsed.harness === 'codex' ||
-        parsed.harness === 'pi' ||
-        parsed.harness === 'acp')
-    ) {
-      return {
-        itemId: parsed.itemId,
-        harness: parsed.harness,
-        effort: typeof parsed.effort === 'string' ? parsed.effort : '',
-        speed:
-          parsed.speed === true || parsed.speed === 'ultrafast'
-            ? parsed.speed
-            : false,
-      };
-    }
+    return normalizeSavedModelSelection(JSON.parse(raw) as Partial<ModelSelectionState>);
   } catch {
     // ignore storage errors
   }
@@ -105,7 +147,9 @@ function writeSavedModelSelection(
   executorId: string,
   selection: ModelSelectionState,
 ): void {
-  if (!accountScope || !executorId) return;
+  if (!executorId) return;
+  void api.saveExecutorComposerPrefs(executorId, { lastModel: selection });
+  if (!accountScope) return;
   try {
     localStorage.setItem(
       modelStorageKey(accountScope, executorId),
@@ -148,7 +192,7 @@ export function NewThreadModal({
   const { t } = useI18n();
   const onlineRunners = runners.filter((r) => r.online && r.remoteControlEnabled);
   const [executorId, setExecutorId] = useState<string>(() => {
-    const saved = localStorage.getItem('nara_last_executor_id');
+    const saved = readSavedExecutorId();
     if (saved && onlineRunners.some((r) => r.deviceId === saved)) return saved;
     return onlineRunners[0]?.deviceId ?? '';
   });
@@ -182,6 +226,7 @@ export function NewThreadModal({
   } | null>(null);
   const prevExecutorIdRef = useRef<string>(executorId);
   const activeExecutorIdRef = useRef<string>(executorId);
+  const appliedSavedWorkdirKeyRef = useRef<string>('');
 
   const attachments = useComposerAttachments({
     executorId,
@@ -310,13 +355,14 @@ export function NewThreadModal({
       dragDepthRef.current = 0;
       pendingSendClientIdRef.current = null;
       pendingCreatedThreadRef.current = null;
+      appliedSavedWorkdirKeyRef.current = '';
       setLightboxImage(null);
       return;
     }
     if (!restoreDraft || appliedRestoreNonceRef.current === restoreDraft.nonce) {
       setError(null);
     }
-    const saved = localStorage.getItem('nara_last_executor_id');
+    const saved = readSavedExecutorId();
     const restoreTarget =
       restoreDraft && appliedRestoreNonceRef.current !== restoreDraft.nonce
         ? onlineRunners.find((r) => r.deviceId === restoreDraft.executorId)
@@ -342,10 +388,14 @@ export function NewThreadModal({
     let liveSettled = false;
     const releaseDevice = api.retainDeviceConfig(executorId);
 
-    if (prevExecutorIdRef.current && prevExecutorIdRef.current !== executorId) {
-      setWorkingDir('');
-    }
     prevExecutorIdRef.current = executorId;
+    // Apply the saved working directory only when opening fresh or switching executors/accounts,
+    // never when retrying a roster load (`rosterReloadNonce`) for an existing/restored draft.
+    const workdirKey = `${accountScope}::${executorId}`;
+    if (appliedSavedWorkdirKeyRef.current !== workdirKey) {
+      appliedSavedWorkdirKeyRef.current = workdirKey;
+      setWorkingDir(readSavedWorkingDir(executorId));
+    }
 
     const savedSelection = readSavedModelSelection(accountScope, executorId);
     desiredSelectionRef.current = savedSelection;
@@ -652,7 +702,27 @@ export function NewThreadModal({
     }
     setSubmitting(true);
     setError(null);
-    localStorage.setItem('nara_last_executor_id', executorId);
+    writeSavedExecutorId(executorId);
+    const effectiveModelSelection: ModelSelectionState = modelSelection ?? {
+      itemId: resolvedModel.item.id,
+      harness: resolvedModel.harness.id,
+      effort: resolvedModel.effort,
+      speed: resolvedModel.item.kind === 'plugin' ? false : resolvedModel.speed,
+    };
+    void api.saveExecutorComposerPrefs(executorId, {
+      lastModel: effectiveModelSelection,
+      lastWorkingDir: workingDir.trim(),
+    });
+    if (accountScope) {
+      try {
+        localStorage.setItem(
+          modelStorageKey(accountScope, executorId),
+          JSON.stringify(effectiveModelSelection),
+        );
+      } catch {
+        // ignore storage errors
+      }
+    }
     const readyAttachments = attachments.readyAttachments;
     const clientId = pendingSendClientIdRef.current ?? randomUuid();
     pendingSendClientIdRef.current = clientId;
@@ -993,7 +1063,7 @@ export function NewThreadModal({
                   pendingCreatedThreadRef.current = null;
                 }
                 setExecutorId(nextId);
-                localStorage.setItem('nara_last_executor_id', nextId);
+                writeSavedExecutorId(nextId);
               }}
             />
 
@@ -1010,6 +1080,7 @@ export function NewThreadModal({
                   pendingCreatedThreadRef.current = null;
                 }
                 setWorkingDir(nextDir);
+                writeSavedWorkingDir(executorId, nextDir);
               }}
             />
 
