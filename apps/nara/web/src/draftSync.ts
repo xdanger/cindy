@@ -45,6 +45,7 @@ export interface SyncedThreadDraft {
   rev: number;
   updatedAt: number;
   fields?: DraftFieldStamps;
+  dirty?: boolean;
 }
 
 const ZERO_STAMP: DraftFieldStamp = { rev: 0, updatedAt: 0, senderTabId: '' };
@@ -60,6 +61,7 @@ export const EMPTY_SYNCED_DRAFT: SyncedThreadDraft = {
     attachments: ZERO_STAMP,
     stashedDrafts: ZERO_STAMP,
   },
+  dirty: false,
 };
 
 type DraftSyncMessage =
@@ -69,6 +71,7 @@ type DraftSyncMessage =
       scope: string;
       threadId: string;
       draft: SyncedThreadDraft;
+      fromCloud?: boolean;
     }
   | {
       type: 'draft-sync-request';
@@ -202,6 +205,18 @@ function isStampNewer(incoming: DraftFieldStamp, current: DraftFieldStamp): bool
   return incoming.senderTabId > current.senderTabId;
 }
 
+/**
+ * Cross-browser cloud reconciliation compares wall-clock `updatedAt` first because
+ * independent browsers maintain independent local `rev` floors until synchronized.
+ */
+function isCloudStampNewer(incoming: DraftFieldStamp, current: DraftFieldStamp): boolean {
+  if (incoming.updatedAt === 0 && incoming.rev === 0) return false;
+  if (current.updatedAt === 0 && current.rev === 0) return true;
+  if (incoming.updatedAt !== current.updatedAt) return incoming.updatedAt > current.updatedAt;
+  if (incoming.rev !== current.rev) return incoming.rev > current.rev;
+  return incoming.senderTabId > current.senderTabId;
+}
+
 function getFieldStamps(d: SyncedThreadDraft): DraftFieldStamps {
   if (d.fields) return d.fields;
   const fallback: DraftFieldStamp = { rev: d.rev, updatedAt: d.updatedAt, senderTabId: '' };
@@ -247,7 +262,15 @@ function sanitizeDraft(raw: unknown): SyncedThreadDraft | null {
     attachments: sanitizeStamp(rawFields?.attachments, rev, updatedAt),
     stashedDrafts: sanitizeStamp(rawFields?.stashedDrafts, rev, updatedAt),
   };
-  return { text, attachments, stashedDrafts, rev, updatedAt, fields };
+  return {
+    text,
+    attachments,
+    stashedDrafts,
+    rev,
+    updatedAt,
+    fields,
+    ...(typeof obj.dirty === 'boolean' ? { dirty: obj.dirty } : {}),
+  };
 }
 
 function cloneDraft(d: SyncedThreadDraft): SyncedThreadDraft {
@@ -266,6 +289,7 @@ function cloneDraft(d: SyncedThreadDraft): SyncedThreadDraft {
       attachments: { ...f.attachments },
       stashedDrafts: { ...f.stashedDrafts },
     },
+    ...(typeof d.dirty === 'boolean' ? { dirty: d.dirty } : {}),
   };
 }
 
@@ -282,6 +306,15 @@ export class ThreadDraftSyncStore {
 
   private readonly cache = new Map<string, SyncedThreadDraft>();
   private readonly listeners = new Map<string, Set<(draft: SyncedThreadDraft) => void>>();
+  private readonly outboundListeners = new Set<
+    (event: {
+      scope: string;
+      threadId: string;
+      draft: SyncedThreadDraft;
+      baseServerSeq: number;
+    }) => void
+  >();
+  private readonly cloudSeqByKey = new Map<string, number>();
   private readonly persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly localInFlightAttachments = new Map<string, number>();
   private readonly remoteInFlightAttachments = new Map<string, Set<string>>();
@@ -329,7 +362,9 @@ export class ThreadDraftSyncStore {
         try {
           const parsed = sanitizeDraft(JSON.parse(ev.newValue));
           if (parsed) {
-            this.applyRemoteDraft(parsedKey.scope, parsedKey.threadId, parsed);
+            this.applyRemoteDraft(parsedKey.scope, parsedKey.threadId, parsed, {
+              useCloudMerge: parsed.dirty === false,
+            });
           }
         } catch {
           // ignore malformed storage entries
@@ -443,6 +478,7 @@ export class ThreadDraftSyncStore {
       rev: nextRev,
       updatedAt: now,
       fields: nextFields,
+      dirty: true,
     };
     this.cache.set(k, next);
     this.bumpScopeRevFloor(scope, nextRev);
@@ -462,7 +498,122 @@ export class ThreadDraftSyncStore {
       this.schedulePersist(scope, threadId, k);
     }
 
+    this.emitOutboundUpdate(scope, threadId, next);
     return cloneDraft(next);
+  }
+
+  onOutboundUpdate(
+    listener: (event: {
+      scope: string;
+      threadId: string;
+      draft: SyncedThreadDraft;
+      baseServerSeq: number;
+    }) => void,
+  ): () => void {
+    this.ensureStarted();
+    this.outboundListeners.add(listener);
+    return () => {
+      this.outboundListeners.delete(listener);
+    };
+  }
+
+  getServerSeq(scope: string, threadId: string): number {
+    if (!scope || !threadId) return 0;
+    return this.cloudSeqByKey.get(mapKey(scope, threadId)) ?? 0;
+  }
+
+  ackCloudUpdate(scope: string, threadId: string, serverSeq: number, ackedRev?: number): void {
+    if (!scope || !threadId || !Number.isFinite(serverSeq) || serverSeq <= 0) return;
+    const k = mapKey(scope, threadId);
+    const prev = this.cloudSeqByKey.get(k) ?? 0;
+    if (serverSeq > prev) {
+      this.cloudSeqByKey.set(k, serverSeq);
+    }
+    this.bumpScopeRevFloor(scope, serverSeq);
+    const cached = this.cache.get(k);
+    if (cached && cached.dirty !== false && (ackedRev === undefined || cached.rev <= ackedRev)) {
+      const cleaned: SyncedThreadDraft = { ...cached, dirty: false };
+      this.cache.set(k, cleaned);
+      if (!this.persistTimers.has(k)) {
+        this.writeToStorage(scope, threadId, cleaned);
+      }
+    }
+  }
+
+  /**
+   * Applies an incoming cross-browser draft snapshot/delta from the `DraftSyncHub` Durable Object.
+   * Reconciles per-field timestamps, persists locally, updates local listeners, and fans out to
+   * sibling tabs in the same browser via `BroadcastChannel` (`fromCloud: true`) without echoing
+   * back to the cloud socket.
+   */
+  applyCloudDraft(
+    scope: string,
+    threadId: string,
+    rawDraft: unknown,
+    opts?: { serverSeq?: number },
+  ): SyncedThreadDraft | null {
+    if (!scope || !threadId) return null;
+    this.ensureStarted();
+    const incoming = sanitizeDraft(rawDraft);
+    if (!incoming) return null;
+    const k = mapKey(scope, threadId);
+    const serverSeq =
+      typeof opts?.serverSeq === 'number' && Number.isFinite(opts.serverSeq) && opts.serverSeq > 0
+        ? Math.floor(opts.serverSeq)
+        : 0;
+    if (serverSeq > (this.cloudSeqByKey.get(k) ?? 0)) {
+      this.cloudSeqByKey.set(k, serverSeq);
+    }
+    const existing = this.cache.get(k) ?? this.readFromStorage(scope, threadId);
+    if (existing && !this.cache.has(k)) {
+      this.cache.set(k, existing);
+    }
+    const merged = this.applyRemoteDraft(scope, threadId, incoming, {
+      fromCloud: true,
+      serverSeq,
+    });
+    return merged ? cloneDraft(merged) : cloneDraft(this.cache.get(k) ?? incoming);
+  }
+
+  /**
+   * Lists cached and `localStorage`-persisted drafts for `scope` so the Leader tab can push
+   * any newer offline edits to the `DraftSyncHub` DO after receiving an initial snapshot.
+   */
+  listLocalDrafts(
+    scope: string,
+  ): Array<{ threadId: string; draft: SyncedThreadDraft; baseServerSeq: number }> {
+    if (!scope) return [];
+    this.ensureStarted();
+    const byThread = new Map<string, SyncedThreadDraft>();
+    for (const [k, draft] of this.cache.entries()) {
+      const sep = k.indexOf('\u0000');
+      if (sep <= 0) continue;
+      if (k.slice(0, sep) !== scope) continue;
+      byThread.set(k.slice(sep + 1), draft);
+    }
+    if (typeof localStorage !== 'undefined') {
+      const prefix = `${STORAGE_PREFIX}${encodeURIComponent(scope)}::`;
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const key = localStorage.key(i);
+        if (!key || !key.startsWith(prefix)) continue;
+        const parsedKey = parseStorageKey(key);
+        if (!parsedKey || parsedKey.scope !== scope || byThread.has(parsedKey.threadId)) continue;
+        const loaded = this.readFromStorage(scope, parsedKey.threadId);
+        if (loaded) {
+          this.cache.set(mapKey(scope, parsedKey.threadId), loaded);
+          byThread.set(parsedKey.threadId, loaded);
+        }
+      }
+    }
+    const out: Array<{ threadId: string; draft: SyncedThreadDraft; baseServerSeq: number }> = [];
+    for (const [threadId, draft] of byThread.entries()) {
+      out.push({
+        threadId,
+        draft: cloneDraft(draft),
+        baseServerSeq: this.getServerSeq(scope, threadId),
+      });
+    }
+    return out;
   }
 
   /**
@@ -503,7 +654,14 @@ export class ThreadDraftSyncStore {
       if (matchesScope(candidateScope)) {
         this.cancelPersistTimer(k);
         this.cache.delete(k);
+        this.cloudSeqByKey.delete(k);
         this.emitToListeners(k, EMPTY_SYNCED_DRAFT);
+      }
+    }
+    for (const k of [...this.cloudSeqByKey.keys()]) {
+      const sep = k.indexOf('\u0000');
+      if (sep > 0 && matchesScope(k.slice(0, sep))) {
+        this.cloudSeqByKey.delete(k);
       }
     }
     this.clearStorageScope(scope);
@@ -616,7 +774,14 @@ export class ThreadDraftSyncStore {
         if (matchesScope(k.slice(0, sep))) {
           this.cancelPersistTimer(k);
           this.cache.delete(k);
+          this.cloudSeqByKey.delete(k);
           this.emitToListeners(k, EMPTY_SYNCED_DRAFT);
+        }
+      }
+      for (const k of [...this.cloudSeqByKey.keys()]) {
+        const sep = k.indexOf('\u0000');
+        if (sep > 0 && matchesScope(k.slice(0, sep))) {
+          this.cloudSeqByKey.delete(k);
         }
       }
       return;
@@ -660,38 +825,98 @@ export class ThreadDraftSyncStore {
     ) {
       const sanitized = sanitizeDraft(msg.draft);
       if (sanitized) {
-        this.applyRemoteDraft(msg.scope, msg.threadId, sanitized);
+        const applied = this.applyRemoteDraft(msg.scope, msg.threadId, sanitized, {
+          useCloudMerge: msg.fromCloud === true,
+        });
+        // When a sibling Follower tab in this same browser edits a thread draft, notify the
+        // Leader's cloud socket so it forwards the edit to the DO (never echo cloud-originated updates).
+        if (applied && !msg.fromCloud) {
+          this.emitOutboundUpdate(msg.scope, msg.threadId, applied);
+        }
       }
     }
   }
 
-  private applyRemoteDraft(scope: string, threadId: string, incoming: SyncedThreadDraft): void {
+  private emitOutboundUpdate(scope: string, threadId: string, draft: SyncedThreadDraft): void {
+    if (this.outboundListeners.size === 0) return;
+    const copy = cloneDraft(draft);
+    const baseServerSeq = this.getServerSeq(scope, threadId);
+    for (const listener of [...this.outboundListeners]) {
+      try {
+        listener({ scope, threadId, draft: copy, baseServerSeq });
+      } catch {
+        // isolate listener errors
+      }
+    }
+  }
+
+  private applyRemoteDraft(
+    scope: string,
+    threadId: string,
+    incoming: SyncedThreadDraft,
+    opts?: { fromCloud?: boolean; useCloudMerge?: boolean; serverSeq?: number },
+  ): SyncedThreadDraft | null {
     const k = mapKey(scope, threadId);
     const current = this.cache.get(k);
+    const rebroadcastCloud = opts?.fromCloud === true;
+    const useCloudMerge = rebroadcastCloud || opts?.useCloudMerge === true;
+    const seqFloor = opts?.serverSeq ?? 0;
+
     if (!current) {
       this.cancelPersistTimer(k);
-      this.cache.set(k, incoming);
-      this.bumpScopeRevFloor(scope, incoming.rev);
-      this.emitToListeners(k, incoming);
-      return;
+      const adoptedBase = cloneDraft(incoming);
+      const adopted: SyncedThreadDraft = {
+        ...adoptedBase,
+        rev: seqFloor > adoptedBase.rev ? seqFloor : adoptedBase.rev,
+        ...(useCloudMerge ? { dirty: false } : {}),
+      };
+      this.cache.set(k, adopted);
+      this.bumpScopeRevFloor(scope, adopted.rev);
+      if (rebroadcastCloud) {
+        this.writeToStorage(scope, threadId, adopted);
+        this.broadcast({
+          type: 'draft-update',
+          senderTabId: this.tabId,
+          scope,
+          threadId,
+          draft: adopted,
+          fromCloud: true,
+        });
+      }
+      this.emitToListeners(k, adopted);
+      return adopted;
     }
 
     const curF = getFieldStamps(current);
     const incF = getFieldStamps(incoming);
-    const takeText = isStampNewer(incF.text, curF.text);
-    const takeAttachments = isStampNewer(incF.attachments, curF.attachments);
-    const takeStashed = isStampNewer(incF.stashedDrafts, curF.stashedDrafts);
+    const compare = useCloudMerge ? isCloudStampNewer : isStampNewer;
+    const takeText = compare(incF.text, curF.text);
+    const takeAttachments = compare(incF.attachments, curF.attachments);
+    const takeStashed = compare(incF.stashedDrafts, curF.stashedDrafts);
 
     if (!takeText && !takeAttachments && !takeStashed && incoming.rev <= current.rev) {
-      return;
+      if (seqFloor > current.rev) {
+        this.bumpScopeRevFloor(scope, seqFloor);
+      }
+      return null;
     }
 
+    const baseRev = Math.max(current.rev, incoming.rev, seqFloor);
     const mergedRev =
-      incoming.rev > current.rev
-        ? incoming.rev
+      baseRev > current.rev
+        ? baseRev
         : takeText || takeAttachments || takeStashed
           ? current.rev + 1
           : current.rev;
+    const localBeatCloud =
+      useCloudMerge &&
+      current.dirty === true &&
+      ((!takeText && isCloudStampNewer(curF.text, incF.text)) ||
+        (!takeAttachments && isCloudStampNewer(curF.attachments, incF.attachments)) ||
+        (!takeStashed && isCloudStampNewer(curF.stashedDrafts, incF.stashedDrafts)));
+    const nextDirty = useCloudMerge
+      ? localBeatCloud
+      : incoming.dirty === true || current.dirty === true;
     const merged: SyncedThreadDraft = {
       text: takeText ? incoming.text : current.text,
       attachments: takeAttachments
@@ -709,10 +934,15 @@ export class ThreadDraftSyncStore {
       rev: mergedRev,
       updatedAt: Math.max(current.updatedAt, incoming.updatedAt),
       fields: {
-        text: takeText ? { ...incF.text } : { ...curF.text },
-        attachments: takeAttachments ? { ...incF.attachments } : { ...curF.attachments },
-        stashedDrafts: takeStashed ? { ...incF.stashedDrafts } : { ...curF.stashedDrafts },
+        text: takeText ? { ...incF.text, rev: Math.max(incF.text.rev, seqFloor) } : { ...curF.text },
+        attachments: takeAttachments
+          ? { ...incF.attachments, rev: Math.max(incF.attachments.rev, seqFloor) }
+          : { ...curF.attachments },
+        stashedDrafts: takeStashed
+          ? { ...incF.stashedDrafts, rev: Math.max(incF.stashedDrafts.rev, seqFloor) }
+          : { ...curF.stashedDrafts },
       },
+      dirty: nextDirty,
     };
     const hadPendingLocalPersist = this.persistTimers.has(k);
     const mergedWithLocalField =
@@ -721,12 +951,27 @@ export class ThreadDraftSyncStore {
     this.cancelPersistTimer(k);
     this.cache.set(k, merged);
     this.bumpScopeRevFloor(scope, merged.rev);
-    if (mergedWithLocalField || (hadPendingLocalPersist && (!takeText || !takeAttachments || !takeStashed))) {
+    if (rebroadcastCloud && (takeText || takeAttachments || takeStashed)) {
+      this.writeToStorage(scope, threadId, merged);
+      this.broadcast({
+        type: 'draft-update',
+        senderTabId: this.tabId,
+        scope,
+        threadId,
+        draft: merged,
+        fromCloud: true,
+      });
+    } else if (
+      mergedWithLocalField ||
+      (hadPendingLocalPersist && (!takeText || !takeAttachments || !takeStashed))
+    ) {
       this.schedulePersist(scope, threadId, k);
     }
     if (takeText || takeAttachments || takeStashed) {
       this.emitToListeners(k, merged);
+      return merged;
     }
+    return null;
   }
 
   private emitToListeners(k: string, draft: SyncedThreadDraft): void {
