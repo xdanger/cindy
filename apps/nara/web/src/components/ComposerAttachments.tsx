@@ -359,6 +359,9 @@ export function useComposerAttachments({
     abortAllInFlight();
 
     const reQueued: ComposerAttachmentItem[] = current.map((item) => {
+      if (item.status === 'ready' && item.uploaded && item.targetDeviceId === executorId) {
+        return item;
+      }
       discardIfUnsubmitted(item.uploaded);
       return {
         ...item,
@@ -372,7 +375,9 @@ export function useComposerAttachments({
     itemsRef.current = reQueued;
     setItems(reQueued);
     if (executorId && enabledRef.current) {
-      queueRef.current = reQueued.map((item) => item.localId);
+      queueRef.current = reQueued
+        .filter((item) => item.status === 'queued')
+        .map((item) => item.localId);
       pumpQueueRef.current();
     }
   }, [scopeKey, executorId, t, clearAll, discardIfUnsubmitted]);
@@ -495,6 +500,46 @@ export function useComposerAttachments({
     [pumpQueue],
   );
 
+  const restoreReadyAttachments = useCallback(
+    (
+      entries: readonly { file: File; uploaded: NaraSerializedAttachment }[],
+      targetDeviceId: string,
+      opts?: { reupload?: boolean },
+    ) => {
+      clearAll({ discardRemote: false });
+      if (entries.length === 0) return;
+      const shouldReupload = Boolean(opts?.reupload);
+      const restored: ComposerAttachmentItem[] = entries.slice(0, MAX_ATTACHMENTS).map(({ file, uploaded }) => {
+        const displayName = uploaded.name || sanitizeAttachmentFilename(file.name, file.type || undefined);
+        const category = uploaded.category ?? categorizeAttachment(displayName, file.type || undefined);
+        const previewUrl =
+          category === 'image' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+            ? URL.createObjectURL(file)
+            : null;
+        return {
+          localId: makeLocalAttachmentId(),
+          file,
+          name: displayName,
+          size: uploaded.size || file.size,
+          category,
+          previewUrl,
+          status: shouldReupload ? (targetDeviceId ? 'queued' : 'error') : 'ready',
+          progress: shouldReupload ? 0 : 1,
+          error: shouldReupload && !targetDeviceId ? t('composer.attachErrFailed') : null,
+          uploaded: shouldReupload ? null : uploaded,
+          targetDeviceId,
+        };
+      });
+      itemsRef.current = restored;
+      setItems(restored);
+      if (shouldReupload && targetDeviceId && enabledRef.current) {
+        queueRef.current = restored.map((item) => item.localId);
+        pumpQueueRef.current();
+      }
+    },
+    [clearAll, t],
+  );
+
   const hasUploading = items.some((item) => item.status === 'queued' || item.status === 'uploading');
   const hasFailed = items.some((item) => item.status === 'error');
   const readyAttachments: NaraSerializedAttachment[] = items
@@ -515,6 +560,7 @@ export function useComposerAttachments({
     beginSubmission,
     endSubmission,
     reuploadProtectedItems,
+    restoreReadyAttachments,
     clearAll,
   };
 }

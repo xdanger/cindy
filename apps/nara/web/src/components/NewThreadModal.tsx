@@ -12,6 +12,10 @@ import {
 } from '../modelPicker';
 import { extractVisibleWorkdirs } from '../net/browserRuntime';
 import { randomUuid } from '../net/browserCrypto';
+import type {
+  NewThreadDraftRestore,
+  NewThreadDraftSubmission,
+} from '../pendingThreadCreation';
 import type { RunnerDevice, RunnerMetaResponse } from '../types';
 import {
   ComposerAttachmentTray,
@@ -104,21 +108,27 @@ export function NewThreadModal({
   accountScope = '',
   runners,
   preferredExecutorId,
+  restoreDraft,
   sendShortcut,
   onRefreshRunners,
   onDraftBusyChange,
+  onConsumeRestoreDraft,
   onClose,
   onCreated,
+  onSubmitDraft,
 }: {
   open: boolean;
   accountScope?: string;
   runners: RunnerDevice[];
   preferredExecutorId?: string | null;
+  restoreDraft?: NewThreadDraftRestore | null;
   sendShortcut: string;
   onRefreshRunners?: () => void;
   onDraftBusyChange?: (busy: boolean) => void;
+  onConsumeRestoreDraft?: () => void;
   onClose: () => void;
-  onCreated: (result: { threadId: string; executorId: string; sessionId: string }) => void;
+  onCreated?: (result: { threadId: string; executorId: string; sessionId: string }) => void;
+  onSubmitDraft?: (draft: NewThreadDraftSubmission) => void;
 }) {
   const { t } = useI18n();
   const onlineRunners = runners.filter((r) => r.online && r.remoteControlEnabled);
@@ -167,11 +177,14 @@ export function NewThreadModal({
   // Preserves the user's saved or explicitly picked model across stale cached previews
   // and progressive live/remote catalog arrivals so an auto-fallback never overwrites user intent.
   const desiredSelectionRef = useRef<ModelSelectionState | null>(null);
+  const appliedRestoreNonceRef = useRef<number | null>(null);
+  const onConsumeRestoreDraftRef = useRef(onConsumeRestoreDraft);
   activeExecutorIdRef.current = executorId;
   openPickerRef.current = openPicker;
   loadingRosterRef.current = loadingRoster;
   onRefreshRunnersRef.current = onRefreshRunners;
   onDraftBusyChangeRef.current = onDraftBusyChange;
+  onConsumeRestoreDraftRef.current = onConsumeRestoreDraft;
 
   const hasPreservedDraft = submitting || prompt.trim().length > 0 || attachments.items.length > 0;
   useEffect(() => {
@@ -267,12 +280,19 @@ export function NewThreadModal({
       setLightboxImage(null);
       return;
     }
-    setError(null);
+    if (!restoreDraft || appliedRestoreNonceRef.current === restoreDraft.nonce) {
+      setError(null);
+    }
     const saved = localStorage.getItem('nara_last_executor_id');
+    const restoreTarget =
+      restoreDraft && appliedRestoreNonceRef.current !== restoreDraft.nonce
+        ? onlineRunners.find((r) => r.deviceId === restoreDraft.executorId)
+        : undefined;
     const preferred = preferredExecutorId
       ? onlineRunners.find((r) => r.deviceId === preferredExecutorId)
       : undefined;
     const valid =
+      restoreTarget ??
       preferred ??
       onlineRunners.find((r) => r.deviceId === executorId) ??
       onlineRunners.find((r) => r.deviceId === saved) ??
@@ -281,7 +301,7 @@ export function NewThreadModal({
       setExecutorId(valid.deviceId);
     }
     setTimeout(() => textareaRef.current?.focus(), 20);
-  }, [open, preferredExecutorId, runners.length]);
+  }, [open, preferredExecutorId, restoreDraft, runners.length]);
 
   useEffect(() => {
     if (!open || !executorId) return;
@@ -396,6 +416,29 @@ export function NewThreadModal({
       releaseDevice();
     };
   }, [open, accountScope, executorId, rosterReloadNonce, applyMetaState, t]);
+
+  // Restore a failed new-task draft into the modal once the target executor is active.
+  useEffect(() => {
+    if (!open || !restoreDraft || appliedRestoreNonceRef.current === restoreDraft.nonce) return;
+    const targetOnline = onlineRunners.some((r) => r.deviceId === restoreDraft.executorId);
+    if (targetOnline && executorId !== restoreDraft.executorId) return;
+    appliedRestoreNonceRef.current = restoreDraft.nonce;
+    prevExecutorIdRef.current = executorId;
+    setPrompt(restoreDraft.prompt ?? '');
+    setWorkingDir(restoreDraft.workingDir ?? '');
+    setError(restoreDraft.error ?? null);
+    if (restoreDraft.modelSelection) {
+      desiredSelectionRef.current = restoreDraft.modelSelection;
+      setModelSelection(restoreDraft.modelSelection);
+    }
+    if (restoreDraft.attachments && restoreDraft.attachments.length > 0) {
+      const sameDevice = executorId === restoreDraft.executorId;
+      attachments.restoreReadyAttachments(restoreDraft.attachments, executorId, {
+        reupload: Boolean(restoreDraft.keepProtected) || !sameDevice,
+      });
+    }
+    onConsumeRestoreDraftRef.current?.();
+  }, [open, restoreDraft, executorId, onlineRunners, attachments]);
 
   // Refresh the matching list when opening a popover only when stale/expired or not yet fresh,
   // avoiding duplicate Device Link traffic while the store is already synced via live pushes.
@@ -544,6 +587,34 @@ export function NewThreadModal({
         ? { permissionMode: resolvedModel.item.defaultPermissionMode }
         : {}),
     };
+    const trimmedPrompt = prompt.trim();
+    if (onSubmitDraft) {
+      // Attachments are already uploaded to OSS/Agent-Net; hand off creation + first-message
+      // delivery to the conversation view immediately instead of blocking inside the modal.
+      const draftFiles = attachments.items
+        .filter((item): item is typeof item & { uploaded: NonNullable<typeof item.uploaded> } =>
+          Boolean(item.uploaded),
+        )
+        .map((item) => ({ file: item.file, uploaded: item.uploaded }));
+      attachments.beginSubmission(readyAttachments);
+      attachments.endSubmission(readyAttachments, { accepted: true });
+      pendingSendClientIdRef.current = null;
+      pendingCreatedThreadRef.current = null;
+      setPrompt('');
+      setSubmitting(false);
+      attachments.clearAll({ discardRemote: false });
+      onClose();
+      onSubmitDraft({
+        ...createConfig,
+        runnerName: selectedRunner?.name ?? executorId.slice(0, 8),
+        modelSelection,
+        ...(draftFiles.length > 0 ? { draftFiles } : {}),
+        prompt: trimmedPrompt || undefined,
+        ...(trimmedPrompt || readyAttachments.length > 0 ? { clientId } : {}),
+        ...(readyAttachments.length > 0 ? { attachments: readyAttachments } : {}),
+      });
+      return;
+    }
     const configKey = JSON.stringify(createConfig);
     attachments.beginSubmission(readyAttachments);
     try {
@@ -552,7 +623,7 @@ export function NewThreadModal({
       if (existingCreated && existingCreated.configKey === configKey) {
         await api.sendMessage(
           existingCreated.threadId,
-          prompt.trim(),
+          trimmedPrompt,
           'send',
           readyAttachments,
           { clientId },
@@ -561,8 +632,8 @@ export function NewThreadModal({
       } else {
         res = await api.createThread({
           ...createConfig,
-          prompt: prompt.trim() || undefined,
-          ...(prompt.trim() || readyAttachments.length > 0 ? { clientId } : {}),
+          prompt: trimmedPrompt || undefined,
+          ...(trimmedPrompt || readyAttachments.length > 0 ? { clientId } : {}),
           ...(readyAttachments.length > 0 ? { attachments: readyAttachments } : {}),
         });
       }
@@ -573,7 +644,7 @@ export function NewThreadModal({
       attachments.clearAll({ discardRemote: false });
       onClose();
       if (res.threadId) {
-        onCreated({
+        onCreated?.({
           threadId: res.threadId,
           executorId: res.executorId,
           sessionId: res.sessionId,

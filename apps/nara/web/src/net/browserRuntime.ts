@@ -1289,7 +1289,30 @@ export class BrowserNaraRuntime {
     const firstPrompt = payload.prompt?.trim() ?? '';
     const attachments = payload.attachments ? [...payload.attachments] : [];
 
+    const requestedSessionId = payload.sessionId?.trim() || undefined;
+    const requestedThreadId = requestedSessionId ? makeThreadKey(executorId, requestedSessionId) : null;
+    const initialStopGen = requestedThreadId
+      ? (this.threadStopGeneration.get(requestedThreadId) ?? 0)
+      : 0;
+    const assertNotStopped = (
+      targetThreadId: string,
+      createdThread?: { threadId: string; executorId: string; sessionId: string },
+    ) => {
+      const requestedStopped =
+        requestedThreadId !== null &&
+        (this.threadStopGeneration.get(requestedThreadId) ?? 0) !== initialStopGen;
+      const targetStopped =
+        targetThreadId !== requestedThreadId &&
+        (this.threadStopGeneration.get(targetThreadId) ?? 0) > 0;
+      if (requestedStopped || targetStopped) {
+        throw Object.assign(new Error('Message cancelled by Stop'), {
+          code: 'CANCELLED_BY_STOP',
+          ...(createdThread ? { createdThread } : {}),
+        });
+      }
+    };
     const createPayload: Record<string, unknown> = {
+      ...(requestedSessionId ? { id: requestedSessionId } : {}),
       agentKind,
       ...(model ? { model } : {}),
       ...(providerId ? { providerId } : {}),
@@ -1307,7 +1330,14 @@ export class BrowserNaraRuntime {
       (typeof created?.id === 'string' && created.id) ||
       '';
     if (sessionId && (firstPrompt || attachments.length > 0)) {
+      const createdThread = {
+        threadId: makeThreadKey(executorId, sessionId),
+        executorId,
+        sessionId,
+      };
+      assertNotStopped(createdThread.threadId, createdThread);
       await this.controller.subscribe(executorId, ['sessions', `session:${sessionId}` as Topic]).catch(() => undefined);
+      assertNotStopped(createdThread.threadId, createdThread);
       const resolvedWorkingDir =
         workingDir || (typeof created?.workDir === 'string' ? created.workDir.trim() : '');
       const queued = buildQueuedMessagePayload({
@@ -1322,8 +1352,10 @@ export class BrowserNaraRuntime {
         providerId,
         clientId: payload.clientId,
       });
-      const invokeOpts =
-        attachments.length > 0 ? { timeoutMs: attachmentInvokeTimeoutMs(attachments) } : undefined;
+      const invokeOpts = {
+        ...(attachments.length > 0 ? { timeoutMs: attachmentInvokeTimeoutMs(attachments) } : {}),
+        beforeDispatch: () => assertNotStopped(createdThread.threadId, createdThread),
+      };
       try {
         await this.controller.invoke(
           executorId,
@@ -1332,16 +1364,16 @@ export class BrowserNaraRuntime {
           invokeOpts,
         );
       } catch (err) {
+        if (err && typeof err === 'object' && (err as { code?: unknown }).code === 'CANCELLED_BY_STOP') {
+          (err as Error & { createdThread?: typeof createdThread }).createdThread = createdThread;
+          throw err;
+        }
         const accepted =
           isTimeoutInvokeError(err) &&
           (await this.wasMessageAccepted(executorId, sessionId, queued.clientId));
         if (!accepted) {
           const wrapped = err instanceof Error ? err : new Error(String(err));
-          (wrapped as Error & { createdThread?: { threadId: string; executorId: string; sessionId: string } }).createdThread = {
-            threadId: makeThreadKey(executorId, sessionId),
-            executorId,
-            sessionId,
-          };
+          (wrapped as Error & { createdThread?: typeof createdThread }).createdThread = createdThread;
           throw wrapped;
         }
       }
