@@ -3391,28 +3391,38 @@ export class BrowserNaraRuntime {
           if (m.id) remoteIds.add(m.id);
           if (m.clientId) remoteIds.add(m.clientId);
         }
-        const coveredCached =
-          remote.hasMoreOlder && remoteOldestTs !== null
-            ? params.cachedMessages.filter((m) => {
-                if ((m.id && remoteIds.has(m.id)) || (m.clientId && remoteIds.has(m.clientId))) {
-                  return true;
-                }
-                const ts = parseMessageTimestamp(m.createdAt);
-                if (ts === null) return true;
-                if (ts > remoteOldestTs) return true;
-                if (
-                  ts === remoteOldestTs &&
-                  remoteOldestRowid !== null &&
-                  typeof m.rowid === 'number' &&
-                  Number.isFinite(m.rowid)
-                ) {
-                  return m.rowid >= remoteOldestRowid;
-                }
-                return false;
-              })
-            : params.cachedMessages;
+        const coveredCached: RawMessage[] = [];
+        const uncoveredCached: RawMessage[] = [];
+        if (remote.hasMoreOlder && remoteOldestTs !== null) {
+          for (const m of params.cachedMessages) {
+            let covered = false;
+            if ((m.id && remoteIds.has(m.id)) || (m.clientId && remoteIds.has(m.clientId))) {
+              covered = true;
+            } else {
+              const ts = parseMessageTimestamp(m.createdAt);
+              if (ts === null || ts > remoteOldestTs) {
+                covered = true;
+              } else if (
+                ts === remoteOldestTs &&
+                remoteOldestRowid !== null &&
+                typeof m.rowid === 'number' &&
+                Number.isFinite(m.rowid) &&
+                m.rowid >= remoteOldestRowid
+              ) {
+                covered = true;
+              }
+            }
+            if (covered) {
+              coveredCached.push(m);
+            } else {
+              uncoveredCached.push(m);
+            }
+          }
+        } else {
+          coveredCached.push(...params.cachedMessages);
+        }
 
-        const coversAllCached = coveredCached.length === params.cachedMessages.length;
+        const coversAllCached = uncoveredCached.length === 0;
         const sameHasMore = !coversAllCached || remote.hasMoreOlder === params.cachedHasMoreOlder;
         const sameLength = remote.messages.length === coveredCached.length;
         const samePayload =
@@ -3429,6 +3439,20 @@ export class BrowserNaraRuntime {
           });
 
         if (samePayload) return;
+
+        // If transport compaction (`remoteRowsTrimmed`) returned a shorter page than what was
+        // previously cached at `beforeId`, preserve the uncovered older prefix as a linked
+        // chunk anchored at `remoteOldest.id` before overwriting `beforeId` so offline history
+        // never loses previously cached rows.
+        const splitAnchorId = remoteOldest?.id?.trim();
+        if (uncoveredCached.length > 0 && splitAnchorId) {
+          void this.localCache.putOlderThreadHistoryPage(params.scope, params.threadId, {
+            anchorId: splitAnchorId,
+            messages: uncoveredCached,
+            reachedStart: !params.cachedHasMoreOlder,
+            clearedAt: params.clearedAt,
+          });
+        }
 
         void this.localCache.putOlderThreadHistoryPage(params.scope, params.threadId, {
           anchorId: params.beforeId,

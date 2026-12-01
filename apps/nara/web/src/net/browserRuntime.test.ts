@@ -2979,6 +2979,59 @@ describe('BrowserNaraRuntime & review regressions', () => {
       expect(hotAfterReval.some((m) => m.id === 't-40')).toBe(false);
       unsubHot();
 
+      // 7. Short-page revalidation (`remoteRowsTrimmed`) that modifies covered rows MUST preserve
+      //    the uncovered older prefix in IndexedDB anchored at `remoteOldest.id` so offline scroll
+      //    chain continuity is never broken.
+      const trimmedRows = Array.from({ length: 6 }, (_, i) => ({
+        id: `tr-${i + 1}`,
+        rowid: i + 1,
+        role: 'user',
+        content: `orig-${i + 1}`,
+        createdAt: new Date(baseMs + (i + 1) * 1_000).toISOString(),
+      }));
+      await rt.localCache.putOlderThreadHistoryPage('cn:user-a', 'dev-1::s-trim', {
+        anchorId: 'tr-7',
+        messages: trimmedRows,
+        reachedStart: true,
+        clearedAt: null,
+      });
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+        if (channel === 'local-db:messages:list') {
+          // Simulate transport compaction returning only the newest 2 rows (tr-5, tr-6 updated)
+          return [
+            { ...trimmedRows[5]!, content: 'updated-6', agentMeta: { remoteRowsTrimmed: true } },
+            { ...trimmedRows[4]!, agentMeta: { remoteRowsTrimmed: true } },
+          ];
+        }
+        return null;
+      });
+      const trimHit = await rt.loadOlderThreadMessages('dev-1::s-trim', {
+        beforeId: 'tr-7',
+        limit: 6,
+      });
+      expect(trimHit.source).toBe('cache');
+      await vi.waitFor(async () => {
+        const headChunk = await rt.localCache.getOlderThreadHistoryPage(
+          'cn:user-a',
+          'dev-1::s-trim',
+          'tr-7',
+          null,
+          2,
+        );
+        expect(headChunk?.messages.map((m) => m.id)).toEqual(['tr-5', 'tr-6']);
+        expect(headChunk?.messages[1]?.content).toBe('updated-6');
+        expect(headChunk?.hasMoreOlder).toBe(true);
+        const tailChunk = await rt.localCache.getOlderThreadHistoryPage(
+          'cn:user-a',
+          'dev-1::s-trim',
+          'tr-5',
+          null,
+          6,
+        );
+        expect(tailChunk?.messages.map((m) => m.id)).toEqual(['tr-1', 'tr-2', 'tr-3', 'tr-4']);
+        expect(tailChunk?.hasMoreOlder).toBe(false);
+      });
+
       rt.dispose();
     });
 
