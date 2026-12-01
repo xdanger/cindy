@@ -14,8 +14,12 @@ import {
   type NaraSerializedAttachment,
 } from '../attachments';
 import { sentMediaPreviewCache, sha256BlobHex } from '../net/browserMedia';
-import type { NaraRuntimeEvent } from '../net/browserRuntime';
+import type { NaraRuntimeEvent, ThreadLiveSnapshot } from '../net/browserRuntime';
 import { planThreadModelSwitch, type ThreadModelRoute } from '../modelPicker';
+import { TabConnectionLeader, type TabLeadershipState } from '../net/tabLeader';
+import { TabSyncHub } from '../net/tabSyncHub';
+import { ThreadLiveStateStore } from '../net/threadLiveState';
+import type { PendingThreadCreation } from '../pendingThreadCreation';
 import { compareThreadsByRecency } from '../threadFilters';
 import type {
   AppStateResponse,
@@ -837,6 +841,11 @@ export class DemoNaraRuntime {
   private readonly logs: LogEntry[];
   private readonly listeners = new Set<(event: NaraRuntimeEvent) => void>();
   private readonly activeTimers = new Map<string, number[]>();
+  private readonly liveThreads = new ThreadLiveStateStore();
+  private readonly tabLeader: TabConnectionLeader;
+  private readonly tabHub: TabSyncHub<NaraRuntimeEvent>;
+  private mirroredPendingCreations: Record<string, PendingThreadCreation> = {};
+  private bootstrapped = false;
   private nextSeq = 1;
 
   constructor(scenario: DemoScenario) {
@@ -846,9 +855,40 @@ export class DemoNaraRuntime {
     this.runners = seed.runners;
     this.records = seed.records;
     this.logs = seed.logs;
+
+    this.tabLeader = new TabConnectionLeader({
+      channelName: `nara_demo_leader_${scenario}_v1`,
+      storageKey: `nara_demo_lease_${scenario}_v1`,
+      lockName: `nara_demo_lock_${scenario}_v1`,
+    });
+    this.tabHub = new TabSyncHub<NaraRuntimeEvent>({
+      leader: this.tabLeader,
+      channelName: `nara_demo_hub_${scenario}_v1`,
+      handleRpc: (method, args, ctx) => this.handleHubRpc(method, args, ctx),
+      onRemoteEvent: (event) => this.handleRemoteHubEvent(event),
+      onLeaderReady: () => {
+        if (!this.isFollowerProxy()) return;
+        void this.syncFromLeader('leader-ready');
+      },
+      onThreadSubscriptionDiff: ({ removed }) => {
+        for (const threadId of removed) {
+          this.clearThreadTimers(threadId);
+        }
+      },
+    });
+    this.tabLeader.onChange((leadership) => {
+      this.emitLocal({ type: 'tab-leadership', data: leadership });
+      if (leadership === 'leader') {
+        this.tabHub.announceLeaderReady();
+      }
+    });
   }
 
-  private emit(event: NaraRuntimeEvent): void {
+  private isFollowerProxy(): boolean {
+    return this.tabLeader.getState() === 'standby' && this.tabHub.hasChannel();
+  }
+
+  private emitLocal(event: NaraRuntimeEvent): void {
     for (const listener of this.listeners) {
       try {
         listener(event);
@@ -856,6 +896,279 @@ export class DemoNaraRuntime {
         // Ignore listener errors in dev fixture runtime.
       }
     }
+  }
+
+  private emit(event: NaraRuntimeEvent): void {
+    if (event.type === 'remote-push' && event.data && typeof event.data === 'object') {
+      const push = event.data as { deviceId: string; channel: string; payload: unknown };
+      const snap = this.liveThreads.applyRemotePush(push.deviceId, push.channel, push.payload);
+      if (snap) {
+        this.emitLocal({ type: 'thread-live-state', data: snap });
+        if (this.tabLeader.getState() === 'leader') {
+          this.tabHub.broadcastEvent({ type: 'thread-live-state', data: snap });
+        }
+      }
+    }
+    this.emitLocal(event);
+    if (
+      this.tabLeader.getState() === 'leader' &&
+      event.type !== 'tab-leadership' &&
+      event.type !== 'cache-hydrated'
+    ) {
+      this.tabHub.broadcastEvent(event);
+    }
+  }
+
+  private handleRemoteHubEvent(ev: NaraRuntimeEvent): void {
+    if (ev.type === 'thread-live-state') {
+      this.liveThreads.applySnapshot(ev.data);
+    } else if (ev.type === 'pending-creations') {
+      if (ev.data.senderTabId === this.tabLeader.tabId) return;
+      if (ev.data.snapshot) {
+        this.mirroredPendingCreations = { ...ev.data.snapshot };
+      } else if (ev.data.patch) {
+        const next = { ...this.mirroredPendingCreations };
+        for (const [id, entry] of Object.entries(ev.data.patch)) {
+          if (entry === null) delete next[id];
+          else next[id] = entry;
+        }
+        this.mirroredPendingCreations = next;
+      }
+    } else if (ev.type === 'auth') {
+      this.authenticated = ev.data.authenticated;
+      this.region = ev.data.region;
+    } else if (ev.type === 'runner-renamed') {
+      const target = this.runners.find((r) => r.deviceId === ev.data.deviceId);
+      if (target) target.name = ev.data.name;
+      for (const rec of this.records.values()) {
+        if (rec.thread.executorId === ev.data.deviceId) {
+          rec.thread.executorName = ev.data.name;
+        }
+      }
+    } else if (ev.type === 'remote-push' && ev.data && typeof ev.data === 'object') {
+      const push = ev.data as { deviceId: string; channel: string; payload: unknown };
+      if (
+        push.channel === 'local-db:messages:created' &&
+        push.payload &&
+        typeof push.payload === 'object'
+      ) {
+        const p = push.payload as { sessionId?: string; message?: RawMessage };
+        if (p.sessionId && p.message) {
+          const rec = this.records.get(`${push.deviceId}::${p.sessionId}`);
+          if (rec) {
+            const dup = rec.messages.some(
+              (m) =>
+                (m.id && m.id === p.message!.id) ||
+                (m.clientId && m.clientId === p.message!.clientId),
+            );
+            if (!dup) rec.messages.push(p.message);
+          }
+        }
+      }
+    } else if (ev.type === 'threads-changed') {
+      // Keep demo records synced for seamless leader failover.
+      void this.syncDemoRecordsFromLeader();
+    }
+    this.emitLocal(ev);
+  }
+
+  private async syncDemoRecordsFromLeader(): Promise<void> {
+    if (!this.isFollowerProxy()) return;
+    try {
+      const records = await this.tabHub.callRpc<Array<[string, DemoThreadRecord]>>(
+        'getDemoRecords',
+        [],
+      );
+      if (Array.isArray(records)) {
+        this.records.clear();
+        for (const [id, rec] of records) {
+          this.records.set(id, rec);
+        }
+      }
+    } catch {
+      // ignore transient sync failure
+    }
+  }
+
+  private async syncFromLeader(reason: string): Promise<AppStateResponse | null> {
+    if (!this.isFollowerProxy()) return null;
+    try {
+      const full = await this.tabHub.callRpc<{
+        state: AppStateResponse;
+        liveSnapshots: ThreadLiveSnapshot[];
+        pendingCreations: Record<string, PendingThreadCreation>;
+        records?: Array<[string, DemoThreadRecord]>;
+        runners?: RunnerDevice[];
+      }>('getFullSyncState', []);
+      this.authenticated = full.state.auth.authenticated;
+      this.region = full.state.auth.region;
+      if (Array.isArray(full.records)) {
+        this.records.clear();
+        for (const [id, rec] of full.records) {
+          this.records.set(id, rec);
+        }
+      }
+      if (Array.isArray(full.runners)) {
+        this.runners.splice(0, this.runners.length, ...full.runners);
+      }
+      this.liveThreads.hydrateAll(full.liveSnapshots ?? []);
+      this.mirroredPendingCreations = { ...(full.pendingCreations ?? {}) };
+      this.emitLocal({ type: 'auth', data: full.state.auth });
+      this.emitLocal({ type: 'status', data: full.state.controller });
+      this.emitLocal({
+        type: 'pending-creations',
+        data: { senderTabId: '__leader-sync__', snapshot: { ...this.mirroredPendingCreations } },
+      });
+      this.emitLocal({ type: 'threads-changed', data: { reason } });
+      return full.state;
+    } catch {
+      return null;
+    }
+  }
+
+  private async handleHubRpc(
+    method: string,
+    args: unknown[],
+    ctx: { fromTabId: string; signal: AbortSignal; onProgress: (loadedBytes: number, totalBytes: number) => void },
+  ): Promise<unknown> {
+    switch (method) {
+      case 'getFullSyncState':
+        return {
+          state: {
+            auth: this.buildAuthState(),
+            controller: this.buildControllerStatus(),
+            credentialStorageMode: 'memory' as const,
+            endpoints: {
+              region: this.region,
+              authApiBaseUrl: this.region === 'cn' ? 'https://auth.cindy.com.cn' : 'https://auth.cindy.app',
+              agentNetApiBaseUrl: this.region === 'cn' ? 'https://agent-net.cindy.com.cn' : 'https://agent-net.cindy.app',
+              deviceLinkApiBaseUrl: this.region === 'cn' ? 'https://device-link.cindy.com.cn' : 'https://device-link.cindy.app',
+            },
+          },
+          liveSnapshots: this.liveThreads.exportAll(),
+          pendingCreations: { ...this.mirroredPendingCreations },
+          records: [...this.records.entries()],
+          runners: this.runners.map((r) => ({ ...r })),
+        };
+      case 'getDemoRecords':
+        return [...this.records.entries()];
+      case 'listThreads':
+        return this.listThreads(
+          args[0] as 'active' | 'archived' | undefined,
+          args[1] as number | undefined,
+          args[2] as string | null | undefined,
+          args[3] as boolean | undefined,
+        );
+      case 'createThread':
+        return this.createThread(args[0] as CreateThreadPayload);
+      case 'getThreadMessages':
+        return this.getThreadMessages(args[0] as string, args[1] as number | undefined);
+      case 'loadOlderThreadMessages':
+        return this.loadOlderThreadMessages(
+          args[0] as string,
+          (args[1] ?? {}) as Parameters<DemoNaraRuntime['loadOlderThreadMessages']>[1],
+        );
+      case 'subscribeThreadForPeer': {
+        const threadId = args[0] as string;
+        await this.ensureDemoThreadSubscribed(threadId);
+        return { liveSnapshot: this.liveThreads.getSnapshot(threadId) };
+      }
+      case 'sendMessage':
+        return this.sendMessage(
+          args[0] as string,
+          args[1] as string,
+          args[2] as 'send' | 'steer' | 'enqueue' | undefined,
+          args[3] as readonly NaraSerializedAttachment[] | undefined,
+          args[4] as { clientId?: string } | undefined,
+        );
+      case 'abortThread':
+        return this.abortThread(args[0] as string);
+      case 'archiveThread':
+        return this.archiveThread(args[0] as string, args[1] as 'active' | 'archived' | undefined);
+      case 'listRunners':
+        return this.listRunners();
+      case 'renameRunner':
+        return this.renameRunner(args[0] as string, args[1] as string);
+      case 'getRunnerMeta':
+        return this.getRunnerMeta(args[0] as string, args[1] as { onlyStale?: boolean } | undefined);
+      case 'resolveInteraction':
+        return this.resolveInteraction(args[0] as string, args[1] as string, args[2]);
+      case 'getThreadModelSwitchIntent':
+        return this.getThreadModelSwitchIntent(args[0] as string);
+      case 'switchThreadModel':
+        return this.switchThreadModel(
+          args[0] as string,
+          args[1] as SwitchThreadModelPayload,
+          args[2] as {
+            current?: ThreadModelRoute;
+            pendingIntent?: ThreadModelSwitchIntent | null;
+          } | undefined,
+        );
+      case 'uploadAttachment':
+        return this.uploadAttachment(args[0] as string, args[1] as File, {
+          signal: ctx.signal,
+          onProgress: ctx.onProgress,
+        });
+      case 'logout':
+        return this.logout();
+      case 'startSocial':
+        return this.startSocial(args[0] as SocialProvider);
+      case 'publishPendingCreationsPatch': {
+        const patch = args[0] as Record<string, PendingThreadCreation | null>;
+        const senderTabId = (args[1] as string) || ctx.fromTabId;
+        const next = { ...this.mirroredPendingCreations };
+        for (const [id, entry] of Object.entries(patch)) {
+          if (entry === null) delete next[id];
+          else next[id] = entry;
+        }
+        this.mirroredPendingCreations = next;
+        const ev: NaraRuntimeEvent = {
+          type: 'pending-creations',
+          data: { senderTabId, patch },
+        };
+        if (senderTabId !== this.tabLeader.tabId) this.emitLocal(ev);
+        this.tabHub.broadcastEvent(ev);
+        return { ok: true };
+      }
+      default:
+        return null;
+    }
+  }
+
+  peekThreadLiveState(threadId: string): ThreadLiveSnapshot | null {
+    return this.liveThreads.getSnapshot(threadId);
+  }
+
+  peekPendingCreations(): Record<string, PendingThreadCreation> {
+    return { ...this.mirroredPendingCreations };
+  }
+
+  publishPendingCreationsPatch(patch: Record<string, PendingThreadCreation | null>): void {
+    if (Object.keys(patch).length === 0) return;
+    if (this.isFollowerProxy()) {
+      void this.tabHub
+        .callRpc('publishPendingCreationsPatch', [patch, this.tabLeader.tabId])
+        .catch(() => undefined);
+      return;
+    }
+    const next = { ...this.mirroredPendingCreations };
+    for (const [id, entry] of Object.entries(patch)) {
+      if (entry === null) delete next[id];
+      else next[id] = entry;
+    }
+    this.mirroredPendingCreations = next;
+    this.tabHub.broadcastEvent({
+      type: 'pending-creations',
+      data: { senderTabId: this.tabLeader.tabId, patch },
+    });
+  }
+
+  dispose(): void {
+    for (const id of [...this.activeTimers.keys()]) {
+      this.clearThreadTimers(id);
+    }
+    this.tabHub.dispose();
+    this.tabLeader.dispose();
   }
 
   private clearThreadTimers(threadId: string): void {
@@ -905,6 +1218,19 @@ export class DemoNaraRuntime {
   }
 
   async bootstrap(): Promise<AppStateResponse> {
+    if (!this.bootstrapped) {
+      this.bootstrapped = true;
+      this.tabLeader.start();
+      this.tabHub.start();
+      const leadership = await this.tabLeader.waitForInitialElection();
+      this.emitLocal({ type: 'tab-leadership', data: leadership });
+      if (leadership === 'standby' && this.tabHub.hasChannel()) {
+        const synced = await this.syncFromLeader('bootstrap');
+        if (synced) return synced;
+      } else {
+        this.tabHub.announceLeaderReady();
+      }
+    }
     return {
       auth: this.buildAuthState(),
       controller: this.buildControllerStatus(),
@@ -1077,14 +1403,20 @@ export class DemoNaraRuntime {
     status: 'active' | 'archived' = 'active',
     limit = 80,
     executorId?: string | null,
-    _force = false,
+    force = false,
   ): Promise<ThreadsResponse> {
+    if (this.isFollowerProxy()) {
+      return this.tabHub.callRpc<ThreadsResponse>('listThreads', [status, limit, executorId, force]);
+    }
     return this.buildThreadsSnapshotSync(status, limit, executorId);
   }
 
   async createThread(
     payload: CreateThreadPayload,
   ): Promise<{ threadId: string | null; executorId: string; sessionId: string }> {
+    if (this.isFollowerProxy()) {
+      return this.tabHub.callRpc('createThread', [payload]);
+    }
     const runner = this.runners.find((r) => r.deviceId === payload.executorId) ?? this.runners[0];
     const sessionId = payload.sessionId?.trim() || `sess-demo-${this.nextSeq++}`;
     const threadId = `${runner.deviceId}::${sessionId}`;
@@ -1139,6 +1471,7 @@ export class DemoNaraRuntime {
     };
 
     this.records.set(threadId, rec);
+    this.emit({ type: 'threads-changed', data: { reason: 'create-thread', threadId } });
     return { threadId, executorId: runner.deviceId, sessionId };
   }
 
@@ -1184,10 +1517,16 @@ export class DemoNaraRuntime {
   }
 
   async getThreadMessages(threadId: string, limit = 80): Promise<ThreadMessagesResponse> {
+    if (this.isFollowerProxy()) {
+      const snap = await this.tabHub.callRpc<ThreadMessagesResponse>('getThreadMessages', [threadId, limit]);
+      this.liveThreads.applyMessagesResponse(threadId, snap);
+      return snap;
+    }
     const snap = this.buildThreadMessagesSnapshot(threadId, limit);
     if (!snap) {
       throw new Error(`Demo thread not found: ${threadId}`);
     }
+    this.liveThreads.applyMessagesResponse(threadId, snap);
     return snap;
   }
 
@@ -1207,6 +1546,9 @@ export class DemoNaraRuntime {
     hasMoreOlder: boolean;
     source: 'cache' | 'remote';
   }> {
+    if (this.isFollowerProxy()) {
+      return this.tabHub.callRpc('loadOlderThreadMessages', [threadId, opts]);
+    }
     const rec = this.records.get(threadId);
     if (!rec) {
       return { threadId, messages: [], hasMoreOlder: false, source: 'remote' };
@@ -1237,14 +1579,11 @@ export class DemoNaraRuntime {
     };
   }
 
-  async subscribeThread(threadId: string, previousThreadId?: string | null): Promise<void> {
-    if (previousThreadId && previousThreadId !== threadId) {
-      this.clearThreadTimers(previousThreadId);
-    }
+  private async ensureDemoThreadSubscribed(threadId: string): Promise<void> {
     const rec = this.records.get(threadId);
     if (!rec?.liveStream || !rec.inTurn) return;
+    if (this.activeTimers.has(threadId)) return;
 
-    this.clearThreadTimers(threadId);
     const { executorId, sessionId } = rec.thread;
     const persistId = `demo-live-${Date.now()}`;
     const timers: number[] = [];
@@ -1308,8 +1647,31 @@ export class DemoNaraRuntime {
     this.activeTimers.set(threadId, timers);
   }
 
+  async subscribeThread(threadId: string, previousThreadId?: string | null): Promise<void> {
+    const { removed } = this.tabHub.setLocalThreadSubscription(threadId, previousThreadId);
+    if (this.isFollowerProxy()) {
+      const res = await this.tabHub.callRpc<{ liveSnapshot: ThreadLiveSnapshot | null }>(
+        'subscribeThreadForPeer',
+        [threadId],
+      );
+      if (res?.liveSnapshot) {
+        this.liveThreads.applySnapshot(res.liveSnapshot);
+        this.emitLocal({ type: 'thread-live-state', data: res.liveSnapshot });
+      }
+      return;
+    }
+    for (const removedId of removed) {
+      this.clearThreadTimers(removedId);
+    }
+    await this.ensureDemoThreadSubscribed(threadId);
+  }
+
   async unsubscribeThread(threadId: string): Promise<void> {
-    this.clearThreadTimers(threadId);
+    const { removed } = this.tabHub.removeLocalThreadSubscription(threadId);
+    if (this.isFollowerProxy()) return;
+    for (const removedId of removed) {
+      this.clearThreadTimers(removedId);
+    }
   }
 
   async sendMessage(
@@ -1319,6 +1681,9 @@ export class DemoNaraRuntime {
     attachments: readonly NaraSerializedAttachment[] = [],
     opts?: { clientId?: string },
   ): Promise<null> {
+    if (this.isFollowerProxy()) {
+      return this.tabHub.callRpc<null>('sendMessage', [threadId, text, mode, attachments, opts]);
+    }
     const rec = this.records.get(threadId);
     if (!rec) return null;
     const now = Date.now();
@@ -1492,6 +1857,9 @@ export class DemoNaraRuntime {
   }
 
   async abortThread(threadId: string): Promise<null> {
+    if (this.isFollowerProxy()) {
+      return this.tabHub.callRpc<null>('abortThread', [threadId]);
+    }
     const rec = this.records.get(threadId);
     if (!rec) return null;
     this.clearThreadTimers(threadId);
@@ -1562,17 +1930,27 @@ export class DemoNaraRuntime {
   }
 
   async archiveThread(threadId: string, status: 'active' | 'archived' = 'archived'): Promise<void> {
+    if (this.isFollowerProxy()) {
+      return this.tabHub.callRpc('archiveThread', [threadId, status]);
+    }
     const rec = this.records.get(threadId);
     if (!rec) return;
     rec.thread.status = status;
     rec.thread.updatedAt = Date.now();
+    this.emit({ type: 'threads-changed', data: { reason: `archive:${status}`, threadId } });
   }
 
   async listRunners(): Promise<{ runners: RunnerDevice[] }> {
+    if (this.isFollowerProxy()) {
+      return this.tabHub.callRpc('listRunners', []);
+    }
     return { runners: this.runners.map((r) => ({ ...r })) };
   }
 
   async renameRunner(deviceId: string, name: string): Promise<{ deviceId: string; name: string }> {
+    if (this.isFollowerProxy()) {
+      return this.tabHub.callRpc('renameRunner', [deviceId, name]);
+    }
     const trimmed = name.trim();
     if (!trimmed) throw new Error('Device name is required');
     const runner = this.runners.find((r) => r.deviceId === deviceId);
@@ -1583,6 +1961,7 @@ export class DemoNaraRuntime {
         rec.thread.executorName = trimmed;
       }
     }
+    this.emit({ type: 'runner-renamed', data: { deviceId, name: trimmed } });
     return { deviceId, name: trimmed };
   }
 
@@ -1817,15 +2196,19 @@ export class DemoNaraRuntime {
     // Demo runtime does not persist to IndexedDB
   }
 
-  getTabLeadership(): 'leader' | 'standby' {
-    return 'leader';
+  getTabLeadership(): TabLeadershipState {
+    return this.tabLeader.getState();
   }
 
   claimTabLeadership(): void {
-    // Demo runtime is always leader
+    this.tabLeader.start();
+    this.tabLeader.claim();
   }
 
-  async resolveInteraction(executorId: string, requestId: string, _decision: unknown): Promise<void> {
+  async resolveInteraction(executorId: string, requestId: string, decision: unknown): Promise<void> {
+    if (this.isFollowerProxy()) {
+      return this.tabHub.callRpc('resolveInteraction', [executorId, requestId, decision]);
+    }
     for (const rec of this.records.values()) {
       if (rec.thread.executorId !== executorId) continue;
       const before = rec.pendingInteractions.length;
@@ -1896,6 +2279,11 @@ export class DemoNaraRuntime {
   }
 
   async getThreadModelSwitchIntent(threadId: string): Promise<ThreadModelSwitchIntent | null> {
+    if (this.isFollowerProxy()) {
+      return this.tabHub.callRpc<ThreadModelSwitchIntent | null>('getThreadModelSwitchIntent', [
+        threadId,
+      ]);
+    }
     return this.records.get(threadId)?.pendingModelIntent ?? null;
   }
 
@@ -1907,6 +2295,13 @@ export class DemoNaraRuntime {
       pendingIntent?: ThreadModelSwitchIntent | null;
     },
   ): Promise<SwitchThreadModelResult> {
+    if (this.isFollowerProxy()) {
+      return this.tabHub.callRpc<SwitchThreadModelResult>('switchThreadModel', [
+        threadId,
+        payload,
+        opts,
+      ]);
+    }
     const rec = this.records.get(threadId);
     if (!rec) throw new Error('Thread not found');
     const committed: ThreadModelRoute = {

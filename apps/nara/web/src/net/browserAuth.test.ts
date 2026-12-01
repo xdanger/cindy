@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AuthApiError } from '@cindy/auth-client';
 import { BrowserAuth } from './browserAuth';
 
 function createMemoryStorage(): Storage {
@@ -388,5 +389,106 @@ describe('BrowserAuth social login & multi-region flows', () => {
     expect(auth.getState().user).toBeNull();
     expect(localStorage.getItem(`nara_auth_session_v1_${auth.getRegion()}`)).toBeNull();
     expect(emitted.every((v) => v === false)).toBe(true);
+  });
+
+  // Basis: Multi-window refresh token rotation — when a previous leader rotated the refresh token
+  // in `localStorage`, another tab promoted to leader must read the latest persisted token instead
+  // of sending its stale in-memory token and wiping the newer session on 401.
+  // Coverage gap: prior tests did not cover cross-tab token rotation in `refreshAccessToken()`.
+  // Minimal failing input: `localStorage` updated to `rt-rotated` while memory still holds `rt-old`.
+  // Tier: unit
+  it('reads the latest rotated refresh token from localStorage before calling refresh()', async () => {
+    const auth = new BrowserAuth();
+    const client = (auth as unknown as { client: { refresh: (tok: string) => Promise<unknown> } }).client;
+    const seenTokens: string[] = [];
+    vi.spyOn(client, 'refresh').mockImplementation(async (tok: string) => {
+      seenTokens.push(tok);
+      return {
+        accessToken: `at-for-${tok}`,
+        refreshToken: `${tok}-next`,
+        membership: {
+          id: 'u1',
+          displayName: 'Alice',
+          email: null,
+          kind: 'personal',
+          orgId: null,
+          orgName: null,
+          role: 'owner',
+        },
+      };
+    });
+
+    const storageKey = `nara_auth_session_v1_${auth.getRegion()}`;
+    localStorage.setItem(
+      storageKey,
+      JSON.stringify({
+        version: 1,
+        region: auth.getRegion(),
+        deviceId: auth.deviceId,
+        refreshToken: 'rt-1',
+      }),
+    );
+
+    await auth.restoreSession();
+    expect(seenTokens).toEqual(['rt-1']);
+
+    // Simulate a sibling tab rotating the persisted refresh token to `rt-2`
+    localStorage.setItem(
+      storageKey,
+      JSON.stringify({
+        version: 1,
+        region: auth.getRegion(),
+        deviceId: auth.deviceId,
+        refreshToken: 'rt-2',
+      }),
+    );
+
+    const nextAccess = await auth.refreshAccessToken();
+    expect(nextAccess).toBe('at-for-rt-2');
+    expect(seenTokens).toEqual(['rt-1', 'rt-2']);
+    expect(JSON.parse(localStorage.getItem(storageKey) ?? '{}').refreshToken).toBe('rt-2-next');
+  });
+
+  // Basis: Transient failure preservation during rotated-token retry — if a retry with a newer
+  // rotated refresh token fails with a transient 5xx/network error, `BrowserAuth` must keep the
+  // valid persisted refresh token instead of logging the user out.
+  // Coverage gap: Pass-1 review fix guarding transient retry errors after 401 rotation detection.
+  // Minimal failing input: initial `refresh('rt-1')` returns 401 while storage rotated to `rt-2`,
+  // then retry `refresh('rt-2')` fails with 503.
+  // Tier: unit
+  it('preserves rotated credentials when retry refresh fails with a transient 5xx error', async () => {
+    const auth = new BrowserAuth();
+    const client = (auth as unknown as { client: { refresh: (tok: string) => Promise<unknown> } }).client;
+    const storageKey = `nara_auth_session_v1_${auth.getRegion()}`;
+    localStorage.setItem(
+      storageKey,
+      JSON.stringify({
+        version: 1,
+        region: auth.getRegion(),
+        deviceId: auth.deviceId,
+        refreshToken: 'rt-1',
+      }),
+    );
+
+    vi.spyOn(client, 'refresh').mockImplementation(async (tok: string) => {
+      if (tok === 'rt-1') {
+        // Simulate concurrent rotation by a sibling tab before returning 401 for rt-1
+        localStorage.setItem(
+          storageKey,
+          JSON.stringify({
+            version: 1,
+            region: auth.getRegion(),
+            deviceId: auth.deviceId,
+            refreshToken: 'rt-2',
+          }),
+        );
+        throw new AuthApiError('TOKEN_REVOKED', 401, 'Token revoked');
+      }
+      throw new AuthApiError('UPSTREAM_UNAVAILABLE', 503, 'Service unavailable');
+    });
+
+    expect(await auth.refreshAccessToken()).toBeNull();
+    expect(JSON.parse(localStorage.getItem(storageKey) ?? '{}').refreshToken).toBe('rt-2');
+    expect(auth.getState().error).toContain('Service unavailable');
   });
 });
