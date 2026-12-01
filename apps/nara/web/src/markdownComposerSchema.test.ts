@@ -1,0 +1,250 @@
+import { getSchema } from '@tiptap/core';
+import { Fragment, Slice } from '@tiptap/pm/model';
+import { describe, expect, it } from 'vitest';
+import {
+  createMarkdownComposerExtensions,
+  looksLikeMarkdown,
+  parseMarkdownToDoc,
+  parseMarkdownToSlice,
+  serializeDocToMarkdown,
+  serializeFragmentToMarkdown,
+  serializeSliceToMarkdown,
+} from './markdownComposerSchema';
+
+const schema = getSchema(createMarkdownComposerExtensions(''));
+
+describe('markdownComposerSchema codec', () => {
+  it('parses and round-trips mixed CJK prose, bullet lists, inline code, fenced code blocks, and blockquotes', () => {
+    const sample = [
+      'Finkel，请帮忙支付 Becker Glynn 第 29 号账单：',
+      '- USD `15,462.50`',
+      '- 账单日期 `2026-11-18`，matter `2207.001`，收到即付。',
+      '',
+      '和 9 月第 27 号账单一样处理。账单 PDF（含电汇信息）附后。',
+      '```',
+      'block',
+      'block',
+      'block',
+      '```',
+      '',
+      '> quote',
+      '> quote',
+    ].join('\n');
+
+    const doc = parseMarkdownToDoc(sample, schema);
+    expect(doc.child(0).type.name).toBe('paragraph');
+    expect(doc.child(1).type.name).toBe('bulletList');
+    expect(doc.child(1).childCount).toBe(2);
+    expect(doc.child(2).type.name).toBe('paragraph');
+    expect(doc.child(2).content.size).toBe(0);
+    expect(doc.child(3).type.name).toBe('paragraph');
+    expect(doc.child(4).type.name).toBe('codeBlock');
+    expect(doc.child(4).textContent).toBe('block\nblock\nblock');
+    expect(doc.child(5).type.name).toBe('paragraph');
+    expect(doc.child(6).type.name).toBe('blockquote');
+    expect(doc.child(6).childCount).toBe(2);
+
+    // Inline code marks on the first bullet item
+    const firstItemPara = doc.child(1).child(0).child(0);
+    expect(firstItemPara.child(0).text).toBe('USD ');
+    expect(firstItemPara.child(0).marks).toHaveLength(0);
+    expect(firstItemPara.child(1).text).toBe('15,462.50');
+    expect(firstItemPara.child(1).marks.map((m) => m.type.name)).toEqual(['code']);
+
+    expect(serializeDocToMarkdown(doc)).toBe(sample);
+  });
+
+  it('handles empty document cleanly', () => {
+    const doc = parseMarkdownToDoc('', schema);
+    expect(doc.childCount).toBe(1);
+    expect(doc.firstChild?.type.name).toBe('paragraph');
+    expect(serializeDocToMarkdown(doc)).toBe('');
+  });
+
+  it('preserves ordered list start numbers and nested lists with marker-width indentation', () => {
+    const input = [
+      '3. First',
+      '   - Nested A',
+      '   - Nested B',
+      '4. Second',
+    ].join('\n');
+
+    const doc = parseMarkdownToDoc(input, schema);
+    expect(doc.childCount).toBe(1);
+    const ol = doc.child(0);
+    expect(ol.type.name).toBe('orderedList');
+    expect(ol.attrs.start).toBe(3);
+    expect(ol.childCount).toBe(2);
+    expect(ol.child(0).child(1).type.name).toBe('bulletList');
+    expect(serializeDocToMarkdown(doc)).toBe(input);
+
+    const multiDigit = [
+      '10. Parent',
+      '    - Child bullet',
+      '11. Next',
+    ].join('\n');
+    const multiDoc = parseMarkdownToDoc(multiDigit, schema);
+    expect(multiDoc.childCount).toBe(1);
+    expect(multiDoc.child(0).child(0).child(1).type.name).toBe('bulletList');
+    expect(serializeDocToMarkdown(multiDoc)).toBe(multiDigit);
+
+    // Under-indented bullet after `10. item` stays a separate top-level list per CommonMark.
+    const separateLists = ['10. item', '  - other'].join('\n');
+    const separateDoc = parseMarkdownToDoc(separateLists, schema);
+    expect(separateDoc.childCount).toBe(2);
+    expect(separateDoc.child(0).type.name).toBe('orderedList');
+    expect(separateDoc.child(1).type.name).toBe('bulletList');
+    expect(serializeDocToMarkdown(separateDoc)).toBe('10. item\n- other');
+  });
+
+  it('preserves explicit non-sequential ordered list numbers on paste', () => {
+    const input = ['1. Build failed', '37. Retry succeeded'].join('\n');
+    const doc = parseMarkdownToDoc(input, schema);
+    expect(doc.childCount).toBe(2);
+    expect(doc.child(0).attrs.start).toBe(1);
+    expect(doc.child(1).attrs.start).toBe(37);
+    expect(serializeDocToMarkdown(doc)).toBe(input);
+  });
+
+  it('does not turn 4-space indented lines into top-level lists', () => {
+    const input = '    - example indented line';
+    const doc = parseMarkdownToDoc(input, schema);
+    expect(doc.childCount).toBe(1);
+    expect(doc.child(0).type.name).toBe('paragraph');
+    expect(serializeDocToMarkdown(doc)).toBe(input);
+  });
+
+  it('treats empty formatting structures as having no sendable text', () => {
+    const emptyBullet = schema.nodes.doc!.create(null, [
+      schema.nodes.bulletList!.create(null, [
+        schema.nodes.listItem!.create(null, [schema.nodes.paragraph!.create()]),
+      ]),
+    ]);
+    const emptyQuote = schema.nodes.doc!.create(null, [
+      schema.nodes.blockquote!.create(null, [schema.nodes.paragraph!.create()]),
+    ]);
+    const emptyCode = schema.nodes.doc!.create(null, [
+      schema.nodes.codeBlock!.create({ language: 'ts' }),
+    ]);
+
+    expect(serializeDocToMarkdown(emptyBullet)).toBe('');
+    expect(serializeDocToMarkdown(emptyQuote)).toBe('');
+    expect(serializeDocToMarkdown(emptyCode)).toBe('');
+  });
+
+  it('serializes adjacent overlapping emphasis marks cleanly without literal asterisks', () => {
+    const bold = schema.marks.bold!.create();
+    const italic = schema.marks.italic!.create();
+    const doc = schema.nodes.doc!.create(null, [
+      schema.nodes.paragraph!.create(null, [
+        schema.text('a', [bold, italic]),
+        schema.text('b', [italic]),
+      ]),
+    ]);
+    const serialized = serializeDocToMarkdown(doc);
+    expect(serialized).toBe('***a**b*');
+
+    const reparsed = parseMarkdownToDoc(serialized, schema);
+    expect(serializeDocToMarkdown(reparsed)).toBe('***a**b*');
+    const para = reparsed.child(0);
+    expect(para.child(0).text).toBe('a');
+    expect(para.child(0).marks.map((m) => m.type.name).sort()).toEqual(['bold', 'italic']);
+    expect(para.child(1).text).toBe('b');
+    expect(para.child(1).marks.map((m) => m.type.name)).toEqual(['italic']);
+  });
+
+  it('preserves fenced code block language and escapes inner triple backticks', () => {
+    const input = [
+      '````markdown',
+      '```ts',
+      'const x = 1;',
+      '```',
+      '````',
+    ].join('\n');
+
+    const doc = parseMarkdownToDoc(input, schema);
+    expect(doc.childCount).toBe(1);
+    expect(doc.child(0).type.name).toBe('codeBlock');
+    expect(doc.child(0).attrs.language).toBe('markdown');
+    expect(doc.child(0).textContent).toBe('```ts\nconst x = 1;\n```');
+    expect(serializeDocToMarkdown(doc)).toBe(input);
+
+    // Full fence info metadata (e.g. filename) is preserved on round-trip.
+    const withMeta = ['```python title="server.py"', 'print("hi")', '```'].join('\n');
+    const metaDoc = parseMarkdownToDoc(withMeta, schema);
+    expect(metaDoc.child(0).attrs.language).toBe('python title="server.py"');
+    expect(serializeDocToMarkdown(metaDoc)).toBe(withMeta);
+  });
+
+  it('does not swallow document when a code fence is unclosed', () => {
+    const input = '```\nnot closed yet';
+    const doc = parseMarkdownToDoc(input, schema);
+    expect(doc.child(0).type.name).toBe('paragraph');
+    expect(doc.child(1).type.name).toBe('paragraph');
+    expect(serializeDocToMarkdown(doc)).toBe(input);
+  });
+
+  it('parses headings, bold, italic, strikethrough, and preserves code identifiers', () => {
+    const input = [
+      '## Release Notes',
+      'Keep `snake_case_id` and foo_bar_baz and 2*3*4 intact.',
+      'Check **bold**, *italic*, ~~old~~, and 这是*斜体*文字。',
+    ].join('\n');
+
+    const doc = parseMarkdownToDoc(input, schema);
+    expect(doc.child(0).type.name).toBe('heading');
+    expect(doc.child(0).attrs.level).toBe(2);
+
+    // Underscore identifiers & arithmetic asterisks stay plain text (no unintended italic marks)
+    const line2 = doc.child(1);
+    const line2Marks: string[] = [];
+    line2.forEach((n) => {
+      n.marks.forEach((m) => line2Marks.push(`${m.type.name}:${n.text}`));
+    });
+    expect(line2Marks).toEqual(['code:snake_case_id']);
+
+    expect(serializeDocToMarkdown(doc)).toBe(input);
+  });
+
+  it('escapes backticks inside inline code spans cleanly', () => {
+    const input = 'Use `` `backtick` `` in markdown';
+    const doc = parseMarkdownToDoc(input, schema);
+    const para = doc.child(0);
+    expect(para.child(1).text).toBe('`backtick`');
+    expect(para.child(1).marks.map((m) => m.type.name)).toEqual(['code']);
+    expect(serializeDocToMarkdown(doc)).toBe(input);
+  });
+
+  it('serializes inline fragment slices without dropping marks or inserting newlines', () => {
+    const slice = parseMarkdownToSlice('USD `15,462.50` **urgent**', schema);
+    expect(slice.openStart).toBe(0);
+    expect(slice.openEnd).toBe(0);
+    expect(serializeFragmentToMarkdown(slice.content)).toBe('USD `15,462.50` **urgent**');
+  });
+
+  it('serializes partial selections inside a code block without wrapping fences', () => {
+    const partialCodeSlice = new Slice(
+      Fragment.from(schema.nodes.codeBlock!.create({ language: 'js' }, schema.text('const x = 1'))),
+      1,
+      1,
+    );
+    expect(serializeSliceToMarkdown(partialCodeSlice)).toBe('const x = 1');
+
+    const fullCodeSlice = new Slice(
+      Fragment.from(schema.nodes.codeBlock!.create({ language: 'js' }, schema.text('const x = 1'))),
+      0,
+      0,
+    );
+    expect(serializeSliceToMarkdown(fullCodeSlice)).toBe('```js\nconst x = 1\n```');
+  });
+
+  it('detects markdown vs plain text for smart paste routing', () => {
+    expect(looksLikeMarkdown('USD `15,462.50`')).toBe(true);
+    expect(looksLikeMarkdown('- item 1\n- item 2')).toBe(true);
+    expect(looksLikeMarkdown('1. first')).toBe(true);
+    expect(looksLikeMarkdown('> quoted text')).toBe(true);
+    expect(looksLikeMarkdown('```\ncode\n```')).toBe(true);
+    expect(looksLikeMarkdown('**bold** text')).toBe(true);
+    expect(looksLikeMarkdown('Just a normal sentence with 2*3=6 and foo_bar.')).toBe(false);
+  });
+});
