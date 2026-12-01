@@ -816,6 +816,9 @@ export class BrowserNaraController {
       },
       reopenLink: (deviceId) => {
         if (!isCurrent()) return;
+        // Reuse an in-flight ensureLink() (e.g. a caller whose connectSession() just brought up
+        // this new session) instead of bumping peerLinkEpochs and aborting the waiting invoke.
+        if (this.openingLinks.has(deviceId)) return;
         this.recoverPeerLink(deviceId, 'session-reopen', { reopen: true });
       },
       log: {

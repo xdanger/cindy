@@ -2342,7 +2342,60 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       expect(env.getHostLinkOpenCount('siena')).toBe(3);
       expect(env.getHostSubscribedTopics('siena')).toEqual(['session:t-3', 'sessions']);
 
-      // 3. Permanent link-close(revoked) while connectSession() is pending cancels before link-open
+      // 3. Session reopen arriving while ensureLink() is awaiting connectSession() must reuse the
+      // in-flight open instead of bumping peerLinkEpochs and aborting the caller's invoke
+      const reopenCb = fakeAnSocket.useSessions.mock.calls[0]?.[0] as
+        | { handlers?: (peer: string) => { onBroken?: (code: string) => void } }
+        | undefined;
+      expect(reopenCb?.handlers).toBeTypeOf('function');
+
+      const makeFakeSession = () => ({
+        closedReason: null as string | null,
+        open: vi.fn(async () => ({ appVersion: '0.1.151', allowlistHash: 'session-hash' })),
+        request: vi.fn(async (channel: string) => ({
+          ok: true,
+          result: { ok: true, result: { channel } },
+        })),
+        close: vi.fn(),
+        cancelRequest: vi.fn(),
+        bufferedAmount: 0,
+      });
+
+      const session1 = makeFakeSession();
+      fakeAnSocket.session.mockImplementation((peer: string) => (peer === 'sess-peer' ? session1 : null));
+      const sessHandlers1 = reopenCb!.handlers!('sess-peer');
+      await expect(
+        controller.invoke<{ channel: string }>('sess-peer', 'local-db:sessions:list', []),
+      ).resolves.toEqual({ channel: 'local-db:sessions:list' });
+      expect(session1.open).toHaveBeenCalledTimes(1);
+
+      // Old session drops -> outboundLost becomes true; caller starts invoke() awaiting connectSession()
+      fakeAnSocket.session.mockImplementation(() => null);
+      sessHandlers1.onBroken?.('DEVICE_OFFLINE');
+
+      let releaseReopenConnect!: (v: boolean) => void;
+      fakeAnSocket.connectSession.mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            releaseReopenConnect = resolve;
+          }),
+      );
+      const pendingInvoke = controller.invoke<{ channel: string }>('sess-peer', 'local-db:sessions:list', []);
+      await Promise.resolve();
+      // New session arrives while connectSession() is still pending -> AgentNetSessionLinks.handlers()
+      // triggers reopenLink('sess-peer') on microtask; in-flight ensureLink must be reused, not canceled
+      const session2 = makeFakeSession();
+      fakeAnSocket.session.mockImplementation((peer: string) => (peer === 'sess-peer' ? session2 : null));
+      reopenCb!.handlers!('sess-peer');
+      await Promise.resolve();
+      await Promise.resolve();
+      releaseReopenConnect(true);
+      await env.flushMicrotasks();
+      await expect(pendingInvoke).resolves.toEqual({ channel: 'local-db:sessions:list' });
+      expect(session2.open).toHaveBeenCalledTimes(1);
+      fakeAnSocket.session.mockImplementation(() => null);
+
+      // 4. Permanent link-close(revoked) while connectSession() is pending cancels before link-open
       env.resetHostPeer('siena');
       await vi.advanceTimersByTimeAsync(2_000);
       env.setVisibility('hidden');
