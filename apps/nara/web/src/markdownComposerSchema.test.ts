@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import {
   ComposerBoldMark,
   createMarkdownComposerExtensions,
+  isClaimedByGlobalInputShortcut,
   looksLikeMarkdown,
   parseMarkdownToDoc,
   parseMarkdownToSlice,
@@ -244,6 +245,7 @@ describe('markdownComposerSchema codec', () => {
     const input = [
       '- first',
       '  second',
+      '  - child',
       '- code item',
       '  ```ts',
       '  const a = 1;',
@@ -257,12 +259,23 @@ describe('markdownComposerSchema codec', () => {
     const list = doc.child(0);
     expect(list.type.name).toBe('bulletList');
     expect(list.childCount).toBe(2);
-    expect(list.child(0).childCount).toBe(2);
+    expect(list.child(0).childCount).toBe(3);
     expect(list.child(0).child(1).type.name).toBe('paragraph');
     expect(list.child(0).child(1).textContent).toBe('second');
+    expect(list.child(0).child(2).type.name).toBe('bulletList');
     expect(list.child(1).child(1).type.name).toBe('codeBlock');
     expect(list.child(1).child(1).textContent).toBe('const a = 1;\n\nconst b = 2;');
     expect(serializeDocToMarkdown(doc)).toBe(input);
+  });
+
+  it('yields formatting shortcuts when claimed by active global input shortcuts', () => {
+    // Default bindings claim Mod+B for toggleSidebar, but not Mod+I.
+    expect(isClaimedByGlobalInputShortcut('Mod+B', {})).toBe(true);
+    expect(isClaimedByGlobalInputShortcut('Mod+I', {})).toBe(false);
+
+    // Rebinding toggleSidebar to Mod+I makes Mod+I yield and frees Mod+B.
+    expect(isClaimedByGlobalInputShortcut('Mod+I', { toggleSidebar: 'Mod+I' })).toBe(true);
+    expect(isClaimedByGlobalInputShortcut('Mod+B', { toggleSidebar: 'Mod+I' })).toBe(false);
   });
 
   it('preserves inner marks when an outer inline mark input rule triggers', () => {

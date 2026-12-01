@@ -24,6 +24,24 @@ import {
 } from '@tiptap/pm/model';
 import { liftListItem, sinkListItem, splitListItem } from '@tiptap/pm/schema-list';
 import { TextSelection, type EditorState } from '@tiptap/pm/state';
+import {
+  SHORTCUT_DEFINITIONS,
+  loadShortcutOverrides,
+  normalizeCombo,
+  resolveShortcutBindings,
+  type ShortcutOverrides,
+} from './shortcuts';
+
+export function isClaimedByGlobalInputShortcut(
+  combo: string,
+  overrides: ShortcutOverrides = loadShortcutOverrides(),
+): boolean {
+  const normalized = normalizeCombo(combo);
+  const bindings = resolveShortcutBindings(overrides);
+  return SHORTCUT_DEFINITIONS.some(
+    (def) => def.id !== 'sendMessage' && def.allowInInput && bindings[def.id] === normalized,
+  );
+}
 
 // ─── Inline Mark Input Rule Helper ──────────────────────────────────────────
 
@@ -93,7 +111,10 @@ export const ComposerCodeMark = Mark.create({
   },
   addKeyboardShortcuts() {
     return {
-      'Mod-e': () => this.editor.commands.toggleMark(this.name),
+      'Mod-e': () =>
+        isClaimedByGlobalInputShortcut('Mod+E')
+          ? false
+          : this.editor.commands.toggleMark(this.name),
     };
   },
   addInputRules() {
@@ -128,8 +149,14 @@ export const ComposerBoldMark = Mark.create({
   },
   addKeyboardShortcuts() {
     return {
-      // Avoid conflicting with Nara's global Mod+B sidebar toggle shortcut.
-      'Mod-Shift-b': () => this.editor.commands.toggleMark(this.name),
+      'Mod-b': () =>
+        isClaimedByGlobalInputShortcut('Mod+B')
+          ? false
+          : this.editor.commands.toggleMark(this.name),
+      'Mod-Shift-b': () =>
+        isClaimedByGlobalInputShortcut('Mod+Shift+B')
+          ? false
+          : this.editor.commands.toggleMark(this.name),
     };
   },
   addInputRules() {
@@ -164,7 +191,10 @@ export const ComposerItalicMark = Mark.create({
   },
   addKeyboardShortcuts() {
     return {
-      'Mod-i': () => this.editor.commands.toggleMark(this.name),
+      'Mod-i': () =>
+        isClaimedByGlobalInputShortcut('Mod+I')
+          ? false
+          : this.editor.commands.toggleMark(this.name),
     };
   },
   addInputRules() {
@@ -192,7 +222,10 @@ export const ComposerStrikeMark = Mark.create({
   },
   addKeyboardShortcuts() {
     return {
-      'Mod-Shift-x': () => this.editor.commands.toggleMark(this.name),
+      'Mod-Shift-x': () =>
+        isClaimedByGlobalInputShortcut('Mod+Shift+X')
+          ? false
+          : this.editor.commands.toggleMark(this.name),
     };
   },
   addInputRules() {
