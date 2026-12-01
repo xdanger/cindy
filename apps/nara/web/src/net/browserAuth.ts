@@ -197,6 +197,28 @@ export class BrowserAuth {
     return REGION_PUBLIC_ENDPOINTS[this.region];
   }
 
+  /**
+   * Synchronizes this instance's region from `localStorage` without clearing persisted
+   * credentials (used before a Follower promoted to Leader restores the shared session).
+   */
+  syncRegionFromStorage(preferredRegion?: AuthRegion): AuthRegion {
+    const stored = readStoredRegion();
+    const target = preferredRegion ?? stored;
+    if (this.region !== target) {
+      this.sessionGeneration += 1;
+      for (const pending of this.pendingLogins.values()) pending.abort.abort();
+      this.pendingLogins.clear();
+      this.region = target;
+      this.accessToken = null;
+      this.refreshToken = null;
+      this.membership = null;
+      this.lastError = null;
+      this.refreshInFlight = null;
+      this.client = this.buildClient(target);
+    }
+    return this.region;
+  }
+
   async setRegion(next: AuthRegion): Promise<AuthState> {
     if (this.region === next) return this.getState();
     this.sessionGeneration += 1;
@@ -238,21 +260,35 @@ export class BrowserAuth {
     return this.client.getProviders();
   }
 
-  async restoreSession(): Promise<AuthState> {
-    const raw = localStorage.getItem(STORAGE_SESSION_PREFIX + this.region);
-    if (!raw) return this.getState();
+  private readPersistedRefreshToken(region: AuthRegion): string | null {
     try {
+      const raw = localStorage.getItem(STORAGE_SESSION_PREFIX + region);
+      if (!raw) return null;
       const parsed = JSON.parse(raw) as Partial<StoredBrowserSession>;
       if (
         parsed?.version !== 1 ||
-        parsed.region !== this.region ||
+        parsed.region !== region ||
         parsed.deviceId !== this.deviceId ||
         typeof parsed.refreshToken !== 'string' ||
         !parsed.refreshToken
       ) {
-        return this.getState();
+        return null;
       }
-      this.refreshToken = parsed.refreshToken;
+      return parsed.refreshToken;
+    } catch {
+      return null;
+    }
+  }
+
+  hasPersistedSession(): boolean {
+    return Boolean(this.readPersistedRefreshToken(this.region));
+  }
+
+  async restoreSession(): Promise<AuthState> {
+    const storedRefresh = this.readPersistedRefreshToken(this.region);
+    if (!storedRefresh) return this.getState();
+    try {
+      this.refreshToken = storedRefresh;
       await this.refreshAccessToken();
     } catch (error) {
       this.lastError = error instanceof Error ? error.message : String(error);
@@ -263,9 +299,15 @@ export class BrowserAuth {
 
   async refreshAccessToken(): Promise<string | null> {
     if (this.refreshInFlight) return this.refreshInFlight;
+    const targetRegion = this.region;
+    // Always prefer the freshest rotated refresh token persisted in `localStorage`
+    // (e.g. written by a previous leader tab before failover) over a stale in-memory copy.
+    const latestStored = this.readPersistedRefreshToken(targetRegion);
+    if (latestStored) {
+      this.refreshToken = latestStored;
+    }
     if (!this.refreshToken) return null;
     const tokenToRefresh = this.refreshToken;
-    const targetRegion = this.region;
     const startSessionGen = this.sessionGeneration;
     let refreshPromise: Promise<string | null> | null = null;
     refreshPromise = (async () => {
@@ -286,10 +328,43 @@ export class BrowserAuth {
           return null;
         }
         if (error instanceof AuthApiError && (error.statusCode === 401 || error.statusCode === 403)) {
+          // If another tab rotated the refresh token concurrently, do not wipe the newer token
+          // from `localStorage`; adopt it and retry once.
+          const newerStored = this.readPersistedRefreshToken(targetRegion);
+          if (newerStored && newerStored !== tokenToRefresh) {
+            this.refreshToken = newerStored;
+            try {
+              const pair = await this.client.refresh(newerStored);
+              if (this.region !== targetRegion || this.sessionGeneration !== startSessionGen) {
+                return null;
+              }
+              this.accessToken = pair.accessToken;
+              this.refreshToken = pair.refreshToken || newerStored;
+              this.membership = pair.membership;
+              this.lastError = null;
+              this.persistRefreshToken(this.refreshToken);
+              this.emit();
+              return this.accessToken;
+            } catch (retryErr) {
+              if (this.region !== targetRegion || this.sessionGeneration !== startSessionGen) {
+                return null;
+              }
+              // Only clear persisted credentials if the retry with the newer token ALSO received
+              // a definitive 401/403 rejection. Preserve valid credentials on transient 5xx/network errors.
+              if (!(retryErr instanceof AuthApiError && (retryErr.statusCode === 401 || retryErr.statusCode === 403))) {
+                this.lastError = retryErr instanceof Error ? retryErr.message : String(retryErr);
+                this.emit();
+                return null;
+              }
+            }
+          }
           this.accessToken = null;
           this.refreshToken = null;
           this.membership = null;
-          this.clearPersistedSession();
+          const currentStored = this.readPersistedRefreshToken(targetRegion);
+          if (!currentStored || currentStored === tokenToRefresh || currentStored === newerStored) {
+            this.clearPersistedSession();
+          }
         }
         this.lastError = error instanceof Error ? error.message : String(error);
         this.emit();

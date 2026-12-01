@@ -132,6 +132,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
     authed = false;
     const third = await runtime.bootstrap();
     expect(third.auth.authenticated).toBe(false);
+    runtime.dispose();
   });
 
   it('constructs a queued-message payload that satisfies Desktop requireQueuedMessage', () => {
@@ -1246,6 +1247,8 @@ describe('BrowserNaraRuntime & review regressions', () => {
       });
       const tabBStartSpy = vi.spyOn(tabB.controller, 'start').mockResolvedValue(undefined);
 
+      // Force cold Tab B to run `restoreSession()` directly (simulating a cold tab racing Tab A's logout)
+      vi.spyOn(tabB.tabHub, 'hasChannel').mockReturnValue(false);
       const bootPromise = tabB.bootstrap();
       // Tab A signs out while Tab B's restoreSession() is still pending
       await tabA.logout();
@@ -1338,8 +1341,9 @@ describe('BrowserNaraRuntime & review regressions', () => {
 
       await rt1.bootstrap();
 
-      // Standby tab must reject rename before touching controller
+      // Standby tab without a BroadcastChannel hub must reject rename before touching controller
       vi.spyOn(rt1, 'getTabLeadership').mockReturnValueOnce('standby');
+      vi.spyOn(rt1.tabHub, 'hasChannel').mockReturnValueOnce(false);
       await expect(rt1.renameRunner('dev-1', 'Blocked')).rejects.toMatchObject({ code: 'STANDBY_TAB' });
 
       // Concurrent rename on the same device must be serialized (RENAME_IN_PROGRESS)

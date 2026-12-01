@@ -1,5 +1,12 @@
-import type { StreamingState } from './components/ThreadView';
+import type { LiveStreamingTool } from './transcriptModel';
 import type { RawMessage } from './types';
+
+export interface StreamingState {
+  text: string;
+  thinking: string;
+  tools: LiveStreamingTool[];
+  persistId?: string | null;
+}
 
 export const EMPTY_STREAMING: StreamingState = {
   text: '',
