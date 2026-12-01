@@ -923,5 +923,116 @@ describe('NewThreadDraftStore', () => {
     await flushPromise;
     expect(await bucket.get(`v1/global/u1/blobs/${doomedBlobId}`)).toBeNull();
     expect(orphanTab.getDraft('global:u1:').attachments).toHaveLength(0);
+
+    // 5. Newly uploaded blob is deleted from R2 if metadata PUT gets 409 and adopts a newer conflicting draft
+    now = baseNow + 5_000;
+    const conflictBlobId = makeDraftBlobId();
+    const conflictFile = new File([new Uint8Array([4, 3, 2, 1])], 'conflict.bin', {
+      type: 'application/octet-stream',
+    });
+    // browserA has a newer draft committed on the server (updatedAt = baseNow + 6_000)
+    now = baseNow + 6_000;
+    otherBrowser.updateDraft(
+      'global:u1:',
+      { prompt: 'Newer remote winner', attachments: [] },
+      { immediatePersist: true, skipCloudPush: true },
+    );
+    await otherBrowser.flushCloudSync('global:u1:');
+
+    // orphanTab (still at older serverRev, updatedAt = baseNow + 5_000) uploads conflictBlobId, then gets 409 and adopts remote
+    now = baseNow + 5_000;
+    await orphanTab.putLocalBlob('global:u1:', conflictBlobId, conflictFile);
+    orphanTab.updateDraft(
+      'global:u1:',
+      {
+        prompt: 'Older local loser',
+        attachments: [
+          {
+            blobId: conflictBlobId,
+            name: 'conflict.bin',
+            size: conflictFile.size,
+            mimeType: conflictFile.type,
+            category: 'file',
+            cloudStored: false,
+          },
+        ],
+      },
+      { immediatePersist: true, skipCloudPush: true },
+    );
+    await orphanTab.flushCloudSync('global:u1:');
+    expect(orphanTab.getDraft('global:u1:').prompt).toBe('Newer remote winner');
+    expect(await bucket.get(`v1/global/u1/blobs/${conflictBlobId}`)).toBeNull();
+
+    // 6. Earlier empty GET arriving after an autosave PUT + clear MUST NOT mark the pending clear clean
+    const { bucket: raceBucket } = createMemoryR2Bucket();
+    const raceLimiter = createDiagnosticsIngestLimiter({ maxRequestsPerWindow: 60 });
+    const raceUpstream = vi.fn(async () =>
+      new Response(JSON.stringify({ passportId: 'p2', membership: { id: 'u2' } }), { status: 200 }),
+    );
+    let releaseInitialGet!: () => void;
+    let releasePut!: () => void;
+    let holdGet = true;
+    let holdPut = true;
+    const raceFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? `https://runcindy.com${input}` : String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      const headers = new Headers(init?.headers);
+      headers.set('origin', 'https://runcindy.com');
+      const res = await handleProxyRequest(
+        new Request(url, { ...init, headers }),
+        { DRAFTS_BUCKET: raceBucket },
+        raceUpstream as typeof fetch,
+        undefined,
+        undefined,
+        raceLimiter,
+      );
+      if (holdGet && method === 'GET') {
+        holdGet = false;
+        await new Promise<void>((resolve) => {
+          releaseInitialGet = resolve;
+        });
+      } else if (holdPut && method === 'PUT') {
+        holdPut = false;
+        await new Promise<void>((resolve) => {
+          releasePut = resolve;
+        });
+      }
+      return res;
+    };
+    const raceStore = new NewThreadDraftStore({
+      tabId: 'race-empty-get',
+      channelName: 'test-empty-get-vs-clear',
+      fetchFn: raceFetch,
+      authProvider: async () => ({ token: 'tok-u2', region: 'global' as const, accountScope: 'global:u2' }),
+      disableIndexedDb: true,
+    });
+    storesToDispose.push(raceStore);
+
+    const initialGetPromise = raceStore.pullFromCloud('global:u2:', { force: true });
+    await vi.waitFor(() => expect(holdGet).toBe(false));
+
+    // User types a draft and autosave PUT starts while initial empty GET is still in flight
+    raceStore.updateDraft('global:u2:', { prompt: 'Sent draft' }, { immediatePersist: true, immediateCloudPush: true });
+    await vi.waitFor(() => expect(holdPut).toBe(false));
+
+    // User sends/clears the draft while both initial empty GET and autosave PUT are still in flight
+    raceStore.clearDraft('global:u2:');
+
+    // Initial empty GET resolves first — must NOT mark the pending clear clean!
+    releaseInitialGet();
+    await initialGetPromise;
+    expect(raceStore.getDraft('global:u2:').cleared).toBe(true);
+    expect(raceStore.getDraft('global:u2:').dirty).toBe(true);
+
+    // Now the in-flight PUT finishes -> serialized clear MUST follow up and commit a tombstone!
+    releasePut();
+    await vi.waitFor(async () => {
+      const obj = await raceBucket.get('v1/global/u2/new-thread.json');
+      expect(obj).not.toBeNull();
+      const parsed = JSON.parse(await obj!.text()) as { cleared: boolean; prompt: string };
+      expect(parsed.cleared).toBe(true);
+      expect(parsed.prompt).toBe('');
+      expect(raceStore.getDraft('global:u2:').dirty).toBe(false);
+    });
   });
 });

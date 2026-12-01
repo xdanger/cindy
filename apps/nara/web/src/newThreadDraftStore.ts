@@ -1031,6 +1031,9 @@ export class NewThreadDraftStore {
     }
 
     const gen = this.getScopeGen(scope);
+    const initialLocal = this.cache.get(scope) ?? this.readFromStorage(scope) ?? EMPTY_NEW_THREAD_DRAFT;
+    const pullStartedRev = initialLocal.rev;
+    const pullStartedMutationId = initialLocal.mutationId;
     const task = (async (): Promise<NewThreadDraft | null> => {
       this.lastCloudPullAt.set(scope, this.nowFn());
       const res = await this.authedFetch(
@@ -1046,8 +1049,15 @@ export class NewThreadDraftStore {
       const local = this.cache.get(scope) ?? this.readFromStorage(scope) ?? EMPTY_NEW_THREAD_DRAFT;
 
       if (!cloud) {
-        if (local.dirty && local.cleared) {
-          // Server has no draft at all -> local pending clear is satisfied.
+        const noInterveningMutation =
+          local.rev === pullStartedRev && local.mutationId === pullStartedMutationId;
+        if (
+          local.dirty &&
+          local.cleared &&
+          noInterveningMutation &&
+          !this.cloudPushInFlight.has(scope)
+        ) {
+          // Server has no draft at all and no local edit/clear/push raced our GET -> pending clear is satisfied.
           const settled: NewThreadDraft = {
             ...cloneDraft(local),
             dirty: false,
@@ -1489,23 +1499,51 @@ export class NewThreadDraftStore {
           if (!res || this.getScopeGen(scope) !== gen) return;
         } else {
           const latestLocal = this.cache.get(scope) ?? currentForPut;
+          const newlyUploadedSet = new Set(newlyUploadedIds);
           if (latestLocal.cleared) {
-            // Local draft was cleared while PUT was in flight; let the serialized clear reconcile next.
+            // Local draft was cleared while PUT was in flight; enqueue any newly uploaded blobs
+            // for deletion and let the serialized clear reconcile next.
+            if (newlyUploadedIds.length > 0) {
+              let orphanSet = this.pendingOrphanBlobIds.get(scope);
+              if (!orphanSet) {
+                orphanSet = new Set();
+                this.pendingOrphanBlobIds.set(scope, orphanSet);
+              }
+              for (const id of newlyUploadedIds) orphanSet.add(id);
+            }
             this.cloudPushReschedule.add(scope);
             return;
           }
           if (remote.updatedAt > latestLocal.updatedAt) {
             this.reconcileWithCloud(scope, latestLocal, remote);
+            if (newlyUploadedIds.length > 0) {
+              const adoptedIds = new Set(remote.attachments.map((att) => att.blobId));
+              const orphanedByConflict = newlyUploadedIds.filter((id) => !adoptedIds.has(id));
+              if (orphanedByConflict.length > 0) {
+                let orphanSet = this.pendingOrphanBlobIds.get(scope);
+                if (!orphanSet) {
+                  orphanSet = new Set();
+                  this.pendingOrphanBlobIds.set(scope, orphanSet);
+                }
+                for (const id of orphanedByConflict) orphanSet.add(id);
+                if (!opts?.keepalive) {
+                  await this.flushOrphanCloudBlobs(scope, gen);
+                }
+              }
+            }
             return;
           }
-          // If the remote draft removed (or never referenced) a blob we still mark cloudStored,
-          // the remote writer's cleanup may have deleted or be about to delete that blobId.
-          // Re-upload retained local bytes under a fresh blobId before publishing rebased metadata.
+          // If the remote draft removed (or never referenced) a previously stored blob that we still
+          // mark cloudStored, the remote writer's cleanup may have deleted or be about to delete that
+          // blobId. Re-upload retained local bytes under a fresh blobId before publishing rebased metadata.
+          // (Skip blobs freshly uploaded in this same push, which the remote writer never referenced.)
           const remoteBlobIds = new Set(remote.attachments.map((att) => att.blobId));
           const reboundMap = new Map<string, string>();
           let anyAttachmentChanged = false;
           for (const att of putAttachments) {
-            if (!att.cloudStored || remoteBlobIds.has(att.blobId)) continue;
+            if (!att.cloudStored || remoteBlobIds.has(att.blobId) || newlyUploadedSet.has(att.blobId)) {
+              continue;
+            }
             if (!opts?.keepalive) {
               const localFile = await this.blobStore.get(scope, att.blobId, {
                 name: att.name,
