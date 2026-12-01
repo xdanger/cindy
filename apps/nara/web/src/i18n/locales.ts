@@ -51,16 +51,19 @@ export function findBestLocaleMatch<T extends string>(
   if (!primary) return null;
 
   // 2. Script/region-aware preference for Chinese variants when multiple exist.
-  //    Honor an explicit script subtag (Hans / Hant) ahead of region inference.
+  //    Honor an explicit script subtag (Hans / Hant) ahead of region inference,
+  //    ignoring extension/private-use subtags after any BCP-47 singleton (e.g. `-x-`, `-u-`).
   if (primary === 'zh') {
     const rest = parts.slice(1);
-    const explicitScript = rest.find((sub) => sub === 'hant' || sub === 'hans');
+    const singletonIdx = rest.findIndex((sub) => sub.length === 1);
+    const coreSubtags = singletonIdx >= 0 ? rest.slice(0, singletonIdx) : rest;
+    const explicitScript = coreSubtags.find((sub) => sub === 'hant' || sub === 'hans');
     const wantTrad =
       explicitScript === 'hant' ||
-      (!explicitScript && rest.some((sub) => TRADITIONAL_CHINESE_REGIONS.has(sub)));
+      (!explicitScript && coreSubtags.some((sub) => TRADITIONAL_CHINESE_REGIONS.has(sub)));
     const wantSimp =
       explicitScript === 'hans' ||
-      (!explicitScript && rest.some((sub) => SIMPLIFIED_CHINESE_REGIONS.has(sub)));
+      (!explicitScript && coreSubtags.some((sub) => SIMPLIFIED_CHINESE_REGIONS.has(sub)));
     if (wantTrad) {
       const trad = byNormalized.get('zh-tw') ?? byNormalized.get('zh-hant');
       if (trad) return trad;

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  buildLegacyAnnouncementsManifest,
   compileAnnouncementsDirectory,
   parseAnnouncementLocaleMarkdown,
   parseAnnouncementMetaYaml,
@@ -164,6 +165,13 @@ Hello **world**.
     // zh-TW falls back to zh-CN when zh-TW is absent.
     const resolvedZhTw = resolveAnnouncementsForLocale(compiled.announcements, 'zh-TW');
     expect(resolvedZhTw[0]!.title).toBe('功能 A');
+
+    // Legacy /announcements.json backfills en + zh-CN for en-only announcements while keeping compiled.announcements sparse.
+    expect(compiled.announcements[1]!.title['zh-CN']).toBeUndefined();
+    const legacy = buildLegacyAnnouncementsManifest(compiled.announcements);
+    expect(legacy[1]!.title).toEqual({ en: 'English Only', 'zh-CN': 'English Only' });
+    expect(legacy[1]!.summary).toEqual({ en: 'Only English exists.', 'zh-CN': 'Only English exists.' });
+    expect(legacy[1]!.body).toEqual({ en: 'English details.', 'zh-CN': 'English details.' });
   });
 
   it('rejects missing en.md, missing meta.yaml, and legacy top-level markdown files', () => {

@@ -290,6 +290,36 @@ export function compareCompiledAnnouncements(a: CompiledAnnouncement, b: Compile
   return b.slug.localeCompare(a.slug);
 }
 
+export function buildLegacyAnnouncementsManifest(
+  announcements: readonly CompiledAnnouncement[],
+): CompiledAnnouncement[] {
+  const legacyRequiredLocales = ['en', 'zh-CN'] as const;
+  return announcements.map((item) => {
+    const available = Object.keys(item.title);
+    const title: LocalizedAnnouncementText = { ...item.title };
+    const summary: LocalizedAnnouncementText = { ...item.summary };
+    const body: LocalizedAnnouncementText | undefined = item.body ? { ...item.body } : undefined;
+    for (const loc of legacyRequiredLocales) {
+      const matched = resolveLocaleMatch(loc, available, DEFAULT_LOCALE) ?? DEFAULT_LOCALE;
+      if (!title[loc]) {
+        title[loc] = item.title[matched] ?? item.title[DEFAULT_LOCALE] ?? '';
+      }
+      if (!summary[loc]) {
+        summary[loc] = item.summary[matched] ?? item.summary[DEFAULT_LOCALE] ?? '';
+      }
+      if (body && body[loc] === undefined) {
+        body[loc] = item.body?.[matched] ?? '';
+      }
+    }
+    return {
+      ...item,
+      title,
+      summary,
+      ...(body ? { body } : {}),
+    };
+  });
+}
+
 export function resolveAnnouncementsForLocale(
   announcements: readonly CompiledAnnouncement[],
   locale: string,
@@ -503,7 +533,7 @@ export function naraReleaseArtifactsPlugin(options: {
             res.statusCode = 200;
             res.setHeader('content-type', 'application/json; charset=utf-8');
             res.setHeader('cache-control', 'no-cache, must-revalidate');
-            res.end(JSON.stringify({ announcements: compiled.announcements }));
+            res.end(JSON.stringify({ announcements: buildLegacyAnnouncementsManifest(compiled.announcements) }));
           } catch (error) {
             res.statusCode = 500;
             res.setHeader('content-type', 'application/json; charset=utf-8');
@@ -566,11 +596,11 @@ export function naraReleaseArtifactsPlugin(options: {
       };
       fs.writeFileSync(path.join(outDir, 'version.json'), JSON.stringify(versionPayload, null, 2) + '\n', 'utf8');
 
-      // 2. Compile and emit /announcements.json, /announcements/<locale>.json, and cover assets
+      // 2. Compile and emit /announcements.json (legacy compat), /announcements/<locale>.json, and cover assets
       const compiled = compileAnnouncementsDirectory(announcementsDir, locales);
       fs.writeFileSync(
         path.join(outDir, 'announcements.json'),
-        JSON.stringify({ announcements: compiled.announcements }, null, 2) + '\n',
+        JSON.stringify({ announcements: buildLegacyAnnouncementsManifest(compiled.announcements) }, null, 2) + '\n',
         'utf8',
       );
       const announcementsOutDir = path.join(outDir, 'announcements');
