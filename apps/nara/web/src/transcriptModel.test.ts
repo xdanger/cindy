@@ -1123,6 +1123,19 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
       expect(tbaItems[1].text).toBe('Final answer from history');
     }
 
+    // Subsequent full-text correction with the same persistId clears reconciled and renders the correction
+    const correctedAfterReconcile = applyStreamingText(reconciledBeforeAnswer, {
+      chunk: 'Corrected final answer',
+      full: true,
+      persistId: 'ans-final',
+      now: localT0 + 3_000,
+    });
+    const correctedAfterItems = buildTranscriptItems(persistedAnswer, correctedAfterReconcile, true);
+    expect(correctedAfterItems.map((i) => i.kind)).toEqual(['activity', 'assistant']);
+    if (correctedAfterItems[1]?.kind === 'assistant') {
+      expect(correctedAfterItems[1].text).toBe('Corrected final answer');
+    }
+
     // Backdated thinking delivered after tool stays ahead of the tool
     let backdatedLive = applyStreamingThinking(EMPTY_STREAMING, {
       chunk: 'Started first',

@@ -60,6 +60,7 @@ export function applyStreamingText(
       timeline[existingByIdIdx] = {
         ...existing,
         text: updatedText,
+        reconciled: false,
         atMs: updatedText.trim() ? (existing.atMs ?? now) : existing.atMs,
       };
     }
@@ -73,6 +74,7 @@ export function applyStreamingText(
       timeline[timeline.length - 1] = {
         ...last,
         text: updatedText,
+        reconciled: false,
         persistId: persistId ?? last.persistId ?? null,
         atMs: updatedText.trim() ? (last.atMs ?? now) : last.atMs,
       };
