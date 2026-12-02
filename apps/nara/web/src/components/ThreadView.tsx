@@ -149,7 +149,6 @@ interface PendingQueueWithdrawalRecord {
   text: string;
   attachments: NaraSerializedAttachment[];
   freshlyUploaded: NaraSerializedAttachment[];
-  hadEditLock?: boolean;
   scope?: string;
   createdAt: number;
 }
@@ -1950,11 +1949,14 @@ export function ThreadView({
 
       if (stillViewingTarget) {
         const currentText = draftRef.current;
+        const hasNonReadyAttachments = attachmentsItemsRef.current.some(
+          (entry) => entry.status !== 'ready',
+        );
         const hasAnyActiveComposerWork =
           currentText.trim().length > 0 || attachmentsItemsRef.current.length > 0;
-        // During background receipt recovery, never interrupt active typing or abort
-        // in-flight composer uploads; stash the recovered prompt cleanly instead.
-        if (opts.fromRecovery && hasAnyActiveComposerWork) {
+        // Never abort in-flight/failed uploads, and during background receipt recovery never
+        // interrupt active typing; stash the withdrawn prompt cleanly instead.
+        if (hasNonReadyAttachments || (opts.fromRecovery && hasAnyActiveComposerWork)) {
           const recoveredStash: StashedComposerDraft = {
             id: randomUuid(),
             text: opts.text,
@@ -1965,6 +1967,10 @@ export function ThreadView({
             stashedDraftsRef.current[opts.threadId] ?? EMPTY_STASHED_DRAFTS,
             recoveredStash,
           );
+          stashedDraftsRef.current = {
+            ...stashedDraftsRef.current,
+            [opts.threadId]: nextStashed,
+          };
           setStashedDraftsByThread((prev) => ({
             ...prev,
             [opts.threadId]: nextStashed,
@@ -1993,12 +1999,17 @@ export function ThreadView({
             ...(hadUncertainPendingSend ? { reuploadOnRestore: true } : {}),
           };
           nextStashed = pushStashedDraft(nextStashed, stashed);
+          stashedDraftsRef.current = {
+            ...stashedDraftsRef.current,
+            [opts.threadId]: nextStashed,
+          };
           setStashedDraftsByThread((prev) => ({
             ...prev,
             [opts.threadId]: nextStashed,
           }));
         }
         pendingSendClientIdRef.current = null;
+        draftRef.current = opts.text;
         setDraft(opts.text);
         lastSyncedAttachmentsKeyRef.current = uploadedAttachments.map((a) => a.path).join('\u0000');
         restoreReadyAttachmentsRef.current(opts.attachments, opts.executorId);
@@ -2074,9 +2085,7 @@ export function ThreadView({
       if (reconciledQueueStateRef.current.get(key) === stateToken) continue;
       reconcilingWithdrawalsRef.current.add(key);
       reconciledQueueStateRef.current.set(key, stateToken);
-      void onGetQueuedInputReceiptRef.current(rec.threadId, rec.clientId, {
-        hadEditLock: rec.hadEditLock,
-      })
+      void onGetQueuedInputReceiptRef.current(rec.threadId, rec.clientId)
         .then((receipt) => {
           if (receipt.state === 'removed') {
             uncertainWithdrawalsRef.current.delete(key);
@@ -2106,6 +2115,7 @@ export function ThreadView({
             // A timed-out remove may still complete on Desktop afterward; keep the recovery
             // record parked until the item leaves pendingQueue, and ensure no stale edit lock
             // stalls the queue in the meantime.
+            reconciledQueueStateRef.current.set(key, `${activeThread.id}:in`);
             const lockKey = `${rec.threadId}::${rec.clientId}`;
             void onSetQueuedInputEditLockRef.current
               ?.(rec.threadId, rec.clientId, false)
@@ -2159,16 +2169,14 @@ export function ThreadView({
     const editScope = accountScopeRef.current;
     const pendingToken = { threadId: targetThreadId, clientId: item.clientId };
     const lockKey = `${targetThreadId}::${item.clientId}`;
-    // Supersede any parked recovery entry for this item before starting a fresh edit attempt.
-    const priorPending = uncertainWithdrawalsRef.current.get(lockKey);
-    if (priorPending) {
-      uncertainWithdrawalsRef.current.delete(lockKey);
-      reconciledQueueStateRef.current.delete(lockKey);
-      clearPendingWithdrawal(priorPending.scope ?? editScope, targetThreadId, item.clientId);
-      for (const att of priorPending.freshlyUploaded) {
-        void api.discardUploadedAttachment(att);
-      }
-    }
+    // Keep any prior parked recovery record (and its pre-uploaded attachments) intact until
+    // Desktop confirms the item is still queued and our replacement capture is ready.
+    const priorPending =
+      uncertainWithdrawalsRef.current.get(lockKey) ??
+      loadPendingWithdrawals(editScope).find(
+        (entry) => entry.threadId === targetThreadId && entry.clientId === item.clientId,
+      ) ??
+      null;
     const abortController = new AbortController();
     editAbortControllerRef.current = abortController;
     let maybeLocked = false;
@@ -2204,6 +2212,12 @@ export function ThreadView({
           lockedProjection?.steeringQueueClientIds?.includes(item.clientId),
         );
         if (!lockedRow || isSteeringNow || lockedRow.synthetic || lockedRow.nonEditable) {
+          if (priorPending) {
+            // Re-enable background receipt reconciliation in case the earlier withdrawal
+            // already completed on Desktop while this UI still showed the stale row.
+            uncertainWithdrawalsRef.current.set(lockKey, priorPending);
+            reconciledQueueStateRef.current.delete(lockKey);
+          }
           return;
         }
         hadEditLock = Boolean(lockedProjection?.queueEditLocks?.includes(item.clientId));
@@ -2264,11 +2278,17 @@ export function ThreadView({
         text: sourceItem.text,
         attachments: preparedAttachments.map((entry) => entry.uploaded),
         freshlyUploaded: [...freshlyUploaded],
-        hadEditLock,
         scope: editScope,
         createdAt: Date.now(),
       };
       savePendingWithdrawal(pendingRecord);
+      if (priorPending) {
+        uncertainWithdrawalsRef.current.delete(lockKey);
+        reconciledQueueStateRef.current.delete(lockKey);
+        for (const att of priorPending.freshlyUploaded) {
+          void api.discardUploadedAttachment(att);
+        }
+      }
       withdrawalIssued = true;
 
       // Withdraw from Desktop's queue immediately so the prompt cannot be dispatched
@@ -2309,9 +2329,9 @@ export function ThreadView({
         // receipt before deciding whether to restore the prompt or discard fresh uploads.
         const receipt =
           !alreadyUnconfirmed && onGetQueuedInputReceiptRef.current
-            ? await onGetQueuedInputReceiptRef.current(targetThreadId, pendingRecord.clientId, {
-                hadEditLock: pendingRecord.hadEditLock,
-              }).catch(() => null)
+            ? await onGetQueuedInputReceiptRef.current(targetThreadId, pendingRecord.clientId).catch(
+                () => null,
+              )
             : null;
         if (receipt?.state === 'removed') {
           clearPendingWithdrawal(editScope, targetThreadId, pendingRecord.clientId);
@@ -2336,11 +2356,14 @@ export function ThreadView({
           // Either the host is unreachable or the row is still `pending` while a timed-out
           // remove could still complete asynchronously; park the recovery record and retain
           // fresh uploads until a terminal receipt (`removed` or `accepted`) arrives.
+          // Only cache the checked marker when `pending` is confirmed; clear it on failed /
+          // unknown receipts so subsequent recovery triggers can re-query immediately.
           uncertainWithdrawalsRef.current.set(lockKey, pendingRecord);
-          reconciledQueueStateRef.current.set(
-            lockKey,
-            `${targetThreadId}:${receipt?.state === 'pending' ? 'in' : 'out'}`,
-          );
+          if (receipt?.state === 'pending') {
+            reconciledQueueStateRef.current.set(lockKey, `${targetThreadId}:in`);
+          } else {
+            reconciledQueueStateRef.current.delete(lockKey);
+          }
           keepFreshlyUploaded = true;
         }
       }

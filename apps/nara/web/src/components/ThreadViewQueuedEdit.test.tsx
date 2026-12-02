@@ -522,9 +522,62 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
     });
     await flushMicrotasks();
 
-    expect(onGetQueuedInputReceipt).toHaveBeenCalledWith('dev-1::s-1', 'q-lost-reply', {
-      hadEditLock: true,
-    });
+    expect(onGetQueuedInputReceipt).toHaveBeenCalledWith('dev-1::s-1', 'q-lost-reply');
     expect(threadDraftSync.getDraft('user-1', 'dev-1::s-1').text).toBe('do not lose this prompt');
+  });
+
+  it('merges concurrent receipt recoveries without overwriting earlier recovered prompts', async () => {
+    sessionStorage.setItem(
+      'nara_pending_queue_withdrawals_v1:user-1',
+      JSON.stringify([
+        {
+          threadId: 'dev-1::s-1',
+          executorId: 'dev-1',
+          clientId: 'q-rec-1',
+          text: 'first recovered prompt',
+          attachments: [],
+          freshlyUploaded: [],
+          scope: 'user-1',
+          createdAt: 1000,
+        },
+        {
+          threadId: 'dev-1::s-1',
+          executorId: 'dev-1',
+          clientId: 'q-rec-2',
+          text: 'second recovered prompt',
+          attachments: [],
+          freshlyUploaded: [],
+          scope: 'user-1',
+          createdAt: 2000,
+        },
+      ]),
+    );
+
+    const onGetQueuedInputReceipt = vi.fn(async () => ({
+      state: 'removed' as const,
+      inputProjection: {
+        pendingQueue: [],
+        queuePaused: false,
+        turnInProgress: true,
+        error: null,
+        errorRetryText: null,
+      },
+    }));
+
+    renderView({
+      inputProjection: {
+        pendingQueue: [],
+        queuePaused: false,
+        turnInProgress: true,
+        error: null,
+        errorRetryText: null,
+      },
+      onGetQueuedInputReceipt,
+    });
+    await flushMicrotasks();
+
+    const synced = threadDraftSync.getDraft('user-1', 'dev-1::s-1');
+    expect(synced.text).toBe('first recovered prompt');
+    expect(synced.stashedDrafts.map((d) => d.text)).toEqual(['second recovered prompt']);
   });
 });
