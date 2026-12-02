@@ -59,6 +59,18 @@
   --nara-amber: #a07013;
   --nara-red: #dc2626;
 
+  --nara-avatar-ring-width: 2.5px;
+  --nara-avatar-ring-gap: 1.5px;
+  --nara-avatar-sheen-opacity: 0.22;
+  --nara-avatar-connected-deep: #045f44;
+  --nara-avatar-connected-core: var(--nara-green);
+  --nara-avatar-connected-mid: #06939a;
+  --nara-avatar-connected-highlight: #0386bb;
+  --nara-avatar-connecting-deep: #884412;
+  --nara-avatar-connecting-core: var(--nara-amber);
+  --nara-avatar-connecting-mid: #ba730d;
+  --nara-avatar-connecting-highlight: #c8750a;
+
   --nara-tag-red: #ed615f;
   --nara-tag-orange: #eea34e;
   --nara-tag-yellow: #e5c744;
@@ -169,6 +181,16 @@
   --nara-amber: #d6a038;
   --nara-red: #f87171;
 
+  --nara-avatar-sheen-opacity: 0.78;
+  --nara-avatar-connected-deep: #168964;
+  --nara-avatar-connected-core: var(--nara-green);
+  --nara-avatar-connected-mid: #36c4da;
+  --nara-avatar-connected-highlight: #c8eef4;
+  --nara-avatar-connecting-deep: #cb6b1f;
+  --nara-avatar-connecting-core: var(--nara-amber);
+  --nara-avatar-connecting-mid: #eeb52b;
+  --nara-avatar-connecting-highlight: #f9eeb7;
+
   --nara-tag-pink: #e79fc1;
   --nara-tag-coral: #e6a08c;
   --nara-tag-teal: #75bfb4;
@@ -245,6 +267,16 @@
     --nara-amber: #d6a038;
     --nara-red: #f87171;
 
+    --nara-avatar-sheen-opacity: 0.78;
+    --nara-avatar-connected-deep: #168964;
+    --nara-avatar-connected-core: var(--nara-green);
+    --nara-avatar-connected-mid: #36c4da;
+    --nara-avatar-connected-highlight: #c8eef4;
+    --nara-avatar-connecting-deep: #cb6b1f;
+    --nara-avatar-connecting-core: var(--nara-amber);
+    --nara-avatar-connecting-mid: #eeb52b;
+    --nara-avatar-connecting-highlight: #f9eeb7;
+
     --nara-tag-pink: #e79fc1;
     --nara-tag-coral: #e6a08c;
     --nara-tag-teal: #75bfb4;
@@ -264,9 +296,31 @@
 @supports (color: color-mix(in srgb, white 50%, black)) {
   :root {
     --nara-scrim: color-mix(in srgb, var(--nara-shell) 72%, color-mix(in srgb, var(--nara-fg) 20%, transparent));
+    --nara-avatar-connected-deep: color-mix(in srgb, var(--nara-green) 38%, #043d2e);
+    --nara-avatar-connected-mid: color-mix(in srgb, var(--nara-green) 42%, #0891b2);
+    --nara-avatar-connected-highlight: color-mix(in srgb, var(--nara-green) 14%, #0284c7);
+    --nara-avatar-connecting-deep: color-mix(in srgb, var(--nara-amber) 34%, #7c2d12);
+    --nara-avatar-connecting-mid: color-mix(in srgb, var(--nara-amber) 54%, #d97706);
+    --nara-avatar-connecting-highlight: color-mix(in srgb, var(--nara-amber) 30%, #d97706);
   }
   :root[data-theme="dark"] {
     --nara-scrim: color-mix(in srgb, color-mix(in srgb, var(--nara-surface) 50%, #000000) 64%, transparent);
+    --nara-avatar-connected-deep: color-mix(in srgb, var(--nara-green) 36%, #065f46);
+    --nara-avatar-connected-mid: color-mix(in srgb, var(--nara-green) 36%, #38bdf8);
+    --nara-avatar-connected-highlight: color-mix(in srgb, var(--nara-green) 14%, #e0f2fe);
+    --nara-avatar-connecting-deep: color-mix(in srgb, var(--nara-amber) 44%, #c2410c);
+    --nara-avatar-connecting-mid: color-mix(in srgb, var(--nara-amber) 34%, #fbbf24);
+    --nara-avatar-connecting-highlight: color-mix(in srgb, var(--nara-amber) 12%, #fef9c3);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --nara-avatar-connected-deep: color-mix(in srgb, var(--nara-green) 36%, #065f46);
+      --nara-avatar-connected-mid: color-mix(in srgb, var(--nara-green) 36%, #38bdf8);
+      --nara-avatar-connected-highlight: color-mix(in srgb, var(--nara-green) 14%, #e0f2fe);
+      --nara-avatar-connecting-deep: color-mix(in srgb, var(--nara-amber) 44%, #c2410c);
+      --nara-avatar-connecting-mid: color-mix(in srgb, var(--nara-amber) 34%, #fbbf24);
+      --nara-avatar-connecting-highlight: color-mix(in srgb, var(--nara-amber) 12%, #fef9c3);
+    }
   }
   @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) {
@@ -461,22 +515,23 @@ button:disabled {
 
 .nara-avatar-btn {
   position: relative;
-  width: 32px;
-  height: 32px;
+  width: clamp(34px, calc(36px * var(--nara-text-scale, 1)), 44px);
+  height: clamp(34px, calc(36px * var(--nara-text-scale, 1)), 44px);
+  padding: 0;
   border-radius: 999px;
-  background: var(--nara-selected);
+  background: transparent;
   border: none;
   color: var(--nara-fg);
-  font-size: 0.75rem;
+  font-size: clamp(10.5px, 0.72rem, 15.5px);
   font-weight: 600;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   overflow: visible;
-  transition: transform 0.12s ease, background 0.14s ease, box-shadow 0.14s ease;
+  transition: transform 0.12s ease, box-shadow 0.14s ease;
 }
 
-.nara-avatar-btn:hover {
+.nara-avatar-btn:hover .nara-avatar-initials {
   background: var(--nara-hover);
 }
 
@@ -491,16 +546,45 @@ button:disabled {
 .nara-avatar-initials {
   position: relative;
   z-index: 2;
+  width: calc(100% - (var(--nara-avatar-ring-width) + var(--nara-avatar-ring-gap)) * 2);
+  height: calc(100% - (var(--nara-avatar-ring-width) + var(--nara-avatar-ring-gap)) * 2);
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   line-height: 1;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  background: var(--nara-selected);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    inset 0 0 0 1px var(--nara-border);
+  transition: background 0.14s ease, box-shadow 0.14s ease;
 }
 
 .nara-avatar-track {
   position: absolute;
   inset: 0;
   border-radius: 999px;
+  padding: var(--nara-avatar-ring-width);
   pointer-events: none;
   z-index: 1;
-  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--nara-amber) 24%, var(--nara-border));
+  background: linear-gradient(
+    45deg,
+    var(--nara-avatar-connecting-deep) 0%,
+    var(--nara-avatar-connecting-core) 44%,
+    var(--nara-avatar-connecting-mid) 78%,
+    var(--nara-avatar-connecting-highlight) 100%
+  );
+  opacity: 0.44;
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
   transition: opacity 0.22s ease;
 }
 
@@ -515,7 +599,9 @@ button:disabled {
   border-radius: 999px;
   pointer-events: none;
   z-index: 3;
-  filter: drop-shadow(0 0 3.5px color-mix(in srgb, var(--nara-amber) 62%, #facc15));
+  filter:
+    drop-shadow(0 0 3px color-mix(in srgb, var(--nara-avatar-connecting-mid) 54%, transparent))
+    drop-shadow(0 0 6px color-mix(in srgb, var(--nara-avatar-connecting-deep) 28%, transparent));
   will-change: opacity;
 }
 
@@ -531,7 +617,7 @@ button:disabled {
   position: absolute;
   inset: 0;
   border-radius: 999px;
-  padding: 2px;
+  padding: var(--nara-avatar-ring-width);
   overflow: hidden;
   -webkit-mask:
     linear-gradient(#000 0 0) content-box,
@@ -552,15 +638,50 @@ button:disabled {
   background: conic-gradient(
     from 0deg,
     transparent 0deg,
-    transparent 80deg,
-    color-mix(in srgb, var(--nara-amber) 14%, transparent) 130deg,
-    color-mix(in srgb, var(--nara-amber) 48%, transparent) 205deg,
-    color-mix(in srgb, var(--nara-amber) 78%, #facc15) 288deg,
-    color-mix(in srgb, var(--nara-amber) 35%, #fef08a) 340deg,
-    color-mix(in srgb, var(--nara-amber) 18%, #fef9c3) 352deg,
+    transparent 52deg,
+    var(--nara-avatar-connecting-deep) 178deg,
+    var(--nara-avatar-connecting-core) 248deg,
+    var(--nara-avatar-connecting-mid) 308deg,
+    var(--nara-avatar-connecting-highlight) 344deg,
     transparent 360deg
   );
   animation: nara-avatar-orbit-rhythm 1.6s infinite;
+}
+
+@supports (color: color-mix(in srgb, white 50%, black)) {
+  .nara-avatar-initials {
+    background: linear-gradient(
+      155deg,
+      color-mix(in srgb, var(--nara-selected) 68%, var(--nara-surface)) 0%,
+      var(--nara-selected) 100%
+    );
+    box-shadow:
+      inset 0 1px 0 color-mix(in srgb, #ffffff 22%, transparent),
+      inset 0 0 0 1px color-mix(in srgb, var(--nara-fg) 8%, transparent);
+  }
+
+  .nara-avatar-btn:hover .nara-avatar-initials {
+    background: linear-gradient(
+      155deg,
+      color-mix(in srgb, var(--nara-surface) 64%, var(--nara-hover)) 0%,
+      color-mix(in srgb, var(--nara-selected) 74%, var(--nara-fg) 8%) 100%
+    );
+  }
+
+  .nara-avatar-orbit-spinner {
+    background: conic-gradient(
+      from 0deg,
+      transparent 0deg,
+      transparent 52deg,
+      color-mix(in srgb, var(--nara-avatar-connecting-deep) 24%, transparent) 108deg,
+      color-mix(in srgb, var(--nara-avatar-connecting-deep) 78%, transparent) 178deg,
+      var(--nara-avatar-connecting-core) 248deg,
+      var(--nara-avatar-connecting-mid) 308deg,
+      var(--nara-avatar-connecting-highlight) 344deg,
+      color-mix(in srgb, var(--nara-avatar-connecting-highlight) 55%, transparent) 354deg,
+      transparent 360deg
+    );
+  }
 }
 
 .nara-avatar-status-svg {
@@ -572,10 +693,27 @@ button:disabled {
   z-index: 3;
   transform: rotate(-90deg);
   overflow: visible;
+  transition: filter 0.18s ease;
 }
 
-.nara-avatar-connected-arc {
-  stroke: var(--nara-green);
+.nara-avatar-stop-connected-deep {
+  stop-color: var(--nara-avatar-connected-deep);
+}
+
+.nara-avatar-stop-connected-core {
+  stop-color: var(--nara-avatar-connected-core);
+}
+
+.nara-avatar-stop-connected-mid {
+  stop-color: var(--nara-avatar-connected-mid);
+}
+
+.nara-avatar-stop-connected-highlight {
+  stop-color: var(--nara-avatar-connected-highlight);
+}
+
+.nara-avatar-connected-arc,
+.nara-avatar-connected-sheen {
   stroke-dasharray: 100;
   stroke-dashoffset: 0;
   opacity: 0;
@@ -590,12 +728,29 @@ button:disabled {
   animation: nara-avatar-ring-lock 320ms cubic-bezier(0.18, 0.9, 0.24, 1) forwards;
 }
 
+.nara-avatar-btn.is-just-connected .nara-avatar-connected-sheen {
+  animation: nara-avatar-ring-lock-sheen 320ms cubic-bezier(0.18, 0.9, 0.24, 1) forwards;
+}
+
 .nara-avatar-btn.is-connected .nara-avatar-status-svg {
-  filter: drop-shadow(0 0 2px color-mix(in srgb, var(--nara-green) 24%, transparent));
+  filter:
+    drop-shadow(0 0 2.5px color-mix(in srgb, var(--nara-avatar-connected-core) 32%, transparent))
+    drop-shadow(0 0 5px color-mix(in srgb, var(--nara-avatar-connected-mid) 16%, transparent));
+}
+
+.nara-avatar-btn.is-connected:hover .nara-avatar-status-svg {
+  filter:
+    drop-shadow(0 0 3.5px color-mix(in srgb, var(--nara-avatar-connected-core) 44%, transparent))
+    drop-shadow(0 0 7px color-mix(in srgb, var(--nara-avatar-connected-mid) 24%, transparent));
 }
 
 .nara-avatar-btn.is-connected .nara-avatar-connected-arc {
   opacity: 1;
+  stroke-dashoffset: 0;
+}
+
+.nara-avatar-btn.is-connected .nara-avatar-connected-sheen {
+  opacity: var(--nara-avatar-sheen-opacity);
   stroke-dashoffset: 0;
 }
 
@@ -605,21 +760,22 @@ button:disabled {
   border-radius: 999px;
   pointer-events: none;
   z-index: 0;
-  border: 2px solid var(--nara-green);
-  box-shadow: 0 0 10px color-mix(in srgb, var(--nara-green) 52%, transparent);
+  border: 2px solid var(--nara-avatar-connected-mid);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--nara-avatar-connected-core) 52%, transparent);
   animation: nara-avatar-shockwave 480ms cubic-bezier(0.16, 1, 0.3, 1) 200ms both;
 }
 
 .nara-avatar-punch-flash {
   position: absolute;
-  inset: 1.5px;
+  inset: calc(var(--nara-avatar-ring-width) + var(--nara-avatar-ring-gap));
   border-radius: 999px;
   pointer-events: none;
-  z-index: 1;
+  z-index: 3;
   background: radial-gradient(
-    circle,
-    color-mix(in srgb, var(--nara-green) 52%, transparent) 0%,
-    transparent 72%
+    circle at 35% 30%,
+    color-mix(in srgb, var(--nara-avatar-connected-highlight) 58%, transparent) 0%,
+    color-mix(in srgb, var(--nara-avatar-connected-core) 38%, transparent) 48%,
+    transparent 76%
   );
   animation: nara-avatar-inner-flash 420ms ease-out 180ms both;
 }
@@ -637,13 +793,13 @@ button:disabled {
 @keyframes nara-avatar-glow-rhythm {
   0%,
   100% {
-    opacity: 0.72;
+    opacity: 0.78;
   }
   48% {
     opacity: 1;
   }
   78% {
-    opacity: 0.8;
+    opacity: 0.86;
   }
 }
 
@@ -667,36 +823,49 @@ button:disabled {
 
 @keyframes nara-avatar-ring-lock {
   0% {
-    opacity: 1;
+    opacity: 0.92;
     stroke-dashoffset: 100;
-    stroke: color-mix(in srgb, var(--nara-amber) 75%, #facc15);
   }
   45% {
     opacity: 1;
     stroke-dashoffset: 14;
-    stroke: color-mix(in srgb, var(--nara-green) 62%, #bef264);
-  }
-  78% {
-    opacity: 1;
-    stroke-dashoffset: 0;
-    stroke: color-mix(in srgb, var(--nara-green) 76%, #bbf7d0);
   }
   100% {
     opacity: 1;
     stroke-dashoffset: 0;
-    stroke: var(--nara-green);
+  }
+}
+
+@keyframes nara-avatar-ring-lock-sheen {
+  0% {
+    opacity: 0;
+    stroke-dashoffset: 100;
+  }
+  45% {
+    opacity: calc(var(--nara-avatar-sheen-opacity) + 0.12);
+    stroke-dashoffset: 14;
+  }
+  100% {
+    opacity: var(--nara-avatar-sheen-opacity);
+    stroke-dashoffset: 0;
   }
 }
 
 @keyframes nara-avatar-ring-bloom {
   0% {
-    filter: drop-shadow(0 0 1px transparent);
+    filter: brightness(1.08) drop-shadow(0 0 1px transparent);
   }
   42% {
-    filter: drop-shadow(0 0 6px color-mix(in srgb, var(--nara-green) 78%, transparent));
+    filter:
+      brightness(1.2)
+      drop-shadow(0 0 6px color-mix(in srgb, var(--nara-avatar-connected-mid) 78%, transparent))
+      drop-shadow(0 0 10px color-mix(in srgb, var(--nara-avatar-connected-core) 42%, transparent));
   }
   100% {
-    filter: drop-shadow(0 0 2px color-mix(in srgb, var(--nara-green) 24%, transparent));
+    filter:
+      brightness(1)
+      drop-shadow(0 0 2.5px color-mix(in srgb, var(--nara-avatar-connected-core) 32%, transparent))
+      drop-shadow(0 0 5px color-mix(in srgb, var(--nara-avatar-connected-mid) 16%, transparent));
   }
 }
 
@@ -738,7 +907,7 @@ button:disabled {
     opacity: 0;
   }
   32% {
-    opacity: 0.28;
+    opacity: 0.34;
   }
   100% {
     opacity: 0;
@@ -753,6 +922,7 @@ button:disabled {
   .nara-avatar-orbit-spinner,
   .nara-avatar-btn.is-just-connected .nara-avatar-status-svg,
   .nara-avatar-btn.is-just-connected .nara-avatar-connected-arc,
+  .nara-avatar-btn.is-just-connected .nara-avatar-connected-sheen,
   .nara-avatar-punch-wave,
   .nara-avatar-punch-flash {
     animation: none;
@@ -765,13 +935,18 @@ button:disabled {
   }
 
   .nara-avatar-btn.is-connecting .nara-avatar-track {
-    box-shadow: inset 0 0 0 2px var(--nara-amber);
+    opacity: 1;
+    filter: drop-shadow(0 0 2.5px color-mix(in srgb, var(--nara-avatar-connecting-core) 32%, transparent));
   }
 
   .nara-avatar-btn.is-just-connected .nara-avatar-connected-arc {
     opacity: 1;
     stroke-dashoffset: 0;
-    stroke: var(--nara-green);
+  }
+
+  .nara-avatar-btn.is-just-connected .nara-avatar-connected-sheen {
+    opacity: var(--nara-avatar-sheen-opacity);
+    stroke-dashoffset: 0;
   }
 }
 
@@ -7556,8 +7731,11 @@ button:disabled {
 }
 
 .nara-mobile-avatar-btn {
-  width: 34px;
-  height: 34px;
+  width: clamp(34px, calc(34px * var(--nara-text-scale, 1)), 42px);
+  height: clamp(34px, calc(34px * var(--nara-text-scale, 1)), 42px);
+  font-size: clamp(10.5px, 0.7rem, 14.5px);
+  --nara-avatar-ring-width: 2.25px;
+  --nara-avatar-ring-gap: 1.5px;
   flex-shrink: 0;
 }
 

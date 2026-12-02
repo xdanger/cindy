@@ -301,4 +301,54 @@ describe('AccountAvatarButton connection ring lifecycle', () => {
     expect(btn.querySelector('.nara-avatar-punch-wave')).toBeNull();
     expect(btn.querySelector('.nara-avatar-orbit-spinner')).toBeNull();
   });
+
+  it('binds unique SVG gradient and sheen definitions per avatar instance without ID collisions', () => {
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <AccountAvatarButton
+            initials="YD"
+            displayName="Desktop"
+            accountOpen={false}
+            connectionState="connected"
+            onlineRunnerCount={1}
+            onClick={() => undefined}
+          />
+          <AccountAvatarButton
+            initials="YD"
+            displayName="Mobile"
+            accountOpen={false}
+            connectionState="connecting"
+            onlineRunnerCount={0}
+            onClick={() => undefined}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    const buttons = [...container.querySelectorAll('button.nara-avatar-btn')];
+    expect(buttons).toHaveLength(2);
+
+    const gradientIds = new Set<string>();
+    for (const btn of buttons) {
+      const arc = btn.querySelector('circle.nara-avatar-connected-arc');
+      const sheen = btn.querySelector('circle.nara-avatar-connected-sheen');
+      const arcStroke = arc?.getAttribute('stroke') ?? '';
+      const sheenStroke = sheen?.getAttribute('stroke') ?? '';
+      const arcMatch = /^url\(#([A-Za-z0-9_-]+)\)$/.exec(arcStroke);
+      const sheenMatch = /^url\(#([A-Za-z0-9_-]+)\)$/.exec(sheenStroke);
+      expect(arcMatch).not.toBeNull();
+      expect(sheenMatch).not.toBeNull();
+
+      const arcGradId = arcMatch![1];
+      const sheenGradId = sheenMatch![1];
+      expect(arcGradId).not.toBe(sheenGradId);
+      expect(btn.querySelector(`linearGradient#${arcGradId} stop`)).not.toBeNull();
+      expect(btn.querySelector(`linearGradient#${sheenGradId} stop`)).not.toBeNull();
+      gradientIds.add(arcGradId);
+      gradientIds.add(sheenGradId);
+    }
+
+    expect(gradientIds.size).toBe(4);
+  });
 });

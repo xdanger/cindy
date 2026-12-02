@@ -1139,6 +1139,14 @@
   --nara-green: var(--nara-diff-add-filtered);
   --nara-red: var(--nara-diff-remove-filtered);
   --nara-amber: #7c3aed;
+  --nara-avatar-connected-deep: #2a529d;
+  --nara-avatar-connected-core: var(--nara-green);
+  --nara-avatar-connected-mid: #4757d4;
+  --nara-avatar-connected-highlight: #5b68e6;
+  --nara-avatar-connecting-deep: #6029ba;
+  --nara-avatar-connecting-core: var(--nara-amber);
+  --nara-avatar-connecting-mid: #8936eb;
+  --nara-avatar-connecting-highlight: #9d4ff5;
 }
 
 :root[data-theme="dark"][data-color-filters="on"],
@@ -1146,6 +1154,14 @@
   --nara-green: var(--nara-diff-add-filtered);
   --nara-red: var(--nara-diff-remove-filtered);
   --nara-amber: #c084fc;
+  --nara-avatar-connected-deep: #4483e5;
+  --nara-avatar-connected-core: var(--nara-green);
+  --nara-avatar-connected-mid: #7192ee;
+  --nara-avatar-connected-highlight: #cbdbfa;
+  --nara-avatar-connecting-deep: #a061ee;
+  --nara-avatar-connecting-core: var(--nara-amber);
+  --nara-avatar-connecting-mid: #d77efa;
+  --nara-avatar-connecting-highlight: #edc4fe;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -1154,5 +1170,47 @@
     --nara-green: var(--nara-diff-add-filtered);
     --nara-red: var(--nara-diff-remove-filtered);
     --nara-amber: #c084fc;
+    --nara-avatar-connected-deep: #4483e5;
+    --nara-avatar-connected-core: var(--nara-green);
+    --nara-avatar-connected-mid: #7192ee;
+    --nara-avatar-connected-highlight: #cbdbfa;
+    --nara-avatar-connecting-deep: #a061ee;
+    --nara-avatar-connecting-core: var(--nara-amber);
+    --nara-avatar-connecting-mid: #d77efa;
+    --nara-avatar-connecting-highlight: #edc4fe;
+  }
+}
+
+@supports (color: color-mix(in srgb, white 50%, black)) {
+  :root[data-color-filters="on"],
+  :root[data-palette][data-color-filters="on"] {
+    --nara-avatar-connected-deep: color-mix(in srgb, var(--nara-green) 42%, #1e3a8a);
+    --nara-avatar-connected-mid: color-mix(in srgb, var(--nara-green) 38%, #4f46e5);
+    --nara-avatar-connected-highlight: color-mix(in srgb, var(--nara-green) 20%, #6366f1);
+    --nara-avatar-connecting-deep: color-mix(in srgb, var(--nara-amber) 42%, #4c1d95);
+    --nara-avatar-connecting-mid: color-mix(in srgb, var(--nara-amber) 44%, #9333ea);
+    --nara-avatar-connecting-highlight: color-mix(in srgb, var(--nara-amber) 24%, #a855f7);
+  }
+
+  :root[data-theme="dark"][data-color-filters="on"],
+  :root[data-theme="dark"][data-palette][data-color-filters="on"] {
+    --nara-avatar-connected-deep: color-mix(in srgb, var(--nara-green) 58%, #2563eb);
+    --nara-avatar-connected-mid: color-mix(in srgb, var(--nara-green) 42%, #818cf8);
+    --nara-avatar-connected-highlight: color-mix(in srgb, var(--nara-green) 16%, #e0e7ff);
+    --nara-avatar-connecting-deep: color-mix(in srgb, var(--nara-amber) 62%, #6d28d9);
+    --nara-avatar-connecting-mid: color-mix(in srgb, var(--nara-amber) 42%, #e879f9);
+    --nara-avatar-connecting-highlight: color-mix(in srgb, var(--nara-amber) 16%, #f5d0fe);
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"])[data-color-filters="on"],
+    :root:not([data-theme="light"])[data-palette][data-color-filters="on"] {
+      --nara-avatar-connected-deep: color-mix(in srgb, var(--nara-green) 58%, #2563eb);
+      --nara-avatar-connected-mid: color-mix(in srgb, var(--nara-green) 42%, #818cf8);
+      --nara-avatar-connected-highlight: color-mix(in srgb, var(--nara-green) 16%, #e0e7ff);
+      --nara-avatar-connecting-deep: color-mix(in srgb, var(--nara-amber) 62%, #6d28d9);
+      --nara-avatar-connecting-mid: color-mix(in srgb, var(--nara-amber) 42%, #e879f9);
+      --nara-avatar-connecting-highlight: color-mix(in srgb, var(--nara-amber) 16%, #f5d0fe);
+    }
   }
 }

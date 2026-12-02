@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { useI18n } from '../i18n';
 import type { RunnerDevice } from '../types';
 
@@ -92,6 +92,9 @@ export function AccountAvatarButton({
   onClick,
 }: AccountAvatarButtonProps) {
   const { t } = useI18n();
+  const rawGradientId = useId().replace(/[^a-zA-Z0-9_-]/g, '');
+  const connectedGradientId = `nara-avatar-connected-${rawGradientId}`;
+  const connectedSheenId = `nara-avatar-sheen-${rawGradientId}`;
   const connected = connectionState === 'connected';
   const [phase, setPhase] = useState<AvatarConnectionPhase>(() =>
     connected ? 'connected' : 'connecting',
@@ -167,12 +170,50 @@ export function AccountAvatarButton({
         fill="none"
         aria-hidden="true"
       >
+        <defs>
+          {/* SVG is rotated -90deg so (0%, 0%) maps to visual bottom-left and (100%, 100%) to top-right */}
+          <linearGradient
+            id={connectedGradientId}
+            x1="8%"
+            y1="8%"
+            x2="92%"
+            y2="92%"
+          >
+            <stop offset="0%" className="nara-avatar-stop-connected-deep" />
+            <stop offset="38%" className="nara-avatar-stop-connected-core" />
+            <stop offset="74%" className="nara-avatar-stop-connected-mid" />
+            <stop offset="100%" className="nara-avatar-stop-connected-highlight" />
+          </linearGradient>
+          <linearGradient
+            id={connectedSheenId}
+            x1="18%"
+            y1="18%"
+            x2="94%"
+            y2="94%"
+          >
+            <stop offset="0%" stopColor="#ffffff" stopOpacity="0" />
+            <stop offset="56%" stopColor="#ffffff" stopOpacity="0" />
+            <stop offset="86%" stopColor="#ffffff" stopOpacity="0.28" />
+            <stop offset="100%" stopColor="#ffffff" stopOpacity="0.58" />
+          </linearGradient>
+        </defs>
         <circle
           className="nara-avatar-connected-arc"
           cx="18"
           cy="18"
-          r="17"
-          strokeWidth="2"
+          r="16.75"
+          stroke={`url(#${connectedGradientId})`}
+          strokeWidth="2.5"
+          strokeLinecap="round"
+          pathLength={100}
+        />
+        <circle
+          className="nara-avatar-connected-sheen"
+          cx="18"
+          cy="18"
+          r="17.15"
+          stroke={`url(#${connectedSheenId})`}
+          strokeWidth="0.9"
           strokeLinecap="round"
           pathLength={100}
         />
