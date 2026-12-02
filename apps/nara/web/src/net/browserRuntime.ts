@@ -5333,7 +5333,11 @@ export class BrowserNaraRuntime {
     let beforeId: string | undefined;
     let sawAnyVisibleMessage = false;
     for (let page = 0; page < 3; page += 1) {
-      const opts: Record<string, unknown> = beforeId ? { limit: pageSize, before: beforeId } : { limit: pageSize };
+      const opts: Record<string, unknown> = beforeId
+        ? { limit: pageSize, before: beforeId }
+        : completedBefore !== null
+          ? { limit: pageSize, beforeTs: completedBefore }
+          : { limit: pageSize };
       const raw = await this.controller.invoke(executorId, 'local-db:messages:list', [sessionId, opts]);
       const list = unwrapMessages(raw);
       if (list.length === 0) break;

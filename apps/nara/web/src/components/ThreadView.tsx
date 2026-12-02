@@ -361,7 +361,15 @@ export const TranscriptItemRow = memo(
         a.isLive === b.isLive &&
         a.usage?.money?.amount === b.usage?.money?.amount &&
         a.usage?.money?.currency === b.usage?.money?.currency &&
-        a.usage?.totalTokens === b.usage?.totalTokens
+        a.usage?.money?.kind === b.usage?.money?.kind &&
+        a.usage?.isEstimate === b.usage?.isEstimate &&
+        a.usage?.isUserTurnTotal === b.usage?.isUserTurnTotal &&
+        a.usage?.totalTokens === b.usage?.totalTokens &&
+        a.usage?.inputTokens === b.usage?.inputTokens &&
+        a.usage?.outputTokens === b.usage?.outputTokens &&
+        a.usage?.cacheReadTokens === b.usage?.cacheReadTokens &&
+        a.usage?.cacheCreateTokens === b.usage?.cacheCreateTokens &&
+        a.usage?.rawDetails === b.usage?.rawDetails
       );
     }
     if (a.kind === 'error' && b.kind === 'error') return a.text === b.text;

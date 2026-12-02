@@ -3821,21 +3821,23 @@ describe('BrowserNaraRuntime & review regressions', () => {
 
       let supportV1 = true;
       const forkCalls: unknown[][] = [];
+      const listOptsSeen: unknown[] = [];
       vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel, args = []) => {
         if (channel === 'local-db:sessions:get') {
           return {
             id: 's1',
-            clearedAt: 1000,
-            activeTurnStartedAt: 5000,
-            lastTurnEndedAt: 4000,
+            clearedAt: 1_700_000_001_000,
+            activeTurnStartedAt: 1_700_000_005_000,
+            lastTurnEndedAt: 1_700_000_004_000,
           };
         }
         if (channel === 'local-db:messages:list') {
+          listOptsSeen.push(args[1]);
           return [
-            { id: 'm0', clientId: 'c0', role: 'assistant', content: 'before clear', createdAt: 900 },
-            { id: 'm1', clientId: 'c1', role: 'user', content: 'q1', createdAt: 2000 },
-            { id: 'm2', clientId: 'c2', role: 'assistant', content: 'done reply', createdAt: 3500 },
-            { id: 'm3', clientId: 'c3', role: 'assistant', content: 'in-flight reply', createdAt: 5200 },
+            { id: 'm0', clientId: 'c0', role: 'assistant', content: 'before clear', createdAt: 1_700_000_000_900 },
+            { id: 'm1', clientId: 'c1', role: 'user', content: 'q1', createdAt: 1_700_000_002_000 },
+            { id: 'm2', clientId: 'c2', role: 'assistant', content: 'done reply', createdAt: 1_700_000_003_500 },
+            { id: 'm3', clientId: 'c3', role: 'assistant', content: 'in-flight reply', createdAt: 1_700_000_005_200 },
           ];
         }
         if (channel === 'maker:fork') {
@@ -3860,8 +3862,9 @@ describe('BrowserNaraRuntime & review regressions', () => {
         return null;
       });
 
-      // 1. Sidebar thread-level fork resolves latest completed assistant (c2), skipping cleared (c0) and in-flight (c3).
+      // 1. Sidebar thread-level fork queries before the active-turn boundary (`beforeTs: 1_700_000_004_001`) and resolves latest completed assistant (c2), skipping cleared (c0) and in-flight (c3).
       const v1Res = await rt.forkThread('dev-1::s1');
+      expect(listOptsSeen[0]).toEqual({ limit: 100, beforeTs: 1_700_000_004_001 });
       expect(v1Res).toEqual({
         threadId: 'dev-1::fork-v1',
         executorId: 'dev-1',
