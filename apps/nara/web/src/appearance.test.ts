@@ -190,19 +190,47 @@ describe('Amp color palettes and appearance preferences', () => {
 
       const lightsOut = getColorPalette('theme-6');
       syncThemeColorMeta('system', { light: lightsOut.lightShell, dark: lightsOut.darkShell });
-      expect(lightMeta.getAttribute('content')).toBe('#ffffff');
+      expect(lightMeta.getAttribute('content')).toBe('#f7f7f7');
       expect(lightMeta.getAttribute('media')).toBe('(prefers-color-scheme: light)');
       expect(darkMeta.getAttribute('content')).toBe('#000000');
       expect(darkMeta.getAttribute('media')).toBe('(prefers-color-scheme: dark)');
 
       const navy = getColorPalette('theme-5');
       syncThemeColorMeta('dark', { light: navy.lightShell, dark: navy.darkShell });
-      expect(lightMeta.getAttribute('content')).toBe('#111b26');
+      expect(lightMeta.getAttribute('content')).toBe('#090f16');
       expect(lightMeta.getAttribute('media')).toBeNull();
-      expect(darkMeta.getAttribute('content')).toBe('#111b26');
+      expect(darkMeta.getAttribute('content')).toBe('#090f16');
       expect(darkMeta.getAttribute('media')).toBeNull();
     } finally {
       (globalThis as { document: unknown }).document = prevDoc;
+    }
+  });
+
+  // Basis: Amp aligns shell (--space-thread-layout-canvas) and main inset surface
+  // (--app-surface-background) so the inset pane is always brighter than the outer shell
+  // in both light and dark modes (except AMOLED true-black theme-6).
+  // Coverage gap: Previously appearance.ts inverted dark-mode elevation (darkShell > darkSurface).
+  // Minimal failing input: Any non-AMOLED palette where darkSurface luminance <= darkShell luminance.
+  // Tier: unit
+  it('preserves Amp shell-vs-surface elevation polarity across all 7 palettes', () => {
+    const luminance = (hex: string) => {
+      const n = Number.parseInt(hex.slice(1), 16);
+      const r = (n >> 16) & 0xff;
+      const g = (n >> 8) & 0xff;
+      const b = n & 0xff;
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+
+    for (const pal of COLOR_PALETTES) {
+      expect(pal.lightSurface).toMatch(/^#[0-9a-f]{6}$/i);
+      expect(pal.darkSurface).toMatch(/^#[0-9a-f]{6}$/i);
+      expect(luminance(pal.lightSurface)).toBeGreaterThan(luminance(pal.lightShell));
+      if (pal.id === 'theme-6') {
+        expect(pal.darkShell).toBe('#000000');
+        expect(pal.darkSurface).toBe('#000000');
+      } else {
+        expect(luminance(pal.darkSurface)).toBeGreaterThan(luminance(pal.darkShell));
+      }
     }
   });
 });

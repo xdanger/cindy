@@ -1,33 +1,62 @@
 :root {
-  /* Amp-inspired shell & surface hierarchy */
-  --nara-shell: #fbfafe;
-  --nara-surface: #ffffff;
-  --nara-elevated: #ffffff;
-  --nara-subtle: #f4f2fa;
+  /* Amp-exact shell & surface hierarchy (default: Theme 3 — Remarkable Dusk) */
+  --nara-background: #fbfafe;
+  --nara-shell: #f3f1f8;
+  --nara-surface: #fbfafe;
+  --nara-elevated: #fbfafe;
+  --nara-input-bg: #fdfcfe;
+  --nara-card: rgba(34, 30, 50, 0.024);
+  --nara-subtle: #ece9f1;
   --nara-border: rgba(96, 81, 136, 0.13);
-  --nara-border-strong: rgba(96, 81, 136, 0.24);
-  --nara-hover: rgba(96, 81, 136, 0.065);
-  --nara-selected: rgba(96, 81, 136, 0.11);
+  --nara-border-strong: rgba(52, 40, 96, 0.18);
+  --nara-selected: rgba(72, 46, 129, 0.09);
+  --nara-hover: rgba(72, 46, 129, 0.05);
 
   --nara-fg: #171428;
-  --nara-fg-secondary: #58526e;
-  --nara-fg-muted: #7b7591;
-  --nara-fg-placeholder: #a49eb8;
+  --nara-fg-secondary: #403a51;
+  --nara-fg-muted: #5a546a;
+  --nara-fg-placeholder: rgba(90, 84, 106, 0.68);
 
   --nara-cta-bg: #171428;
-  --nara-cta-fg: #ffffff;
-  --nara-cta-hover: #2c2745;
+  --nara-cta-fg: #fbfafe;
+  --nara-cta-hover: #30294e;
 
-  --nara-user-bubble-bg: #f1eef9;
-  --nara-user-bubble-border: rgba(96, 81, 136, 0.14);
+  --nara-secondary-bg: #ded7ee;
+  --nara-secondary-hover: #cfc6e6;
+  --nara-secondary-fg: #30294e;
 
-  --nara-code-bg: #f6f5fa;
-  --nara-code-header: #eeecf5;
-  --nara-inline-code-bg: rgba(96, 81, 136, 0.09);
+  --nara-user-bubble-bg: #ede9f7;
+  --nara-user-bubble-fg: #241a3d;
+  --nara-user-bubble-border: transparent;
+  --nara-user-bubble-glow-1: 98 70 180;
+  --nara-user-bubble-glow-2: 80 70 160;
+  --nara-user-bubble-glow-3: 160 70 150;
+  --nara-user-bubble-glow-a1: 0.085;
+  --nara-user-bubble-glow-a2: 0.075;
+  --nara-user-bubble-glow-a3: 0.085;
+  --nara-user-bubble-pos-2: 150% 35%;
+  --nara-user-bubble-pos-3: 150% 90%;
 
-  --nara-blue: #2563eb;
-  --nara-green: #16a34a;
-  --nara-amber: #d97706;
+  --nara-code-bg: rgba(23, 20, 40, 0.05);
+  --nara-code-header: rgba(23, 20, 40, 0.03);
+  --nara-code-border: rgba(23, 20, 40, 0.1);
+  --nara-inline-code-bg: rgba(23, 20, 40, 0.06);
+
+  --nara-composer-outline: rgba(0, 0, 0, 0.15);
+  --nara-composer-outline-focus: rgba(0, 0, 0, 0.24);
+
+  --nara-panel-ring: rgba(0, 0, 0, 0.06);
+  --nara-panel-shadow:
+    0 0 0 1px var(--nara-panel-ring),
+    0 1px 2px rgba(0, 0, 0, 0.04),
+    0 4px 12px -4px rgba(0, 0, 0, 0.08);
+
+  --nara-overlay-nav-bg: color-mix(in srgb, var(--nara-surface) 97%, var(--nara-fg) 3%);
+  --nara-overlay-content-bg: var(--nara-surface);
+
+  --nara-blue: #286bbd;
+  --nara-green: #059669;
+  --nara-amber: #a07013;
   --nara-red: #dc2626;
 
   --nara-tag-red: #ed615f;
@@ -44,12 +73,12 @@
   --nara-tag-white: #ffffff;
   --nara-tag-white-check: #525252;
 
-  --nara-shimmer-base: #7b7591;
-  --nara-shimmer-mid: #4f46e5;
-  --nara-shimmer-peak: #171428;
+  --nara-shimmer-base: #5a546a;
+  --nara-shimmer-mid: #171428;
+  --nara-shimmer-peak: #5a546a;
 
-  --nara-shadow-modal: 0 20px 50px -12px rgba(23, 20, 40, 0.18), 0 0 0 1px var(--nara-border);
-  --nara-shadow-popover: 0 10px 30px -8px rgba(23, 20, 40, 0.14), 0 0 0 1px var(--nara-border);
+  --nara-shadow-modal: 0 0 0 1px rgba(0, 0, 0, 0.08), 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -4px rgba(0, 0, 0, 0.1);
+  --nara-shadow-popover: 0 0 0 1px rgba(0, 0, 0, 0.08), 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -2px rgba(0, 0, 0, 0.1);
   --nara-scrim: rgba(248, 250, 252, 0.78);
   --nara-new-thread-scrim: rgba(0, 0, 0, 0.25);
 
@@ -81,34 +110,63 @@
 }
 
 :root[data-theme="dark"] {
-  --nara-shell: #171521;
-  --nara-surface: #0e0d14;
-  --nara-elevated: #1c1928;
-  --nara-subtle: #201d2d;
-  --nara-border: rgba(186, 174, 224, 0.13);
-  --nara-border-strong: rgba(186, 174, 224, 0.24);
-  --nara-hover: rgba(186, 174, 224, 0.075);
-  --nara-selected: rgba(186, 174, 224, 0.14);
+  --nara-background: #0e0c17;
+  --nara-shell: #14111f;
+  --nara-surface: #1e1a2e;
+  --nara-elevated: #1e1a2e;
+  --nara-input-bg: #0e0c17;
+  --nara-card: rgba(247, 245, 253, 0.035);
+  --nara-subtle: rgba(72, 46, 129, 0.16);
+  --nara-border: rgba(165, 146, 229, 0.12);
+  --nara-border-strong: rgba(247, 245, 253, 0.16);
+  --nara-selected: rgba(135, 106, 218, 0.16);
+  --nara-hover: rgba(135, 106, 218, 0.09);
 
-  --nara-fg: #f0eef7;
-  --nara-fg-secondary: #b6b0ca;
-  --nara-fg-muted: #8b84a3;
-  --nara-fg-placeholder: #655f7c;
+  --nara-fg: #d4d2db;
+  --nara-fg-secondary: #c4c0ce;
+  --nara-fg-muted: #a9a3b9;
+  --nara-fg-placeholder: rgba(169, 163, 185, 0.65);
 
-  --nara-cta-bg: #f0eef7;
-  --nara-cta-fg: #14121f;
-  --nara-cta-hover: #dcd8ea;
+  --nara-cta-bg: #f7f5fd;
+  --nara-cta-fg: #0e0c17;
+  --nara-cta-hover: #e1dded;
 
-  --nara-user-bubble-bg: #221e33;
-  --nara-user-bubble-border: rgba(186, 174, 224, 0.16);
+  --nara-secondary-bg: #2b2544;
+  --nara-secondary-hover: #362f52;
+  --nara-secondary-fg: #f7f5fd;
 
-  --nara-code-bg: #161421;
-  --nara-code-header: #1d1a2a;
-  --nara-inline-code-bg: rgba(186, 174, 224, 0.13);
+  --nara-user-bubble-bg: #302745;
+  --nara-user-bubble-fg: #e7e2f3;
+  --nara-user-bubble-border: rgba(246, 255, 245, 0.072);
+  --nara-user-bubble-glow-1: 162 143 225;
+  --nara-user-bubble-glow-2: 110 95 175;
+  --nara-user-bubble-glow-3: 190 110 180;
+  --nara-user-bubble-glow-a1: 0.065;
+  --nara-user-bubble-glow-a2: 0.055;
+  --nara-user-bubble-glow-a3: 0.065;
+  --nara-user-bubble-pos-2: 75% 35%;
+  --nara-user-bubble-pos-3: 55% 90%;
 
-  --nara-blue: #60a5fa;
-  --nara-green: #4ade80;
-  --nara-amber: #fbbf24;
+  --nara-code-bg: rgba(212, 210, 219, 0.05);
+  --nara-code-header: rgba(212, 210, 219, 0.03);
+  --nara-code-border: rgba(212, 210, 219, 0.1);
+  --nara-inline-code-bg: rgba(72, 46, 129, 0.16);
+
+  --nara-composer-outline: rgba(255, 255, 255, 0.1);
+  --nara-composer-outline-focus: rgba(255, 255, 255, 0.2);
+
+  --nara-panel-ring: rgba(255, 255, 255, 0.07);
+  --nara-panel-shadow:
+    0 0 0 1px var(--nara-panel-ring),
+    0 1px 2px rgba(0, 0, 0, 0.2),
+    0 4px 12px -4px rgba(0, 0, 0, 0.35);
+
+  --nara-overlay-nav-bg: var(--nara-surface);
+  --nara-overlay-content-bg: color-mix(in srgb, var(--nara-surface) 97%, var(--nara-fg) 3%);
+
+  --nara-blue: #6ca0e0;
+  --nara-green: #34d399;
+  --nara-amber: #d6a038;
   --nara-red: #f87171;
 
   --nara-tag-pink: #e79fc1;
@@ -116,46 +174,75 @@
   --nara-tag-teal: #75bfb4;
   --nara-tag-indigo: #999fdf;
 
-  --nara-shimmer-base: #837c9c;
-  --nara-shimmer-mid: #a5b4fc;
-  --nara-shimmer-peak: #ffffff;
+  --nara-shimmer-base: #a9a3b9;
+  --nara-shimmer-mid: #d4d2db;
+  --nara-shimmer-peak: #a9a3b9;
 
-  --nara-shadow-modal: 0 24px 60px -12px rgba(0, 0, 0, 0.65), 0 0 0 1px var(--nara-border-strong);
-  --nara-shadow-popover: 0 12px 32px -8px rgba(0, 0, 0, 0.55), 0 0 0 1px var(--nara-border-strong);
+  --nara-shadow-modal: 0 0 0 1px rgba(255, 255, 255, 0.1), 0 10px 24px -6px rgba(0, 0, 0, 0.8), 0 2px 8px -2px rgba(0, 0, 0, 0.6);
+  --nara-shadow-popover: 0 0 0 1px rgba(255, 255, 255, 0.1), 0 10px 24px -6px rgba(0, 0, 0, 0.8), 0 2px 8px -2px rgba(0, 0, 0, 0.6);
   --nara-scrim: rgba(10, 10, 14, 0.64);
   --nara-new-thread-scrim: var(--nara-scrim);
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --nara-shell: #171521;
-    --nara-surface: #0e0d14;
-    --nara-elevated: #1c1928;
-    --nara-subtle: #201d2d;
-    --nara-border: rgba(186, 174, 224, 0.13);
-    --nara-border-strong: rgba(186, 174, 224, 0.24);
-    --nara-hover: rgba(186, 174, 224, 0.075);
-    --nara-selected: rgba(186, 174, 224, 0.14);
+    --nara-background: #0e0c17;
+    --nara-shell: #14111f;
+    --nara-surface: #1e1a2e;
+    --nara-elevated: #1e1a2e;
+    --nara-input-bg: #0e0c17;
+    --nara-card: rgba(247, 245, 253, 0.035);
+    --nara-subtle: rgba(72, 46, 129, 0.16);
+    --nara-border: rgba(165, 146, 229, 0.12);
+    --nara-border-strong: rgba(247, 245, 253, 0.16);
+    --nara-selected: rgba(135, 106, 218, 0.16);
+    --nara-hover: rgba(135, 106, 218, 0.09);
 
-    --nara-fg: #f0eef7;
-    --nara-fg-secondary: #b6b0ca;
-    --nara-fg-muted: #8b84a3;
-    --nara-fg-placeholder: #655f7c;
+    --nara-fg: #d4d2db;
+    --nara-fg-secondary: #c4c0ce;
+    --nara-fg-muted: #a9a3b9;
+    --nara-fg-placeholder: rgba(169, 163, 185, 0.65);
 
-    --nara-cta-bg: #f0eef7;
-    --nara-cta-fg: #14121f;
-    --nara-cta-hover: #dcd8ea;
+    --nara-cta-bg: #f7f5fd;
+    --nara-cta-fg: #0e0c17;
+    --nara-cta-hover: #e1dded;
 
-    --nara-user-bubble-bg: #221e33;
-    --nara-user-bubble-border: rgba(186, 174, 224, 0.16);
+    --nara-secondary-bg: #2b2544;
+    --nara-secondary-hover: #362f52;
+    --nara-secondary-fg: #f7f5fd;
 
-    --nara-code-bg: #161421;
-    --nara-code-header: #1d1a2a;
-    --nara-inline-code-bg: rgba(186, 174, 224, 0.13);
+    --nara-user-bubble-bg: #302745;
+    --nara-user-bubble-fg: #e7e2f3;
+    --nara-user-bubble-border: rgba(246, 255, 245, 0.072);
+    --nara-user-bubble-glow-1: 162 143 225;
+    --nara-user-bubble-glow-2: 110 95 175;
+    --nara-user-bubble-glow-3: 190 110 180;
+    --nara-user-bubble-glow-a1: 0.065;
+    --nara-user-bubble-glow-a2: 0.055;
+    --nara-user-bubble-glow-a3: 0.065;
+    --nara-user-bubble-pos-2: 75% 35%;
+    --nara-user-bubble-pos-3: 55% 90%;
 
-    --nara-blue: #60a5fa;
-    --nara-green: #4ade80;
-    --nara-amber: #fbbf24;
+    --nara-code-bg: rgba(212, 210, 219, 0.05);
+    --nara-code-header: rgba(212, 210, 219, 0.03);
+    --nara-code-border: rgba(212, 210, 219, 0.1);
+    --nara-inline-code-bg: rgba(72, 46, 129, 0.16);
+
+    --nara-composer-outline: rgba(255, 255, 255, 0.1);
+    --nara-composer-outline-focus: rgba(255, 255, 255, 0.2);
+
+    --nara-panel-ring: rgba(255, 255, 255, 0.07);
+    --nara-panel-shadow:
+      0 0 0 1px var(--nara-panel-ring),
+      0 1px 2px rgba(0, 0, 0, 0.2),
+      0 4px 12px -4px rgba(0, 0, 0, 0.35);
+
+    --nara-overlay-nav-bg: var(--nara-surface);
+    --nara-overlay-content-bg: color-mix(in srgb, var(--nara-surface) 97%, var(--nara-fg) 3%);
+
+    --nara-blue: #6ca0e0;
+    --nara-green: #34d399;
+    --nara-amber: #d6a038;
     --nara-red: #f87171;
 
     --nara-tag-pink: #e79fc1;
@@ -163,8 +250,12 @@
     --nara-tag-teal: #75bfb4;
     --nara-tag-indigo: #999fdf;
 
-    --nara-shadow-modal: 0 24px 60px -12px rgba(0, 0, 0, 0.65), 0 0 0 1px var(--nara-border-strong);
-    --nara-shadow-popover: 0 12px 32px -8px rgba(0, 0, 0, 0.55), 0 0 0 1px var(--nara-border-strong);
+    --nara-shimmer-base: #a9a3b9;
+    --nara-shimmer-mid: #d4d2db;
+    --nara-shimmer-peak: #a9a3b9;
+
+    --nara-shadow-modal: 0 0 0 1px rgba(255, 255, 255, 0.1), 0 10px 24px -6px rgba(0, 0, 0, 0.8), 0 2px 8px -2px rgba(0, 0, 0, 0.6);
+    --nara-shadow-popover: 0 0 0 1px rgba(255, 255, 255, 0.1), 0 10px 24px -6px rgba(0, 0, 0, 0.8), 0 2px 8px -2px rgba(0, 0, 0, 0.6);
     --nara-scrim: rgba(10, 10, 14, 0.64);
     --nara-new-thread-scrim: var(--nara-scrim);
   }
@@ -288,7 +379,7 @@ button:disabled {
 
 .nara-sidebar-resizer:focus-visible::after {
   width: 3px;
-  background: var(--nara-accent);
+  background: var(--nara-ring);
 }
 
 .nara-sidebar-toggle-btn {
@@ -757,8 +848,8 @@ button:disabled {
 
 .nara-buddy-avatar-fallback {
   border-radius: 999px;
-  background: linear-gradient(135deg, #6366f1, #8b5cf6);
-  color: #ffffff;
+  background: var(--nara-secondary-bg);
+  color: var(--nara-secondary-fg);
   font-size: 0.75rem;
   font-weight: 600;
   display: inline-flex;
@@ -1056,14 +1147,14 @@ button:disabled {
   height: 30px;
   padding: 0 10px 0 28px;
   border-radius: 8px;
-  border: 1px solid var(--nara-border);
-  background: var(--nara-surface);
+  border: 1px solid var(--nara-border-strong);
+  background: var(--nara-input-bg);
   font-size: 0.78125rem;
   outline: none;
 }
 
 .nara-search-input:focus {
-  border-color: var(--nara-border-strong);
+  border-color: var(--nara-ring);
 }
 
 .nara-search-box {
@@ -1676,7 +1767,8 @@ button:disabled {
   min-width: 0;
   height: 100%;
   background: var(--nara-surface);
-  border: 1px solid var(--nara-border);
+  border: none;
+  box-shadow: var(--nara-panel-shadow);
   border-radius: 12px;
   display: flex;
   flex-direction: column;
@@ -1770,7 +1862,7 @@ button:disabled {
 
 .nara-tab-trigger:focus-visible,
 .nara-tab-close:focus-visible {
-  outline: 2px solid var(--nara-blue);
+  outline: 2px solid var(--nara-ring);
   outline-offset: -2px;
 }
 
@@ -2065,15 +2157,36 @@ button:disabled {
 .nara-msg-user-bubble {
   max-width: 78%;
   min-width: 0;
-  padding: 11px 15px;
-  border-radius: 14px;
-  background: var(--nara-user-bubble-bg);
-  border: 1px solid var(--nara-user-bubble-border);
-  color: var(--nara-fg);
+  padding: 10px 14px;
+  border-radius: 12px;
+  background-color: var(--nara-user-bubble-bg);
+  background-image:
+    radial-gradient(
+      ellipse 70% 400px at 25% 20%,
+      rgb(var(--nara-user-bubble-glow-1) / var(--nara-user-bubble-glow-a1)) 0%,
+      transparent 100%
+    ),
+    radial-gradient(
+      ellipse 70% 400px at var(--nara-user-bubble-pos-2),
+      rgb(var(--nara-user-bubble-glow-2) / var(--nara-user-bubble-glow-a2)) 0%,
+      transparent 100%
+    ),
+    radial-gradient(
+      ellipse 70% 400px at var(--nara-user-bubble-pos-3),
+      rgb(var(--nara-user-bubble-glow-3) / var(--nara-user-bubble-glow-a3)) 0%,
+      transparent 100%
+    );
+  box-shadow: inset 0 0 0 1px var(--nara-user-bubble-border);
+  color: var(--nara-user-bubble-fg);
   font-size: 0.875rem;
   line-height: 1.55;
   word-break: break-word;
   overflow-wrap: anywhere;
+}
+
+.nara-msg-user-bubble a,
+.nara-msg-user-bubble .nara-prose a {
+  color: color-mix(in srgb, var(--nara-blue) 72%, var(--nara-user-bubble-fg));
 }
 
 /* Collapsible work-activity group (rolling latest-5 live preview while running, auto-collapses when done) */
@@ -2391,7 +2504,7 @@ button:disabled {
   border-radius: 10px;
   border: 1px solid color-mix(in srgb, var(--nara-red) 35%, transparent);
   background: color-mix(in srgb, var(--nara-red) 7%, transparent);
-  color: var(--nara-red);
+  color: color-mix(in srgb, var(--nara-red) 84%, var(--nara-fg));
   font-size: 0.8125rem;
 }
 
@@ -2451,8 +2564,8 @@ button:disabled {
 .nara-prose blockquote {
   margin: 0.9em 0;
   padding: 2px 0 2px 14px;
-  border-left: 2.5px solid var(--nara-border-strong);
-  color: var(--nara-fg-secondary);
+  border-left: 3px solid color-mix(in srgb, var(--nara-fg-muted) 45%, transparent);
+  color: color-mix(in oklab, var(--nara-fg) 80%, transparent);
 }
 
 .nara-prose a {
@@ -2472,8 +2585,8 @@ button:disabled {
   font-size: 0.86em;
   padding: 1.5px 5px;
   border-radius: 5px;
-  background: var(--nara-code-bg);
-  border: 1px solid var(--nara-border);
+  background: var(--nara-inline-code-bg);
+  border: none;
 }
 
 .nara-prose pre {
@@ -2492,7 +2605,7 @@ button:disabled {
 
 .nara-code-block {
   margin: 1em 0;
-  border: 1px solid var(--nara-border);
+  border: 1px solid var(--nara-code-border);
   border-radius: 10px;
   overflow: hidden;
   background: var(--nara-code-bg);
@@ -2549,13 +2662,13 @@ button:disabled {
 }
 
 .nara-prose thead {
-  background: var(--nara-code-bg);
+  background: color-mix(in srgb, var(--nara-subtle) 28%, transparent);
 }
 
 .nara-prose th {
   text-align: left;
-  font-weight: 600;
-  color: var(--nara-fg-secondary);
+  font-weight: 500;
+  color: var(--nara-fg-muted);
   padding: 9px 13px;
   border-bottom: 1px solid var(--nara-border);
 }
@@ -3709,9 +3822,9 @@ button:disabled {
   min-width: 132px;
   padding: 4px;
   border-radius: 10px;
-  border: 1px solid var(--nara-border-strong);
-  background: var(--nara-surface);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.2);
+  border: 1px solid var(--nara-border);
+  background: var(--nara-elevated);
+  box-shadow: var(--nara-shadow-popover);
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -3861,69 +3974,25 @@ button:disabled {
 
 .nara-composer-box {
   position: relative;
-  border: 1px solid var(--nara-border-strong);
-  border-radius: 18px;
-  background: var(--nara-elevated);
+  border: 1px solid var(--nara-composer-outline);
+  border-radius: 16px;
+  background: var(--nara-background);
   display: flex;
   flex-direction: column;
   overflow: visible;
-  box-shadow:
-    0 6px 20px -10px rgba(23, 20, 40, 0.14),
-    0 1px 2px rgba(23, 20, 40, 0.05),
-    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
   transition: border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
-}
-
-:root[data-theme="dark"] .nara-composer-box {
-  background: color-mix(in srgb, var(--nara-elevated) 92%, var(--nara-fg) 8%);
-  border-color: color-mix(in srgb, var(--nara-fg) 16%, transparent);
-  box-shadow:
-    0 10px 28px -12px rgba(0, 0, 0, 0.56),
-    0 1px 2px rgba(0, 0, 0, 0.34),
-    inset 0 1px 0 rgba(255, 255, 255, 0.06);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .nara-composer-box {
-    background: color-mix(in srgb, var(--nara-elevated) 92%, var(--nara-fg) 8%);
-    border-color: color-mix(in srgb, var(--nara-fg) 16%, transparent);
-    box-shadow:
-      0 10px 28px -12px rgba(0, 0, 0, 0.56),
-      0 1px 2px rgba(0, 0, 0, 0.34),
-      inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  }
 }
 
 .nara-composer-box.nara-command-card.is-inline {
   max-width: none;
   width: 100%;
-  border-radius: 18px;
+  border-radius: 16px;
 }
 
 .nara-composer-box:focus-within {
-  border-color: color-mix(in srgb, var(--nara-fg) 30%, transparent);
-  box-shadow:
-    0 8px 24px -10px rgba(23, 20, 40, 0.18),
-    0 0 0 1px color-mix(in srgb, var(--nara-fg) 9%, transparent),
-    inset 0 1px 0 rgba(255, 255, 255, 0.95);
-}
-
-:root[data-theme="dark"] .nara-composer-box:focus-within {
-  border-color: color-mix(in srgb, var(--nara-fg) 28%, transparent);
-  box-shadow:
-    0 12px 32px -12px rgba(0, 0, 0, 0.66),
-    0 0 0 1px color-mix(in srgb, var(--nara-fg) 10%, transparent),
-    inset 0 1px 0 rgba(255, 255, 255, 0.085);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .nara-composer-box:focus-within {
-    border-color: color-mix(in srgb, var(--nara-fg) 28%, transparent);
-    box-shadow:
-      0 12px 32px -12px rgba(0, 0, 0, 0.66),
-      0 0 0 1px color-mix(in srgb, var(--nara-fg) 10%, transparent),
-      inset 0 1px 0 rgba(255, 255, 255, 0.085);
-  }
+  border-color: var(--nara-composer-outline-focus);
+  box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.08);
 }
 
 .nara-composer-box.is-drag-over,
@@ -4037,12 +4106,12 @@ button:disabled {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(15, 13, 24, 0.36);
+  background: rgba(0, 0, 0, 0.36);
   color: #ffffff;
 }
 
 .nara-attach-thumb-overlay.is-error {
-  background: color-mix(in srgb, var(--nara-red) 44%, rgba(15, 13, 24, 0.42));
+  background: color-mix(in srgb, var(--nara-red) 44%, rgba(0, 0, 0, 0.42));
 }
 
 .nara-attach-remove {
@@ -4058,7 +4127,7 @@ button:disabled {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 2px 6px rgba(15, 13, 24, 0.18);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.18);
   opacity: 0;
   transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease;
 }
@@ -4789,12 +4858,15 @@ button:disabled {
   position: relative;
   width: 100%;
   max-width: 680px;
-  background: var(--nara-elevated);
   border-radius: 18px;
-  box-shadow: var(--nara-shadow-modal);
   display: flex;
   flex-direction: column;
   overflow: visible;
+}
+
+.nara-command-card:not(.is-inline) {
+  background: var(--nara-elevated);
+  box-shadow: var(--nara-shadow-modal);
 }
 
 .nara-command-body {
@@ -4888,12 +4960,12 @@ button:disabled {
   flex-wrap: wrap;
   padding: 10px 14px;
   border-top: 1px solid var(--nara-border);
-  background: color-mix(in srgb, var(--nara-subtle) 58%, var(--nara-elevated));
-  border-radius: 0 0 17px 17px;
+  background: transparent;
+  border-radius: 0 0 15px 15px;
 }
 
 .nara-new-thread-backdrop .nara-command-footer {
-  background: var(--nara-subtle);
+  background: color-mix(in srgb, var(--nara-subtle) 45%, transparent);
 }
 
 .nara-composer-footer {
@@ -4933,8 +5005,7 @@ button:disabled {
   padding: 0 12px;
   border-radius: 9999px;
   border: 1px solid var(--nara-border);
-  background: color-mix(in srgb, var(--nara-surface) 88%, var(--nara-elevated));
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+  background: color-mix(in srgb, var(--nara-fg) 3.5%, transparent);
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -4946,21 +5017,9 @@ button:disabled {
   transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 
-:root[data-theme="dark"] .nara-composer-pill {
-  background: color-mix(in srgb, var(--nara-fg) 6%, var(--nara-elevated));
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .nara-composer-pill {
-    background: color-mix(in srgb, var(--nara-fg) 6%, var(--nara-elevated));
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
-  }
-}
-
 .nara-composer-pill:hover:not(:disabled),
 .nara-composer-pill.is-open {
-  background: var(--nara-hover);
+  background: var(--nara-selected);
   border-color: var(--nara-border-strong);
 }
 
@@ -4969,20 +5028,8 @@ button:disabled {
 }
 
 .nara-composer-pill:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--nara-fg) 26%, transparent);
+  outline: 2px solid var(--nara-ring);
   outline-offset: 1px;
-}
-
-:root[data-theme="dark"] .nara-composer-pill:hover:not(:disabled),
-:root[data-theme="dark"] .nara-composer-pill.is-open {
-  background: color-mix(in srgb, var(--nara-fg) 11%, var(--nara-elevated));
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .nara-composer-pill:hover:not(:disabled),
-  :root:not([data-theme="light"]) .nara-composer-pill.is-open {
-    background: color-mix(in srgb, var(--nara-fg) 11%, var(--nara-elevated));
-  }
 }
 
 .nara-composer-pill.is-muted {
@@ -7372,9 +7419,7 @@ button:disabled {
   border-radius: 14px;
   background: var(--nara-shell);
   border: 1px solid var(--nara-border);
-  box-shadow:
-    0 18px 42px -12px rgba(23, 20, 40, 0.22),
-    0 4px 12px -2px rgba(23, 20, 40, 0.08);
+  box-shadow: var(--nara-shadow-modal);
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -7394,20 +7439,6 @@ button:disabled {
   transition:
     transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
     visibility 0s linear 0s;
-}
-
-:root[data-theme="dark"] .nara-mobile-drawer {
-  box-shadow:
-    0 24px 56px -12px rgba(0, 0, 0, 0.72),
-    0 0 0 1px var(--nara-border-strong);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .nara-mobile-drawer {
-    box-shadow:
-      0 24px 56px -12px rgba(0, 0, 0, 0.72),
-      0 0 0 1px var(--nara-border-strong);
-  }
 }
 
 .nara-sidebar.is-mobile {
@@ -7766,7 +7797,7 @@ button:disabled {
   padding: env(safe-area-inset-top) max(8px, env(safe-area-inset-right)) 0
     max(8px, env(safe-area-inset-left));
   border-bottom: 1px solid var(--nara-border);
-  background: var(--nara-shell);
+  background: var(--nara-surface);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -7827,7 +7858,7 @@ button:disabled {
   align-items: center;
   padding: 6px max(8px, env(safe-area-inset-right)) 6px max(8px, env(safe-area-inset-left));
   border-bottom: 1px solid var(--nara-border);
-  background: var(--nara-shell);
+  background: var(--nara-surface);
   flex-shrink: 0;
 }
 
@@ -7871,23 +7902,17 @@ button:disabled {
 
 /* Mobile / Narrow Split-Window (<= 767px, matching Amp) */
 @media (max-width: 767px) {
+  .nara-shell {
+    background: var(--nara-surface);
+  }
   .nara-main-wrap {
     padding: 0;
   }
   .nara-main-surface {
     border: none;
+    box-shadow: none;
     border-radius: 0;
-    background: var(--nara-shell);
-  }
-  :root[data-theme="dark"]:not([data-palette="theme-6"]) .nara-main-surface {
-    --nara-code-bg: color-mix(in srgb, var(--nara-surface) 78%, var(--nara-shell));
-    --nara-code-header: var(--nara-elevated);
-  }
-  @media (prefers-color-scheme: dark) {
-    :root:not([data-theme="light"]):not([data-palette="theme-6"]) .nara-main-surface {
-      --nara-code-bg: color-mix(in srgb, var(--nara-surface) 78%, var(--nara-shell));
-      --nara-code-header: var(--nara-elevated);
-    }
+    background: var(--nara-surface);
   }
   .nara-sidebar-toggle-btn {
     width: 36px;
@@ -7897,7 +7922,7 @@ button:disabled {
   .nara-sidebar-toggle-dot {
     top: 6px;
     right: 6px;
-    border-color: var(--nara-shell);
+    border-color: var(--nara-surface);
   }
   .nara-account-menu.is-mobile {
     position: absolute;
@@ -7953,33 +7978,13 @@ button:disabled {
   }
   .nara-composer-box {
     border-radius: 16px;
-    background: var(--nara-shell);
-    border-color: var(--nara-border-strong);
+    background: var(--nara-background);
+    border-color: var(--nara-composer-outline);
     box-shadow: none;
   }
-  .nara-composer-box:focus-within {
-    border-color: color-mix(in srgb, var(--nara-fg) 34%, transparent);
+  .nara-composer-box:focus-within:not(.is-drag-over) {
+    border-color: var(--nara-composer-outline-focus);
     box-shadow: none;
-  }
-  :root[data-theme="dark"] .nara-composer-box {
-    background: var(--nara-elevated);
-    border-color: var(--nara-border-strong);
-    box-shadow: none;
-  }
-  :root[data-theme="dark"] .nara-composer-box:focus-within:not(.is-drag-over) {
-    border-color: color-mix(in srgb, var(--nara-fg) 32%, transparent);
-    box-shadow: none;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root:not([data-theme="light"]) .nara-composer-box {
-      background: var(--nara-elevated);
-      border-color: var(--nara-border-strong);
-      box-shadow: none;
-    }
-    :root:not([data-theme="light"]) .nara-composer-box:focus-within:not(.is-drag-over) {
-      border-color: color-mix(in srgb, var(--nara-fg) 32%, transparent);
-      box-shadow: none;
-    }
   }
   :root .nara-composer-box.is-drag-over {
     border-color: var(--nara-blue);
@@ -7995,34 +8000,14 @@ button:disabled {
     border-radius: 0 0 15px 15px;
   }
   .nara-composer-box .nara-composer-pill {
-    background: var(--nara-elevated);
+    background: color-mix(in srgb, var(--nara-fg) 4%, transparent);
     border-color: var(--nara-border);
     box-shadow: none;
   }
   .nara-composer-box .nara-composer-pill:hover:not(:disabled),
   .nara-composer-box .nara-composer-pill.is-open {
-    background: var(--nara-hover);
+    background: var(--nara-selected);
     border-color: var(--nara-border-strong);
-  }
-  :root[data-theme="dark"] .nara-composer-box .nara-composer-pill {
-    background: color-mix(in srgb, var(--nara-fg) 6%, var(--nara-elevated));
-    border-color: var(--nara-border-strong);
-    box-shadow: none;
-  }
-  :root[data-theme="dark"] .nara-composer-box .nara-composer-pill:hover:not(:disabled),
-  :root[data-theme="dark"] .nara-composer-box .nara-composer-pill.is-open {
-    background: color-mix(in srgb, var(--nara-fg) 11%, var(--nara-elevated));
-  }
-  @media (prefers-color-scheme: dark) {
-    :root:not([data-theme="light"]) .nara-composer-box .nara-composer-pill {
-      background: color-mix(in srgb, var(--nara-fg) 6%, var(--nara-elevated));
-      border-color: var(--nara-border-strong);
-      box-shadow: none;
-    }
-    :root:not([data-theme="light"]) .nara-composer-box .nara-composer-pill:hover:not(:disabled),
-    :root:not([data-theme="light"]) .nara-composer-box .nara-composer-pill.is-open {
-      background: color-mix(in srgb, var(--nara-fg) 11%, var(--nara-elevated));
-    }
   }
   .nara-composer-textarea {
     font-size: max(16px, 1rem);
@@ -8059,61 +8044,27 @@ button:disabled {
       max(12px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
   }
   .nara-modal-backdrop.nara-new-thread-backdrop {
-    background: var(--nara-shell);
+    background: var(--nara-surface);
   }
   .nara-new-thread-backdrop .nara-command-card {
-    background: var(--nara-shell);
-    border: 1px solid var(--nara-border);
+    background: var(--nara-background);
+    border: 1px solid var(--nara-composer-outline);
     box-shadow: none;
   }
   .nara-new-thread-backdrop .nara-command-close {
     color: var(--nara-fg-secondary);
   }
   .nara-new-thread-backdrop .nara-composer-pill {
-    background: var(--nara-shell);
-    border-color: var(--nara-border-strong);
+    background: color-mix(in srgb, var(--nara-fg) 4%, transparent);
+    border-color: var(--nara-border);
     box-shadow: none;
-    color: var(--nara-fg-secondary);
+    color: var(--nara-fg);
   }
   .nara-new-thread-backdrop .nara-composer-pill:hover:not(:disabled),
   .nara-new-thread-backdrop .nara-composer-pill.is-open {
-    background: var(--nara-hover);
+    background: var(--nara-selected);
     border-color: var(--nara-border-strong);
     color: var(--nara-fg);
-  }
-  :root[data-theme="dark"] .nara-new-thread-backdrop .nara-command-card {
-    background: var(--nara-elevated);
-    border-color: var(--nara-border-strong);
-  }
-  :root[data-theme="dark"] .nara-new-thread-backdrop .nara-composer-pill {
-    background: var(--nara-elevated);
-    background: color-mix(in srgb, var(--nara-fg) 6%, var(--nara-elevated));
-    border-color: var(--nara-border-strong);
-    box-shadow: none;
-    color: var(--nara-fg);
-  }
-  :root[data-theme="dark"] .nara-new-thread-backdrop .nara-composer-pill:hover:not(:disabled),
-  :root[data-theme="dark"] .nara-new-thread-backdrop .nara-composer-pill.is-open {
-    background: var(--nara-hover);
-    background: color-mix(in srgb, var(--nara-fg) 11%, var(--nara-elevated));
-  }
-  @media (prefers-color-scheme: dark) {
-    :root:not([data-theme="light"]) .nara-new-thread-backdrop .nara-command-card {
-      background: var(--nara-elevated);
-      border-color: var(--nara-border-strong);
-    }
-    :root:not([data-theme="light"]) .nara-new-thread-backdrop .nara-composer-pill {
-      background: var(--nara-elevated);
-      background: color-mix(in srgb, var(--nara-fg) 6%, var(--nara-elevated));
-      border-color: var(--nara-border-strong);
-      box-shadow: none;
-      color: var(--nara-fg);
-    }
-    :root:not([data-theme="light"]) .nara-new-thread-backdrop .nara-composer-pill:hover:not(:disabled),
-    :root:not([data-theme="light"]) .nara-new-thread-backdrop .nara-composer-pill.is-open {
-      background: var(--nara-hover);
-      background: color-mix(in srgb, var(--nara-fg) 11%, var(--nara-elevated));
-    }
   }
   .nara-command-card {
     max-height: calc(100dvh - 24px);
@@ -8256,43 +8207,43 @@ button:disabled {
 
 /* ─── Version Update Notice & Unread Release Announcements Stack ──────────── */
 :root {
-  --nara-news-card-bg: var(--nara-elevated);
-  --nara-news-eyebrow: color-mix(in srgb, var(--nara-fg) 38%, #a96522e6);
-  --nara-news-peek-title: color-mix(in srgb, var(--nara-fg) 72%, #a9652273);
-  --nara-news-peek-date: color-mix(in srgb, var(--nara-fg-muted) 72%, #a96522bf);
-  --nara-news-sheen: rgba(255, 196, 110, 0.14);
-  --nara-news-edge: rgba(255, 186, 110, 0.55);
+  --nara-news-card-bg: color-mix(in srgb, var(--nara-shell) 97%, var(--nara-fg) 3%);
+  --nara-news-eyebrow: color-mix(in srgb, var(--nara-fg) 35%, #a96522e6);
+  --nara-news-peek-title: color-mix(in srgb, var(--nara-fg) 65%, #a9652273);
+  --nara-news-peek-date: color-mix(in srgb, var(--nara-fg-muted) 65%, #a96522bf);
+  --nara-news-sheen: rgba(255, 196, 110, 0.13);
+  --nara-news-edge: rgba(255, 186, 110, 0.5);
   --nara-news-peek-tint: rgba(255, 196, 110, 0.1);
-  --nara-news-shadow-top: 0 -2px 10px -4px rgba(163, 96, 26, 0.34);
+  --nara-news-shadow-top: 0 -2px 10px -4px rgba(163, 96, 26, 0.35);
   --nara-news-shadow-peek: 0 -2px 10px -4px rgba(0, 0, 0, 0.18);
-  --nara-news-shadow-pill: 0 4px 12px -4px rgba(163, 96, 26, 0.34);
+  --nara-news-shadow-pill: 0 2px 10px -4px rgba(163, 96, 26, 0.35);
 }
 
 :root[data-theme="dark"] {
-  --nara-news-card-bg: var(--nara-elevated);
-  --nara-news-eyebrow: color-mix(in srgb, var(--nara-fg) 30%, #d8a460d9);
-  --nara-news-peek-title: color-mix(in srgb, var(--nara-fg) 72%, #d8a46073);
-  --nara-news-peek-date: color-mix(in srgb, var(--nara-fg-muted) 72%, #d8a460bf);
-  --nara-news-sheen: rgba(255, 224, 178, 0.045);
-  --nara-news-edge: rgba(255, 210, 150, 0.28);
-  --nara-news-peek-tint: rgba(255, 208, 130, 0.08);
-  --nara-news-shadow-top: 0 -2px 12px -4px rgba(24, 12, 0, 0.65);
-  --nara-news-shadow-peek: 0 -2px 10px -4px rgba(0, 0, 0, 0.55);
-  --nara-news-shadow-pill: 0 4px 14px -4px rgba(0, 0, 0, 0.65);
+  --nara-news-card-bg: color-mix(in srgb, var(--nara-shell) 96%, var(--nara-fg) 4%);
+  --nara-news-eyebrow: color-mix(in srgb, var(--nara-fg) 25%, #d8a460d9);
+  --nara-news-peek-title: color-mix(in srgb, var(--nara-fg) 65%, #d8a46073);
+  --nara-news-peek-date: color-mix(in srgb, var(--nara-fg-muted) 65%, #d8a460bf);
+  --nara-news-sheen: color-mix(in oklab, var(--nara-fg) 3%, transparent);
+  --nara-news-edge: color-mix(in oklab, var(--nara-fg) 30%, transparent);
+  --nara-news-peek-tint: rgba(255, 208, 130, 0.07);
+  --nara-news-shadow-top: 0 -2px 10px -4px rgba(24, 12, 0, 0.65);
+  --nara-news-shadow-peek: 0 -2px 10px -4px rgba(0, 0, 0, 0.5);
+  --nara-news-shadow-pill: 0 2px 10px -4px rgba(0, 0, 0, 0.6);
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --nara-news-card-bg: var(--nara-elevated);
-    --nara-news-eyebrow: color-mix(in srgb, var(--nara-fg) 30%, #d8a460d9);
-    --nara-news-peek-title: color-mix(in srgb, var(--nara-fg) 72%, #d8a46073);
-    --nara-news-peek-date: color-mix(in srgb, var(--nara-fg-muted) 72%, #d8a460bf);
-    --nara-news-sheen: rgba(255, 224, 178, 0.045);
-    --nara-news-edge: rgba(255, 210, 150, 0.28);
-    --nara-news-peek-tint: rgba(255, 208, 130, 0.08);
-    --nara-news-shadow-top: 0 -2px 12px -4px rgba(24, 12, 0, 0.65);
-    --nara-news-shadow-peek: 0 -2px 10px -4px rgba(0, 0, 0, 0.55);
-    --nara-news-shadow-pill: 0 4px 14px -4px rgba(0, 0, 0, 0.65);
+    --nara-news-card-bg: color-mix(in srgb, var(--nara-shell) 96%, var(--nara-fg) 4%);
+    --nara-news-eyebrow: color-mix(in srgb, var(--nara-fg) 25%, #d8a460d9);
+    --nara-news-peek-title: color-mix(in srgb, var(--nara-fg) 65%, #d8a46073);
+    --nara-news-peek-date: color-mix(in srgb, var(--nara-fg-muted) 65%, #d8a460bf);
+    --nara-news-sheen: color-mix(in oklab, var(--nara-fg) 3%, transparent);
+    --nara-news-edge: color-mix(in oklab, var(--nara-fg) 30%, transparent);
+    --nara-news-peek-tint: rgba(255, 208, 130, 0.07);
+    --nara-news-shadow-top: 0 -2px 10px -4px rgba(24, 12, 0, 0.65);
+    --nara-news-shadow-peek: 0 -2px 10px -4px rgba(0, 0, 0, 0.5);
+    --nara-news-shadow-pill: 0 2px 10px -4px rgba(0, 0, 0, 0.6);
   }
 }
 
@@ -8995,7 +8946,7 @@ button:disabled {
   max-height: calc(100dvh - 48px);
   display: flex;
   flex-direction: row;
-  background: var(--nara-surface);
+  background: var(--nara-overlay-nav-bg);
   border-radius: 16px;
   box-shadow: var(--nara-shadow-modal);
   overflow: hidden;
@@ -9020,7 +8971,7 @@ button:disabled {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  background: var(--nara-shell);
+  background: var(--nara-overlay-nav-bg);
   border-right: 1px solid var(--nara-border);
   padding: 14px 10px;
   gap: 8px;
@@ -9176,7 +9127,7 @@ button:disabled {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: var(--nara-surface);
+  background: var(--nara-overlay-content-bg);
 }
 
 .nara-overlay-content-head {
@@ -11402,8 +11353,8 @@ button:disabled {
   gap: 3px;
   padding: 1px 6px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--nara-accent) 12%, transparent);
-  color: var(--nara-accent);
+  background: color-mix(in srgb, var(--nara-accent) 14%, transparent);
+  color: color-mix(in srgb, var(--nara-ring) 85%, var(--nara-fg));
   font-size: 11px;
   font-weight: 500;
   line-height: 1.4;

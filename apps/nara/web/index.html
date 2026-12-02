@@ -12,8 +12,8 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-    <meta name="theme-color" content="#fbfafe" media="(prefers-color-scheme: light)" data-nara-theme-color="light" />
-    <meta name="theme-color" content="#171521" media="(prefers-color-scheme: dark)" data-nara-theme-color="dark" />
+    <meta name="theme-color" content="#f3f1f8" media="(prefers-color-scheme: light)" data-nara-theme-color="light" />
+    <meta name="theme-color" content="#14111f" media="(prefers-color-scheme: dark)" data-nara-theme-color="dark" />
     <script>
       (function () {
         try {
@@ -58,13 +58,13 @@
             }
           }
           var palettes = {
-            'theme-0': { l: '#fafaf8', d: '#121512', ls: '#ffffff', ds: '#0b0d0b' },
-            'theme-1': { l: '#fafafa', d: '#141414', ls: '#ffffff', ds: '#0c0c0c' },
-            'theme-2': { l: '#fffafa', d: '#1e1112', ls: '#ffffff', ds: '#160b0c' },
-            'theme-3': { l: '#fbfafe', d: '#171521', ls: '#ffffff', ds: '#0e0c17' },
-            'theme-4': { l: '#fcfbf6', d: '#11161d', ls: '#ffffff', ds: '#090d12' },
-            'theme-5': { l: '#f8fafc', d: '#111b26', ls: '#ffffff', ds: '#0b121a' },
-            'theme-6': { l: '#ffffff', d: '#000000', ls: '#ffffff', ds: '#000000' }
+            'theme-0': { l: '#f0f5ed', d: '#070c0c', ls: '#f9fdf6', ds: '#0c1516' },
+            'theme-1': { l: '#f3f3f3', d: '#0a0a0a', ls: '#fcfcfc', ds: '#121212' },
+            'theme-2': { l: '#faefee', d: '#170a0b', ls: '#fff9f8', ds: '#211112' },
+            'theme-3': { l: '#f3f1f8', d: '#14111f', ls: '#fbfafe', ds: '#1e1a2e' },
+            'theme-4': { l: '#f3f3ed', d: '#090e14', ls: '#fcfbf6', ds: '#0f161e' },
+            'theme-5': { l: '#eef1f5', d: '#090f16', ls: '#f8f9fc', ds: '#111a25' },
+            'theme-6': { l: '#f7f7f7', d: '#000000', ls: '#ffffff', ds: '#000000' }
           };
           var savedPalette = localStorage.getItem('nara_palette');
           var paletteId = savedPalette && Object.prototype.hasOwnProperty.call(palettes, savedPalette) ? savedPalette : 'theme-3';
@@ -94,12 +94,17 @@
               window.matchMedia &&
               window.matchMedia('(prefers-color-scheme: dark)').matches);
 
+          var isMobileViewport =
+            Boolean(window.matchMedia && window.matchMedia('(max-width: 767px)').matches);
+          var metaLight = isMobileViewport ? pal.ls : pal.l;
+          var metaDark = isMobileViewport ? pal.ds : pal.d;
+
           root.style.setProperty('--boot-shell', isDark ? pal.d : pal.l);
           root.style.setProperty('--boot-surface', isDark ? pal.ds : pal.ls);
 
           if (theme === 'light' || theme === 'dark') {
             root.setAttribute('data-theme', theme);
-            var color = theme === 'dark' ? pal.d : pal.l;
+            var color = theme === 'dark' ? metaDark : metaLight;
             if (lightMeta) {
               lightMeta.setAttribute('content', color);
               lightMeta.removeAttribute('media');
@@ -109,8 +114,8 @@
               darkMeta.removeAttribute('media');
             }
           } else {
-            if (lightMeta) lightMeta.setAttribute('content', pal.l);
-            if (darkMeta) darkMeta.setAttribute('content', pal.d);
+            if (lightMeta) lightMeta.setAttribute('content', metaLight);
+            if (darkMeta) darkMeta.setAttribute('content', metaDark);
           }
 
           var rawWidth = localStorage.getItem('nara_sidebar_width');
@@ -135,10 +140,10 @@
     <style>
       :root {
         color-scheme: light dark;
-        --boot-shell: #fbfafe;
-        --boot-surface: #ffffff;
-        --boot-border: rgba(96, 81, 136, 0.13);
-        --boot-pill: rgba(96, 81, 136, 0.08);
+        --boot-shell: #f3f1f8;
+        --boot-surface: #fbfafe;
+        --boot-border: rgba(0, 0, 0, 0.06);
+        --boot-pill: rgba(72, 46, 129, 0.08);
         --rail-width: 52px;
         --sidebar-width: 268px;
       }
@@ -147,17 +152,17 @@
       }
       :root[data-theme="dark"] {
         color-scheme: dark;
-        --boot-shell: #171521;
-        --boot-surface: #0e0d14;
-        --boot-border: rgba(186, 174, 224, 0.13);
-        --boot-pill: rgba(186, 174, 224, 0.09);
+        --boot-shell: #14111f;
+        --boot-surface: #1e1a2e;
+        --boot-border: rgba(255, 255, 255, 0.07);
+        --boot-pill: rgba(135, 106, 218, 0.14);
       }
       @media (prefers-color-scheme: dark) {
         :root:not([data-theme="light"]) {
-          --boot-shell: #171521;
-          --boot-surface: #0e0d14;
-          --boot-border: rgba(186, 174, 224, 0.13);
-          --boot-pill: rgba(186, 174, 224, 0.09);
+          --boot-shell: #14111f;
+          --boot-surface: #1e1a2e;
+          --boot-border: rgba(255, 255, 255, 0.07);
+          --boot-pill: rgba(135, 106, 218, 0.14);
         }
       }
       html,
@@ -213,7 +218,7 @@
           margin: 0;
           border-radius: 0;
           border: none;
-          background: var(--boot-shell);
+          background: var(--boot-surface);
         }
       }
     </style>
