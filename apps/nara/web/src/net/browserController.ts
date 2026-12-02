@@ -138,11 +138,6 @@ const FOREGROUND_RESUME_DEDUP_MS = 1_000;
 const CONNECT_READY_TIMEOUT_MS = 5_000;
 /** The Device Link request timeout a link-open waits by default; re-sends share this one budget. */
 const LINK_OPEN_BUDGET_MS = 30_000;
-/**
- * Longest wait for an Agent-Net session on a fresh connection before a link-open goes out (agent-net
- * RELAY_SESSION_GRACE_MAX_MS). On an older connection the link-open is written to it right away.
- */
-const AGENT_NET_SESSION_GRACE_MS = 4_000;
 
 function raceWithAbort<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return work;
@@ -332,6 +327,7 @@ export function overlayPresenceOnDirectory({
 export class BrowserNaraController {
   private client: PeerLinks | null = null;
   private routedClient: RoutedDeviceLinkClient | null = null;
+  private sessionLinks: AgentNetSessionLinks | null = null;
   private agentNetSocket: AgentNetSocket | null = null;
   private agentNetApi: PortableAgentNetClient | null = null;
   private agentNetIdentity: BrowserAgentNetIdentity | null = null;
@@ -355,11 +351,29 @@ export class BrowserNaraController {
   private readonly partialV2Renames = new Map<string, { name: string; epoch: number }>();
   private linkedDevices = new Map<string, { accepted: LinkAcceptPayload; topics: Set<Topic> }>();
   private openingLinks = new Map<string, Promise<LinkAcceptPayload>>();
+  private openLinkAttempts = new Map<
+    string,
+    { remainingBudgetMs: () => number; isCurrentAttempt: () => boolean }
+  >();
+  private openLinkAttemptByPayload = new WeakMap<
+    object,
+    { remainingBudgetMs: () => number; isCurrentAttempt: () => boolean }
+  >();
   /**
-   * In-flight link-opens waiting for a link-accept, per peer: each is told when the Agent-Net
-   * connection it may have been written to is replaced, so it can send its link-open again.
+   * In-flight link-opens waiting for a link-accept, per peer: each records the exact Agent-Net
+   * connection it was written onto and is woken when that connection is replaced or when a
+   * transient `link-close(transport-timeout)` arrives after dispatch.
    */
-  private linkOpenConnectionReplaced = new Map<string, Set<(replacedConnectedAt: number) => void>>();
+  private linkOpenConnectionReplaced = new Map<
+    string,
+    Set<{
+      onWritten: (connectionId: number) => void;
+      onQueued: () => void;
+      onChannelAdopted: (connectionId: number) => void;
+      onReplaced: (replacedConnectionId: number) => void;
+      onTransientClose: () => void;
+    }>
+  >();
   private agentNetPeerReadyWaiters = new Map<string, Set<() => void>>();
   private pendingSubscribes = new Map<string, Map<Topic, Promise<void>>>();
   private rehydrateTopics = new Map<string, Set<Topic>>();
@@ -371,6 +385,8 @@ export class BrowserNaraController {
   private startGeneration = 0;
   private recentLogs: LogEntry[] = [];
   private connectedAt = new Map<string, number>();
+  private peerConnectionId = new Map<string, number>();
+  private nextPeerConnectionId = 0;
   private lifecycleListenersDispose: (() => void) | null = null;
   private hiddenSuspendTimer: ReturnType<typeof setInterval> | null = null;
   private lastHiddenTickAt: number | null = null;
@@ -775,7 +791,7 @@ export class BrowserNaraController {
                 // was dropped and never gets a link-accept. A dial the socket refuses changes nothing.
                 onIncoming: (channel) => {
                   const deviceId = transportOpts.relayIdOf?.(channel.remoteId);
-                  const replacing = deviceId === undefined ? undefined : this.connectedAt.get(deviceId);
+                  const replacing = deviceId === undefined ? undefined : this.peerConnectionId.get(deviceId);
                   adoptingFrom = deviceId ?? null;
                   adopted = false;
                   try {
@@ -799,13 +815,22 @@ export class BrowserNaraController {
               }),
           },
           onPathChanged: (deviceId, path) => {
-            // Reported synchronously by AgentNetSocket.adopt for each connection it takes.
-            if (deviceId === adoptingFrom) adopted = true;
+            // Reported synchronously by AgentNetSocket.adopt for each connection it takes, and
+            // later when that same channel switches path (relay <-> direct). Only allocate a new
+            // connection identity when adopting a new channel, never on in-place path upgrades.
+            const isIncomingAdopt = deviceId === adoptingFrom;
+            if (isIncomingAdopt) adopted = true;
             if (path) {
-              this.connectedAt.set(deviceId, performance.now());
+              if (isIncomingAdopt || !this.peerConnectionId.has(deviceId)) {
+                const newConnectionId = ++this.nextPeerConnectionId;
+                this.peerConnectionId.set(deviceId, newConnectionId);
+                this.connectedAt.set(deviceId, performance.now());
+                this.noteAgentNetChannelAdopted(deviceId, newConnectionId);
+              }
               this.noteAgentNetPeerReady(deviceId);
             } else {
               this.connectedAt.delete(deviceId);
+              this.peerConnectionId.delete(deviceId);
             }
           },
           onRelayReplaced: () => {
@@ -827,6 +852,34 @@ export class BrowserNaraController {
         }
         this.agentNetSocket?.close();
         this.agentNetSocket = socket;
+        const rawSend = socket.send.bind(socket);
+        socket.send = (text: string) => {
+          if (isCurrentAttempt() && typeof text === 'string' && text.includes('"link-open"')) {
+            try {
+              const env = JSON.parse(text) as { kind?: unknown; dst?: unknown };
+              if (env.kind === 'link-open' && typeof env.dst === 'string') {
+                if (this.explicitlyClosedPeers.has(env.dst)) {
+                  const closedDst = env.dst;
+                  queueMicrotask(() => {
+                    if (isCurrentAttempt() && this.explicitlyClosedPeers.has(closedDst)) {
+                      this.client?.closeLink(closedDst, 'user', 'outbound');
+                    }
+                  });
+                  return;
+                }
+                const carrierId = this.peerConnectionId.get(env.dst);
+                if (carrierId !== undefined) {
+                  this.noteAgentNetLinkOpenWritten(env.dst, carrierId);
+                } else {
+                  this.noteAgentNetLinkOpenQueued(env.dst);
+                }
+              }
+            } catch {
+              // ignore non-JSON frames
+            }
+          }
+          rawSend(text);
+        };
         socket.useSessions({
           laneFor: agentNetSessionLane,
           handlers: (peer) => {
@@ -918,8 +971,50 @@ export class BrowserNaraController {
           const mode = value?.transportAttestation?.enabled;
           return typeof mode === 'boolean' ? mode : value?.capabilities?.includes('agent-net-node-v2') === true;
         },
-        openOnPrimary: (peer, payload, timeoutMs, primary): Promise<LinkAcceptPayload> =>
-          sessionLinks.openAttested(peer, payload, timeoutMs, primary),
+        openOnPrimary: async (peer, payload, timeoutMs, primary): Promise<LinkAcceptPayload> => {
+          const active =
+            (payload && typeof payload === 'object'
+              ? this.openLinkAttemptByPayload.get(payload)
+              : undefined) ?? this.openLinkAttempts.get(peer);
+          const computeRemaining = (): number | undefined => {
+            if (!active) return timeoutMs;
+            const remaining = active.remainingBudgetMs();
+            if (remaining <= 0) return 0;
+            return timeoutMs === undefined ? remaining : Math.min(timeoutMs, remaining);
+          };
+          const assertOpenEligible = (): number | undefined => {
+            if (!isCurrent() || (active && !active.isCurrentAttempt())) {
+              throw Object.assign(new Error('Control link attempt superseded or closed'), {
+                code: 'LINK_NOT_OPEN',
+              });
+            }
+            const remaining = computeRemaining();
+            if (remaining !== undefined && remaining <= 0) {
+              throw Object.assign(new Error('Control link open timed out'), {
+                code: 'INVOKE_TIMEOUT',
+              });
+            }
+            return remaining;
+          };
+          assertOpenEligible();
+          const graceMs = this.agentNetSocket?.pathTo(peer) === 'relay' ? 4_000 : 3_000;
+          const waitUntil = performance.now() + graceMs;
+          while (!sessionLinks.available(peer)) {
+            const remaining = assertOpenEligible();
+            if (this.connectedAt.has(peer) && sessionLinks.sessionPendingMs(peer) === 0) break;
+            const waitLeft = Math.min(
+              waitUntil - performance.now(),
+              remaining ?? Number.POSITIVE_INFINITY,
+            );
+            if (waitLeft <= 0) break;
+            await sessionLinks.awaitSession(peer, Math.min(100, waitLeft));
+          }
+          const finalRemaining = assertOpenEligible();
+          if (sessionLinks.available(peer)) {
+            return sessionLinks.openLink(peer, payload, finalRemaining);
+          }
+          return primary();
+        },
         options: {
           ...relayOptions,
           transportCapabilities: () => (this.agentNetSocket && !this.agentNetRefused ? ['agent-net-node-v2'] : []),
@@ -930,7 +1025,8 @@ export class BrowserNaraController {
     );
 
     sessionLinks = new AgentNetSessionLinks({
-      session: (peer) => this.agentNetSocket?.session(peer) ?? null,
+      session: (peer) =>
+        this.explicitlyClosedPeers.has(peer) ? null : this.agentNetSocket?.session(peer) ?? null,
       connectionEpoch: (peer): number => (facade ?? routed).connectionFor(peer).getConnectionEpoch(),
       selfDeviceId: (): string | null => routed.getSelfDeviceId(),
       transferCodec: browserTransferCodec,
@@ -1072,6 +1168,14 @@ export class BrowserNaraController {
       } else if (env.kind === 'link-close' && env.src) {
         const reason = (env.payload as { reason?: unknown } | undefined)?.reason;
         const isTransient = reason === 'transport-timeout';
+        if (isTransient && this.openingLinks.has(env.src)) {
+          // A fresh link-open is already in flight: if it is still awaiting routing/sessionWait,
+          // coalesce silently; if it was already dispatched (and may have been lost), wake it to
+          // re-send in-place within the same ensureLink promise and deadline.
+          this.emit({ type: 'link-closed', data: { deviceId: env.src, payload: env.payload } });
+          this.noteAgentNetTransientLinkClose(env.src);
+          return;
+        }
         const hadLink = this.invalidatePeerLink(env.src, { preserveTopics: isTransient });
         this.emit({ type: 'link-closed', data: { deviceId: env.src, payload: env.payload } });
         if (isTransient && (hadLink || (this.rehydrateTopics.get(env.src)?.size ?? 0) > 0)) {
@@ -1081,6 +1185,7 @@ export class BrowserNaraController {
     });
 
     this.routedClient = routed;
+    this.sessionLinks = sessionLinks;
     this.client = facade;
     facade.start();
     this.installLifecycleListeners();
@@ -1266,7 +1371,7 @@ export class BrowserNaraController {
   private reopenPeerLinkIfEligible(deviceId: string, reason: string): void {
     const client = this.client;
     if (!client || client.getStatus() !== 'online') return;
-    if (client.isOutboundExplicitlyClosed?.(deviceId)) return;
+    if (this.explicitlyClosedPeers.has(deviceId) || client.isOutboundExplicitlyClosed?.(deviceId)) return;
     const presence = this.presenceById.get(deviceId)?.snap;
     if (presence && (!presence.online || !presence.remoteControlEnabled)) return;
     this.log('info', `Re-opening peer link ${deviceId.slice(0, 8)}… (${reason})`);
@@ -1448,6 +1553,7 @@ export class BrowserNaraController {
     this.startedScope = null;
     this.linkedDevices.clear();
     this.openingLinks.clear();
+    this.openLinkAttempts.clear();
     this.linkOpenConnectionReplaced.clear();
     this.agentNetPeerReadyWaiters.clear();
     this.pendingSubscribes.clear();
@@ -1459,6 +1565,7 @@ export class BrowserNaraController {
     this.partialV2Renames.clear();
     this.recentDeviceRenames.clear();
     this.connectedAt.clear();
+    this.peerConnectionId.clear();
     this.knownAgentNetPeers.clear();
     this.authenticatedPeerAgentNetMode.clear();
     this.directoryDiscoveryInFlight = null;
@@ -1468,6 +1575,7 @@ export class BrowserNaraController {
     this.client?.stop();
     this.client = null;
     this.routedClient = null;
+    this.sessionLinks = null;
     this.agentNetSocket?.close();
     this.agentNetSocket = null;
     this.agentNetApi = null;
@@ -1866,13 +1974,22 @@ export class BrowserNaraController {
     const autoRecovery = opts?.autoRecovery === true;
     if (!autoRecovery) {
       this.explicitlyClosedPeers.delete(deviceId);
+    } else if (
+      this.explicitlyClosedPeers.has(deviceId) ||
+      client.isOutboundExplicitlyClosed?.(deviceId)
+    ) {
+      throw Object.assign(new Error('Control link attempt superseded or closed'), {
+        code: 'LINK_NOT_OPEN',
+      });
     }
+    // Track attempt validity via controller epoch & explicit-close state (not transport-level
+    // `isOutboundExplicitlyClosed`, which can hold a stale flag on a previously-unused transport
+    // when RoutedDeviceLinkClient promotes a live legacy recovery onto primary).
     const isCurrentAttempt = () =>
       this.startGeneration === startGen &&
       this.client === client &&
       (this.peerLinkEpochs.get(deviceId) ?? 0) === linkEpoch &&
-      !this.explicitlyClosedPeers.has(deviceId) &&
-      (!autoRecovery || !client.isOutboundExplicitlyClosed?.(deviceId));
+      !this.explicitlyClosedPeers.has(deviceId);
 
     let work!: Promise<LinkAcceptPayload>;
     work = (async () => {
@@ -1940,36 +2057,218 @@ export class BrowserNaraController {
       appVersion: APP_VERSION,
       capabilities: CONTROLLER_CAPABILITIES,
     };
-    const deadline = Date.now() + LINK_OPEN_BUDGET_MS;
-    // Only a link-open written to an established connection is lost with it; one that waits for a
-    // session on a fresh connection goes out on whichever connection is current by then.
-    const carrier = this.connectedAt.get(deviceId);
-    const first = client.openLink(deviceId, payload);
-    if (carrier === undefined || performance.now() - carrier < AGENT_NET_SESSION_GRACE_MS) return first;
-    let onReplaced!: (replacedConnectedAt: number) => void;
-    const replaced = new Promise<null>((resolve) => {
-      onReplaced = (replacedConnectedAt) => {
-        if (replacedConnectedAt === carrier) resolve(null);
+    const monotonicDeadline = performance.now() + LINK_OPEN_BUDGET_MS;
+    const wallDeadline = Date.now() + LINK_OPEN_BUDGET_MS;
+    const remainingBudgetMs = (): number =>
+      Math.min(monotonicDeadline - performance.now(), wallDeadline - Date.now());
+    const prevAttemptMeta = this.openLinkAttempts.get(deviceId);
+    const attemptMeta = { remainingBudgetMs, isCurrentAttempt };
+    this.openLinkAttempts.set(deviceId, attemptMeta);
+    this.openLinkAttemptByPayload.set(payload, attemptMeta);
+    let acceptedValue: LinkAcceptPayload | null = null;
+    let resolveAccepted!: (accepted: LinkAcceptPayload) => void;
+    const anyAccepted = new Promise<LinkAcceptPayload>((resolve) => {
+      resolveAccepted = (accepted) => {
+        if (acceptedValue === null) {
+          acceptedValue = accepted;
+          resolve(accepted);
+        }
       };
     });
-    this.watchLinkOpenConnection(deviceId, onReplaced, true);
+    let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+    const deadlineExceeded = new Promise<never>((_resolve, reject) => {
+      deadlineTimer = setTimeout(() => {
+        reject(
+          Object.assign(new Error('Control link open timed out'), {
+            code: 'INVOKE_TIMEOUT',
+          }),
+        );
+      }, LINK_OPEN_BUDGET_MS);
+    });
+    deadlineExceeded.catch(() => undefined);
+    // Track the exact Agent-Net carrier onto which this attempt actually writes its `link-open`.
+    // Opens still waiting in `sessionWait`, staying on the legacy relay, or using an Agent-Net
+    // session never write a Device-Link `link-open` onto `agentNetSocket`, so `writtenConnectionId`
+    // remains undefined and unrelated replacements never trigger a duplicate handshake; opens that
+    // write after a shorter direct session grace or after a legacy-to-Agent-Net promotion are
+    // tracked as soon as the frame is written.
     try {
-      const accepted = await Promise.race([first, replaced]);
-      if (accepted) return accepted;
+      for (;;) {
+        // Bound any Agent-Net session grace wait by the original handshake deadline and recheck
+        // attempt currency before dispatch so a canceled recovery (even after a manual reconnect)
+        // never writes a stale link-open and retries never exceed the original budget.
+        const routeWait = this.waitForSessionRouteWithinBudget(
+          deviceId,
+          remainingBudgetMs,
+          isCurrentAttempt,
+        );
+        if (routeWait) {
+          await Promise.race([routeWait, anyAccepted, deadlineExceeded]);
+          if (acceptedValue !== null) return acceptedValue;
+          if (!isCurrentAttempt()) {
+            throw Object.assign(new Error('Control link attempt superseded or closed'), {
+              code: 'LINK_NOT_OPEN',
+            });
+          }
+        }
+        const remainingBeforeSendMs = remainingBudgetMs();
+        if (remainingBeforeSendMs <= 0) {
+          throw Object.assign(new Error('Control link open timed out'), {
+            code: 'INVOKE_TIMEOUT',
+          });
+        }
+        let writtenConnectionId: number | undefined;
+        let queuedForAdopt = false;
+        let dispatched = false;
+        let attemptReplaced = false;
+        const isAttemptCarrierStillLive = (): boolean =>
+          !attemptReplaced &&
+          (writtenConnectionId === undefined ||
+            this.peerConnectionId.get(deviceId) === writtenConnectionId);
+        let resolveRetry!: (reason: 'replaced' | 'transport-timeout') => void;
+        const retrySignal = new Promise<'replaced' | 'transport-timeout'>((resolve) => {
+          resolveRetry = resolve;
+        });
+        const watcher = {
+          onWritten: (connectionId: number) => {
+            queuedForAdopt = false;
+            writtenConnectionId = connectionId;
+          },
+          onQueued: () => {
+            queuedForAdopt = true;
+          },
+          onChannelAdopted: (connectionId: number) => {
+            if (queuedForAdopt) {
+              queuedForAdopt = false;
+              writtenConnectionId = connectionId;
+            }
+          },
+          onReplaced: (replacedConnectionId: number) => {
+            if (writtenConnectionId !== undefined && replacedConnectionId === writtenConnectionId) {
+              attemptReplaced = true;
+              resolveRetry('replaced');
+            }
+          },
+          onTransientClose: () => {
+            if (dispatched) {
+              resolveRetry('transport-timeout');
+            }
+          },
+        };
+        this.watchLinkOpenConnection(deviceId, watcher, true);
+        let attempt!: Promise<LinkAcceptPayload>;
+        try {
+          dispatched = true;
+          attempt = client.openLink(deviceId, payload, remainingBeforeSendMs);
+          // Keep in-flight attempts on a still-current carrier eligible if a delayed accept
+          // arrives after a transient reset, but validate `peerConnectionId` on settlement so a
+          // buffered accept from any carrier replaced later (even after this watcher was removed)
+          // can never prematurely satisfy recovery.
+          attempt.then(
+            (accepted) => {
+              if (isAttemptCarrierStillLive()) resolveAccepted(accepted);
+            },
+            () => undefined,
+          );
+          const outcome = await Promise.race([
+            anyAccepted.then((accepted) => ({ kind: 'accepted' as const, accepted })),
+            attempt.then((accepted) =>
+              isAttemptCarrierStillLive()
+                ? { kind: 'accepted' as const, accepted }
+                : new Promise<never>(() => undefined),
+            ),
+            retrySignal.then((reason) => ({ kind: 'retry' as const, reason })),
+            deadlineExceeded,
+          ]);
+          if (outcome.kind === 'accepted') return outcome.accepted;
+          if (!isCurrentAttempt()) {
+            throw Object.assign(new Error('Control link attempt superseded or closed'), {
+              code: 'LINK_NOT_OPEN',
+            });
+          }
+          const remainingMs = remainingBudgetMs();
+          if (remainingMs <= 0) {
+            if (!isAttemptCarrierStillLive()) {
+              return await Promise.race([anyAccepted, deadlineExceeded]);
+            }
+            return await Promise.race([anyAccepted, attempt, deadlineExceeded]);
+          }
+          this.log(
+            'info',
+            outcome.reason === 'replaced'
+              ? `Re-sending link-open to ${deviceId.slice(0, 8)}… on its replaced Agent-Net connection`
+              : `Re-sending link-open to ${deviceId.slice(0, 8)}… after transient peer reset`,
+          );
+        } finally {
+          this.watchLinkOpenConnection(deviceId, watcher, false);
+        }
+      }
     } finally {
-      this.watchLinkOpenConnection(deviceId, onReplaced, false);
+      if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
+      if (this.openLinkAttempts.get(deviceId) === attemptMeta) {
+        if (prevAttemptMeta !== undefined) {
+          this.openLinkAttempts.set(deviceId, prevAttemptMeta);
+        } else {
+          this.openLinkAttempts.delete(deviceId);
+        }
+      }
     }
-    const remainingMs = deadline - Date.now();
-    // Superseded: ensureLink reports it. Out of budget: the request times out on its own.
-    if (!isCurrentAttempt() || remainingMs <= 0) return first;
-    first.catch(() => undefined);
-    this.log('info', `Re-sending link-open to ${deviceId.slice(0, 8)}… on its replaced Agent-Net connection`);
-    return client.openLink(deviceId, payload, remainingMs);
+  }
+
+  private waitForSessionRouteWithinBudget(
+    deviceId: string,
+    remainingBudgetMs: () => number,
+    isCurrentAttempt: () => boolean,
+  ): Promise<void> | null {
+    const sessionLinks = this.sessionLinks;
+    const routed = this.routedClient;
+    if (!sessionLinks || !routed) return null;
+    const nextWait = (): Promise<void> | null => {
+      if (
+        !isCurrentAttempt() ||
+        sessionLinks.ownsOutbound(deviceId) ||
+        sessionLinks.available(deviceId) ||
+        sessionLinks.sessionPendingMs(deviceId) <= 0 ||
+        routed.getReliableSendQueueDepth(deviceId) > 0 ||
+        routed.hasPendingRequestsTo(deviceId)
+      ) {
+        return null;
+      }
+      return sessionLinks.sessionWait(deviceId);
+    };
+    const firstWait = nextWait();
+    if (!firstWait) return null;
+    return (async () => {
+      let wait: Promise<void> | null = firstWait;
+      while (wait) {
+        const waitBudgetMs = remainingBudgetMs();
+        if (waitBudgetMs <= 0) return;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([
+            wait,
+            new Promise<void>((resolve) => {
+              timer = setTimeout(resolve, waitBudgetMs);
+            }),
+          ]);
+        } finally {
+          if (timer !== undefined) clearTimeout(timer);
+        }
+        if (remainingBudgetMs() <= 0) return;
+        wait = nextWait();
+      }
+    })();
   }
 
   private watchLinkOpenConnection(
     deviceId: string,
-    onReplaced: (replacedConnectedAt: number) => void,
+    watcher: {
+      onWritten: (connectionId: number) => void;
+      onQueued: () => void;
+      onChannelAdopted: (connectionId: number) => void;
+      onReplaced: (replacedConnectionId: number) => void;
+      onTransientClose: () => void;
+    },
     watch: boolean,
   ): void {
     let waiters = this.linkOpenConnectionReplaced.get(deviceId);
@@ -1978,17 +2277,60 @@ export class BrowserNaraController {
         waiters = new Set();
         this.linkOpenConnectionReplaced.set(deviceId, waiters);
       }
-      waiters.add(onReplaced);
+      waiters.add(watcher);
       return;
     }
-    waiters?.delete(onReplaced);
+    waiters?.delete(watcher);
     if (waiters?.size === 0) this.linkOpenConnectionReplaced.delete(deviceId);
   }
 
-  private noteAgentNetConnectionReplaced(deviceId: string, replacedConnectedAt: number): void {
-    for (const notify of [...(this.linkOpenConnectionReplaced.get(deviceId) ?? [])]) {
-      notify(replacedConnectedAt);
+  private noteAgentNetLinkOpenWritten(deviceId: string, connectionId: number): void {
+    for (const watcher of [...(this.linkOpenConnectionReplaced.get(deviceId) ?? [])]) {
+      watcher.onWritten(connectionId);
     }
+  }
+
+  private noteAgentNetLinkOpenQueued(deviceId: string): void {
+    for (const watcher of [...(this.linkOpenConnectionReplaced.get(deviceId) ?? [])]) {
+      watcher.onQueued();
+    }
+  }
+
+  private noteAgentNetChannelAdopted(deviceId: string, connectionId: number): void {
+    for (const watcher of [...(this.linkOpenConnectionReplaced.get(deviceId) ?? [])]) {
+      watcher.onChannelAdopted(connectionId);
+    }
+  }
+
+  private noteAgentNetTransientLinkClose(deviceId: string): void {
+    for (const watcher of [...(this.linkOpenConnectionReplaced.get(deviceId) ?? [])]) {
+      watcher.onTransientClose();
+    }
+  }
+
+  private noteAgentNetConnectionReplaced(deviceId: string, replacedConnectionId: number): void {
+    for (const watcher of [...(this.linkOpenConnectionReplaced.get(deviceId) ?? [])]) {
+      watcher.onReplaced(replacedConnectionId);
+    }
+    const client = this.client;
+    if (!client || this.openingLinks.has(deviceId)) return;
+    if (this.explicitlyClosedPeers.has(deviceId) || client.isOutboundExplicitlyClosed?.(deviceId)) {
+      return;
+    }
+    // Agent-Net session peers recover via `SESSION_REPLACED` -> `sessionLinks.reopenLink`.
+    if (this.sessionLinks?.knowsOutbound(deviceId)) return;
+    // Replacing an Agent-Net peer channel does not affect peers currently routed on the legacy relay.
+    const legacy = this.routedClient?.legacyConnection?.() ?? null;
+    if (legacy && this.routedClient?.connectionFor(deviceId) === legacy) {
+      return;
+    }
+    const hasActiveLinkIntent =
+      this.linkedDevices.has(deviceId) ||
+      (this.rehydrateTopics.get(deviceId)?.size ?? 0) > 0 ||
+      Boolean(this.routedClient?.hasPendingRequestsTo(deviceId));
+    if (!hasActiveLinkIntent) return;
+    this.invalidatePeerLink(deviceId, { preserveTopics: true });
+    this.reopenPeerLinkIfEligible(deviceId, 'agent-net-connection-replaced');
   }
 
   /**
@@ -2344,10 +2686,10 @@ export class BrowserNaraController {
   async closeDevice(deviceId: string): Promise<void> {
     const client = this.client;
     if (!client) return;
-    this.explicitlyClosedPeers.add(deviceId);
     this.invalidatePeerLink(deviceId, { preserveTopics: false });
     this.authenticatedPeerAgentNetMode.delete(deviceId);
     client.closeLink(deviceId, 'user', 'outbound');
+    this.explicitlyClosedPeers.add(deviceId);
   }
 
   private isKnownAgentNetPeer(deviceId: string): boolean {

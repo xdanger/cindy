@@ -1407,7 +1407,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
 
   function installInMemoryRelayEnv(
     initialVisibility: DocumentVisibilityState = 'visible',
-    opts?: { requireLinkReadyForInvoke?: boolean; enableCoreWasm?: boolean },
+    opts?: { requireLinkReadyForInvoke?: boolean; enableCoreWasm?: boolean; reliableTransport?: boolean },
   ) {
     const winTarget = new EventTarget();
     const docTarget = new EventTarget();
@@ -1418,9 +1418,15 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
     const sockets: FakeRelaySocket[] = [];
     let ticketSeq = 0;
     const requireLinkReady = opts?.requireLinkReadyForInvoke === true;
+    const reliableTransport = opts?.reliableTransport === true;
     const hostLinkReady = new Set<string>();
     const hostLinkOpenCounts = new Map<string, number>();
     const hostSubscribedTopics = new Map<string, Set<string>>();
+    const hostExtraAcceptCapabilities = new Map<string, string[]>();
+    const hostLinkAcceptDelayMs = new Map<string, number>();
+    const hostOutSeq = new Map<string, number>();
+    const hostDeliveredSeq = new Map<string, number>();
+    const hostReceivedSeqs = new Map<string, Set<number>>();
     let hostDroppedBeforeLinkCount = 0;
     let lostLinkOpens = 0;
     let holdSocketOpens = false;
@@ -1535,22 +1541,78 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
           }
           hostLinkReady.add(env.dst);
           hostLinkOpenCounts.set(env.dst, (hostLinkOpenCounts.get(env.dst) ?? 0) + 1);
-          this.deliver({
+          const acceptPayload: Record<string, unknown> = {
+            appVersion: '0.1.151',
+            allowlistHash: 'test-hash',
+          };
+          const extraCaps = hostExtraAcceptCapabilities.get(env.dst) ?? [];
+          if (reliableTransport || extraCaps.length > 0) {
+            acceptPayload.capabilities = [
+              ...(reliableTransport ? ['reliable-transport-v1'] : []),
+              ...extraCaps,
+            ];
+          }
+          if (reliableTransport) {
+            acceptPayload.transportStreamId = `host-stream-${env.dst}`;
+            acceptPayload.transportBaseSeq = (hostOutSeq.get(env.dst) ?? 0) + 1;
+          }
+          const acceptEnvelope = {
             v: PROTOCOL_VERSION,
             kind: 'link-accept',
             id: env.id,
             src: env.dst,
             dst: 'web-self',
-            payload: { appVersion: '0.1.151', allowlistHash: 'test-hash' },
-          });
+            payload: acceptPayload,
+          };
+          const acceptDelay = hostLinkAcceptDelayMs.get(env.dst) ?? 0;
+          if (acceptDelay > 0) {
+            setTimeout(() => this.deliver(acceptEnvelope), acceptDelay);
+          } else {
+            this.deliver(acceptEnvelope);
+          }
         } else if (env.kind === 'invoke' && env.id && env.dst) {
           if (requireLinkReady && !hostLinkReady.has(env.dst)) {
             hostDroppedBeforeLinkCount += 1;
             return;
           }
-          const channel = env.payload?.channel ?? '';
+          let invokePayload = env.payload as
+            | {
+                channel?: string;
+                args?: unknown[];
+                __cindyDeviceLinkTransport?: { version?: number; streamId?: string; seq?: number };
+                data?: string;
+              }
+            | undefined;
+          const transportMeta = reliableTransport ? invokePayload?.__cindyDeviceLinkTransport : undefined;
+          if (transportMeta && typeof transportMeta.streamId === 'string' && typeof transportMeta.seq === 'number') {
+            let received = hostReceivedSeqs.get(env.dst);
+            if (!received) {
+              received = new Set();
+              hostReceivedSeqs.set(env.dst, received);
+            }
+            received.add(transportMeta.seq);
+            let delivered = hostDeliveredSeq.get(env.dst) ?? 0;
+            while (received.has(delivered + 1)) {
+              delivered += 1;
+            }
+            hostDeliveredSeq.set(env.dst, delivered);
+            this.deliver({
+              v: PROTOCOL_VERSION,
+              kind: 'push',
+              src: env.dst,
+              dst: 'web-self',
+              payload: {
+                channel: '__cindy/device-link/transport-ack',
+                payload: { streamId: transportMeta.streamId, ackSeq: delivered },
+              },
+            });
+            if (typeof invokePayload?.data === 'string') {
+              invokePayload = JSON.parse(invokePayload.data) as { channel?: string; args?: unknown[] };
+            }
+          }
+          const channel = invokePayload?.channel ?? '';
           if (channel === 'device-link:subscribe') {
-            const topics = (env.payload?.args?.[0] as { topics?: string[] } | undefined)?.topics ?? [];
+            const topics = (invokePayload?.args?.[0] as { topics?: string[] } | undefined)?.topics ?? [];
             let set = hostSubscribedTopics.get(env.dst);
             if (!set) {
               set = new Set();
@@ -1558,22 +1620,37 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
             }
             for (const topic of topics) set.add(topic);
           } else if (channel === 'device-link:unsubscribe') {
-            const topics = (env.payload?.args?.[0] as { topics?: string[] } | undefined)?.topics ?? [];
+            const topics = (invokePayload?.args?.[0] as { topics?: string[] } | undefined)?.topics ?? [];
             const set = hostSubscribedTopics.get(env.dst);
             if (set) {
               for (const topic of topics) set.delete(topic);
             }
           }
+          const rawResult = {
+            ok: true,
+            result: { socketIndex: this.index, channel },
+          };
+          const outPayload = reliableTransport
+            ? (() => {
+                const nextSeq = (hostOutSeq.get(env.dst) ?? 0) + 1;
+                hostOutSeq.set(env.dst, nextSeq);
+                return {
+                  __cindyDeviceLinkTransport: {
+                    version: 1,
+                    streamId: `host-stream-${env.dst}`,
+                    seq: nextSeq,
+                  },
+                  data: JSON.stringify(rawResult),
+                };
+              })()
+            : rawResult;
           this.deliver({
             v: PROTOCOL_VERSION,
             kind: 'invoke-result',
             id: env.id,
             src: env.dst,
             dst: 'web-self',
-            payload: {
-              ok: true,
-              result: { socketIndex: this.index, channel },
-            },
+            payload: outPayload,
           });
         }
       }
@@ -1646,6 +1723,20 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       /** The next link-opens never reach the host, as when written to a connection it already dropped. */
       loseNextLinkOpens(count: number) {
         lostLinkOpens = count;
+      },
+      setHostExtraAcceptCapabilities(deviceId: string, capabilities: string[] | null) {
+        if (!capabilities || capabilities.length === 0) {
+          hostExtraAcceptCapabilities.delete(deviceId);
+        } else {
+          hostExtraAcceptCapabilities.set(deviceId, [...capabilities]);
+        }
+      },
+      setHostLinkAcceptDelay(deviceId: string, delayMs: number) {
+        if (delayMs <= 0) {
+          hostLinkAcceptDelayMs.delete(deviceId);
+        } else {
+          hostLinkAcceptDelayMs.set(deviceId, delayMs);
+        }
       },
       setHoldSocketOpens(hold: boolean) {
         holdSocketOpens = hold;
@@ -2898,6 +2989,754 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       await controller2.stop();
       openBindingsSpy.mockRestore();
       env2.restore();
+      vi.useRealTimers();
+    }
+  });
+
+  // Basis: production 2026-12-02T06:01Z and 2026-12-02T06:28Z (build 5d9962d4bb, iPhone Safari
+  // visibility:visible): Desktop hit its 30s reliable ACK timeout and reset `receiveReady = false`
+  // while iPhone returned without triggering `observedSuspend >= 20s`, leaving `linkedDevices`
+  // cached. Desktop's incoming redial replaced the stale Agent-Net peer channel silently (no
+  // offline presence), and `noteAgentNetConnectionReplaced` only notified in-flight link-opens,
+  // so queued reliable invokes were dropped as before-link for 30s until `SYNC_TIMEOUT`.
+  // Coverage gap: prior replaced-connection test (#85) invalidated `linkedDevices` via a 90s
+  // hidden suspend so a link-open was already in flight; none tested a replacement arriving while
+  // `linkedDevices` stayed cached or a double-bounce replacement while reliable invokes were queued.
+  // Minimal failing input: establish link + subscribe, reset host peer without controller suspend
+  // invalidation, queue invoke, then trigger host incoming redial (and a second bounce <4s later).
+  // Tier: unit
+  it('re-opens a cached Device-Link control link when a host redial replaces the Agent-Net connection', async () => {
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'setImmediate', 'clearImmediate', 'Date', 'performance'],
+    });
+    const env = installInMemoryRelayEnv('visible', {
+      requireLinkReadyForInvoke: true,
+      enableCoreWasm: true,
+      reliableTransport: true,
+    });
+    const controller = makeLiveController();
+    const { fakeAnSocket, openBindingsSpy, createTransport } = installFakeAgentNetPrimary(env, controller);
+    try {
+      vi.setSystemTime(new Date('2026-12-02T06:27:14.000Z'));
+      await controller.start();
+      await env.flushMicrotasks();
+      expect(controller.getStatusSnapshot().primaryEncrypted).toBe(true);
+      const transport = await createTransport();
+
+      // 1. Establish initial link & topic subscription on primary Agent-Net Device-Link transport.
+      await controller.subscribe('siena', ['sessions']);
+      await controller.invoke('siena', 'local-db:sessions:list', []);
+      expect(env.getHostLinkOpenCount('siena')).toBe(1);
+      expect(env.getHostSubscribedTopics('siena')).toEqual(['sessions']);
+      transport.connected('siena');
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      // 2. Host resets peer link (receiveReady = false) while controller retains cached link
+      // (simulating iPhone Safari returning without a >=20s JS freeze gap).
+      env.resetHostPeer('siena');
+      expect(env.getHostSubscribedTopics('siena')).toEqual([]);
+
+      let settled1: { channel: string } | Error | undefined;
+      void controller
+        .invoke<{ channel: string }>('siena', 'local-db:sessions:list', [])
+        .then((value) => (settled1 = value), (error: Error) => (settled1 = error));
+      await vi.advanceTimersByTimeAsync(500);
+      // Invoke was written without a fresh link-open and dropped by the reset host.
+      expect(settled1).toBeUndefined();
+      expect(env.getHostLinkOpenCount('siena')).toBe(1);
+      expect(env.getHostDroppedBeforeLinkCount()).toBeGreaterThan(0);
+
+      // 3. Host redials and replaces the Agent-Net connection: controller immediately re-opens
+      // the link, allowing the queued invoke to resolve well within the 30s timeout and
+      // rehydrating preserved subscriptions.
+      transport.connectFromHost('siena');
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(env.getHostLinkOpenCount('siena')).toBe(2);
+      expect(settled1).toMatchObject({ channel: 'local-db:sessions:list' });
+      expect(env.getHostSubscribedTopics('siena')).toEqual(['sessions']);
+
+      // 4. Double-bounce (<4s) while reliable invokes are queued: first replacement's link-open
+      // is lost, second replacement 500ms later still re-sends link-open on the fresh connection.
+      await vi.advanceTimersByTimeAsync(10_000);
+      env.resetHostPeer('siena');
+      let settled2: { channel: string } | Error | undefined;
+      void controller
+        .invoke<{ channel: string }>('siena', 'local-db:sessions:list', [])
+        .then((value) => (settled2 = value), (error: Error) => (settled2 = error));
+      await vi.advanceTimersByTimeAsync(500);
+      expect(settled2).toBeUndefined();
+
+      env.loseNextLinkOpens(1);
+      transport.connectFromHost('siena');
+      await vi.advanceTimersByTimeAsync(500);
+      expect(settled2).toBeUndefined();
+      // Second replacement arrives within AGENT_NET_SESSION_GRACE_MS (500ms < 4000ms).
+      transport.connectFromHost('siena');
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(env.getHostLinkOpenCount('siena')).toBe(3);
+      expect(settled2).toMatchObject({ channel: 'local-db:sessions:list' });
+
+      // 4b. Idle cached peer on a direct path without session support: recovery writes link-open
+      // after the 1.5s direct session grace (<4s); an in-place relay->direct path upgrade on that
+      // same channel must preserve the connection identity so a subsequent redial still resends.
+      await vi.advanceTimersByTimeAsync(10_000);
+      env.resetHostPeer('siena');
+      fakeAnSocket.pathTo.mockReturnValue('direct');
+      env.loseNextLinkOpens(1);
+      transport.connectFromHost('siena');
+      // Advance past the 1.5s direct session grace so the recovery link-open is written and lost.
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(env.getHostLinkOpenCount('siena')).toBe(3);
+      // In-place path upgrade (relay -> direct) on the SAME connection must not change its ID.
+      transport.connected('siena');
+      await vi.advanceTimersByTimeAsync(100);
+      // Peer redials again at 2.1s (<4s): the lost recovery link-open must be resent immediately.
+      transport.connectFromHost('siena');
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(env.getHostLinkOpenCount('siena')).toBe(4);
+      const afterDirectRecovery = await controller.invoke<{ channel: string }>(
+        'siena',
+        'local-db:sessions:list',
+        [],
+      );
+      expect(afterDirectRecovery).toMatchObject({ channel: 'local-db:sessions:list' });
+
+      // 4c. Legacy-to-Agent-Net handoff: openLink starts on legacy probe, receives agent-net-node-v2,
+      // promotes the same attempt to primary Agent-Net, loses that primary link-open on carrier
+      // replacement, and resends on the new Agent-Net connection instead of timing out.
+      fakeAnSocket.knowsPeer.mockImplementation((peer: string) => peer !== 'promoted-peer');
+      fakeAnSocket.supports.mockImplementation((peer: string) => peer !== 'promoted-peer');
+      env.setHostExtraAcceptCapabilities('promoted-peer', ['agent-net-node-v2']);
+      transport.connected('promoted-peer');
+      await vi.advanceTimersByTimeAsync(5_000);
+      let promotedSettled: unknown;
+      // Legacy probe accept succeeds, then promoted primary link-open is dropped on the old carrier.
+      const originalSend = fakeAnSocket.send.bind(fakeAnSocket);
+      let dropNextPrimaryPromoteOpen = true;
+      fakeAnSocket.send = (text: string) => {
+        if (
+          dropNextPrimaryPromoteOpen &&
+          text.includes('"link-open"') &&
+          text.includes('"promoted-peer"')
+        ) {
+          dropNextPrimaryPromoteOpen = false;
+          env.loseNextLinkOpens(1);
+        }
+        originalSend(text);
+      };
+      try {
+        void controller
+          .ensureLink('promoted-peer')
+          .then((v) => (promotedSettled = v), (e) => (promotedSettled = e));
+        // Advance past legacy probe accept + openOnPrimary wait so the promoted primary link-open goes out and is lost.
+        await vi.advanceTimersByTimeAsync(4_500);
+        expect(promotedSettled).toBeUndefined();
+        // Host redials replacing the Agent-Net carrier onto which the promoted link-open was written.
+        transport.connectFromHost('promoted-peer');
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(promotedSettled).toMatchObject({ appVersion: '0.1.151' });
+      } finally {
+        fakeAnSocket.send = originalSend;
+        env.setHostExtraAcceptCapabilities('promoted-peer', null);
+        fakeAnSocket.knowsPeer.mockImplementation(() => true);
+        fakeAnSocket.supports.mockImplementation(() => true);
+      }
+
+      // 4d. Consecutive carrier replacements (3 carriers): both the initial recovery link-open AND
+      // its first retry are lost on replaced carriers; the third carrier must still resend and succeed.
+      await vi.advanceTimersByTimeAsync(10_000);
+      env.resetHostPeer('siena');
+      const opensBeforeTriple = env.getHostLinkOpenCount('siena');
+      let settledTriple: { channel: string } | Error | undefined;
+      void controller
+        .invoke<{ channel: string }>('siena', 'local-db:sessions:list', [])
+        .then((v) => (settledTriple = v), (e: Error) => (settledTriple = e));
+      await vi.advanceTimersByTimeAsync(500);
+      expect(settledTriple).toBeUndefined();
+      // Lose both the 1st replacement link-open AND the 2nd replacement's retry link-open.
+      env.loseNextLinkOpens(2);
+      transport.connectFromHost('siena');
+      await vi.advanceTimersByTimeAsync(500);
+      transport.connectFromHost('siena');
+      await vi.advanceTimersByTimeAsync(500);
+      expect(settledTriple).toBeUndefined();
+      // 3rd replacement must still be tracked within the original 30s deadline and succeed.
+      transport.connectFromHost('siena');
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(env.getHostLinkOpenCount('siena')).toBe(opensBeforeTriple + 1);
+      expect(settledTriple).toMatchObject({ channel: 'local-db:sessions:list' });
+
+      // 4e. Delayed host `link-close(transport-timeout)` arriving while redial recovery is awaiting
+      // its link-accept must coalesce into the in-flight recovery instead of failing joined callers.
+      await vi.advanceTimersByTimeAsync(10_000);
+      env.resetHostPeer('siena');
+      const opensBeforeCoalesce = env.getHostLinkOpenCount('siena');
+      fakeAnSocket.pathTo.mockReturnValue('direct');
+      transport.connectFromHost('siena');
+      // Join the in-flight redial recovery before the 1.5s direct session grace finishes.
+      let joinedResult: { channel: string } | Error | undefined;
+      void controller
+        .invoke<{ channel: string }>('siena', 'local-db:sessions:list', [])
+        .then((v) => (joinedResult = v), (e: Error) => (joinedResult = e));
+      await vi.advanceTimersByTimeAsync(200);
+      // Host's delayed transport-timeout notice arrives mid-recovery.
+      env.sockets[0]!.onmessage?.({
+        data: JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'link-close',
+          src: 'siena',
+          dst: 'web-self',
+          payload: { reason: 'transport-timeout' },
+        }),
+      });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(env.getHostLinkOpenCount('siena')).toBe(opensBeforeCoalesce + 1);
+      expect(joinedResult).toMatchObject({ channel: 'local-db:sessions:list' });
+
+      // 4f. Lost link-open + host `link-close(transport-timeout)` WITHOUT another carrier
+      // replacement: because the link-open was already dispatched, the timeout notice must trigger
+      // an in-place resend within the same ensureLink promise instead of stranding the handshake.
+      await vi.advanceTimersByTimeAsync(10_000);
+      env.resetHostPeer('siena');
+      const opensBeforeResetRetry = env.getHostLinkOpenCount('siena');
+      env.loseNextLinkOpens(1);
+      transport.connectFromHost('siena');
+      let resetJoined: { channel: string } | Error | undefined;
+      void controller
+        .invoke<{ channel: string }>('siena', 'local-db:sessions:list', [])
+        .then((v) => (resetJoined = v), (e: Error) => (resetJoined = e));
+      // Advance past the 1.5s direct session grace so the first link-open is written and lost.
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(resetJoined).toBeUndefined();
+      expect(env.getHostLinkOpenCount('siena')).toBe(opensBeforeResetRetry);
+      // Host sends link-close(transport-timeout) with no further carrier replacement.
+      env.sockets[0]!.onmessage?.({
+        data: JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'link-close',
+          src: 'siena',
+          dst: 'web-self',
+          payload: { reason: 'transport-timeout' },
+        }),
+      });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(env.getHostLinkOpenCount('siena')).toBe(opensBeforeResetRetry + 1);
+      expect(resetJoined).toMatchObject({ channel: 'local-db:sessions:list' });
+
+      // 4g. Session grace waits count against the original 30s handshake budget: after two lost
+      // handshakes and a third replacement at 29.5s, the third link-open must never go out past 30s.
+      await vi.advanceTimersByTimeAsync(10_000);
+      env.resetHostPeer('siena');
+      const opensBeforeBudget = env.getHostLinkOpenCount('siena');
+      env.loseNextLinkOpens(2);
+      fakeAnSocket.pathTo.mockReturnValue('direct');
+      transport.connectFromHost('siena');
+      let budgetResult: unknown;
+      void controller
+        .ensureLink('siena')
+        .then((v) => (budgetResult = v), (e) => (budgetResult = e));
+      // 1st link-open dispatched after 1.5s grace and lost.
+      await vi.advanceTimersByTimeAsync(2_000);
+      // 2nd carrier at t=2.0s; 2nd link-open dispatched at t=3.5s and lost.
+      transport.connectFromHost('siena');
+      await vi.advanceTimersByTimeAsync(27_500);
+      // Now at t=29.5s (500ms remaining < 1500ms direct session grace): 3rd carrier arrives.
+      transport.connectFromHost('siena');
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(budgetResult).toBeInstanceOf(Error);
+      expect(env.getHostLinkOpenCount('siena')).toBe(opensBeforeBudget);
+      // Restore link cleanly for subsequent guardrail checks.
+      await controller.ensureLink('siena');
+
+      // 4h. Failed Agent-Net session dial must fall through to Device-Link after one bounded wait
+      // instead of spinning in waitForSessionRouteWithinBudget.
+      fakeAnSocket.canConnectSession.mockImplementation((peer: string) => peer === 'dial-fail-peer');
+      let dialFailCalls = 0;
+      fakeAnSocket.connectSession.mockImplementation(async (peer: string) => {
+        if (peer !== 'dial-fail-peer') return true;
+        dialFailCalls += 1;
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        return false;
+      });
+      try {
+        const dialFailOpen = controller.ensureLink('dial-fail-peer');
+        await vi.advanceTimersByTimeAsync(2_000);
+        await expect(dialFailOpen).resolves.toMatchObject({ appVersion: '0.1.151' });
+        // ensureLink calls connectSession once + sessionWait's connectFirst at most once (never loops).
+        expect(dialFailCalls).toBeLessThanOrEqual(2);
+      } finally {
+        fakeAnSocket.canConnectSession.mockReturnValue(false);
+        fakeAnSocket.connectSession.mockImplementation(async () => true);
+      }
+
+      // 4i. Delayed link-accept for the first link-open remains eligible after a transient
+      // `link-close(transport-timeout)` triggers a resend whose own link-open is lost.
+      await vi.advanceTimersByTimeAsync(10_000);
+      env.resetHostPeer('siena');
+      let capturedFirstOpenId: string | null = null;
+      const origSendForDelayedAccept = fakeAnSocket.send.bind(fakeAnSocket);
+      let holdFirstOpen = true;
+      fakeAnSocket.send = (text: string) => {
+        if (holdFirstOpen && text.includes('"link-open"') && text.includes('"siena"')) {
+          holdFirstOpen = false;
+          const parsed = JSON.parse(text) as { id?: string };
+          capturedFirstOpenId = parsed.id ?? null;
+          env.loseNextLinkOpens(1);
+        }
+        origSendForDelayedAccept(text);
+      };
+      try {
+        transport.connectFromHost('siena');
+        let delayedAcceptResult: unknown;
+        void controller
+          .ensureLink('siena')
+          .then((v) => (delayedAcceptResult = v), (e) => (delayedAcceptResult = e));
+        // Advance past direct 1.5s grace so 1st link-open is sent and held.
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(capturedFirstOpenId).toBeTruthy();
+        expect(delayedAcceptResult).toBeUndefined();
+        // Transient reset triggers a 2nd link-open whose own frame is lost.
+        env.loseNextLinkOpens(1);
+        env.sockets[0]!.onmessage?.({
+          data: JSON.stringify({
+            v: PROTOCOL_VERSION,
+            kind: 'link-close',
+            src: 'siena',
+            dst: 'web-self',
+            payload: { reason: 'transport-timeout' },
+          }),
+        });
+        await vi.advanceTimersByTimeAsync(100);
+        expect(delayedAcceptResult).toBeUndefined();
+        // Now the delayed link-accept for the 1st link-open arrives: ensureLink must succeed.
+        env.sockets[0]!.onmessage?.({
+          data: JSON.stringify({
+            v: PROTOCOL_VERSION,
+            kind: 'link-accept',
+            id: capturedFirstOpenId,
+            src: 'siena',
+            dst: 'web-self',
+            payload: {
+              appVersion: '0.1.151',
+              allowlistHash: 'test-hash',
+              capabilities: ['reliable-transport-v1'],
+              transportStreamId: 'host-stream-siena',
+              transportBaseSeq: 1,
+            },
+          }),
+        });
+        await env.flushMicrotasks();
+        expect(delayedAcceptResult).toMatchObject({ appVersion: '0.1.151' });
+      } finally {
+        fakeAnSocket.send = origSendForDelayedAccept;
+      }
+      // Reset synthetic 4i host/queue state cleanly before subsequent checks.
+      await controller.closeDevice('siena');
+      await controller.ensureLink('siena');
+
+      // 4i-2. Buffered link-accept from a REPLACED carrier must NOT prematurely satisfy recovery
+      // during the replacement channel's session grace before a fresh link-open is sent.
+      await vi.advanceTimersByTimeAsync(10_000);
+      env.resetHostPeer('siena');
+      let replacedOpenId: string | null = null;
+      const origSendForReplacedAccept = fakeAnSocket.send.bind(fakeAnSocket);
+      let holdReplacedOpen = true;
+      fakeAnSocket.send = (text: string) => {
+        if (holdReplacedOpen && text.includes('"link-open"') && text.includes('"siena"')) {
+          holdReplacedOpen = false;
+          const parsed = JSON.parse(text) as { id?: string };
+          replacedOpenId = parsed.id ?? null;
+          env.loseNextLinkOpens(1);
+        }
+        origSendForReplacedAccept(text);
+      };
+      try {
+        transport.connectFromHost('siena');
+        let replacedAcceptResult: unknown;
+        void controller
+          .ensureLink('siena')
+          .then((v) => (replacedAcceptResult = v), (e) => (replacedAcceptResult = e));
+        // Advance past direct 1.5s grace so 1st link-open is written on carrier #1.
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(replacedOpenId).toBeTruthy();
+        expect(replacedAcceptResult).toBeUndefined();
+        // Host redials (carrier #2): carrier #1 is now replaced and recovery enters 1.5s grace.
+        transport.connectFromHost('siena');
+        await vi.advanceTimersByTimeAsync(200);
+        // Buffered accept from retired carrier #1 arrives mid-grace: must be ignored!
+        env.sockets[0]!.onmessage?.({
+          data: JSON.stringify({
+            v: PROTOCOL_VERSION,
+            kind: 'link-accept',
+            id: replacedOpenId,
+            src: 'siena',
+            dst: 'web-self',
+            payload: {
+              appVersion: '0.1.151',
+              allowlistHash: 'stale-retired-carrier',
+              capabilities: ['reliable-transport-v1'],
+              transportStreamId: 'host-stream-siena',
+              transportBaseSeq: 1,
+            },
+          }),
+        });
+        await env.flushMicrotasks();
+        expect(replacedAcceptResult).toBeUndefined();
+        // After carrier #2's session grace finishes, fresh link-open succeeds with the live host.
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(replacedAcceptResult).toMatchObject({ allowlistHash: 'test-hash' });
+      } finally {
+        fakeAnSocket.send = origSendForReplacedAccept;
+      }
+
+      // 4i-3. After a transient `transport-timeout` triggers a retry (removing attempt #1's
+      // watcher), a subsequent host redial retires carrier #1: a delayed accept for attempt #1
+      // arriving during carrier #2's session grace must STILL be ignored via peerConnectionId.
+      await vi.advanceTimersByTimeAsync(10_000);
+      env.resetHostPeer('siena');
+      let retainedFirstId: string | null = null;
+      const origSendForRetained = fakeAnSocket.send.bind(fakeAnSocket);
+      let holdRetainedFirst = true;
+      fakeAnSocket.send = (text: string) => {
+        if (holdRetainedFirst && text.includes('"link-open"') && text.includes('"siena"')) {
+          holdRetainedFirst = false;
+          const parsed = JSON.parse(text) as { id?: string };
+          retainedFirstId = parsed.id ?? null;
+          env.loseNextLinkOpens(1);
+        }
+        origSendForRetained(text);
+      };
+      try {
+        transport.connectFromHost('siena');
+        let retainedResult: unknown;
+        void controller
+          .ensureLink('siena')
+          .then((v) => (retainedResult = v), (e) => (retainedResult = e));
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(retainedFirstId).toBeTruthy();
+        // Transient reset triggers retry #2 on the same carrier (whose frame is also lost).
+        env.loseNextLinkOpens(1);
+        env.sockets[0]!.onmessage?.({
+          data: JSON.stringify({
+            v: PROTOCOL_VERSION,
+            kind: 'link-close',
+            src: 'siena',
+            dst: 'web-self',
+            payload: { reason: 'transport-timeout' },
+          }),
+        });
+        await vi.advanceTimersByTimeAsync(100);
+        // Now host redials, replacing carrier #1 with carrier #2.
+        transport.connectFromHost('siena');
+        await vi.advanceTimersByTimeAsync(200);
+        // Delayed accept for attempt #1 arrives during carrier #2's grace: must NOT resolve!
+        env.sockets[0]!.onmessage?.({
+          data: JSON.stringify({
+            v: PROTOCOL_VERSION,
+            kind: 'link-accept',
+            id: retainedFirstId,
+            src: 'siena',
+            dst: 'web-self',
+            payload: {
+              appVersion: '0.1.151',
+              allowlistHash: 'stale-after-timeout-and-replace',
+              capabilities: ['reliable-transport-v1'],
+              transportStreamId: 'host-stream-siena',
+              transportBaseSeq: 1,
+            },
+          }),
+        });
+        await env.flushMicrotasks();
+        expect(retainedResult).toBeUndefined();
+        // Carrier #2's fresh link-open completes cleanly after grace.
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(retainedResult).toMatchObject({ allowlistHash: 'test-hash' });
+      } finally {
+        fakeAnSocket.send = origSendForRetained;
+      }
+
+      // 4k. A link-open queued on AgentNetSocket before any peer channel exists binds to the
+      // first adopted channel, so replacing that channel still triggers a resend.
+      env.resetHostPeer('queued-open-peer');
+      env.loseNextLinkOpens(1);
+      let queuedResult: unknown;
+      void controller
+        .ensureLink('queued-open-peer')
+        .then((v) => (queuedResult = v), (e) => (queuedResult = e));
+      await env.flushMicrotasks();
+      // First channel is adopted after link-open was already queued via socket.send.
+      transport.connected('queued-open-peer');
+      await vi.advanceTimersByTimeAsync(200);
+      expect(queuedResult).toBeUndefined();
+      // Replacing that first adopted channel must match its connectionId and resend link-open.
+      transport.connectFromHost('queued-open-peer');
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(queuedResult).toMatchObject({ appVersion: '0.1.151' });
+
+      // 4j. A legacy-to-Agent-Net promotion that enters openOnPrimary near the end of the 30s
+      // handshake budget strictly enforces the monotonic deadline — even if the wall clock moves
+      // backward and an Agent-Net session appears right after timeout.
+      await vi.advanceTimersByTimeAsync(10_000);
+      env.resetHostPeer('budget-promo');
+      fakeAnSocket.knowsPeer.mockImplementation((peer: string) => peer !== 'budget-promo');
+      fakeAnSocket.supports.mockImplementation((peer: string) => peer !== 'budget-promo');
+      env.setHostExtraAcceptCapabilities('budget-promo', ['agent-net-node-v2']);
+      env.setHostLinkAcceptDelay('budget-promo', 29_000);
+      const lateSessionOpen = vi.fn(async () => ({ appVersion: '0.1.151', allowlistHash: 'late-session' }));
+      const wallClockBeforeRollback = Date.now();
+      try {
+        let promoBudgetResult: unknown;
+        void controller
+          .ensureLink('budget-promo')
+          .then((v) => (promoBudgetResult = v), (e) => (promoBudgetResult = e));
+        // Legacy probe accepts at t=29.0s, entering openOnPrimary's 3s session grace wait with
+        // only 1.0s left in the 30s monotonic budget.
+        await vi.advanceTimersByTimeAsync(29_200);
+        expect(promoBudgetResult).toBeUndefined();
+        // Roll the wall clock backward while openOnPrimary is waiting: monotonic deadline must
+        // still fire at t=30s without letting a post-timeout session or primary open run.
+        vi.setSystemTime(Date.now() - 60_000);
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(promoBudgetResult).toMatchObject({ code: 'INVOKE_TIMEOUT' });
+        // Install an Agent-Net session right after timeout (still inside the 3s grace window from
+        // t=29.0s) and advance past the grace window: neither session.open nor primary link-open
+        // may fire.
+        fakeAnSocket.session.mockImplementation((peer: string) =>
+          peer === 'budget-promo'
+            ? ({
+                closedReason: null,
+                open: lateSessionOpen,
+                request: vi.fn(async () => ({ ok: true, result: { ok: true, result: {} } })),
+                push: vi.fn(),
+                close: vi.fn(),
+                bufferedAmount: 0,
+              } as never)
+            : null,
+        );
+        const opensAtTimeout = env.getHostLinkOpenCount('budget-promo');
+        await vi.advanceTimersByTimeAsync(4_000);
+        expect(env.getHostLinkOpenCount('budget-promo')).toBe(opensAtTimeout);
+        expect(lateSessionOpen).not.toHaveBeenCalled();
+      } finally {
+        vi.setSystemTime(wallClockBeforeRollback + 34_200);
+        fakeAnSocket.session.mockReturnValue(null);
+        env.setHostLinkAcceptDelay('budget-promo', 0);
+        env.setHostExtraAcceptCapabilities('budget-promo', null);
+        fakeAnSocket.knowsPeer.mockImplementation(() => true);
+        fakeAnSocket.supports.mockImplementation(() => true);
+      }
+
+      // 4k. If system sleep advances wall time past the 30s budget while performance.now() is
+      // paused during openOnPrimary, waking must reject with INVOKE_TIMEOUT without sending a
+      // late primary link-open.
+      await vi.advanceTimersByTimeAsync(10_000);
+      env.resetHostPeer('sleep-promo');
+      fakeAnSocket.knowsPeer.mockImplementation((peer: string) => peer !== 'sleep-promo');
+      fakeAnSocket.supports.mockImplementation((peer: string) => peer !== 'sleep-promo');
+      env.setHostExtraAcceptCapabilities('sleep-promo', ['agent-net-node-v2']);
+      const sleepPromoPrimaryOpens: string[] = [];
+      const origSendForSleepPromo = fakeAnSocket.send.bind(fakeAnSocket);
+      fakeAnSocket.send = (text: string) => {
+        if (text.includes('"link-open"') && text.includes('"sleep-promo"')) {
+          sleepPromoPrimaryOpens.push(text);
+        }
+        origSendForSleepPromo(text);
+      };
+      try {
+        let sleepPromoResult: unknown;
+        void controller
+          .ensureLink('sleep-promo')
+          .then((v) => (sleepPromoResult = v), (e) => (sleepPromoResult = e));
+        // Legacy probe accepts immediately and enters openOnPrimary's 3s session wait.
+        await vi.advanceTimersByTimeAsync(200);
+        expect(sleepPromoPrimaryOpens).toHaveLength(0);
+        // Simulate 60s system sleep (wall clock advances 60s without advancing monotonic timers).
+        vi.setSystemTime(Date.now() + 60_000);
+        await vi.advanceTimersByTimeAsync(200);
+        expect(sleepPromoResult).toMatchObject({ code: 'INVOKE_TIMEOUT' });
+        expect(sleepPromoPrimaryOpens).toHaveLength(0);
+      } finally {
+        fakeAnSocket.send = origSendForSleepPromo;
+        env.setHostExtraAcceptCapabilities('sleep-promo', null);
+        fakeAnSocket.knowsPeer.mockImplementation(() => true);
+        fakeAnSocket.supports.mockImplementation(() => true);
+      }
+
+      // 4l. Disconnecting and immediately manually relinking during a legacy-to-Agent-Net
+      // promotion wait must keep the canceled promotion from dispatching a duplicate link-open.
+      await vi.advanceTimersByTimeAsync(10_000);
+      env.resetHostPeer('promo-cancel');
+      fakeAnSocket.knowsPeer.mockImplementation((peer: string) => peer !== 'promo-cancel');
+      fakeAnSocket.supports.mockImplementation((peer: string) => peer !== 'promo-cancel');
+      env.setHostExtraAcceptCapabilities('promo-cancel', ['agent-net-node-v2']);
+      const primaryOpensForPromoCancel: string[] = [];
+      const origSendForPromoCancel = fakeAnSocket.send.bind(fakeAnSocket);
+      fakeAnSocket.send = (text: string) => {
+        if (text.includes('"link-open"') && text.includes('"promo-cancel"')) {
+          primaryOpensForPromoCancel.push(text);
+        }
+        origSendForPromoCancel(text);
+      };
+      try {
+        const canceledPromo = controller.ensureLink('promo-cancel');
+        canceledPromo.catch(() => undefined);
+        // Legacy probe accepts immediately, entering openOnPrimary's 3s session wait.
+        await vi.advanceTimersByTimeAsync(200);
+        expect(primaryOpensForPromoCancel).toHaveLength(0);
+        // User disconnects, then immediately manually relinks (clearing explicitlyClosedPeers).
+        await controller.closeDevice('promo-cancel');
+        const manualAfterPromo = controller.ensureLink('promo-cancel');
+        await vi.advanceTimersByTimeAsync(4_000);
+        await expect(manualAfterPromo).resolves.toMatchObject({ appVersion: '0.1.151' });
+        await expect(canceledPromo).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+        // Only the manual relink may dispatch on primary; the canceled promotion must not.
+        expect(primaryOpensForPromoCancel).toHaveLength(1);
+      } finally {
+        fakeAnSocket.send = origSendForPromoCancel;
+        env.setHostExtraAcceptCapabilities('promo-cancel', null);
+        fakeAnSocket.knowsPeer.mockImplementation(() => true);
+        fakeAnSocket.supports.mockImplementation(() => true);
+      }
+
+      // 4m. Closing a primary link and manually reconnecting over legacy leaves a stale close flag
+      // on the unused primary transport; a later automatic recovery that promotes back to primary
+      // must succeed and restore subscriptions instead of rejecting with LINK_NOT_OPEN.
+      await vi.advanceTimersByTimeAsync(10_000);
+      env.resetHostPeer('promo-stale-close');
+      try {
+        await controller.ensureLink('promo-stale-close');
+        await controller.closeDevice('promo-stale-close');
+        // Peer now connects via legacy (no agent-net-node-v2 yet); manual relink clears controller
+        // explicit-close state while primary retains its old outboundExplicitlyClosed flag.
+        fakeAnSocket.knowsPeer.mockImplementation((peer: string) => peer !== 'promo-stale-close');
+        fakeAnSocket.supports.mockImplementation((peer: string) => peer !== 'promo-stale-close');
+        await controller.ensureLink('promo-stale-close');
+        await controller.subscribe('promo-stale-close', ['sessions']);
+        expect(env.getHostSubscribedTopics('promo-stale-close')).toEqual(['sessions']);
+        // Peer advertises Agent-Net again and legacy emits transient transport-timeout -> auto
+        // recovery promotes to primary and must restore ['sessions'].
+        env.setHostExtraAcceptCapabilities('promo-stale-close', ['agent-net-node-v2']);
+        env.resetHostPeer('promo-stale-close');
+        const legacySockIdx = env.sockets.findIndex(
+          (sock) => !sock.closed && !sock.url.includes('agent-net'),
+        );
+        expect(legacySockIdx).toBeGreaterThanOrEqual(0);
+        env.deliverServerFrame(legacySockIdx, {
+          v: PROTOCOL_VERSION,
+          kind: 'link-close',
+          src: 'promo-stale-close',
+          dst: 'web-self',
+          payload: { reason: 'transport-timeout' },
+        });
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(env.getHostSubscribedTopics('promo-stale-close')).toEqual(['sessions']);
+      } finally {
+        env.setHostExtraAcceptCapabilities('promo-stale-close', null);
+        fakeAnSocket.knowsPeer.mockImplementation(() => true);
+        fakeAnSocket.supports.mockImplementation(() => true);
+      }
+
+      // 5. Guardrails: never reopen explicitly closed peers, unlinked peers, or peers with
+      // remoteControlEnabled=false — including disconnecting while a redial reopen is waiting in
+      // sessionWait, even if the user manually reconnects before the grace period finishes.
+      transport.connected('never-linked');
+      await vi.advanceTimersByTimeAsync(5_000);
+      transport.connectFromHost('never-linked');
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(env.getHostLinkOpenCount('never-linked')).toBe(0);
+
+      // Start redial recovery (waiting in 1.5s sessionWait), then disconnect and immediately
+      // reconnect manually: only the new manual ensureLink may send a single link-open.
+      await vi.advanceTimersByTimeAsync(10_000);
+      env.resetHostPeer('siena');
+      const opensBeforeCloseAndRelink = env.getHostLinkOpenCount('siena');
+      transport.connectFromHost('siena');
+      await vi.advanceTimersByTimeAsync(200);
+      await controller.closeDevice('siena');
+      const manualRelink = controller.ensureLink('siena');
+      await vi.advanceTimersByTimeAsync(3_000);
+      await expect(manualRelink).resolves.toMatchObject({ appVersion: '0.1.151' });
+      expect(env.getHostLinkOpenCount('siena')).toBe(opensBeforeCloseAndRelink + 1);
+
+      // Start redial recovery (waiting in 1.5s sessionWait), then explicitly disconnect before it sends.
+      await vi.advanceTimersByTimeAsync(10_000);
+      env.resetHostPeer('siena');
+      const opensBeforeCloseMidWait = env.getHostLinkOpenCount('siena');
+      transport.connectFromHost('siena');
+      await vi.advanceTimersByTimeAsync(200);
+      await controller.closeDevice('siena');
+      // Advance well past sessionWait: zero link-open may be sent after explicit disconnect.
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(env.getHostLinkOpenCount('siena')).toBe(opensBeforeCloseMidWait);
+      transport.connectFromHost('siena');
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(env.getHostLinkOpenCount('siena')).toBe(opensBeforeCloseMidWait);
+
+      // Re-link another peer, then mark remoteControlEnabled=false via presence; replacement must
+      // not send a stray link-open.
+      await controller.ensureLink('disabled-peer');
+      transport.connected('disabled-peer');
+      await vi.advanceTimersByTimeAsync(5_000);
+      const opensBeforeDisable = env.getHostLinkOpenCount('disabled-peer');
+      env.sockets[0]!.onmessage?.({
+        data: JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'presence-changed',
+          payload: {
+            deviceId: 'disabled-peer',
+            deviceName: 'Disabled',
+            platform: 'darwin',
+            appVersion: '0.9.0',
+            online: true,
+            remoteControlEnabled: false,
+            busy: false,
+            lastSeenAt: Date.now(),
+          },
+        }),
+      });
+      await env.flushMicrotasks();
+      transport.connectFromHost('disabled-peer');
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(env.getHostLinkOpenCount('disabled-peer')).toBe(opensBeforeDisable);
+
+      // Agent-Net session peer: connection replacement is owned by sessionLinks (`SESSION_REPLACED`),
+      // so Device-Link must not send a stray link-open.
+      const sessionPeerOpen = vi.fn(async () => ({ appVersion: '0.1.151', allowlistHash: 'session-hash' }));
+      const liveSession = {
+        closedReason: null,
+        open: sessionPeerOpen,
+        request: vi.fn(async () => ({ ok: true, result: { ok: true, result: {} } })),
+        push: vi.fn(),
+        close: vi.fn(),
+        bufferedAmount: 0,
+      };
+      fakeAnSocket.session.mockImplementation((peer: string) =>
+        peer === 'session-peer' ? (liveSession as never) : null,
+      );
+      await controller.ensureLink('session-peer');
+      expect(sessionPeerOpen).toHaveBeenCalledTimes(1);
+      transport.connected('session-peer');
+      await vi.advanceTimersByTimeAsync(5_000);
+      transport.connectFromHost('session-peer');
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(sessionPeerOpen).toHaveBeenCalledTimes(1);
+      expect(env.getHostLinkOpenCount('session-peer')).toBe(0);
+      fakeAnSocket.session.mockReturnValue(null);
+
+      // Legacy-pinned peer: Agent-Net connection replacement must not disturb its legacy link.
+      fakeAnSocket.knowsPeer.mockImplementation((peer: string) => peer !== 'legacy-only');
+      fakeAnSocket.supports.mockImplementation((peer: string) => peer !== 'legacy-only');
+      await controller.ensureLink('legacy-only');
+      transport.connected('legacy-only');
+      await vi.advanceTimersByTimeAsync(5_000);
+      const opensLegacy = env.getHostLinkOpenCount('legacy-only');
+      transport.connectFromHost('legacy-only');
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(env.getHostLinkOpenCount('legacy-only')).toBe(opensLegacy);
+    } finally {
+      await controller.stop();
+      openBindingsSpy.mockRestore();
+      env.restore();
       vi.useRealTimers();
     }
   });
