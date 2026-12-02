@@ -82,6 +82,10 @@ import { threadDraftSync } from '../draftSync';
 import { newThreadDraftStore } from '../newThreadDraftStore';
 import { draftCloudSocket, makeDraftScopeFromAuth } from '../draftCloudSocket';
 import {
+  applyTurnCostPatchToMessages,
+  buildTurnCostAgentMetaPatch,
+} from '../transcriptModel';
+import {
   applyRevalidatedOlderPage,
   extractDeletedMessageIds,
   extractSessionClearedAt,
@@ -778,6 +782,7 @@ export class BrowserNaraRuntime {
   private readonly activeThreadOps = new Map<string, number>();
   private readonly inFlightFetchCount = new Map<string, number>();
   private readonly inFlightPushedMessages = new Map<string, RawMessage[]>();
+  private readonly inFlightTurnCostPatches = new Map<string, Map<string, Record<string, unknown>>>();
   private readonly lastPersistedSnapshotFp = new Map<string, string>();
   private readonly lastPersistedRunnerMetaFp = new Map<string, string>();
   private readonly lastPersistedThreadMessagesFp = new Map<string, string>();
@@ -1589,6 +1594,22 @@ export class BrowserNaraRuntime {
           this.aggregator.applyLocalThreadPatch(threadKey, { status: 'deleted' });
           this.purgeDeletedThreadCache(threadKey);
         }
+      } else if (push.channel === 'usage:message-turn-cost') {
+        const parsed = buildTurnCostAgentMetaPatch(push.payload);
+        if (parsed) {
+          const threadKey = makeThreadKey(push.deviceId, parsed.sessionId);
+          const existing = this.threadMessagesMemCache.get(threadKey);
+          if (existing) {
+            const patched = applyTurnCostPatchToMessages(
+              unwrapMessages(existing.messages),
+              parsed.clientId,
+              parsed.patch,
+            );
+            if (patched) {
+              this.setMemThreadMessages(threadKey, { ...existing, messages: patched });
+            }
+          }
+        }
       }
     } else if (
       ev.type === 'threads-changed' &&
@@ -1922,6 +1943,7 @@ export class BrowserNaraRuntime {
     this.activeThreadOps.clear();
     this.inFlightFetchCount.clear();
     this.inFlightPushedMessages.clear();
+    this.inFlightTurnCostPatches.clear();
     this.lastPersistedSnapshotFp.clear();
     this.lastPersistedRunnerMetaFp.clear();
     this.lastPersistedThreadMessagesFp.clear();
@@ -2431,6 +2453,45 @@ export class BrowserNaraRuntime {
           }
           this.setMemThreadMessages(threadKey, updated);
           this.persistThreadMessagesIfChanged(scope, this.scopeGeneration, threadKey, updated);
+        }
+      }
+    }
+
+    if (channel === 'usage:message-turn-cost') {
+      const parsed = buildTurnCostAgentMetaPatch(payload);
+      if (parsed) {
+        const costThreadKey = makeThreadKey(deviceId, parsed.sessionId);
+        const inFlightPatches = this.inFlightTurnCostPatches.get(costThreadKey);
+        if (inFlightPatches) {
+          const prev = inFlightPatches.get(parsed.clientId);
+          inFlightPatches.set(parsed.clientId, { ...(prev ?? {}), ...parsed.patch });
+        }
+        const inFlightBuf = this.inFlightPushedMessages.get(costThreadKey);
+        if (inFlightBuf) {
+          const patchedBuf = applyTurnCostPatchToMessages(
+            inFlightBuf,
+            parsed.clientId,
+            parsed.patch,
+          );
+          if (patchedBuf) {
+            inFlightBuf.splice(0, inFlightBuf.length, ...patchedBuf);
+          }
+        }
+        const existing = this.threadMessagesMemCache.get(costThreadKey);
+        if (existing) {
+          const patchedList = applyTurnCostPatchToMessages(
+            unwrapMessages(existing.messages),
+            parsed.clientId,
+            parsed.patch,
+          );
+          if (patchedList) {
+            const updated = boundThreadMessagesResponse(
+              { ...existing, messages: patchedList },
+              DEFAULT_MAX_MESSAGES_PER_THREAD,
+            );
+            this.setMemThreadMessages(costThreadKey, updated);
+            this.persistThreadMessagesIfChanged(scope, this.scopeGeneration, costThreadKey, updated);
+          }
         }
       }
     }
@@ -3755,6 +3816,9 @@ export class BrowserNaraRuntime {
     if (!this.inFlightPushedMessages.has(threadId)) {
       this.inFlightPushedMessages.set(threadId, []);
     }
+    if (!this.inFlightTurnCostPatches.has(threadId)) {
+      this.inFlightTurnCostPatches.set(threadId, new Map());
+    }
     const pageSize = boundedLimit;
     const fetchLimit = pageSize < 100 ? pageSize + 1 : 100;
     const opts = { limit: fetchLimit };
@@ -3793,12 +3857,19 @@ export class BrowserNaraRuntime {
         );
         const { messages: baseList, hasMoreOlder } = resolvePagedMessages(messages, pageSize, fetchLimit);
         const midFlightPushes = this.inFlightPushedMessages.get(threadId) ?? [];
-        const mergedList = [...baseList];
+        let mergedList = [...baseList];
         for (const pushed of midFlightPushes) {
           const dup = mergedList.some(
             (m) => (m.id && m.id === pushed.id) || (m.clientId && m.clientId === pushed.clientId),
           );
           if (!dup) mergedList.push(pushed);
+        }
+        const midFlightTurnCosts = this.inFlightTurnCostPatches.get(threadId);
+        if (midFlightTurnCosts && midFlightTurnCosts.size > 0) {
+          for (const [clientId, patch] of midFlightTurnCosts) {
+            const patched = applyTurnCostPatchToMessages(mergedList, clientId, patch);
+            if (patched) mergedList = patched;
+          }
         }
         const liveResult: ThreadMessagesResponse = {
           threadId,
@@ -3948,6 +4019,7 @@ export class BrowserNaraRuntime {
           if (rem <= 0) {
             this.inFlightFetchCount.delete(threadId);
             this.inFlightPushedMessages.delete(threadId);
+            this.inFlightTurnCostPatches.delete(threadId);
           } else {
             this.inFlightFetchCount.set(threadId, rem);
           }
@@ -5161,6 +5233,7 @@ export class BrowserNaraRuntime {
     this.validatedOlderAnchors.delete(threadId);
     this.pendingOfflineRevalidations.delete(threadId);
     this.inFlightPushedMessages.delete(threadId);
+    this.inFlightTurnCostPatches.delete(threadId);
     this.liveThreads.clearThread(threadId);
     const scope = scopeOverride ?? this.activeScope ?? this.getCurrentScope();
     if (scope) {

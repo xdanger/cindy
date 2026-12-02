@@ -12,9 +12,11 @@ import {
   reconcileStreamingWithMessages,
 } from './streamingReconcile';
 import {
+  applyTurnCostPatchToMessages,
   buildActivityHeaderLabel,
   buildActivitySummary,
   buildTranscriptItems,
+  buildTurnCostAgentMetaPatch,
   describeToolCall,
   formatActivityDuration,
   formatActivityVerb,
@@ -1477,5 +1479,56 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
     if (lastPartial?.kind === 'assistant') {
       expect(lastPartial.usage?.totalTokens).toBe(300);
     }
+  });
+
+  it('patches assistant agentMeta from usage:message-turn-cost pushes with independent money and token facts', () => {
+    const baseMessages = [
+      { id: 'u1', clientId: 'uc1', role: 'user', content: 'Hi', createdAt: 1_700_000_000_000 },
+      { id: 'a1', clientId: 'ac1', role: 'assistant', content: 'Hello', createdAt: 1_700_000_001_000 },
+    ];
+
+    // 1. Token-only update when no price quote is available
+    const tokenOnly = buildTurnCostAgentMetaPatch({
+      sessionId: 'sess-1',
+      clientId: 'ac1',
+      turnUsageDetails: { inputTokens: 1200, outputTokens: 300, totalTokens: 1500 },
+    });
+    expect(tokenOnly).not.toBeNull();
+    const afterTokens = applyTurnCostPatchToMessages(baseMessages, tokenOnly!.clientId, tokenOnly!.patch);
+    expect(afterTokens).not.toBeNull();
+    const tokenItems = buildTranscriptItems(afterTokens!);
+    const assistantAfterTokens = tokenItems.find((item) => item.kind === 'assistant');
+    expect(assistantAfterTokens?.kind).toBe('assistant');
+    if (assistantAfterTokens?.kind === 'assistant') {
+      expect(assistantAfterTokens.usage?.money).toBeUndefined();
+      expect(assistantAfterTokens.usage?.totalTokens).toBe(1500);
+    }
+
+    // 2. Cumulative userTurnMoney without segment turnMoney (unpriced auto-resume tail)
+    const cumulativeOnly = buildTurnCostAgentMetaPatch({
+      sessionId: 'sess-1',
+      clientId: 'ac1',
+      userTurnMoney: { amount: 0.12, currency: 'USD', approximate: true, kind: 'value-estimate' },
+      turnUsageDetails: { inputTokens: 2000, outputTokens: 500, totalTokens: 2500 },
+    });
+    expect(cumulativeOnly).not.toBeNull();
+    const afterCost = applyTurnCostPatchToMessages(
+      afterTokens!,
+      cumulativeOnly!.clientId,
+      cumulativeOnly!.patch,
+    );
+    expect(afterCost).not.toBeNull();
+    const costItems = buildTranscriptItems(afterCost!);
+    const assistantAfterCost = costItems.find((item) => item.kind === 'assistant');
+    expect(assistantAfterCost?.kind).toBe('assistant');
+    if (assistantAfterCost?.kind === 'assistant') {
+      expect(assistantAfterCost.usage?.money?.amount).toBe(0.12);
+      expect(assistantAfterCost.usage?.isUserTurnTotal).toBe(true);
+      expect(assistantAfterCost.usage?.isEstimate).toBe(true);
+      expect(assistantAfterCost.usage?.totalTokens).toBe(2500);
+    }
+
+    // 3. Unmatched clientId returns null without allocating a replacement list
+    expect(applyTurnCostPatchToMessages(baseMessages, 'missing', tokenOnly!.patch)).toBeNull();
   });
 });

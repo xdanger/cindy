@@ -931,6 +931,95 @@ function extractTurnUsage(agentMeta: unknown): TranscriptTurnUsage | undefined {
   };
 }
 
+export interface ParsedTurnCostPush {
+  sessionId: string;
+  clientId: string;
+  patch: Record<string, unknown>;
+}
+
+/**
+ * Parse a `usage:message-turn-cost` remote push payload into an `agentMeta` patch.
+ * Projects `turnMoney`, `userTurnMoney`, and `turnUsageDetails` independently so
+ * partial updates (e.g. token-only or cumulative user-turn money on an unpriced tail)
+ * match Desktop's `turnCostPayload.ts` contract.
+ */
+export function buildTurnCostAgentMetaPatch(payload: unknown): ParsedTurnCostPush | null {
+  const record = asRecord(payload);
+  if (!record) return null;
+  const sessionId = readString(record.sessionId);
+  const clientId = readString(record.clientId);
+  if (!sessionId || !clientId) return null;
+
+  const patch: Record<string, unknown> = {};
+  const turnUsageDetails = asRecord(record.turnUsageDetails);
+  if (turnUsageDetails) {
+    patch.turnUsageDetails = turnUsageDetails;
+  }
+
+  const userTurnMoney = normalizeUsageCostMoney(record.userTurnMoney);
+  const userTurnCostUsd =
+    typeof record.userTurnCostUsd === 'number' && Number.isFinite(record.userTurnCostUsd)
+      ? record.userTurnCostUsd
+      : null;
+  const userTurnCostIsEstimate = record.userTurnCostIsEstimate === true;
+  if (userTurnMoney && userTurnMoney.amount > 0) {
+    patch.userTurnCost = userTurnMoney;
+    if (userTurnMoney.currency === 'USD') {
+      patch.userTurnCostUsd = userTurnMoney.amount;
+    }
+    patch.userTurnCostIsEstimate =
+      userTurnCostIsEstimate || userTurnMoney.kind === 'value-estimate';
+  } else if (userTurnCostUsd !== null && userTurnCostUsd > 0) {
+    patch.userTurnCostUsd = userTurnCostUsd;
+    patch.userTurnCostIsEstimate = userTurnCostIsEstimate;
+  }
+
+  const turnMoney = normalizeUsageCostMoney(record.turnMoney);
+  const turnCostUsd =
+    typeof record.turnCostUsd === 'number' && Number.isFinite(record.turnCostUsd)
+      ? record.turnCostUsd
+      : null;
+  const turnCostIsEstimate = record.turnCostIsEstimate === true;
+  if (turnMoney && turnMoney.amount > 0) {
+    patch.turnCost = turnMoney;
+    if (turnMoney.currency === 'USD') {
+      patch.turnCostUsd = turnMoney.amount;
+    }
+    patch.turnCostIsEstimate = turnCostIsEstimate || turnMoney.kind === 'value-estimate';
+  } else if (turnCostUsd !== null && turnCostUsd > 0) {
+    patch.turnCostUsd = turnCostUsd;
+    patch.turnCostIsEstimate = turnCostIsEstimate;
+  }
+
+  if (Object.keys(patch).length === 0) return null;
+  return { sessionId, clientId, patch };
+}
+
+/**
+ * Return a new message array with `patch` merged into `agentMeta` for the matching `clientId`,
+ * or `null` when no loaded message matches.
+ */
+export function applyTurnCostPatchToMessages(
+  messages: readonly RawMessage[],
+  clientId: string,
+  patch: Record<string, unknown>,
+): RawMessage[] | null {
+  let changed = false;
+  const next = messages.map((msg) => {
+    if (msg.clientId !== clientId) return msg;
+    changed = true;
+    const prevMeta = asRecord(msg.agentMeta);
+    return {
+      ...msg,
+      agentMeta: {
+        ...(prevMeta ?? {}),
+        ...patch,
+      },
+    };
+  });
+  return changed ? next : null;
+}
+
 function isUserTurnBoundaryMessage(msg: RawMessage): boolean {
   if (msg.role !== 'user') return false;
   const meta = asRecord(msg.agentMeta);

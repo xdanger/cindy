@@ -101,6 +101,10 @@ import {
 } from './components/ThreadActionModals';
 import { threadDraftSync } from './draftSync';
 import {
+  applyTurnCostPatchToMessages,
+  buildTurnCostAgentMetaPatch,
+} from './transcriptModel';
+import {
   buildThreadShareUrl,
   copyTextToClipboard,
   isDirtyWorktreePreflight,
@@ -382,6 +386,8 @@ export function App() {
   const authScopeKey = auth?.authenticated
     ? `${auth.region}:${auth.user?.id ?? ''}:${auth.user?.orgId ?? ''}`
     : '';
+  const threadDraftScope =
+    auth?.authenticated && auth.user?.id ? `${auth.region}:${auth.user.id}` : '';
   const authScopeKeyRef = useRef(authScopeKey);
   authScopeKeyRef.current = authScopeKey;
   const [controller, setController] = useState<ControllerStatus | null>(null);
@@ -3417,6 +3423,24 @@ export function App() {
           );
         }
 
+        if (channel === 'usage:message-turn-cost') {
+          const parsed = buildTurnCostAgentMetaPatch(payload);
+          if (parsed) {
+            const costThreadKey = `${deviceId}::${parsed.sessionId}`;
+            if (costThreadKey === activeThreadIdRef.current) {
+              setMessages((prev) => {
+                const patched = applyTurnCostPatchToMessages(prev, parsed.clientId, parsed.patch);
+                if (patched) {
+                  messagesRef.current = patched;
+                  return patched;
+                }
+                return prev;
+              });
+            }
+          }
+          return;
+        }
+
         if (channel === 'local-db:task-tags:changed') {
           const catalog = normalizeTaskTags(payload.tags, 256);
           updateCachedTagCatalog(authScopeKeyRef.current, deviceId, catalog);
@@ -5651,9 +5675,9 @@ export function App() {
           thread.id,
           messageClientId ? { messageClientId } : undefined,
         );
-        if (draftText && draftText.trim() && authScopeKey) {
+        if (draftText && draftText.trim() && threadDraftScope) {
           threadDraftSync.updateDraft(
-            authScopeKey,
+            threadDraftScope,
             result.threadId,
             { text: draftText, attachments: [], stashedDrafts: [] },
             { immediatePersist: true },
@@ -5665,7 +5689,7 @@ export function App() {
         setForkingMessageClientId((cur) => (cur === messageClientId ? null : cur));
       }
     },
-    [authScopeKey, handleThreadCreated, showToast, t],
+    [handleThreadCreated, showToast, t, threadDraftScope],
   );
 
   const executeDeleteMessage = useCallback(
@@ -6562,7 +6586,7 @@ export function App() {
             </div>
           ) : activeThread ? (
             <ThreadView
-              accountScope={auth?.authenticated && auth.user?.id ? `${auth.region}:${auth.user.id}` : ''}
+              accountScope={threadDraftScope}
               featureTabs={activeThreadTabsState.tabs}
               activeTabId={activeThreadTabId}
               activeThread={activeThread}
