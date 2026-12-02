@@ -351,7 +351,14 @@ export class BrowserNaraController {
   private readonly partialV2Renames = new Map<string, { name: string; epoch: number }>();
   private linkedDevices = new Map<string, { accepted: LinkAcceptPayload; topics: Set<Topic> }>();
   private openingLinks = new Map<string, Promise<LinkAcceptPayload>>();
-  private openLinkDeadlines = new Map<string, number>();
+  private openLinkAttempts = new Map<
+    string,
+    { remainingBudgetMs: () => number; isCurrentAttempt: () => boolean }
+  >();
+  private openLinkAttemptByPayload = new WeakMap<
+    object,
+    { remainingBudgetMs: () => number; isCurrentAttempt: () => boolean }
+  >();
   /**
    * In-flight link-opens waiting for a link-accept, per peer: each records the exact Agent-Net
    * connection it was written onto and is woken when that connection is replaced or when a
@@ -964,30 +971,49 @@ export class BrowserNaraController {
           const mode = value?.transportAttestation?.enabled;
           return typeof mode === 'boolean' ? mode : value?.capabilities?.includes('agent-net-node-v2') === true;
         },
-        openOnPrimary: (peer, payload, timeoutMs, primary): Promise<LinkAcceptPayload> => {
-          const activeDeadline = this.openLinkDeadlines.get(peer);
+        openOnPrimary: async (peer, payload, timeoutMs, primary): Promise<LinkAcceptPayload> => {
+          const active =
+            (payload && typeof payload === 'object'
+              ? this.openLinkAttemptByPayload.get(payload)
+              : undefined) ?? this.openLinkAttempts.get(peer);
           const computeRemaining = (): number | undefined => {
-            if (activeDeadline === undefined) return timeoutMs;
-            const remaining = activeDeadline - Date.now();
+            if (!active) return timeoutMs;
+            const remaining = active.remainingBudgetMs();
             if (remaining <= 0) return 0;
             return timeoutMs === undefined ? remaining : Math.min(timeoutMs, remaining);
           };
-          const initialRemaining = computeRemaining();
-          if (initialRemaining !== undefined && initialRemaining <= 0) {
-            return Promise.reject(
-              Object.assign(new Error('Control link open timed out'), { code: 'INVOKE_TIMEOUT' }),
-            );
-          }
-          const boundedPrimary = (): Promise<LinkAcceptPayload> => {
-            const remainingAfterWait = computeRemaining();
-            if (remainingAfterWait !== undefined && remainingAfterWait <= 0) {
-              return Promise.reject(
-                Object.assign(new Error('Control link open timed out'), { code: 'INVOKE_TIMEOUT' }),
-              );
+          const assertOpenEligible = (): number | undefined => {
+            if (!isCurrent() || (active && !active.isCurrentAttempt())) {
+              throw Object.assign(new Error('Control link attempt superseded or closed'), {
+                code: 'LINK_NOT_OPEN',
+              });
             }
-            return primary();
+            const remaining = computeRemaining();
+            if (remaining !== undefined && remaining <= 0) {
+              throw Object.assign(new Error('Control link open timed out'), {
+                code: 'INVOKE_TIMEOUT',
+              });
+            }
+            return remaining;
           };
-          return sessionLinks.openAttested(peer, payload, initialRemaining, boundedPrimary);
+          assertOpenEligible();
+          const graceMs = this.agentNetSocket?.pathTo(peer) === 'relay' ? 4_000 : 3_000;
+          const waitUntil = performance.now() + graceMs;
+          while (!sessionLinks.available(peer)) {
+            const remaining = assertOpenEligible();
+            if (this.connectedAt.has(peer) && sessionLinks.sessionPendingMs(peer) === 0) break;
+            const waitLeft = Math.min(
+              waitUntil - performance.now(),
+              remaining ?? Number.POSITIVE_INFINITY,
+            );
+            if (waitLeft <= 0) break;
+            await sessionLinks.awaitSession(peer, Math.min(100, waitLeft));
+          }
+          const finalRemaining = assertOpenEligible();
+          if (sessionLinks.available(peer)) {
+            return sessionLinks.openLink(peer, payload, finalRemaining);
+          }
+          return primary();
         },
         options: {
           ...relayOptions,
@@ -1527,7 +1553,7 @@ export class BrowserNaraController {
     this.startedScope = null;
     this.linkedDevices.clear();
     this.openingLinks.clear();
-    this.openLinkDeadlines.clear();
+    this.openLinkAttempts.clear();
     this.linkOpenConnectionReplaced.clear();
     this.agentNetPeerReadyWaiters.clear();
     this.pendingSubscribes.clear();
@@ -1948,13 +1974,22 @@ export class BrowserNaraController {
     const autoRecovery = opts?.autoRecovery === true;
     if (!autoRecovery) {
       this.explicitlyClosedPeers.delete(deviceId);
+    } else if (
+      this.explicitlyClosedPeers.has(deviceId) ||
+      client.isOutboundExplicitlyClosed?.(deviceId)
+    ) {
+      throw Object.assign(new Error('Control link attempt superseded or closed'), {
+        code: 'LINK_NOT_OPEN',
+      });
     }
+    // Track attempt validity via controller epoch & explicit-close state (not transport-level
+    // `isOutboundExplicitlyClosed`, which can hold a stale flag on a previously-unused transport
+    // when RoutedDeviceLinkClient promotes a live legacy recovery onto primary).
     const isCurrentAttempt = () =>
       this.startGeneration === startGen &&
       this.client === client &&
       (this.peerLinkEpochs.get(deviceId) ?? 0) === linkEpoch &&
-      !this.explicitlyClosedPeers.has(deviceId) &&
-      (!autoRecovery || !client.isOutboundExplicitlyClosed?.(deviceId));
+      !this.explicitlyClosedPeers.has(deviceId);
 
     let work!: Promise<LinkAcceptPayload>;
     work = (async () => {
@@ -2022,9 +2057,14 @@ export class BrowserNaraController {
       appVersion: APP_VERSION,
       capabilities: CONTROLLER_CAPABILITIES,
     };
-    const deadline = Date.now() + LINK_OPEN_BUDGET_MS;
-    const prevDeadline = this.openLinkDeadlines.get(deviceId);
-    this.openLinkDeadlines.set(deviceId, deadline);
+    const monotonicDeadline = performance.now() + LINK_OPEN_BUDGET_MS;
+    const wallDeadline = Date.now() + LINK_OPEN_BUDGET_MS;
+    const remainingBudgetMs = (): number =>
+      Math.min(monotonicDeadline - performance.now(), wallDeadline - Date.now());
+    const prevAttemptMeta = this.openLinkAttempts.get(deviceId);
+    const attemptMeta = { remainingBudgetMs, isCurrentAttempt };
+    this.openLinkAttempts.set(deviceId, attemptMeta);
+    this.openLinkAttemptByPayload.set(payload, attemptMeta);
     let acceptedValue: LinkAcceptPayload | null = null;
     let resolveAccepted!: (accepted: LinkAcceptPayload) => void;
     const anyAccepted = new Promise<LinkAcceptPayload>((resolve) => {
@@ -2057,7 +2097,11 @@ export class BrowserNaraController {
         // Bound any Agent-Net session grace wait by the original handshake deadline and recheck
         // attempt currency before dispatch so a canceled recovery (even after a manual reconnect)
         // never writes a stale link-open and retries never exceed the original budget.
-        const routeWait = this.waitForSessionRouteWithinBudget(deviceId, deadline, isCurrentAttempt);
+        const routeWait = this.waitForSessionRouteWithinBudget(
+          deviceId,
+          remainingBudgetMs,
+          isCurrentAttempt,
+        );
         if (routeWait) {
           await Promise.race([routeWait, anyAccepted, deadlineExceeded]);
           if (acceptedValue !== null) return acceptedValue;
@@ -2067,7 +2111,7 @@ export class BrowserNaraController {
             });
           }
         }
-        const remainingBeforeSendMs = deadline - Date.now();
+        const remainingBeforeSendMs = remainingBudgetMs();
         if (remainingBeforeSendMs <= 0) {
           throw Object.assign(new Error('Control link open timed out'), {
             code: 'INVOKE_TIMEOUT',
@@ -2142,7 +2186,7 @@ export class BrowserNaraController {
               code: 'LINK_NOT_OPEN',
             });
           }
-          const remainingMs = deadline - Date.now();
+          const remainingMs = remainingBudgetMs();
           if (remainingMs <= 0) {
             if (!isAttemptCarrierStillLive()) {
               return await Promise.race([anyAccepted, deadlineExceeded]);
@@ -2161,11 +2205,11 @@ export class BrowserNaraController {
       }
     } finally {
       if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
-      if (this.openLinkDeadlines.get(deviceId) === deadline) {
-        if (prevDeadline !== undefined) {
-          this.openLinkDeadlines.set(deviceId, prevDeadline);
+      if (this.openLinkAttempts.get(deviceId) === attemptMeta) {
+        if (prevAttemptMeta !== undefined) {
+          this.openLinkAttempts.set(deviceId, prevAttemptMeta);
         } else {
-          this.openLinkDeadlines.delete(deviceId);
+          this.openLinkAttempts.delete(deviceId);
         }
       }
     }
@@ -2173,7 +2217,7 @@ export class BrowserNaraController {
 
   private waitForSessionRouteWithinBudget(
     deviceId: string,
-    deadline: number,
+    remainingBudgetMs: () => number,
     isCurrentAttempt: () => boolean,
   ): Promise<void> | null {
     const sessionLinks = this.sessionLinks;
@@ -2197,7 +2241,7 @@ export class BrowserNaraController {
     return (async () => {
       let wait: Promise<void> | null = firstWait;
       while (wait) {
-        const waitBudgetMs = deadline - Date.now();
+        const waitBudgetMs = remainingBudgetMs();
         if (waitBudgetMs <= 0) return;
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
@@ -2210,7 +2254,7 @@ export class BrowserNaraController {
         } finally {
           if (timer !== undefined) clearTimeout(timer);
         }
-        if (deadline - Date.now() <= 0) return;
+        if (remainingBudgetMs() <= 0) return;
         wait = nextWait();
       }
     })();

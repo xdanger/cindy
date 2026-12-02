@@ -1423,6 +1423,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
     const hostLinkOpenCounts = new Map<string, number>();
     const hostSubscribedTopics = new Map<string, Set<string>>();
     const hostExtraAcceptCapabilities = new Map<string, string[]>();
+    const hostLinkAcceptDelayMs = new Map<string, number>();
     const hostOutSeq = new Map<string, number>();
     const hostDeliveredSeq = new Map<string, number>();
     const hostReceivedSeqs = new Map<string, Set<number>>();
@@ -1555,14 +1556,20 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
             acceptPayload.transportStreamId = `host-stream-${env.dst}`;
             acceptPayload.transportBaseSeq = (hostOutSeq.get(env.dst) ?? 0) + 1;
           }
-          this.deliver({
+          const acceptEnvelope = {
             v: PROTOCOL_VERSION,
             kind: 'link-accept',
             id: env.id,
             src: env.dst,
             dst: 'web-self',
             payload: acceptPayload,
-          });
+          };
+          const acceptDelay = hostLinkAcceptDelayMs.get(env.dst) ?? 0;
+          if (acceptDelay > 0) {
+            setTimeout(() => this.deliver(acceptEnvelope), acceptDelay);
+          } else {
+            this.deliver(acceptEnvelope);
+          }
         } else if (env.kind === 'invoke' && env.id && env.dst) {
           if (requireLinkReady && !hostLinkReady.has(env.dst)) {
             hostDroppedBeforeLinkCount += 1;
@@ -1722,6 +1729,13 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
           hostExtraAcceptCapabilities.delete(deviceId);
         } else {
           hostExtraAcceptCapabilities.set(deviceId, [...capabilities]);
+        }
+      },
+      setHostLinkAcceptDelay(deviceId: string, delayMs: number) {
+        if (delayMs <= 0) {
+          hostLinkAcceptDelayMs.delete(deviceId);
+        } else {
+          hostLinkAcceptDelayMs.set(deviceId, delayMs);
         }
       },
       setHoldSocketOpens(hold: boolean) {
@@ -3459,49 +3473,165 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       await vi.advanceTimersByTimeAsync(2_000);
       expect(queuedResult).toMatchObject({ appVersion: '0.1.151' });
 
-      // 4j. A retry that probes legacy before promoting to Agent-Net strictly respects the
-      // original 30s handshake deadline across both legs.
+      // 4j. A legacy-to-Agent-Net promotion that enters openOnPrimary near the end of the 30s
+      // handshake budget strictly enforces the monotonic deadline — even if the wall clock moves
+      // backward and an Agent-Net session appears right after timeout.
       await vi.advanceTimersByTimeAsync(10_000);
       env.resetHostPeer('budget-promo');
       fakeAnSocket.knowsPeer.mockImplementation((peer: string) => peer !== 'budget-promo');
       fakeAnSocket.supports.mockImplementation((peer: string) => peer !== 'budget-promo');
       env.setHostExtraAcceptCapabilities('budget-promo', ['agent-net-node-v2']);
-      transport.connected('budget-promo');
-      await vi.advanceTimersByTimeAsync(5_000);
-      const origSendForPromoBudget = fakeAnSocket.send.bind(fakeAnSocket);
-      let dropPrimaryPromoBudget = true;
-      fakeAnSocket.send = (text: string) => {
-        if (
-          dropPrimaryPromoBudget &&
-          text.includes('"link-open"') &&
-          text.includes('"budget-promo"')
-        ) {
-          dropPrimaryPromoBudget = false;
-          env.loseNextLinkOpens(1);
-        }
-        origSendForPromoBudget(text);
-      };
+      env.setHostLinkAcceptDelay('budget-promo', 29_000);
+      const lateSessionOpen = vi.fn(async () => ({ appVersion: '0.1.151', allowlistHash: 'late-session' }));
+      const wallClockBeforeRollback = Date.now();
       try {
         let promoBudgetResult: unknown;
         void controller
           .ensureLink('budget-promo')
           .then((v) => (promoBudgetResult = v), (e) => (promoBudgetResult = e));
-        // Primary promoted link-open goes out and is lost; advance to t=29.5s.
-        await vi.advanceTimersByTimeAsync(29_500);
+        // Legacy probe accepts at t=29.0s, entering openOnPrimary's 3s session grace wait with
+        // only 1.0s left in the 30s monotonic budget.
+        await vi.advanceTimersByTimeAsync(29_200);
         expect(promoBudgetResult).toBeUndefined();
-        // Carrier replaces at t=29.5s, triggering a retry whose promoted primary is also lost.
-        dropPrimaryPromoBudget = true;
-        transport.connectFromHost('budget-promo');
-        // Advancing 1s (past original 30s deadline) must fail with INVOKE_TIMEOUT, not wait another 30s.
+        // Roll the wall clock backward while openOnPrimary is waiting: monotonic deadline must
+        // still fire at t=30s without letting a post-timeout session or primary open run.
+        vi.setSystemTime(Date.now() - 60_000);
         await vi.advanceTimersByTimeAsync(1_000);
         expect(promoBudgetResult).toMatchObject({ code: 'INVOKE_TIMEOUT' });
-        // Advancing past openAttested's 3s wait must NOT dispatch a late primary link-open after timeout.
+        // Install an Agent-Net session right after timeout (still inside the 3s grace window from
+        // t=29.0s) and advance past the grace window: neither session.open nor primary link-open
+        // may fire.
+        fakeAnSocket.session.mockImplementation((peer: string) =>
+          peer === 'budget-promo'
+            ? ({
+                closedReason: null,
+                open: lateSessionOpen,
+                request: vi.fn(async () => ({ ok: true, result: { ok: true, result: {} } })),
+                push: vi.fn(),
+                close: vi.fn(),
+                bufferedAmount: 0,
+              } as never)
+            : null,
+        );
         const opensAtTimeout = env.getHostLinkOpenCount('budget-promo');
         await vi.advanceTimersByTimeAsync(4_000);
         expect(env.getHostLinkOpenCount('budget-promo')).toBe(opensAtTimeout);
+        expect(lateSessionOpen).not.toHaveBeenCalled();
       } finally {
-        fakeAnSocket.send = origSendForPromoBudget;
+        vi.setSystemTime(wallClockBeforeRollback + 34_200);
+        fakeAnSocket.session.mockReturnValue(null);
+        env.setHostLinkAcceptDelay('budget-promo', 0);
         env.setHostExtraAcceptCapabilities('budget-promo', null);
+        fakeAnSocket.knowsPeer.mockImplementation(() => true);
+        fakeAnSocket.supports.mockImplementation(() => true);
+      }
+
+      // 4k. If system sleep advances wall time past the 30s budget while performance.now() is
+      // paused during openOnPrimary, waking must reject with INVOKE_TIMEOUT without sending a
+      // late primary link-open.
+      await vi.advanceTimersByTimeAsync(10_000);
+      env.resetHostPeer('sleep-promo');
+      fakeAnSocket.knowsPeer.mockImplementation((peer: string) => peer !== 'sleep-promo');
+      fakeAnSocket.supports.mockImplementation((peer: string) => peer !== 'sleep-promo');
+      env.setHostExtraAcceptCapabilities('sleep-promo', ['agent-net-node-v2']);
+      const sleepPromoPrimaryOpens: string[] = [];
+      const origSendForSleepPromo = fakeAnSocket.send.bind(fakeAnSocket);
+      fakeAnSocket.send = (text: string) => {
+        if (text.includes('"link-open"') && text.includes('"sleep-promo"')) {
+          sleepPromoPrimaryOpens.push(text);
+        }
+        origSendForSleepPromo(text);
+      };
+      try {
+        let sleepPromoResult: unknown;
+        void controller
+          .ensureLink('sleep-promo')
+          .then((v) => (sleepPromoResult = v), (e) => (sleepPromoResult = e));
+        // Legacy probe accepts immediately and enters openOnPrimary's 3s session wait.
+        await vi.advanceTimersByTimeAsync(200);
+        expect(sleepPromoPrimaryOpens).toHaveLength(0);
+        // Simulate 60s system sleep (wall clock advances 60s without advancing monotonic timers).
+        vi.setSystemTime(Date.now() + 60_000);
+        await vi.advanceTimersByTimeAsync(200);
+        expect(sleepPromoResult).toMatchObject({ code: 'INVOKE_TIMEOUT' });
+        expect(sleepPromoPrimaryOpens).toHaveLength(0);
+      } finally {
+        fakeAnSocket.send = origSendForSleepPromo;
+        env.setHostExtraAcceptCapabilities('sleep-promo', null);
+        fakeAnSocket.knowsPeer.mockImplementation(() => true);
+        fakeAnSocket.supports.mockImplementation(() => true);
+      }
+
+      // 4l. Disconnecting and immediately manually relinking during a legacy-to-Agent-Net
+      // promotion wait must keep the canceled promotion from dispatching a duplicate link-open.
+      await vi.advanceTimersByTimeAsync(10_000);
+      env.resetHostPeer('promo-cancel');
+      fakeAnSocket.knowsPeer.mockImplementation((peer: string) => peer !== 'promo-cancel');
+      fakeAnSocket.supports.mockImplementation((peer: string) => peer !== 'promo-cancel');
+      env.setHostExtraAcceptCapabilities('promo-cancel', ['agent-net-node-v2']);
+      const primaryOpensForPromoCancel: string[] = [];
+      const origSendForPromoCancel = fakeAnSocket.send.bind(fakeAnSocket);
+      fakeAnSocket.send = (text: string) => {
+        if (text.includes('"link-open"') && text.includes('"promo-cancel"')) {
+          primaryOpensForPromoCancel.push(text);
+        }
+        origSendForPromoCancel(text);
+      };
+      try {
+        const canceledPromo = controller.ensureLink('promo-cancel');
+        canceledPromo.catch(() => undefined);
+        // Legacy probe accepts immediately, entering openOnPrimary's 3s session wait.
+        await vi.advanceTimersByTimeAsync(200);
+        expect(primaryOpensForPromoCancel).toHaveLength(0);
+        // User disconnects, then immediately manually relinks (clearing explicitlyClosedPeers).
+        await controller.closeDevice('promo-cancel');
+        const manualAfterPromo = controller.ensureLink('promo-cancel');
+        await vi.advanceTimersByTimeAsync(4_000);
+        await expect(manualAfterPromo).resolves.toMatchObject({ appVersion: '0.1.151' });
+        await expect(canceledPromo).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+        // Only the manual relink may dispatch on primary; the canceled promotion must not.
+        expect(primaryOpensForPromoCancel).toHaveLength(1);
+      } finally {
+        fakeAnSocket.send = origSendForPromoCancel;
+        env.setHostExtraAcceptCapabilities('promo-cancel', null);
+        fakeAnSocket.knowsPeer.mockImplementation(() => true);
+        fakeAnSocket.supports.mockImplementation(() => true);
+      }
+
+      // 4m. Closing a primary link and manually reconnecting over legacy leaves a stale close flag
+      // on the unused primary transport; a later automatic recovery that promotes back to primary
+      // must succeed and restore subscriptions instead of rejecting with LINK_NOT_OPEN.
+      await vi.advanceTimersByTimeAsync(10_000);
+      env.resetHostPeer('promo-stale-close');
+      try {
+        await controller.ensureLink('promo-stale-close');
+        await controller.closeDevice('promo-stale-close');
+        // Peer now connects via legacy (no agent-net-node-v2 yet); manual relink clears controller
+        // explicit-close state while primary retains its old outboundExplicitlyClosed flag.
+        fakeAnSocket.knowsPeer.mockImplementation((peer: string) => peer !== 'promo-stale-close');
+        fakeAnSocket.supports.mockImplementation((peer: string) => peer !== 'promo-stale-close');
+        await controller.ensureLink('promo-stale-close');
+        await controller.subscribe('promo-stale-close', ['sessions']);
+        expect(env.getHostSubscribedTopics('promo-stale-close')).toEqual(['sessions']);
+        // Peer advertises Agent-Net again and legacy emits transient transport-timeout -> auto
+        // recovery promotes to primary and must restore ['sessions'].
+        env.setHostExtraAcceptCapabilities('promo-stale-close', ['agent-net-node-v2']);
+        env.resetHostPeer('promo-stale-close');
+        const legacySockIdx = env.sockets.findIndex(
+          (sock) => !sock.closed && !sock.url.includes('agent-net'),
+        );
+        expect(legacySockIdx).toBeGreaterThanOrEqual(0);
+        env.deliverServerFrame(legacySockIdx, {
+          v: PROTOCOL_VERSION,
+          kind: 'link-close',
+          src: 'promo-stale-close',
+          dst: 'web-self',
+          payload: { reason: 'transport-timeout' },
+        });
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(env.getHostSubscribedTopics('promo-stale-close')).toEqual(['sessions']);
+      } finally {
+        env.setHostExtraAcceptCapabilities('promo-stale-close', null);
         fakeAnSocket.knowsPeer.mockImplementation(() => true);
         fakeAnSocket.supports.mockImplementation(() => true);
       }
