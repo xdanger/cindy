@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 240" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="640" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1A1836"/>
+      <stop offset="52%" stop-color="#2A2556"/>
+      <stop offset="100%" stop-color="#142A40"/>
+    </linearGradient>
+    <radialGradient id="glowA" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(180 120) scale(190 140)">
+      <stop offset="0%" stop-color="#7FD3A8" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#7FD3A8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowB" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(490 110) rotate(-16) scale(210 135)">
+      <stop offset="0%" stop-color="#8EC7E4" stop-opacity="0.3"/>
+      <stop offset="100%" stop-color="#8EC7E4" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+    </linearGradient>
+    <linearGradient id="ring" x1="126" y1="66" x2="234" y2="174" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F3C969"/>
+      <stop offset="45%" stop-color="#9FDB8C"/>
+      <stop offset="100%" stop-color="#5CC79A"/>
+    </linearGradient>
+    <linearGradient id="avatar" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#5B4BA6"/>
+      <stop offset="100%" stop-color="#2B2352"/>
+    </linearGradient>
+    <linearGradient id="link" x1="240" y1="0" x2="560" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7FD3A8"/>
+      <stop offset="100%" stop-color="#8EC7E4"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="640" height="240" fill="url(#bg)"/>
+  <rect width="640" height="240" fill="url(#glowA)"/>
+  <rect width="640" height="240" fill="url(#glowB)"/>
+
+  <!-- Subtle grid -->
+  <g stroke="#FFFFFF" stroke-opacity="0.06" stroke-width="1">
+    <path d="M0 60H640M0 120H640M0 180H640"/>
+    <path d="M128 0V240M256 0V240M384 0V240M512 0V240"/>
+  </g>
+
+  <!-- Pulse rings -->
+  <circle cx="180" cy="120" r="80" stroke="#7FD3A8" stroke-opacity="0.12" stroke-width="1.2"/>
+  <circle cx="180" cy="120" r="68" stroke="#7FD3A8" stroke-opacity="0.22" stroke-width="1.2"/>
+
+  <!-- Avatar with status ring -->
+  <circle cx="180" cy="120" r="54" stroke="url(#ring)" stroke-width="6"/>
+  <circle cx="180" cy="120" r="54" stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="1.2" stroke-dasharray="40 300" transform="rotate(-120 180 120)"/>
+  <circle cx="180" cy="120" r="43" fill="url(#avatar)" stroke="#FFFFFF" stroke-opacity="0.18"/>
+  <circle cx="180" cy="108" r="13" fill="#E6E1F6" fill-opacity="0.85"/>
+  <path d="M157 146C160 133 169 127 180 127C191 127 200 133 203 146" fill="#E6E1F6" fill-opacity="0.85"/>
+
+  <!-- Connection links -->
+  <path d="M240 108C290 84 330 82 384 92" stroke="url(#link)" stroke-width="2.2" stroke-linecap="round"/>
+  <circle cx="312" cy="85" r="3.5" fill="#7FD3A8"/>
+  <path d="M240 134C300 160 400 168 486 152" stroke="url(#link)" stroke-width="2" stroke-linecap="round" stroke-dasharray="5 6"/>
+  <circle cx="362" cy="163" r="3.5" fill="#8EC7E4"/>
+
+  <!-- Recovery mark -->
+  <circle cx="300" cy="196" r="15" fill="#171521" fill-opacity="0.55" stroke="#8EC7E4" stroke-opacity="0.45"/>
+  <path d="M308 193A8 8 0 1 0 307 201" stroke="#8EC7E4" stroke-width="1.8" stroke-linecap="round"/>
+  <path d="M308 186V193H301" stroke="#8EC7E4" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Laptop -->
+  <rect x="384" y="40" width="152" height="96" rx="12" fill="url(#glass)" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="1.25"/>
+  <path d="M372 142H548L540 152H380Z" fill="#FFFFFF" fill-opacity="0.12" stroke="#FFFFFF" stroke-opacity="0.18"/>
+  <circle cx="522" cy="54" r="4" fill="#7FD3A8"/>
+  <rect x="398" y="62" width="10" height="10" rx="3" fill="#7FD3A8" fill-opacity="0.85"/>
+  <path d="M400.5 67L402.5 69L406 64.5" stroke="#171521" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="416" y="64" width="78" height="6" rx="3" fill="#F2EFF9" fill-opacity="0.78"/>
+  <rect x="398" y="82" width="10" height="10" rx="3" fill="#8EC7E4" fill-opacity="0.6"/>
+  <rect x="416" y="84" width="96" height="6" rx="3" fill="#DFDAEE" fill-opacity="0.42"/>
+  <rect x="398" y="102" width="10" height="10" rx="3" fill="#A28FE1" fill-opacity="0.6"/>
+  <rect x="416" y="104" width="64" height="6" rx="3" fill="#DFDAEE" fill-opacity="0.36"/>
+
+  <!-- Phone -->
+  <rect x="486" y="110" width="58" height="104" rx="13" fill="#171521" fill-opacity="0.55" stroke="#8EC7E4" stroke-opacity="0.45" stroke-width="1.2"/>
+  <rect x="504" y="117" width="22" height="4" rx="2" fill="#FFFFFF" fill-opacity="0.22"/>
+  <circle cx="533" cy="131" r="3.5" fill="#7FD3A8"/>
+  <rect x="496" y="140" width="38" height="5.5" rx="2.75" fill="#F2EFF9" fill-opacity="0.7"/>
+  <rect x="496" y="152" width="28" height="5.5" rx="2.75" fill="#8EC7E4" fill-opacity="0.55"/>
+  <rect x="496" y="164" width="34" height="5.5" rx="2.75" fill="#DFDAEE" fill-opacity="0.32"/>
+  <rect x="496" y="190" width="38" height="14" rx="7" fill="#FFFFFF" fill-opacity="0.1"/>
+</svg>

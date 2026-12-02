@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 240" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="640" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1A1836"/>
+      <stop offset="52%" stop-color="#2D2658"/>
+      <stop offset="100%" stop-color="#162744"/>
+    </linearGradient>
+    <radialGradient id="glowA" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(190 100) rotate(14) scale(230 140)">
+      <stop offset="0%" stop-color="#E8A16D" stop-opacity="0.3"/>
+      <stop offset="100%" stop-color="#E8A16D" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowB" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(500 120) rotate(-18) scale(210 135)">
+      <stop offset="0%" stop-color="#8EC7E4" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="#8EC7E4" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+    </linearGradient>
+    <linearGradient id="bubble" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#A28FE1" stop-opacity="0.42"/>
+      <stop offset="100%" stop-color="#8EC7E4" stop-opacity="0.22"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="640" height="240" fill="url(#bg)"/>
+  <rect width="640" height="240" fill="url(#glowA)"/>
+  <rect width="640" height="240" fill="url(#glowB)"/>
+
+  <!-- Subtle grid -->
+  <g stroke="#FFFFFF" stroke-opacity="0.06" stroke-width="1">
+    <path d="M0 60H640M0 120H640M0 180H640"/>
+    <path d="M128 0V240M256 0V240M384 0V240M512 0V240"/>
+  </g>
+
+  <!-- Slash command palette -->
+  <rect x="76" y="24" width="228" height="80" rx="14" fill="#171521" fill-opacity="0.7" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="1.2"/>
+  <rect x="84" y="32" width="212" height="21" rx="7" fill="#E8A16D" fill-opacity="0.18" stroke="#E8A16D" stroke-opacity="0.55"/>
+  <rect x="93" y="37.5" width="10" height="10" rx="3" fill="#E8A16D"/>
+  <rect x="112" y="40" width="92" height="5.5" rx="2.75" fill="#F2EFF9" fill-opacity="0.85"/>
+  <rect x="256" y="39.5" width="30" height="6.5" rx="3.25" fill="#8EC7E4" fill-opacity="0.65"/>
+  <rect x="93" y="59.5" width="10" height="10" rx="3" fill="#8EC7E4" fill-opacity="0.8"/>
+  <rect x="112" y="62" width="72" height="5.5" rx="2.75" fill="#DFDAEE" fill-opacity="0.5"/>
+  <rect x="93" y="80.5" width="10" height="10" rx="3" fill="#A28FE1" fill-opacity="0.8"/>
+  <rect x="112" y="83" width="104" height="5.5" rx="2.75" fill="#DFDAEE" fill-opacity="0.42"/>
+
+  <!-- Composer card -->
+  <rect x="56" y="114" width="304" height="96" rx="18" fill="url(#glass)" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="1.25"/>
+  <!-- Command chip -->
+  <rect x="76" y="132" width="70" height="22" rx="8" fill="#171521" fill-opacity="0.6" stroke="#E8A16D" stroke-opacity="0.6" stroke-width="1.15"/>
+  <path d="M89 149L95 137" stroke="#E8A16D" stroke-width="2" stroke-linecap="round"/>
+  <rect x="101" y="140" width="34" height="6" rx="3" fill="#F2EFF9" fill-opacity="0.8"/>
+  <rect x="156" y="140" width="128" height="6.5" rx="3.25" fill="#DFDAEE" fill-opacity="0.55"/>
+  <!-- Caret -->
+  <rect x="290" y="135" width="2" height="16" rx="1" fill="#E8A16D" fill-opacity="0.9"/>
+  <!-- Footer -->
+  <rect x="76" y="174" width="96" height="22" rx="11" fill="#171521" fill-opacity="0.5" stroke="#FFFFFF" stroke-opacity="0.14"/>
+  <rect x="90" y="182" width="58" height="6" rx="3" fill="#F0EEF7" fill-opacity="0.6"/>
+  <rect x="312" y="173" width="32" height="24" rx="12" fill="#E8A16D"/>
+  <path d="M322 185H333M329 181L333 185L329 189" stroke="#171521" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Message bubble -->
+  <rect x="412" y="30" width="180" height="48" rx="15" fill="url(#bubble)" stroke="#FFFFFF" stroke-opacity="0.2"/>
+  <rect x="428" y="44" width="116" height="6.5" rx="3.25" fill="#F2EFF9" fill-opacity="0.85"/>
+  <rect x="428" y="57" width="52" height="11" rx="4" fill="#171521" fill-opacity="0.5"/>
+  <rect x="434" y="60" width="40" height="5" rx="2.5" fill="#8EC7E4" fill-opacity="0.85"/>
+  <rect x="486" y="59" width="64" height="6" rx="3" fill="#F2EFF9" fill-opacity="0.5"/>
+
+  <!-- Message action bar: copy, branch, more, timestamp -->
+  <g stroke="#B6B0CA" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="514" y="90" width="9" height="10" rx="2"/>
+    <path d="M518 87H526C527 87 528 88 528 89V97"/>
+  </g>
+  <circle cx="548" cy="94" r="11" fill="#E8A16D" fill-opacity="0.2" stroke="#E8A16D" stroke-opacity="0.6"/>
+  <g stroke="#E8A16D" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M545 88V100"/>
+    <path d="M545 95C545 92 551 92 551 88"/>
+    <circle cx="551" cy="87.5" r="1.4" fill="#E8A16D"/>
+  </g>
+  <g fill="#B6B0CA">
+    <circle cx="570" cy="94" r="1.6"/>
+    <circle cx="576" cy="94" r="1.6"/>
+    <circle cx="582" cy="94" r="1.6"/>
+  </g>
+  <rect x="436" y="91" width="56" height="6" rx="3" fill="#B6B0CA" fill-opacity="0.4"/>
+
+  <!-- Branch paths -->
+  <path d="M548 106C548 124 466 120 456 142" stroke="#E8A16D" stroke-width="2" stroke-linecap="round" stroke-dasharray="5 5"/>
+  <path d="M548 106C548 124 566 128 568 142" stroke="#8EC7E4" stroke-width="2" stroke-linecap="round" stroke-dasharray="5 5"/>
+
+  <!-- New session card -->
+  <rect x="396" y="142" width="124" height="70" rx="14" fill="url(#glass)" stroke="#E8A16D" stroke-opacity="0.55" stroke-width="1.25"/>
+  <circle cx="410" cy="156" r="2.5" fill="#E8A16D" fill-opacity="0.85"/>
+  <circle cx="419" cy="156" r="2.5" fill="#FFFFFF" fill-opacity="0.35"/>
+  <rect x="408" y="170" width="84" height="6" rx="3" fill="#F2EFF9" fill-opacity="0.78"/>
+  <rect x="408" y="183" width="60" height="6" rx="3" fill="#E8A16D" fill-opacity="0.7"/>
+  <rect x="408" y="196" width="96" height="5.5" rx="2.75" fill="#DFDAEE" fill-opacity="0.32"/>
+
+  <!-- Original session card -->
+  <rect x="532" y="142" width="80" height="70" rx="14" fill="#171521" fill-opacity="0.48" stroke="#8EC7E4" stroke-opacity="0.38" stroke-width="1.2"/>
+  <circle cx="546" cy="156" r="2.5" fill="#8EC7E4" fill-opacity="0.8"/>
+  <rect x="544" y="170" width="52" height="6" rx="3" fill="#8EC7E4" fill-opacity="0.6"/>
+  <rect x="544" y="183" width="40" height="6" rx="3" fill="#F0EEF7" fill-opacity="0.28"/>
+  <rect x="544" y="196" width="56" height="5.5" rx="2.75" fill="#F0EEF7" fill-opacity="0.2"/>
+</svg>
