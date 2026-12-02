@@ -413,19 +413,31 @@ export function ThreadContextMenu({
     };
   }, []);
 
+  // Track mount state so in-flight async writes never touch state after unmount.
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   // Reset per-thread state when right-clicking a different thread while open.
   // Run in useLayoutEffect before positioning and skip initial mount so positioned never gets stuck false.
   const prevTargetKeyRef = useRef(`${authScopeKey}\0${thread.id}`);
+  const targetSwitchSeqRef = useRef(0);
   useLayoutEffect(() => {
     const nextKey = `${authScopeKey}\0${thread.id}`;
     if (prevTargetKeyRef.current === nextKey) return;
     prevTargetKeyRef.current = nextKey;
+    targetSwitchSeqRef.current += 1;
     didInitialFocusRef.current = false;
     focusSubmenuPendingRef.current = false;
     setOpenSubmenu(null);
     setSubmenuCoords(null);
     setTags(getCachedTagCatalog(authScopeKey, thread.executorId));
     setSelectedTags(thread.tags ?? []);
+    setTagsBusy(false);
     setTagsUnavailable(false);
     setHoveredTagId(null);
     setSharingState(null);
@@ -746,26 +758,32 @@ export function ThreadContextMenu({
     const attached = selectedTags.some((tItem) => tItem.id === tag.id);
     const action = attached ? 'detach' : 'attach';
     const capturedScope = authScopeKey;
+    const capturedThread = thread;
+    const capturedSwitchSeq = targetSwitchSeqRef.current;
     const capturedGen = getTagCatalogGeneration();
     setTagsBusy(true);
     try {
-      const res = await api.executeTaskTags(thread.executorId, {
+      const res = await api.executeTaskTags(capturedThread.executorId, {
         action,
-        sessionIds: [thread.sessionId],
+        sessionIds: [capturedThread.sessionId],
         tagIds: [tag.id],
       });
       if (capturedGen !== getTagCatalogGeneration()) return;
-      updateCachedTagCatalog(capturedScope, thread.executorId, res.tags, capturedGen);
-      setTags(res.tags);
-      const next = res.sessions.find((s) => s.sessionId === thread.sessionId)?.tags ?? [];
-      setSelectedTags(next);
-      onTagsChanged(thread, next, res.tags);
+      updateCachedTagCatalog(capturedScope, capturedThread.executorId, res.tags, capturedGen);
+      const next = res.sessions.find((s) => s.sessionId === capturedThread.sessionId)?.tags ?? [];
+      onTagsChanged(capturedThread, next, res.tags);
+      if (mountedRef.current && targetSwitchSeqRef.current === capturedSwitchSeq) {
+        setTags(res.tags);
+        setSelectedTags(next);
+      }
     } catch (err) {
       if (capturedGen !== getTagCatalogGeneration()) return;
       const errKey = taskTagErrorKey(err, action);
       onError?.(t(TAG_QUICK_ERROR_MAP[errKey] ?? 'tags.err.failed'));
     } finally {
-      setTagsBusy(false);
+      if (mountedRef.current && targetSwitchSeqRef.current === capturedSwitchSeq) {
+        setTagsBusy(false);
+      }
     }
   };
 

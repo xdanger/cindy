@@ -5614,20 +5614,31 @@ export function App() {
   );
 
   const handleLoadMessageAroundClientId = useCallback(
-    async (threadId: string, messageClientId: string): Promise<boolean> => {
-      // Walk contiguous older pages via handleLoadOlderMessages (bounded to 6 pages) so
-      // history stays strictly gap-free and guarded by `olderLoadSeqRef` against deletes & `/clear`.
-      const maxPages = 6;
-      for (let page = 0; page < maxPages; page += 1) {
-        if (activeThreadIdRef.current !== threadId) return false;
-        if (messagesRef.current.some((m) => m.clientId === messageClientId)) return true;
-        if (!hasMoreOlderRef.current) return false;
+    async (
+      threadId: string,
+      messageClientId: string,
+    ): Promise<'found' | 'more' | 'exhausted'> => {
+      // Walk contiguous older pages in batches of 6 via handleLoadOlderMessages so history
+      // stays strictly gap-free, guarded by `olderLoadSeqRef`, and responsive between batches.
+      const batchPages = 6;
+      for (let page = 0; page < batchPages; page += 1) {
+        if (activeThreadIdRef.current !== threadId) return 'exhausted';
+        if (messagesRef.current.some((m) => m.clientId === messageClientId)) return 'found';
+        if (!hasMoreOlderRef.current) return 'exhausted';
         const res = await handleLoadOlderMessages();
-        if (activeThreadIdRef.current !== threadId) return false;
-        if (messagesRef.current.some((m) => m.clientId === messageClientId)) return true;
-        if (!res.hasMoreOlder || res.loadedCount === 0 || res.failed) return false;
+        if (activeThreadIdRef.current !== threadId) return 'exhausted';
+        if (messagesRef.current.some((m) => m.clientId === messageClientId)) return 'found';
+        if (
+          !res.hasMoreOlder ||
+          res.loadedCount === 0 ||
+          res.failed ||
+          res.cacheExhaustedOffline
+        ) {
+          return 'exhausted';
+        }
       }
-      return messagesRef.current.some((m) => m.clientId === messageClientId);
+      if (messagesRef.current.some((m) => m.clientId === messageClientId)) return 'found';
+      return hasMoreOlderRef.current ? 'more' : 'exhausted';
     },
     [handleLoadOlderMessages],
   );

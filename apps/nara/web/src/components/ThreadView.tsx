@@ -628,7 +628,10 @@ export function ThreadView({
   forkingMessageClientId?: string | null;
   onForkMessage?: (thread: UnifiedThread, messageClientId: string, draftText?: string) => void;
   onDeleteMessage?: (thread: UnifiedThread, messageClientId: string) => void;
-  onLoadMessageAroundClientId?: (threadId: string, messageClientId: string) => Promise<boolean>;
+  onLoadMessageAroundClientId?: (
+    threadId: string,
+    messageClientId: string,
+  ) => Promise<'found' | 'more' | 'exhausted'>;
   onToast?: (message: string, kind?: 'info' | 'error') => void;
 }) {
   const { t, tp } = useI18n();
@@ -2579,22 +2582,41 @@ export function ThreadView({
   }, [activeThread.id]);
 
   // If the URL carries a `#msg=<clientId>` anchor, locate the message in the DOM — or walk
-  // contiguous older pages when it lies outside the currently loaded tail.
+  // contiguous older pages in batches when it lies outside the currently loaded tail.
   const lastAnchoredHashRef = useRef<string | null>(null);
   const fetchedAnchorHashRef = useRef<string | null>(null);
   const anchorFetchInFlightRef = useRef<string | null>(null);
+  const anchorContinuationTimerRef = useRef<number | null>(null);
+  const activeAnchorKeyRef = useRef<string | null>(null);
+  const [anchorBatchSeq, setAnchorBatchSeq] = useState(0);
   const onLoadMessageAroundClientIdRef = useRef(onLoadMessageAroundClientId);
   onLoadMessageAroundClientIdRef.current = onLoadMessageAroundClientId;
+
+  useEffect(() => {
+    return () => {
+      if (anchorContinuationTimerRef.current !== null) {
+        window.clearTimeout(anchorContinuationTimerRef.current);
+        anchorContinuationTimerRef.current = null;
+      }
+    };
+  }, []);
+
   useEffect(() => {
     if (typeof window === 'undefined' || !isChatTabActive) return;
     if (!urlHash.startsWith('#msg=')) {
+      activeAnchorKeyRef.current = null;
       locatingHashTargetRef.current = false;
       lastAnchoredHashRef.current = null;
       fetchedAnchorHashRef.current = null;
       anchorFetchInFlightRef.current = null;
+      if (anchorContinuationTimerRef.current !== null) {
+        window.clearTimeout(anchorContinuationTimerRef.current);
+        anchorContinuationTimerRef.current = null;
+      }
       return;
     }
     const anchorKey = `${activeThread.id}::${urlHash}`;
+    activeAnchorKeyRef.current = anchorKey;
     if (lastAnchoredHashRef.current === anchorKey) {
       locatingHashTargetRef.current = false;
       return;
@@ -2625,6 +2647,10 @@ export function ThreadView({
         locatingHashTargetRef.current = false;
         anchorFetchInFlightRef.current = null;
         nearBottomRef.current = false;
+        if (anchorContinuationTimerRef.current !== null) {
+          window.clearTimeout(anchorContinuationTimerRef.current);
+          anchorContinuationTimerRef.current = null;
+        }
         node.scrollIntoView({ behavior: 'smooth', block: 'center' });
         node.classList.add('is-hash-target');
         window.setTimeout(() => node.classList.remove('is-hash-target'), 1800);
@@ -2634,18 +2660,37 @@ export function ThreadView({
     if (
       activeThread.executorOnline &&
       onLoadMessageAroundClientIdRef.current &&
-      fetchedAnchorHashRef.current !== anchorKey
+      fetchedAnchorHashRef.current !== anchorKey &&
+      anchorFetchInFlightRef.current !== anchorKey
     ) {
+      if (anchorContinuationTimerRef.current !== null) {
+        window.clearTimeout(anchorContinuationTimerRef.current);
+        anchorContinuationTimerRef.current = null;
+      }
       fetchedAnchorHashRef.current = anchorKey;
       anchorFetchInFlightRef.current = anchorKey;
       void onLoadMessageAroundClientIdRef
         .current(activeThread.id, targetClientId)
-        .then((found) => {
-          if (anchorFetchInFlightRef.current === anchorKey) {
-            anchorFetchInFlightRef.current = null;
-            if (!found) {
-              locatingHashTargetRef.current = false;
+        .then((status) => {
+          if (anchorFetchInFlightRef.current !== anchorKey) return;
+          anchorFetchInFlightRef.current = null;
+          if (activeAnchorKeyRef.current !== anchorKey) return;
+          if (status === 'more') {
+            // Yield one turn so React paints newly loaded messages, then continue locating.
+            fetchedAnchorHashRef.current = null;
+            if (anchorContinuationTimerRef.current !== null) {
+              window.clearTimeout(anchorContinuationTimerRef.current);
             }
+            anchorContinuationTimerRef.current = window.setTimeout(() => {
+              anchorContinuationTimerRef.current = null;
+              if (activeAnchorKeyRef.current === anchorKey) {
+                setAnchorBatchSeq((n) => n + 1);
+              }
+            }, 0);
+          } else if (status === 'found') {
+            setAnchorBatchSeq((n) => n + 1);
+          } else {
+            locatingHashTargetRef.current = false;
           }
         })
         .catch(() => {
@@ -2663,6 +2708,7 @@ export function ThreadView({
   }, [
     activeThread.id,
     activeThread.executorOnline,
+    anchorBatchSeq,
     isChatTabActive,
     loadingMessages,
     transcriptItems.length,
