@@ -48,6 +48,7 @@ import {
   type NewThreadDraftSubmission,
   type PendingThreadCreation,
 } from './pendingThreadCreation';
+import { READ_RECEIPT_DWELL_MS, READ_RECEIPT_TAIL_SLACK_PX, ReadReceiptGate } from './readReceipt';
 import { formatThreadDisplayTitle, useI18n, type SupportedLocale } from './i18n';
 import type {
   AuthState,
@@ -1483,6 +1484,123 @@ export function App() {
     }
   }, [route, activeThreadId, threadTabsByThread, getViewedThreadId]);
 
+  // Read receipt: tell the executing device the user saw this thread, so its unread state clears.
+  const readReceiptGateRef = useRef(new ReadReceiptGate());
+  const [readReceiptTick, setReadReceiptTick] = useState(0);
+  // Thread whose on-screen history came from the runner, not only from the local cache.
+  const [freshHistoryThreadId, setFreshHistoryThreadId] = useState<string | null>(null);
+  const [freshHistoryRev, setFreshHistoryRev] = useState(0);
+  const historyLoadsInFlightRef = useRef(new Map<string, number>());
+  const [historyLoadsRev, setHistoryLoadsRev] = useState(0);
+  useEffect(() => {
+    const onFocusOrVisible = () => {
+      readReceiptGateRef.current.resetRetries();
+      setReadReceiptTick((n) => n + 1);
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    window.addEventListener('blur', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    return () => {
+      window.removeEventListener('focus', onFocusOrVisible);
+      window.removeEventListener('blur', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
+  }, []);
+  const hasRenderedMessages = messages.length > 0;
+  // A drawer, modal or overlay on top of the chat means the user is not reading it.
+  const chatCovered =
+    (isMobile && mobileDrawerOpen) ||
+    newThreadOpen ||
+    accountOpen ||
+    activeAnnouncement !== null ||
+    isOverlayOpen ||
+    searchOpen;
+  const chatCoveredRef = useRef(chatCovered);
+  chatCoveredRef.current = chatCovered;
+  useEffect(() => {
+    const gate = readReceiptGateRef.current;
+    const viewedId = getViewedThreadId();
+    // Scrolled up or covered by the mobile drawer, the latest reply is not what the user sees.
+    const scroller = document.querySelector<HTMLElement>('.nara-thread-scroll');
+    const isTailVisible = () =>
+      !chatCoveredRef.current &&
+      scroller !== null &&
+      scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= READ_RECEIPT_TAIL_SLACK_PX;
+    const tailVisible = isTailVisible();
+    const threadId = gate.next({
+      threadId: viewedId,
+      visible: document.visibilityState === 'visible',
+      focused: document.hasFocus(),
+      contentReady:
+        viewedId !== null &&
+        viewedId === activeThreadId &&
+        viewedId === freshHistoryThreadId &&
+        hasRenderedMessages &&
+        !loadingMessages &&
+        !historyLoadsInFlightRef.current.has(viewedId) &&
+        tailVisible,
+      needsAttention: threadsRef.current.some((t) => t.id === viewedId && t.needsYou),
+    });
+    if (!threadId) {
+      // A re-run cancels the previous run's retry timer, so re-arm the wake-up for a pending backoff.
+      const retryDelay = gate.pendingRetryDelay();
+      const wakeTimer =
+        retryDelay === null
+          ? undefined
+          : setTimeout(() => setReadReceiptTick((n) => n + 1), retryDelay);
+      const watchScroll = Boolean(viewedId && scroller && !tailVisible);
+      const onScroll = () => {
+        if (isTailVisible()) setReadReceiptTick((n) => n + 1);
+      };
+      if (watchScroll) scroller?.addEventListener('scroll', onScroll, { passive: true });
+      return () => {
+        clearTimeout(wakeTimer);
+        if (watchScroll) scroller?.removeEventListener('scroll', onScroll);
+      };
+    }
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    const dwellTimer = setTimeout(() => {
+      if (!isTailVisible()) {
+        // Scrolled away during the dwell: wait for the tail to come back into view.
+        setReadReceiptTick((n) => n + 1);
+        return;
+      }
+      gate.begin(threadId);
+      const settle = (delivered: boolean) => {
+        const retryDelay = gate.settle(threadId, delivered);
+        if (retryDelay !== null) {
+          retryTimer = setTimeout(() => setReadReceiptTick((n) => n + 1), retryDelay);
+        }
+      };
+      // Re-checked right before the write leaves: same visit, and still actually reading.
+      const stillReading = () =>
+        gate.isCurrent(threadId) &&
+        document.visibilityState === 'visible' &&
+        document.hasFocus() &&
+        isTailVisible();
+      api.clearThreadAttention(threadId, stillReading).then(
+        () => settle(true),
+        () => settle(false),
+      );
+    }, READ_RECEIPT_DWELL_MS);
+    return () => {
+      clearTimeout(dwellTimer);
+      clearTimeout(retryTimer);
+    };
+  }, [
+    route,
+    activeThreadId,
+    threadTabsByThread,
+    getViewedThreadId,
+    hasRenderedMessages,
+    loadingMessages,
+    historyLoadsRev,
+    freshHistoryThreadId,
+    freshHistoryRev,
+    chatCovered,
+    readReceiptTick,
+  ]);
+
   const handleToggleNotifications = useCallback(async (next: boolean) => {
     const env = detectPwaEnvironment();
     setPwaEnv(env);
@@ -1964,6 +2082,8 @@ export function App() {
       if (!silent) {
         setLoadingMessages(true);
       }
+      historyLoadsInFlightRef.current.set(threadId, (historyLoadsInFlightRef.current.get(threadId) ?? 0) + 1);
+      setHistoryLoadsRev((n) => n + 1);
       setSyncDiag((prev) =>
         pushSyncRun(prev, {
           id: runId,
@@ -2069,6 +2189,10 @@ export function App() {
           Boolean(data.inTurn) ||
           Boolean(pendingNow && pendingNow.status !== 'error' && pendingNow.optimisticMessage);
         threadFreshRevisionRef.current += 1;
+        setFreshHistoryThreadId(threadId);
+        // Fresh runner history (first load or reconnect) earns an undelivered receipt a new try.
+        readReceiptGateRef.current.resetRetries();
+        setFreshHistoryRev((n) => n + 1);
         activeSessionClearedAtRef.current = freshClearedAt;
         // Cancel an in-flight older-page request only if its cursor, clear boundary, or
         // availability actually changed (ordinary tail refreshes with the same oldest row
@@ -2129,6 +2253,8 @@ export function App() {
       } catch (err) {
         const finishedAt = Date.now();
         const message = err instanceof Error ? err.message : String(err);
+        // A failed refresh may be hiding a newer result; nothing on screen is proven current.
+        setFreshHistoryThreadId((prev) => (prev === threadId ? null : prev));
         appendLog({ at: finishedAt, level: 'error', message: `加载消息失败: ${message}` });
         setSyncDiag((prev) =>
           pushSyncRun(prev, {
@@ -2143,6 +2269,10 @@ export function App() {
           }),
         );
       } finally {
+        const loadsLeft = (historyLoadsInFlightRef.current.get(threadId) ?? 1) - 1;
+        if (loadsLeft > 0) historyLoadsInFlightRef.current.set(threadId, loadsLeft);
+        else historyLoadsInFlightRef.current.delete(threadId);
+        setHistoryLoadsRev((n) => n + 1);
         if (activeThreadIdRef.current === threadId && loadSeq === messageLoadSeqRef.current) {
           setLoadingMessages(false);
         }
@@ -2314,6 +2444,7 @@ export function App() {
         liveStreamRevisionRef.current += 1;
         threadOpenEpochRef.current += 1;
         pendingSubscribeThreadIdRef.current = null;
+        setFreshHistoryThreadId(null);
       }
       const openRev = liveStreamRevisionRef.current;
       const openEpoch = threadOpenEpochRef.current;
@@ -2521,6 +2652,7 @@ export function App() {
 
       if (opts?.prefetchedData) {
         threadFreshRevisionRef.current += 1;
+        setFreshHistoryThreadId(thread.id);
         if (opts.prefetchedData.session) {
           applySessionModelFieldsToThread(thread.id, opts.prefetchedData.session, {
             readStartedAtRev: opts.prefetchedModelPatchRev,
@@ -3458,6 +3590,13 @@ export function App() {
             );
           }
           const listNeedsAttention = needsInteraction || attention === true;
+          const attentionRose =
+            (listNeedsAttention || attention === false || classified !== 'other') &&
+            readReceiptGateRef.current.observeAttention(threadKey, listNeedsAttention);
+          const newResult =
+            completionToken !== undefined &&
+            readReceiptGateRef.current.observeResult(threadKey, completionToken);
+          if (attentionRose || newResult) setReadReceiptTick((n) => n + 1);
           if (listNeedsAttention) {
             setThreadActiveAttention(threadKey, true);
           } else if (
@@ -3475,7 +3614,10 @@ export function App() {
                   running,
                   needsYou: listNeedsAttention
                     ? true
-                    : classified === 'running' || classified === 'completed' || classified === 'error'
+                    : attention === false ||
+                        classified === 'running' ||
+                        classified === 'completed' ||
+                        classified === 'error'
                       ? false
                       : t.needsYou,
                   waitingOn: needsInteraction
