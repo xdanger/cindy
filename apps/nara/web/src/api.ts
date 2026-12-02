@@ -215,21 +215,28 @@ export const api = {
   removeQueuedInput: (threadId: string, clientId: string): Promise<ThreadInputProjection | null> =>
     runtime.removeQueuedInput(threadId, clientId),
 
+  withdrawQueuedInput: (
+    threadId: string,
+    clientId: string,
+    opts?: { hadEditLock?: boolean },
+  ): Promise<{ removed: boolean; inputProjection: ThreadInputProjection | null }> =>
+    runtime.withdrawQueuedInput(threadId, clientId, opts),
+
+  getQueuedInputReceipt: (
+    threadId: string,
+    clientId: string,
+    opts?: { hadEditLock?: boolean; sinceTimestamp?: number },
+  ): Promise<{
+    state: 'removed' | 'accepted' | 'pending' | 'unknown';
+    inputProjection: ThreadInputProjection | null;
+  }> => runtime.getQueuedInputReceipt(threadId, clientId, opts),
+
   setQueuedInputEditLock: (
     threadId: string,
     clientId: string,
     locked: boolean,
   ): Promise<ThreadInputProjection | null> =>
     runtime.setQueuedInputEditLock(threadId, clientId, locked),
-
-  updateQueuedInput: (
-    threadId: string,
-    clientId: string,
-    text: string,
-    attachments: readonly NaraSerializedAttachment[] = [],
-    slashCommandRanges?: readonly SlashCommandRange[],
-  ): Promise<{ updated: boolean; inputProjection: ThreadInputProjection | null }> =>
-    runtime.updateQueuedInput(threadId, clientId, text, attachments, slashCommandRanges),
 
   steerQueuedInput: (
     threadId: string,

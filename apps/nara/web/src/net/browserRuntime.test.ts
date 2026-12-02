@@ -2450,13 +2450,14 @@ describe('BrowserNaraRuntime & review regressions', () => {
           steerCalls.push(args);
           return steerReturn;
         }
-        if (channel === 'maker:input:set-edit-lock' || channel === 'maker:input:update-content') {
+        if (channel === 'maker:input:set-edit-lock' || channel === 'maker:input:remove') {
           editCalls.push({ channel, args });
           return {
-            pendingQueue: [{ clientId: 'c-edit', text: 'Updated follow-up' }],
+            pendingQueue: channel === 'maker:input:remove' ? [] : [{ clientId: 'c-edit', text: 'Queued follow-up' }],
             queuePaused: false,
             turnInProgress: true,
             queueEditLocks: channel === 'maker:input:set-edit-lock' && args[2] === true ? ['c-edit'] : [],
+            ...(channel === 'maker:input:remove' ? { inputDeliveryCancelled: true } : {}),
             error: null,
             errorRetryText: null,
           };
@@ -2496,73 +2497,114 @@ describe('BrowserNaraRuntime & review regressions', () => {
       expect(steeredUnsupported.steered).toBe(false);
       expect(steeredUnsupported.inputProjection?.pendingQueue).toHaveLength(1);
 
-      // 12. setQueuedInputEditLock & updateQueuedInput preserve Desktop attachment ownership in place
+      // 12. setQueuedInputEditLock & withdrawQueuedInput atomically cancel and remove the queued row
       const lockedProj = await rt.setQueuedInputEditLock('dev-1::s-1', 'c-edit', true);
       expect(lockedProj?.queueEditLocks).toEqual(['c-edit']);
-      const updatedRes = await rt.updateQueuedInput('dev-1::s-1', 'c-edit', 'Updated follow-up', [
-        {
-          name: 'report.pdf',
-          path: '/Users/demo/report.pdf',
-          size: 1024,
-          category: 'document',
-          mimeType: 'application/pdf',
-          originalName: 'report.pdf',
-          pathOrigin: 'desktop-host',
-        },
-      ]);
-      expect(updatedRes.updated).toBe(true);
-      expect(updatedRes.inputProjection?.queueEditLocks).toBeUndefined();
+      const withdrawnRes = await rt.withdrawQueuedInput('dev-1::s-1', 'c-edit', { hadEditLock: true });
+      expect(withdrawnRes.removed).toBe(true);
+      expect(withdrawnRes.inputProjection?.pendingQueue).toEqual([]);
+      expect(withdrawnRes.inputProjection?.queueEditLocks).toBeUndefined();
       expect(editCalls.map((c) => c.channel)).toEqual([
         'maker:input:set-edit-lock',
-        'maker:input:update-content',
-        'maker:input:set-edit-lock',
+        'maker:input:remove',
       ]);
-      expect(editCalls[1]?.args[2]).toMatchObject({
-        clientId: 'c-edit',
-        text: 'Updated follow-up',
-        persistedContent: expect.any(String),
-        chatMessage: { clientId: 'c-edit', role: 'user' },
-        createOpts: { agentKind: 'codex', workingDir: '/work/demo' },
-        files: [expect.objectContaining({ path: '/Users/demo/report.pdf', pathOrigin: 'desktop-host' })],
-      });
-      expect(editCalls[2]?.args).toEqual(['s-1', 'c-edit', false]);
+      expect(editCalls[1]?.args).toEqual(['s-1', 'c-edit', { durableDelivery: true }]);
 
-      // 13. updateQueuedInput reports updated: false if the row vanished on Desktop and propagates unlock errors
-      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
-        if (channel === 'local-db:sessions:get') {
-          return { id: 's-1', agentKind: 'codex', workingDir: '/work/demo' };
-        }
-        if (channel === 'maker:input:update-content') {
-          return { pendingQueue: [], queuePaused: false, turnInProgress: true, error: null, errorRetryText: null };
-        }
-        return null;
+      // 13. withdrawQueuedInput requires positive confirmation on older hosts without inputDeliveryCancelled
+      //     and normalizeInputProjection marks folder and oversized managed attachments as nonEditable
+      const folderProj = normalizeInputProjection({
+        pendingQueue: [
+          {
+            clientId: 'c-folder',
+            text: 'inspect folder',
+            files: [
+              {
+                name: 'src',
+                path: '/tmp/cache/src.contents',
+                mimeType: 'application/x-cindy-folder-tar',
+                size: 100,
+              },
+            ],
+          },
+          {
+            clientId: 'c-huge',
+            text: 'inspect huge media',
+            files: [
+              {
+                name: 'big.bin',
+                path: '/tmp/cache/big.bin',
+                url: 'xdt-image://s-1/big.bin',
+                mimeType: 'application/octet-stream',
+                size: 30 * 1024 * 1024,
+              },
+            ],
+          },
+        ],
+        queuePaused: false,
+        turnInProgress: true,
       });
-      const vanishedRes = await rt.updateQueuedInput('dev-1::s-1', 'c-gone', 'Unsaved draft');
-      expect(vanishedRes.updated).toBe(false);
-      expect(vanishedRes.inputProjection?.pendingQueue).toEqual([]);
+      expect(folderProj?.pendingQueue[0]?.nonEditable).toBe(true);
+      expect(folderProj?.pendingQueue[1]?.nonEditable).toBe(true);
 
       vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
-        if (channel === 'local-db:sessions:get') {
-          return { id: 's-1', agentKind: 'codex', workingDir: '/work/demo' };
-        }
-        if (channel === 'maker:input:update-content') {
+        if (channel === 'maker:input:remove') {
           return {
-            pendingQueue: [{ clientId: 'c-unlock-fail', text: 'Saved text' }],
+            pendingQueue: [],
             queuePaused: false,
             turnInProgress: true,
-            queueEditLocks: ['c-unlock-fail'],
+            inputDeliveryCancelled: false,
             error: null,
             errorRetryText: null,
           };
         }
-        if (channel === 'maker:input:set-edit-lock') {
-          throw new Error('Device link disconnected');
+        return null;
+      });
+      const alreadyDispatchedRes = await rt.withdrawQueuedInput('dev-1::s-1', 'c-gone');
+      expect(alreadyDispatchedRes.removed).toBe(false);
+      expect(alreadyDispatchedRes.inputProjection?.pendingQueue).toEqual([]);
+
+      // Older host omitting inputDeliveryCancelled: deliveryReceipts distinguishes accepted vs removed;
+      // hosts predating deliveryReceipts inspect recent messages and require hadEditLock
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel, args) => {
+        if (channel === 'maker:input:remove') {
+          return {
+            pendingQueue: [],
+            queuePaused: false,
+            turnInProgress: true,
+            error: null,
+            errorRetryText: null,
+          };
+        }
+        if (channel === 'maker:input:get-projection') {
+          const cid = (args[1] as { deliveryClientIds?: string[] } | undefined)?.deliveryClientIds?.[0];
+          return {
+            pendingQueue: [],
+            queuePaused: false,
+            turnInProgress: true,
+            deliveryReceipts:
+              cid === 'c-older-accepted'
+                ? [{ clientId: cid, state: 'accepted' }]
+                : cid === 'c-older-removed'
+                  ? [{ clientId: cid, state: 'removed' }]
+                  : [],
+          };
+        }
+        if (channel === 'local-db:messages:list') {
+          return [{ id: 'm-1', clientId: 'c-legacy-executed', role: 'user', content: 'ran' }];
         }
         return null;
       });
+      expect((await rt.withdrawQueuedInput('dev-1::s-1', 'c-older-accepted')).removed).toBe(false);
+      expect((await rt.withdrawQueuedInput('dev-1::s-1', 'c-older-removed')).removed).toBe(true);
+      expect(
+        (await rt.withdrawQueuedInput('dev-1::s-1', 'c-legacy-executed', { hadEditLock: true })).removed,
+      ).toBe(false);
       await expect(
-        rt.updateQueuedInput('dev-1::s-1', 'c-unlock-fail', 'Saved text'),
-      ).rejects.toThrow('Device link disconnected');
+        rt.withdrawQueuedInput('dev-1::s-1', 'c-unknown-unlocked'),
+      ).rejects.toMatchObject({ code: 'WITHDRAWAL_UNCONFIRMED', uncertainDelivery: true });
+      expect(
+        (await rt.withdrawQueuedInput('dev-1::s-1', 'c-unknown-locked', { hadEditLock: true })).removed,
+      ).toBe(true);
 
       // 14. Stop during steerQueuedInput hydration cancels the queued steer before dispatch
       let resolveSteerSession!: (value: unknown) => void;

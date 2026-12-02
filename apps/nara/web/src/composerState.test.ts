@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { NaraSerializedAttachment } from './attachments';
+import { getManagedDesktopAttachmentUrl, type NaraSerializedAttachment } from './attachments';
 import {
   hasDraftContent,
   isConfirmedStreamingState,
@@ -182,9 +182,9 @@ describe('resolveComposerActionButton', () => {
     });
   });
 
-  it('keeps the button in Send mode while locking or editing a queued message', () => {
+  it('keeps the button in disabled loading Send mode while withdrawing a queued message for edit', () => {
     expect(
-      resolveComposerActionButton({ ...BASE_INPUT, isStreaming: true, lockingEdit: true }),
+      resolveComposerActionButton({ ...BASE_INPUT, isStreaming: true, withdrawingEdit: true }),
     ).toEqual({
       kind: 'send',
       mode: 'enqueue',
@@ -192,25 +192,12 @@ describe('resolveComposerActionButton', () => {
       loading: true,
     });
     expect(
-      resolveComposerActionButton({ ...BASE_INPUT, isStreaming: true, editingQueued: true }),
+      resolveComposerActionButton({ ...BASE_INPUT, isStreaming: false, withdrawingEdit: true }),
     ).toEqual({
       kind: 'send',
-      mode: 'enqueue',
+      mode: 'send',
       disabled: true,
-      loading: false,
-    });
-    expect(
-      resolveComposerActionButton({
-        ...BASE_INPUT,
-        isStreaming: true,
-        editingQueued: true,
-        hasText: true,
-      }),
-    ).toEqual({
-      kind: 'send',
-      mode: 'enqueue',
-      disabled: false,
-      loading: false,
+      loading: true,
     });
   });
 
@@ -293,5 +280,26 @@ describe('stashed composer drafts', () => {
     const afterDiscard = removeStashedDraft(popped1.remaining, 'd-1');
     expect(afterDiscard).toEqual([]);
     expect(popStashedDraft(afterDiscard)).toEqual({ restored: null, remaining: [] });
+  });
+});
+
+describe('getManagedDesktopAttachmentUrl', () => {
+  it('identifies Desktop-managed queue attachments that need client-side capture before queue removal', () => {
+    expect(
+      getManagedDesktopAttachmentUrl({
+        path: '/Users/demo/Library/Application Support/Cindy/blobs/abc.png',
+        url: 'cindy-media://sha256/abc.png',
+      }),
+    ).toBe('cindy-media://sha256/abc.png');
+    expect(
+      getManagedDesktopAttachmentUrl({
+        path: 'xdt-image://session-1/report.pdf',
+      }),
+    ).toBe('xdt-image://session-1/report.pdf');
+    expect(
+      getManagedDesktopAttachmentUrl({
+        path: '/Users/demo/Desktop/report.pdf',
+      }),
+    ).toBeNull();
   });
 });

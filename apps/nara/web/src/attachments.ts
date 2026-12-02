@@ -311,6 +311,25 @@ export function isFetchableDesktopMediaUrl(url: string): boolean {
   );
 }
 
+/**
+ * Returns the Desktop-managed media URL (`cindy-media://`, `xdt-image://`, or
+ * `xdt-video://`) when an attachment is backed by Desktop's session/queue cache
+ * or media store and will be cleaned up when a queued message is removed.
+ */
+export function getManagedDesktopAttachmentUrl(
+  attachment: Pick<NaraSerializedAttachment, 'path' | 'url'>,
+): string | null {
+  const candidate = attachment.url || attachment.path;
+  if (
+    candidate.startsWith('cindy-media://') ||
+    candidate.startsWith('xdt-image://') ||
+    candidate.startsWith('xdt-video://')
+  ) {
+    return candidate;
+  }
+  return null;
+}
+
 export function extractAttachmentOssKey(ref: string): string | null {
   return parseAttachmentOssRef(ref)?.ossKey ?? null;
 }
