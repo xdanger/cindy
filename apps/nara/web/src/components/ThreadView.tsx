@@ -143,6 +143,20 @@ const FEATURE_TAB_LABEL_KEYS: Record<ThreadFeatureTabKind, MessageKey> = {
 const PENDING_WITHDRAWAL_STORAGE_PREFIX = 'nara_pending_queue_withdrawals_v1:';
 const consumedWithdrawalIds = new Set<string>();
 
+interface ApplyWithdrawnPromptArgs {
+  threadId: string;
+  executorId: string;
+  scope: string | undefined;
+  text: string;
+  attachments: readonly { file: File | null; uploaded: NaraSerializedAttachment }[];
+  focusAfter?: boolean;
+  fromRecovery?: boolean;
+}
+
+// Allows an unmounted ThreadView instance whose in-flight withdrawal finishes late to
+// hand off the recovered prompt directly to a newly remounted ThreadView on the same thread.
+let activeThreadViewApplyWithdrawn: ((opts: ApplyWithdrawnPromptArgs) => boolean) | null = null;
+
 interface PendingQueueWithdrawalRecord {
   withdrawalId: string;
   threadId: string;
@@ -1980,15 +1994,7 @@ export function ThreadView({
   };
 
   const applyWithdrawnPromptToDraft = useCallback(
-    (opts: {
-      threadId: string;
-      executorId: string;
-      scope: string | undefined;
-      text: string;
-      attachments: readonly { file: File | null; uploaded: NaraSerializedAttachment }[];
-      focusAfter?: boolean;
-      fromRecovery?: boolean;
-    }) => {
+    (opts: ApplyWithdrawnPromptArgs) => {
       const uploadedAttachments = opts.attachments.map((entry) => entry.uploaded);
       const stillViewingTarget = mountedRef.current && activeThreadIdRef.current === opts.threadId;
 
@@ -2089,6 +2095,8 @@ export function ThreadView({
         if (opts.focusAfter !== false) {
           focusComposerEnd();
         }
+      } else if (!mountedRef.current && activeThreadViewApplyWithdrawn?.(opts)) {
+        return;
       } else if (opts.scope) {
         const existingSynced = threadDraftSync.getDraft(opts.scope, opts.threadId);
         let nextStashed = deserializeStashedDrafts(existingSynced.stashedDrafts);
@@ -2114,6 +2122,20 @@ export function ThreadView({
     },
     [focusComposerEnd],
   );
+
+  useEffect(() => {
+    const handler = (opts: ApplyWithdrawnPromptArgs): boolean => {
+      if (!mountedRef.current || activeThreadIdRef.current !== opts.threadId) return false;
+      applyWithdrawnPromptToDraft({ ...opts, fromRecovery: true });
+      return true;
+    };
+    activeThreadViewApplyWithdrawn = handler;
+    return () => {
+      if (activeThreadViewApplyWithdrawn === handler) {
+        activeThreadViewApplyWithdrawn = null;
+      }
+    };
+  }, [applyWithdrawnPromptToDraft]);
 
   // Reconcile any uncertain queue withdrawals (whose remove reply timed out or disconnected)
   // when connectivity returns or the queued item leaves pendingQueue, using Desktop's durable
