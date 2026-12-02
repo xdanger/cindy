@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 240" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="640" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#19162B"/>
+      <stop offset="52%" stop-color="#2B2352"/>
+      <stop offset="100%" stop-color="#16263F"/>
+    </linearGradient>
+    <radialGradient id="glowA" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(320 120) scale(230 150)">
+      <stop offset="0%" stop-color="#A28FE1" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#A28FE1" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowB" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(520 70) rotate(-14) scale(190 120)">
+      <stop offset="0%" stop-color="#E8A16D" stop-opacity="0.2"/>
+      <stop offset="100%" stop-color="#E8A16D" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.17"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+    </linearGradient>
+    <linearGradient id="orbit" x1="120" y1="0" x2="520" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E8A16D" stop-opacity="0.7"/>
+      <stop offset="100%" stop-color="#8EC7E4" stop-opacity="0.7"/>
+    </linearGradient>
+    <radialGradient id="globe" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(302 98) scale(80)">
+      <stop offset="0%" stop-color="#4A3E86"/>
+      <stop offset="100%" stop-color="#1E1A3A"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="640" height="240" fill="url(#bg)"/>
+  <rect width="640" height="240" fill="url(#glowA)"/>
+  <rect width="640" height="240" fill="url(#glowB)"/>
+
+  <!-- Subtle grid -->
+  <g stroke="#FFFFFF" stroke-opacity="0.06" stroke-width="1">
+    <path d="M0 60H640M0 120H640M0 180H640"/>
+    <path d="M128 0V240M256 0V240M384 0V240M512 0V240"/>
+  </g>
+
+  <!-- Orbit -->
+  <ellipse cx="320" cy="120" rx="214" ry="84" stroke="url(#orbit)" stroke-width="1.6" stroke-dasharray="4 7"/>
+
+  <!-- Globe -->
+  <circle cx="320" cy="120" r="66" fill="url(#globe)" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="1.4"/>
+  <g stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="1.2">
+    <ellipse cx="320" cy="120" rx="28" ry="66"/>
+    <ellipse cx="320" cy="120" rx="52" ry="66"/>
+    <path d="M320 54V186"/>
+    <path d="M254 120H386"/>
+    <path d="M262 88H378M262 152H378"/>
+  </g>
+  <path d="M320 54A66 66 0 0 1 386 120" stroke="#E8A16D" stroke-width="2.4" stroke-linecap="round"/>
+  <circle cx="386" cy="120" r="3.5" fill="#E8A16D"/>
+
+  <!-- Decorative glyph chips -->
+  <g font-family="system-ui, -apple-system, 'PingFang SC', 'Hiragino Sans', 'Apple SD Gothic Neo', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="22" font-weight="600" text-anchor="middle">
+    <rect x="94" y="64" width="46" height="46" rx="13" fill="url(#glass)" stroke="#FFFFFF" stroke-opacity="0.22"/>
+    <text x="117" y="95" fill="#F2EFF9">A</text>
+
+    <rect x="148" y="150" width="46" height="46" rx="13" fill="url(#glass)" stroke="#FFFFFF" stroke-opacity="0.22"/>
+    <text x="171" y="181" fill="#F2EFF9">あ</text>
+
+    <rect x="196" y="22" width="40" height="40" rx="12" fill="#171521" fill-opacity="0.55" stroke="#8EC7E4" stroke-opacity="0.45"/>
+    <text x="216" y="49" fill="#8EC7E4" font-size="19">É</text>
+
+    <rect x="456" y="24" width="46" height="46" rx="13" fill="#E8A16D"/>
+    <text x="479" y="55" fill="#171521">文</text>
+
+    <rect x="500" y="128" width="46" height="46" rx="13" fill="url(#glass)" stroke="#FFFFFF" stroke-opacity="0.22"/>
+    <text x="523" y="159" fill="#F2EFF9">한</text>
+
+    <rect x="404" y="178" width="40" height="40" rx="12" fill="#171521" fill-opacity="0.55" stroke="#A28FE1" stroke-opacity="0.5"/>
+    <text x="424" y="205" fill="#C9BDF2" font-size="19">Ü</text>
+  </g>
+
+  <!-- Orbit beads -->
+  <circle cx="106" cy="134" r="3" fill="#E8A16D" fill-opacity="0.85"/>
+  <circle cx="534" cy="104" r="3" fill="#8EC7E4" fill-opacity="0.85"/>
+  <circle cx="300" cy="204" r="2.5" fill="#FFFFFF" fill-opacity="0.5"/>
+</svg>
