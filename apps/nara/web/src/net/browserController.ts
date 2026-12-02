@@ -131,6 +131,11 @@ const DEFAULT_MEDIA_RETRY_DELAY_MS = 500;
 const FOREGROUND_SUSPEND_RESTART_THRESHOLD_MS = 20_000;
 const HIDDEN_SUSPEND_CHECK_INTERVAL_MS = 5_000;
 const FOREGROUND_RESUME_DEDUP_MS = 1_000;
+/**
+ * Bounded wait for an in-flight relay/legacy reconnect before sending `link-open` (mirrors
+ * Mobile's `ensureOnlineForRequest`, sized for cross-border WebSocket handshake latency).
+ */
+const CONNECT_READY_TIMEOUT_MS = 5_000;
 /** The Device Link request timeout a link-open waits by default; re-sends share this one budget. */
 const LINK_OPEN_BUDGET_MS = 30_000;
 /**
@@ -355,6 +360,7 @@ export class BrowserNaraController {
    * connection it may have been written to is replaced, so it can send its link-open again.
    */
   private linkOpenConnectionReplaced = new Map<string, Set<(replacedConnectedAt: number) => void>>();
+  private agentNetPeerReadyWaiters = new Map<string, Set<() => void>>();
   private pendingSubscribes = new Map<string, Map<Topic, Promise<void>>>();
   private rehydrateTopics = new Map<string, Set<Topic>>();
   private peerLinkEpochs = new Map<string, number>();
@@ -795,8 +801,12 @@ export class BrowserNaraController {
           onPathChanged: (deviceId, path) => {
             // Reported synchronously by AgentNetSocket.adopt for each connection it takes.
             if (deviceId === adoptingFrom) adopted = true;
-            if (path) this.connectedAt.set(deviceId, performance.now());
-            else this.connectedAt.delete(deviceId);
+            if (path) {
+              this.connectedAt.set(deviceId, performance.now());
+              this.noteAgentNetPeerReady(deviceId);
+            } else {
+              this.connectedAt.delete(deviceId);
+            }
           },
           onRelayReplaced: () => {
             if (!isCurrentAttempt()) return;
@@ -817,7 +827,17 @@ export class BrowserNaraController {
         }
         this.agentNetSocket?.close();
         this.agentNetSocket = socket;
-        socket.useSessions({ laneFor: agentNetSessionLane, handlers: (peer) => sessionLinks.handlers(peer) });
+        socket.useSessions({
+          laneFor: agentNetSessionLane,
+          handlers: (peer) => {
+            const h = sessionLinks.handlers(peer);
+            // Runs after AgentNetSocket commits the session entry so any legacy wait wakes immediately.
+            queueMicrotask(() => {
+              if (isCurrentAttempt()) this.noteAgentNetPeerReady(peer);
+            });
+            return h;
+          },
+        });
         return socket;
       } catch (error) {
         if (!isCurrentAttempt()) return null;
@@ -1008,6 +1028,9 @@ export class BrowserNaraController {
 
     facade.onPresenceChanged((snap) => {
       if (snap.deviceId === this.auth.deviceId) return;
+      if (snap.online === true) {
+        this.noteAgentNetPeerReady(snap.deviceId);
+      }
       const prev = this.presenceById.get(snap.deviceId)?.snap;
       const prevConnectable = Boolean(prev?.online && prev?.remoteControlEnabled);
       const nextConnectable = Boolean(snap.online && snap.remoteControlEnabled);
@@ -1426,6 +1449,7 @@ export class BrowserNaraController {
     this.linkedDevices.clear();
     this.openingLinks.clear();
     this.linkOpenConnectionReplaced.clear();
+    this.agentNetPeerReadyWaiters.clear();
     this.pendingSubscribes.clear();
     this.rehydrateTopics.clear();
     this.peerLinkEpochs.clear();
@@ -1860,7 +1884,7 @@ export class BrowserNaraController {
           code: 'LINK_NOT_OPEN',
         });
       }
-      const accepted = await this.openLinkAcrossReplacedConnections(client, deviceId, isCurrentAttempt);
+      const accepted = await this.openLinkWaitingForReconnect(client, deviceId, isCurrentAttempt);
       if (!isCurrentAttempt()) {
         // If this attempt ran through routeSessionPeers.sessionWait and opened the link after
         // closeDevice() or permanent close invalidated it, undo the stray open when no newer
@@ -1964,6 +1988,164 @@ export class BrowserNaraController {
   private noteAgentNetConnectionReplaced(deviceId: string, replacedConnectedAt: number): void {
     for (const notify of [...(this.linkOpenConnectionReplaced.get(deviceId) ?? [])]) {
       notify(replacedConnectedAt);
+    }
+  }
+
+  /**
+   * Classifies the underlying Device-Link carrier that `client.openLink(deviceId)` would send on
+   * right now:
+   * - `ready`: a usable route (handoff-eligible Agent-Net session, online carrier, or offline
+   *   direct path) is already up.
+   * - `wait`: the selected carrier is connecting/reconnecting and can be awaited.
+   * - `unavailable`: no usable or connecting carrier exists (e.g. stopped).
+   *
+   * Queries `this.routedClient.connectionFor(deviceId)` directly rather than the session-routing
+   * facade so a dropped session's generation view cannot mask a legacy-pinned route.
+   */
+  private selectOpenLinkWaitTarget(
+    client: PeerLinks,
+    deviceId: string,
+  ):
+    | { kind: 'ready' }
+    | { kind: 'unavailable' }
+    | {
+        kind: 'wait';
+        target: ReturnType<PeerLinks['connectionFor']>;
+        canWakeViaAgentNet: boolean;
+      } {
+    const anSocket = this.agentNetSocket && !this.agentNetRefused ? this.agentNetSocket : null;
+    const canHandoffToSession =
+      !this.routedClient ||
+      (this.routedClient.getReliableSendQueueDepth(deviceId) === 0 &&
+        !this.routedClient.hasPendingRequestsTo(deviceId));
+    if (anSocket?.session?.(deviceId) && canHandoffToSession) return { kind: 'ready' };
+
+    const routedConnection =
+      typeof this.routedClient?.connectionFor === 'function'
+        ? this.routedClient.connectionFor(deviceId)
+        : typeof client.connectionFor === 'function'
+          ? client.connectionFor(deviceId)
+          : null;
+    const legacy = this.routedClient?.legacyConnection?.() ?? null;
+    const willProbeLegacy = Boolean(
+      legacy && anSocket && anSocket.knowsPeer?.(deviceId) && !anSocket.supports?.(deviceId),
+    );
+    const target = legacy && (routedConnection === legacy || willProbeLegacy) ? legacy : routedConnection;
+    if (!target || typeof target.waitUntilOnline !== 'function') return { kind: 'unavailable' };
+    const status = target.getStatus();
+    if (status === 'stopped') return { kind: 'unavailable' };
+    if (status === 'online' || target.hasOfflineDirectPath?.(deviceId)) return { kind: 'ready' };
+
+    return {
+      kind: 'wait',
+      target,
+      canWakeViaAgentNet: Boolean(anSocket && target === legacy),
+    };
+  }
+
+  /**
+   * Calls `openLinkAcrossReplacedConnections` directly so cached carrier rejections (such as
+   * `REMOTE_DISABLED`) always fail immediately without blocking on a reconnect wait. Only when
+   * `openLink` fails with `NOT_CONNECTED` while the underlying carrier is mid-reconnect (or after
+   * a usable replacement route has just become ready) does it wait/retry within a bounded budget.
+   */
+  private async openLinkWaitingForReconnect(
+    client: PeerLinks,
+    deviceId: string,
+    isCurrentAttempt: () => boolean,
+  ): Promise<LinkAcceptPayload> {
+    const deadline = Date.now() + CONNECT_READY_TIMEOUT_MS;
+    let readyRetries = 0;
+    for (;;) {
+      try {
+        return await this.openLinkAcrossReplacedConnections(client, deviceId, isCurrentAttempt);
+      } catch (error) {
+        const code =
+          error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+        if (code !== 'NOT_CONNECTED' || !isCurrentAttempt()) {
+          throw error;
+        }
+        const remainingMs = deadline - Date.now();
+        if (remainingMs <= 0) {
+          throw error;
+        }
+        const step = this.selectOpenLinkWaitTarget(client, deviceId);
+        if (step.kind === 'unavailable') {
+          throw error;
+        }
+        if (step.kind === 'ready') {
+          if (readyRetries >= 1) throw error;
+          readyRetries += 1;
+          continue;
+        }
+        readyRetries = 0;
+        try {
+          if (!step.canWakeViaAgentNet) {
+            await step.target.waitUntilOnline(remainingMs);
+          } else {
+            const waitedTarget = step.target;
+            let onPeerReady!: () => void;
+            const peerReady = new Promise<'agent-net'>((resolve) => {
+              onPeerReady = () => {
+                const next = this.selectOpenLinkWaitTarget(client, deviceId);
+                if (next.kind !== 'wait' || next.target !== waitedTarget) {
+                  resolve('agent-net');
+                }
+              };
+            });
+            this.watchAgentNetPeerReady(deviceId, onPeerReady, true);
+            const waitOnline = step.target.waitUntilOnline(remainingMs).then(() => 'legacy' as const);
+            try {
+              const winner = await Promise.race([waitOnline, peerReady]);
+              if (winner === 'agent-net') {
+                waitOnline.catch(() => undefined);
+                if (!isCurrentAttempt()) {
+                  throw Object.assign(new Error('Control link attempt superseded or closed'), {
+                    code: 'LINK_NOT_OPEN',
+                  });
+                }
+                if (!this.agentNetSocket?.session?.(deviceId)) {
+                  await this.agentNetSocket?.connectSession?.(deviceId)?.catch(() => false);
+                }
+              }
+            } finally {
+              this.watchAgentNetPeerReady(deviceId, onPeerReady, false);
+            }
+          }
+        } catch (waitError) {
+          const waitCode =
+            waitError && typeof waitError === 'object' ? (waitError as { code?: unknown }).code : undefined;
+          // Preserve the original local readiness error (`not connected to relay`) on wait timeout
+          // so BrowserThreadAggregator keeps it out of 15s runner backoff.
+          if (waitCode === 'NOT_CONNECTED') throw error;
+          throw waitError;
+        }
+        if (!isCurrentAttempt()) {
+          throw Object.assign(new Error('Control link attempt superseded or closed'), {
+            code: 'LINK_NOT_OPEN',
+          });
+        }
+      }
+    }
+  }
+
+  private watchAgentNetPeerReady(deviceId: string, onReady: () => void, watch: boolean): void {
+    let waiters = this.agentNetPeerReadyWaiters.get(deviceId);
+    if (watch) {
+      if (!waiters) {
+        waiters = new Set();
+        this.agentNetPeerReadyWaiters.set(deviceId, waiters);
+      }
+      waiters.add(onReady);
+      return;
+    }
+    waiters?.delete(onReady);
+    if (waiters?.size === 0) this.agentNetPeerReadyWaiters.delete(deviceId);
+  }
+
+  private noteAgentNetPeerReady(deviceId: string): void {
+    for (const notify of [...(this.agentNetPeerReadyWaiters.get(deviceId) ?? [])]) {
+      notify();
     }
   }
 

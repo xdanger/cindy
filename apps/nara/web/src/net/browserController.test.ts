@@ -1423,6 +1423,8 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
     const hostSubscribedTopics = new Map<string, Set<string>>();
     let hostDroppedBeforeLinkCount = 0;
     let lostLinkOpens = 0;
+    let holdSocketOpens = false;
+    const heldSocketOpens: Array<() => void> = [];
 
     const wrapTarget = (target: EventTarget, counts: Map<string, number>) => ({
       addEventListener: (
@@ -1486,11 +1488,16 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
         this.index = sockets.length;
         this.url = url;
         sockets.push(this);
-        setTimeout(() => {
+        const openNow = () => {
           if (this.closed) return;
           this.readyState = 1;
           this.onopen?.();
-        }, 1);
+        };
+        if (holdSocketOpens) {
+          heldSocketOpens.push(openNow);
+        } else {
+          setTimeout(openNow, 1);
+        }
       }
 
       private deliver(envelope: Record<string, unknown>) {
@@ -1639,6 +1646,15 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       /** The next link-opens never reach the host, as when written to a connection it already dropped. */
       loseNextLinkOpens(count: number) {
         lostLinkOpens = count;
+      },
+      setHoldSocketOpens(hold: boolean) {
+        holdSocketOpens = hold;
+      },
+      releaseHeldSocketOpens() {
+        holdSocketOpens = false;
+        while (heldSocketOpens.length > 0) {
+          heldSocketOpens.shift()!();
+        }
       },
       deliverServerFrame(socketIndex: number, envelope: Record<string, unknown>) {
         const sock = sockets[socketIndex];
@@ -2633,6 +2649,255 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       await controller.stop();
       openBindingsSpy.mockRestore();
       env.restore();
+      vi.useRealTimers();
+    }
+  });
+
+  // Basis: production 2026-12-02T02:29Z (build 0d5affb06f, iPhone Safari visibility:visible) and
+  // 2026-12-02T01:58Z (Chrome tab:leader): ensureLink() called client.openLink() immediately while
+  // the primary relay or restarted legacy compatibility connection was still `connecting`, failing
+  // in ~2.3s with NOT_CONNECTED ~0.9s before the peer connected.
+  // Coverage gap: prior foreground-resume tests flushed reconnect microtasks before calling invoke();
+  // none invoked ensureLink() while primary or legacy-probe connections were mid-reconnect.
+  // Minimal failing input: call ensureLink() immediately while primary (or legacy probe after
+  // foreground resume) is `connecting`, then complete the connection or Agent-Net peer path.
+  // Tier: unit
+  it('waits for reconnecting primary or legacy-probe links before openLink, waking early when Agent-Net connects', async () => {
+    vi.useFakeTimers();
+
+    // 1. Non-encrypted primary relay mid-reconnect after foreground resume waits for online instead of NOT_CONNECTED.
+    const env1 = installInMemoryRelayEnv('visible');
+    const controller1 = makeLiveController();
+    try {
+      vi.setSystemTime(new Date('2026-12-02T02:29:00.000Z'));
+      await controller1.start();
+      await env1.flushMicrotasks();
+      expect(controller1.getStatusSnapshot().status).toBe('online');
+
+      env1.setVisibility('hidden');
+      vi.setSystemTime(Date.now() + 90_000);
+      env1.setVisibility('visible');
+      // Immediately after restartConnections('foreground-resume'), status is 'connecting'.
+      expect(controller1.getStatusSnapshot().status).not.toBe('online');
+
+      const invokePromise = controller1.invoke<{ channel: string }>('siena', 'local-db:sessions:list', []);
+      await env1.flushMicrotasks();
+      await expect(invokePromise).resolves.toMatchObject({ channel: 'local-db:sessions:list', socketIndex: 1 });
+      expect(controller1.getStatusSnapshot().status).toBe('online');
+    } finally {
+      await controller1.stop();
+      env1.restore();
+    }
+
+    // 2. Real legacy-relay reconnect scenarios with Agent-Net primary online.
+    const env2 = installInMemoryRelayEnv('visible', {
+      requireLinkReadyForInvoke: true,
+      enableCoreWasm: true,
+    });
+    const controller2 = makeLiveController();
+    const { fakeAnSocket, openBindingsSpy, createTransport } = installFakeAgentNetPrimary(env2, controller2);
+    try {
+      vi.setSystemTime(new Date('2026-12-02T02:29:26.000Z'));
+      await controller2.start();
+      await env2.flushMicrotasks();
+      expect(controller2.getStatusSnapshot().primaryEncrypted).toBe(true);
+      const transport = await createTransport();
+      const routed = (controller2 as unknown as {
+        routedClient: {
+          connectionFor: (id: string) => unknown;
+          legacyConnection: () => {
+            getStatus: () => string;
+            restartConnection: (reason?: string) => void;
+            waitUntilOnline: (ms?: number) => Promise<void>;
+          } | null;
+        } | null;
+      }).routedClient!;
+      const legacy = routed.legacyConnection()!;
+      expect(legacy.getStatus()).toBe('online');
+
+      // 2a. Probe-legacy peer (`knowsPeer && !supports`) while legacy is genuinely reconnecting:
+      // waits and wakes early as soon as Agent-Net connects the peer, opening on primary.
+      env2.setHoldSocketOpens(true);
+      legacy.restartConnection('foreground-resume');
+      expect(legacy.getStatus()).not.toBe('online');
+
+      let peerSupported = false;
+      fakeAnSocket.supports.mockImplementation(() => peerSupported);
+      fakeAnSocket.connectSession.mockResolvedValueOnce(false);
+      const legacyWaitSpy = vi.spyOn(legacy, 'waitUntilOnline');
+
+      let settled: { channel: string } | Error | undefined;
+      void controller2
+        .invoke<{ channel: string }>('siena', 'local-db:sessions:list', [])
+        .then((v) => (settled = v), (e: Error) => (settled = e));
+      await vi.advanceTimersByTimeAsync(500);
+      expect(legacyWaitSpy).toHaveBeenCalledTimes(1);
+      expect(settled).toBeUndefined();
+
+      // 900ms later Agent-Net connects to `siena` while legacy is still connecting: wakes early and opens on primary.
+      peerSupported = true;
+      transport.connected('siena');
+      await vi.advanceTimersByTimeAsync(2_000);
+      await env2.flushMicrotasks();
+      expect(settled).toMatchObject({ channel: 'local-db:sessions:list' });
+      expect(env2.getHostLinkOpenCount('siena')).toBe(1);
+
+      // 2b. Legacy-routed peer (`knowsPeer === false`) whose Agent-Net session arrives while
+      // legacy stays reconnecting wakes immediately and completes over the Agent-Net session.
+      const useSessionsArg = fakeAnSocket.useSessions.mock.calls.at(-1)?.[0] as
+        | { handlers: (peer: string) => unknown }
+        | undefined;
+      expect(useSessionsArg).toBeDefined();
+      fakeAnSocket.knowsPeer.mockImplementation((peer: string) => peer !== 'legacy-upgrade');
+      fakeAnSocket.supports.mockImplementation((peer: string) => peer !== 'legacy-upgrade');
+      fakeAnSocket.connectSession.mockResolvedValueOnce(false);
+      let upgradeSession: Record<string, unknown> | null = null;
+      fakeAnSocket.session.mockImplementation((peer: string) => (peer === 'legacy-upgrade' ? upgradeSession : null));
+      legacyWaitSpy.mockClear();
+
+      let upgradeSettled: { channel: string } | Error | undefined;
+      void controller2
+        .invoke<{ channel: string }>('legacy-upgrade', 'local-db:sessions:list', [])
+        .then((v) => (upgradeSettled = v), (e: Error) => (upgradeSettled = e));
+      await vi.advanceTimersByTimeAsync(500);
+      expect(legacyWaitSpy).toHaveBeenCalledTimes(1);
+      expect(upgradeSettled).toBeUndefined();
+
+      upgradeSession = {
+        closedReason: null,
+        open: vi.fn(async () => ({ appVersion: '0.1.151', allowlistHash: 'session-hash' })),
+        request: vi.fn(async (channel: string) => ({
+          ok: true,
+          result: { ok: true, result: { channel } },
+        })),
+        close: vi.fn(),
+        cancelRequest: vi.fn(),
+        bufferedAmount: 0,
+      };
+      useSessionsArg!.handlers('legacy-upgrade');
+      await env2.flushMicrotasks();
+      expect(upgradeSettled).toEqual({ channel: 'local-db:sessions:list' });
+      expect(upgradeSession.open).toHaveBeenCalledTimes(1);
+
+      // 2c. A peer initially unknown to Agent-Net (waiting on legacy) that Agent-Net subsequently
+      // discovers and connects to (without a session) wakes immediately and opens on primary.
+      let discoveredOnAn = false;
+      fakeAnSocket.knowsPeer.mockImplementation((peer: string) =>
+        peer === 'late-an-discovery' ? discoveredOnAn : true,
+      );
+      fakeAnSocket.supports.mockImplementation((peer: string) =>
+        peer === 'late-an-discovery' ? discoveredOnAn : true,
+      );
+      fakeAnSocket.session.mockImplementation(() => null);
+      fakeAnSocket.connectSession.mockResolvedValueOnce(false);
+      legacyWaitSpy.mockClear();
+
+      let discSettled: unknown;
+      void controller2
+        .ensureLink('late-an-discovery')
+        .then((v) => (discSettled = v), (e) => (discSettled = e));
+      await vi.advanceTimersByTimeAsync(100);
+      expect(legacyWaitSpy).toHaveBeenCalledTimes(1);
+      expect(discSettled).toBeUndefined();
+
+      discoveredOnAn = true;
+      transport.connected('late-an-discovery');
+      await vi.advanceTimersByTimeAsync(2_000);
+      await env2.flushMicrotasks();
+      expect(discSettled).toMatchObject({ appVersion: expect.any(String) });
+
+      // 2d. Bring legacy online, cache a REMOTE_DISABLED denial on legacy (probe carrier), then
+      // restart legacy: openLink fails immediately with REMOTE_DISABLED without waiting 5s.
+      env2.releaseHeldSocketOpens();
+      await env2.flushMicrotasks();
+      expect(legacy.getStatus()).toBe('online');
+      const legacySockIdx = env2.sockets.length - 1;
+      env2.deliverServerFrame(legacySockIdx, {
+        v: PROTOCOL_VERSION,
+        kind: 'presence-changed',
+        payload: {
+          deviceId: 'disabled-probe-peer',
+          online: true,
+          remoteControlEnabled: false,
+        },
+      });
+      await env2.flushMicrotasks();
+
+      env2.setHoldSocketOpens(true);
+      legacy.restartConnection('foreground-resume');
+      expect(legacy.getStatus()).not.toBe('online');
+      fakeAnSocket.knowsPeer.mockImplementation(() => true);
+      fakeAnSocket.supports.mockImplementation((peer: string) => peer !== 'disabled-probe-peer');
+      fakeAnSocket.connectSession.mockResolvedValueOnce(false);
+      legacyWaitSpy.mockClear();
+      await expect(controller2.ensureLink('disabled-probe-peer')).rejects.toMatchObject({ code: 'REMOTE_DISABLED' });
+      expect(legacyWaitSpy).not.toHaveBeenCalled();
+
+      // 2e. A peer genuinely pinned to legacy (`legacyRoutes`) whose Agent-Net path flips
+      // `supports()` true WITHOUT a session must keep waiting on legacy until legacy comes online,
+      // and must send its retried `link-open` over the reconnected legacy socket.
+      env2.releaseHeldSocketOpens();
+      await env2.flushMicrotasks();
+      expect(legacy.getStatus()).toBe('online');
+      fakeAnSocket.knowsPeer.mockImplementation((peer: string) => peer !== 'legacy-pinned');
+      fakeAnSocket.supports.mockImplementation((peer: string) => peer !== 'legacy-pinned');
+      fakeAnSocket.connectSession.mockResolvedValueOnce(false);
+      await controller2.ensureLink('legacy-pinned');
+      expect(routed.connectionFor('legacy-pinned')).toBe(legacy);
+      const opensBeforePinnedReconnect = env2.getHostLinkOpenCount('legacy-pinned');
+
+      // Invalidate link and hold legacy's reconnect socket.
+      env2.resetHostPeer('legacy-pinned');
+      env2.setHoldSocketOpens(true);
+      legacy.restartConnection('foreground-resume');
+      (controller2 as unknown as { invalidateAllPeerLinks: (opts: { preserveTopics: boolean }) => void }).invalidateAllPeerLinks({
+        preserveTopics: false,
+      });
+      expect(legacy.getStatus()).not.toBe('online');
+
+      let pinnedSupported = false;
+      fakeAnSocket.knowsPeer.mockImplementation((peer: string) => peer !== 'legacy-pinned');
+      fakeAnSocket.supports.mockImplementation((peer: string) =>
+        peer === 'legacy-pinned' ? pinnedSupported : true,
+      );
+      fakeAnSocket.connectSession.mockResolvedValueOnce(false);
+      legacyWaitSpy.mockClear();
+
+      let pinnedSettled: unknown;
+      void controller2
+        .ensureLink('legacy-pinned')
+        .then((v) => (pinnedSettled = v), (e) => (pinnedSettled = e));
+      await vi.advanceTimersByTimeAsync(100);
+      expect(legacyWaitSpy).toHaveBeenCalledTimes(1);
+      expect(pinnedSettled).toBeUndefined();
+
+      // Agent-Net path appears without a session: must keep waiting on legacy.
+      pinnedSupported = true;
+      transport.connected('legacy-pinned');
+      await env2.flushMicrotasks();
+      expect(pinnedSettled).toBeUndefined();
+      expect(env2.getHostLinkOpenCount('legacy-pinned')).toBe(opensBeforePinnedReconnect);
+
+      // Once legacy finishes reconnecting, ensureLink sends link-open on the reconnected legacy socket.
+      const legacyReconnectSockIdx = env2.sockets.length - 1;
+      const legacyReconnectSendSpy = vi.spyOn(env2.sockets[legacyReconnectSockIdx]!, 'send');
+      env2.releaseHeldSocketOpens();
+      await vi.advanceTimersByTimeAsync(2_000);
+      await env2.flushMicrotasks();
+      expect(pinnedSettled).toMatchObject({ appVersion: expect.any(String) });
+      expect(
+        legacyReconnectSendSpy.mock.calls.some(([raw]) => {
+          const env = JSON.parse(String(raw)) as { kind?: string; dst?: string };
+          return env.kind === 'link-open' && env.dst === 'legacy-pinned';
+        }),
+      ).toBe(true);
+      legacyReconnectSendSpy.mockRestore();
+
+      legacyWaitSpy.mockRestore();
+    } finally {
+      await controller2.stop();
+      openBindingsSpy.mockRestore();
+      env2.restore();
       vi.useRealTimers();
     }
   });
