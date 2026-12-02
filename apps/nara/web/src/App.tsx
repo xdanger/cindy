@@ -48,7 +48,7 @@ import {
   type NewThreadDraftSubmission,
   type PendingThreadCreation,
 } from './pendingThreadCreation';
-import { READ_RECEIPT_DWELL_MS, ReadReceiptGate } from './readReceipt';
+import { READ_RECEIPT_DWELL_MS, READ_RECEIPT_TAIL_SLACK_PX, ReadReceiptGate } from './readReceipt';
 import { formatThreadDisplayTitle, useI18n, type SupportedLocale } from './i18n';
 import type {
   AuthState,
@@ -1489,6 +1489,9 @@ export function App() {
   const [readReceiptTick, setReadReceiptTick] = useState(0);
   // Thread whose on-screen history came from the runner, not only from the local cache.
   const [freshHistoryThreadId, setFreshHistoryThreadId] = useState<string | null>(null);
+  const [freshHistoryRev, setFreshHistoryRev] = useState(0);
+  const historyLoadsInFlightRef = useRef(0);
+  const [historyRefreshing, setHistoryRefreshing] = useState(false);
   useEffect(() => {
     const onFocusOrVisible = () => {
       readReceiptGateRef.current.resetRetries();
@@ -1507,6 +1510,12 @@ export function App() {
   useEffect(() => {
     const gate = readReceiptGateRef.current;
     const viewedId = getViewedThreadId();
+    // Scrolled up or covered by the mobile drawer, the latest reply is not what the user sees.
+    const scroller = document.querySelector<HTMLElement>('.nara-thread-scroll');
+    const tailVisible =
+      !(isMobile && mobileDrawerOpen) &&
+      scroller !== null &&
+      scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= READ_RECEIPT_TAIL_SLACK_PX;
     const threadId = gate.next({
       threadId: viewedId,
       visible: document.visibilityState === 'visible',
@@ -1515,10 +1524,21 @@ export function App() {
         viewedId === activeThreadId &&
         viewedId === freshHistoryThreadId &&
         hasRenderedMessages &&
-        !loadingMessages,
+        !loadingMessages &&
+        !historyRefreshing &&
+        tailVisible,
       needsAttention: threadsRef.current.some((t) => t.id === viewedId && t.needsYou),
     });
-    if (!threadId) return undefined;
+    if (!threadId) {
+      if (!viewedId || !scroller || tailVisible) return undefined;
+      const onScroll = () => {
+        if (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= READ_RECEIPT_TAIL_SLACK_PX) {
+          setReadReceiptTick((n) => n + 1);
+        }
+      };
+      scroller.addEventListener('scroll', onScroll, { passive: true });
+      return () => scroller.removeEventListener('scroll', onScroll);
+    }
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     const dwellTimer = setTimeout(() => {
       gate.begin(threadId);
@@ -1544,7 +1564,11 @@ export function App() {
     getViewedThreadId,
     hasRenderedMessages,
     loadingMessages,
+    historyRefreshing,
     freshHistoryThreadId,
+    freshHistoryRev,
+    isMobile,
+    mobileDrawerOpen,
     readReceiptTick,
   ]);
 
@@ -2029,6 +2053,8 @@ export function App() {
       if (!silent) {
         setLoadingMessages(true);
       }
+      historyLoadsInFlightRef.current += 1;
+      setHistoryRefreshing(true);
       setSyncDiag((prev) =>
         pushSyncRun(prev, {
           id: runId,
@@ -2135,6 +2161,9 @@ export function App() {
           Boolean(pendingNow && pendingNow.status !== 'error' && pendingNow.optimisticMessage);
         threadFreshRevisionRef.current += 1;
         setFreshHistoryThreadId(threadId);
+        // Fresh runner history (first load or reconnect) earns an undelivered receipt a new try.
+        readReceiptGateRef.current.resetRetries();
+        setFreshHistoryRev((n) => n + 1);
         activeSessionClearedAtRef.current = freshClearedAt;
         // Cancel an in-flight older-page request only if its cursor, clear boundary, or
         // availability actually changed (ordinary tail refreshes with the same oldest row
@@ -2209,6 +2238,8 @@ export function App() {
           }),
         );
       } finally {
+        historyLoadsInFlightRef.current -= 1;
+        if (historyLoadsInFlightRef.current === 0) setHistoryRefreshing(false);
         if (activeThreadIdRef.current === threadId && loadSeq === messageLoadSeqRef.current) {
           setLoadingMessages(false);
         }
@@ -2379,7 +2410,8 @@ export function App() {
       if (!sameThread) {
         liveStreamRevisionRef.current += 1;
         threadOpenEpochRef.current += 1;
-        pendingSubscribeThreadIdRef.current = null;        setFreshHistoryThreadId(null);
+        pendingSubscribeThreadIdRef.current = null;
+        setFreshHistoryThreadId(null);
       }
       const openRev = liveStreamRevisionRef.current;
       const openEpoch = threadOpenEpochRef.current;

@@ -72,8 +72,9 @@ describe('ReadReceiptGate', () => {
     expect(gate.next(view())).toBeNull();
     // B failing after the user left must not schedule a retry or spend A's budget.
     expect(gate.settle(B, false)).toBeNull();
-    expect(gate.settle(A, true)).toBeNull();
-    expect(gate.next(view())).toBeNull();
+    // A's old receipt cannot vouch for what arrived while the user was away: still owed.
+    expect(gate.settle(A, true)).toBe(0);
+    expect(gate.next(view())).toBe(A);
   });
 
   it('retries a failed receipt with a bounded backoff', () => {

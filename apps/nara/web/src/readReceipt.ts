@@ -9,6 +9,9 @@
 /** How long a thread must stay on screen before it counts as read. */
 export const READ_RECEIPT_DWELL_MS = 200;
 
+/** Distance from the bottom of the transcript within which the latest reply counts as on screen. */
+export const READ_RECEIPT_TAIL_SLACK_PX = 120;
+
 const RETRY_DELAYS_MS = [5_000, 15_000, 45_000];
 
 export interface ReadReceiptView {
@@ -31,14 +34,16 @@ export class ReadReceiptGate {
   private attention = false;
   private owed = false;
   private failures = 0;
-  /** In-flight receipts by thread; the flag records an attention rise the receipt may predate. */
-  private readonly inflight = new Map<string, { staleForVisit: boolean }>();
+  private visitSeq = 0;
+  /** In-flight receipts by thread, with the visit they were sent for. */
+  private readonly inflight = new Map<string, { visitSeq: number; predatesAttention: boolean }>();
 
   /** Returns the thread to acknowledge now, or null when nothing is owed. */
   next(view: ReadReceiptView): string | null {
     const { threadId } = view;
     if (threadId !== this.visitThreadId) {
       this.visitThreadId = threadId;
+      this.visitSeq += 1;
       this.attention = view.needsAttention;
       this.owed = threadId !== null;
       this.failures = 0;
@@ -60,12 +65,12 @@ export class ReadReceiptGate {
     if (!rose) return false;
     this.owed = true;
     const pending = this.inflight.get(threadId);
-    if (pending) pending.staleForVisit = true;
+    if (pending) pending.predatesAttention = true;
     return true;
   }
 
   begin(threadId: string): void {
-    this.inflight.set(threadId, { staleForVisit: false });
+    this.inflight.set(threadId, { visitSeq: this.visitSeq, predatesAttention: false });
   }
 
   /** Records the outcome. Returns a delay after which the caller should re-evaluate, if any. */
@@ -74,9 +79,11 @@ export class ReadReceiptGate {
     this.inflight.delete(threadId);
     // A receipt for a thread the user already left has no bearing on the current visit.
     if (threadId !== this.visitThreadId) return null;
+    // One sent during an earlier visit to this thread cannot vouch for what arrived since.
+    if (pending?.visitSeq !== this.visitSeq) return this.owed ? 0 : null;
     if (delivered) {
       this.failures = 0;
-      this.owed = pending?.staleForVisit === true;
+      this.owed = pending.predatesAttention;
       return this.owed ? 0 : null;
     }
     this.owed = true;
