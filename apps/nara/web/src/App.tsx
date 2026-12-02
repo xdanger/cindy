@@ -1532,12 +1532,21 @@ export function App() {
       needsAttention: threadsRef.current.some((t) => t.id === viewedId && t.needsYou),
     });
     if (!threadId) {
-      if (!viewedId || !scroller || tailVisible) return undefined;
+      // A re-run cancels the previous run's retry timer, so re-arm the wake-up for a pending backoff.
+      const retryDelay = gate.pendingRetryDelay();
+      const wakeTimer =
+        retryDelay === null
+          ? undefined
+          : setTimeout(() => setReadReceiptTick((n) => n + 1), retryDelay);
+      const watchScroll = Boolean(viewedId && scroller && !tailVisible);
       const onScroll = () => {
         if (isTailVisible()) setReadReceiptTick((n) => n + 1);
       };
-      scroller.addEventListener('scroll', onScroll, { passive: true });
-      return () => scroller.removeEventListener('scroll', onScroll);
+      if (watchScroll) scroller?.addEventListener('scroll', onScroll, { passive: true });
+      return () => {
+        clearTimeout(wakeTimer);
+        if (watchScroll) scroller?.removeEventListener('scroll', onScroll);
+      };
     }
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     const dwellTimer = setTimeout(() => {

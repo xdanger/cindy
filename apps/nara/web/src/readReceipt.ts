@@ -110,6 +110,12 @@ export class ReadReceiptGate {
     return delay;
   }
 
+  /** Time left before an owed receipt may be retried, or null when no retry is pending. */
+  pendingRetryDelay(now = Date.now()): number | null {
+    if (!this.owed || !Number.isFinite(this.retryAt) || this.retryAt <= now) return null;
+    return this.retryAt - now;
+  }
+
   /** A fresh user signal (focus, visibility) earns a new round of retries. */
   resetRetries(): void {
     this.failures = 0;

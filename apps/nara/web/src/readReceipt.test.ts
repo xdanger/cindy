@@ -99,6 +99,8 @@ describe('ReadReceiptGate', () => {
       delays.push(delay);
       // Re-evaluating early (drawer toggles, scrolling) must not send ahead of the backoff.
       expect(gate.next(view(), now + 1)).toBeNull();
+      // ...but the caller can still learn when to wake up for the retry.
+      expect(gate.pendingRetryDelay(now + 1)).toBe(delay === null ? null : delay - 1);
       now += delay ?? 0;
     }
     expect(delays).toEqual([5_000, 15_000, 45_000, null]);
