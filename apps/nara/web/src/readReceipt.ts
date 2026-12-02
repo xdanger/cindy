@@ -16,9 +16,9 @@ export interface ReadReceiptView {
   threadId: string | null;
   visible: boolean;
   focused: boolean;
-  /** The thread's messages are rendered, not still loading. */
+  /** Up-to-date messages for the thread are rendered, not a stale cache or a spinner. */
   contentReady: boolean;
-  /** The executing device currently reports attention for this thread. */
+  /** Attention the thread is known to have when the visit starts. */
   needsAttention: boolean;
 }
 
@@ -27,40 +27,59 @@ export interface ReadReceiptView {
  * each time attention rises while the thread stays open.
  */
 export class ReadReceiptGate {
-  private ackedThreadId: string | null = null;
-  private rearmed = false;
-  private inflightThreadId: string | null = null;
+  private visitThreadId: string | null = null;
+  private attention = false;
+  private owed = false;
   private failures = 0;
+  /** In-flight receipts by thread; the flag records an attention rise the receipt may predate. */
+  private readonly inflight = new Map<string, { staleForVisit: boolean }>();
 
   /** Returns the thread to acknowledge now, or null when nothing is owed. */
   next(view: ReadReceiptView): string | null {
     const { threadId } = view;
-    if (!threadId) {
-      this.ackedThreadId = null;
-      this.rearmed = false;
+    if (threadId !== this.visitThreadId) {
+      this.visitThreadId = threadId;
+      this.attention = view.needsAttention;
+      this.owed = threadId !== null;
       this.failures = 0;
-      return null;
     }
-    if (threadId === this.ackedThreadId && !view.needsAttention) this.rearmed = true;
+    if (!threadId || !this.owed) return null;
     if (!view.visible || !view.focused || !view.contentReady) return null;
-    if (threadId === this.inflightThreadId) return null;
-    if (threadId !== this.ackedThreadId) return threadId;
-    return view.needsAttention && this.rearmed ? threadId : null;
+    if (this.inflight.has(threadId)) return null;
+    return threadId;
+  }
+
+  /**
+   * Feed every live attention report. Returns true when the viewed thread newly owes a receipt
+   * and the caller should re-evaluate.
+   */
+  observeAttention(threadId: string, attention: boolean): boolean {
+    if (threadId !== this.visitThreadId) return false;
+    const rose = attention && !this.attention;
+    this.attention = attention;
+    if (!rose) return false;
+    this.owed = true;
+    const pending = this.inflight.get(threadId);
+    if (pending) pending.staleForVisit = true;
+    return true;
   }
 
   begin(threadId: string): void {
-    this.inflightThreadId = threadId;
+    this.inflight.set(threadId, { staleForVisit: false });
   }
 
   /** Records the outcome. Returns a delay after which the caller should re-evaluate, if any. */
   settle(threadId: string, delivered: boolean): number | null {
-    if (this.inflightThreadId === threadId) this.inflightThreadId = null;
+    const pending = this.inflight.get(threadId);
+    this.inflight.delete(threadId);
+    // A receipt for a thread the user already left has no bearing on the current visit.
+    if (threadId !== this.visitThreadId) return null;
     if (delivered) {
-      this.ackedThreadId = threadId;
-      this.rearmed = false;
       this.failures = 0;
-      return null;
+      this.owed = pending?.staleForVisit === true;
+      return this.owed ? 0 : null;
     }
+    this.owed = true;
     const delay = RETRY_DELAYS_MS[this.failures] ?? null;
     this.failures += 1;
     return delay;

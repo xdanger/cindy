@@ -1487,6 +1487,8 @@ export function App() {
   // Read receipt: tell the executing device the user saw this thread, so its unread state clears.
   const readReceiptGateRef = useRef(new ReadReceiptGate());
   const [readReceiptTick, setReadReceiptTick] = useState(0);
+  // Thread whose on-screen history came from the runner, not only from the local cache.
+  const [freshHistoryThreadId, setFreshHistoryThreadId] = useState<string | null>(null);
   useEffect(() => {
     const onFocusOrVisible = () => {
       readReceiptGateRef.current.resetRetries();
@@ -1502,7 +1504,6 @@ export function App() {
     };
   }, []);
   const hasRenderedMessages = messages.length > 0;
-  const viewedThreadNeedsYou = threads.some((t) => t.id === activeThreadId && t.needsYou);
   useEffect(() => {
     const gate = readReceiptGateRef.current;
     const viewedId = getViewedThreadId();
@@ -1510,21 +1511,26 @@ export function App() {
       threadId: viewedId,
       visible: document.visibilityState === 'visible',
       focused: document.hasFocus(),
-      contentReady: viewedId === activeThreadId && hasRenderedMessages && !loadingMessages,
-      needsAttention: viewedThreadNeedsYou,
+      contentReady:
+        viewedId === activeThreadId &&
+        viewedId === freshHistoryThreadId &&
+        hasRenderedMessages &&
+        !loadingMessages,
+      needsAttention: threadsRef.current.some((t) => t.id === viewedId && t.needsYou),
     });
     if (!threadId) return undefined;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     const dwellTimer = setTimeout(() => {
       gate.begin(threadId);
+      const settle = (delivered: boolean) => {
+        const retryDelay = gate.settle(threadId, delivered);
+        if (retryDelay !== null) {
+          retryTimer = setTimeout(() => setReadReceiptTick((n) => n + 1), retryDelay);
+        }
+      };
       api.clearThreadAttention(threadId).then(
-        () => gate.settle(threadId, true),
-        () => {
-          const retryDelay = gate.settle(threadId, false);
-          if (retryDelay !== null) {
-            retryTimer = setTimeout(() => setReadReceiptTick((n) => n + 1), retryDelay);
-          }
-        },
+        () => settle(true),
+        () => settle(false),
       );
     }, READ_RECEIPT_DWELL_MS);
     return () => {
@@ -1538,7 +1544,7 @@ export function App() {
     getViewedThreadId,
     hasRenderedMessages,
     loadingMessages,
-    viewedThreadNeedsYou,
+    freshHistoryThreadId,
     readReceiptTick,
   ]);
 
@@ -2128,6 +2134,7 @@ export function App() {
           Boolean(data.inTurn) ||
           Boolean(pendingNow && pendingNow.status !== 'error' && pendingNow.optimisticMessage);
         threadFreshRevisionRef.current += 1;
+        setFreshHistoryThreadId(threadId);
         activeSessionClearedAtRef.current = freshClearedAt;
         // Cancel an in-flight older-page request only if its cursor, clear boundary, or
         // availability actually changed (ordinary tail refreshes with the same oldest row
@@ -2372,7 +2379,7 @@ export function App() {
       if (!sameThread) {
         liveStreamRevisionRef.current += 1;
         threadOpenEpochRef.current += 1;
-        pendingSubscribeThreadIdRef.current = null;
+        pendingSubscribeThreadIdRef.current = null;        setFreshHistoryThreadId(null);
       }
       const openRev = liveStreamRevisionRef.current;
       const openEpoch = threadOpenEpochRef.current;
@@ -2580,6 +2587,7 @@ export function App() {
 
       if (opts?.prefetchedData) {
         threadFreshRevisionRef.current += 1;
+        setFreshHistoryThreadId(thread.id);
         if (opts.prefetchedData.session) {
           applySessionModelFieldsToThread(thread.id, opts.prefetchedData.session, {
             readStartedAtRev: opts.prefetchedModelPatchRev,
@@ -3517,6 +3525,12 @@ export function App() {
             );
           }
           const listNeedsAttention = needsInteraction || attention === true;
+          if (
+            (listNeedsAttention || attention === false || classified !== 'other') &&
+            readReceiptGateRef.current.observeAttention(threadKey, listNeedsAttention)
+          ) {
+            setReadReceiptTick((n) => n + 1);
+          }
           if (listNeedsAttention) {
             setThreadActiveAttention(threadKey, true);
           } else if (
