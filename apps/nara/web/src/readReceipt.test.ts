@@ -77,18 +77,35 @@ describe('ReadReceiptGate', () => {
     expect(gate.next(view())).toBe(A);
   });
 
-  it('retries a failed receipt with a bounded backoff', () => {
+  it('treats a new result as unread even when attention never dropped', () => {
     const gate = new ReadReceiptGate();
+    expect(gate.next(view({ needsAttention: true }))).toBe(A);
+    gate.begin(A);
+    gate.settle(A, true);
+    expect(gate.observeAttention(A, true)).toBe(false);
+    expect(gate.observeResult(A, 'turn-2')).toBe(true);
+    expect(gate.observeResult(A, 'turn-2')).toBe(false);
+    expect(gate.next(view())).toBe(A);
+  });
+
+  it('retries a failed receipt with a bounded backoff that re-evaluation cannot bypass', () => {
+    const gate = new ReadReceiptGate();
+    let now = 1_000;
     const delays: Array<number | null> = [];
     for (let i = 0; i < 4; i += 1) {
-      expect(gate.next(view())).toBe(A);
+      expect(gate.next(view(), now)).toBe(A);
       gate.begin(A);
-      delays.push(gate.settle(A, false));
+      const delay = gate.settle(A, false, now);
+      delays.push(delay);
+      // Re-evaluating early (drawer toggles, scrolling) must not send ahead of the backoff.
+      expect(gate.next(view(), now + 1)).toBeNull();
+      now += delay ?? 0;
     }
     expect(delays).toEqual([5_000, 15_000, 45_000, null]);
+    // Budget spent: nothing more until a fresh user signal.
+    expect(gate.next(view(), now + 3_600_000)).toBeNull();
 
     gate.resetRetries();
-    gate.begin(A);
-    expect(gate.settle(A, false)).toBe(5_000);
+    expect(gate.next(view(), now)).toBe(A);
   });
 });

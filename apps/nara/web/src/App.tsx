@@ -1490,8 +1490,8 @@ export function App() {
   // Thread whose on-screen history came from the runner, not only from the local cache.
   const [freshHistoryThreadId, setFreshHistoryThreadId] = useState<string | null>(null);
   const [freshHistoryRev, setFreshHistoryRev] = useState(0);
-  const historyLoadsInFlightRef = useRef(0);
-  const [historyRefreshing, setHistoryRefreshing] = useState(false);
+  const historyLoadsInFlightRef = useRef(new Map<string, number>());
+  const [historyLoadsRev, setHistoryLoadsRev] = useState(0);
   useEffect(() => {
     const onFocusOrVisible = () => {
       readReceiptGateRef.current.resetRetries();
@@ -1512,35 +1512,40 @@ export function App() {
     const viewedId = getViewedThreadId();
     // Scrolled up or covered by the mobile drawer, the latest reply is not what the user sees.
     const scroller = document.querySelector<HTMLElement>('.nara-thread-scroll');
-    const tailVisible =
+    const isTailVisible = () =>
       !(isMobile && mobileDrawerOpen) &&
       scroller !== null &&
       scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= READ_RECEIPT_TAIL_SLACK_PX;
+    const tailVisible = isTailVisible();
     const threadId = gate.next({
       threadId: viewedId,
       visible: document.visibilityState === 'visible',
       focused: document.hasFocus(),
       contentReady:
+        viewedId !== null &&
         viewedId === activeThreadId &&
         viewedId === freshHistoryThreadId &&
         hasRenderedMessages &&
         !loadingMessages &&
-        !historyRefreshing &&
+        !historyLoadsInFlightRef.current.has(viewedId) &&
         tailVisible,
       needsAttention: threadsRef.current.some((t) => t.id === viewedId && t.needsYou),
     });
     if (!threadId) {
       if (!viewedId || !scroller || tailVisible) return undefined;
       const onScroll = () => {
-        if (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= READ_RECEIPT_TAIL_SLACK_PX) {
-          setReadReceiptTick((n) => n + 1);
-        }
+        if (isTailVisible()) setReadReceiptTick((n) => n + 1);
       };
       scroller.addEventListener('scroll', onScroll, { passive: true });
       return () => scroller.removeEventListener('scroll', onScroll);
     }
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     const dwellTimer = setTimeout(() => {
+      if (!isTailVisible()) {
+        // Scrolled away during the dwell: wait for the tail to come back into view.
+        setReadReceiptTick((n) => n + 1);
+        return;
+      }
       gate.begin(threadId);
       const settle = (delivered: boolean) => {
         const retryDelay = gate.settle(threadId, delivered);
@@ -1564,7 +1569,7 @@ export function App() {
     getViewedThreadId,
     hasRenderedMessages,
     loadingMessages,
-    historyRefreshing,
+    historyLoadsRev,
     freshHistoryThreadId,
     freshHistoryRev,
     isMobile,
@@ -2053,8 +2058,8 @@ export function App() {
       if (!silent) {
         setLoadingMessages(true);
       }
-      historyLoadsInFlightRef.current += 1;
-      setHistoryRefreshing(true);
+      historyLoadsInFlightRef.current.set(threadId, (historyLoadsInFlightRef.current.get(threadId) ?? 0) + 1);
+      setHistoryLoadsRev((n) => n + 1);
       setSyncDiag((prev) =>
         pushSyncRun(prev, {
           id: runId,
@@ -2238,8 +2243,10 @@ export function App() {
           }),
         );
       } finally {
-        historyLoadsInFlightRef.current -= 1;
-        if (historyLoadsInFlightRef.current === 0) setHistoryRefreshing(false);
+        const loadsLeft = (historyLoadsInFlightRef.current.get(threadId) ?? 1) - 1;
+        if (loadsLeft > 0) historyLoadsInFlightRef.current.set(threadId, loadsLeft);
+        else historyLoadsInFlightRef.current.delete(threadId);
+        setHistoryLoadsRev((n) => n + 1);
         if (activeThreadIdRef.current === threadId && loadSeq === messageLoadSeqRef.current) {
           setLoadingMessages(false);
         }
@@ -3557,12 +3564,13 @@ export function App() {
             );
           }
           const listNeedsAttention = needsInteraction || attention === true;
-          if (
+          const attentionRose =
             (listNeedsAttention || attention === false || classified !== 'other') &&
-            readReceiptGateRef.current.observeAttention(threadKey, listNeedsAttention)
-          ) {
-            setReadReceiptTick((n) => n + 1);
-          }
+            readReceiptGateRef.current.observeAttention(threadKey, listNeedsAttention);
+          const newResult =
+            completionToken !== undefined &&
+            readReceiptGateRef.current.observeResult(threadKey, completionToken);
+          if (attentionRose || newResult) setReadReceiptTick((n) => n + 1);
           if (listNeedsAttention) {
             setThreadActiveAttention(threadKey, true);
           } else if (
