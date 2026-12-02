@@ -1918,6 +1918,50 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
           connected(deviceId: string) {
             openOptions!.onPathChanged?.(deviceId, 'direct');
           },
+          connectedRelay(deviceId: string, opts?: { emitOnlinePresence?: boolean; remoteControlEnabled?: boolean }) {
+            openOptions!.onPathChanged?.(deviceId, 'relay');
+            if (opts?.emitOnlinePresence) {
+              emitWs(
+                'message',
+                JSON.stringify({
+                  v: PROTOCOL_VERSION,
+                  kind: 'presence-changed',
+                  payload: {
+                    deviceId,
+                    deviceName: deviceId,
+                    platform: 'darwin',
+                    appVersion: '0.1.151',
+                    online: true,
+                    remoteControlEnabled: opts.remoteControlEnabled ?? true,
+                    busy: false,
+                    lastSeenAt: Date.now(),
+                  },
+                }),
+              );
+            }
+          },
+          disconnected(deviceId: string, opts?: { emitOfflinePresence?: boolean }) {
+            if (opts?.emitOfflinePresence) {
+              emitWs(
+                'message',
+                JSON.stringify({
+                  v: PROTOCOL_VERSION,
+                  kind: 'presence-changed',
+                  payload: {
+                    deviceId,
+                    deviceName: deviceId,
+                    platform: 'darwin',
+                    appVersion: '0.1.151',
+                    online: false,
+                    remoteControlEnabled: false,
+                    busy: false,
+                    lastSeenAt: Date.now(),
+                  },
+                }),
+              );
+            }
+            openOptions!.onPathChanged?.(deviceId, null);
+          },
           connectFromHost(deviceId: string, opts?: { refused?: boolean }) {
             refuseNextDial = opts?.refused === true;
             transportOptions!.onIncoming({ remoteId: `${deviceId}-key` } as PeerChannel);
@@ -3733,6 +3777,112 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       transport.connectFromHost('legacy-only');
       await vi.advanceTimersByTimeAsync(1_000);
       expect(env.getHostLinkOpenCount('legacy-only')).toBe(opensLegacy);
+    } finally {
+      await controller.stop();
+      openBindingsSpy.mockRestore();
+      env.restore();
+      vi.useRealTimers();
+    }
+  });
+
+  // Basis: When an Agent-Net peer channel closes transiently while the peer stays online in the
+  // directory, `AgentNetSocket` emits offline presence before `onPathChanged(deviceId, null)`.
+  // Previously, offline presence killed the in-flight `ensureLink` and discarded saved topics, and
+  // `peerConnectionId` was deleted on disconnect so adopting the replacement channel neither
+  // resent `link-open` nor reopened cached links/subscriptions.
+  // Coverage gap: prior tests only triggered in-place `connectFromHost` replacement while
+  // `peerConnectionId` stayed populated, never production-order `presence(false) -> onPathChanged(null) -> onPathChanged('relay')`.
+  // Minimal failing input: (1) write in-flight `link-open` on conn 1 (dropped), emit offline
+  // presence + `onPathChanged(null)` while directory still supports peer, then `onPathChanged('relay')`
+  // -> original `ensureLink` resends and resolves; (2) cache link + subscribe on conn 2, queue
+  // invoke on reset host, emit offline presence + `onPathChanged(null)`, then `onPathChanged('relay')`
+  // -> reopens link, restores topics, and resolves invoke; (3) true directory offline (`supports=false`)
+  // clears topics and does not spuriously reopen.
+  // Tier: unit
+  it('resends in-flight link-open and reopens cached links after an Agent-Net channel disconnects and reconnects', async () => {
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'setImmediate', 'clearImmediate', 'Date', 'performance'],
+    });
+    const env = installInMemoryRelayEnv('visible', {
+      requireLinkReadyForInvoke: true,
+      enableCoreWasm: true,
+      reliableTransport: true,
+    });
+    const controller = makeLiveController();
+    const { fakeAnSocket, openBindingsSpy, createTransport } = installFakeAgentNetPrimary(env, controller);
+    fakeAnSocket.canConnectSession.mockReturnValue(true);
+    try {
+      vi.setSystemTime(new Date('2026-12-02T19:09:07.000Z'));
+      await controller.start();
+      await env.flushMicrotasks();
+      const transport = await createTransport();
+
+      // 1. In-flight link-open written onto conn 1 is lost when conn 1 disconnects (production order:
+      // offline presence BEFORE `onPathChanged(null)`), then conn 2 connects via outbound redial ->
+      // must keep the original `ensureLink` alive and resend `link-open` on conn 2.
+      transport.connectedRelay('siena');
+      await vi.advanceTimersByTimeAsync(5_000);
+      env.loseNextLinkOpens(1);
+      let openSettled: unknown;
+      void controller
+        .ensureLink('siena')
+        .then((v) => (openSettled = v), (e) => (openSettled = e));
+      await vi.advanceTimersByTimeAsync(500);
+      expect(openSettled).toBeUndefined();
+      expect(env.getHostLinkOpenCount('siena')).toBe(0);
+
+      transport.disconnected('siena', { emitOfflinePresence: true });
+      await vi.advanceTimersByTimeAsync(1_000);
+      // Simulate delayed online presence arriving AFTER the retried link-open already succeeded on
+      // conn 2: must NOT invalidate the newly established link or send a duplicate link-open.
+      transport.connectedRelay('siena');
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(env.getHostLinkOpenCount('siena')).toBe(1);
+      expect(openSettled).toMatchObject({ appVersion: '0.1.151' });
+      transport.connectedRelay('siena', { emitOnlinePresence: true });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(env.getHostLinkOpenCount('siena')).toBe(1);
+
+      // 2. Cached link + subscription on conn 2: invoke is queued as host resets and conn 2 drops
+      // (production order: offline presence BEFORE `onPathChanged(null)`, plus a second offline
+      // snapshot from a failed intermediate redial), then conn 3 comes up -> controller preserves
+      // topics across repeated transient offline reports, reopens `link-open` once connectable
+      // presence arrives, rehydrates `sessions`, and resolves invoke.
+      await controller.subscribe('siena', ['sessions']);
+      expect(env.getHostSubscribedTopics('siena')).toEqual(['sessions']);
+      env.resetHostPeer('siena');
+
+      let invokeSettled: { channel: string } | Error | undefined;
+      void controller
+        .invoke<{ channel: string }>('siena', 'local-db:sessions:list', [])
+        .then((v) => (invokeSettled = v), (e: Error) => (invokeSettled = e));
+      await vi.advanceTimersByTimeAsync(500);
+      expect(invokeSettled).toBeUndefined();
+
+      transport.disconnected('siena', { emitOfflinePresence: true });
+      await vi.advanceTimersByTimeAsync(250);
+      // Second offline snapshot while still disconnected & eligible for redial must preserve topics.
+      transport.disconnected('siena', { emitOfflinePresence: true });
+      await vi.advanceTimersByTimeAsync(250);
+      transport.connectedRelay('siena', { emitOnlinePresence: true });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(env.getHostLinkOpenCount('siena')).toBe(2);
+      expect(invokeSettled).toMatchObject({ channel: 'local-db:sessions:list' });
+      expect(env.getHostSubscribedTopics('siena')).toEqual(['sessions']);
+
+      // 3. True directory offline (`canConnectSession` and `supports` both false) clears saved
+      // topics so a later reconnect does not spuriously reopen without caller intent.
+      fakeAnSocket.canConnectSession.mockReturnValue(false);
+      fakeAnSocket.supports.mockReturnValue(false);
+      env.resetHostPeer('siena');
+      transport.disconnected('siena', { emitOfflinePresence: true });
+      await vi.advanceTimersByTimeAsync(500);
+      fakeAnSocket.canConnectSession.mockReturnValue(true);
+      fakeAnSocket.supports.mockReturnValue(true);
+      transport.connectedRelay('siena', { emitOnlinePresence: true });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(env.getHostLinkOpenCount('siena')).toBe(2);
+      expect(env.getHostSubscribedTopics('siena')).toEqual([]);
     } finally {
       await controller.stop();
       openBindingsSpy.mockRestore();

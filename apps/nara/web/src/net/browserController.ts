@@ -386,6 +386,7 @@ export class BrowserNaraController {
   private recentLogs: LogEntry[] = [];
   private connectedAt = new Map<string, number>();
   private peerConnectionId = new Map<string, number>();
+  private disconnectedAgentNetPeers = new Set<string>();
   private nextPeerConnectionId = 0;
   private lifecycleListenersDispose: (() => void) | null = null;
   private hiddenSuspendTimer: ReturnType<typeof setInterval> | null = null;
@@ -815,20 +816,28 @@ export class BrowserNaraController {
               }),
           },
           onPathChanged: (deviceId, path) => {
+            if (!isCurrentAttempt()) return;
             // Reported synchronously by AgentNetSocket.adopt for each connection it takes, and
             // later when that same channel switches path (relay <-> direct). Only allocate a new
             // connection identity when adopting a new channel, never on in-place path upgrades.
             const isIncomingAdopt = deviceId === adoptingFrom;
             if (isIncomingAdopt) adopted = true;
             if (path) {
+              const wasDisconnected = this.disconnectedAgentNetPeers.delete(deviceId);
               if (isIncomingAdopt || !this.peerConnectionId.has(deviceId)) {
                 const newConnectionId = ++this.nextPeerConnectionId;
                 this.peerConnectionId.set(deviceId, newConnectionId);
                 this.connectedAt.set(deviceId, performance.now());
                 this.noteAgentNetChannelAdopted(deviceId, newConnectionId);
+                if (wasDisconnected) {
+                  this.reopenCachedAgentNetLink(deviceId, 'agent-net-reconnected');
+                }
               }
               this.noteAgentNetPeerReady(deviceId);
             } else {
+              if (this.peerConnectionId.has(deviceId)) {
+                this.disconnectedAgentNetPeers.add(deviceId);
+              }
               this.connectedAt.delete(deviceId);
               this.peerConnectionId.delete(deviceId);
             }
@@ -1149,7 +1158,31 @@ export class BrowserNaraController {
         prev.deviceName !== normalizedSnap.deviceName;
       this.presenceById.set(snap.deviceId, { snap: normalizedSnap, epoch: ++this.presenceEpoch });
       if (!normalizedSnap.online) {
-        this.invalidatePeerLink(normalizedSnap.deviceId, { preserveTopics: false });
+        const legacyConn = this.routedClient?.legacyConnection?.() ?? null;
+        const routedOnLegacy =
+          Boolean(legacyConn && this.routedClient?.connectionFor(normalizedSnap.deviceId) === legacyConn);
+        const isTransientAgentNetChannelDrop =
+          (this.peerConnectionId.has(normalizedSnap.deviceId) ||
+            this.disconnectedAgentNetPeers.has(normalizedSnap.deviceId)) &&
+          Boolean(
+            this.agentNetSocket?.canConnectSession?.(normalizedSnap.deviceId) ||
+              this.agentNetSocket?.supports?.(normalizedSnap.deviceId),
+          ) &&
+          !this.sessionLinks?.knowsOutbound(normalizedSnap.deviceId) &&
+          !routedOnLegacy;
+        if (isTransientAgentNetChannelDrop) {
+          // `AgentNetSocket` emits offline presence right before `onPathChanged(deviceId, null)`
+          // (and may emit again if an intermediate redial fails while the peer stays online in the
+          // directory). Keep an in-flight `ensureLink` alive so `onChannelAdopted` resends
+          // `link-open` on the new channel within the original budget, and preserve topics for
+          // cached links to rehydrate.
+          if (!this.openingLinks.has(normalizedSnap.deviceId)) {
+            this.invalidatePeerLink(normalizedSnap.deviceId, { preserveTopics: true });
+          }
+        } else {
+          this.disconnectedAgentNetPeers.delete(normalizedSnap.deviceId);
+          this.invalidatePeerLink(normalizedSnap.deviceId, { preserveTopics: false });
+        }
       }
       if (!changed) return;
       this.emit({
@@ -1160,6 +1193,18 @@ export class BrowserNaraController {
           connectivityChanged: prevConnectable !== nextConnectable,
         },
       });
+      if (
+        !prevConnectable &&
+        nextConnectable &&
+        this.peerConnectionId.has(normalizedSnap.deviceId) &&
+        !this.linkedDevices.has(normalizedSnap.deviceId)
+      ) {
+        // When a transient Agent-Net channel drop emitted offline presence before `onPathChanged(null)`,
+        // `reopenCachedAgentNetLink` at path adoption waited for fresh connectable presence so we
+        // never send a stray link-open if the peer disabled remote control while disconnected.
+        // Skip when the replacement channel already established a fresh link before presence arrived.
+        this.reopenCachedAgentNetLink(normalizedSnap.deviceId, 'agent-net-reconnected');
+      }
     });
 
     facade.onFrame((env: Envelope) => {
@@ -1569,6 +1614,7 @@ export class BrowserNaraController {
     this.recentDeviceRenames.clear();
     this.connectedAt.clear();
     this.peerConnectionId.clear();
+    this.disconnectedAgentNetPeers.clear();
     this.knownAgentNetPeers.clear();
     this.authenticatedPeerAgentNetMode.clear();
     this.directoryDiscoveryInFlight = null;
@@ -2146,10 +2192,15 @@ export class BrowserNaraController {
             if (queuedForAdopt) {
               queuedForAdopt = false;
               writtenConnectionId = connectionId;
+              return;
+            }
+            if (!attemptReplaced && writtenConnectionId !== undefined && writtenConnectionId !== connectionId) {
+              attemptReplaced = true;
+              resolveRetry('replaced');
             }
           },
           onReplaced: (replacedConnectionId: number) => {
-            if (writtenConnectionId !== undefined && replacedConnectionId === writtenConnectionId) {
+            if (!attemptReplaced && writtenConnectionId !== undefined && replacedConnectionId === writtenConnectionId) {
               attemptReplaced = true;
               resolveRetry('replaced');
             }
@@ -2317,6 +2368,13 @@ export class BrowserNaraController {
     for (const watcher of [...(this.linkOpenConnectionReplaced.get(deviceId) ?? [])]) {
       watcher.onReplaced(replacedConnectionId);
     }
+    this.reopenCachedAgentNetLink(deviceId, 'agent-net-connection-replaced');
+  }
+
+  private reopenCachedAgentNetLink(
+    deviceId: string,
+    reason: 'agent-net-connection-replaced' | 'agent-net-reconnected',
+  ): void {
     const client = this.client;
     if (!client || this.openingLinks.has(deviceId)) return;
     if (this.explicitlyClosedPeers.has(deviceId) || client.isOutboundExplicitlyClosed?.(deviceId)) {
@@ -2335,7 +2393,7 @@ export class BrowserNaraController {
       Boolean(this.routedClient?.hasPendingRequestsTo(deviceId));
     if (!hasActiveLinkIntent) return;
     this.invalidatePeerLink(deviceId, { preserveTopics: true });
-    this.reopenPeerLinkIfEligible(deviceId, 'agent-net-connection-replaced');
+    this.reopenPeerLinkIfEligible(deviceId, reason);
   }
 
   /**
