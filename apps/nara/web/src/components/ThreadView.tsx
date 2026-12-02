@@ -141,8 +141,10 @@ const FEATURE_TAB_LABEL_KEYS: Record<ThreadFeatureTabKind, MessageKey> = {
 };
 
 const PENDING_WITHDRAWAL_STORAGE_PREFIX = 'nara_pending_queue_withdrawals_v1:';
+const consumedWithdrawalIds = new Set<string>();
 
 interface PendingQueueWithdrawalRecord {
+  withdrawalId: string;
   threadId: string;
   executorId: string;
   clientId: string;
@@ -165,16 +167,24 @@ function loadPendingWithdrawals(scope: string | undefined): PendingQueueWithdraw
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (item): item is PendingQueueWithdrawalRecord =>
-        Boolean(item) &&
-        typeof item === 'object' &&
-        typeof (item as PendingQueueWithdrawalRecord).threadId === 'string' &&
-        typeof (item as PendingQueueWithdrawalRecord).clientId === 'string' &&
-        typeof (item as PendingQueueWithdrawalRecord).text === 'string' &&
-        Array.isArray((item as PendingQueueWithdrawalRecord).attachments) &&
-        Array.isArray((item as PendingQueueWithdrawalRecord).freshlyUploaded),
-    );
+    return parsed
+      .filter(
+        (item): item is PendingQueueWithdrawalRecord =>
+          Boolean(item) &&
+          typeof item === 'object' &&
+          typeof (item as PendingQueueWithdrawalRecord).threadId === 'string' &&
+          typeof (item as PendingQueueWithdrawalRecord).clientId === 'string' &&
+          typeof (item as PendingQueueWithdrawalRecord).text === 'string' &&
+          Array.isArray((item as PendingQueueWithdrawalRecord).attachments) &&
+          Array.isArray((item as PendingQueueWithdrawalRecord).freshlyUploaded),
+      )
+      .map((item) => ({
+        ...item,
+        withdrawalId:
+          typeof item.withdrawalId === 'string' && item.withdrawalId
+            ? item.withdrawalId
+            : `${item.threadId}::${item.clientId}::${item.createdAt}`,
+      }));
   } catch {
     return [];
   }
@@ -207,6 +217,35 @@ function clearPendingWithdrawal(scope: string | undefined, threadId: string, cli
   } catch {
     // Ignore storage quota / privacy mode errors
   }
+}
+
+/**
+ * Coordinates single-shot consumption of a queued-prompt withdrawal across mounted and
+ * unmounted ThreadView instances so a remounted recovery check and a late original RPC
+ * completion can never apply the same withdrawn prompt twice.
+ */
+function claimWithdrawalConsumption(
+  scope: string | undefined,
+  threadId: string,
+  clientId: string,
+  withdrawalId: string,
+): boolean {
+  if (consumedWithdrawalIds.has(withdrawalId)) return false;
+  if (scope && typeof sessionStorage !== 'undefined') {
+    const present = loadPendingWithdrawals(scope).some(
+      (entry) =>
+        entry.threadId === threadId &&
+        entry.clientId === clientId &&
+        entry.withdrawalId === withdrawalId,
+    );
+    if (!present) {
+      consumedWithdrawalIds.add(withdrawalId);
+      return false;
+    }
+  }
+  consumedWithdrawalIds.add(withdrawalId);
+  clearPendingWithdrawal(scope, threadId, clientId);
+  return true;
 }
 
 function FeatureTabIcon({ kind, size = 12 }: { kind: ThreadFeatureTabKind; size?: number }) {
@@ -2107,7 +2146,16 @@ export function ThreadView({
           if (receipt.state === 'removed') {
             uncertainWithdrawalsRef.current.delete(key);
             reconciledQueueStateRef.current.delete(key);
-            clearPendingWithdrawal(rec.scope ?? scope, rec.threadId, rec.clientId);
+            if (
+              !claimWithdrawalConsumption(
+                rec.scope ?? scope,
+                rec.threadId,
+                rec.clientId,
+                rec.withdrawalId,
+              )
+            ) {
+              return;
+            }
             applyWithdrawnPromptToDraft({
               threadId: rec.threadId,
               executorId: rec.executorId,
@@ -2289,6 +2337,7 @@ export function ThreadView({
       }
 
       pendingRecord = {
+        withdrawalId: randomUuid(),
         threadId: targetThreadId,
         executorId: targetExecutorId,
         clientId: sourceItem.clientId,
@@ -2314,10 +2363,10 @@ export function ThreadView({
       const { removed } = await onWithdrawQueuedInput(targetThreadId, sourceItem.clientId, {
         hadEditLock,
       });
-      clearPendingWithdrawal(editScope, targetThreadId, sourceItem.clientId);
       uncertainWithdrawalsRef.current.delete(lockKey);
       reconciledQueueStateRef.current.delete(lockKey);
       if (!removed) {
+        clearPendingWithdrawal(editScope, targetThreadId, sourceItem.clientId);
         return;
       }
       // Successful maker:input:remove on Desktop clears any edit lock for this clientId.
@@ -2325,6 +2374,17 @@ export function ThreadView({
       keepFreshlyUploaded = true;
       if (pendingTempLockRef.current === pendingToken) {
         pendingTempLockRef.current = null;
+      }
+
+      if (
+        !claimWithdrawalConsumption(
+          editScope,
+          targetThreadId,
+          sourceItem.clientId,
+          pendingRecord.withdrawalId,
+        )
+      ) {
+        return;
       }
 
       applyWithdrawnPromptToDraft({
@@ -2353,18 +2413,26 @@ export function ThreadView({
               }).catch(() => null)
             : null;
         if (receipt?.state === 'removed') {
-          clearPendingWithdrawal(editScope, targetThreadId, pendingRecord.clientId);
           uncertainWithdrawalsRef.current.delete(lockKey);
           reconciledQueueStateRef.current.delete(lockKey);
           maybeLocked = false;
           keepFreshlyUploaded = true;
-          applyWithdrawnPromptToDraft({
-            threadId: targetThreadId,
-            executorId: targetExecutorId,
-            scope: editScope,
-            text: pendingRecord.text,
-            attachments: pendingRecord.attachments.map((uploaded) => ({ file: null, uploaded })),
-          });
+          if (
+            claimWithdrawalConsumption(
+              editScope,
+              targetThreadId,
+              pendingRecord.clientId,
+              pendingRecord.withdrawalId,
+            )
+          ) {
+            applyWithdrawnPromptToDraft({
+              threadId: targetThreadId,
+              executorId: targetExecutorId,
+              scope: editScope,
+              text: pendingRecord.text,
+              attachments: pendingRecord.attachments.map((uploaded) => ({ file: null, uploaded })),
+            });
+          }
           return;
         }
         if (receipt?.state === 'accepted') {
