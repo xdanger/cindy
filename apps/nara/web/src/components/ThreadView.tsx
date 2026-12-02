@@ -713,7 +713,10 @@ export function ThreadView({
   const prevThreadIdRef = useRef<string>(activeThread.id);
   const prevFeatureTabIdsRef = useRef<readonly string[]>(featureTabs.map((t) => t.id));
   const tablistHadFocusRef = useRef(false);
-  const nearBottomRef = useRef(true);
+  const hasInitialMsgHash =
+    typeof window !== 'undefined' && window.location.hash.startsWith('#msg=');
+  const nearBottomRef = useRef(!hasInitialMsgHash);
+  const locatingHashTargetRef = useRef(hasInitialMsgHash);
   const lastScrollTopRef = useRef(0);
   const upwardScrollTravelRef = useRef(0);
   const smoothScrollingToBottomRef = useRef(false);
@@ -953,6 +956,7 @@ export function ThreadView({
         !opts.nearBottom ||
         opts.scrolledUp ||
         olderLoadInFlightRef.current ||
+        locatingHashTargetRef.current ||
         messagesLengthRef.current <= TRANSCRIPT_TRIM_MIN_MESSAGES
       ) {
         return;
@@ -1415,7 +1419,7 @@ export function ThreadView({
 
   // Auto-scroll to bottom on new messages / streaming updates while chat is visible and user is near bottom
   useEffect(() => {
-    if (!isChatTabActiveRef.current) return;
+    if (!isChatTabActiveRef.current || locatingHashTargetRef.current) return;
     const el = scrollRef.current;
     if (!el) return;
     if (anchoredMessagesRef.current === messages) {
@@ -1442,7 +1446,14 @@ export function ThreadView({
   ]);
 
   useEffect(() => {
-    if (!isChatTabActive || hasScrolledThreadRef.current === activeThread.id) return;
+    if (
+      !isChatTabActive ||
+      locatingHashTargetRef.current ||
+      hasScrolledThreadRef.current === activeThread.id
+    ) {
+      return;
+    }
+    if (typeof window !== 'undefined' && window.location.hash.startsWith('#msg=')) return;
     const el = scrollRef.current;
     if (!el) return;
     setScrollTopProgrammatically(el, el.scrollHeight);
@@ -2547,7 +2558,17 @@ export function ThreadView({
   );
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const syncHash = () => setUrlHash(window.location.hash);
+    const syncHash = () => {
+      const next = window.location.hash;
+      const nextKey = `${activeThread.id}::${next}`;
+      if (next.startsWith('#msg=') && lastAnchoredHashRef.current !== nextKey) {
+        locatingHashTargetRef.current = true;
+        nearBottomRef.current = false;
+      } else {
+        locatingHashTargetRef.current = false;
+      }
+      setUrlHash(next);
+    };
     syncHash();
     window.addEventListener('hashchange', syncHash);
     window.addEventListener('popstate', syncHash);
@@ -2561,31 +2582,49 @@ export function ThreadView({
   // contiguous older pages when it lies outside the currently loaded tail.
   const lastAnchoredHashRef = useRef<string | null>(null);
   const fetchedAnchorHashRef = useRef<string | null>(null);
+  const anchorFetchInFlightRef = useRef<string | null>(null);
   const onLoadMessageAroundClientIdRef = useRef(onLoadMessageAroundClientId);
   onLoadMessageAroundClientIdRef.current = onLoadMessageAroundClientId;
   useEffect(() => {
-    if (typeof window === 'undefined' || !isChatTabActive || loadingMessages) return;
+    if (typeof window === 'undefined' || !isChatTabActive) return;
     if (!urlHash.startsWith('#msg=')) {
+      locatingHashTargetRef.current = false;
       lastAnchoredHashRef.current = null;
       fetchedAnchorHashRef.current = null;
+      anchorFetchInFlightRef.current = null;
       return;
     }
     const anchorKey = `${activeThread.id}::${urlHash}`;
-    if (lastAnchoredHashRef.current === anchorKey) return;
+    if (lastAnchoredHashRef.current === anchorKey) {
+      locatingHashTargetRef.current = false;
+      return;
+    }
     let targetClientId = '';
     try {
       targetClientId = decodeURIComponent(urlHash.slice('#msg='.length));
     } catch {
+      locatingHashTargetRef.current = false;
       lastAnchoredHashRef.current = anchorKey;
       return;
     }
-    if (!targetClientId) return;
+    if (!targetClientId) {
+      locatingHashTargetRef.current = false;
+      return;
+    }
+    // Pause tail auto-follow and recent-window trimming while locating the `#msg=` target.
+    locatingHashTargetRef.current = true;
+    nearBottomRef.current = false;
+    if (loadingMessages) return;
     const container = scrollRef.current;
     if (!container) return;
     const nodes = container.querySelectorAll<HTMLElement>('[data-message-client-id]');
     for (const node of nodes) {
       if (node.dataset.messageClientId === targetClientId) {
         lastAnchoredHashRef.current = anchorKey;
+        hasScrolledThreadRef.current = activeThread.id;
+        locatingHashTargetRef.current = false;
+        anchorFetchInFlightRef.current = null;
+        nearBottomRef.current = false;
         node.scrollIntoView({ behavior: 'smooth', block: 'center' });
         node.classList.add('is-hash-target');
         window.setTimeout(() => node.classList.remove('is-hash-target'), 1800);
@@ -2598,9 +2637,28 @@ export function ThreadView({
       fetchedAnchorHashRef.current !== anchorKey
     ) {
       fetchedAnchorHashRef.current = anchorKey;
+      anchorFetchInFlightRef.current = anchorKey;
       void onLoadMessageAroundClientIdRef
         .current(activeThread.id, targetClientId)
-        .catch(() => undefined);
+        .then((found) => {
+          if (anchorFetchInFlightRef.current === anchorKey) {
+            anchorFetchInFlightRef.current = null;
+            if (!found) {
+              locatingHashTargetRef.current = false;
+            }
+          }
+        })
+        .catch(() => {
+          if (anchorFetchInFlightRef.current === anchorKey) {
+            anchorFetchInFlightRef.current = null;
+            locatingHashTargetRef.current = false;
+          }
+        });
+    } else if (
+      anchorFetchInFlightRef.current !== anchorKey &&
+      (fetchedAnchorHashRef.current === anchorKey || !activeThread.executorOnline)
+    ) {
+      locatingHashTargetRef.current = false;
     }
   }, [
     activeThread.id,
