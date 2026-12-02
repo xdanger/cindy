@@ -387,9 +387,11 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
         size: 8,
       };
     });
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(new Blob(['png-bytes'], { type: 'image/png' }), { status: 200 }),
-    );
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      status: 200,
+      blob: async () => new Blob(['png-bytes'], { type: 'image/png' }),
+    } as Response);
     const uploadSpy = vi.spyOn(api, 'uploadAttachment').mockImplementation(async (_dev, file) => {
       callOrder.push(`upload:${file.name}`);
       return {
@@ -460,7 +462,11 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
       mimeType: 'image/png',
       size: 12,
     });
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('Forbidden', { status: 403 }));
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: false,
+      status: 403,
+      blob: async () => new Blob(['Forbidden']),
+    } as Response);
 
     renderView({
       inputProjection: projectionWithManagedFile,

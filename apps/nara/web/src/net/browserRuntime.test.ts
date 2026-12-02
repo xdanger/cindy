@@ -2599,7 +2599,9 @@ describe('BrowserNaraRuntime & review regressions', () => {
       expect(
         (await rt.withdrawQueuedInput('dev-1::s-1', 'c-legacy-executed', { hadEditLock: true })).removed,
       ).toBe(false);
-      expect((await rt.withdrawQueuedInput('dev-1::s-1', 'c-unknown-unlocked')).removed).toBe(false);
+      await expect(
+        rt.withdrawQueuedInput('dev-1::s-1', 'c-unknown-unlocked'),
+      ).rejects.toMatchObject({ code: 'WITHDRAWAL_UNCONFIRMED', uncertainDelivery: true });
       expect(
         (await rt.withdrawQueuedInput('dev-1::s-1', 'c-unknown-locked', { hadEditLock: true })).removed,
       ).toBe(true);

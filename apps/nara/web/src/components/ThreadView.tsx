@@ -2301,13 +2301,18 @@ export function ThreadView({
         return;
       }
       if (withdrawalIssued && pendingRecord) {
+        const alreadyUnconfirmed =
+          err &&
+          typeof err === 'object' &&
+          (err as { code?: unknown }).code === 'WITHDRAWAL_UNCONFIRMED';
         // The withdraw reply was lost or errored; reconcile via Desktop's durable delivery
         // receipt before deciding whether to restore the prompt or discard fresh uploads.
-        const receipt = onGetQueuedInputReceiptRef.current
-          ? await onGetQueuedInputReceiptRef.current(targetThreadId, pendingRecord.clientId, {
-              hadEditLock: pendingRecord.hadEditLock,
-            }).catch(() => null)
-          : null;
+        const receipt =
+          !alreadyUnconfirmed && onGetQueuedInputReceiptRef.current
+            ? await onGetQueuedInputReceiptRef.current(targetThreadId, pendingRecord.clientId, {
+                hadEditLock: pendingRecord.hadEditLock,
+              }).catch(() => null)
+            : null;
         if (receipt?.state === 'removed') {
           clearPendingWithdrawal(editScope, targetThreadId, pendingRecord.clientId);
           uncertainWithdrawalsRef.current.delete(lockKey);

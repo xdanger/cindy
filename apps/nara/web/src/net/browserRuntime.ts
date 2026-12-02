@@ -5134,12 +5134,20 @@ export class BrowserNaraRuntime {
       }
       // Older Desktop hosts without `inputDeliveryCancelled`: verify via delivery receipt /
       // recent history before confirming withdrawal so an already-dispatched prompt is never restored.
+      // Distinguish unconfirmed (`unknown` / receipt lookup failure) from confirmed non-removal so
+      // callers preserve recovery state and pre-uploaded attachments until a terminal receipt arrives.
       const receipt = await this.getQueuedInputReceipt(threadId, clientId, opts).catch(() => null);
       const finalProjection = receipt?.inputProjection ?? projection;
-      return {
-        removed: receipt?.state === 'removed',
-        inputProjection: finalProjection,
-      };
+      if (receipt?.state === 'removed') {
+        return { removed: true, inputProjection: finalProjection };
+      }
+      if (receipt?.state === 'accepted' || receipt?.state === 'pending') {
+        return { removed: false, inputProjection: finalProjection };
+      }
+      throw Object.assign(new Error('Queued message withdrawal could not be confirmed'), {
+        code: 'WITHDRAWAL_UNCONFIRMED',
+        uncertainDelivery: true,
+      });
     });
   }
 
