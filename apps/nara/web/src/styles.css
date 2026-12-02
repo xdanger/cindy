@@ -1618,7 +1618,7 @@ button:disabled {
 }
 
 @media (forced-colors: active) {
-  .nara-thread-row.active {
+  .nara-thread-row.active:not(:focus-visible) {
     outline: 1px solid Highlight;
     outline-offset: -1px;
   }
