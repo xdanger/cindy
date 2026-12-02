@@ -1310,8 +1310,11 @@ export function App() {
       root.setAttribute('data-theme', theme);
     }
     const pal = getColorPalette(palette);
-    syncThemeColorMeta(theme, { light: pal.lightShell, dark: pal.darkShell });
-  }, [theme, palette]);
+    syncThemeColorMeta(theme, {
+      light: isMobile ? pal.lightSurface : pal.lightShell,
+      dark: isMobile ? pal.darkSurface : pal.darkShell,
+    });
+  }, [theme, palette, isMobile]);
 
   useEffect(() => {
     applyPaletteToRoot(document.documentElement, palette);

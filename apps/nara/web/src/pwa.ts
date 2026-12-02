@@ -75,8 +75,8 @@ export interface ActivityNotificationOutcome {
   shouldCloseExisting: boolean;
 }
 
-export const LIGHT_THEME_COLOR = '#fbfafe';
-export const DARK_THEME_COLOR = '#171521';
+export const LIGHT_THEME_COLOR = '#f3f1f8';
+export const DARK_THEME_COLOR = '#14111f';
 export const NOTIFICATIONS_ENABLED_KEY = 'nara_notifications_enabled_v1';
 export const NOTIFICATION_ICON_URL = '/app-icon-192.png?v=2';
 export const NOTIFICATION_BADGE_URL = '/app-icon-monochrome-512.png?v=1';
