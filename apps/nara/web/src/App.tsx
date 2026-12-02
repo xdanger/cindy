@@ -1515,13 +1515,15 @@ export function App() {
     activeAnnouncement !== null ||
     isOverlayOpen ||
     searchOpen;
+  const chatCoveredRef = useRef(chatCovered);
+  chatCoveredRef.current = chatCovered;
   useEffect(() => {
     const gate = readReceiptGateRef.current;
     const viewedId = getViewedThreadId();
     // Scrolled up or covered by the mobile drawer, the latest reply is not what the user sees.
     const scroller = document.querySelector<HTMLElement>('.nara-thread-scroll');
     const isTailVisible = () =>
-      !chatCovered &&
+      !chatCoveredRef.current &&
       scroller !== null &&
       scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= READ_RECEIPT_TAIL_SLACK_PX;
     const tailVisible = isTailVisible();
@@ -1570,7 +1572,13 @@ export function App() {
           retryTimer = setTimeout(() => setReadReceiptTick((n) => n + 1), retryDelay);
         }
       };
-      api.clearThreadAttention(threadId, () => gate.isCurrent(threadId)).then(
+      // Re-checked right before the write leaves: same visit, and still actually reading.
+      const stillReading = () =>
+        gate.isCurrent(threadId) &&
+        document.visibilityState === 'visible' &&
+        document.hasFocus() &&
+        isTailVisible();
+      api.clearThreadAttention(threadId, stillReading).then(
         () => settle(true),
         () => settle(false),
       );
