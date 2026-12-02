@@ -7,6 +7,7 @@ import type { TaskTag } from '@cindy/maker-shared';
 import { INDEFINITE_SNOOZE_UNTIL } from '@cindy/maker-shared/live-task-priority';
 import { en } from './i18n/en';
 import {
+  buildMessageShareUrl,
   buildThreadShareUrl,
   canDiscardWorktreePreflight,
   computeContextMenuPosition,
@@ -14,6 +15,7 @@ import {
   isDirtyWorktreePreflight,
   isUnmergedWorktreePreflight,
   normalizeProjectComparePath,
+  resolveContextMenuAnchor,
   resolveTagDisplayName,
   resolveThreadMenuCapabilities,
 } from './threadContextMenuModel';
@@ -93,6 +95,7 @@ describe('threadContextMenuModel', () => {
       canPin: true,
       canSnooze: true,
       canRename: true,
+      canFork: true,
       canTag: true,
       canShare: true,
       canMoveProject: true,
@@ -102,13 +105,14 @@ describe('threadContextMenuModel', () => {
       isSnoozed: false,
     });
 
-    // Archived unpinned thread hides Pin, Snooze, Share, Move; shows Unarchive + Delete.
+    // Archived unpinned thread hides Pin, Snooze, Share, Move; keeps Fork + Unarchive + Delete.
     const archived = resolveThreadMenuCapabilities(
       makeThread({ status: 'archived', pinned: false }),
       { nowMs },
     );
     expect(archived.canPin).toBe(false);
     expect(archived.canSnooze).toBe(false);
+    expect(archived.canFork).toBe(true);
     expect(archived.canShare).toBe(false);
     expect(archived.canMoveProject).toBe(false);
     expect(archived.canArchive).toBe(false);
@@ -121,22 +125,22 @@ describe('threadContextMenuModel', () => {
         .canPin,
     ).toBe(true);
 
-    // SSH and Orca worker threads block Move to project.
-    expect(
-      resolveThreadMenuCapabilities(makeThread({ remoteHostId: 'ssh-box' }), { nowMs })
-        .canMoveProject,
-    ).toBe(false);
+    // SSH blocks both Move to project and Fork; Orca worker blocks Move to project.
+    const sshCaps = resolveThreadMenuCapabilities(makeThread({ remoteHostId: 'ssh-box' }), { nowMs });
+    expect(sshCaps.canMoveProject).toBe(false);
+    expect(sshCaps.canFork).toBe(false);
     expect(
       resolveThreadMenuCapabilities(makeThread({ orcaRole: 'worker' }), { nowMs }).canMoveProject,
     ).toBe(false);
 
-    // Main Buddy chat disallows pin/rename/archive/delete/snooze/tag/share/move.
+    // Main Buddy chat disallows pin/rename/fork/archive/delete/snooze/tag/share/move.
     const mainBuddy = resolveThreadMenuCapabilities(makeThread({ isBuddyThread: true }), {
       isMainBuddyThread: true,
       nowMs,
     });
     expect(mainBuddy.canPin).toBe(false);
     expect(mainBuddy.canRename).toBe(false);
+    expect(mainBuddy.canFork).toBe(false);
     expect(mainBuddy.canArchive).toBe(false);
     expect(mainBuddy.canDelete).toBe(false);
     expect(mainBuddy.canMoveProject).toBe(false);
@@ -185,6 +189,27 @@ describe('threadContextMenuModel', () => {
     expect(
       buildThreadShareUrl(makeThread({ isBuddyThread: true }), 'https://runcindy.com', 'buddy:cindy'),
     ).toBe('https://runcindy.com/buddies/cindy/threads/dev-1/sess-1');
+    expect(buildMessageShareUrl(makeThread(), 'msg/1', 'https://runcindy.com/')).toBe(
+      'https://runcindy.com/threads/dev-1/sess-1#msg=msg%2F1',
+    );
+  });
+
+  it('anchors keyboard-triggered context menus to the target row rect instead of (0, 0)', () => {
+    const rect = { left: 20, top: 100, right: 260, bottom: 140, width: 240, height: 40 };
+    expect(
+      resolveContextMenuAnchor({
+        clientX: 150,
+        clientY: 120,
+        currentTarget: { getBoundingClientRect: () => rect },
+      }),
+    ).toEqual({ x: 150, y: 120 });
+    expect(
+      resolveContextMenuAnchor({
+        clientX: 0,
+        clientY: 0,
+        currentTarget: { getBoundingClientRect: () => rect },
+      }),
+    ).toEqual({ x: 140, y: 136 });
   });
 
   it('localizes preset tag names while respecting user-customized tag names', () => {

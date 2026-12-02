@@ -28,6 +28,7 @@ import {
   PinOff,
   Plus,
   Sparkles,
+  Split,
   Trash2,
   Users,
   X,
@@ -299,6 +300,7 @@ export interface ThreadContextMenuProps {
   onSnooze: (thread: UnifiedThread, untilIso: string | null) => void;
   onOpenCustomSnooze: (thread: UnifiedThread) => void;
   onStartRename: (thread: UnifiedThread) => void;
+  onFork?: (thread: UnifiedThread) => void;
   onTagsChanged: (thread: UnifiedThread, nextTags: TaskTag[], catalog: TaskTag[]) => void;
   onOpenTagManager: (thread: UnifiedThread) => void;
   onCopyLink: (thread: UnifiedThread) => void;
@@ -328,6 +330,7 @@ export function ThreadContextMenu({
   onSnooze,
   onOpenCustomSnooze,
   onStartRename,
+  onFork,
   onTagsChanged,
   onOpenTagManager,
   onCopyLink,
@@ -410,19 +413,31 @@ export function ThreadContextMenu({
     };
   }, []);
 
+  // Track mount state so in-flight async writes never touch state after unmount.
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   // Reset per-thread state when right-clicking a different thread while open.
   // Run in useLayoutEffect before positioning and skip initial mount so positioned never gets stuck false.
   const prevTargetKeyRef = useRef(`${authScopeKey}\0${thread.id}`);
+  const targetSwitchSeqRef = useRef(0);
   useLayoutEffect(() => {
     const nextKey = `${authScopeKey}\0${thread.id}`;
     if (prevTargetKeyRef.current === nextKey) return;
     prevTargetKeyRef.current = nextKey;
+    targetSwitchSeqRef.current += 1;
     didInitialFocusRef.current = false;
     focusSubmenuPendingRef.current = false;
     setOpenSubmenu(null);
     setSubmenuCoords(null);
     setTags(getCachedTagCatalog(authScopeKey, thread.executorId));
     setSelectedTags(thread.tags ?? []);
+    setTagsBusy(false);
     setTagsUnavailable(false);
     setHoveredTagId(null);
     setSharingState(null);
@@ -620,6 +635,15 @@ export function ThreadContextMenu({
       ) {
         return;
       }
+      // When right-clicking another thread row while open, let its contextmenu handler
+      // seamlessly reposition this menu without unmount/remount flicker.
+      if (
+        e.button === 2 &&
+        target instanceof Element &&
+        target.closest('.nara-thread-row')
+      ) {
+        return;
+      }
       onClose();
     };
     const onKeyDown = (e: KeyboardEvent) => {
@@ -734,26 +758,32 @@ export function ThreadContextMenu({
     const attached = selectedTags.some((tItem) => tItem.id === tag.id);
     const action = attached ? 'detach' : 'attach';
     const capturedScope = authScopeKey;
+    const capturedThread = thread;
+    const capturedSwitchSeq = targetSwitchSeqRef.current;
     const capturedGen = getTagCatalogGeneration();
     setTagsBusy(true);
     try {
-      const res = await api.executeTaskTags(thread.executorId, {
+      const res = await api.executeTaskTags(capturedThread.executorId, {
         action,
-        sessionIds: [thread.sessionId],
+        sessionIds: [capturedThread.sessionId],
         tagIds: [tag.id],
       });
       if (capturedGen !== getTagCatalogGeneration()) return;
-      updateCachedTagCatalog(capturedScope, thread.executorId, res.tags, capturedGen);
-      setTags(res.tags);
-      const next = res.sessions.find((s) => s.sessionId === thread.sessionId)?.tags ?? [];
-      setSelectedTags(next);
-      onTagsChanged(thread, next, res.tags);
+      updateCachedTagCatalog(capturedScope, capturedThread.executorId, res.tags, capturedGen);
+      const next = res.sessions.find((s) => s.sessionId === capturedThread.sessionId)?.tags ?? [];
+      onTagsChanged(capturedThread, next, res.tags);
+      if (mountedRef.current && targetSwitchSeqRef.current === capturedSwitchSeq) {
+        setTags(res.tags);
+        setSelectedTags(next);
+      }
     } catch (err) {
       if (capturedGen !== getTagCatalogGeneration()) return;
       const errKey = taskTagErrorKey(err, action);
       onError?.(t(TAG_QUICK_ERROR_MAP[errKey] ?? 'tags.err.failed'));
     } finally {
-      setTagsBusy(false);
+      if (mountedRef.current && targetSwitchSeqRef.current === capturedSwitchSeq) {
+        setTagsBusy(false);
+      }
     }
   };
 
@@ -776,7 +806,8 @@ export function ThreadContextMenu({
       )
     : t('tags.title');
 
-  const showTopGroup = caps.canPin || caps.canSnooze || caps.canRename;
+  const showForkRow = caps.canFork && Boolean(onFork);
+  const showTopGroup = caps.canPin || caps.canSnooze || caps.canRename || showForkRow;
   const showTagStrip = caps.canTag && !tagsUnavailable && !caps.writesBlocked;
   const showShareRow = caps.canShare && !shareExplicitlyUnavailable;
   const showMoveRow = caps.canMoveProject;
@@ -867,6 +898,25 @@ export function ThreadContextMenu({
                   <Pencil size={14} />
                 </span>
                 <span className="nara-ctx-label">{t('threadMenu.rename.action')}</span>
+              </button>
+            )}
+
+            {showForkRow && onFork && (
+              <button
+                type="button"
+                role="menuitem"
+                className="nara-ctx-item"
+                disabled={caps.writesBlocked}
+                onMouseEnter={() => scheduleSubmenuClose()}
+                onClick={() => {
+                  onClose();
+                  onFork(thread);
+                }}
+              >
+                <span className="nara-ctx-icon">
+                  <Split size={14} />
+                </span>
+                <span className="nara-ctx-label">{t('threadMenu.fork')}</span>
               </button>
             )}
           </>

@@ -84,11 +84,36 @@ export function buildThreadShareUrl(
   return `${base}${path}`;
 }
 
+export function resolveContextMenuAnchor(event: {
+  clientX: number;
+  clientY: number;
+  currentTarget: { getBoundingClientRect(): MenuRect };
+}): Point {
+  if (event.clientX === 0 && event.clientY === 0) {
+    const rect = event.currentTarget.getBoundingClientRect();
+    return {
+      x: Math.round(rect.left + Math.min(rect.width * 0.5, 120)),
+      y: Math.round(rect.bottom - 4),
+    };
+  }
+  return { x: event.clientX, y: event.clientY };
+}
+
+export function buildMessageShareUrl(
+  thread: Pick<UnifiedThread, 'id' | 'status'>,
+  messageClientId: string,
+  origin: string,
+  buddyId?: string | null,
+): string {
+  return `${buildThreadShareUrl(thread, origin, buddyId)}#msg=${encodeURIComponent(messageClientId)}`;
+}
+
 export interface ThreadMenuCapabilities {
   writesBlocked: boolean;
   canPin: boolean;
   canSnooze: boolean;
   canRename: boolean;
+  canFork: boolean;
   canTag: boolean;
   canShare: boolean;
   canMoveProject: boolean;
@@ -118,6 +143,7 @@ export function resolveThreadMenuCapabilities(
     canPin: !isMainBuddy && (!archived || thread.pinned),
     canSnooze: !archived && !isBuddy,
     canRename: !isMainBuddy,
+    canFork: !isBuddy && !isMainBuddy && !thread.remoteHostId,
     canTag: !isBuddy,
     canShare: !archived && !isBuddy,
     canMoveProject:

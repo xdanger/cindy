@@ -13,6 +13,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { extractForkErrorCode } from '@cindy/maker-shared/fork-request';
 import {
   TASK_TAG_COLORS,
   taskTagEditRevision,
@@ -1312,6 +1313,200 @@ export function ThreadShareModal({
               )}
             </>
           )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ─── Fork Session Confirmation Modal (Desktop-aligned) ────────────────── */
+
+export function formatForkErrorMessage(
+  error: unknown,
+  t: (key: MessageKey, params?: Record<string, string | number>) => string,
+): string {
+  const code = extractForkErrorCode(error);
+  switch (code) {
+    case 'SOURCE_NEVER_RAN':
+      return t('messageActionBar.forkErrors.sourceNeverRan');
+    case 'NO_PRIOR_ASSISTANT':
+      return t('messageActionBar.forkErrors.noPriorAssistant');
+    case 'FORK_UNSUPPORTED_HISTORY':
+    case 'UNSUPPORTED_HISTORY':
+    case 'REMOTE_NOT_SUPPORTED':
+      return t('messageActionBar.forkErrors.unsupportedHistory');
+    case 'CODEX_FORK_STATE_UNAVAILABLE':
+      return t('messageActionBar.forkErrors.codexStateUnavailable');
+    case 'FORK_OUTCOME_UNKNOWN':
+      return t('messageActionBar.forkErrors.outcomeUnknown');
+    default:
+      return t('messageActionBar.forkErrors.generic');
+  }
+}
+
+export function ForkSessionConfirmModal({
+  onClose,
+  onConfirm,
+}: {
+  onClose: () => void;
+  onConfirm: () => Promise<void>;
+}) {
+  const { t } = useI18n();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const modalRef = useRef<HTMLDivElement | null>(null);
+  const confirmBtnRef = useRef<HTMLButtonElement | null>(null);
+  useModalFocusScope(
+    modalRef,
+    () => {
+      if (!busy) onClose();
+    },
+    confirmBtnRef,
+  );
+
+  const handleConfirm = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await onConfirm();
+      onClose();
+    } catch (err) {
+      setError(formatForkErrorMessage(err, t));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div
+      className="nara-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="nara-fork-session-title"
+    >
+      <div className="nara-action-modal nara-confirm-dialog" ref={modalRef} tabIndex={-1}>
+        <h3 id="nara-fork-session-title" className="nara-confirm-dialog-title">
+          {t('messageActionBar.forkConfirmTitle')}
+        </h3>
+        <p className="nara-confirm-dialog-desc">
+          {t('messageActionBar.forkConfirmDescription')}
+        </p>
+        {error && (
+          <div className="nara-action-modal-err" role="alert">
+            {error}
+          </div>
+        )}
+        <div className="nara-confirm-dialog-footer">
+          <button
+            type="button"
+            className="nara-confirm-pill-cancel"
+            disabled={busy}
+            onClick={onClose}
+          >
+            {t('messageActionBar.forkCancel')}
+          </button>
+          <button
+            ref={confirmBtnRef}
+            type="button"
+            className="nara-confirm-pill-primary"
+            disabled={busy}
+            onClick={() => void handleConfirm()}
+          >
+            {busy && (
+              <span className="nara-spin" aria-hidden="true">
+                <Loader2 size={13} />
+              </span>
+            )}
+            <span>{t('messageActionBar.forkConfirm')}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ─── Delete Message Confirmation Modal ────────────────────────────────── */
+
+export function DeleteMessageConfirmModal({
+  onClose,
+  onConfirm,
+}: {
+  onClose: () => void;
+  onConfirm: () => Promise<void>;
+}) {
+  const { t } = useI18n();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const modalRef = useRef<HTMLDivElement | null>(null);
+  const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
+  useModalFocusScope(
+    modalRef,
+    () => {
+      if (!busy) onClose();
+    },
+    cancelBtnRef,
+  );
+
+  const handleConfirm = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await onConfirm();
+      onClose();
+    } catch (err) {
+      const code = extractForkErrorCode(err);
+      setError(
+        code === 'SESSION_RUNNING'
+          ? t('messageActionBar.deleteBusy')
+          : t('messageActionBar.deleteFailed'),
+      );
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div
+      className="nara-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="nara-delete-message-title"
+    >
+      <div className="nara-action-modal nara-confirm-dialog" ref={modalRef} tabIndex={-1}>
+        <h3 id="nara-delete-message-title" className="nara-confirm-dialog-title">
+          {t('messageActionBar.deleteConfirmTitle')}
+        </h3>
+        <p className="nara-confirm-dialog-desc">
+          {t('messageActionBar.deleteConfirmDescription')}
+        </p>
+        {error && (
+          <div className="nara-action-modal-err" role="alert">
+            {error}
+          </div>
+        )}
+        <div className="nara-confirm-dialog-footer">
+          <button
+            ref={cancelBtnRef}
+            type="button"
+            className="nara-confirm-pill-cancel"
+            disabled={busy}
+            onClick={onClose}
+          >
+            {t('messageActionBar.deleteCancel')}
+          </button>
+          <button
+            type="button"
+            className="nara-confirm-pill-danger"
+            disabled={busy}
+            onClick={() => void handleConfirm()}
+          >
+            {busy && (
+              <span className="nara-spin" aria-hidden="true">
+                <Loader2 size={13} />
+              </span>
+            )}
+            <span>{t('messageActionBar.deleteConfirm')}</span>
+          </button>
         </div>
       </div>
     </div>

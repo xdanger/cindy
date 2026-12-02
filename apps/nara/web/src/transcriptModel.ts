@@ -7,6 +7,10 @@
  * - All engines: Claude Code (`Bash/Read/Grep/...`), Codex (`exec/file_change/web_search`),
  *   Pi (`bash/read/edit/write/grep/find/ls`), and ACP (`toolName` display title + `acpKind`).
  */
+import {
+  normalizeUsageCostMoney,
+  type UsageCostMoney,
+} from '@cindy/maker-shared/usage-cost-details';
 import type { MessageAutomationOriginInfo, RawMessage } from './types';
 import { extractMessageAutomationOrigin } from './schedules';
 import {
@@ -115,16 +119,39 @@ export interface TranscriptUserFile {
   sha256?: string;
 }
 
+export interface TranscriptTurnUsage {
+  money?: UsageCostMoney;
+  isEstimate?: boolean;
+  isUserTurnTotal?: boolean;
+  totalTokens?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheCreateTokens?: number;
+  rawDetails?: Record<string, unknown>;
+}
+
 export type TranscriptItem =
   | {
       kind: 'user';
       key: string;
+      clientId?: string;
+      createdAtMs?: number;
+      delivery?: string;
       text: string;
       images?: TranscriptUserImage[];
       files?: TranscriptUserFile[];
       automationOrigin?: MessageAutomationOriginInfo;
     }
-  | { kind: 'assistant'; key: string; text: string }
+  | {
+      kind: 'assistant';
+      key: string;
+      clientId?: string;
+      createdAtMs?: number;
+      text: string;
+      isLive?: boolean;
+      usage?: TranscriptTurnUsage;
+    }
   | { kind: 'error'; key: string; text: string }
   | {
       kind: 'ask_user';
@@ -710,6 +737,8 @@ type FlatEvent =
   | {
       kind: 'user';
       key: string;
+      clientId?: string;
+      delivery?: string;
       text: string;
       images?: TranscriptUserImage[];
       files?: TranscriptUserFile[];
@@ -717,7 +746,16 @@ type FlatEvent =
       timestampMs?: number;
       clock?: TimestampClock;
     }
-  | { kind: 'assistant'; key: string; text: string; timestampMs?: number; clock?: TimestampClock }
+  | {
+      kind: 'assistant';
+      key: string;
+      clientId?: string;
+      text: string;
+      isLive?: boolean;
+      usage?: TranscriptTurnUsage;
+      timestampMs?: number;
+      clock?: TimestampClock;
+    }
   | { kind: 'error'; key: string; text: string; timestampMs?: number; clock?: TimestampClock }
   | {
       kind: 'ask_user';
@@ -829,6 +867,214 @@ function readStringRecord(raw: unknown): Record<string, string> | undefined {
     }
   }
   return count > 0 ? out : undefined;
+}
+
+function readNonNegativeInt(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : undefined;
+}
+
+function extractTurnUsage(agentMeta: unknown): TranscriptTurnUsage | undefined {
+  const meta = asRecord(agentMeta);
+  if (!meta) return undefined;
+  const userTurnMoney =
+    normalizeUsageCostMoney(meta.userTurnCost) ??
+    (typeof meta.userTurnCostUsd === 'number' &&
+    Number.isFinite(meta.userTurnCostUsd) &&
+    meta.userTurnCostUsd > 0
+      ? {
+          amount: meta.userTurnCostUsd,
+          currency: 'USD' as const,
+          approximate: meta.userTurnCostIsEstimate === true,
+          kind: (meta.userTurnCostIsEstimate === true ? 'value-estimate' : 'actual-cost') as
+            | 'value-estimate'
+            | 'actual-cost',
+        }
+      : undefined);
+  const turnMoney =
+    normalizeUsageCostMoney(meta.turnCost) ??
+    (typeof meta.turnCostUsd === 'number' &&
+    Number.isFinite(meta.turnCostUsd) &&
+    meta.turnCostUsd > 0
+      ? {
+          amount: meta.turnCostUsd,
+          currency: 'USD' as const,
+          approximate: meta.turnCostIsEstimate === true,
+          kind: (meta.turnCostIsEstimate === true ? 'value-estimate' : 'actual-cost') as
+            | 'value-estimate'
+            | 'actual-cost',
+        }
+      : undefined);
+  const money = userTurnMoney ?? turnMoney;
+  const isUserTurnTotal = userTurnMoney != null;
+  const isEstimate = isUserTurnTotal
+    ? meta.userTurnCostIsEstimate === true || userTurnMoney?.kind === 'value-estimate'
+    : meta.turnCostIsEstimate === true || turnMoney?.kind === 'value-estimate';
+
+  const detailsObj = asRecord(meta.userTurnUsageDetails) ?? asRecord(meta.turnUsageDetails);
+  const totalTokens = readNonNegativeInt(detailsObj?.totalTokens);
+  const inputTokens = readNonNegativeInt(detailsObj?.inputTokens);
+  const outputTokens = readNonNegativeInt(detailsObj?.outputTokens);
+  const cacheReadTokens = readNonNegativeInt(detailsObj?.cacheReadTokens);
+  const cacheCreateTokens = readNonNegativeInt(detailsObj?.cacheCreateTokens);
+
+  if (!money && (!totalTokens || totalTokens <= 0)) return undefined;
+  return {
+    ...(money && money.amount > 0 ? { money } : {}),
+    ...(isEstimate ? { isEstimate: true } : {}),
+    ...(isUserTurnTotal ? { isUserTurnTotal: true } : {}),
+    ...(totalTokens !== undefined ? { totalTokens } : {}),
+    ...(inputTokens !== undefined ? { inputTokens } : {}),
+    ...(outputTokens !== undefined ? { outputTokens } : {}),
+    ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+    ...(cacheCreateTokens !== undefined ? { cacheCreateTokens } : {}),
+    ...(detailsObj ? { rawDetails: detailsObj } : {}),
+  };
+}
+
+export interface ParsedTurnCostPush {
+  sessionId: string;
+  clientId: string;
+  patch: Record<string, unknown>;
+}
+
+/**
+ * Parse a `usage:message-turn-cost` remote push payload into an `agentMeta` patch.
+ * Projects `turnMoney`, `userTurnMoney`, and `turnUsageDetails` independently so
+ * partial updates (e.g. token-only or cumulative user-turn money on an unpriced tail)
+ * match Desktop's `turnCostPayload.ts` contract.
+ */
+export function buildTurnCostAgentMetaPatch(payload: unknown): ParsedTurnCostPush | null {
+  const record = asRecord(payload);
+  if (!record) return null;
+  const sessionId = readString(record.sessionId);
+  const clientId = readString(record.clientId);
+  if (!sessionId || !clientId) return null;
+
+  const patch: Record<string, unknown> = {};
+  const turnUsageDetails = asRecord(record.turnUsageDetails);
+  if (turnUsageDetails) {
+    patch.turnUsageDetails = turnUsageDetails;
+  }
+
+  const userTurnMoney = normalizeUsageCostMoney(record.userTurnMoney);
+  const userTurnCostUsd =
+    typeof record.userTurnCostUsd === 'number' && Number.isFinite(record.userTurnCostUsd)
+      ? record.userTurnCostUsd
+      : null;
+  const userTurnCostIsEstimate = record.userTurnCostIsEstimate === true;
+  if (userTurnMoney && userTurnMoney.amount > 0) {
+    patch.userTurnCost = userTurnMoney;
+    if (userTurnMoney.currency === 'USD') {
+      patch.userTurnCostUsd = userTurnMoney.amount;
+    }
+    patch.userTurnCostIsEstimate =
+      userTurnCostIsEstimate || userTurnMoney.kind === 'value-estimate';
+  } else if (userTurnCostUsd !== null && userTurnCostUsd > 0) {
+    patch.userTurnCostUsd = userTurnCostUsd;
+    patch.userTurnCostIsEstimate = userTurnCostIsEstimate;
+  }
+
+  const turnMoney = normalizeUsageCostMoney(record.turnMoney);
+  const turnCostUsd =
+    typeof record.turnCostUsd === 'number' && Number.isFinite(record.turnCostUsd)
+      ? record.turnCostUsd
+      : null;
+  const turnCostIsEstimate = record.turnCostIsEstimate === true;
+  if (turnMoney && turnMoney.amount > 0) {
+    patch.turnCost = turnMoney;
+    if (turnMoney.currency === 'USD') {
+      patch.turnCostUsd = turnMoney.amount;
+    }
+    patch.turnCostIsEstimate = turnCostIsEstimate || turnMoney.kind === 'value-estimate';
+  } else if (turnCostUsd !== null && turnCostUsd > 0) {
+    patch.turnCostUsd = turnCostUsd;
+    patch.turnCostIsEstimate = turnCostIsEstimate;
+  }
+
+  if (Object.keys(patch).length === 0) return null;
+  return { sessionId, clientId, patch };
+}
+
+/**
+ * Return a new message array with `patch` merged into `agentMeta` for the matching `clientId`,
+ * or `null` when no loaded message matches.
+ */
+export function applyTurnCostPatchToMessages(
+  messages: readonly RawMessage[],
+  clientId: string,
+  patch: Record<string, unknown>,
+): RawMessage[] | null {
+  let changed = false;
+  const next = messages.map((msg) => {
+    if (msg.clientId !== clientId) return msg;
+    changed = true;
+    const prevMeta = asRecord(msg.agentMeta);
+    return {
+      ...msg,
+      agentMeta: {
+        ...(prevMeta ?? {}),
+        ...patch,
+      },
+    };
+  });
+  return changed ? next : null;
+}
+
+function isUserTurnBoundaryMessage(msg: RawMessage): boolean {
+  if (msg.role !== 'user') return false;
+  const meta = asRecord(msg.agentMeta);
+  if (readString(meta?.delivery) === 'steer') return false;
+  if (readString(meta?.systemCardType) === 'auto-resume') return false;
+  return true;
+}
+
+function aggregateRoundTurnUsage(
+  segments: readonly TranscriptTurnUsage[],
+  latest: TranscriptTurnUsage,
+): TranscriptTurnUsage {
+  if (segments.length <= 1) return latest;
+  let totalTokens = 0;
+  let hasTotal = false;
+  let inputTokens = 0;
+  let hasInput = false;
+  let outputTokens = 0;
+  let hasOutput = false;
+  let cacheReadTokens = 0;
+  let hasCacheRead = false;
+  let cacheCreateTokens = 0;
+  let hasCacheCreate = false;
+
+  for (const seg of segments) {
+    if (seg.totalTokens !== undefined) {
+      totalTokens += seg.totalTokens;
+      hasTotal = true;
+    }
+    if (seg.inputTokens !== undefined) {
+      inputTokens += seg.inputTokens;
+      hasInput = true;
+    }
+    if (seg.outputTokens !== undefined) {
+      outputTokens += seg.outputTokens;
+      hasOutput = true;
+    }
+    if (seg.cacheReadTokens !== undefined) {
+      cacheReadTokens += seg.cacheReadTokens;
+      hasCacheRead = true;
+    }
+    if (seg.cacheCreateTokens !== undefined) {
+      cacheCreateTokens += seg.cacheCreateTokens;
+      hasCacheCreate = true;
+    }
+  }
+
+  return {
+    ...latest,
+    ...(hasTotal ? { totalTokens } : {}),
+    ...(hasInput ? { inputTokens } : {}),
+    ...(hasOutput ? { outputTokens } : {}),
+    ...(hasCacheRead ? { cacheReadTokens } : {}),
+    ...(hasCacheCreate ? { cacheCreateTokens } : {}),
+  };
 }
 
 function flattenMessage(
@@ -1211,9 +1457,27 @@ export function buildTranscriptItems(
     ev.localAtMs = ev.localAtMs === undefined ? atMs : Math.min(ev.localAtMs, atMs);
   };
 
+  let hasUserTurnBoundary = false;
+  let roundUsageSegments: TranscriptTurnUsage[] = [];
+
   messages.forEach((msg, idx) => {
     const ts = parseMessageTimestamp(msg.createdAt) ?? undefined;
+    const msgClientId =
+      typeof msg.clientId === 'string' && msg.clientId.trim() ? msg.clientId.trim() : undefined;
+    if (isUserTurnBoundaryMessage(msg)) {
+      hasUserTurnBoundary = true;
+      roundUsageSegments = [];
+    }
+    const rawMsgUsage = msg.role === 'assistant' ? extractTurnUsage(msg.agentMeta) : undefined;
+    let effectiveMsgUsage = rawMsgUsage;
+    if (rawMsgUsage) {
+      roundUsageSegments.push(rawMsgUsage);
+      if (hasUserTurnBoundary && roundUsageSegments.length > 1) {
+        effectiveMsgUsage = aggregateRoundTurnUsage(roundUsageSegments, rawMsgUsage);
+      }
+    }
     const events = flattenMessage(msg, idx, options?.pendingInteractionIds);
+    let lastAssistantEvent: Extract<FlatEvent, { kind: 'assistant' }> | null = null;
     for (const ev of events) {
       if (ts !== undefined) {
         ev.timestampMs = ts;
@@ -1222,10 +1486,15 @@ export function buildTranscriptItems(
         ev.clock = 'host';
       }
       if (ev.kind === 'user') {
+        if (msgClientId) ev.clientId = msgClientId;
+        const delivery = readString(asRecord(msg.agentMeta)?.delivery) ?? undefined;
+        if (delivery) ev.delivery = delivery;
         persistedToolByIdSinceUser.clear();
         persistedToolsBySigSinceUser.clear();
         persistedThinkingByIdSinceUser.clear();
       } else if (ev.kind === 'assistant') {
+        if (msgClientId) ev.clientId = msgClientId;
+        lastAssistantEvent = ev;
         if (typeof msg.id === 'string' && msg.id) persistedAssistantById.set(msg.id, ev);
         if (typeof msg.clientId === 'string' && msg.clientId) persistedAssistantById.set(msg.clientId, ev);
       } else if (ev.kind === 'tool_use') {
@@ -1240,6 +1509,9 @@ export function buildTranscriptItems(
         if (typeof msg.id === 'string' && msg.id) persistedThinkingByIdSinceUser.set(msg.id, ev);
         if (typeof msg.clientId === 'string' && msg.clientId) persistedThinkingByIdSinceUser.set(msg.clientId, ev);
       }
+    }
+    if (lastAssistantEvent && effectiveMsgUsage) {
+      lastAssistantEvent.usage = effectiveMsgUsage;
     }
     flat.push(...events);
   });
@@ -1379,6 +1651,7 @@ export function buildTranscriptItems(
               kind: 'assistant',
               key: entry.key,
               text: entry.text,
+              isLive: true,
               ...(atMs !== undefined ? { timestampMs: atMs, clock: 'local' as const } : {}),
             },
           });
@@ -1462,6 +1735,7 @@ export function buildTranscriptItems(
           kind: 'assistant',
           key: 'live-text',
           text: streaming.text,
+          isLive: true,
           ...(liveTextTs !== undefined ? { timestampMs: liveTextTs, clock: 'local' as const } : {}),
         });
       };
@@ -1647,6 +1921,9 @@ export function buildTranscriptItems(
       items.push({
         kind: 'user',
         key: ev.key,
+        ...(ev.clientId ? { clientId: ev.clientId } : {}),
+        ...(ev.timestampMs !== undefined ? { createdAtMs: ev.timestampMs } : {}),
+        ...(ev.delivery ? { delivery: ev.delivery } : {}),
         text: ev.text,
         ...(ev.images ? { images: ev.images } : {}),
         ...(ev.files ? { files: ev.files } : {}),
@@ -1657,7 +1934,15 @@ export function buildTranscriptItems(
     if (ev.kind === 'assistant') {
       flushGroup({ settle: true, closingTimestampMs: ev.timestampMs, closingClock: ev.clock });
       lastToolStep = null;
-      items.push({ kind: 'assistant', key: ev.key, text: ev.text });
+      items.push({
+        kind: 'assistant',
+        key: ev.key,
+        ...(ev.clientId ? { clientId: ev.clientId } : {}),
+        ...(ev.timestampMs !== undefined ? { createdAtMs: ev.timestampMs } : {}),
+        text: ev.text,
+        ...(ev.isLive ? { isLive: true } : {}),
+        ...(ev.usage ? { usage: ev.usage } : {}),
+      });
       continue;
     }
     if (ev.kind === 'error') {
