@@ -4502,5 +4502,102 @@ describe('BrowserNaraRuntime & review regressions', () => {
       promoteSpy.mockRestore();
       rt.dispose();
     });
+
+    // Basis: Desktop broadcasts ACP input patches & plan updates via `local-db:messages:created` on
+    // the same `id`/`clientId`, and self-healing `listMessage` recovery must force-resubscribe
+    // `session:<id>` even when `confirmedThreadSubscriptions` still believes the thread is subscribed.
+    // Coverage gap: prior runtime tests only verified brand-new message appends and deduped subscribes.
+    // Minimal failing input: cached thread receives updated `local-db:messages:created` for same `id`,
+    // and `subscribeThread(id, undefined, { force: true })` is called after an initial confirmed subscribe.
+    // Tier: unit.
+    it('updates existing cached rows in place on local-db:messages:created and honors force subscribe', async () => {
+      const rt = new BrowserNaraRuntime();
+      const intern = rt as unknown as {
+        activeScope: string | null;
+        tabLeader: { getState: () => 'leader' | 'standby' };
+        controller: {
+          subscribe: (deviceId: string, topics: string[], opts?: { force?: boolean }) => Promise<void>;
+          emit: (ev: unknown) => void;
+        };
+        setMemThreadMessages: (threadId: string, data: unknown) => void;
+      };
+      intern.activeScope = 'global:u1';
+      vi.spyOn(intern.tabLeader, 'getState').mockReturnValue('leader');
+      const subSpy = vi.spyOn(intern.controller, 'subscribe').mockResolvedValue(undefined);
+      const threadId = 'dev-1::sess-patch';
+
+      intern.setMemThreadMessages(threadId, {
+        threadId,
+        executorId: 'dev-1',
+        sessionId: 'sess-patch',
+        session: { id: 'sess-patch' },
+        messages: [
+          {
+            id: 'tu-row-1',
+            clientId: 'tu-cid-1',
+            rowid: 7,
+            role: 'tool_use',
+            toolUseId: 'call-1',
+            content: { toolName: 'File', input: {} },
+            createdAt: '2026-12-02T12:00:00.000Z',
+          },
+        ],
+        pendingInteractions: [],
+        pendingInteractionsKnown: true,
+        inTurn: true,
+        hasMoreOlder: false,
+      });
+
+      intern.controller.emit({
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: 'local-db:messages:created',
+          payload: {
+            sessionId: 'sess-patch',
+            message: {
+              id: 'tu-row-1',
+              clientId: 'tu-cid-1',
+              role: 'tool_use',
+              toolUseId: 'call-1',
+              content: {
+                toolName: 'File docs/vision.md',
+                input: { Path: '/work/docs/vision.md' },
+              },
+              createdAt: '2026-12-02T12:00:00.000Z',
+            },
+          },
+        },
+      });
+
+      const cached = rt.peekCachedThreadMessages(threadId);
+      expect(cached?.messages).toHaveLength(1);
+      expect(cached?.messages[0]).toMatchObject({
+        id: 'tu-row-1',
+        rowid: 7,
+        content: { toolName: 'File docs/vision.md', input: { Path: '/work/docs/vision.md' } },
+      });
+
+      await rt.subscribeThread(threadId);
+      expect(subSpy).toHaveBeenCalledTimes(1);
+      // Normal subscribe reuses confirmed subscription
+      await rt.subscribeThread(threadId);
+      expect(subSpy).toHaveBeenCalledTimes(1);
+      // Failed forced subscribe invalidates stale confirmation so a later retry contacts Desktop
+      subSpy.mockRejectedValueOnce(new Error('temporary link failure'));
+      await expect(rt.subscribeThread(threadId, undefined, { force: true })).rejects.toThrow(
+        'temporary link failure',
+      );
+      expect(subSpy).toHaveBeenCalledTimes(2);
+      await rt.subscribeThread(threadId);
+      expect(subSpy).toHaveBeenCalledTimes(3);
+      // Session-only forced recovery only re-subscribes `session:<id>`, never replaying `sessions`
+      await rt.subscribeThread(threadId, undefined, { force: true, sessionOnly: true });
+      expect(subSpy).toHaveBeenCalledTimes(4);
+      expect(subSpy).toHaveBeenLastCalledWith('dev-1', ['session:sess-patch'], { force: true });
+
+      subSpy.mockRestore();
+      rt.dispose();
+    });
   });
 });

@@ -82,6 +82,7 @@ import {
   type TranscriptItem,
 } from '../transcriptModel';
 import { ActivityGroup } from './ActivityGroup';
+import { AgentPlanCard } from './AgentPlanCard';
 import {
   InteractionCard,
   TranscriptAskUserCard,
@@ -223,6 +224,13 @@ export const TranscriptItemRow = memo(
         </div>
       );
     }
+    if (item.kind === 'agent_plan') {
+      return (
+        <div data-transcript-key={item.key}>
+          <AgentPlanCard todos={item.todos} animated={item.running} />
+        </div>
+      );
+    }
     if (item.kind === 'activity') {
       return (
         <div data-transcript-key={item.key}>
@@ -358,6 +366,19 @@ export const TranscriptItemRow = memo(
       }
       return true;
     }
+    if (a.kind === 'agent_plan' && b.kind === 'agent_plan') {
+      if (a.running !== b.running || a.source !== b.source || a.todos.length !== b.todos.length) {
+        return false;
+      }
+      for (let i = 0; i < a.todos.length; i += 1) {
+        const ta = a.todos[i]!;
+        const tb = b.todos[i]!;
+        if (ta.content !== tb.content || ta.status !== tb.status || ta.activeForm !== tb.activeForm) {
+          return false;
+        }
+      }
+      return true;
+    }
     if (a.kind === 'activity' && b.kind === 'activity') {
       if (
         a.running !== b.running ||
@@ -379,6 +400,7 @@ export const TranscriptItemRow = memo(
           sa.monoTarget !== sb.monoTarget ||
           sa.toolUseId !== sb.toolUseId ||
           sa.running !== sb.running ||
+          sa.settled !== sb.settled ||
           sa.inputText !== sb.inputText ||
           sa.outputText !== sb.outputText ||
           sa.isError !== sb.isError
@@ -2343,8 +2365,9 @@ export function ThreadView({
     () =>
       buildTranscriptItems(visibleMessages, hasStreaming ? streaming : null, inTurn, {
         pendingInteractionIds,
+        taskHistoryMayBeIncomplete: hasMoreOlder,
       }),
-    [visibleMessages, hasStreaming, streaming, inTurn, pendingInteractionIds],
+    [visibleMessages, hasStreaming, streaming, inTurn, pendingInteractionIds, hasMoreOlder],
   );
   const trailingTranscriptItem = transcriptItems[transcriptItems.length - 1];
   const hasTrailingRunningActivity =

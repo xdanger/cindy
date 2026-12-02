@@ -25,6 +25,20 @@ import {
   normalizeAskSkippedKeys,
   type AskUserCardClassification,
 } from '@cindy/maker-shared/interaction';
+import {
+  extractPlanTodos,
+  findMessageTodoInsertions,
+  getLatestMessageTodoState,
+  isAgentPlanToolName,
+  isPlanUserBoundary,
+  isSubagentParentToolUseId,
+  type MessageRenderSourceMessageLike,
+  type MessageRenderTodoItem,
+  type MessageRenderTodoSource,
+} from '@cindy/maker-shared/message-render';
+
+export type AgentPlanTodoItem = MessageRenderTodoItem;
+export type AgentPlanSource = MessageRenderTodoSource;
 
 export type TranscriptPlanReviewStatus = 'pending' | 'approved' | 'revised' | 'cancelled' | 'expired';
 
@@ -88,6 +102,7 @@ export interface ActivityStep {
   outputText?: string;
   isError?: boolean;
   running?: boolean;
+  settled?: boolean;
 }
 
 export function formatActivityVerb(
@@ -142,6 +157,13 @@ export type TranscriptItem =
       feedback?: string;
     }
   | {
+      kind: 'agent_plan';
+      key: string;
+      todos: AgentPlanTodoItem[];
+      source: AgentPlanSource;
+      running: boolean;
+    }
+  | {
       kind: 'activity';
       key: string;
       steps: ActivityStep[];
@@ -156,6 +178,11 @@ export interface LiveStreamingTool {
   acpKind?: string;
   detail?: string;
   toolUseId?: string;
+  persistId?: string | null;
+  agentMeta?: Record<string, unknown> | null;
+  outputText?: string;
+  isError?: boolean;
+  settled?: boolean;
 }
 
 export type LiveStreamingEntry =
@@ -462,6 +489,9 @@ export function describeToolCall(opts: {
     readString(inp?.AbsolutePath) ??
     readString(inp?.TargetFile);
 
+  const acpFileTitleMatch = /^file\s+(.+)$/i.exec(rawName);
+  const acpFileTitlePath = acpFileTitleMatch?.[1]?.trim() || null;
+
   if (
     lower === 'read' ||
     lower === 'read_file' ||
@@ -471,15 +501,17 @@ export function describeToolCall(opts: {
     lower === 'webfetch' ||
     lower === 'web_fetch' ||
     acpKind === 'read' ||
-    acpKind === 'fetch'
+    acpKind === 'fetch' ||
+    (!acpKind && acpFileTitlePath !== null)
   ) {
     const url = readString(inp?.url) ?? readString(inp?.Url);
     const isFetch = lower.includes('fetch') || acpKind === 'fetch';
     const isList = lower === 'ls' || lower === 'list_dir';
+    const effectivePath = filePath ?? acpFileTitlePath;
     const target = isFetch
       ? url ?? rawName
-      : filePath
-        ? basenameOf(filePath)
+      : effectivePath
+        ? basenameOf(effectivePath)
         : rawName;
 
     return {
@@ -490,7 +522,7 @@ export function describeToolCall(opts: {
       target: collapseSingleLine(target),
       monoTarget: false,
       toolUseId: opts.toolUseId,
-      inputText: filePath ?? url ?? formatJsonOrText(inp),
+      inputText: effectivePath ?? url ?? formatJsonOrText(inp),
       running: opts.running,
     };
   }
@@ -714,6 +746,10 @@ type FlatEvent =
       images?: TranscriptUserImage[];
       files?: TranscriptUserFile[];
       automationOrigin?: MessageAutomationOriginInfo;
+      sourceId?: string;
+      sourceClientId?: string;
+      rawContent?: unknown;
+      agentMeta?: Record<string, unknown> | null;
       timestampMs?: number;
       clock?: TimestampClock;
     }
@@ -753,6 +789,13 @@ type FlatEvent =
       kind: 'tool_use';
       key: string;
       step: ActivityStep;
+      toolName?: string;
+      toolInput?: unknown;
+      rawContent?: unknown;
+      agentMeta?: Record<string, unknown> | null;
+      sourceId?: string;
+      sourceClientId?: string;
+      createdAt?: string;
       timestampMs?: number;
       clock?: TimestampClock;
       localAtMs?: number;
@@ -763,6 +806,9 @@ type FlatEvent =
       toolUseId?: string;
       outputText: string;
       isError: boolean;
+      rawContent?: unknown;
+      sourceId?: string;
+      sourceClientId?: string;
       timestampMs?: number;
       clock?: TimestampClock;
     };
@@ -988,6 +1034,9 @@ function flattenMessage(
         kind: 'tool_use',
         key,
         step: describeToolCall({ id: key, toolName, input, acpKind, toolUseId }),
+        toolName,
+        toolInput: input,
+        rawContent: parsed,
       },
     ];
   }
@@ -996,7 +1045,7 @@ function flattenMessage(
     const obj = asRecord(parsed);
     const toolUseId = msgToolUseId ?? readString(obj?.toolUseId) ?? readString(obj?.tool_use_id) ?? undefined;
     const { text, isError } = extractToolOutputText(parsed);
-    return [{ kind: 'tool_result', key, toolUseId, outputText: text, isError }];
+    return [{ kind: 'tool_result', key, toolUseId, outputText: text, isError, rawContent: parsed }];
   }
 
   if (role === 'ask_user') {
@@ -1123,15 +1172,19 @@ function flattenMessage(
         const toolUseId = readString(obj.id) ?? readString(obj.toolUseId) ?? undefined;
         const toolName = readString(obj.name) ?? readString(obj.toolName) ?? 'Tool';
         const acpKind = readString(obj.acpKind) ?? undefined;
+        const input = obj.input ?? null;
         events.push({
           kind: 'tool_use',
           key: bKey,
-          step: describeToolCall({ id: bKey, toolName, input: obj.input ?? null, acpKind, toolUseId }),
+          step: describeToolCall({ id: bKey, toolName, input, acpKind, toolUseId }),
+          toolName,
+          toolInput: input,
+          rawContent: obj,
         });
       } else if (obj.type === 'tool_result') {
         const toolUseId = readString(obj.tool_use_id) ?? readString(obj.toolUseId) ?? undefined;
         const { text, isError } = extractToolOutputText(obj);
-        events.push({ kind: 'tool_result', key: bKey, toolUseId, outputText: text, isError });
+        events.push({ kind: 'tool_result', key: bKey, toolUseId, outputText: text, isError, rawContent: obj });
       } else {
         unrecognizedItems.push({ key: bKey, item: obj });
       }
@@ -1158,11 +1211,15 @@ function flattenMessage(
       const toolUseId = msgToolUseId ?? readString(obj.toolUseId) ?? readString(obj.id) ?? undefined;
       const toolName = readString(obj.toolName) ?? readString(obj.name) ?? 'Tool';
       const acpKind = readString(obj.acpKind) ?? undefined;
+      const input = obj.input ?? null;
       return [
         {
           kind: 'tool_use',
           key,
-          step: describeToolCall({ id: key, toolName, input: obj.input ?? null, acpKind, toolUseId }),
+          step: describeToolCall({ id: key, toolName, input, acpKind, toolUseId }),
+          toolName,
+          toolInput: input,
+          rawContent: obj,
         },
       ];
     }
@@ -1186,6 +1243,30 @@ function flattenMessage(
  */
 export interface BuildTranscriptOptions {
   pendingInteractionIds?: ReadonlySet<string>;
+  taskHistoryMayBeIncomplete?: boolean;
+}
+
+function isSubagentToolMeta(meta: Record<string, unknown> | null | undefined): boolean {
+  if (!meta) return false;
+  const explicit = meta.parentToolUseId ?? meta.parent_tool_use_id;
+  if (typeof explicit === 'string' && explicit.trim().length > 0) {
+    return true;
+  }
+  const parentUuid = typeof meta.parentUuid === 'string' ? meta.parentUuid.trim() : '';
+  return parentUuid.length > 0 && isSubagentParentToolUseId(parentUuid);
+}
+
+function isRecognizedPlanPayload(toolName: string | undefined, toolInput: unknown): boolean {
+  if (!isAgentPlanToolName(toolName)) return false;
+  if (toolName === 'TaskCreate' || toolName === 'TaskUpdate' || toolName === 'TaskList' || toolName === 'TaskGet') {
+    return true;
+  }
+  if (extractPlanTodos(toolName, toolInput) !== null) return true;
+  const rec = asRecord(toolInput);
+  if (!rec) return false;
+  if (toolName === 'TodoWrite') return Array.isArray(rec.todos);
+  if (toolName === 'update_plan') return Array.isArray(rec.plan) || Array.isArray(rec.items);
+  return false;
 }
 
 export function buildTranscriptItems(
@@ -1213,6 +1294,13 @@ export function buildTranscriptItems(
 
   messages.forEach((msg, idx) => {
     const ts = parseMessageTimestamp(msg.createdAt) ?? undefined;
+    const msgAgentMeta = asRecord(msg.agentMeta);
+    const msgCreatedAt =
+      typeof msg.createdAt === 'string'
+        ? msg.createdAt
+        : typeof msg.createdAt === 'number' && Number.isFinite(msg.createdAt)
+          ? new Date(msg.createdAt > 0 && msg.createdAt < 1e12 ? msg.createdAt * 1000 : msg.createdAt).toISOString()
+          : undefined;
     const events = flattenMessage(msg, idx, options?.pendingInteractionIds);
     for (const ev of events) {
       if (ts !== undefined) {
@@ -1222,6 +1310,10 @@ export function buildTranscriptItems(
         ev.clock = 'host';
       }
       if (ev.kind === 'user') {
+        ev.sourceId = typeof msg.id === 'string' ? msg.id : undefined;
+        ev.sourceClientId = typeof msg.clientId === 'string' ? msg.clientId : undefined;
+        ev.rawContent = msg.content;
+        ev.agentMeta = msgAgentMeta;
         persistedToolByIdSinceUser.clear();
         persistedToolsBySigSinceUser.clear();
         persistedThinkingByIdSinceUser.clear();
@@ -1229,6 +1321,13 @@ export function buildTranscriptItems(
         if (typeof msg.id === 'string' && msg.id) persistedAssistantById.set(msg.id, ev);
         if (typeof msg.clientId === 'string' && msg.clientId) persistedAssistantById.set(msg.clientId, ev);
       } else if (ev.kind === 'tool_use') {
+        ev.sourceId = typeof msg.id === 'string' ? msg.id : undefined;
+        // Only single `tool_use` rows own `msg.clientId`; multi-block assistant tool blocks
+        // keep per-block identity (`toolUseId` or `ev.key`) so sibling blocks never collide.
+        ev.sourceClientId =
+          msg.role === 'tool_use' && typeof msg.clientId === 'string' ? msg.clientId : undefined;
+        ev.agentMeta = msgAgentMeta;
+        ev.createdAt = msgCreatedAt;
         if (ev.step.toolUseId) {
           persistedToolByIdSinceUser.set(ev.step.toolUseId, ev);
         }
@@ -1236,6 +1335,9 @@ export function buildTranscriptItems(
         const list = persistedToolsBySigSinceUser.get(sig);
         if (list) list.push(ev);
         else persistedToolsBySigSinceUser.set(sig, [ev]);
+      } else if (ev.kind === 'tool_result') {
+        ev.sourceId = typeof msg.id === 'string' ? msg.id : undefined;
+        ev.sourceClientId = typeof msg.clientId === 'string' ? msg.clientId : undefined;
       } else if (ev.kind === 'thinking') {
         if (typeof msg.id === 'string' && msg.id) persistedThinkingByIdSinceUser.set(msg.id, ev);
         if (typeof msg.clientId === 'string' && msg.clientId) persistedThinkingByIdSinceUser.set(msg.clientId, ev);
@@ -1245,34 +1347,54 @@ export function buildTranscriptItems(
   });
 
   const mergeToolClassification = (
-    persisted: ActivityStep,
+    persisted: Extract<FlatEvent, { kind: 'tool_use' }>,
     live: ActivityStep,
+    liveInput: unknown,
     liveUpdated = false,
   ) => {
+    const persistedStep = persisted.step;
     const canAdoptLiveInput =
-      liveUpdated || !persisted.inputText;
+      liveUpdated || !persistedStep.inputText;
     // Desktop's persisted tool_use rows omit `acpKind`, so an ACP tool titled e.g. `Edit main.ts`
     // can deserialize as generic `other`. Preserve the live event's richer classification without
     // overwriting newer persisted ACP input patches (`acpInputPatch`) with an older initial live event.
-    if (persisted.category === 'other' && live.category !== 'other') {
-      persisted.category = live.category;
-      persisted.verb = live.verb;
-      persisted.verbKey = live.verbKey;
-      persisted.monoTarget = live.monoTarget;
-      if (canAdoptLiveInput || persisted.inputText === live.inputText) {
-        persisted.target = live.target;
+    if (persistedStep.category === 'other' && live.category !== 'other') {
+      persistedStep.category = live.category;
+      persistedStep.verb = live.verb;
+      persistedStep.verbKey = live.verbKey;
+      persistedStep.monoTarget = live.monoTarget;
+      if (canAdoptLiveInput || persistedStep.inputText === live.inputText) {
+        persistedStep.target = live.target;
       }
     }
-    if (canAdoptLiveInput && live.inputText && live.inputText !== persisted.inputText) {
-      persisted.inputText = live.inputText;
-      if (live.target && live.category === persisted.category) {
-        persisted.target = live.target;
+    if (canAdoptLiveInput && live.inputText && live.inputText !== persistedStep.inputText) {
+      persistedStep.inputText = live.inputText;
+      if (live.target && live.category === persistedStep.category) {
+        persistedStep.target = live.target;
+      }
+    }
+    if (canAdoptLiveInput && liveInput !== undefined && liveInput !== null) {
+      persisted.toolInput = liveInput;
+      const rawObj = asRecord(persisted.rawContent);
+      persisted.rawContent = rawObj
+        ? { ...rawObj, input: liveInput, ...(liveUpdated ? { terminalPlanSnapshot: false } : {}) }
+        : { toolName: persisted.toolName, input: liveInput };
+    }
+    if (live.settled) {
+      persistedStep.settled = true;
+      persistedStep.running = false;
+      if (live.outputText !== undefined && persistedStep.outputText === undefined) {
+        persistedStep.outputText = live.outputText;
+      }
+      if (live.isError !== undefined && persistedStep.isError === undefined) {
+        persistedStep.isError = live.isError;
       }
     }
   };
 
   const reconcileLiveTool = (
     step: ActivityStep,
+    liveInput: unknown,
     liveUpdated = false,
   ): Extract<FlatEvent, { kind: 'tool_use' }> | null => {
     if (step.toolUseId) {
@@ -1286,14 +1408,14 @@ export function buildTranscriptItems(
         const idx = list.indexOf(matched);
         if (idx >= 0) list.splice(idx, 1);
       }
-      mergeToolClassification(matched.step, step, liveUpdated);
+      mergeToolClassification(matched, step, liveInput, liveUpdated);
       return matched;
     }
     const sig = toolSignature(step);
     const list = persistedToolsBySigSinceUser.get(sig);
     const matched = list && list.length > 0 ? list.shift()! : null;
     if (matched) {
-      mergeToolClassification(matched.step, step, liveUpdated);
+      mergeToolClassification(matched, step, liveInput, liveUpdated);
     }
     return matched;
   };
@@ -1340,7 +1462,12 @@ export function buildTranscriptItems(
             toolUseId: entry.tool.toolUseId,
             running: false,
           });
-          const matchedTool = reconcileLiveTool(step, Boolean(entry.updatedLive));
+          if (entry.tool.settled) {
+            step.settled = true;
+            if (entry.tool.outputText !== undefined) step.outputText = entry.tool.outputText;
+            if (entry.tool.isError !== undefined) step.isError = entry.tool.isError;
+          }
+          const matchedTool = reconcileLiveTool(step, parsedInput, Boolean(entry.updatedLive));
           if (matchedTool) {
             attachLocalAtMs(matchedTool, atMs);
             resolvedSlots.push({ kind: 'matched_activity', anchor: matchedTool });
@@ -1352,6 +1479,11 @@ export function buildTranscriptItems(
               kind: 'tool_use',
               key: entry.key,
               step,
+              toolName: entry.tool.name,
+              toolInput: parsedInput,
+              rawContent: { toolName: entry.tool.name, input: parsedInput },
+              sourceClientId: entry.tool.persistId ?? undefined,
+              agentMeta: entry.tool.agentMeta ?? null,
               ...(atMs !== undefined ? { timestampMs: atMs, clock: 'local' as const } : {}),
             },
           });
@@ -1427,7 +1559,14 @@ export function buildTranscriptItems(
       for (let i = 0; i < resolvedSlots.length; i += 1) {
         const slot = resolvedSlots[i]!;
         if (slot.kind !== 'insert') continue;
-        const anchor = nextAnchors[i];
+        let anchor = nextAnchors[i];
+        if (!anchor && slot.event.kind === 'tool_use' && slot.event.step.toolUseId) {
+          const insertedToolUseId = slot.event.step.toolUseId;
+          const matchingResult = flat.find(
+            (ev) => ev.kind === 'tool_result' && ev.toolUseId === insertedToolUseId,
+          );
+          if (matchingResult) anchor = matchingResult;
+        }
         if (anchor) {
           const anchorIdx = flat.indexOf(anchor);
           if (anchorIdx >= 0) {
@@ -1489,7 +1628,12 @@ export function buildTranscriptItems(
             toolUseId: tool.toolUseId,
             running: false,
           });
-          const matched = reconcileLiveTool(step);
+          if (tool.settled) {
+            step.settled = true;
+            if (tool.outputText !== undefined) step.outputText = tool.outputText;
+            if (tool.isError !== undefined) step.isError = tool.isError;
+          }
+          const matched = reconcileLiveTool(step, parsedInput);
           if (matched) {
             attachLocalAtMs(matched, nextLiveTs());
             return;
@@ -1499,6 +1643,11 @@ export function buildTranscriptItems(
             kind: 'tool_use',
             key: `live-tool-${idx}`,
             step,
+            toolName: tool.name,
+            toolInput: parsedInput,
+            rawContent: { toolName: tool.name, input: parsedInput },
+            sourceClientId: tool.persistId ?? undefined,
+            agentMeta: tool.agentMeta ?? null,
             ...(ts !== undefined ? { timestampMs: ts, clock: 'local' as const } : {}),
           });
         });
@@ -1538,8 +1687,29 @@ export function buildTranscriptItems(
 
   const items: TranscriptItem[] = [];
   const stepByToolUseId = new Map<string, { step: ActivityStep; group: PendingActivityGroup }>();
+  const activeTurnActivityGroups: Array<{
+    item: Extract<TranscriptItem, { kind: 'activity' }>;
+    group: PendingActivityGroup;
+  }> = [];
   let currentGroup: PendingActivityGroup | null = null;
   let lastToolStep: { step: ActivityStep; group: PendingActivityGroup } | null = null;
+
+  const settleActiveTurnActivityGroups = () => {
+    for (const entry of activeTurnActivityGroups) {
+      entry.group.running = false;
+      entry.item.running = false;
+      for (const step of entry.group.steps) {
+        if (step.running) {
+          step.running = false;
+          if (step.category === 'thinking' && step.verbKey === 'thinking') {
+            step.verb = 'Thought';
+            step.verbKey = 'thought';
+          }
+        }
+      }
+    }
+    activeTurnActivityGroups.length = 0;
+  };
 
   const recordClockTimestamp = (range: ClockRange, ts?: number, isEnd = false) => {
     if (ts === undefined || !Number.isFinite(ts)) return;
@@ -1560,9 +1730,14 @@ export function buildTranscriptItems(
 
   const flushGroup = (opts?: {
     settle?: boolean;
+    settleThinkingOnly?: boolean;
+    trackInActiveTurn?: boolean;
     closingTimestampMs?: number;
     closingClock?: TimestampClock;
   }) => {
+    if (opts?.settle) {
+      settleActiveTurnActivityGroups();
+    }
     if (currentGroup && currentGroup.steps.length > 0) {
       if (opts?.settle) {
         currentGroup.running = false;
@@ -1581,6 +1756,17 @@ export function buildTranscriptItems(
             closingRange.end = Math.max(closingRange.end ?? opts.closingTimestampMs, opts.closingTimestampMs);
             closingRange.count += 1;
             closingRange.hasEnd = true;
+          }
+        }
+      } else if (opts?.settleThinkingOnly) {
+        currentGroup.running = false;
+        for (const step of currentGroup.steps) {
+          if (step.category === 'thinking' && step.running) {
+            step.running = false;
+            if (step.verbKey === 'thinking') {
+              step.verb = 'Thought';
+              step.verbKey = 'thought';
+            }
           }
         }
       }
@@ -1613,14 +1799,18 @@ export function buildTranscriptItems(
       const startedAtMs = currentGroup.running
         ? currentGroup.local.start
         : (currentGroup.host.start ?? currentGroup.local.start);
-      items.push({
+      const item: Extract<TranscriptItem, { kind: 'activity' }> = {
         kind: 'activity',
         key: currentGroup.key,
         steps: currentGroup.steps,
         running: currentGroup.running,
         ...(startedAtMs !== undefined ? { startedAtMs } : {}),
         ...(durationMs !== undefined ? { durationMs } : {}),
-      });
+      };
+      items.push(item);
+      if (opts?.trackInActiveTurn) {
+        activeTurnActivityGroups.push({ item, group: currentGroup });
+      }
     }
     currentGroup = null;
   };
@@ -1640,7 +1830,148 @@ export function buildTranscriptItems(
     return currentGroup;
   };
 
-  for (const ev of flat) {
+  // Derive inline Agent Task List insertions via `@cindy/maker-shared/message-render` so
+  // TodoWrite, Codex/ACP update_plan, and Claude Task* calls match Desktop's exact grouping.
+  // Use a block identity shared by both live and persisted projections (`tool-${toolUseId}` when
+  // available, falling back to `sourceClientId` for single rows or `ev.key` for unkeyed blocks)
+  // so React preserves `AgentPlanCard` collapse state across persistence while keeping sibling
+  // blocks in multi-block assistant messages distinct.
+  const planBlockIdentity = (ev: Extract<FlatEvent, { kind: 'tool_use' }>): string =>
+    ev.step.toolUseId ? `tool-${ev.step.toolUseId}` : (ev.sourceClientId || ev.key);
+
+  const planSourceMessages: MessageRenderSourceMessageLike[] = flat.map((ev) => {
+    if (ev.kind === 'user') {
+      return {
+        id: ev.sourceId,
+        clientId: ev.key,
+        role: 'user',
+        content: ev.rawContent ?? ev.text,
+        agentMeta: ev.agentMeta ?? null,
+        ...(ev.automationOrigin ? { automationOrigin: ev.automationOrigin } : {}),
+      };
+    }
+    if (ev.kind === 'tool_use') {
+      const blockId = planBlockIdentity(ev);
+      return {
+        id: blockId,
+        clientId: blockId,
+        role: 'tool_use',
+        toolName: ev.toolName ?? null,
+        toolInput: ev.toolInput,
+        toolUseId: ev.step.toolUseId ?? null,
+        content: ev.rawContent,
+        agentMeta: ev.agentMeta ?? null,
+        createdAt: ev.createdAt,
+      };
+    }
+    if (ev.kind === 'tool_result') {
+      return {
+        id: ev.sourceId,
+        clientId: ev.key,
+        role: 'tool_result',
+        toolUseId: ev.toolUseId ?? null,
+        content: ev.rawContent ?? ev.outputText,
+      };
+    }
+    return { id: ev.key, role: ev.kind };
+  });
+
+  const planInsertAt = findMessageTodoInsertions(planSourceMessages, {
+    taskHistoryMayBeIncomplete: options?.taskHistoryMayBeIncomplete === true,
+  });
+  const latestPlanState = getLatestMessageTodoState(planSourceMessages, {
+    taskHistoryMayBeIncomplete: options?.taskHistoryMayBeIncomplete === true,
+  });
+
+  // Match Desktop MessageStream's completeness check: when the loaded window may omit earlier
+  // Claude `TaskCreate` rows (`taskHistoryMayBeIncomplete`), drop unresolved partial `task`
+  // checklists until older history pages backfill their earlier tasks.
+  if (options?.taskHistoryMayBeIncomplete === true) {
+    let hasTaskInsertion = false;
+    for (const insertion of planInsertAt.values()) {
+      if (insertion.source === 'task') {
+        hasTaskInsertion = true;
+        break;
+      }
+    }
+    if (hasTaskInsertion) {
+      const planToolUseCountAtInsertion = new Map<number, number>();
+      const toolResultsByUseId = new Map<
+        string,
+        Array<{ index: number; message: MessageRenderSourceMessageLike }>
+      >();
+      const planToolUseIds: string[] = [];
+      for (let messageIndex = 0; messageIndex < planSourceMessages.length; messageIndex += 1) {
+        const message = planSourceMessages[messageIndex]!;
+        if (message.role === 'tool_result' && typeof message.toolUseId === 'string' && message.toolUseId) {
+          const results = toolResultsByUseId.get(message.toolUseId) ?? [];
+          results.push({ index: messageIndex, message });
+          toolResultsByUseId.set(message.toolUseId, results);
+        }
+        if (
+          isAgentPlanToolName(message.toolName ?? undefined) &&
+          typeof message.toolUseId === 'string' &&
+          message.toolUseId.length > 0
+        ) {
+          planToolUseIds.push(message.toolUseId);
+        }
+        if (planInsertAt.has(messageIndex)) {
+          planToolUseCountAtInsertion.set(messageIndex, planToolUseIds.length);
+        }
+      }
+      for (const [index, insertion] of [...planInsertAt.entries()]) {
+        if (insertion.source !== 'task') continue;
+        const prefix = planSourceMessages.slice(0, index + 1);
+        const prefixPlanToolUseIds = new Set<string>();
+        const planToolUseCount = planToolUseCountAtInsertion.get(index) ?? 0;
+        for (let planIndex = 0; planIndex < planToolUseCount; planIndex += 1) {
+          prefixPlanToolUseIds.add(planToolUseIds[planIndex]!);
+        }
+        const lateResults: Array<{ index: number; message: MessageRenderSourceMessageLike }> = [];
+        for (const toolUseId of prefixPlanToolUseIds) {
+          for (const result of toolResultsByUseId.get(toolUseId) ?? []) {
+            if (result.index > index) lateResults.push(result);
+          }
+        }
+        if (lateResults.length > 1) lateResults.sort((left, right) => left.index - right.index);
+        const validationMessages = [...prefix, ...lateResults.map((entry) => entry.message)];
+        const stateAtInsertion = getLatestMessageTodoState(validationMessages, {
+          taskHistoryMayBeIncomplete: true,
+        });
+        if (!stateAtInsertion.isResolved || stateAtInsertion.latestInsertionIndex !== index) {
+          planInsertAt.delete(index);
+        }
+      }
+    }
+  }
+
+  const consumedPlanBlockKeys = new Set<string>();
+  for (const insertion of planInsertAt.values()) {
+    for (const blockKey of insertion.sourceClientIds) {
+      consumedPlanBlockKeys.add(blockKey);
+    }
+  }
+  const activePlanInsertIdx =
+    latestPlanState.insertion &&
+    latestPlanState.insertion.todos.length >= 2 &&
+    planInsertAt.has(latestPlanState.latestInsertionIndex)
+      ? latestPlanState.latestInsertionIndex
+      : -1;
+  let latestPlanUserBoundaryIdx = -1;
+  for (let i = planSourceMessages.length - 1; i >= 0; i -= 1) {
+    if (isPlanUserBoundary(planSourceMessages[i])) {
+      latestPlanUserBoundaryIdx = i;
+      break;
+    }
+  }
+  const suppressedPlanToolUseIds = new Set<string>();
+  let suppressNextUnkeyedToolResult = false;
+
+  for (let evIdx = 0; evIdx < flat.length; evIdx += 1) {
+    const ev = flat[evIdx]!;
+    if (ev.kind !== 'tool_result') {
+      suppressNextUnkeyedToolResult = false;
+    }
     if (ev.kind === 'user') {
       flushGroup({ settle: true });
       lastToolStep = null;
@@ -1724,6 +2055,37 @@ export function buildTranscriptItems(
       continue;
     }
     if (ev.kind === 'tool_use') {
+      const insertion = planInsertAt.get(evIdx);
+      const isConsumedPlanTool =
+        isAgentPlanToolName(ev.toolName) &&
+        (Boolean(insertion) ||
+          consumedPlanBlockKeys.has(planBlockIdentity(ev)) ||
+          (!isSubagentToolMeta(ev.agentMeta) && isRecognizedPlanPayload(ev.toolName, ev.toolInput)));
+      if (isConsumedPlanTool) {
+        if (ev.step.toolUseId) {
+          suppressedPlanToolUseIds.add(ev.step.toolUseId);
+        } else {
+          suppressNextUnkeyedToolResult = true;
+        }
+        if (insertion && insertion.todos.length >= 2) {
+          // Split the visual activity group around the inline plan card without treating the
+          // plan update as completion of earlier in-flight tool calls.
+          flushGroup({ settleThinkingOnly: true, trackInActiveTurn: true });
+          lastToolStep = null;
+          items.push({
+            kind: 'agent_plan',
+            key: insertion.key,
+            todos: insertion.todos,
+            source: insertion.source,
+            running:
+              inTurn &&
+              evIdx === activePlanInsertIdx &&
+              evIdx > latestPlanUserBoundaryIdx &&
+              insertion.sealed !== true,
+          });
+        }
+        continue;
+      }
       const group = ensureGroup(ev.key, Boolean(ev.step.running));
       recordGroupTimestamp(group, ev.timestampMs, ev.clock ?? 'host');
       if (ev.localAtMs !== undefined) {
@@ -1738,6 +2100,13 @@ export function buildTranscriptItems(
       continue;
     }
     if (ev.kind === 'tool_result') {
+      if (
+        (ev.toolUseId && suppressedPlanToolUseIds.has(ev.toolUseId)) ||
+        (!ev.toolUseId && suppressNextUnkeyedToolResult)
+      ) {
+        suppressNextUnkeyedToolResult = false;
+        continue;
+      }
       const targetEntry =
         (ev.toolUseId ? stepByToolUseId.get(ev.toolUseId) : undefined) ??
         (lastToolStep && lastToolStep.step.outputText === undefined ? lastToolStep : undefined);
@@ -1748,6 +2117,7 @@ export function buildTranscriptItems(
         targetEntry.step.outputText = ev.outputText;
         targetEntry.step.isError = ev.isError;
         targetEntry.step.running = false;
+        targetEntry.step.settled = true;
       } else {
         const group = ensureGroup(ev.key, false);
         recordGroupTimestamp(group, ev.timestampMs, ev.clock ?? 'host');
@@ -1760,14 +2130,31 @@ export function buildTranscriptItems(
           monoTarget: true,
           outputText: ev.outputText,
           isError: ev.isError,
+          settled: true,
         });
       }
     }
   }
 
-  // If the turn is still running and the trailing item is an activity group, mark it active
-  // and mark any unsettled tool step (or trailing thinking step) as `running` so the UI
-  // highlights the currently executing line with the luminance/color shimmer animation.
+  // If the turn is still running, keep any unsettled tool calls in active-turn activity groups
+  // (including groups split before an inline plan card) and the trailing group marked `running`.
+  if (inTurn) {
+    for (const { item, group } of activeTurnActivityGroups) {
+      const unsettled = group.steps.filter(
+        (s) => s.category !== 'thinking' && s.outputText === undefined && !s.settled,
+      );
+      if (unsettled.length > 0) {
+        item.running = true;
+        delete item.durationMs;
+        if (group.local.start !== undefined) {
+          item.startedAtMs = group.local.start;
+        }
+        for (const step of unsettled) {
+          step.running = true;
+        }
+      }
+    }
+  }
   const trailing = currentGroup as PendingActivityGroup | null;
   if (trailing && inTurn) {
     trailing.running = true;
@@ -1778,7 +2165,7 @@ export function buildTranscriptItems(
       last.verbKey = 'thinking';
     }
     const unsettled = trailing.steps.filter(
-      (s) => s.category !== 'thinking' && s.outputText === undefined,
+      (s) => s.category !== 'thinking' && s.outputText === undefined && !s.settled,
     );
     for (const step of unsettled) {
       step.running = true;

@@ -174,29 +174,182 @@ export function isPendingCreationConfirmedByMessage(
   return Boolean(message.id && message.clientId && message.clientId === pending.clientId);
 }
 
+function sameOptionalValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (a == null || b == null) return false;
+  if (typeof a !== 'object' || typeof b !== 'object') return false;
+  try {
+    return JSON.stringify(a) === JSON.stringify(b);
+  } catch {
+    return false;
+  }
+}
+
+function parseOptionalTimestamp(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value > 0 && value < 1e12 ? value * 1000 : value;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    const parsed = Date.parse(trimmed);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return null;
+}
+
+function asContentRecord(value: unknown): Record<string, unknown> | null {
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    return value as Record<string, unknown>;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed.startsWith('{')) return null;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function isEmptyToolInput(input: unknown): boolean {
+  if (input == null) return true;
+  if (typeof input === 'string') return input.trim().length === 0;
+  if (Array.isArray(input)) return input.length === 0;
+  if (typeof input === 'object') return Object.keys(input as Record<string, unknown>).length === 0;
+  return false;
+}
+
+function isTerminalCardStatus(status: unknown): boolean {
+  return (
+    status === 'approved' ||
+    status === 'revised' ||
+    status === 'cancelled' ||
+    status === 'expired' ||
+    status === 'answered' ||
+    status === 'dismissed'
+  );
+}
+
+/**
+ * Resolves same-ID conflicts when merging a mid-flight push captured while
+ * `local-db:messages:list` was in flight against the authoritative DB snapshot.
+ * A mid-flight push may predate the host's SQLite read (e.g. initial `update_plan`
+ * create broadcast before an in-place `updateDbMessageContent` update that the
+ * subsequent DB snapshot already includes), so only replace an existing DB row
+ * when the buffered push carries strictly newer monotonic state.
+ */
+function isMidFlightPushStrictlyNewer(existing: RawMessage, incoming: RawMessage): boolean {
+  if (!existing.id && incoming.id) return true;
+
+  const existingUpdated = parseOptionalTimestamp(
+    (existing as unknown as Record<string, unknown>).updatedAt,
+  );
+  const incomingUpdated = parseOptionalTimestamp(
+    (incoming as unknown as Record<string, unknown>).updatedAt,
+  );
+  if (existingUpdated !== null && incomingUpdated !== null && incomingUpdated !== existingUpdated) {
+    return incomingUpdated > existingUpdated;
+  }
+
+  const existingRec = asContentRecord(existing.content);
+  const incomingRec = asContentRecord(incoming.content);
+
+  if (existingRec && incomingRec) {
+    const existingSealed = existingRec.terminalPlanSnapshot === true;
+    const incomingSealed = incomingRec.terminalPlanSnapshot === true;
+    if (incomingSealed && !existingSealed) return true;
+    if (existingSealed && !incomingSealed) return false;
+    if (incomingSealed && existingSealed) {
+      const existingAt =
+        typeof existingRec.terminalPlanAtMs === 'number' ? existingRec.terminalPlanAtMs : 0;
+      const incomingAt =
+        typeof incomingRec.terminalPlanAtMs === 'number' ? incomingRec.terminalPlanAtMs : 0;
+      if (incomingAt !== existingAt) return incomingAt > existingAt;
+    }
+    if (incomingRec.turnCompleted === false && existingRec.turnCompleted !== false && !existingSealed) {
+      return true;
+    }
+
+    if (incomingRec.dismissed === true && existingRec.dismissed !== true) return true;
+    if (isTerminalCardStatus(incomingRec.status) && !isTerminalCardStatus(existingRec.status)) {
+      return true;
+    }
+
+    const toolName = String(incomingRec.toolName ?? incomingRec.name ?? existingRec.toolName ?? existingRec.name ?? '');
+    if (
+      existing.role === 'tool_use' &&
+      toolName !== 'update_plan' &&
+      isEmptyToolInput(existingRec.input) &&
+      !isEmptyToolInput(incomingRec.input)
+    ) {
+      return true;
+    }
+  }
+
+  if (
+    existing.role === 'tool_result' &&
+    typeof existing.content === 'string' &&
+    typeof incoming.content === 'string' &&
+    incoming.content.length > existing.content.length
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
 /**
  * Merges a pushed authoritative message into the current transcript, replacing any
- * optimistic placeholder that shares the same `clientId` (optimistic items lack `id`).
+ * optimistic placeholder that shares the same `clientId` (optimistic items lack `id`),
+ * or updating an existing persisted row in place when Desktop re-broadcasts an updated
+ * `local-db:messages:created` row (e.g. ACP `acpInputPatch`, `update_plan`, `ask_user` /
+ * `plan_review` status transitions).
  */
 export function upsertPushedMessage(
   prev: readonly RawMessage[],
   incoming: RawMessage,
+  opts?: { preserveNewerExisting?: boolean },
 ): RawMessage[] {
-  if (incoming.id && prev.some((m) => m.id === incoming.id)) {
-    return prev as RawMessage[];
-  }
-  if (incoming.clientId) {
-    const idx = prev.findIndex((m) => m.clientId === incoming.clientId);
-    if (idx >= 0) {
-      const existing = prev[idx]!;
-      // Replace optimistic placeholder (no server `id`) with the authoritative persisted row.
-      if (!existing.id && incoming.id) {
-        const next = [...prev];
-        next[idx] = incoming;
-        return next;
-      }
+  const idx = incoming.id
+    ? prev.findIndex(
+        (m) => m.id === incoming.id || (Boolean(incoming.clientId) && m.clientId === incoming.clientId),
+      )
+    : incoming.clientId
+      ? prev.findIndex((m) => m.clientId === incoming.clientId)
+      : -1;
+  if (idx >= 0) {
+    const existing = prev[idx]!;
+    if (existing.id && !incoming.id) {
       return prev as RawMessage[];
     }
+    if (opts?.preserveNewerExisting && existing.id && !isMidFlightPushStrictlyNewer(existing, incoming)) {
+      return prev as RawMessage[];
+    }
+    const merged: RawMessage =
+      incoming.rowid === undefined && existing.rowid !== undefined
+        ? { ...incoming, rowid: existing.rowid }
+        : incoming;
+    if (
+      existing.id === merged.id &&
+      existing.clientId === merged.clientId &&
+      existing.role === merged.role &&
+      existing.toolUseId === merged.toolUseId &&
+      existing.createdAt === merged.createdAt &&
+      existing.rowid === merged.rowid &&
+      sameOptionalValue(existing.content, merged.content) &&
+      sameOptionalValue(existing.agentMeta, merged.agentMeta)
+    ) {
+      return prev as RawMessage[];
+    }
+    const next = [...prev];
+    next[idx] = merged;
+    return next;
   }
   return [...prev, incoming];
 }

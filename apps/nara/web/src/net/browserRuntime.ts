@@ -85,7 +85,7 @@ import {
   resolvePagedMessages,
   unwrapMessages,
 } from '../messageOrder';
-import type { PendingThreadCreation } from '../pendingThreadCreation';
+import { upsertPushedMessage, type PendingThreadCreation } from '../pendingThreadCreation';
 import {
   normalizeAgentKindToHarness,
   normalizeModelSpeed,
@@ -766,8 +766,7 @@ export class BrowserNaraRuntime {
     Promise<ThreadInputProjection | null>
   >();
   private readonly activeThreadOps = new Map<string, number>();
-  private readonly inFlightFetchCount = new Map<string, number>();
-  private readonly inFlightPushedMessages = new Map<string, RawMessage[]>();
+  private readonly inFlightPushedMessages = new Map<string, Set<RawMessage[]>>();
   private readonly lastPersistedSnapshotFp = new Map<string, string>();
   private readonly lastPersistedRunnerMetaFp = new Map<string, string>();
   private readonly lastPersistedThreadMessagesFp = new Map<string, string>();
@@ -1190,18 +1189,23 @@ export class BrowserNaraRuntime {
 
   private subscribeThreadRemoteDeduped(
     threadId: string,
-    opts?: { force?: boolean },
+    opts?: { force?: boolean; sessionOnly?: boolean },
   ): Promise<void> {
-    if (!opts?.force && this.confirmedThreadSubscriptions.has(threadId)) {
+    if (opts?.force) {
+      this.confirmedThreadSubscriptions.delete(threadId);
+    } else if (this.confirmedThreadSubscriptions.has(threadId)) {
       return Promise.resolve();
     }
     const existing = this.inFlightThreadSubscribes.get(threadId);
     if (existing) return existing;
     const parsed = parseThreadKey(threadId);
     if (!parsed) return Promise.reject(new Error('Invalid thread id'));
+    const topics: Topic[] = opts?.sessionOnly
+      ? [`session:${parsed.sessionId}` as Topic]
+      : ['sessions', `session:${parsed.sessionId}` as Topic];
     let work: Promise<void> | null = null;
     work = this.controller
-      .subscribe(parsed.executorId, ['sessions', `session:${parsed.sessionId}` as Topic], {
+      .subscribe(parsed.executorId, topics, {
         force: true,
       })
       .then(() => {
@@ -1555,11 +1559,9 @@ export class BrowserNaraRuntime {
           if (existing) {
             const msg = p.message as RawMessage;
             const prevList = unwrapMessages(existing.messages);
-            const dup = prevList.some(
-              (m) => (m.id && m.id === msg.id) || (m.clientId && m.clientId === msg.clientId),
-            );
-            if (!dup) {
-              this.setMemThreadMessages(threadKey, { ...existing, messages: [...prevList, msg] });
+            const nextList = upsertPushedMessage(prevList, msg);
+            if (nextList !== prevList) {
+              this.setMemThreadMessages(threadKey, { ...existing, messages: nextList });
             }
           }
         }
@@ -1688,8 +1690,9 @@ export class BrowserNaraRuntime {
         );
       case 'subscribeThreadForPeer': {
         const threadId = args[0] as string;
+        const opts = args[1] as { force?: boolean; sessionOnly?: boolean } | undefined;
         this.creationOnlySubscriptions.delete(threadId);
-        await this.subscribeThreadRemoteDeduped(threadId);
+        await this.subscribeThreadRemoteDeduped(threadId, opts);
         return { liveSnapshot: this.liveThreads.getSnapshot(threadId) };
       }
       case 'unsubscribeOrphanThread': {
@@ -1897,7 +1900,6 @@ export class BrowserNaraRuntime {
     this.sessionModelMutationSeq.clear();
     this.sessionModelFieldVersions.clear();
     this.activeThreadOps.clear();
-    this.inFlightFetchCount.clear();
     this.inFlightPushedMessages.clear();
     this.lastPersistedSnapshotFp.clear();
     this.lastPersistedRunnerMetaFp.clear();
@@ -2272,11 +2274,13 @@ export class BrowserNaraRuntime {
         this.validatedOlderAnchors.delete(threadKey);
         this.pendingOfflineRevalidations.delete(threadKey);
       }
-      const inFlightBuf = this.inFlightPushedMessages.get(threadKey);
-      if (inFlightBuf && deletedIds.size > 0) {
-        const filteredBuf = removeDeletedMessages(inFlightBuf, deletedIds);
-        if (filteredBuf !== inFlightBuf) {
-          inFlightBuf.splice(0, inFlightBuf.length, ...filteredBuf);
+      const inFlightBufs = this.inFlightPushedMessages.get(threadKey);
+      if (inFlightBufs && deletedIds.size > 0) {
+        for (const inFlightBuf of inFlightBufs) {
+          const filteredBuf = removeDeletedMessages(inFlightBuf, deletedIds);
+          if (filteredBuf !== inFlightBuf) {
+            inFlightBuf.splice(0, inFlightBuf.length, ...filteredBuf);
+          }
         }
       }
       const existing = this.threadMessagesMemCache.get(threadKey);
@@ -2351,16 +2355,18 @@ export class BrowserNaraRuntime {
 
     if (channel === 'local-db:messages:created' && threadKey && p.message && typeof p.message === 'object') {
       const msg = p.message as RawMessage;
-      // Buffer mid-flight message pushes for threads currently doing their first history fetch.
-      const inFlightBuf = this.inFlightPushedMessages.get(threadKey);
-      if (inFlightBuf) {
-        const dupInBuf = inFlightBuf.some(
-          (m) => (m.id && m.id === msg.id) || (m.clientId && m.clientId === msg.clientId),
-        );
-        if (!dupInBuf) {
-          inFlightBuf.push(msg);
-          if (inFlightBuf.length > DEFAULT_MAX_MESSAGES_PER_THREAD) {
-            inFlightBuf.splice(0, inFlightBuf.length - DEFAULT_MAX_MESSAGES_PER_THREAD);
+      // Buffer mid-flight message pushes scoped to each active history read so overlapping reads
+      // only replay pushes that arrived after that specific read started.
+      const inFlightBufs = this.inFlightPushedMessages.get(threadKey);
+      if (inFlightBufs) {
+        for (const inFlightBuf of inFlightBufs) {
+          const nextBuf = upsertPushedMessage(inFlightBuf, msg);
+          if (nextBuf !== inFlightBuf) {
+            const trimmed =
+              nextBuf.length > DEFAULT_MAX_MESSAGES_PER_THREAD
+                ? nextBuf.slice(nextBuf.length - DEFAULT_MAX_MESSAGES_PER_THREAD)
+                : nextBuf;
+            inFlightBuf.splice(0, inFlightBuf.length, ...trimmed);
           }
         }
       }
@@ -2368,14 +2374,12 @@ export class BrowserNaraRuntime {
       const existing = this.threadMessagesMemCache.get(threadKey);
       if (existing) {
         const prevList = unwrapMessages(existing.messages);
-        const dup = prevList.some(
-          (m) => (m.id && m.id === msg.id) || (m.clientId && m.clientId === msg.clientId),
-        );
-        if (!dup) {
+        const upserted = upsertPushedMessage(prevList, msg);
+        if (upserted !== prevList) {
           const prevOldestId = prevList[0]?.id?.trim() || null;
           // Sort before truncating so we can distinguish normal tail growth from a delayed
           // out-of-order push older than the full hot tail.
-          const sorted = unwrapMessages([...prevList, msg]);
+          const sorted = unwrapMessages(upserted);
           const updated = boundThreadMessagesResponse(
             {
               ...existing,
@@ -3728,10 +3732,13 @@ export class BrowserNaraRuntime {
     const fetchSeq = (this.threadMessagesFetchSeq.get(threadId) ?? 0) + 1;
     this.threadMessagesFetchSeq.set(threadId, fetchSeq);
     const startHistoryGen = this.threadHistoryGeneration.get(threadId) ?? 0;
-    this.inFlightFetchCount.set(threadId, (this.inFlightFetchCount.get(threadId) ?? 0) + 1);
-    if (!this.inFlightPushedMessages.has(threadId)) {
-      this.inFlightPushedMessages.set(threadId, []);
+    const fetchPushBuf: RawMessage[] = [];
+    let threadBufs = this.inFlightPushedMessages.get(threadId);
+    if (!threadBufs) {
+      threadBufs = new Set();
+      this.inFlightPushedMessages.set(threadId, threadBufs);
     }
+    threadBufs.add(fetchPushBuf);
     const pageSize = boundedLimit;
     const fetchLimit = pageSize < 100 ? pageSize + 1 : 100;
     const opts = { limit: fetchLimit };
@@ -3769,13 +3776,10 @@ export class BrowserNaraRuntime {
           startModelMutationSeq,
         );
         const { messages: baseList, hasMoreOlder } = resolvePagedMessages(messages, pageSize, fetchLimit);
-        const midFlightPushes = this.inFlightPushedMessages.get(threadId) ?? [];
-        const mergedList = [...baseList];
+        const midFlightPushes = fetchPushBuf;
+        let mergedList = [...baseList];
         for (const pushed of midFlightPushes) {
-          const dup = mergedList.some(
-            (m) => (m.id && m.id === pushed.id) || (m.clientId && m.clientId === pushed.clientId),
-          );
-          if (!dup) mergedList.push(pushed);
+          mergedList = upsertPushedMessage(mergedList, pushed, { preserveNewerExisting: true });
         }
         const liveResult: ThreadMessagesResponse = {
           threadId,
@@ -3921,12 +3925,12 @@ export class BrowserNaraRuntime {
           this.inFlightThreadMessageReads.delete(inflightKey);
         }
         if (this.scopeGeneration === startGen) {
-          const rem = (this.inFlightFetchCount.get(threadId) ?? 0) - 1;
-          if (rem <= 0) {
-            this.inFlightFetchCount.delete(threadId);
-            this.inFlightPushedMessages.delete(threadId);
-          } else {
-            this.inFlightFetchCount.set(threadId, rem);
+          const activeBufs = this.inFlightPushedMessages.get(threadId);
+          if (activeBufs) {
+            activeBufs.delete(fetchPushBuf);
+            if (activeBufs.size === 0) {
+              this.inFlightPushedMessages.delete(threadId);
+            }
           }
           this.endThreadOp(threadId);
         }
@@ -4473,7 +4477,11 @@ export class BrowserNaraRuntime {
       .catch(() => undefined);
   }
 
-  async subscribeThread(threadId: string, previousThreadId?: string | null): Promise<void> {
+  async subscribeThread(
+    threadId: string,
+    previousThreadId?: string | null,
+    opts?: { force?: boolean; sessionOnly?: boolean },
+  ): Promise<void> {
     const parsed = parseThreadKey(threadId);
     if (!parsed) throw new Error('Invalid thread id');
     if (previousThreadId && previousThreadId !== threadId) {
@@ -4482,11 +4490,18 @@ export class BrowserNaraRuntime {
     this.creationOnlySubscriptions.delete(threadId);
     const { removed } = this.tabHub.setLocalThreadSubscription(threadId, previousThreadId);
     if (this.isFollowerProxy()) {
+      const rpcOpts =
+        opts?.force || opts?.sessionOnly
+          ? {
+              ...(opts.force ? { force: true } : {}),
+              ...(opts.sessionOnly ? { sessionOnly: true } : {}),
+            }
+          : undefined;
       const res = await this.runOrProxy<{ liveSnapshot: ThreadLiveSnapshot | null }>(
         'subscribeThreadForPeer',
-        [threadId],
+        rpcOpts ? [threadId, rpcOpts] : [threadId],
         async () => {
-          await this.subscribeThreadRemoteDeduped(threadId);
+          await this.subscribeThreadRemoteDeduped(threadId, opts);
           return { liveSnapshot: this.liveThreads.getSnapshot(threadId) };
         },
         { retryOnFailover: true },
@@ -4510,8 +4525,8 @@ export class BrowserNaraRuntime {
       }
     }
     // Reuse healthy Desktop subscription when another window is already observing this thread;
-    // force subscribe only on first observer or reconnect (`resubscribeAllHubPeers`).
-    await this.subscribeThreadRemoteDeduped(threadId);
+    // force subscribe only on first observer, reconnect (`resubscribeAllHubPeers`), or self-heal.
+    await this.subscribeThreadRemoteDeduped(threadId, opts);
   }
 
   private async hydrateQueuedContext(
