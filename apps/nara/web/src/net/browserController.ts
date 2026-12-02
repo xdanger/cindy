@@ -361,6 +361,8 @@ export class BrowserNaraController {
     string,
     Set<{
       onWritten: (connectionId: number) => void;
+      onQueued: () => void;
+      onChannelAdopted: (connectionId: number) => void;
       onReplaced: (replacedConnectionId: number) => void;
       onTransientClose: () => void;
     }>
@@ -813,8 +815,10 @@ export class BrowserNaraController {
             if (isIncomingAdopt) adopted = true;
             if (path) {
               if (isIncomingAdopt || !this.peerConnectionId.has(deviceId)) {
-                this.peerConnectionId.set(deviceId, ++this.nextPeerConnectionId);
+                const newConnectionId = ++this.nextPeerConnectionId;
+                this.peerConnectionId.set(deviceId, newConnectionId);
                 this.connectedAt.set(deviceId, performance.now());
+                this.noteAgentNetChannelAdopted(deviceId, newConnectionId);
               }
               this.noteAgentNetPeerReady(deviceId);
             } else {
@@ -859,6 +863,8 @@ export class BrowserNaraController {
                 const carrierId = this.peerConnectionId.get(env.dst);
                 if (carrierId !== undefined) {
                   this.noteAgentNetLinkOpenWritten(env.dst, carrierId);
+                } else {
+                  this.noteAgentNetLinkOpenQueued(env.dst);
                 }
               }
             } catch {
@@ -2068,15 +2074,30 @@ export class BrowserNaraController {
           });
         }
         let writtenConnectionId: number | undefined;
+        let queuedForAdopt = false;
         let dispatched = false;
         let attemptReplaced = false;
+        const isAttemptCarrierStillLive = (): boolean =>
+          !attemptReplaced &&
+          (writtenConnectionId === undefined ||
+            this.peerConnectionId.get(deviceId) === writtenConnectionId);
         let resolveRetry!: (reason: 'replaced' | 'transport-timeout') => void;
         const retrySignal = new Promise<'replaced' | 'transport-timeout'>((resolve) => {
           resolveRetry = resolve;
         });
         const watcher = {
           onWritten: (connectionId: number) => {
+            queuedForAdopt = false;
             writtenConnectionId = connectionId;
+          },
+          onQueued: () => {
+            queuedForAdopt = true;
+          },
+          onChannelAdopted: (connectionId: number) => {
+            if (queuedForAdopt) {
+              queuedForAdopt = false;
+              writtenConnectionId = connectionId;
+            }
           },
           onReplaced: (replacedConnectionId: number) => {
             if (writtenConnectionId !== undefined && replacedConnectionId === writtenConnectionId) {
@@ -2095,21 +2116,22 @@ export class BrowserNaraController {
         try {
           dispatched = true;
           attempt = client.openLink(deviceId, payload, remainingBeforeSendMs);
-          // Keep in-flight attempts on the SAME carrier eligible if a delayed accept arrives after
-          // a transient reset, but never let a buffered accept from a replaced carrier satisfy
-          // recovery against a host that already dropped that connection.
+          // Keep in-flight attempts on a still-current carrier eligible if a delayed accept
+          // arrives after a transient reset, but validate `peerConnectionId` on settlement so a
+          // buffered accept from any carrier replaced later (even after this watcher was removed)
+          // can never prematurely satisfy recovery.
           attempt.then(
             (accepted) => {
-              if (!attemptReplaced) resolveAccepted(accepted);
+              if (isAttemptCarrierStillLive()) resolveAccepted(accepted);
             },
             () => undefined,
           );
           const outcome = await Promise.race([
             anyAccepted.then((accepted) => ({ kind: 'accepted' as const, accepted })),
             attempt.then((accepted) =>
-              attemptReplaced
-                ? new Promise<never>(() => undefined)
-                : { kind: 'accepted' as const, accepted },
+              isAttemptCarrierStillLive()
+                ? { kind: 'accepted' as const, accepted }
+                : new Promise<never>(() => undefined),
             ),
             retrySignal.then((reason) => ({ kind: 'retry' as const, reason })),
             deadlineExceeded,
@@ -2122,7 +2144,7 @@ export class BrowserNaraController {
           }
           const remainingMs = deadline - Date.now();
           if (remainingMs <= 0) {
-            if (attemptReplaced) {
+            if (!isAttemptCarrierStillLive()) {
               return await Promise.race([anyAccepted, deadlineExceeded]);
             }
             return await Promise.race([anyAccepted, attempt, deadlineExceeded]);
@@ -2198,6 +2220,8 @@ export class BrowserNaraController {
     deviceId: string,
     watcher: {
       onWritten: (connectionId: number) => void;
+      onQueued: () => void;
+      onChannelAdopted: (connectionId: number) => void;
       onReplaced: (replacedConnectionId: number) => void;
       onTransientClose: () => void;
     },
@@ -2219,6 +2243,18 @@ export class BrowserNaraController {
   private noteAgentNetLinkOpenWritten(deviceId: string, connectionId: number): void {
     for (const watcher of [...(this.linkOpenConnectionReplaced.get(deviceId) ?? [])]) {
       watcher.onWritten(connectionId);
+    }
+  }
+
+  private noteAgentNetLinkOpenQueued(deviceId: string): void {
+    for (const watcher of [...(this.linkOpenConnectionReplaced.get(deviceId) ?? [])]) {
+      watcher.onQueued();
+    }
+  }
+
+  private noteAgentNetChannelAdopted(deviceId: string, connectionId: number): void {
+    for (const watcher of [...(this.linkOpenConnectionReplaced.get(deviceId) ?? [])]) {
+      watcher.onChannelAdopted(connectionId);
     }
   }
 

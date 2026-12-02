@@ -3375,6 +3375,90 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
         fakeAnSocket.send = origSendForReplacedAccept;
       }
 
+      // 4i-3. After a transient `transport-timeout` triggers a retry (removing attempt #1's
+      // watcher), a subsequent host redial retires carrier #1: a delayed accept for attempt #1
+      // arriving during carrier #2's session grace must STILL be ignored via peerConnectionId.
+      await vi.advanceTimersByTimeAsync(10_000);
+      env.resetHostPeer('siena');
+      let retainedFirstId: string | null = null;
+      const origSendForRetained = fakeAnSocket.send.bind(fakeAnSocket);
+      let holdRetainedFirst = true;
+      fakeAnSocket.send = (text: string) => {
+        if (holdRetainedFirst && text.includes('"link-open"') && text.includes('"siena"')) {
+          holdRetainedFirst = false;
+          const parsed = JSON.parse(text) as { id?: string };
+          retainedFirstId = parsed.id ?? null;
+          env.loseNextLinkOpens(1);
+        }
+        origSendForRetained(text);
+      };
+      try {
+        transport.connectFromHost('siena');
+        let retainedResult: unknown;
+        void controller
+          .ensureLink('siena')
+          .then((v) => (retainedResult = v), (e) => (retainedResult = e));
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(retainedFirstId).toBeTruthy();
+        // Transient reset triggers retry #2 on the same carrier (whose frame is also lost).
+        env.loseNextLinkOpens(1);
+        env.sockets[0]!.onmessage?.({
+          data: JSON.stringify({
+            v: PROTOCOL_VERSION,
+            kind: 'link-close',
+            src: 'siena',
+            dst: 'web-self',
+            payload: { reason: 'transport-timeout' },
+          }),
+        });
+        await vi.advanceTimersByTimeAsync(100);
+        // Now host redials, replacing carrier #1 with carrier #2.
+        transport.connectFromHost('siena');
+        await vi.advanceTimersByTimeAsync(200);
+        // Delayed accept for attempt #1 arrives during carrier #2's grace: must NOT resolve!
+        env.sockets[0]!.onmessage?.({
+          data: JSON.stringify({
+            v: PROTOCOL_VERSION,
+            kind: 'link-accept',
+            id: retainedFirstId,
+            src: 'siena',
+            dst: 'web-self',
+            payload: {
+              appVersion: '0.1.151',
+              allowlistHash: 'stale-after-timeout-and-replace',
+              capabilities: ['reliable-transport-v1'],
+              transportStreamId: 'host-stream-siena',
+              transportBaseSeq: 1,
+            },
+          }),
+        });
+        await env.flushMicrotasks();
+        expect(retainedResult).toBeUndefined();
+        // Carrier #2's fresh link-open completes cleanly after grace.
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(retainedResult).toMatchObject({ allowlistHash: 'test-hash' });
+      } finally {
+        fakeAnSocket.send = origSendForRetained;
+      }
+
+      // 4k. A link-open queued on AgentNetSocket before any peer channel exists binds to the
+      // first adopted channel, so replacing that channel still triggers a resend.
+      env.resetHostPeer('queued-open-peer');
+      env.loseNextLinkOpens(1);
+      let queuedResult: unknown;
+      void controller
+        .ensureLink('queued-open-peer')
+        .then((v) => (queuedResult = v), (e) => (queuedResult = e));
+      await env.flushMicrotasks();
+      // First channel is adopted after link-open was already queued via socket.send.
+      transport.connected('queued-open-peer');
+      await vi.advanceTimersByTimeAsync(200);
+      expect(queuedResult).toBeUndefined();
+      // Replacing that first adopted channel must match its connectionId and resend link-open.
+      transport.connectFromHost('queued-open-peer');
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(queuedResult).toMatchObject({ appVersion: '0.1.151' });
+
       // 4j. A retry that probes legacy before promoting to Agent-Net strictly respects the
       // original 30s handshake deadline across both legs.
       await vi.advanceTimersByTimeAsync(10_000);
