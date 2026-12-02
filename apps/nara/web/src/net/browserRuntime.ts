@@ -3748,8 +3748,12 @@ export class BrowserNaraRuntime {
       try {
         let sessionFetchFailed = false;
         let pendingFetchFailed = false;
+        let preListPushCount = 0;
         const [messages, rawSession, pendingInteractions, inTurn] = await Promise.all([
-          this.controller.invoke(executorId, 'local-db:messages:list', [sessionId, opts]),
+          this.controller.invoke(executorId, 'local-db:messages:list', [sessionId, opts]).then((res) => {
+            preListPushCount = fetchPushBuf.length;
+            return res;
+          }),
           this.controller
             .invoke<Record<string, unknown> | null>(executorId, 'local-db:sessions:get', [sessionId])
             .catch(() => {
@@ -3775,11 +3779,49 @@ export class BrowserNaraRuntime {
           effectiveRawSession,
           startModelMutationSeq,
         );
-        const { messages: baseList, hasMoreOlder } = resolvePagedMessages(messages, pageSize, fetchLimit);
-        const midFlightPushes = fetchPushBuf;
+        let { messages: baseList, hasMoreOlder } = resolvePagedMessages(messages, pageSize, fetchLimit);
         let mergedList = [...baseList];
-        for (const pushed of midFlightPushes) {
-          mergedList = upsertPushedMessage(mergedList, pushed, { preserveNewerExisting: true });
+        let hasAmbiguousConflict = false;
+        for (let i = 0; i < fetchPushBuf.length; i += 1) {
+          const pushed = fetchPushBuf[i]!;
+          if (i < preListPushCount) {
+            // Arrived before `local-db:messages:list` settled: ordering against the DB snapshot
+            // is uncertain, so never let a stale push roll back a newer snapshot row.
+            mergedList = upsertPushedMessage(mergedList, pushed, {
+              preserveNewerExisting: true,
+              onAmbiguousConflict: () => {
+                hasAmbiguousConflict = true;
+              },
+            });
+          } else {
+            // Arrived after `local-db:messages:list` settled (while sibling RPCs finished):
+            // strictly newer than `baseList`, so apply unconditionally (e.g. non-empty ACP patches).
+            mergedList = upsertPushedMessage(mergedList, pushed);
+          }
+        }
+        // If an earlier push had an unorderable same-ID content conflict against `baseList`
+        // (e.g. non-empty ACP patch or mid-turn `update_plan` without `updatedAt`), perform one
+        // bounded `local-db:messages:list` re-read to converge on authoritative DB truth.
+        if (hasAmbiguousConflict) {
+          const retryPushStart = fetchPushBuf.length;
+          try {
+            const freshMessages = await this.controller.invoke(
+              executorId,
+              'local-db:messages:list',
+              [sessionId, opts],
+            );
+            const retryResolved = resolvePagedMessages(freshMessages, pageSize, fetchLimit);
+            baseList = retryResolved.messages;
+            hasMoreOlder = retryResolved.hasMoreOlder;
+            mergedList = [...baseList];
+            for (let i = retryPushStart; i < fetchPushBuf.length; i += 1) {
+              mergedList = upsertPushedMessage(mergedList, fetchPushBuf[i]!, {
+                preserveNewerExisting: true,
+              });
+            }
+          } catch {
+            // Keep `mergedList` (which preserved `baseList` over ambiguous pushes) on retry failure.
+          }
         }
         const liveResult: ThreadMessagesResponse = {
           threadId,

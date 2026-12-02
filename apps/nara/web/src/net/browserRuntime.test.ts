@@ -4599,5 +4599,178 @@ describe('BrowserNaraRuntime & review regressions', () => {
       subSpy.mockRestore();
       rt.dispose();
     });
+
+    // Basis: Copilot review P2 — same-ID ACP patches arriving after `local-db:messages:list`
+    // resolves (while sibling RPCs finish) must not be rolled back, and unorderable pre-list
+    // same-ID conflicts must converge via one bounded `local-db:messages:list` re-read.
+    // Tier: unit.
+    it('applies post-list ACP patches without rollback and converges pre-list ambiguous conflicts via one bounded re-read', async () => {
+      const rt = new BrowserNaraRuntime();
+      const intern = rt as unknown as {
+        activeScope: string | null;
+        tabLeader: { getState: () => 'leader' | 'standby' };
+        controller: {
+          invoke: (deviceId: string, channel: string, args?: unknown[]) => Promise<unknown>;
+          emit: (ev: unknown) => void;
+        };
+      };
+      intern.activeScope = 'global:u1';
+      vi.spyOn(intern.tabLeader, 'getState').mockReturnValue('leader');
+
+      // Case 1: non-empty -> non-empty ACP patch arrives after `messages:list` resolves while `sessions:get` is pending
+      let resolveSessionGet!: (v: unknown) => void;
+      const sessionGetPending = new Promise((r) => {
+        resolveSessionGet = r;
+      });
+      let listCalls = 0;
+      const invokeSpy = vi.spyOn(intern.controller, 'invoke').mockImplementation(async (_dev, channel) => {
+        if (channel === 'local-db:messages:list') {
+          listCalls += 1;
+          return [
+            {
+              id: 'acp-row-1',
+              clientId: 'acp-cid-1',
+              role: 'tool_use',
+              toolUseId: 'call-acp-1',
+              content: { toolName: 'File a.md', input: { Path: '/work/a.md' } },
+              createdAt: '2026-12-02T12:00:00.000Z',
+            },
+          ];
+        }
+        if (channel === 'local-db:sessions:get') return sessionGetPending;
+        if (channel === 'maker:get-pending-interactions') return [];
+        if (channel === 'maker:session-in-turn') return true;
+        return null;
+      });
+
+      const readPromise = rt.getThreadMessages('dev-1::sess-acp-race');
+      // Let `local-db:messages:list` settle first while `sessions:get` is still pending
+      await Promise.resolve();
+      await Promise.resolve();
+      intern.controller.emit({
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: 'local-db:messages:created',
+          payload: {
+            sessionId: 'sess-acp-race',
+            message: {
+              id: 'acp-row-1',
+              clientId: 'acp-cid-1',
+              role: 'tool_use',
+              toolUseId: 'call-acp-1',
+              content: { toolName: 'File b.md', input: { Path: '/work/b.md', Line: 10 } },
+              createdAt: '2026-12-02T12:00:00.000Z',
+            },
+          },
+        },
+      });
+      resolveSessionGet({ id: 'sess-acp-race' });
+      const res1 = await readPromise;
+      expect(listCalls).toBe(1);
+      expect(res1.messages[0]).toMatchObject({
+        id: 'acp-row-1',
+        content: { toolName: 'File b.md', input: { Path: '/work/b.md', Line: 10 } },
+      });
+
+      // Case 2: unorderable pre-list same-ID conflict triggers one bounded `messages:list` re-read
+      let resolveFirstList!: (v: unknown) => void;
+      const firstListPending = new Promise((r) => {
+        resolveFirstList = r;
+      });
+      listCalls = 0;
+      invokeSpy.mockImplementation(async (_dev, channel) => {
+        if (channel === 'local-db:messages:list') {
+          listCalls += 1;
+          if (listCalls === 1) return firstListPending;
+          return [
+            {
+              id: 'plan-row-1',
+              clientId: 'plan-cid-1',
+              role: 'tool_use',
+              toolUseId: 'plan:t1',
+              content: {
+                toolName: 'update_plan',
+                input: {
+                  plan: [
+                    { step: 'S1', status: 'completed' },
+                    { step: 'S2', status: 'in_progress' },
+                  ],
+                },
+              },
+              createdAt: '2026-12-02T12:01:00.000Z',
+            },
+          ];
+        }
+        if (channel === 'local-db:sessions:get') return { id: 'sess-plan-race' };
+        if (channel === 'maker:get-pending-interactions') return [];
+        if (channel === 'maker:session-in-turn') return true;
+        return null;
+      });
+
+      const readPromise2 = rt.getThreadMessages('dev-1::sess-plan-race');
+      // Push arrives BEFORE `messages:list` resolves with a different non-monotonic version
+      intern.controller.emit({
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: 'local-db:messages:created',
+          payload: {
+            sessionId: 'sess-plan-race',
+            message: {
+              id: 'plan-row-1',
+              clientId: 'plan-cid-1',
+              role: 'tool_use',
+              toolUseId: 'plan:t1',
+              content: {
+                toolName: 'update_plan',
+                input: {
+                  plan: [
+                    { step: 'S1', status: 'completed' },
+                    { step: 'S2', status: 'in_progress' },
+                  ],
+                },
+              },
+              createdAt: '2026-12-02T12:01:00.000Z',
+            },
+          },
+        },
+      });
+      resolveFirstList([
+        {
+          id: 'plan-row-1',
+          clientId: 'plan-cid-1',
+          role: 'tool_use',
+          toolUseId: 'plan:t1',
+          content: {
+            toolName: 'update_plan',
+            input: {
+              plan: [
+                { step: 'S1', status: 'in_progress' },
+                { step: 'S2', status: 'pending' },
+              ],
+            },
+          },
+          createdAt: '2026-12-02T12:01:00.000Z',
+        },
+      ]);
+      const res2 = await readPromise2;
+      expect(listCalls).toBe(2);
+      expect(res2.messages[0]).toMatchObject({
+        id: 'plan-row-1',
+        content: {
+          toolName: 'update_plan',
+          input: {
+            plan: [
+              { step: 'S1', status: 'completed' },
+              { step: 'S2', status: 'in_progress' },
+            ],
+          },
+        },
+      });
+
+      invokeSpy.mockRestore();
+      rt.dispose();
+    });
   });
 });

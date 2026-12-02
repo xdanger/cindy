@@ -314,7 +314,7 @@ function isMidFlightPushStrictlyNewer(existing: RawMessage, incoming: RawMessage
 export function upsertPushedMessage(
   prev: readonly RawMessage[],
   incoming: RawMessage,
-  opts?: { preserveNewerExisting?: boolean },
+  opts?: { preserveNewerExisting?: boolean; onAmbiguousConflict?: () => void },
 ): RawMessage[] {
   const idx = incoming.id
     ? prev.findIndex(
@@ -326,9 +326,6 @@ export function upsertPushedMessage(
   if (idx >= 0) {
     const existing = prev[idx]!;
     if (existing.id && !incoming.id) {
-      return prev as RawMessage[];
-    }
-    if (opts?.preserveNewerExisting && existing.id && !isMidFlightPushStrictlyNewer(existing, incoming)) {
       return prev as RawMessage[];
     }
     const merged: RawMessage =
@@ -345,6 +342,10 @@ export function upsertPushedMessage(
       sameOptionalValue(existing.content, merged.content) &&
       sameOptionalValue(existing.agentMeta, merged.agentMeta)
     ) {
+      return prev as RawMessage[];
+    }
+    if (opts?.preserveNewerExisting && existing.id && !isMidFlightPushStrictlyNewer(existing, incoming)) {
+      opts.onAmbiguousConflict?.();
       return prev as RawMessage[];
     }
     const next = [...prev];
