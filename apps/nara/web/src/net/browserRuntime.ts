@@ -1772,7 +1772,7 @@ export class BrowserNaraRuntime {
         return this.getQueuedInputReceipt(
           args[0] as string,
           args[1] as string,
-          args[2] as { hadEditLock?: boolean } | undefined,
+          args[2] as { hadEditLock?: boolean; sinceTimestamp?: number } | undefined,
         );
       case 'setQueuedInputEditLock':
         return this.setQueuedInputEditLock(args[0] as string, args[1] as string, args[2] as boolean);
@@ -5041,7 +5041,7 @@ export class BrowserNaraRuntime {
   async getQueuedInputReceipt(
     threadId: string,
     clientId: string,
-    opts?: { hadEditLock?: boolean },
+    opts?: { hadEditLock?: boolean; sinceTimestamp?: number },
   ): Promise<{
     state: 'removed' | 'accepted' | 'pending' | 'unknown';
     inputProjection: ThreadInputProjection | null;
@@ -5077,9 +5077,13 @@ export class BrowserNaraRuntime {
       if (stillPendingOrSteering) {
         return { state: 'pending', inputProjection: projection };
       }
+      const LEGACY_HISTORY_LIMIT = 50;
       let messagesOk = false;
       const recentRaw = await this.controller
-        .invoke<unknown>(parsed.executorId, 'local-db:messages:list', [parsed.sessionId, { limit: 15 }])
+        .invoke<unknown>(parsed.executorId, 'local-db:messages:list', [
+          parsed.sessionId,
+          { limit: LEGACY_HISTORY_LIMIT },
+        ])
         .then((res) => {
           messagesOk = true;
           return res;
@@ -5091,7 +5095,25 @@ export class BrowserNaraRuntime {
           return { state: 'accepted', inputProjection: projection };
         }
         if (projection && opts?.hadEditLock === true) {
-          return { state: 'removed', inputProjection: projection };
+          // Confirm the fetched history covers the full interval since withdrawal began so
+          // a message executed after lock release and pushed past the page cannot be misread.
+          const sinceMs = typeof opts.sinceTimestamp === 'number' ? opts.sinceTimestamp : null;
+          let historyCoversSince = list.length < LEGACY_HISTORY_LIMIT;
+          if (!historyCoversSince && sinceMs !== null && list.length > 0) {
+            const oldestRaw = list[0]?.createdAt;
+            const oldestMs =
+              typeof oldestRaw === 'number'
+                ? oldestRaw
+                : typeof oldestRaw === 'string'
+                  ? Date.parse(oldestRaw)
+                  : Number.NaN;
+            if (Number.isFinite(oldestMs) && oldestMs <= sinceMs) {
+              historyCoversSince = true;
+            }
+          }
+          if (historyCoversSince) {
+            return { state: 'removed', inputProjection: projection };
+          }
         }
       }
       return { state: 'unknown', inputProjection: projection };

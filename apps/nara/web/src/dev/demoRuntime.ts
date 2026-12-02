@@ -2290,7 +2290,7 @@ export class DemoNaraRuntime {
   async getQueuedInputReceipt(
     _threadId: string,
     _clientId: string,
-    _opts?: { hadEditLock?: boolean },
+    _opts?: { hadEditLock?: boolean; sinceTimestamp?: number },
   ): Promise<{ state: 'unknown'; inputProjection: null }> {
     return { state: 'unknown', inputProjection: null };
   }

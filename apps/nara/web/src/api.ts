@@ -222,7 +222,7 @@ export const api = {
   getQueuedInputReceipt: (
     threadId: string,
     clientId: string,
-    opts?: { hadEditLock?: boolean },
+    opts?: { hadEditLock?: boolean; sinceTimestamp?: number },
   ): Promise<{
     state: 'removed' | 'accepted' | 'pending' | 'unknown';
     inputProjection: ThreadInputProjection | null;

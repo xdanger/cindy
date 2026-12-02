@@ -149,6 +149,7 @@ interface PendingQueueWithdrawalRecord {
   text: string;
   attachments: NaraSerializedAttachment[];
   freshlyUploaded: NaraSerializedAttachment[];
+  hadEditLock?: boolean;
   scope?: string;
   createdAt: number;
 }
@@ -583,7 +584,7 @@ export function ThreadView({
   onGetQueuedInputReceipt?: (
     threadId: string,
     clientId: string,
-    opts?: { hadEditLock?: boolean },
+    opts?: { hadEditLock?: boolean; sinceTimestamp?: number },
   ) => Promise<{
     state: 'removed' | 'accepted' | 'pending' | 'unknown';
     inputProjection: ThreadInputProjection | null;
@@ -2012,6 +2013,19 @@ export function ThreadView({
         draftRef.current = opts.text;
         setDraft(opts.text);
         lastSyncedAttachmentsKeyRef.current = uploadedAttachments.map((a) => a.path).join('\u0000');
+        attachmentsItemsRef.current = opts.attachments.map(({ file, uploaded }) => ({
+          localId: uploaded.path,
+          file,
+          name: uploaded.name || uploaded.originalName || 'file',
+          size: uploaded.size || file?.size || 0,
+          category: uploaded.category,
+          previewUrl: null,
+          status: 'ready',
+          progress: 1,
+          error: null,
+          uploaded,
+          targetDeviceId: opts.executorId,
+        }));
         restoreReadyAttachmentsRef.current(opts.attachments, opts.executorId);
         if (opts.scope) {
           threadDraftSync.updateDraft(
@@ -2085,7 +2099,10 @@ export function ThreadView({
       if (reconciledQueueStateRef.current.get(key) === stateToken) continue;
       reconcilingWithdrawalsRef.current.add(key);
       reconciledQueueStateRef.current.set(key, stateToken);
-      void onGetQueuedInputReceiptRef.current(rec.threadId, rec.clientId)
+      void onGetQueuedInputReceiptRef.current(rec.threadId, rec.clientId, {
+        hadEditLock: rec.hadEditLock,
+        sinceTimestamp: rec.createdAt,
+      })
         .then((receipt) => {
           if (receipt.state === 'removed') {
             uncertainWithdrawalsRef.current.delete(key);
@@ -2278,6 +2295,7 @@ export function ThreadView({
         text: sourceItem.text,
         attachments: preparedAttachments.map((entry) => entry.uploaded),
         freshlyUploaded: [...freshlyUploaded],
+        hadEditLock,
         scope: editScope,
         createdAt: Date.now(),
       };
@@ -2329,9 +2347,10 @@ export function ThreadView({
         // receipt before deciding whether to restore the prompt or discard fresh uploads.
         const receipt =
           !alreadyUnconfirmed && onGetQueuedInputReceiptRef.current
-            ? await onGetQueuedInputReceiptRef.current(targetThreadId, pendingRecord.clientId).catch(
-                () => null,
-              )
+            ? await onGetQueuedInputReceiptRef.current(targetThreadId, pendingRecord.clientId, {
+                hadEditLock: pendingRecord.hadEditLock,
+                sinceTimestamp: pendingRecord.createdAt,
+              }).catch(() => null)
             : null;
         if (receipt?.state === 'removed') {
           clearPendingWithdrawal(editScope, targetThreadId, pendingRecord.clientId);

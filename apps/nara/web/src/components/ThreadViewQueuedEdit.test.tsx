@@ -522,11 +522,22 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
     });
     await flushMicrotasks();
 
-    expect(onGetQueuedInputReceipt).toHaveBeenCalledWith('dev-1::s-1', 'q-lost-reply');
+    expect(onGetQueuedInputReceipt).toHaveBeenCalledWith('dev-1::s-1', 'q-lost-reply', {
+      hadEditLock: true,
+      sinceTimestamp: expect.any(Number),
+    });
     expect(threadDraftSync.getDraft('user-1', 'dev-1::s-1').text).toBe('do not lose this prompt');
   });
 
-  it('merges concurrent receipt recoveries without overwriting earlier recovered prompts', async () => {
+  it('merges concurrent receipt recoveries including attachment-only prompts without overwriting earlier recovered prompts', async () => {
+    const recoveredFile = {
+      name: 'diagram.png',
+      originalName: 'diagram.png',
+      path: 'xdt-oss-attach://recovered-key',
+      size: 128,
+      category: 'image' as const,
+      mimeType: 'image/png',
+    };
     sessionStorage.setItem(
       'nara_pending_queue_withdrawals_v1:user-1',
       JSON.stringify([
@@ -534,9 +545,10 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
           threadId: 'dev-1::s-1',
           executorId: 'dev-1',
           clientId: 'q-rec-1',
-          text: 'first recovered prompt',
-          attachments: [],
-          freshlyUploaded: [],
+          text: '',
+          attachments: [recoveredFile],
+          freshlyUploaded: [recoveredFile],
+          hadEditLock: true,
           scope: 'user-1',
           createdAt: 1000,
         },
@@ -547,6 +559,7 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
           text: 'second recovered prompt',
           attachments: [],
           freshlyUploaded: [],
+          hadEditLock: true,
           scope: 'user-1',
           createdAt: 2000,
         },
@@ -577,7 +590,8 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
     await flushMicrotasks();
 
     const synced = threadDraftSync.getDraft('user-1', 'dev-1::s-1');
-    expect(synced.text).toBe('first recovered prompt');
+    expect(synced.text).toBe('');
+    expect(synced.attachments.map((a) => a.path)).toEqual(['xdt-oss-attach://recovered-key']);
     expect(synced.stashedDrafts.map((d) => d.text)).toEqual(['second recovered prompt']);
   });
 });
