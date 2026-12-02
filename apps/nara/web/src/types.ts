@@ -196,6 +196,11 @@ export interface RunnerSyncError {
   retryAt?: number;
 }
 
+export interface SyncProvenance {
+  tabRole: 'leader' | 'standby';
+  leaderBuildVersion?: string;
+}
+
 export interface ThreadsResponse {
   threads: UnifiedThread[];
   buddies?: BuddyProfile[];
@@ -212,6 +217,8 @@ export interface ThreadsResponse {
   authoritative?: boolean;
   /** True when at least one device directory endpoint succeeded for this snapshot. */
   directoryConfirmed?: boolean;
+  /** Provenance of the tab/leader attempt that executed this sync. */
+  syncProvenance?: SyncProvenance;
 }
 
 export interface RawMessage {

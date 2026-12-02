@@ -1736,6 +1736,13 @@ export function App() {
           outcome: 'running',
         }),
       );
+      const initialTabRole = api.getTabLeadership();
+      const fallbackProvenance = {
+        tabRole: initialTabRole,
+        ...(initialTabRole === 'standby'
+          ? { leaderBuildVersion: api.getLeaderBuildVersion() ?? 'unknown' }
+          : {}),
+      };
       try {
         const res = await api.listThreads(targetMode, targetLimit, null, force);
         const finishedAt = Date.now();
@@ -1844,6 +1851,7 @@ export function App() {
           }),
         );
         if (res.errors && res.errors.length > 0) {
+          const provenance = res.syncProvenance ?? fallbackProvenance;
           for (const runnerErr of res.errors) {
             const errorCode = classifySyncErrorCode(runnerErr.error, runnerErr.errorCode);
             diagnosticsReporter.record({
@@ -1856,6 +1864,10 @@ export function App() {
               meta: {
                 reason,
                 durationMs: finishedAt - startedAt,
+                tabRole: provenance.tabRole,
+                ...(provenance.tabRole === 'standby'
+                  ? { leaderBuildVersion: provenance.leaderBuildVersion ?? 'unknown' }
+                  : {}),
               },
             });
           }
@@ -1871,6 +1883,12 @@ export function App() {
             ? (err as { code: string }).code
             : undefined;
         const errorCode = classifySyncErrorCode(message, rawCode);
+        const errProvenance =
+          err && typeof err === 'object'
+            ? (err as { syncProvenance?: { tabRole: 'leader' | 'standby'; leaderBuildVersion?: string } })
+                .syncProvenance
+            : undefined;
+        const provenance = errProvenance ?? fallbackProvenance;
         appendLog({ at: finishedAt, level: 'error', message: `同步 Thread 失败 (${reason}): ${message}` });
         diagnosticsReporter.record({
           ts: finishedAt,
@@ -1881,6 +1899,10 @@ export function App() {
           meta: {
             reason,
             durationMs: finishedAt - startedAt,
+            tabRole: provenance.tabRole,
+            ...(provenance.tabRole === 'standby'
+              ? { leaderBuildVersion: provenance.leaderBuildVersion ?? 'unknown' }
+              : {}),
           },
         });
         setSyncDiag((prev) =>

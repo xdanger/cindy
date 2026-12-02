@@ -674,4 +674,29 @@ describe('DiagnosticsReporter lifecycle, batching & concurrency', () => {
       vi.useRealTimers();
     }
   });
+
+  it('keeps sync errors from different leader builds or tab roles separate within the dedupe window', () => {
+    const storage = createMemoryStorage();
+    const reporter = new DiagnosticsReporter({
+      storage,
+      now: () => 1_700_000_000_000,
+      getOnline: () => false,
+      getBuildVersion: () => 'new-build',
+    });
+    reporter.setEnabled(true);
+    const base = {
+      level: 'error' as const,
+      category: 'sync-error' as const,
+      code: 'SYNC_TIMEOUT',
+      runnerId: 'runner-1',
+      message: 'Runner sync failed (SYNC_TIMEOUT)',
+    };
+    reporter.record({ ...base, ts: 1_000, meta: { tabRole: 'standby', leaderBuildVersion: 'old-build' } });
+    reporter.record({ ...base, ts: 2_000, meta: { tabRole: 'standby', leaderBuildVersion: 'new-build' } });
+    reporter.record({ ...base, ts: 3_000, meta: { tabRole: 'leader' } });
+    reporter.record({ ...base, ts: 4_000, meta: { tabRole: 'leader' } });
+
+    expect(reporter.getStatus().pendingCount).toBe(3);
+    reporter.dispose();
+  });
 });

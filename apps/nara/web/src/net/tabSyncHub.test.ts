@@ -481,4 +481,214 @@ describe('Multi-window Leader-Hub sync (BrowserNaraRuntime + TabSyncHub + Thread
       Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: prevWindow });
     }
   });
+
+  // Basis: Review P2 — voluntary build-upgrade yield must drain in-flight leader RPCs (such as
+  // sibling uploads) instead of aborting them, and `listThreads()` must preserve per-attempt
+  // sync provenance even when leadership changes before the failure settles.
+  // Coverage gap: `TabSyncHub.waitForActiveRpcsToDrain()` and `BrowserNaraRuntime.listThreads()`
+  // provenance attribution across mid-flight leader demotion.
+  // Minimal failing input: In-flight sibling RPC during drain + leader demoted before local
+  // `listThreads()` rejection settles.
+  // Tier: unit
+  it('drains active sibling RPCs before upgrade yield and preserves per-attempt listThreads provenance across demotion', async () => {
+    const rtA = createStubbedRuntime({
+      tabId: 'leader-drain',
+      userId: 'user-drain',
+      channelPrefix: 'drain_prov_v1',
+    });
+    const rtB = createStubbedRuntime({
+      tabId: 'follower-drain',
+      userId: 'user-drain',
+      channelPrefix: 'drain_prov_v1',
+    });
+
+    try {
+      await rtA.bootstrap();
+      await rtB.bootstrap();
+      expect(rtA.getTabLeadership()).toBe('leader');
+      expect(rtB.getTabLeadership()).toBe('standby');
+
+      // 1. In-flight sibling upload/RPC finishes without abort while waitForActiveRpcsToDrain waits
+      let resolveUpload!: (val: unknown) => void;
+      let uploadStartedResolve!: () => void;
+      const uploadStarted = new Promise<void>((resolve) => {
+        uploadStartedResolve = resolve;
+      });
+      let uploadAborted = false;
+      vi.spyOn(rtA.controller, 'uploadAttachment').mockImplementation(
+        (_devId, _file, opts) => {
+          uploadStartedResolve();
+          return new Promise((resolve, reject) => {
+            opts?.signal?.addEventListener('abort', () => {
+              uploadAborted = true;
+              reject(new Error('aborted'));
+            });
+            resolveUpload = resolve;
+          }) as never;
+        },
+      );
+
+      const file = new File(['hello'], 'test.txt', { type: 'text/plain' });
+      const uploadPromise = rtB.uploadAttachment('dev-1', file);
+      await uploadStarted;
+
+      const tabHubA = (
+        rtA as unknown as { tabHub: { waitForActiveRpcsToDrain: (ms?: number) => Promise<boolean> } }
+      ).tabHub;
+      let drainOutcome: boolean | null = null;
+      const drainPromise = tabHubA.waitForActiveRpcsToDrain(5_000).then((ok) => {
+        drainOutcome = ok;
+      });
+      await Promise.resolve();
+      expect(drainOutcome).toBeNull();
+      expect(uploadAborted).toBe(false);
+
+      resolveUpload({ path: '/tmp/test.txt', name: 'test.txt', mimeType: 'text/plain', size: 5 });
+      await expect(uploadPromise).resolves.toMatchObject({ path: '/tmp/test.txt' });
+      await drainPromise;
+      expect(drainOutcome).toBe(true);
+      expect(uploadAborted).toBe(false);
+
+      // 2. Pending sign-in defers voluntary upgrade drain (`false`), and leader-local renameDevice
+      // keeps drain waiting until rename settles.
+      const rtInternal = rtA as unknown as {
+        waitForActiveLeaderWorkToDrain: (ms?: number) => Promise<boolean>;
+      };
+      const pendingLoginSpy = vi.spyOn(rtA.auth, 'hasActivePendingLogin').mockReturnValue(true);
+      expect(await rtInternal.waitForActiveLeaderWorkToDrain(500)).toBe(false);
+      pendingLoginSpy.mockRestore();
+
+      const retryAfterSpy = vi.spyOn(rtA.auth, 'getRefreshRetryAfterMs').mockReturnValue(30_000);
+      expect(await rtInternal.waitForActiveLeaderWorkToDrain(500)).toBe(false);
+      retryAfterSpy.mockRestore();
+
+      let resolveRename!: (val: { deviceId: string; name: string }) => void;
+      vi.spyOn(rtA.controller, 'renameDevice').mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            resolveRename = resolve;
+          }),
+      );
+      const renamePromise = rtA.renameRunner('dev-1', 'Studio New');
+      let renameDrainResult: boolean | null = null;
+      const renameDrainPromise = rtInternal.waitForActiveLeaderWorkToDrain(5_000).then((ok) => {
+        renameDrainResult = ok;
+      });
+      await Promise.resolve();
+      expect(renameDrainResult).toBeNull();
+      resolveRename({ deviceId: 'dev-1', name: 'Studio New' });
+      await expect(renamePromise).resolves.toEqual({ deviceId: 'dev-1', name: 'Studio New' });
+      await renameDrainPromise;
+      expect(renameDrainResult).toBe(true);
+
+      // 2b. In-flight session restore (background refresh) blocks drain until it settles, and a
+      // superseded `select_account` login attempt does not keep `hasActivePendingLogin()` stuck true.
+      let resolveRestore!: (val: unknown) => void;
+      vi.spyOn(rtA.auth, 'restoreSession').mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            resolveRestore = resolve;
+          }) as never,
+      );
+      (
+        rtA as unknown as {
+          startBackgroundAuthRestore: (scope: string | null, snap: unknown) => void;
+        }
+      ).startBackgroundAuthRestore('user-drain', null);
+      let restoreDrainResult: boolean | null = null;
+      const restoreDrainPromise = rtInternal.waitForActiveLeaderWorkToDrain(5_000).then((ok) => {
+        restoreDrainResult = ok;
+      });
+      await Promise.resolve();
+      expect(restoreDrainResult).toBeNull();
+      resolveRestore(rtA.auth.getState());
+      await restoreDrainPromise;
+      expect(restoreDrainResult).toBe(true);
+
+      // Leader-local fetchRemoteMedia also keeps drain waiting until the fetch settles
+      let resolveMedia!: (val: { url: string; mimeType: string; size: number }) => void;
+      vi.spyOn(rtA.controller, 'fetchRemoteMedia').mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            resolveMedia = resolve;
+          }),
+      );
+      const mediaPromise = rtA.fetchRemoteMedia('dev-1', 'cindy-media://img-1');
+      let mediaDrainResult: boolean | null = null;
+      const mediaDrainPromise = rtInternal.waitForActiveLeaderWorkToDrain(5_000).then((ok) => {
+        mediaDrainResult = ok;
+      });
+      await Promise.resolve();
+      expect(mediaDrainResult).toBeNull();
+      resolveMedia({ url: 'blob:img-1', mimeType: 'image/png', size: 123 });
+      await expect(mediaPromise).resolves.toMatchObject({ url: 'blob:img-1' });
+      await mediaDrainPromise;
+      expect(mediaDrainResult).toBe(true);
+
+      const authClient = (
+        rtA.auth as unknown as {
+          client: { verifyCode: (...args: unknown[]) => Promise<unknown> };
+        }
+      ).client;
+      vi.spyOn(authClient, 'verifyCode')
+        .mockResolvedValueOnce({
+          status: 'select_account',
+          loginTicket: 'ticket-abandoned',
+          accounts: [{ id: 'acc-1', displayName: 'Account 1', kind: 'personal' }],
+        })
+        .mockResolvedValueOnce({
+          status: 'ok',
+          accessToken: 'at-2',
+          refreshToken: 'rt-2',
+          membership: { id: 'acc-1', displayName: 'Account 1', kind: 'personal', role: 'owner' },
+        });
+      await rtA.auth.verifyLoginCode('email', 'user@example.com', '111111');
+      expect(rtA.auth.hasActivePendingLogin()).toBe(true);
+      await rtA.auth.verifyLoginCode('email', 'user@example.com', '222222');
+      expect(rtA.auth.hasActivePendingLogin()).toBe(false);
+      expect(await rtInternal.waitForActiveLeaderWorkToDrain(500)).toBe(true);
+
+      // 3. Local leader starts listThreads(), gets demoted before the call rejects -> error still
+      // carries `syncProvenance: { tabRole: 'leader' }` rather than the replacement leader's build.
+      let rejectSync!: (err: Error) => void;
+      vi.spyOn(rtA.aggregator, 'syncAllDetailed').mockImplementation(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectSync = reject;
+          }) as never,
+      );
+
+      const listPromise = rtA.listThreads('active', 80, null, true);
+      await Promise.resolve();
+      // Demote rtA to standby while its local sync is still in flight
+      rtB.claimTabLeadership();
+      await Promise.resolve();
+      expect(rtA.getTabLeadership()).toBe('standby');
+
+      // After demotion to standby, startBackgroundAuthRestore must not kick off a concurrent refresh
+      const restoreAfterDemotionSpy = vi.spyOn(rtA.auth, 'restoreSession');
+      restoreAfterDemotionSpy.mockClear();
+      (
+        rtA as unknown as {
+          startBackgroundAuthRestore: (scope: string | null, snap: unknown) => void;
+        }
+      ).startBackgroundAuthRestore('user-drain', null);
+      expect(restoreAfterDemotionSpy).not.toHaveBeenCalled();
+
+      rejectSync(Object.assign(new Error('Request timed out'), { code: 'INVOKE_TIMEOUT' }));
+      let caught: unknown;
+      try {
+        await listPromise;
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(Error);
+      expect((caught as { syncProvenance?: unknown }).syncProvenance).toEqual({
+        tabRole: 'leader',
+      });
+    } finally {
+      rtB.dispose();
+      rtA.dispose();
+    }
+  });
 });
