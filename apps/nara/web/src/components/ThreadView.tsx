@@ -222,7 +222,8 @@ function clearPendingWithdrawal(scope: string | undefined, threadId: string, cli
 /**
  * Coordinates single-shot consumption of a queued-prompt withdrawal across mounted and
  * unmounted ThreadView instances so a remounted recovery check and a late original RPC
- * completion can never apply the same withdrawn prompt twice.
+ * completion can never apply the same withdrawn prompt twice, even if sessionStorage is
+ * unavailable or full.
  */
 function claimWithdrawalConsumption(
   scope: string | undefined,
@@ -231,18 +232,6 @@ function claimWithdrawalConsumption(
   withdrawalId: string,
 ): boolean {
   if (consumedWithdrawalIds.has(withdrawalId)) return false;
-  if (scope && typeof sessionStorage !== 'undefined') {
-    const present = loadPendingWithdrawals(scope).some(
-      (entry) =>
-        entry.threadId === threadId &&
-        entry.clientId === clientId &&
-        entry.withdrawalId === withdrawalId,
-    );
-    if (!present) {
-      consumedWithdrawalIds.add(withdrawalId);
-      return false;
-    }
-  }
   consumedWithdrawalIds.add(withdrawalId);
   clearPendingWithdrawal(scope, threadId, clientId);
   return true;
@@ -658,6 +647,8 @@ export function ThreadView({
   const lastSyncedAttachmentsKeyRef = useRef('');
   const suppressAttachmentsSyncRef = useRef(true);
   const [sending, setSending] = useState(false);
+  const sendingRef = useRef(sending);
+  sendingRef.current = sending;
   const [aborting, setAborting] = useState(false);
   const [withdrawingEditClientId, setWithdrawingEditClientId] = useState<string | null>(null);
   const [removingClientId, setRemovingClientId] = useState<string | null>(null);
@@ -1912,6 +1903,7 @@ export function ThreadView({
     const clientId = pendingSendClientIdRef.current ?? randomUuid();
     pendingSendClientIdRef.current = clientId;
     setSending(true);
+    sendingRef.current = true;
     setSendError(null);
     nearBottomRef.current = true;
     attachments.beginSubmission(ready);
@@ -1952,7 +1944,20 @@ export function ThreadView({
       if (!cancelledByStop) {
         setSendError(msg);
       }
+      if (submittedScope) {
+        const currentStashed = stashedDraftsRef.current[targetThreadId] ?? EMPTY_STASHED_DRAFTS;
+        const syncedStashed = threadDraftSync.getDraft(submittedScope, targetThreadId).stashedDrafts;
+        if (currentStashed.length !== syncedStashed.length) {
+          threadDraftSync.updateDraft(
+            submittedScope,
+            targetThreadId,
+            { stashedDrafts: serializeStashedDrafts(currentStashed) },
+            { immediatePersist: true },
+          );
+        }
+      }
     } finally {
+      sendingRef.current = false;
       setSending(false);
     }
   };
@@ -2015,7 +2020,10 @@ export function ThreadView({
             ...prev,
             [opts.threadId]: nextStashed,
           }));
-          if (opts.scope) {
+          // Defer threadDraftSync persistence while a send is in flight so bumping `rev`
+          // cannot block `restoreTopStashedOrClear` from clearing the sent draft and popping
+          // this stashed prompt on completion.
+          if (opts.scope && !sendingRef.current) {
             threadDraftSync.updateDraft(
               opts.scope,
               opts.threadId,
@@ -2119,7 +2127,7 @@ export function ThreadView({
       reconciledQueueStateRef.current.clear();
       return;
     }
-    if (!onGetQueuedInputReceiptRef.current) return;
+    if (!onGetQueuedInputReceiptRef.current || sending) return;
     const scope = accountScopeRef.current;
     const stored = loadPendingWithdrawals(scope);
     for (const rec of stored) {
@@ -2204,6 +2212,7 @@ export function ThreadView({
     activeThread.executorOnline,
     activeThread.id,
     pendingQueueIdsKey,
+    sending,
     withdrawingEditClientId,
     applyWithdrawnPromptToDraft,
   ]);
