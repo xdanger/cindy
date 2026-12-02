@@ -52,6 +52,8 @@ import type {
   BuddyProfile,
   ControllerStatus,
   CreateThreadPayload,
+  DeleteMessageResult,
+  ForkThreadResult,
   LogEntry,
   MovedThreadProjectResult,
   PendingInteractionEntry,
@@ -1425,6 +1427,19 @@ export class DemoNaraRuntime {
           args[0] as string,
           args[1] as { deleteTarget?: SessionDeleteTarget } | undefined,
         );
+      case 'forkThread':
+        return this.forkThread(
+          args[0] as string,
+          args[1] as { messageClientId?: string; requestId?: string } | undefined,
+        );
+      case 'deleteMessage':
+        return this.deleteMessage(args[0] as string, args[1] as string);
+      case 'getMessagesAroundClientId':
+        return this.getMessagesAroundClientId(
+          args[0] as string,
+          args[1] as string,
+          args[2] as number | undefined,
+        );
       case 'regenerateThreadTitle':
         return this.regenerateThreadTitle(args[0] as string);
       case 'getWorktreeRemovalPreview':
@@ -2387,6 +2402,148 @@ export class DemoNaraRuntime {
       status: 'deleted',
       ...(opts?.deleteTarget ? { deleteTarget: opts.deleteTarget } : {}),
     });
+  }
+
+  async forkThread(
+    threadId: string,
+    opts?: { messageClientId?: string; requestId?: string },
+  ): Promise<ForkThreadResult> {
+    if (this.isFollowerProxy()) {
+      return this.tabHub.callRpc('forkThread', [threadId, opts]);
+    }
+    const rec = this.records.get(threadId);
+    if (!rec) {
+      throw Object.assign(new Error('Source session not found'), { code: 'NOT_FOUND' });
+    }
+    let sliceEnd = rec.messages.length;
+    if (opts?.messageClientId) {
+      const idx = rec.messages.findIndex(
+        (m) => m.clientId === opts.messageClientId || m.id === opts.messageClientId,
+      );
+      if (idx < 0) {
+        throw Object.assign(new Error('Message not found'), { code: 'NOT_FOUND' });
+      }
+      const target = rec.messages[idx]!;
+      if (target.role === 'user') {
+        sliceEnd = idx;
+      } else {
+        const nextUserIdx = rec.messages.findIndex((m, i) => i > idx && m.role === 'user');
+        sliceEnd = nextUserIdx >= 0 ? nextUserIdx : rec.messages.length;
+      }
+    } else {
+      const lastAssistantIdx = [...rec.messages]
+        .reverse()
+        .findIndex((m) => m.role === 'assistant');
+      if (lastAssistantIdx < 0) {
+        throw Object.assign(new Error('Wait for the first completed reply'), {
+          code: 'NO_PRIOR_ASSISTANT',
+        });
+      }
+    }
+    const now = Date.now();
+    const newSessionId = `demo-fork-${now}-${Math.random().toString(36).slice(2, 6)}`;
+    const newThreadId = `${rec.thread.executorId}::${newSessionId}`;
+    const newTitle = rec.thread.title.startsWith('[Fork')
+      ? rec.thread.title
+      : `[Fork] ${rec.thread.title}`;
+    const clonedMessages = rec.messages.slice(0, sliceEnd).map((m, i) => ({
+      ...m,
+      id: `${newSessionId}-m-${i}`,
+      clientId: `${newSessionId}-c-${i}`,
+    }));
+    this.records.set(newThreadId, {
+      thread: {
+        ...rec.thread,
+        id: newThreadId,
+        sessionId: newSessionId,
+        title: newTitle,
+        status: 'active',
+        pinned: false,
+        pinnedAt: null,
+        running: false,
+        needsYou: false,
+        waitingOn: 'none',
+        pendingInteractionCount: 0,
+        createdAt: now,
+        updatedAt: now,
+      },
+      messages: clonedMessages,
+      pendingInteractions: [],
+      inTurn: false,
+    });
+    this.emit({ type: 'threads-changed', data: { reason: 'fork', threadId: newThreadId } });
+    return {
+      threadId: newThreadId,
+      executorId: rec.thread.executorId,
+      sessionId: newSessionId,
+      title: newTitle,
+      outcome: 'native',
+    };
+  }
+
+  async deleteMessage(threadId: string, messageClientId: string): Promise<DeleteMessageResult> {
+    if (this.isFollowerProxy()) {
+      return this.tabHub.callRpc('deleteMessage', [threadId, messageClientId]);
+    }
+    const rec = this.records.get(threadId);
+    if (!rec) {
+      throw Object.assign(new Error('Session not found'), { code: 'NOT_FOUND' });
+    }
+    const idx = rec.messages.findIndex(
+      (m) => m.clientId === messageClientId || m.id === messageClientId,
+    );
+    if (idx < 0) {
+      throw Object.assign(new Error('Message not found'), { code: 'NOT_FOUND' });
+    }
+    const target = rec.messages[idx]!;
+    const removedIds: string[] = [];
+    if (target.role === 'user') {
+      const removed = rec.messages.splice(idx, 1);
+      for (const m of removed) {
+        if (m.clientId) removedIds.push(m.clientId);
+      }
+    } else {
+      let start = idx;
+      while (start > 0 && rec.messages[start - 1]?.role !== 'user') start -= 1;
+      let end = idx + 1;
+      while (end < rec.messages.length && rec.messages[end]?.role !== 'user') end += 1;
+      const removed = rec.messages.splice(start, end - start);
+      for (const m of removed) {
+        if (m.clientId) removedIds.push(m.clientId);
+      }
+    }
+    this.emit({
+      type: 'remote-push',
+      data: {
+        deviceId: rec.thread.executorId,
+        channel: 'local-db:messages:deleted',
+        payload: { sessionId: rec.thread.sessionId, clientIds: removedIds },
+      },
+    });
+    return {
+      sessionId: rec.thread.sessionId,
+      clientId: messageClientId,
+      deletedClientIds: removedIds.length > 0 ? removedIds : [messageClientId],
+    };
+  }
+
+  async getMessagesAroundClientId(
+    threadId: string,
+    messageClientId: string,
+    radius = 20,
+  ): Promise<RawMessage[]> {
+    if (this.isFollowerProxy()) {
+      return this.tabHub.callRpc('getMessagesAroundClientId', [threadId, messageClientId, radius]);
+    }
+    const rec = this.records.get(threadId);
+    if (!rec) return [];
+    const idx = rec.messages.findIndex(
+      (m) => m.clientId === messageClientId || m.id === messageClientId,
+    );
+    if (idx < 0) return [];
+    const start = Math.max(0, idx - radius);
+    const end = Math.min(rec.messages.length, idx + radius + 1);
+    return rec.messages.slice(start, end);
   }
 
   async regenerateThreadTitle(threadId: string): Promise<{ title: string | null }> {

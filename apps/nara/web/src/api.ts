@@ -17,9 +17,12 @@ import type { PendingThreadCreation } from './pendingThreadCreation';
 import type {
   AppStateResponse,
   CreateThreadPayload,
+  DeleteMessageResult,
+  ForkThreadResult,
   MovedThreadProjectResult,
   OlderThreadMessagesResponse,
   PendingSsoLogin,
+  RawMessage,
   RunnerDevice,
   RunnerMetaResponse,
   RunnerProjectAliasesSnapshot,
@@ -260,6 +263,20 @@ export const api = {
     await runtime.deleteThread(threadId, opts);
     return { ok: true };
   },
+
+  forkThread: (
+    threadId: string,
+    opts?: { messageClientId?: string; requestId?: string },
+  ): Promise<ForkThreadResult> => runtime.forkThread(threadId, opts),
+
+  deleteMessage: (threadId: string, messageClientId: string): Promise<DeleteMessageResult> =>
+    runtime.deleteMessage(threadId, messageClientId),
+
+  getMessagesAroundClientId: (
+    threadId: string,
+    messageClientId: string,
+    radius = 20,
+  ): Promise<RawMessage[]> => runtime.getMessagesAroundClientId(threadId, messageClientId, radius),
 
   regenerateThreadTitle: (threadId: string): Promise<{ title: string | null }> =>
     runtime.regenerateThreadTitle(threadId),

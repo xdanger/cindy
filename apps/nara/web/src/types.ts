@@ -183,6 +183,20 @@ export interface MovedThreadProjectResult {
   workspaceKind: string | null;
 }
 
+export interface ForkThreadResult {
+  threadId: string;
+  executorId: string;
+  sessionId: string;
+  title?: string;
+  outcome?: 'native' | 'history-handoff';
+}
+
+export interface DeleteMessageResult {
+  sessionId: string;
+  clientId: string;
+  deletedClientIds: string[];
+}
+
 export interface RunnerProjectOption {
   path: string;
   name: string;

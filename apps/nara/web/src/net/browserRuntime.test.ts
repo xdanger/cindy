@@ -3810,6 +3810,183 @@ describe('BrowserNaraRuntime & review regressions', () => {
       rt.dispose();
     });
 
+    // Basis: Nara `forkThread` must support both explicit message-level fork and sidebar thread-level fork (resolving latest completed assistant anchor while skipping in-flight rows), use v1 envelope when supported and fall back to legacy `maker:fork` on older hosts, and `deleteMessage` must invoke `maker:message:delete` and prune cached rows.
+    // Coverage gap: prior runtime tests did not cover `forkThread` or `deleteMessage`.
+    // Minimal failing input: sidebar fork on a thread with an active turn after a completed assistant reply, legacy host rejecting capabilities check, and deleting a cached message.
+    // Tier: unit
+    it('supports v1 and legacy forkThread (including sidebar anchor resolution) and prunes cache on deleteMessage', async () => {
+      const sharedIdb = createSharedInMemoryIdb();
+      const rt = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
+      await rt.bootstrap();
+
+      let supportV1 = true;
+      const forkCalls: unknown[][] = [];
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel, args = []) => {
+        if (channel === 'local-db:sessions:get') {
+          return {
+            id: 's1',
+            clearedAt: 1000,
+            activeTurnStartedAt: 5000,
+            lastTurnEndedAt: 4000,
+          };
+        }
+        if (channel === 'local-db:messages:list') {
+          return [
+            { id: 'm0', clientId: 'c0', role: 'assistant', content: 'before clear', createdAt: 900 },
+            { id: 'm1', clientId: 'c1', role: 'user', content: 'q1', createdAt: 2000 },
+            { id: 'm2', clientId: 'c2', role: 'assistant', content: 'done reply', createdAt: 3500 },
+            { id: 'm3', clientId: 'c3', role: 'assistant', content: 'in-flight reply', createdAt: 5200 },
+          ];
+        }
+        if (channel === 'maker:fork') {
+          forkCalls.push(args);
+          const first = args[0] as { action?: string; sourceSessionId?: string; messageClientId?: string } | string;
+          if (typeof first === 'object' && first?.action === 'capabilities') {
+            if (!supportV1) throw new Error('[INVALID_PARAMS] legacy host');
+            return { forkRequestVersion: 1, historyHandoff: true };
+          }
+          if (typeof first === 'object' && first?.action === 'create') {
+            return {
+              state: 'complete',
+              outcome: 'native',
+              session: { id: 'fork-v1', title: '[Fork] Demo' },
+            };
+          }
+          return { id: 'fork-legacy', title: '[Fork] Legacy' };
+        }
+        if (channel === 'maker:message:delete') {
+          return { sessionId: 's1', clientId: String(args[1]), clientIds: [String(args[1])] };
+        }
+        return null;
+      });
+
+      // 1. Sidebar thread-level fork resolves latest completed assistant (c2), skipping cleared (c0) and in-flight (c3).
+      const v1Res = await rt.forkThread('dev-1::s1');
+      expect(v1Res).toEqual({
+        threadId: 'dev-1::fork-v1',
+        executorId: 'dev-1',
+        sessionId: 'fork-v1',
+        title: '[Fork] Demo',
+        outcome: 'native',
+      });
+      expect(forkCalls[1]?.[0]).toMatchObject({
+        version: 1,
+        action: 'create',
+        sourceSessionId: 's1',
+        messageClientId: 'c2',
+      });
+
+      // 2. Legacy host falls back to two-arg `maker:fork(sessionId, messageClientId)`.
+      supportV1 = false;
+      const legacyRes = await rt.forkThread('dev-1::s1', { messageClientId: 'c1' });
+      expect(legacyRes).toEqual({
+        threadId: 'dev-1::fork-legacy',
+        executorId: 'dev-1',
+        sessionId: 'fork-legacy',
+        title: '[Fork] Legacy',
+      });
+      expect(forkCalls[forkCalls.length - 1]).toEqual(['s1', 'c1']);
+
+      // 3. `deleteMessage` removes deleted clientIds from memory cache immediately.
+      (rt as unknown as { setMemThreadMessages: (id: string, data: unknown) => void }).setMemThreadMessages(
+        'dev-1::s1',
+        {
+          threadId: 'dev-1::s1',
+          executorId: 'dev-1',
+          sessionId: 's1',
+          session: { id: 's1' },
+          messages: [
+            { id: 'm1', clientId: 'c1', role: 'user', content: 'q1', createdAt: 2000 },
+            { id: 'm2', clientId: 'c2', role: 'assistant', content: 'done', createdAt: 3500 },
+          ],
+          pendingInteractions: [],
+          inTurn: false,
+        },
+      );
+      const del = await rt.deleteMessage('dev-1::s1', 'c2');
+      expect(del).toEqual({ sessionId: 's1', clientId: 'c2', deletedClientIds: ['c2'] });
+      const cached = rt.peekCachedThreadMessages('dev-1::s1');
+      expect((cached?.messages as Array<{ clientId?: string }>).map((m) => m.clientId)).toEqual(['c1']);
+
+      // 4. Uncertain fork outcome persists requestId and recovers via status-only lookup on retry (no duplicate create).
+      supportV1 = true;
+      let statusChecks = 0;
+      const recoveryCalls: unknown[] = [];
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel, args = []) => {
+        if (channel === 'maker:fork') {
+          const req = args[0] as { action?: string; requestId?: string };
+          if (req?.action === 'capabilities') return { forkRequestVersion: 1, historyHandoff: true };
+          recoveryCalls.push(req);
+          if (req?.action === 'create') {
+            throw Object.assign(new Error('timeout'), { code: 'INVOKE_TIMEOUT' });
+          }
+          if (req?.action === 'status') {
+            statusChecks += 1;
+            if (statusChecks === 1) return { state: 'unknown' };
+            return {
+              state: 'complete',
+              outcome: 'native',
+              session: { id: 'fork-recovered', title: '[Fork] Recovered' },
+            };
+          }
+        }
+        if (channel === 'local-db:messages:around-client-id') {
+          return [{ id: 'm-old', clientId: String(args[1]), role: 'assistant', content: 'old', createdAt: 500 }];
+        }
+        return null;
+      });
+      await expect(rt.forkThread('dev-1::s1', { messageClientId: 'c-recover' })).rejects.toMatchObject({
+        code: 'FORK_OUTCOME_UNKNOWN',
+      });
+      const recovered = await rt.forkThread('dev-1::s1', { messageClientId: 'c-recover' });
+      expect(recovered.sessionId).toBe('fork-recovered');
+      // Only 1 create + 2 status lookups, all sharing the exact same requestId.
+      expect(recoveryCalls.map((c) => (c as { action: string }).action)).toEqual([
+        'create',
+        'status',
+        'status',
+      ]);
+      const reqIds = new Set(recoveryCalls.map((c) => (c as { requestId: string }).requestId));
+      expect(reqIds.size).toBe(1);
+
+      // 5. `getMessagesAroundClientId` delegates to `local-db:messages:around-client-id`.
+      const around = await rt.getMessagesAroundClientId('dev-1::s1', 'c-old', 15);
+      expect(around.map((m) => m.clientId)).toEqual(['c-old']);
+
+      // 6. Sidebar fork continues past a transport-trimmed short page (`remoteRowsTrimmed: true`).
+      let listPageCalls = 0;
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel, args = []) => {
+        if (channel === 'local-db:sessions:get') return { id: 's-trim', clearedAt: null };
+        if (channel === 'local-db:messages:list') {
+          listPageCalls += 1;
+          if (listPageCalls === 1) {
+            return [
+              {
+                id: 'm-tool',
+                clientId: 'c-tool',
+                role: 'tool_result',
+                content: 'big',
+                createdAt: 4000,
+                agentMeta: { remoteRowsTrimmed: true },
+              },
+            ];
+          }
+          return [{ id: 'm-ans', clientId: 'c-ans', role: 'assistant', content: 'answer', createdAt: 3000 }];
+        }
+        if (channel === 'maker:fork') {
+          const first = args[0] as { action?: string } | string;
+          if (typeof first === 'object' && first?.action === 'capabilities') return { forkRequestVersion: 0 };
+          return { id: 'fork-trimmed', title: '[Fork] Trimmed' };
+        }
+        return null;
+      });
+      const trimmedFork = await rt.forkThread('dev-1::s-trim');
+      expect(trimmedFork.sessionId).toBe('fork-trimmed');
+      expect(listPageCalls).toBe(2);
+
+      rt.dispose();
+    });
+
     // Basis: Desktop hosts returning only `{ invitation }` from `maker:shared-task` `invite` must still yield a clickable `invitationLink` built via `buildSharedTaskInvitationLink`, while preserving host-provided links.
     // Coverage gap: prior tests only checked `maker:shared-task` `state` and never exercised `invite` link synthesis or cross-tab follower cache invalidation on deletion.
     // Minimal failing input: `invite` returning `{ invitation: '<43-char-token>' }` without `invitationLink`, and a follower tab holding a cached transcript receiving a `threads-changed` delete broadcast.
