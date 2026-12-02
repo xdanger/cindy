@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { resolveNextOverlayTabIndex } from './components/OverlayPanelModal';
 import {
+  COARSE_TOUCH_MEDIA_QUERY,
   MOBILE_BREAKPOINT_PX,
   OLDER_LOAD_THRESHOLD_PX,
   SIDEBAR_DEFAULT_WIDTH,
@@ -10,15 +11,20 @@ import {
   TRANSCRIPT_TRIM_MIN_MESSAGES,
   clampSidebarWidth,
   classifyDrawerSwipe,
+  computeMobileViewportMetrics,
   computeNextSidebarWidthForKey,
   computeOlderLoadThreshold,
   hasScrollableHorizontalOverflow,
+  installMobileViewportLock,
+  isEditableElement,
   isMobileViewportWidth,
   isNearScrollBottom,
   resolveHorizontalScrollEdges,
   resolveNextNearBottom,
   shouldAutoOpenMobileDrawer,
   shouldTrimTranscriptToRecentWindow,
+  type MobileViewportLockDocument,
+  type MobileViewportLockWindow,
 } from './responsive';
 
 describe('responsive helpers', () => {
@@ -250,7 +256,246 @@ describe('responsive helpers', () => {
     expect(hasScrollableHorizontalOverflow(320, 180, 'scroll')).toBe(true);
     expect(hasScrollableHorizontalOverflow(180, 180, 'auto')).toBe(false);
     expect(hasScrollableHorizontalOverflow(320, 180, 'hidden')).toBe(false);
+    expect(hasScrollableHorizontalOverflow(320, 180, 'clip')).toBe(false);
     expect(hasScrollableHorizontalOverflow(320, 180, 'visible')).toBe(false);
+  });
+
+  // Basis: Aligns mobile viewport lock with Amp's MobileViewportLock so coarse touch devices
+  // track visualViewport keyboard/toolbar bounds and never leave the root document panned horizontally.
+  // Coverage gap: Previously no viewport lock or keyboard inset tracker existed in Nara.
+  // Minimal failing input: Coarse touch viewport with visualViewport shrunk by keyboard (360px vs 844px)
+  // or stray window.scrollX = 42 after touch pan.
+  // Tier: unit (in-process fakes).
+  it('computes mobile shell viewport metrics and keyboard state from visualViewport', () => {
+    expect(
+      computeMobileViewportMetrics({
+        innerHeight: 844,
+        viewportTop: 0,
+        viewportHeight: 844,
+        hasEditableFocus: false,
+      }),
+    ).toEqual({ shellTop: null, shellHeight: null, keyboardOpen: false });
+
+    expect(
+      computeMobileViewportMetrics({
+        innerHeight: 844,
+        viewportTop: 0,
+        viewportHeight: 500,
+        hasEditableFocus: true,
+      }),
+    ).toEqual({ shellTop: '0px', shellHeight: '500px', keyboardOpen: true });
+
+    expect(
+      computeMobileViewportMetrics({
+        innerHeight: 844,
+        viewportTop: 18,
+        viewportHeight: 500,
+        hasEditableFocus: false,
+      }),
+    ).toEqual({ shellTop: '18px', shellHeight: '500px', keyboardOpen: false });
+
+    expect(
+      computeMobileViewportMetrics({
+        innerHeight: 844,
+        viewportTop: 344,
+        viewportHeight: 500,
+        hasEditableFocus: true,
+      }),
+    ).toEqual({ shellTop: '344px', shellHeight: '500px', keyboardOpen: true });
+
+    expect(
+      computeMobileViewportMetrics({
+        innerHeight: 844,
+        viewportTop: 120,
+        viewportHeight: 420,
+        viewportScale: 1.5,
+        hasEditableFocus: true,
+      }),
+    ).toEqual({ shellTop: null, shellHeight: null, keyboardOpen: false });
+
+    expect(
+      computeMobileViewportMetrics({
+        innerHeight: 844,
+        viewportTop: 0,
+        viewportHeight: 830,
+        hasEditableFocus: true,
+      }),
+    ).toEqual({ shellTop: '0px', shellHeight: '830px', keyboardOpen: false });
+  });
+
+  it('recognizes textarea, text input, and contenteditable composer nodes as editable', () => {
+    const makeEl = (tagName: string, attrs: Record<string, string> = {}) =>
+      ({
+        tagName,
+        getAttribute: (name: string) => attrs[name] ?? null,
+      }) as unknown as Element;
+
+    expect(isEditableElement(makeEl('TEXTAREA'))).toBe(true);
+    expect(isEditableElement(makeEl('INPUT', { type: 'text' }))).toBe(true);
+    expect(isEditableElement(makeEl('INPUT', { type: 'search' }))).toBe(true);
+    expect(isEditableElement(makeEl('INPUT', { type: 'checkbox' }))).toBe(false);
+    expect(isEditableElement(makeEl('DIV', { contenteditable: 'true' }))).toBe(true);
+    expect(isEditableElement(makeEl('DIV'))).toBe(false);
+    expect(isEditableElement(null)).toBe(false);
+  });
+
+  it('syncs visualViewport keyboard bounds across pointer types, resets stray root scroll only on coarse touch, and cleans up', () => {
+    const makeFakeEnv = (coarse: boolean) => {
+      const winListeners = new Map<string, Set<() => void>>();
+      const docListeners = new Map<string, Set<() => void>>();
+      const vvListeners = new Map<string, Set<() => void>>();
+      const styleMap = new Map<string, string>();
+      const attrMap = new Map<string, string>();
+      const scrollCalls: Array<[number, number]> = [];
+      let nextRaf = 1;
+      const rafCallbacks = new Map<number, () => void>();
+
+      const visualViewport = {
+        offsetTop: 0,
+        height: 844,
+        scale: 1,
+        addEventListener: (type: string, fn: () => void) => {
+          const set = vvListeners.get(type) ?? new Set();
+          set.add(fn);
+          vvListeners.set(type, set);
+        },
+        removeEventListener: (type: string, fn: () => void) => {
+          vvListeners.get(type)?.delete(fn);
+        },
+      };
+
+      const win: MobileViewportLockWindow = {
+        innerHeight: 844,
+        scrollX: 0,
+        scrollY: 0,
+        scrollTo: (x: number, y: number) => {
+          scrollCalls.push([x, y]);
+          win.scrollX = x;
+          win.scrollY = y;
+        },
+        matchMedia: (query: string) => ({ matches: coarse && query === COARSE_TOUCH_MEDIA_QUERY }),
+        visualViewport,
+        requestAnimationFrame: (cb: () => void) => {
+          const id = nextRaf++;
+          rafCallbacks.set(id, cb);
+          return id;
+        },
+        cancelAnimationFrame: (id: number) => {
+          rafCallbacks.delete(id);
+        },
+        addEventListener: (type: string, fn: () => void) => {
+          const set = winListeners.get(type) ?? new Set();
+          set.add(fn);
+          winListeners.set(type, set);
+        },
+        removeEventListener: (type: string, fn: () => void) => {
+          winListeners.get(type)?.delete(fn);
+        },
+      };
+
+      const doc: MobileViewportLockDocument = {
+        activeElement: null,
+        visibilityState: 'visible',
+        documentElement: {
+          style: {
+            getPropertyValue: (prop: string) => styleMap.get(prop) ?? '',
+            setProperty: (prop: string, value: string) => {
+              styleMap.set(prop, value);
+            },
+            removeProperty: (prop: string) => {
+              styleMap.delete(prop);
+            },
+          },
+          setAttribute: (name: string, value: string) => {
+            attrMap.set(name, value);
+          },
+          removeAttribute: (name: string) => {
+            attrMap.delete(name);
+          },
+          getAttribute: (name: string) => attrMap.get(name) ?? null,
+        },
+        addEventListener: (type: string, fn: () => void) => {
+          const set = docListeners.get(type) ?? new Set();
+          set.add(fn);
+          docListeners.set(type, set);
+        },
+        removeEventListener: (type: string, fn: () => void) => {
+          docListeners.get(type)?.delete(fn);
+        },
+      };
+
+      const emit = (map: Map<string, Set<() => void>>, type: string) => {
+        for (const fn of [...(map.get(type) ?? [])]) fn();
+      };
+
+      return { win, doc, visualViewport, styleMap, attrMap, scrollCalls, winListeners, docListeners, vvListeners, rafCallbacks, emit };
+    };
+
+    // Fine-pointer / hover-capable touch device: still syncs visualViewport keyboard bounds,
+    // but does not force root window.scrollTo on stray scroll
+    const finePointer = makeFakeEnv(false);
+    finePointer.win.scrollX = 32;
+    const fineCleanup = installMobileViewportLock(finePointer.win, finePointer.doc);
+    expect(finePointer.scrollCalls).toEqual([]);
+    expect(finePointer.win.scrollX).toBe(32);
+    expect(finePointer.attrMap.get('data-nara-mobile-keyboard')).toBe('closed');
+    finePointer.doc.activeElement = {
+      tagName: 'TEXTAREA',
+      getAttribute: () => null,
+    } as unknown as Element;
+    finePointer.visualViewport.height = 500;
+    finePointer.emit(finePointer.vvListeners, 'resize');
+    expect(finePointer.styleMap.get('--nara-shell-height')).toBe('500px');
+    expect(finePointer.attrMap.get('data-nara-mobile-keyboard')).toBe('open');
+    fineCleanup();
+    expect(finePointer.styleMap.size).toBe(0);
+    expect(finePointer.attrMap.size).toBe(0);
+
+    // Coarse touch device: locks scroll, syncs visualViewport keyboard inset, cleans up on unmount
+    const mobile = makeFakeEnv(true);
+    mobile.win.scrollX = 48;
+    const cleanup = installMobileViewportLock(mobile.win, mobile.doc);
+    expect(mobile.scrollCalls).toEqual([[0, 0]]);
+    expect(mobile.attrMap.get('data-nara-mobile-keyboard')).toBe('closed');
+    expect(mobile.styleMap.get('--nara-shell-height')).toBeUndefined();
+
+    // Focus TipTap contenteditable composer and open virtual keyboard
+    mobile.doc.activeElement = {
+      tagName: 'DIV',
+      getAttribute: (name: string) => (name === 'contenteditable' ? 'true' : null),
+    } as unknown as Element;
+    mobile.visualViewport.offsetTop = 12;
+    mobile.visualViewport.height = 480;
+    mobile.emit(mobile.vvListeners, 'resize');
+
+    expect(mobile.styleMap.get('--nara-shell-top')).toBe('12px');
+    expect(mobile.styleMap.get('--nara-shell-height')).toBe('480px');
+    expect(mobile.attrMap.get('data-nara-mobile-keyboard')).toBe('open');
+
+    // Stray horizontal document scroll snaps back to (0, 0) at 1x zoom
+    mobile.win.scrollX = 64;
+    mobile.emit(mobile.winListeners, 'scroll');
+    expect(mobile.win.scrollX).toBe(0);
+    expect(mobile.scrollCalls.at(-1)).toEqual([0, 0]);
+
+    // While pinch-zoomed, keep full layout height and let the browser pan
+    mobile.visualViewport.scale = 1.6;
+    mobile.visualViewport.height = 400;
+    mobile.win.scrollX = 80;
+    mobile.emit(mobile.vvListeners, 'resize');
+    mobile.emit(mobile.winListeners, 'scroll');
+    expect(mobile.styleMap.get('--nara-shell-height')).toBeUndefined();
+    expect(mobile.attrMap.get('data-nara-mobile-keyboard')).toBe('closed');
+    expect(mobile.win.scrollX).toBe(80);
+
+    // Teardown clears CSS vars, attribute, pending rAF, and listeners
+    cleanup();
+    expect(mobile.styleMap.size).toBe(0);
+    expect(mobile.attrMap.size).toBe(0);
+    expect(mobile.rafCallbacks.size).toBe(0);
+    for (const set of mobile.winListeners.values()) expect(set.size).toBe(0);
+    for (const set of mobile.docListeners.values()) expect(set.size).toBe(0);
+    for (const set of mobile.vvListeners.values()) expect(set.size).toBe(0);
   });
 
   it('computes horizontal scroll edge flags for scrollable mobile dock tabs', () => {
