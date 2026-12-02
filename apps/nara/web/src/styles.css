@@ -2708,6 +2708,166 @@ button:disabled {
   animation: nara-dot-breathe 1.6s ease-in-out infinite;
 }
 
+/* Inline Agent Task List card (TodoWrite / update_plan / Task*) */
+.nara-plan-wrap {
+  display: flex;
+  width: 100%;
+  justify-content: flex-start;
+}
+
+.nara-plan-card {
+  max-width: 100%;
+  min-width: min(360px, 100%);
+  overflow: hidden;
+  border-radius: 12px;
+  border: 1px solid var(--nara-border);
+  background: var(--nara-card);
+}
+
+.nara-plan-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 10px 14px;
+  text-align: left;
+  color: var(--nara-fg);
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.12s ease, opacity 0.12s ease;
+}
+
+.nara-plan-header:hover {
+  background: var(--nara-hover);
+}
+
+.nara-plan-header:focus-visible {
+  outline: 1.5px solid var(--nara-border-strong);
+  outline-offset: -2px;
+}
+
+.nara-plan-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--nara-fg-muted);
+}
+
+.nara-plan-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--nara-fg);
+}
+
+.nara-plan-count {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--nara-fg);
+}
+
+.nara-plan-sep {
+  flex-shrink: 0;
+  font-size: 0.8125rem;
+  line-height: 1;
+  color: var(--nara-fg-muted);
+}
+
+.nara-plan-summary {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.8125rem;
+  line-height: 1.3;
+  color: var(--nara-fg);
+}
+
+.nara-plan-progress-track {
+  width: 100%;
+  height: 2px;
+  background: var(--nara-subtle);
+}
+
+.nara-plan-progress-fill {
+  height: 100%;
+  background: var(--nara-fg);
+  transition: width 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.nara-plan-body {
+  border-top: 1px solid var(--nara-border);
+  padding: 10px 14px 12px;
+}
+
+.nara-plan-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nara-plan-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 28px;
+}
+
+.nara-plan-step-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  color: var(--nara-fg-secondary);
+}
+
+.nara-plan-row.is-completed .nara-plan-step-icon {
+  color: var(--nara-fg-muted);
+}
+
+.nara-plan-row.is-in_progress .nara-plan-step-icon {
+  color: var(--nara-fg);
+}
+
+.nara-plan-step-text {
+  min-width: 0;
+  overflow-wrap: break-word;
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  color: var(--nara-fg);
+}
+
+.nara-plan-row.is-completed .nara-plan-step-text {
+  color: var(--nara-fg-muted);
+}
+
+.nara-plan-row.is-in_progress .nara-plan-step-text {
+  font-weight: 500;
+  color: var(--nara-fg);
+}
+
+.nara-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .nara-activity-row.is-running .nara-activity-verb,
   .nara-activity-row.is-running .nara-activity-target,
@@ -2716,7 +2876,8 @@ button:disabled {
     animation: none;
     opacity: 1;
   }
-  .nara-activity-chevron {
+  .nara-activity-chevron,
+  .nara-plan-progress-fill {
     transition: none;
   }
 }
