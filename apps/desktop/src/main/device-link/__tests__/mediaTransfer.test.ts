@@ -1035,41 +1035,34 @@ describe('downloadToFile — 无进展超时', () => {
     await settled;
   });
 
-  it('Agent-Net 加密下载在缓冲首个 1 MiB 块期间持续上报密文字节进展时不误判超时', async () => {
-    const bytes = Uint8Array.from([10, 20, 30, 40]);
-    const agentNetKey = 'agent-net-v3/11111111-1111-4111-8111-111111111111/account%3Au1/-/22222222-2222-4222-8222-222222222222/' + 'a'.repeat(64) + '/image%2Fpng';
+  it('Agent-Net 首个解密块超过 12 秒时，密文字节进展使取件继续', async () => {
+    const bytes = Uint8Array.of(10, 20, 30);
+    let received: ((bytes: number) => void) | undefined;
+    let body!: ReadableStreamDefaultController<Uint8Array>;
     installAgentNetMediaBackend({
-      guard: () => () => {},
-      available: () => true,
-      cacheScope: () => 'test',
-      upload: async () => null,
-      remove: async () => {},
+      guard: () => () => {}, available: () => true, cacheScope: () => 'test',
+      upload: async () => null, remove: async () => {},
       open: async (_key, _range, _signal, onByteProgress) => {
-        // Header arrives at 2s; ciphertext ticks arrive at 8s & 14s while the first 1 MiB AEAD block
-        // is still being buffered, then the decrypted block is yielded at 18s (> 12s start budget).
-        await new Promise<void>((resolve) => setTimeout(() => { onByteProgress?.(221); resolve(); }, 2_000));
-        return {
-          ok: true,
-          status: 200,
-          body: new ReadableStream<Uint8Array>({
-            async pull(controller) {
-              await new Promise<void>((resolve) => setTimeout(() => { onByteProgress?.(65_536); resolve(); }, 6_000));
-              await new Promise<void>((resolve) => setTimeout(() => { onByteProgress?.(65_536); resolve(); }, 6_000));
-              await new Promise<void>((resolve) => setTimeout(resolve, 4_000));
-              controller.enqueue(bytes);
-              controller.close();
-            },
-          }),
-        } as unknown as Response;
+        received = onByteProgress;
+        return new Response(new ReadableStream<Uint8Array>({ start(controller) { body = controller; } }));
       },
     });
-
-    const done = downloadToFile(agentNetKey, '/tmp/final.bin', {
-      size: bytes.byteLength,
-      sha256: createHash('sha256').update(bytes).digest('hex'),
-    });
-    await vi.advanceTimersByTimeAsync(20_000);
-    await expect(done).resolves.toBeUndefined();
+    const written = vi.fn();
+    const failed = vi.fn();
+    const done = downloadToFile('agent-net-v3/encrypted-reference', '/tmp/final.bin', {
+      size: bytes.byteLength, sha256: createHash('sha256').update(bytes).digest('hex'),
+    }, written).catch(failed);
+    await vi.advanceTimersByTimeAsync(2_000);
+    received?.(221);
+    await vi.advanceTimersByTimeAsync(10_000);
+    received?.(65_536);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(failed).not.toHaveBeenCalled();
+    expect(written).not.toHaveBeenCalled();
+    body.enqueue(bytes);
+    body.close();
+    await done;
+    expect(written).toHaveBeenCalledWith(bytes.length);
     expect(renameMock).toHaveBeenCalledWith(expect.stringMatching(/\.part$/), '/tmp/final.bin');
   });
 });
