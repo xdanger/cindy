@@ -66,7 +66,10 @@ describe('ReadReceiptGate', () => {
     const gate = new ReadReceiptGate();
     expect(gate.next(view())).toBe(A);
     gate.begin(A);
+    expect(gate.isCurrent(A)).toBe(true);
     expect(gate.next(view({ threadId: B }))).toBe(B);
+    // Once the user has left, a receipt still waiting to go out must be dropped.
+    expect(gate.isCurrent(A)).toBe(false);
     gate.begin(B);
     // Back on A while its first receipt is still pending: no duplicate write.
     expect(gate.next(view())).toBeNull();

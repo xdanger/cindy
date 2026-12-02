@@ -1507,13 +1507,21 @@ export function App() {
     };
   }, []);
   const hasRenderedMessages = messages.length > 0;
+  // A drawer, modal or overlay on top of the chat means the user is not reading it.
+  const chatCovered =
+    (isMobile && mobileDrawerOpen) ||
+    newThreadOpen ||
+    accountOpen ||
+    activeAnnouncement !== null ||
+    isOverlayOpen ||
+    searchOpen;
   useEffect(() => {
     const gate = readReceiptGateRef.current;
     const viewedId = getViewedThreadId();
     // Scrolled up or covered by the mobile drawer, the latest reply is not what the user sees.
     const scroller = document.querySelector<HTMLElement>('.nara-thread-scroll');
     const isTailVisible = () =>
-      !(isMobile && mobileDrawerOpen) &&
+      !chatCovered &&
       scroller !== null &&
       scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= READ_RECEIPT_TAIL_SLACK_PX;
     const tailVisible = isTailVisible();
@@ -1562,7 +1570,7 @@ export function App() {
           retryTimer = setTimeout(() => setReadReceiptTick((n) => n + 1), retryDelay);
         }
       };
-      api.clearThreadAttention(threadId).then(
+      api.clearThreadAttention(threadId, () => gate.isCurrent(threadId)).then(
         () => settle(true),
         () => settle(false),
       );
@@ -1581,8 +1589,7 @@ export function App() {
     historyLoadsRev,
     freshHistoryThreadId,
     freshHistoryRev,
-    isMobile,
-    mobileDrawerOpen,
+    chatCovered,
     readReceiptTick,
   ]);
 
@@ -2238,6 +2245,8 @@ export function App() {
       } catch (err) {
         const finishedAt = Date.now();
         const message = err instanceof Error ? err.message : String(err);
+        // A failed refresh may be hiding a newer result; nothing on screen is proven current.
+        setFreshHistoryThreadId((prev) => (prev === threadId ? null : prev));
         appendLog({ at: finishedAt, level: 'error', message: `加载消息失败: ${message}` });
         setSyncDiag((prev) =>
           pushSyncRun(prev, {

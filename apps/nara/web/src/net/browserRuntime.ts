@@ -5879,17 +5879,26 @@ export class BrowserNaraRuntime {
   /**
    * Read receipt: the user saw this thread here, so the executing device clears its own unread
    * state (app badge, sidebar dot) and relays `attention: false` back to every controller.
+   * `stillViewing` is re-checked right before the write leaves, so a receipt delayed by link
+   * setup or queuing is dropped once the user has moved on. It cannot cross tabs, so a follower
+   * checks it before handing the receipt to the leader.
    */
-  async clearThreadAttention(threadKey: string): Promise<void> {
+  async clearThreadAttention(threadKey: string, stillViewing?: () => boolean): Promise<void> {
+    const assertStillViewing = () => {
+      if (stillViewing && !stillViewing()) throw new Error('Read receipt superseded');
+    };
+    assertStillViewing();
     return this.runOrProxy('clearThreadAttention', [threadKey], async () => {
       const parsed = parseThreadKey(threadKey);
       if (!parsed) return;
       await this.controller.ensureLink(parsed.executorId);
       try {
-        await this.controller.invoke(parsed.executorId, 'notification:clear-session-attention', [
-          parsed.sessionId,
-          'explicit',
-        ]);
+        await this.controller.invoke(
+          parsed.executorId,
+          'notification:clear-session-attention',
+          [parsed.sessionId, 'explicit'],
+          { beforeDispatch: assertStillViewing },
+        );
       } catch (err) {
         // Older executors lack this channel; nothing to clear there.
         if (!isUnsupportedScheduleChannelError(err)) throw err;

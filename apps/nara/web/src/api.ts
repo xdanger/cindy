@@ -327,7 +327,8 @@ export const api = {
     return { ok: true };
   },
 
-  clearThreadAttention: (threadKey: string): Promise<void> => runtime.clearThreadAttention(threadKey),
+  clearThreadAttention: (threadKey: string, stillViewing?: () => boolean): Promise<void> =>
+    runtime.clearThreadAttention(threadKey, stillViewing),
 
   listRunners: (): Promise<{ runners: RunnerDevice[]; directoryConfirmed?: boolean }> =>
     runtime.listRunners(),

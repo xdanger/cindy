@@ -3234,7 +3234,7 @@ export class DemoNaraRuntime {
     this.emit({ type: 'schedules-changed', data: { reason: 'delete' } });
   }
 
-  async clearThreadAttention(_threadKey: string): Promise<void> {}
+  async clearThreadAttention(_threadKey: string, _stillViewing?: () => boolean): Promise<void> {}
 
   async markScheduleRunsRead(scheduleKey: string): Promise<void> {
     const now = Date.now();

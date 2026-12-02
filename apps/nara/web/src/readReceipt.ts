@@ -90,6 +90,13 @@ export class ReadReceiptGate {
     this.inflight.set(threadId, { visitSeq: this.visitSeq, predatesAttention: false });
   }
 
+  /** Whether the user is still on the visit this in-flight receipt was sent for. */
+  isCurrent(threadId: string): boolean {
+    return (
+      threadId === this.visitThreadId && this.inflight.get(threadId)?.visitSeq === this.visitSeq
+    );
+  }
+
   /** Records the outcome. Returns a delay after which the caller should re-evaluate, if any. */
   settle(threadId: string, delivered: boolean, now = Date.now()): number | null {
     const pending = this.inflight.get(threadId);
