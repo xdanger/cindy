@@ -63,6 +63,7 @@ export interface PendingCodeChallenge {
 interface PendingAuthInternal {
   view: PendingSsoLogin;
   abort: AbortController;
+  updatedAt: number;
   loginTicket?: string;
   verificationTicket?: string;
 }
@@ -557,6 +558,8 @@ export class BrowserAuth {
 
   async verifyLoginCode(kind: 'email' | 'phone', identifier: string, code: string): Promise<PendingSsoLogin> {
     const outcome = await this.client.verifyCode(kind, identifier.trim(), code.trim());
+    for (const old of this.pendingLogins.values()) old.abort.abort();
+    this.pendingLogins.clear();
     const loginId = randomUuid();
     const entry: PendingAuthInternal = {
       view: {
@@ -569,6 +572,7 @@ export class BrowserAuth {
         status: 'polling',
       },
       abort: new AbortController(),
+      updatedAt: Date.now(),
     };
     this.pendingLogins.set(loginId, entry);
     this.applyLoginOutcome(entry, outcome);
@@ -620,6 +624,7 @@ export class BrowserAuth {
         status: 'polling',
       },
       abort,
+      updatedAt: Date.now(),
     };
     this.pendingLogins.set(loginId, entry);
 
@@ -715,6 +720,7 @@ export class BrowserAuth {
         status: 'polling',
       },
       abort,
+      updatedAt: Date.now(),
     };
     this.pendingLogins.set(loginId, entry);
 
@@ -786,6 +792,46 @@ export class BrowserAuth {
     return entry ? { ...entry.view } : null;
   }
 
+  hasRefreshInFlight(): boolean {
+    return this.refreshInFlight !== null;
+  }
+
+  async waitForRefreshInFlight(timeoutMs: number): Promise<boolean> {
+    const pending = this.refreshInFlight;
+    if (!pending) return true;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      return await Promise.race([
+        pending.then(
+          () => true,
+          () => true,
+        ),
+        new Promise<boolean>((resolve) => {
+          timer = setTimeout(() => resolve(false), timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  hasActivePendingLogin(): boolean {
+    const now = Date.now();
+    for (const [loginId, entry] of this.pendingLogins.entries()) {
+      const status = entry.view.status;
+      if (status === 'ok' || status === 'error' || status === 'binding_required') {
+        continue;
+      }
+      if (now - entry.updatedAt >= BROWSER_AUTH_TIMEOUT_MS) {
+        entry.abort.abort();
+        this.pendingLogins.delete(loginId);
+        continue;
+      }
+      return true;
+    }
+    return false;
+  }
+
   async selectAccount(loginId: string, accountId: string): Promise<PendingSsoLogin> {
     const entry = this.pendingLogins.get(loginId);
     if (!entry || !entry.loginTicket) {
@@ -801,6 +847,7 @@ export class BrowserAuth {
     if (!entry || !entry.verificationTicket) {
       throw new Error(translate(getActiveLocale(), 'login.errVerifyExpired'));
     }
+    entry.updatedAt = Date.now();
     await this.client.requestSsoVerificationCode(entry.verificationTicket);
   }
 
@@ -815,7 +862,14 @@ export class BrowserAuth {
   }
 
   private applyLoginOutcome(entry: PendingAuthInternal, outcome: LoginOutcome): void {
+    entry.updatedAt = Date.now();
     if (outcome.status === 'ok') {
+      for (const [id, other] of this.pendingLogins.entries()) {
+        if (id !== entry.view.loginId) {
+          other.abort.abort();
+          this.pendingLogins.delete(id);
+        }
+      }
       this.accessToken = outcome.accessToken;
       this.refreshToken = outcome.refreshToken;
       this.membership = outcome.membership;

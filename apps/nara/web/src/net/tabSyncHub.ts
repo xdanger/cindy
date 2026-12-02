@@ -57,6 +57,7 @@ type HubMessage<TEvent> =
       kind: 'rpc-res';
       reqId: string;
       fromTabId: string;
+      fromBuildVersion?: string;
       toTabId: string;
       ok: true;
       result: unknown;
@@ -65,6 +66,7 @@ type HubMessage<TEvent> =
       kind: 'rpc-res';
       reqId: string;
       fromTabId: string;
+      fromBuildVersion?: string;
       toTabId: string;
       ok: false;
       error: SerializedRpcError;
@@ -129,6 +131,7 @@ interface PendingRpc {
   timer: ReturnType<typeof setTimeout>;
   resetTimer: () => void;
   onProgress?: (loadedBytes: number, totalBytes: number) => void;
+  onLeaderResolved?: (info: { leaderTabId: string | null; leaderBuildVersion: string | null }) => void;
   cleanupAbort?: () => void;
 }
 
@@ -196,6 +199,7 @@ export class TabSyncHub<TEvent> {
   private readonly pendingRpcs = new Map<string, PendingRpc>();
   // Leader in-flight RPC abort controllers keyed by reqId
   private readonly activeRpcAborts = new Map<string, AbortController>();
+  private rpcDrainWaiters: Array<() => void> = [];
 
   // Local tab's own desired subscriptions (preserved across leader failovers!)
   private readonly localSubscribedThreads = new Set<string>();
@@ -515,6 +519,10 @@ export class TabSyncHub<TEvent> {
       timeoutMs?: number;
       signal?: AbortSignal;
       onProgress?: (loadedBytes: number, totalBytes: number) => void;
+      onLeaderResolved?: (info: {
+        leaderTabId: string | null;
+        leaderBuildVersion: string | null;
+      }) => void;
     },
   ): Promise<T> {
     if (!this.channel) {
@@ -577,15 +585,22 @@ export class TabSyncHub<TEvent> {
           entry.timer = armTimer();
         },
         onProgress: opts?.onProgress,
+        onLeaderResolved: opts?.onLeaderResolved,
         cleanupAbort,
       };
       this.pendingRpcs.set(reqId, entry);
+
+      const targetLeaderTabId = this.knownLeaderTabId ?? this.leader.getLeaderTabId();
+      opts?.onLeaderResolved?.({
+        leaderTabId: targetLeaderTabId,
+        leaderBuildVersion: this.leader.getLeaderBuildVersion(),
+      });
 
       this.post({
         kind: 'rpc-req',
         reqId,
         fromTabId: this.tabId,
-        toLeaderTabId: this.knownLeaderTabId ?? this.leader.getLeaderTabId(),
+        toLeaderTabId: targetLeaderTabId,
         method,
         args,
       });
@@ -634,6 +649,39 @@ export class TabSyncHub<TEvent> {
     }
   }
 
+  hasActiveRpcs(): boolean {
+    return this.activeRpcAborts.size > 0;
+  }
+
+  /**
+   * Resolves to `true` once all currently executing leader-side proxied RPCs settle, or `false`
+   * if active RPCs are still running when `timeoutMs` elapses. Used by voluntary build-upgrade
+   * handoff so in-flight sibling uploads/sends are postponed rather than aborted.
+   */
+  waitForActiveRpcsToDrain(timeoutMs = 15_000): Promise<boolean> {
+    if (this.activeRpcAborts.size === 0) return Promise.resolve(true);
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const finish = (drained: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        const idx = this.rpcDrainWaiters.indexOf(onDrained);
+        if (idx >= 0) this.rpcDrainWaiters.splice(idx, 1);
+        resolve(drained);
+      };
+      const onDrained = () => finish(true);
+      const timer = setTimeout(() => finish(this.activeRpcAborts.size === 0), timeoutMs);
+      this.rpcDrainWaiters.push(onDrained);
+    });
+  }
+
+  private notifyRpcDrainedIfEmpty(): void {
+    if (this.activeRpcAborts.size > 0 || this.rpcDrainWaiters.length === 0) return;
+    const waiters = this.rpcDrainWaiters.splice(0);
+    for (const resolve of waiters) resolve();
+  }
+
   private abortAllActiveRpcs(): void {
     for (const ac of this.activeRpcAborts.values()) {
       try {
@@ -643,6 +691,7 @@ export class TabSyncHub<TEvent> {
       }
     }
     this.activeRpcAborts.clear();
+    this.notifyRpcDrainedIfEmpty();
   }
 
   private pruneExpiredPeers(): void {
@@ -709,6 +758,13 @@ export class TabSyncHub<TEvent> {
       clearTimeout(pending.timer);
       pending.cleanupAbort?.();
       this.pendingRpcs.delete(msg.reqId);
+      pending.onLeaderResolved?.({
+        leaderTabId: msg.fromTabId,
+        leaderBuildVersion:
+          typeof msg.fromBuildVersion === 'string' && msg.fromBuildVersion.trim()
+            ? msg.fromBuildVersion.trim()
+            : null,
+      });
       if (msg.ok) {
         pending.resolve(msg.result);
       } else {
@@ -732,7 +788,8 @@ export class TabSyncHub<TEvent> {
       if (!this.isLeader()) return;
       const ac = this.activeRpcAborts.get(msg.reqId);
       if (ac) {
-        this.activeRpcAborts.delete(msg.reqId);
+        // Keep the RPC entry counted until its handler's `finally` settles so cleanup work
+        // (such as presigned-object DELETE on a cancelled upload) drains before leadership yields.
         try {
           ac.abort();
         } catch {
@@ -777,6 +834,7 @@ export class TabSyncHub<TEvent> {
 
     if (msg.kind === 'rpc-req') {
       if (!this.isLeader() || msg.fromTabId === this.tabId) return;
+      const leaderBuild = this.leader.getOwnBuildVersion();
       if (msg.toLeaderTabId && msg.toLeaderTabId !== this.tabId) {
         // Never execute an RPC addressed to an older leader (prevents double-executing writes
         // across leader handoff). Explicitly mark `uncertainDelivery: false` since it was never dispatched.
@@ -784,6 +842,7 @@ export class TabSyncHub<TEvent> {
           kind: 'rpc-res',
           reqId: msg.reqId,
           fromTabId: this.tabId,
+          ...(leaderBuild ? { fromBuildVersion: leaderBuild } : {}),
           toTabId: msg.fromTabId,
           ok: false,
           error: {
@@ -815,6 +874,7 @@ export class TabSyncHub<TEvent> {
             kind: 'rpc-res',
             reqId: msg.reqId,
             fromTabId: this.tabId,
+            ...(leaderBuild ? { fromBuildVersion: leaderBuild } : {}),
             toTabId: msg.fromTabId,
             ok: true,
             result,
@@ -825,6 +885,7 @@ export class TabSyncHub<TEvent> {
             kind: 'rpc-res',
             reqId: msg.reqId,
             fromTabId: this.tabId,
+            ...(leaderBuild ? { fromBuildVersion: leaderBuild } : {}),
             toTabId: msg.fromTabId,
             ok: false,
             error: serializeError(err),
@@ -833,6 +894,7 @@ export class TabSyncHub<TEvent> {
         .finally(() => {
           if (this.activeRpcAborts.get(msg.reqId) === ac) {
             this.activeRpcAborts.delete(msg.reqId);
+            this.notifyRpcDrainedIfEmpty();
           }
         });
     }

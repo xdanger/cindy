@@ -43,6 +43,7 @@ import {
 } from '../slashCommands';
 import { TabConnectionLeader, type TabLeadershipState } from '../net/tabLeader';
 import { TabSyncHub } from '../net/tabSyncHub';
+import { getCurrentBuildVersion } from '../versionUpdate';
 import { ThreadLiveStateStore } from '../net/threadLiveState';
 import type { PendingThreadCreation } from '../pendingThreadCreation';
 import { compareThreadsByRecency } from '../threadFilters';
@@ -1186,6 +1187,7 @@ export class DemoNaraRuntime {
     this.runsByScheduleId = schedSeed.runsByScheduleId;
 
     this.tabLeader = new TabConnectionLeader({
+      buildVersion: getCurrentBuildVersion(),
       channelName: `nara_demo_leader_${scenario}_v1`,
       storageKey: `nara_demo_lease_${scenario}_v1`,
       lockName: `nara_demo_lock_${scenario}_v1`,
@@ -2946,6 +2948,10 @@ export class DemoNaraRuntime {
 
   getTabLeadership(): TabLeadershipState {
     return this.tabLeader.getState();
+  }
+
+  getLeaderBuildVersion(): string | null {
+    return this.tabLeader.getLeaderBuildVersion();
   }
 
   claimTabLeadership(): void {

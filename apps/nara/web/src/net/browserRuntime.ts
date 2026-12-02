@@ -68,6 +68,7 @@ import {
 } from './localCache';
 import { TabConnectionLeader, type TabLeadershipState } from './tabLeader';
 import { TabSyncHub, type RpcHandlerContext } from './tabSyncHub';
+import { getCurrentBuildVersion } from '../versionUpdate';
 import { ThreadLiveStateStore, type ThreadLiveSnapshot } from './threadLiveState';
 import { BrowserThreadAggregator, makeThreadKey, parseThreadKey } from './threads';
 import { threadDraftSync } from '../draftSync';
@@ -128,6 +129,7 @@ import type {
   UnifiedSchedule,
   UnifiedThread,
   ThreadModelSwitchIntent,
+  SyncProvenance,
   ThreadsResponse,
   WorktreeRemovalPreflight,
 } from '../types';
@@ -785,9 +787,16 @@ export class BrowserNaraRuntime {
   private invalidatedAllDuringRestore = false;
   private flushListenersDispose: (() => void) | null = null;
   private cacheInvalidationUnsub: (() => void) | null = null;
+  private activeLeaderOps = 0;
+  private leaderOpDrainWaiters: Array<() => void> = [];
 
   constructor(opts: BrowserNaraRuntimeOptions = {}) {
-    this.tabLeader = opts.tabLeader ?? new TabConnectionLeader();
+    this.tabLeader =
+      opts.tabLeader ??
+      new TabConnectionLeader({
+        buildVersion: getCurrentBuildVersion(),
+        beforeUpgradeYield: () => this.waitForActiveLeaderWorkToDrain(),
+      });
     this.localCache = opts.localCache ?? new NaraLocalCache();
     this.deviceConfigs = new DeviceConfigSyncStore({
       invoke: (deviceId, channel, args) => this.controller.invoke(deviceId, channel, args),
@@ -965,16 +974,16 @@ export class BrowserNaraRuntime {
         this.emitLocal({ type: 'status', data: this.controller.getStatusSnapshot() });
       }
       this.emitLocal({ type: 'tab-leadership', data: leadership });
-      if (!this.hasCompletedInitialBootstrap) return;
-      if (leadership === 'leader') {
-        void this.handlePromotedToLeader();
-      } else {
+      if (leadership !== 'leader') {
         this.clearBackgroundAuthRetry(true);
         this.confirmedThreadSubscriptions.clear();
         this.releaseAllLeaderConfigRetainers();
         draftCloudSocket.setSession(null);
         void this.controller.stop();
+        return;
       }
+      if (!this.hasCompletedInitialBootstrap) return;
+      void this.handlePromotedToLeader();
     });
 
     this.auth.onChange((state) => {
@@ -1253,13 +1262,14 @@ export class BrowserNaraRuntime {
             if (scope && scope !== this.activeScope) {
               await this.activateScope(scope);
             }
+            if (this.tabLeader.getState() !== 'leader') return;
             this.startBackgroundAuthRestore(scope, snap);
             startedBgRestore = true;
           } else {
             this.isRestoringSession = true;
             this.restoreInvalidationSnapshot = snap;
             try {
-              await this.auth.restoreSession();
+              await this.runTrackedLeaderOp(() => this.auth.restoreSession());
             } finally {
               this.isRestoringSession = false;
               this.restoreInvalidationSnapshot = null;
@@ -1297,6 +1307,59 @@ export class BrowserNaraRuntime {
     return this.tabLeader.getState() === 'standby' && this.tabHub.hasChannel();
   }
 
+  private async runTrackedLeaderOp<T>(fn: () => Promise<T>): Promise<T> {
+    this.activeLeaderOps += 1;
+    try {
+      return await fn();
+    } finally {
+      this.activeLeaderOps = Math.max(0, this.activeLeaderOps - 1);
+      if (this.activeLeaderOps === 0 && this.leaderOpDrainWaiters.length > 0) {
+        const waiters = this.leaderOpDrainWaiters.splice(0);
+        for (const resolve of waiters) resolve();
+      }
+    }
+  }
+
+  private waitForLocalLeaderOpsIdle(timeoutMs: number): Promise<boolean> {
+    if (this.activeLeaderOps === 0) return Promise.resolve(true);
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const finish = (drained: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        const idx = this.leaderOpDrainWaiters.indexOf(onDrained);
+        if (idx >= 0) this.leaderOpDrainWaiters.splice(idx, 1);
+        resolve(drained);
+      };
+      const onDrained = () => finish(true);
+      const timer = setTimeout(() => finish(this.activeLeaderOps === 0), timeoutMs);
+      this.leaderOpDrainWaiters.push(onDrained);
+    });
+  }
+
+  private async waitForActiveLeaderWorkToDrain(timeoutMs = 15_000): Promise<boolean> {
+    if (this.auth.hasActivePendingLogin() || this.auth.getRefreshRetryAfterMs() > 0) return false;
+    const deadline = Date.now() + timeoutMs;
+    while (
+      this.activeLeaderOps > 0 ||
+      this.tabHub.hasActiveRpcs() ||
+      this.auth.hasRefreshInFlight()
+    ) {
+      if (this.auth.hasActivePendingLogin() || this.auth.getRefreshRetryAfterMs() > 0) return false;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return false;
+      if (this.activeLeaderOps > 0) {
+        await this.waitForLocalLeaderOpsIdle(remaining);
+      } else if (this.auth.hasRefreshInFlight()) {
+        await this.auth.waitForRefreshInFlight(remaining);
+      } else {
+        await this.tabHub.waitForActiveRpcsToDrain(remaining);
+      }
+    }
+    return !this.auth.hasActivePendingLogin() && this.auth.getRefreshRetryAfterMs() <= 0;
+  }
+
   private async runOrProxy<T>(
     method: string,
     args: unknown[],
@@ -1306,28 +1369,49 @@ export class BrowserNaraRuntime {
       signal?: AbortSignal;
       onProgress?: (loadedBytes: number, totalBytes: number) => void;
       retryOnFailover?: boolean;
+      onAttempt?: (provenance: SyncProvenance) => void;
     },
   ): Promise<T> {
+    const runLocal = async (): Promise<T> => {
+      if (this.promotionPromise) await this.promotionPromise;
+      opts?.onAttempt?.({ tabRole: 'leader' });
+      return this.runTrackedLeaderOp(localFn);
+    };
+    const runProxy = (): Promise<T> => {
+      if (!opts?.onAttempt) {
+        return this.tabHub.callRpc<T>(method, args, opts);
+      }
+      opts.onAttempt({
+        tabRole: 'standby',
+        leaderBuildVersion: this.tabLeader.getLeaderBuildVersion() ?? 'unknown',
+      });
+      return this.tabHub.callRpc<T>(method, args, {
+        ...opts,
+        onLeaderResolved: ({ leaderBuildVersion }) => {
+          opts.onAttempt?.({
+            tabRole: 'standby',
+            leaderBuildVersion: leaderBuildVersion ?? 'unknown',
+          });
+        },
+      });
+    };
     if (this.tabLeader.isLegacyLeader()) {
       // A pre-update tab without TabSyncHub took over at runtime; reclaim leadership so
       // this hub-capable tab serves requests cleanly while the legacy tab yields into standby.
       const nextState = await this.tabLeader.claimFromLegacy().catch(() => this.tabLeader.getState());
       if (nextState === 'leader') {
-        if (this.promotionPromise) await this.promotionPromise;
-        return localFn();
+        return runLocal();
       }
     }
     if (!this.isFollowerProxy()) {
-      if (this.promotionPromise) await this.promotionPromise;
-      return localFn();
+      return runLocal();
     }
     try {
-      return await this.tabHub.callRpc<T>(method, args, opts);
+      return await runProxy();
     } catch (err) {
       const code = err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined;
       if (code === 'PROMOTED_TO_LEADER') {
-        if (this.promotionPromise) await this.promotionPromise;
-        return localFn();
+        return runLocal();
       }
       if (
         code === 'LEADER_CHANGED_BEFORE_DISPATCH' ||
@@ -1335,11 +1419,10 @@ export class BrowserNaraRuntime {
       ) {
         const role = await this.tabHub.waitForLeader().catch(() => null);
         if (role === 'leader') {
-          if (this.promotionPromise) await this.promotionPromise;
-          return localFn();
+          return runLocal();
         }
         if (role === 'follower') {
-          return this.tabHub.callRpc<T>(method, args, opts);
+          return runProxy();
         }
       }
       throw err;
@@ -2588,7 +2671,9 @@ export class BrowserNaraRuntime {
     expectedScope: string | null,
     snapshot: CacheInvalidationSnapshot | null,
   ): void {
-    if (this.disposed || this.backgroundAuthRestorePromise) return;
+    if (this.disposed || this.backgroundAuthRestorePromise || this.isFollowerProxy()) {
+      return;
+    }
     this.clearBackgroundAuthRetry(false);
     this.isRestoringSession = true;
     this.restoreInvalidationSnapshot = snapshot ?? this.localCache.snapshotInvalidationState();
@@ -2596,7 +2681,7 @@ export class BrowserNaraRuntime {
     let work: Promise<void> | null = null;
     work = (async () => {
       try {
-        await this.auth.restoreSession();
+        await this.runTrackedLeaderOp(() => this.auth.restoreSession());
         if (this.disposed || this.auth.getRegion() !== startRegion) return;
         if (this.auth.getState().authenticated) {
           const restoredScope = this.getCurrentScope();
@@ -2705,6 +2790,11 @@ export class BrowserNaraRuntime {
             return;
           }
           await this.activateScope(hydratedScope);
+          if (this.isFollowerProxy()) {
+            this.isRestoringSession = false;
+            this.restoreInvalidationSnapshot = null;
+            return;
+          }
           if (this.tabLeader.getState() === 'leader') {
             this.tabHub.announceLeaderReady();
           }
@@ -2713,8 +2803,13 @@ export class BrowserNaraRuntime {
           return;
         }
 
+        if (this.isFollowerProxy()) {
+          this.isRestoringSession = false;
+          this.restoreInvalidationSnapshot = null;
+          return;
+        }
         try {
-          await this.auth.restoreSession();
+          await this.runTrackedLeaderOp(() => this.auth.restoreSession());
         } finally {
           this.isRestoringSession = false;
         }
@@ -2795,6 +2890,10 @@ export class BrowserNaraRuntime {
 
   getTabLeadership(): TabLeadershipState {
     return this.tabLeader.getState();
+  }
+
+  getLeaderBuildVersion(): string | null {
+    return this.tabLeader.getLeaderBuildVersion();
   }
 
   claimTabLeadership(): void {
@@ -3374,19 +3473,47 @@ export class BrowserNaraRuntime {
     executorId?: string | null,
     force = false,
   ): Promise<ThreadsResponse> {
-    if (this.isFollowerProxy()) {
-      const res = await this.runOrProxy<ThreadsResponse>(
-        'listThreads',
-        [status, limit, executorId, force],
-        () => this.listThreads(status, limit, executorId, force),
-        { retryOnFailover: true },
-      );
-      if (!executorId && Array.isArray(res.runners)) {
-        this.cachedRunners = res.runners.map((r) => ({ ...r }));
+    const attachProvenance = (err: unknown, provenance: SyncProvenance): void => {
+      if (err && typeof err === 'object') {
+        (err as { syncProvenance?: SyncProvenance }).syncProvenance = provenance;
       }
-      return res;
+    };
+    if (this.isFollowerProxy()) {
+      let attemptProvenance: SyncProvenance = {
+        tabRole: 'standby',
+        leaderBuildVersion: this.tabLeader.getLeaderBuildVersion() ?? 'unknown',
+      };
+      try {
+        const res = await this.runOrProxy<ThreadsResponse>(
+          'listThreads',
+          [status, limit, executorId, force],
+          () => this.listThreadsForCaller(status, limit, executorId, force, this.tabLeader.tabId),
+          {
+            retryOnFailover: true,
+            onAttempt: (prov) => {
+              attemptProvenance = prov;
+            },
+          },
+        );
+        if (!executorId && Array.isArray(res.runners)) {
+          this.cachedRunners = res.runners.map((r) => ({ ...r }));
+        }
+        return { ...res, syncProvenance: attemptProvenance };
+      } catch (err) {
+        attachProvenance(err, attemptProvenance);
+        throw err;
+      }
     }
-    return this.listThreadsForCaller(status, limit, executorId, force, this.tabLeader.tabId);
+    const localProvenance: SyncProvenance = { tabRole: 'leader' };
+    try {
+      const res = await this.runTrackedLeaderOp(() =>
+        this.listThreadsForCaller(status, limit, executorId, force, this.tabLeader.tabId),
+      );
+      return { ...res, syncProvenance: localProvenance };
+    } catch (err) {
+      attachProvenance(err, localProvenance);
+      throw err;
+    }
   }
 
   private async listThreadsForCaller(
@@ -3701,7 +3828,9 @@ export class BrowserNaraRuntime {
         this.endThreadOp(threadId);
       }
     }
-    return this.getThreadMessagesForCaller(threadId, limit, this.tabLeader.tabId);
+    return this.runTrackedLeaderOp(() =>
+      this.getThreadMessagesForCaller(threadId, limit, this.tabLeader.tabId),
+    );
   }
 
   private async getThreadMessagesForCaller(
@@ -4052,14 +4181,16 @@ export class BrowserNaraRuntime {
       }
 
       // 2. Remote fetch from runner over device-link with `limit + 1` probe.
-      const remote = await this.fetchOlderRemotePage({
-        executorId,
-        sessionId,
-        beforeId,
-        beforeTs,
-        beforeRowid,
-        pageSize,
-      });
+      const remote = await this.runTrackedLeaderOp(() =>
+        this.fetchOlderRemotePage({
+          executorId,
+          sessionId,
+          beforeId,
+          beforeTs,
+          beforeRowid,
+          pageSize,
+        }),
+      );
 
       if (
         this.scopeGeneration !== startGen ||
@@ -4415,6 +4546,7 @@ export class BrowserNaraRuntime {
           }
         }
 
+        this.inFlightOlderRevalidations.delete(inflightKey);
         this.emit({
           type: 'thread-history-revalidated',
           data: {
@@ -4865,7 +4997,7 @@ export class BrowserNaraRuntime {
     opts?: { thumbnail?: boolean; sha256?: string; signal?: AbortSignal },
   ): Promise<{ url: string; mimeType: string; size: number; revoke?: () => void }> {
     if (!this.isFollowerProxy()) {
-      return this.controller.fetchRemoteMedia(deviceId, url, opts);
+      return this.runTrackedLeaderOp(() => this.controller.fetchRemoteMedia(deviceId, url, opts));
     }
     const transferred = await this.runOrProxy<{ blob: Blob; mimeType: string; size: number }>(
       'fetchRemoteMediaBlob',
@@ -6002,7 +6134,9 @@ export class BrowserNaraRuntime {
 
     if (id) this.inFlightRenames.add(id);
     try {
-      const renamed = await this.controller.renameDevice(deviceId, name, assertScopeCurrent);
+      const renamed = await this.runTrackedLeaderOp(() =>
+        this.controller.renameDevice(deviceId, name, assertScopeCurrent),
+      );
       assertScopeCurrent();
       applyLocalRename(renamed.deviceId, renamed.name);
       this.emit({ type: 'runner-renamed', data: { deviceId: renamed.deviceId, name: renamed.name } });

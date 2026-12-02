@@ -400,6 +400,8 @@ export const api = {
 
   getTabLeadership: (): 'leader' | 'standby' => runtime.getTabLeadership(),
 
+  getLeaderBuildVersion: (): string | null => runtime.getLeaderBuildVersion(),
+
   claimTabLeadership: (): void => runtime.claimTabLeadership(),
 
   getDiagnosticsAuthContext: (opts?: {
