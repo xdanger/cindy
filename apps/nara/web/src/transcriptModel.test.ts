@@ -1405,4 +1405,77 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
       expect(textKeyed[1].classification.items[0]?.answerItems).toEqual(['Yes']);
     }
   });
+
+  // Basis: Multi-segment assistant turns (including steer injections) must aggregate token counts across the user round so footer token totals match Desktop's `collectAssistantTurnUsageDetails`, while preserving single-segment usage when history begins mid-turn without a user boundary.
+  // Coverage gap: prior transcriptModel tests did not verify `usage` aggregation across assistant segments or steer boundary handling.
+  // Minimal failing input: user prompt followed by two assistant segments separated by a `delivery: 'steer'` user message.
+  // Tier: unit
+  it('aggregates turn usage tokens across assistant segments within a user round while ignoring steer boundaries', () => {
+    const items = buildTranscriptItems([
+      { id: 'u1', clientId: 'uc1', role: 'user', content: 'Fix bug', createdAt: 1000 },
+      {
+        id: 'a1',
+        clientId: 'ac1',
+        role: 'assistant',
+        content: 'Investigating…',
+        createdAt: 1100,
+        agentMeta: {
+          turnUsageDetails: { inputTokens: 1000, outputTokens: 200, totalTokens: 1200 },
+        },
+      },
+      {
+        id: 'u-steer',
+        clientId: 'uc-steer',
+        role: 'user',
+        content: 'Also check tests',
+        createdAt: 1200,
+        agentMeta: { delivery: 'steer' },
+      },
+      {
+        id: 'a2',
+        clientId: 'ac2',
+        role: 'assistant',
+        content: 'Done!',
+        createdAt: 1300,
+        agentMeta: {
+          userTurnCostUsd: 0.05,
+          turnUsageDetails: { inputTokens: 500, outputTokens: 300, totalTokens: 800 },
+        },
+      },
+    ]);
+
+    const finalAssistant = items.find((item) => item.kind === 'assistant' && item.clientId === 'ac2');
+    expect(finalAssistant?.kind).toBe('assistant');
+    if (finalAssistant?.kind === 'assistant') {
+      expect(finalAssistant.usage?.totalTokens).toBe(2000);
+      expect(finalAssistant.usage?.inputTokens).toBe(1500);
+      expect(finalAssistant.usage?.outputTokens).toBe(500);
+      expect(finalAssistant.usage?.money?.amount).toBe(0.05);
+    }
+
+    // Without a preceding user boundary, do not merge earlier partial-turn segments.
+    const partialItems = buildTranscriptItems([
+      {
+        id: 'pa1',
+        clientId: 'pac1',
+        role: 'assistant',
+        content: 'Part 1',
+        createdAt: 100,
+        agentMeta: { turnUsageDetails: { totalTokens: 400 } },
+      },
+      {
+        id: 'pa2',
+        clientId: 'pac2',
+        role: 'assistant',
+        content: 'Part 2',
+        createdAt: 200,
+        agentMeta: { turnUsageDetails: { totalTokens: 300 } },
+      },
+    ]);
+    const lastPartial = partialItems[1];
+    expect(lastPartial?.kind).toBe('assistant');
+    if (lastPartial?.kind === 'assistant') {
+      expect(lastPartial.usage?.totalTokens).toBe(300);
+    }
+  });
 });

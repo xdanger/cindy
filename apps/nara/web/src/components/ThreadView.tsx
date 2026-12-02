@@ -2532,21 +2532,41 @@ export function ThreadView({
     return { showBar, canForkRow, lastCompletedAssistantIndex };
   }, [transcriptItems, hasMoreOlder, inTurn, threadCanFork]);
 
-  // If the URL carries a `#msg=<clientId>` anchor, locate the message in the DOM — or fetch
-  // its surrounding window from the runner when it lies outside the currently loaded tail.
+  // Track URL hash reactively so fragment-only navigation (`#msg=...`) and browser
+  // Back/Forward re-target within the currently open thread.
+  const [urlHash, setUrlHash] = useState(() =>
+    typeof window !== 'undefined' ? window.location.hash : '',
+  );
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const syncHash = () => setUrlHash(window.location.hash);
+    syncHash();
+    window.addEventListener('hashchange', syncHash);
+    window.addEventListener('popstate', syncHash);
+    return () => {
+      window.removeEventListener('hashchange', syncHash);
+      window.removeEventListener('popstate', syncHash);
+    };
+  }, [activeThread.id]);
+
+  // If the URL carries a `#msg=<clientId>` anchor, locate the message in the DOM — or walk
+  // contiguous older pages when it lies outside the currently loaded tail.
   const lastAnchoredHashRef = useRef<string | null>(null);
   const fetchedAnchorHashRef = useRef<string | null>(null);
   const onLoadMessageAroundClientIdRef = useRef(onLoadMessageAroundClientId);
   onLoadMessageAroundClientIdRef.current = onLoadMessageAroundClientId;
   useEffect(() => {
     if (typeof window === 'undefined' || !isChatTabActive || loadingMessages) return;
-    const hash = window.location.hash;
-    if (!hash.startsWith('#msg=')) return;
-    const anchorKey = `${activeThread.id}::${hash}`;
+    if (!urlHash.startsWith('#msg=')) {
+      lastAnchoredHashRef.current = null;
+      fetchedAnchorHashRef.current = null;
+      return;
+    }
+    const anchorKey = `${activeThread.id}::${urlHash}`;
     if (lastAnchoredHashRef.current === anchorKey) return;
     let targetClientId = '';
     try {
-      targetClientId = decodeURIComponent(hash.slice('#msg='.length));
+      targetClientId = decodeURIComponent(urlHash.slice('#msg='.length));
     } catch {
       lastAnchoredHashRef.current = anchorKey;
       return;
@@ -2574,7 +2594,14 @@ export function ThreadView({
         .current(activeThread.id, targetClientId)
         .catch(() => undefined);
     }
-  }, [activeThread.id, activeThread.executorOnline, isChatTabActive, loadingMessages, transcriptItems.length]);
+  }, [
+    activeThread.id,
+    activeThread.executorOnline,
+    isChatTabActive,
+    loadingMessages,
+    transcriptItems.length,
+    urlHash,
+  ]);
 
   const activeFeatureLabel = activeFeatureTab
     ? activeFeatureTab.title?.trim() || t(FEATURE_TAB_LABEL_KEYS[activeFeatureTab.kind])

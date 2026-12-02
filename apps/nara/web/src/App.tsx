@@ -5615,16 +5615,21 @@ export function App() {
 
   const handleLoadMessageAroundClientId = useCallback(
     async (threadId: string, messageClientId: string): Promise<boolean> => {
-      const around = await api.getMessagesAroundClientId(threadId, messageClientId, 20);
-      if (around.length === 0 || activeThreadIdRef.current !== threadId) return false;
-      const { merged, addedCount } = mergeOlderMessages(around, messagesRef.current);
-      if (addedCount > 0) {
-        messagesRef.current = merged;
-        setMessages(merged);
+      // Walk contiguous older pages via handleLoadOlderMessages (bounded to 6 pages) so
+      // history stays strictly gap-free and guarded by `olderLoadSeqRef` against deletes & `/clear`.
+      const maxPages = 6;
+      for (let page = 0; page < maxPages; page += 1) {
+        if (activeThreadIdRef.current !== threadId) return false;
+        if (messagesRef.current.some((m) => m.clientId === messageClientId)) return true;
+        if (!hasMoreOlderRef.current) return false;
+        const res = await handleLoadOlderMessages();
+        if (activeThreadIdRef.current !== threadId) return false;
+        if (messagesRef.current.some((m) => m.clientId === messageClientId)) return true;
+        if (!res.hasMoreOlder || res.loadedCount === 0 || res.failed) return false;
       }
-      return around.some((m) => m.clientId === messageClientId);
+      return messagesRef.current.some((m) => m.clientId === messageClientId);
     },
-    [],
+    [handleLoadOlderMessages],
   );
 
   const executeForkThread = useCallback(

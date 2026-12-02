@@ -931,6 +931,63 @@ function extractTurnUsage(agentMeta: unknown): TranscriptTurnUsage | undefined {
   };
 }
 
+function isUserTurnBoundaryMessage(msg: RawMessage): boolean {
+  if (msg.role !== 'user') return false;
+  const meta = asRecord(msg.agentMeta);
+  if (readString(meta?.delivery) === 'steer') return false;
+  if (readString(meta?.systemCardType) === 'auto-resume') return false;
+  return true;
+}
+
+function aggregateRoundTurnUsage(
+  segments: readonly TranscriptTurnUsage[],
+  latest: TranscriptTurnUsage,
+): TranscriptTurnUsage {
+  if (segments.length <= 1) return latest;
+  let totalTokens = 0;
+  let hasTotal = false;
+  let inputTokens = 0;
+  let hasInput = false;
+  let outputTokens = 0;
+  let hasOutput = false;
+  let cacheReadTokens = 0;
+  let hasCacheRead = false;
+  let cacheCreateTokens = 0;
+  let hasCacheCreate = false;
+
+  for (const seg of segments) {
+    if (seg.totalTokens !== undefined) {
+      totalTokens += seg.totalTokens;
+      hasTotal = true;
+    }
+    if (seg.inputTokens !== undefined) {
+      inputTokens += seg.inputTokens;
+      hasInput = true;
+    }
+    if (seg.outputTokens !== undefined) {
+      outputTokens += seg.outputTokens;
+      hasOutput = true;
+    }
+    if (seg.cacheReadTokens !== undefined) {
+      cacheReadTokens += seg.cacheReadTokens;
+      hasCacheRead = true;
+    }
+    if (seg.cacheCreateTokens !== undefined) {
+      cacheCreateTokens += seg.cacheCreateTokens;
+      hasCacheCreate = true;
+    }
+  }
+
+  return {
+    ...latest,
+    ...(hasTotal ? { totalTokens } : {}),
+    ...(hasInput ? { inputTokens } : {}),
+    ...(hasOutput ? { outputTokens } : {}),
+    ...(hasCacheRead ? { cacheReadTokens } : {}),
+    ...(hasCacheCreate ? { cacheCreateTokens } : {}),
+  };
+}
+
 function flattenMessage(
   msg: RawMessage,
   idx: number,
@@ -1311,11 +1368,25 @@ export function buildTranscriptItems(
     ev.localAtMs = ev.localAtMs === undefined ? atMs : Math.min(ev.localAtMs, atMs);
   };
 
+  let hasUserTurnBoundary = false;
+  let roundUsageSegments: TranscriptTurnUsage[] = [];
+
   messages.forEach((msg, idx) => {
     const ts = parseMessageTimestamp(msg.createdAt) ?? undefined;
     const msgClientId =
       typeof msg.clientId === 'string' && msg.clientId.trim() ? msg.clientId.trim() : undefined;
-    const msgUsage = msg.role === 'assistant' ? extractTurnUsage(msg.agentMeta) : undefined;
+    if (isUserTurnBoundaryMessage(msg)) {
+      hasUserTurnBoundary = true;
+      roundUsageSegments = [];
+    }
+    const rawMsgUsage = msg.role === 'assistant' ? extractTurnUsage(msg.agentMeta) : undefined;
+    let effectiveMsgUsage = rawMsgUsage;
+    if (rawMsgUsage) {
+      roundUsageSegments.push(rawMsgUsage);
+      if (hasUserTurnBoundary && roundUsageSegments.length > 1) {
+        effectiveMsgUsage = aggregateRoundTurnUsage(roundUsageSegments, rawMsgUsage);
+      }
+    }
     const events = flattenMessage(msg, idx, options?.pendingInteractionIds);
     let lastAssistantEvent: Extract<FlatEvent, { kind: 'assistant' }> | null = null;
     for (const ev of events) {
@@ -1350,8 +1421,8 @@ export function buildTranscriptItems(
         if (typeof msg.clientId === 'string' && msg.clientId) persistedThinkingByIdSinceUser.set(msg.clientId, ev);
       }
     }
-    if (lastAssistantEvent && msgUsage) {
-      lastAssistantEvent.usage = msgUsage;
+    if (lastAssistantEvent && effectiveMsgUsage) {
+      lastAssistantEvent.usage = effectiveMsgUsage;
     }
     flat.push(...events);
   });
