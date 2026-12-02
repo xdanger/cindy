@@ -87,11 +87,13 @@ type HubMessage<TEvent> =
   | {
       kind: 'event';
       fromLeaderTabId: string;
+      fromBuildVersion?: string;
       event: TEvent;
     }
   | {
       kind: 'leader-ready';
       leaderTabId: string;
+      fromBuildVersion?: string;
     }
   | {
       kind: 'peer-state';
@@ -193,6 +195,7 @@ export class TabSyncHub<TEvent> {
   private channel: BroadcastChannel | null = null;
   private started = false;
   private knownLeaderTabId: string | null = null;
+  private knownLeaderBuildVersion: string | null = null;
   private leaderReadyWaiters: Array<() => void> = [];
 
   // Follower -> Leader pending calls
@@ -255,16 +258,16 @@ export class TabSyncHub<TEvent> {
       }
     }
 
-    this.knownLeaderTabId = this.leader.getLeaderTabId();
+    this.setKnownLeader(this.leader.getLeaderTabId(), this.leader.getLeaderBuildVersion());
 
     this.unsubscribeLeaderState = this.leader.onChange((state: TabLeadershipState) => {
       if (state === 'leader') {
-        this.knownLeaderTabId = this.tabId;
+        this.setKnownLeader(this.tabId, this.leader.getOwnBuildVersion());
         this.wakeLeaderWaiters();
         // Seed leader's peer maps with our own local subscriptions
         this.peerThreads.set(this.tabId, new Set(this.localSubscribedThreads));
         this.peerConfigs.set(this.tabId, new Set(this.localRetainedConfigs.keys()));
-        this.post({ kind: 'leader-ready', leaderTabId: this.tabId });
+        this.postLeaderReady();
       } else {
         // Demoted from leader: clear remote peer maps and announce our own state to new leader
         for (const key of [...this.peerThreads.keys()]) {
@@ -282,7 +285,10 @@ export class TabSyncHub<TEvent> {
 
     this.unsubscribeLeaderId = this.leader.onLeaderChange((nextLeaderId) => {
       const prev = this.knownLeaderTabId;
-      this.knownLeaderTabId = nextLeaderId;
+      this.setKnownLeader(
+        nextLeaderId,
+        nextLeaderId ? this.leader.getLeaderBuildVersion() : null,
+      );
       if (prev && prev !== nextLeaderId && !this.isLeader()) {
         // Previous leader went away while RPCs may already have been dispatched to Desktop;
         // mark delivery status as uncertain so write callers preserve attachments and clientId.
@@ -336,20 +342,59 @@ export class TabSyncHub<TEvent> {
     if (this.isLeader()) {
       this.peerThreads.set(this.tabId, new Set(this.localSubscribedThreads));
       this.peerConfigs.set(this.tabId, new Set(this.localRetainedConfigs.keys()));
-      this.post({ kind: 'leader-ready', leaderTabId: this.tabId });
+      this.postLeaderReady();
     } else {
       this.announcePeerState();
     }
   }
 
+  private setKnownLeader(tabId: string | null, buildVersion?: string | null): void {
+    const cleanBuild =
+      typeof buildVersion === 'string' && buildVersion.trim() ? buildVersion.trim() : null;
+    if (this.knownLeaderTabId !== tabId) {
+      this.knownLeaderTabId = tabId;
+      this.knownLeaderBuildVersion = cleanBuild;
+      return;
+    }
+    if (cleanBuild !== null) {
+      this.knownLeaderBuildVersion = cleanBuild;
+    }
+  }
+
+  private resolveLeaderBuildVersion(targetLeaderTabId: string | null): string | null {
+    if (!targetLeaderTabId) return null;
+    if (this.knownLeaderTabId === targetLeaderTabId && this.knownLeaderBuildVersion) {
+      return this.knownLeaderBuildVersion;
+    }
+    if (this.leader.getLeaderTabId() === targetLeaderTabId) {
+      return this.leader.getLeaderBuildVersion();
+    }
+    return null;
+  }
+
+  private postLeaderReady(): void {
+    const ownBuild = this.leader.getOwnBuildVersion();
+    this.post({
+      kind: 'leader-ready',
+      leaderTabId: this.tabId,
+      ...(ownBuild ? { fromBuildVersion: ownBuild } : {}),
+    });
+  }
+
   announceLeaderReady(): void {
     if (!this.started || !this.isLeader()) return;
-    this.post({ kind: 'leader-ready', leaderTabId: this.tabId });
+    this.postLeaderReady();
   }
 
   broadcastEvent(event: TEvent): void {
     if (!this.started || !this.isLeader()) return;
-    this.post({ kind: 'event', fromLeaderTabId: this.tabId, event });
+    const ownBuild = this.leader.getOwnBuildVersion();
+    this.post({
+      kind: 'event',
+      fromLeaderTabId: this.tabId,
+      ...(ownBuild ? { fromBuildVersion: ownBuild } : {}),
+      event,
+    });
   }
 
   /**
@@ -593,7 +638,7 @@ export class TabSyncHub<TEvent> {
       const targetLeaderTabId = this.knownLeaderTabId ?? this.leader.getLeaderTabId();
       opts?.onLeaderResolved?.({
         leaderTabId: targetLeaderTabId,
-        leaderBuildVersion: this.leader.getLeaderBuildVersion(),
+        leaderBuildVersion: this.resolveLeaderBuildVersion(targetLeaderTabId),
       });
 
       this.post({
@@ -735,7 +780,7 @@ export class TabSyncHub<TEvent> {
     if (msg.kind === 'leader-ready') {
       if (msg.leaderTabId === this.tabId) return;
       if (!this.isLeader()) {
-        this.knownLeaderTabId = msg.leaderTabId;
+        this.setKnownLeader(msg.leaderTabId, msg.fromBuildVersion);
         this.wakeLeaderWaiters();
         this.announcePeerState();
         this.onLeaderReadyFn?.(msg.leaderTabId);
@@ -745,7 +790,7 @@ export class TabSyncHub<TEvent> {
 
     if (msg.kind === 'event') {
       if (msg.fromLeaderTabId === this.tabId || this.isLeader()) return;
-      this.knownLeaderTabId = msg.fromLeaderTabId;
+      this.setKnownLeader(msg.fromLeaderTabId, msg.fromBuildVersion);
       this.wakeLeaderWaiters();
       this.onRemoteEventFn(msg.event);
       return;

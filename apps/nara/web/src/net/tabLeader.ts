@@ -59,7 +59,6 @@ const UPGRADE_CHALLENGER_RENEW_MS = 10_000;
 const UPGRADE_RETRY_UNACKED_DELAY_MS = 5_000;
 const MAX_UNACKED_UPGRADE_RETRIES = 2;
 const MAX_ACKED_UPGRADE_RETRIES = 6;
-const MAX_ACKED_UPGRADE_RENEWALS = 30;
 const BUILD_VERSION_TIMESTAMP_RE = /^(?:[0-9a-f]{7,40}-)?(\d{13,15})$/i;
 
 /**
@@ -139,7 +138,6 @@ export class TabConnectionLeader {
   private lastUpgradeRequestTarget: string | null = null;
   private lastUpgradeRequestAt = 0;
   private upgradeRequestRetries = 0;
-  private upgradeAckRenewals = 0;
   private upgradeAckReceived = false;
   private listeners = new Set<(state: TabLeadershipState) => void>();
   private leaderListeners = new Set<(leaderTabId: string | null) => void>();
@@ -348,7 +346,6 @@ export class TabConnectionLeader {
     this.lastUpgradeRequestTarget = null;
     this.lastUpgradeRequestAt = 0;
     this.upgradeRequestRetries = 0;
-    this.upgradeAckRenewals = 0;
     this.upgradeAckReceived = false;
   }
 
@@ -625,9 +622,7 @@ export class TabConnectionLeader {
     this.clearUpgradeRetryTimer();
     if (!this.active || this.released || this.state === 'leader') return;
     const isRenewal = opts?.isRenewal === true;
-    if (isRenewal) {
-      if (this.upgradeAckRenewals >= MAX_ACKED_UPGRADE_RENEWALS) return;
-    } else {
+    if (!isRenewal) {
       const maxRetries = this.upgradeAckReceived ? MAX_ACKED_UPGRADE_RETRIES : MAX_UNACKED_UPGRADE_RETRIES;
       if (this.upgradeRequestRetries >= maxRetries) return;
     }
@@ -653,9 +648,7 @@ export class TabConnectionLeader {
         this.clearUpgradeRequestState();
         return;
       }
-      if (isRenewal) {
-        this.upgradeAckRenewals += 1;
-      } else {
+      if (!isRenewal) {
         this.upgradeRequestRetries += 1;
       }
       this.requestBuildUpgrade(targetTabId, { force: true });
@@ -669,10 +662,8 @@ export class TabConnectionLeader {
     if (!opts?.force && this.lastUpgradeRequestTarget === targetKey) {
       if (now - this.lastUpgradeRequestAt < UPGRADE_DRAIN_WAIT_MS) return;
       this.upgradeRequestRetries = 0;
-      this.upgradeAckRenewals = 0;
     } else if (this.lastUpgradeRequestTarget !== targetKey) {
       this.upgradeRequestRetries = 0;
-      this.upgradeAckRenewals = 0;
       this.upgradeAckReceived = false;
     }
     this.lastUpgradeRequestTarget = targetKey;

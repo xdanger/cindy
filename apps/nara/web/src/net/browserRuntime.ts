@@ -979,7 +979,9 @@ export class BrowserNaraRuntime {
         this.confirmedThreadSubscriptions.clear();
         this.releaseAllLeaderConfigRetainers();
         draftCloudSocket.setSession(null);
-        void this.controller.stop();
+        // Same-account demotion: keep already-fetched media preview blob URLs valid in this tab's UI
+        // (sign-out / region switch / dispose still call `stop()` without `preserveMediaCache`).
+        void this.controller.stop({ preserveMediaCache: true });
         return;
       }
       if (!this.hasCompletedInitialBootstrap) return;
@@ -4363,14 +4365,16 @@ export class BrowserNaraRuntime {
     this.inFlightOlderRevalidations.add(inflightKey);
     this.beginThreadOp(params.threadId);
 
-    void this.fetchOlderRemotePage({
-      executorId: params.executorId,
-      sessionId: params.sessionId,
-      beforeId: params.beforeId,
-      beforeTs: params.beforeTs,
-      beforeRowid: params.beforeRowid,
-      pageSize: params.pageSize,
-    })
+    void this.runTrackedLeaderOp(() =>
+      this.fetchOlderRemotePage({
+        executorId: params.executorId,
+        sessionId: params.sessionId,
+        beforeId: params.beforeId,
+        beforeTs: params.beforeTs,
+        beforeRowid: params.beforeRowid,
+        pageSize: params.pageSize,
+      }),
+    )
       .then((remote) => {
         if (
           this.scopeGeneration !== params.startGen ||

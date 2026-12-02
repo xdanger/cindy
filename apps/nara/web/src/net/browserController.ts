@@ -1542,12 +1542,15 @@ export class BrowserNaraController {
     });
   }
 
-  async stop(): Promise<void> {
+  async stop(opts?: { preserveMediaCache?: boolean }): Promise<void> {
     this.startGeneration += 1;
-    await this.stopInternal(true);
+    await this.stopInternal(true, opts);
   }
 
-  private async stopInternal(emitStatus: boolean): Promise<void> {
+  private async stopInternal(
+    emitStatus: boolean,
+    opts?: { preserveMediaCache?: boolean },
+  ): Promise<void> {
     this.statusOnlineEpoch += 1;
     this.disposeLifecycleListeners();
     this.startedScope = null;
@@ -1570,8 +1573,10 @@ export class BrowserNaraController {
     this.authenticatedPeerAgentNetMode.clear();
     this.directoryDiscoveryInFlight = null;
     this.lastDirectorySuccessAt = 0;
-    sentMediaPreviewCache.clear();
-    remoteMediaCache.clear();
+    if (!opts?.preserveMediaCache) {
+      sentMediaPreviewCache.clear();
+      remoteMediaCache.clear();
+    }
     this.client?.stop();
     this.client = null;
     this.routedClient = null;
