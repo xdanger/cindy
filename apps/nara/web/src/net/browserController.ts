@@ -389,8 +389,8 @@ export class BrowserNaraController {
   private disconnectedAgentNetPeers = new Set<string>();
   private nextPeerConnectionId = 0;
   private lifecycleListenersDispose: (() => void) | null = null;
-  private hiddenSuspendTimer: ReturnType<typeof setInterval> | null = null;
-  private lastHiddenTickAt: number | null = null;
+  private suspendWatchTimer: ReturnType<typeof setInterval> | null = null;
+  private lastSuspendTickAt: number | null = null;
   private detectedSuspendWhileHidden = false;
   private wasFrozen = false;
   private wasOffline = false;
@@ -877,10 +877,10 @@ export class BrowserNaraController {
                   return;
                 }
                 const carrierId = this.peerConnectionId.get(env.dst);
-                if (carrierId !== undefined) {
-                  this.noteAgentNetLinkOpenWritten(env.dst, carrierId);
-                } else {
+                if ((adoptingFrom === env.dst && !adopted) || carrierId === undefined) {
                   this.noteAgentNetLinkOpenQueued(env.dst);
+                } else {
+                  this.noteAgentNetLinkOpenWritten(env.dst, carrierId);
                 }
               }
             } catch {
@@ -1075,8 +1075,11 @@ export class BrowserNaraController {
         // Clear cached presence on disconnect so stale offline snapshots never survive reconnect.
         this.presenceById.clear();
       } else if (prevStatus !== 'online') {
-        // A freshly established connection supersedes any earlier hidden suspension detection.
+        // A freshly established connection supersedes any earlier suspension detection.
         this.detectedSuspendWhileHidden = false;
+        if (this.suspendWatchTimer !== null) {
+          this.lastSuspendTickAt = Date.now();
+        }
       }
       this.emit({ type: 'status', data: this.getStatusSnapshot() });
     });
@@ -1236,31 +1239,48 @@ export class BrowserNaraController {
     this.installLifecycleListeners();
   }
 
-  private startHiddenSuspendWatch(): void {
-    if (this.lastHiddenTickAt === null) {
-      this.lastHiddenTickAt = Date.now();
+  private startSuspendWatch(): void {
+    if (this.lastSuspendTickAt === null) {
+      this.lastSuspendTickAt = Date.now();
     }
-    if (this.hiddenSuspendTimer !== null) return;
-    // While the tab is hidden on desktop (alive, not frozen), timers still fire every ~5s so
+    if (this.suspendWatchTimer !== null) return;
+    // While the tab is alive (visible or hidden on desktop), timers still fire every ~5s so
     // wall-clock gap stays small. When iOS Safari / OS sleep freezes JS timers, wall time jumps
-    // past FOREGROUND_SUSPEND_RESTART_THRESHOLD_MS, giving direct evidence of suspension.
-    this.hiddenSuspendTimer = setInterval(() => {
+    // past FOREGROUND_SUSPEND_RESTART_THRESHOLD_MS, giving direct evidence of suspension even when
+    // the tab stayed visible and `visibilitychange` never fires on wake.
+    this.suspendWatchTimer = setInterval(() => {
       const now = Date.now();
-      const gap = this.lastHiddenTickAt !== null ? now - this.lastHiddenTickAt : 0;
+      const gap = this.lastSuspendTickAt !== null ? now - this.lastSuspendTickAt : 0;
+      this.lastSuspendTickAt = now;
       if (gap >= FOREGROUND_SUSPEND_RESTART_THRESHOLD_MS) {
-        this.detectedSuspendWhileHidden = true;
+        const isHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+        if (isHidden) {
+          this.detectedSuspendWhileHidden = true;
+        } else {
+          this.handleVisibleSuspendWake(gap);
+        }
       }
-      this.lastHiddenTickAt = now;
     }, HIDDEN_SUSPEND_CHECK_INTERVAL_MS);
   }
 
-  private clearHiddenSuspendWatch(): void {
-    if (this.hiddenSuspendTimer !== null) {
-      clearInterval(this.hiddenSuspendTimer);
-      this.hiddenSuspendTimer = null;
+  private clearSuspendWatch(): void {
+    if (this.suspendWatchTimer !== null) {
+      clearInterval(this.suspendWatchTimer);
+      this.suspendWatchTimer = null;
     }
-    this.lastHiddenTickAt = null;
+    this.lastSuspendTickAt = null;
     this.detectedSuspendWhileHidden = false;
+  }
+
+  private checkVisibleSuspendWake(skipReopenDeviceId?: string): void {
+    if (this.suspendWatchTimer === null || this.lastSuspendTickAt === null) return;
+    const isHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+    if (isHidden) return;
+    const now = Date.now();
+    const gap = now - this.lastSuspendTickAt;
+    if (gap < FOREGROUND_SUSPEND_RESTART_THRESHOLD_MS) return;
+    this.lastSuspendTickAt = now;
+    this.handleVisibleSuspendWake(gap, skipReopenDeviceId);
   }
 
   private installLifecycleListeners(): void {
@@ -1271,15 +1291,13 @@ export class BrowserNaraController {
       typeof document !== 'undefined' && typeof document.addEventListener === 'function' ? document : null;
     if (!win && !doc) return;
 
-    if (doc && doc.visibilityState === 'hidden') {
-      this.startHiddenSuspendWatch();
-    }
+    this.startSuspendWatch();
     this.wasOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
 
     const onVisibilityChange = () => {
       if (!doc) return;
       if (doc.visibilityState === 'hidden') {
-        this.startHiddenSuspendWatch();
+        this.startSuspendWatch();
         return;
       }
       if (doc.visibilityState === 'visible') {
@@ -1288,10 +1306,10 @@ export class BrowserNaraController {
     };
     const onFreeze = () => {
       this.wasFrozen = true;
-      this.startHiddenSuspendWatch();
+      this.startSuspendWatch();
     };
     const onPageHide = () => {
-      this.startHiddenSuspendWatch();
+      this.startSuspendWatch();
     };
     const onPageShow = (event: Event) => {
       if (!(event as { persisted?: unknown } | undefined)?.persisted) return;
@@ -1334,7 +1352,7 @@ export class BrowserNaraController {
       this.lifecycleListenersDispose();
       this.lifecycleListenersDispose = null;
     }
-    this.clearHiddenSuspendWatch();
+    this.clearSuspendWatch();
     this.wasFrozen = false;
     this.wasOffline = false;
     this.lastForegroundRestartAt = 0;
@@ -1431,7 +1449,15 @@ export class BrowserNaraController {
     this.reopenPeerLinkIfEligible(deviceId, reason);
   }
 
-  private recoverStaleOnlineConnections(client: PeerLinks, reason: string): void {
+  private notifyAgentNetRelayStalledIfApplicable(deviceId: string): void {
+    if (!this.primaryEncrypted || !this.agentNetSocket || this.agentNetRefused) return;
+    const legacy = this.routedClient?.legacyConnection?.() ?? null;
+    if (legacy && this.routedClient?.connectionFor(deviceId) === legacy) return;
+    if (this.sessionLinks?.ownsOutbound(deviceId)) return;
+    this.agentNetSocket.relayStalled(deviceId);
+  }
+
+  private recoverStaleOnlineConnections(client: PeerLinks, reason: string): string[] {
     const primaryEncrypted = this.primaryEncrypted && Boolean(this.agentNetSocket && !this.agentNetRefused);
     if (primaryEncrypted) {
       // Preserve live Agent-Net encrypted Noise sessions & direct WebRTC channels: replace only the
@@ -1441,7 +1467,7 @@ export class BrowserNaraController {
       // inbound link readiness while our Agent-Net primary stayed `status === 'online'`. Clear
       // cached peer links (preserving active topics for rehydration) so the next ensureLink/invoke
       // sends a fresh `link-open` instead of sending reliable payloads the host will drop.
-      this.invalidateAllPeerLinks({ preserveTopics: true, reason });
+      const invalidated = this.invalidateAllPeerLinks({ preserveTopics: true, reason });
       const legacy = this.routedClient?.legacyConnection() ?? null;
       if (legacy) {
         const legacyStatus = legacy.getStatus();
@@ -1452,9 +1478,54 @@ export class BrowserNaraController {
           legacy.connectNow(reason, { keepInFlightAttempt: true });
         }
       }
-      return;
+      return invalidated;
     }
     client.restartConnections(reason);
+    return [];
+  }
+
+  private handleVisibleSuspendWake(gapMs: number, skipReopenDeviceId?: string): void {
+    const client = this.client;
+    if (!client) return;
+    const status = client.getStatus();
+    if (status === 'stopped') return;
+    const now = Date.now();
+    this.detectedSuspendWhileHidden = false;
+    this.wasFrozen = false;
+    if (now - this.lastForegroundRestartAt < FOREGROUND_RESUME_DEDUP_MS) {
+      return;
+    }
+    if (status === 'online') {
+      this.lastForegroundRestartAt = now;
+      this.lastForegroundResumeAt = now;
+      this.log(
+        'info',
+        `Visible tab resume (suspended ${Math.round(gapMs / 1000)}s): recovering connection`,
+      );
+      const invalidated = this.recoverStaleOnlineConnections(client, 'suspend-resume');
+      const legacy = this.routedClient?.legacyConnection?.() ?? null;
+      const peersToReopen = new Set<string>([...invalidated, ...this.rehydrateTopics.keys()]);
+      for (const peerId of peersToReopen) {
+        if (peerId === skipReopenDeviceId) continue;
+        if (legacy && this.routedClient?.connectionFor(peerId) === legacy) continue;
+        this.reopenPeerLinkIfEligible(peerId, 'suspend-resume');
+      }
+      return;
+    }
+    if (now - this.lastForegroundResumeAt < FOREGROUND_RESUME_DEDUP_MS) {
+      return;
+    }
+    this.lastForegroundResumeAt = now;
+    // Automatic visible-tab wake reconnects without bypassing server-imposed 1013 congestion,
+    // 1012 service-restart, or 4409 duplicate-identity cooldowns.
+    client.connectAllNow('suspend-resume', {
+      keepInFlightAttempt: true,
+    });
+    this.nudgeAgentNetSocket({
+      wakeDisconnectedRelay: this.issue?.kind !== 'replaced',
+      networkChanged: false,
+      probeRelay: false,
+    });
   }
 
   notifyForegroundResume(): void {
@@ -1467,18 +1538,17 @@ export class BrowserNaraController {
     const status = client.getStatus();
     if (status === 'stopped') return;
     const now = Date.now();
-    const suspendGapMs = this.lastHiddenTickAt !== null ? Math.max(0, now - this.lastHiddenTickAt) : 0;
+    const suspendGapMs = this.lastSuspendTickAt !== null ? Math.max(0, now - this.lastSuspendTickAt) : 0;
     const observedSuspend =
       opts.persisted ||
       this.wasFrozen ||
       this.detectedSuspendWhileHidden ||
       suspendGapMs >= FOREGROUND_SUSPEND_RESTART_THRESHOLD_MS;
-    this.clearHiddenSuspendWatch();
-    this.wasFrozen = false;
-    // Keep watching if this leader tab itself is still hidden (e.g. a standby tab resumed in foreground).
-    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-      this.startHiddenSuspendWatch();
+    this.detectedSuspendWhileHidden = false;
+    if (this.suspendWatchTimer !== null) {
+      this.lastSuspendTickAt = now;
     }
+    this.wasFrozen = false;
 
     // Deduplicate paired pageshow(persisted) + visibilitychange(visible) events from the same resume.
     // A stronger suspension trigger (persisted pageshow arriving right after a probe) is still allowed
@@ -1542,6 +1612,10 @@ export class BrowserNaraController {
       if (recoveredFromOffline) {
         this.lastForegroundRestartAt = now;
         this.lastForegroundResumeAt = now;
+        this.detectedSuspendWhileHidden = false;
+        if (this.suspendWatchTimer !== null) {
+          this.lastSuspendTickAt = now;
+        }
         this.log('info', 'Browser network back online after offline: recovering relay connection');
         this.recoverStaleOnlineConnections(client, 'network-online');
       } else {
@@ -1557,6 +1631,12 @@ export class BrowserNaraController {
 
     // Automatic browser 'online' events wake ordinary reconnect backoff without bypassing
     // server-imposed 1013 congestion, 1012 service-restart, or 4409 duplicate-identity cooldowns.
+    if (recoveredFromOffline) {
+      this.detectedSuspendWhileHidden = false;
+      if (this.suspendWatchTimer !== null) {
+        this.lastSuspendTickAt = now;
+      }
+    }
     client.connectAllNow('network-online', {
       keepInFlightAttempt: true,
     });
@@ -1998,6 +2078,7 @@ export class BrowserNaraController {
     deviceId: string,
     opts?: { autoRecovery?: boolean },
   ): Promise<LinkAcceptPayload> {
+    this.checkVisibleSuspendWake(deviceId);
     const client = this.requireClient();
     const existing = this.linkedDevices.get(deviceId);
     if (existing && !client.needsLinkRecovery(deviceId)) {
@@ -2143,6 +2224,7 @@ export class BrowserNaraController {
     // remains undefined and unrelated replacements never trigger a duplicate handshake; opens that
     // write after a shorter direct session grace or after a legacy-to-Agent-Net promotion are
     // tracked as soon as the frame is written.
+    let wroteToAgentNet = false;
     try {
       for (;;) {
         // Bound any Agent-Net session grace wait by the original handshake deadline and recheck
@@ -2182,10 +2264,12 @@ export class BrowserNaraController {
         });
         const watcher = {
           onWritten: (connectionId: number) => {
+            wroteToAgentNet = true;
             queuedForAdopt = false;
             writtenConnectionId = connectionId;
           },
           onQueued: () => {
+            wroteToAgentNet = true;
             queuedForAdopt = true;
           },
           onChannelAdopted: (connectionId: number) => {
@@ -2259,6 +2343,13 @@ export class BrowserNaraController {
           this.watchLinkOpenConnection(deviceId, watcher, false);
         }
       }
+    } catch (error) {
+      const code =
+        error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+      if (code === 'INVOKE_TIMEOUT' && wroteToAgentNet) {
+        this.notifyAgentNetRelayStalledIfApplicable(deviceId);
+      }
+      throw error;
     } finally {
       if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
       if (this.openLinkAttempts.get(deviceId) === attemptMeta) {
@@ -2585,6 +2676,8 @@ export class BrowserNaraController {
         (this.peerLinkEpochs.get(deviceId) ?? 0) === linkEpochBeforeInvoke
       ) {
         this.invalidatePeerLink(deviceId, { preserveTopics: true });
+      } else if (code === 'INVOKE_TIMEOUT') {
+        this.notifyAgentNetRelayStalledIfApplicable(deviceId);
       }
       throw error;
     }
@@ -2598,6 +2691,7 @@ export class BrowserNaraController {
 
   async subscribe(deviceId: string, topics: Topic[], opts?: { force?: boolean }): Promise<void> {
     if (topics.length === 0) return;
+    this.checkVisibleSuspendWake(deviceId);
     const uniqueTopics = [...new Set(topics)];
     const client = this.requireClient();
     const existing = this.linkedDevices.get(deviceId);

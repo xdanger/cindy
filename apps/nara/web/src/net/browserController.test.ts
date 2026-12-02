@@ -1903,13 +1903,18 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
         });
         const deviceIdOf = (key: string) => key.replace(/-key$/, '');
         let refuseNextDial = false;
+        let nextBeforeAdopt: (() => void) | undefined;
         await openOptions!.bindings.createTransport({
           admit: () => true,
           onIncoming: (channel) => {
             if (refuseNextDial) {
               refuseNextDial = false;
+              nextBeforeAdopt = undefined;
               return;
             }
+            const beforeAdopt = nextBeforeAdopt;
+            nextBeforeAdopt = undefined;
+            beforeAdopt?.();
             openOptions!.onPathChanged?.(deviceIdOf(channel.remoteId), 'relay');
           },
           relayIdOf: deviceIdOf,
@@ -1962,8 +1967,25 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
             }
             openOptions!.onPathChanged?.(deviceId, null);
           },
-          connectFromHost(deviceId: string, opts?: { refused?: boolean }) {
+          connectFromHost(deviceId: string, opts?: { refused?: boolean; reportLostLinkOpenId?: string }) {
             refuseNextDial = opts?.refused === true;
+            nextBeforeAdopt = opts?.reportLostLinkOpenId
+              ? () => {
+                  emitWs(
+                    'message',
+                    JSON.stringify({
+                      v: PROTOCOL_VERSION,
+                      kind: 'relay-error',
+                      id: opts.reportLostLinkOpenId,
+                      payload: {
+                        code: 'LINK_OPEN_LOST',
+                        message: 'link-open written to a replaced connection',
+                        dst: deviceId,
+                      },
+                    }),
+                  );
+                }
+              : undefined;
             transportOptions!.onIncoming({ remoteId: `${deviceId}-key` } as PeerChannel);
           },
         };
@@ -3883,6 +3905,309 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       await vi.advanceTimersByTimeAsync(5_000);
       expect(env.getHostLinkOpenCount('siena')).toBe(2);
       expect(env.getHostSubscribedTopics('siena')).toEqual([]);
+    } finally {
+      await controller.stop();
+      openBindingsSpy.mockRestore();
+      env.restore();
+      vi.useRealTimers();
+    }
+  });
+
+  // Basis: Production 2026-12-02T21:50:26Z (`f0a45e986d`, `heartbeat:30s`, `durationMs: 14093`,
+  // `tabRole: "leader"`): when OS sleep froze a visible tab (so `visibilitychange` never fired),
+  // `startHiddenSuspendWatch` was never running, leaving the half-open Agent-Net relay WebSocket
+  // and stale cached `linkedDevices` intact so `local-db:sessions:list` timed out at 12s before
+  // core.wasm's post-wake silence probe could redial.
+  // Coverage gap: all prior suspend tests transitioned `visibilityState` to `'hidden'` first; none
+  // tested a wall-clock jump while the tab stayed `'visible'` (both timer tick and immediate
+  // `ensureLink`/`invoke` on the wake tick before the 5s interval runs).
+  // Minimal failing input: keep tab `'visible'`, link + subscribe `'siena'`, reset host peer and
+  // jump wall clock +30s without toggling visibility -> (1) 5s watch tick replaces relay, reopens
+  // link, and rehydrates `'sessions'`; (2) immediate `invoke()` on wake tick synchronously recovers
+  // before reusing stale `linkedDevices`; (3) healthy visible tab ticking 30s does not churn.
+  // Tier: unit
+  it('recovers stale Agent-Net relay and cached peer links after OS sleep even while the tab stays visible', async () => {
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'setImmediate', 'clearImmediate', 'Date', 'performance'],
+    });
+    const env = installInMemoryRelayEnv('visible', {
+      requireLinkReadyForInvoke: true,
+      enableCoreWasm: true,
+      reliableTransport: true,
+    });
+    const controller = makeLiveController();
+    const { fakeAnSocket, openBindingsSpy, createTransport } = installFakeAgentNetPrimary(env, controller);
+    try {
+      vi.setSystemTime(new Date('2026-12-02T21:50:00.000Z'));
+      await controller.start();
+      await env.flushMicrotasks();
+      const transport = await createTransport();
+      transport.connectedRelay('siena', { emitOnlinePresence: true });
+      await vi.advanceTimersByTimeAsync(5_000);
+      await controller.subscribe('siena', ['sessions']);
+      expect(env.getHostLinkOpenCount('siena')).toBe(1);
+      expect(env.getHostSubscribedTopics('siena')).toEqual(['sessions']);
+
+      // 1. Healthy visible tab ticking normally for 30s must NOT trigger suspend recovery.
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(fakeAnSocket.replaceRelayConnection).not.toHaveBeenCalled();
+      expect(env.getHostLinkOpenCount('siena')).toBe(1);
+
+      // 2. OS sleep while tab stays 'visible' (no visibilitychange): 5s watch tick detects +30s
+      // jump, replaces the Agent-Net relay uplink, invalidates and proactively reopens 'siena',
+      // and rehydrates 'sessions'.
+      env.resetHostPeer('siena');
+      vi.setSystemTime(Date.now() + 30_000);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(1);
+      expect(env.getHostLinkOpenCount('siena')).toBe(2);
+      expect(env.getHostSubscribedTopics('siena')).toEqual(['sessions']);
+      const res1 = await controller.invoke<{ channel: string }>('siena', 'local-db:sessions:list', []);
+      expect(res1).toMatchObject({ channel: 'local-db:sessions:list' });
+
+      // 3. OS sleep while tab stays 'visible' and a caller (`heartbeat:30s` / user click) calls
+      // `invoke()` on the wake tick BEFORE the 5s interval fires: synchronous wake check must
+      // replace the relay uplink and clear stale `linkedDevices` before sending the invoke, and
+      // the subsequent 5s tick must NOT double-recover.
+      await vi.advanceTimersByTimeAsync(2_000);
+      env.resetHostPeer('siena');
+      vi.setSystemTime(Date.now() + 30_000);
+      const res2 = await controller.invoke<{ channel: string }>('siena', 'local-db:sessions:list', []);
+      expect(res2).toMatchObject({ channel: 'local-db:sessions:list' });
+      expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(2);
+      expect(env.getHostLinkOpenCount('siena')).toBe(3);
+      expect(env.getHostSubscribedTopics('siena')).toEqual(['sessions']);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(2);
+
+      // 4. `subscribe()` as the first operation on a visible wake tick must run wake recovery
+      // BEFORE registering pending subscribes / linkEpoch so it succeeds instead of rejecting
+      // with LINK_NOT_OPEN.
+      await vi.advanceTimersByTimeAsync(2_000);
+      env.resetHostPeer('siena');
+      vi.setSystemTime(Date.now() + 30_000);
+      await controller.subscribe('siena', ['session:wake-1']);
+      expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(3);
+      expect(env.getHostLinkOpenCount('siena')).toBe(4);
+      expect(env.getHostSubscribedTopics('siena')).toEqual(['session:wake-1', 'sessions']);
+
+      // 5. Confirmed `offline` -> sleep -> `online` consumes the suspend gap so the subsequent 5s
+      // watchdog tick (>1s later) does NOT replace the freshly recovered relay uplink a second time.
+      await vi.advanceTimersByTimeAsync(2_000);
+      env.dispatchOffline();
+      vi.setSystemTime(Date.now() + 30_000);
+      env.dispatchOnline();
+      expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(4);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(4);
+    } finally {
+      await controller.stop();
+      openBindingsSpy.mockRestore();
+      env.restore();
+      vi.useRealTimers();
+    }
+
+    // 6. When parked in a 1013 congestion cooldown, an automatic visible-tab watchdog wake must
+    // preserve the cooldown (unlike an explicit user foreground switch), letting the scheduled
+    // retry run only once its delay elapses.
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'setImmediate', 'clearImmediate', 'Date', 'performance'],
+    });
+    const env1013 = installInMemoryRelayEnv('visible');
+    const controller1013 = makeLiveController();
+    try {
+      vi.setSystemTime(new Date('2026-12-02T21:55:00.000Z'));
+      await controller1013.start();
+      await vi.advanceTimersByTimeAsync(4_900);
+      expect(controller1013.getStatusSnapshot().status).toBe('online');
+      expect(env1013.sockets).toHaveLength(1);
+      env1013.sockets[0]!.serverClose(1013, 'server overloaded');
+      await env1013.flushMicrotasks();
+      expect(controller1013.getStatusSnapshot().status).toBe('connecting');
+      // Fire the 5s suspend watchdog 100ms after the 1013 close (well before the 3.5–5s retry):
+      // automatic wake must NOT bypass the active 1013 cooldown.
+      vi.setSystemTime(Date.now() + 30_000);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(env1013.sockets).toHaveLength(1);
+      // Once the scheduled 1013 retry delay elapses, reconnect proceeds normally.
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(env1013.sockets).toHaveLength(2);
+    } finally {
+      await controller1013.stop();
+      env1013.restore();
+      vi.useRealTimers();
+    }
+  });
+
+  // Basis: `BrowserNaraController` only wired `onRelayStall` on `AgentNetSessionLinks`, never on
+  // `DeviceLinkClient`-routed Agent-Net peers; when a routed `invoke` or `ensureLink` timed out
+  // over a silently half-open relay WebSocket (whose local Device-Link pings are fake-echoed by
+  // `AgentNetSocket`), nothing called `relayStalled(deviceId)` to probe the uplink.
+  // Coverage gap: no test verified `relayStalled` on `INVOKE_TIMEOUT` for routed Agent-Net peers
+  // or that legacy-only / legacy-probe timeouts do not probe the unrelated Agent-Net uplink.
+  // Minimal failing input: black-hole invoke/link-open on an Agent-Net peer until `INVOKE_TIMEOUT`
+  // -> `fakeAnSocket.relayStalled('siena')` called; isolated controller with legacy-only and
+  // legacy-probe (`knowsPeer=true, supports=false`) timeouts -> `relayStalled` never called.
+  // Tier: unit
+  it('probes Agent-Net relayStalled on INVOKE_TIMEOUT for routed Agent-Net peers but not legacy peers', async () => {
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'setImmediate', 'clearImmediate', 'Date', 'performance'],
+    });
+    const env = installInMemoryRelayEnv('visible', {
+      requireLinkReadyForInvoke: true,
+      enableCoreWasm: true,
+      reliableTransport: true,
+    });
+    const controller = makeLiveController();
+    const { fakeAnSocket, openBindingsSpy, createTransport } = installFakeAgentNetPrimary(env, controller);
+    try {
+      vi.setSystemTime(new Date('2026-12-02T21:50:00.000Z'));
+      await controller.start();
+      await env.flushMicrotasks();
+      const transport = await createTransport();
+      transport.connectedRelay('siena', { emitOnlinePresence: true });
+      await vi.advanceTimersByTimeAsync(5_000);
+      await controller.ensureLink('siena');
+      fakeAnSocket.relayStalled.mockClear();
+
+      // 1. Routed Agent-Net invoke timing out calls `agentNetSocket.relayStalled('siena')`.
+      env.sockets[0]!.blackhole = true;
+      let invokeErr: unknown;
+      void controller
+        .invoke('siena', 'local-db:sessions:list', [])
+        .catch((err) => {
+          invokeErr = err;
+        });
+      await vi.advanceTimersByTimeAsync(13_000);
+      expect(invokeErr).toMatchObject({ code: 'INVOKE_TIMEOUT' });
+      expect(fakeAnSocket.relayStalled).toHaveBeenCalledTimes(1);
+      expect(fakeAnSocket.relayStalled).toHaveBeenCalledWith('siena');
+
+      // 2. Routed Agent-Net ensureLink timing out also calls `agentNetSocket.relayStalled('siena-2')`.
+      fakeAnSocket.relayStalled.mockClear();
+      transport.connectedRelay('siena-2', { emitOnlinePresence: true });
+      await vi.advanceTimersByTimeAsync(5_000);
+      let openErr: unknown;
+      void controller.ensureLink('siena-2').catch((err) => {
+        openErr = err;
+      });
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect(openErr).toMatchObject({ code: 'INVOKE_TIMEOUT' });
+      expect(fakeAnSocket.relayStalled).toHaveBeenCalledTimes(1);
+      expect(fakeAnSocket.relayStalled).toHaveBeenCalledWith('siena-2');
+    } finally {
+      await controller.stop();
+      openBindingsSpy.mockRestore();
+      env.restore();
+    }
+
+    // 3. Isolated controller: neither a legacy-only peer nor a legacy-probe peer (`knowsPeer=true,
+    // supports=false`) timing out on the legacy relay may call `agentNetSocket.relayStalled`.
+    const envLegacy = installInMemoryRelayEnv('visible', {
+      requireLinkReadyForInvoke: true,
+      enableCoreWasm: true,
+      reliableTransport: true,
+    });
+    const controllerLegacy = makeLiveController();
+    const legacySetup = installFakeAgentNetPrimary(envLegacy, controllerLegacy);
+    try {
+      vi.setSystemTime(new Date('2026-12-02T21:52:00.000Z'));
+      await controllerLegacy.start();
+      await envLegacy.flushMicrotasks();
+      await legacySetup.createTransport();
+      legacySetup.fakeAnSocket.relayStalled.mockClear();
+
+      legacySetup.fakeAnSocket.knowsPeer.mockImplementation((peer: string) => peer !== 'legacy-only');
+      legacySetup.fakeAnSocket.supports.mockImplementation(
+        (peer: string) => peer !== 'legacy-only' && peer !== 'legacy-probe-peer',
+      );
+      const legacyWs = envLegacy.sockets.find((s) => s !== envLegacy.sockets[0]);
+      expect(legacyWs).toBeDefined();
+      legacyWs!.blackhole = true;
+
+      let legacyOnlyErr: unknown;
+      let legacyProbeErr: unknown;
+      void controllerLegacy.ensureLink('legacy-only').catch((err) => {
+        legacyOnlyErr = err;
+      });
+      void controllerLegacy.ensureLink('legacy-probe-peer').catch((err) => {
+        legacyProbeErr = err;
+      });
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect(legacyOnlyErr).toMatchObject({ code: 'INVOKE_TIMEOUT' });
+      expect(legacyProbeErr).toMatchObject({ code: 'INVOKE_TIMEOUT' });
+      expect(legacySetup.fakeAnSocket.relayStalled).not.toHaveBeenCalled();
+    } finally {
+      await controllerLegacy.stop();
+      legacySetup.openBindingsSpy.mockRestore();
+      envLegacy.restore();
+      vi.useRealTimers();
+    }
+  });
+
+  // Basis: Production Desktop log 2026-12-02 16:50:29–31 showed pairs of distinct `link-open`
+  // requests arriving 0–1ms apart on incoming Agent-Net redials because `AgentNetSocket.adopt`
+  // emitted `LINK_OPEN_LOST` (resending the original `link-open` synchronously onto the new
+  // channel before `onPathChanged`), while `socket.send` recorded the OLD `peerConnectionId`,
+  // causing `noteAgentNetChannelAdopted` to immediately dispatch a second `link-open`.
+  // Coverage gap: prior incoming-replacement tests did not simulate `LINK_OPEN_LOST` firing
+  // synchronously inside `onIncoming` before `onPathChanged`.
+  // Minimal failing input: drop initial `link-open` on conn 1, trigger `connectFromHost` with
+  // `reportLostLinkOpenId` set to that `link-open`'s id -> host receives exactly 1 resent
+  // `link-open` on conn 2 (not 2) and `ensureLink` resolves cleanly.
+  // Tier: unit
+  it('avoids sending a duplicate link-open when AgentNetSocket.adopt already resends via LINK_OPEN_LOST', async () => {
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'setImmediate', 'clearImmediate', 'Date', 'performance'],
+    });
+    const env = installInMemoryRelayEnv('visible', {
+      requireLinkReadyForInvoke: true,
+      enableCoreWasm: true,
+      reliableTransport: true,
+    });
+    const controller = makeLiveController();
+    const { fakeAnSocket, openBindingsSpy, createTransport } = installFakeAgentNetPrimary(env, controller);
+    try {
+      vi.setSystemTime(new Date('2026-12-02T21:50:29.000Z'));
+      await controller.start();
+      await env.flushMicrotasks();
+      const transport = await createTransport();
+      transport.connectedRelay('siena', { emitOnlinePresence: true });
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      const sentLinkOpenIds: string[] = [];
+      const origSend = fakeAnSocket.send.bind(fakeAnSocket);
+      fakeAnSocket.send = (text: string) => {
+        if (typeof text === 'string' && text.includes('"link-open"')) {
+          try {
+            const parsed = JSON.parse(text) as { kind?: string; id?: string; dst?: string };
+            if (parsed.kind === 'link-open' && parsed.dst === 'siena' && typeof parsed.id === 'string') {
+              sentLinkOpenIds.push(parsed.id);
+            }
+          } catch {
+            // ignore
+          }
+        }
+        origSend(text);
+      };
+
+      env.loseNextLinkOpens(1);
+      let openSettled: unknown;
+      void controller
+        .ensureLink('siena')
+        .then((v) => (openSettled = v), (e) => (openSettled = e));
+      await vi.advanceTimersByTimeAsync(500);
+      expect(sentLinkOpenIds).toHaveLength(1);
+      expect(env.getHostLinkOpenCount('siena')).toBe(0);
+
+      // Incoming redial adopts conn 2 and emits LINK_OPEN_LOST synchronously before onPathChanged:
+      // DeviceLinkClient resends the original link-open once onto conn 2, and BrowserNaraController
+      // must bind it to conn 2 instead of dispatching a second link-open.
+      transport.connectFromHost('siena', { reportLostLinkOpenId: sentLinkOpenIds[0] });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(env.getHostLinkOpenCount('siena')).toBe(1);
+      expect(sentLinkOpenIds).toEqual([sentLinkOpenIds[0], sentLinkOpenIds[0]]);
+      expect(openSettled).toMatchObject({ appVersion: '0.1.151' });
     } finally {
       await controller.stop();
       openBindingsSpy.mockRestore();
