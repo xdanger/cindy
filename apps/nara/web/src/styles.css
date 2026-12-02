@@ -11373,11 +11373,13 @@ button:disabled {
   }
   .nara-sched-popover {
     position: fixed;
-    top: calc(var(--nara-safe-top) + 52px);
+    top: calc(var(--nara-shell-top, 0px) + var(--nara-safe-top) + 52px);
     left: max(12px, var(--nara-safe-left));
     right: max(12px, var(--nara-safe-right));
     width: auto;
     max-width: 360px;
+    max-height: calc(var(--nara-shell-height, 100dvh) - var(--nara-safe-top) - 64px);
+    overflow-y: auto;
     margin-left: auto;
   }
 }

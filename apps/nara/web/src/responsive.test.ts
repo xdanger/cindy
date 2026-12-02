@@ -339,7 +339,7 @@ describe('responsive helpers', () => {
     expect(isEditableElement(null)).toBe(false);
   });
 
-  it('installs mobile viewport lock only on coarse touch devices, resets stray root scroll, and cleans up', () => {
+  it('syncs visualViewport keyboard bounds across pointer types, resets stray root scroll only on coarse touch, and cleans up', () => {
     const makeFakeEnv = (coarse: boolean) => {
       const winListeners = new Map<string, Set<() => void>>();
       const docListeners = new Map<string, Set<() => void>>();
@@ -431,12 +431,25 @@ describe('responsive helpers', () => {
       return { win, doc, visualViewport, styleMap, attrMap, scrollCalls, winListeners, docListeners, vvListeners, rafCallbacks, emit };
     };
 
-    // Desktop / fine pointer: no-op
-    const desktop = makeFakeEnv(false);
-    const desktopCleanup = installMobileViewportLock(desktop.win, desktop.doc);
-    expect(desktop.attrMap.size).toBe(0);
-    expect(desktop.winListeners.size).toBe(0);
-    desktopCleanup();
+    // Fine-pointer / hover-capable touch device: still syncs visualViewport keyboard bounds,
+    // but does not force root window.scrollTo on stray scroll
+    const finePointer = makeFakeEnv(false);
+    finePointer.win.scrollX = 32;
+    const fineCleanup = installMobileViewportLock(finePointer.win, finePointer.doc);
+    expect(finePointer.scrollCalls).toEqual([]);
+    expect(finePointer.win.scrollX).toBe(32);
+    expect(finePointer.attrMap.get('data-nara-mobile-keyboard')).toBe('closed');
+    finePointer.doc.activeElement = {
+      tagName: 'TEXTAREA',
+      getAttribute: () => null,
+    } as unknown as Element;
+    finePointer.visualViewport.height = 500;
+    finePointer.emit(finePointer.vvListeners, 'resize');
+    expect(finePointer.styleMap.get('--nara-shell-height')).toBe('500px');
+    expect(finePointer.attrMap.get('data-nara-mobile-keyboard')).toBe('open');
+    fineCleanup();
+    expect(finePointer.styleMap.size).toBe(0);
+    expect(finePointer.attrMap.size).toBe(0);
 
     // Coarse touch device: locks scroll, syncs visualViewport keyboard inset, cleans up on unmount
     const mobile = makeFakeEnv(true);

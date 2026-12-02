@@ -418,18 +418,19 @@ const SHELL_HEIGHT_VAR = '--nara-shell-height';
 const MOBILE_KEYBOARD_ATTR = 'data-nara-mobile-keyboard';
 
 /**
- * Installs Amp-aligned mobile viewport locking on coarse-pointer touch devices:
- * - Syncs `--nara-shell-top` / `--nara-shell-height` with `visualViewport`
+ * Installs Amp-aligned mobile viewport locking:
+ * - Syncs `--nara-shell-top` / `--nara-shell-height` with `visualViewport` (including touch devices
+ *   that report `pointer: fine` or `hover: hover`)
  * - Toggles `data-nara-mobile-keyboard="open"|"closed"` so bottom safe-area collapses while typing
- * - Resets stray document scroll (`scrollX`/`scrollY !== 0`) back to `(0, 0)`
+ * - On coarse-pointer touch devices, resets stray root document scroll (`scrollX`/`scrollY !== 0`) back to `(0, 0)`
  */
 export function installMobileViewportLock(
   win: MobileViewportLockWindow | null = typeof window !== 'undefined' ? window : null,
   doc: MobileViewportLockDocument | null = typeof document !== 'undefined' ? document : null,
 ): () => void {
   if (!win || !doc) return () => {};
-  if (!win.matchMedia?.(COARSE_TOUCH_MEDIA_QUERY).matches) return () => {};
 
+  const isCoarseTouch = () => Boolean(win.matchMedia?.(COARSE_TOUCH_MEDIA_QUERY).matches);
   const root = doc.documentElement;
   const setOrRemoveVar = (prop: string, value: string | null) => {
     if (value === null) {
@@ -449,7 +450,7 @@ export function installMobileViewportLock(
   };
 
   const resetRootScroll = () => {
-    if (isPinchZoomed()) return;
+    if (!isCoarseTouch() || isPinchZoomed()) return;
     if (win.scrollX !== 0 || win.scrollY !== 0) {
       win.scrollTo(0, 0);
     }
