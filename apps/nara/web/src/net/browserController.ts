@@ -131,6 +131,13 @@ const DEFAULT_MEDIA_RETRY_DELAY_MS = 500;
 const FOREGROUND_SUSPEND_RESTART_THRESHOLD_MS = 20_000;
 const HIDDEN_SUSPEND_CHECK_INTERVAL_MS = 5_000;
 const FOREGROUND_RESUME_DEDUP_MS = 1_000;
+/** The Device Link request timeout a link-open waits by default; re-sends share this one budget. */
+const LINK_OPEN_BUDGET_MS = 30_000;
+/**
+ * Longest wait for an Agent-Net session on a fresh connection before a link-open goes out (agent-net
+ * RELAY_SESSION_GRACE_MAX_MS). On an older connection the link-open is written to it right away.
+ */
+const AGENT_NET_SESSION_GRACE_MS = 4_000;
 
 function raceWithAbort<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return work;
@@ -343,6 +350,11 @@ export class BrowserNaraController {
   private readonly partialV2Renames = new Map<string, { name: string; epoch: number }>();
   private linkedDevices = new Map<string, { accepted: LinkAcceptPayload; topics: Set<Topic> }>();
   private openingLinks = new Map<string, Promise<LinkAcceptPayload>>();
+  /**
+   * In-flight link-opens waiting for a link-accept, per peer: each is told when the Agent-Net
+   * connection it may have been written to is replaced, so it can send its link-open again.
+   */
+  private linkOpenConnectionReplaced = new Map<string, Set<(replacedConnectedAt: number) => void>>();
   private pendingSubscribes = new Map<string, Map<Topic, Promise<void>>>();
   private rehydrateTopics = new Map<string, Set<Topic>>();
   private peerLinkEpochs = new Map<string, number>();
@@ -725,6 +737,8 @@ export class BrowserNaraController {
     let facade: PeerLinks | null = null;
     let sessionLinks!: AgentNetSessionLinks;
     let agentNetOpenAttempt = 0;
+    let adoptingFrom: string | null = null;
+    let adopted = false;
 
     const openAgentNetSocket = async (): Promise<AgentNetSocket | null> => {
       if (this.agentNetRefused || !isCurrent()) return null;
@@ -750,6 +764,23 @@ export class BrowserNaraController {
             createTransport: (transportOpts) =>
               createBrowserCoreTransport({
                 ...transportOpts,
+                // A peer that dials us again while we are connected no longer holds that connection
+                // (AgentNetSocket adopts the new one in its place): a link-open written to the old one
+                // was dropped and never gets a link-accept. A dial the socket refuses changes nothing.
+                onIncoming: (channel) => {
+                  const deviceId = transportOpts.relayIdOf?.(channel.remoteId);
+                  const replacing = deviceId === undefined ? undefined : this.connectedAt.get(deviceId);
+                  adoptingFrom = deviceId ?? null;
+                  adopted = false;
+                  try {
+                    transportOpts.onIncoming(channel);
+                  } finally {
+                    adoptingFrom = null;
+                  }
+                  if (deviceId && replacing !== undefined && adopted && isCurrentAttempt()) {
+                    this.noteAgentNetConnectionReplaced(deviceId, replacing);
+                  }
+                },
                 transportPrivateKey: identity.transportPrivateKey,
                 coreModule,
                 webrtcRuntime: createBrowserAgentNetRtcRuntime({
@@ -762,6 +793,8 @@ export class BrowserNaraController {
               }),
           },
           onPathChanged: (deviceId, path) => {
+            // Reported synchronously by AgentNetSocket.adopt for each connection it takes.
+            if (deviceId === adoptingFrom) adopted = true;
             if (path) this.connectedAt.set(deviceId, performance.now());
             else this.connectedAt.delete(deviceId);
           },
@@ -1392,6 +1425,7 @@ export class BrowserNaraController {
     this.startedScope = null;
     this.linkedDevices.clear();
     this.openingLinks.clear();
+    this.linkOpenConnectionReplaced.clear();
     this.pendingSubscribes.clear();
     this.rehydrateTopics.clear();
     this.peerLinkEpochs.clear();
@@ -1826,12 +1860,7 @@ export class BrowserNaraController {
           code: 'LINK_NOT_OPEN',
         });
       }
-      const accepted = await client.openLink(deviceId, {
-        controllerName: this.auth.deviceName,
-        protocolVersion: PROTOCOL_VERSION,
-        appVersion: APP_VERSION,
-        capabilities: CONTROLLER_CAPABILITIES,
-      });
+      const accepted = await this.openLinkAcrossReplacedConnections(client, deviceId, isCurrentAttempt);
       if (!isCurrentAttempt()) {
         // If this attempt ran through routeSessionPeers.sessionWait and opened the link after
         // closeDevice() or permanent close invalidated it, undo the stray open when no newer
@@ -1866,6 +1895,75 @@ export class BrowserNaraController {
       if (this.openingLinks.get(deviceId) === work) {
         this.openingLinks.delete(deviceId);
       }
+    }
+  }
+
+  /**
+   * Sends the link-open and waits for its link-accept. A link-open is a request, not a reliable
+   * frame: when the peer replaces the Agent-Net connection it went out on (it dropped that one while
+   * this tab was suspended and has dialed again), nothing resends it, and the reliable frames the
+   * peer gets meanwhile are dropped as arriving before the link. Send it again on the new connection
+   * once instead of waiting out the request timeout, within the first request's time budget.
+   */
+  private async openLinkAcrossReplacedConnections(
+    client: PeerLinks,
+    deviceId: string,
+    isCurrentAttempt: () => boolean,
+  ): Promise<LinkAcceptPayload> {
+    const payload = {
+      controllerName: this.auth.deviceName,
+      protocolVersion: PROTOCOL_VERSION,
+      appVersion: APP_VERSION,
+      capabilities: CONTROLLER_CAPABILITIES,
+    };
+    const deadline = Date.now() + LINK_OPEN_BUDGET_MS;
+    // Only a link-open written to an established connection is lost with it; one that waits for a
+    // session on a fresh connection goes out on whichever connection is current by then.
+    const carrier = this.connectedAt.get(deviceId);
+    const first = client.openLink(deviceId, payload);
+    if (carrier === undefined || performance.now() - carrier < AGENT_NET_SESSION_GRACE_MS) return first;
+    let onReplaced!: (replacedConnectedAt: number) => void;
+    const replaced = new Promise<null>((resolve) => {
+      onReplaced = (replacedConnectedAt) => {
+        if (replacedConnectedAt === carrier) resolve(null);
+      };
+    });
+    this.watchLinkOpenConnection(deviceId, onReplaced, true);
+    try {
+      const accepted = await Promise.race([first, replaced]);
+      if (accepted) return accepted;
+    } finally {
+      this.watchLinkOpenConnection(deviceId, onReplaced, false);
+    }
+    const remainingMs = deadline - Date.now();
+    // Superseded: ensureLink reports it. Out of budget: the request times out on its own.
+    if (!isCurrentAttempt() || remainingMs <= 0) return first;
+    first.catch(() => undefined);
+    this.log('info', `Re-sending link-open to ${deviceId.slice(0, 8)}… on its replaced Agent-Net connection`);
+    return client.openLink(deviceId, payload, remainingMs);
+  }
+
+  private watchLinkOpenConnection(
+    deviceId: string,
+    onReplaced: (replacedConnectedAt: number) => void,
+    watch: boolean,
+  ): void {
+    let waiters = this.linkOpenConnectionReplaced.get(deviceId);
+    if (watch) {
+      if (!waiters) {
+        waiters = new Set();
+        this.linkOpenConnectionReplaced.set(deviceId, waiters);
+      }
+      waiters.add(onReplaced);
+      return;
+    }
+    waiters?.delete(onReplaced);
+    if (waiters?.size === 0) this.linkOpenConnectionReplaced.delete(deviceId);
+  }
+
+  private noteAgentNetConnectionReplaced(deviceId: string, replacedConnectedAt: number): void {
+    for (const notify of [...(this.linkOpenConnectionReplaced.get(deviceId) ?? [])]) {
+      notify(replacedConnectedAt);
     }
   }
 
