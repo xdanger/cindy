@@ -1818,6 +1818,8 @@ export class BrowserNaraRuntime {
         );
       case 'markScheduleRunsRead':
         return this.markScheduleRunsRead(args[0] as string);
+      case 'clearThreadAttention':
+        return this.clearThreadAttention(args[0] as string);
       case 'listRunners':
         return this.listRunners();
       case 'renameRunner':
@@ -5871,6 +5873,27 @@ export class BrowserNaraRuntime {
         type: 'schedules-changed',
         data: { reason: 'mark-read', executorId: parsed.executorId, scheduleId: parsed.sessionId },
       });
+    });
+  }
+
+  /**
+   * Read receipt: the user saw this thread here, so the executing device clears its own unread
+   * state (app badge, sidebar dot) and relays `attention: false` back to every controller.
+   */
+  async clearThreadAttention(threadKey: string): Promise<void> {
+    return this.runOrProxy('clearThreadAttention', [threadKey], async () => {
+      const parsed = parseThreadKey(threadKey);
+      if (!parsed) return;
+      await this.controller.ensureLink(parsed.executorId);
+      try {
+        await this.controller.invoke(parsed.executorId, 'notification:clear-session-attention', [
+          parsed.sessionId,
+          'explicit',
+        ]);
+      } catch (err) {
+        // Older executors lack this channel; nothing to clear there.
+        if (!isUnsupportedScheduleChannelError(err)) throw err;
+      }
     });
   }
 

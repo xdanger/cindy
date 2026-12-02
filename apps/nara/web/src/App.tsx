@@ -48,6 +48,7 @@ import {
   type NewThreadDraftSubmission,
   type PendingThreadCreation,
 } from './pendingThreadCreation';
+import { READ_RECEIPT_DWELL_MS, ReadReceiptGate } from './readReceipt';
 import { formatThreadDisplayTitle, useI18n, type SupportedLocale } from './i18n';
 import type {
   AuthState,
@@ -1482,6 +1483,64 @@ export function App() {
       void closeThreadNotifications(viewedId);
     }
   }, [route, activeThreadId, threadTabsByThread, getViewedThreadId]);
+
+  // Read receipt: tell the executing device the user saw this thread, so its unread state clears.
+  const readReceiptGateRef = useRef(new ReadReceiptGate());
+  const [readReceiptTick, setReadReceiptTick] = useState(0);
+  useEffect(() => {
+    const onFocusOrVisible = () => {
+      readReceiptGateRef.current.resetRetries();
+      setReadReceiptTick((n) => n + 1);
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    window.addEventListener('blur', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    return () => {
+      window.removeEventListener('focus', onFocusOrVisible);
+      window.removeEventListener('blur', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
+  }, []);
+  const hasRenderedMessages = messages.length > 0;
+  const viewedThreadNeedsYou = threads.some((t) => t.id === activeThreadId && t.needsYou);
+  useEffect(() => {
+    const gate = readReceiptGateRef.current;
+    const viewedId = getViewedThreadId();
+    const threadId = gate.next({
+      threadId: viewedId,
+      visible: document.visibilityState === 'visible',
+      focused: document.hasFocus(),
+      contentReady: viewedId === activeThreadId && hasRenderedMessages && !loadingMessages,
+      needsAttention: viewedThreadNeedsYou,
+    });
+    if (!threadId) return undefined;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    const dwellTimer = setTimeout(() => {
+      gate.begin(threadId);
+      api.clearThreadAttention(threadId).then(
+        () => gate.settle(threadId, true),
+        () => {
+          const retryDelay = gate.settle(threadId, false);
+          if (retryDelay !== null) {
+            retryTimer = setTimeout(() => setReadReceiptTick((n) => n + 1), retryDelay);
+          }
+        },
+      );
+    }, READ_RECEIPT_DWELL_MS);
+    return () => {
+      clearTimeout(dwellTimer);
+      clearTimeout(retryTimer);
+    };
+  }, [
+    route,
+    activeThreadId,
+    threadTabsByThread,
+    getViewedThreadId,
+    hasRenderedMessages,
+    loadingMessages,
+    viewedThreadNeedsYou,
+    readReceiptTick,
+  ]);
 
   const handleToggleNotifications = useCallback(async (next: boolean) => {
     const env = detectPwaEnvironment();
@@ -3475,7 +3534,10 @@ export function App() {
                   running,
                   needsYou: listNeedsAttention
                     ? true
-                    : classified === 'running' || classified === 'completed' || classified === 'error'
+                    : attention === false ||
+                        classified === 'running' ||
+                        classified === 'completed' ||
+                        classified === 'error'
                       ? false
                       : t.needsYou,
                   waitingOn: needsInteraction
