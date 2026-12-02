@@ -8,6 +8,8 @@ import type { NaraRoute } from './router';
  */
 export const MOBILE_BREAKPOINT_PX = 767;
 export const MOBILE_MEDIA_QUERY = `(max-width: ${MOBILE_BREAKPOINT_PX}px)`;
+export const COARSE_TOUCH_MEDIA_QUERY = '(hover: none) and (pointer: coarse)';
+export const MOBILE_KEYBOARD_THRESHOLD_PX = 24;
 
 export const SIDEBAR_DEFAULT_WIDTH = 268;
 export const SIDEBAR_MIN_WIDTH = 220;
@@ -287,4 +289,262 @@ export function useIsMobileViewport(): boolean {
   }, []);
 
   return isMobile;
+}
+
+export interface MobileViewportMetricsInput {
+  innerHeight: number;
+  viewportTop: number;
+  viewportHeight: number;
+  viewportScale?: number;
+  hasEditableFocus: boolean;
+}
+
+export interface MobileViewportMetrics {
+  shellTop: string | null;
+  shellHeight: string | null;
+  keyboardOpen: boolean;
+}
+
+const NON_TEXT_INPUT_TYPES = new Set([
+  'button',
+  'checkbox',
+  'color',
+  'file',
+  'hidden',
+  'image',
+  'radio',
+  'range',
+  'reset',
+  'submit',
+]);
+
+export function isEditableElement(el: Element | null | undefined): boolean {
+  if (!el) return false;
+  const tag = el.tagName?.toUpperCase();
+  if (tag === 'TEXTAREA') return true;
+  if (tag === 'INPUT') {
+    const inputType = (el.getAttribute('type') ?? 'text').toLowerCase();
+    return !NON_TEXT_INPUT_TYPES.has(inputType);
+  }
+  if ('isContentEditable' in el && Boolean((el as HTMLElement).isContentEditable)) {
+    return true;
+  }
+  const contentEditable = el.getAttribute?.('contenteditable');
+  return contentEditable === '' || contentEditable === 'true' || contentEditable === 'plaintext-only';
+}
+
+/**
+ * Computes mobile shell viewport bounds and software-keyboard state from `visualViewport`,
+ * mirroring Amp's `MobileViewportLock` so fixed mobile layouts track keyboard/toolbar insets
+ * without leaking stray root scroll.
+ */
+export function computeMobileViewportMetrics(
+  input: MobileViewportMetricsInput,
+): MobileViewportMetrics {
+  const scale =
+    typeof input.viewportScale === 'number' && Number.isFinite(input.viewportScale)
+      ? input.viewportScale
+      : 1;
+  // When pinch-zoomed, keep the full layout height and let the browser pan the magnified view.
+  if (scale > 1.01) {
+    return { shellTop: null, shellHeight: null, keyboardOpen: false };
+  }
+  const innerHeight =
+    Number.isFinite(input.innerHeight) && input.innerHeight > 0 ? input.innerHeight : 0;
+  const top = Number.isFinite(input.viewportTop) ? Math.max(0, Math.round(input.viewportTop)) : 0;
+  const height =
+    Number.isFinite(input.viewportHeight) && input.viewportHeight > 0
+      ? Math.round(input.viewportHeight)
+      : 0;
+  const heightLoss = innerHeight > 0 && height > 0 ? Math.max(0, Math.round(innerHeight) - height) : 0;
+  const keyboardOpen = input.hasEditableFocus && heightLoss > MOBILE_KEYBOARD_THRESHOLD_PX;
+
+  if (height === 0 || (top === 0 && innerHeight > 0 && Math.abs(height - innerHeight) < 1)) {
+    return { shellTop: null, shellHeight: null, keyboardOpen };
+  }
+  return {
+    shellTop: `${top}px`,
+    shellHeight: `${height}px`,
+    keyboardOpen,
+  };
+}
+
+export interface MobileViewportLockWindow {
+  innerHeight: number;
+  scrollX: number;
+  scrollY: number;
+  scrollTo: (x: number, y: number) => void;
+  matchMedia?: (query: string) => { matches: boolean };
+  visualViewport?: {
+    offsetTop: number;
+    height: number;
+    scale?: number;
+    addEventListener: (type: string, listener: () => void) => void;
+    removeEventListener: (type: string, listener: () => void) => void;
+  } | null;
+  requestAnimationFrame?: (cb: () => void) => number;
+  cancelAnimationFrame?: (id: number) => void;
+  addEventListener: (
+    type: string,
+    listener: () => void,
+    options?: AddEventListenerOptions | boolean,
+  ) => void;
+  removeEventListener: (
+    type: string,
+    listener: () => void,
+    options?: EventListenerOptions | boolean,
+  ) => void;
+}
+
+export interface MobileViewportLockDocument {
+  activeElement: Element | null;
+  visibilityState?: string;
+  documentElement: {
+    style: {
+      getPropertyValue: (prop: string) => string;
+      setProperty: (prop: string, value: string) => void;
+      removeProperty: (prop: string) => void;
+    };
+    setAttribute: (name: string, value: string) => void;
+    removeAttribute: (name: string) => void;
+    getAttribute: (name: string) => string | null;
+  };
+  addEventListener: (type: string, listener: () => void) => void;
+  removeEventListener: (type: string, listener: () => void) => void;
+}
+
+const SHELL_TOP_VAR = '--nara-shell-top';
+const SHELL_HEIGHT_VAR = '--nara-shell-height';
+const MOBILE_KEYBOARD_ATTR = 'data-nara-mobile-keyboard';
+
+/**
+ * Installs Amp-aligned mobile viewport locking on coarse-pointer touch devices:
+ * - Syncs `--nara-shell-top` / `--nara-shell-height` with `visualViewport`
+ * - Toggles `data-nara-mobile-keyboard="open"|"closed"` so bottom safe-area collapses while typing
+ * - Resets stray document scroll (`scrollX`/`scrollY !== 0`) back to `(0, 0)`
+ */
+export function installMobileViewportLock(
+  win: MobileViewportLockWindow | null = typeof window !== 'undefined' ? window : null,
+  doc: MobileViewportLockDocument | null = typeof document !== 'undefined' ? document : null,
+): () => void {
+  if (!win || !doc) return () => {};
+  if (!win.matchMedia?.(COARSE_TOUCH_MEDIA_QUERY).matches) return () => {};
+
+  const root = doc.documentElement;
+  const setOrRemoveVar = (prop: string, value: string | null) => {
+    if (value === null) {
+      if (root.style.getPropertyValue(prop) !== '') {
+        root.style.removeProperty(prop);
+      }
+      return;
+    }
+    if (root.style.getPropertyValue(prop) !== value) {
+      root.style.setProperty(prop, value);
+    }
+  };
+
+  const isPinchZoomed = () => {
+    const scale = win.visualViewport?.scale;
+    return typeof scale === 'number' && Number.isFinite(scale) && scale > 1.01;
+  };
+
+  const resetRootScroll = () => {
+    if (isPinchZoomed()) return;
+    if (win.scrollX !== 0 || win.scrollY !== 0) {
+      win.scrollTo(0, 0);
+    }
+  };
+
+  const syncViewport = () => {
+    const vv = win.visualViewport;
+    if (!vv) {
+      setOrRemoveVar(SHELL_TOP_VAR, null);
+      setOrRemoveVar(SHELL_HEIGHT_VAR, null);
+      if (root.getAttribute(MOBILE_KEYBOARD_ATTR) !== 'closed') {
+        root.setAttribute(MOBILE_KEYBOARD_ATTR, 'closed');
+      }
+      return;
+    }
+    const metrics = computeMobileViewportMetrics({
+      innerHeight: win.innerHeight,
+      viewportTop: vv.offsetTop,
+      viewportHeight: vv.height,
+      viewportScale: vv.scale,
+      hasEditableFocus: isEditableElement(doc.activeElement),
+    });
+    setOrRemoveVar(SHELL_TOP_VAR, metrics.shellTop);
+    setOrRemoveVar(SHELL_HEIGHT_VAR, metrics.shellHeight);
+    const nextKb = metrics.keyboardOpen ? 'open' : 'closed';
+    if (root.getAttribute(MOBILE_KEYBOARD_ATTR) !== nextKb) {
+      root.setAttribute(MOBILE_KEYBOARD_ATTR, nextKb);
+    }
+  };
+
+  let rafPending = false;
+  let rafId = 0;
+  const scheduleSync = () => {
+    if (rafPending) return;
+    if (typeof win.requestAnimationFrame === 'function') {
+      rafPending = true;
+      rafId = win.requestAnimationFrame(() => {
+        rafPending = false;
+        syncViewport();
+        resetRootScroll();
+      });
+    } else {
+      syncViewport();
+      resetRootScroll();
+    }
+  };
+
+  const onImmediate = () => {
+    syncViewport();
+    resetRootScroll();
+    scheduleSync();
+  };
+
+  const onVisibility = () => {
+    if (doc.visibilityState === 'visible') {
+      onImmediate();
+    }
+  };
+
+  syncViewport();
+  resetRootScroll();
+
+  const vv = win.visualViewport;
+  win.addEventListener('resize', onImmediate);
+  win.addEventListener('scroll', resetRootScroll, { passive: true });
+  win.addEventListener('touchend', scheduleSync, { passive: true });
+  win.addEventListener('touchcancel', scheduleSync, { passive: true });
+  win.addEventListener('pageshow', onVisibility);
+  doc.addEventListener('visibilitychange', onVisibility);
+  doc.addEventListener('focusin', onImmediate);
+  doc.addEventListener('focusout', scheduleSync);
+  vv?.addEventListener('resize', onImmediate);
+  vv?.addEventListener('scroll', onImmediate);
+
+  return () => {
+    win.removeEventListener('resize', onImmediate);
+    win.removeEventListener('scroll', resetRootScroll);
+    win.removeEventListener('touchend', scheduleSync);
+    win.removeEventListener('touchcancel', scheduleSync);
+    win.removeEventListener('pageshow', onVisibility);
+    doc.removeEventListener('visibilitychange', onVisibility);
+    doc.removeEventListener('focusin', onImmediate);
+    doc.removeEventListener('focusout', scheduleSync);
+    vv?.removeEventListener('resize', onImmediate);
+    vv?.removeEventListener('scroll', onImmediate);
+    if (rafPending && typeof win.cancelAnimationFrame === 'function') {
+      win.cancelAnimationFrame(rafId);
+    }
+    rafPending = false;
+    setOrRemoveVar(SHELL_TOP_VAR, null);
+    setOrRemoveVar(SHELL_HEIGHT_VAR, null);
+    root.removeAttribute(MOBILE_KEYBOARD_ATTR);
+  };
+}
+
+export function useMobileViewportLock(): void {
+  useEffect(() => installMobileViewportLock(), []);
 }

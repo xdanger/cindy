@@ -125,8 +125,13 @@ export function SlashCommandPalette({
       const anchor = composerContainerRef?.current ?? rootRef.current?.parentElement;
       if (!anchor) return;
       const rect = anchor.getBoundingClientRect();
-      const spaceAbove = Math.max(0, rect.top - PANEL_GAP - VIEWPORT_PAD);
-      const spaceBelow = Math.max(0, window.innerHeight - rect.bottom - PANEL_GAP - VIEWPORT_PAD);
+      const vv = window.visualViewport;
+      const isZoomed = typeof vv?.scale === 'number' && vv.scale > 1.01;
+      const visibleTop = vv && !isZoomed ? Math.max(0, vv.offsetTop) : 0;
+      const visibleBottom =
+        vv && !isZoomed ? visibleTop + vv.height : window.innerHeight;
+      const spaceAbove = Math.max(0, rect.top - visibleTop - PANEL_GAP - VIEWPORT_PAD);
+      const spaceBelow = Math.max(0, visibleBottom - rect.bottom - PANEL_GAP - VIEWPORT_PAD);
       const openDownward = spaceAbove < 180 && spaceBelow > spaceAbove;
       const available = openDownward ? spaceBelow : spaceAbove;
       const nextMaxHeight = Math.max(120, Math.min(maxHeight, Math.floor(available || maxHeight)));
@@ -137,11 +142,16 @@ export function SlashCommandPalette({
       );
     };
     computePanelLayout();
+    const vv = window.visualViewport;
     window.addEventListener('resize', computePanelLayout);
     window.addEventListener('scroll', computePanelLayout, true);
+    vv?.addEventListener('resize', computePanelLayout);
+    vv?.addEventListener('scroll', computePanelLayout);
     return () => {
       window.removeEventListener('resize', computePanelLayout);
       window.removeEventListener('scroll', computePanelLayout, true);
+      vv?.removeEventListener('resize', computePanelLayout);
+      vv?.removeEventListener('scroll', computePanelLayout);
     };
   }, [composerContainerRef, maxHeight, commands.length]);
 

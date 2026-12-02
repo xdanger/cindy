@@ -88,6 +88,24 @@
   --rail-width: 52px;
   --sidebar-width: 268px;
   --thread-max-width: 760px;
+
+  --nara-safe-top: 0px;
+  --nara-safe-right: 0px;
+  --nara-safe-bottom: 0px;
+  --nara-safe-left: 0px;
+}
+
+@supports (padding: env(safe-area-inset-bottom)) {
+  :root {
+    --nara-safe-top: env(safe-area-inset-top);
+    --nara-safe-right: env(safe-area-inset-right);
+    --nara-safe-bottom: env(safe-area-inset-bottom);
+    --nara-safe-left: env(safe-area-inset-left);
+  }
+}
+
+html[data-nara-mobile-keyboard="open"] {
+  --nara-safe-bottom: 0px;
 }
 
 /* Locale-specific CJK font stacks so Traditional Chinese, Japanese, and Korean render native glyphs */
@@ -301,6 +319,7 @@ body,
 body,
 #root {
   font-size: 0.875rem;
+  overflow-wrap: break-word;
 }
 
 button,
@@ -1614,7 +1633,11 @@ button:disabled {
 .nara-thread-list {
   flex: 1;
   min-height: 0;
+  min-width: 0;
+  overflow-x: hidden;
+  overflow-x: clip;
   overflow-y: auto;
+  overscroll-behavior-x: none;
   display: flex;
   flex-direction: column;
   gap: 1px;
@@ -1880,6 +1903,7 @@ button:disabled {
 .nara-chat-panel {
   flex: 1;
   min-height: 0;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -2078,18 +2102,39 @@ button:disabled {
   position: relative;
   flex: 1;
   min-height: 0;
+  min-width: 0;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
 }
 
 .nara-thread-scroll {
   flex: 1;
   min-height: 0;
+  min-width: 0;
+  overflow-x: hidden;
+  overflow-x: clip;
   overflow-y: auto;
   overflow-anchor: none;
+  overscroll-behavior-x: none;
   overscroll-behavior-y: contain;
   -webkit-overflow-scrolling: touch;
   padding: 24px 24px 32px;
+}
+
+@media (pointer: coarse) {
+  .nara-thread-scroll {
+    position: relative;
+  }
+  .nara-thread-scroll::after {
+    content: '';
+    pointer-events: none;
+    width: 1px;
+    height: calc(100% + 1px);
+    position: absolute;
+    top: 0;
+    left: 0;
+  }
 }
 
 .nara-history-loader {
@@ -2137,6 +2182,7 @@ button:disabled {
 
 .nara-thread-column {
   width: 100%;
+  min-width: 0;
   max-width: var(--thread-max-width);
   margin: 0 auto;
   display: flex;
@@ -2144,9 +2190,16 @@ button:disabled {
   gap: 18px;
 }
 
+.nara-thread-column > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .nara-msg-user-row {
   display: flex;
   justify-content: flex-end;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .nara-msg-user-row.has-origin {
@@ -2494,27 +2547,56 @@ button:disabled {
 /* Assistant editorial prose — NO bubble, NO border */
 .nara-msg-assistant {
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
   color: var(--nara-fg);
   font-size: 0.90625rem;
   line-height: 1.65;
+  overflow-wrap: break-word;
 }
 
 .nara-msg-error {
+  min-width: 0;
+  max-width: 100%;
   padding: 10px 14px;
   border-radius: 10px;
   border: 1px solid color-mix(in srgb, var(--nara-red) 35%, transparent);
   background: color-mix(in srgb, var(--nara-red) 7%, transparent);
   color: color-mix(in srgb, var(--nara-red) 84%, var(--nara-fg));
   font-size: 0.8125rem;
+  overflow-wrap: anywhere;
 }
 
 /* Markdown Prose (matching Amp typography tokens) */
+.nara-prose {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: break-word;
+}
+
 .nara-prose > *:first-child {
   margin-top: 0;
 }
 
 .nara-prose > *:last-child {
   margin-bottom: 0;
+}
+
+.nara-prose p,
+.nara-prose li,
+.nara-prose blockquote,
+.nara-prose h1,
+.nara-prose h2,
+.nara-prose h3,
+.nara-prose h4,
+.nara-prose h5,
+.nara-prose h6 {
+  overflow-wrap: anywhere;
+}
+
+.nara-prose img {
+  max-width: 100%;
+  height: auto;
 }
 
 .nara-prose p {
@@ -2587,12 +2669,15 @@ button:disabled {
   border-radius: 5px;
   background: var(--nara-inline-code-bg);
   border: none;
+  overflow-wrap: anywhere;
 }
 
 .nara-prose pre {
   margin: 0;
   padding: 0;
   background: transparent;
+  overflow-wrap: normal;
+  word-break: normal;
 }
 
 .nara-prose pre code {
@@ -2601,10 +2686,14 @@ button:disabled {
   background: transparent;
   font-size: 0.78125rem;
   line-height: 1.55;
+  overflow-wrap: normal;
+  word-break: normal;
 }
 
 .nara-code-block {
   margin: 1em 0;
+  max-width: 100%;
+  min-width: 0;
   border: 1px solid var(--nara-code-border);
   border-radius: 10px;
   overflow: hidden;
@@ -2640,15 +2729,21 @@ button:disabled {
 }
 
 .nara-code-body {
+  max-width: 100%;
+  min-width: 0;
   padding: 11px 13px;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   -webkit-overflow-scrolling: touch;
 }
 
 /* Rounded GFM Tables (matching amp_thread.png!) */
 .nara-table-wrap {
   margin: 1em 0;
+  max-width: 100%;
+  min-width: 0;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   -webkit-overflow-scrolling: touch;
   border: 1px solid var(--nara-border);
   border-radius: 10px;
@@ -2708,8 +2803,11 @@ button:disabled {
 
 .nara-interactions-wrap {
   width: 100%;
+  min-width: 0;
   max-width: calc(var(--thread-max-width) + 48px);
   max-height: min(58vh, 540px);
+  overflow-x: hidden;
+  overflow-x: clip;
   overflow-y: auto;
   overscroll-behavior: contain;
   margin: 0 auto;
@@ -2721,6 +2819,8 @@ button:disabled {
 }
 
 .nara-icard {
+  min-width: 0;
+  max-width: 100%;
   border: 1px solid var(--nara-border-strong);
   background: var(--nara-elevated);
   border-radius: 14px;
@@ -3323,8 +3423,11 @@ button:disabled {
 
 .nara-icard-footer-actions {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
+  max-width: 100%;
   margin-left: auto;
 }
 
@@ -3621,6 +3724,7 @@ button:disabled {
 /* ─── Floating Rounded Composer (Amp style) ──────────────────────────────── */
 .nara-composer-outer {
   width: 100%;
+  min-width: 0;
   max-width: calc(var(--thread-max-width) + 48px);
   margin: 0 auto;
   padding: 0 24px 16px;
@@ -5743,11 +5847,18 @@ button:disabled {
 .nara-page-scroll {
   flex: 1;
   min-height: 0;
+  min-width: 0;
+  overflow-x: hidden;
+  overflow-x: clip;
   overflow-y: auto;
+  overscroll-behavior-x: none;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
   padding: 28px 32px;
 }
 
 .nara-page-inner {
+  min-width: 0;
   max-width: 860px;
   margin: 0 auto;
   display: flex;
@@ -6148,13 +6259,16 @@ button:disabled {
 .nara-login-shell {
   height: 100%;
   width: 100%;
+  overflow-x: hidden;
+  overflow-x: clip;
   overflow-y: auto;
+  overscroll-behavior-x: none;
   background: var(--nara-shell);
   display: flex;
   align-items: flex-start;
   justify-content: center;
-  padding: max(24px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right))
-    max(24px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left));
+  padding: max(24px, var(--nara-safe-top)) max(24px, var(--nara-safe-right))
+    max(24px, var(--nara-safe-bottom)) max(24px, var(--nara-safe-left));
 }
 
 .nara-login-card {
@@ -7411,10 +7525,12 @@ button:disabled {
 
 .nara-mobile-drawer {
   position: fixed;
-  top: max(8px, env(safe-area-inset-top));
-  bottom: max(8px, env(safe-area-inset-bottom));
-  left: max(8px, env(safe-area-inset-left));
-  width: min(calc(100vw - 56px), 384px);
+  top: calc(var(--nara-shell-top, 0px) + max(8px, var(--nara-safe-top)));
+  height: calc(
+    var(--nara-shell-height, 100dvh) - max(8px, var(--nara-safe-top)) - max(8px, var(--nara-safe-bottom))
+  );
+  left: max(8px, var(--nara-safe-left));
+  width: min(calc(100vw - 56px - var(--nara-safe-left) - var(--nara-safe-right)), 384px);
   z-index: 50;
   border-radius: 14px;
   background: var(--nara-shell);
@@ -7793,9 +7909,9 @@ button:disabled {
 
 /* Mobile Thread Header */
 .nara-mobile-topbar {
-  min-height: calc(48px + env(safe-area-inset-top));
-  padding: env(safe-area-inset-top) max(8px, env(safe-area-inset-right)) 0
-    max(8px, env(safe-area-inset-left));
+  min-height: calc(48px + var(--nara-safe-top));
+  padding: var(--nara-safe-top) max(8px, var(--nara-safe-right)) 0
+    max(8px, var(--nara-safe-left));
   border-bottom: 1px solid var(--nara-border);
   background: var(--nara-surface);
   display: flex;
@@ -7856,7 +7972,7 @@ button:disabled {
 .nara-mobile-subtabbar {
   display: flex;
   align-items: center;
-  padding: 6px max(8px, env(safe-area-inset-right)) 6px max(8px, env(safe-area-inset-left));
+  padding: 6px max(8px, var(--nara-safe-right)) 6px max(8px, var(--nara-safe-left));
   border-bottom: 1px solid var(--nara-border);
   background: var(--nara-surface);
   flex-shrink: 0;
@@ -7902,7 +8018,31 @@ button:disabled {
 
 /* Mobile / Narrow Split-Window (<= 767px, matching Amp) */
 @media (max-width: 767px) {
-  .nara-shell {
+  html,
+  body {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+    background: var(--nara-surface);
+  }
+  #root {
+    position: fixed;
+    left: 0;
+    right: 0;
+    top: var(--nara-shell-top, 0px);
+    height: var(--nara-shell-height, 100dvh);
+    max-height: var(--nara-shell-height, 100dvh);
+    overflow: hidden;
+    overscroll-behavior: none;
+    touch-action: pan-x pan-y pinch-zoom;
+    background: var(--nara-surface);
+  }
+  .nara-shell,
+  .nara-login-shell {
+    height: 100%;
     background: var(--nara-surface);
   }
   .nara-main-wrap {
@@ -7938,11 +8078,12 @@ button:disabled {
     z-index: 65;
   }
   .nara-home-topbar {
-    top: max(6px, env(safe-area-inset-top));
-    left: max(8px, env(safe-area-inset-left));
+    top: max(6px, var(--nara-safe-top));
+    left: max(8px, var(--nara-safe-left));
   }
   .nara-home {
-    padding-bottom: max(28px, calc(16px + env(safe-area-inset-bottom)));
+    padding: max(20px, var(--nara-safe-top)) max(14px, var(--nara-safe-right))
+      max(28px, calc(16px + var(--nara-safe-bottom))) max(14px, var(--nara-safe-left));
   }
   .nara-home-actions {
     flex-wrap: wrap;
@@ -7950,7 +8091,11 @@ button:disabled {
     padding: 0 16px;
   }
   .nara-thread-scroll {
-    padding: 14px max(14px, env(safe-area-inset-right)) 20px max(14px, env(safe-area-inset-left));
+    padding: 14px max(14px, var(--nara-safe-right)) 20px max(14px, var(--nara-safe-left));
+  }
+  .nara-history-loader,
+  .nara-scroll-bottom-btn {
+    left: calc(50% + (var(--nara-safe-left) - var(--nara-safe-right)) / 2);
   }
   .nara-msg-user-bubble {
     max-width: 88%;
@@ -7958,6 +8103,7 @@ button:disabled {
   .nara-icard {
     padding: 13px 14px;
     border-radius: 13px;
+    max-height: min(54vh, calc(var(--nara-shell-height, 100dvh) * 0.6), 500px);
   }
   .nara-icard-input,
   .nara-icard-textarea {
@@ -7970,8 +8116,8 @@ button:disabled {
     background: var(--nara-elevated);
   }
   .nara-composer-outer {
-    padding: 0 max(10px, env(safe-area-inset-right)) max(10px, env(safe-area-inset-bottom))
-      max(10px, env(safe-area-inset-left));
+    padding: 0 max(10px, var(--nara-safe-right)) max(10px, var(--nara-safe-bottom))
+      max(10px, var(--nara-safe-left));
   }
   .nara-input-queue-items {
     max-height: 72px;
@@ -8017,11 +8163,14 @@ button:disabled {
     font-size: max(16px, 1.0625rem);
   }
   .nara-interactions-wrap {
-    padding: 0 max(10px, env(safe-area-inset-right)) 8px max(10px, env(safe-area-inset-left));
+    flex-shrink: 1;
+    min-height: 0;
+    max-height: min(58vh, calc(var(--nara-shell-height, 100dvh) * 0.65), 540px);
+    padding: 0 max(10px, var(--nara-safe-right)) 8px max(10px, var(--nara-safe-left));
   }
   .nara-page-scroll {
-    padding: calc(14px + env(safe-area-inset-top)) max(14px, env(safe-area-inset-right))
-      max(20px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
+    padding: calc(14px + var(--nara-safe-top)) max(14px, var(--nara-safe-right))
+      max(20px, var(--nara-safe-bottom)) max(14px, var(--nara-safe-left));
   }
   .nara-page-title {
     font-size: 1.1875rem;
@@ -8040,8 +8189,11 @@ button:disabled {
     white-space: nowrap;
   }
   .nara-modal-backdrop {
-    padding: max(12px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right))
-      max(12px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+    top: var(--nara-shell-top, 0px);
+    height: var(--nara-shell-height, 100dvh);
+    bottom: auto;
+    padding: max(12px, var(--nara-safe-top)) max(10px, var(--nara-safe-right))
+      max(12px, var(--nara-safe-bottom)) max(10px, var(--nara-safe-left));
   }
   .nara-modal-backdrop.nara-new-thread-backdrop {
     background: var(--nara-surface);
@@ -8067,7 +8219,7 @@ button:disabled {
     color: var(--nara-fg);
   }
   .nara-command-card {
-    max-height: calc(100dvh - 24px);
+    max-height: calc(var(--nara-shell-height, 100dvh) - 24px);
   }
   .nara-command-body {
     padding: 12px 14px 8px;
@@ -9175,8 +9327,12 @@ button:disabled {
 .nara-overlay-body {
   flex: 1;
   min-height: 0;
+  min-width: 0;
+  overflow-x: hidden;
+  overflow-x: clip;
   overflow-y: auto;
-  overscroll-behavior: contain;
+  overscroll-behavior-x: none;
+  overscroll-behavior-y: contain;
   -webkit-overflow-scrolling: touch;
   padding: 18px 22px 24px;
 }
@@ -9219,9 +9375,12 @@ button:disabled {
 /* Mobile / Narrow Split-Window (<= 767px) */
 @media (max-width: 767px) {
   .nara-overlay-panel-backdrop {
+    top: var(--nara-shell-top, 0px);
+    height: var(--nara-shell-height, 100dvh);
+    bottom: auto;
     align-items: center;
-    padding: max(12px, env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px))
-      max(12px, env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px));
+    padding: max(12px, var(--nara-safe-top)) max(12px, var(--nara-safe-right))
+      max(12px, var(--nara-safe-bottom)) max(12px, var(--nara-safe-left));
   }
   .nara-overlay-panel {
     flex-direction: column;
@@ -9229,10 +9388,10 @@ button:disabled {
     max-width: 640px;
     height: min(
       680px,
-      calc(100dvh - max(24px, calc(env(safe-area-inset-top, 0px) + env(safe-area-inset-bottom, 0px))))
+      calc(var(--nara-shell-height, 100dvh) - max(24px, calc(var(--nara-safe-top) + var(--nara-safe-bottom))))
     );
     max-height: calc(
-      100dvh - max(24px, calc(env(safe-area-inset-top, 0px) + env(safe-area-inset-bottom, 0px)))
+      var(--nara-shell-height, 100dvh) - max(24px, calc(var(--nara-safe-top) + var(--nara-safe-bottom)))
     );
   }
   .nara-overlay-nav {
@@ -9292,7 +9451,7 @@ button:disabled {
     display: none;
   }
   .nara-overlay-body {
-    padding: 14px 14px max(20px, env(safe-area-inset-bottom, 0px));
+    padding: 14px 14px max(20px, var(--nara-safe-bottom));
   }
 }
 
@@ -9300,13 +9459,13 @@ button:disabled {
 @media (max-width: 520px) {
   .nara-overlay-panel-backdrop {
     align-items: flex-end;
-    padding: max(12px, env(safe-area-inset-top, 0px)) 0 0;
+    padding: max(12px, var(--nara-safe-top)) var(--nara-safe-right) 0 var(--nara-safe-left);
   }
   .nara-overlay-panel {
     width: 100%;
     max-width: none;
-    height: calc(100dvh - max(12px, env(safe-area-inset-top, 0px)));
-    max-height: calc(100dvh - max(12px, env(safe-area-inset-top, 0px)));
+    height: calc(var(--nara-shell-height, 100dvh) - max(12px, var(--nara-safe-top)));
+    max-height: calc(var(--nara-shell-height, 100dvh) - max(12px, var(--nara-safe-top)));
     border-radius: 16px 16px 0 0;
   }
   .nara-overlay-mobile-actions .nara-badge {
@@ -9318,7 +9477,7 @@ button:disabled {
     font-size: 0.78125rem;
   }
   .nara-overlay-body {
-    padding: 14px 14px max(24px, calc(14px + env(safe-area-inset-bottom, 0px)));
+    padding: 14px 14px max(24px, calc(14px + var(--nara-safe-bottom)));
   }
   .nara-overlay-body .nara-settings-select {
     flex-shrink: 1;
@@ -9336,15 +9495,15 @@ button:disabled {
 @media (max-height: 540px) {
   .nara-overlay-panel-backdrop {
     align-items: center;
-    padding: max(8px, env(safe-area-inset-top, 0px)) max(10px, env(safe-area-inset-right, 0px))
-      max(8px, env(safe-area-inset-bottom, 0px)) max(10px, env(safe-area-inset-left, 0px));
+    padding: max(8px, var(--nara-safe-top)) max(10px, var(--nara-safe-right))
+      max(8px, var(--nara-safe-bottom)) max(10px, var(--nara-safe-left));
   }
   .nara-overlay-panel {
     height: calc(
-      100dvh - max(16px, calc(env(safe-area-inset-top, 0px) + env(safe-area-inset-bottom, 0px)))
+      var(--nara-shell-height, 100dvh) - max(16px, calc(var(--nara-safe-top) + var(--nara-safe-bottom)))
     );
     max-height: calc(
-      100dvh - max(16px, calc(env(safe-area-inset-top, 0px) + env(safe-area-inset-bottom, 0px)))
+      var(--nara-shell-height, 100dvh) - max(16px, calc(var(--nara-safe-top) + var(--nara-safe-bottom)))
     );
     border-radius: 14px;
   }
@@ -9353,7 +9512,7 @@ button:disabled {
     gap: 6px;
   }
   .nara-overlay-body {
-    padding: 12px 14px max(14px, env(safe-area-inset-bottom, 0px));
+    padding: 12px 14px max(14px, var(--nara-safe-bottom));
   }
 }
 
@@ -10918,12 +11077,19 @@ button:disabled {
 .nara-auto-detail-scroll {
   flex: 1;
   min-height: 0;
+  min-width: 0;
+  overflow-x: hidden;
+  overflow-x: clip;
   overflow-y: auto;
+  overscroll-behavior-x: none;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
   padding: 20px 24px 40px;
 }
 
 .nara-auto-detail-column {
   width: 100%;
+  min-width: 0;
   max-width: var(--thread-max-width);
   margin: 0 auto;
   display: flex;
@@ -11191,11 +11357,11 @@ button:disabled {
 
 @media (max-width: 767px) {
   .nara-sched-trigger-icon .nara-sched-alert-dot {
-    box-shadow: 0 0 0 1.5px var(--nara-shell);
+    box-shadow: 0 0 0 1.5px var(--nara-surface);
   }
   .nara-auto-detail-scroll {
-    padding: 14px max(14px, env(safe-area-inset-right)) max(28px, env(safe-area-inset-bottom))
-      max(14px, env(safe-area-inset-left));
+    padding: 14px max(14px, var(--nara-safe-right)) max(28px, var(--nara-safe-bottom))
+      max(14px, var(--nara-safe-left));
   }
   .nara-auto-metric-card,
   .nara-auto-prompt-card,
@@ -11207,12 +11373,28 @@ button:disabled {
   }
   .nara-sched-popover {
     position: fixed;
-    top: calc(env(safe-area-inset-top, 0px) + 52px);
-    left: max(12px, env(safe-area-inset-left, 0px));
-    right: max(12px, env(safe-area-inset-right, 0px));
+    top: calc(var(--nara-safe-top) + 52px);
+    left: max(12px, var(--nara-safe-left));
+    right: max(12px, var(--nara-safe-right));
     width: auto;
     max-width: 360px;
     margin-left: auto;
+  }
+}
+
+/* iOS touch tap polish (matching Amp mobile-viewport-lock.css while preserving link long-press menus) */
+@media (hover: none) and (pointer: coarse) {
+  @supports (-webkit-touch-callout: none) {
+    #root a,
+    #root button,
+    #root [role='button'] {
+      -webkit-tap-highlight-color: transparent;
+      touch-action: manipulation;
+    }
+    #root button,
+    #root [role='button'] {
+      -webkit-touch-callout: none;
+    }
   }
 }
 

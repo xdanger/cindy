@@ -9,8 +9,8 @@
   "display_override": ["standalone"],
   "orientation": "any",
   "categories": ["productivity", "developer"],
-  "theme_color": "#14111f",
-  "background_color": "#14111f",
+  "theme_color": "#1e1a2e",
+  "background_color": "#1e1a2e",
   "launch_handler": {
     "client_mode": "navigate-existing"
   },

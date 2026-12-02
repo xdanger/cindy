@@ -1263,6 +1263,24 @@ export function ThreadView({
     setShowScrollToBottom(!nearBottomRef.current && el.scrollHeight - el.clientHeight > 120);
   }, [activeThread.id, messages, setScrollTopProgrammatically]);
 
+  // Keep the latest reply anchored at the bottom when the transcript viewport resizes
+  // (e.g. mobile software keyboard opening) if the user was already following the bottom.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    let prevHeight = el.clientHeight;
+    const observer = new ResizeObserver(() => {
+      const nextHeight = el.clientHeight;
+      if (nextHeight === prevHeight) return;
+      prevHeight = nextHeight;
+      if (!isChatTabActive || !nearBottomRef.current) return;
+      setScrollTopProgrammatically(el, Math.max(0, el.scrollHeight - nextHeight));
+      setShowScrollToBottom(false);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [activeThread.id, isChatTabActive, setScrollTopProgrammatically]);
+
   // Resume older-history loading automatically once remote connectivity returns, and
   // silently backfill when the initial visible window doesn't yet fill the scroll buffer.
   useEffect(() => {

@@ -167,6 +167,7 @@ import {
   saveSidebarWidth,
   shouldAutoOpenMobileDrawer,
   useIsMobileViewport,
+  useMobileViewportLock,
 } from './responsive';
 import {
   LAST_BUDDY_STORAGE_KEY,
@@ -412,6 +413,7 @@ export function App() {
   const settingsSection: SettingsSection = route.kind === 'settings' ? route.section : 'general';
 
   const isMobile = useIsMobileViewport();
+  useMobileViewportLock();
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(() =>
     shouldAutoOpenMobileDrawer(readCurrentRoute()),
