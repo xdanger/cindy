@@ -2,10 +2,13 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ActivityGroup } from './components/ActivityGroup';
+import { AgentPlanCard } from './components/AgentPlanCard';
 import { I18nProvider, loadLocaleCatalog } from './i18n';
+import { ThreadLiveStateStore } from './net/threadLiveState';
 import {
   applyStreamingText,
   applyStreamingThinking,
+  applyStreamingToolResult,
   applyStreamingToolUse,
   EMPTY_STREAMING,
   reconcileStreamingOnAssistantMessage,
@@ -1403,6 +1406,562 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
     if (textKeyed[1]?.kind === 'ask_user') {
       expect(textKeyed[1].classification.kind).toBe('answered');
       expect(textKeyed[1].classification.items[0]?.answerItems).toEqual(['Yes']);
+    }
+  });
+
+  // Basis: Nara Web must render the Agent Task List (`update_plan` / `TodoWrite` / `Task*`) inline like
+  // Desktop, suppress plan calls & paired results from ActivityGroup, update live mid-turn snapshots,
+  // and format ACP `File <path>` reads cleanly without leaking raw relative paths as generic `Tool`.
+  // Coverage gap: Prior transcript tests never asserted `agent_plan` items, AgentPlanCard rendering,
+  // mid-turn live `update_plan` updates after history load, or ACP `File <path>` titles.
+  // Minimal failing input: Assistant intro followed by 4-step ACP `update_plan` + `File ../../../../../.../vision.md`.
+  // Tier: unit
+  it('renders Agent Task Lists (update_plan / TodoWrite / Task*) inline, updates live, and formats ACP File reads', () => {
+    const baseMessages = [
+      { id: 'u1', role: 'user', content: 'Update bilingual docs', createdAt: 1_700_000_000_000 },
+      { id: 'a1', role: 'assistant', content: 'Inspecting docs and starting plan.', createdAt: 1_700_000_001_000 },
+      {
+        id: 'plan-row-1',
+        clientId: 'plan-cid-1',
+        toolUseId: 'plan:acp-1',
+        role: 'tool_use',
+        content: {
+          toolUseId: 'plan:acp-1',
+          toolName: 'update_plan',
+          input: {
+            plan: [
+              { step: 'Inspect vision, architecture, and roadmap sections', status: 'in_progress' },
+              { step: 'Write bilingual retention, export, and quota specs', status: 'pending' },
+              { step: 'Run subagent red-team review on logic and facts', status: 'pending' },
+              { step: 'Apply review fixes, check, commit, and push', status: 'pending' },
+            ],
+          },
+        },
+        createdAt: 1_700_000_002_000,
+      },
+      {
+        id: 'plan-res-1',
+        toolUseId: 'plan:acp-1',
+        role: 'tool_result',
+        content: 'Plan updated',
+        createdAt: 1_700_000_002_100,
+      },
+      {
+        id: 'file-1',
+        toolUseId: 'call-file-1',
+        role: 'tool_use',
+        content: {
+          toolUseId: 'call-file-1',
+          toolName: 'File ../../../../../workspace/demo-repo/docs/vision.md',
+          input: {},
+        },
+        createdAt: 1_700_000_003_000,
+      },
+      {
+        id: 'file-res-1',
+        toolUseId: 'call-file-1',
+        role: 'tool_result',
+        content: '# Vision',
+        createdAt: 1_700_000_003_500,
+      },
+    ];
+
+    const items = buildTranscriptItems(baseMessages, null, true);
+    expect(items.map((item) => item.kind)).toEqual(['user', 'assistant', 'agent_plan', 'activity']);
+    const planItem = items[2]!;
+    expect(planItem.kind).toBe('agent_plan');
+    if (planItem.kind === 'agent_plan') {
+      expect(planItem.running).toBe(true);
+      expect(planItem.todos).toHaveLength(4);
+      expect(planItem.todos[0]).toEqual({
+        content: 'Inspect vision, architecture, and roadmap sections',
+        status: 'in_progress',
+      });
+      const runningHtml = renderToStaticMarkup(
+        createElement(
+          I18nProvider,
+          null,
+          createElement(AgentPlanCard, { todos: planItem.todos, animated: true }),
+        ),
+      );
+      expect(runningHtml).toContain('0/4');
+      expect(runningHtml).toContain('Inspect vision, architecture, and roadmap sections');
+      expect(runningHtml).toContain('nara-plan-step-icon nara-spin');
+      expect(runningHtml).toContain('nara-sr-only');
+      expect(runningHtml).toContain('In progress');
+      expect(runningHtml).toContain('Pending');
+      const idleHtml = renderToStaticMarkup(
+        createElement(
+          I18nProvider,
+          null,
+          createElement(AgentPlanCard, { todos: planItem.todos, animated: false }),
+        ),
+      );
+      expect(idleHtml).not.toContain('nara-spin');
+    }
+
+    const actItem = items[3]!;
+    expect(actItem.kind).toBe('activity');
+    if (actItem.kind === 'activity') {
+      expect(actItem.steps).toHaveLength(1);
+      expect(actItem.steps[0]).toMatchObject({
+        category: 'read',
+        verb: 'Read',
+        verbKey: 'read',
+        target: 'vision.md',
+        inputText: '../../../../../workspace/demo-repo/docs/vision.md',
+        running: false,
+      });
+    }
+
+    // Mid-turn live `update_plan` event arriving after history load updates the persisted plan card in place
+    const livePlanUpdate = applyStreamingToolUse(EMPTY_STREAMING, {
+      tool: {
+        name: 'update_plan',
+        toolUseId: 'plan:acp-1',
+        input: {
+          plan: [
+            { step: 'Inspect vision, architecture, and roadmap sections', status: 'completed' },
+            { step: 'Write bilingual retention, export, and quota specs', status: 'in_progress' },
+            { step: 'Run subagent red-team review on logic and facts', status: 'pending' },
+            { step: 'Apply review fixes, check, commit, and push', status: 'pending' },
+          ],
+        },
+      },
+      now: 1_700_000_010_000,
+    });
+    const updatedItems = buildTranscriptItems(baseMessages, livePlanUpdate, true);
+    expect(updatedItems.map((item) => item.kind)).toEqual(['user', 'assistant', 'agent_plan', 'activity']);
+    if (updatedItems[2]?.kind === 'agent_plan') {
+      expect(updatedItems[2].todos[0]?.status).toBe('completed');
+      expect(updatedItems[2].todos[1]?.status).toBe('in_progress');
+    }
+
+    // TodoWrite (>= 2 steps) renders an inline plan card; single-step & subagent TodoWrite stay excluded
+    const todoItems = buildTranscriptItems(
+      [
+        {
+          id: 'tw-1',
+          clientId: 'tw-cid-1',
+          toolUseId: 'tu-tw-1',
+          role: 'tool_use',
+          content: {
+            toolName: 'TodoWrite',
+            input: {
+              todos: [
+                { content: 'Check logs', status: 'completed' },
+                { content: 'Patch bug', status: 'in_progress' },
+              ],
+            },
+          },
+        },
+        { id: 'tw-res-1', toolUseId: 'tu-tw-1', role: 'tool_result', content: 'ok' },
+        {
+          id: 'tw-sub',
+          clientId: 'tw-cid-sub',
+          toolUseId: 'tu-tw-sub',
+          role: 'tool_use',
+          agentMeta: { parentUuid: 'toolu_subagent_1' },
+          content: {
+            toolName: 'TodoWrite',
+            input: {
+              todos: [
+                { content: 'Sub step 1', status: 'pending' },
+                { content: 'Sub step 2', status: 'pending' },
+              ],
+            },
+          },
+        },
+      ],
+      null,
+      false,
+    );
+    expect(todoItems.filter((item) => item.kind === 'agent_plan')).toHaveLength(1);
+    const todoPlan = todoItems.find((item) => item.kind === 'agent_plan');
+    if (todoPlan?.kind === 'agent_plan') {
+      expect(todoPlan.running).toBe(false);
+      expect(todoPlan.todos.map((t) => t.content)).toEqual(['Check logs', 'Patch bug']);
+    }
+
+    // Sibling non-plan tool blocks inside the same multi-block assistant message must survive
+    // plan consumption and pair with their own tool_result.
+    const multiBlockItems = buildTranscriptItems(
+      [
+        {
+          id: 'asst-multi',
+          clientId: 'cid-multi',
+          role: 'assistant',
+          content: [
+            {
+              type: 'tool_use',
+              id: 'tu-plan-multi',
+              name: 'TodoWrite',
+              input: {
+                todos: [
+                  { content: 'Step 1', status: 'in_progress' },
+                  { content: 'Step 2', status: 'pending' },
+                ],
+              },
+            },
+            {
+              type: 'tool_use',
+              id: 'tu-read-multi',
+              name: 'Read',
+              input: { file_path: '/workspace/demo-repo/README.md' },
+            },
+          ],
+        },
+        { id: 'res-plan-multi', role: 'tool_result', toolUseId: 'tu-plan-multi', content: 'ok' },
+        { id: 'res-read-multi', role: 'tool_result', toolUseId: 'tu-read-multi', content: '# Demo' },
+      ],
+      null,
+      false,
+    );
+    expect(multiBlockItems.map((item) => item.kind)).toEqual(['agent_plan', 'activity']);
+    if (multiBlockItems[1]?.kind === 'activity') {
+      expect(multiBlockItems[1].steps).toHaveLength(1);
+      expect(multiBlockItems[1].steps[0]).toMatchObject({
+        category: 'read',
+        target: 'README.md',
+        outputText: '# Demo',
+      });
+    }
+
+    // Incomplete Claude Task* page (`taskHistoryMayBeIncomplete: true`) starting mid-sequence must
+    // not render a partial checklist until earlier history pages load.
+    const partialTaskMessages = [
+      {
+        id: 'task-upd-1',
+        clientId: 'task-upd-1',
+        toolUseId: 'tu-task-upd-1',
+        role: 'tool_use',
+        content: { toolName: 'TaskUpdate', input: { taskId: '1', status: 'in_progress' } },
+      },
+      {
+        id: 'task-create-3',
+        clientId: 'task-create-3',
+        toolUseId: 'tu-task-create-3',
+        role: 'tool_use',
+        content: { toolName: 'TaskCreate', input: { subject: 'Task 3' } },
+      },
+      {
+        id: 'task-create-4',
+        clientId: 'task-create-4',
+        toolUseId: 'tu-task-create-4',
+        role: 'tool_use',
+        content: { toolName: 'TaskCreate', input: { subject: 'Task 4' } },
+      },
+    ];
+    const incompleteTaskItems = buildTranscriptItems(partialTaskMessages, null, false, {
+      taskHistoryMayBeIncomplete: true,
+    });
+    expect(incompleteTaskItems.filter((item) => item.kind === 'agent_plan')).toHaveLength(0);
+    const completeTaskItems = buildTranscriptItems(partialTaskMessages, null, false, {
+      taskHistoryMayBeIncomplete: false,
+    });
+    expect(completeTaskItems.filter((item) => item.kind === 'agent_plan')).toHaveLength(1);
+  });
+
+  // Basis: Persisting an intermediate assistant text block via `local-db:messages:created` must never
+  // wipe subsequent live tool calls in `ThreadLiveStateStore` or `reconcileStreamingOnAssistantMessage`,
+  // and live `tool_result` events must settle in-flight tool steps even when result text is omitted.
+  // Coverage gap: Prior tests exercised `reconcileStreamingOnAssistantMessage` directly only with a
+  // matching text entry, missing `ThreadLiveStateStore`'s full reset and empty-text tool preservation.
+  // Minimal failing input: `maker:event` text -> `maker:event` tool_use -> `local-db:messages:created` assistant.
+  // Tier: unit
+  it('preserves trailing live tools across assistant persistence and settles live tools on tool_result events', () => {
+    const store = new ThreadLiveStateStore();
+    const threadId = 'dev-1::sess-1';
+
+    store.applyRemotePush('dev-1', 'maker:event', {
+      sessionId: 'sess-1',
+      persistId: 'asst-1',
+      event: { type: 'text', data: { text: 'Checking docs now.' } },
+    });
+    store.applyRemotePush('dev-1', 'maker:event', {
+      sessionId: 'sess-1',
+      event: {
+        type: 'tool_use',
+        data: {
+          toolUseId: 'call-1',
+          toolName: 'File ../../../../../workspace/demo-repo/docs/vision.md',
+          input: {},
+        },
+      },
+    });
+    const afterAssistantPersist = store.applyRemotePush('dev-1', 'local-db:messages:created', {
+      sessionId: 'sess-1',
+      message: {
+        id: 'db-asst-1',
+        clientId: 'asst-1',
+        role: 'assistant',
+        content: 'Checking docs now.',
+      },
+    });
+    expect(afterAssistantPersist?.streaming.text).toBe('');
+    expect(afterAssistantPersist?.streaming.tools).toHaveLength(1);
+    expect(afterAssistantPersist?.streaming.tools[0]?.toolUseId).toBe('call-1');
+
+    // A second unrelated assistant push when no live text remains must also preserve live tools
+    const preserved = reconcileStreamingOnAssistantMessage(afterAssistantPersist!.streaming, {
+      id: 'db-asst-other',
+      clientId: 'asst-other',
+    });
+    expect(preserved.tools).toHaveLength(1);
+
+    // Live tool_result (even with omitted body under tool-result-event-text-optional-v1) settles the tool
+    const afterToolResult = store.applyRemotePush('dev-1', 'maker:event', {
+      sessionId: 'sess-1',
+      event: {
+        type: 'tool_result',
+        data: { toolUseIds: ['call-1'], isError: false },
+      },
+    });
+    expect(afterToolResult?.streaming.tools[0]?.settled).toBe(true);
+    const items = buildTranscriptItems(
+      [{ id: 'db-asst-1', clientId: 'asst-1', role: 'assistant', content: 'Checking docs now.' }],
+      afterToolResult!.streaming,
+      true,
+    );
+    expect(items.map((item) => item.kind)).toEqual(['assistant', 'activity']);
+    if (items[1]?.kind === 'activity') {
+      expect(items[1].steps[0]?.running).toBe(false);
+      expect(items[1].steps[0]?.settled).toBe(true);
+      const html = renderToStaticMarkup(
+        createElement(
+          I18nProvider,
+          null,
+          createElement(ActivityGroup, { steps: items[1].steps, running: true }),
+        ),
+      );
+      expect(html).toContain('lucide-check');
+      expect(html).not.toContain('nara-activity-row is-running');
+    }
+
+    // Explicit direct applyStreamingToolResult check with outputText
+    const withOutput = applyStreamingToolResult(afterAssistantPersist!.streaming, {
+      toolUseIds: ['call-1'],
+      outputText: 'done',
+      isError: false,
+    });
+    expect(withOutput.tools[0]?.outputText).toBe('done');
+
+    // A stale history read that started before a newer live `update_plan` arrived must not roll back
+    // the live plan snapshot when `applyMessagesResponse` runs with `startedAtSeq`.
+    const planSeqBeforeRead = store.getEventSeq(threadId);
+    store.applyRemotePush('dev-1', 'maker:event', {
+      sessionId: 'sess-1',
+      event: {
+        type: 'tool_use',
+        data: {
+          toolUseId: 'plan:race-1',
+          toolName: 'update_plan',
+          input: {
+            plan: [
+              { step: 'Step 1', status: 'completed' },
+              { step: 'Step 2', status: 'in_progress' },
+            ],
+          },
+        },
+      },
+    });
+    const stalePlanRows = [
+      {
+        id: 'db-plan-race',
+        toolUseId: 'plan:race-1',
+        role: 'tool_use',
+        content: {
+          toolName: 'update_plan',
+          input: {
+            plan: [
+              { step: 'Step 1', status: 'in_progress' },
+              { step: 'Step 2', status: 'pending' },
+            ],
+          },
+        },
+      },
+    ];
+    const snapAfterStaleRead = store.applyMessagesResponse(
+      threadId,
+      {
+        threadId,
+        executorId: 'dev-1',
+        sessionId: 'sess-1',
+        session: null,
+        messages: stalePlanRows,
+        pendingInteractions: [],
+        inTurn: true,
+      },
+      { startedAtSeq: planSeqBeforeRead },
+    );
+    const raceItems = buildTranscriptItems(stalePlanRows, snapAfterStaleRead.streaming, true);
+    const racePlan = raceItems.find((item) => item.kind === 'agent_plan');
+    expect(racePlan?.kind).toBe('agent_plan');
+    if (racePlan?.kind === 'agent_plan') {
+      expect(racePlan.todos[0]?.status).toBe('completed');
+      expect(racePlan.todos[1]?.status).toBe('in_progress');
+    }
+
+    // Plan card key stays stable when a live `update_plan` persists into a DB row,
+    // so collapsing a live checklist is preserved across persistence.
+    const keyStore = new ThreadLiveStateStore();
+    const keySnap = keyStore.applyRemotePush('dev-1', 'maker:event', {
+      sessionId: 'sess-key',
+      persistId: 'plan-cid-stable',
+      event: {
+        type: 'tool_use',
+        data: {
+          toolUseId: 'plan:stable-1',
+          toolName: 'update_plan',
+          input: {
+            plan: [
+              { step: 'First', status: 'in_progress' },
+              { step: 'Second', status: 'pending' },
+            ],
+          },
+        },
+      },
+    });
+    const liveKeyItems = buildTranscriptItems([], keySnap!.streaming, true);
+    const persistedKeyRow = {
+      id: 'db-row-stable',
+      clientId: 'plan-cid-stable',
+      toolUseId: 'plan:stable-1',
+      role: 'tool_use',
+      content: {
+        toolUseId: 'plan:stable-1',
+        toolName: 'update_plan',
+        input: {
+          plan: [
+            { step: 'First', status: 'in_progress' },
+            { step: 'Second', status: 'pending' },
+          ],
+        },
+      },
+    };
+    const persistedKeyItems = buildTranscriptItems([persistedKeyRow], keySnap!.streaming, true);
+    expect(liveKeyItems[0]?.kind).toBe('agent_plan');
+    expect(persistedKeyItems[0]?.kind).toBe('agent_plan');
+    expect(persistedKeyItems[0]?.key).toBe(liveKeyItems[0]?.key);
+
+    // Live subagent `TodoWrite` preserves `event.agentMeta.parentUuid` so it never replaces
+    // the parent thread's checklist.
+    const subStore = new ThreadLiveStateStore();
+    const subSnap = subStore.applyRemotePush('dev-1', 'maker:event', {
+      sessionId: 'sess-sub',
+      event: {
+        type: 'tool_use',
+        agentMeta: { parentUuid: 'toolu_subagent_1' },
+        data: {
+          toolUseId: 'sub-todo-1',
+          toolName: 'TodoWrite',
+          input: {
+            todos: [
+              { content: 'Subagent step 1', status: 'in_progress' },
+              { content: 'Subagent step 2', status: 'pending' },
+            ],
+          },
+        },
+      },
+    });
+    const parentPlanRows = [
+      {
+        id: 'parent-todo-row',
+        clientId: 'parent-todo-cid',
+        toolUseId: 'parent-todo-1',
+        role: 'tool_use',
+        content: {
+          toolName: 'TodoWrite',
+          input: {
+            todos: [
+              { content: 'Parent step 1', status: 'in_progress' },
+              { content: 'Parent step 2', status: 'pending' },
+            ],
+          },
+        },
+      },
+    ];
+    const subItems = buildTranscriptItems(parentPlanRows, subSnap!.streaming, true);
+    const subPlanCards = subItems.filter((item) => item.kind === 'agent_plan');
+    expect(subPlanCards).toHaveLength(1);
+    if (subPlanCards[0]?.kind === 'agent_plan') {
+      expect(subPlanCards[0].todos.map((t) => t.content)).toEqual(['Parent step 1', 'Parent step 2']);
+    }
+
+    // Explicit `TodoWrite({ todos: [] })` stops animating the prior multi-step plan card
+    // even while the turn is still running.
+    const clearedPlanItems = buildTranscriptItems(
+      [
+        ...parentPlanRows,
+        {
+          id: 'parent-todo-clear',
+          clientId: 'parent-todo-clear-cid',
+          toolUseId: 'parent-todo-2',
+          role: 'tool_use',
+          content: {
+            toolName: 'TodoWrite',
+            input: { todos: [] },
+          },
+        },
+      ],
+      null,
+      true,
+    );
+    const clearedPlanCard = clearedPlanItems.find((item) => item.kind === 'agent_plan');
+    expect(clearedPlanCard?.kind).toBe('agent_plan');
+    if (clearedPlanCard?.kind === 'agent_plan') {
+      expect(clearedPlanCard.running).toBe(false);
+    }
+
+    // An unsettled tool call preceding an inline plan card stays `running: true` while `inTurn`,
+    // and settles cleanly once its `tool_result` arrives after the plan card.
+    const prePlanTool = {
+      id: 'pre-tool-1',
+      toolUseId: 'bash-in-flight',
+      role: 'tool_use',
+      content: { toolName: 'Bash', input: { command: 'pnpm test' } },
+      createdAt: 1_700_000_010_000,
+    };
+    const midTurnPlan = {
+      id: 'mid-plan-1',
+      toolUseId: 'plan:mid-1',
+      role: 'tool_use',
+      content: {
+        toolName: 'update_plan',
+        input: {
+          plan: [
+            { step: 'Run tests', status: 'in_progress' },
+            { step: 'Commit', status: 'pending' },
+          ],
+        },
+      },
+      createdAt: 1_700_000_011_000,
+    };
+    const inFlightBeforePlan = buildTranscriptItems([prePlanTool, midTurnPlan], null, true);
+    expect(inFlightBeforePlan.map((i) => i.kind)).toEqual(['activity', 'agent_plan']);
+    if (inFlightBeforePlan[0]?.kind === 'activity') {
+      expect(inFlightBeforePlan[0].running).toBe(true);
+      expect(inFlightBeforePlan[0].steps[0]?.running).toBe(true);
+    }
+    const settledAfterPlan = buildTranscriptItems(
+      [
+        prePlanTool,
+        midTurnPlan,
+        {
+          id: 'pre-tool-res-1',
+          toolUseId: 'bash-in-flight',
+          role: 'tool_result',
+          content: 'ok',
+          createdAt: 1_700_000_012_000,
+        },
+      ],
+      null,
+      true,
+    );
+    if (settledAfterPlan[0]?.kind === 'activity') {
+      expect(settledAfterPlan[0].running).toBe(false);
+      expect(settledAfterPlan[0].steps[0]?.running).toBe(false);
+      expect(settledAfterPlan[0].steps[0]?.outputText).toBe('ok');
     }
   });
 });

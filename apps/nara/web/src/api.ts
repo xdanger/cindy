@@ -156,8 +156,12 @@ export const api = {
 
   flushCache: (): Promise<void> => runtime.flushCache(),
 
-  subscribeThread: async (threadId: string, previousThreadId?: string | null): Promise<{ ok: boolean }> => {
-    await runtime.subscribeThread(threadId, previousThreadId);
+  subscribeThread: async (
+    threadId: string,
+    previousThreadId?: string | null,
+    opts?: { force?: boolean; sessionOnly?: boolean },
+  ): Promise<{ ok: boolean }> => {
+    await runtime.subscribeThread(threadId, previousThreadId, opts);
     return { ok: true };
   },
 

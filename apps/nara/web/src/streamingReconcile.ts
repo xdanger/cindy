@@ -184,25 +184,37 @@ export function applyStreamingToolUse(
       )
     : -1;
 
+  let mergedTool = opts.tool;
   if (existingIdx >= 0) {
     const existing = timeline[existingIdx]!;
     if (existing.kind === 'tool_use') {
-      timeline[existingIdx] = { ...existing, tool: opts.tool, updatedLive: true };
+      mergedTool = {
+        ...opts.tool,
+        ...(opts.tool.persistId === undefined && existing.tool.persistId !== undefined
+          ? { persistId: existing.tool.persistId }
+          : {}),
+        ...(opts.tool.agentMeta === undefined && existing.tool.agentMeta !== undefined
+          ? { agentMeta: existing.tool.agentMeta }
+          : {}),
+      };
+      timeline[existingIdx] = { ...existing, tool: mergedTool, updatedLive: true };
     }
   } else {
+    const isPlanSnapshot = opts.tool.name === 'update_plan';
     timeline.push({
       kind: 'tool_use',
       key: opts.tool.toolUseId ? `live-tool-${opts.tool.toolUseId}` : `live-tool-${seq}`,
-      tool: opts.tool,
+      tool: mergedTool,
       atMs: now,
+      ...(isPlanSnapshot ? { updatedLive: true } : {}),
     });
     if (!opts.tool.toolUseId) seq += 1;
   }
 
   const nextTools =
-    opts.tool.toolUseId && prev.tools.some((t) => t.toolUseId === opts.tool.toolUseId)
-      ? prev.tools.map((t) => (t.toolUseId === opts.tool.toolUseId ? opts.tool : t))
-      : [...prev.tools, opts.tool];
+    mergedTool.toolUseId && prev.tools.some((t) => t.toolUseId === mergedTool.toolUseId)
+      ? prev.tools.map((t) => (t.toolUseId === mergedTool.toolUseId ? mergedTool : t))
+      : [...prev.tools, mergedTool];
 
   return {
     ...prev,
@@ -215,9 +227,106 @@ export function applyStreamingToolUse(
 }
 
 /**
+ * Marks matching live tool call(s) settled when a `tool_result` / `tool_result_full` event arrives,
+ * attaching optional output/error details without disturbing chronological order.
+ */
+export function applyStreamingToolResult(
+  prev: StreamingState,
+  opts: { toolUseIds: readonly string[]; outputText?: string; isError?: boolean },
+): StreamingState {
+  if (!hasStreamingPayload(prev) || opts.toolUseIds.length === 0) return prev;
+  const idSet = new Set(opts.toolUseIds.filter((id) => typeof id === 'string' && id.trim().length > 0));
+  if (idSet.size === 0) return prev;
+
+  let changed = false;
+  const updateTool = (tool: LiveStreamingTool): LiveStreamingTool => {
+    if (!tool.toolUseId || !idSet.has(tool.toolUseId)) return tool;
+    const nextSettled = true;
+    const nextIsError = opts.isError !== undefined ? opts.isError : tool.isError;
+    const nextOutputText =
+      opts.outputText !== undefined && opts.outputText.length > 0 ? opts.outputText : tool.outputText;
+    if (
+      tool.settled === nextSettled &&
+      tool.isError === nextIsError &&
+      tool.outputText === nextOutputText
+    ) {
+      return tool;
+    }
+    changed = true;
+    return {
+      ...tool,
+      settled: nextSettled,
+      ...(nextIsError !== undefined ? { isError: nextIsError } : {}),
+      ...(nextOutputText !== undefined ? { outputText: nextOutputText } : {}),
+    };
+  };
+
+  const nextTools = prev.tools.map(updateTool);
+  const nextTimeline = prev.timeline
+    ? prev.timeline.map((entry) => {
+        if (entry.kind !== 'tool_use') return entry;
+        const updated = updateTool(entry.tool);
+        return updated === entry.tool ? entry : { ...entry, tool: updated };
+      })
+    : undefined;
+
+  if (!changed) return prev;
+  return {
+    ...prev,
+    tools: nextTools,
+    ...(nextTimeline !== undefined ? { timeline: nextTimeline } : {}),
+  };
+}
+
+function deriveStreamingFieldsFromTimeline(
+  timeline: LiveStreamingEntry[],
+  preservedSeq: number,
+): StreamingState {
+  const hasLiveEntries = timeline.some((e) => !(e.kind === 'text' && e.reconciled));
+  if (!hasLiveEntries) return EMPTY_STREAMING;
+
+  const liveTools = timeline
+    .filter((e): e is Extract<LiveStreamingEntry, { kind: 'tool_use' }> => e.kind === 'tool_use')
+    .map((e) => e.tool);
+  const liveThinking = timeline
+    .filter((e): e is Extract<LiveStreamingEntry, { kind: 'thinking' }> => e.kind === 'thinking')
+    .map((e) => e.text)
+    .join('\n');
+  let latestTextEntry: Extract<LiveStreamingEntry, { kind: 'text' }> | null = null;
+  for (let i = timeline.length - 1; i >= 0; i -= 1) {
+    const entry = timeline[i]!;
+    if (entry.kind === 'text' && !entry.reconciled) {
+      latestTextEntry = entry;
+      break;
+    }
+  }
+  const firstActivityAtMs =
+    timeline.find(
+      (e) => (e.kind === 'thinking' || e.kind === 'tool_use') && typeof e.atMs === 'number',
+    )?.atMs ?? null;
+  let lastLiveKind: LiveStreamingEntry['kind'] | null = null;
+  for (let i = timeline.length - 1; i >= 0; i -= 1) {
+    const entry = timeline[i]!;
+    if (entry.kind === 'text' && entry.reconciled) continue;
+    lastLiveKind = entry.kind;
+    break;
+  }
+  return {
+    text: latestTextEntry?.text ?? '',
+    thinking: liveThinking,
+    tools: liveTools,
+    timeline,
+    nextTimelineSeq: preservedSeq,
+    persistId: latestTextEntry?.persistId ?? null,
+    startedAtMs: firstActivityAtMs,
+    textStartedAtMs: latestTextEntry?.atMs ?? null,
+    thinkingAtTail: lastLiveKind === 'thinking',
+  };
+}
+
+/**
  * Drops a live assistant text block once its persisted `assistant` row arrives via push,
- * while keeping any newer live thinking/tool entries that already started after an intermediate
- * progress message.
+ * while keeping any other live thinking/tool/text entries in the turn intact.
  */
 export function reconcileStreamingOnAssistantMessage(
   prev: StreamingState,
@@ -231,51 +340,66 @@ export function reconcileStreamingOnAssistantMessage(
   const timeline = prev.timeline ?? [];
   const preservedSeq = nextSeq(prev);
 
-  if (prev.persistId && msgIds.size > 0 && !msgIds.has(prev.persistId)) {
-    const matchedIdx = timeline.findIndex(
-      (entry) => entry.kind === 'text' && entry.persistId && msgIds.has(entry.persistId),
-    );
-    if (matchedIdx < 0) return prev;
-    const remaining = timeline.filter((_, idx) => idx !== matchedIdx);
-    return remaining.length === 0
-      ? EMPTY_STREAMING
-      : { ...prev, timeline: remaining, nextTimelineSeq: preservedSeq };
-  }
-
-  let matchedTextIdx = -1;
-  for (let i = timeline.length - 1; i >= 0; i -= 1) {
-    const entry = timeline[i]!;
-    if (entry.kind !== 'text') continue;
-    if (!entry.persistId || msgIds.size === 0 || msgIds.has(entry.persistId) || entry.persistId === prev.persistId) {
-      matchedTextIdx = i;
-      break;
-    }
-  }
-
-  if (matchedTextIdx >= 0 && matchedTextIdx < timeline.length - 1) {
-    const trailing = timeline.slice(matchedTextIdx + 1);
-    const trailingTools = trailing
-      .filter((e): e is Extract<LiveStreamingEntry, { kind: 'tool_use' }> => e.kind === 'tool_use')
-      .map((e) => e.tool);
-    const trailingThinking = trailing
-      .filter((e): e is Extract<LiveStreamingEntry, { kind: 'thinking' }> => e.kind === 'thinking')
-      .map((e) => e.text)
-      .join('\n');
-    const firstTrailingAtMs = trailing.find((e) => typeof e.atMs === 'number')?.atMs ?? null;
+  if (timeline.length === 0) {
+    if (!prev.text) return prev;
+    if (prev.persistId && msgIds.size > 0 && !msgIds.has(prev.persistId)) return prev;
+    if (!prev.thinking && prev.tools.length === 0) return EMPTY_STREAMING;
     return {
+      ...prev,
       text: '',
-      thinking: trailingThinking,
-      tools: trailingTools,
-      timeline: trailing,
-      nextTimelineSeq: preservedSeq,
       persistId: null,
-      startedAtMs: firstTrailingAtMs,
       textStartedAtMs: null,
-      thinkingAtTail: trailing[trailing.length - 1]?.kind === 'thinking',
     };
   }
 
-  return EMPTY_STREAMING;
+  let matchedTextIdx = -1;
+  if (prev.persistId && msgIds.size > 0 && !msgIds.has(prev.persistId)) {
+    matchedTextIdx = timeline.findIndex(
+      (entry) => entry.kind === 'text' && !entry.reconciled && Boolean(entry.persistId) && msgIds.has(entry.persistId!),
+    );
+    if (matchedTextIdx < 0) return prev;
+  } else {
+    for (let i = timeline.length - 1; i >= 0; i -= 1) {
+      const entry = timeline[i]!;
+      if (entry.kind !== 'text' || entry.reconciled) continue;
+      if (!entry.persistId || msgIds.size === 0 || msgIds.has(entry.persistId) || entry.persistId === prev.persistId) {
+        matchedTextIdx = i;
+        break;
+      }
+    }
+  }
+
+  if (matchedTextIdx < 0) {
+    if (!prev.text) return prev;
+    return {
+      ...prev,
+      text: '',
+      persistId: null,
+      textStartedAtMs: null,
+    };
+  }
+
+  const matched = timeline[matchedTextIdx] as Extract<LiveStreamingEntry, { kind: 'text' }>;
+  const hasEarlierLiveEntry = timeline
+    .slice(0, matchedTextIdx)
+    .some((e) => !(e.kind === 'text' && e.reconciled));
+  const anchorPersistId = matched.persistId ?? (msg.clientId || msg.id || null);
+  const remaining: LiveStreamingEntry[] =
+    hasEarlierLiveEntry && anchorPersistId
+      ? timeline.map((entry, idx) =>
+          idx === matchedTextIdx
+            ? {
+                kind: 'text',
+                key: matched.key,
+                text: '',
+                persistId: anchorPersistId,
+                reconciled: true,
+              }
+            : entry,
+        )
+      : timeline.filter((_, idx) => idx !== matchedTextIdx);
+
+  return deriveStreamingFieldsFromTimeline(remaining, preservedSeq);
 }
 
 /**
@@ -290,6 +414,7 @@ export function reconcileStreamingWithMessages(
   streaming: StreamingState,
   messages: readonly RawMessage[],
   inTurn: boolean,
+  opts?: { preserveNewerLiveTools?: boolean },
 ): StreamingState {
   if (!hasStreamingPayload(streaming)) return streaming;
 
@@ -314,10 +439,18 @@ export function reconcileStreamingWithMessages(
   for (const entry of timeline) {
     if (entry.kind === 'tool_use') {
       sawEarlierUnreconciledEntry = true;
-      if (entry.updatedLive && entry.tool.toolUseId && persistedToolUseIds.has(entry.tool.toolUseId)) {
+      if (
+        !opts?.preserveNewerLiveTools &&
+        entry.tool.toolUseId &&
+        persistedToolUseIds.has(entry.tool.toolUseId)
+      ) {
         // Fresh history snapshot supersedes any pre-refresh live snapshot for this toolUseId.
-        remainingTimeline.push({ ...entry, updatedLive: false });
-        timelineChanged = true;
+        if (entry.updatedLive !== false) {
+          remainingTimeline.push({ ...entry, updatedLive: false });
+          timelineChanged = true;
+        } else {
+          remainingTimeline.push(entry);
+        }
       } else {
         remainingTimeline.push(entry);
       }

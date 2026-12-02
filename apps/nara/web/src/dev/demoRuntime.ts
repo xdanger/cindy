@@ -2017,7 +2017,11 @@ export class DemoNaraRuntime {
     this.activeTimers.set(threadId, timers);
   }
 
-  async subscribeThread(threadId: string, previousThreadId?: string | null): Promise<void> {
+  async subscribeThread(
+    threadId: string,
+    previousThreadId?: string | null,
+    _opts?: { force?: boolean; sessionOnly?: boolean },
+  ): Promise<void> {
     const { removed } = this.tabHub.setLocalThreadSubscription(threadId, previousThreadId);
     if (this.isFollowerProxy()) {
       const res = await this.tabHub.callRpc<{ liveSnapshot: ThreadLiveSnapshot | null }>(

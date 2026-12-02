@@ -15,7 +15,7 @@ function ActivityStepRow({ step }: { step: ActivityStep }) {
   const hasDetail = Boolean(step.inputText || step.outputText);
   const verbLabel = formatActivityVerb(step, locale);
   const isThinking = step.category === 'thinking';
-  const hasSettledResult = step.outputText !== undefined;
+  const hasSettledResult = step.outputText !== undefined || step.settled === true;
   const rowTitle = isThinking
     ? step.target || verbLabel
     : step.target

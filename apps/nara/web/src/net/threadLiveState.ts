@@ -11,7 +11,9 @@ import {
   EMPTY_STREAMING,
   applyStreamingText,
   applyStreamingThinking,
+  applyStreamingToolResult,
   applyStreamingToolUse,
+  reconcileStreamingOnAssistantMessage,
   reconcileStreamingWithMessages,
   type StreamingState,
 } from '../streamingReconcile';
@@ -34,12 +36,25 @@ export interface ThreadLiveSnapshot {
   updatedAt: number;
 }
 
+function cloneStreamingTool(t: StreamingState['tools'][number]): StreamingState['tools'][number] {
+  return {
+    ...t,
+    ...(t.agentMeta && typeof t.agentMeta === 'object' ? { agentMeta: { ...t.agentMeta } } : {}),
+  };
+}
+
 function cloneStreaming(s: StreamingState): StreamingState {
   return {
     text: s.text,
     thinking: s.thinking,
-    tools: s.tools.map((t) => ({ ...t })),
-    ...(s.timeline ? { timeline: s.timeline.map((e) => (e.kind === 'tool_use' ? { ...e, tool: { ...e.tool } } : { ...e })) } : {}),
+    tools: s.tools.map(cloneStreamingTool),
+    ...(s.timeline
+      ? {
+          timeline: s.timeline.map((e) =>
+            e.kind === 'tool_use' ? { ...e, tool: cloneStreamingTool(e.tool) } : { ...e },
+          ),
+        }
+      : {}),
     ...(s.nextTimelineSeq !== undefined ? { nextTimelineSeq: s.nextTimelineSeq } : {}),
     persistId: s.persistId ?? null,
     ...(s.startedAtMs !== undefined ? { startedAtMs: s.startedAtMs } : {}),
@@ -247,7 +262,9 @@ export class ThreadLiveStateStore {
         ? data.pendingInteractions.map((p) => ({ ...p }))
         : [];
     }
-    entry.streaming = reconcileStreamingWithMessages(entry.streaming, msgs, nextInTurn);
+    entry.streaming = reconcileStreamingWithMessages(entry.streaming, msgs, nextInTurn, {
+      preserveNewerLiveTools: hasNewerLiveEvents,
+    });
     entry.updatedAt = Date.now();
     return cloneSnapshot(entry);
   }
@@ -371,10 +388,53 @@ export class ThreadLiveStateStore {
           typeof rawToolUseId === 'string' && rawToolUseId.trim()
             ? rawToolUseId.trim()
             : undefined;
+        const rawAgentMeta =
+          (ev as { agentMeta?: unknown }).agentMeta ?? payload.agentMeta ?? ev.data?.agentMeta;
+        const agentMeta =
+          rawAgentMeta && typeof rawAgentMeta === 'object' && !Array.isArray(rawAgentMeta)
+            ? ({ ...(rawAgentMeta as Record<string, unknown>) })
+            : undefined;
         const detail = JSON.stringify(input ?? {}, null, 2);
         entry.streaming = applyStreamingToolUse(entry.streaming, {
-          tool: { name, input, acpKind, detail, ...(toolUseId ? { toolUseId } : {}) },
+          tool: {
+            name,
+            input,
+            acpKind,
+            detail,
+            ...(toolUseId ? { toolUseId } : {}),
+            ...(persistId ? { persistId } : {}),
+            ...(agentMeta ? { agentMeta } : {}),
+          },
         });
+        entry.inTurn = true;
+      } else if (ev.type === 'tool_result' || ev.type === 'tool_result_full') {
+        const rawIds = Array.isArray(ev.data?.toolUseIds)
+          ? ev.data.toolUseIds
+          : [ev.data?.toolUseId ?? ev.data?.id ?? ev.data?.callId];
+        const toolUseIds = rawIds.filter(
+          (id): id is string => typeof id === 'string' && id.trim().length > 0,
+        );
+        const rawOutput =
+          payload.resolvedContent ??
+          ev.data?.fullText ??
+          ev.data?.summary ??
+          ev.data?.output ??
+          ev.data?.content;
+        const outputText =
+          typeof rawOutput === 'string' && rawOutput.trim().length > 0 ? rawOutput.trim() : undefined;
+        const isError =
+          typeof ev.data?.isError === 'boolean'
+            ? ev.data.isError
+            : typeof ev.data?.is_error === 'boolean'
+              ? ev.data.is_error
+              : undefined;
+        const nextStreaming = applyStreamingToolResult(entry.streaming, {
+          toolUseIds,
+          outputText,
+          isError,
+        });
+        if (nextStreaming === entry.streaming) return null;
+        entry.streaming = nextStreaming;
         entry.inTurn = true;
       } else if (ev.type === 'status' && typeof ev.data?.isRunning === 'boolean') {
         entry.inTurn = ev.data.isRunning;
@@ -461,15 +521,24 @@ export class ThreadLiveStateStore {
       const msg = payload.message as RawMessage;
       const entry = this.entries.get(threadId);
       if (entry && msg.role === 'assistant') {
-        const matchesPersist =
-          !entry.streaming.persistId ||
-          !(msg.clientId || msg.id) ||
-          msg.clientId === entry.streaming.persistId ||
-          msg.id === entry.streaming.persistId;
-        if (matchesPersist && (entry.streaming.text || entry.streaming.thinking || entry.streaming.tools.length > 0)) {
-          entry.streaming = cloneStreaming(EMPTY_STREAMING);
+        const nextStreaming = reconcileStreamingOnAssistantMessage(entry.streaming, msg);
+        if (nextStreaming !== entry.streaming) {
+          entry.streaming = nextStreaming;
           entry.updatedAt = Date.now();
           return cloneSnapshot(entry);
+        }
+      } else if (entry && msg.role === 'tool_result') {
+        const toolUseId =
+          typeof msg.toolUseId === 'string' && msg.toolUseId.trim() ? msg.toolUseId.trim() : null;
+        if (toolUseId) {
+          const nextStreaming = applyStreamingToolResult(entry.streaming, {
+            toolUseIds: [toolUseId],
+          });
+          if (nextStreaming !== entry.streaming) {
+            entry.streaming = nextStreaming;
+            entry.updatedAt = Date.now();
+            return cloneSnapshot(entry);
+          }
         }
       }
       return null;

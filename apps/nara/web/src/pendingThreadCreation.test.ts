@@ -154,6 +154,91 @@ describe('pendingThreadCreation helpers', () => {
     // Duplicate push of same authoritative message is a no-op
     expect(upsertPushedMessage(replaced, authoritative)).toBe(replaced);
 
+    // In-place update on same authoritative id/clientId (e.g. ACP acpInputPatch or plan/card status update)
+    // updates the row while preserving existing rowid
+    const persistedTool: RawMessage = {
+      id: 'msg-tool-1',
+      clientId: 'cid-tool-1',
+      rowid: 42,
+      role: 'tool_use',
+      toolUseId: 'tu-1',
+      content: { toolName: 'File', input: {} },
+    };
+    const patchedTool: RawMessage = {
+      id: 'msg-tool-1',
+      clientId: 'cid-tool-1',
+      role: 'tool_use',
+      toolUseId: 'tu-1',
+      content: { toolName: 'File docs/vision.md', input: { Path: '/work/docs/vision.md' } },
+    };
+    const updatedTools = upsertPushedMessage([persistedTool], patchedTool);
+    expect(updatedTools).toHaveLength(1);
+    expect(updatedTools[0]).toEqual({ ...patchedTool, rowid: 42 });
+    // Optimistic placeholder cannot downgrade an authoritative persisted row
+    expect(
+      upsertPushedMessage(updatedTools, { clientId: 'cid-tool-1', role: 'tool_use', content: {} }),
+    ).toBe(updatedTools);
+
+    // Mid-flight push merge (`preserveNewerExisting: true`) must not let an earlier buffered
+    // `update_plan` create push roll back a newer DB snapshot row, while still accepting
+    // monotonic upgrades such as a terminal plan seal or an ACP input patch.
+    const newerDbPlan: RawMessage = {
+      id: 'plan-row-1',
+      clientId: 'plan-cid-1',
+      role: 'tool_use',
+      toolUseId: 'plan:t1',
+      content: {
+        toolName: 'update_plan',
+        input: {
+          plan: [
+            { step: 'Step 1', status: 'completed' },
+            { step: 'Step 2', status: 'in_progress' },
+          ],
+        },
+      },
+    };
+    const staleBufferedPlan: RawMessage = {
+      id: 'plan-row-1',
+      clientId: 'plan-cid-1',
+      role: 'tool_use',
+      toolUseId: 'plan:t1',
+      content: {
+        toolName: 'update_plan',
+        input: {
+          plan: [
+            { step: 'Step 1', status: 'in_progress' },
+            { step: 'Step 2', status: 'pending' },
+          ],
+        },
+      },
+    };
+    expect(
+      upsertPushedMessage([newerDbPlan], staleBufferedPlan, { preserveNewerExisting: true }),
+    ).toEqual([newerDbPlan]);
+
+    const sealedBufferedPlan: RawMessage = {
+      ...newerDbPlan,
+      content: {
+        toolName: 'update_plan',
+        input: {
+          plan: [
+            { step: 'Step 1', status: 'completed' },
+            { step: 'Step 2', status: 'completed' },
+          ],
+        },
+        terminalPlanSnapshot: true,
+        terminalPlanAtMs: 1_700_000_009_000,
+      },
+    };
+    expect(
+      upsertPushedMessage([newerDbPlan], sealedBufferedPlan, { preserveNewerExisting: true }),
+    ).toEqual([sealedBufferedPlan]);
+
+    // Mid-flight ACP input patch filling empty input still upgrades the DB snapshot row
+    expect(
+      upsertPushedMessage([persistedTool], patchedTool, { preserveNewerExisting: true }),
+    ).toEqual([{ ...patchedTool, rowid: 42 }]);
+
     // Transcript merger does not re-append optimistic message once authoritative copy exists
     const pending = {
       clientId: 'cid-1',

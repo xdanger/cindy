@@ -4502,5 +4502,275 @@ describe('BrowserNaraRuntime & review regressions', () => {
       promoteSpy.mockRestore();
       rt.dispose();
     });
+
+    // Basis: Desktop broadcasts ACP input patches & plan updates via `local-db:messages:created` on
+    // the same `id`/`clientId`, and self-healing `listMessage` recovery must force-resubscribe
+    // `session:<id>` even when `confirmedThreadSubscriptions` still believes the thread is subscribed.
+    // Coverage gap: prior runtime tests only verified brand-new message appends and deduped subscribes.
+    // Minimal failing input: cached thread receives updated `local-db:messages:created` for same `id`,
+    // and `subscribeThread(id, undefined, { force: true })` is called after an initial confirmed subscribe.
+    // Tier: unit.
+    it('updates existing cached rows in place on local-db:messages:created and honors force subscribe', async () => {
+      const rt = new BrowserNaraRuntime();
+      const intern = rt as unknown as {
+        activeScope: string | null;
+        tabLeader: { getState: () => 'leader' | 'standby' };
+        controller: {
+          subscribe: (deviceId: string, topics: string[], opts?: { force?: boolean }) => Promise<void>;
+          emit: (ev: unknown) => void;
+        };
+        setMemThreadMessages: (threadId: string, data: unknown) => void;
+      };
+      intern.activeScope = 'global:u1';
+      vi.spyOn(intern.tabLeader, 'getState').mockReturnValue('leader');
+      const subSpy = vi.spyOn(intern.controller, 'subscribe').mockResolvedValue(undefined);
+      const threadId = 'dev-1::sess-patch';
+
+      intern.setMemThreadMessages(threadId, {
+        threadId,
+        executorId: 'dev-1',
+        sessionId: 'sess-patch',
+        session: { id: 'sess-patch' },
+        messages: [
+          {
+            id: 'tu-row-1',
+            clientId: 'tu-cid-1',
+            rowid: 7,
+            role: 'tool_use',
+            toolUseId: 'call-1',
+            content: { toolName: 'File', input: {} },
+            createdAt: '2026-12-02T12:00:00.000Z',
+          },
+        ],
+        pendingInteractions: [],
+        pendingInteractionsKnown: true,
+        inTurn: true,
+        hasMoreOlder: false,
+      });
+
+      intern.controller.emit({
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: 'local-db:messages:created',
+          payload: {
+            sessionId: 'sess-patch',
+            message: {
+              id: 'tu-row-1',
+              clientId: 'tu-cid-1',
+              role: 'tool_use',
+              toolUseId: 'call-1',
+              content: {
+                toolName: 'File docs/vision.md',
+                input: { Path: '/work/docs/vision.md' },
+              },
+              createdAt: '2026-12-02T12:00:00.000Z',
+            },
+          },
+        },
+      });
+
+      const cached = rt.peekCachedThreadMessages(threadId);
+      expect(cached?.messages).toHaveLength(1);
+      expect(cached?.messages[0]).toMatchObject({
+        id: 'tu-row-1',
+        rowid: 7,
+        content: { toolName: 'File docs/vision.md', input: { Path: '/work/docs/vision.md' } },
+      });
+
+      await rt.subscribeThread(threadId);
+      expect(subSpy).toHaveBeenCalledTimes(1);
+      // Normal subscribe reuses confirmed subscription
+      await rt.subscribeThread(threadId);
+      expect(subSpy).toHaveBeenCalledTimes(1);
+      // Failed forced subscribe invalidates stale confirmation so a later retry contacts Desktop
+      subSpy.mockRejectedValueOnce(new Error('temporary link failure'));
+      await expect(rt.subscribeThread(threadId, undefined, { force: true })).rejects.toThrow(
+        'temporary link failure',
+      );
+      expect(subSpy).toHaveBeenCalledTimes(2);
+      await rt.subscribeThread(threadId);
+      expect(subSpy).toHaveBeenCalledTimes(3);
+      // Session-only forced recovery only re-subscribes `session:<id>`, never replaying `sessions`
+      await rt.subscribeThread(threadId, undefined, { force: true, sessionOnly: true });
+      expect(subSpy).toHaveBeenCalledTimes(4);
+      expect(subSpy).toHaveBeenLastCalledWith('dev-1', ['session:sess-patch'], { force: true });
+
+      subSpy.mockRestore();
+      rt.dispose();
+    });
+
+    // Basis: Copilot review P2 — same-ID ACP patches arriving after `local-db:messages:list`
+    // resolves (while sibling RPCs finish) must not be rolled back, and unorderable pre-list
+    // same-ID conflicts must converge via one bounded `local-db:messages:list` re-read.
+    // Tier: unit.
+    it('applies post-list ACP patches without rollback and converges pre-list ambiguous conflicts via one bounded re-read', async () => {
+      const rt = new BrowserNaraRuntime();
+      const intern = rt as unknown as {
+        activeScope: string | null;
+        tabLeader: { getState: () => 'leader' | 'standby' };
+        controller: {
+          invoke: (deviceId: string, channel: string, args?: unknown[]) => Promise<unknown>;
+          emit: (ev: unknown) => void;
+        };
+      };
+      intern.activeScope = 'global:u1';
+      vi.spyOn(intern.tabLeader, 'getState').mockReturnValue('leader');
+
+      // Case 1: non-empty -> non-empty ACP patch arrives after `messages:list` resolves while `sessions:get` is pending
+      let resolveSessionGet!: (v: unknown) => void;
+      const sessionGetPending = new Promise((r) => {
+        resolveSessionGet = r;
+      });
+      let listCalls = 0;
+      const invokeSpy = vi.spyOn(intern.controller, 'invoke').mockImplementation(async (_dev, channel) => {
+        if (channel === 'local-db:messages:list') {
+          listCalls += 1;
+          return [
+            {
+              id: 'acp-row-1',
+              clientId: 'acp-cid-1',
+              role: 'tool_use',
+              toolUseId: 'call-acp-1',
+              content: { toolName: 'File a.md', input: { Path: '/work/a.md' } },
+              createdAt: '2026-12-02T12:00:00.000Z',
+            },
+          ];
+        }
+        if (channel === 'local-db:sessions:get') return sessionGetPending;
+        if (channel === 'maker:get-pending-interactions') return [];
+        if (channel === 'maker:session-in-turn') return true;
+        return null;
+      });
+
+      const readPromise = rt.getThreadMessages('dev-1::sess-acp-race');
+      // Let `local-db:messages:list` settle first while `sessions:get` is still pending
+      await Promise.resolve();
+      await Promise.resolve();
+      intern.controller.emit({
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: 'local-db:messages:created',
+          payload: {
+            sessionId: 'sess-acp-race',
+            message: {
+              id: 'acp-row-1',
+              clientId: 'acp-cid-1',
+              role: 'tool_use',
+              toolUseId: 'call-acp-1',
+              content: { toolName: 'File b.md', input: { Path: '/work/b.md', Line: 10 } },
+              createdAt: '2026-12-02T12:00:00.000Z',
+            },
+          },
+        },
+      });
+      resolveSessionGet({ id: 'sess-acp-race' });
+      const res1 = await readPromise;
+      expect(listCalls).toBe(1);
+      expect(res1.messages[0]).toMatchObject({
+        id: 'acp-row-1',
+        content: { toolName: 'File b.md', input: { Path: '/work/b.md', Line: 10 } },
+      });
+
+      // Case 2: unorderable pre-list same-ID conflict triggers one bounded `messages:list` re-read
+      let resolveFirstList!: (v: unknown) => void;
+      const firstListPending = new Promise((r) => {
+        resolveFirstList = r;
+      });
+      listCalls = 0;
+      invokeSpy.mockImplementation(async (_dev, channel) => {
+        if (channel === 'local-db:messages:list') {
+          listCalls += 1;
+          if (listCalls === 1) return firstListPending;
+          return [
+            {
+              id: 'plan-row-1',
+              clientId: 'plan-cid-1',
+              role: 'tool_use',
+              toolUseId: 'plan:t1',
+              content: {
+                toolName: 'update_plan',
+                input: {
+                  plan: [
+                    { step: 'S1', status: 'completed' },
+                    { step: 'S2', status: 'in_progress' },
+                  ],
+                },
+              },
+              createdAt: '2026-12-02T12:01:00.000Z',
+            },
+          ];
+        }
+        if (channel === 'local-db:sessions:get') return { id: 'sess-plan-race' };
+        if (channel === 'maker:get-pending-interactions') return [];
+        if (channel === 'maker:session-in-turn') return true;
+        return null;
+      });
+
+      const readPromise2 = rt.getThreadMessages('dev-1::sess-plan-race');
+      // Push arrives BEFORE `messages:list` resolves with a different non-monotonic version
+      intern.controller.emit({
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: 'local-db:messages:created',
+          payload: {
+            sessionId: 'sess-plan-race',
+            message: {
+              id: 'plan-row-1',
+              clientId: 'plan-cid-1',
+              role: 'tool_use',
+              toolUseId: 'plan:t1',
+              content: {
+                toolName: 'update_plan',
+                input: {
+                  plan: [
+                    { step: 'S1', status: 'completed' },
+                    { step: 'S2', status: 'in_progress' },
+                  ],
+                },
+              },
+              createdAt: '2026-12-02T12:01:00.000Z',
+            },
+          },
+        },
+      });
+      resolveFirstList([
+        {
+          id: 'plan-row-1',
+          clientId: 'plan-cid-1',
+          role: 'tool_use',
+          toolUseId: 'plan:t1',
+          content: {
+            toolName: 'update_plan',
+            input: {
+              plan: [
+                { step: 'S1', status: 'in_progress' },
+                { step: 'S2', status: 'pending' },
+              ],
+            },
+          },
+          createdAt: '2026-12-02T12:01:00.000Z',
+        },
+      ]);
+      const res2 = await readPromise2;
+      expect(listCalls).toBe(2);
+      expect(res2.messages[0]).toMatchObject({
+        id: 'plan-row-1',
+        content: {
+          toolName: 'update_plan',
+          input: {
+            plan: [
+              { step: 'S1', status: 'completed' },
+              { step: 'S2', status: 'in_progress' },
+            ],
+          },
+        },
+      });
+
+      invokeSpy.mockRestore();
+      rt.dispose();
+    });
   });
 });

@@ -476,8 +476,12 @@ export function App() {
     return saved && saved.trim() ? saved.trim() : null;
   });
   const [runners, setRunners] = useState<RunnerDevice[]>([]);
+  const runnersRef = useRef<RunnerDevice[]>(runners);
+  runnersRef.current = runners;
   const [runnersFresh, setRunnersFresh] = useState(false);
   const [liveOnlineDeviceIds, setLiveOnlineDeviceIds] = useState<Set<string>>(() => new Set());
+  const liveOnlineDeviceIdsRef = useRef<Set<string>>(liveOnlineDeviceIds);
+  liveOnlineDeviceIdsRef.current = liveOnlineDeviceIds;
   const onlineEpochRef = useRef(0);
   const presenceEpochRef = useRef(0);
   const recentPresenceByDeviceRef = useRef<Map<string, RecentPresenceSnapshot>>(new Map());
@@ -1054,6 +1058,9 @@ export function App() {
   const needsThreadResubscribeRef = useRef<boolean>(false);
   const pendingSubscribeThreadIdRef = useRef<string | null>(null);
   const subscribedThreadIdRef = useRef<string | null>(null);
+  const openingThreadSubscribeIdRef = useRef<string | null>(null);
+  const lastListMessageHealAtRef = useRef<Map<string, number>>(new Map());
+  const pendingListMessageHealRefreshRef = useRef<Set<string>>(new Set());
   const controllerStatusRef = useRef<string | null>(null);
   controllerStatusRef.current = controller?.status ?? null;
 
@@ -1688,33 +1695,43 @@ export function App() {
     setLogs((prev) => [...prev.slice(-149), entry]);
   }, []);
 
-  const subscribeActiveThread = useCallback((threadId: string, prevSubId?: string | null) => {
-    const previous = prevSubId ?? subscribedThreadIdRef.current;
-    const prevToUnsub = previous && previous !== threadId ? previous : undefined;
-    if (prevToUnsub && subscribedThreadIdRef.current === prevToUnsub) {
-      subscribedThreadIdRef.current = null;
-    }
-    return api
-      .subscribeThread(threadId, prevToUnsub)
-      .then(() => {
-        if (activeThreadIdRef.current !== threadId) {
-          // User switched away while subscribe was in-flight: release the stale subscription.
-          if (subscribedThreadIdRef.current !== threadId) {
-            void api.unsubscribeThread(threadId).catch(() => undefined);
+  const subscribeActiveThread = useCallback(
+    (
+      threadId: string,
+      prevSubId?: string | null,
+      opts?: { force?: boolean; sessionOnly?: boolean },
+    ) => {
+      const previous = prevSubId ?? subscribedThreadIdRef.current;
+      const prevToUnsub = previous && previous !== threadId ? previous : undefined;
+      // Record local tabHub ownership synchronously (matching `tabHub.setLocalThreadSubscription`)
+      // so switching away before or after a failed/offline subscribe still unregisters `threadId`.
+      subscribedThreadIdRef.current = threadId;
+      return api
+        .subscribeThread(threadId, prevToUnsub, opts)
+        .then(() => {
+          if (activeThreadIdRef.current !== threadId) {
+            // User switched away while subscribe was in-flight: release the stale subscription.
+            if (subscribedThreadIdRef.current === threadId) {
+              subscribedThreadIdRef.current = null;
+              void api.unsubscribeThread(threadId).catch(() => undefined);
+            } else {
+              void api.unsubscribeThread(threadId).catch(() => undefined);
+            }
+            return;
           }
-          return;
-        }
-        subscribedThreadIdRef.current = threadId;
-        if (pendingSubscribeThreadIdRef.current === threadId) {
-          pendingSubscribeThreadIdRef.current = null;
-        }
-      })
-      .catch(() => {
-        if (activeThreadIdRef.current === threadId) {
-          pendingSubscribeThreadIdRef.current = threadId;
-        }
-      });
-  }, []);
+          subscribedThreadIdRef.current = threadId;
+          if (pendingSubscribeThreadIdRef.current === threadId) {
+            pendingSubscribeThreadIdRef.current = null;
+          }
+        })
+        .catch(() => {
+          if (activeThreadIdRef.current === threadId) {
+            pendingSubscribeThreadIdRef.current = threadId;
+          }
+        });
+    },
+    [],
+  );
 
   const runThreadsSyncNow = useCallback(
     async (reason: string, mode?: 'active' | 'archived', limit?: number, force = false) => {
@@ -1807,7 +1824,7 @@ export function App() {
               )
             : false;
           if (runnerNowOnline) {
-            void subscribeActiveThread(pendingSubId);
+            void subscribeActiveThread(pendingSubId, undefined, { force: true });
             void loadMessagesForThread(pendingSubId, 'sync:subscribe', { silent: true });
           }
         }
@@ -2240,8 +2257,12 @@ export function App() {
           setStreaming((prev) => reconcileStreamingWithMessages(prev, nextMessages, nextInTurn));
         } else {
           // Newer live turn/streaming events arrived while this history read was in flight:
-          // preserve live turn state and streaming output, only deduplicating persisted blocks.
-          setStreaming((prev) => reconcileStreamingWithMessages(prev, nextMessages, true));
+          // preserve live turn state and newer live tool/plan snapshots, only deduplicating persisted blocks.
+          setStreaming((prev) =>
+            reconcileStreamingWithMessages(prev, nextMessages, true, {
+              preserveNewerLiveTools: true,
+            }),
+          );
         }
         setSyncDiag((prev) =>
           pushSyncRun(prev, {
@@ -2280,6 +2301,14 @@ export function App() {
         setHistoryLoadsRev((n) => n + 1);
         if (activeThreadIdRef.current === threadId && loadSeq === messageLoadSeqRef.current) {
           setLoadingMessages(false);
+        }
+        if (
+          loadsLeft <= 0 &&
+          pendingListMessageHealRefreshRef.current.delete(threadId) &&
+          activeThreadIdRef.current === threadId &&
+          controllerStatusRef.current === 'online'
+        ) {
+          void loadMessagesForThread(threadId, 'list-message:resubscribe', { silent: true });
         }
       }
     },
@@ -2728,7 +2757,18 @@ export function App() {
       }
 
       if (thread.executorOnline) {
-        await subscribeActiveThread(thread.id, subscribedThreadIdRef.current ?? prevId);
+        openingThreadSubscribeIdRef.current = thread.id;
+        try {
+          await subscribeActiveThread(
+            thread.id,
+            subscribedThreadIdRef.current ?? prevId,
+            pendingSubscribeThreadIdRef.current === thread.id ? { force: true } : undefined,
+          );
+        } finally {
+          if (openingThreadSubscribeIdRef.current === thread.id) {
+            openingThreadSubscribeIdRef.current = null;
+          }
+        }
       } else {
         // Unsubscribe any previously active thread immediately so we never leak stale
         // `session:<id>` subscriptions when switching to an offline/unconfirmed cached thread.
@@ -2887,8 +2927,25 @@ export function App() {
       scheduleSchedulesSync(false);
       const curId = activeThreadIdRef.current;
       if (curId) {
-        const curThread = threadsRef.current.find((t) => t.id === curId);
-        if (curThread?.executorOnline) {
+        const curThread =
+          threadsRef.current.find((t) => t.id === curId) ??
+          (deepLinkThreadRef.current?.id === curId ? deepLinkThreadRef.current : null);
+        const parsedCur = parseThreadKey(curId);
+        const runnerOnline =
+          curThread?.executorOnline ??
+          Boolean(
+            parsedCur &&
+              (liveOnlineDeviceIdsRef.current.has(parsedCur.executorId) ||
+                runnersRef.current.some(
+                  (r) => r.deviceId === parsedCur.executorId && r.online && r.remoteControlEnabled,
+                )),
+          );
+        if (runnerOnline) {
+          if (pendingSubscribeThreadIdRef.current === curId) {
+            void subscribeActiveThread(curId, undefined, { force: true });
+          } else if (subscribedThreadIdRef.current !== curId) {
+            void subscribeActiveThread(curId);
+          }
           void loadMessagesForThread(curId, 'visibility', { silent: true });
         }
       }
@@ -2908,7 +2965,7 @@ export function App() {
       window.removeEventListener('online', onOnline);
       window.clearInterval(heartbeat);
     };
-  }, [auth?.authenticated, scheduleThreadsSync, loadMessagesForThread]);
+  }, [auth?.authenticated, scheduleThreadsSync, loadMessagesForThread, subscribeActiveThread]);
 
   // Browser Back / Forward URL synchronization
   useEffect(() => {
@@ -3152,6 +3209,8 @@ export function App() {
           deepLinkCacheCheckedRef.current.clear();
           pendingSubscribeThreadIdRef.current = null;
           subscribedThreadIdRef.current = null;
+          lastListMessageHealAtRef.current.clear();
+          pendingListMessageHealRefreshRef.current.clear();
           threadOpenEpochRef.current += 1;
           threadFreshRevisionRef.current += 1;
           activeThreadIdRef.current = null;
@@ -3213,7 +3272,7 @@ export function App() {
             needsThreadResubscribeRef.current = false;
             const curId = activeThreadIdRef.current;
             if (curId) {
-              void subscribeActiveThread(curId);
+              void subscribeActiveThread(curId, undefined, { force: true });
               void loadMessagesForThread(curId, 'status:resubscribe', { silent: true });
             }
           }
@@ -3310,6 +3369,12 @@ export function App() {
             ),
           );
           if (!snap.online || snap.remoteControlEnabled === false) {
+            // Keep `subscribedThreadIdRef` intact so switching away still releases `tabHub`
+            // ownership; track missing host confirmation via `pendingSubscribeThreadIdRef`.
+            const curActiveId = activeThreadIdRef.current;
+            if (curActiveId && parseThreadKey(curActiveId)?.executorId === snap.deviceId) {
+              pendingSubscribeThreadIdRef.current = curActiveId;
+            }
             setThreads((prev) =>
               prev.map((t) =>
                 t.executorId === snap.deviceId ? { ...t, executorOnline: false, running: false } : t,
@@ -3345,14 +3410,18 @@ export function App() {
           snap.remoteControlEnabled !== false &&
           controllerStatusRef.current === 'online'
         ) {
+          const curActiveId = activeThreadIdRef.current;
           const pendingSubId = pendingSubscribeThreadIdRef.current;
+          const activeMatchesDevice = Boolean(
+            curActiveId && parseThreadKey(curActiveId)?.executorId === snap.deviceId,
+          );
           if (
-            pendingSubId &&
-            pendingSubId === activeThreadIdRef.current &&
-            parseThreadKey(pendingSubId)?.executorId === snap.deviceId
+            activeMatchesDevice &&
+            curActiveId &&
+            (pendingSubId === curActiveId || snap.becameConnectable)
           ) {
-            void subscribeActiveThread(pendingSubId);
-            void loadMessagesForThread(pendingSubId, 'presence:subscribe', { silent: true });
+            void subscribeActiveThread(curActiveId, undefined, { force: true });
+            void loadMessagesForThread(curActiveId, 'presence:subscribe', { silent: true });
           }
         }
         return;
@@ -3360,6 +3429,13 @@ export function App() {
 
       if (event.type === 'link-closed') {
         const info = event.data as { deviceId?: string } | undefined;
+        const closedDeviceId = info?.deviceId;
+        if (closedDeviceId) {
+          const curActiveId = activeThreadIdRef.current;
+          if (curActiveId && parseThreadKey(curActiveId)?.executorId === closedDeviceId) {
+            pendingSubscribeThreadIdRef.current = curActiveId;
+          }
+        }
         setSyncDiag((prev) =>
           pushTraceEvent(prev, {
             id: diagSeqRef.current++,
@@ -3903,6 +3979,38 @@ export function App() {
             setMessages((prev) => upsertPushedMessage(prev, msg));
             if (msg.role === 'assistant') {
               setStreaming((prev) => reconcileStreamingOnAssistantMessage(prev, msg));
+            }
+            // Desktop only tags `listMessage: true` when this controller already has `sessions`
+            // but lacks `session:<id>` on the host (e.g. after a silent host-side drop).
+            // Skip while `openThread` is already running its initial subscribe-and-read flow,
+            // force only the missing `session:<id>` topic, and coalesce any follow-up history read.
+            if (
+              payload.listMessage === true &&
+              controllerStatusRef.current === 'online' &&
+              openingThreadSubscribeIdRef.current !== threadKey
+            ) {
+              const now = Date.now();
+              const lastHealAt = lastListMessageHealAtRef.current.get(threadKey) ?? 0;
+              if (now - lastHealAt >= 3_000) {
+                lastListMessageHealAtRef.current.set(threadKey, now);
+                pendingSubscribeThreadIdRef.current = threadKey;
+                void subscribeActiveThread(threadKey, undefined, {
+                  force: true,
+                  sessionOnly: true,
+                }).finally(() => {
+                  if (
+                    activeThreadIdRef.current !== threadKey ||
+                    openingThreadSubscribeIdRef.current === threadKey
+                  ) {
+                    return;
+                  }
+                  if ((historyLoadsInFlightRef.current.get(threadKey) ?? 0) > 0) {
+                    pendingListMessageHealRefreshRef.current.add(threadKey);
+                  } else {
+                    void loadMessagesForThread(threadKey, 'list-message:resubscribe', { silent: true });
+                  }
+                });
+              }
             }
           }
           return;
