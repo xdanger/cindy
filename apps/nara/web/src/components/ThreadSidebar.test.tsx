@@ -470,4 +470,42 @@ describe('Thread list keyboard navigation', () => {
     expect(document.activeElement).toBe(rows[0]);
     expect(onSelectThread).not.toHaveBeenCalled();
   });
+
+  // Basis: Threads list right-click takeover must intercept browser contextmenu on both rows and list whitespace while preserving native text editing context menu inside inline rename.
+  // Coverage gap: prior ThreadSidebar tests only checked keyboard navigation, not right-click interception.
+  // Minimal failing input: contextmenu dispatched on a thread row, the list container, and an inline-rename input.
+  // Tier: unit
+  it('intercepts browser context menu on thread rows and list container while preserving inline rename menu', () => {
+    const onThreadContextMenu = vi.fn();
+    const threads = [makeThread({ id: 't-1', title: 'First', updatedAt: 3_000 })];
+    renderThreadSidebar({ threads, onThreadContextMenu });
+
+    const row = threadRows()[0]!;
+    const rowEv = new MouseEvent('contextmenu', {
+      bubbles: true,
+      cancelable: true,
+      clientX: 88,
+      clientY: 144,
+    });
+    act(() => {
+      row.dispatchEvent(rowEv);
+    });
+    expect(rowEv.defaultPrevented).toBe(true);
+    expect(onThreadContextMenu).toHaveBeenCalledWith(threads[0], { x: 88, y: 144 });
+
+    const listEl = container.querySelector('.nara-thread-list')!;
+    const listEv = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    act(() => {
+      listEl.dispatchEvent(listEv);
+    });
+    expect(listEv.defaultPrevented).toBe(true);
+
+    renderThreadSidebar({ threads, renamingThreadId: 't-1', onThreadContextMenu });
+    const renameInput = container.querySelector<HTMLInputElement>('input.nara-inline-rename-input')!;
+    const inputEv = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    act(() => {
+      renameInput.dispatchEvent(inputEv);
+    });
+    expect(inputEv.defaultPrevented).toBe(false);
+  });
 });

@@ -8,6 +8,7 @@ import {
   type MobileDrawerChromeProps,
 } from './MobileDrawerChrome';
 import { InlineThreadRename } from './ThreadContextMenu';
+import { resolveContextMenuAnchor } from '../threadContextMenuModel';
 import { handleThreadListKeyDown } from '../threadListNavigation';
 
 function isImageAvatar(avatar: string | null): boolean {
@@ -133,6 +134,9 @@ export function BuddySidebar({
       <div
         className="nara-thread-list"
         role="list"
+        onContextMenu={(e) => {
+          e.preventDefault();
+        }}
         onKeyDown={(e) => {
           if (contextMenuThreadId) return;
           handleThreadListKeyDown(e);
@@ -197,7 +201,7 @@ export function BuddySidebar({
                   if (!onThreadContextMenu) return;
                   e.preventDefault();
                   e.stopPropagation();
-                  onThreadContextMenu(thread, { x: e.clientX, y: e.clientY }, isMain);
+                  onThreadContextMenu(thread, resolveContextMenuAnchor(e), isMain);
                 }}
                 title={displayTitle}
               >

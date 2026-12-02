@@ -91,12 +91,15 @@ import {
   updateCachedTagCatalog,
 } from './components/ThreadContextMenu';
 import {
+  DeleteMessageConfirmModal,
+  ForkSessionConfirmModal,
   ThreadArchiveConfirmModal,
   ThreadCustomSnoozeModal,
   ThreadDeleteConfirmModal,
   ThreadShareModal,
   ThreadTagManagerModal,
 } from './components/ThreadActionModals';
+import { threadDraftSync } from './draftSync';
 import {
   buildThreadShareUrl,
   copyTextToClipboard,
@@ -5357,6 +5360,17 @@ export function App() {
         threadId: string;
         initialState: SharedTaskHostState | null;
         initialConfirm?: 'close';
+      }
+    | {
+        kind: 'fork';
+        threadId: string;
+        messageClientId?: string;
+        draftText?: string;
+      }
+    | {
+        kind: 'delete-message';
+        threadId: string;
+        messageClientId: string;
       };
 
   const [threadContextMenu, setThreadContextMenu] = useState<{
@@ -5366,6 +5380,7 @@ export function App() {
   } | null>(null);
   const [renamingThreadId, setRenamingThreadId] = useState<string | null>(null);
   const [threadModal, setThreadModal] = useState<ThreadModalState | null>(null);
+  const [forkingMessageClientId, setForkingMessageClientId] = useState<string | null>(null);
   const [toastNotice, setToastNotice] = useState<{
     id: number;
     message: string;
@@ -5571,6 +5586,84 @@ export function App() {
       } catch {
         showToast(t('threadMenu.share.failed'), 'error');
       }
+    },
+    [showToast, t],
+  );
+
+  const handleOpenForkMessageModal = useCallback(
+    (th: UnifiedThread, messageClientId: string, draftText?: string) => {
+      setThreadModal({
+        kind: 'fork',
+        threadId: th.id,
+        messageClientId,
+        ...(draftText ? { draftText } : {}),
+      });
+    },
+    [],
+  );
+
+  const handleOpenDeleteMessageModal = useCallback(
+    (th: UnifiedThread, messageClientId: string) => {
+      setThreadModal({
+        kind: 'delete-message',
+        threadId: th.id,
+        messageClientId,
+      });
+    },
+    [],
+  );
+
+  const handleLoadMessageAroundClientId = useCallback(
+    async (threadId: string, messageClientId: string): Promise<boolean> => {
+      const around = await api.getMessagesAroundClientId(threadId, messageClientId, 20);
+      if (around.length === 0 || activeThreadIdRef.current !== threadId) return false;
+      const { merged, addedCount } = mergeOlderMessages(around, messagesRef.current);
+      if (addedCount > 0) {
+        messagesRef.current = merged;
+        setMessages(merged);
+      }
+      return around.some((m) => m.clientId === messageClientId);
+    },
+    [],
+  );
+
+  const executeForkThread = useCallback(
+    async (thread: UnifiedThread, messageClientId?: string, draftText?: string) => {
+      if (messageClientId) setForkingMessageClientId(messageClientId);
+      try {
+        const result = await api.forkThread(
+          thread.id,
+          messageClientId ? { messageClientId } : undefined,
+        );
+        if (draftText && draftText.trim() && authScopeKey) {
+          threadDraftSync.updateDraft(
+            authScopeKey,
+            result.threadId,
+            { text: draftText, attachments: [], stashedDrafts: [] },
+            { immediatePersist: true },
+          );
+        }
+        await handleThreadCreated(result);
+        showToast(t('messageActionBar.forkSuccess'));
+      } finally {
+        setForkingMessageClientId((cur) => (cur === messageClientId ? null : cur));
+      }
+    },
+    [authScopeKey, handleThreadCreated, showToast, t],
+  );
+
+  const executeDeleteMessage = useCallback(
+    async (thread: UnifiedThread, messageClientId: string) => {
+      const res = await api.deleteMessage(thread.id, messageClientId);
+      const deletedSet = new Set(res.deletedClientIds);
+      if (activeThreadIdRef.current === thread.id && deletedSet.size > 0) {
+        const filtered = removeDeletedMessages(messagesRef.current, deletedSet);
+        if (filtered !== messagesRef.current) {
+          messagesRef.current = filtered;
+          setMessages(filtered);
+        }
+      }
+      showToast(t('messageActionBar.deleteSuccess'));
     },
     [showToast, t],
   );
@@ -6718,6 +6811,12 @@ export function App() {
               onOpenAutomation={handleOpenAutomation}
               onOpenAutomationById={handleOpenAutomationById}
               onScheduleHydrated={handleScheduleHydrated}
+              buddyId={workspaceNavSection === 'buddy' ? (activeBuddy?.id ?? null) : null}
+              forkingMessageClientId={forkingMessageClientId}
+              onForkMessage={handleOpenForkMessageModal}
+              onDeleteMessage={handleOpenDeleteMessageModal}
+              onLoadMessageAroundClientId={handleLoadMessageAroundClientId}
+              onToast={showToast}
             />
           ) : (
             <HomeView
@@ -6886,6 +6985,7 @@ export function App() {
             onSnooze={(th, untilIso) => void handleSnoozeThread(th, untilIso)}
             onOpenCustomSnooze={(th) => setThreadModal({ kind: 'custom-snooze', threadId: th.id })}
             onStartRename={(th) => setRenamingThreadId(th.id)}
+            onFork={(th) => setThreadModal({ kind: 'fork', threadId: th.id })}
             onTagsChanged={handleThreadTagsChanged}
             onOpenTagManager={(th) => setThreadModal({ kind: 'tags', threadId: th.id })}
             onCopyLink={(th) => void handleCopyThreadLink(th)}
@@ -6951,6 +7051,24 @@ export function App() {
               thread={target}
               onClose={() => setThreadModal(null)}
               onTagsUpdated={(nextTags, catalog) => handleThreadTagsChanged(target, nextTags, catalog)}
+            />
+          );
+        }
+        if (threadModal.kind === 'fork') {
+          return (
+            <ForkSessionConfirmModal
+              onClose={() => setThreadModal(null)}
+              onConfirm={() =>
+                executeForkThread(target, threadModal.messageClientId, threadModal.draftText)
+              }
+            />
+          );
+        }
+        if (threadModal.kind === 'delete-message') {
+          return (
+            <DeleteMessageConfirmModal
+              onClose={() => setThreadModal(null)}
+              onConfirm={() => executeDeleteMessage(target, threadModal.messageClientId)}
             />
           );
         }

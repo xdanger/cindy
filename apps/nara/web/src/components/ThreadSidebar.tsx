@@ -26,6 +26,7 @@ import {
 import { formatThreadDisplayTitle, useI18n, type MessageKey } from '../i18n';
 import { isImeComposing } from './ComposerPickers';
 import { InlineThreadRename, ThreadTagDots } from './ThreadContextMenu';
+import { resolveContextMenuAnchor } from '../threadContextMenuModel';
 import {
   MobileDrawerDock,
   MobileDrawerHeader,
@@ -422,7 +423,7 @@ export function ThreadSidebar({
           if (!onThreadContextMenu) return;
           e.preventDefault();
           e.stopPropagation();
-          onThreadContextMenu(thread, { x: e.clientX, y: e.clientY });
+          onThreadContextMenu(thread, resolveContextMenuAnchor(e));
         }}
         title={tooltip}
       >
@@ -830,6 +831,9 @@ export function ThreadSidebar({
         ref={threadListRef}
         className="nara-thread-list"
         role="list"
+        onContextMenu={(e) => {
+          e.preventDefault();
+        }}
         onKeyDown={(e) => {
           if (contextMenuThreadId) return;
           const activeSearchOpen = isMobile ? Boolean(mobileChrome?.searchOpen) : searchOpen;

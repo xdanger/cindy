@@ -28,6 +28,7 @@ import {
   PinOff,
   Plus,
   Sparkles,
+  Split,
   Trash2,
   Users,
   X,
@@ -299,6 +300,7 @@ export interface ThreadContextMenuProps {
   onSnooze: (thread: UnifiedThread, untilIso: string | null) => void;
   onOpenCustomSnooze: (thread: UnifiedThread) => void;
   onStartRename: (thread: UnifiedThread) => void;
+  onFork?: (thread: UnifiedThread) => void;
   onTagsChanged: (thread: UnifiedThread, nextTags: TaskTag[], catalog: TaskTag[]) => void;
   onOpenTagManager: (thread: UnifiedThread) => void;
   onCopyLink: (thread: UnifiedThread) => void;
@@ -328,6 +330,7 @@ export function ThreadContextMenu({
   onSnooze,
   onOpenCustomSnooze,
   onStartRename,
+  onFork,
   onTagsChanged,
   onOpenTagManager,
   onCopyLink,
@@ -620,6 +623,15 @@ export function ThreadContextMenu({
       ) {
         return;
       }
+      // When right-clicking another thread row while open, let its contextmenu handler
+      // seamlessly reposition this menu without unmount/remount flicker.
+      if (
+        e.button === 2 &&
+        target instanceof Element &&
+        target.closest('.nara-thread-row')
+      ) {
+        return;
+      }
       onClose();
     };
     const onKeyDown = (e: KeyboardEvent) => {
@@ -776,7 +788,8 @@ export function ThreadContextMenu({
       )
     : t('tags.title');
 
-  const showTopGroup = caps.canPin || caps.canSnooze || caps.canRename;
+  const showForkRow = caps.canFork && Boolean(onFork);
+  const showTopGroup = caps.canPin || caps.canSnooze || caps.canRename || showForkRow;
   const showTagStrip = caps.canTag && !tagsUnavailable && !caps.writesBlocked;
   const showShareRow = caps.canShare && !shareExplicitlyUnavailable;
   const showMoveRow = caps.canMoveProject;
@@ -867,6 +880,25 @@ export function ThreadContextMenu({
                   <Pencil size={14} />
                 </span>
                 <span className="nara-ctx-label">{t('threadMenu.rename.action')}</span>
+              </button>
+            )}
+
+            {showForkRow && onFork && (
+              <button
+                type="button"
+                role="menuitem"
+                className="nara-ctx-item"
+                disabled={caps.writesBlocked}
+                onMouseEnter={() => scheduleSubmenuClose()}
+                onClick={() => {
+                  onClose();
+                  onFork(thread);
+                }}
+              >
+                <span className="nara-ctx-icon">
+                  <Split size={14} />
+                </span>
+                <span className="nara-ctx-label">{t('threadMenu.fork')}</span>
               </button>
             )}
           </>

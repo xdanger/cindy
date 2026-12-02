@@ -124,7 +124,9 @@ import {
 } from './MarkdownComposer';
 import { projectSlashCommandsInText } from '@cindy/maker-shared/composer-palette';
 import { MarkdownProse, UserMessageMarkdown } from './MarkdownProse';
+import { MessageActionBar } from './MessageActionBar';
 import { ModelPicker } from './ModelPicker';
+import { buildMessageShareUrl } from '../threadContextMenuModel';
 import { SlashCommandPalette } from './SlashCommandPalette';
 import type { SlashCommandRange } from '../slashCommands';
 import { useSlashCommands } from '../useSlashCommands';
@@ -159,6 +161,16 @@ export const TranscriptItemRow = memo(
     executorId,
     executorOnline,
     visible,
+    showActionBar = false,
+    alwaysShowActionBar = false,
+    canFork = false,
+    canDelete = false,
+    deleteBlocked = false,
+    forking = false,
+    copyLinkText,
+    onFork,
+    onDelete,
+    onCopiedLink,
     onPreviewImage,
     onOpenAutomationById,
   }: {
@@ -166,6 +178,16 @@ export const TranscriptItemRow = memo(
     executorId: string;
     executorOnline: boolean;
     visible: boolean;
+    showActionBar?: boolean;
+    alwaysShowActionBar?: boolean;
+    canFork?: boolean;
+    canDelete?: boolean;
+    deleteBlocked?: boolean;
+    forking?: boolean;
+    copyLinkText?: string;
+    onFork?: (messageClientId: string, draftText?: string) => void;
+    onDelete?: (messageClientId: string) => void;
+    onCopiedLink?: (ok: boolean) => void;
     onPreviewImage: (target: LightboxImageTarget) => void;
     onOpenAutomationById?: (executorId: string, scheduleId: string) => void;
   }) {
@@ -178,10 +200,12 @@ export const TranscriptItemRow = memo(
           ? t('automations.thread.originNamed', { name: origin.scheduleName })
           : t('automations.thread.originLabel')
         : null;
+      const clientId = item.clientId;
       return (
         <div
           className={`nara-msg-user-row ${origin && originLabel ? 'has-origin' : ''}`}
           data-transcript-key={item.key}
+          data-message-client-id={clientId}
         >
           {origin && originLabel && (
             <div className="nara-msg-origin-row">
@@ -220,6 +244,22 @@ export const TranscriptItemRow = memo(
               </div>
             )}
           </div>
+          {showActionBar && (
+            <MessageActionBar
+              align="right"
+              copyText={item.text}
+              copyLinkText={copyLinkText}
+              createdAtMs={item.createdAtMs}
+              executorOnline={executorOnline}
+              deleteBlocked={deleteBlocked}
+              forking={forking}
+              onFork={
+                canFork && clientId && onFork ? () => onFork(clientId, item.text || undefined) : undefined
+              }
+              onDelete={canDelete && clientId && onDelete ? () => onDelete(clientId) : undefined}
+              onCopiedLink={onCopiedLink}
+            />
+          )}
         </div>
       );
     }
@@ -262,9 +302,30 @@ export const TranscriptItemRow = memo(
         </div>
       );
     }
+    const clientId = item.clientId;
     return (
-      <div className="nara-msg-assistant" data-transcript-key={item.key}>
+      <div
+        className="nara-msg-assistant"
+        data-transcript-key={item.key}
+        data-message-client-id={clientId}
+      >
         <MarkdownProse text={item.text} />
+        {showActionBar && (
+          <MessageActionBar
+            align="left"
+            copyText={item.text}
+            copyLinkText={copyLinkText}
+            createdAtMs={item.createdAtMs}
+            usage={item.usage}
+            alwaysVisible={alwaysShowActionBar}
+            executorOnline={executorOnline}
+            deleteBlocked={deleteBlocked}
+            forking={forking}
+            onFork={canFork && clientId && onFork ? () => onFork(clientId) : undefined}
+            onDelete={canDelete && clientId && onDelete ? () => onDelete(clientId) : undefined}
+            onCopiedLink={onCopiedLink}
+          />
+        )}
       </div>
     );
   },
@@ -273,6 +334,16 @@ export const TranscriptItemRow = memo(
       prev.executorId !== next.executorId ||
       prev.executorOnline !== next.executorOnline ||
       prev.visible !== next.visible ||
+      prev.showActionBar !== next.showActionBar ||
+      prev.alwaysShowActionBar !== next.alwaysShowActionBar ||
+      prev.canFork !== next.canFork ||
+      prev.canDelete !== next.canDelete ||
+      prev.deleteBlocked !== next.deleteBlocked ||
+      prev.forking !== next.forking ||
+      prev.copyLinkText !== next.copyLinkText ||
+      prev.onFork !== next.onFork ||
+      prev.onDelete !== next.onDelete ||
+      prev.onCopiedLink !== next.onCopiedLink ||
       prev.onPreviewImage !== next.onPreviewImage ||
       prev.onOpenAutomationById !== next.onOpenAutomationById
     ) {
@@ -282,7 +353,17 @@ export const TranscriptItemRow = memo(
     const b = next.item;
     if (a === b) return true;
     if (a.kind !== b.kind || a.key !== b.key) return false;
-    if (a.kind === 'assistant' && b.kind === 'assistant') return a.text === b.text;
+    if (a.kind === 'assistant' && b.kind === 'assistant') {
+      return (
+        a.text === b.text &&
+        a.clientId === b.clientId &&
+        a.createdAtMs === b.createdAtMs &&
+        a.isLive === b.isLive &&
+        a.usage?.money?.amount === b.usage?.money?.amount &&
+        a.usage?.money?.currency === b.usage?.money?.currency &&
+        a.usage?.totalTokens === b.usage?.totalTokens
+      );
+    }
     if (a.kind === 'error' && b.kind === 'error') return a.text === b.text;
     if (a.kind === 'plan_review' && b.kind === 'plan_review') {
       return (
@@ -318,7 +399,9 @@ export const TranscriptItemRow = memo(
       return true;
     }
     if (a.kind === 'user' && b.kind === 'user') {
-      if (a.text !== b.text) return false;
+      if (a.text !== b.text || a.clientId !== b.clientId || a.createdAtMs !== b.createdAtMs) {
+        return false;
+      }
       if (
         a.automationOrigin?.scheduleId !== b.automationOrigin?.scheduleId ||
         a.automationOrigin?.scheduleName !== b.automationOrigin?.scheduleName
@@ -449,6 +532,12 @@ export function ThreadView({
   onOpenAutomation,
   onOpenAutomationById,
   onScheduleHydrated,
+  buddyId = null,
+  forkingMessageClientId = null,
+  onForkMessage,
+  onDeleteMessage,
+  onLoadMessageAroundClientId,
+  onToast,
 }: {
   accountScope?: string;
   featureTabs: readonly ThreadFeatureTab[];
@@ -527,6 +616,12 @@ export function ThreadView({
   onOpenAutomation?: (schedule: UnifiedSchedule) => void;
   onOpenAutomationById?: (executorId: string, scheduleId: string) => void;
   onScheduleHydrated?: (schedule: UnifiedSchedule) => void;
+  buddyId?: string | null;
+  forkingMessageClientId?: string | null;
+  onForkMessage?: (thread: UnifiedThread, messageClientId: string, draftText?: string) => void;
+  onDeleteMessage?: (thread: UnifiedThread, messageClientId: string) => void;
+  onLoadMessageAroundClientId?: (threadId: string, messageClientId: string) => Promise<boolean>;
+  onToast?: (message: string, kind?: 'info' | 'error') => void;
 }) {
   const { t, tp } = useI18n();
   const [draft, setDraft] = useState(() =>
@@ -2350,6 +2445,137 @@ export function ThreadView({
   const hasTrailingRunningActivity =
     trailingTranscriptItem?.kind === 'activity' && trailingTranscriptItem.running;
 
+  const threadCanFork = !activeThread.isBuddyThread && !activeThread.remoteHostId;
+  const threadCanDeleteMessage = !activeThread.remoteHostId;
+  const messageOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+
+  // Keep row action callbacks referentially stable across streaming updates so
+  // historical TranscriptItemRow instances stay memoized.
+  const activeThreadRef = useRef(activeThread);
+  activeThreadRef.current = activeThread;
+  const onForkMessageRef = useRef(onForkMessage);
+  onForkMessageRef.current = onForkMessage;
+  const onDeleteMessageRef = useRef(onDeleteMessage);
+  onDeleteMessageRef.current = onDeleteMessage;
+  const onToastRef = useRef(onToast);
+  onToastRef.current = onToast;
+
+  const handleForkAtMessage = useCallback((messageClientId: string, draftText?: string) => {
+    onForkMessageRef.current?.(activeThreadRef.current, messageClientId, draftText);
+  }, []);
+
+  const handleDeleteAtMessage = useCallback((messageClientId: string) => {
+    onDeleteMessageRef.current?.(activeThreadRef.current, messageClientId);
+  }, []);
+
+  const handleMessageLinkCopied = useCallback((ok: boolean) => {
+    onToastRef.current?.(
+      tRef.current(ok ? 'messageActionBar.linkCopied' : 'messageActionBar.copyLinkFailed'),
+      ok ? 'info' : 'error',
+    );
+  }, []);
+
+  // Compute per-row action bar visibility matching Desktop rules:
+  // - User rows show the bar (with Fork disabled on the session's very first user message).
+  // - Assistant rows show the bar only on turn-final completed replies (not mid-turn narration
+  //   or streaming replies in an active turn), ignoring `steer` rows as turn boundaries,
+  //   with the latest completed reply always gently visible.
+  const transcriptActionMeta = useMemo(() => {
+    const firstUserIndex = transcriptItems.findIndex(
+      (item) => item.kind === 'user' && item.delivery !== 'steer',
+    );
+    const showBar = new Array<boolean>(transcriptItems.length).fill(false);
+    const canForkRow = new Array<boolean>(transcriptItems.length).fill(false);
+    let lastCompletedAssistantIndex = -1;
+
+    for (let i = 0; i < transcriptItems.length; i += 1) {
+      const item = transcriptItems[i]!;
+      if (item.kind === 'user') {
+        showBar[i] = true;
+        const isFirstSessionUser = !hasMoreOlder && i === firstUserIndex;
+        canForkRow[i] =
+          threadCanFork &&
+          Boolean(item.clientId) &&
+          !isFirstSessionUser &&
+          item.delivery !== 'steer';
+        continue;
+      }
+      if (item.kind === 'assistant') {
+        if (item.isLive) continue;
+        let nextUserIdx = -1;
+        for (let j = i + 1; j < transcriptItems.length; j += 1) {
+          const candidate = transcriptItems[j]!;
+          if (candidate.kind === 'user' && candidate.delivery !== 'steer') {
+            nextUserIdx = j;
+            break;
+          }
+        }
+        // Still inside an active trailing turn: wait until the turn finishes.
+        if (nextUserIdx === -1 && inTurn) continue;
+        const scanEnd = nextUserIdx === -1 ? transcriptItems.length : nextUserIdx;
+        let hasLaterWorkInTurn = false;
+        for (let j = i + 1; j < scanEnd; j += 1) {
+          const k = transcriptItems[j]!.kind;
+          if (k === 'assistant' || k === 'activity') {
+            hasLaterWorkInTurn = true;
+            break;
+          }
+        }
+        if (!hasLaterWorkInTurn) {
+          showBar[i] = true;
+          canForkRow[i] = threadCanFork && Boolean(item.clientId);
+          lastCompletedAssistantIndex = i;
+        }
+      }
+    }
+
+    return { showBar, canForkRow, lastCompletedAssistantIndex };
+  }, [transcriptItems, hasMoreOlder, inTurn, threadCanFork]);
+
+  // If the URL carries a `#msg=<clientId>` anchor, locate the message in the DOM — or fetch
+  // its surrounding window from the runner when it lies outside the currently loaded tail.
+  const lastAnchoredHashRef = useRef<string | null>(null);
+  const fetchedAnchorHashRef = useRef<string | null>(null);
+  const onLoadMessageAroundClientIdRef = useRef(onLoadMessageAroundClientId);
+  onLoadMessageAroundClientIdRef.current = onLoadMessageAroundClientId;
+  useEffect(() => {
+    if (typeof window === 'undefined' || !isChatTabActive || loadingMessages) return;
+    const hash = window.location.hash;
+    if (!hash.startsWith('#msg=')) return;
+    const anchorKey = `${activeThread.id}::${hash}`;
+    if (lastAnchoredHashRef.current === anchorKey) return;
+    let targetClientId = '';
+    try {
+      targetClientId = decodeURIComponent(hash.slice('#msg='.length));
+    } catch {
+      lastAnchoredHashRef.current = anchorKey;
+      return;
+    }
+    if (!targetClientId) return;
+    const container = scrollRef.current;
+    if (!container) return;
+    const nodes = container.querySelectorAll<HTMLElement>('[data-message-client-id]');
+    for (const node of nodes) {
+      if (node.dataset.messageClientId === targetClientId) {
+        lastAnchoredHashRef.current = anchorKey;
+        node.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        node.classList.add('is-hash-target');
+        window.setTimeout(() => node.classList.remove('is-hash-target'), 1800);
+        return;
+      }
+    }
+    if (
+      activeThread.executorOnline &&
+      onLoadMessageAroundClientIdRef.current &&
+      fetchedAnchorHashRef.current !== anchorKey
+    ) {
+      fetchedAnchorHashRef.current = anchorKey;
+      void onLoadMessageAroundClientIdRef
+        .current(activeThread.id, targetClientId)
+        .catch(() => undefined);
+    }
+  }, [activeThread.id, activeThread.executorOnline, isChatTabActive, loadingMessages, transcriptItems.length]);
+
   const activeFeatureLabel = activeFeatureTab
     ? activeFeatureTab.title?.trim() || t(FEATURE_TAB_LABEL_KEYS[activeFeatureTab.kind])
     : null;
@@ -2619,17 +2845,35 @@ export function ThreadView({
               ) : transcriptItems.length === 0 && !inTurn ? (
                 <div className="nara-empty-muted">{t('thread.emptyMessages')}</div>
               ) : (
-                transcriptItems.map((item) => (
-                  <TranscriptItemRow
-                    key={item.key}
-                    item={item}
-                    executorId={activeThread.executorId}
-                    executorOnline={activeThread.executorOnline}
-                    visible={isChatTabActive}
-                    onPreviewImage={setLightboxImage}
-                    onOpenAutomationById={onOpenAutomationById}
-                  />
-                ))
+                transcriptItems.map((item, idx) => {
+                  const clientId =
+                    item.kind === 'user' || item.kind === 'assistant' ? item.clientId : undefined;
+                  const copyLinkText =
+                    clientId && messageOrigin
+                      ? buildMessageShareUrl(activeThread, clientId, messageOrigin, buddyId)
+                      : undefined;
+                  return (
+                    <TranscriptItemRow
+                      key={item.key}
+                      item={item}
+                      executorId={activeThread.executorId}
+                      executorOnline={activeThread.executorOnline}
+                      visible={isChatTabActive}
+                      showActionBar={transcriptActionMeta.showBar[idx]}
+                      alwaysShowActionBar={idx === transcriptActionMeta.lastCompletedAssistantIndex}
+                      canFork={transcriptActionMeta.canForkRow[idx] && Boolean(onForkMessage)}
+                      canDelete={threadCanDeleteMessage && Boolean(clientId) && Boolean(onDeleteMessage)}
+                      deleteBlocked={inTurn}
+                      forking={Boolean(clientId && forkingMessageClientId === clientId)}
+                      copyLinkText={copyLinkText}
+                      onFork={onForkMessage ? handleForkAtMessage : undefined}
+                      onDelete={onDeleteMessage ? handleDeleteAtMessage : undefined}
+                      onCopiedLink={handleMessageLinkCopied}
+                      onPreviewImage={setLightboxImage}
+                      onOpenAutomationById={onOpenAutomationById}
+                    />
+                  );
+                })
               )}
 
               {inTurn && !hasTrailingRunningActivity && (
