@@ -22,7 +22,7 @@
   --nara-diff-add-standard: #2f8052;
   --nara-diff-remove-standard: #c44f4a;
   --nara-diff-add-filtered: #3a72b8;
-  --nara-diff-remove-filtered: #b8641f;
+  --nara-diff-remove-filtered: #a65514;
 }
 
 :root[data-theme="dark"] {
