@@ -31,6 +31,7 @@ import {
   buildPersistFileRefs,
   buildPersistImageRefs,
   categorizeAttachment,
+  getManagedDesktopAttachmentUrl,
   MAX_ATTACHMENTS,
   stringifyPersistedUserContent,
   type NaraPersistFileRef,
@@ -432,16 +433,25 @@ export function normalizeInputProjection(raw: unknown): ThreadInputProjection | 
       const files = rawFiles
         .map((f, idx) => normalizeQueuedFileRef(f, idx))
         .filter((f): f is NaraSerializedAttachment => f !== null);
+      const MAX_RECAPTURE_MANAGED_ATTACHMENT_BYTES = 25 * 1024 * 1024;
       const hasNonRoundTripAttachments =
         filesCount > MAX_ATTACHMENTS ||
         files.length !== filesCount ||
+        files.some(
+          (file) =>
+            getManagedDesktopAttachmentUrl(file) !== null &&
+            file.size > MAX_RECAPTURE_MANAGED_ATTACHMENT_BYTES,
+        ) ||
         rawFiles.some((f) => {
           if (!f || typeof f !== 'object' || Array.isArray(f)) return true;
           const rec = f as Record<string, unknown>;
           return (
             Boolean(rec.base64) ||
             rec.annotated === true ||
-            (Array.isArray(rec.annotationRegions) && rec.annotationRegions.length > 0)
+            (Array.isArray(rec.annotationRegions) && rec.annotationRegions.length > 0) ||
+            rec.mimeType === 'application/x-cindy-folder-tar' ||
+            (typeof rec.path === 'string' && rec.path.endsWith('.contents')) ||
+            (typeof rec.url === 'string' && rec.url.endsWith('.contents'))
           );
         });
       const rawSlashRanges = Array.isArray(item.slashCommandRanges)
@@ -1733,6 +1743,9 @@ export class BrowserNaraRuntime {
         );
         try {
           const fetched = await fetch(res.url);
+          if (!fetched.ok) {
+            throw new Error(`Failed to fetch remote media (${fetched.status})`);
+          }
           const blob = await fetched.blob();
           return { blob, mimeType: res.mimeType, size: res.size };
         } finally {
@@ -1749,16 +1762,20 @@ export class BrowserNaraRuntime {
         return this.clearThreadInputError(args[0] as string);
       case 'removeQueuedInput':
         return this.removeQueuedInput(args[0] as string, args[1] as string);
-      case 'setQueuedInputEditLock':
-        return this.setQueuedInputEditLock(args[0] as string, args[1] as string, args[2] as boolean);
-      case 'updateQueuedInput':
-        return this.updateQueuedInput(
+      case 'withdrawQueuedInput':
+        return this.withdrawQueuedInput(
           args[0] as string,
           args[1] as string,
-          args[2] as string,
-          args[3] as readonly NaraSerializedAttachment[] | undefined,
-          args[4] as readonly SlashCommandRange[] | undefined,
+          args[2] as { hadEditLock?: boolean } | undefined,
         );
+      case 'getQueuedInputReceipt':
+        return this.getQueuedInputReceipt(
+          args[0] as string,
+          args[1] as string,
+          args[2] as { hadEditLock?: boolean } | undefined,
+        );
+      case 'setQueuedInputEditLock':
+        return this.setQueuedInputEditLock(args[0] as string, args[1] as string, args[2] as boolean);
       case 'steerQueuedInput':
         return this.steerQueuedInput(
           args[0] as string,
@@ -4874,6 +4891,9 @@ export class BrowserNaraRuntime {
         const res = await this.controller.fetchRemoteMedia(deviceId, url, opts);
         try {
           const fetched = await fetch(res.url);
+          if (!fetched.ok) {
+            throw new Error(`Failed to fetch remote media (${fetched.status})`);
+          }
           const blob = await fetched.blob();
           return { blob, mimeType: res.mimeType, size: res.size };
         } finally {
@@ -5018,69 +5038,109 @@ export class BrowserNaraRuntime {
     });
   }
 
-  async updateQueuedInput(
+  async getQueuedInputReceipt(
     threadId: string,
     clientId: string,
-    text: string,
-    attachments: readonly NaraSerializedAttachment[] = [],
-    slashCommandRanges?: readonly SlashCommandRange[],
-  ): Promise<{ updated: boolean; inputProjection: ThreadInputProjection | null }> {
-    return this.runOrProxy(
-      'updateQueuedInput',
-      [threadId, clientId, text, attachments, slashCommandRanges],
-      async () => {
-        const parsed = parseThreadKey(threadId);
-        if (!parsed) throw new Error('Invalid thread id');
-        const trimmed = text.trim();
-        const hasAttachments = attachments.length > 0;
-        if (!trimmed && !hasAttachments) throw new Error(translate(getActiveLocale(), 'runtime.errEmptyMessage'));
-        const ctx = await this.hydrateQueuedContext(threadId, parsed.executorId, parsed.sessionId);
-        const queued = buildQueuedMessagePayload({
-          text: trimmed,
-          attachments,
-          slashCommandRanges,
-          clientId,
-          ...ctx,
-        });
-        const invokeOpts = hasAttachments ? { timeoutMs: attachmentInvokeTimeoutMs(attachments) } : undefined;
-        const updatedRaw = await this.controller.invoke<unknown>(
-          parsed.executorId,
-          'maker:input:update-content',
-          [parsed.sessionId, clientId, queued],
-          invokeOpts,
-        );
-        const updatedProjection = normalizeInputProjection(updatedRaw);
-        const rowStillPending = Boolean(
-          updatedProjection?.pendingQueue.some((entry) => entry.clientId === clientId),
-        );
-        const rowSteering = Boolean(
-          updatedProjection?.steeringQueueClientIds?.includes(clientId),
-        );
-        if (updatedProjection && (!rowStillPending || rowSteering)) {
-          void this.controller
-            .invoke<unknown>(parsed.executorId, 'maker:input:set-edit-lock', [parsed.sessionId, clientId, false])
-            .catch(() => undefined);
-          const snap = this.liveThreads.applyInputProjection(threadId, updatedProjection);
-          if (snap) this.emit({ type: 'thread-live-state', data: snap });
-          return { updated: false, inputProjection: updatedProjection };
+    opts?: { hadEditLock?: boolean },
+  ): Promise<{
+    state: 'removed' | 'accepted' | 'pending' | 'unknown';
+    inputProjection: ThreadInputProjection | null;
+  }> {
+    return this.runOrProxy('getQueuedInputReceipt', [threadId, clientId, opts], async () => {
+      const parsed = parseThreadKey(threadId);
+      if (!parsed) throw new Error('Invalid thread id');
+      const raw = await this.controller.invoke<unknown>(
+        parsed.executorId,
+        'maker:input:get-projection',
+        [parsed.sessionId, { deliveryClientIds: [clientId] }],
+      );
+      const projection = normalizeInputProjection(raw);
+      if (projection) {
+        const snap = this.liveThreads.applyInputProjection(threadId, projection);
+        if (snap) this.emit({ type: 'thread-live-state', data: snap });
+      }
+      const receipts =
+        raw && typeof raw === 'object' && Array.isArray((raw as { deliveryReceipts?: unknown }).deliveryReceipts)
+          ? ((raw as { deliveryReceipts: Array<{ clientId?: unknown; state?: unknown }> }).deliveryReceipts)
+          : [];
+      const matched = receipts.find((entry) => entry && entry.clientId === clientId);
+      const rawState = matched?.state;
+      if (rawState === 'removed' || rawState === 'accepted' || rawState === 'pending') {
+        return { state: rawState, inputProjection: projection };
+      }
+      // Older Desktop hosts without `deliveryReceipts`: inspect queue membership and recent
+      // persisted messages so an executed prompt is never mistaken for a withdrawn one.
+      const stillPendingOrSteering = Boolean(
+        projection?.pendingQueue.some((entry) => entry.clientId === clientId) ||
+          projection?.steeringQueueClientIds?.includes(clientId),
+      );
+      if (stillPendingOrSteering) {
+        return { state: 'pending', inputProjection: projection };
+      }
+      let messagesOk = false;
+      const recentRaw = await this.controller
+        .invoke<unknown>(parsed.executorId, 'local-db:messages:list', [parsed.sessionId, { limit: 15 }])
+        .then((res) => {
+          messagesOk = true;
+          return res;
+        })
+        .catch(() => null);
+      if (messagesOk) {
+        const list = unwrapMessages(recentRaw);
+        if (list.some((m) => m.clientId === clientId)) {
+          return { state: 'accepted', inputProjection: projection };
         }
-        const unlockedRaw = await this.controller.invoke<unknown>(
-          parsed.executorId,
-          'maker:input:set-edit-lock',
-          [parsed.sessionId, clientId, false],
-        );
-        const finalProjection = normalizeInputProjection(unlockedRaw) ?? updatedProjection;
-        if (finalProjection) {
-          const snap = this.liveThreads.applyInputProjection(threadId, finalProjection);
-          if (snap) this.emit({ type: 'thread-live-state', data: snap });
+        if (projection && opts?.hadEditLock === true) {
+          return { state: 'removed', inputProjection: projection };
         }
-        return {
-          updated: true,
-          inputProjection: finalProjection,
-        };
-      },
-      { timeoutMs: Math.max(60_000, attachmentInvokeTimeoutMs(attachments)) + 45_000 },
-    );
+      }
+      return { state: 'unknown', inputProjection: projection };
+    });
+  }
+
+  async withdrawQueuedInput(
+    threadId: string,
+    clientId: string,
+    opts?: { hadEditLock?: boolean },
+  ): Promise<{ removed: boolean; inputProjection: ThreadInputProjection | null }> {
+    return this.runOrProxy('withdrawQueuedInput', [threadId, clientId, opts], async () => {
+      const parsed = parseThreadKey(threadId);
+      if (!parsed) throw new Error('Invalid thread id');
+      const raw = await this.controller.invoke<unknown>(parsed.executorId, 'maker:input:remove', [
+        parsed.sessionId,
+        clientId,
+        { durableDelivery: true },
+      ]);
+      const projection = normalizeInputProjection(raw);
+      if (projection) {
+        const snap = this.liveThreads.applyInputProjection(threadId, projection);
+        if (snap) this.emit({ type: 'thread-live-state', data: snap });
+      }
+      const cancelledFlag =
+        raw &&
+        typeof raw === 'object' &&
+        typeof (raw as { inputDeliveryCancelled?: unknown }).inputDeliveryCancelled === 'boolean'
+          ? (raw as { inputDeliveryCancelled: boolean }).inputDeliveryCancelled
+          : null;
+      if (cancelledFlag !== null) {
+        return { removed: cancelledFlag, inputProjection: projection };
+      }
+      const stillPendingOrSteering = Boolean(
+        projection?.pendingQueue.some((entry) => entry.clientId === clientId) ||
+          projection?.steeringQueueClientIds?.includes(clientId),
+      );
+      if (stillPendingOrSteering) {
+        return { removed: false, inputProjection: projection };
+      }
+      // Older Desktop hosts without `inputDeliveryCancelled`: verify via delivery receipt /
+      // recent history before confirming withdrawal so an already-dispatched prompt is never restored.
+      const receipt = await this.getQueuedInputReceipt(threadId, clientId, opts).catch(() => null);
+      const finalProjection = receipt?.inputProjection ?? projection;
+      return {
+        removed: receipt?.state === 'removed',
+        inputProjection: finalProjection,
+      };
+    });
   }
 
   async steerQueuedInput(

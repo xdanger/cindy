@@ -6668,24 +6668,24 @@ export function App() {
                 const proj = await api.removeQueuedInput(targetId, clientId);
                 applyInputProjection(targetId, proj);
               }}
+              onWithdrawQueuedInput={async (targetId, clientId, opts) => {
+                const res = await api.withdrawQueuedInput(targetId, clientId, opts);
+                if (res.inputProjection) {
+                  applyInputProjection(targetId, res.inputProjection);
+                }
+                return res;
+              }}
+              onGetQueuedInputReceipt={async (targetId, clientId, opts) => {
+                const res = await api.getQueuedInputReceipt(targetId, clientId, opts);
+                if (res.inputProjection) {
+                  applyInputProjection(targetId, res.inputProjection);
+                }
+                return res;
+              }}
               onSetQueuedInputEditLock={async (targetId, clientId, locked) => {
                 const proj = await api.setQueuedInputEditLock(targetId, clientId, locked);
                 applyInputProjection(targetId, proj);
                 return proj;
-              }}
-              onUpdateQueuedInput={async (clientId, text, attachments, slashCommandRanges) => {
-                const targetId = activeThread.id;
-                const res = await api.updateQueuedInput(
-                  targetId,
-                  clientId,
-                  text,
-                  attachments,
-                  slashCommandRanges,
-                );
-                if (res.inputProjection) {
-                  applyInputProjection(targetId, res.inputProjection);
-                }
-                return res.updated;
               }}
               onSteerQueuedInput={async (item) => {
                 const targetId = activeThread.id;

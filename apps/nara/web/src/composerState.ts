@@ -12,8 +12,7 @@ export interface ComposerActionButtonInput {
   aborting: boolean;
   awaitingTurnStart: boolean;
   isStreaming: boolean;
-  editingQueued?: boolean;
-  lockingEdit?: boolean;
+  withdrawingEdit?: boolean;
   hasText: boolean;
   readyAttachmentCount: number;
   hasUploadingAttachments: boolean;
@@ -80,26 +79,12 @@ export function resolveComposerActionButton(
   const hasAnyComposerInput =
     hasSubmittableContent || input.hasUploadingAttachments || input.hasFailedAttachments;
 
-  if (input.sending || input.creationPending || input.lockingEdit) {
+  if (input.sending || input.creationPending || input.withdrawingEdit) {
     return {
       kind: 'send',
-      mode: input.isStreaming || input.editingQueued ? 'enqueue' : 'send',
+      mode: input.isStreaming ? 'enqueue' : 'send',
       disabled: true,
       loading: true,
-    };
-  }
-
-  if (input.editingQueued) {
-    return {
-      kind: 'send',
-      mode: 'enqueue',
-      disabled:
-        Boolean(input.switchingModel) ||
-        !input.executorOnline ||
-        !hasSubmittableContent ||
-        input.hasUploadingAttachments ||
-        input.hasFailedAttachments,
-      loading: false,
     };
   }
 

@@ -2279,22 +2279,28 @@ export class DemoNaraRuntime {
     return null;
   }
 
+  async withdrawQueuedInput(
+    _threadId: string,
+    _clientId: string,
+    _opts?: { hadEditLock?: boolean },
+  ): Promise<{ removed: boolean; inputProjection: null }> {
+    return { removed: false, inputProjection: null };
+  }
+
+  async getQueuedInputReceipt(
+    _threadId: string,
+    _clientId: string,
+    _opts?: { hadEditLock?: boolean },
+  ): Promise<{ state: 'unknown'; inputProjection: null }> {
+    return { state: 'unknown', inputProjection: null };
+  }
+
   async setQueuedInputEditLock(
     _threadId: string,
     _clientId: string,
     _locked: boolean,
   ): Promise<null> {
     return null;
-  }
-
-  async updateQueuedInput(
-    _threadId: string,
-    _clientId: string,
-    _text: string,
-    _attachments: readonly unknown[] = [],
-    _slashCommandRanges?: readonly SlashCommandRange[],
-  ): Promise<{ updated: boolean; inputProjection: null }> {
-    return { updated: false, inputProjection: null };
   }
 
   async steerQueuedInput(
