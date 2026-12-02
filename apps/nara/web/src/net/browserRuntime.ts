@@ -958,6 +958,12 @@ export class BrowserNaraRuntime {
     }
 
     this.tabLeader.onChange((leadership) => {
+      if (this.hasCompletedInitialBootstrap && leadership === 'leader') {
+        // Replace stale leader-mirrored `online` status with our real local controller status
+        // before announcing promotion, so UI subscribers wait for `status:online` instead of
+        // firing an immediate `tab:leader` sync while the new leader controller is still starting.
+        this.emitLocal({ type: 'status', data: this.controller.getStatusSnapshot() });
+      }
       this.emitLocal({ type: 'tab-leadership', data: leadership });
       if (!this.hasCompletedInitialBootstrap) return;
       if (leadership === 'leader') {

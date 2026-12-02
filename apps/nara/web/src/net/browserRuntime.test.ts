@@ -4457,5 +4457,50 @@ describe('BrowserNaraRuntime & review regressions', () => {
 
       rt.dispose();
     });
+
+    // Basis: production 2026-12-02T01:58Z (Chrome macOS, reason: tab:leader): promoting a standby
+    // tab emitted `tab-leadership: leader` while App still held the old leader's mirrored
+    // `status: online`, triggering an immediate `tab:leader` sync against a stopped controller
+    // that failed with SYNC_NOT_CONNECTED.
+    // Coverage gap: prior leader-promotion tests invoked `handlePromotedToLeader()` directly and
+    // did not verify event ordering in `tabLeader.onChange`.
+    // Minimal failing input: standby tab after bootstrap receives mirrored `online` status and is
+    // promoted to `leader` via `tabLeader`.
+    // Tier: unit.
+    it('emits local controller status before tab-leadership on standby-to-leader promotion', () => {
+      const rt = new BrowserNaraRuntime();
+      const intern = rt as unknown as {
+        hasCompletedInitialBootstrap: boolean;
+        tabLeader: {
+          listeners: Set<(state: 'leader' | 'standby') => void>;
+        };
+        handlePromotedToLeader: () => Promise<void>;
+      };
+      intern.hasCompletedInitialBootstrap = true;
+      const promoteSpy = vi.spyOn(intern, 'handlePromotedToLeader').mockResolvedValue(undefined);
+
+      const seen: Array<{ type: string; status?: string; leadership?: string }> = [];
+      const unsub = rt.onEvent((ev) => {
+        if (ev.type === 'status') {
+          seen.push({ type: 'status', status: ev.data.status });
+        } else if (ev.type === 'tab-leadership') {
+          seen.push({ type: 'tab-leadership', leadership: ev.data });
+        }
+      });
+
+      for (const listener of intern.tabLeader.listeners) {
+        listener('leader');
+      }
+
+      expect(seen).toEqual([
+        { type: 'status', status: 'stopped' },
+        { type: 'tab-leadership', leadership: 'leader' },
+      ]);
+      expect(promoteSpy).toHaveBeenCalledTimes(1);
+
+      unsub();
+      promoteSpy.mockRestore();
+      rt.dispose();
+    });
   });
 });
