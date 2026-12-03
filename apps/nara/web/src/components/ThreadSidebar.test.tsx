@@ -508,4 +508,163 @@ describe('Thread list keyboard navigation', () => {
     });
     expect(inputEv.defaultPrevented).toBe(false);
   });
+
+  // Basis: Narrow sidebars must scroll the status pills strip horizontally (Amp-style) instead of wrapping pills or pushing the filter button off-screen.
+  // Coverage gap: prior ThreadSidebar tests did not cover status strip horizontal overflow edge tracking, child resize updates, or pixel/line-mode wheel-to-horizontal scroll.
+  // Minimal failing input: status pills container narrower than its content width (clientWidth=120 < scrollWidth=200) receiving resize, pixel wheel, and DOM_DELTA_LINE wheel events.
+  // Tier: unit
+  it('tracks horizontal scroll edges and translates vertical wheel events on the status pills strip when narrow', () => {
+    let resizeCallback: ResizeObserverCallback | null = null;
+    const observed = new Set<Element>();
+    class FakeResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        resizeCallback = cb;
+      }
+      observe(el: Element) {
+        observed.add(el);
+      }
+      unobserve(el: Element) {
+        observed.delete(el);
+      }
+      disconnect() {
+        observed.clear();
+      }
+    }
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+
+    try {
+      const threads = [
+        makeThread({ id: 't-1', title: 'Alpha', needsYou: true, updatedAt: 4_000 }),
+        makeThread({ id: 't-2', title: 'Beta', running: true, updatedAt: 3_000 }),
+      ];
+      renderThreadSidebar({
+        threads,
+        filters: { ...DEFAULT_THREAD_FILTERS, timeRange: '24h' },
+      });
+
+      const pills = container.querySelector<HTMLDivElement>('.nara-status-pills')!;
+      const pillButtons = Array.from(pills.querySelectorAll('button.nara-status-btn'));
+      expect(observed.has(pills)).toBe(true);
+      for (const btn of pillButtons) {
+        expect(observed.has(btn)).toBe(true);
+      }
+
+      let currentClientWidth = 200;
+      let currentScrollWidth = 200;
+      let currentScrollLeft = 0;
+      Object.defineProperty(pills, 'clientWidth', {
+        get: () => currentClientWidth,
+        configurable: true,
+      });
+      Object.defineProperty(pills, 'scrollWidth', {
+        get: () => currentScrollWidth,
+        configurable: true,
+      });
+      Object.defineProperty(pills, 'scrollLeft', {
+        get: () => currentScrollLeft,
+        set: (value: number) => {
+          currentScrollLeft = Math.max(
+            0,
+            Math.min(Math.max(0, currentScrollWidth - currentClientWidth), value),
+          );
+        },
+        configurable: true,
+      });
+
+      // Wide sidebar: everything fits, no scroll edges
+      act(() => {
+        resizeCallback?.([], {} as ResizeObserver);
+      });
+      expect(pills.classList.contains('can-scroll-left')).toBe(false);
+      expect(pills.classList.contains('can-scroll-right')).toBe(false);
+
+      // Narrow sidebar: right edge becomes scrollable
+      currentClientWidth = 120;
+      act(() => {
+        resizeCallback?.([], {} as ResizeObserver);
+      });
+      expect(pills.classList.contains('can-scroll-left')).toBe(false);
+      expect(pills.classList.contains('can-scroll-right')).toBe(true);
+
+      // Ctrl+wheel (browser zoom) must not hijack horizontal scroll
+      const zoomWheel = new WheelEvent('wheel', {
+        deltaY: 40,
+        deltaX: 0,
+        ctrlKey: true,
+        cancelable: true,
+      });
+      act(() => {
+        pills.dispatchEvent(zoomWheel);
+      });
+      expect(zoomWheel.defaultPrevented).toBe(false);
+      expect(currentScrollLeft).toBe(0);
+
+      // Diagonal trackpad wheel with non-zero deltaX keeps native horizontal behavior
+      const diagonalWheel = new WheelEvent('wheel', {
+        deltaX: -8,
+        deltaY: 12,
+        cancelable: true,
+      });
+      act(() => {
+        pills.dispatchEvent(diagonalWheel);
+      });
+      expect(diagonalWheel.defaultPrevented).toBe(false);
+      expect(currentScrollLeft).toBe(0);
+
+      // Line-mode wheel (e.g. Firefox notched mouse) scales by line pixels instead of moving 3px
+      const lineWheel = new WheelEvent('wheel', {
+        deltaY: 3,
+        deltaX: 0,
+        deltaMode: WheelEvent.DOM_DELTA_LINE,
+        cancelable: true,
+      });
+      act(() => {
+        pills.dispatchEvent(lineWheel);
+      });
+      expect(lineWheel.defaultPrevented).toBe(true);
+      expect(currentScrollLeft).toBeGreaterThanOrEqual(36);
+      expect(pills.classList.contains('can-scroll-left')).toBe(true);
+      expect(pills.classList.contains('can-scroll-right')).toBe(true);
+
+      // Pixel-mode vertical wheel scrolls to the end and clears right edge
+      const endWheel = new WheelEvent('wheel', { deltaY: 100, deltaX: 0, cancelable: true });
+      act(() => {
+        pills.dispatchEvent(endWheel);
+      });
+      expect(endWheel.defaultPrevented).toBe(true);
+      expect(currentScrollLeft).toBe(80);
+      expect(pills.classList.contains('can-scroll-left')).toBe(true);
+      expect(pills.classList.contains('can-scroll-right')).toBe(false);
+
+      // Increasing text size grows pill scrollWidth without changing strip width -> right edge re-enables
+      currentScrollWidth = 240;
+      act(() => {
+        resizeCallback?.([], {} as ResizeObserver);
+      });
+      expect(pills.classList.contains('can-scroll-left')).toBe(true);
+      expect(pills.classList.contains('can-scroll-right')).toBe(true);
+
+      // Reopening a narrow sidebar with an active offscreen filter reveals the pressed pill on mount
+      const scrollIntoViewSpy = vi.fn();
+      const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
+      HTMLElement.prototype.scrollIntoView = scrollIntoViewSpy;
+      try {
+        act(() => {
+          root.unmount();
+        });
+        root = createRoot(container);
+        renderThreadSidebar({
+          threads,
+          filter: 'running',
+          filters: { ...DEFAULT_THREAD_FILTERS, timeRange: '24h' },
+        });
+        expect(scrollIntoViewSpy).toHaveBeenCalledTimes(1);
+        expect(scrollIntoViewSpy).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' });
+      } finally {
+        HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

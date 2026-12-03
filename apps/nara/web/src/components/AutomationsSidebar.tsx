@@ -19,6 +19,7 @@ import {
   type MobileDrawerChromeProps,
 } from './MobileDrawerChrome';
 import { focusFirstThreadListRow, handleThreadListKeyDown } from '../threadListNavigation';
+import { useHorizontalScrollStrip } from '../useHorizontalScrollStrip';
 
 export type AutomationsStatusFilter = 'all' | 'active' | 'paused' | 'failed';
 
@@ -92,6 +93,13 @@ export function AutomationsSidebar({
       return haystack.includes(effectiveQuery);
     });
   }, [schedules, statusFilter, effectiveQuery, t]);
+
+  const activeLabel = t('automations.filter.active');
+  const pausedLabel = t('automations.filter.paused');
+  const failedLabel = t('automations.filter.failed');
+  const statusPillsScroll = useHorizontalScrollStrip<HTMLDivElement>(
+    `${counts.active}:${counts.paused}:${counts.failed}:${activeLabel}:${pausedLabel}:${failedLabel}:${isMobile}`,
+  );
 
   const hideSidebarLabel = t('nav.hideSidebar', { shortcut: shortcuts.toggleSidebar });
   const translateFn = t as (k: string, p?: Record<string, string | number>) => string;
@@ -195,7 +203,11 @@ export function AutomationsSidebar({
 
       {/* Amp-style status filter strip */}
       <div className="nara-status-strip">
-        <div className="nara-status-pills">
+        <div
+          ref={statusPillsScroll.ref}
+          className={`nara-status-pills ${statusPillsScroll.edgeClassName}`.trim()}
+          onScroll={statusPillsScroll.onScroll}
+        >
           <button
             type="button"
             className={`nara-status-btn ${statusFilter === 'active' ? 'active' : ''}`}
@@ -203,7 +215,7 @@ export function AutomationsSidebar({
             aria-pressed={statusFilter === 'active'}
           >
             <span className="nara-status-count">{counts.active}</span>
-            <span>{t('automations.filter.active')}</span>
+            <span>{activeLabel}</span>
           </button>
 
           <button
@@ -213,7 +225,7 @@ export function AutomationsSidebar({
             aria-pressed={statusFilter === 'paused'}
           >
             <span className="nara-status-count">{counts.paused}</span>
-            <span>{t('automations.filter.paused')}</span>
+            <span>{pausedLabel}</span>
           </button>
 
           {counts.failed > 0 && (
@@ -224,7 +236,7 @@ export function AutomationsSidebar({
               aria-pressed={statusFilter === 'failed'}
             >
               <span className="nara-status-count">{counts.failed}</span>
-              <span>{t('automations.filter.failed')}</span>
+              <span>{failedLabel}</span>
               <span className="nara-sched-alert-dot inline" />
             </button>
           )}
