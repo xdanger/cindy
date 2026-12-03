@@ -1,0 +1,311 @@
+/**
+ * 测试价值
+ * - 生产入口与可观察结果：`ProviderUsageStore`（设置 → 用量页唯一的数据源）在订阅、可见性、
+ *   变化通知、失败、关闭页面、切换账号下，对被控电脑发起多少次读取，以及页面拿到的快照。
+ * - Bug／规则依据：`docs/dev-rules/engineering-conventions.md` §8.3（看不见不读、离开后有界保留）、
+ *   §8.4（并发有界）、§8.6（突发通知合并、在途不并发、失败不自转、最终读到最后一次变化）；
+ *   `server-channel-review.md`（持续通知不得变成连续读取）。
+ * - 现有覆盖缺口：新模块；Nara 此前没有按通知刷新的远程读取。
+ * - 最小失败输入：见各用例名。
+ * - tier：unit（注入的读取函数 + fake timers，无 DOM、无网络）。
+ * - 实测耗时：单独运行 < 1s。
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ProviderUsageDeviceRead } from './net/providerUsageRead';
+import type { UsageAccount, UsageOverview } from './providerUsage';
+import {
+  ProviderUsageStore,
+  USAGE_POLL_MS,
+  USAGE_PUSH_MERGE_MS,
+  USAGE_PUSH_MIN_GAP_MS,
+  USAGE_RETAIN_MS,
+  isUsagePushChannel,
+} from './providerUsageStore';
+
+function card(deviceId: string, usedPercent = 10): UsageAccount {
+  return {
+    id: `${deviceId}:anthropic`,
+    family: 'claude',
+    providerId: 'anthropic',
+    brand: 'Claude',
+    label: null,
+    identity: null,
+    plan: null,
+    status: 'ready',
+    windows: [
+      { id: 'session', kind: 'session', label: null, usedPercent, resetsAtMs: Date.now() + 3_600_000, windowMinutes: 300 },
+    ],
+    credits: null,
+    creditsUnlimited: false,
+    prepaidUsd: null,
+    updatedAtMs: Date.now(),
+    running: 0,
+    pooled: true,
+    accountKeys: [`claude:identity:${deviceId}@x.io`],
+    devices: [{ id: deviceId, name: deviceId }],
+  };
+}
+
+interface Pending {
+  deviceId: string;
+  resolve: (read: ProviderUsageDeviceRead) => void;
+  reject: (error: unknown) => void;
+}
+
+function harness() {
+  const pending: Pending[] = [];
+  const overviewAsked: string[] = [];
+  const overviews = new Map<string, UsageOverview | null>();
+  const readDevice = vi.fn(
+    (deviceId: string) =>
+      new Promise<ProviderUsageDeviceRead>((resolve, reject) => {
+        pending.push({ deviceId, resolve, reject });
+      }),
+  );
+  const store = new ProviderUsageStore({
+    readDevice,
+    readOverview: async (deviceId) => {
+      overviewAsked.push(deviceId);
+      return overviews.get(deviceId) ?? null;
+    },
+    now: () => Date.now(),
+  });
+  /** Answers every read waiting right now. */
+  const settle = async (usedPercent = 10) => {
+    for (const read of pending.splice(0)) {
+      read.resolve({
+        deviceId: read.deviceId,
+        accounts: [card(read.deviceId, usedPercent)],
+        failedProviderIds: [],
+        readAtMs: Date.now(),
+      });
+    }
+    await vi.advanceTimersByTimeAsync(0);
+  };
+  const fail = async () => {
+    for (const read of pending.splice(0)) read.reject(new Error('offline'));
+    await vi.advanceTimersByTimeAsync(0);
+  };
+  return { store, readDevice, pending, settle, fail, overviewAsked, overviews };
+}
+
+const runner = (deviceId: string, online = true) => ({ deviceId, name: deviceId, online });
+
+describe('ProviderUsageStore', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-03T12:00:00Z'));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('reads nothing until the page is mounted and visible, then each online runner once', async () => {
+    const { store, readDevice, settle } = harness();
+    store.setVisible(false);
+    store.setRunners([runner('mac'), runner('pc'), runner('mini', false)]);
+    const unsubscribe = store.subscribe(() => undefined);
+    await vi.advanceTimersByTimeAsync(USAGE_POLL_MS * 2);
+    expect(readDevice).not.toHaveBeenCalled();
+
+    store.setVisible(true);
+    expect(store.getSnapshot()).toMatchObject({ loading: true, hasOnlineRunner: true });
+    await settle();
+
+    expect(readDevice.mock.calls.map(([id]) => id).sort()).toEqual(['mac', 'pc']);
+    expect(store.getSnapshot().loading).toBe(false);
+    expect(store.getSnapshot().accounts).toHaveLength(2);
+    unsubscribe();
+  });
+
+  it('never reads more than three runners at once', async () => {
+    const { store, pending, settle } = harness();
+    store.setRunners(['a', 'b', 'c', 'd', 'e'].map((id) => runner(id)));
+    store.subscribe(() => undefined);
+
+    expect(pending.map((p) => p.deviceId)).toEqual(['a', 'b', 'c']);
+    await settle();
+    expect(pending.map((p) => p.deviceId)).toEqual(['d', 'e']);
+  });
+
+  it('merges a burst of change notifications into one read of that runner only', async () => {
+    const { store, readDevice, settle } = harness();
+    store.setRunners([runner('mac'), runner('pc')]);
+    store.subscribe(() => undefined);
+    await settle();
+    readDevice.mockClear();
+    await vi.advanceTimersByTimeAsync(USAGE_PUSH_MIN_GAP_MS);
+
+    for (let i = 0; i < 20; i += 1) store.notifyChanged('mac');
+    store.notifyChanged('unknown-device');
+    await vi.advanceTimersByTimeAsync(USAGE_PUSH_MERGE_MS);
+
+    expect(readDevice.mock.calls).toEqual([['mac']]);
+  });
+
+  it('turns steady notifications into spaced reads and still reads after the last change', async () => {
+    const { store, readDevice, settle } = harness();
+    store.setRunners([runner('mac')]);
+    store.subscribe(() => undefined);
+    await settle();
+    readDevice.mockClear();
+    const readStarts: number[] = [];
+    const original = readDevice.getMockImplementation()!;
+    readDevice.mockImplementation((deviceId) => {
+      readStarts.push(Date.now());
+      return original(deviceId);
+    });
+
+    // A notification every second for a minute, each read answered as soon as it starts.
+    let lastNotifiedAt = 0;
+    for (let second = 0; second < 60; second += 1) {
+      lastNotifiedAt = Date.now();
+      store.notifyChanged('mac');
+      await vi.advanceTimersByTimeAsync(1000);
+      await settle();
+    }
+    await vi.advanceTimersByTimeAsync(USAGE_PUSH_MIN_GAP_MS);
+    await settle();
+
+    expect(readStarts.length).toBeLessThanOrEqual(Math.ceil(60_000 / USAGE_PUSH_MIN_GAP_MS) + 1);
+    for (let i = 1; i < readStarts.length; i += 1) {
+      expect(readStarts[i]! - readStarts[i - 1]!).toBeGreaterThanOrEqual(USAGE_PUSH_MIN_GAP_MS);
+    }
+    expect(readStarts.at(-1)!).toBeGreaterThanOrEqual(lastNotifiedAt);
+  });
+
+  it('queues exactly one follow-up for changes that arrive during a read', async () => {
+    const { store, readDevice, settle, pending } = harness();
+    store.setRunners([runner('mac')]);
+    store.subscribe(() => undefined);
+    expect(pending).toHaveLength(1);
+
+    for (let i = 0; i < 5; i += 1) store.notifyChanged('mac');
+    await settle(1);
+    expect(readDevice).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(USAGE_PUSH_MIN_GAP_MS);
+    expect(readDevice).toHaveBeenCalledTimes(2);
+    await settle(2);
+    await vi.advanceTimersByTimeAsync(USAGE_PUSH_MIN_GAP_MS);
+    expect(readDevice).toHaveBeenCalledTimes(2);
+    expect(store.getSnapshot().accounts[0]!.windows[0]!.usedPercent).toBe(2);
+  });
+
+  it('keeps the last numbers after a failed read and waits for the next poll', async () => {
+    const { store, readDevice, settle, fail } = harness();
+    store.setRunners([runner('mac')]);
+    store.subscribe(() => undefined);
+    await settle(42);
+
+    await vi.advanceTimersByTimeAsync(USAGE_POLL_MS);
+    expect(readDevice).toHaveBeenCalledTimes(2);
+    await fail();
+    expect(store.getSnapshot().accounts[0]!.windows[0]!.usedPercent).toBe(42);
+
+    await vi.advanceTimersByTimeAsync(USAGE_POLL_MS - 1);
+    expect(readDevice).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(readDevice).toHaveBeenCalledTimes(3);
+  });
+
+  it('reports a runner that never answered as unreadable instead of loading forever', async () => {
+    const { store, fail } = harness();
+    store.setRunners([runner('mac')]);
+    store.subscribe(() => undefined);
+    await fail();
+
+    expect(store.getSnapshot()).toMatchObject({ loading: false, unreadableDeviceIds: ['mac'], accounts: [] });
+  });
+
+  it('stops reading when the page closes, reuses fresh readings on return and drops them after the retention window', async () => {
+    const { store, readDevice, settle } = harness();
+    const released = vi.fn();
+    store.onRelease = released;
+    store.setRunners([runner('mac')]);
+    const first = store.subscribe(() => undefined);
+    await settle();
+    first();
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(readDevice).toHaveBeenCalledTimes(1);
+
+    // Back within the retention window with nothing changed: no read.
+    const second = store.subscribe(() => undefined);
+    expect(readDevice).toHaveBeenCalledTimes(1);
+    expect(store.getSnapshot().accounts).toHaveLength(1);
+    second();
+
+    // A change announced while nobody is looking is read once, on return.
+    store.notifyChanged('mac');
+    await vi.advanceTimersByTimeAsync(USAGE_PUSH_MIN_GAP_MS * 2);
+    expect(readDevice).toHaveBeenCalledTimes(1);
+    const third = store.subscribe(() => undefined);
+    expect(readDevice).toHaveBeenCalledTimes(2);
+    await settle();
+    third();
+
+    await vi.advanceTimersByTimeAsync(USAGE_RETAIN_MS);
+    expect(store.getSnapshot().accounts).toEqual([]);
+    expect(released).toHaveBeenCalledTimes(1);
+    expect(store.isRetained()).toBe(false);
+  });
+
+  it('drops an answer that arrives after the account changed', async () => {
+    const { store, pending, settle } = harness();
+    store.setRunners([runner('mac')]);
+    store.subscribe(() => undefined);
+    const stale = pending.splice(0);
+
+    store.reset();
+    for (const read of stale) {
+      read.resolve({ deviceId: 'mac', accounts: [card('mac', 99)], failedProviderIds: [], readAtMs: Date.now() });
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getSnapshot().accounts).toEqual([]);
+
+    await settle(5);
+    expect(store.getSnapshot().accounts[0]!.windows[0]!.usedPercent).toBe(5);
+  });
+
+  it('keeps an offline runner\'s cards marked with when they were read, and re-reads when it returns', async () => {
+    const { store, readDevice, settle } = harness();
+    store.setRunners([runner('mac')]);
+    store.subscribe(() => undefined);
+    await settle();
+    const readAt = Date.now();
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    store.setRunners([runner('mac', false)]);
+    expect(store.getSnapshot()).toMatchObject({ hasOnlineRunner: false, accounts: [{ lastSeenAtMs: readAt }] });
+
+    store.setRunners([runner('mac')]);
+    expect(readDevice).toHaveBeenCalledTimes(2);
+    await settle();
+    expect(store.getSnapshot().accounts[0]!.lastSeenAtMs ?? null).toBeNull();
+
+    store.setRunners([]);
+    expect(store.getSnapshot().accounts).toEqual([]);
+  });
+
+  it('asks one runner for the 30-day summary and the next only when it has none', async () => {
+    const { store, overviewAsked, overviews } = harness();
+    const overview = { generatedAtMs: 1, moneySymbol: '$', scope: 'all', balance: null, days: [], models: [] } as UsageOverview;
+    overviews.set('pc', overview);
+    store.setRunners([runner('mac'), runner('pc'), runner('mini')]);
+    store.subscribe(() => undefined);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(overviewAsked).toEqual(['mac', 'pc']);
+    expect(store.getSnapshot().overview).toBe(overview);
+  });
+
+  it('treats only quota and account-list pushes as change notifications', () => {
+    expect(isUsagePushChannel('usage:claude-subscription-changed')).toBe(true);
+    expect(isUsagePushChannel('subscription-accounts:changed')).toBe(true);
+    // Per-turn cost and token ticks fire constantly and say nothing about remaining quota.
+    expect(isUsagePushChannel('usage:message-turn-cost')).toBe(false);
+    expect(isUsagePushChannel('usage:session-tokens-changed')).toBe(false);
+    expect(isUsagePushChannel('local-db:messages:created')).toBe(false);
+  });
+});

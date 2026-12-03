@@ -153,6 +153,7 @@ import {
 import { HomeView } from './components/HomeView';
 import { StatusView } from './components/StatusView';
 import { SettingsView } from './components/SettingsView';
+import { UsageSettings } from './components/UsageSettings';
 import {
   COLOR_BLIND_STORAGE_KEY,
   PALETTE_STORAGE_KEY,
@@ -7662,6 +7663,7 @@ export function App() {
       {route.kind === 'settings' && (
         <SettingsView
           section={settingsSection}
+          usagePanel={<UsageSettings runners={runners} />}
           theme={theme}
           palette={palette}
           textSize={textSize}
