@@ -374,10 +374,13 @@ export function writeRouteToHistory(
   route: NaraRoute,
   replace = false,
   state?: NaraHistoryState | null,
+  opts?: { preserveHash?: boolean },
 ): void {
   if (typeof window === 'undefined') return;
-  const target = formatNaraUrl(route, window.location.search);
-  const current = `${window.location.pathname}${window.location.search}`;
+  const baseTarget = formatNaraUrl(route, window.location.search);
+  const hash = opts?.preserveHash ? window.location.hash : '';
+  const target = hash ? `${baseTarget}${hash}` : baseTarget;
+  const current = `${window.location.pathname}${window.location.search}${opts?.preserveHash ? window.location.hash : ''}`;
   const nextState = state ?? null;
   if (target === current) {
     if (state !== undefined) {

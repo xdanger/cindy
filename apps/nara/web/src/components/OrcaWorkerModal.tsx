@@ -8,6 +8,11 @@ import {
   type OrcaTeamWorker,
   type OrcaWorkerPermissionMode,
 } from '@cindy/maker-shared/orca-team';
+import {
+  isLocalOnlyProviderForAgent,
+  isSubscriptionDirectModel,
+  type Provider,
+} from '@cindy/model-providers';
 import { api } from '../api';
 import { useI18n, type MessageKey } from '../i18n';
 import { useRunnerModelCatalog } from '../useRunnerModelCatalog';
@@ -126,11 +131,28 @@ export function OrcaWorkerModal({
   }, [isEdit, isSshLead, leadThread.executorId]);
 
   const targetExecutorId = isEdit ? leadThread.executorId : executionDeviceId || leadThread.executorId;
-  const { catalog } = useRunnerModelCatalog({
+  const { catalog, runnerMeta } = useRunnerModelCatalog({
     executorId: targetExecutorId,
     enabled: !isEdit && Boolean(targetExecutorId),
     pickerOpen: !isEdit,
   });
+
+  const providersById = useMemo(() => {
+    const map = new Map<string, Partial<Provider> & { id: string; localOnlyForSsh?: boolean }>();
+    const list = runnerMeta?.providers;
+    if (!Array.isArray(list)) return map;
+    for (const raw of list) {
+      if (!raw || typeof raw !== 'object') continue;
+      const rec = raw as Partial<Provider> & { id?: unknown; localOnlyForSsh?: unknown };
+      if (typeof rec.id !== 'string' || !rec.id) continue;
+      map.set(rec.id, {
+        ...rec,
+        id: rec.id,
+        localOnlyForSsh: rec.localOnlyForSsh === true,
+      });
+    }
+    return map;
+  }, [runnerMeta?.providers]);
 
   // Only list routes hosted on `targetExecutorId` (omit cross-computer `agentDeviceId` entries
   // that this compact selector doesn't negotiate separately), supporting both built-in & ACP.
@@ -164,6 +186,25 @@ export function OrcaWorkerModal({
         }
       }
       if (!workerAgent || !wireModelId) continue;
+      if (isSshLead && workerAgent !== 'acp') {
+        // SSH workers cannot route through the local proxy: exclude subscription-direct wire
+        // models and providers marked/classified as local-only for SSH.
+        if (isSubscriptionDirectModel(wireModelId)) continue;
+        if (item.providerId) {
+          const provider = providersById.get(item.providerId);
+          if (
+            provider &&
+            (provider.localOnlyForSsh === true ||
+              (provider.auth &&
+                isLocalOnlyProviderForAgent(
+                  provider as Pick<Provider, 'id' | 'auth' | 'routing'>,
+                  workerAgent,
+                )))
+          ) {
+            continue;
+          }
+        }
+      }
       const key = `${workerAgent}|${wireModelId}|${item.providerId ?? ''}`;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -176,7 +217,7 @@ export function OrcaWorkerModal({
       });
     }
     return out;
-  }, [catalog.allItems, isSshLead, targetExecutorId, leadThread.executorId]);
+  }, [catalog.allItems, isSshLead, providersById, targetExecutorId, leadThread.executorId]);
 
   const effectiveRole = customRoleOpen ? customRoleInput.trim() : role.trim();
 

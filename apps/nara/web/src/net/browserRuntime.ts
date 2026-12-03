@@ -36,6 +36,7 @@ import {
   type OrcaCollaborationSettings,
   type OrcaTeamWorker,
 } from '@cindy/maker-shared/orca-team';
+import { normalizeMobileAgentCapabilities } from '@cindy/maker-shared/agent-capabilities';
 import {
   createForkRequestId,
   recoverForkRequest,
@@ -7707,6 +7708,80 @@ export class BrowserNaraRuntime {
     };
   }
 
+  private async assertOrcaWorkerCapabilities(
+    executorId: string,
+    agent: 'claude-code' | 'codex' | 'pi' | 'acp',
+    placement: {
+      executionDeviceId?: string;
+      agentDeviceId?: string | null;
+      modelGroup?: string;
+    },
+  ): Promise<void> {
+    // Capability flags belong to the Lead host. When the Worker runs via ACP, a model group,
+    // another execution device, or a remote agent provider, probe any registered agent on the
+    // Lead host so we do not require the Lead host to also have the Worker's agent installed.
+    let probeAgent: string | null = agent;
+    if (
+      agent === 'acp' ||
+      placement.modelGroup ||
+      placement.executionDeviceId ||
+      typeof placement.agentDeviceId === 'string'
+    ) {
+      const agentsRaw = await this.controller.invoke<unknown>(
+        executorId,
+        'maker:list-available-agents',
+        [],
+      );
+      probeAgent = null;
+      if (Array.isArray(agentsRaw)) {
+        for (const entry of agentsRaw) {
+          if (typeof entry === 'string' && entry.trim()) {
+            probeAgent = entry.trim();
+            break;
+          }
+          if (entry && typeof entry === 'object') {
+            const obj = entry as Record<string, unknown>;
+            if (obj.available === false) continue;
+            const id =
+              typeof obj.id === 'string'
+                ? obj.id
+                : typeof obj.kind === 'string'
+                  ? obj.kind
+                  : '';
+            if (id.trim()) {
+              probeAgent = id.trim();
+              break;
+            }
+          }
+        }
+      }
+    }
+    const rawCap = probeAgent
+      ? await this.controller.invoke<unknown>(executorId, 'maker:get-capabilities', [probeAgent])
+      : null;
+    const cap = normalizeMobileAgentCapabilities(rawCap);
+    // Older runners silently ignore workerPermissionMode and fall back to their own default
+    // (which may be full access); fail closed rather than creating a Worker with wrong permissions.
+    if (cap?.supportsOrcaWorkerPermissionMode !== true) {
+      throw new Error(
+        '[DEVICE_LINK_CHANNEL_NOT_ALLOWED] controlled device does not support Orca Worker permission mode',
+      );
+    }
+    if (placement.modelGroup && cap?.supportsOrcaWorkerModelGroup !== true) {
+      throw new Error(
+        '[DEVICE_LINK_CHANNEL_NOT_ALLOWED] controlled device does not support Worker model groups',
+      );
+    }
+    if (
+      placement.agentDeviceId !== undefined &&
+      cap?.supportsOrcaWorkerAgentDevice !== true
+    ) {
+      throw new Error(
+        '[DEVICE_LINK_CHANNEL_NOT_ALLOWED] controlled device does not support choosing the Worker agent location',
+      );
+    }
+  }
+
   async enableOrcaTeam(
     leadThreadId: string,
     options: OrcaEnableTeamOptions,
@@ -7714,6 +7789,7 @@ export class BrowserNaraRuntime {
     const parsed = parseThreadKey(leadThreadId);
     if (!parsed) throw new Error('Invalid thread id');
     return this.runOrProxy('enableOrcaTeam', [leadThreadId, options], async () => {
+      await this.assertOrcaWorkerCapabilities(parsed.executorId, options.workerAgent, options);
       const raw = await this.controller.invoke<Record<string, unknown> | null>(
         parsed.executorId,
         'maker:session:enable-orca',
@@ -7771,6 +7847,7 @@ export class BrowserNaraRuntime {
     const parsed = parseThreadKey(leadThreadId);
     if (!parsed) throw new Error('Invalid thread id');
     return this.runOrProxy('createOrcaWorker', [leadThreadId, options], async () => {
+      await this.assertOrcaWorkerCapabilities(parsed.executorId, options.agent, options);
       const raw = await this.controller.invoke<Record<string, unknown> | null>(
         parsed.executorId,
         'maker:worker:create',

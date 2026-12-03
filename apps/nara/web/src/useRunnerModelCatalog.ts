@@ -25,6 +25,7 @@ export function useRunnerModelCatalog({
   pickerOpen: boolean;
 }): {
   catalog: ModelPickerCatalog;
+  runnerMeta: RunnerMetaResponse | null;
   loading: boolean;
 } {
   const [runnerMeta, setRunnerMeta] = useState<RunnerMetaResponse | null>(() => {
@@ -174,6 +175,7 @@ export function useRunnerModelCatalog({
 
   return {
     catalog,
+    runnerMeta,
     loading: loadingPrimary || (loadingRemote && catalog.allItems.length === 0),
   };
 }

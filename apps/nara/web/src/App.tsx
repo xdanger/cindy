@@ -959,39 +959,42 @@ export function App() {
     [],
   );
 
-  const navigate = useCallback((next: NaraRoute, replace = false) => {
-    const prevRoute = routeRef.current;
-    routeRef.current = next;
-    let effectiveReplace = replace;
-    let historyState: NaraHistoryState | null | undefined;
-    if (isWorkspaceRoute(next)) {
-      backgroundRouteRef.current = next;
-      setBackgroundRoute((prev) => (routesEqual(prev, next) ? prev : next));
-      historyState = null;
-    } else if (isOverlayRoute(next)) {
-      const existingMeta =
-        typeof window !== 'undefined' ? readOverlayHistoryMeta(window.history.state) : null;
-      const alreadyInOverlay = isOverlayRoute(prevRoute);
-      // Keep one history entry per overlay session so switching tabs/sections updates the
-      // shareable URL without stacking Back steps, and persist the backdrop route on the entry.
-      if (alreadyInOverlay) {
-        effectiveReplace = true;
+  const navigate = useCallback(
+    (next: NaraRoute, replace = false, opts?: { preserveHash?: boolean }) => {
+      const prevRoute = routeRef.current;
+      routeRef.current = next;
+      let effectiveReplace = replace;
+      let historyState: NaraHistoryState | null | undefined;
+      if (isWorkspaceRoute(next)) {
+        backgroundRouteRef.current = next;
+        setBackgroundRoute((prev) => (routesEqual(prev, next) ? prev : next));
+        historyState = null;
+      } else if (isOverlayRoute(next)) {
+        const existingMeta =
+          typeof window !== 'undefined' ? readOverlayHistoryMeta(window.history.state) : null;
+        const alreadyInOverlay = isOverlayRoute(prevRoute);
+        // Keep one history entry per overlay session so switching tabs/sections updates the
+        // shareable URL without stacking Back steps, and persist the backdrop route on the entry.
+        if (alreadyInOverlay) {
+          effectiveReplace = true;
+        }
+        const openedInApp = alreadyInOverlay
+          ? existingMeta?.openedInApp ?? false
+          : isWorkspaceRoute(prevRoute);
+        const search = typeof window !== 'undefined' ? window.location.search : '';
+        const backgroundUrl =
+          alreadyInOverlay && existingMeta?.backgroundUrl
+            ? existingMeta.backgroundUrl
+            : formatNaraUrl(backgroundRouteRef.current, search);
+        historyState = { naraOverlay: { openedInApp, backgroundUrl } };
       }
-      const openedInApp = alreadyInOverlay
-        ? existingMeta?.openedInApp ?? false
-        : isWorkspaceRoute(prevRoute);
-      const search = typeof window !== 'undefined' ? window.location.search : '';
-      const backgroundUrl =
-        alreadyInOverlay && existingMeta?.backgroundUrl
-          ? existingMeta.backgroundUrl
-          : formatNaraUrl(backgroundRouteRef.current, search);
-      historyState = { naraOverlay: { openedInApp, backgroundUrl } };
-    }
-    deepLinkFailedKeyRef.current.clear();
-    deepLinkCacheCheckedRef.current.clear();
-    setRoute((prev) => (routesEqual(prev, next) ? prev : next));
-    writeRouteToHistory(next, effectiveReplace, historyState);
-  }, []);
+      deepLinkFailedKeyRef.current.clear();
+      deepLinkCacheCheckedRef.current.clear();
+      setRoute((prev) => (routesEqual(prev, next) ? prev : next));
+      writeRouteToHistory(next, effectiveReplace, historyState, opts);
+    },
+    [],
+  );
 
   const closeOverlayPanel = useCallback(() => {
     if (!isOverlayRoute(routeRef.current)) return;
@@ -4349,6 +4352,7 @@ export function App() {
     const redirectToLead = (leadThreadKey: string) => {
       if (cancelled || !leadThreadKey || leadThreadKey === activeThread.id) return;
       if (!canOpenLeadCollab(leadThreadKey)) return;
+      // Preserve `#msg=<clientId>` anchor when redirecting a shared Worker message link.
       navigate(
         {
           kind: 'threads',
@@ -4357,6 +4361,7 @@ export function App() {
           workerId: activeThread.sessionId,
         },
         true,
+        { preserveHash: true },
       );
     };
     const knownLeadKey = resolveOrcaLeadThreadKeyForWorker(activeThread);
@@ -4382,18 +4387,21 @@ export function App() {
   const syncActiveThreadWorkerInUrl = useCallback(
     (workerSessionId: string | null) => {
       const curRoute = routeRef.current;
+      const sameWorker =
+        (curRoute.kind === 'threads' || curRoute.kind === 'buddy') &&
+        curRoute.workerId === (workerSessionId ?? undefined);
       if (curRoute.kind === 'threads' && curRoute.threadId) {
         const nextRoute: NaraRoute = {
           ...curRoute,
           ...(workerSessionId ? { workerId: workerSessionId } : { workerId: undefined }),
         };
-        navigate(nextRoute, true);
+        navigate(nextRoute, true, { preserveHash: sameWorker });
       } else if (curRoute.kind === 'buddy' && curRoute.threadId) {
         const nextRoute: NaraRoute = {
           ...curRoute,
           ...(workerSessionId ? { workerId: workerSessionId } : { workerId: undefined }),
         };
-        navigate(nextRoute, true);
+        navigate(nextRoute, true, { preserveHash: sameWorker });
       }
     },
     [navigate],
