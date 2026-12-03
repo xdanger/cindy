@@ -26,7 +26,7 @@ import { api } from '../api';
 import { threadDraftSync } from '../draftSync';
 import { I18nProvider } from '../i18n';
 import { clearRichAnswerViewState, mergeRichAnswerViewState } from '../richAnswerHost';
-import type { TranscriptItem } from '../transcriptModel';
+import { buildTranscriptItems, type TranscriptItem } from '../transcriptModel';
 import type { RawMessage, StreamingState, UnifiedThread } from '../types';
 import { ThreadView, TranscriptItemRow } from './ThreadView';
 
@@ -182,7 +182,7 @@ describe('Answer components in assistant replies', () => {
       'Here is **the summary**.',
       fence([
         { id: 'title', kind: 'heading', props: { text: 'Frame time' } },
-        { id: 'fps', kind: 'stat', props: { label: 'Per frame', value: 3.99, suffix: ' ms' } },
+        { id: 'fps', kind: 'stat', props: { label: 'Per frame', value: 3.99, suffix: ' ms', style: { width: 800, maxWidth: 800 } } },
         { id: 'shot', kind: 'image', props: { src: '/work/cindy/out/shot 1.png', alt: 'Night scene' } },
       ]),
       'Anything else?',
@@ -206,6 +206,8 @@ describe('Answer components in assistant replies', () => {
 
     expect(container.querySelector('.rich-answer-heading')?.textContent).toBe('Frame time');
     expect(container.querySelector('.rich-answer-stat output')?.textContent).toBe('3.99 ms');
+    // A width the answer fixes in pixels never exceeds the column it is read in.
+    expect(container.querySelector('.rich-answer-stat')?.getAttribute('style')).toContain('max-width: min(800px, 100%)');
     expect(container.querySelector('strong')?.textContent).toBe('the summary');
     expect(container.textContent).toContain('Anything else?');
     expect(container.textContent).not.toContain('"op"');
@@ -280,9 +282,10 @@ describe('Answer components in assistant replies', () => {
 
     expect(onSend).toHaveBeenCalledTimes(2);
     const [failed, accepted] = onSend.mock.calls as [unknown[], unknown[]];
-    // Literal text: a leading slash is not resolved into command ranges, and no attachments ride along.
+    // Literal text with no attachments. The empty range list tells the device that the leading
+    // slash is not a command; left out, the device would treat the text as one.
     expect(accepted.slice(0, 3)).toEqual(['/plan a trip to the museum', 'send', undefined]);
-    expect(Object.keys(accepted[3] as object)).toEqual(['clientId']);
+    expect(accepted[3]).toEqual({ clientId: expect.any(String), slashCommandRanges: [] });
     // The retry reuses the failed attempt's id so the device accepts the text at most once.
     expect((accepted[3] as { clientId: string }).clientId).toBe((failed[3] as { clientId: string }).clientId);
     expect(threadDraftSync.getDraft('user-1', 'dev-1::s-1').text).toBe('half-written');
@@ -323,7 +326,10 @@ describe('Answer components in assistant replies', () => {
     expect(new Set(ids).size).toBe(2);
   });
 
-  it('carries entries from a live reply to its saved row, and not into the next live reply', async () => {
+  it.each([
+    { name: 'saved as plain text', content: (text: string): unknown => text },
+    { name: 'saved as a list of content blocks', content: (text: string): unknown => [{ type: 'text', text }] },
+  ])('carries entries from a live reply to its saved row ($name), and not into the next live reply', async ({ content }) => {
     const text = fence(SEND_FORM);
     const typeInto = async (value: string) => {
       const field = container.querySelector<HTMLInputElement>('input.rich-answer-input')!;
@@ -333,17 +339,28 @@ describe('Answer components in assistant replies', () => {
       });
     };
     const shown = () => container.querySelector<HTMLInputElement>('input.rich-answer-input')!.value;
+    const live = (persistId: string | null, startedAt: number) =>
+      buildTranscriptItems(
+        [],
+        { text: '', thinking: '', tools: [], timeline: [{ kind: 'text', key: 'live-text-1', text, persistId, atMs: startedAt }] },
+        true,
+      ).find((item) => item.kind === 'assistant')!;
 
-    renderRow({ kind: 'assistant', key: 'live-text', text, isLive: true, persistId: 'm-9', createdAtMs: 10 });
+    renderRow(live('persist-9', 10));
     await typeInto('the harbour');
-    // The device saved the reply: the row now comes from history under the message id.
-    renderRow({ kind: 'assistant', key: 'm-9', text, createdAtMs: 10 });
+    // The device saved the reply. It announced the live reply by the client id; the saved row
+    // is keyed by the database id, which is a different string.
+    const saved = buildTranscriptItems([{ id: 'db-7', clientId: 'persist-9', role: 'assistant', content: content(text) }], null).find(
+      (item) => item.kind === 'assistant',
+    )!;
+    expect(saved.key).not.toBe('persist-9');
+    renderRow(saved);
     expect(shown()).toBe('the harbour');
 
     // A reply whose id the device has not announced yet is told apart by when it started.
-    renderRow({ kind: 'assistant', key: 'live-text', text, isLive: true, createdAtMs: 20 });
+    renderRow(live(null, 20));
     await typeInto('the hills');
-    renderRow({ kind: 'assistant', key: 'live-text', text, isLive: true, createdAtMs: 30 });
+    renderRow(live(null, 30));
     expect(shown()).toBe('the park');
   });
 

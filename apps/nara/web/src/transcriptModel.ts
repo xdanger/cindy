@@ -161,8 +161,12 @@ export type TranscriptItem =
       createdAtMs?: number;
       text: string;
       isLive?: boolean;
-      /** Device message id a live row will be saved under, once the device has announced it. */
-      persistId?: string;
+      /**
+       * Identity of the reply for what a viewer enters in its components. A live row and the
+       * row it is saved as share it, though their `key` differs; absent while a live reply's
+       * message id is not known yet.
+       */
+      stateKey?: string;
       usage?: TranscriptTurnUsage;
     }
   | { kind: 'error'; key: string; text: string }
@@ -782,7 +786,7 @@ type FlatEvent =
       clientId?: string;
       text: string;
       isLive?: boolean;
-      persistId?: string;
+      stateKey?: string;
       usage?: TranscriptTurnUsage;
       timestampMs?: number;
       clock?: TimestampClock;
@@ -1780,6 +1784,13 @@ export function buildTranscriptItems(
         persistedThinkingByIdSinceUser.clear();
       } else if (ev.kind === 'assistant') {
         if (msgClientId) ev.clientId = msgClientId;
+        // The device announces a live reply by the client id it will save it under, so that id
+        // comes first; the row key prefers the database id. A message's first text block takes
+        // the bare id, which is what its live row used; later blocks keep their block suffix.
+        const messageId = msgClientId ?? (typeof msg.id === 'string' && msg.id ? msg.id : undefined);
+        if (messageId) {
+          ev.stateKey = lastAssistantEvent ? `${messageId}:${ev.key}` : messageId;
+        }
         lastAssistantEvent = ev;
         if (typeof msg.id === 'string' && msg.id) persistedAssistantById.set(msg.id, ev);
         if (typeof msg.clientId === 'string' && msg.clientId) persistedAssistantById.set(msg.clientId, ev);
@@ -1939,7 +1950,7 @@ export function buildTranscriptItems(
               key: entry.key,
               text: entry.text,
               isLive: true,
-              ...(entry.persistId ? { persistId: entry.persistId } : {}),
+              ...(entry.persistId ? { stateKey: entry.persistId } : {}),
               ...(atMs !== undefined ? { timestampMs: atMs, clock: 'local' as const } : {}),
             },
           });
@@ -2254,7 +2265,7 @@ export function buildTranscriptItems(
         ...(ev.timestampMs !== undefined ? { createdAtMs: ev.timestampMs } : {}),
         text: ev.text,
         ...(ev.isLive ? { isLive: true } : {}),
-        ...(ev.persistId ? { persistId: ev.persistId } : {}),
+        ...(ev.stateKey ? { stateKey: ev.stateKey } : {}),
         ...(ev.usage ? { usage: ev.usage } : {}),
       });
       continue;
