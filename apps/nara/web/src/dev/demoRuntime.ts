@@ -3650,7 +3650,7 @@ export class DemoNaraRuntime {
   }
 
   /** Stands in for the device: the sample reply's button gets a canned plugin result. */
-  async callAnswerPlugin(_threadId: string, request: RichCallRequest): Promise<RichPluginCallResult> {
+  async callAnswerPlugin(_threadId: string, request: RichCallRequest, _receiptKey: string): Promise<RichPluginCallResult> {
     if (request.tool !== 'capture_frames') return { ok: false, message: '' };
     const scene = typeof request.args.scene === 'string' ? request.args.scene : '';
     return {

@@ -3077,7 +3077,8 @@ export class BrowserNaraController {
     if (!result.ok) {
       const code = result.error?.code ?? 'REMOTE_ERROR';
       const message = result.error?.message ?? 'Remote invocation failed';
-      throw Object.assign(new Error(`[${code}] ${message}`), { code });
+      // `deviceAnswered` tells a refusal the device sent back from a request whose reply was lost.
+      throw Object.assign(new Error(`[${code}] ${message}`), { code, deviceAnswered: true });
     }
     return result.result as T;
   }

@@ -176,6 +176,7 @@ const ja: MessageCatalog = {
   'richAnswer.callUnavailable': 'このボタンの操作は使えません。アシスタントに確認を依頼してください。',
   'richAnswer.callFailed': 'うまくいきませんでした。入力内容は残っています。もう一度お試しください。',
   'richAnswer.callNeedsDesktopUpdate': 'このボタンを使うには、このタスクを実行しているコンピューターの Cindy を更新してください。',
+  'richAnswer.callUnconfirmed': '結果が届きませんでした。実行されたかどうかを確認してから、もう一度お試しください。',
   'richAnswer.resultTooLarge': '実行しましたが、結果が大きすぎてここに表示できません。',
   'richAnswer.addRow': '行を追加',
   'richAnswer.removeRow': 'この行を削除',

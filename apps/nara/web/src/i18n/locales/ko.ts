@@ -176,6 +176,7 @@ const ko: MessageCatalog = {
   'richAnswer.callUnavailable': '이 버튼의 작업을 사용할 수 없습니다. 어시스턴트에게 확인을 요청하세요.',
   'richAnswer.callFailed': '처리되지 않았습니다. 입력한 내용은 그대로 있으니 다시 시도하세요.',
   'richAnswer.callNeedsDesktopUpdate': '이 버튼을 사용하려면 이 작업을 실행하는 컴퓨터의 Cindy를 업데이트하세요.',
+  'richAnswer.callUnconfirmed': '결과를 받지 못했습니다. 실행되었는지 확인한 뒤 다시 시도하세요.',
   'richAnswer.resultTooLarge': '실행했지만 결과가 너무 커서 여기에 표시할 수 없습니다.',
   'richAnswer.addRow': '행 추가',
   'richAnswer.removeRow': '이 행 삭제',

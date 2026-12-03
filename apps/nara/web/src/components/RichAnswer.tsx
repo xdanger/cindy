@@ -221,7 +221,7 @@ function RichCallAction({ node, request, issue, stateKey, receiptKey, ready }: {
           adoptRichAnswerReceipt(receiptKey);
           const stillSignedIn = richAnswerStillSignedIn();
           void richAnswerCalls.call(receiptKey, { stateKey, result, once }, request, async (input) => {
-            const outcome = await caller(input);
+            const outcome = await caller(input, receiptKey);
             // A result that arrives after sign-out is dropped instead of being saved.
             if (!stillSignedIn()) throw new Error('signed out');
             return outcome;

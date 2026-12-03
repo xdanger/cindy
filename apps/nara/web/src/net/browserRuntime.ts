@@ -248,6 +248,10 @@ export type NaraRuntimeEvent =
 const ANSWER_PLUGIN_CALL_RPC_TIMEOUT_MS =
   (resolveRemoteInvokeTimeoutMs(RICH_ANSWER_CALL_CHANNEL) ?? 330_000) + 15_000;
 
+/** The request left this browser but no answer came back: the plugin tool may or may not have run. */
+export type AnswerPluginCallOutcome = RichPluginCallResult | { ok: false; message: ''; unconfirmed: true };
+const ANSWER_PLUGIN_CALL_UNCONFIRMED: AnswerPluginCallOutcome = { ok: false, message: '', unconfirmed: true };
+
 export interface BrowserNaraRuntimeOptions {
   localCache?: NaraLocalCache;
   tabLeader?: TabConnectionLeader;
@@ -764,6 +768,7 @@ export class BrowserNaraRuntime {
   private mirroredPendingCreations: Record<string, PendingThreadCreation> = {};
   private readonly leaderConfigRetainers = new Map<string, () => void>();
   private readonly inFlightThreadSubscribes = new Map<string, Promise<void>>();
+  private readonly answerPluginCalls = new Map<string, Promise<AnswerPluginCallOutcome>>();
   private readonly confirmedThreadSubscriptions = new Set<string>();
   private readonly creationOnlySubscriptions = new Set<string>();
   private authInvalidationGen = 0;
@@ -2081,7 +2086,7 @@ export class BrowserNaraRuntime {
       case 'pauseSchedule':
         return this.pauseSchedule(args[0] as string);
       case 'callAnswerPlugin':
-        return this.callAnswerPlugin(args[0] as string, args[1] as RichCallRequest);
+        return this.callAnswerPlugin(args[0] as string, args[1] as RichCallRequest, args[2] as string);
       case 'resumeSchedule':
         return this.resumeSchedule(args[0] as string);
       case 'runScheduleNow':
@@ -6667,26 +6672,56 @@ export class BrowserNaraRuntime {
   /**
    * An answer button asks the device that runs the thread to call a plugin tool. The device
    * resolves the plugin and applies the thread's own permission check; this side only carries
-   * the click. One click is one invoke: it may have written something, so it is never retried
-   * on a link reset or a leader change, and a failure goes back to the button for the viewer.
+   * the click. One click is one invoke, never retried: the call may have written something.
+   * When the request left but no answer came back, the outcome is reported as unconfirmed
+   * instead of failed, because the tool may have run.
    */
-  async callAnswerPlugin(threadId: string, request: RichCallRequest): Promise<RichPluginCallResult> {
-    return this.runOrProxy(
-      'callAnswerPlugin',
-      [threadId, request],
-      async () => {
-        const parsed = parseThreadKey(threadId);
-        if (!parsed) throw new Error('Invalid thread id');
+  async callAnswerPlugin(threadId: string, request: RichCallRequest, receiptKey: string): Promise<AnswerPluginCallOutcome> {
+    try {
+      return await this.runOrProxy(
+        'callAnswerPlugin',
+        [threadId, request, receiptKey],
+        () => this.callAnswerPluginOnce(threadId, request, receiptKey),
+        // The device may wait for a confirmation before running the tool; a standby tab has to
+        // outlast the invoke's own deadline so it reports that outcome instead of a local timeout.
+        { timeoutMs: ANSWER_PLUGIN_CALL_RPC_TIMEOUT_MS },
+      );
+    } catch (err) {
+      // The leader tab went away or stopped answering while the call was with it.
+      const code = err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined;
+      if (code === 'RPC_TIMEOUT' || code === 'LEADER_CHANGED') return ANSWER_PLUGIN_CALL_UNCONFIRMED;
+      throw err;
+    }
+  }
+
+  /** Leader side. The same button pressed in two tabs while the call is running joins that one call. */
+  private callAnswerPluginOnce(threadId: string, request: RichCallRequest, receiptKey: string): Promise<AnswerPluginCallOutcome> {
+    const key = `${threadId}\0${receiptKey}\0${JSON.stringify(request)}`;
+    const running = this.answerPluginCalls.get(key);
+    if (running) return running;
+    const call = (async (): Promise<AnswerPluginCallOutcome> => {
+      const parsed = parseThreadKey(threadId);
+      if (!parsed) throw new Error('Invalid thread id');
+      let dispatched = false;
+      try {
         await this.controller.ensureLink(parsed.executorId);
-        return this.controller.invoke<RichPluginCallResult>(parsed.executorId, RICH_ANSWER_CALL_CHANNEL, [
-          parsed.sessionId,
-          request,
-        ]);
-      },
-      // The device may wait for a confirmation before running the tool; a standby tab has to
-      // outlast the invoke's own deadline so it reports that outcome instead of a local timeout.
-      { timeoutMs: ANSWER_PLUGIN_CALL_RPC_TIMEOUT_MS },
-    );
+        return await this.controller.invoke<RichPluginCallResult>(
+          parsed.executorId,
+          RICH_ANSWER_CALL_CHANNEL,
+          [parsed.sessionId, request],
+          { beforeDispatch: () => { dispatched = true; } },
+        );
+      } catch (err) {
+        const deviceAnswered = Boolean(err && typeof err === 'object' && (err as { deviceAnswered?: unknown }).deviceAnswered);
+        // Never sent, or refused by the device itself: the tool did not run.
+        if (!dispatched || deviceAnswered) throw err;
+        return ANSWER_PLUGIN_CALL_UNCONFIRMED;
+      }
+    })().finally(() => {
+      this.answerPluginCalls.delete(key);
+    });
+    this.answerPluginCalls.set(key, call);
+    return call;
   }
 
   async pauseSchedule(scheduleKey: string): Promise<void> {

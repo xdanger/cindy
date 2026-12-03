@@ -3420,9 +3420,13 @@ export function ThreadView({
   // Buttons that call a plugin tool run it on the device that owns the thread, under the
   // thread's own permissions; the result comes back to this button only.
   const answerCallRef = useRef<NonNullable<RichAnswerHost['callPlugin']>>(async () => ({ ok: false, message: '' }));
-  answerCallRef.current = async (request) => {
+  answerCallRef.current = async (request, receiptKey) => {
     try {
-      return await api.callAnswerPlugin(activeThread.id, request);
+      const outcome = await api.callAnswerPlugin(activeThread.id, request, receiptKey);
+      // The request left but no answer came back: the tool may have run, so say that instead
+      // of inviting a plain retry.
+      if ('unconfirmed' in outcome) return { ok: false, message: t('richAnswer.callUnconfirmed') };
+      return outcome;
     } catch (err) {
       // A device on an older Cindy does not know this channel yet.
       if (/CHANNEL_NOT_ALLOWED/.test(err instanceof Error ? err.message : String(err))) {
@@ -3439,7 +3443,10 @@ export function ThreadView({
       send: answerCanSend ? (text, receiptKey) => answerSendRef.current(text, receiptKey) : null,
       // The call runs under the thread's permissions, so it waits out a switch like a send does.
       // The device refuses component calls for threads it runs on an SSH host: do not offer them.
-      callPlugin: answerCanSend && !activeThread.remoteHostId ? (request) => answerCallRef.current(request) : null,
+      callPlugin:
+        answerCanSend && !activeThread.remoteHostId
+          ? (request, receiptKey) => answerCallRef.current(request, receiptKey)
+          : null,
     }),
     [accountScope, activeThread.executorId, activeThread.id, activeThread.remoteHostId, answerCanSend],
   );
