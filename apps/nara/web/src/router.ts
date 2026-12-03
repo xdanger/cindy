@@ -18,8 +18,8 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = ['general', 'appear
 
 export type NaraRoute =
   | { kind: 'root' }
-  | { kind: 'buddy'; buddyId: string; threadId?: string; tabId?: string }
-  | { kind: 'threads'; statusMode: 'active' | 'archived'; threadId?: string; tabId?: string }
+  | { kind: 'buddy'; buddyId: string; threadId?: string; tabId?: string; workerId?: string }
+  | { kind: 'threads'; statusMode: 'active' | 'archived'; threadId?: string; tabId?: string; workerId?: string }
   | { kind: 'automations'; scheduleId?: string }
   | { kind: 'status'; tab: StatusTab }
   | { kind: 'settings'; section: SettingsSection };
@@ -65,6 +65,11 @@ function parseTabQuery(params: URLSearchParams): string | undefined {
   return raw;
 }
 
+function parseWorkerQuery(params: URLSearchParams): string | undefined {
+  const raw = params.get('worker')?.trim();
+  return raw || undefined;
+}
+
 function safeDecode(segment: string): string {
   try {
     return decodeURIComponent(segment);
@@ -108,6 +113,7 @@ export function parseNaraUrl(pathname: string, search = ''): NaraRoute {
   if (head === 'buddies' || head === 'buddy') {
     const params = new URLSearchParams(search);
     const tabId = parseTabQuery(params);
+    const workerId = parseWorkerQuery(params);
     const rest = segments.slice(1);
     if (rest.length === 0) {
       return { kind: 'buddy', buddyId: BUILTIN_CINDY_BUDDY_ID };
@@ -119,6 +125,7 @@ export function parseNaraUrl(pathname: string, search = ''): NaraRoute {
           buddyId: BUILTIN_CINDY_BUDDY_ID,
           threadId: makeThreadKey(rest[2], rest[3]),
           ...(tabId ? { tabId } : {}),
+          ...(workerId ? { workerId } : {}),
         };
       }
       return { kind: 'buddy', buddyId: BUILTIN_CINDY_BUDDY_ID };
@@ -131,6 +138,7 @@ export function parseNaraUrl(pathname: string, search = ''): NaraRoute {
           buddyId,
           threadId: makeThreadKey(rest[3], rest[4]),
           ...(tabId ? { tabId } : {}),
+          ...(workerId ? { workerId } : {}),
         };
       }
       return { kind: 'buddy', buddyId };
@@ -145,6 +153,7 @@ export function parseNaraUrl(pathname: string, search = ''): NaraRoute {
     const params = new URLSearchParams(search);
     const archivedFromQuery = params.get('archived') === '1' || params.get('status') === 'archived';
     const tabId = parseTabQuery(params);
+    const workerId = parseWorkerQuery(params);
     const rest = segments.slice(1);
     if (rest.length === 0) {
       return { kind: 'threads', statusMode: archivedFromQuery ? 'archived' : 'active' };
@@ -158,6 +167,7 @@ export function parseNaraUrl(pathname: string, search = ''): NaraRoute {
         statusMode: archivedFromQuery ? 'archived' : 'active',
         threadId: makeThreadKey(rest[0], rest[1]),
         ...(tabId ? { tabId } : {}),
+        ...(workerId ? { workerId } : {}),
       };
     }
     return { kind: 'threads', statusMode: archivedFromQuery ? 'archived' : 'active' };
@@ -232,6 +242,10 @@ export function formatNaraUrl(route: NaraRoute, currentSearch = ''): string {
           if (normalizedTab && normalizedTab !== THREAD_CHAT_TAB_ID) {
             outParams.set('tab', normalizedTab);
           }
+          const normalizedWorker = route.workerId?.trim();
+          if (normalizedWorker) {
+            outParams.set('worker', normalizedWorker);
+          }
         } else {
           pathname = base;
         }
@@ -249,6 +263,10 @@ export function formatNaraUrl(route: NaraRoute, currentSearch = ''): string {
           const normalizedTab = route.tabId?.trim();
           if (normalizedTab && normalizedTab !== THREAD_CHAT_TAB_ID) {
             outParams.set('tab', normalizedTab);
+          }
+          const normalizedWorker = route.workerId?.trim();
+          if (normalizedWorker) {
+            outParams.set('worker', normalizedWorker);
           }
         } else {
           pathname = route.statusMode === 'archived' ? '/threads/archived' : '/threads';
@@ -293,14 +311,16 @@ export function routesEqual(a: NaraRoute, b: NaraRoute): boolean {
         b.kind === 'buddy' &&
         a.buddyId === b.buddyId &&
         (a.threadId ?? null) === (b.threadId ?? null) &&
-        (a.tabId ?? null) === (b.tabId ?? null)
+        (a.tabId ?? null) === (b.tabId ?? null) &&
+        (a.workerId ?? null) === (b.workerId ?? null)
       );
     case 'threads':
       return (
         b.kind === 'threads' &&
         a.statusMode === b.statusMode &&
         (a.threadId ?? null) === (b.threadId ?? null) &&
-        (a.tabId ?? null) === (b.tabId ?? null)
+        (a.tabId ?? null) === (b.tabId ?? null) &&
+        (a.workerId ?? null) === (b.workerId ?? null)
       );
     case 'automations':
       return b.kind === 'automations' && (a.scheduleId ?? null) === (b.scheduleId ?? null);

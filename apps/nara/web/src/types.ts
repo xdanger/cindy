@@ -119,6 +119,59 @@ export interface BuddyProfile {
   needsYou: boolean;
 }
 
+export interface OrcaRemoteLeadInfo {
+  leadDeviceId: string;
+  leadDeviceName?: string | null;
+  leadSessionId: string;
+  leadTitle?: string | null;
+  workerLabel?: string | null;
+  releasedAt?: number | null;
+}
+
+export interface OrcaEnableTeamOptions {
+  workerAgent: 'claude-code' | 'codex' | 'pi' | 'acp';
+  role: string;
+  label: string;
+  delegateTask?: string;
+  model?: string;
+  modelGroup?: string;
+  effort?: string;
+  fast?: boolean | 'ultrafast';
+  providerId?: string;
+  workerPermissionMode?: 'auto' | 'bypassPermissions';
+  executionDeviceId?: string;
+  workingDir?: string;
+  agentDeviceId?: string | null;
+}
+
+export interface OrcaCreateWorkerOptions {
+  role: string;
+  label: string;
+  agent: 'claude-code' | 'codex' | 'pi' | 'acp';
+  initialTask?: string;
+  model?: string;
+  modelGroup?: string;
+  effort?: string;
+  fast?: boolean | 'ultrafast';
+  providerId?: string;
+  workerPermissionMode?: 'auto' | 'bypassPermissions';
+  executionDeviceId?: string;
+  workingDir?: string;
+  agentDeviceId?: string | null;
+}
+
+export interface OrcaUpdateWorkerOptions {
+  role?: string;
+  label?: string;
+}
+
+export interface OrcaTeamMutationResult {
+  ok: boolean;
+  workerId?: string;
+  workerSessionId?: string;
+  softLimitExceeded?: boolean;
+}
+
 export interface UnifiedThread {
   id: string;
   sessionId: string;
@@ -142,6 +195,12 @@ export interface UnifiedThread {
   source?: string | null;
   workspaceKind?: string | null;
   orcaRole?: string | null;
+  orcaLeadSessionId?: string | null;
+  orcaRemoteLead?: OrcaRemoteLeadInfo | null;
+  /** Derived sidebar projection: count of active workers bound to this Lead. */
+  orcaWorkerCount?: number;
+  /** Derived sidebar projection: worker sessionId/key needing attention under this Lead. */
+  orcaAttentionWorkerId?: string | null;
   sideChatPromoted?: boolean;
   isAutomationThread?: boolean;
   status: 'active' | 'archived';
