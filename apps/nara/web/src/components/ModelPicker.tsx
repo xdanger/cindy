@@ -38,7 +38,7 @@ const GEMINI_PATH =
 
 type ActiveSubmenu = 'harness' | 'effort' | 'speed' | null;
 
-function ModelBrandIcon({
+export function ModelBrandIcon({
   kind,
   size = 14,
 }: {

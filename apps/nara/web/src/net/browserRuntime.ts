@@ -96,6 +96,12 @@ import {
   type ThreadsSnapshotStatus,
 } from './localCache';
 import { TabConnectionLeader, type TabLeadershipState } from './tabLeader';
+import {
+  readDeviceProviderUsage,
+  readDeviceUsageOverview,
+  type ProviderUsageDeviceRead,
+} from './providerUsageRead';
+import type { UsageOverview } from '../providerUsage';
 import { TabSyncHub, type RpcHandlerContext } from './tabSyncHub';
 import { getCurrentBuildVersion } from '../versionUpdate';
 import { ThreadLiveStateStore, type ThreadLiveSnapshot } from './threadLiveState';
@@ -250,6 +256,13 @@ export type NaraRuntimeEvent =
     }
   | { type: 'runner-renamed'; data: { deviceId: string; name: string } }
   | BrowserControllerEvent;
+
+const USAGE_PROVIDER_LIST_TTL_MS = 10 * 60_000;
+const USAGE_PROVIDER_LIST_PUSH_CHANNELS: ReadonlySet<string> = new Set([
+  'maker:provider:changed',
+  'provider-group:changed',
+  'subscription-accounts:changed',
+]);
 
 const ANSWER_PLUGIN_CALL_RPC_TIMEOUT_MS =
   (resolveRemoteInvokeTimeoutMs(RICH_ANSWER_CALL_CHANNEL) ?? 330_000) + 15_000;
@@ -812,6 +825,10 @@ export class BrowserNaraRuntime {
   private readonly schedulesCacheByDevice = new Map<string, UnifiedSchedule[]>();
   private readonly inFlightListSchedules = new Map<string, Promise<SchedulesResponse>>();
   private readonly runnerMetaMemCache = new Map<string, RunnerMetaResponse>();
+  /** Provider lists fetched only for usage reads; see `usageProviderList`. */
+  private readonly usageProviderLists = new Map<string, { providers: unknown[]; at: number }>();
+  /** Bumped on every invalidation, so a list fetched across one is not cached. */
+  private readonly usageProviderListGen = new Map<string, number>();
   private readonly runnerMetaLiveVersion = new Map<string, number>();
   private readonly threadMessagesMemCache = new Map<string, ThreadMessagesResponse>();
   private readonly threadMessagesLiveVersion = new Map<string, number>();
@@ -1146,6 +1163,10 @@ export class BrowserNaraRuntime {
         const changed = this.aggregator.applyRemotePush(push.deviceId, push.channel, push.payload);
         this.applyRemotePushToLocalCache(push.deviceId, push.channel, push.payload, changed);
         this.deviceConfigs.handleRemotePush(push.deviceId, push.channel, push.payload);
+        if (USAGE_PROVIDER_LIST_PUSH_CHANNELS.has(push.channel)) {
+          // Also keeps a list requested before this change from being cached when it lands.
+          this.invalidateUsageProviderList(push.deviceId);
+        }
         const liveSnap = this.liveThreads.applyRemotePush(push.deviceId, push.channel, push.payload);
         if (liveSnap) {
           // Emit locally only: Followers receive the O(1) `remote-push` delta over BroadcastChannel
@@ -1170,6 +1191,7 @@ export class BrowserNaraRuntime {
             becameConnectable,
           });
           this.deviceConfigs.handleDevicePresence(snap.deviceId, connectable, becameConnectable);
+          if (!connectable || becameConnectable) this.invalidateUsageProviderList(snap.deviceId);
           if (!connectable) {
             this.clearValidatedAnchorsForDevice(snap.deviceId);
           } else if (becameConnectable) {
@@ -1195,6 +1217,7 @@ export class BrowserNaraRuntime {
         if (typeof closedDeviceId === 'string' && closedDeviceId) {
           this.clearConfirmedSubscriptionsForDevice(closedDeviceId);
           this.deviceConfigs.handleLinkClosed(closedDeviceId);
+          this.invalidateUsageProviderList(closedDeviceId);
           this.clearValidatedAnchorsForDevice(closedDeviceId);
           this.cachedRunners = this.cachedRunners.map((r) =>
             r.deviceId === closedDeviceId ? { ...r, linked: false, rttMs: null } : r,
@@ -2058,6 +2081,10 @@ export class BrowserNaraRuntime {
         return this.listOrcaWorkers(args[0] as string);
       case 'getOrcaLeadByWorkerThread':
         return this.getOrcaLeadByWorkerThread(args[0] as string);
+      case 'readProviderUsage':
+        return this.readProviderUsage(args[0] as string, ctx.signal);
+      case 'readUsageOverview':
+        return this.readUsageOverview(args[0] as string, ctx.signal);
       case 'getOrcaCollaborationSettings':
         return this.getOrcaCollaborationSettings(args[0] as string);
       case 'getOrcaCollabPolicy':
@@ -2185,6 +2212,8 @@ export class BrowserNaraRuntime {
   }
 
   private clearMemoryCaches(): void {
+    this.usageProviderLists.clear();
+    this.usageProviderListGen.clear();
     this.confirmedThreadSubscriptions.clear();
     this.creationOnlySubscriptions.clear();
     this.hydratedStatuses.clear();
@@ -7861,6 +7890,89 @@ export class BrowserNaraRuntime {
         return leadSessionId ? makeThreadKey(parsed.executorId, leadSessionId) : null;
       },
       { retryOnFailover: true },
+    );
+  }
+
+  /**
+   * Reads one runner's provider quotas (Settings → Usage). Reuses the provider list the model
+   * picker already holds; every usage channel answers from the runner's own cache.
+   */
+  async readProviderUsage(deviceId: string, signal?: AbortSignal): Promise<ProviderUsageDeviceRead> {
+    return this.runOrProxy(
+      'readProviderUsage',
+      [deviceId],
+      async () => {
+        const invoke = this.usageInvoke(signal);
+        // The runner announces quota changes on the sessions topic.
+        void this.controller.subscribe?.(deviceId, ['sessions'])?.catch(() => undefined);
+        const providers = await this.usageProviderList(deviceId, signal);
+        return readDeviceProviderUsage({
+          invoke,
+          device: { id: deviceId, name: deviceId },
+          providers,
+          nowMs: Date.now(),
+        });
+      },
+      { retryOnFailover: true, ...(signal ? { signal } : {}) },
+    );
+  }
+
+  /**
+   * Usage reads stop at the next request once the page that wanted them is gone: a request
+   * already sent may finish, none is sent after.
+   */
+  private usageInvoke(signal?: AbortSignal): (deviceId: string, channel: string, args: unknown[]) => Promise<unknown> {
+    return (deviceId, channel, args) => {
+      if (signal?.aborted) {
+        return Promise.reject(Object.assign(new Error('Aborted'), { name: 'AbortError', code: 'ABORTED' }));
+      }
+      return this.controller.invoke(deviceId, channel, args);
+    };
+  }
+
+  /**
+   * The runner's provider list for a usage read: the model picker's live list when it has one,
+   * otherwise a list fetched for this purpose and reused until the runner announces a provider
+   * change or `USAGE_PROVIDER_LIST_TTL_MS` passes (a change announced while disconnected is
+   * never heard).
+   */
+  private async usageProviderList(deviceId: string, signal?: AbortSignal): Promise<readonly unknown[]> {
+    const live = this.deviceConfigs.peekLiveProviders(deviceId);
+    if (live) return live;
+    const cached = this.usageProviderLists.get(deviceId);
+    if (cached && Date.now() - cached.at < USAGE_PROVIDER_LIST_TTL_MS) return cached.providers;
+    if (signal?.aborted) {
+      throw Object.assign(new Error('Aborted'), { name: 'AbortError', code: 'ABORTED' });
+    }
+    const scopeGen = this.scopeGeneration;
+    const linkGen = this.usageProviderListGen.get(deviceId) ?? 0;
+    const providers = await this.deviceConfigs.fetchProviderList(deviceId);
+    if (!providers) {
+      throw Object.assign(new Error('Provider list unavailable'), { code: 'PROVIDERS_UNAVAILABLE' });
+    }
+    // A list that crossed a reconnect or an account change answers the caller but is not kept.
+    if (scopeGen === this.scopeGeneration && linkGen === (this.usageProviderListGen.get(deviceId) ?? 0)) {
+      this.usageProviderLists.set(deviceId, { providers, at: Date.now() });
+    }
+    return providers;
+  }
+
+  /**
+   * The runner announced a provider change, dropped off, or its link closed: the cached list is
+   * gone and a fetch already under way answers its caller without being kept.
+   */
+  private invalidateUsageProviderList(deviceId: string): void {
+    this.usageProviderLists.delete(deviceId);
+    this.usageProviderListGen.set(deviceId, (this.usageProviderListGen.get(deviceId) ?? 0) + 1);
+  }
+
+  /** Reads the 30-day usage summary one runner keeps for the whole account. */
+  async readUsageOverview(deviceId: string, signal?: AbortSignal): Promise<UsageOverview | null> {
+    return this.runOrProxy(
+      'readUsageOverview',
+      [deviceId],
+      () => readDeviceUsageOverview(this.usageInvoke(signal), deviceId),
+      { retryOnFailover: true, ...(signal ? { signal } : {}) },
     );
   }
 

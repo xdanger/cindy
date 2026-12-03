@@ -8946,6 +8946,633 @@ button:disabled {
   color: var(--nara-fg-muted);
 }
 
+/* ─── Settings: Usage Tab ─────────────────────────────────────────────────── */
+/*
+ * Series colors follow the harness, never its rank or the chosen palette: a palette's accent
+ * can be red or yellow, which would read as a warning here. The four hues are validated as a
+ * set for colour-blind separation on both surfaces.
+ */
+.nara-usage {
+  --nara-usage-claude-code: #2a78d6;
+  --nara-usage-codex: #eb6834;
+  --nara-usage-pi: #1baf7a;
+  --nara-usage-acp: #eda100;
+  --nara-usage-ink: color-mix(in srgb, var(--nara-fg) 72%, transparent);
+  container-type: inline-size;
+}
+
+:root[data-theme="dark"] .nara-usage {
+  --nara-usage-claude-code: #3987e5;
+  --nara-usage-codex: #d95926;
+  --nara-usage-pi: #199e70;
+  --nara-usage-acp: #c98500;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .nara-usage {
+    --nara-usage-claude-code: #3987e5;
+    --nara-usage-codex: #d95926;
+    --nara-usage-pi: #199e70;
+    --nara-usage-acp: #c98500;
+  }
+}
+
+.nara-usage-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* Identity on the left, windows on the right: every account's meters line up down the page. */
+.nara-usage-card {
+  display: grid;
+  grid-template-columns: 190px minmax(0, 1fr);
+  grid-template-rows: auto 1fr;
+  grid-template-areas:
+    "head rows"
+    "foot rows";
+  column-gap: 16px;
+  row-gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--nara-border);
+  border-radius: 12px;
+  background: var(--nara-elevated);
+}
+
+.nara-usage-card-head {
+  grid-area: head;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.nara-usage-logo {
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  background: var(--nara-subtle);
+  color: var(--nara-fg);
+}
+
+.nara-usage-monogram {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.nara-usage-card-id {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.nara-usage-card-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.nara-usage-brand {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.84375rem;
+  font-weight: 600;
+  color: var(--nara-fg);
+}
+
+.nara-usage-plan {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--nara-border);
+  font-size: 0.6875rem;
+  line-height: 1.35;
+  color: var(--nara-fg-muted);
+  white-space: nowrap;
+}
+
+.nara-usage-card-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.71875rem;
+  color: var(--nara-fg-muted);
+}
+
+.nara-usage-card-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.nara-usage-flag {
+  display: inline-flex;
+  color: var(--nara-fg-muted);
+}
+
+.nara-usage-flag.error {
+  color: var(--nara-red);
+}
+
+.nara-usage-running {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.71875rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--nara-fg-secondary);
+}
+
+.nara-usage-card-foot {
+  grid-area: foot;
+  align-self: end;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  min-width: 0;
+}
+
+.nara-usage-fact {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: 0.6875rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--nara-fg-muted);
+}
+
+.nara-usage-fact svg {
+  flex-shrink: 0;
+}
+
+.nara-usage-fact > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-usage-rows {
+  grid-area: rows;
+  align-self: center;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+
+.nara-usage-card.stale .nara-usage-rows {
+  opacity: 0.6;
+}
+
+.nara-usage-row {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr) 40px 84px;
+  align-items: center;
+  column-gap: 10px;
+  min-height: 16px;
+}
+
+.nara-usage-row.balance {
+  grid-template-columns: 52px minmax(0, 1fr) auto 84px;
+}
+
+.nara-usage-row-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.71875rem;
+  color: var(--nara-fg-muted);
+}
+
+.nara-usage-row-value {
+  text-align: right;
+  font-size: 0.78125rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--nara-fg);
+  white-space: nowrap;
+}
+
+.nara-usage-row.warn .nara-usage-row-value,
+.nara-usage-row.error .nara-usage-row-value {
+  font-weight: 650;
+}
+
+/* A fuel gauge: the fill is what is left and drains toward the left edge. */
+.nara-usage-meter {
+  --nara-usage-meter-color: var(--nara-usage-ink);
+  position: relative;
+  display: block;
+  height: 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--nara-usage-meter-color) 16%, transparent);
+}
+
+.nara-usage-meter.warn {
+  --nara-usage-meter-color: var(--nara-amber);
+}
+
+.nara-usage-meter.error {
+  --nara-usage-meter-color: var(--nara-red);
+}
+
+.nara-usage-meter-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  min-width: 0;
+  border-radius: 999px;
+  background: var(--nara-usage-meter-color);
+  transition: width 0.5s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Where an even pace would leave the fill: a longer bar has room to spare. */
+.nara-usage-meter-pace {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 2px;
+  margin-left: -1px;
+  border-radius: 1px;
+  background: var(--nara-fg);
+  box-shadow: 0 0 0 1.5px var(--nara-elevated);
+  transition: left 0.5s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nara-usage-reset {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  min-width: 0;
+  font-size: 0.71875rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--nara-fg-muted);
+  white-space: nowrap;
+}
+
+.nara-usage-reset svg {
+  flex-shrink: 0;
+  opacity: 0.8;
+}
+
+/* Running low: the moment the reset time is the question. */
+.nara-usage-reset.urgent {
+  font-weight: 600;
+  color: var(--nara-fg);
+}
+
+.nara-usage-status {
+  grid-area: rows;
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.75rem;
+  color: var(--nara-fg-muted);
+}
+
+.nara-usage-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.nara-usage-skeleton-line {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--nara-subtle);
+  animation: nara-usage-breathe 1.4s ease-in-out infinite;
+}
+
+.nara-usage-skeleton-line.head {
+  width: 34%;
+  height: 12px;
+}
+
+.nara-usage-skeleton-line:nth-child(3) {
+  width: 72%;
+  animation-delay: 0.15s;
+}
+
+@keyframes nara-usage-breathe {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+
+.nara-usage-history {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px;
+}
+
+.nara-usage-history-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.nara-usage-history-scope {
+  align-self: center;
+}
+
+.nara-usage-history-note {
+  margin-left: auto;
+}
+
+.nara-usage-history-title {
+  font-size: 0.84375rem;
+  font-weight: 600;
+  color: var(--nara-fg);
+}
+
+.nara-usage-history-note {
+  font-size: 0.71875rem;
+  color: var(--nara-fg-muted);
+}
+
+.nara-usage-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.nara-usage-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.nara-usage-stat-label,
+.nara-usage-stat-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.71875rem;
+  color: var(--nara-fg-muted);
+}
+
+.nara-usage-stat-value {
+  font-size: 1.3125rem;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+  color: var(--nara-fg);
+}
+
+/* Legend and scrub readout in one fixed line, so hovering a day moves nothing. */
+.nara-usage-readout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  min-height: 18px;
+  font-size: 0.71875rem;
+}
+
+.nara-usage-readout-day {
+  min-width: 56px;
+  font-weight: 600;
+  color: var(--nara-fg);
+}
+
+.nara-usage-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--nara-fg-muted);
+}
+
+.nara-usage-key-value {
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--nara-fg);
+}
+
+.nara-usage-swatch {
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+  border-radius: 2px;
+}
+
+.nara-usage-swatch.claude-code,
+.nara-usage-seg.claude-code,
+.nara-usage-model-bar.claude-code {
+  background: var(--nara-usage-claude-code);
+}
+
+.nara-usage-swatch.codex,
+.nara-usage-seg.codex,
+.nara-usage-model-bar.codex {
+  background: var(--nara-usage-codex);
+}
+
+.nara-usage-swatch.pi,
+.nara-usage-seg.pi,
+.nara-usage-model-bar.pi {
+  background: var(--nara-usage-pi);
+}
+
+.nara-usage-swatch.acp,
+.nara-usage-seg.acp,
+.nara-usage-model-bar.acp {
+  background: var(--nara-usage-acp);
+}
+
+.nara-usage-chart {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.nara-usage-chart-peak {
+  position: absolute;
+  top: 3px;
+  left: 0;
+  font-size: 0.65625rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--nara-fg-muted);
+  pointer-events: none;
+}
+
+.nara-usage-chart-plot {
+  display: flex;
+  align-items: stretch;
+  height: 116px;
+  padding-top: 18px;
+  border-top: 1px solid var(--nara-border);
+  border-bottom: 1px solid var(--nara-border-strong);
+  /* Scrubbing sideways reads days; vertical drags still scroll the page. */
+  touch-action: pan-y;
+}
+
+.nara-usage-col {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 0 1px;
+  border-radius: 4px 4px 0 0;
+  cursor: default;
+}
+
+.nara-usage-col:focus-visible {
+  outline: 2px solid var(--nara-accent);
+  outline-offset: 1px;
+}
+
+.nara-usage-bar {
+  width: 100%;
+  max-width: 14px;
+  min-height: 2px;
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 2px;
+  transition: opacity 0.14s ease;
+}
+
+/* A day with no usage draws nothing rather than a stub. */
+.nara-usage-bar:empty {
+  min-height: 0;
+}
+
+.nara-usage-seg {
+  min-height: 1px;
+  flex-basis: 0;
+}
+
+.nara-usage-seg:last-child {
+  border-radius: 3px 3px 0 0;
+}
+
+.nara-usage-chart.scrubbing .nara-usage-col:not(.active) .nara-usage-bar {
+  opacity: 0.4;
+}
+
+.nara-usage-chart-axis {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.65625rem;
+  color: var(--nara-fg-muted);
+}
+
+.nara-usage-models {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-top: 12px;
+  border-top: 1px solid var(--nara-border);
+}
+
+.nara-usage-models-title {
+  font-size: 0.71875rem;
+  font-weight: 600;
+  color: var(--nara-fg-muted);
+}
+
+.nara-usage-model {
+  display: grid;
+  grid-template-columns: minmax(0, 150px) minmax(0, 1fr) 52px 64px;
+  align-items: center;
+  column-gap: 10px;
+  font-size: 0.75rem;
+}
+
+.nara-usage-model-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--nara-fg);
+}
+
+.nara-usage-model-track {
+  height: 6px;
+}
+
+.nara-usage-model-bar {
+  display: block;
+  height: 100%;
+  min-width: 2px;
+  border-radius: 0 3px 3px 0;
+  background: var(--nara-usage-ink);
+}
+
+.nara-usage-model-tokens,
+.nara-usage-model-value {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.nara-usage-model-tokens {
+  color: var(--nara-fg-muted);
+}
+
+.nara-usage-model-value {
+  font-weight: 500;
+  color: var(--nara-fg);
+}
+
+@container (max-width: 520px) {
+  .nara-usage-card {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto;
+    grid-template-areas:
+      "head"
+      "rows"
+      "foot";
+    row-gap: 10px;
+  }
+
+  .nara-usage-row {
+    grid-template-columns: 48px minmax(0, 1fr) 38px 84px;
+    column-gap: 8px;
+  }
+
+  .nara-usage-row.balance {
+    grid-template-columns: 48px minmax(0, 1fr) auto 84px;
+  }
+
+  .nara-usage-model {
+    grid-template-columns: minmax(0, 96px) minmax(0, 1fr) 48px 58px;
+    column-gap: 8px;
+  }
+
+  .nara-usage-stat-value {
+    font-size: 1.125rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-usage-meter-fill,
+  .nara-usage-meter-pace,
+  .nara-usage-bar {
+    transition: none;
+  }
+
+  .nara-usage-skeleton-line,
+  .nara-usage .nara-running-dot {
+    animation: none;
+  }
+}
+
 /* ─── Amp-aligned Mobile Floating Drawer, Bottom Dock & Topbar ────────────── */
 .nara-mobile-scrim {
   position: fixed;

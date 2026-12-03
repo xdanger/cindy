@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 240" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="640" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#181632"/>
+      <stop offset="55%" stop-color="#2A2452"/>
+      <stop offset="100%" stop-color="#14263F"/>
+    </linearGradient>
+    <radialGradient id="glowA" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(190 110) scale(230 150)">
+      <stop offset="0%" stop-color="#3987E5" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#3987E5" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowB" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(500 140) rotate(-12) scale(200 130)">
+      <stop offset="0%" stop-color="#D95926" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#D95926" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.15"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.05"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="640" height="240" fill="url(#bg)"/>
+  <rect width="640" height="240" fill="url(#glowA)"/>
+  <rect width="640" height="240" fill="url(#glowB)"/>
+
+  <g stroke="#FFFFFF" stroke-opacity="0.05" stroke-width="1">
+    <path d="M0 60H640M0 120H640M0 180H640"/>
+    <path d="M128 0V240M256 0V240M384 0V240M512 0V240"/>
+  </g>
+
+  <!-- Quota card: three gauges draining left, each with an even-pace mark -->
+  <rect x="44" y="40" width="310" height="160" rx="18" fill="url(#glass)" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="1.25"/>
+  <rect x="66" y="62" width="30" height="30" rx="9" fill="#FFFFFF" fill-opacity="0.14"/>
+  <rect x="106" y="66" width="74" height="8" rx="4" fill="#FFFFFF" fill-opacity="0.7"/>
+  <rect x="106" y="81" width="46" height="6" rx="3" fill="#FFFFFF" fill-opacity="0.28"/>
+  <circle cx="324" cy="77" r="5" fill="#34D399"/>
+  <circle cx="324" cy="77" r="9" stroke="#34D399" stroke-opacity="0.35" stroke-width="1.5"/>
+
+  <g>
+    <rect x="66" y="116" width="266" height="8" rx="4" fill="#FFFFFF" fill-opacity="0.12"/>
+    <rect x="66" y="116" width="188" height="8" rx="4" fill="#F2EFF9" fill-opacity="0.9"/>
+    <rect x="212" y="111" width="3" height="18" rx="1.5" fill="#FFFFFF"/>
+
+    <rect x="66" y="144" width="266" height="8" rx="4" fill="#FFFFFF" fill-opacity="0.12"/>
+    <rect x="66" y="144" width="118" height="8" rx="4" fill="#F2EFF9" fill-opacity="0.9"/>
+    <rect x="150" y="139" width="3" height="18" rx="1.5" fill="#FFFFFF"/>
+
+    <rect x="66" y="172" width="266" height="8" rx="4" fill="#D6A038" fill-opacity="0.22"/>
+    <rect x="66" y="172" width="34" height="8" rx="4" fill="#D6A038"/>
+    <rect x="168" y="167" width="3" height="18" rx="1.5" fill="#FFFFFF"/>
+  </g>
+
+  <!-- Thirty days of stacked usage -->
+  <g>
+    <path d="M392 200H604" stroke="#FFFFFF" stroke-opacity="0.3" stroke-width="1.2"/>
+    <g fill="#3987E5">
+      <rect x="396" y="150" width="12" height="50"/><rect x="414" y="134" width="12" height="66"/>
+      <rect x="432" y="176" width="12" height="24"/><rect x="450" y="120" width="12" height="80"/>
+      <rect x="468" y="142" width="12" height="58"/><rect x="486" y="186" width="12" height="14"/>
+      <rect x="504" y="128" width="12" height="72"/><rect x="522" y="104" width="12" height="96"/>
+      <rect x="540" y="156" width="12" height="44"/><rect x="558" y="138" width="12" height="62"/>
+      <rect x="576" y="116" width="12" height="84"/>
+    </g>
+    <g fill="#D95926">
+      <rect x="396" y="124" width="12" height="24"/><rect x="414" y="100" width="12" height="32"/>
+      <rect x="432" y="164" width="12" height="10"/><rect x="450" y="82" width="12" height="36"/>
+      <rect x="468" y="116" width="12" height="24"/><rect x="486" y="178" width="12" height="6"/>
+      <rect x="504" y="96" width="12" height="30"/><rect x="522" y="62" width="12" height="40"/>
+      <rect x="540" y="134" width="12" height="20"/><rect x="558" y="110" width="12" height="26"/>
+      <rect x="576" y="80" width="12" height="34"/>
+    </g>
+    <g fill="#199E70">
+      <path d="M414 98V92a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v6z"/>
+      <path d="M450 80V72a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v8z"/>
+      <path d="M522 60V50a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v10z"/>
+      <path d="M576 78V72a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v6z"/>
+    </g>
+  </g>
+</svg>
