@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import {
   AlertCircle,
   Archive,
@@ -669,6 +669,8 @@ const EMPTY_STASHED_DRAFTS: readonly StashedComposerDraft[] = [];
 const MAX_AUTO_BACKFILL_PAGES = 5;
 const MAX_FAILED_AUTO_RETRIES = 3;
 const OLDER_RETRY_COOLDOWN_MS = 5_000;
+// Below this dock width the inline tools would leave too little room for the text.
+const COMPOSER_INLINE_TOOLS_MIN_WIDTH_PX = 560;
 
 export function ThreadView({
   accountScope = '',
@@ -928,6 +930,12 @@ export function ThreadView({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<MarkdownComposerHandle | null>(null);
   const composerBoxRef = useRef<HTMLDivElement | null>(null);
+  const composerBodyRef = useRef<HTMLDivElement | null>(null);
+  const composerLayoutRef = useRef({ threadId: activeThread.id, fresh: true });
+  const [composerMultiline, setComposerMultiline] = useState(false);
+  const [composerNarrow, setComposerNarrow] = useState(false);
+  const composerMultilineRef = useRef(composerMultiline);
+  composerMultilineRef.current = composerMultiline;
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const queueMenuRef = useRef<HTMLDivElement | null>(null);
   const activeThreadIdRef = useRef<string>(activeThread.id);
@@ -2185,6 +2193,58 @@ export function ThreadView({
   const hasAnyStashedDrafts = Object.values(stashedDraftsByThread).some((list) => list.length > 0);
   const useQueueDropdownMenu = isMobile || isCoarsePointer;
   const composerLocked = sending || withdrawingEditClientId !== null;
+
+  // The dock keeps its tools beside a single line of text and drops them to their own row once
+  // the draft wraps. That row stays until the draft empties: widening the text column on
+  // expansion can unwrap the text, and following it back would flip the layout on every keystroke.
+  // A dock too narrow to fit both (split panes, phones) always uses the two-row layout.
+  const measureComposerMultiline = useCallback(() => {
+    const editor = composerBodyRef.current?.querySelector<HTMLElement>('.nara-md-composer');
+    if (!editor) return false;
+    const lineHeight = Number.parseFloat(getComputedStyle(editor).lineHeight);
+    return Number.isFinite(lineHeight) && editor.scrollHeight > lineHeight * 1.5;
+  }, []);
+  useEffect(() => {
+    // A thread switch delivers that thread's draft one commit later, so the first draft change
+    // after it is measured from scratch instead of inheriting the previous thread's row.
+    const switchedThread = composerLayoutRef.current.threadId !== activeThread.id;
+    const fresh = composerLayoutRef.current.fresh || switchedThread;
+    composerLayoutRef.current = { threadId: activeThread.id, fresh: switchedThread };
+    const next = !draft
+      ? false
+      : fresh
+        ? measureComposerMultiline()
+        : composerMultilineRef.current || measureComposerMultiline();
+    if (next !== composerMultilineRef.current) setComposerMultiline(next);
+  }, [activeThread.id, draft, measureComposerMultiline]);
+  useEffect(() => {
+    const box = composerBoxRef.current;
+    const editor = composerBodyRef.current?.querySelector<HTMLElement>('.nara-md-composer');
+    if (!box || !editor || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      setComposerNarrow(box.clientWidth < COMPOSER_INLINE_TOOLS_MIN_WIDTH_PX);
+      if (!composerMultilineRef.current && measureComposerMultiline()) setComposerMultiline(true);
+    });
+    observer.observe(box);
+    observer.observe(editor);
+    return () => observer.disconnect();
+  }, [activeThread.id, measureComposerMultiline]);
+  const composerHasInput = Boolean(draft.trim()) || attachments.items.length > 0;
+  const composerExpanded =
+    isMobile ||
+    composerNarrow ||
+    attachments.items.length > 0 ||
+    (composerMultiline && draft.length > 0);
+
+  // Feeds the pointer position to the dock's edge light; written straight to the element so
+  // pointer movement never re-renders the thread.
+  const handleComposerPointerMove = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+    const box = composerBoxRef.current;
+    if (e.pointerType !== 'mouse' || !box) return;
+    const rect = box.getBoundingClientRect();
+    box.style.setProperty('--nara-dock-x', `${Math.round(e.clientX - rect.left)}px`);
+    box.style.setProperty('--nara-dock-y', `${Math.round(e.clientY - rect.top)}px`);
+  }, []);
 
   const actionButton = resolveComposerActionButton({
     executorOnline: activeThread.executorOnline,
@@ -3951,6 +4011,7 @@ export function ThreadView({
           }`}
           hidden={hideComposerForInteraction && !hasComposerAuxStrip}
           aria-hidden={hideComposerForInteraction && !hasComposerAuxStrip ? true : undefined}
+          onPointerMove={handleComposerPointerMove}
         >
           {pendingCreation?.status === 'error' && pendingCreation.error && (
             <div className="nara-msg-error nara-input-error-bar" role="alert">
@@ -4314,7 +4375,15 @@ export function ThreadView({
           )}
           <div
             ref={composerBoxRef}
-            className={`nara-composer-box nara-command-card is-inline ${isDragOver ? 'is-drag-over' : ''} ${
+            className={`nara-composer-box nara-dock ${composerExpanded ? 'is-expanded' : ''} ${
+              permissionPickerOpen ||
+              modelPickerOpen ||
+              slash.open ||
+              switchingModel ||
+              switchingPermission
+                ? 'is-engaged'
+                : ''
+            } ${isDragOver ? 'is-drag-over' : ''} ${
               hideComposerForInteraction ? 'is-hidden-by-interaction' : ''
             }`}
             hidden={hideComposerForInteraction}
@@ -4349,7 +4418,7 @@ export function ThreadView({
                 <span>{t('composer.attachDropHint')}</span>
               </div>
             )}
-            <div className="nara-command-body nara-composer-body">
+            <div ref={composerBodyRef} className="nara-dock-body">
               <ComposerAttachmentTray
                 items={attachments.items}
                 disabled={composerLocked}
@@ -4422,11 +4491,11 @@ export function ThreadView({
                 }}
               />
             </div>
-            <div className="nara-command-footer nara-composer-footer">
-              <div className="nara-command-pills nara-composer-left">
+            <div className="nara-dock-tools">
+              <div className="nara-dock-controls">
                 <button
                   type="button"
-                  className="nara-attach-btn nara-composer-attach-btn"
+                  className="nara-attach-btn"
                   disabled={!activeThread.executorOnline || composerLocked}
                   onClick={() => fileInputRef.current?.click()}
                   title={t('composer.attach')}
@@ -4483,7 +4552,16 @@ export function ThreadView({
                 />
               </div>
 
-              <div className="nara-command-footer-actions nara-composer-right">
+              <div
+                className={`nara-dock-action ${
+                  actionButton.kind === 'send' &&
+                  !actionButton.loading &&
+                  !awaitingTurnStart &&
+                  !composerHasInput
+                    ? 'is-idle'
+                    : ''
+                }`}
+              >
                 {actionButton.kind === 'stop' ? (
                   <button
                     type="button"
@@ -4498,7 +4576,7 @@ export function ThreadView({
                         <Loader2 size={14} />
                       </span>
                     ) : (
-                      <Square size={11} fill="currentColor" />
+                      <Square size={9} fill="currentColor" />
                     )}
                   </button>
                 ) : (

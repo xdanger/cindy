@@ -5003,33 +5003,320 @@ button:disabled {
   color: var(--nara-fg);
 }
 
-.nara-composer-box {
+/* ─── Thread Dock Composer ─────────────────────────────────────────────────
+   Always on the page, so it rests almost dissolved into it: one line, a faint
+   surface, tools tucked away. It comes forward when the pointer nears, when it
+   takes focus, or while one of its pickers is open. */
+@property --nara-dock-glow {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+
+.nara-dock {
+  --nara-dock-tint: var(--nara-user-bubble-glow-1);
+  --nara-dock-x: 50%;
+  --nara-dock-y: 100%;
+  --nara-dock-glow: 0;
+  --nara-dock-control: 30px;
+  --nara-dock-pad: 10px;
+  --nara-dock-line: calc(0.90625rem * 1.55);
+  --nara-dock-inset: calc((var(--nara-dock-line) + 2 * var(--nara-dock-pad) - var(--nara-dock-control)) / 2);
+  --nara-dock-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --nara-dock-ease: cubic-bezier(0.22, 1, 0.36, 1);
   position: relative;
-  border: 1px solid var(--nara-composer-outline);
-  border-radius: 16px;
-  background: var(--nara-background);
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
   overflow: visible;
-  box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
-  transition: border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
+  border: 1px solid color-mix(in srgb, var(--nara-composer-outline) 55%, transparent);
+  border-radius: 22px;
+  background-color: color-mix(
+    in srgb,
+    var(--nara-fg) 2.5%,
+    color-mix(in srgb, var(--nara-background) 50%, var(--nara-surface))
+  );
+  background-image: radial-gradient(
+    300px circle at var(--nara-dock-x) var(--nara-dock-y),
+    rgb(var(--nara-dock-tint) / calc(var(--nara-dock-glow) * 0.09)),
+    transparent 72%
+  );
+  transition:
+    border-color 0.28s ease,
+    background-color 0.28s ease,
+    box-shadow 0.4s var(--nara-dock-ease),
+    --nara-dock-glow 0.4s ease;
 }
 
-.nara-composer-box.nara-command-card.is-inline {
-  max-width: none;
-  width: 100%;
-  border-radius: 16px;
+/* Edge light that follows the pointer around the border. */
+.nara-dock::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  padding: 1px;
+  border-radius: inherit;
+  background: radial-gradient(
+    220px circle at calc(var(--nara-dock-x) + 1px) calc(var(--nara-dock-y) + 1px),
+    rgb(var(--nara-dock-tint) / 0.85),
+    rgb(var(--nara-dock-tint) / 0.22) 46%,
+    transparent 76%
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.4s ease;
 }
 
-.nara-composer-box:focus-within {
+.nara-composer-outer:hover > .nara-dock,
+.nara-composer-outer > .nara-dock.is-engaged {
+  border-color: var(--nara-composer-outline);
+  background-color: var(--nara-background);
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.04),
+    0 12px 28px -16px rgba(0, 0, 0, 0.2);
+}
+
+.nara-composer-outer:hover > .nara-dock {
+  --nara-dock-glow: 1;
+}
+
+.nara-composer-outer:hover > .nara-dock::before {
+  opacity: 1;
+}
+
+.nara-composer-outer > .nara-dock:focus-within {
   border-color: var(--nara-composer-outline-focus);
-  box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.08);
+  background-color: var(--nara-background);
+  box-shadow:
+    0 0 0 3px rgb(var(--nara-dock-tint) / 0.1),
+    0 1px 2px rgba(0, 0, 0, 0.05),
+    0 12px 28px -16px rgba(0, 0, 0, 0.22);
 }
 
-.nara-composer-box.is-drag-over,
+.nara-composer-outer > .nara-dock.is-drag-over,
 .nara-command-card.is-drag-over {
   border-color: var(--nara-blue);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--nara-blue) 18%, transparent);
+}
+
+.nara-dock-body {
+  min-width: 0;
+  padding: var(--nara-dock-pad) 6px var(--nara-dock-pad) 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nara-dock .nara-composer-textarea {
+  min-height: 0;
+}
+
+/* Positioned so the phone-width picker popovers, which span the dock, open above this row. */
+.nara-dock-tools {
+  position: relative;
+  min-width: 0;
+  padding: var(--nara-dock-inset) var(--nara-dock-inset) var(--nara-dock-inset) 0;
+  display: flex;
+  align-items: center;
+}
+
+.nara-dock-controls {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.nara-dock.is-expanded {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.nara-dock.is-expanded .nara-dock-body {
+  padding: 13px 18px 2px;
+}
+
+.nara-dock.is-expanded .nara-dock-tools {
+  justify-content: space-between;
+  padding: 4px var(--nara-dock-inset) var(--nara-dock-inset) 9px;
+  animation: nara-dock-tools-in 0.24s ease both;
+}
+
+@keyframes nara-dock-tools-in {
+  from { opacity: 0; }
+}
+
+.nara-dock .nara-attach-btn {
+  width: var(--nara-dock-control);
+  height: var(--nara-dock-control);
+  border-radius: 9999px;
+}
+
+.nara-dock-controls .nara-model-picker-anchor {
+  min-width: 0;
+}
+
+.nara-dock .nara-composer-pill {
+  height: var(--nara-dock-control);
+  min-width: 0;
+  max-width: 230px;
+  padding: 0 9px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--nara-fg-secondary);
+  font-size: 0.78125rem;
+}
+
+.nara-dock .nara-composer-pill:hover:not(:disabled),
+.nara-dock .nara-composer-pill.is-open {
+  border-color: transparent;
+  background: var(--nara-hover);
+  color: var(--nara-fg);
+}
+
+.nara-dock.is-expanded .nara-composer-pill {
+  max-width: 280px;
+}
+
+/* With a pointer, the single-line dock keeps its tools out of sight until it is awake, then
+   they rise in one after another. Touch has no hover to wake it, and the two-row layout already
+   spends the space, so in both of those the tools are simply always present. */
+@media (hover: hover) and (pointer: fine) {
+  .nara-dock:not(.is-expanded) .nara-dock-controls {
+    opacity: 0;
+    transition: opacity 0.2s ease;
+  }
+
+  .nara-dock:not(.is-expanded) .nara-dock-controls .nara-attach-btn,
+  .nara-dock:not(.is-expanded) .nara-dock-controls .nara-composer-pill {
+    transform: translateY(4px);
+    transition:
+      transform 0.36s var(--nara-dock-ease),
+      background 0.12s ease,
+      border-color 0.12s ease,
+      color 0.12s ease;
+  }
+
+  .nara-composer-outer:hover > .nara-dock .nara-dock-controls,
+  .nara-dock:focus-within .nara-dock-controls,
+  .nara-dock.is-engaged .nara-dock-controls,
+  .nara-dock-controls:has(.nara-model-pill.has-status) {
+    opacity: 1;
+  }
+
+  .nara-composer-outer:hover > .nara-dock .nara-dock-controls :is(.nara-attach-btn, .nara-composer-pill),
+  .nara-dock:focus-within .nara-dock-controls :is(.nara-attach-btn, .nara-composer-pill),
+  .nara-dock.is-engaged .nara-dock-controls :is(.nara-attach-btn, .nara-composer-pill),
+  .nara-dock-controls:has(.nara-model-pill.has-status) :is(.nara-attach-btn, .nara-composer-pill) {
+    transform: none;
+  }
+
+  .nara-composer-outer:hover > .nara-dock .nara-permission-trigger,
+  .nara-dock:focus-within .nara-permission-trigger {
+    transition-delay: 0.04s, 0s, 0s, 0s;
+  }
+
+  .nara-composer-outer:hover > .nara-dock .nara-model-pill,
+  .nara-dock:focus-within .nara-model-pill {
+    transition-delay: 0.08s, 0s, 0s, 0s;
+  }
+}
+
+/* Send only exists while there is something to send; it springs in and nudges the tools aside. */
+.nara-dock-action {
+  flex-shrink: 0;
+  width: var(--nara-dock-control);
+  height: var(--nara-dock-control);
+  margin-left: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition:
+    width 0.36s var(--nara-dock-spring),
+    margin-left 0.36s var(--nara-dock-spring),
+    transform 0.36s var(--nara-dock-spring),
+    opacity 0.16s ease;
+}
+
+.nara-dock-action.is-idle {
+  width: 0;
+  margin-left: 0;
+  overflow: hidden;
+  opacity: 0;
+  transform: scale(0.4);
+  pointer-events: none;
+}
+
+.nara-dock .nara-send-circle,
+.nara-dock .nara-stop-circle {
+  flex-shrink: 0;
+  width: var(--nara-dock-control);
+  height: var(--nara-dock-control);
+}
+
+.nara-dock .nara-send-circle svg {
+  transition: transform 0.24s var(--nara-dock-spring);
+}
+
+.nara-dock .nara-send-circle:hover:not(:disabled) svg {
+  transform: translateY(-1.5px);
+}
+
+.nara-dock .nara-send-circle:active:not(:disabled),
+.nara-dock .nara-stop-circle:active:not(:disabled) {
+  transform: scale(0.92);
+}
+
+/* A running turn shows as a quiet orbit around Stop; it only turns red once the pointer is on it. */
+.nara-dock .nara-stop-circle {
+  position: relative;
+  background: transparent;
+  color: var(--nara-fg-secondary);
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--nara-fg) 11%, transparent);
+  transition: background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease, opacity 0.14s ease, transform 0.12s ease;
+}
+
+.nara-dock .nara-stop-circle::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  padding: 1.5px;
+  border-radius: inherit;
+  background: conic-gradient(from 0deg, transparent 52%, currentColor);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  animation: nara-spin 1.5s linear infinite;
+}
+
+.nara-dock .nara-stop-circle:disabled::before {
+  display: none;
+}
+
+.nara-dock .nara-stop-circle:hover:not(:disabled) {
+  filter: none;
+  background: color-mix(in srgb, var(--nara-red) 10%, transparent);
+  color: var(--nara-red);
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--nara-red) 20%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-dock,
+  .nara-dock::before,
+  .nara-dock:not(.is-expanded) .nara-dock-controls,
+  .nara-dock:not(.is-expanded) .nara-dock-controls .nara-attach-btn,
+  .nara-dock:not(.is-expanded) .nara-dock-controls .nara-composer-pill,
+  .nara-dock-action,
+  .nara-dock .nara-send-circle svg,
+  .nara-dock .nara-stop-circle {
+    transition: none;
+  }
+
+  .nara-dock.is-expanded .nara-dock-tools,
+  .nara-dock .nara-stop-circle::before {
+    animation: none;
+  }
 }
 
 .nara-composer-drop-overlay {
@@ -5051,8 +5338,8 @@ button:disabled {
 }
 
 .nara-composer-drop-overlay.is-card {
-  inset: 6px;
-  border-radius: 12px;
+  inset: 3px;
+  border-radius: 18px;
   background: color-mix(in srgb, var(--nara-elevated) 92%, var(--nara-blue) 8%);
 }
 
@@ -5901,34 +6188,6 @@ button:disabled {
   color: var(--nara-fg-muted);
 }
 
-.nara-composer-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.nara-composer-left {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.nara-composer-hint {
-  font-size: 0.71875rem;
-  color: var(--nara-fg-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.nara-composer-right {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
 .nara-send-tooltip-wrap {
   position: relative;
   display: inline-flex;
@@ -6079,9 +6338,6 @@ button:disabled {
   display: flex;
   flex-direction: column;
   overflow: visible;
-}
-
-.nara-command-card:not(.is-inline) {
   background: var(--nara-elevated);
   box-shadow: var(--nara-shadow-modal);
 }
@@ -6090,11 +6346,6 @@ button:disabled {
   padding: 15px 18px 8px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-}
-
-.nara-composer-body {
-  padding: 13px 16px 10px;
   gap: 8px;
 }
 
@@ -6108,13 +6359,6 @@ button:disabled {
   width: 30px;
   height: 30px;
   margin-left: -6px;
-  color: var(--nara-fg-secondary);
-}
-
-.nara-composer-attach-btn {
-  width: 32px;
-  height: 32px;
-  border-radius: 9999px;
   color: var(--nara-fg-secondary);
 }
 
@@ -6183,11 +6427,6 @@ button:disabled {
 
 .nara-new-thread-backdrop .nara-command-footer {
   background: color-mix(in srgb, var(--nara-subtle) 45%, transparent);
-}
-
-.nara-composer-footer {
-  padding: 9px 12px;
-  flex-wrap: nowrap;
 }
 
 .nara-command-footer .nara-send-circle,
@@ -9289,42 +9528,27 @@ button:disabled {
   .nara-input-queue-items {
     max-height: 72px;
   }
-  .nara-composer-box {
-    border-radius: 16px;
-    background: var(--nara-background);
+  .nara-composer-outer > .nara-dock:not(.is-drag-over) {
     border-color: var(--nara-composer-outline);
+    background-color: var(--nara-background);
     box-shadow: none;
   }
-  .nara-composer-box:focus-within:not(.is-drag-over) {
+  .nara-composer-outer > .nara-dock:focus-within:not(.is-drag-over) {
     border-color: var(--nara-composer-outline-focus);
-    box-shadow: none;
   }
-  :root .nara-composer-box.is-drag-over {
-    border-color: var(--nara-blue);
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--nara-blue) 18%, transparent);
+  .nara-dock.is-expanded .nara-dock-body {
+    padding: 11px 15px 0;
   }
-  .nara-composer-body {
-    padding: 11px 13px 8px;
+  .nara-dock.is-expanded .nara-dock-tools {
+    padding: 2px 6px 6px;
   }
-  .nara-composer-box .nara-composer-footer {
-    padding: 4px 10px 10px;
-    border-top: none;
-    background: transparent;
-    border-radius: 0 0 15px 15px;
-  }
-  .nara-composer-box .nara-composer-pill {
-    background: color-mix(in srgb, var(--nara-fg) 4%, transparent);
-    border-color: var(--nara-border);
-    box-shadow: none;
-  }
-  .nara-composer-box .nara-composer-pill:hover:not(:disabled),
-  .nara-composer-box .nara-composer-pill.is-open {
-    background: var(--nara-selected);
-    border-color: var(--nara-border-strong);
+  .nara-dock.is-expanded .nara-composer-pill {
+    max-width: 190px;
+    padding: 0 8px;
+    font-size: 0.8125rem;
   }
   .nara-composer-textarea {
     font-size: max(16px, 1rem);
-    min-height: 36px;
   }
   .nara-command-textarea {
     font-size: max(16px, 1.0625rem);
@@ -9419,10 +9643,6 @@ button:disabled {
   .nara-model-pill {
     max-width: 215px;
   }
-  .nara-composer-footer .nara-send-circle,
-  .nara-composer-footer .nara-stop-circle {
-    flex-shrink: 0;
-  }
   .nara-filter-menu {
     right: 0;
     width: min(264px, calc(100vw - 88px));
@@ -9486,6 +9706,9 @@ button:disabled {
   .nara-attach-btn {
     width: 34px;
     height: 34px;
+  }
+  .nara-dock {
+    --nara-dock-control: 34px;
   }
   .nara-attach-remove {
     opacity: 1;
