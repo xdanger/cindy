@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { AlertCircle, Check, ChevronRight, CircleDashed, Layers, Loader2, Sparkles } from 'lucide-react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { ChevronRight } from 'lucide-react';
 import { useI18n } from '../i18n';
 import {
   buildActivityHeaderLabel,
@@ -9,37 +9,83 @@ import {
   type ActivityStep,
 } from '../transcriptModel';
 
-function ActivityStepRow({ step }: { step: ActivityStep }) {
+/** Must cover the `.nara-activity-body` collapse transition in styles.css. */
+const COLLAPSE_MS = 300;
+/** Must cover the `[data-activity-settled]` animations in styles.css. */
+const SETTLE_MS = 700;
+const EASE_OUT = 'cubic-bezier(0.22, 1, 0.36, 1)';
+
+type StepState = 'running' | 'error' | 'done' | 'pending';
+
+function resolveStepState(step: ActivityStep): StepState {
+  if (step.running) return 'running';
+  if (step.isError) return 'error';
+  // A tool that stopped without a result is unknown, not successful.
+  if (step.category === 'thinking' || step.outputText !== undefined) return 'done';
+  return 'pending';
+}
+
+/**
+ * One-shot entrance motion. Run through the Web Animations API rather than a CSS animation so it
+ * cannot replay when the transcript returns from `display: none` (the chat tab is kept mounted).
+ */
+function playOnce(el: HTMLElement | null, keyframes: Keyframe[], duration: number): void {
+  if (!el || typeof el.animate !== 'function') return;
+  if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+  el.animate(keyframes, { duration, easing: EASE_OUT });
+}
+
+function ActivityStepRow({
+  step,
+  expanded,
+  onToggle,
+  animateEnter,
+}: {
+  step: ActivityStep;
+  expanded: boolean;
+  onToggle: (stepId: string) => void;
+  animateEnter: boolean;
+}) {
   const { t, locale } = useI18n();
-  const [expanded, setExpanded] = useState(false);
   const hasDetail = Boolean(step.inputText || step.outputText);
+  const showDetail = expanded && hasDetail;
   const verbLabel = formatActivityVerb(step, locale);
   const isThinking = step.category === 'thinking';
-  const hasSettledResult = step.outputText !== undefined;
   const rowTitle = isThinking
     ? step.target || verbLabel
     : step.target
       ? `${verbLabel} ${step.target}`
       : verbLabel;
-  const rowClassName = `nara-activity-row ${step.running ? 'is-running' : ''} ${step.isError ? 'is-error' : ''} ${isThinking ? 'is-thinking' : ''}`;
+
+  const itemRef = useRef<HTMLDivElement>(null);
+  const detailRef = useRef<HTMLDivElement>(null);
+  // Mount-only: reads the value `animateEnter` had when the row appeared.
+  useLayoutEffect(() => {
+    if (!animateEnter) return;
+    playOnce(
+      itemRef.current,
+      [
+        { opacity: 0, transform: 'translateY(5px)' },
+        { opacity: 1, transform: 'translateY(0)' },
+      ],
+      340,
+    );
+  }, []);
+  useLayoutEffect(() => {
+    if (!showDetail) return;
+    playOnce(
+      detailRef.current,
+      [
+        { opacity: 0, transform: 'translateY(-3px)' },
+        { opacity: 1, transform: 'translateY(0)' },
+      ],
+      240,
+    );
+  }, [showDetail]);
 
   const rowContent = (
     <>
-      <span className="nara-activity-step-icon" aria-hidden="true">
-        {isThinking ? (
-          <Sparkles size={13} />
-        ) : step.running ? (
-          <span className="nara-spin">
-            <Loader2 size={13} />
-          </span>
-        ) : step.isError ? (
-          <AlertCircle size={13} className="nara-activity-step-icon-error" />
-        ) : hasSettledResult ? (
-          <Check size={13} />
-        ) : (
-          <CircleDashed size={13} />
-        )}
-      </span>
+      <span className="nara-activity-node" aria-hidden="true" />
 
       {isThinking ? (
         <span className="nara-activity-thinking-text">{step.target || verbLabel}</span>
@@ -55,37 +101,42 @@ function ActivityStepRow({ step }: { step: ActivityStep }) {
         </>
       )}
 
-      <span className="nara-activity-row-chevron" aria-hidden="true">
-        {hasDetail && (
-          <ChevronRight
-            size={13}
-            className={expanded ? 'nara-activity-chevron is-expanded' : 'nara-activity-chevron'}
-          />
-        )}
-      </span>
+      {hasDetail && (
+        <ChevronRight
+          size={12}
+          aria-hidden="true"
+          className={expanded ? 'nara-activity-chevron is-expanded' : 'nara-activity-chevron'}
+        />
+      )}
     </>
   );
 
   return (
-    <div className="nara-activity-item" data-activity-step={step.category}>
+    <div
+      ref={itemRef}
+      className="nara-activity-item"
+      data-step-id={step.id}
+      data-activity-step={step.category}
+      data-step-state={resolveStepState(step)}
+    >
       {hasDetail ? (
         <button
           type="button"
-          className={rowClassName}
-          onClick={() => setExpanded((v) => !v)}
+          className="nara-activity-row"
+          onClick={() => onToggle(step.id)}
           aria-expanded={expanded}
           title={rowTitle}
         >
           {rowContent}
         </button>
       ) : (
-        <div className={`${rowClassName} is-static`} title={rowTitle}>
+        <div className="nara-activity-row is-static" title={rowTitle}>
           {rowContent}
         </div>
       )}
 
-      {expanded && hasDetail && (
-        <div className={`nara-activity-detail ${isThinking ? 'prose' : 'mono'}`}>
+      {showDetail && (
+        <div ref={detailRef} className={`nara-activity-detail ${isThinking ? 'prose' : 'mono'}`}>
           {isThinking ? (
             step.outputText
           ) : (
@@ -127,15 +178,30 @@ export function ActivityGroup({
 }) {
   const { locale } = useI18n();
   const [expanded, setExpanded] = useState(false);
+  const [expandedStepIds, setExpandedStepIds] = useState<ReadonlySet<string>>(() => new Set());
   const [prevRunning, setPrevRunning] = useState(running);
+  // Set only for a run this component watched finish on screen, so history never plays the settle motion.
+  const [justSettled, setJustSettled] = useState(false);
 
   // Auto-collapse as soon as tool execution finishes so completed turns stay compact.
   if (running !== prevRunning) {
     setPrevRunning(running);
+    setJustSettled(prevRunning && !running && visible);
     if (prevRunning && !running && expanded) {
       setExpanded(false);
     }
   }
+
+  // Hiding the chat cancels the settle animations; drop the flag so they cannot restart on return.
+  if (justSettled && !visible) {
+    setJustSettled(false);
+  }
+
+  useEffect(() => {
+    if (!justSettled) return;
+    const timer = window.setTimeout(() => setJustSettled(false), SETTLE_MS);
+    return () => window.clearTimeout(timer);
+  }, [justSettled]);
 
   const [elapsedMs, setElapsedMs] = useState(() =>
     startedAtMs !== undefined ? Math.max(0, Date.now() - startedAtMs) : 0,
@@ -175,6 +241,78 @@ export function ActivityGroup({
   }, [running, startedAtMs, visible]);
 
   const view = resolveActivityGroupView({ steps, running, expanded });
+  const visibleCount = view.visibleSteps.length;
+
+  // Keep the rows mounted while the list folds shut, then drop them.
+  const [retainedCount, setRetainedCount] = useState(visibleCount);
+  if (visibleCount > 0 && retainedCount !== visibleCount) {
+    setRetainedCount(visibleCount);
+  }
+  const closing = visibleCount === 0 && retainedCount > 0;
+  useEffect(() => {
+    if (!closing) return;
+    const timer = window.setTimeout(() => setRetainedCount(0), COLLAPSE_MS);
+    return () => window.clearTimeout(timer);
+  }, [closing]);
+  const renderedSteps = closing ? steps.slice(-retainedCount) : view.visibleSteps;
+  const bodyMounted = renderedSteps.length > 0;
+
+  // The full list unfolds and folds on one reversible CSS transition, so closing mid-open simply
+  // turns around. It mounts folded, and opens once that folded state has been laid out.
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const [bodyEntered, setBodyEntered] = useState(false);
+  useLayoutEffect(() => {
+    if (!bodyMounted) {
+      setBodyEntered(false);
+      return;
+    }
+    bodyRef.current?.getBoundingClientRect();
+    setBodyEntered(true);
+  }, [bodyMounted]);
+  // The live preview appears in place, row by row, without unfolding.
+  const bodyOpen = !closing && (view.isLivePreview || bodyEntered);
+
+  // Rolling live preview: when older rows leave as new ones arrive, slide the surviving rows up from
+  // where they were. Row positions are re-read on every commit as layout offsets inside the list
+  // (which is their offset parent), so neither a slide in flight nor a row's own entrance skews
+  // them. The slide covers the first surviving row's real displacement plus whatever an earlier
+  // slide still had left, capped at half the preview so a tall row leaving never slides every row
+  // out of view.
+  const listRef = useRef<HTMLDivElement>(null);
+  const rowTopsRef = useRef<Map<string, number>>(new Map());
+  useLayoutEffect(() => {
+    const prevTops = rowTopsRef.current;
+    const nextTops = new Map<string, number>();
+    rowTopsRef.current = nextTops;
+    const list = listRef.current;
+    if (!list || !view.isLivePreview) return;
+    let displacement: number | null = null;
+    for (const child of list.children) {
+      const row = child as HTMLElement;
+      const stepId = row.dataset.stepId;
+      if (!stepId) continue;
+      nextTops.set(stepId, row.offsetTop);
+      const prevTop = prevTops.get(stepId);
+      if (displacement === null && prevTop !== undefined) {
+        displacement = prevTop - row.offsetTop;
+      }
+    }
+    if (displacement === null || displacement < 1) return;
+    if (typeof list.getAnimations !== 'function' || typeof DOMMatrixReadOnly === 'undefined') return;
+    const inFlight = new DOMMatrixReadOnly(getComputedStyle(list).transform).m42;
+    for (const animation of list.getAnimations()) animation.cancel();
+    const offset = Math.min(displacement + Math.max(0, inFlight), list.offsetHeight / 2);
+    playOnce(list, [{ transform: `translateY(${offset}px)` }, { transform: 'translateY(0)' }], 340);
+  });
+
+  const toggleStep = (stepId: string) => {
+    setExpandedStepIds((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(stepId)) next.add(stepId);
+      return next;
+    });
+  };
+
   const headerLabel = buildActivityHeaderLabel(steps, running, locale);
   const durationLabel =
     running && startedAtMs !== undefined
@@ -185,33 +323,36 @@ export function ActivityGroup({
 
   const headerContent = (
     <>
-      <span className="nara-activity-header-icon" aria-hidden="true">
-        {running ? (
-          <span className="nara-spin">
-            <Loader2 size={14} />
+      {/* An orbiting ring while running; it settles into the node that heads the rail. */}
+      <span className="nara-activity-glyph" aria-hidden="true">
+        <span className="nara-activity-glyph-ring" />
+        <span className="nara-activity-glyph-dot" />
+      </span>
+      <span className="nara-activity-header-text">
+        {headerLabel}
+        {running && (
+          <span className="nara-activity-sheen" aria-hidden="true">
+            <span className="nara-activity-sheen-text">{headerLabel}</span>
           </span>
-        ) : (
-          <Layers size={14} />
         )}
       </span>
-
-      <span className="nara-activity-header-text">{headerLabel}</span>
-
-      <span className="nara-activity-header-meta">
-        {durationLabel && <span className="nara-activity-duration">{durationLabel}</span>}
-        {view.canToggle && (
-          <ChevronRight
-            size={14}
-            aria-hidden="true"
-            className={view.effectiveExpanded ? 'nara-activity-chevron is-expanded' : 'nara-activity-chevron'}
-          />
-        )}
-      </span>
+      {durationLabel && <span className="nara-activity-duration">{durationLabel}</span>}
+      {view.canToggle && (
+        <ChevronRight
+          size={13}
+          aria-hidden="true"
+          className={view.effectiveExpanded ? 'nara-activity-chevron is-expanded' : 'nara-activity-chevron'}
+        />
+      )}
     </>
   );
 
   return (
-    <div className="nara-activity-group" data-activity-running={running ? 'true' : 'false'}>
+    <div
+      className="nara-activity-group"
+      data-activity-running={running ? 'true' : 'false'}
+      data-activity-settled={justSettled ? 'true' : undefined}
+    >
       {view.canToggle ? (
         <button
           type="button"
@@ -227,14 +368,25 @@ export function ActivityGroup({
         </div>
       )}
 
-      {view.visibleSteps.length > 0 && (
+      {bodyMounted && (
         <div
-          className="nara-activity-list"
+          ref={bodyRef}
+          className="nara-activity-body"
+          data-open={bodyOpen ? 'true' : 'false'}
           data-live-preview={view.isLivePreview ? 'true' : undefined}
+          inert={closing}
         >
-          {view.visibleSteps.map((step) => (
-            <ActivityStepRow key={step.id} step={step} />
-          ))}
+          <div className="nara-activity-list" ref={listRef}>
+            {renderedSteps.map((step) => (
+              <ActivityStepRow
+                key={step.id}
+                step={step}
+                expanded={expandedStepIds.has(step.id)}
+                onToggle={toggleStep}
+                animateEnter={view.isLivePreview}
+              />
+            ))}
+          </div>
         </div>
       )}
     </div>

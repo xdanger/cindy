@@ -866,13 +866,13 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
   // Basis: Saving a tool call while earlier thinking is still live must preserve thinking -> tool order;
   // late text corrections with matching persistId must update the persisted assistant row; deduplicated
   // ACP tools must retain their live acpKind category; and ActivityGroup must avoid disabled buttons on
-  // non-toggleable running headers and avoid showing a success checkmark on unsettled tools.
+  // non-toggleable running headers and avoid marking unsettled tools as done.
   // Coverage gap: prior tests did not cover thinking-before-persisted-tool anchoring, late text snapshot
-  // correction, ACP acpKind merge, or ActivityGroup rendered header/icon semantics.
+  // correction, ACP acpKind merge, or ActivityGroup rendered header/step-state semantics.
   // Minimal failing input: live thinking + persisted tool_use, late text(msg-1), ACP edit tool without
   // persisted acpKind, or rendering ActivityGroup with 1 unsettled non-running tool.
   // Tier: unit
-  it('anchors live thinking before persisted tools, applies late text corrections, preserves ACP categories, and renders readable headers/icons', () => {
+  it('anchors live thinking before persisted tools, applies late text corrections, preserves ACP categories, and renders readable headers/step states', () => {
     const hostT0 = 1_796_400_000_000;
     const localT0 = hostT0 + 10_000;
 
@@ -936,7 +936,7 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
     }
 
     // 3. ActivityGroup: <=5 running steps render a non-disabled header div; unsettled non-running tool
-    // renders neutral CircleDashed instead of a success checkmark
+    // renders a neutral pending node instead of a done one
     const unsettledStep = describeToolCall({
       id: 's-unsettled',
       toolName: 'Read',
@@ -956,8 +956,8 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
     );
     expect(runningMarkup).toContain('nara-activity-header is-static is-running');
     expect(runningMarkup).not.toContain('<button type="button" class="nara-activity-header');
-    expect(runningMarkup).toContain('lucide-circle-dashed');
-    expect(runningMarkup).not.toContain('lucide-check');
+    expect(runningMarkup).toContain('data-step-state="pending"');
+    expect(runningMarkup).not.toContain('data-step-state="done"');
 
     const settledStep = { ...unsettledStep, id: 's-settled', outputText: 'ok', isError: false };
     const settledMarkup = renderToStaticMarkup(
@@ -971,7 +971,7 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
         }),
       ),
     );
-    expect(settledMarkup).toContain('lucide-check');
+    expect(settledMarkup).toContain('data-step-state="done"');
 
     // 4. History refresh prunes persisted reply A from timeline while keeping live reply B intact,
     // subsequent live update_plan snapshot updates persisted tool input, initial live ACP event does NOT
