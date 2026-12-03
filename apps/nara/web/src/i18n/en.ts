@@ -833,6 +833,11 @@ export const en = {
   // Code Block
   'codeBlock.copy': 'Copy',
   'codeBlock.copied': 'Copied',
+  'filePreview.loadFailed': "Couldn't open this file",
+  'filePreview.tooLarge': 'Too large to preview',
+  'filePreview.notText': 'No preview for this file type',
+  'filePreview.viewSource': 'View source',
+  'filePreview.viewRendered': 'View rendered',
 
   // Answer Components
   'richAnswer.invalidImageReference': 'This image reference is invalid.',
@@ -864,6 +869,21 @@ export const en = {
   'richAnswer.step.failed': 'failed',
   'richAnswer.showMore': 'Show all',
   'richAnswer.showLess': 'Show less',
+  'richAnswer.expand': 'Open full view',
+  'richAnswer.close': 'Close',
+  'richAnswer.annotate.select': 'Select',
+  'richAnswer.annotate.pan': 'Move view',
+  'richAnswer.annotate.point': 'Point',
+  'richAnswer.annotate.box': 'Box',
+  'richAnswer.annotate.brush': 'Brush',
+  'richAnswer.annotate.arrow': 'Arrow',
+  'richAnswer.annotate.undo': 'Undo',
+  'richAnswer.annotate.redo': 'Redo',
+  'richAnswer.annotate.remove': 'Delete mark',
+  'richAnswer.annotate.zoomIn': 'Zoom in',
+  'richAnswer.annotate.zoomOut': 'Zoom out',
+  'richAnswer.annotate.fit': 'Fit to view',
+  'richAnswer.annotate.imageUnavailable': "This image isn't available.",
 
   // Task Tags
   'tags.title': 'Tags',

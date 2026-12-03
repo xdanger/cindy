@@ -498,8 +498,15 @@ export function naraReleaseArtifactsPlugin(options: {
   outDir: string;
   buildVersion: string;
   locales?: readonly string[];
+  writeVersionJson?: boolean;
 }): Plugin {
-  const { announcementsDir, outDir, buildVersion, locales = SUPPORTED_LOCALES } = options;
+  const {
+    announcementsDir,
+    outDir,
+    buildVersion,
+    locales = SUPPORTED_LOCALES,
+    writeVersionJson = true,
+  } = options;
 
   return {
     name: 'nara-release-artifacts',
@@ -589,12 +596,14 @@ export function naraReleaseArtifactsPlugin(options: {
     closeBundle() {
       if (!fs.existsSync(outDir)) return;
 
-      // 1. Emit /version.json
-      const versionPayload = {
-        version: buildVersion,
-        builtAt: new Date().toISOString(),
-      };
-      fs.writeFileSync(path.join(outDir, 'version.json'), JSON.stringify(versionPayload, null, 2) + '\n', 'utf8');
+      // 1. Emit /version.json (unless orchestrated by build-web.mjs with runtimeVersion + ui manifest)
+      if (writeVersionJson) {
+        const versionPayload = {
+          version: buildVersion,
+          builtAt: new Date().toISOString(),
+        };
+        fs.writeFileSync(path.join(outDir, 'version.json'), JSON.stringify(versionPayload, null, 2) + '\n', 'utf8');
+      }
 
       // 2. Compile and emit /announcements.json (legacy compat), /announcements/<locale>.json, and cover assets
       const compiled = compileAnnouncementsDirectory(announcementsDir, locales);

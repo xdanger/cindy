@@ -13,6 +13,7 @@
  */
 
 import { getCurrentBuildVersion } from './versionUpdate';
+import { getOrCreateShellSingleton } from './shellHost';
 import type { ControllerStatus } from './types';
 import type { SyncDiagnosticsState } from './syncDiagnostics';
 
@@ -1349,4 +1350,7 @@ function isValidStoredEvent(value: unknown): value is DiagnosticEvent {
   );
 }
 
-export const diagnosticsReporter = new DiagnosticsReporter();
+export const diagnosticsReporter = getOrCreateShellSingleton(
+  'diagnosticsReporter',
+  () => new DiagnosticsReporter(),
+);

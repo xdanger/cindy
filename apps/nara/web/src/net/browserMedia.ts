@@ -10,6 +10,7 @@ import { gcm } from '@noble/ciphers/aes';
 import { hkdf } from '@noble/hashes/hkdf';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
+import { getOrCreateShellSingleton } from '../shellHost';
 import type { AuthRegion } from '@cindy/auth-client';
 import {
   MAX_MEDIA_BINARY_CHUNK_BYTES,
@@ -798,7 +799,10 @@ export class SentMediaPreviewCache {
   }
 }
 
-export const sentMediaPreviewCache = new SentMediaPreviewCache();
+export const sentMediaPreviewCache = getOrCreateShellSingleton(
+  'sentMediaPreviewCache',
+  () => new SentMediaPreviewCache(),
+);
 
 export interface CachedRemoteMediaEntry {
   url: string;
@@ -896,7 +900,10 @@ export class RemoteMediaCache {
   }
 }
 
-export const remoteMediaCache = new RemoteMediaCache();
+export const remoteMediaCache = getOrCreateShellSingleton(
+  'remoteMediaCache',
+  () => new RemoteMediaCache(),
+);
 
 /**
  * Builds the `remoteMediaCache` key for a thumbnail fetch.

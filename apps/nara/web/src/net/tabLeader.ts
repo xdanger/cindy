@@ -23,29 +23,32 @@ export interface TabLeaseRecord {
   hub?: boolean;
   buildVersion?: string;
   buildAt?: number;
+  runtimeVersion?: string;
 }
 
 interface UpgradeIntentRecord {
   tabId: string;
   buildVersion: string;
   buildAt: number;
+  runtimeVersion?: string;
   expiresAt: number;
 }
 
 type LeaderMessage =
-  | { type: 'claim'; tabId: string; at: number; buildVersion?: string; buildAt?: number }
+  | { type: 'claim'; tabId: string; at: number; buildVersion?: string; buildAt?: number; runtimeVersion?: string }
   | { type: 'release'; tabId: string; at: number }
-  | { type: 'leader-announce'; tabId: string; at: number; buildVersion?: string; buildAt?: number }
-  | { type: 'who-is-leader'; tabId: string; at: number; buildVersion?: string; buildAt?: number }
+  | { type: 'leader-announce'; tabId: string; at: number; buildVersion?: string; buildAt?: number; runtimeVersion?: string }
+  | { type: 'who-is-leader'; tabId: string; at: number; buildVersion?: string; buildAt?: number; runtimeVersion?: string }
   | {
       type: 'upgrade-request';
       tabId: string;
       at: number;
       buildVersion: string;
       buildAt: number;
+      runtimeVersion?: string;
       usingWebLocks: boolean;
     }
-  | { type: 'upgrade-ack'; tabId: string; at: number; buildVersion?: string; buildAt?: number };
+  | { type: 'upgrade-ack'; tabId: string; at: number; buildVersion?: string; buildAt?: number; runtimeVersion?: string };
 
 const DEFAULT_CHANNEL_NAME = 'nara_tab_leader_v1';
 const DEFAULT_STORAGE_KEY = 'nara_tab_leader_lease_v1';
@@ -79,6 +82,8 @@ export function parseNaraBuildTimestamp(buildVersion: string | null | undefined)
 export interface TabLeaderOptions {
   tabId?: string;
   buildVersion?: string;
+  /** Content hash of the persistent Shell/Runtime bundle; tabs sharing the same runtime never trigger leader yields. */
+  runtimeVersion?: string;
   channelName?: string;
   storageKey?: string;
   lockName?: string;
@@ -111,6 +116,7 @@ export class TabConnectionLeader {
   readonly tabId: string;
   private readonly buildVersion: string | null;
   private readonly buildAt: number | null;
+  private readonly runtimeVersion: string | null;
   private readonly channelName: string;
   private readonly storageKey: string;
   private readonly upgradeIntentKey: string;
@@ -126,6 +132,7 @@ export class TabConnectionLeader {
   private leaderTabId: string | null = null;
   private leaderBuildVersion: string | null = null;
   private leaderBuildAt: number | null = null;
+  private leaderRuntimeVersion: string | null = null;
   private active = false;
   private usingWebLocks = false;
   private channel: BroadcastChannel | null = null;
@@ -159,6 +166,8 @@ export class TabConnectionLeader {
     const rawBuild = typeof opts.buildVersion === 'string' ? opts.buildVersion.trim() : '';
     this.buildVersion = rawBuild || null;
     this.buildAt = parseNaraBuildTimestamp(this.buildVersion);
+    const rawRuntime = typeof opts.runtimeVersion === 'string' ? opts.runtimeVersion.trim() : '';
+    this.runtimeVersion = rawRuntime && rawRuntime !== 'dev' ? rawRuntime : null;
     this.channelName = opts.channelName ?? DEFAULT_CHANNEL_NAME;
     this.storageKey = opts.storageKey ?? DEFAULT_STORAGE_KEY;
     this.upgradeIntentKey = `${this.storageKey}:upgrade`;
@@ -255,6 +264,7 @@ export class TabConnectionLeader {
     this.leaderTabId = next;
     this.leaderBuildVersion = next === this.tabId ? this.buildVersion : null;
     this.leaderBuildAt = next === this.tabId ? this.buildAt : null;
+    this.leaderRuntimeVersion = next === this.tabId ? this.runtimeVersion : null;
     this.clearUpgradeRequestState();
     for (const listener of [...this.leaderListeners]) {
       try {
@@ -265,33 +275,52 @@ export class TabConnectionLeader {
     }
   }
 
-  private noteLeaderBuild(tabId: string, buildVersion?: string, buildAt?: number): void {
+  private noteLeaderBuild(
+    tabId: string,
+    buildVersion?: string,
+    buildAt?: number,
+    runtimeVersion?: string,
+  ): void {
     if (tabId !== this.leaderTabId || tabId === this.tabId) return;
     const cleanVersion = typeof buildVersion === 'string' && buildVersion.trim() ? buildVersion.trim() : null;
     const parsedAt =
       typeof buildAt === 'number' && Number.isSafeInteger(buildAt) && buildAt > 0
         ? buildAt
         : parseNaraBuildTimestamp(cleanVersion);
+    const cleanRuntime =
+      typeof runtimeVersion === 'string' && runtimeVersion.trim() && runtimeVersion.trim() !== 'dev'
+        ? runtimeVersion.trim()
+        : null;
     if (cleanVersion !== null) {
       this.leaderBuildVersion = cleanVersion;
     }
     if (parsedAt !== null) {
       this.leaderBuildAt = parsedAt;
     }
+    if (cleanRuntime !== null) {
+      this.leaderRuntimeVersion = cleanRuntime;
+    }
   }
 
-  private buildFields(): { buildVersion?: string; buildAt?: number } {
+  private buildFields(): { buildVersion?: string; buildAt?: number; runtimeVersion?: string } {
     return {
       ...(this.buildVersion ? { buildVersion: this.buildVersion } : {}),
       ...(this.buildAt !== null ? { buildAt: this.buildAt } : {}),
+      ...(this.runtimeVersion ? { runtimeVersion: this.runtimeVersion } : {}),
     };
   }
 
   private isStrictlyNewerThan(
     otherBuildAt: number | null | undefined,
     otherBuildVersion?: string | null,
+    otherRuntimeVersion?: string | null,
   ): boolean {
     if (this.buildAt === null) return false;
+    // UI-only deploys share the exact same Shell/Runtime bundle hash; never force a leader
+    // disconnect & reconnect when both tabs already run identical runtime code.
+    if (this.runtimeVersion && otherRuntimeVersion && this.runtimeVersion === otherRuntimeVersion) {
+      return false;
+    }
     if (typeof otherBuildAt === 'number' && Number.isSafeInteger(otherBuildAt) && otherBuildAt > 0) {
       return this.buildAt > otherBuildAt;
     }
@@ -302,7 +331,10 @@ export class TabConnectionLeader {
     return otherBuildVersion !== 'dev';
   }
 
-  private isChallengerNewer(challengerBuildAt: number | null | undefined): challengerBuildAt is number {
+  private isChallengerNewer(
+    challengerBuildAt: number | null | undefined,
+    challengerRuntimeVersion?: string | null,
+  ): challengerBuildAt is number {
     if (
       typeof challengerBuildAt !== 'number' ||
       !Number.isSafeInteger(challengerBuildAt) ||
@@ -311,6 +343,13 @@ export class TabConnectionLeader {
       return false;
     }
     if (this.buildVersion === 'dev') return false;
+    if (
+      this.runtimeVersion &&
+      challengerRuntimeVersion &&
+      this.runtimeVersion === challengerRuntimeVersion
+    ) {
+      return false;
+    }
     if (this.buildAt === null) return true;
     return challengerBuildAt > this.buildAt;
   }
@@ -392,6 +431,9 @@ export class TabConnectionLeader {
           tabId: parsed.tabId,
           buildVersion: parsed.buildVersion,
           buildAt: parsed.buildAt,
+          ...(typeof parsed.runtimeVersion === 'string' && parsed.runtimeVersion.trim()
+            ? { runtimeVersion: parsed.runtimeVersion.trim() }
+            : {}),
           expiresAt: parsed.expiresAt,
         };
       }
@@ -418,6 +460,7 @@ export class TabConnectionLeader {
         tabId: this.tabId,
         buildVersion: this.buildVersion,
         buildAt: this.buildAt,
+        ...(this.runtimeVersion ? { runtimeVersion: this.runtimeVersion } : {}),
         expiresAt: this.nowFn() + durationMs,
       };
       localStorage.setItem(this.upgradeIntentKey, JSON.stringify(record));
@@ -461,7 +504,11 @@ export class TabConnectionLeader {
   private shouldDeferLockForUpgrade(): boolean {
     if (this.topUpgradeChallenger()) return true;
     const intent = this.readUpgradeIntent();
-    if (intent && intent.tabId !== this.tabId && this.isChallengerNewer(intent.buildAt)) {
+    if (
+      intent &&
+      intent.tabId !== this.tabId &&
+      this.isChallengerNewer(intent.buildAt, intent.runtimeVersion)
+    ) {
       this.upgradeChallengers.set(intent.tabId, {
         buildAt: intent.buildAt,
         expiresAt: intent.expiresAt,
@@ -639,12 +686,12 @@ export class TabConnectionLeader {
         lease &&
         lease.tabId !== targetTabId &&
         this.isLeaseFresh(lease) &&
-        !this.isStrictlyNewerThan(lease.buildAt ?? null, lease.buildVersion)
+        !this.isStrictlyNewerThan(lease.buildAt ?? null, lease.buildVersion, lease.runtimeVersion)
       ) {
         this.clearUpgradeRequestState();
         return;
       }
-      if (!this.isStrictlyNewerThan(this.leaderBuildAt, this.leaderBuildVersion)) {
+      if (!this.isStrictlyNewerThan(this.leaderBuildAt, this.leaderBuildVersion, this.leaderRuntimeVersion)) {
         this.clearUpgradeRequestState();
         return;
       }
@@ -675,6 +722,7 @@ export class TabConnectionLeader {
       at: now,
       buildVersion: this.buildVersion,
       buildAt: this.buildAt,
+      ...(this.runtimeVersion ? { runtimeVersion: this.runtimeVersion } : {}),
       usingWebLocks: this.usingWebLocks,
     });
     this.scheduleUpgradeRetry(targetKey);
@@ -711,6 +759,10 @@ export class TabConnectionLeader {
           typeof parsed.buildAt === 'number' && Number.isSafeInteger(parsed.buildAt) && parsed.buildAt > 0
             ? parsed.buildAt
             : (parseNaraBuildTimestamp(buildVersion) ?? undefined);
+        const runtimeVersion =
+          typeof parsed.runtimeVersion === 'string' && parsed.runtimeVersion.trim()
+            ? parsed.runtimeVersion.trim()
+            : undefined;
         return {
           tabId: parsed.tabId,
           updatedAt: parsed.updatedAt,
@@ -718,6 +770,7 @@ export class TabConnectionLeader {
           ...(parsed.hub === true ? { hub: true } : {}),
           ...(buildVersion ? { buildVersion } : {}),
           ...(buildAt !== undefined ? { buildAt } : {}),
+          ...(runtimeVersion ? { runtimeVersion } : {}),
         };
       }
     } catch {
@@ -788,7 +841,7 @@ export class TabConnectionLeader {
       // only yields to a challenger that actually queued for the Web Lock, never to a lease-mode
       // tab that cannot acquire the lock).
       const modeMatches = this.usingWebLocks ? msg.usingWebLocks === true : msg.usingWebLocks !== true;
-      if (modeMatches && this.isChallengerNewer(challengerBuildAt)) {
+      if (modeMatches && this.isChallengerNewer(challengerBuildAt, msg.runtimeVersion)) {
         this.yieldForUpgrade(msg.tabId, challengerBuildAt);
       }
       return;
@@ -833,24 +886,33 @@ export class TabConnectionLeader {
             return;
           }
           this.setLeaderTabId(msg.tabId);
-          this.noteLeaderBuild(msg.tabId, msg.buildVersion ?? lease.buildVersion, msg.buildAt ?? lease.buildAt);
+          this.noteLeaderBuild(
+            msg.tabId,
+            msg.buildVersion ?? lease.buildVersion,
+            msg.buildAt ?? lease.buildAt,
+            msg.runtimeVersion ?? lease.runtimeVersion,
+          );
           if (
             !this.isLiveWebLockLease(lease) &&
             !this.isActiveLegacyLease(lease) &&
-            this.isStrictlyNewerThan(lease.buildAt ?? msg.buildAt ?? null, lease.buildVersion ?? msg.buildVersion)
+            this.isStrictlyNewerThan(
+              lease.buildAt ?? msg.buildAt ?? null,
+              lease.buildVersion ?? msg.buildVersion,
+              msg.runtimeVersion ?? lease.runtimeVersion,
+            )
           ) {
             this.requestBuildUpgrade(msg.tabId);
           }
           return;
         }
         this.setLeaderTabId(msg.tabId);
-        this.noteLeaderBuild(msg.tabId, msg.buildVersion, msg.buildAt);
+        this.noteLeaderBuild(msg.tabId, msg.buildVersion, msg.buildAt, msg.runtimeVersion);
         const announcedBuildAt =
           typeof msg.buildAt === 'number' && Number.isSafeInteger(msg.buildAt) && msg.buildAt > 0
             ? msg.buildAt
             : parseNaraBuildTimestamp(msg.buildVersion);
         if (
-          this.isStrictlyNewerThan(announcedBuildAt, msg.buildVersion) &&
+          this.isStrictlyNewerThan(announcedBuildAt, msg.buildVersion, msg.runtimeVersion) &&
           !this.isActiveLegacyLease(lease)
         ) {
           if (!this.lockAbortController && !this.lockReleaseResolve && !this.upgradeRequeueTimer) {
@@ -868,7 +930,12 @@ export class TabConnectionLeader {
           this.yieldToLegacyLeader(lease.tabId);
         } else if (this.state !== 'leader') {
           this.setLeaderTabId(msg.tabId);
-          this.noteLeaderBuild(msg.tabId, msg.buildVersion ?? lease?.buildVersion, msg.buildAt ?? lease?.buildAt);
+          this.noteLeaderBuild(
+            msg.tabId,
+            msg.buildVersion ?? lease?.buildVersion,
+            msg.buildAt ?? lease?.buildAt,
+            msg.runtimeVersion ?? lease?.runtimeVersion,
+          );
         }
         return;
       }
@@ -878,7 +945,12 @@ export class TabConnectionLeader {
       const lease = this.readLease();
       if (lease && lease.tabId === msg.tabId && this.isLeaseFresh(lease)) {
         this.setLeaderTabId(msg.tabId);
-        this.noteLeaderBuild(msg.tabId, msg.buildVersion ?? lease.buildVersion, msg.buildAt ?? lease.buildAt);
+        this.noteLeaderBuild(
+          msg.tabId,
+          msg.buildVersion ?? lease.buildVersion,
+          msg.buildAt ?? lease.buildAt,
+          msg.runtimeVersion ?? lease.runtimeVersion,
+        );
         this.yieldToOtherTab();
       }
     } else if (msg.type === 'release') {
@@ -945,11 +1017,11 @@ export class TabConnectionLeader {
       }
     } else if (current && current.tabId !== this.tabId) {
       this.setLeaderTabId(current.tabId);
-      this.noteLeaderBuild(current.tabId, current.buildVersion, current.buildAt);
+      this.noteLeaderBuild(current.tabId, current.buildVersion, current.buildAt, current.runtimeVersion);
       if (
         !this.isLiveWebLockLease(current) &&
         !this.isActiveLegacyLease(current) &&
-        this.isStrictlyNewerThan(current.buildAt ?? null, current.buildVersion)
+        this.isStrictlyNewerThan(current.buildAt ?? null, current.buildVersion, current.runtimeVersion)
       ) {
         this.requestBuildUpgrade(current.tabId);
       }
@@ -1138,7 +1210,7 @@ export class TabConnectionLeader {
           const existing = this.readLease();
           if (existing && existing.tabId !== this.tabId) {
             this.setLeaderTabId(existing.tabId);
-            this.noteLeaderBuild(existing.tabId, existing.buildVersion, existing.buildAt);
+            this.noteLeaderBuild(existing.tabId, existing.buildVersion, existing.buildAt, existing.runtimeVersion);
           }
           this.setState('standby');
           // Queue in Web Locks BEFORE requesting a build upgrade so the incumbent's release
@@ -1148,7 +1220,7 @@ export class TabConnectionLeader {
             existing &&
               existing.tabId !== this.tabId &&
               !this.isActiveLegacyLease(existing) &&
-              this.isStrictlyNewerThan(existing.buildAt ?? null, existing.buildVersion),
+              this.isStrictlyNewerThan(existing.buildAt ?? null, existing.buildVersion, existing.runtimeVersion),
           );
           if (shouldRequestUpgrade) {
             this.writeUpgradeIntent(UPGRADE_YIELD_WINDOW_MS);
@@ -1213,7 +1285,7 @@ export class TabConnectionLeader {
     } else {
       if (otherActive && existing) {
         this.setLeaderTabId(existing.tabId);
-        this.noteLeaderBuild(existing.tabId, existing.buildVersion, existing.buildAt);
+        this.noteLeaderBuild(existing.tabId, existing.buildVersion, existing.buildAt, existing.runtimeVersion);
       }
       this.setState('standby');
       this.broadcast({
@@ -1227,7 +1299,7 @@ export class TabConnectionLeader {
         existing &&
         !otherHoldsWebLock &&
         !otherIsLegacy &&
-        this.isStrictlyNewerThan(existing.buildAt ?? null, existing.buildVersion)
+        this.isStrictlyNewerThan(existing.buildAt ?? null, existing.buildVersion, existing.runtimeVersion)
       ) {
         this.requestBuildUpgrade(existing.tabId);
       }
@@ -1275,7 +1347,7 @@ export class TabConnectionLeader {
             } else if (this.state !== 'leader') {
               this.setLeaderTabId(lease && lease.tabId !== this.tabId ? lease.tabId : null);
               if (lease && lease.tabId !== this.tabId) {
-                this.noteLeaderBuild(lease.tabId, lease.buildVersion, lease.buildAt);
+                this.noteLeaderBuild(lease.tabId, lease.buildVersion, lease.buildAt, lease.runtimeVersion);
               }
               if (!lease && !this.lockAbortController && !this.lockReleaseResolve && !this.upgradeRequeueTimer) {
                 this.stopHeartbeat();
@@ -1286,7 +1358,7 @@ export class TabConnectionLeader {
           }
           if (lease && lease.tabId !== this.tabId && this.isLeaseFresh(lease)) {
             this.setLeaderTabId(lease.tabId);
-            this.noteLeaderBuild(lease.tabId, lease.buildVersion, lease.buildAt);
+            this.noteLeaderBuild(lease.tabId, lease.buildVersion, lease.buildAt, lease.runtimeVersion);
             this.yieldToOtherTab();
           } else if (!lease && this.state === 'standby') {
             this.checkLeaseAndTakeOver(this.lastUpgradeRequestTarget !== null);
@@ -1329,6 +1401,7 @@ export class TabConnectionLeader {
               this.isStrictlyNewerThan(
                 this.leaderBuildAt ?? lease?.buildAt ?? null,
                 this.leaderBuildVersion ?? lease?.buildVersion,
+                this.leaderRuntimeVersion ?? lease?.runtimeVersion,
               )
             ) {
               this.requestBuildUpgrade(targetLeader);

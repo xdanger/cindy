@@ -835,6 +835,11 @@ const zhCN: MessageCatalog = {
   // Code Block
   'codeBlock.copy': '复制',
   'codeBlock.copied': '已复制',
+  'filePreview.loadFailed': '无法打开此文件',
+  'filePreview.tooLarge': '文件过大，无法预览',
+  'filePreview.notText': '此类型文件无法预览',
+  'filePreview.viewSource': '查看源码',
+  'filePreview.viewRendered': '查看预览',
 
   // Answer Components
   'richAnswer.invalidImageReference': '图片引用无效，无法显示。',
@@ -866,6 +871,21 @@ const zhCN: MessageCatalog = {
   'richAnswer.step.failed': '未通过',
   'richAnswer.showMore': '展开全部',
   'richAnswer.showLess': '收起',
+  'richAnswer.expand': '全屏查看',
+  'richAnswer.close': '关闭',
+  'richAnswer.annotate.select': '选择',
+  'richAnswer.annotate.pan': '移动画面',
+  'richAnswer.annotate.point': '打点',
+  'richAnswer.annotate.box': '框选',
+  'richAnswer.annotate.brush': '画笔',
+  'richAnswer.annotate.arrow': '箭头',
+  'richAnswer.annotate.undo': '撤销',
+  'richAnswer.annotate.redo': '重做',
+  'richAnswer.annotate.remove': '删除标注',
+  'richAnswer.annotate.zoomIn': '放大',
+  'richAnswer.annotate.zoomOut': '缩小',
+  'richAnswer.annotate.fit': '适应窗口',
+  'richAnswer.annotate.imageUnavailable': '这张图片无法显示。',
 
   // Task Tags
   'tags.title': '标签',

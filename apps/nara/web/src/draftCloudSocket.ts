@@ -13,6 +13,7 @@
  *   on `pagehide` / `beforeunload` when the WebSocket may close before flushing.
  */
 import { randomUuid } from './net/browserCrypto';
+import { getOrCreateShellSingleton } from './shellHost';
 import {
   matchesDraftAuthScope,
   newThreadDraftStore,
@@ -1008,7 +1009,11 @@ export function makeDraftScopeFromAuth(auth: {
   };
 }
 
-export const draftCloudSocket = new DraftCloudSocket({
-  newThreadStore: newThreadDraftStore,
-  threadStore: threadDraftSync,
-});
+export const draftCloudSocket = getOrCreateShellSingleton(
+  'draftCloudSocket',
+  () =>
+    new DraftCloudSocket({
+      newThreadStore: newThreadDraftStore,
+      threadStore: threadDraftSync,
+    }),
+);

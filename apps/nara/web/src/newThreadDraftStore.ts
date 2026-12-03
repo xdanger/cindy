@@ -15,6 +15,7 @@ import type { NaraAttachmentCategory, NaraSerializedAttachment } from './attachm
 import type { ModelSelectionState } from './modelPicker';
 import { normalizeStoredPermissionMode, type SharedPermissionMode } from './permissionMode';
 import { randomUuid } from './net/browserCrypto';
+import { getOrCreateShellSingleton } from './shellHost';
 
 const DEFAULT_CHANNEL_NAME = 'nara_new_thread_draft_sync_v1';
 const STORAGE_PREFIX = 'nara_new_thread_draft_v1::';
@@ -2400,4 +2401,7 @@ export class NewThreadDraftStore {
   }
 }
 
-export const newThreadDraftStore = new NewThreadDraftStore();
+export const newThreadDraftStore = getOrCreateShellSingleton(
+  'newThreadDraftStore',
+  () => new NewThreadDraftStore(),
+);

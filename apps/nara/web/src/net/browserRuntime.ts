@@ -2,7 +2,7 @@
  * Unified browser-direct runtime wiring `BrowserAuth`, `BrowserNaraController`,
  * and `BrowserThreadAggregator` into one event-emitting facade for the React UI.
  */
-import { getActiveLocale, translate } from '../i18n';
+import { translateRuntime } from '../i18n/runtimeBridge';
 import {
   buildSharedTaskInvitationLink,
   confirmRemoteSessionDeletion,
@@ -107,12 +107,13 @@ import {
 } from './providerUsageRead';
 import type { UsageOverview } from '../providerUsage';
 import { TabSyncHub, type RpcHandlerContext } from './tabSyncHub';
-import { getCurrentBuildVersion } from '../versionUpdate';
+import { getCurrentBuildVersion, getCurrentRuntimeVersion } from '../versionUpdate';
+import { getOrCreateShellSingleton } from '../shellHost';
 import { ThreadLiveStateStore, type ThreadLiveSnapshot } from './threadLiveState';
 import { BrowserThreadAggregator, makeThreadKey, parseThreadKey } from './threads';
 import { threadDraftSync } from '../draftSync';
 import { newThreadDraftStore } from '../newThreadDraftStore';
-import { clearRichAnswerViewState } from '../richAnswerHost';
+import { clearRichAnswerViewState } from '../richAnswerStore';
 import { selectSessionPrRefs, type ThreadPrEntry } from '../prStatus';
 import { clearThreadPrStatusCache } from '../threadPrStatusCache';
 import {
@@ -907,6 +908,7 @@ export class BrowserNaraRuntime {
       opts.tabLeader ??
       new TabConnectionLeader({
         buildVersion: getCurrentBuildVersion(),
+        runtimeVersion: getCurrentRuntimeVersion(),
         beforeUpgradeYield: () => this.waitForActiveLeaderWorkToDrain(),
       });
     this.localCache = opts.localCache ?? new NaraLocalCache();
@@ -3351,7 +3353,7 @@ export class BrowserNaraRuntime {
   getSsoStatus(loginId: string): Promise<PendingSsoLogin> {
     return this.runOrProxy('getSsoStatus', [loginId], async () => {
       const pending = this.auth.getPendingLogin(loginId);
-      if (!pending) throw new Error(translate(getActiveLocale(), 'runtime.errSessionExpired'));
+      if (!pending) throw new Error(translateRuntime('runtime.errSessionExpired'));
       return pending;
     });
   }
@@ -4118,7 +4120,7 @@ export class BrowserNaraRuntime {
     payload: CreateThreadPayload,
   ): Promise<{ threadId: string | null; executorId: string; sessionId: string }> {
     const executorId = payload.executorId.trim();
-    if (!executorId) throw new Error(translate(getActiveLocale(), 'runtime.errSelectDevice'));
+    if (!executorId) throw new Error(translateRuntime('runtime.errSelectDevice'));
     const workingDir = payload.workingDir?.trim() ?? '';
     const agentKind = payload.agentKind?.trim() || 'claude-code';
     const model = payload.model?.trim() || undefined;
@@ -5318,7 +5320,7 @@ export class BrowserNaraRuntime {
     if (!parsed) throw new Error('Invalid thread id');
     const trimmed = text.trim();
     const hasAttachments = attachments.length > 0;
-    if (!trimmed && !hasAttachments) throw new Error(translate(getActiveLocale(), 'runtime.errEmptyMessage'));
+    if (!trimmed && !hasAttachments) throw new Error(translateRuntime('runtime.errEmptyMessage'));
 
     const stopGen = this.threadStopGeneration.get(threadId) ?? 0;
     const assertNotStopped = () => {
@@ -8385,7 +8387,10 @@ if (import.meta.hot && hotGlobal.__naraBrowserRuntime) {
   void hotGlobal.__naraBrowserRuntime.controller.stop();
 }
 
-export const browserRuntime = new BrowserNaraRuntime();
+export const browserRuntime = getOrCreateShellSingleton(
+  'browserRuntime',
+  () => new BrowserNaraRuntime(),
+);
 
 if (import.meta.hot) {
   hotGlobal.__naraBrowserRuntime = browserRuntime;

@@ -1,5 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ChevronRight } from 'lucide-react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ChevronRight, FileText, Image as ImageIcon } from 'lucide-react';
+import type { FilePreviewTarget } from '../filePreview';
 import { useI18n } from '../i18n';
 import { useElapsedMs } from '../useElapsedMs';
 import {
@@ -17,6 +18,15 @@ const SETTLE_MS = 700;
 const EASE_OUT = 'cubic-bezier(0.22, 1, 0.36, 1)';
 
 type StepState = 'running' | 'error' | 'done' | 'pending';
+
+/** Lets a step's file open from its row. */
+export interface ActivityFileLinks {
+  /** What opening the file shows, or null when the device cannot be asked for that path. */
+  resolve: (filePath: string) => FilePreviewTarget | null;
+  /** Offline, the name stays where it is but does not open. */
+  online: boolean;
+  open: (target: FilePreviewTarget) => void;
+}
 
 function resolveStepState(step: ActivityStep): StepState {
   if (step.running) return 'running';
@@ -42,6 +52,7 @@ function ActivityStepRow({
   expanded,
   onToggle,
   animateEnter,
+  fileLinks,
 }: {
   step: ActivityStep;
   /** Where the run currently is: the light sweeps this row. */
@@ -49,8 +60,16 @@ function ActivityStepRow({
   expanded: boolean;
   onToggle: (stepId: string) => void;
   animateEnter: boolean;
+  fileLinks?: ActivityFileLinks;
 }) {
   const { t, locale } = useI18n();
+  const { filePath } = step;
+  const resolveFile = fileLinks?.resolve;
+  // The file this step read or changed, when the device can be asked for it.
+  const fileTarget = useMemo(
+    () => (filePath && resolveFile ? resolveFile(filePath) : null),
+    [filePath, resolveFile],
+  );
   const hasDetail = Boolean(step.inputText || step.outputText);
   const showDetail = expanded && hasDetail;
   const verbLabel = formatActivityVerb(step, locale);
@@ -87,27 +106,54 @@ function ActivityStepRow({
     );
   }, [showDetail]);
 
-  const rowText = isThinking ? (
-    <span className="nara-activity-thinking-text">{step.target || verbLabel}</span>
-  ) : (
+  const fileLabel = fileTarget && (
     <>
-      <span className="nara-activity-verb">{verbLabel}</span>
-      {step.target && (
-        <span className={`nara-activity-target ${step.monoTarget ? 'mono' : ''}`}>{step.target}</span>
+      {fileTarget.kind === 'image' ? (
+        <ImageIcon size={12} strokeWidth={1.75} aria-hidden="true" />
+      ) : (
+        <FileText size={12} strokeWidth={1.75} aria-hidden="true" />
       )}
+      {/* The file that opens, which for a moved file is its new name. */}
+      <span className="nara-activity-file-name">{fileTarget.fileName}</span>
     </>
   );
+  // `asLink` is false for the sheen's copy, which mirrors the text without a second control.
+  const renderRowText = (asLink: boolean) =>
+    isThinking ? (
+      <span className="nara-activity-thinking-text">{step.target || verbLabel}</span>
+    ) : (
+      <>
+        <span className="nara-activity-verb">{verbLabel}</span>
+        {fileTarget && asLink ? (
+          <button
+            type="button"
+            className="nara-activity-target nara-activity-file"
+            disabled={!fileLinks?.online}
+            onClick={() => fileLinks?.open(fileTarget)}
+            title={filePath}
+          >
+            {fileLabel}
+          </button>
+        ) : fileTarget ? (
+          <span className="nara-activity-target nara-activity-file">{fileLabel}</span>
+        ) : (
+          step.target && (
+            <span className={`nara-activity-target ${step.monoTarget ? 'mono' : ''}`}>{step.target}</span>
+          )
+        )}
+      </>
+    );
 
   const rowContent = (
     <>
       <span className="nara-activity-node" aria-hidden="true" />
 
       <span className="nara-activity-row-text">
-        {rowText}
+        {renderRowText(true)}
         {/* The light crossing the live step: a moving window onto a brighter copy of the same text. */}
         {live && (
           <span className="nara-activity-sheen" aria-hidden="true">
-            <span className="nara-activity-sheen-text">{rowText}</span>
+            <span className="nara-activity-sheen-text">{renderRowText(false)}</span>
           </span>
         )}
       </span>
@@ -135,7 +181,20 @@ function ActivityStepRow({
       data-step-state={resolveStepState(step)}
       data-step-live={live ? 'true' : undefined}
     >
-      {hasDetail ? (
+      {hasDetail && fileTarget ? (
+        // The file link is a control of its own, so the toggle sits under the row instead of around it.
+        <div className="nara-activity-row has-file">
+          <button
+            type="button"
+            className="nara-activity-row-hit"
+            onClick={() => onToggle(step.id)}
+            aria-expanded={expanded}
+            aria-label={rowTitle}
+            title={rowTitle}
+          />
+          {rowContent}
+        </div>
+      ) : hasDetail ? (
         <button
           type="button"
           className="nara-activity-row"
@@ -186,6 +245,7 @@ export function ActivityGroup({
   durationMs,
   visible = true,
   headless = false,
+  fileLinks,
 }: {
   steps: readonly ActivityStep[];
   running: boolean;
@@ -197,6 +257,8 @@ export function ActivityGroup({
    * already says the turn is working and for how long.
    */
   headless?: boolean;
+  /** When given, a step's file becomes a link that opens it. */
+  fileLinks?: ActivityFileLinks;
 }) {
   const { locale } = useI18n();
   const [expanded, setExpanded] = useState(false);
@@ -374,6 +436,7 @@ export function ActivityGroup({
                 expanded={expandedStepIds.has(step.id)}
                 onToggle={toggleStep}
                 animateEnter={view.isLivePreview}
+                fileLinks={fileLinks}
               />
             ))}
           </div>

@@ -55,6 +55,7 @@ import {
   richLaidOut,
   richLinePlot,
   richMarkdown,
+  richMarksValue,
   richMediaSource,
   richNumber,
   richNumberInput,
@@ -96,8 +97,9 @@ import {
   richAnswerSubmissions,
   useRichAnswerHost,
 } from '../richAnswerHost';
-import { DesktopFileDownloadButton } from './DesktopMediaViews';
 import { MarkdownProse, type MarkdownMediaContext } from './MarkdownProse';
+import { RichAnnotate } from './RichAnnotate';
+import { RichDeviceMedia, RichDiagram, RichExpandable, RichMath } from './RichAnswerParts';
 import '../rich-answer.css';
 
 /**
@@ -341,7 +343,7 @@ function RichSiteVideo({ video, title }: { video: NonNullable<ReturnType<typeof 
   );
 }
 
-/** Video and audio: web files play in place, files on the device are offered for download. */
+/** Video and audio: web files play in place, files on the device play once fetched on a click. */
 function RichPlayableMedia({ kind, src, alt, mediaContext }: {
   kind: 'video' | 'audio'; src: string; alt: string; mediaContext?: MarkdownMediaContext;
 }) {
@@ -356,16 +358,15 @@ function RichPlayableMedia({ kind, src, alt, mediaContext }: {
   }
   if ((resolved.kind === 'desktop-file' || resolved.kind === 'desktop-image') && mediaContext?.executorId) {
     return (
-      <DesktopFileDownloadButton
+      <RichDeviceMedia
+        key={resolved.fetchUrl}
+        kind={kind}
         executorId={mediaContext.executorId}
         executorOnline={mediaContext.executorOnline}
         fetchUrl={resolved.fetchUrl}
         fileName={resolved.fileName}
-        mediaKind={kind}
-        variant="chip"
-      >
-        {alt || resolved.fileName}
-      </DesktopFileDownloadButton>
+        label={alt || resolved.fileName}
+      />
     );
   }
   return null;
@@ -373,6 +374,52 @@ function RichPlayableMedia({ kind, src, alt, mediaContext }: {
 
 function openExternal(url: string): void {
   window.open(url, '_blank', 'noopener,noreferrer');
+}
+
+/** Style keys that say how a part sits in its parent, as opposed to how it looks inside. */
+const PLACEMENT_KEYS = ['width', 'minWidth', 'maxWidth', 'flexGrow', 'flexShrink', 'marginTop', 'marginBottom'];
+
+/** The answer's own style for a node, as CSS: sizes capped to the column, plus the variables
+ * the stylesheet reads for the text inside compound parts. */
+function visualStyle(node: RichNode): CSSProperties {
+  const visual = richVisualStyle(node, palette);
+  if (!Object.keys(visual).length) return {};
+  const media = ['image', 'video', 'audio'].includes(node.kind);
+  const box = { ...visual };
+  if (media) for (const key of ['height', 'minHeight', 'maxHeight']) delete box[key];
+  // The same answer is read on phones: fixed widths never exceed the available width.
+  if (typeof box.width === 'number' && box.maxWidth === undefined) box.maxWidth = '100%';
+  if (typeof box.maxWidth === 'number') box.maxWidth = `min(${box.maxWidth}px, 100%)`;
+  if (typeof box.minWidth === 'number') box.minWidth = `min(${box.minWidth}px, 100%)`;
+  const variables: Record<string, string | number> = {};
+  for (const [key, value] of Object.entries(visual))
+    variables[`--rich-${key}`] =
+      typeof value === 'number' &&
+      !['fontWeight', 'opacity', 'flexGrow', 'flexShrink'].includes(key) &&
+      !(key === 'lineHeight' && value <= 4)
+        ? `${value}px`
+        : value;
+  return {
+    ...box,
+    lineHeight:
+      typeof visual.lineHeight === 'number' && visual.lineHeight > 4
+        ? `${visual.lineHeight}px`
+        : visual.lineHeight,
+    ...variables,
+  } as CSSProperties;
+}
+
+function splitPlacement(style: CSSProperties): { placement: CSSProperties; appearance: CSSProperties } {
+  const placement: Record<string, unknown> = {};
+  const appearance: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(style)) (PLACEMENT_KEYS.includes(key) ? placement : appearance)[key] = value;
+  return { placement: placement as CSSProperties, appearance: appearance as CSSProperties };
+}
+
+function withStyle(result: ReactNode, style: CSSProperties): ReactNode {
+  if (!isValidElement(result) || !Object.keys(style).length) return result;
+  const element = result as ReactElement<{ style?: CSSProperties }>;
+  return cloneElement(element, { style: { ...element.props.style, ...style } });
 }
 
 /** Component identities and viewer input survive content patches; no generated HTML executes. */
@@ -425,36 +472,25 @@ function RichAnswerDocument({ source, complete, stateKey, mediaContext }: {
   const render = (id: string, values: RichValues = rootValues, path = ''): ReactNode => {
     const node = nodeAt(id, values);
     if (!node || richHidden(node)) return null;
-    const result = renderContent(id, values, path);
-    const visual = richVisualStyle(node, palette);
-    if (!isValidElement(result) || !Object.keys(visual).length) return result;
-    const element = result as ReactElement<{ style?: CSSProperties }>;
-    const media = ['image', 'video', 'audio'].includes(node.kind);
-    const box = { ...visual };
-    if (media) for (const key of ['height', 'minHeight', 'maxHeight']) delete box[key];
-    // The same answer is read on phones: fixed widths never exceed the available width.
-    if (typeof box.width === 'number' && box.maxWidth === undefined) box.maxWidth = '100%';
-    if (typeof box.maxWidth === 'number') box.maxWidth = `min(${box.maxWidth}px, 100%)`;
-    if (typeof box.minWidth === 'number') box.minWidth = `min(${box.minWidth}px, 100%)`;
-    const variables: Record<string, string | number> = {};
-    for (const [key, value] of Object.entries(visual))
-      variables[`--rich-${key}`] =
-        typeof value === 'number' &&
-        !['fontWeight', 'opacity', 'flexGrow', 'flexShrink'].includes(key) &&
-        !(key === 'lineHeight' && value <= 4)
-          ? `${value}px`
-          : value;
-    return cloneElement(element, {
-      style: {
-        ...element.props.style,
-        ...box,
-        lineHeight:
-          typeof visual.lineHeight === 'number' && visual.lineHeight > 4
-            ? `${visual.lineHeight}px`
-            : visual.lineHeight,
-        ...variables,
-      } as CSSProperties,
-    });
+    const content = renderContent(id, values, path);
+    if (node.props.expand !== true || !isValidElement(content)) return withStyle(content, visualStyle(node));
+    // The wrapper that carries the full-view button is what the parent layout sees, so how the
+    // part sits in its parent goes on the wrapper and the rest stays on the part itself.
+    const { placement, appearance } = splitPlacement(visualStyle(node));
+    return (
+      <RichExpandable
+        label={richString(node, 'label')}
+        style={placement}
+        body={(width) => {
+          // The copy is laid out for the dialog: its own style is worked out at that width too.
+          const wide = richWithWidth(values, width);
+          const widened = nodeAt(id, wide) ?? node;
+          return withStyle(renderContent(id, wide, path), visualStyle(widened));
+        }}
+      >
+        {withStyle(content, appearance)}
+      </RichExpandable>
+    );
   };
   const renderContent = (id: string, values: RichValues, path: string): ReactNode => {
     const found = nodeAt(id, values);
@@ -515,10 +551,16 @@ function RichAnswerDocument({ source, complete, stateKey, mediaContext }: {
         </div>
       );
     }
-    // Nara's Markdown has no formula or diagram renderer: both keep their source readable.
-    const md = node.kind === 'math'
-      ? richMarkdown({ ...node, kind: 'code', props: { ...node.props, language: 'latex' } })
-      : richMarkdown(node);
+    if (node.kind === 'math' || node.kind === 'diagram') {
+      const text = richString(node, 'text');
+      return (
+        <div data-rich-node={id} className="rich-answer-content">
+          {node.kind === 'math' ? <RichMath text={text} /> : <RichDiagram text={text} />}
+          {richString(node, 'caption') && <div className="rich-answer-caption">{richString(node, 'caption')}</div>}
+        </div>
+      );
+    }
+    const md = richMarkdown(node);
     if (md !== null)
       return (
         <div data-rich-node={id} className="rich-answer-content">
@@ -760,6 +802,14 @@ function RichAnswerDocument({ source, complete, stateKey, mediaContext }: {
           </div>
         );
       }
+      case 'annotate':
+        // The shell is what carries the node's own style; the canvas itself takes none.
+        return (
+          <div data-rich-node={id} className="rich-answer-content">
+            <RichAnnotate node={node} src={richMediaSource(node, values)} value={values[bind]} mediaContext={mediaContext}
+              onChange={(marks) => change(bind, richMarksValue(marks))} />
+          </div>
+        );
       case 'badge':
         return <span className="nara-badge rich-answer-badge">{richLabel(node, values)}</span>;
       case 'steps': {
