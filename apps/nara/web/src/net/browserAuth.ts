@@ -18,6 +18,7 @@ import {
 import { toBase64Url } from '@cindy/agent-net/portable';
 import { randomBytes, randomUuid, sha256Base64Url } from './browserCrypto';
 import { getActiveLocale, translate } from '../i18n';
+import { clearScopedThreadProjectFilters } from '../threadFilters';
 import type { AuthState, PendingSsoLogin, SsoDiscovery } from '../types';
 
 const STORAGE_DEVICE_ID = 'nara_browser_device_id_v1';
@@ -532,6 +533,11 @@ export class BrowserAuth {
           this.refreshRetryAfterAt = 0;
           const currentStored = this.readPersistedRefreshToken(targetRegion);
           if (!currentStored || currentStored === tokenToRefresh || currentStored === newerStored) {
+            const rejectedSession = readStoredSession(targetRegion, this.deviceId);
+            const rejectedUserId = rejectedSession?.membership?.id?.trim();
+            if (rejectedUserId) {
+              clearScopedThreadProjectFilters(`${targetRegion}:${rejectedUserId}`);
+            }
             this.clearPersistedSession();
           }
         }

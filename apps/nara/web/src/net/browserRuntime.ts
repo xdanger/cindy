@@ -58,6 +58,12 @@ import {
   type NaraSerializedAttachment,
 } from '../attachments';
 import { BrowserAuth, REGION_PUBLIC_ENDPOINTS } from './browserAuth';
+import {
+  beginThreadProjectFilterSignOut,
+  clearAllScopedThreadProjectFilters,
+  clearScopedThreadProjectFilters,
+  endThreadProjectFilterSignOut,
+} from '../threadFilters';
 import { randomUuid } from './browserCrypto';
 import {
   BrowserNaraController,
@@ -927,6 +933,10 @@ export class BrowserNaraRuntime {
       },
     });
 
+    // Purge any stale pre-logout project filters left behind if an older tab signed out
+    // while no new-build tab was open, keeping filter reads strictly side-effect-free.
+    clearAllScopedThreadProjectFilters(undefined, { onlyIfStale: true });
+
     // Cross-tab logout/invalidation: immediately drop in-memory, aggregator, and local auth
     // state when a sibling tab clears this account's cache, notifying the UI without issuing
     // a second server logout. Also records invalidations arriving mid-`restoreSession()`.
@@ -945,6 +955,7 @@ export class BrowserNaraRuntime {
         if (currentScope) {
           threadDraftSync.clearScope(currentScope);
           newThreadDraftStore.clearScope(currentScope);
+          clearScopedThreadProjectFilters(currentScope, undefined, { onlyIfStale: true });
           clearRichAnswerViewState();
         }
         this.scopeGeneration += 1;
@@ -966,8 +977,14 @@ export class BrowserNaraRuntime {
       // its IndexedDB open fails with VersionError, so perform the persisted deletion here
       // without re-broadcasting.
       if (invalidatedScope === null) {
+        if (this.activeScope === null) {
+          clearAllScopedThreadProjectFilters(undefined, { onlyIfStale: true });
+        }
         void this.localCache.purgeAllFromStorage(() => this.activeScope === null);
       } else {
+        if (this.activeScope !== invalidatedScope) {
+          clearScopedThreadProjectFilters(invalidatedScope, undefined, { onlyIfStale: true });
+        }
         void this.localCache.purgeScopeFromStorage(
           invalidatedScope,
           () => this.activeScope !== invalidatedScope,
@@ -1087,6 +1104,7 @@ export class BrowserNaraRuntime {
           if (prevScope) {
             threadDraftSync.clearScope(prevScope);
             newThreadDraftStore.clearScope(prevScope);
+            clearScopedThreadProjectFilters(prevScope);
             clearRichAnswerViewState();
             void this.localCache.clearScope(prevScope);
           }
@@ -1613,6 +1631,7 @@ export class BrowserNaraRuntime {
           if (prevScope) {
             threadDraftSync.clearScope(prevScope);
             newThreadDraftStore.clearScope(prevScope);
+            clearScopedThreadProjectFilters(prevScope);
             clearRichAnswerViewState();
             void this.localCache.purgeScopeFromStorage(
               prevScope,
@@ -3306,23 +3325,33 @@ export class BrowserNaraRuntime {
     await this.runOrProxy('logout', [], async () => {
       this.clearBackgroundAuthRetry(true);
       const prevScope = this.activeScope ?? this.getCurrentScope();
-      this.scopeGeneration += 1;
-      resetSlashCommandCache();
-      this.activeScope = null;
-      this.hydrationPromise = null;
-      this.mirroredAppState = null;
-      this.releaseAllLeaderConfigRetainers();
-      this.aggregator.clear();
-      this.controller.clearLogs();
-      this.clearMemoryCaches();
-      draftCloudSocket.disconnect();
       if (prevScope) {
-        threadDraftSync.clearScope(prevScope);
-        newThreadDraftStore.clearScope(prevScope);
-        clearRichAnswerViewState();
-        await this.localCache.clearScope(prevScope);
+        beginThreadProjectFilterSignOut(prevScope);
       }
-      await this.auth.logout();
+      try {
+        this.scopeGeneration += 1;
+        resetSlashCommandCache();
+        this.activeScope = null;
+        this.hydrationPromise = null;
+        this.mirroredAppState = null;
+        this.releaseAllLeaderConfigRetainers();
+        this.aggregator.clear();
+        this.controller.clearLogs();
+        this.clearMemoryCaches();
+        draftCloudSocket.disconnect();
+        if (prevScope) {
+          threadDraftSync.clearScope(prevScope);
+          newThreadDraftStore.clearScope(prevScope);
+          clearScopedThreadProjectFilters(prevScope);
+          clearRichAnswerViewState();
+          await this.localCache.clearScope(prevScope);
+        }
+        await this.auth.logout();
+      } finally {
+        if (prevScope) {
+          endThreadProjectFilterSignOut(prevScope);
+        }
+      }
     });
     // Rolling upgrade safeguard: if logout was proxied to a pre-v6 leader tab whose
     // `localCache.clearScope` fails with VersionError, ensure this v6 tab purges the
@@ -3341,6 +3370,7 @@ export class BrowserNaraRuntime {
           this.clearMemoryCaches();
           threadDraftSync.clearScope(followerScope);
         }
+        clearScopedThreadProjectFilters(followerScope);
         await this.localCache.purgeScopeFromStorage(
           followerScope,
           () => !this.auth.hasPersistedSession() && this.activeScope !== followerScope,

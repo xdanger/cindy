@@ -134,7 +134,7 @@ export function ThreadSidebar({
   onCloseSearch: () => void;
   onSearchChange: (q: string) => void;
   onFilterChange: (next: SidebarFilter) => void;
-  onFiltersChange: (next: ThreadFiltersState) => void;
+  onFiltersChange: (next: ThreadFiltersState, patch?: Partial<ThreadFiltersState>) => void;
   onStatusModeChange: (next: 'active' | 'archived') => void;
   onShowOlder: () => void;
   onSelectThread: (thread: UnifiedThread) => void;
@@ -312,7 +312,7 @@ export function ThreadSidebar({
         : filters.project;
 
   const updateFilters = (patch: Partial<ThreadFiltersState>, closeMenu = false) => {
-    onFiltersChange({ ...filters, ...patch });
+    onFiltersChange({ ...filters, ...patch }, patch);
     if (closeMenu) {
       setMenuOpen(false);
       setOpenSubmenu(null);
