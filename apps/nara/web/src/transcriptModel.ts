@@ -2255,8 +2255,11 @@ function extractRenderedMarkdownMediaUrls(markdown: string): Set<string> {
     proseLines.push(line);
   }
 
-  // 2. Strip inline code spans (`...`, ``...``, etc.).
-  const withoutCode = proseLines.join('\n').replace(/(`+)([\s\S]*?)\1/g, '');
+  // 2. Strip inline code spans (`...`, ``...``, etc.) and HTML comments (`<!-- ... -->`).
+  const withoutCode = proseLines
+    .join('\n')
+    .replace(/(`+)([\s\S]*?)\1/g, '')
+    .replace(/<!--[\s\S]*?-->/g, '');
 
   // 3. Collect reference-style definitions `[id]: url`.
   const definitions = new Map<string, string>();
@@ -2270,9 +2273,22 @@ function extractRenderedMarkdownMediaUrls(markdown: string): Set<string> {
     }
   }
 
-  // 4. Inline images & links: `![alt](url)` or `[label](url)` (optional `<...>` or `"title"`).
+  const isEscapedAt = (source: string, index: number): boolean => {
+    let slashes = 0;
+    for (let i = index - 1; i >= 0 && source[i] === '\\'; i -= 1) {
+      slashes += 1;
+    }
+    return slashes % 2 === 1;
+  };
+
+  // 4. Inline images & links: `![alt](url)` or `[label](url)` (ignoring backslash-escaped openers).
   const inlineRe = /!?\[(?:[^\]\\]|\\.)*\]\(\s*(?:<([^>\r\n]+)>|([^\s)]+))(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)/g;
   while ((match = inlineRe.exec(withoutCode)) !== null) {
+    const startIdx = match.index;
+    const bracketIdx = withoutCode[startIdx] === '!' ? startIdx + 1 : startIdx;
+    // Skip `\[label](url)` (escaped `[`) and `\![alt](url)` when only `!` is escaped?
+    // Note: in CommonMark `\![alt](url)` still renders as a link `[alt](url)`, whereas `\[label](url)` is plain text.
+    if (isEscapedAt(withoutCode, bracketIdx)) continue;
     const dest = (match[1] ?? match[2] ?? '').trim();
     if (dest) urls.add(dest);
   }
@@ -2280,6 +2296,9 @@ function extractRenderedMarkdownMediaUrls(markdown: string): Set<string> {
   // 5. Reference images & links: `![alt][id]` or `[label][id]`.
   const refRe = /!?\[((?:[^\]\\]|\\.)*)\]\[([^\]]*)\]/g;
   while ((match = refRe.exec(withoutCode)) !== null) {
+    const startIdx = match.index;
+    const bracketIdx = withoutCode[startIdx] === '!' ? startIdx + 1 : startIdx;
+    if (isEscapedAt(withoutCode, bracketIdx)) continue;
     const id = (match[2]!.trim() || match[1]!.trim()).toLowerCase();
     const dest = definitions.get(id);
     if (dest) urls.add(dest);

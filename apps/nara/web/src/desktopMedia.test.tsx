@@ -150,6 +150,27 @@ describe('resolveDesktopMediaTarget', () => {
       );
     }
 
+    // Raw attachment paths with `#` or `?` must not be truncated by URL query/hash stripping
+    const rawHashFile = resolveDesktopMediaTarget('/Users/alice/projects/demo/report#final.pdf', BASE_CTX, {
+      kindHint: 'file',
+    });
+    expect(rawHashFile).toEqual({
+      kind: 'desktop-file',
+      fetchUrl: 'xdt-file://open?path=%2FUsers%2Falice%2Fprojects%2Fdemo%2Freport%23final.pdf',
+      fileName: 'report#final.pdf',
+      mediaKind: 'file',
+    });
+    const rawQueryImg = resolveDesktopMediaTarget('/Users/alice/projects/demo/what?.png', BASE_CTX, {
+      kindHint: 'image',
+    });
+    expect(rawQueryImg.kind).toBe('desktop-image');
+    if (rawQueryImg.kind === 'desktop-image') {
+      expect(new URL(rawQueryImg.fetchUrl).searchParams.get('path')).toBe(
+        '/Users/alice/projects/demo/what?.png',
+      );
+      expect(rawQueryImg.fileName).toBe('what?.png');
+    }
+
     // Outside workingDir -> click-only (autoPreview: false, no previewFetchUrl)
     expect(resolveDesktopMediaTarget('/Users/alice/Desktop/cover 1.jpg', BASE_CTX, { kindHint: 'image' })).toEqual({
       kind: 'desktop-image',
@@ -322,6 +343,8 @@ describe('Desktop media preview & attachment download UI', () => {
               '',
               '[![外链徽章](cindy-media://blobs/badge.png)](https://runcindy.com)',
               '',
+              '![协议相对外链](//cdn.example.com/pic.png)',
+              '',
               '下载 [完整报告](reports/final.pdf)',
             ].join('\n')}
             mediaContext={{ ...BASE_CTX, visible: true, cacheScope: 'msg-1', onPreviewImage: onPreview }}
@@ -353,6 +376,10 @@ describe('Desktop media preview & attachment download UI', () => {
         name: 'outside.jpg',
       }),
     );
+
+    // Scheme-relative Markdown image renders directly via <img> without failing in useRemoteDesktopImage
+    const schemeRelativeImg = host.querySelector<HTMLImageElement>('img[alt="协议相对外链"]');
+    expect(schemeRelativeImg?.getAttribute('src')).toBe('//cdn.example.com/pic.png');
 
     // Linked image renders inside <a> without any nested <button>
     const externalLink = host.querySelector<HTMLAnchorElement>('a[href="https://runcindy.com"]');
@@ -402,6 +429,38 @@ describe('Desktop media preview & attachment download UI', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(host.querySelector('button.nara-msg-image-btn')).toBeNull();
     expect(host.querySelector('.nara-msg-attach-chip.is-fallback')?.textContent).toContain('secret.png');
+
+    // Out-of-workdir local image attachment in a non-SSH thread also requires explicit click (no auto-fetch)
+    const onPreview = vi.fn();
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <UserMessageAttachments
+            images={[
+              { url: '/Users/alice/Desktop/outside-user.png', name: 'outside-user.png' },
+            ]}
+            executorId="dev-mac"
+            executorOnline
+            workingDir="/Users/alice/projects/demo"
+            onPreviewImage={onPreview}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushMicrotasks();
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    const clickToOpen = host.querySelector<HTMLButtonElement>('button.nara-msg-attach-chip.is-downloadable');
+    expect(clickToOpen?.textContent).toContain('outside-user.png');
+    await act(async () => {
+      clickToOpen!.click();
+    });
+    expect(onPreview).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: 'xdt-file://open?path=%2FUsers%2Falice%2FDesktop%2Foutside-user.png',
+        name: 'outside-user.png',
+      }),
+    );
   });
 
   it('coalesces in-flight Lightbox original transfer with Download and downloads cached locally-sent images', async () => {

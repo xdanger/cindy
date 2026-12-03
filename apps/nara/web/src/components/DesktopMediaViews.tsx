@@ -70,6 +70,8 @@ export function MediaCategoryIcon({
   }
 }
 
+const DIRECT_IMAGE_URL_RE = /^(?:data:image\/|blob:|https?:\/\/|\/\/[^/\\])/i;
+
 export function useRemoteDesktopImage(opts: {
   fetchUrl: string | null;
   executorId: string;
@@ -101,7 +103,7 @@ export function useRemoteDesktopImage(opts: {
     if (cached) return cached.url;
     const cachedRemote = cacheKey ? remoteMediaCache.get(cacheKey) : null;
     if (cachedRemote) return cachedRemote.url;
-    if (/^(data:image\/|blob:|https?:\/\/)/i.test(fetchUrl)) return fetchUrl;
+    if (DIRECT_IMAGE_URL_RE.test(fetchUrl)) return fetchUrl;
     return null;
   });
   const resolvedForKeyRef = useRef<string | null>(
@@ -162,7 +164,7 @@ export function useRemoteDesktopImage(opts: {
       setFailed(false);
       return;
     }
-    if (/^(data:image\/|blob:|https?:\/\/)/i.test(fetchUrl)) {
+    if (DIRECT_IMAGE_URL_RE.test(fetchUrl)) {
       resolvedForKeyRef.current = cacheKey;
       setResolvedUrl(fetchUrl);
       setFailed(false);

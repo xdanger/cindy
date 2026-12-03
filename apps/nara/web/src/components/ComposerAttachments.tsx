@@ -1196,7 +1196,18 @@ function RemoteImageThumb({
 
   const sentCached = sentMediaPreviewCache.lookup(image.url, image.sha256);
   const target = resolveDesktopMediaTarget(image.url, mediaContext, { kindHint: 'image' });
-  const effectiveUrl = sentCached
+  const autoPreview =
+    Boolean(sentCached) ||
+    target.kind === 'direct-image' ||
+    (target.kind === 'desktop-image' ? target.autoPreview : false);
+  const previewUrl = sentCached
+    ? image.url
+    : target.kind === 'desktop-image'
+      ? (target.previewFetchUrl ?? null)
+      : target.kind === 'direct-image'
+        ? target.url
+        : null;
+  const fullSourceUrl = sentCached
     ? image.url
     : target.kind === 'desktop-image' || target.kind === 'desktop-file'
       ? target.fetchUrl
@@ -1206,20 +1217,49 @@ function RemoteImageThumb({
   const isDirectOrLocal =
     Boolean(sentCached) ||
     target.kind === 'direct-image' ||
-    (effectiveUrl !== null && !isFetchableDesktopMediaUrl(effectiveUrl));
+    (fullSourceUrl !== null && !isFetchableDesktopMediaUrl(fullSourceUrl));
 
   const { resolvedUrl, failed, retry, markFailed } = useRemoteDesktopImage({
-    fetchUrl: effectiveUrl,
+    fetchUrl: autoPreview ? previewUrl : null,
     executorId,
     executorOnline,
     visible,
+    enabled: autoPreview && previewUrl !== null,
     sha256: image.sha256,
     cacheVersion: cacheScope,
     hostRef,
   });
 
-  if (failed) {
-    if (!effectiveUrl) {
+  // Out-of-workdir local image paths require an explicit user click instead of automatic reads.
+  if (!sentCached && target.kind === 'desktop-image' && !target.autoPreview) {
+    return (
+      <span ref={hostRef} className="nara-msg-image-slot">
+        <button
+          type="button"
+          className="nara-msg-attach-chip is-downloadable"
+          disabled={!executorOnline}
+          onClick={() =>
+            onOpen({
+              url: target.fetchUrl,
+              name: image.name,
+              executorId,
+              executorOnline,
+              sha256: image.sha256,
+              isLocalPreview: false,
+            })
+          }
+          title={executorOnline ? image.name : `${image.name} — ${t('composer.attachOffline')}`}
+          aria-label={image.name}
+        >
+          <ImageIcon size={13} aria-hidden="true" />
+          <span className="nara-msg-attach-chip-name">{image.name}</span>
+        </button>
+      </span>
+    );
+  }
+
+  if (failed || (!autoPreview && !fullSourceUrl)) {
+    if (!previewUrl) {
       return (
         <span ref={hostRef} className="nara-msg-image-slot">
           <span className="nara-msg-attach-chip is-fallback" title={image.name}>
@@ -1254,7 +1294,7 @@ function RemoteImageThumb({
         disabled={!resolvedUrl && !executorOnline}
         onClick={() =>
           onOpen({
-            url: effectiveUrl ?? resolvedUrl ?? '',
+            url: fullSourceUrl ?? resolvedUrl ?? '',
             previewUrl: resolvedUrl ?? undefined,
             name: image.name,
             executorId,

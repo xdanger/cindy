@@ -141,11 +141,11 @@ function stripQueryAndHash(value: string): string {
   return queryIdx >= 0 ? beforeHash.slice(0, queryIdx) : beforeHash;
 }
 
-function extractBasename(pathOrUrl: string, fallback = 'attachment'): string {
-  const cleaned = stripQueryAndHash(pathOrUrl).replace(/[\\/]+$/, '');
+function extractBasename(pathOrUrl: string, fallback = 'attachment', isRawFsPath = false): string {
+  const cleaned = (isRawFsPath ? pathOrUrl : stripQueryAndHash(pathOrUrl)).replace(/[\\/]+$/, '');
   const slash = Math.max(cleaned.lastIndexOf('/'), cleaned.lastIndexOf('\\'));
   const rawBase = slash >= 0 ? cleaned.slice(slash + 1) : cleaned;
-  const decoded = safeDecodeURIComponent(rawBase).trim();
+  const decoded = (isRawFsPath ? rawBase : safeDecodeURIComponent(rawBase)).trim();
   return decoded || fallback;
 }
 
@@ -337,9 +337,13 @@ function classifyByExtension(
   pathOrUrl: string,
   fetchUrl: string,
   kindHint: 'image' | 'file' | 'auto',
-  previewOpts?: { autoPreview: boolean; previewFetchUrl?: string },
+  previewOpts?: { autoPreview: boolean; previewFetchUrl?: string; isRawFsPath?: boolean },
 ): ResolvedDesktopMediaTarget {
-  const fileName = extractBasename(pathOrUrl, kindHint === 'image' ? 'image.png' : 'attachment');
+  const fileName = extractBasename(
+    pathOrUrl,
+    kindHint === 'image' ? 'image.png' : 'attachment',
+    previewOpts?.isRawFsPath === true,
+  );
   const ext = extractFileExt(fileName).toLowerCase();
 
   if (ext in VIDEO_EXT_MIME) {
@@ -394,6 +398,7 @@ function resolvePathTarget(
   ctx: DesktopMediaContext,
   kindHint: 'image' | 'file' | 'auto',
   preserved?: PathUrlConstraints,
+  isRawFsPath = false,
 ): ResolvedDesktopMediaTarget {
   const fetchUrl = buildXdtFileUrl(absPath, ctx, 'xdt-file', { preserved });
   if (!fetchUrl) return { kind: 'unresolvable' };
@@ -405,6 +410,7 @@ function resolvePathTarget(
   return classifyByExtension(absPath, fetchUrl, kindHint, {
     autoPreview: Boolean(scopedPreviewUrl),
     previewFetchUrl: scopedPreviewUrl ?? undefined,
+    isRawFsPath,
   });
 }
 
@@ -511,10 +517,9 @@ export function resolveDesktopMediaTarget(
   }
 
   // 7. Raw filesystem path: POSIX absolute, Windows absolute, `~/...`, or workspace-relative.
-  // Markdown destinations follow CommonMark percent-encoding (e.g. `my%20photo.jpg` -> `my photo.jpg`),
-  // whereas raw Desktop attachment paths are already literal filesystem paths.
-  const stripped = stripQueryAndHash(trimmed);
-  const cleanPath = fromMarkdown ? safeDecodeURIComponent(stripped) : stripped;
+  // Markdown destinations follow CommonMark URL syntax (query/hash + percent-encoding),
+  // whereas raw Desktop attachment paths are literal filesystem paths that may contain `#`, `?`, or `%`.
+  const cleanPath = fromMarkdown ? safeDecodeURIComponent(stripQueryAndHash(trimmed)) : trimmed;
   if (!cleanPath || TRAILING_SEP_RE.test(cleanPath)) {
     return { kind: 'unresolvable' };
   }
@@ -549,7 +554,7 @@ export function resolveDesktopMediaTarget(
   }
 
   if (!resolvedAbs) return { kind: 'unresolvable' };
-  return resolvePathTarget(resolvedAbs, ctx, kindHint);
+  return resolvePathTarget(resolvedAbs, ctx, kindHint, undefined, !fromMarkdown);
 }
 
 /**

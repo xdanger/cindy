@@ -1576,6 +1576,8 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
           'Here is the cover:',
           '![cover](cindy-media://blobs/a.png)',
           'Raw ref in inline code: `cindy-media://blobs/b.png`',
+          'Escaped literal link: \\[escaped](cindy-media://blobs/b.png)',
+          '<!-- ![commented out](cindy-media://blobs/b.png) -->',
           '',
           '    ![indented code example](cindy-media://blobs/demo.mp4)',
           '',
