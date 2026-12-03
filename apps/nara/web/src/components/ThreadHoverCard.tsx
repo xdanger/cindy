@@ -17,6 +17,8 @@ const SHOW_DELAY_MS = 400;
 const WARM_WINDOW_MS = 300;
 const VIEWPORT_MARGIN = 8;
 const ANCHOR_GAP = 8;
+/** Below this width the card would be unreadable, so it stays hidden instead of covering the row. */
+const MIN_CARD_WIDTH = 200;
 
 export interface ThreadHoverAnchor {
   top: number;
@@ -101,25 +103,22 @@ export function ThreadHoverCard({
 }) {
   const { t, tp } = useI18n();
   const cardRef = useRef<HTMLDivElement | null>(null);
-  const [position, setPosition] = useState({ top: anchor.top, left: anchor.right + ANCHOR_GAP });
+  const [top, setTop] = useState(anchor.top);
+  // The card only ever sits beside the row: it shrinks to the free space and never slides over it.
+  const left = anchor.right + ANCHOR_GAP;
+  const availableWidth = window.innerWidth - left - VIEWPORT_MARGIN;
 
-  // Keep the card inside the viewport once its real size is known.
+  // Keep the card inside the viewport vertically once its real height is known.
   useLayoutEffect(() => {
-    const el = cardRef.current;
-    const width = el?.offsetWidth ?? 0;
-    const height = el?.offsetHeight ?? 0;
-    const top = Math.max(
-      VIEWPORT_MARGIN,
-      Math.min(anchor.top, window.innerHeight - height - VIEWPORT_MARGIN),
+    const height = cardRef.current?.offsetHeight ?? 0;
+    setTop(
+      Math.max(VIEWPORT_MARGIN, Math.min(anchor.top, window.innerHeight - height - VIEWPORT_MARGIN)),
     );
-    const left = Math.max(
-      VIEWPORT_MARGIN,
-      Math.min(anchor.right + ANCHOR_GAP, window.innerWidth - width - VIEWPORT_MARGIN),
-    );
-    setPosition((prev) => (prev.top === top && prev.left === left ? prev : { top, left }));
-  }, [anchor.top, anchor.right, displayTitle, scheduleHint, thread]);
+  }, [anchor.top, availableWidth, displayTitle, scheduleHint, thread]);
 
   const timestamp = thread.updatedAt || thread.createdAt;
+
+  if (availableWidth < MIN_CARD_WIDTH) return null;
 
   return createPortal(
     <div
@@ -127,7 +126,7 @@ export function ThreadHoverCard({
       id={threadHoverCardId(thread.id)}
       role="tooltip"
       className="nara-thread-hover-card"
-      style={{ top: position.top, left: position.left }}
+      style={{ top, left, maxWidth: Math.min(360, availableWidth) }}
     >
       <div className="nara-thread-hover-title">{displayTitle}</div>
       {timestamp > 0 && (

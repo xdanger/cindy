@@ -113,6 +113,7 @@ export function ThreadSidebar({
   onCancelRenameThread,
   onRenameError,
   onArchiveToggleThread,
+  isThreadPendingCreation,
 }: {
   threads: UnifiedThread[];
   scheduleIndex?: ThreadScheduleIndex;
@@ -151,6 +152,8 @@ export function ThreadSidebar({
   onCancelRenameThread?: () => void;
   onRenameError?: (message: string) => void;
   onArchiveToggleThread?: (thread: UnifiedThread) => void;
+  /** Optimistic rows whose thread does not exist on the runner yet cannot be archived. */
+  isThreadPendingCreation?: (threadId: string) => boolean;
 }) {
   const { t } = useI18n();
   const hoverEnabled = !isMobile && !contextMenuThreadId && !renamingThreadId;
@@ -419,7 +422,10 @@ export function ThreadSidebar({
     const tooltip = scheduleHint ? `${baseTooltip}\n${scheduleHint}` : baseTooltip;
     const caps = resolveThreadMenuCapabilities(thread);
     const archiveAction =
-      !isMobile && onArchiveToggleThread && !caps.writesBlocked
+      !isMobile &&
+      onArchiveToggleThread &&
+      !caps.writesBlocked &&
+      !isThreadPendingCreation?.(thread.id)
         ? caps.canUnarchive
           ? 'unarchive'
           : caps.canArchive
@@ -449,6 +455,12 @@ export function ThreadSidebar({
         onPointerEnter={(e) => onRowPointerEnter(e, thread.id)}
         onPointerLeave={dismissHover}
         onPointerDown={dismissHover}
+        onContextMenu={(e) => {
+          if (!onThreadContextMenu) return;
+          e.preventDefault();
+          e.stopPropagation();
+          onThreadContextMenu(thread, resolveContextMenuAnchor(e));
+        }}
       >
       <button
         type="button"
@@ -459,12 +471,6 @@ export function ThreadSidebar({
           if (isMobile || !thread.executorOnline || !onStartRenameThread) return;
           e.stopPropagation();
           onStartRenameThread(thread);
-        }}
-        onContextMenu={(e) => {
-          if (!onThreadContextMenu) return;
-          e.preventDefault();
-          e.stopPropagation();
-          onThreadContextMenu(thread, resolveContextMenuAnchor(e));
         }}
         title={isMobile ? tooltip : undefined}
       >

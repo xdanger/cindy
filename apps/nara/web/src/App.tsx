@@ -6477,6 +6477,25 @@ export function App() {
     [executeArchiveThread, showToast, t],
   );
 
+  // Sidebar quick archive: one flow at a time, so a slow worktree preview can never retarget
+  // a confirmation that is already open for another thread.
+  const quickArchiveBusyRef = useRef(false);
+  const threadModalOpenRef = useRef(false);
+  threadModalOpenRef.current = threadModal !== null;
+  const handleQuickArchiveToggle = useCallback(
+    async (thread: UnifiedThread) => {
+      if (quickArchiveBusyRef.current || threadModalOpenRef.current) return;
+      if (pendingCreationsRef.current[thread.id]) return;
+      quickArchiveBusyRef.current = true;
+      try {
+        await handleRequestArchiveToggle(thread);
+      } finally {
+        quickArchiveBusyRef.current = false;
+      }
+    },
+    [handleRequestArchiveToggle],
+  );
+
   const executeDeleteThread = useCallback(
     async (thread: UnifiedThread) => {
       const targetId = thread.id;
@@ -6827,7 +6846,8 @@ export function App() {
         sidebarBottomSlot={sidebarBottomSlot}
         contextMenuThreadId={threadContextMenu?.threadId ?? null}
         renamingThreadId={renamingThreadId}
-        onArchiveToggleThread={(thread) => void handleRequestArchiveToggle(thread)}
+        onArchiveToggleThread={(thread) => void handleQuickArchiveToggle(thread)}
+        isThreadPendingCreation={(threadId) => Boolean(pendingCreationsById[threadId])}
         onToggleSidebar={() => setSidebarOpen(false)}
         onToggleSearch={() =>
           setSearchOpen((v) => {

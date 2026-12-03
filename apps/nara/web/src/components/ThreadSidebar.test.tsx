@@ -509,7 +509,7 @@ describe('Thread list keyboard navigation', () => {
     expect(inputEv.defaultPrevented).toBe(false);
   });
 
-  // Basis: Desktop thread rows reveal the full title and device in a hover card and offer a one-click archive action; touch pointers must not open the card, and running or offline threads must not be archivable from the row.
+  // Basis: Desktop thread rows reveal the full title and device in a hover card and offer a one-click archive action; touch pointers must not open the card, running, offline or not-yet-created threads must not be archivable from the row, and right-click must keep opening the thread menu over the action.
   // Coverage gap: no ThreadSidebar test exercised pointer hover or the row-level archive action; archive was only reachable through the context menu.
   // Minimal failing input: a mouse pointer resting on a row for the show delay, a touch pointer doing the same, and clicks on the row action of idle/running/offline threads.
   // Tier: unit
@@ -517,12 +517,19 @@ describe('Thread list keyboard navigation', () => {
     vi.useFakeTimers();
     try {
       const onArchiveToggleThread = vi.fn();
+      const onThreadContextMenu = vi.fn();
       const threads = [
         makeThread({ id: 't-idle', title: 'A very long idle thread title', updatedAt: 4_000 }),
         makeThread({ id: 't-running', title: 'Running', running: true, updatedAt: 3_000 }),
         makeThread({ id: 't-offline', title: 'Offline', executorOnline: false, updatedAt: 2_000 }),
+        makeThread({ id: 't-pending', title: 'Pending', updatedAt: 1_000 }),
       ];
-      renderThreadSidebar({ threads, onArchiveToggleThread });
+      renderThreadSidebar({
+        threads,
+        onArchiveToggleThread,
+        onThreadContextMenu,
+        isThreadPendingCreation: (id) => id === 't-pending',
+      });
 
       const wraps = [...container.querySelectorAll<HTMLElement>('.nara-thread-row-wrap')];
       const hoverRow = (el: HTMLElement, pointerType: string) => {
@@ -547,6 +554,14 @@ describe('Thread list keyboard navigation', () => {
       );
       expect(actions[1]!.disabled).toBe(true);
       expect(actions[2]).toBeNull();
+      expect(actions[3]).toBeNull();
+
+      act(() => {
+        actions[0]!.dispatchEvent(
+          new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 5, clientY: 6 }),
+        );
+      });
+      expect(onThreadContextMenu).toHaveBeenCalledWith(threads[0], { x: 5, y: 6 });
 
       act(() => {
         actions[0]!.click();
