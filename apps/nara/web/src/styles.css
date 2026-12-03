@@ -3570,19 +3570,8 @@ button:disabled {
   gap: 6px;
   margin-left: auto;
   max-width: 100%;
+  min-width: 0;
   flex-shrink: 0;
-}
-
-@container (max-width: 440px) {
-  .nara-icard-step-track {
-    display: none;
-  }
-  .nara-icard-stepper {
-    gap: 5px;
-  }
-  .nara-icard-header-right {
-    gap: 4px;
-  }
 }
 
 .nara-icard-icon {
@@ -3688,6 +3677,20 @@ button:disabled {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+}
+
+@container (max-width: 440px) {
+  .nara-icard-step-track {
+    display: none;
+  }
+  .nara-icard-stepper {
+    gap: 5px;
+  }
+  .nara-icard-header-right {
+    gap: 4px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
 }
 
 .nara-icard-step-seg {
