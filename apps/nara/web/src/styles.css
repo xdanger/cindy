@@ -11171,6 +11171,150 @@ button:disabled {
   flex-shrink: 0;
 }
 
+/* ─── Thread Row Hover: quick archive action + info card ─────────────────── */
+.nara-thread-row-wrap {
+  position: relative;
+  min-width: 0;
+}
+
+.nara-thread-row-wrap:hover > .nara-thread-row:not(.active) {
+  background: var(--nara-hover);
+}
+
+.nara-thread-row-action {
+  position: absolute;
+  top: 3px;
+  right: 4px;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--nara-fg-muted);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease, color 0.12s ease;
+}
+
+.nara-thread-row-wrap:hover > .nara-thread-row-action {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.nara-thread-row-action:hover:not(:disabled) {
+  color: var(--nara-fg);
+}
+
+.nara-thread-row-wrap:hover > .nara-thread-row-action:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* Fade the row text out under the action instead of reflowing it. */
+.nara-thread-row-wrap.has-action:hover .nara-thread-title-row {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 44px), transparent calc(100% - 24px));
+  mask-image: linear-gradient(to right, #000 calc(100% - 44px), transparent calc(100% - 24px));
+}
+
+@media (hover: none), (pointer: coarse) {
+  .nara-thread-row-action {
+    display: none;
+  }
+  .nara-thread-row-wrap.has-action:hover .nara-thread-title-row {
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+}
+
+.nara-thread-hover-card {
+  position: fixed;
+  z-index: 110;
+  width: max-content;
+  min-width: 200px;
+  max-width: min(360px, calc(100vw - 16px));
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--nara-elevated);
+  box-shadow: var(--nara-shadow-popover);
+  pointer-events: none;
+  animation: nara-thread-hover-in 0.12s ease-out;
+}
+
+@keyframes nara-thread-hover-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.nara-thread-hover-title {
+  font-size: 0.875rem;
+  line-height: 1.35;
+  font-weight: 500;
+  color: var(--nara-fg);
+  overflow-wrap: anywhere;
+}
+
+.nara-thread-hover-time {
+  margin-top: 1px;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  color: var(--nara-fg-muted);
+}
+
+.nara-thread-hover-meta {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 14px;
+  row-gap: 3px;
+  margin: 8px 0 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--nara-border);
+  font-size: 0.75rem;
+  line-height: 1.5;
+}
+
+.nara-thread-hover-meta dt {
+  color: var(--nara-fg-muted);
+}
+
+.nara-thread-hover-meta dd {
+  margin: 0;
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  color: var(--nara-fg-secondary);
+  overflow-wrap: anywhere;
+}
+
+.nara-thread-hover-meta dd > svg {
+  flex-shrink: 0;
+  margin-top: 3px;
+  color: var(--nara-fg-muted);
+}
+
+.nara-thread-hover-meta dd > span {
+  min-width: 0;
+}
+
+.nara-thread-hover-offline {
+  flex-shrink: 0;
+  color: var(--nara-fg-muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-thread-hover-card {
+    animation: none;
+  }
+  .nara-thread-row-action {
+    transition: none;
+  }
+}
+
 .nara-inline-rename {
   display: flex;
   align-items: center;

@@ -6827,6 +6827,7 @@ export function App() {
         sidebarBottomSlot={sidebarBottomSlot}
         contextMenuThreadId={threadContextMenu?.threadId ?? null}
         renamingThreadId={renamingThreadId}
+        onArchiveToggleThread={(thread) => void handleRequestArchiveToggle(thread)}
         onToggleSidebar={() => setSidebarOpen(false)}
         onToggleSearch={() =>
           setSearchOpen((v) => {
