@@ -961,6 +961,21 @@ const zhHantLzh: MessageCatalog = {
   'orca.sidebar.collabBadge': "協同 Worker {count} 員",
   'orca.modal.permissionDefault': "從常制",
   'orca.toast.dispatchFailed': "Worker 已置，然初命未達：{reason}",
+  'thread.permissionSwitchLockedReview': '審閱差事不得易權柄',
+  'settings.general.defaultPermissionTitle': '常例權柄',
+  'settings.general.defaultPermissionDesc': '用於新起會話；擇非自審者，入力處顯權柄之目。',
+  'permission.triggerAria': '權柄：{mode}',
+  'permission.menuLabel': '權柄之制',
+  'permission.mode.ask.label': '預設權柄',
+  'permission.mode.ask.desc': '遇事須君允諾。',
+  'permission.mode.acceptEdits.label': '許修改',
+  'permission.mode.acceptEdits.desc': '徑改文卷，餘事請示。',
+  'permission.mode.auto.label': '自審',
+  'permission.mode.auto.desc': '由智核代審，或稍候片刻。',
+  'permission.mode.plan.label': '謀定模式',
+  'permission.mode.plan.desc': '但籌謀劃，不動文卷。',
+  'permission.mode.bypassPermissions.label': '完全存取',
+  'permission.mode.bypassPermissions.desc': '諸事徑行，毋庸再問。',
 };
 
 export default zhHantLzh;

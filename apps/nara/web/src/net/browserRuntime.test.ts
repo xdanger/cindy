@@ -4364,11 +4364,16 @@ describe('BrowserNaraRuntime & review regressions', () => {
         {
           lastModel: dirModel,
           lastModelForDir: { workingDir: '/Users/dev/rolling', model: dirModel },
+          lastPermissionMode: 'bypassPermissions',
+          lastPermissionModeForDir: {
+            workingDir: '/Users/dev/rolling',
+            permissionMode: 'bypassPermissions',
+          },
         },
         scope,
       );
-      // Old leader subsequently broadcasts user-prefs without supportsDirModel, carrying a stale
-      // non-empty lastModelByDir snapshot that lacks `/Users/dev/rolling` (and has an older entry).
+      // Old leader subsequently broadcasts user-prefs without supportsDirModel or
+      // supportsDirPermission, carrying a stale snapshot that lacks `/dev/rolling` entries.
       const staleDirModel = {
         itemId: 'model:openai:gpt-5.4',
         harness: 'codex' as const,
@@ -4395,12 +4400,24 @@ describe('BrowserNaraRuntime & review regressions', () => {
         '/Users/dev/cindy': staleDirModel,
         '/Users/dev/rolling': dirModel,
       });
+      expect(rtFollower.getLastExecutorComposerPrefs('dev-1')?.lastPermissionMode).toBe(
+        'bypassPermissions',
+      );
+      expect(rtFollower.getLastExecutorComposerPrefs('dev-1')?.lastPermissionModeByDir).toEqual({
+        '/Users/dev/rolling':
+          'bypassPermissions',
+      });
       const persistedAfterRolling = (await rtFollower.localCache.getAllUserPrefs(scope)).find(
         (p) => p.kind === 'executor' && p.deviceId === 'dev-1',
       );
       expect(persistedAfterRolling?.executorPrefs?.lastModelByDir?.['/Users/dev/rolling']).toEqual(
         dirModel,
       );
+      expect(
+        persistedAfterRolling?.executorPrefs?.lastPermissionModeByDir?.[
+          '/Users/dev/rolling'
+        ],
+      ).toBe('bypassPermissions');
       rtFollower.dispose();
 
       rt2.dispose();
@@ -4809,6 +4826,57 @@ describe('BrowserNaraRuntime & review regressions', () => {
 
       unsub();
       promoteSpy.mockRestore();
+      rt.dispose();
+    });
+
+    // Test value:
+    // - Production entry & observable result: `BrowserNaraRuntime.setThreadPermissionMode`.
+    // - Rule basis: Changing permission mode mid-session invokes `maker:set-permission-mode` on the runner, updates local cached thread/session permission state when the host did not emit an inline patch, and emits `threads-changed`.
+    // - Coverage gap: `setThreadPermissionMode` was newly added and had no runtime invoke/cache test.
+    // - Minimal failing input: Calling `setThreadPermissionMode('dev-1::s-perm', 'bypassPermissions')` without invoking `maker:set-permission-mode` or leaving stale `permissionMode` in cached thread messages.
+    // - Tier: unit
+    it('invokes maker:set-permission-mode and updates cached thread permissionMode', async () => {
+      const rt = new BrowserNaraRuntime();
+      const intern = rt as unknown as {
+        controller: { invoke: (deviceId: string, channel: string, args?: unknown[]) => Promise<unknown> };
+        threadMessagesMemCache: Map<string, { session: Record<string, unknown>; messages: unknown[] }>;
+        recordSessionModelFields: (
+          threadId: string,
+          patch: Record<string, unknown>,
+          opts?: { fromHost?: boolean },
+        ) => void;
+      };
+      const invokeSpy = vi.spyOn(intern.controller, 'invoke').mockImplementation(async () => {
+        // Simulate an unrelated model/effort patch arriving before the permission RPC returns.
+        intern.recordSessionModelFields(
+          'dev-1::s-perm',
+          { model: 'claude-sonnet', effort: 'high' },
+          { fromHost: true },
+        );
+        return { ok: true };
+      });
+      const changedReasons: string[] = [];
+      const unsub = rt.onEvent((ev) => {
+        if (ev.type === 'threads-changed') changedReasons.push(ev.data.reason);
+      });
+
+      intern.threadMessagesMemCache.set('dev-1::s-perm', {
+        session: { id: 's-perm', permissionMode: 'ask' },
+        messages: [],
+      });
+
+      const res = await rt.setThreadPermissionMode('dev-1::s-perm', 'bypassPermissions');
+      expect(res.hostPatchedDuringSwitch).toBe(false);
+      expect(invokeSpy).toHaveBeenCalledWith('dev-1', 'maker:set-permission-mode', [
+        's-perm',
+        'bypassPermissions',
+      ]);
+      expect(intern.threadMessagesMemCache.get('dev-1::s-perm')?.session.permissionMode).toBe(
+        'bypassPermissions',
+      );
+      expect(changedReasons).toContain('set-permission-mode');
+
+      unsub();
       rt.dispose();
     });
   });

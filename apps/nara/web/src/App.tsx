@@ -277,6 +277,15 @@ import {
   type ShortcutOverrides,
 } from './shortcuts';
 import {
+  DEFAULT_PERMISSION_MODE,
+  defaultPermissionModeStorageKey,
+  loadDefaultPermissionMode,
+  normalizeDefaultPermissionMode,
+  saveDefaultPermissionMode,
+  type DefaultPermissionMode,
+  type SharedPermissionMode,
+} from './permissionMode';
+import {
   CoalescedSyncScheduler,
   INITIAL_SYNC_DIAGNOSTICS,
   getActiveSyncErrorCount,
@@ -644,6 +653,7 @@ export function App() {
         'agentDeviceId',
         'effort',
         'fastMode',
+        'permissionMode',
         'remoteHostId',
         'source',
       ] as const;
@@ -724,6 +734,16 @@ export function App() {
             patch.fastMode === true || patch.fastMode === 'ultrafast' ? patch.fastMode : false;
           if ((next.fastMode ?? false) !== val) {
             next.fastMode = val;
+            changed = true;
+          }
+        }
+        if (canApplyField('permissionMode')) {
+          const val =
+            typeof patch.permissionMode === 'string' && patch.permissionMode.trim()
+              ? patch.permissionMode.trim()
+              : null;
+          if ((next.permissionMode ?? null) !== val) {
+            next.permissionMode = val;
             changed = true;
           }
         }
@@ -833,6 +853,9 @@ export function App() {
   const [shortcutOverrides, setShortcutOverrides] = useState<ShortcutOverrides>(loadShortcutOverrides);
   const shortcutBindings = useMemo(() => resolveShortcutBindings(shortcutOverrides), [shortcutOverrides]);
   const [sendMode, setSendMode] = useState<ComposerSendMode>(loadComposerSendMode);
+  const [defaultPermissionMode, setDefaultPermissionMode] = useState<DefaultPermissionMode>(
+    DEFAULT_PERMISSION_MODE,
+  );
   const isRecordingShortcutRef = useRef(false);
 
   // Version update prompt & opt-in guarded auto-reload
@@ -1048,14 +1071,34 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    setDefaultPermissionMode(loadDefaultPermissionMode(authScopeKey));
+  }, [authScopeKey]);
+
+  const handleChangeDefaultPermissionMode = useCallback(
+    (next: DefaultPermissionMode) => {
+      setDefaultPermissionMode(next);
+      saveDefaultPermissionMode(authScopeKey, next);
+    },
+    [authScopeKey],
+  );
+
+  useEffect(() => {
+    const permKey = defaultPermissionModeStorageKey(authScopeKey);
     const onStorage = (event: StorageEvent) => {
       if (event.key === null || event.key === SEND_MODE_STORAGE_KEY) {
         setSendMode(isComposerSendMode(event.newValue) ? event.newValue : loadComposerSendMode());
       }
+      if (permKey && (event.key === null || event.key === permKey)) {
+        setDefaultPermissionMode(
+          event.key === permKey
+            ? normalizeDefaultPermissionMode(event.newValue)
+            : loadDefaultPermissionMode(authScopeKey),
+        );
+      }
     };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
-  }, []);
+  }, [authScopeKey]);
 
   const handleUpdateShortcut = useCallback((actionId: ShortcutActionId, combo: string) => {
     setShortcutOverrides((prev) => {
@@ -5577,6 +5620,7 @@ export function App() {
         agentDeviceId: draft.agentDeviceId,
         effort: draft.effort,
         fastMode: draft.fastMode,
+        permissionMode: draft.permissionMode ?? null,
         prompt: draft.prompt,
         attachments: draft.attachments,
         slashCommandRanges: draft.slashCommandRanges,
@@ -5670,6 +5714,7 @@ export function App() {
         workingDir: entry.payload.workingDir,
         prompt: entry.payload.prompt,
         modelSelection: entry.modelSelection,
+        permissionMode: entry.payload.permissionMode ?? null,
         attachments: entry.draftFiles,
         keepProtected: entry.uncertainTimeout,
         error: entry.error,
@@ -7154,6 +7199,23 @@ export function App() {
                 closeTab: displayShortcuts.closeTab,
               }}
               sendMode={sendMode}
+              defaultPermissionMode={defaultPermissionMode}
+              onSetPermissionMode={async (targetId: string, nextMode: SharedPermissionMode) => {
+                const startPermRev =
+                  sessionModelFieldRevRef.current.get(targetId)?.get('permissionMode') ?? 0;
+                const res = await api.setThreadPermissionMode(targetId, nextMode);
+                const hostAlreadyPatched =
+                  res.hostPatchedDuringSwitch === true ||
+                  (sessionModelFieldRevRef.current.get(targetId)?.get('permissionMode') ?? 0) !==
+                    startPermRev;
+                if (!hostAlreadyPatched) {
+                  applySessionModelFieldsToThread(
+                    targetId,
+                    { permissionMode: nextMode },
+                    { authoritative: true },
+                  );
+                }
+              }}
               onSelectTab={handleSelectThreadTab}
               onCloseTab={handleCloseFeatureTab}
               onEditPendingCreation={
@@ -7592,12 +7654,14 @@ export function App() {
           overrides={shortcutOverrides}
           allowPwaAliases={allowPwaShortcutAliases}
           sendMode={sendMode}
+          defaultPermissionMode={defaultPermissionMode}
           notificationsEnabled={notificationsEnabled}
           notificationCapability={notificationCapability}
           autoReloadOnUpdate={versionUpdate.autoReloadEnabled}
           diagnosticsEnabled={diagnosticsStatus.enabled}
           installHintKind={installHintKind}
           onChangeSendMode={handleChangeSendMode}
+          onChangeDefaultPermissionMode={handleChangeDefaultPermissionMode}
           onThemeChange={handleThemeChange}
           onPaletteChange={handlePaletteChange}
           onTextSizeChange={handleTextSizeChange}
@@ -7626,6 +7690,7 @@ export function App() {
         restoreDraft={newThreadRestoreDraft}
         sendShortcut={displayShortcuts.sendMessage}
         sendMode={sendMode}
+        defaultPermissionMode={defaultPermissionMode}
         onRefreshRunners={handleRefreshRunners}
         onDraftBusyChange={handleNewThreadDraftBusyChange}
         onConsumeRestoreDraft={() => setNewThreadRestoreDraft(null)}

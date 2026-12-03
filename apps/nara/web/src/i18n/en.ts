@@ -961,6 +961,21 @@ export const en = {
   'orca.sidebar.collabBadge': "{count} Workers",
   'orca.modal.permissionDefault': "Default",
   'orca.toast.dispatchFailed': "Worker created, but initial task failed to dispatch: {reason}",
+  'thread.permissionSwitchLockedReview': 'Permission is fixed for review threads',
+  'settings.general.defaultPermissionTitle': 'Default permission',
+  'settings.general.defaultPermissionDesc': 'Used for new threads. Non-auto modes show a permission menu in composers.',
+  'permission.triggerAria': 'Permission: {mode}',
+  'permission.menuLabel': 'Permission mode',
+  'permission.mode.ask.label': 'Default permissions',
+  'permission.mode.ask.desc': 'Confirm actions when needed.',
+  'permission.mode.acceptEdits.label': 'Auto accept edits',
+  'permission.mode.acceptEdits.desc': 'Edit files directly; confirm other actions.',
+  'permission.mode.auto.label': 'Auto approval',
+  'permission.mode.auto.desc': 'AI reviews actions; may add wait time.',
+  'permission.mode.plan.label': 'Plan mode',
+  'permission.mode.plan.desc': 'Plan only; no file edits.',
+  'permission.mode.bypassPermissions.label': 'Full access',
+  'permission.mode.bypassPermissions.desc': 'Run all actions without asking.',
 } as const;
 
 export type MessageKey = keyof typeof en;

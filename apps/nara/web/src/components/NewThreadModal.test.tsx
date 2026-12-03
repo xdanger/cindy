@@ -726,4 +726,244 @@ describe('NewThreadModal per-directory model/harness/effort memory', () => {
     expect(modelPillText()).toContain('Claude Opus 5.5');
     expect(modelPillText()).toContain('Low');
   });
+
+  // Test value:
+  // - Production entry & observable result: `NewThreadModal` permission menu visibility, submission `permissionMode`, and per-directory permission memory across directory switches and reopens.
+  // - Rule basis: Default `auto` hides the composer permission menu and submits `auto`; non-auto defaults reveal the compact icon menu and remember permission mode per working directory alongside model/harness/effort.
+  // - Coverage gap: Existing NewThreadModal tests only covered model/harness/effort per directory and did not verify permission menu visibility or per-directory permission persistence.
+  // - Minimal failing input: Rendering with `defaultPermissionMode="auto"` showing the permission icon, or switching from `repo-a` (`ask`) to `repo-b` (`bypassPermissions`) losing the per-directory permission mode.
+  // - Tier: unit
+  it('hides permission menu under auto default and remembers per-directory permission mode when non-auto default is active', async () => {
+    const onSubmitDraft = vi.fn();
+
+    // 1. Default `auto`: no permission icon trigger, submits `permissionMode: 'auto'`.
+    renderModal({ onSubmitDraft, defaultPermissionMode: 'auto' });
+    await flushMicrotasks();
+    expect(container.querySelector('[data-testid="nara-permission-trigger"]')).toBeNull();
+    clickButton('.nara-send-circle');
+    await flushMicrotasks();
+    await vi.waitFor(() => expect(onSubmitDraft).toHaveBeenCalledTimes(1));
+    expect(onSubmitDraft.mock.calls[0]![0]).toMatchObject({
+      permissionMode: 'auto',
+    });
+
+    // 2. Non-auto default (`bypassPermissions`): icon menu appears, and distinct permissions per directory are remembered.
+    onSubmitDraft.mockClear();
+    renderModal({ open: true, onSubmitDraft, defaultPermissionMode: 'bypassPermissions' });
+    await flushMicrotasks();
+
+    await selectWorkdirByText('repo-a');
+    const permTrigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="nara-permission-trigger"]',
+    );
+    expect(permTrigger).not.toBeNull();
+    expect(permTrigger!.getAttribute('aria-label')).toContain('Full access');
+
+    // Change repo-a to `ask` (Default permissions)
+    clickButton(permTrigger!);
+    await flushMicrotasks();
+    clickButton('[data-permission-mode="ask"]');
+    await flushMicrotasks();
+    expect(
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="nara-permission-trigger"]')
+        ?.getAttribute('aria-label'),
+    ).toContain('Default permissions');
+
+    // Switch to repo-b (unseen) -> falls back to Settings default `bypassPermissions`, then pick `acceptEdits`
+    await selectWorkdirByText('repo-b');
+    expect(
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="nara-permission-trigger"]')
+        ?.getAttribute('aria-label'),
+    ).toContain('Full access');
+    clickButton('[data-testid="nara-permission-trigger"]');
+    await flushMicrotasks();
+    clickButton('[data-permission-mode="acceptEdits"]');
+    await flushMicrotasks();
+
+    // Switch back to repo-a -> restores `ask` and submits `ask`
+    await selectWorkdirByText('repo-a');
+    expect(
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="nara-permission-trigger"]')
+        ?.getAttribute('aria-label'),
+    ).toContain('Default permissions');
+    clickButton('.nara-send-circle');
+    await flushMicrotasks();
+    await vi.waitFor(() => expect(onSubmitDraft).toHaveBeenCalledTimes(1));
+    expect(onSubmitDraft.mock.calls[0]![0]).toMatchObject({
+      workingDir: '/workspace/repo-a',
+      permissionMode: 'ask',
+    });
+
+    // Reopen and switch to repo-b -> restores `acceptEdits` and submits `acceptEdits`
+    renderModal({ open: false, onSubmitDraft, defaultPermissionMode: 'bypassPermissions' });
+    renderModal({ open: true, onSubmitDraft, defaultPermissionMode: 'bypassPermissions' });
+    await flushMicrotasks();
+    await selectWorkdirByText('repo-b');
+    clickButton('.nara-send-circle');
+    await flushMicrotasks();
+    await vi.waitFor(() => expect(onSubmitDraft).toHaveBeenCalledTimes(2));
+    expect(onSubmitDraft.mock.calls[1]![0]).toMatchObject({
+      workingDir: '/workspace/repo-b',
+      permissionMode: 'acceptEdits',
+    });
+  });
+
+  // Test value:
+  // - Production entry & observable result: `NewThreadModal` stability on late `threads` history sync and synced draft explicit `permissionMode` preservation across browsers.
+  // - Rule basis: High-risk authorization rule (late history sync must never silently elevate an open draft to Full access) and cross-device continuity (resuming a synced draft preserves its explicit permission mode even on a browser whose default is `auto`).
+  // - Coverage gap: Prior tests did not cover asynchronous thread-list arrival after modal open or synced draft permission restoration under `auto` default.
+  // - Minimal failing input: Opening modal under `ask` default with empty `threads` and receiving a historical `bypassPermissions` thread; or resuming a synced draft with `permissionMode: 'ask'` under `defaultPermissionMode="auto"`.
+  // - Tier: unit
+  it('keeps open draft permission stable on late history sync and preserves explicit synced draft permission', async () => {
+    const onSubmitDraft = vi.fn();
+    executorPrefsStore.set('dev-mac', {
+      lastWorkingDir: '/workspace/repo-a',
+      updatedAt: 1,
+    });
+
+    // 1. Open with default `ask` and empty threads (cold boot before history sync finishes).
+    renderModal({ open: true, onSubmitDraft, defaultPermissionMode: 'ask', threads: [] });
+    await flushMicrotasks();
+    expect(
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="nara-permission-trigger"]')
+        ?.getAttribute('aria-label'),
+    ).toContain('Default permissions');
+
+    // Late thread-list sync arrives with an older Full access thread in the same directory:
+    // must NOT silently elevate the open draft to `bypassPermissions`.
+    renderModal({
+      open: true,
+      onSubmitDraft,
+      defaultPermissionMode: 'ask',
+      threads: [
+        {
+          id: 'dev-mac::old-full',
+          sessionId: 'old-full',
+          executorId: 'dev-mac',
+          executorName: 'MacBook',
+          executorOnline: true,
+          title: 'Old Full access task',
+          preview: null,
+          workingDir: '/workspace/repo-a',
+          projectDir: '/workspace/repo-a',
+          projectName: 'repo-a',
+          agentKind: 'claude-code',
+          model: 'claude-opus-5-5',
+          providerId: 'anthropic',
+          effort: 'high',
+          fastMode: false,
+          permissionMode: 'bypassPermissions',
+          status: 'active',
+          pinned: false,
+          running: false,
+          needsYou: false,
+          waitingOn: 'none',
+          pendingInteractionCount: 0,
+          createdAt: 2000,
+          updatedAt: 2000,
+        },
+      ],
+    });
+    await flushMicrotasks();
+    expect(
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="nara-permission-trigger"]')
+        ?.getAttribute('aria-label'),
+    ).toContain('Default permissions');
+    clickButton('.nara-send-circle');
+    await flushMicrotasks();
+    await vi.waitFor(() => expect(onSubmitDraft).toHaveBeenCalledTimes(1));
+    expect(onSubmitDraft.mock.calls[0]![0]).toMatchObject({
+      permissionMode: 'ask',
+    });
+
+    // 2. Synced cloud draft with an explicit `ask` permission resumed on a browser with `auto` default:
+    // preserves `ask` and exposes the permission trigger so it won't silently submit under `auto`.
+    onSubmitDraft.mockClear();
+    executorPrefsStore.delete('dev-mac');
+    renderModal({ open: true, onSubmitDraft, defaultPermissionMode: 'auto', threads: [] });
+    await flushMicrotasks();
+    act(() => {
+      newThreadDraftStore.applyCloudDraft('acct-dir-mem', {
+        schemaVersion: 1,
+        prompt: 'continue synced work',
+        executorId: 'dev-mac',
+        workingDir: '/workspace/repo-a',
+        modelSelection: null,
+        permissionMode: 'ask',
+        attachments: [],
+        serverRev: 2,
+        updatedAt: Date.now() + 2000,
+        cleared: false,
+      });
+    });
+    await flushMicrotasks();
+    const resumedTrigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="nara-permission-trigger"]',
+    );
+    expect(resumedTrigger).not.toBeNull();
+    expect(resumedTrigger!.getAttribute('aria-label')).toContain('Default permissions');
+    clickButton('.nara-send-circle');
+    await flushMicrotasks();
+    await vi.waitFor(() => expect(onSubmitDraft).toHaveBeenCalledTimes(1));
+    expect(onSubmitDraft.mock.calls[0]![0]).toMatchObject({
+      workingDir: '/workspace/repo-a',
+      permissionMode: 'ask',
+    });
+
+    // 3. Fallback rule: under `defaultPermissionMode="auto"`, if the selected engine does not
+    // support `auto` (e.g. an ACP engine offering only ask/plan/bypassPermissions), NewThreadModal
+    // must still show the permission icon so the user can see and change it before sending.
+    onSubmitDraft.mockClear();
+    newThreadDraftStore.clearDraft('acct-dir-mem');
+    const baseMacMeta = metaByDevice.get('dev-mac')!;
+    metaByDevice.set('dev-mac', {
+      ...baseMacMeta,
+      pluginEngines: [
+        {
+          ghostId: 'antigravity',
+          providerId: 'acp-plugin:antigravity:acp',
+          name: 'Antigravity',
+          status: 'ready',
+          defaultPermissionMode: 'ask',
+          permissionModes: ['ask', 'plan', 'bypassPermissions'],
+          models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
+        },
+      ],
+    });
+    executorPrefsStore.set('dev-mac', {
+      lastWorkingDir: '/workspace/repo-a',
+      lastModelByDir: {
+        '/workspace/repo-a': {
+          itemId: 'plugin:acp-plugin:antigravity:acp:gemini-4-neon',
+          harness: 'acp',
+          effort: '',
+          speed: false,
+        },
+      },
+      updatedAt: 2,
+    });
+    renderModal({ open: false, onSubmitDraft, defaultPermissionMode: 'auto', threads: [] });
+    renderModal({ open: true, onSubmitDraft, defaultPermissionMode: 'auto', threads: [] });
+    await flushMicrotasks();
+    const acpFallbackTrigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="nara-permission-trigger"]',
+    );
+    expect(acpFallbackTrigger).not.toBeNull();
+    expect(acpFallbackTrigger!.getAttribute('aria-label')).toContain('Default permissions');
+    clickButton(acpFallbackTrigger!);
+    await flushMicrotasks();
+    clickButton('[data-permission-mode="bypassPermissions"]');
+    await flushMicrotasks();
+    clickButton('.nara-send-circle');
+    await flushMicrotasks();
+    await vi.waitFor(() => expect(onSubmitDraft).toHaveBeenCalledTimes(1));
+    expect(onSubmitDraft.mock.calls[0]![0]).toMatchObject({
+      permissionMode: 'bypassPermissions',
+    });
+  });
 });

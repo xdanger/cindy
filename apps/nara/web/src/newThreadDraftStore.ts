@@ -13,6 +13,7 @@
  */
 import type { NaraAttachmentCategory, NaraSerializedAttachment } from './attachments';
 import type { ModelSelectionState } from './modelPicker';
+import { normalizeStoredPermissionMode, type SharedPermissionMode } from './permissionMode';
 import { randomUuid } from './net/browserCrypto';
 
 const DEFAULT_CHANNEL_NAME = 'nara_new_thread_draft_sync_v1';
@@ -56,6 +57,7 @@ export interface NewThreadDraft {
   executorId: string;
   workingDir: string;
   modelSelection: ModelSelectionState | null;
+  permissionMode?: SharedPermissionMode | null;
   attachments: NewThreadDraftAttachment[];
   rev: number;
   serverRev: number;
@@ -114,6 +116,7 @@ export interface NewThreadDraftLiveTransport {
       executorId: string;
       workingDir: string;
       modelSelection: ModelSelectionState | null;
+      permissionMode?: SharedPermissionMode | null;
       attachments: NewThreadDraftAttachment[];
       updatedAt: number;
       expectedServerRev: number;
@@ -175,6 +178,7 @@ interface CloudDraftPayload {
   executorId: string;
   workingDir: string;
   modelSelection: ModelSelectionState | null;
+  permissionMode?: SharedPermissionMode | null;
   attachments: NewThreadDraftAttachment[];
   serverRev: number;
   updatedAt: number;
@@ -363,11 +367,13 @@ function sanitizeDraft(raw: unknown): NewThreadDraft | null {
     typeof obj.mutationId === 'string' && obj.mutationId.trim().length > 0 && obj.mutationId.length <= 128
       ? obj.mutationId.trim()
       : undefined;
+  const permissionMode = normalizeStoredPermissionMode(obj.permissionMode);
   return {
     prompt: typeof obj.prompt === 'string' ? obj.prompt : '',
     executorId: typeof obj.executorId === 'string' ? obj.executorId : '',
     workingDir: typeof obj.workingDir === 'string' ? obj.workingDir : '',
     modelSelection: sanitizeModelSelection(obj.modelSelection),
+    ...(permissionMode ? { permissionMode } : {}),
     attachments,
     rev,
     serverRev,
@@ -393,6 +399,7 @@ function sanitizeCloudPayload(raw: unknown): CloudDraftPayload | null {
     executorId: sanitized.executorId,
     workingDir: sanitized.workingDir,
     modelSelection: sanitized.modelSelection,
+    ...(sanitized.permissionMode ? { permissionMode: sanitized.permissionMode } : {}),
     attachments: sanitized.attachments,
     serverRev: sanitized.serverRev,
     updatedAt: sanitized.updatedAt,
@@ -406,6 +413,7 @@ function cloneDraft(d: NewThreadDraft): NewThreadDraft {
     executorId: d.executorId,
     workingDir: d.workingDir,
     modelSelection: d.modelSelection ? { ...d.modelSelection } : null,
+    ...(d.permissionMode ? { permissionMode: d.permissionMode } : {}),
     attachments: d.attachments.map((att) => ({
       ...att,
       ...(att.uploaded ? { uploaded: { ...att.uploaded } } : {}),
@@ -930,6 +938,7 @@ export class NewThreadDraftStore {
       executorId?: string;
       workingDir?: string;
       modelSelection?: ModelSelectionState | null;
+      permissionMode?: SharedPermissionMode | null;
       attachments?: readonly NewThreadDraftAttachment[];
     },
     opts?: { immediatePersist?: boolean; immediateCloudPush?: boolean; skipCloudPush?: boolean },
@@ -960,6 +969,10 @@ export class NewThreadDraftStore {
             ...att,
             ...(att.uploaded ? { uploaded: { ...att.uploaded } } : {}),
           }));
+    const nextPermissionMode =
+      patch.permissionMode !== undefined
+        ? normalizeStoredPermissionMode(patch.permissionMode)
+        : normalizeStoredPermissionMode(prev.permissionMode);
     const next: NewThreadDraft = {
       prompt: patch.prompt !== undefined ? patch.prompt : prev.prompt,
       executorId: patch.executorId !== undefined ? patch.executorId : prev.executorId,
@@ -972,6 +985,7 @@ export class NewThreadDraftStore {
           : prev.modelSelection
             ? { ...prev.modelSelection }
             : null,
+      ...(nextPermissionMode ? { permissionMode: nextPermissionMode } : {}),
       attachments: nextAttachments,
       rev: prev.rev + 1,
       serverRev: prev.serverRev,
@@ -1321,6 +1335,7 @@ export class NewThreadDraftStore {
         executorId: cloud.executorId,
         workingDir: cloud.workingDir,
         modelSelection: cloud.modelSelection ? { ...cloud.modelSelection } : null,
+        ...(cloud.permissionMode ? { permissionMode: cloud.permissionMode } : {}),
         attachments: cloud.attachments.map((att) => ({
           ...att,
           ...(att.uploaded ? { uploaded: { ...att.uploaded } } : {}),
@@ -1557,6 +1572,7 @@ export class NewThreadDraftStore {
           executorId: currentForPut.executorId,
           workingDir: currentForPut.workingDir,
           modelSelection: currentForPut.modelSelection,
+          permissionMode: currentForPut.permissionMode ?? null,
           attachments: putAttachments,
           updatedAt: currentForPut.updatedAt,
           expectedServerRev,

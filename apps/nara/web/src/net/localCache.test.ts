@@ -22,6 +22,7 @@ import {
   NaraLocalCache,
   boundThreadMessagesResponse,
   getSavedModelForDir,
+  getSavedPermissionModeForDir,
   makeCacheScope,
   mergeExecutorComposerPrefs,
   normalizeWorkingDirPrefKey,
@@ -1245,6 +1246,46 @@ describe('NaraLocalCache (IndexedDB SWR cache)', () => {
     expect(Object.keys(merged?.lastModelByDir ?? {})).toHaveLength(MAX_SAVED_DIR_MODELS);
     expect(getSavedModelForDir(merged, '/workspace/repo-0')).toBeNull();
     expect(getSavedModelForDir(merged, `/workspace/repo-${MAX_SAVED_DIR_MODELS + 4}`)).not.toBeNull();
+
+    // Per-directory permission mode persists independently with path normalization & LRU cap.
+    await cache.putExecutorComposerPrefs('cn:u1', 'dev-mac', {
+      lastPermissionMode: 'bypassPermissions',
+      lastPermissionModeForDir: { workingDir: '/workspace/repo-a/', permissionMode: 'ask' },
+    });
+    await cache.putExecutorComposerPrefs('cn:u1', 'dev-mac', {
+      lastPermissionModeForDir: { workingDir: 'C:\\Work\\App\\', permissionMode: 'bypassPermissions' },
+    });
+    await cache.putExecutorComposerPrefs('cn:u1', 'dev-mac', {
+      lastPermissionModeForDir: { workingDir: '  ', permissionMode: 'acceptEdits' },
+    });
+    const permPrefs = (await cache.getAllUserPrefs('cn:u1')).find(
+      (p) => p.kind === 'executor' && p.deviceId === 'dev-mac',
+    )?.executorPrefs;
+    expect(getSavedPermissionModeForDir(permPrefs, '/workspace/repo-a')).toBe('ask');
+    expect(getSavedPermissionModeForDir(permPrefs, 'c:/work/app')).toBe('bypassPermissions');
+    expect(getSavedPermissionModeForDir(permPrefs, '')).toBe('acceptEdits');
+    expect(getSavedPermissionModeForDir(permPrefs, '/workspace/unseen')).toBeNull();
+
+    let permMerged = permPrefs;
+    for (let i = 0; i < MAX_SAVED_DIR_MODELS + 3; i += 1) {
+      permMerged = mergeExecutorComposerPrefs(
+        permMerged,
+        {
+          lastPermissionModeForDir: {
+            workingDir: `/workspace/perm-${i}`,
+            permissionMode: i % 2 === 0 ? 'ask' : 'bypassPermissions',
+          },
+        },
+        30_000 + i,
+      );
+    }
+    expect(Object.keys(permMerged?.lastPermissionModeByDir ?? {})).toHaveLength(
+      MAX_SAVED_DIR_MODELS,
+    );
+    expect(getSavedPermissionModeForDir(permMerged, '/workspace/perm-0')).toBeNull();
+    expect(
+      getSavedPermissionModeForDir(permMerged, `/workspace/perm-${MAX_SAVED_DIR_MODELS + 2}`),
+    ).toBe('ask');
 
     cache.dispose();
   });

@@ -301,6 +301,7 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
       executorId: string;
       workingDir: string;
       modelSelection: ModelSelectionState | null;
+      permissionMode?: string | null;
       attachments: NewThreadDraftAttachment[];
       updatedAt: number;
       expectedServerRev: number;

@@ -1411,9 +1411,84 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
     );
     expect(reincarnatedPut.status).toBe(200);
     const reincarnatedBody = (await reincarnatedPut.json()) as {
-      draft: { serverRev: number; incarnationId?: string };
+      draft: { serverRev: number; incarnationId?: string; permissionMode?: string };
     };
     expect(reincarnatedBody.draft.serverRev).toBe(1);
     expect(reincarnatedBody.draft.incarnationId).not.toBe(firstIncarnation);
+
+    // Explicit permissionMode saved by a newer client is preserved when a legacy client omits the
+    // field on the same target, and cleared when a newer client explicitly sends `permissionMode: null`.
+    const withPermPut = await call(
+      new Request('https://runcindy.com/proxy/drafts/new-thread?region=global', {
+        method: 'PUT',
+        headers: {
+          origin: 'https://runcindy.com',
+          authorization: 'Bearer tok-alice',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          schemaVersion: 1,
+          prompt: 'With explicit ask',
+          executorId: 'dev-1',
+          workingDir: '/work/repo',
+          modelSelection: null,
+          permissionMode: 'ask',
+          attachments: [],
+          updatedAt: Date.now() + 100,
+          expectedServerRev: 1,
+        }),
+      }),
+    );
+    expect(withPermPut.status).toBe(200);
+    expect(((await withPermPut.json()) as { draft: { permissionMode?: string } }).draft.permissionMode).toBe('ask');
+
+    const legacyOmitPut = await call(
+      new Request('https://runcindy.com/proxy/drafts/new-thread?region=global', {
+        method: 'PUT',
+        headers: {
+          origin: 'https://runcindy.com',
+          authorization: 'Bearer tok-alice',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          schemaVersion: 1,
+          prompt: 'Legacy client text edit',
+          executorId: 'dev-1',
+          workingDir: '/work/repo',
+          modelSelection: null,
+          attachments: [],
+          updatedAt: Date.now() + 200,
+          expectedServerRev: 2,
+        }),
+      }),
+    );
+    expect(legacyOmitPut.status).toBe(200);
+    expect(((await legacyOmitPut.json()) as { draft: { permissionMode?: string } }).draft.permissionMode).toBe('ask');
+
+    const explicitResetPut = await call(
+      new Request('https://runcindy.com/proxy/drafts/new-thread?region=global', {
+        method: 'PUT',
+        headers: {
+          origin: 'https://runcindy.com',
+          authorization: 'Bearer tok-alice',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          schemaVersion: 1,
+          prompt: 'New client explicit reset',
+          executorId: 'dev-1',
+          workingDir: '/work/repo',
+          modelSelection: null,
+          permissionMode: null,
+          attachments: [],
+          updatedAt: Date.now() + 300,
+          expectedServerRev: 3,
+        }),
+      }),
+    );
+    expect(explicitResetPut.status).toBe(200);
+    expect(
+      ((await explicitResetPut.json()) as { draft: { permissionMode?: string } }).draft.permissionMode,
+    ).toBeUndefined();
   });
 });

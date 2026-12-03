@@ -963,6 +963,21 @@ const zhCN: MessageCatalog = {
   'orca.sidebar.collabBadge': "{count} 个协同 Worker",
   'orca.modal.permissionDefault': "默认权限",
   'orca.toast.dispatchFailed': "Worker 已创建，但初始任务派发失败：{reason}",
+  'thread.permissionSwitchLockedReview': '审阅任务不支持切换权限',
+  'settings.general.defaultPermissionTitle': '默认权限',
+  'settings.general.defaultPermissionDesc': '用于新建会话；选择非自动审批时，输入框会显示权限菜单。',
+  'permission.triggerAria': '权限模式：{mode}',
+  'permission.menuLabel': '权限模式',
+  'permission.mode.ask.label': '默认权限',
+  'permission.mode.ask.desc': '需要时由你确认。',
+  'permission.mode.acceptEdits.label': '允许编辑',
+  'permission.mode.acceptEdits.desc': '直接编辑文件，其余按需确认。',
+  'permission.mode.auto.label': '自动审批',
+  'permission.mode.auto.desc': '由 AI 审批操作，可能略增等待。',
+  'permission.mode.plan.label': '计划模式',
+  'permission.mode.plan.desc': '仅分析规划，不改文件。',
+  'permission.mode.bypassPermissions.label': '完全访问',
+  'permission.mode.bypassPermissions.desc': '自动允许所有操作，无需询问。',
 };
 
 export default zhCN;

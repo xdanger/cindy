@@ -15,11 +15,17 @@ import {
   RotateCcw,
   Search,
   Settings,
+  ShieldCheck,
   SlidersHorizontal,
   Sun,
   X,
 } from 'lucide-react';
 import { OverlayPanelModal, type OverlayPanelNavItem } from './OverlayPanelModal';
+import { permissionModeLabelKey } from './PermissionPicker';
+import {
+  SETTINGS_PERMISSION_MODES,
+  type DefaultPermissionMode,
+} from '../permissionMode';
 import {
   COLOR_PALETTES,
   TEXT_SIZES,
@@ -96,12 +102,14 @@ export function SettingsView({
   overrides,
   allowPwaAliases,
   sendMode,
+  defaultPermissionMode,
   notificationsEnabled,
   notificationCapability,
   autoReloadOnUpdate,
   diagnosticsEnabled,
   installHintKind,
   onChangeSendMode,
+  onChangeDefaultPermissionMode,
   onThemeChange,
   onPaletteChange,
   onTextSizeChange,
@@ -127,12 +135,14 @@ export function SettingsView({
   overrides: ShortcutOverrides;
   allowPwaAliases: boolean;
   sendMode: ComposerSendMode;
+  defaultPermissionMode: DefaultPermissionMode;
   notificationsEnabled: boolean;
   notificationCapability: NotificationCapability;
   autoReloadOnUpdate: boolean;
   diagnosticsEnabled: boolean;
   installHintKind: InstallHintKind;
   onChangeSendMode: (next: ComposerSendMode) => void;
+  onChangeDefaultPermissionMode: (next: DefaultPermissionMode) => void;
   onThemeChange: (next: ThemeMode) => void;
   onPaletteChange: (next: ColorPaletteId) => void;
   onTextSizeChange: (next: TextSize) => void;
@@ -425,6 +435,30 @@ export function SettingsView({
                   {sendModeOptions.map((opt) => (
                     <option key={opt.value} value={opt.value}>
                       {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="nara-settings-row">
+                <div className="nara-shortcut-info">
+                  <div className="nara-shortcut-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <ShieldCheck size={14} />
+                    <span>{t('settings.general.defaultPermissionTitle')}</span>
+                  </div>
+                  <div className="nara-shortcut-desc">{t('settings.general.defaultPermissionDesc')}</div>
+                </div>
+                <select
+                  className="nara-settings-select"
+                  value={defaultPermissionMode}
+                  aria-label={t('settings.general.defaultPermissionTitle')}
+                  onChange={(e) =>
+                    onChangeDefaultPermissionMode(e.target.value as DefaultPermissionMode)
+                  }
+                >
+                  {SETTINGS_PERMISSION_MODES.map((mode) => (
+                    <option key={mode} value={mode}>
+                      {t(permissionModeLabelKey(mode))}
                     </option>
                   ))}
                 </select>

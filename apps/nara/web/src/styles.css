@@ -5687,6 +5687,45 @@ button:disabled {
   max-width: calc(100vw - 32px);
 }
 
+.nara-permission-trigger.is-open {
+  background: var(--nara-hover);
+  color: var(--nara-fg);
+}
+
+.nara-permission-popover {
+  width: 276px;
+  max-width: calc(100vw - 32px);
+}
+
+.nara-permission-list {
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nara-permission-row {
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 10px;
+}
+
+.nara-permission-row-icon {
+  margin-top: 1px;
+}
+
+.nara-permission-row-desc {
+  font-size: 0.71875rem;
+  line-height: 1.35;
+  color: var(--nara-fg-tertiary);
+}
+
+.nara-permission-row-check {
+  color: var(--nara-fg-secondary);
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
 .nara-popover-search-wrap {
   position: relative;
   display: flex;
@@ -6284,7 +6323,8 @@ button:disabled {
   .nara-composer-popover,
   .nara-device-popover,
   .nara-workdir-popover,
-  .nara-model-popover {
+  .nara-model-popover,
+  .nara-permission-popover {
     left: 0;
     right: 0;
     width: auto;

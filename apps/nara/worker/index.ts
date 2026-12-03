@@ -471,10 +471,26 @@ export interface CloudNewThreadDraft {
   executorId: string;
   workingDir: string;
   modelSelection: CloudDraftModelSelection | null;
+  permissionMode?: string;
   attachments: CloudDraftAttachment[];
   serverRev: number;
   updatedAt: number;
   cleared: boolean;
+}
+
+const ALLOWED_DRAFT_PERMISSION_MODES = new Set([
+  'ask',
+  'acceptEdits',
+  'auto',
+  'plan',
+  'bypassPermissions',
+]);
+
+function sanitizeCloudPermissionMode(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (trimmed === 'default') return 'ask';
+  return ALLOWED_DRAFT_PERMISSION_MODES.has(trimmed) ? trimmed : undefined;
 }
 
 function sanitizeMimeTypeHeader(raw: string | null): string {
@@ -610,6 +626,7 @@ function parseStoredCloudDraft(raw: unknown): CloudNewThreadDraft | null {
   const executorId = typeof obj.executorId === 'string' ? obj.executorId.trim().slice(0, 128) : '';
   const workingDir = typeof obj.workingDir === 'string' ? obj.workingDir.slice(0, 1024) : '';
   const modelSelection = sanitizeCloudModelSelection(obj.modelSelection);
+  const permissionMode = sanitizeCloudPermissionMode(obj.permissionMode);
   const attachments = sanitizeCloudDraftAttachments(obj.attachments ?? []) ?? [];
   const serverRev =
     typeof obj.serverRev === 'number' && Number.isSafeInteger(obj.serverRev) && obj.serverRev >= 0
@@ -631,6 +648,7 @@ function parseStoredCloudDraft(raw: unknown): CloudNewThreadDraft | null {
     executorId,
     workingDir,
     modelSelection,
+    ...(permissionMode ? { permissionMode } : {}),
     attachments,
     serverRev,
     updatedAt,
@@ -646,6 +664,8 @@ function parsePutCloudDraftInput(
   executorId: string;
   workingDir: string;
   modelSelection: CloudDraftModelSelection | null;
+  hasPermissionMode: boolean;
+  permissionMode?: string;
   attachments: CloudDraftAttachment[];
   updatedAt: number;
   expectedServerRev?: number;
@@ -658,6 +678,8 @@ function parsePutCloudDraftInput(
   const executorId = typeof obj.executorId === 'string' ? obj.executorId.trim().slice(0, 128) : '';
   const workingDir = typeof obj.workingDir === 'string' ? obj.workingDir.slice(0, 1024) : '';
   const modelSelection = sanitizeCloudModelSelection(obj.modelSelection);
+  const hasPermissionMode = Object.prototype.hasOwnProperty.call(obj, 'permissionMode');
+  const permissionMode = sanitizeCloudPermissionMode(obj.permissionMode);
   const attachments = sanitizeCloudDraftAttachments(obj.attachments ?? []);
   if (!attachments) return null;
   const updatedAt = normalizeDiagnosticTimestamp(obj.updatedAt, nowMs);
@@ -678,6 +700,8 @@ function parsePutCloudDraftInput(
     executorId,
     workingDir,
     modelSelection,
+    hasPermissionMode,
+    ...(permissionMode ? { permissionMode } : {}),
     attachments,
     updatedAt,
     expectedServerRev,
@@ -1937,6 +1961,14 @@ export async function handleProxyRequest(
       }
 
       const incarnationId = existing?.incarnationId ?? crypto.randomUUID();
+      const preservedPermissionMode = input.hasPermissionMode
+        ? input.permissionMode
+        : existing &&
+            !existing.cleared &&
+            existing.executorId === input.executorId &&
+            existing.workingDir === input.workingDir
+          ? existing.permissionMode
+          : undefined;
       const stored: CloudNewThreadDraft = {
         schemaVersion: 1,
         incarnationId,
@@ -1944,6 +1976,7 @@ export async function handleProxyRequest(
         executorId: input.executorId,
         workingDir: input.workingDir,
         modelSelection: input.modelSelection,
+        ...(preservedPermissionMode ? { permissionMode: preservedPermissionMode } : {}),
         attachments: verifiedAttachments,
         serverRev: currentRev + 1,
         updatedAt: input.updatedAt,
