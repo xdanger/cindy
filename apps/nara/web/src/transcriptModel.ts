@@ -48,7 +48,7 @@ export function stripRedundantQuestionPrefix(text: string): string {
 }
 
 /** Number of recent activity rows visible in the rolling live preview while running. */
-export const MAX_LIVE_ACTIVITY_STEPS = 5;
+export const MAX_LIVE_ACTIVITY_STEPS = 3;
 
 export type ActivityCategory = 'command' | 'search' | 'read' | 'edit' | 'thinking' | 'other';
 
@@ -228,8 +228,24 @@ export interface ActivityGroupView {
 }
 
 /**
+ * The latest `maxLive` steps. When none of them is executing but an older step still is (a slow call
+ * among parallel ones), the most recent such step takes the oldest row, so the preview never shows
+ * only finished work while something is running.
+ */
+function pickLivePreviewSteps(steps: readonly ActivityStep[], maxLive: number): readonly ActivityStep[] {
+  const tail = steps.slice(-maxLive);
+  if (steps.length <= maxLive || maxLive < 2 || tail.some((step) => step.running)) return tail;
+  const hiddenRunning = steps
+    .slice(0, -maxLive)
+    .reverse()
+    .find((step) => step.running);
+  return hiddenRunning ? [hiddenRunning, ...tail.slice(1)] : tail;
+}
+
+/**
  * Resolves what an activity group displays in both running and completed states:
  * - Running + collapsed: rolling live preview of the latest `maxLiveSteps` steps (never hides live progress).
+ *   If none of those is executing but an older step is, that step takes the oldest row.
  * - Running + expanded: all steps (only toggleable when total steps exceed `maxLiveSteps`).
  * - Completed + collapsed: empty list (header summary only).
  * - Completed + expanded: all steps.
@@ -247,7 +263,7 @@ export function resolveActivityGroupView(opts: {
   const visibleSteps = effectiveExpanded
     ? opts.steps
     : isLivePreview
-      ? opts.steps.slice(-maxLive)
+      ? pickLivePreviewSteps(opts.steps, maxLive)
       : [];
   const hiddenCount = Math.max(0, opts.steps.length - visibleSteps.length);
   return { canToggle, effectiveExpanded, isLivePreview, visibleSteps, hiddenCount };

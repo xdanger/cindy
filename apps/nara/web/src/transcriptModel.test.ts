@@ -263,10 +263,10 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
     });
   });
 
-  // Basis: Running activity groups must cap the live preview to the latest 5 steps while letting
+  // Basis: Running activity groups must cap the live preview to the latest 3 steps while letting
   // users click to expand all, and completed groups must default to collapsed (0 visible rows).
   // Coverage gap: prior tests never covered rolling live-preview windowing or canToggle boundaries.
-  // Minimal failing input: running group with 7 steps collapsed (would render all 7 instead of latest 5).
+  // Minimal failing input: running group with 5 steps collapsed (would render all 5 instead of latest 3).
   // Tier: unit
   it('windows running activity previews to the latest steps and collapses completed groups', () => {
     const steps = Array.from({ length: MAX_LIVE_ACTIVITY_STEPS + 2 }, (_, idx) =>
@@ -284,13 +284,7 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
     });
     expect(shortRunning.canToggle).toBe(false);
     expect(shortRunning.isLivePreview).toBe(true);
-    expect(shortRunning.visibleSteps.map((s) => s.id)).toEqual([
-      'step-1',
-      'step-2',
-      'step-3',
-      'step-4',
-      'step-5',
-    ]);
+    expect(shortRunning.visibleSteps.map((s) => s.id)).toEqual(['step-1', 'step-2', 'step-3']);
 
     const longRunningPreview = resolveActivityGroupView({
       steps,
@@ -300,13 +294,17 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
     expect(longRunningPreview.canToggle).toBe(true);
     expect(longRunningPreview.isLivePreview).toBe(true);
     expect(longRunningPreview.hiddenCount).toBe(2);
-    expect(longRunningPreview.visibleSteps.map((s) => s.id)).toEqual([
-      'step-3',
-      'step-4',
-      'step-5',
-      'step-6',
-      'step-7',
-    ]);
+    expect(longRunningPreview.visibleSteps.map((s) => s.id)).toEqual(['step-3', 'step-4', 'step-5']);
+
+    // A slow call among parallel ones is still executing after later calls settled: it keeps a row,
+    // displacing the oldest settled one, so the preview never shows only finished work.
+    const slowFirstPreview = resolveActivityGroupView({
+      steps: steps.map((step, idx) => (idx === 0 ? { ...step, running: true } : { ...step, outputText: 'ok' })),
+      running: true,
+      expanded: false,
+    });
+    expect(slowFirstPreview.visibleSteps.map((s) => s.id)).toEqual(['step-1', 'step-4', 'step-5']);
+    expect(slowFirstPreview.hiddenCount).toBe(2);
 
     const longRunningExpanded = resolveActivityGroupView({
       steps,
@@ -575,7 +573,7 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
     expect(reconciledAfterProgress.tools).toHaveLength(1);
     expect(reconciledAfterProgress.text).toBe('');
 
-    // 2. Five tools -> resumed thinking -> sixth tool keeps thinking at index 5 (second-most-recent in 5-row preview)
+    // 2. Five tools -> resumed thinking -> sixth tool keeps thinking at index 5 (second-most-recent in 3-row preview)
     let ordered = EMPTY_STREAMING;
     for (let i = 1; i <= 5; i += 1) {
       ordered = applyStreamingToolUse(ordered, {
@@ -602,8 +600,6 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
         expanded: false,
       });
       expect(preview.visibleSteps.map((s) => s.target)).toEqual([
-        'file-3.ts',
-        'file-4.ts',
         'file-5.ts',
         'Need to inspect one more file',
         'file-6.ts',
@@ -935,7 +931,7 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
       expect(correctedItems[1].text).toBe('Corrected final wording.');
     }
 
-    // 3. ActivityGroup: <=5 running steps render a non-disabled header div; unsettled non-running tool
+    // 3. ActivityGroup: <=3 running steps render a non-disabled header div; unsettled non-running tool
     // renders a neutral pending node instead of a done one
     const unsettledStep = describeToolCall({
       id: 's-unsettled',
