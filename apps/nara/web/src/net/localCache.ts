@@ -32,6 +32,7 @@ export const DEFAULT_MAX_THREAD_MESSAGES = 40;
 export const DEFAULT_MAX_MESSAGES_PER_THREAD = 120;
 export const DEFAULT_MAX_HISTORY_PAGES_PER_THREAD = 200;
 export const DEFAULT_WRITE_DEBOUNCE_MS = 500;
+export const MAX_SAVED_DIR_MODELS = 200;
 
 const DEFAULT_SYNC_CHANNEL_NAME = 'nara_local_cache_sync_v1';
 const DEFAULT_INVALIDATION_STORAGE_KEY = 'nara_local_cache_invalidation_v1';
@@ -142,6 +143,11 @@ export interface CachedLastViewedRoute {
 
 export interface CachedExecutorComposerPrefs {
   lastModel?: CachedComposerModelPref;
+  /**
+   * Per-working-directory last model selection (model, harness, effort, speed),
+   * keyed by `normalizeWorkingDirPrefKey` (`""` = Dialogue / no directory).
+   */
+  lastModelByDir?: Record<string, CachedComposerModelPref>;
   /** Explicit empty string `""` means Dialogue (no directory); `undefined` means never chosen yet. */
   lastWorkingDir?: string;
   updatedAt: number;
@@ -170,7 +176,145 @@ export interface ScopePrefsPatch {
 
 export interface ExecutorComposerPrefsPatch {
   lastModel?: CachedComposerModelPref;
+  /** Persist `model` as the last selection for `workingDir` (normalized; `""` = Dialogue). */
+  lastModelForDir?: {
+    workingDir: string;
+    model: CachedComposerModelPref;
+  };
   lastWorkingDir?: string;
+}
+
+/**
+ * Normalizes a working directory path into a stable preference map key.
+ * Empty / whitespace-only inputs normalize to `""` (Dialogue / no directory).
+ */
+export function normalizeWorkingDirPrefKey(rawDir: string | null | undefined): string {
+  if (typeof rawDir !== 'string') return '';
+  let value = rawDir.trim();
+  if (!value) return '';
+  if (value.startsWith('\\\\?\\UNC\\')) value = `\\\\${value.slice(8)}`;
+  else if (value.startsWith('\\\\?\\')) value = value.slice(4);
+
+  const isWinDrive = /^[A-Za-z]:[\\/]/.test(value);
+  const isUnc = value.startsWith('\\\\') || /^\/\/[^/]/.test(value);
+  if (isWinDrive || isUnc) {
+    const slashes = value.replace(/\\+/g, '/');
+    const collapsed = isUnc
+      ? `//${slashes.replace(/^\/+/, '').replace(/\/+/g, '/')}`
+      : slashes.replace(/\/+/g, '/');
+    const stripped =
+      collapsed.length > 2 && !/^[A-Za-z]:\/$/.test(collapsed)
+        ? collapsed.replace(/\/+$/, '')
+        : collapsed;
+    return stripped.toLowerCase();
+  }
+
+  const collapsed = value.replace(/\/+/g, '/');
+  return collapsed.length > 1 ? collapsed.replace(/\/+$/, '') : collapsed;
+}
+
+function cloneComposerModelPref(pref: CachedComposerModelPref): CachedComposerModelPref {
+  return {
+    itemId: pref.itemId,
+    harness: pref.harness,
+    effort: pref.effort,
+    speed: pref.speed,
+  };
+}
+
+function setRecordEntry<T>(target: Record<string, T>, key: string, value: T): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
+export function cloneExecutorComposerPrefs(
+  prefs: CachedExecutorComposerPrefs,
+): CachedExecutorComposerPrefs {
+  const cloned: CachedExecutorComposerPrefs = {
+    updatedAt: prefs.updatedAt,
+  };
+  if (prefs.lastModel) {
+    cloned.lastModel = cloneComposerModelPref(prefs.lastModel);
+  }
+  if (prefs.lastModelByDir && typeof prefs.lastModelByDir === 'object') {
+    const byDir: Record<string, CachedComposerModelPref> = {};
+    for (const [k, v] of Object.entries(prefs.lastModelByDir)) {
+      if (v && typeof v === 'object') {
+        setRecordEntry(byDir, k, cloneComposerModelPref(v));
+      }
+    }
+    if (Object.keys(byDir).length > 0) {
+      cloned.lastModelByDir = byDir;
+    }
+  }
+  if (prefs.lastWorkingDir !== undefined) {
+    cloned.lastWorkingDir = prefs.lastWorkingDir;
+  }
+  return cloned;
+}
+
+export function mergeExecutorComposerPrefs(
+  prev: CachedExecutorComposerPrefs | undefined,
+  patch: ExecutorComposerPrefsPatch,
+  now: number,
+): CachedExecutorComposerPrefs {
+  const next: CachedExecutorComposerPrefs = prev
+    ? cloneExecutorComposerPrefs(prev)
+    : { updatedAt: now };
+  next.updatedAt = now;
+  if (patch.lastModel !== undefined) {
+    next.lastModel = cloneComposerModelPref(patch.lastModel);
+  }
+  if (patch.lastModelForDir !== undefined) {
+    const dirKey = normalizeWorkingDirPrefKey(patch.lastModelForDir.workingDir);
+    const nextByDir: Record<string, CachedComposerModelPref> = {};
+    if (next.lastModelByDir) {
+      for (const [k, v] of Object.entries(next.lastModelByDir)) {
+        if (k === dirKey) continue;
+        setRecordEntry(nextByDir, k, v);
+      }
+    }
+    setRecordEntry(nextByDir, dirKey, cloneComposerModelPref(patch.lastModelForDir.model));
+    const keys = Object.keys(nextByDir);
+    if (keys.length > MAX_SAVED_DIR_MODELS) {
+      const overflow = keys.length - MAX_SAVED_DIR_MODELS;
+      for (let i = 0; i < overflow; i += 1) {
+        delete nextByDir[keys[i]!];
+      }
+    }
+    next.lastModelByDir = nextByDir;
+  }
+  if (patch.lastWorkingDir !== undefined) {
+    next.lastWorkingDir = patch.lastWorkingDir.trim();
+  }
+  return next;
+}
+
+export function getSavedModelForDir(
+  prefs: CachedExecutorComposerPrefs | null | undefined,
+  workingDir: string | null | undefined,
+): CachedComposerModelPref | null {
+  const map = prefs?.lastModelByDir;
+  if (!map || typeof map !== 'object') return null;
+  const dirKey = normalizeWorkingDirPrefKey(workingDir);
+  if (Object.prototype.hasOwnProperty.call(map, dirKey)) {
+    const entry = map[dirKey];
+    return entry ? cloneComposerModelPref(entry) : null;
+  }
+  const rawTrimmed = typeof workingDir === 'string' ? workingDir.trim() : '';
+  if (
+    rawTrimmed &&
+    rawTrimmed !== dirKey &&
+    Object.prototype.hasOwnProperty.call(map, rawTrimmed)
+  ) {
+    const entry = map[rawTrimmed];
+    return entry ? cloneComposerModelPref(entry) : null;
+  }
+  return null;
 }
 
 export interface NaraLocalCacheOptions {
@@ -1814,21 +1958,7 @@ export class NaraLocalCache {
             ? existing.executorPrefs
             : undefined;
         const now = this.nowFn();
-        const nextExecutorPrefs: CachedExecutorComposerPrefs = {
-          ...(prev ?? {}),
-          updatedAt: now,
-        };
-        if (patch.lastModel !== undefined) {
-          nextExecutorPrefs.lastModel = {
-            itemId: patch.lastModel.itemId,
-            harness: patch.lastModel.harness,
-            effort: patch.lastModel.effort,
-            speed: patch.lastModel.speed,
-          };
-        }
-        if (patch.lastWorkingDir !== undefined) {
-          nextExecutorPrefs.lastWorkingDir = patch.lastWorkingDir.trim();
-        }
+        const nextExecutorPrefs = mergeExecutorComposerPrefs(prev, patch, now);
         const entry: CachedUserPrefEntry = {
           key,
           scope,

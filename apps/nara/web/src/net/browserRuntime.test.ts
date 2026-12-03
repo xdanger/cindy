@@ -4213,6 +4213,15 @@ describe('BrowserNaraRuntime & review regressions', () => {
           effort: 'high',
           speed: false,
         },
+        lastModelForDir: {
+          workingDir: '/Users/dev/cindy/',
+          model: {
+            itemId: 'builtin:openai:gpt-5.4',
+            harness: 'codex',
+            effort: 'xhigh',
+            speed: true,
+          },
+        },
         lastWorkingDir: '/Users/dev/cindy',
       });
       rt1.dispose();
@@ -4265,6 +4274,14 @@ describe('BrowserNaraRuntime & review regressions', () => {
           effort: 'high',
           speed: false,
         },
+        lastModelByDir: {
+          '/Users/dev/cindy': {
+            itemId: 'builtin:openai:gpt-5.4',
+            harness: 'codex',
+            effort: 'xhigh',
+            speed: true,
+          },
+        },
         lastWorkingDir: '/Users/dev/cindy',
       });
 
@@ -4315,6 +4332,62 @@ describe('BrowserNaraRuntime & review regressions', () => {
       });
       expect(rt2.getLastScopePrefs()?.lastExecutorId).toBe('dev-1');
       expect(rt2.getLastExecutorComposerPrefs('dev-1')?.lastWorkingDir).toBe('/Users/dev/cindy');
+
+      // 6. Rolling upgrade: when a newer follower proxies saveExecutorComposerPrefs to an older
+      // leader that omits `supportsDirModel` and broadcasts `user-prefs` without `lastModelByDir`,
+      // the follower persists `lastModelForDir` directly to IndexedDB and keeps it in memory.
+      const rtFollower = new BrowserNaraRuntime({
+        localCache: new NaraLocalCache({ indexedDBFactory: sharedIdb, writeDebounceMs: 0 }),
+      });
+      const followerIntern = rtFollower as unknown as {
+        activeScope: string | null;
+        tabLeader: { getState: () => 'leader' | 'standby' };
+        tabHub: {
+          hasChannel: () => boolean;
+          callRpc: (method: string, args: unknown[]) => Promise<unknown>;
+        };
+        handleRemoteHubEvent: (ev: unknown) => void;
+      };
+      followerIntern.activeScope = scope;
+      vi.spyOn(followerIntern.tabLeader, 'getState').mockReturnValue('standby');
+      vi.spyOn(followerIntern.tabHub, 'hasChannel').mockReturnValue(true);
+      vi.spyOn(followerIntern.tabHub, 'callRpc').mockResolvedValue({ ok: true });
+
+      const dirModel = {
+        itemId: 'model:anthropic:claude-opus-5-5',
+        harness: 'pi' as const,
+        effort: 'low',
+        speed: false as const,
+      };
+      await rtFollower.saveExecutorComposerPrefs(
+        'dev-1',
+        {
+          lastModel: dirModel,
+          lastModelForDir: { workingDir: '/Users/dev/rolling', model: dirModel },
+        },
+        scope,
+      );
+      // Old leader subsequently broadcasts user-prefs without lastModelByDir
+      followerIntern.handleRemoteHubEvent({
+        type: 'user-prefs',
+        data: {
+          scope,
+          executorPrefs: {
+            deviceId: 'dev-1',
+            prefs: { lastModel: dirModel, updatedAt: Date.now() },
+          },
+        },
+      });
+      expect(rtFollower.getLastExecutorComposerPrefs('dev-1')?.lastModelByDir?.['/Users/dev/rolling']).toEqual(
+        dirModel,
+      );
+      const persistedAfterRolling = (await rtFollower.localCache.getAllUserPrefs(scope)).find(
+        (p) => p.kind === 'executor' && p.deviceId === 'dev-1',
+      );
+      expect(persistedAfterRolling?.executorPrefs?.lastModelByDir?.['/Users/dev/rolling']).toEqual(
+        dirModel,
+      );
+      rtFollower.dispose();
 
       rt2.dispose();
     });
