@@ -175,6 +175,8 @@ const ptBR: MessageCatalog = {
   'richAnswer.callDone': 'Enviado',
   'richAnswer.callUnavailable': 'A ação deste botão não está disponível. Peça ao assistente para verificá-la.',
   'richAnswer.callFailed': 'Não deu certo. O que você preencheu foi mantido; tente de novo.',
+  'richAnswer.callNeedsDesktopUpdate': 'Atualize o Cindy no computador que executa esta tarefa para usar este botão.',
+  'richAnswer.callUnconfirmed': 'O resultado não chegou. Verifique se a ação foi concluída antes de tentar de novo.',
   'richAnswer.resultTooLarge': 'Concluído, mas o resultado é grande demais para aparecer aqui.',
   'richAnswer.addRow': 'Adicionar linha',
   'richAnswer.removeRow': 'Remover linha',

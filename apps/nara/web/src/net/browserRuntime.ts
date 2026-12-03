@@ -8,6 +8,7 @@ import {
   confirmRemoteSessionDeletion,
   ORCA_EXECUTION_DEVICES_CHANNEL,
   projectionContainsInput,
+  resolveRemoteInvokeTimeoutMs,
   SESSION_DELETE_STATUS_CHANNEL,
   SHARED_TASK_HOST_CHANNEL,
   TASK_MIGRATION_CHANNEL,
@@ -102,6 +103,11 @@ import { BrowserThreadAggregator, makeThreadKey, parseThreadKey } from './thread
 import { threadDraftSync } from '../draftSync';
 import { newThreadDraftStore } from '../newThreadDraftStore';
 import { clearRichAnswerViewState } from '../richAnswerHost';
+import {
+  RICH_ANSWER_CALL_CHANNEL,
+  type RichCallRequest,
+  type RichPluginCallResult,
+} from '@cindy/maker-shared/rich-answer';
 import { draftCloudSocket, makeDraftScopeFromAuth } from '../draftCloudSocket';
 import {
   applyTurnCostPatchToMessages,
@@ -244,6 +250,26 @@ export type NaraRuntimeEvent =
     }
   | { type: 'runner-renamed'; data: { deviceId: string; name: string } }
   | BrowserControllerEvent;
+
+const ANSWER_PLUGIN_CALL_RPC_TIMEOUT_MS =
+  (resolveRemoteInvokeTimeoutMs(RICH_ANSWER_CALL_CHANNEL) ?? 330_000) + 15_000;
+
+/**
+ * Refusals the device raises before it resolves or runs the tool (see Desktop's
+ * `mcp-apps/answerPluginCall.ts` and its handler in `mcp-apps/ipc.ts`). Only these, and a
+ * device too old to know the channel, prove that nothing ran.
+ */
+const ANSWER_CALL_REFUSED_BEFORE_RUNNING =
+  /\b(?:ANSWER_CALL_OWNER_ONLY|ANSWER_CALL_INVALID_REQUEST|ANSWER_CALL_BUSY|ANSWER_CALL_REMOTE_UNSUPPORTED|ANSWER_CALL_NOT_READY|CHANNEL_NOT_ALLOWED)\b/;
+
+function refusedBeforeRunning(err: unknown): boolean {
+  if (!err || typeof err !== 'object' || !(err as { deviceAnswered?: unknown }).deviceAnswered) return false;
+  return ANSWER_CALL_REFUSED_BEFORE_RUNNING.test(err instanceof Error ? err.message : '');
+}
+
+/** The request reached the link but its outcome is not known: the plugin tool may or may not have run. */
+export type AnswerPluginCallOutcome = RichPluginCallResult | { ok: false; message: ''; unconfirmed: true };
+const ANSWER_PLUGIN_CALL_UNCONFIRMED: AnswerPluginCallOutcome = { ok: false, message: '', unconfirmed: true };
 
 export interface BrowserNaraRuntimeOptions {
   localCache?: NaraLocalCache;
@@ -761,6 +787,7 @@ export class BrowserNaraRuntime {
   private mirroredPendingCreations: Record<string, PendingThreadCreation> = {};
   private readonly leaderConfigRetainers = new Map<string, () => void>();
   private readonly inFlightThreadSubscribes = new Map<string, Promise<void>>();
+  private readonly answerPluginCalls = new Map<string, Promise<AnswerPluginCallOutcome>>();
   private readonly confirmedThreadSubscriptions = new Set<string>();
   private readonly creationOnlySubscriptions = new Set<string>();
   private authInvalidationGen = 0;
@@ -2090,6 +2117,8 @@ export class BrowserNaraRuntime {
         return this.listScheduleRuns(args[0] as string, args[1] as number | undefined);
       case 'pauseSchedule':
         return this.pauseSchedule(args[0] as string);
+      case 'callAnswerPlugin':
+        return this.callAnswerPlugin(args[0] as string, args[1] as RichCallRequest, args[2] as string);
       case 'resumeSchedule':
         return this.resumeSchedule(args[0] as string);
       case 'runScheduleNow':
@@ -6681,6 +6710,64 @@ export class BrowserNaraRuntime {
       },
       { retryOnFailover: true },
     );
+  }
+
+  /**
+   * An answer button asks the device that runs the thread to call a plugin tool. The device
+   * resolves the plugin and applies the thread's own permission check; this side only carries
+   * the click. One click is one invoke, never retried: the call may have written something.
+   * When the request left but no answer came back, the outcome is reported as unconfirmed
+   * instead of failed, because the tool may have run.
+   */
+  async callAnswerPlugin(threadId: string, request: RichCallRequest, receiptKey: string): Promise<AnswerPluginCallOutcome> {
+    try {
+      return await this.runOrProxy(
+        'callAnswerPlugin',
+        [threadId, request, receiptKey],
+        () => this.callAnswerPluginOnce(threadId, request, receiptKey),
+        // The device may wait for a confirmation before running the tool; a standby tab has to
+        // outlast the invoke's own deadline so it reports that outcome instead of a local timeout.
+        { timeoutMs: ANSWER_PLUGIN_CALL_RPC_TIMEOUT_MS },
+      );
+    } catch (err) {
+      // The leader tab went away or stopped answering while the call was with it.
+      const code = err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined;
+      if (code === 'RPC_TIMEOUT' || code === 'LEADER_CHANGED') return ANSWER_PLUGIN_CALL_UNCONFIRMED;
+      throw err;
+    }
+  }
+
+  /** Leader side. The same button pressed in two tabs while the call is running joins that one call. */
+  private callAnswerPluginOnce(threadId: string, request: RichCallRequest, receiptKey: string): Promise<AnswerPluginCallOutcome> {
+    const key = `${threadId}\0${receiptKey}\0${JSON.stringify(request)}`;
+    const running = this.answerPluginCalls.get(key);
+    if (running) return running;
+    const call = (async (): Promise<AnswerPluginCallOutcome> => {
+      const parsed = parseThreadKey(threadId);
+      if (!parsed) throw new Error('Invalid thread id');
+      let written = false;
+      try {
+        await this.controller.ensureLink(parsed.executorId);
+        return await this.controller.invoke<RichPluginCallResult>(
+          parsed.executorId,
+          RICH_ANSWER_CALL_CHANNEL,
+          [parsed.sessionId, request],
+          // A click always reaches the device: an earlier identical click's result is not reused.
+          { onRequestWritten: () => { written = true; }, noResultCache: true },
+        );
+      } catch (err) {
+        // Never written to the link, or turned away by the device before it ran anything.
+        if (!written || refusedBeforeRunning(err)) throw err;
+        // Anything else, a device error included, leaves open whether the tool ran: the device
+        // also answers with an error when the tool ran and a check after it failed, or when a
+        // result was too large to send back.
+        return ANSWER_PLUGIN_CALL_UNCONFIRMED;
+      }
+    })().finally(() => {
+      this.answerPluginCalls.delete(key);
+    });
+    this.answerPluginCalls.set(key, call);
+    return call;
   }
 
   async pauseSchedule(scheduleKey: string): Promise<void> {

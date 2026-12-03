@@ -790,6 +790,8 @@ export const en = {
   'richAnswer.callDone': 'Submitted',
   'richAnswer.callUnavailable': "This button's action is unavailable. Ask the assistant to check it.",
   'richAnswer.callFailed': "Didn't go through. Your entries are kept; try again.",
+  'richAnswer.callNeedsDesktopUpdate': 'Update Cindy on the computer running this task to use this button.',
+  'richAnswer.callUnconfirmed': "The result didn't come back. Check whether it went through before trying again.",
   'richAnswer.resultTooLarge': 'Done, but the result is too large to show here.',
   'richAnswer.addRow': 'Add row',
   'richAnswer.removeRow': 'Remove row',

@@ -3233,6 +3233,107 @@ describe('BrowserNaraRuntime & review regressions', () => {
       rt.dispose();
     });
 
+    // Basis: an answer button's plugin call may write something on the device, so a lost reply
+    // must not read as "failed, try again" (server-channel-review.md, failure and retry), and the
+    // same button pressed in two tabs while the call runs must be one call.
+    // Coverage gap: no test reached `callAnswerPlugin`. Minimal failing input: an invoke that
+    // was dispatched and then timed out. Tier: unit.
+    it.each([
+      {
+        name: 'the device answers with a result',
+        invoke: async (written: () => void) => {
+          written();
+          return { ok: true, result: { id: 7 } };
+        },
+        linked: true,
+        expected: { ok: true, result: { id: 7 } },
+      },
+      {
+        name: 'the request was written but no answer came back',
+        invoke: async (written: () => void) => {
+          written();
+          throw Object.assign(new Error('[INVOKE_TIMEOUT] timed out'), { code: 'INVOKE_TIMEOUT' });
+        },
+        linked: true,
+        expected: { ok: false, message: '', unconfirmed: true },
+      },
+      {
+        name: 'the device reports an error from after the tool ran',
+        invoke: async (written: () => void) => {
+          written();
+          throw Object.assign(new Error('[PRECONDITION_FAILED] ANSWER_CALL_CHANGED'), { code: 'PRECONDITION_FAILED', deviceAnswered: true });
+        },
+        linked: true,
+        expected: { ok: false, message: '', unconfirmed: true },
+      },
+      {
+        name: 'the device turns the call away before running anything',
+        invoke: async (written: () => void) => {
+          written();
+          throw Object.assign(new Error('[PRECONDITION_FAILED] ANSWER_CALL_BUSY'), { code: 'PRECONDITION_FAILED', deviceAnswered: true });
+        },
+        linked: true,
+        expected: 'ANSWER_CALL_BUSY',
+      },
+      {
+        name: 'the link is up but the request is refused before it is written',
+        invoke: async () => {
+          throw Object.assign(new Error('[BACKPRESSURE] send queue full'), { code: 'BACKPRESSURE' });
+        },
+        linked: true,
+        expected: 'BACKPRESSURE',
+      },
+      {
+        name: 'the link cannot be opened',
+        invoke: async () => ({ ok: true, result: {} }),
+        linked: false,
+        expected: 'LINK_NOT_OPEN',
+      },
+    ])('reports an answer plugin call by what is known of its outcome: $name', async ({ invoke, linked, expected }) => {
+      const rt = new BrowserNaraRuntime();
+      const request = { plugin: 'profiler', tool: 'capture', args: { scene: 'camp' } };
+      vi.spyOn(rt.controller, 'ensureLink').mockImplementation(async () => {
+        if (!linked) throw Object.assign(new Error('[LINK_NOT_OPEN] link closed'), { code: 'LINK_NOT_OPEN' });
+      });
+      const sent = vi.spyOn(rt.controller, 'invoke').mockImplementation(((_d: string, _c: string, _a?: unknown[], opts?: { onRequestWritten?: () => void }) =>
+        invoke(() => opts?.onRequestWritten?.())) as typeof rt.controller.invoke);
+
+      const outcome = rt.callAnswerPlugin('dev-1::s-1', request, 'receipt-1');
+      if (typeof expected === 'string') {
+        await expect(outcome).rejects.toThrow(expected);
+      } else {
+        await expect(outcome).resolves.toEqual(expected);
+      }
+      // Exactly one invoke when the link is up, none otherwise: a failure is never retried here.
+      expect(sent).toHaveBeenCalledTimes(linked ? 1 : 0);
+      if (linked) {
+        expect(sent.mock.calls[0]!.slice(0, 3)).toEqual(['dev-1', 'maker:answer-plugin-call:v1', ['s-1', request]]);
+        // A click always reaches the device instead of being answered from an earlier one.
+        expect(sent.mock.calls[0]![3]).toMatchObject({ noResultCache: true });
+      }
+      rt.dispose();
+    });
+
+    it('joins the same answer button pressed twice while its plugin call is running', async () => {
+      const rt = new BrowserNaraRuntime();
+      const request = { plugin: 'profiler', tool: 'capture', args: {} };
+      vi.spyOn(rt.controller, 'ensureLink').mockResolvedValue(undefined);
+      const answers: Array<(value: unknown) => void> = [];
+      const sent = vi.spyOn(rt.controller, 'invoke').mockImplementation((() => new Promise((resolve) => { answers.push(resolve); })) as typeof rt.controller.invoke);
+
+      const first = rt.callAnswerPlugin('dev-1::s-1', request, 'receipt-1');
+      const second = rt.callAnswerPlugin('dev-1::s-1', request, 'receipt-1');
+      // Another button is its own call, even with the same request.
+      const other = rt.callAnswerPlugin('dev-1::s-1', request, 'receipt-2');
+      await vi.waitFor(() => expect(sent).toHaveBeenCalledTimes(2));
+      answers.forEach((answer, index) => answer({ ok: true, result: { id: index + 1 } }));
+      await expect(first).resolves.toEqual({ ok: true, result: { id: 1 } });
+      await expect(second).resolves.toEqual({ ok: true, result: { id: 1 } });
+      await expect(other).resolves.toEqual({ ok: true, result: { id: 2 } });
+      expect(sent).toHaveBeenCalledTimes(2);
+      rt.dispose();
+    });
+
     it('switches thread models mid-conversation via set-model, set-effort, set-fast-mode, and switch-session-agent and syncs cached session state', async () => {
       const rt = new BrowserNaraRuntime();
       const calls: Array<{ deviceId: string; channel: string; args?: unknown[] }> = [];
