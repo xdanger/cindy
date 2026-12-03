@@ -1698,24 +1698,30 @@ export function ThreadView({
   const isSshCodexThread =
     Boolean(activeThread.remoteHostId) &&
     normalizeAgentKindToHarness(activeThread.agentKind) === 'codex';
+  const switchingModel = switchingModelThreads.has(activeThread.id);
+  const switchingPermission = switchingPermissionThreads.has(activeThread.id);
   const canSwitchModel =
     Boolean(onSwitchModel) &&
     activeThread.executorOnline &&
     !creationPending &&
     !isReviewThread &&
-    !isSshCodexThread;
+    !isSshCodexThread &&
+    !switchingPermission;
 
+  // Disable permission changes while a model/engine switch is in flight or deferred/preparing
+  // so an ACP admission snapshot cannot overwrite a newly narrowed permission mode.
   const canSwitchPermission =
     Boolean(onSetPermissionMode) &&
     activeThread.executorOnline &&
     !creationPending &&
-    !isReviewThread;
+    !isReviewThread &&
+    !switchingModel &&
+    !modelSwitchIntent;
   const rawCommittedPermissionMode = useMemo(
     () => normalizeStoredPermissionMode(activeThread.permissionMode),
     [activeThread.permissionMode],
   );
   const optimisticPermissionMode = optimisticPermissionByThread[activeThread.id] ?? null;
-  const switchingPermission = switchingPermissionThreads.has(activeThread.id);
   // Display the runner's actual committed (or optimistic) permission mode independently of
   // `supportedPermissionModes` so a missing/loading remote ACP catalog never mislabels an
   // existing Full access thread as Default permissions; `PermissionPicker` disables changes
@@ -1811,7 +1817,6 @@ export function ThreadView({
     composerRef,
   });
 
-  const switchingModel = switchingModelThreads.has(activeThread.id);
   const optimisticModelSelection = optimisticModelByThread[activeThread.id] ?? null;
   const matchedModelSelection = useMemo(
     () =>
@@ -1864,9 +1869,17 @@ export function ThreadView({
     });
   }, []);
 
+  const drainPermissionSwitchQueueRef = useRef<(targetThreadId: string) => void>(() => {});
+  const drainModelSwitchQueueRef = useRef<(targetThreadId: string) => void>(() => {});
+
   const drainModelSwitchQueue = useCallback(
     (targetThreadId: string) => {
-      if (inFlightModelSwitchThreadsRef.current.has(targetThreadId)) return;
+      if (
+        inFlightModelSwitchThreadsRef.current.has(targetThreadId) ||
+        inFlightPermissionSwitchThreadsRef.current.has(targetThreadId)
+      ) {
+        return;
+      }
       const queued = queuedModelSwitchesRef.current.get(targetThreadId);
       if (!queued) return;
       queuedModelSwitchesRef.current.delete(targetThreadId);
@@ -1935,11 +1948,15 @@ export function ThreadView({
             drainModelSwitchQueue(targetThreadId);
           } else {
             clearThreadModelSwitchUi(targetThreadId);
+            if (queuedPermissionSwitchesRef.current.has(targetThreadId)) {
+              drainPermissionSwitchQueueRef.current(targetThreadId);
+            }
           }
         });
     },
     [clearThreadModelSwitchUi],
   );
+  drainModelSwitchQueueRef.current = drainModelSwitchQueue;
 
   const handleSelectModel = useCallback(
     (next: ModelSelectionState) => {
@@ -2016,10 +2033,10 @@ export function ThreadView({
     ],
   );
   useEffect(() => {
-    if (!showPermissionMenu && permissionPickerOpen) {
+    if ((!showPermissionMenu || !canSwitchPermission) && permissionPickerOpen) {
       setPermissionPickerOpen(false);
     }
-  }, [showPermissionMenu, permissionPickerOpen]);
+  }, [showPermissionMenu, canSwitchPermission, permissionPickerOpen]);
 
   const clearThreadPermissionSwitchUi = useCallback((targetThreadId: string) => {
     setSwitchingPermissionThreads((prev) => {
@@ -2038,7 +2055,12 @@ export function ThreadView({
 
   const drainPermissionSwitchQueue = useCallback(
     (targetThreadId: string) => {
-      if (inFlightPermissionSwitchThreadsRef.current.has(targetThreadId)) return;
+      if (
+        inFlightPermissionSwitchThreadsRef.current.has(targetThreadId) ||
+        inFlightModelSwitchThreadsRef.current.has(targetThreadId)
+      ) {
+        return;
+      }
       const queued = queuedPermissionSwitchesRef.current.get(targetThreadId);
       if (!queued) {
         clearThreadPermissionSwitchUi(targetThreadId);
@@ -2079,11 +2101,15 @@ export function ThreadView({
             drainPermissionSwitchQueue(targetThreadId);
           } else {
             clearThreadPermissionSwitchUi(targetThreadId);
+            if (queuedModelSwitchesRef.current.has(targetThreadId)) {
+              drainModelSwitchQueueRef.current(targetThreadId);
+            }
           }
         });
     },
     [clearThreadPermissionSwitchUi],
   );
+  drainPermissionSwitchQueueRef.current = drainPermissionSwitchQueue;
 
   const handleSelectPermissionMode = useCallback(
     (next: SharedPermissionMode) => {

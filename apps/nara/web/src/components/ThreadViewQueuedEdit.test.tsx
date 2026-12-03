@@ -154,6 +154,7 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
     activeThread?: UnifiedThread;
     inputProjection?: ThreadInputProjection;
     inTurn?: boolean;
+    modelSwitchIntent?: import('../types').ThreadModelSwitchIntent | null;
     defaultPermissionMode?: 'ask' | 'acceptEdits' | 'auto' | 'bypassPermissions';
     onSetPermissionMode?: ReturnType<typeof vi.fn>;
     onSend?: ReturnType<typeof vi.fn>;
@@ -221,6 +222,7 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
             onSetQueuedInputEditLock={onSetQueuedInputEditLock}
             onArchiveToggle={async () => undefined}
             onResolveInteraction={async () => undefined}
+            modelSwitchIntent={opts.modelSwitchIntent ?? null}
           />
         </I18nProvider>,
       );
@@ -775,5 +777,32 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
     );
     expect(legacyTrigger).not.toBeNull();
     expect(legacyTrigger!.getAttribute('aria-label')).toContain('Default permissions');
+
+    // 4. While a model/ACP engine switch is pending (modelSwitchIntent), permission switching
+    //    is disabled so an ACP admission snapshot cannot overwrite a narrowed permission mode.
+    renderView({
+      activeThread: makeThread({
+        id: 'dev-1::s-acp-switching',
+        sessionId: 's-acp-switching',
+        agentKind: 'claude-code',
+        permissionMode: 'bypassPermissions',
+      }),
+      defaultPermissionMode: 'ask',
+      modelSwitchIntent: {
+        targetAgentKind: 'acp',
+        model: 'gemini-4-neon',
+        providerId: 'acp-plugin:antigravity:acp',
+        agentDeviceId: null,
+        effort: null,
+        fastMode: false,
+      },
+      onSetPermissionMode,
+    });
+    await flushMicrotasks();
+    const lockedTrigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="nara-permission-trigger"]',
+    );
+    expect(lockedTrigger).not.toBeNull();
+    expect(lockedTrigger!.disabled).toBe(true);
   });
 });
