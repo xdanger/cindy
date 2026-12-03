@@ -119,7 +119,9 @@ describe('TurnFold', () => {
   it('keeps the phase a run is on in view while folded, and marks its steps as headed by the fold', () => {
     const fold = foldOf([request, say('a', 5), ...tool('t1', 10), say('b', 60), ...tool('t2', 70, true)], true);
     render(fold, false);
-    expect(header().textContent).toContain('Working');
+    // The fixture's messages are stamped hours away from this machine's clock. The header counts
+    // from the saved progress (one minute), not from the gap between the two clocks.
+    expect(header().textContent).toMatch(/^Working1m/);
     expect(shownChildren()).toEqual(['b', 'act-t2-use']);
     expect(container.querySelectorAll('[data-live-tail]')).toHaveLength(2);
 

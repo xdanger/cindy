@@ -109,12 +109,16 @@ describe('useThreadPrStatus', () => {
     expect(getThreadPrStatus).toHaveBeenCalledTimes(2);
   });
 
-  it('stops reading once every request is merged or closed', async () => {
+  it('confirms a settled answer once, then stops reading', async () => {
     getThreadPrStatus.mockResolvedValue([entry('merged')]);
     await mount();
     await advance(0);
-    await advance(10 * 60_000);
     expect(getThreadPrStatus).toHaveBeenCalledTimes(1);
+    // One more read after the computer's status cache has turned over, in case the first was stale.
+    await advance(65_000);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(2);
+    await advance(60 * 60_000);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(2);
   });
 
   it('reads nothing while hidden or disabled, and catches up on return', async () => {
@@ -135,6 +139,21 @@ describe('useThreadPrStatus', () => {
     await act(async () => setProps({ enabled: false }));
     await advance(5 * 60_000);
     expect(getThreadPrStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a cue that arrived while hidden and reads for it on return', async () => {
+    getThreadPrStatus.mockResolvedValueOnce([]).mockResolvedValue([entry('merged')]);
+    await mount();
+    await advance(0);
+    setHidden(true);
+    // A request is linked while the page is in the background, seconds after the empty read.
+    await act(async () => setProps({ signal: 'b' }));
+    await advance(20_000);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(1);
+    setHidden(false);
+    await advance(1_200);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(2);
+    expect(seen.map((item) => item.ref.prNumber)).toEqual([7]);
   });
 
   it('reads again shortly after the transcript gives a cue, but not within ten seconds of the last read', async () => {
@@ -179,16 +198,16 @@ describe('useThreadPrStatus', () => {
     getThreadPrStatus.mockResolvedValue([]);
     await mount();
     await advance(0);
-    // Nothing linked: no timer runs, however long the page stays open.
+    // Nothing linked: after the one confirming read no timer runs, however long the page stays open.
     await advance(30 * 60_000);
-    expect(getThreadPrStatus).toHaveBeenCalledTimes(1);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(2);
     window.dispatchEvent(new Event('focus'));
     await advance(0);
-    expect(getThreadPrStatus).toHaveBeenCalledTimes(2);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(3);
     // Clicking in and out of the window does not read each time.
     window.dispatchEvent(new Event('focus'));
     await advance(30_000);
-    expect(getThreadPrStatus).toHaveBeenCalledTimes(2);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(3);
   });
 
   it('drops an answer that arrives after the account changed', async () => {

@@ -88,7 +88,7 @@ describe('isLivePrEntry', () => {
     expect(live(ok(1, { status: 'draft' }))).toBe(true);
     expect(live(ok(1, { status: 'merged' }))).toBe(false);
     expect(live(ok(1, { status: 'closed' }))).toBe(false);
-    const failure = (reason: 'fetch-failed' | 'not-found' | 'gh-not-logged-in'): PrStatusResult => ({
+    const failure = (reason: 'fetch-failed' | 'not-found' | 'no-token'): PrStatusResult => ({
       ok: false,
       owner: 'acme',
       repo: 'app',
@@ -98,7 +98,8 @@ describe('isLivePrEntry', () => {
     // A passing failure is tried again; one that needs something outside to change is not.
     expect(live(failure('fetch-failed'))).toBe(true);
     expect(live(failure('not-found'))).toBe(false);
-    expect(live(failure('gh-not-logged-in'))).toBe(false);
+    // A computer that is not signed in answers `no-token`; asking every 90 seconds changes nothing.
+    expect(live(failure('no-token'))).toBe(false);
   });
 });
 

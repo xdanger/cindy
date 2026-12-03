@@ -3482,10 +3482,26 @@ button:disabled {
   white-space: nowrap;
 }
 
-/* On a narrow column the headline says what the bar would. */
+/* On a narrow column the headline says what the bar would, and takes a line of its own so a long
+   translation cannot push the link or the details button out of the row. */
 @container (max-width: 440px) {
   .nara-pr-meter {
     display: none;
+  }
+  .nara-pr-line {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    column-gap: 10px;
+    padding: 6px 0;
+  }
+  .nara-pr-headline {
+    grid-row: 2;
+    grid-column: 2;
+    white-space: normal;
+  }
+  .nara-pr-toggle {
+    grid-row: 1;
+    grid-column: 3;
   }
 }
 

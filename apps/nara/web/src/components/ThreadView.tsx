@@ -3322,7 +3322,6 @@ export function ThreadView({
       !covered &&
       activeThread.executorOnline &&
       Boolean(activeThread.sessionId) &&
-      !activeThread.remoteHostId &&
       !loadingMessages,
     signal: `${prSignal}|${turnsEnded}`,
   });
@@ -3609,7 +3608,7 @@ export function ThreadView({
           anchorContinuationTimerRef.current = null;
         }
         const reveal = () => {
-          if (!node.isConnected) return;
+          if (!node.isConnected || activeAnchorKeyRef.current !== anchorKey) return;
           node.scrollIntoView({ behavior: 'smooth', block: 'center' });
           node.classList.add('is-hash-target');
           window.setTimeout(() => node.classList.remove('is-hash-target'), 1800);

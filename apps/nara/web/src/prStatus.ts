@@ -57,8 +57,8 @@ export function selectSessionPrRefs(raw: unknown): SessionPrRef[] {
     .slice(0, MAX_STATUS_QUERIES);
 }
 
-/** A read that may succeed if simply tried again, as opposed to one the computer answered for good. */
-function isPassingFailure(status: PrStatusResult | null): boolean {
+/** A read that failed without the computer saying anything definite about the request. */
+function isUnclearFailure(status: PrStatusResult | null): boolean {
   return status === null || (!status.ok && (status.reason === 'fetch-failed' || status.reason === 'no-token'));
 }
 
@@ -72,7 +72,7 @@ export function mergePrEntries(
   next: readonly ThreadPrEntry[],
 ): ThreadPrEntry[] {
   return next.map((entry) => {
-    if (entry.status?.ok || !isPassingFailure(entry.status)) return entry;
+    if (entry.status?.ok || !isUnclearFailure(entry.status)) return entry;
     const key = prStatusKey(entry.ref);
     const carried = previous.find((item) => prStatusKey(item.ref) === key)?.status;
     return carried?.ok ? { ref: entry.ref, status: carried } : entry;
@@ -81,12 +81,13 @@ export function mergePrEntries(
 
 /**
  * A request that can still change is worth reading again on a timer. A merged or closed one is
- * not, and neither is one the computer cannot read until something outside changes (the request
- * is gone, or the computer is not signed in).
+ * not, and neither is one the computer cannot read until something outside changes: the request
+ * is gone, or the computer is not signed in (which reaches here as `no-token`).
  */
 export function isLivePrEntry(entry: ThreadPrEntry): boolean {
   const status = entry.status;
-  if (!status?.ok) return isPassingFailure(status);
+  if (!status) return true;
+  if (!status.ok) return status.reason === 'fetch-failed';
   return status.status === 'open' || status.status === 'draft';
 }
 

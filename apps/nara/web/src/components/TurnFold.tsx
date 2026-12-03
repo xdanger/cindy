@@ -163,8 +163,19 @@ export function TurnFold({
   renderMedia: (media: readonly TranscriptToolMedia[], cacheScope: string) => ReactNode;
 }) {
   const { t, locale } = useI18n();
-  const { children, running, startedAtMs, durationMs } = row;
-  const elapsedMs = useElapsedMs(running, startedAtMs, visible);
+  const { children, running, durationMs, progressMs } = row;
+  // The header counts on from the saved progress by this browser's clock, and moves its anchor
+  // forward whenever newly saved work shows the run is further along than it had counted.
+  const anchorRef = useRef<{ at: number; base: number } | null>(null);
+  if (!running) {
+    anchorRef.current = null;
+  } else if (progressMs !== undefined) {
+    const now = Date.now();
+    const counted = anchorRef.current ? anchorRef.current.base + (now - anchorRef.current.at) : -1;
+    if (progressMs > counted) anchorRef.current = { at: now, base: progressMs };
+  }
+  const countingFromMs = anchorRef.current ? anchorRef.current.at - anchorRef.current.base : undefined;
+  const elapsedMs = useElapsedMs(running, countingFromMs, visible);
 
   // The settle motion plays only for a run this fold watched finish, never for history.
   const [prevRunning, setPrevRunning] = useState(running);
@@ -220,7 +231,7 @@ export function TurnFold({
           <span className="nara-activity-glyph-dot" />
         </span>
         <span className="nara-activity-header-text">{label}</span>
-        {running && startedAtMs !== undefined && (
+        {running && countingFromMs !== undefined && (
           <span className="nara-activity-duration">{formatActivityDuration(elapsedMs, locale)}</span>
         )}
         <ChevronRight

@@ -107,10 +107,10 @@ describe('buildTranscriptRows', () => {
       'activity:act-t1-use',
     ]);
     // The second phase's steps are running: its narration and steps stay open under the fold.
-    expect(shape(rowsOf([...phases, ...tool('t2', 70, { open: true })], true))).toEqual([
-      'user:u1',
-      'work[a act-t1-use b act-t2-use] tail=2 *',
-    ]);
+    const running = rowsOf([...phases, ...tool('t2', 70, { open: true })], true);
+    expect(shape(running)).toEqual(['user:u1', 'work[a act-t1-use b act-t2-use] tail=2 *']);
+    // Progress so far, between two of the computer's own timestamps: request at 0s, last note at 60s.
+    expect(folds(running)[0]).toMatchObject({ progressMs: 60_000 });
     // Text after the last steps may be the reply: it stays outside, and the fold closes above it.
     expect(shape(rowsOf([...phases, ...tool('t2', 70), say('c', 90)], true))).toEqual([
       'user:u1',

@@ -8,6 +8,12 @@ import { threadPrCache } from './threadPrStatusCache';
 const MIN_REREAD_MS = 10_000;
 /** A new link or a finished turn is followed by the computer saving and linking it; read after that. */
 const SETTLE_MS = 1_200;
+/**
+ * After a cue, one more read once the computer's own minute-long status cache has turned over:
+ * the first answer may predate what the cue was about, or the computer may still be linking the
+ * task's earlier requests.
+ */
+const CONFIRM_MS = 65_000;
 /** Coming back to the page reads again only if the last answer is at least this old. */
 const RETURN_REREAD_MS = 60_000;
 /** Unanswered first reads are tried again a few times, then left until the next cue. */
@@ -77,9 +83,16 @@ export function useThreadPrStatus({
       if (timer !== null) window.clearTimeout(timer);
       timer = null;
     };
+    // A cue that arrives while the page is hidden is kept and read on return.
+    let cueWaiting = false;
     const schedule = (delayMs: number, afterCue = false) => {
       clearTimer();
-      if (disposed || document.hidden) return;
+      if (disposed) return;
+      if (document.hidden) {
+        cueWaiting ||= afterCue;
+        return;
+      }
+      cueWaiting &&= !afterCue;
       timer = window.setTimeout(() => void load(afterCue), Math.max(0, delayMs));
     };
     let failures = 0;
@@ -102,6 +115,8 @@ export function useThreadPrStatus({
       } else if (!learned && failures <= RETRY_DELAYS_MS.length) {
         // A page that has just loaded may ask before its link to the computer is up.
         schedule(RETRY_DELAYS_MS[failures - 1]!);
+      } else if (learned && afterCue) {
+        schedule(CONFIRM_MS);
       }
     };
     const start = () => {
@@ -111,7 +126,7 @@ export function useThreadPrStatus({
     const resume = () => {
       if (document.hidden) return;
       const cached = cache.get(threadId);
-      if (!cached) return start();
+      if (!cached || cueWaiting) return start();
       const age = Date.now() - cached.fetchedAt;
       if (age >= RETURN_REREAD_MS) schedule(0, true);
       else if (timer === null && cached.entries.some(isLivePrEntry)) schedule(PR_STATUS_REFRESH_INTERVAL_MS - age);

@@ -27,6 +27,12 @@ export interface WorkFoldRow {
   running: boolean;
   startedAtMs?: number;
   durationMs?: number;
+  /**
+   * While running: how far the saved work has come since the fold began, measured between two of
+   * the computer's own timestamps. The ticking header counts on from here by the browser's clock,
+   * so a clock that disagrees with the computer's cannot add to or eat the elapsed time.
+   */
+  progressMs?: number;
 }
 
 export type TranscriptRow =
@@ -137,6 +143,15 @@ export function buildTranscriptRows(items: readonly TranscriptItem[], inTurn: bo
           if (ms !== undefined) endMs = endMs === undefined ? ms : Math.max(endMs, ms);
         }
       }
+      let progressMs: number | undefined;
+      if (running && startedAtMs !== undefined) {
+        for (const child of children) {
+          // Steps still running are stamped by the browser as they stream in.
+          if (child.item.kind === 'activity' && child.item.running) continue;
+          const ms = childEndMs(child.item);
+          if (ms !== undefined && ms >= startedAtMs) progressMs = Math.max(progressMs ?? 0, ms - startedAtMs);
+        }
+      }
       const fold: WorkFoldRow = {
         kind: 'work',
         key: `work-${anchorKey ?? children[0]!.item.key}-${ordinal}`,
@@ -147,6 +162,7 @@ export function buildTranscriptRows(items: readonly TranscriptItem[], inTurn: bo
         ...(!running && startedAtMs !== undefined && endMs !== undefined && endMs >= startedAtMs
           ? { durationMs: endMs - startedAtMs }
           : {}),
+        ...(progressMs !== undefined ? { progressMs } : {}),
       };
       rows.push(fold);
       return fold;
