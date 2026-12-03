@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // Basis: Desktop images embedded in assistant Markdown (`cindy-media://`, `xdt-image://`, `xdt-file://`, `file://`, local paths, `~/`, workspace-relative paths) previously rendered as broken alt-text boxes in Nara web, and Desktop file attachments / Markdown file links could not be downloaded.
 // Coverage gap: No existing Nara test covered Desktop media target resolution (including workdir `baseDir` scoping, SSH workdir boundaries, extensionless files, and raw destination preservation), Markdown inline image proxying & linked images & file download links, downloadable user file attachment chips, or ImageLightbox in-flight download coalescing and cached sent-image downloads.
-// Minimal failing input: Rendering `MarkdownProse` with `![封面：绿色 AJ11](cindy-media://blobs/a.png)` or `![cover](assets/cover.png)` previously stripped `src` to `""` or requested `/assets/cover.png` from the web origin; out-of-workdir images must require an explicit click; SSH out-of-workdir attachments must fail closed without falling back to raw URLs; clicking a user file attachment chip did nothing.
+// Minimal failing input: Rendering `MarkdownProse` with `![封面：绿色 AJ11](cindy-media://blobs/a.png)` or `![cover](assets/cover%23draft.png)` previously stripped `src` to `""` or dropped the extension on `#`; out-of-workdir and non-image paths must require an explicit click; failed previews must still allow opening the uncapped original; SSH out-of-workdir attachments must fail closed without falling back to raw URLs; clicking a user file attachment chip did nothing.
 // Tier: unit (jsdom)
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -63,7 +63,7 @@ async function flushMicrotasks(): Promise<void> {
 }
 
 describe('resolveDesktopMediaTarget', () => {
-  it('resolves managed Desktop schemes, workdir-scoped auto-previews, out-of-workdir click-only images, and extensionless files', () => {
+  it('resolves managed Desktop schemes, workdir-scoped auto-previews, out-of-workdir and non-image click-only targets, and extensionless files', () => {
     expect(resolveDesktopMediaTarget('cindy-media://blobs/abc.png', BASE_CTX, { kindHint: 'image' })).toEqual({
       kind: 'desktop-image',
       fetchUrl: 'cindy-media://blobs/abc.png',
@@ -171,6 +171,20 @@ describe('resolveDesktopMediaTarget', () => {
       expect(rawQueryImg.fileName).toBe('what?.png');
     }
 
+    // Markdown `%23` decodes to literal `#` before extension classification, preserving inline preview
+    const mdHashImg = resolveDesktopMediaTarget('assets/cover%23draft.png', BASE_CTX, {
+      kindHint: 'image',
+      fromMarkdown: true,
+    });
+    expect(mdHashImg).toEqual({
+      kind: 'desktop-image',
+      fetchUrl: 'xdt-file://open?path=%2FUsers%2Falice%2Fprojects%2Fdemo%2Fassets%2Fcover%23draft.png',
+      previewFetchUrl: `xdt-file://open?path=%2FUsers%2Falice%2Fprojects%2Fdemo%2Fassets%2Fcover%23draft.png&baseDir=%2FUsers%2Falice%2Fprojects%2Fdemo&maxBytes=${AUTO_PREVIEW_MAX_BYTES}`,
+      autoPreview: true,
+      fileName: 'cover#draft.png',
+      mimeType: 'image/png',
+    });
+
     // Outside workingDir -> click-only (autoPreview: false, no previewFetchUrl)
     expect(resolveDesktopMediaTarget('/Users/alice/Desktop/cover 1.jpg', BASE_CTX, { kindHint: 'image' })).toEqual({
       kind: 'desktop-image',
@@ -186,6 +200,14 @@ describe('resolveDesktopMediaTarget', () => {
       autoPreview: false,
       fileName: 'draft.png',
       mimeType: 'image/png',
+    });
+
+    // Non-image paths referenced as image destinations never auto-preview (even inside workingDir)
+    expect(resolveDesktopMediaTarget('notes.txt', BASE_CTX, { kindHint: 'image' })).toEqual({
+      kind: 'desktop-image',
+      fetchUrl: 'xdt-file://open?path=%2FUsers%2Falice%2Fprojects%2Fdemo%2Fnotes.txt',
+      autoPreview: false,
+      fileName: 'notes.txt',
     });
 
     // Extensionless POSIX absolute path stays downloadable
@@ -310,8 +332,11 @@ describe('Desktop media preview & attachment download UI', () => {
     vi.restoreAllMocks();
   });
 
-  it('auto-previews managed and workdir-scoped images, requires click outside workdir, avoids nested buttons on linked images, and downloads linked files', async () => {
+  it('auto-previews managed and workdir images, keeps out-of-workdir click-only, opens uncapped originals on preview failure, avoids nested buttons on linked images, and downloads linked files', async () => {
     const fetchSpy = vi.spyOn(api, 'fetchRemoteMedia').mockImplementation(async (_dev, url, opts) => {
+      if (opts?.thumbnail && url.includes('huge.gif')) {
+        throw new Error('oversize preview');
+      }
       if (opts?.thumbnail) {
         return {
           url: `data:image/webp;base64,thumb:${url}`,
@@ -339,7 +364,11 @@ describe('Desktop media preview & attachment download UI', () => {
               '',
               '![工作区原图](assets/my%20photo.jpg)',
               '',
+              '![大图动图](assets/huge.gif)',
+              '',
               '![目录外图片](/Users/alice/Desktop/outside.jpg)',
+              '',
+              '![非图片路径](notes.txt)',
               '',
               '[![外链徽章](cindy-media://blobs/badge.png)](https://runcindy.com)',
               '',
@@ -354,13 +383,30 @@ describe('Desktop media preview & attachment download UI', () => {
     });
     await flushMicrotasks();
 
-    // Out-of-workdir image must NOT be auto-fetched on render; Markdown `%20` decodes to a space
+    // Managed and workdir image paths auto-preview; out-of-workdir and non-image paths do NOT auto-fetch
     const calledUrls = fetchSpy.mock.calls.map((c) => c[1]);
     expect(calledUrls).toContain('cindy-media://blobs/cover.png');
     expect(calledUrls).toContain(
       `xdt-file://open?path=%2FUsers%2Falice%2Fprojects%2Fdemo%2Fassets%2Fmy+photo.jpg&baseDir=%2FUsers%2Falice%2Fprojects%2Fdemo&maxBytes=${AUTO_PREVIEW_MAX_BYTES}`,
     );
     expect(calledUrls.some((u) => u.includes('outside.jpg'))).toBe(false);
+    expect(calledUrls.some((u) => u.includes('notes.txt'))).toBe(false);
+
+    // Failed preview (e.g. oversized GIF) still opens the uncapped original URL on click AND offers Retry
+    const hugeGifBtn = Array.from(host.querySelectorAll<HTMLButtonElement>('button.nara-msg-attach-chip')).find(
+      (b) => b.textContent?.includes('大图动图'),
+    );
+    expect(hugeGifBtn).toBeDefined();
+    expect(hugeGifBtn?.parentElement?.querySelector('button.nara-msg-attach-chip-retry-btn')).not.toBeNull();
+    await act(async () => {
+      hugeGifBtn!.click();
+    });
+    expect(onPreview).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: 'xdt-file://open?path=%2FUsers%2Falice%2Fprojects%2Fdemo%2Fassets%2Fhuge.gif',
+        name: 'huge.gif',
+      }),
+    );
 
     // Out-of-workdir image exposes an explicit click-to-preview button
     const outsideBtn = Array.from(host.querySelectorAll<HTMLButtonElement>('button.nara-msg-attach-chip')).find(
@@ -376,6 +422,12 @@ describe('Desktop media preview & attachment download UI', () => {
         name: 'outside.jpg',
       }),
     );
+
+    // Non-image path referenced as Markdown image exposes an explicit click-only chip
+    const nonImageBtn = Array.from(host.querySelectorAll<HTMLButtonElement>('button.nara-msg-attach-chip')).find(
+      (b) => b.textContent?.includes('非图片路径'),
+    );
+    expect(nonImageBtn).toBeDefined();
 
     // Scheme-relative Markdown image renders directly via <img> without failing in useRemoteDesktopImage
     const schemeRelativeImg = host.querySelector<HTMLImageElement>('img[alt="协议相对外链"]');
@@ -430,7 +482,9 @@ describe('Desktop media preview & attachment download UI', () => {
     expect(host.querySelector('button.nara-msg-image-btn')).toBeNull();
     expect(host.querySelector('.nara-msg-attach-chip.is-fallback')?.textContent).toContain('secret.png');
 
-    // Out-of-workdir local image attachment in a non-SSH thread also requires explicit click (no auto-fetch)
+    // Out-of-workdir Desktop user image stays click-only, failed workdir preview still opens
+    // uncapped original on click, and inline data-URI images render directly without remote fetch.
+    fetchSpy.mockRejectedValueOnce(new Error('oversize gif'));
     const onPreview = vi.fn();
     await act(async () => {
       root.render(
@@ -438,6 +492,8 @@ describe('Desktop media preview & attachment download UI', () => {
           <UserMessageAttachments
             images={[
               { url: '/Users/alice/Desktop/outside-user.png', name: 'outside-user.png' },
+              { url: '/Users/alice/projects/demo/big.gif', name: 'big.gif' },
+              { url: 'data:image/png;base64,iVBORw0KGgo=', name: 'inline.png', mimeType: 'image/png' },
             ]}
             executorId="dev-mac"
             executorOnline
@@ -449,16 +505,41 @@ describe('Desktop media preview & attachment download UI', () => {
     });
     await flushMicrotasks();
 
-    expect(fetchSpy).not.toHaveBeenCalled();
-    const clickToOpen = host.querySelector<HTMLButtonElement>('button.nara-msg-attach-chip.is-downloadable');
-    expect(clickToOpen?.textContent).toContain('outside-user.png');
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).toHaveBeenCalledWith(
+      'dev-mac',
+      `xdt-file://open?path=%2FUsers%2Falice%2Fprojects%2Fdemo%2Fbig.gif&baseDir=%2FUsers%2Falice%2Fprojects%2Fdemo&maxBytes=${AUTO_PREVIEW_MAX_BYTES}`,
+      expect.objectContaining({ thumbnail: true }),
+    );
+    const inlineThumb = host.querySelector<HTMLImageElement>('img[alt="inline.png"]');
+    expect(inlineThumb?.getAttribute('src')).toBe('data:image/png;base64,iVBORw0KGgo=');
+
+    const outsideChip = Array.from(host.querySelectorAll<HTMLButtonElement>('button.nara-msg-attach-chip')).find(
+      (b) => b.textContent?.includes('outside-user.png'),
+    );
+    expect(outsideChip).toBeDefined();
     await act(async () => {
-      clickToOpen!.click();
+      outsideChip!.click();
     });
     expect(onPreview).toHaveBeenCalledWith(
       expect.objectContaining({
         url: 'xdt-file://open?path=%2FUsers%2Falice%2FDesktop%2Foutside-user.png',
         name: 'outside-user.png',
+      }),
+    );
+
+    const bigGifChip = Array.from(host.querySelectorAll<HTMLButtonElement>('button.nara-msg-attach-chip')).find(
+      (b) => b.textContent?.includes('big.gif'),
+    );
+    expect(bigGifChip).toBeDefined();
+    expect(bigGifChip?.parentElement?.querySelector('button.nara-msg-attach-chip-retry-btn')).not.toBeNull();
+    await act(async () => {
+      bigGifChip!.click();
+    });
+    expect(onPreview).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: 'xdt-file://open?path=%2FUsers%2Falice%2Fprojects%2Fdemo%2Fbig.gif',
+        name: 'big.gif',
       }),
     );
   });
@@ -572,6 +653,41 @@ describe('Desktop media preview & attachment download UI', () => {
     await flushMicrotasks();
     const openOriginal = host.querySelector<HTMLAnchorElement>('a.nara-lightbox-action');
     expect(openOriginal?.getAttribute('href')).toBe('https://cdn.example.com/photo.png');
+
+    // Lightbox fallback thumbnail request keeps the browser maxBytes cap when full-res fails
+    fetchSpy.mockReset();
+    fetchSpy.mockRejectedValueOnce(new Error('oversize full')).mockRejectedValueOnce(new Error('oversize thumb'));
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <ImageLightbox
+            target={{
+              url: 'xdt-file://open?path=%2FUsers%2Falice%2Fprojects%2Fdemo%2Fhuge.gif',
+              name: 'huge.gif',
+              executorId: 'dev-mac',
+              executorOnline: true,
+              isLocalPreview: false,
+            }}
+            onClose={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushMicrotasks();
+
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(fetchSpy).toHaveBeenNthCalledWith(
+      1,
+      'dev-mac',
+      `xdt-file://open?path=%2FUsers%2Falice%2Fprojects%2Fdemo%2Fhuge.gif&maxBytes=${BROWSER_DOWNLOAD_MAX_BYTES}`,
+      expect.objectContaining({ thumbnail: false }),
+    );
+    expect(fetchSpy).toHaveBeenNthCalledWith(
+      2,
+      'dev-mac',
+      `xdt-file://open?path=%2FUsers%2Falice%2Fprojects%2Fdemo%2Fhuge.gif&maxBytes=${BROWSER_DOWNLOAD_MAX_BYTES}`,
+      expect.objectContaining({ thumbnail: true }),
+    );
   });
 
   it('reuses sentMediaPreviewCache in downloadDesktopMedia without redundant remote fetches', async () => {

@@ -1626,4 +1626,242 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
       expect(lateActivity.media).toEqual([{ kind: 'image', url: 'cindy-media://blobs/late.png' }]);
     }
   });
+
+  // Basis: Shell, file-read, and code-review tool outputs frequently contain `xdt-file://` text
+  // examples (e.g. test fixtures or diffs); regex-scraping plain text produced bogus download chips
+  // under collapsed activity rows, while Desktop inline base64 user images were silently dropped.
+  // Coverage gap: Prior transcriptModel tests did not verify that plain-text `xdt-file://` mentions
+  // in tool output are ignored, that structured `xdt_media_produced` `xdt-file://` images classify as
+  // `image`, that ghost envelopes honor `xdt_media_inline`, or that base64 user images are preserved.
+  // Minimal failing input: A `tool_result` containing plain-text `xdt-file://open?path=%2Frepo%2Fcover%201.jpg`
+  // previously emitted a fake `{ kind: 'file', name: 'cover 1.jpg' }` chip; a user message with
+  // `{ images: [{ base64: 'AA==', mimeType: 'image/png' }] }` previously dropped the image.
+  // Tier: unit
+  it('ignores plain-text xdt-file:// mentions in tool output, classifies structured tool files, and parses inline base64 user images', () => {
+    const glbUrl = `cindy-media://blobs/${'a'.repeat(64)}.glb`;
+    const items = buildTranscriptItems([
+      {
+        id: 'u-b64',
+        role: 'user',
+        content: JSON.stringify({
+          text: 'Inspect this screenshot',
+          images: [
+            { base64: 'iVBORw0KGgo=', mimeType: 'image/png', originalName: 'shot.png' },
+            { base64: 'PHN2Zz48L3N2Zz4=', mimeType: 'image/svg+xml', originalName: 'unsafe.svg' },
+          ],
+          files: [],
+        }),
+      },
+      {
+        id: 'u-b64-blocks',
+        role: 'user',
+        content: [
+          {
+            type: 'image',
+            source: { type: 'base64', media_type: 'image/jpeg', data: '/9j/4AAQ' },
+          },
+          { type: 'text', text: 'From SDK block' },
+        ],
+      },
+      {
+        id: 'tu-bash',
+        role: 'tool_use',
+        content: JSON.stringify({ id: 'call-bash', name: 'run_command', input: { CommandLine: 'codex review' } }),
+      },
+      {
+        id: 'tr-bash',
+        role: 'tool_result',
+        toolUseId: 'call-bash',
+        content: [
+          'Review comment:',
+          'xdt-file://open?path=%2FUsers%2Falice%2FDesktop%2Fcover%201.jpg',
+          'xdt-file:///Users/alice/projects/demo/Makefile',
+          'xdt-file://open?path=%2Frepo%2Ffinal.pdf',
+        ].join('\n'),
+      },
+      {
+        id: 'tu-acp-read',
+        role: 'tool_use',
+        content: JSON.stringify({ id: 'call-acp-read', name: 'Read desktopMedia.test.tsx', input: {} }),
+      },
+      {
+        id: 'tr-acp-read',
+        role: 'tool_result',
+        toolUseId: 'call-acp-read',
+        content: [
+          'Showing lines 170-180 of 592',
+          '176:   fetchUrl: "xdt-file://open?path=%2FUsers%2Falice%2FDesktop%2Fcover+1.jpg",',
+          '177:   // example xdt-file:///tmp/fixture.png',
+        ].join('\n'),
+      },
+      {
+        id: 'tu-bash-json',
+        role: 'tool_use',
+        content: JSON.stringify({ id: 'call-bash-json', name: 'Bash', input: { command: 'cat fixture.json' } }),
+      },
+      {
+        id: 'tr-bash-json',
+        role: 'tool_result',
+        toolUseId: 'call-bash-json',
+        content: JSON.stringify({
+          xdt_media_produced: ['xdt-file://open?path=%2FUsers%2Falice%2Fprojects%2Fdemo%2Ffixture.png'],
+        }),
+      },
+      {
+        id: 'tu-inline-ghost',
+        role: 'tool_use',
+        content: JSON.stringify({ id: 'call-inline', name: 'ghost_call', input: {} }),
+      },
+      {
+        id: 'tr-inline-ghost',
+        role: 'tool_result',
+        toolUseId: 'call-inline',
+        content: {
+          ok: true,
+          result: {
+            xdt_media_inline: true,
+            xdt_image_url: 'cindy-media://blobs/inline-only.png',
+          },
+        },
+      },
+      {
+        id: 'tu-legacy-plugin',
+        role: 'tool_use',
+        content: JSON.stringify({ id: 'call-legacy', name: 'ghost_call', input: { tool: 'export_pdf' } }),
+      },
+      {
+        id: 'tr-legacy-plugin',
+        role: 'tool_result',
+        toolUseId: 'call-legacy',
+        content: JSON.stringify({
+          ok: true,
+          result: {
+            note: '1: Exported\n2: Saved [summary](xdt-file://open?path=%2Ftmp%2Fsummary.pdf)',
+          },
+        }),
+      },
+      {
+        id: 'tu-legacy-field',
+        role: 'tool_use',
+        content: JSON.stringify({ id: 'call-legacy-field', name: 'export_csv', input: {} }),
+      },
+      {
+        id: 'tr-legacy-field',
+        role: 'tool_result',
+        toolUseId: 'call-legacy-field',
+        content: { file: 'xdt-file://open?path=%2Ftmp%2Fexport.csv' },
+      },
+      {
+        id: 'tu-acp-read-long',
+        role: 'tool_use',
+        content: JSON.stringify({
+          id: 'call-acp-read-long',
+          name: 'Read /repo/fixtures/media-result.json',
+          input: { path: '/repo/fixtures/media-result.json' },
+        }),
+      },
+      {
+        id: 'tr-acp-read-long',
+        role: 'tool_result',
+        toolUseId: 'call-acp-read-long',
+        content: JSON.stringify({
+          xdt_image_url: 'cindy-media://blobs/fixture-should-not-leak.png',
+        }),
+      },
+      {
+        id: 'tu-art-prompt',
+        role: 'tool_use',
+        content: JSON.stringify({
+          id: 'call-art-prompt',
+          name: 'cindy-art',
+          input: { prompt: 'Edit this image and Write HELLO on a mug' },
+        }),
+      },
+      {
+        id: 'tr-art-prompt',
+        role: 'tool_result',
+        toolUseId: 'call-art-prompt',
+        content: JSON.stringify({
+          xdt_image_urls: ['cindy-media://blobs/edited-mug.png'],
+        }),
+      },
+      {
+        id: 'tu-import-view',
+        role: 'tool_use',
+        content: JSON.stringify({
+          id: 'call-import-view',
+          name: 'media',
+          input: { path: 'view.png' },
+        }),
+      },
+      {
+        id: 'tr-import-view',
+        role: 'tool_result',
+        toolUseId: 'call-import-view',
+        content: JSON.stringify({
+          xdt_image_url: 'cindy-media://blobs/imported-view.png',
+        }),
+      },
+      {
+        id: 'tu-structured',
+        role: 'tool_use',
+        content: JSON.stringify({ id: 'call-structured', name: 'ghost_call', input: {} }),
+      },
+      {
+        id: 'tr-structured',
+        role: 'tool_result',
+        toolUseId: 'call-structured',
+        content: JSON.stringify({
+          xdt_media_produced: [
+            'xdt-file://open?path=%2Ftmp%2Frender.png',
+            'xdt-file://open?path=%2Ftmp%2Freport.pdf',
+          ],
+          _xdt_model_files: [
+            { url: glbUrl, name: 'scene.glb' },
+            { url: 'xdt-file:///tmp/report100%.pdf' },
+          ],
+        }),
+      },
+    ]);
+
+    expect(items[0]).toEqual({
+      kind: 'user',
+      key: 'u-b64',
+      text: 'Inspect this screenshot',
+      images: [
+        {
+          url: 'data:image/png;base64,iVBORw0KGgo=',
+          name: 'shot.png',
+          mimeType: 'image/png',
+        },
+      ],
+    });
+    expect(items[1]).toEqual({
+      kind: 'user',
+      key: 'u-b64-blocks',
+      text: 'From SDK block',
+      images: [
+        {
+          url: 'data:image/jpeg;base64,/9j/4AAQ',
+          name: 'image-1.jpg',
+          mimeType: 'image/jpeg',
+        },
+      ],
+    });
+
+    const activity = items.find((item) => item.kind === 'activity');
+    expect(activity?.kind).toBe('activity');
+    if (activity?.kind === 'activity') {
+      expect(activity.media).toEqual([
+        { kind: 'file', url: 'xdt-file://open?path=%2Ftmp%2Fsummary.pdf', name: 'summary.pdf' },
+        { kind: 'file', url: 'xdt-file://open?path=%2Ftmp%2Fexport.csv', name: 'export.csv' },
+        { kind: 'image', url: 'cindy-media://blobs/edited-mug.png' },
+        { kind: 'image', url: 'cindy-media://blobs/imported-view.png' },
+        { kind: 'file', url: glbUrl, name: 'scene.glb' },
+        { kind: 'file', url: 'xdt-file:///tmp/report100%.pdf', name: 'report100%.pdf' },
+        { kind: 'file', url: 'xdt-file://open?path=%2Ftmp%2Frender.png', name: 'render.png' },
+        { kind: 'file', url: 'xdt-file://open?path=%2Ftmp%2Freport.pdf', name: 'report.pdf' },
+      ]);
+    }
+  });
 });

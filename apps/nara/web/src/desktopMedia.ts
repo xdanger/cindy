@@ -398,19 +398,36 @@ function resolvePathTarget(
   ctx: DesktopMediaContext,
   kindHint: 'image' | 'file' | 'auto',
   preserved?: PathUrlConstraints,
-  isRawFsPath = false,
 ): ResolvedDesktopMediaTarget {
   const fetchUrl = buildXdtFileUrl(absPath, ctx, 'xdt-file', { preserved });
   if (!fetchUrl) return { kind: 'unresolvable' };
-  const scopedPreviewUrl = buildXdtFileUrl(absPath, ctx, 'xdt-file', {
-    enforceWorkdirBaseDir: true,
-    extraMaxBytes: AUTO_PREVIEW_MAX_BYTES,
-    preserved,
-  });
+
+  // `absPath` is already a decoded filesystem path (from URL parsing or Markdown decoding);
+  // never strip `#` or `?` a second time when determining the filename/extension.
+  const fileName = extractBasename(
+    absPath,
+    kindHint === 'image' ? 'image.png' : 'attachment',
+    true,
+  );
+  const ext = extractFileExt(fileName).toLowerCase();
+  const isKnownImageExt = ext in IMAGE_EXT_MIME;
+
+  // Automatic inline preview policy (matches `docs/dev-rules/media-storage-and-protocols.md`):
+  // - Only known image extensions inside `workingDir` auto-preview via `xdt-file://`, always
+  //   carrying `baseDir=<workingDir>` + `maxBytes=AUTO_PREVIEW_MAX_BYTES` so symlinks cannot
+  //   escape the task workspace and unverified out-of-workdir files require an explicit click.
+  const scopedPreviewUrl = isKnownImageExt
+    ? buildXdtFileUrl(absPath, ctx, 'xdt-file', {
+        enforceWorkdirBaseDir: true,
+        extraMaxBytes: AUTO_PREVIEW_MAX_BYTES,
+        preserved,
+      })
+    : null;
+
   return classifyByExtension(absPath, fetchUrl, kindHint, {
     autoPreview: Boolean(scopedPreviewUrl),
     previewFetchUrl: scopedPreviewUrl ?? undefined,
-    isRawFsPath,
+    isRawFsPath: true,
   });
 }
 
@@ -554,7 +571,7 @@ export function resolveDesktopMediaTarget(
   }
 
   if (!resolvedAbs) return { kind: 'unresolvable' };
-  return resolvePathTarget(resolvedAbs, ctx, kindHint, undefined, !fromMarkdown);
+  return resolvePathTarget(resolvedAbs, ctx, kindHint);
 }
 
 /**

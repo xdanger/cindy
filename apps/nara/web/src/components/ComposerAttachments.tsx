@@ -1230,7 +1230,7 @@ function RemoteImageThumb({
     hostRef,
   });
 
-  // Out-of-workdir local image paths require an explicit user click instead of automatic reads.
+  // Unverified out-of-workdir or non-image local paths require an explicit user click.
   if (!sentCached && target.kind === 'desktop-image' && !target.autoPreview) {
     return (
       <span ref={hostRef} className="nara-msg-image-slot">
@@ -1266,6 +1266,41 @@ function RemoteImageThumb({
             <ImageIcon size={13} aria-hidden="true" />
             <span className="nara-msg-attach-chip-name">{image.name}</span>
           </span>
+        </span>
+      );
+    }
+    const canOpenOriginal = Boolean(fullSourceUrl && (isDirectOrLocal || executorOnline));
+    if (canOpenOriginal && fullSourceUrl) {
+      return (
+        <span ref={hostRef} className="nara-msg-image-slot">
+          <button
+            type="button"
+            className="nara-msg-attach-chip is-fallback is-downloadable"
+            onClick={() =>
+              onOpen({
+                url: fullSourceUrl,
+                name: image.name,
+                executorId,
+                executorOnline,
+                sha256: image.sha256,
+                isLocalPreview: isDirectOrLocal,
+              })
+            }
+            title={image.name}
+            aria-label={image.name}
+          >
+            <ImageIcon size={13} aria-hidden="true" />
+            <span className="nara-msg-attach-chip-name">{image.name}</span>
+          </button>
+          <button
+            type="button"
+            className="nara-msg-attach-chip-retry-btn"
+            onClick={retry}
+            title={t('composer.attachRetry')}
+            aria-label={t('composer.attachRetry')}
+          >
+            <RotateCw size={11.5} aria-hidden="true" />
+          </button>
         </span>
       );
     }
@@ -1607,10 +1642,10 @@ export function ImageLightbox({
     void fullResWork
       .catch(() => {
         if (!active || controller.signal.aborted) return;
-        // If full-res fails when no preview is displayed, fall back once to inline thumbnail.
+        // If full-res fails when no preview is displayed, fall back once to a bounded thumbnail request.
         if (!hasPreview) {
           void api
-            .fetchRemoteMedia(target.executorId!, target.url, {
+            .fetchRemoteMedia(target.executorId!, applyBrowserDownloadSizeCap(target.url), {
               thumbnail: true,
               sha256: target.sha256,
               signal: controller.signal,

@@ -287,7 +287,7 @@ export function DesktopMarkdownImage({
     hostRef,
   });
 
-  // Images outside the task workdir require an explicit user click rather than automatic reads.
+  // Unverified out-of-workdir or non-image local paths require an explicit user click.
   if (!isDirect && !autoPreview) {
     if (insideLink || !onPreviewImage || !lightboxSourceUrl) {
       return (
@@ -332,6 +332,42 @@ export function DesktopMarkdownImage({
             <ImageIcon size={13} aria-hidden="true" />
             <span className="nara-msg-attach-chip-name">{label}</span>
           </span>
+        </span>
+      );
+    }
+    const canOpenOriginal = Boolean(
+      onPreviewImage && lightboxSourceUrl && (isDirect || executorOnline),
+    );
+    if (canOpenOriginal && lightboxSourceUrl) {
+      return (
+        <span ref={hostRef} className="nara-md-image-slot">
+          <button
+            type="button"
+            className="nara-msg-attach-chip is-fallback is-downloadable"
+            onClick={() =>
+              onPreviewImage!({
+                url: lightboxSourceUrl,
+                name: fileName || label,
+                executorId,
+                executorOnline,
+                isLocalPreview: isDirect || !isFetchableDesktopMediaUrl(lightboxSourceUrl),
+              })
+            }
+            title={label}
+            aria-label={label}
+          >
+            <ImageIcon size={13} aria-hidden="true" />
+            <span className="nara-msg-attach-chip-name">{label}</span>
+          </button>
+          <button
+            type="button"
+            className="nara-msg-attach-chip-retry-btn"
+            onClick={retry}
+            title={t('composer.attachRetry')}
+            aria-label={t('composer.attachRetry')}
+          >
+            <RotateCw size={11.5} aria-hidden="true" />
+          </button>
         </span>
       );
     }
