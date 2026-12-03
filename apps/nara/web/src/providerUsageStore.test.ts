@@ -317,6 +317,30 @@ describe('ProviderUsageStore', () => {
     expect(store.getSnapshot().accounts).toHaveLength(1);
   });
 
+  it('does not keep the partial answer of a read the page interrupted', async () => {
+    const { store, readDevice, pending, settle } = harness();
+    // The real reader swallows the refusals and answers with what little it has.
+    readDevice.mockImplementationOnce(
+      (deviceId: string, signal?: AbortSignal) =>
+        new Promise<ProviderUsageDeviceRead>((resolve) => {
+          signal?.addEventListener('abort', () =>
+            resolve({ deviceId, accounts: [], failedProviderIds: ['anthropic'], readAtMs: Date.now() }),
+          );
+        }),
+    );
+    store.setRunners([runner('mac')]);
+    const unsubscribe = store.subscribe(() => undefined);
+    unsubscribe();
+    await vi.advanceTimersByTimeAsync(0);
+
+    store.subscribe(() => undefined);
+    // Still loading, not "no accounts": the interrupted read is made again at once.
+    expect(store.getSnapshot().loading).toBe(true);
+    expect(pending).toHaveLength(1);
+    await settle();
+    expect(store.getSnapshot().accounts).toHaveLength(1);
+  });
+
   it('drops an answer that arrives after the account changed', async () => {
     const { store, pending, settle } = harness();
     store.setRunners([runner('mac')]);

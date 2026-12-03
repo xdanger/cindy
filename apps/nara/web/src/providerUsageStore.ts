@@ -357,8 +357,10 @@ export class ProviderUsageStore {
     if (generation !== this.generation) return;
     this.running -= 1;
     state.inFlight = false;
-    if (!read && signal.aborted) {
+    if (signal.aborted) {
       // Cut short because the page went away, not because the runner failed: read on return.
+      // Whatever came back is not kept: the reader reports the requests it never sent as
+      // failed providers, and that partial answer must not stand in for a finished read.
       state.dirty = true;
       state.pending = false;
       this.drain();
