@@ -122,10 +122,10 @@ function tagSwatchColor(color: TaskTagColor): string {
 
 /* ─── Compact Tag Dots for Thread Rows ─────────────────────────────────── */
 
-/** The tag color a thread title takes: its first tag, when that tag has a color. */
+/** The tag color a thread title takes: its first tag's. Older hosts send white as `none`. */
 export function threadTitleTagColor(tags?: readonly TaskTag[]): TaskTagColor | undefined {
   const color = tags?.[0]?.color;
-  return color && color !== 'none' ? color : undefined;
+  return color === 'none' ? 'white' : color;
 }
 
 export function ThreadTagDots({ tags }: { tags?: readonly TaskTag[] }) {
