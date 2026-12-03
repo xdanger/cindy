@@ -32,6 +32,7 @@ import {
 import {
   extractPayloadToolResultFiles,
   extractPayloadToolResultMedia,
+  parseToolResultPayload,
 } from '@cindy/maker-shared/payload-summary';
 
 export type TranscriptPlanReviewStatus = 'pending' | 'approved' | 'revised' | 'cancelled' | 'expired';
@@ -812,20 +813,149 @@ type FlatEvent =
       toolUseId?: string;
       outputText: string;
       isError: boolean;
-      media?: TranscriptToolMedia[];
+      rawResult?: unknown;
       timestampMs?: number;
       clock?: TimestampClock;
     };
 
-export function extractToolResultMedia(raw: unknown): TranscriptToolMedia[] {
+const STRUCTURED_TOOL_MEDIA_KEYS = [
+  'xdt_image_url',
+  'xdt_image_urls',
+  'xdt_video_url',
+  'xdt_video_urls',
+  'xdt_audio_tracks',
+  '_xdt_audio_tracks',
+  'xdt_audio_urls',
+  'xdt_media_produced',
+  '_xdt_model_files',
+] as const;
+
+const SAFE_INLINE_IMAGE_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/gif',
+  'image/webp',
+  'image/bmp',
+  'image/avif',
+]);
+const INLINE_MIME_EXT: Readonly<Record<string, string>> = {
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
+  'image/gif': '.gif',
+  'image/webp': '.webp',
+  'image/bmp': '.bmp',
+  'image/avif': '.avif',
+};
+
+const ACP_CODING_TOOL_TITLE_RE =
+  /^(?:read|edit|write|view|run|command|exec|bash|shell|terminal|search|grep|glob|find|list|delete|move|manage|apply|patch|diff|git|pnpm|npm|yarn|codex|rg|fd|eza)\b/i;
+
+function isCodingOrShellStep(step: ActivityStep | undefined): boolean {
+  if (!step) return false;
+  if (step.category !== 'other') return true;
+  return ACP_CODING_TOOL_TITLE_RE.test(step.verb) || ACP_CODING_TOOL_TITLE_RE.test(step.target);
+}
+
+function isLikelyCodeOrCommandOutput(text: string): boolean {
+  return (
+    /^Created At:\s+\d{4}-\d{2}-\d{2}/m.test(text) ||
+    /^Command exited with code \d+/m.test(text) ||
+    /^Showing lines \d+-\d+ of \d+/m.test(text) ||
+    /^diff --git /m.test(text) ||
+    /^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/m.test(text)
+  );
+}
+
+function safeDecodePathSegment(raw: string): string {
+  if (!raw.includes('%')) return raw;
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+function parseStructuredXdtFilePath(url: string): string | null {
+  if (!url.startsWith('xdt-file://')) return null;
+  try {
+    if (url.startsWith('xdt-file:///')) {
+      const raw = url.slice('xdt-file://'.length).split(/[?#]/, 1)[0] ?? '';
+      const decoded = safeDecodePathSegment(raw);
+      const normalized = /^\/[A-Za-z]:[\\/]/.test(decoded) ? decoded.slice(1) : decoded;
+      return normalized.startsWith('/') || /^[A-Za-z]:[\\/]/.test(normalized) ? normalized : null;
+    }
+    const parsed = new URL(url);
+    const p = parsed.searchParams.get('path');
+    if (!p) return null;
+    return p.startsWith('/') || /^[A-Za-z]:[\\/]/.test(p) ? p : null;
+  } catch {
+    return null;
+  }
+}
+
+function extractInlineBase64Image(
+  obj: Record<string, unknown>,
+  fallbackIndex: number,
+): TranscriptUserImage | null {
+  const sourceObj = asRecord(obj.source);
+  const rawBase64 =
+    readString(obj.base64) ??
+    (sourceObj?.type === 'base64' ? readString(sourceObj.data) : null);
+  if (!rawBase64) return null;
+  const rawMime =
+    readString(obj.mimeType) ??
+    (sourceObj?.type === 'base64' ? readString(sourceObj.media_type) : null) ??
+    'image/png';
+  const normalizedMime = rawMime.trim().toLowerCase();
+  if (!SAFE_INLINE_IMAGE_MIMES.has(normalizedMime)) return null;
+  const ext = INLINE_MIME_EXT[normalizedMime] ?? '.png';
+  const name =
+    readString(obj.originalName) ??
+    readString(obj.name) ??
+    `image-${fallbackIndex + 1}${ext}`;
+  const size =
+    typeof obj.size === 'number' && Number.isFinite(obj.size) && obj.size > 0
+      ? obj.size
+      : undefined;
+  const sha256 = readString(obj.sha256) ?? undefined;
+  return {
+    url: `data:${normalizedMime};base64,${rawBase64}`,
+    name,
+    mimeType: normalizedMime,
+    ...(size !== undefined ? { size } : {}),
+    ...(sha256 ? { sha256 } : {}),
+  };
+}
+
+export function extractToolResultMedia(
+  raw: unknown,
+  opts?: { allowLegacyTextFiles?: boolean },
+): TranscriptToolMedia[] {
+  const allowLegacyTextFiles = opts?.allowLegacyTextFiles !== false;
   const out: TranscriptToolMedia[] = [];
-  const seen = new Set<string>();
+  const seenUrls = new Set<string>();
 
   const push = (item: TranscriptToolMedia) => {
-    const key = `${item.kind}:${item.url}`;
-    if (seen.has(key)) return;
-    seen.add(key);
+    if (seenUrls.has(item.url)) return;
+    seenUrls.add(item.url);
     out.push(item);
+  };
+
+  const pushStructuredFile = (rawUrl: unknown, rawTitle?: unknown) => {
+    if (typeof rawUrl !== 'string') return;
+    const url = rawUrl.trim();
+    if (!url || /\s/.test(url)) return;
+    if (/^cindy-media:\/\/blobs\/[0-9a-f]{64}\.glb$/i.test(url)) {
+      const title = typeof rawTitle === 'string' && rawTitle.trim() ? rawTitle.trim() : basenameOf(url);
+      push({ kind: 'file', url, ...(title ? { name: title } : {}) });
+      return;
+    }
+    const filePath = parseStructuredXdtFilePath(url);
+    if (!filePath) return;
+    const title = typeof rawTitle === 'string' && rawTitle.trim() ? rawTitle.trim() : basenameOf(filePath);
+    push({ kind: 'file', url, ...(title ? { name: title } : {}) });
   };
 
   const inspectText = (text: string) => {
@@ -837,12 +967,32 @@ export function extractToolResultMedia(raw: unknown): TranscriptToolMedia[] {
         ...(entry.title ? { name: entry.title } : {}),
       });
     }
-    for (const file of extractPayloadToolResultFiles(text)) {
-      push({
-        kind: 'file',
-        url: file.url,
-        ...(file.title ? { name: file.title } : {}),
-      });
+    const parsed = parseToolResultPayload(text);
+    if (parsed?._xdt_render_image === false) return;
+    if (parsed) {
+      if (Array.isArray(parsed._xdt_model_files)) {
+        for (const rawFile of parsed._xdt_model_files) {
+          const file = asRecord(rawFile);
+          if (file) pushStructuredFile(file.url, file.name);
+        }
+      }
+      if (Array.isArray(parsed.xdt_media_produced)) {
+        for (const rawUrl of parsed.xdt_media_produced) {
+          pushStructuredFile(rawUrl, undefined);
+        }
+      }
+    }
+    // Preserve intentional legacy tool-file deliveries (`Saved [report](xdt-file://...)`,
+    // `Saved xdt-file://...`, or JSON fields like `{ file: 'xdt-file://...' }`) for non-coding
+    // tools while skipping shell, file-read, and diff outputs.
+    if (allowLegacyTextFiles && !isLikelyCodeOrCommandOutput(text)) {
+      for (const file of extractPayloadToolResultFiles(text)) {
+        push({
+          kind: 'file',
+          url: file.url,
+          ...(file.title ? { name: file.title } : {}),
+        });
+      }
     }
   };
 
@@ -861,10 +1011,18 @@ export function extractToolResultMedia(raw: unknown): TranscriptToolMedia[] {
     const obj = asRecord(candidate);
     if (!obj) return;
     if (obj._xdt_render_image === false) return;
-    try {
-      inspectText(JSON.stringify(obj));
-    } catch {
-      // Ignore unserializable objects.
+    const isGhostEnvelope = obj.ok === true && asRecord(obj.result) !== null;
+    const hasStructuredKey = isGhostEnvelope || STRUCTURED_TOOL_MEDIA_KEYS.some((key) => key in obj);
+    if (hasStructuredKey || allowLegacyTextFiles) {
+      try {
+        inspectText(JSON.stringify(obj));
+      } catch {
+        // Ignore unserializable objects.
+      }
+      if (isGhostEnvelope) {
+        // `parseToolResultPayload` already projected `obj.result` with `xdt_media_inline` / `_xdt_render_image` semantics.
+        return;
+      }
     }
     for (const nestedKey of ['content', 'output', 'result', 'text']) {
       const nested = obj[nestedKey];
@@ -885,7 +1043,11 @@ function parseTranscriptUserImages(raw: unknown): TranscriptUserImage[] {
     const obj = asRecord(item);
     if (!obj) continue;
     const url = readString(obj.url) ?? readString(obj.path);
-    if (!url) continue;
+    if (!url) {
+      const inlineImg = extractInlineBase64Image(obj, out.length);
+      if (inlineImg) out.push(inlineImg);
+      continue;
+    }
     const name = readString(obj.originalName) ?? readString(obj.name) ?? basenameOf(url);
     const mimeType = readString(obj.mimeType) ?? undefined;
     const size = typeof obj.size === 'number' && Number.isFinite(obj.size) && obj.size > 0 ? obj.size : undefined;
@@ -1187,6 +1349,11 @@ function flattenMessage(
             });
             continue;
           }
+          const inlineImg = extractInlineBase64Image(obj, images.length);
+          if (inlineImg) {
+            images.push(inlineImg);
+            continue;
+          }
         }
         if (obj?.type === 'file') {
           const path = readString(obj.path) ?? readString(obj.url) ?? '';
@@ -1315,7 +1482,6 @@ function flattenMessage(
     const obj = asRecord(parsed);
     const toolUseId = msgToolUseId ?? readString(obj?.toolUseId) ?? readString(obj?.tool_use_id) ?? undefined;
     const { text, isError } = extractToolOutputText(parsed);
-    const media = extractToolResultMedia(parsed);
     return [
       {
         kind: 'tool_result',
@@ -1323,7 +1489,7 @@ function flattenMessage(
         toolUseId,
         outputText: text,
         isError,
-        ...(media.length > 0 ? { media } : {}),
+        rawResult: parsed,
       },
     ];
   }
@@ -1460,14 +1626,13 @@ function flattenMessage(
       } else if (obj.type === 'tool_result') {
         const toolUseId = readString(obj.tool_use_id) ?? readString(obj.toolUseId) ?? undefined;
         const { text, isError } = extractToolOutputText(obj);
-        const media = extractToolResultMedia(obj);
         events.push({
           kind: 'tool_result',
           key: bKey,
           toolUseId,
           outputText: text,
           isError,
-          ...(media.length > 0 ? { media } : {}),
+          rawResult: obj,
         });
       } else {
         unrecognizedItems.push({ key: bKey, item: obj });
@@ -2138,6 +2303,12 @@ export function buildTranscriptItems(
       const targetEntry =
         (ev.toolUseId ? stepByToolUseId.get(ev.toolUseId) : undefined) ??
         (lastToolStep && lastToolStep.step.outputText === undefined ? lastToolStep : undefined);
+      // Shell, file-read, edit, and search tools return raw command output, source files, or test
+      // fixtures — never promote arbitrary JSON/text from those tools into auto-previewed media or
+      // download chips.
+      const media = isCodingOrShellStep(targetEntry?.step)
+        ? []
+        : extractToolResultMedia(ev.rawResult, { allowLegacyTextFiles: true });
       if (targetEntry) {
         if (currentGroup && targetEntry.group === currentGroup) {
           recordGroupTimestamp(currentGroup, ev.timestampMs, ev.clock ?? 'host', true);
@@ -2145,7 +2316,7 @@ export function buildTranscriptItems(
         targetEntry.step.outputText = ev.outputText;
         targetEntry.step.isError = ev.isError;
         targetEntry.step.running = false;
-        appendGroupMedia(targetEntry.group, ev.media);
+        appendGroupMedia(targetEntry.group, media);
       } else {
         const group = ensureGroup(ev.key, false);
         recordGroupTimestamp(group, ev.timestampMs, ev.clock ?? 'host');
@@ -2159,7 +2330,7 @@ export function buildTranscriptItems(
           outputText: ev.outputText,
           isError: ev.isError,
         });
-        appendGroupMedia(group, ev.media);
+        appendGroupMedia(group, media);
       }
     }
   }
