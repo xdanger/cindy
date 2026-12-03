@@ -49,6 +49,7 @@ export const SHELL_RUNTIME_MODULE_EXPORTS = {
     'clearRichAnswerViewState',
     'mergeRichAnswerViewState',
     'releaseRichAnswerSendId',
+    'richAnswerCallReceipts',
     'richAnswerCalls',
     'richAnswerMemory',
     'richAnswerStillSignedIn',

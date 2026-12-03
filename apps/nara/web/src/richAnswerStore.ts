@@ -86,6 +86,7 @@ interface RichAnswerStoreState {
   memory: RichInteractionMemory;
   submissions: RichSubmissionController;
   calls: RichCallController;
+  callReceipts: RichCallController;
 }
 
 function createRichAnswerStoreState(): RichAnswerStoreState {
@@ -95,6 +96,7 @@ function createRichAnswerStoreState(): RichAnswerStoreState {
     memory: null as unknown as RichInteractionMemory,
     submissions: null as unknown as RichSubmissionController,
     calls: null as unknown as RichCallController,
+    callReceipts: null as unknown as RichCallController,
   };
 
   const readViewState = (): string | null => {
@@ -133,6 +135,7 @@ function createRichAnswerStoreState(): RichAnswerStoreState {
   });
   state.submissions = new RichSubmissionController(state.memory);
   state.calls = new RichCallController(state.memory);
+  state.callReceipts = new RichCallController(state.memory);
   return state;
 }
 
@@ -142,6 +145,12 @@ const storeState = getOrCreateShellSingleton('richAnswerStore', createRichAnswer
 export const richAnswerMemory = storeState.memory;
 export const richAnswerSubmissions = storeState.submissions;
 export const richAnswerCalls = storeState.calls;
+/**
+ * Reads saved call receipts only. `richAnswerCalls` lets a failure this tab saw outrank a
+ * receipt saved later, by another tab's successful call from the same button; this one makes
+ * no calls, so it has no failures and answers from what is saved.
+ */
+export const richAnswerCallReceipts = storeState.callReceipts;
 
 /** Sign-out and account switches drop every saved entry, like the thread drafts beside them. */
 export function clearRichAnswerViewState(): void {

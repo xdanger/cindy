@@ -67,6 +67,7 @@ import {
   clearRichAnswerViewState,
   mergeRichAnswerViewState,
   releaseRichAnswerSendId,
+  richAnswerCallReceipts,
   richAnswerCalls,
   richAnswerMemory,
   richAnswerStillSignedIn,
