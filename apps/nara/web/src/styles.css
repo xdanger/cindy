@@ -2562,65 +2562,10 @@ button:disabled {
 }
 
 .nara-activity-header-text {
-  position: relative;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-/* A band of light crosses the status, then rests. The band is a window onto a brighter copy of the
-   label: the window slides right while the copy slides left by the same distance, so the text holds
-   still and only transforms animate. */
-.nara-activity-header.is-running .nara-activity-header-text {
-  color: var(--nara-shimmer-base);
-}
-
-.nara-activity-sheen {
-  --sheen-width: 0.45;
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: calc(100% * var(--sheen-width));
-  height: 100%;
-  overflow: hidden;
-  pointer-events: none;
-  user-select: none;
-  -webkit-mask-image: linear-gradient(90deg, transparent, #000 50%, transparent);
-  mask-image: linear-gradient(90deg, transparent, #000 50%, transparent);
-  animation: nara-activity-sheen 2.6s linear infinite;
-}
-
-.nara-activity-sheen-text {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: calc(100% / var(--sheen-width));
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--nara-shimmer-mid);
-  animation: nara-activity-sheen-counter 2.6s linear infinite;
-}
-
-@keyframes nara-activity-sheen {
-  from {
-    transform: translateX(-100%);
-  }
-  55%,
-  to {
-    transform: translateX(calc(100% / var(--sheen-width)));
-  }
-}
-
-@keyframes nara-activity-sheen-counter {
-  from {
-    transform: translateX(calc(100% * var(--sheen-width)));
-  }
-  55%,
-  to {
-    transform: translateX(-100%);
-  }
 }
 
 .nara-activity-duration {
@@ -2749,58 +2694,29 @@ button:disabled {
     box-shadow 0.4s ease;
 }
 
-.nara-activity-node::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: 50%;
-  background: inherit;
-  opacity: 0;
-}
-
 .nara-activity-item[data-step-state='pending'] .nara-activity-node {
   background: transparent;
   box-shadow: inset 0 0 0 1.25px color-mix(in srgb, var(--nara-fg-muted) 60%, transparent);
 }
 
 /* The live node marks where the run is now: the step being executed, or the newest step while the
-   agent decides what to do next. The dot itself breathes, which is what reads at a glance on a 5px
-   mark, and a ring ripples out of it on each beat. The dip stops at half strength so the dot keeps
-   3:1 against the surface; a failed step does not dip at all and pulses through its ring only. */
+   agent decides what to do next. It stays lit and still; the motion is the light on its text. */
 .nara-activity-item[data-step-live] .nara-activity-node {
   background: var(--nara-fg);
-  animation: nara-activity-live-core 2s ease-in-out infinite;
 }
 
 .nara-activity-item[data-step-state='error'] .nara-activity-node {
   background: var(--nara-red);
-  animation: none;
 }
 
-.nara-activity-item[data-step-live] .nara-activity-node::after {
-  animation: nara-activity-beacon 2s cubic-bezier(0.25, 0.5, 0.4, 1) infinite;
-}
-
-@keyframes nara-activity-live-core {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.5;
-  }
-}
-
-@keyframes nara-activity-beacon {
-  from {
-    opacity: 0.5;
-    transform: scale(1);
-  }
-  70%,
-  to {
-    opacity: 0;
-    transform: scale(3.2);
-  }
+.nara-activity-row-text {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .nara-activity-verb,
@@ -2839,22 +2755,81 @@ button:disabled {
   color: var(--nara-fg-muted);
 }
 
-/* The live step reads one notch brighter than the ones behind it. */
-.nara-activity-item[data-step-live] .nara-activity-verb,
-.nara-activity-item[data-step-live] .nara-activity-thinking-text,
-.nara-activity-row:not(.is-static):hover .nara-activity-verb,
-.nara-activity-row:not(.is-static):hover .nara-activity-thinking-text {
+/* A beam of light crosses the live step's text, then rests, and repeats. The text sits at the dim
+   end of the theme's shimmer pair; the beam is a window onto a copy of the same text at the bright
+   end. The window slides right while the copy slides left by the same distance, so the text holds
+   still and only transforms on HTML boxes animate. */
+.nara-activity-item[data-step-live] .nara-activity-row-text > .nara-activity-verb,
+.nara-activity-item[data-step-live] .nara-activity-row-text > .nara-activity-target,
+.nara-activity-item[data-step-live] .nara-activity-row-text > .nara-activity-thinking-text {
+  color: var(--nara-shimmer-base);
+}
+
+.nara-activity-sheen {
+  --sheen-width: 0.32;
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: calc(100% * var(--sheen-width));
+  height: 100%;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 35%, #000 65%, transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 35%, #000 65%, transparent);
+  animation: nara-activity-sheen 2.4s linear infinite;
+}
+
+.nara-activity-sheen-text {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: calc(100% / var(--sheen-width));
+  height: 100%;
+  animation: nara-activity-sheen-counter 2.4s linear infinite;
+}
+
+.nara-activity-sheen-text > * {
+  color: var(--nara-shimmer-mid);
+}
+
+@keyframes nara-activity-sheen {
+  from {
+    transform: translateX(-100%);
+  }
+  60%,
+  to {
+    transform: translateX(calc(100% / var(--sheen-width)));
+  }
+}
+
+@keyframes nara-activity-sheen-counter {
+  from {
+    transform: translateX(calc(100% * var(--sheen-width)));
+  }
+  60%,
+  to {
+    transform: translateX(-100%);
+  }
+}
+
+/* Pointing at a step brightens it. The live step is left alone: brightening it would paint the text
+   and the beam the same colour and hide the sweep. */
+.nara-activity-item:not([data-step-live]) .nara-activity-row:not(.is-static):hover .nara-activity-verb,
+.nara-activity-item:not([data-step-live]) .nara-activity-row:not(.is-static):hover .nara-activity-thinking-text {
   color: var(--nara-fg-secondary);
 }
 
-.nara-activity-item[data-step-live] .nara-activity-target,
-.nara-activity-row:not(.is-static):hover .nara-activity-target {
+.nara-activity-item:not([data-step-live]) .nara-activity-row:not(.is-static):hover .nara-activity-target {
   color: var(--nara-fg);
 }
 
-.nara-activity-row:not(.is-static):hover .nara-activity-verb,
-.nara-activity-row:not(.is-static):hover .nara-activity-target,
-.nara-activity-row:not(.is-static):hover .nara-activity-thinking-text {
+.nara-activity-item:not([data-step-live]) .nara-activity-row:not(.is-static):hover .nara-activity-verb,
+.nara-activity-item:not([data-step-live]) .nara-activity-row:not(.is-static):hover .nara-activity-target,
+.nara-activity-item:not([data-step-live]) .nara-activity-row:not(.is-static):hover .nara-activity-thinking-text {
   transition-duration: 0.16s;
 }
 
@@ -2947,11 +2922,16 @@ button:disabled {
     animation: none !important;
     transition: none !important;
   }
-  .nara-activity-header.is-running .nara-activity-header-text {
-    color: inherit;
-  }
+  /* Without the beam, the live step is told apart by standing one notch brighter. */
   .nara-activity-sheen {
     display: none;
+  }
+  .nara-activity-item[data-step-live] .nara-activity-row-text > .nara-activity-verb,
+  .nara-activity-item[data-step-live] .nara-activity-row-text > .nara-activity-thinking-text {
+    color: var(--nara-fg-secondary);
+  }
+  .nara-activity-item[data-step-live] .nara-activity-row-text > .nara-activity-target {
+    color: var(--nara-fg);
   }
   .nara-turn-pulse-dot {
     animation: none;
@@ -2994,13 +2974,9 @@ button:disabled {
   .nara-activity-item[data-step-live] .nara-activity-node {
     outline: 1px solid Highlight;
     outline-offset: 2px;
-    animation: none;
   }
   .nara-activity-item[data-step-state='running'] .nara-activity-node {
     background: Highlight;
-  }
-  .nara-activity-node::after {
-    display: none;
   }
 }
 
