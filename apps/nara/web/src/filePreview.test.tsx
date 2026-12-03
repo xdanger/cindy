@@ -210,16 +210,28 @@ describe('opening a step file', () => {
   });
 
   it('scrolls to a heading for a link into the same document instead of leaving the viewer', async () => {
-    // The second heading of the same text is the one a contents list calls `-1`.
-    serveFile('[Setup](#first-setup-1)\n\n## First: Setup\n\n## First: Setup\n');
+    // A repeated heading is numbered, and a heading already written with that number moves on.
+    serveFile('[Setup](#setup-1-1)\n\n## Setup\n\n## Setup\n\n## Setup-1\n');
     await openViewer('docs/notes.md');
-    const heading = container.querySelectorAll<HTMLElement>('.nara-file-preview-body h2')[1]!;
+    const heading = container.querySelectorAll<HTMLElement>('.nara-file-preview-body h2')[2]!;
     heading.scrollIntoView = vi.fn();
-    const link = container.querySelector<HTMLAnchorElement>('.nara-file-preview-body a[href="#first-setup-1"]')!;
+    const link = container.querySelector<HTMLAnchorElement>('.nara-file-preview-body a[href="#setup-1-1"]')!;
     const click = new MouseEvent('click', { bubbles: true, cancelable: true });
     act(() => void link.dispatchEvent(click));
     expect(click.defaultPrevented).toBe(true);
     expect(heading.scrollIntoView).toHaveBeenCalled();
+  });
+
+  it('scrolls to a footnote from its reference', async () => {
+    serveFile('Body[^1]\n\n[^1]: The note.\n');
+    await openViewer('docs/notes.md');
+    const reference = container.querySelector<HTMLAnchorElement>('.nara-file-preview-body sup a')!;
+    const note = Array.from(container.querySelectorAll<HTMLElement>('.nara-file-preview-body [id]')).find(
+      (el) => `#${el.id}` === reference.getAttribute('href'),
+    )!;
+    note.scrollIntoView = vi.fn();
+    act(() => void reference.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })));
+    expect(note.scrollIntoView).toHaveBeenCalled();
   });
 
   it('reads UTF-16 text as text', async () => {

@@ -22,19 +22,24 @@ type LoadState =
 
 /**
  * Finds the heading a document's own contents list links to. Anchors follow GitHub: the heading
- * text in lower case with punctuation dropped, and `-1`, `-2`… for a text that repeats.
+ * text in lower case with punctuation dropped, numbered `-1`, `-2`… until no earlier heading has it.
  */
 function findHeading(headings: Iterable<Element>, anchor: string): Element | undefined {
-  const seen = new Map<string, number>();
+  const taken = new Map<string, number>();
   for (const heading of headings) {
     const base = (heading.textContent ?? '')
       .trim()
       .toLowerCase()
       .replace(/[^\p{L}\p{N}\s_-]/gu, '')
       .replace(/\s/g, '-');
-    const count = seen.get(base) ?? 0;
-    seen.set(base, count + 1);
-    if ((count ? `${base}-${count}` : base) === anchor) return heading;
+    let slug = base;
+    while (taken.has(slug)) {
+      const next = (taken.get(base) ?? 0) + 1;
+      taken.set(base, next);
+      slug = `${base}-${next}`;
+    }
+    taken.set(slug, 0);
+    if (slug === anchor) return heading;
   }
   return undefined;
 }
@@ -157,7 +162,8 @@ export function FilePreviewModal({
     () => ({ ...mediaContext, relativeBaseDir: target.absDir || null, cacheScope: `file-preview:${openId}` }),
     [mediaContext, target.absDir, openId],
   );
-  // A link to a heading of this document scrolls to it instead of opening a new tab.
+  // A link into this document scrolls to its target instead of opening a new tab: an element
+  // carrying that id (a footnote and its reference), otherwise the heading the anchor names.
   const onDocumentClick = (e: MouseEvent<HTMLDivElement>) => {
     const href = (e.target as Element).closest('a')?.getAttribute('href');
     if (!href?.startsWith('#')) return;
@@ -168,8 +174,11 @@ export function FilePreviewModal({
     } catch {
       // Keep the anchor as written.
     }
-    const headings = e.currentTarget.querySelectorAll('h1, h2, h3, h4, h5, h6');
-    findHeading(headings, anchor.toLowerCase())?.scrollIntoView({ block: 'start' });
+    const body = e.currentTarget;
+    const target =
+      Array.from(body.querySelectorAll('[id]')).find((el) => el.id === anchor) ??
+      findHeading(body.querySelectorAll('h1, h2, h3, h4, h5, h6'), anchor.toLowerCase());
+    target?.scrollIntoView({ block: 'start' });
   };
   const text = load.phase === 'text' ? load.text : null;
   const canRender = target.markdown && text !== null && text.length <= MARKDOWN_RENDER_MAX_CHARS;
