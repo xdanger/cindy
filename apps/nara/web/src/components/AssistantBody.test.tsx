@@ -458,6 +458,36 @@ describe('Answer components in assistant replies', () => {
     expect(callButton().disabled).toBe(true);
   });
 
+  it('treats a once button as spent when another tab completed it, even after failing here', async () => {
+    const call = vi.spyOn(api, 'callAnswerPlugin').mockResolvedValue({ ok: true, result: { frames: [] } });
+    const messages: RawMessage[] = [{ id: 'm-call-tabs', role: 'assistant', content: fence(CALL_FORM), createdAt: 1_500 }];
+    renderThread({ messages, onSend: async () => undefined });
+    await settle();
+    await act(async () => callButton().click());
+    await settle();
+    const savedByOtherTab = localStorage.getItem('nara_rich_answer_view_state_v1')!;
+
+    // This tab opened the reply earlier, and its own attempt failed.
+    act(() => root.unmount());
+    clearRichAnswerViewState();
+    root = createRoot(container);
+    call.mockReset();
+    call.mockRejectedValueOnce(new Error('[LINK_NOT_OPEN] link closed'));
+    renderThread({ messages, onSend: async () => undefined });
+    await settle();
+    await act(async () => callButton().click());
+    await settle();
+    expect(container.querySelector('.rich-answer-send [role="alert"]')).not.toBeNull();
+
+    // Meanwhile the other tab's call went through.
+    localStorage.setItem('nara_rich_answer_view_state_v1', savedByOtherTab);
+    await act(async () => callButton().click());
+    await settle();
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(callButton().textContent).toBe('Submitted');
+    expect(container.querySelector('.rich-answer-send [role="alert"]')).toBeNull();
+  });
+
   it.each([
     {
       name: 'an older device that does not know the call asks for an update',

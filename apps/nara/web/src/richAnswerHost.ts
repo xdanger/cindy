@@ -103,6 +103,12 @@ export const richAnswerMemory = new RichInteractionMemory({
 });
 export const richAnswerSubmissions = new RichSubmissionController(richAnswerMemory);
 export const richAnswerCalls = new RichCallController(richAnswerMemory);
+/**
+ * Reads saved call receipts only. `richAnswerCalls` lets a failure this tab saw outrank a
+ * receipt saved later, by another tab's successful call from the same button; this one makes
+ * no calls, so it has no failures and answers from what is saved.
+ */
+export const richAnswerCallReceipts = new RichCallController(richAnswerMemory);
 
 let viewStateEpoch = 0;
 

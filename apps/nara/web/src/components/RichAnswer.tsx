@@ -90,6 +90,7 @@ import { resolveDesktopMediaTarget } from '../desktopMedia';
 import { useI18n, type MessageKey } from '../i18n';
 import {
   adoptRichAnswerReceipt,
+  richAnswerCallReceipts,
   richAnswerCalls,
   richAnswerMemory,
   richAnswerStillSignedIn,
@@ -209,9 +210,12 @@ function RichCallAction({ node, request, issue, stateKey, receiptKey, ready }: {
   const { t } = useI18n();
   const caller = useRichAnswerHost().callPlugin;
   const state = useSyncExternalStore(richAnswerCalls.subscribe, () => richAnswerCalls.state(receiptKey, request));
+  const saved = useSyncExternalStore(richAnswerCallReceipts.subscribe, () => richAnswerCallReceipts.state(receiptKey, request));
   const { result, once } = richCallOptions(node);
   const busy = state.status === 'calling';
-  const spent = once && state.status === 'done';
+  // Accepted here, or by another tab of this browser from the same button.
+  const accepted = state.status === 'done' || saved.status === 'done';
+  const spent = once && accepted;
   const disabled = !ready || !caller || !request || busy || spent;
   return (
     <div className="rich-answer-layout rich-answer-stack rich-answer-send">
@@ -221,6 +225,8 @@ function RichCallAction({ node, request, issue, stateKey, receiptKey, ready }: {
         onClick={() => {
           if (disabled || !request || !caller) return;
           adoptRichAnswerReceipt(receiptKey);
+          // Another tab's call from this button went through since this tab last looked.
+          if (once && richAnswerCallReceipts.state(receiptKey, request).status === 'done') return;
           const stillSignedIn = richAnswerStillSignedIn();
           void richAnswerCalls.call(receiptKey, { stateKey, result, once }, request, async (input) => {
             const outcome = await caller(input, receiptKey);
@@ -237,7 +243,7 @@ function RichCallAction({ node, request, issue, stateKey, receiptKey, ready }: {
           {t(ISSUE_KEYS[issue], { limit: RICH_EXPRESSION_ARGUMENT_LIMIT })}
         </p>
       )}
-      {(state.status === 'failed' || state.errorCode) && (
+      {(state.status === 'failed' ? !accepted : Boolean(state.errorCode)) && (
         <p className="rich-answer-caption" role="alert">
           {state.error ?? t(state.errorCode === 'resultTooLarge' ? 'richAnswer.resultTooLarge' : 'richAnswer.callFailed')}
         </p>
