@@ -37,11 +37,14 @@ function playOnce(el: HTMLElement | null, keyframes: Keyframe[], duration: numbe
 
 function ActivityStepRow({
   step,
+  live,
   expanded,
   onToggle,
   animateEnter,
 }: {
   step: ActivityStep;
+  /** Where the run currently is: this node carries the pulse. */
+  live: boolean;
   expanded: boolean;
   onToggle: (stepId: string) => void;
   animateEnter: boolean;
@@ -118,6 +121,7 @@ function ActivityStepRow({
       data-step-id={step.id}
       data-activity-step={step.category}
       data-step-state={resolveStepState(step)}
+      data-step-live={live ? 'true' : undefined}
     >
       {hasDetail ? (
         <button
@@ -313,6 +317,14 @@ export function ActivityGroup({
     });
   };
 
+  // A fast tool returns in milliseconds, long before the agent issues its next call. Until then the
+  // newest step still marks where the run is, so it stays live even though its own result is in.
+  // It only stands in when no shown step is executing, so overlapping calls pulse on the one still running.
+  const liveTailId =
+    running && !renderedSteps.some((step) => step.running)
+      ? renderedSteps[renderedSteps.length - 1]?.id
+      : undefined;
+
   const headerLabel = buildActivityHeaderLabel(steps, running, locale);
   const durationLabel =
     running && startedAtMs !== undefined
@@ -381,6 +393,7 @@ export function ActivityGroup({
               <ActivityStepRow
                 key={step.id}
                 step={step}
+                live={step.running === true || step.id === liveTailId}
                 expanded={expandedStepIds.has(step.id)}
                 onToggle={toggleStep}
                 animateEnter={view.isLivePreview}
