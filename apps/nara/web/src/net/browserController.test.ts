@@ -4318,6 +4318,15 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       expect(controller.checkSuspendWake()).toBe(epochBeforeShortSleep + 1);
       expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(replaceBeforeShortSleep);
 
+      // Cross-tab `notifyForegroundResume()` arriving on a still-visible online leader after a
+      // 13s sleep (10-20s) must also advance `suspendWakeEpoch` without restarting connections.
+      await vi.advanceTimersByTimeAsync(2_000);
+      const epochBeforeNotifyShortSleep = controller.getSuspendWakeEpoch();
+      vi.setSystemTime(Date.now() + 13_000);
+      controller.notifyForegroundResume();
+      expect(controller.getSuspendWakeEpoch()).toBe(epochBeforeNotifyShortSleep + 1);
+      expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(replaceBeforeShortSleep);
+
       await vi.advanceTimersByTimeAsync(2_000);
       const epochBeforeVisibleSleep = controller.getSuspendWakeEpoch();
       vi.setSystemTime(Date.now() + 30_000);

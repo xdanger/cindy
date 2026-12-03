@@ -1938,6 +1938,56 @@ describe('BrowserThreadAggregator per-runner failure backoff', () => {
       aggFresh.getCachedSnapshot('active', 'dev-a').some((t) => t.sessionId === 's-a-older'),
     ).toBe(true);
 
+    // Completing an archived read while an active wide read is still in flight must NOT clear
+    // deletion sequence records for an unpinned/removed active task.
+    let resolvePinnedWide!: (rows: Array<Record<string, unknown>>) => void;
+    const pinnedWidePromise = new Promise<Array<Record<string, unknown>>>((resolve) => {
+      resolvePinnedWide = resolve;
+    });
+    const aggPinned = new BrowserThreadAggregator(controller, () => nowMs);
+    invokeMock.mockImplementation(async (deviceId: string, channel: string) => {
+      if (channel === 'local-db:sessions:list' && deviceId === 'dev-a') {
+        return [
+          {
+            id: 's-pin-removed',
+            title: 'Pinned Then Deleted',
+            pinnedAt: '2026-12-01T00:00:00Z',
+            updatedAt: 9_000,
+            createdAt: 8_000,
+          },
+        ];
+      }
+      return [];
+    });
+    await aggPinned.syncAllDetailed({ status: 'active', limitPerRunner: 80 });
+    let pinnedCall = 0;
+    invokeMock.mockImplementation(async (deviceId: string, channel: string, args?: unknown[]) => {
+      if (channel === 'local-db:sessions:list' && deviceId === 'dev-a') {
+        if (args?.[1] === 'archived') return [];
+        pinnedCall += 1;
+        if (pinnedCall === 1) return pinnedWidePromise;
+        return [{ id: 's-other', title: 'Other', updatedAt: 10_000, createdAt: 9_000 }];
+      }
+      return [];
+    });
+    const activeWide = aggPinned.syncAllDetailed({ status: 'active', limitPerRunner: 200 });
+    await Promise.resolve();
+    await aggPinned.syncAllDetailed({ status: 'active', limitPerRunner: 80, onlyRunnerIds: ['dev-a'] });
+    await aggPinned.syncAllDetailed({ status: 'archived', limitPerRunner: 80, onlyRunnerIds: ['dev-a'] });
+    resolvePinnedWide([
+      {
+        id: 's-pin-removed',
+        title: 'Pinned Then Deleted',
+        pinnedAt: '2026-12-01T00:00:00Z',
+        updatedAt: 9_000,
+        createdAt: 8_000,
+      },
+    ]);
+    await activeWide;
+    expect(aggPinned.getCachedSnapshot('active', 'dev-a').map((t) => t.sessionId)).toEqual([
+      's-other',
+    ]);
+
     // Re-seed 4 rows (including 1 pinned row) at limit 200, then verify that a subsequent 80-row
     // retry reconciles at the cached 200-row width (`effectiveLimit = 200`) so deleted/unpinned
     // tasks are pruned cleanly while keeping remaining rows intact.

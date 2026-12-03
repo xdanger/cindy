@@ -2062,12 +2062,18 @@ export class BrowserThreadAggregator {
               active.delete(myRunnerSyncSeq);
               if (active.size === 0) {
                 this.inFlightRunnerLimits.delete(syncKey);
-                // No older in-flight read remains for this runner+status; retire write sequences
-                // for any evicted tasks so `threadWriteSeq` stays bounded by `this.cache`.
-                const keyPrefix = `${runner.deviceId}::`;
-                for (const seqKey of this.threadWriteSeq.keys()) {
-                  if (seqKey.startsWith(keyPrefix) && !this.cache.has(seqKey)) {
-                    this.threadWriteSeq.delete(seqKey);
+                // Retire write/deletion sequences for evicted tasks only once ALL status reads
+                // (`active` and `archived`) for this runner have finished so an archived read
+                // completing cannot expose an in-flight active wide read to stale reinsertion.
+                const hasAnyRunnerReadInFlight =
+                  this.inFlightRunnerLimits.has(`${runner.deviceId}::active`) ||
+                  this.inFlightRunnerLimits.has(`${runner.deviceId}::archived`);
+                if (!hasAnyRunnerReadInFlight) {
+                  const keyPrefix = `${runner.deviceId}::`;
+                  for (const seqKey of this.threadWriteSeq.keys()) {
+                    if (seqKey.startsWith(keyPrefix) && !this.cache.has(seqKey)) {
+                      this.threadWriteSeq.delete(seqKey);
+                    }
                   }
                 }
               }

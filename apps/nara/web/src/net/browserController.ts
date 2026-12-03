@@ -1661,6 +1661,12 @@ export class BrowserNaraController {
       ? HIDDEN_SUSPEND_EPOCH_THRESHOLD_MS
       : VISIBLE_SUSPEND_EPOCH_THRESHOLD_MS;
     const confirmedOsSleep = opts.persisted || this.wasFrozen || suspendGapMs >= gapThresholdMs;
+    if (confirmedOsSleep) {
+      // Advance before deduplication or connection-restart checks because `lastSuspendTickAt`
+      // and `wasFrozen` are consumed below (e.g. a 10–20s visible-leader sleep notified via
+      // `notifyForegroundResume()` or a deduplicated `pageshow(persisted)` still proves sleep).
+      this.suspendWakeEpoch += 1;
+    }
     this.detectedSuspendWhileHidden = false;
     this.pendingHiddenRelayProbe = false;
     this.wasHiddenSinceLastTick =
@@ -1674,19 +1680,11 @@ export class BrowserNaraController {
     // A stronger suspension trigger (persisted pageshow arriving right after a probe) is still allowed
     // to upgrade to recovery, while trailing events right after recovery are ignored.
     if (now - this.lastForegroundRestartAt < FOREGROUND_RESUME_DEDUP_MS) {
-      // A paired `pageshow(persisted)` arriving right after `visibilitychange` still proves
-      // bfcache suspension even when connection recovery itself is deduplicated.
-      if (opts.persisted) {
-        this.suspendWakeEpoch += 1;
-      }
       return;
     }
 
     if (status === 'online') {
       if (observedSuspend) {
-        if (confirmedOsSleep) {
-          this.suspendWakeEpoch += 1;
-        }
         this.lastForegroundRestartAt = now;
         this.lastForegroundResumeAt = now;
         this.log(
@@ -1707,9 +1705,6 @@ export class BrowserNaraController {
 
     if (now - this.lastForegroundResumeAt < FOREGROUND_RESUME_DEDUP_MS) {
       return;
-    }
-    if (confirmedOsSleep) {
-      this.suspendWakeEpoch += 1;
     }
     this.lastForegroundResumeAt = now;
     // Explicit user foreground return overrides 1013 congestion cooldown, but preserves 4409
