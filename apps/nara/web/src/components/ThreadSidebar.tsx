@@ -27,7 +27,7 @@ import {
 } from '../schedules';
 import { formatThreadDisplayTitle, useI18n, type MessageKey } from '../i18n';
 import { isImeComposing } from './ComposerPickers';
-import { InlineThreadRename, ThreadTagDots } from './ThreadContextMenu';
+import { InlineThreadRename, ThreadTagDots, threadTitleTagColor } from './ThreadContextMenu';
 import { resolveContextMenuAnchor } from '../threadContextMenuModel';
 import {
   MobileDrawerDock,
@@ -448,7 +448,9 @@ export function ThreadSidebar({
         </div>
         <div className="nara-thread-body">
           <div className="nara-thread-title-row">
-            <div className="nara-thread-title">{displayTitle}</div>
+            <div className="nara-thread-title" data-tag-color={threadTitleTagColor(thread.tags)}>
+              {displayTitle}
+            </div>
             <ThreadTagDots tags={thread.tags} />
             {thread.orcaRole === 'lead' && (
               <span
