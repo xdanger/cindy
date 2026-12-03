@@ -2770,6 +2770,11 @@ button:disabled {
   display: none;
 }
 
+/* With no header glyph above it, the rail starts at the first node. */
+.nara-activity-group[data-activity-headless] .nara-activity-item:first-child::before {
+  display: none;
+}
+
 .nara-activity-row {
   position: relative;
   display: flex;
@@ -2990,6 +2995,135 @@ button:disabled {
   color: var(--nara-fg-secondary);
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+/* Work fold. A turn's process as one line: how long it took, then the rhythm of its steps as
+   ticks. Each child folds on its own grid track, so a phase that finishes mid-run closes into the
+   line while the phase after it stays in view. */
+.nara-fold {
+  --fold-gap: 14px;
+}
+
+.nara-fold-header .nara-activity-chevron {
+  margin-left: -3px;
+}
+
+.nara-fold[data-fold-settled] > .nara-fold-header .nara-activity-glyph-ring {
+  border-color: currentColor;
+  animation: nara-activity-ring-out 0.5s ease-out backwards;
+}
+
+.nara-fold[data-fold-settled] > .nara-fold-header .nara-activity-glyph-dot {
+  animation: nara-activity-dot-in 0.42s var(--activity-ease) backwards;
+}
+
+.nara-fold[data-fold-settled] > .nara-fold-header .nara-activity-header-text {
+  animation: nara-activity-label-in 0.36s var(--activity-ease) backwards;
+}
+
+/* Ticks sit on a centre line like a waveform. When the line is too narrow the oldest ticks are the
+   ones cut, so the step the run is on stays in view. */
+.nara-fold-beats {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  min-width: 0;
+  height: 14px;
+  margin-left: 2px;
+  overflow: hidden;
+  color: var(--nara-fg-muted);
+  opacity: 0.55;
+  transition: opacity 0.16s ease;
+}
+
+.nara-fold-header:hover .nara-fold-beats,
+.nara-fold-header[aria-expanded='true'] .nara-fold-beats,
+.nara-fold[data-fold-running='true'] .nara-fold-beats {
+  opacity: 0.9;
+}
+
+.nara-fold-beat-cluster {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 2px;
+}
+
+.nara-fold-beat {
+  display: block;
+  flex-shrink: 0;
+  width: 2px;
+  height: 3px;
+  border-radius: 1px;
+  background: currentColor;
+}
+
+.nara-fold-beat[data-level='2'] {
+  height: 6px;
+}
+
+.nara-fold-beat[data-level='3'] {
+  height: 9px;
+}
+
+.nara-fold-beat[data-level='4'] {
+  height: 13px;
+}
+
+.nara-fold-beat[data-error] {
+  background: var(--nara-red);
+}
+
+.nara-fold-beat[data-live] {
+  background: var(--activity-beam);
+}
+
+.nara-fold-section {
+  display: grid;
+  grid-template-rows: 1fr;
+  min-width: 0;
+  transition:
+    grid-template-rows 0.3s var(--activity-ease),
+    opacity 0.22s ease;
+}
+
+.nara-fold-section[data-open='false'] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+}
+
+.nara-fold-section-clip {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.nara-fold-section-pad {
+  padding-top: var(--fold-gap);
+}
+
+/* Opened by the viewer, the finished phases read as a log beside the reply they led to: smaller
+   and quieter. A phase folding away on its own keeps its look until it is gone. */
+.nara-fold[data-fold-expanded] .nara-fold-section:not([data-tail]) .nara-msg-assistant {
+  color: var(--nara-fg-secondary);
+  font-size: 0.84375rem;
+  line-height: 1.6;
+}
+
+.nara-fold > .nara-tool-media {
+  margin-top: var(--fold-gap);
+}
+
+@media (forced-colors: active) {
+  .nara-fold-beat {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+  .nara-fold-beat[data-live] {
+    background: Highlight;
+  }
 }
 
 .nara-turn-pulse {

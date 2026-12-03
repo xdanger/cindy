@@ -1,0 +1,157 @@
+// @vitest-environment jsdom
+// Basis: the fold must hide a turn's finished phases until asked, yet never hide the phase a run
+//   is on or the one it stopped on; live steps under a running fold carry no header of their own.
+// Coverage gap: turnFold.test.ts covers which rows fold; nothing covered what the folded row puts
+//   on screen in each state.
+// Minimal failing input: a running fold with two finished and two current children. Collapsed, the
+//   page must hold exactly the two current ones.
+// Tier: unit (real component, real rows from the transcript builder)
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.hoisted(() => {
+  const store = new Map<string, string>();
+  const storage: Storage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, String(v)),
+    removeItem: (k: string) => void store.delete(k),
+    clear: () => store.clear(),
+    key: (i: number) => [...store.keys()][i] ?? null,
+    get length() {
+      return store.size;
+    },
+  };
+  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
+});
+
+import { I18nProvider } from '../i18n';
+import { buildTranscriptItems } from '../transcriptModel';
+import { buildTranscriptRows, type WorkFoldRow } from '../turnFold';
+import type { RawMessage } from '../types';
+import { ActivityGroup } from './ActivityGroup';
+import { TurnFold } from './TurnFold';
+
+const T0 = Date.parse('2026-12-03T10:00:00Z');
+const say = (id: string, seconds: number): RawMessage => ({
+  id,
+  clientId: id,
+  role: 'assistant',
+  content: `note ${id}`,
+  createdAt: T0 + seconds * 1000,
+});
+const tool = (id: string, seconds: number, open = false): RawMessage[] => [
+  {
+    id: `${id}-use`,
+    toolUseId: id,
+    role: 'tool_use',
+    content: { toolName: 'Bash', input: { command: `run ${id}` } },
+    createdAt: T0 + seconds * 1000,
+  },
+  ...(open
+    ? []
+    : [{ id: `${id}-result`, toolUseId: id, role: 'tool_result', content: 'ok', createdAt: T0 + seconds * 1000 + 500 }]),
+];
+const request: RawMessage = { id: 'u1', clientId: 'u1', role: 'user', content: 'go', createdAt: T0 };
+
+function foldOf(messages: RawMessage[], inTurn: boolean): WorkFoldRow {
+  const rows = buildTranscriptRows(buildTranscriptItems(messages, null, inTurn), inTurn);
+  const fold = rows.find((row): row is WorkFoldRow => row.kind === 'work');
+  if (!fold) throw new Error('fixture produced no fold');
+  return fold;
+}
+
+describe('TurnFold', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  const onToggle = vi.fn();
+
+  const render = (row: WorkFoldRow, expanded: boolean) =>
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <TurnFold
+            row={row}
+            expanded={expanded}
+            onToggle={onToggle}
+            visible
+            renderChild={(child, liveTail) => (
+              <div data-child={child.item.key} data-live-tail={liveTail ? 'true' : undefined} />
+            )}
+            renderMedia={() => null}
+          />
+        </I18nProvider>,
+      );
+    });
+  const shownChildren = () =>
+    [...container.querySelectorAll<HTMLElement>('[data-child]')].map((el) => el.dataset.child);
+  const header = () => container.querySelector<HTMLButtonElement>('.nara-fold-header')!;
+
+  beforeEach(() => {
+    (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+    localStorage.setItem('nara_locale', 'en');
+    onToggle.mockReset();
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    localStorage.clear();
+  });
+
+  it('shows a finished turn as one line with its duration, and its process only once opened', () => {
+    const fold = foldOf([request, say('a', 5), ...tool('t1', 10), say('b', 60), ...tool('t2', 70), say('answer', 125)], false);
+    render(fold, false);
+    expect(header().textContent).toContain('Worked for 2m 5s');
+    expect(header().getAttribute('aria-expanded')).toBe('false');
+    expect(shownChildren()).toEqual([]);
+
+    act(() => header().click());
+    expect(onToggle).toHaveBeenCalledWith(fold.key);
+
+    render(fold, true);
+    expect(shownChildren()).toEqual(['a', 'act-t1-use', 'b', 'act-t2-use']);
+  });
+
+  it('keeps the phase a run is on in view while folded, and marks its steps as headed by the fold', () => {
+    const fold = foldOf([request, say('a', 5), ...tool('t1', 10), say('b', 60), ...tool('t2', 70, true)], true);
+    render(fold, false);
+    expect(header().textContent).toContain('Working');
+    expect(shownChildren()).toEqual(['b', 'act-t2-use']);
+    expect(container.querySelectorAll('[data-live-tail]')).toHaveLength(2);
+
+    // Opened by the viewer, every phase shows and the current steps get their own header back.
+    render(fold, true);
+    expect(shownChildren()).toEqual(['a', 'act-t1-use', 'b', 'act-t2-use']);
+    expect(container.querySelectorAll('[data-live-tail]')).toHaveLength(0);
+  });
+
+  it('keeps where a turn stopped in view when it ended without a reply', () => {
+    const fold = foldOf([request, say('a', 5), ...tool('t1', 10), say('b', 60), ...tool('t2', 70)], false);
+    render(fold, false);
+    expect(header().textContent).toContain('Worked for');
+    expect(shownChildren()).toEqual(['b', 'act-t2-use']);
+  });
+
+  it('draws live steps without their own header only while they run', () => {
+    const steps = buildTranscriptItems([request, ...tool('t1', 10, true)], null, true).flatMap((item) =>
+      item.kind === 'activity' ? item.steps : [],
+    );
+    const renderGroup = (running: boolean) =>
+      act(() => {
+        root.render(
+          <I18nProvider>
+            <ActivityGroup steps={steps} running={running} headless />
+          </I18nProvider>,
+        );
+      });
+    renderGroup(true);
+    expect(container.querySelector('.nara-activity-header')).toBeNull();
+    expect(container.querySelectorAll('.nara-activity-item')).toHaveLength(1);
+    renderGroup(false);
+    expect(container.querySelector('.nara-activity-header')).not.toBeNull();
+  });
+});
