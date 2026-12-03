@@ -48,6 +48,7 @@ import {
   type WaitingOnFilter,
 } from '../threadFilters';
 import { focusFirstThreadListRow, handleThreadListKeyDown } from '../threadListNavigation';
+import { useHorizontalScrollStrip } from '../useHorizontalScrollStrip';
 
 const TIME_RANGE_LABEL_KEYS: Record<TimeRangeFilter, MessageKey> = {
   all: 'threads.filter.time.all',
@@ -479,6 +480,12 @@ export function ThreadSidebar({
     { value: 'schedule', label: t(WAITING_ON_LABEL_KEYS.schedule), count: waitingCounts.schedule },
   ];
 
+  const needYouLabel = t('threads.needYou');
+  const runningLabel = t('threads.running');
+  const statusPillsScroll = useHorizontalScrollStrip<HTMLDivElement>(
+    `${needsYouCount}:${runningCount}:${filterBadge.active ? filterBadge.label : ''}:${needYouLabel}:${runningLabel}:${isMobile}`,
+  );
+
   const hideSidebarLabel = t('nav.hideSidebar', { shortcut: shortcuts.toggleSidebar });
   const searchThreadsLabel = t('threads.search', { shortcut: shortcuts.searchThreads });
   const newThreadLabel = canCreateThread
@@ -589,7 +596,11 @@ export function ThreadSidebar({
 
       {/* Amp-style status + Filters strip */}
       <div className="nara-status-strip">
-        <div className="nara-status-pills">
+        <div
+          ref={statusPillsScroll.ref}
+          className={`nara-status-pills ${statusPillsScroll.edgeClassName}`.trim()}
+          onScroll={statusPillsScroll.onScroll}
+        >
           <button
             type="button"
             className={`nara-status-btn ${filter === 'needs_you' ? 'active' : ''}`}
@@ -598,7 +609,7 @@ export function ThreadSidebar({
             aria-pressed={filter === 'needs_you'}
           >
             <span className="nara-status-count">{needsYouCount}</span>
-            <span>{t('threads.needYou')}</span>
+            <span>{needYouLabel}</span>
             {needsYouCount > 0 && <span className="nara-needs-dot" />}
           </button>
 
@@ -610,7 +621,7 @@ export function ThreadSidebar({
             aria-pressed={filter === 'running'}
           >
             <span className="nara-status-count">{runningCount}</span>
-            <span>{t('threads.running')}</span>
+            <span>{runningLabel}</span>
             {runningCount > 0 && <span className="nara-running-dot" />}
           </button>
         </div>

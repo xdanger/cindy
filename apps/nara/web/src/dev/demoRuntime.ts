@@ -92,6 +92,7 @@ import type {
   WorktreeRemovalPreflight,
 } from '../types';
 import { sortUnifiedSchedules } from '../schedules';
+import { DEMO_RICH_ANSWER } from './demoRichAnswer';
 
 export type DemoScenario = 'default' | 'empty' | 'offline' | 'login';
 
@@ -239,6 +240,51 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
         content:
           '已分派给 3 位协同 Worker 并行处理：\n\n- **Unity**：完成 Clustered Lighting 与 InstancedMesh 批处理，夜战单帧耗时从 `5.37 ms` 降到 `3.99 ms`（Draw Calls `281 → 172`）。\n- **美术**：已输出三张实机截图对照，桥头与水面色调无损。\n- **策划**：正在复核夜战视野衰减与伏兵触发半径。',
         createdAt: now - 4 * 60 * 1000,
+      },
+    ],
+  });
+
+  // Answer components (`cindy-ui`): stats, charts, steps, table, tabs and a send button.
+  addRecord({
+    thread: {
+      id: 'runner-studio::sess-rich-answer',
+      sessionId: 'sess-rich-answer',
+      executorId: 'runner-studio',
+      executorName: 'MacBook Pro · Studio',
+      executorOnline: !allOffline,
+      title: '夜战性能周报',
+      preview: '夜战场景已压到 4 ms 以内，三项指标如下。',
+      workingDir: '/workspace/caocao-3d',
+      projectDir: '/workspace/caocao-3d',
+      projectName: 'caocao-3d',
+      agentKind: 'claude-code',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      effort: 'high',
+      fastMode: false,
+      status: 'active',
+      pinned: false,
+      running: false,
+      needsYou: false,
+      waitingOn: 'none',
+      pendingInteractionCount: 0,
+      createdAt: now - 30 * 60 * 1000,
+      updatedAt: now - 60_000,
+    },
+    inTurn: false,
+    pendingInteractions: [],
+    messages: [
+      {
+        id: 'm-rich-1',
+        role: 'user',
+        content: '给我一份夜战场景的性能周报。',
+        createdAt: now - 3 * 60 * 1000,
+      },
+      {
+        id: 'm-rich-2',
+        role: 'assistant',
+        content: DEMO_RICH_ANSWER,
+        createdAt: now - 60_000,
       },
     ],
   });

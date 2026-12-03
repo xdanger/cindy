@@ -101,6 +101,7 @@ import { ThreadLiveStateStore, type ThreadLiveSnapshot } from './threadLiveState
 import { BrowserThreadAggregator, makeThreadKey, parseThreadKey } from './threads';
 import { threadDraftSync } from '../draftSync';
 import { newThreadDraftStore } from '../newThreadDraftStore';
+import { clearRichAnswerViewState } from '../richAnswerHost';
 import { draftCloudSocket, makeDraftScopeFromAuth } from '../draftCloudSocket';
 import {
   applyTurnCostPatchToMessages,
@@ -955,6 +956,7 @@ export class BrowserNaraRuntime {
           threadDraftSync.clearScope(currentScope);
           newThreadDraftStore.clearScope(currentScope);
           clearScopedThreadProjectFilters(currentScope, undefined, { onlyIfStale: true });
+          clearRichAnswerViewState();
         }
         this.scopeGeneration += 1;
         this.activeScope = null;
@@ -1103,6 +1105,7 @@ export class BrowserNaraRuntime {
             threadDraftSync.clearScope(prevScope);
             newThreadDraftStore.clearScope(prevScope);
             clearScopedThreadProjectFilters(prevScope);
+            clearRichAnswerViewState();
             void this.localCache.clearScope(prevScope);
           }
         }
@@ -1155,6 +1158,7 @@ export class BrowserNaraRuntime {
                       ? snap.remoteControlEnabled
                       : r.remoteControlEnabled,
                   busy: typeof snap.busy === 'boolean' ? snap.busy : r.busy,
+                  rttMs: snap.online ? r.rttMs : null,
                 }
               : r,
           );
@@ -1165,11 +1169,19 @@ export class BrowserNaraRuntime {
           this.clearConfirmedSubscriptionsForDevice(closedDeviceId);
           this.deviceConfigs.handleLinkClosed(closedDeviceId);
           this.clearValidatedAnchorsForDevice(closedDeviceId);
+          this.cachedRunners = this.cachedRunners.map((r) =>
+            r.deviceId === closedDeviceId ? { ...r, linked: false, rttMs: null } : r,
+          );
         }
       } else if (ev.type === 'status' && ev.data && typeof ev.data === 'object') {
         const nextStatus = (ev.data as { status?: string }).status;
         if (nextStatus !== 'online') {
           this.confirmedThreadSubscriptions.clear();
+          if (this.cachedRunners.some((r) => r.rttMs !== null)) {
+            this.cachedRunners = this.cachedRunners.map((r) =>
+              r.rttMs !== null ? { ...r, rttMs: null } : r,
+            );
+          }
         } else if (this.tabLeader.getState() === 'leader') {
           this.resubscribeAllHubPeers();
         }
@@ -1620,6 +1632,7 @@ export class BrowserNaraRuntime {
             threadDraftSync.clearScope(prevScope);
             newThreadDraftStore.clearScope(prevScope);
             clearScopedThreadProjectFilters(prevScope);
+            clearRichAnswerViewState();
             void this.localCache.purgeScopeFromStorage(
               prevScope,
               () => !this.auth.hasPersistedSession() && this.activeScope !== prevScope,
@@ -1652,8 +1665,16 @@ export class BrowserNaraRuntime {
                     ? snap.remoteControlEnabled
                     : r.remoteControlEnabled,
                 busy: typeof snap.busy === 'boolean' ? snap.busy : r.busy,
+                rttMs: snap.online ? r.rttMs : null,
               }
             : r,
+        );
+      }
+    } else if (ev.type === 'link-closed' && ev.data && typeof ev.data === 'object') {
+      const closedDeviceId = (ev.data as { deviceId?: unknown }).deviceId;
+      if (typeof closedDeviceId === 'string' && closedDeviceId) {
+        this.cachedRunners = this.cachedRunners.map((r) =>
+          r.deviceId === closedDeviceId ? { ...r, linked: false, rttMs: null } : r,
         );
       }
     } else if (ev.type === 'devices' && ev.data && typeof ev.data === 'object') {
@@ -3322,6 +3343,7 @@ export class BrowserNaraRuntime {
           threadDraftSync.clearScope(prevScope);
           newThreadDraftStore.clearScope(prevScope);
           clearScopedThreadProjectFilters(prevScope);
+          clearRichAnswerViewState();
           await this.localCache.clearScope(prevScope);
         }
         await this.auth.logout();
