@@ -1,0 +1,124 @@
+/** Dev-only sample reply that exercises the answer components (`?demo=1`). */
+type DemoNode = { id: string; kind: string; parent?: string; props?: Record<string, unknown> };
+
+function block(nodes: readonly DemoNode[]): string {
+  const lines = nodes.map((node, index) =>
+    JSON.stringify({ ...(index === 0 ? { version: 1 } : {}), seq: index + 1, op: 'create', ...node }),
+  );
+  return `\`\`\`cindy-ui\n${lines.join('\n')}\n\`\`\``;
+}
+
+const overview: DemoNode[] = [
+  { id: 'stats', kind: 'row' },
+  { id: 'fps', kind: 'stat', parent: 'stats', props: { label: '单帧耗时', value: 3.99, suffix: ' ms' } },
+  { id: 'calls', kind: 'stat', parent: 'stats', props: { label: 'Draw Calls', value: 172 } },
+  { id: 'saved', kind: 'stat', parent: 'stats', props: { label: '较优化前', value: -25.7, suffix: '%', style: { color: 'success' } } },
+  { id: 'charts', kind: 'row' },
+  {
+    id: 'trend',
+    kind: 'chart',
+    parent: 'charts',
+    props: {
+      label: '单帧耗时（ms）',
+      variant: 'line',
+      showValues: true,
+      data: [
+        { label: '周一', value: 5.37 },
+        { label: '周二', value: 4.9 },
+        { label: '周三', value: 4.4 },
+        { label: '周四', value: 4.12 },
+        { label: '周五', value: 3.99 },
+      ],
+    },
+  },
+  {
+    id: 'cost',
+    kind: 'chart',
+    parent: 'charts',
+    props: {
+      label: '各阶段耗时（ms）',
+      variant: 'bar',
+      data: [
+        { label: '阴影', value: 1.42 },
+        { label: '光照', value: 1.18 },
+        { label: '后处理', value: 0.86 },
+        { label: '合批', value: 0.53 },
+      ],
+    },
+  },
+  {
+    id: 'progress',
+    kind: 'steps',
+    props: {
+      label: '收尾进度',
+      direction: 'row',
+      items: [
+        { label: '着色器', status: 'done' },
+        { label: '合批', status: 'done' },
+        { label: '美术复核', status: 'current', detail: '3 张截图待确认' },
+        { label: '合入主干', status: 'pending' },
+      ],
+    },
+  },
+];
+
+const decide: DemoNode[] = [
+  { id: 'views', kind: 'tabs', props: { label: '明细' } },
+  { id: 'scenes', kind: 'stack', parent: 'views', props: { label: '场景' } },
+  {
+    id: 'scene-table',
+    kind: 'table',
+    parent: 'scenes',
+    props: {
+      columns: [
+        { key: 'scene', label: '场景' },
+        { key: 'before', label: '优化前' },
+        { key: 'after', label: '优化后' },
+        { key: 'state', label: '状态' },
+      ],
+      rows: [
+        { scene: '汴水夜战', before: 5.37, after: 3.99, state: '达标' },
+        { scene: '桥头伏击', before: 4.81, after: 3.72, state: '达标' },
+        { scene: '营地火攻', before: 6.02, after: 4.36, state: '待优化' },
+      ],
+    },
+  },
+  { id: 'next', kind: 'stack', parent: 'views', props: { label: '下一步' } },
+  { id: 'next-title', kind: 'heading', parent: 'next', props: { text: '营地火攻还差 0.36 ms' } },
+  {
+    id: 'plan',
+    kind: 'select',
+    parent: 'next',
+    props: {
+      label: '处理方式',
+      default: '降低粒子上限',
+      options: [
+        { label: '降低粒子上限', value: '降低粒子上限' },
+        { label: '火焰改用序列帧', value: '火焰改用序列帧' },
+        { label: '保持现状', value: '保持现状' },
+      ],
+    },
+  },
+  { id: 'budget', kind: 'range', parent: 'next', props: { label: '目标耗时', min: 3, max: 5, step: 0.1, default: 4, suffix: ' ms' } },
+  { id: 'note', kind: 'input', parent: 'next', props: { label: '补充要求', placeholder: '例如：不要改动美术资源' } },
+  { id: 'verify', kind: 'check', parent: 'next', props: { label: '完成后重新截图对比', default: true } },
+  {
+    id: 'go',
+    kind: 'button',
+    parent: 'next',
+    props: {
+      label: '按这个方案继续',
+      send: {
+        op: 'concat',
+        args: ['营地火攻按「', { ref: 'plan' }, '」处理，目标 ', { ref: 'budget' }, ' ms。', { ref: 'note' }],
+      },
+    },
+  },
+];
+
+export const DEMO_RICH_ANSWER = [
+  '夜战场景已压到 **4 ms** 以内，三项指标如下。',
+  block(overview),
+  '营地火攻还没达标，选一个方案我就继续：',
+  block(decide),
+].join('\n\n');
