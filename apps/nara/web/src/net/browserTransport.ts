@@ -30,18 +30,19 @@ const CONNECT_TIMEOUT_MS = 5_000;
 const DRAIN_TIMEOUT_MS = 2_000;
 const DATA = 0x44;
 const CONTROL = 0x43;
-const AGENT_NET_SESSION_V1 = 'session-v1';
-const AGENT_NET_SESSION_V2 = 'session-v2';
-const SESSION_BODY_KIND = 0x53;
-const MAX_CHANNEL_PENDING_BYTES = 16 * 1024 * 1024;
-const MAX_EARLY_SESSION_BYTES = 4 * 1024 * 1024;
+// Must match canonical Agent-Net wire constants in packages/agent-net/src/types.ts.
+const AGENT_NET_SESSION_V1 = 'agent-net-session-v1';
+const AGENT_NET_SESSION_V2 = 'agent-net-session-v2';
+const SESSION_BODY_KIND = 0x33;
+const MAX_CHANNEL_PENDING_BYTES = 8 * 1024 * 1024;
+const MAX_EARLY_SESSION_BYTES = 16 * 1024 * 1024;
 const EARLY_BODY_EVENT_BYTES = 64;
 
 type SessionLaneName = 'control' | 'normal' | 'background';
 const SESSION_LANE_KINDS: Record<SessionLaneName, number> = {
-  control: 0x50,
-  normal: 0x51,
-  background: 0x52,
+  control: 0x30,
+  normal: 0x31,
+  background: 0x32,
 };
 const SESSION_LANE_PRIORITY: Record<SessionLaneName, 'interactive' | 'normal' | 'background'> = {
   control: 'interactive',
@@ -49,9 +50,9 @@ const SESSION_LANE_PRIORITY: Record<SessionLaneName, 'interactive' | 'normal' | 
   background: 'background',
 };
 const SESSION_LANE_BY_KIND = new Map<number, SessionLaneName>([
-  [0x50, 'control'],
-  [0x51, 'normal'],
-  [0x52, 'background'],
+  [SESSION_LANE_KINDS.control, 'control'],
+  [SESSION_LANE_KINDS.normal, 'normal'],
+  [SESSION_LANE_KINDS.background, 'background'],
 ]);
 
 class BrowserCoreChannel implements PeerChannel {
