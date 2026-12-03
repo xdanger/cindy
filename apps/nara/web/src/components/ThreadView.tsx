@@ -290,13 +290,12 @@ function FeatureTabIcon({ kind, size = 12 }: { kind: ThreadFeatureTabKind; size?
 }
 
 /**
- * Identity of a reply for the entries a viewer makes in its components. A live row is saved
- * under the device's message id, so it uses that id as soon as the device announces it and its
- * entries carry over; before that the reply's start time keeps it apart from other live replies.
+ * Identity of a reply for the entries a viewer makes in its components. The transcript gives a
+ * live row and its saved row the same one; a live reply whose message id the device has not
+ * announced yet is kept apart from other live replies by when it started.
  */
 function answerStateKey(item: Extract<TranscriptItem, { kind: 'assistant' }>): string {
-  if (!item.isLive) return item.key;
-  return item.persistId ?? `live:${item.createdAtMs ?? ''}`;
+  return item.stateKey ?? (item.isLive ? `live:${item.createdAtMs ?? ''}` : item.key);
 }
 
 export const TranscriptItemRow = memo(
@@ -555,7 +554,7 @@ export const TranscriptItemRow = memo(
         a.clientId === b.clientId &&
         a.createdAtMs === b.createdAtMs &&
         a.isLive === b.isLive &&
-        a.persistId === b.persistId &&
+        a.stateKey === b.stateKey &&
         a.usage?.money?.amount === b.usage?.money?.amount &&
         a.usage?.money?.currency === b.usage?.money?.currency &&
         a.usage?.money?.kind === b.usage?.money?.kind &&
@@ -3438,11 +3437,22 @@ export function ThreadView({
   const answerSendRef = useRef<NonNullable<RichAnswerHost['send']>>(async () => false);
   answerSendRef.current = async (text, receiptKey) => {
     const threadId = activeThread.id;
+    // Same gate as the composer: while a model or permission switch is settling, a send could
+    // still be queued with the configuration the viewer just moved away from.
+    if (
+      inFlightModelSwitchThreadsRef.current.has(threadId) ||
+      inFlightPermissionSwitchThreadsRef.current.has(threadId) ||
+      queuedPermissionSwitchesRef.current.has(threadId)
+    ) {
+      return false;
+    }
     // A retry of the same button reuses the id of its failed attempt; another button gets its own.
     const stillSignedIn = richAnswerStillSignedIn();
     const clientId = claimRichAnswerSendId(receiptKey, text, randomUuid);
     try {
-      await onSend(text, isStreaming ? 'enqueue' : 'send', undefined, { clientId });
+      // The empty range list marks the text as holding no command, so the device treats a
+      // leading "/" as ordinary text instead of a slash command.
+      await onSend(text, isStreaming ? 'enqueue' : 'send', undefined, { clientId, slashCommandRanges: [] });
     } catch {
       return false;
     }
@@ -3455,13 +3465,15 @@ export function ThreadView({
     }
     return true;
   };
+  const answerCanSend =
+    activeThread.executorOnline && !creationPending && !switchingModel && !switchingPermission;
   const answerHost = useMemo<RichAnswerHost>(
     () => ({
       stateScope: `${accountScope}:${activeThread.executorId}:${activeThread.id}`,
-      send: activeThread.executorOnline ? (text, receiptKey) => answerSendRef.current(text, receiptKey) : null,
+      send: answerCanSend ? (text, receiptKey) => answerSendRef.current(text, receiptKey) : null,
       callPlugin: null,
     }),
-    [accountScope, activeThread.executorId, activeThread.id, activeThread.executorOnline],
+    [accountScope, activeThread.executorId, activeThread.id, answerCanSend],
   );
 
   // Track URL hash reactively so fragment-only navigation (`#msg=...`) and browser

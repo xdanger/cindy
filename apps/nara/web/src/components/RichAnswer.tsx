@@ -425,6 +425,7 @@ function RichAnswerDocument({ source, complete, stateKey, mediaContext }: {
     if (media) for (const key of ['height', 'minHeight', 'maxHeight']) delete box[key];
     // The same answer is read on phones: fixed widths never exceed the available width.
     if (typeof box.width === 'number' && box.maxWidth === undefined) box.maxWidth = '100%';
+    if (typeof box.maxWidth === 'number') box.maxWidth = `min(${box.maxWidth}px, 100%)`;
     if (typeof box.minWidth === 'number') box.minWidth = `min(${box.minWidth}px, 100%)`;
     const variables: Record<string, string | number> = {};
     for (const [key, value] of Object.entries(visual))
