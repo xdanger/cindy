@@ -7,13 +7,27 @@
  */
 
 import { getActiveLocale, translate } from './i18n';
-import type { AuthState, RunnerSyncError } from './types';
+import type { AuthState, RunnerSyncError, ThreadsResponse } from './types';
 
 export interface AuthSyncDecisionInput {
   prev: Pick<AuthState, 'authenticated' | 'region' | 'user'> | null;
   next: Pick<AuthState, 'authenticated' | 'region' | 'user' | 'error'>;
   controllerOnline: boolean;
   hasLiveSynced: boolean;
+}
+
+/**
+ * True when a full threads sync completed cleanly across every applicable directory source and
+ * online runner—including accounts whose confirmed directory legitimately contains zero devices
+ * (where `authoritative` stays `false` for cache-persistence safety).
+ */
+export function isCleanThreadsSyncResult(
+  res: Pick<ThreadsResponse, 'authoritative' | 'directoryComplete' | 'runners' | 'errors' | 'unhealthyRunners'>,
+): boolean {
+  if (res.directoryComplete === false) return false;
+  if (res.errors.length > 0 || (res.unhealthyRunners?.length ?? 0) > 0) return false;
+  if (res.authoritative !== false) return true;
+  return res.directoryComplete === true && res.runners.length === 0;
 }
 
 /**

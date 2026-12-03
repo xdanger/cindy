@@ -3,6 +3,7 @@ import {
   CoalescedSyncScheduler,
   INITIAL_SYNC_DIAGNOSTICS,
   getActiveSyncErrorCount,
+  isCleanThreadsSyncResult,
   pushSyncRun,
   shouldSyncOnAuthEvent,
 } from './syncDiagnostics';
@@ -220,5 +221,44 @@ describe('CoalescedSyncScheduler & SyncDiagnostics', () => {
         hasLiveSynced: false,
       }),
     ).toBe(true);
+
+    // Confirmed empty directory counts as clean for auth catch-up suppression, while partial
+    // directories, stale-generation aborts, runner errors, or unhealthy runners stay dirty.
+    expect(
+      isCleanThreadsSyncResult({
+        authoritative: false,
+        directoryComplete: true,
+        runners: [],
+        errors: [],
+        unhealthyRunners: [],
+      }),
+    ).toBe(true);
+    expect(
+      isCleanThreadsSyncResult({
+        authoritative: false,
+        directoryComplete: false,
+        runners: [],
+        errors: [],
+        unhealthyRunners: [],
+      }),
+    ).toBe(false);
+    expect(
+      isCleanThreadsSyncResult({
+        authoritative: true,
+        directoryComplete: true,
+        runners: [],
+        errors: [{ executorId: 'dev-1', executorName: 'Mini', error: 'timeout' }],
+        unhealthyRunners: [],
+      }),
+    ).toBe(false);
+    expect(
+      isCleanThreadsSyncResult({
+        authoritative: true,
+        directoryComplete: true,
+        runners: [],
+        errors: [],
+        unhealthyRunners: [{ executorId: 'dev-1', executorName: 'Mini', error: 'cooldown' }],
+      }),
+    ).toBe(false);
   });
 });

@@ -262,6 +262,7 @@ import {
   CoalescedSyncScheduler,
   INITIAL_SYNC_DIAGNOSTICS,
   getActiveSyncErrorCount,
+  isCleanThreadsSyncResult,
   pushSyncRun,
   pushTraceEvent,
   shouldSyncOnAuthEvent,
@@ -1779,12 +1780,7 @@ export function App() {
         if (res.authoritative !== false) {
           liveSyncedStatusesRef.current.add(targetMode);
         }
-        const isCleanFullThreadsSync =
-          res.authoritative !== false &&
-          res.directoryComplete !== false &&
-          res.errors.length === 0 &&
-          (res.unhealthyRunners?.length ?? 0) === 0;
-        if (isCleanFullThreadsSync) {
+        if (isCleanThreadsSyncResult(res)) {
           cleanSyncedStatusesRef.current.add(targetMode);
         } else {
           cleanSyncedStatusesRef.current.delete(targetMode);
