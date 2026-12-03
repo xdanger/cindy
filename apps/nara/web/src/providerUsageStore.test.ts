@@ -209,6 +209,50 @@ describe('ProviderUsageStore', () => {
     expect(readDevice).toHaveBeenCalledTimes(3);
   });
 
+  it('dates an online runner\'s cards from its last answer while its reads keep failing', async () => {
+    const { store, settle, fail } = harness();
+    store.setRunners([runner('mac')]);
+    store.subscribe(() => undefined);
+    await settle();
+    const readAt = Date.now();
+    expect(store.getSnapshot().accounts[0]!.lastSeenAtMs ?? null).toBeNull();
+
+    await vi.advanceTimersByTimeAsync(USAGE_POLL_MS);
+    await fail();
+    expect(store.getSnapshot().accounts).toMatchObject([{ lastSeenAtMs: readAt, running: 0 }]);
+
+    await vi.advanceTimersByTimeAsync(USAGE_POLL_MS);
+    await settle();
+    expect(store.getSnapshot().accounts[0]!.lastSeenAtMs ?? null).toBeNull();
+  });
+
+  it('skips a queued runner that went offline before its turn', async () => {
+    const { store, readDevice, settle } = harness();
+    store.setRunners(['a', 'b', 'c', 'd', 'e'].map((id) => runner(id)));
+    store.subscribe(() => undefined);
+    store.setRunners([runner('a'), runner('b'), runner('c'), runner('d', false), runner('e')]);
+    await settle();
+    await settle();
+
+    expect(readDevice.mock.calls.map(([id]) => id)).toEqual(['a', 'b', 'c', 'e']);
+  });
+
+  it('lets a poll answer a change read that was still waiting', async () => {
+    const { store, readDevice, settle } = harness();
+    store.setRunners([runner('mac')]);
+    store.subscribe(() => undefined);
+    await settle();
+
+    // A change one second before the poll would otherwise be read again four seconds after it.
+    await vi.advanceTimersByTimeAsync(USAGE_POLL_MS - 1000);
+    store.notifyChanged('mac');
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(readDevice).toHaveBeenCalledTimes(2);
+    await settle();
+    await vi.advanceTimersByTimeAsync(USAGE_PUSH_MIN_GAP_MS * 2);
+    expect(readDevice).toHaveBeenCalledTimes(2);
+  });
+
   it('reports a runner that never answered as unreadable instead of loading forever', async () => {
     const { store, fail } = harness();
     store.setRunners([runner('mac')]);

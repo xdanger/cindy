@@ -8900,13 +8900,14 @@ button:disabled {
 /* ─── Settings: Usage Tab ─────────────────────────────────────────────────── */
 /*
  * Series colors follow the harness, never its rank or the chosen palette: a palette's accent
- * can be red or yellow, which would read as a warning here. The three hues are validated as a
+ * can be red or yellow, which would read as a warning here. The four hues are validated as a
  * set for colour-blind separation on both surfaces.
  */
 .nara-usage {
   --nara-usage-claude-code: #2a78d6;
   --nara-usage-codex: #eb6834;
   --nara-usage-pi: #1baf7a;
+  --nara-usage-acp: #eda100;
   --nara-usage-ink: color-mix(in srgb, var(--nara-fg) 72%, transparent);
   container-type: inline-size;
 }
@@ -8915,6 +8916,7 @@ button:disabled {
   --nara-usage-claude-code: #3987e5;
   --nara-usage-codex: #d95926;
   --nara-usage-pi: #199e70;
+  --nara-usage-acp: #c98500;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -8922,6 +8924,7 @@ button:disabled {
     --nara-usage-claude-code: #3987e5;
     --nara-usage-codex: #d95926;
     --nara-usage-pi: #199e70;
+    --nara-usage-acp: #c98500;
   }
 }
 
@@ -9334,6 +9337,12 @@ button:disabled {
 .nara-usage-seg.pi,
 .nara-usage-model-bar.pi {
   background: var(--nara-usage-pi);
+}
+
+.nara-usage-swatch.acp,
+.nara-usage-seg.acp,
+.nara-usage-model-bar.acp {
+  background: var(--nara-usage-acp);
 }
 
 .nara-usage-chart {

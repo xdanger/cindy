@@ -34,7 +34,16 @@ const HARNESS_NAMES: Readonly<Record<UsageHarness, string>> = {
   'claude-code': 'Claude Code',
   codex: 'Codex',
   pi: 'Pi',
+  acp: 'ACP',
 };
+
+/** A summary this old has missed several refreshes: say when it was read. */
+const OVERVIEW_STALE_MS = 15 * MINUTE;
+
+function localIsoDay(ms: number): string {
+  const date = new Date(ms);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
 
 function formatUnit(value: number, unit: 'day' | 'hour' | 'minute', locale: SupportedLocale): string {
   try {
@@ -347,7 +356,15 @@ function BalanceCard({ balance, nowMs }: { balance: UsageBalance; nowMs: number 
   );
 }
 
-function UsageHistory({ overview, deviceName }: { overview: UsageOverview; deviceName: string | null }) {
+function UsageHistory({
+  overview,
+  deviceName,
+  nowMs,
+}: {
+  overview: UsageOverview;
+  deviceName: string | null;
+  nowMs: number;
+}) {
   const { t, locale } = useI18n();
   const [hovered, setHovered] = useState<number | null>(null);
   const days = overview.days;
@@ -367,6 +384,14 @@ function UsageHistory({ overview, deviceName }: { overview: UsageOverview; devic
     };
   }, [days]);
   const today = days[lastIndex]!;
+  // The last day is the runner's "today" only while the summary is current: one kept from a
+  // runner that has since gone quiet turns into yesterday's at midnight.
+  const stale = nowMs - overview.generatedAtMs > OVERVIEW_STALE_MS;
+  const latestLabel =
+    !stale || today.day === localIsoDay(nowMs) ? t('usage.history.today') : formatDay(today.day, locale);
+  const anyUnpriced = days.some((day) => day.unpriced);
+  // Unpriced plugin-engine usage makes an amount a lower bound.
+  const atLeast = (amount: string, unpriced: boolean | undefined) => (unpriced ? `${amount}+` : amount);
   // A harness nobody used in the period has no bars to key.
   const harnesses = USAGE_HARNESSES.filter((harness) => days.some((day) => day.value[harness] > 0));
   const models = overview.models.slice(0, TOP_MODELS);
@@ -391,23 +416,38 @@ function UsageHistory({ overview, deviceName }: { overview: UsageOverview; devic
             <span>{deviceName}</span>
           </span>
         )}
+        {stale && (
+          <span
+            className="nara-usage-fact nara-usage-history-scope"
+            title={t('usage.lastSeen', { time: formatAgo(overview.generatedAtMs, nowMs, locale) })}
+          >
+            <CloudOff size={11} aria-hidden="true" />
+            <span>{formatAgo(overview.generatedAtMs, nowMs, locale)}</span>
+          </span>
+        )}
         <span className="nara-usage-history-note">{t('usage.history.valueNote')}</span>
       </header>
 
       <div className="nara-usage-stats">
         <div className="nara-usage-stat">
-          <span className="nara-usage-stat-label">{t('usage.history.today')}</span>
-          <span className="nara-usage-stat-value">{formatMoney(dayValue(today), symbol, locale)}</span>
+          <span className="nara-usage-stat-label">{latestLabel}</span>
+          <span className="nara-usage-stat-value">
+            {atLeast(formatMoney(dayValue(today), symbol, locale), today.unpriced)}
+          </span>
           <span className="nara-usage-stat-sub">{tokensText(today.tokens)}</span>
         </div>
         <div className="nara-usage-stat">
           <span className="nara-usage-stat-label">{t('usage.history.average')}</span>
-          <span className="nara-usage-stat-value">{formatMoney(stats.average, symbol, locale)}</span>
+          <span className="nara-usage-stat-value">
+            {atLeast(formatMoney(stats.average, symbol, locale), anyUnpriced)}
+          </span>
           <span className="nara-usage-stat-sub">{tokensText(stats.tokens / days.length)}</span>
         </div>
         <div className="nara-usage-stat">
           <span className="nara-usage-stat-label">{t('usage.history.total')}</span>
-          <span className="nara-usage-stat-value">{formatMoney(stats.total, symbol, locale)}</span>
+          <span className="nara-usage-stat-value">
+            {atLeast(formatMoney(stats.total, symbol, locale), anyUnpriced)}
+          </span>
           <span className="nara-usage-stat-sub">
             {stats.paid > 0
               ? t('usage.history.paid', { amount: formatMoney(stats.paid, symbol, locale) })
@@ -420,13 +460,15 @@ function UsageHistory({ overview, deviceName }: { overview: UsageOverview; devic
         <>
           <div className="nara-usage-readout" aria-live="off">
             <span className="nara-usage-readout-day">
-              {shownIndex === lastIndex ? t('usage.history.today') : formatDay(shown.day, locale)}
+              {shownIndex === lastIndex ? latestLabel : formatDay(shown.day, locale)}
             </span>
             {harnesses.map((harness) => (
               <span key={harness} className="nara-usage-key">
                 <span className={`nara-usage-swatch ${harness}`} aria-hidden="true" />
                 <span className="nara-usage-key-name">{HARNESS_NAMES[harness]}</span>
-                <span className="nara-usage-key-value">{formatMoney(shown.value[harness], symbol, locale)}</span>
+                <span className="nara-usage-key-value">
+                  {atLeast(formatMoney(shown.value[harness], symbol, locale), harness === 'acp' && shown.unpriced)}
+                </span>
               </span>
             ))}
           </div>
@@ -453,7 +495,7 @@ function UsageHistory({ overview, deviceName }: { overview: UsageOverview; devic
                     key={day.day}
                     type="button"
                     className={`nara-usage-col ${index === shownIndex && hovered !== null ? 'active' : ''}`}
-                    aria-label={`${formatDay(day.day, locale)}: ${formatMoney(value, symbol, locale)}, ${tokensText(day.tokens)}`}
+                    aria-label={`${formatDay(day.day, locale)}: ${atLeast(formatMoney(value, symbol, locale), day.unpriced)}, ${tokensText(day.tokens)}`}
                     onFocus={() => setHovered(index)}
                     onBlur={() => setHovered((current) => (current === index ? null : current))}
                   >
@@ -475,7 +517,7 @@ function UsageHistory({ overview, deviceName }: { overview: UsageOverview; devic
             </div>
             <div className="nara-usage-chart-axis" aria-hidden="true">
               <span>{formatDay(days[0]!.day, locale)}</span>
-              <span>{t('usage.history.today')}</span>
+              <span>{latestLabel}</span>
             </div>
           </div>
         </>
@@ -574,7 +616,9 @@ export function UsageSettings({
         )}
       </section>
 
-      {hasHistory && <UsageHistory overview={usage.overview!} deviceName={usage.overviewDeviceName} />}
+      {hasHistory && (
+        <UsageHistory overview={usage.overview!} deviceName={usage.overviewDeviceName} nowMs={nowMs} />
+      )}
     </div>
   );
 }

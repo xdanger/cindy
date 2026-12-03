@@ -322,6 +322,8 @@ export class ProviderUsageStore {
   private drain(): void {
     while (this.running < DEVICE_FANOUT && this.queue.length > 0) {
       const deviceId = this.queue.shift()!;
+      // It may have gone offline or left the account while waiting its turn.
+      if (!this.runners.some((runner) => runner.deviceId === deviceId && runner.online)) continue;
       void this.readDevice(deviceId);
     }
   }
@@ -332,6 +334,12 @@ export class ProviderUsageStore {
     state.inFlight = true;
     state.pending = false;
     state.dirty = false;
+    // This read starts after every change announced so far, so it also answers a change read
+    // that was still waiting out its merge window.
+    if (state.pushTimer !== null) {
+      clearTimeout(state.pushTimer);
+      state.pushTimer = null;
+    }
     state.startedAtMs = this.deps.now();
     this.running += 1;
     let read: ProviderUsageDeviceRead | null = null;
@@ -413,8 +421,10 @@ export class ProviderUsageStore {
       const device = { id: runner.deviceId, name: runner.name };
       for (const account of state.read.accounts) {
         const named = { ...account, devices: [device] };
-        // A card carried over a failed read already knows when it was really read.
-        const seenAtMs = account.lastSeenAtMs ?? (runner.online ? null : state.read.readAtMs);
+        // A card carried over a failed read already knows when it was really read; cards of a
+        // runner that is offline, or whose latest read failed outright, date from its last answer.
+        const current = runner.online && !state.failed;
+        const seenAtMs = account.lastSeenAtMs ?? (current ? null : state.read.readAtMs);
         accounts.push(seenAtMs === null ? named : retainedUsageAccount(named, seenAtMs, now));
       }
     }

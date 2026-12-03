@@ -15,6 +15,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   bindingWindow,
+  dayValue,
   evenPaceRemaining,
   groupUsageAccounts,
   mergeUsageAccounts,
@@ -376,7 +377,7 @@ describe('parseUsageOverview', () => {
         days: ['2026-12-02', '2026-12-03', 'bogus'],
         daily: [
           { money: [3, 2, 0], paid: 1, tokens: [100, 50, 0, 7], models: [3, 2], modelTokens: [100, 50] },
-          { money: [1, 0, 4], paid: 0, tokens: [10, 0, 40], models: [1, 0], modelTokens: [10, 0] },
+          { money: [1, 0, 4], acpEstimate: 2.5, acpMissingPrice: true, paid: 0, tokens: [10, 0, 40], models: [1, 0], modelTokens: [10, 0] },
           { money: [9, 9, 9], paid: 9, tokens: [9] },
         ],
         models: [
@@ -393,9 +394,12 @@ describe('parseUsageOverview', () => {
 
     expect(overview.moneySymbol).toBe('¥');
     expect(overview.days).toEqual([
-      { day: '2026-12-02', value: { 'claude-code': 3, codex: 2, pi: 0 }, paid: 1, tokens: 157 },
-      { day: '2026-12-03', value: { 'claude-code': 1, codex: 0, pi: 4 }, paid: 0, tokens: 50 },
+      { day: '2026-12-02', value: { 'claude-code': 3, codex: 2, pi: 0, acp: 0 }, paid: 1, tokens: 157 },
+      // Plugin-engine value arrives beside the built-in three and counts toward the day; a day
+      // with unpriced plugin usage is flagged so its amount reads as a lower bound.
+      { day: '2026-12-03', value: { 'claude-code': 1, codex: 0, pi: 4, acp: 2.5 }, paid: 0, tokens: 50, unpriced: true },
     ]);
+    expect(overview.days.map(dayValue)).toEqual([5, 7.5]);
     expect(overview.models).toEqual([
       { name: 'Opus', harness: 'claude-code', value: 4, tokens: 110 },
       { name: 'GPT', harness: 'codex', value: 2, tokens: 50 },

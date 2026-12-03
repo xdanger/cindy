@@ -779,8 +779,9 @@ export function retainedUsageAccount(account: UsageAccount, seenAtMs: number, no
 
 // ─── 30-day overview (read from one runner's usage summary) ─────────────────
 
-export type UsageHarness = 'claude-code' | 'codex' | 'pi';
-export const USAGE_HARNESSES: readonly UsageHarness[] = ['claude-code', 'codex', 'pi'];
+/** `acp` is every plugin engine together; the runner prices it separately from the built-in three. */
+export type UsageHarness = 'claude-code' | 'codex' | 'pi' | 'acp';
+export const USAGE_HARNESSES: readonly UsageHarness[] = ['claude-code', 'codex', 'pi', 'acp'];
 
 export interface UsageBalance {
   /** Remaining amount as the runner formatted it in the billing currency ("¥128.40"). */
@@ -800,11 +801,13 @@ export interface UsageHistoryDay {
   /** The part of the value that was actually billed (API keys, credits). */
   paid: number;
   tokens: number;
+  /** Some plugin-engine usage that day has no known price, so the value is a lower bound. */
+  unpriced?: true;
 }
 
 export interface UsageModelTotal {
   name: string;
-  harness: UsageHarness | 'auxiliary' | 'acp';
+  harness: UsageHarness | 'auxiliary';
   value: number;
   tokens: number;
 }
@@ -858,9 +861,11 @@ export function parseUsageOverview(raw: unknown): UsageOverview | null {
         'claude-code': nonNegative(money[0]),
         codex: nonNegative(money[1]),
         pi: nonNegative(money[2]),
+        acp: nonNegative(row.acpEstimate),
       },
       paid: nonNegative(row.paid),
       tokens: tokens.reduce((sum: number, value) => sum + nonNegative(value), 0),
+      ...(row.acpMissingPrice === true ? { unpriced: true as const } : {}),
     });
     const rowModels = Array.isArray(row.models) ? row.models : [];
     const rowModelTokens = Array.isArray(row.modelTokens) ? row.modelTokens : [];
@@ -908,5 +913,5 @@ export function parseUsageOverview(raw: unknown): UsageOverview | null {
 }
 
 export function dayValue(day: UsageHistoryDay): number {
-  return day.value['claude-code'] + day.value.codex + day.value.pi;
+  return day.value['claude-code'] + day.value.codex + day.value.pi + day.value.acp;
 }
