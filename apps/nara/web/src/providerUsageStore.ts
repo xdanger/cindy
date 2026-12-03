@@ -358,11 +358,16 @@ export class ProviderUsageStore {
     this.running -= 1;
     state.inFlight = false;
     if (signal.aborted) {
-      // Cut short because the page went away, not because the runner failed: read on return.
-      // Whatever came back is not kept: the reader reports the requests it never sent as
-      // failed providers, and that partial answer must not stand in for a finished read.
-      state.dirty = true;
+      // Cut short because the page went away, not because the runner failed. Whatever came back
+      // is not kept: the reader reports the requests it never sent as failed providers, and that
+      // partial answer must not stand in for a finished read. Read again now if the page is
+      // already back, otherwise when it returns.
       state.pending = false;
+      if (this.isActive() && this.devices.get(deviceId) === state) {
+        if (!this.queue.includes(deviceId)) this.queue.push(deviceId);
+      } else {
+        state.dirty = true;
+      }
       this.drain();
       return;
     }
@@ -389,13 +394,14 @@ export class ProviderUsageStore {
     const generation = this.generation;
     this.overviewInFlight = true;
     this.overviewReadAtMs = this.deps.now();
+    const signal = this.watch.signal;
     let overview: UsageOverview | null = null;
     let sourceId: string | null = null;
     for (const runner of this.runners.filter((r) => r.online)) {
       // The page may have closed while the previous runner was answering.
       if (!this.isActive()) break;
       try {
-        overview = await this.deps.readOverview(runner.deviceId, this.watch.signal);
+        overview = await this.deps.readOverview(runner.deviceId, signal);
       } catch {
         overview = null;
       }
@@ -416,6 +422,8 @@ export class ProviderUsageStore {
       // No runner had a summary yet (still collecting, or all too old): ask again on the next
       // regular poll instead of waiting out the summary's own, longer interval.
       this.overviewReadAtMs = 0;
+      // Unless the page only stepped away mid-read and is already back: ask again now.
+      if (signal.aborted && this.isActive()) void this.refreshOverview();
     }
   }
 

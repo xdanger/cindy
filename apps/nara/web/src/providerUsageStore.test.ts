@@ -341,6 +341,29 @@ describe('ProviderUsageStore', () => {
     expect(store.getSnapshot().accounts).toHaveLength(1);
   });
 
+  it('reads again at once when the page is back before the interrupted read has ended', async () => {
+    const { store, readDevice, pending, settle } = harness();
+    let endInterrupted!: () => void;
+    readDevice.mockImplementationOnce(
+      (deviceId: string) =>
+        new Promise<ProviderUsageDeviceRead>((resolve) => {
+          endInterrupted = () =>
+            resolve({ deviceId, accounts: [], failedProviderIds: ['anthropic'], readAtMs: Date.now() });
+        }),
+    );
+    store.setRunners([runner('mac')]);
+    store.subscribe(() => undefined)();
+    store.subscribe(() => undefined);
+    // The first request is still out, so nothing new is sent yet.
+    expect(readDevice).toHaveBeenCalledTimes(1);
+
+    endInterrupted();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(pending).toHaveLength(1);
+    await settle();
+    expect(store.getSnapshot()).toMatchObject({ loading: false, accounts: [{ status: 'ready' }] });
+  });
+
   it('drops an answer that arrives after the account changed', async () => {
     const { store, pending, settle } = harness();
     store.setRunners([runner('mac')]);
@@ -468,6 +491,31 @@ describe('ProviderUsageStore', () => {
     pendingOverview[0]!(null);
     await vi.advanceTimersByTimeAsync(0);
     expect(asked).toEqual(['mac']);
+  });
+
+  it('asks for the summary again at once when the page is back before an interrupted ask has ended', async () => {
+    const answers: Array<(value: UsageOverview | null) => void> = [];
+    const asked: string[] = [];
+    const store = new ProviderUsageStore({
+      readDevice: () => new Promise(() => undefined),
+      readOverview: (deviceId: string) => {
+        asked.push(deviceId);
+        return new Promise((resolve) => answers.push(resolve));
+      },
+      now: () => Date.now(),
+    });
+    store.setRunners([runner('mac')]);
+    store.subscribe(() => undefined)();
+    store.subscribe(() => undefined);
+    expect(asked).toEqual(['mac']);
+
+    // The interrupted ask ends empty-handed; the page is watching again, so it is repeated.
+    answers[0]!(null);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(asked).toEqual(['mac', 'mac']);
+    answers[1]!({ generatedAtMs: 9, moneySymbol: '$', scope: 'all', balance: null, days: [], models: [] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getSnapshot().overview?.generatedAtMs).toBe(9);
   });
 
   it('dates cards kept over a failed provider read by the read that produced them', async () => {
