@@ -509,6 +509,71 @@ describe('Thread list keyboard navigation', () => {
     expect(inputEv.defaultPrevented).toBe(false);
   });
 
+  // Basis: Desktop thread rows reveal the full title and device in a hover card and offer a one-click archive action; touch pointers must not open the card, running, offline or not-yet-created threads must not be archivable from the row, and right-click must keep opening the thread menu over the action.
+  // Coverage gap: no ThreadSidebar test exercised pointer hover or the row-level archive action; archive was only reachable through the context menu.
+  // Minimal failing input: a mouse pointer resting on a row for the show delay, a touch pointer doing the same, and clicks on the row action of idle/running/offline threads.
+  // Tier: unit
+  it('shows the hover card for mouse pointers only and archives idle online threads from the row action', () => {
+    vi.useFakeTimers();
+    try {
+      const onArchiveToggleThread = vi.fn();
+      const onThreadContextMenu = vi.fn();
+      const threads = [
+        makeThread({ id: 't-idle', title: 'A very long idle thread title', updatedAt: 4_000 }),
+        makeThread({ id: 't-running', title: 'Running', running: true, updatedAt: 3_000 }),
+        makeThread({ id: 't-offline', title: 'Offline', executorOnline: false, updatedAt: 2_000 }),
+        makeThread({ id: 't-pending', title: 'Pending', updatedAt: 1_000 }),
+      ];
+      renderThreadSidebar({
+        threads,
+        onArchiveToggleThread,
+        onThreadContextMenu,
+        isThreadPendingCreation: (id) => id === 't-pending',
+      });
+
+      const wraps = [...container.querySelectorAll<HTMLElement>('.nara-thread-row-wrap')];
+      const hoverRow = (el: HTMLElement, pointerType: string) => {
+        act(() => {
+          el.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType }));
+        });
+        act(() => {
+          vi.advanceTimersByTime(1_000);
+        });
+      };
+      const card = () => document.body.querySelector('.nara-thread-hover-card');
+
+      hoverRow(wraps[0]!, 'touch');
+      expect(card()).toBeNull();
+
+      hoverRow(wraps[0]!, 'mouse');
+      expect(card()?.textContent).toContain('A very long idle thread title');
+      expect(card()?.textContent).toContain('siena');
+
+      const actions = wraps.map((wrap) =>
+        wrap.querySelector<HTMLButtonElement>('button.nara-thread-row-action'),
+      );
+      expect(actions[1]!.disabled).toBe(true);
+      expect(actions[2]).toBeNull();
+      expect(actions[3]).toBeNull();
+
+      act(() => {
+        actions[0]!.dispatchEvent(
+          new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 5, clientY: 6 }),
+        );
+      });
+      expect(onThreadContextMenu).toHaveBeenCalledWith(threads[0], { x: 5, y: 6 });
+
+      act(() => {
+        actions[0]!.click();
+      });
+      expect(onArchiveToggleThread).toHaveBeenCalledTimes(1);
+      expect(onArchiveToggleThread).toHaveBeenCalledWith(threads[0]);
+      expect(card()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   // Basis: Narrow sidebars must scroll the status pills strip horizontally (Amp-style) instead of wrapping pills or pushing the filter button off-screen.
   // Coverage gap: prior ThreadSidebar tests did not cover status strip horizontal overflow edge tracking, child resize updates, or pixel/line-mode wheel-to-horizontal scroll.
   // Minimal failing input: status pills container narrower than its content width (clientWidth=120 < scrollWidth=200) receiving resize, pixel wheel, and DOM_DELTA_LINE wheel events.
