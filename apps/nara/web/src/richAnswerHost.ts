@@ -8,6 +8,7 @@ import {
   RichInteractionMemory,
   RichSubmissionController,
   type RichPluginCaller,
+  type RichValues,
 } from '@cindy/maker-shared/rich-answer';
 
 const VIEW_STATE_STORAGE_KEY = 'nara_rich_answer_view_state_v1';
@@ -143,7 +144,27 @@ export function claimRichAnswerSendId(receiptKey: string, text: string, createId
   if (saved.attemptText === digest && typeof saved.attemptId === 'string' && saved.attemptId) return saved.attemptId;
   const id = createId();
   richAnswerMemory.set(receiptKey, { attemptText: digest, attemptId: id });
+  // Saved at once, so another tab pressing the same button finds this attempt.
+  richAnswerMemory.flushSync();
   return id;
+}
+
+/**
+ * Another tab of this browser may have pressed the same button since this tab read its state.
+ * Taking over what is saved for the button right before acting lets this tab see that the
+ * message was already sent, or reuse the attempt's id, instead of sending a second copy.
+ */
+export function adoptRichAnswerReceipt(receiptKey: string): void {
+  let stored: unknown;
+  try {
+    stored = parseViewState(localStorage.getItem(VIEW_STATE_STORAGE_KEY)).get(receiptKey);
+  } catch {
+    return;
+  }
+  if (!isFields(stored)) return;
+  const current = richAnswerMemory.get(receiptKey);
+  const newer = Object.entries(stored).filter(([field, value]) => JSON.stringify(current[field]) !== JSON.stringify(value));
+  if (newer.length) richAnswerMemory.set(receiptKey, Object.fromEntries(newer) as RichValues);
 }
 
 /** The device accepted the send: the next send from this button is a new message. */
