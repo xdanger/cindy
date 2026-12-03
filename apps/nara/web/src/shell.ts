@@ -66,6 +66,17 @@ import {
 import { isModelVisible } from '@cindy/model-providers/sections';
 import { makeThreadKey, parseOrcaRemoteLead, parseThreadKey } from './net/threads';
 import {
+  clearScopedModelNameCache,
+  isModelNameCacheStorageEvent,
+  modelNameCacheStorageKey,
+  readModelNameInvalidationGenerations,
+  recordCatalogModelNames,
+  recordResolvedModelDisplay,
+  recordRunnerMetaModelNames,
+  resolveCachedModelDisplay,
+  subscribeModelNameCache,
+} from './modelNameCache';
+import {
   adoptRichAnswerReceipt,
   claimRichAnswerSendId,
   clearRichAnswerViewState,
@@ -170,6 +181,17 @@ const runtimeModules: ShellRuntimeModuleContract = {
     richAnswerMemory,
     richAnswerStillSignedIn,
     richAnswerSubmissions,
+  },
+  modelNameCache: {
+    clearScopedModelNameCache,
+    isModelNameCacheStorageEvent,
+    modelNameCacheStorageKey,
+    readModelNameInvalidationGenerations,
+    recordCatalogModelNames,
+    recordResolvedModelDisplay,
+    recordRunnerMetaModelNames,
+    resolveCachedModelDisplay,
+    subscribeModelNameCache,
   },
   '@cindy/model-providers': {
     UNIFIED_AGENT_PRIORITY,

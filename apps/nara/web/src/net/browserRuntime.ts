@@ -60,6 +60,15 @@ import {
 } from '../attachments';
 import { BrowserAuth, REGION_PUBLIC_ENDPOINTS } from './browserAuth';
 import {
+  beginModelNameCacheSignOut,
+  clearAllScopedModelNameCache,
+  clearScopedModelNameCache,
+  endModelNameCacheSignOut,
+  readModelNameInvalidationGenerations,
+  recordRunnerMetaModelNames,
+  type ModelNameInvalidationGenerations,
+} from '../modelNameCache';
+import {
   beginThreadProjectFilterSignOut,
   clearAllScopedThreadProjectFilters,
   clearScopedThreadProjectFilters,
@@ -792,6 +801,8 @@ export class BrowserNaraRuntime {
   private listeners = new Set<(event: NaraRuntimeEvent) => void>();
   private initPromise: Promise<void> | null = null;
   private activeScope: string | null = null;
+  private activeScopeModelNameGens: { scope: string; gens: ModelNameInvalidationGenerations } | null =
+    null;
   private scopeGeneration = 0;
   private hydrationPromise: Promise<void> | null = null;
   private readonly hydratedStatuses = new Set<ThreadsSnapshotStatus>();
@@ -979,9 +990,10 @@ export class BrowserNaraRuntime {
       },
     });
 
-    // Purge any stale pre-logout project filters left behind if an older tab signed out
-    // while no new-build tab was open, keeping filter reads strictly side-effect-free.
+    // Purge any stale pre-logout project filters and cached model names left behind if an older
+    // tab signed out while no new-build tab was open, keeping reads strictly side-effect-free.
     clearAllScopedThreadProjectFilters(undefined, { onlyIfStale: true });
+    clearAllScopedModelNameCache(undefined, { onlyIfStale: true });
 
     // Cross-tab logout/invalidation: immediately drop in-memory, aggregator, and local auth
     // state when a sibling tab clears this account's cache, notifying the UI without issuing
@@ -1002,6 +1014,7 @@ export class BrowserNaraRuntime {
           threadDraftSync.clearScope(currentScope);
           newThreadDraftStore.clearScope(currentScope);
           clearScopedThreadProjectFilters(currentScope, undefined, { onlyIfStale: true });
+          clearScopedModelNameCache(currentScope, undefined, { onlyIfStale: true });
           clearRichAnswerViewState();
         }
         this.scopeGeneration += 1;
@@ -1025,11 +1038,13 @@ export class BrowserNaraRuntime {
       if (invalidatedScope === null) {
         if (this.activeScope === null) {
           clearAllScopedThreadProjectFilters(undefined, { onlyIfStale: true });
+          clearAllScopedModelNameCache(undefined, { onlyIfStale: true });
         }
         void this.localCache.purgeAllFromStorage(() => this.activeScope === null);
       } else {
         if (this.activeScope !== invalidatedScope) {
           clearScopedThreadProjectFilters(invalidatedScope, undefined, { onlyIfStale: true });
+          clearScopedModelNameCache(invalidatedScope, undefined, { onlyIfStale: true });
         }
         void this.localCache.purgeScopeFromStorage(
           invalidatedScope,
@@ -1151,6 +1166,7 @@ export class BrowserNaraRuntime {
             threadDraftSync.clearScope(prevScope);
             newThreadDraftStore.clearScope(prevScope);
             clearScopedThreadProjectFilters(prevScope);
+            clearScopedModelNameCache(prevScope);
             clearRichAnswerViewState();
             void this.localCache.clearScope(prevScope);
           }
@@ -1684,6 +1700,7 @@ export class BrowserNaraRuntime {
             threadDraftSync.clearScope(prevScope);
             newThreadDraftStore.clearScope(prevScope);
             clearScopedThreadProjectFilters(prevScope);
+            clearScopedModelNameCache(prevScope);
             clearRichAnswerViewState();
             void this.localCache.purgeScopeFromStorage(
               prevScope,
@@ -2370,6 +2387,9 @@ export class BrowserNaraRuntime {
     this.scopeGeneration += 1;
     const gen = this.scopeGeneration;
     this.activeScope = scope;
+    this.activeScopeModelNameGens = scope
+      ? { scope, gens: readModelNameInvalidationGenerations(scope) }
+      : null;
     this.clearMemoryCaches();
     if (!scope) {
       this.hydrationPromise = null;
@@ -2462,6 +2482,13 @@ export class BrowserNaraRuntime {
           ) {
             this.runnerMetaMemCache.set(entry.deviceId, hydratedMeta);
             this.deviceConfigs.hydrateFromCache(entry.deviceId, hydratedMeta);
+            if (this.activeScopeModelNameGens?.scope === scope) {
+              recordRunnerMetaModelNames(scope, hydratedMeta, {
+                deviceId: entry.deviceId,
+                expectedGenerations: this.activeScopeModelNameGens.gens,
+                fromCacheHydration: true,
+              });
+            }
             hydratedAny = true;
           }
         } else if (persistedAliases) {
@@ -3387,6 +3414,7 @@ export class BrowserNaraRuntime {
       const prevScope = this.activeScope ?? this.getCurrentScope();
       if (prevScope) {
         beginThreadProjectFilterSignOut(prevScope);
+        beginModelNameCacheSignOut(prevScope);
       }
       try {
         this.scopeGeneration += 1;
@@ -3403,6 +3431,7 @@ export class BrowserNaraRuntime {
           threadDraftSync.clearScope(prevScope);
           newThreadDraftStore.clearScope(prevScope);
           clearScopedThreadProjectFilters(prevScope);
+          clearScopedModelNameCache(prevScope);
           clearRichAnswerViewState();
           await this.localCache.clearScope(prevScope);
         }
@@ -3410,6 +3439,7 @@ export class BrowserNaraRuntime {
       } finally {
         if (prevScope) {
           endThreadProjectFilterSignOut(prevScope);
+          endModelNameCacheSignOut(prevScope);
         }
       }
     });
@@ -3431,6 +3461,7 @@ export class BrowserNaraRuntime {
           threadDraftSync.clearScope(followerScope);
         }
         clearScopedThreadProjectFilters(followerScope);
+        clearScopedModelNameCache(followerScope);
         await this.localCache.purgeScopeFromStorage(
           followerScope,
           () => !this.auth.hasPersistedSession() && this.activeScope !== followerScope,
@@ -3798,6 +3829,13 @@ export class BrowserNaraRuntime {
       this.deviceConfigs.hydrateFromCache(deviceId, hydratedMeta);
       const merged = this.deviceConfigs.peekMeta(deviceId) ?? hydratedMeta;
       this.runnerMetaMemCache.set(deviceId, merged);
+      if (this.activeScopeModelNameGens?.scope === scope) {
+        recordRunnerMetaModelNames(scope, merged, {
+          deviceId,
+          expectedGenerations: this.activeScopeModelNameGens.gens,
+          fromCacheHydration: true,
+        });
+      }
       return merged;
     }
     return this.peekCachedRunnerMeta(deviceId);
@@ -7148,6 +7186,13 @@ export class BrowserNaraRuntime {
     );
     this.runnerMetaMemCache.set(deviceId, result);
     if (!startScope || this.activeScope !== startScope) return;
+    if (this.activeScopeModelNameGens?.scope === startScope) {
+      recordRunnerMetaModelNames(startScope, result, {
+        deviceId,
+        expectedGenerations: this.activeScopeModelNameGens.gens,
+        replaceRemoteCatalogs: !preserve.remoteCatalogs,
+      });
+    }
     const { projectAliases: persistedAliases, ...metaWithoutAliases } = result;
     const writeAliases = !preserve.projectAliases && persistedAliases !== undefined;
     const aliasFpKey = `${startScope}::${deviceId}::projectAliases`;

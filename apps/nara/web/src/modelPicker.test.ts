@@ -971,6 +971,25 @@ describe('modelPicker catalog & selection', () => {
       effort: 'high',
     });
 
+    // Cached human-readable display name overrides the raw slug while keeping route effort/speed.
+    expect(
+      formatFallbackModelDisplay(
+        {
+          agentKind: 'claude-code',
+          model: 'claude-opus-5-5',
+          providerId: 'anthropic',
+          effort: 'high',
+          fastMode: true,
+        },
+        { displayName: 'Claude Opus 5.5', iconKind: 'anthropic' },
+      ),
+    ).toEqual({
+      displayName: 'Claude Opus 5.5',
+      iconKind: 'anthropic',
+      effort: 'high',
+      speed: true,
+    });
+
     const committedCc = {
       agentKind: 'cc',
       model: 'claude-opus-5-5',
