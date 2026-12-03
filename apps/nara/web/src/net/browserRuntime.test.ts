@@ -4367,20 +4367,34 @@ describe('BrowserNaraRuntime & review regressions', () => {
         },
         scope,
       );
-      // Old leader subsequently broadcasts user-prefs without lastModelByDir
+      // Old leader subsequently broadcasts user-prefs without supportsDirModel, carrying a stale
+      // non-empty lastModelByDir snapshot that lacks `/Users/dev/rolling` (and has an older entry).
+      const staleDirModel = {
+        itemId: 'model:openai:gpt-5.4',
+        harness: 'codex' as const,
+        effort: 'high',
+        speed: false as const,
+      };
       followerIntern.handleRemoteHubEvent({
         type: 'user-prefs',
         data: {
           scope,
           executorPrefs: {
             deviceId: 'dev-1',
-            prefs: { lastModel: dirModel, updatedAt: Date.now() },
+            prefs: {
+              lastModel: dirModel,
+              lastModelByDir: {
+                '/Users/dev/cindy': staleDirModel,
+              },
+              updatedAt: Date.now(),
+            },
           },
         },
       });
-      expect(rtFollower.getLastExecutorComposerPrefs('dev-1')?.lastModelByDir?.['/Users/dev/rolling']).toEqual(
-        dirModel,
-      );
+      expect(rtFollower.getLastExecutorComposerPrefs('dev-1')?.lastModelByDir).toEqual({
+        '/Users/dev/cindy': staleDirModel,
+        '/Users/dev/rolling': dirModel,
+      });
       const persistedAfterRolling = (await rtFollower.localCache.getAllUserPrefs(scope)).find(
         (p) => p.kind === 'executor' && p.deviceId === 'dev-1',
       );

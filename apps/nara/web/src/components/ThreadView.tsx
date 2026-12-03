@@ -45,7 +45,6 @@ import {
   serializeStashedDrafts,
   threadDraftSync,
 } from '../draftSync';
-import { collapseWorktreeDir } from '../net/projectNaming';
 import {
   filterCatalogForThread,
   formatFallbackModelDisplay,
@@ -1831,7 +1830,7 @@ export function ThreadView({
       const workingDirForModel = isLocalUserThread
         ? activeThread.workspaceKind === 'dialogue'
           ? ''
-          : (collapseWorktreeDir(activeThread.projectDir ?? activeThread.workingDir) ?? '')
+          : (activeThread.workingDir ?? activeThread.projectDir ?? '')
         : undefined;
       queuedModelSwitchesRef.current.set(targetThreadId, {
         executorId: activeThread.executorId,

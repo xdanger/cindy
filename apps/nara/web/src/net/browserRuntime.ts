@@ -180,7 +180,11 @@ export type NaraRuntimeEvent =
       data: {
         scope: string;
         scopePrefs?: CachedScopePrefs | null;
-        executorPrefs?: { deviceId: string; prefs: CachedExecutorComposerPrefs };
+        executorPrefs?: {
+          deviceId: string;
+          prefs: CachedExecutorComposerPrefs;
+          supportsDirModel?: boolean;
+        };
       };
     }
   | {
@@ -1656,10 +1660,17 @@ export class BrowserNaraRuntime {
       if (ev.data.executorPrefs) {
         const incoming = cloneExecutorComposerPrefs(ev.data.executorPrefs.prefs);
         const existing = this.cachedExecutorPrefs.get(ev.data.executorPrefs.deviceId);
-        // Rolling upgrade guard: an older leader tab omits `lastModelByDir` in `user-prefs`
-        // broadcasts, so preserve any per-directory entries already saved by this newer tab.
-        if (!incoming.lastModelByDir && existing?.lastModelByDir) {
-          incoming.lastModelByDir = cloneExecutorComposerPrefs(existing).lastModelByDir;
+        // Rolling upgrade guard: an older leader tab omits `supportsDirModel: true` and may
+        // echo either an absent or stale non-empty `lastModelByDir` snapshot from IndexedDB.
+        // Merge locally written per-directory entries on top so newer follower writes survive.
+        if (ev.data.executorPrefs.supportsDirModel !== true && existing?.lastModelByDir) {
+          const mergedByDir: Record<string, CachedComposerModelPref> = {
+            ...(incoming.lastModelByDir ?? {}),
+            ...cloneExecutorComposerPrefs(existing).lastModelByDir,
+          };
+          if (Object.keys(mergedByDir).length > 0) {
+            incoming.lastModelByDir = mergedByDir;
+          }
         }
         this.cachedExecutorPrefs.set(ev.data.executorPrefs.deviceId, incoming);
       }
@@ -3326,7 +3337,11 @@ export class BrowserNaraRuntime {
         type: 'user-prefs',
         data: {
           scope: originScope,
-          executorPrefs: { deviceId: trimmed, prefs: cloneExecutorComposerPrefs(next) },
+          executorPrefs: {
+            deviceId: trimmed,
+            prefs: cloneExecutorComposerPrefs(next),
+            supportsDirModel: true,
+          },
         },
       });
       return { ok: true, supportsDirModel: true };

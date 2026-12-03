@@ -646,4 +646,84 @@ describe('NewThreadModal per-directory model/harness/effort memory', () => {
       modelSelection: null,
     });
   });
+
+  it('re-matches directory thread history when threads arrive after catalog and resets model when a synced draft switches directory without modelSelection', async () => {
+    // Seed saved preference for repo-a (Claude Opus / Pi / Low) and executor fallback (Claude / Low)
+    executorPrefsStore.set('dev-mac', {
+      lastWorkingDir: '/workspace/repo-c',
+      lastModel: {
+        itemId: 'model:anthropic:claude-opus-5-5',
+        harness: 'claude-code',
+        effort: 'low',
+        speed: false,
+      },
+      lastModelByDir: {
+        '/workspace/repo-a': {
+          itemId: 'model:anthropic:claude-opus-5-5',
+          harness: 'pi',
+          effort: 'low',
+          speed: false,
+        },
+      },
+      updatedAt: 1000,
+    });
+
+    // 1. Open modal while catalog is already cached on dev-mac, but `threads` is still empty
+    renderModal({ threads: [] });
+    await flushMicrotasks();
+    expect(modelPillText()).toContain('Claude Opus 5.5');
+    expect(modelPillText()).toContain('Low');
+
+    // 2. `threads` arrives with a Codex/xhigh thread in /workspace/repo-c -> modal upgrades from fallback
+    const syncedThreads: UnifiedThread[] = [
+      {
+        id: 'dev-mac::s-late',
+        sessionId: 's-late',
+        executorId: 'dev-mac',
+        executorName: 'MacBook',
+        executorOnline: true,
+        title: 'Late-arriving Codex task',
+        preview: null,
+        workingDir: '/workspace/repo-c',
+        projectDir: '/workspace/repo-c',
+        projectName: 'repo-c',
+        agentKind: 'codex',
+        model: 'gpt-6.2-astra',
+        providerId: 'openai',
+        effort: 'xhigh',
+        fastMode: false,
+        status: 'active',
+        pinned: false,
+        running: false,
+        needsYou: false,
+        waitingOn: 'none',
+        pendingInteractionCount: 0,
+        createdAt: 2000,
+        updatedAt: 2000,
+      },
+    ];
+    renderModal({ threads: syncedThreads });
+    await flushMicrotasks();
+    expect(modelPillText()).toContain('GPT-6.2 Astra');
+    expect(modelPillText()).toContain('Extra high');
+
+    // 3. Receive a synced draft on the same executor switching workingDir to /workspace/repo-a
+    //    with `modelSelection: null` -> must apply repo-a's saved Pi/Low instead of keeping Codex/xhigh.
+    act(() => {
+      newThreadDraftStore.applyCloudDraft('acct-dir-mem', {
+        schemaVersion: 1,
+        prompt: 'synced prompt',
+        executorId: 'dev-mac',
+        workingDir: '/workspace/repo-a',
+        modelSelection: null,
+        attachments: [],
+        serverRev: 1,
+        updatedAt: Date.now() + 1000,
+        cleared: false,
+      });
+    });
+    await flushMicrotasks();
+    expect(modelPillText()).toContain('Claude Opus 5.5');
+    expect(modelPillText()).toContain('Low');
+  });
 });

@@ -631,7 +631,7 @@ export function NewThreadModal({
         selectionSourceRef.current = 'explicit';
         modelSelectionRef.current = synced.modelSelection;
         setModelSelection(synced.modelSelection);
-      } else if ((synced.cleared || !meaningful) && targetExec) {
+      } else if (targetExec) {
         const dirSaved = readSavedDirModelSelection(targetExec, resolvedDir);
         if (dirSaved) {
           desiredSelectionRef.current = dirSaved;
@@ -639,8 +639,27 @@ export function NewThreadModal({
           modelSelectionRef.current = dirSaved;
           setModelSelection(dirSaved);
         } else {
-          desiredSelectionRef.current = null;
-          selectionSourceRef.current = null;
+          const snapMeta =
+            api.getDeviceConfigSnapshot(targetExec)?.meta ??
+            api.peekCachedRunnerMeta(targetExec);
+          const threadMatch =
+            snapMeta && !snapMeta.agentsLoadError
+              ? findLastThreadModelSelectionForDir({
+                  threads: threadsRef.current,
+                  executorId: targetExec,
+                  workingDir: resolvedDir,
+                  catalog: buildModelPickerCatalog(snapMeta),
+                })
+              : null;
+          if (threadMatch) {
+            desiredSelectionRef.current = threadMatch;
+            selectionSourceRef.current = 'dir-thread';
+            modelSelectionRef.current = threadMatch;
+            setModelSelection(threadMatch);
+          } else {
+            desiredSelectionRef.current = null;
+            selectionSourceRef.current = null;
+          }
         }
       }
 
@@ -1276,6 +1295,45 @@ export function NewThreadModal({
       }
     });
   }, [open, executorId, applyMetaState]);
+
+  // Re-evaluate directory thread history when `threads` finishes syncing after the model
+  // catalog is already loaded (e.g. cold boot with cached runner meta), without overriding
+  // an explicit user pick or a saved per-directory preference.
+  useEffect(() => {
+    if (!open || !executorId || catalog.allItems.length === 0) return;
+    const source = selectionSourceRef.current;
+    if (source === 'explicit' || source === 'dir-saved') return;
+    const dirSaved = readSavedDirModelSelection(executorId, workingDirRef.current);
+    if (dirSaved) {
+      const reconciled = reconcileModelSelection(dirSaved, catalog, { allowFallback: false });
+      desiredSelectionRef.current = dirSaved;
+      selectionSourceRef.current = 'dir-saved';
+      modelSelectionRef.current = reconciled;
+      setModelSelection(reconciled);
+      return;
+    }
+    const threadMatch = findLastThreadModelSelectionForDir({
+      threads,
+      executorId,
+      workingDir: workingDirRef.current,
+      catalog,
+    });
+    if (!threadMatch) return;
+    desiredSelectionRef.current = threadMatch;
+    selectionSourceRef.current = 'dir-thread';
+    const prev = modelSelectionRef.current;
+    if (
+      prev &&
+      prev.itemId === threadMatch.itemId &&
+      prev.harness === threadMatch.harness &&
+      prev.effort === threadMatch.effort &&
+      prev.speed === threadMatch.speed
+    ) {
+      return;
+    }
+    modelSelectionRef.current = threadMatch;
+    setModelSelection(threadMatch);
+  }, [open, executorId, threads, catalog]);
 
   if (!open) return null;
 
