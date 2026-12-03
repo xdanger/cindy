@@ -11,6 +11,7 @@
 import type { NaraSerializedAttachment } from './attachments';
 import type { StashedComposerDraft } from './composerState';
 import { randomUuid } from './net/browserCrypto';
+import { getOrCreateShellSingleton } from './shellHost';
 
 const DEFAULT_CHANNEL_NAME = 'nara_draft_sync_v1';
 const STORAGE_PREFIX = 'nara_draft_v1::';
@@ -1286,4 +1287,7 @@ export class ThreadDraftSyncStore {
   }
 }
 
-export const threadDraftSync = new ThreadDraftSyncStore();
+export const threadDraftSync = getOrCreateShellSingleton(
+  'threadDraftSync',
+  () => new ThreadDraftSyncStore(),
+);

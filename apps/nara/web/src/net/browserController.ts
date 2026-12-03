@@ -6,7 +6,7 @@
  * - Connects to official Agent-Net (E2EE primary via `/core.wasm`) and falls back to
  *   Device Link Relay for older non-Agent-Net peers, both routed through `/proxy/{region}/*`.
  */
-import { getActiveLocale, translate } from '../i18n';
+import { translateRuntime } from '../i18n/runtimeBridge';
 import {
   AGENT_NET_DEVICE_NAME_MAX_LENGTH,
   CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
@@ -696,7 +696,7 @@ export class BrowserNaraController {
     let token = await this.auth.getAccessToken();
     opts.assertCurrent?.();
     if (!token) {
-      throw Object.assign(new Error(translate(getActiveLocale(), 'runtime.errNotSignedIn')), {
+      throw Object.assign(new Error(translateRuntime('runtime.errNotSignedIn')), {
         code: 'UNAUTHORIZED',
         status: 401,
       });
@@ -707,7 +707,7 @@ export class BrowserNaraController {
       token = await this.auth.refreshAccessToken();
       opts.assertCurrent?.();
       if (!token) {
-        throw Object.assign(new Error(translate(getActiveLocale(), 'runtime.errSessionExpired')), {
+        throw Object.assign(new Error(translateRuntime('runtime.errSessionExpired')), {
           code: 'UNAUTHORIZED',
           status: 401,
         });
@@ -2448,7 +2448,7 @@ export class BrowserNaraController {
 
   private requireClient(): PeerLinks {
     if (!this.client) {
-      throw Object.assign(new Error(translate(getActiveLocale(), 'runtime.errControllerNotStarted')), {
+      throw Object.assign(new Error(translateRuntime('runtime.errControllerNotStarted')), {
         code: 'CONTROLLER_NOT_STARTED',
       });
     }

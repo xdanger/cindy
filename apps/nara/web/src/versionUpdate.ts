@@ -14,6 +14,15 @@
  *   and loop-protection / backoff cooldowns allow it.
  */
 
+import {
+  getNaraBootConfig,
+  getNaraShellHost,
+  getObservedVersionBus,
+  isSafeUiBundleManifest,
+  type NaraShellHost,
+  type NaraUiBundleManifest,
+} from './shellHost';
+
 export const VERSION_POLL_INTERVAL_MS = 5 * 60 * 1000;
 export const IDLE_AUTO_RELOAD_MS = 10 * 1000;
 export const LONG_ABSENCE_RELOAD_MS = 30 * 60 * 1000;
@@ -30,23 +39,26 @@ export const AUTO_RELOAD_ON_UPDATE_KEY = 'nara_auto_reload_on_update_v1';
 export const NARA_VERSION_HEADER = 'x-nara-version';
 const UPDATE_SYNC_CHANNEL = 'nara_version_update_v1';
 
-type ObservedVersionListener = (version: string) => void;
-const observedVersionListeners = new Set<ObservedVersionListener>();
-let lastObservedServerVersion: string | null = null;
+type ObservedVersionListener = (version: string, manifest?: VersionManifest) => void;
 
 /**
  * Reports a server build version observed passively on a same-origin response header
- * (`x-nara-version`), allowing active version update controllers to verify `/version.json`
- * immediately instead of waiting for the 5-minute poll timer.
+ * (`x-nara-version`) or verified during chunk recovery, allowing active version update
+ * controllers to react immediately instead of waiting for the 5-minute poll timer.
  */
-export function notifyObservedServerVersion(version: string | null | undefined): void {
+export function notifyObservedServerVersion(
+  version: string | null | undefined,
+  manifest?: VersionManifest,
+): void {
   if (typeof version !== 'string') return;
   const trimmed = version.trim();
   if (!trimmed || trimmed === 'dev') return;
-  lastObservedServerVersion = trimmed;
-  for (const listener of [...observedVersionListeners]) {
+  const bus = getObservedVersionBus();
+  bus.lastObserved = trimmed;
+  bus.lastManifest = manifest && manifest.version === trimmed ? manifest : undefined;
+  for (const listener of [...bus.listeners]) {
     try {
-      listener(trimmed);
+      listener(trimmed, bus.lastManifest as VersionManifest | undefined);
     } catch {
       // Ignore listener errors so fetch callers are never disrupted
     }
@@ -54,13 +66,19 @@ export function notifyObservedServerVersion(version: string | null | undefined):
 }
 
 export function resetObservedServerVersion(): void {
-  lastObservedServerVersion = null;
+  const bus = getObservedVersionBus();
+  bus.lastObserved = null;
+  bus.lastManifest = undefined;
 }
 
 export function subscribeObservedServerVersion(listener: ObservedVersionListener): () => void {
-  observedVersionListeners.add(listener);
+  const bus = getObservedVersionBus();
+  const wrapped = (version: string, manifest?: unknown) => {
+    listener(version, manifest as VersionManifest | undefined);
+  };
+  bus.listeners.add(wrapped);
   return () => {
-    observedVersionListeners.delete(listener);
+    bus.listeners.delete(wrapped);
   };
 }
 
@@ -130,6 +148,9 @@ export type VersionUpdateStorage = Pick<Storage, 'getItem' | 'setItem'> &
 
 export interface VersionManifest {
   version: string;
+  runtimeVersion?: string;
+  uiVersion?: string;
+  ui?: NaraUiBundleManifest;
   builtAt?: string;
 }
 
@@ -150,6 +171,10 @@ export interface VersionUpdateState {
 }
 
 export function getCurrentBuildVersion(): string {
+  const shellVersion = getNaraShellHost()?.currentUiVersion?.trim();
+  if (shellVersion) return shellVersion;
+  const bootVersion = getNaraBootConfig()?.version?.trim();
+  if (bootVersion) return bootVersion;
   try {
     if (typeof __NARA_BUILD_VERSION__ === 'string' && __NARA_BUILD_VERSION__.trim()) {
       return __NARA_BUILD_VERSION__.trim();
@@ -157,6 +182,14 @@ export function getCurrentBuildVersion(): string {
   } catch {
     // Fallback outside Vite define (e.g., vitest)
   }
+  return 'dev';
+}
+
+export function getCurrentRuntimeVersion(): string {
+  const shellRuntime = getNaraShellHost()?.runtimeVersion?.trim();
+  if (shellRuntime) return shellRuntime;
+  const bootRuntime = getNaraBootConfig()?.runtimeVersion?.trim();
+  if (bootRuntime) return bootRuntime;
   return 'dev';
 }
 
@@ -279,11 +312,32 @@ export async function fetchVersionManifest(
     if (!res.ok) return null;
     const data = (await res.json()) as unknown;
     if (!data || typeof data !== 'object') return null;
-    const version = (data as { version?: unknown }).version;
-    const builtAt = (data as { builtAt?: unknown }).builtAt;
+    const rec = data as {
+      version?: unknown;
+      runtimeVersion?: unknown;
+      uiVersion?: unknown;
+      ui?: unknown;
+      builtAt?: unknown;
+    };
+    const version = rec.version;
+    const builtAt = rec.builtAt;
     if (typeof version !== 'string' || !version.trim()) return null;
+    const runtimeVersion =
+      typeof rec.runtimeVersion === 'string' && rec.runtimeVersion.trim()
+        ? rec.runtimeVersion.trim()
+        : undefined;
+    const uiVersion =
+      typeof rec.uiVersion === 'string' && rec.uiVersion.trim()
+        ? rec.uiVersion.trim()
+        : undefined;
+    const ui = isSafeUiBundleManifest(rec.ui)
+      ? { entry: rec.ui.entry, css: [...rec.ui.css] }
+      : undefined;
     return {
       version: version.trim(),
+      ...(runtimeVersion ? { runtimeVersion } : {}),
+      ...(uiVersion ? { uiVersion } : {}),
+      ...(ui ? { ui } : {}),
       ...(typeof builtAt === 'string' ? { builtAt } : {}),
     };
   } catch {
@@ -373,6 +427,40 @@ async function drainBodyWithProgress(
   }
 }
 
+export async function prewarmAssetUrls(
+  urls: readonly string[],
+  fetchImpl: typeof fetch = fetch,
+  prewarmOptions?: { signal?: AbortSignal; onProgress?: () => void },
+): Promise<boolean> {
+  if (urls.length === 0) return false;
+  const signal = prewarmOptions?.signal;
+  const onProgress = prewarmOptions?.onProgress;
+  try {
+    const outcomes = await Promise.all(
+      urls.map(async (assetUrl) => {
+        try {
+          const res = await raceWithAbort(
+            fetchImpl(assetUrl, {
+              cache: 'default',
+              credentials: 'same-origin',
+              ...(signal ? { signal } : {}),
+            }),
+            signal,
+          );
+          if (!res.ok) return false;
+          await drainBodyWithProgress(res, signal, onProgress);
+          return true;
+        } catch {
+          return false;
+        }
+      }),
+    );
+    return !signal?.aborted && outcomes.every(Boolean);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Pre-warms the newly deployed index HTML and its hashed `/assets/*.js` / `.css` bundles into the
  * browser's HTTP cache so the subsequent `window.location.reload()` completes almost instantaneously.
@@ -397,27 +485,7 @@ export async function prewarmLatestAssets(
     if (!htmlRes.ok) return false;
     const html = await readTextWithProgress(htmlRes, signal, onProgress);
     const assets = extractAssetUrlsFromHtml(html);
-    if (assets.length === 0) return false;
-    const outcomes = await Promise.all(
-      assets.map(async (assetUrl) => {
-        try {
-          const res = await raceWithAbort(
-            fetchImpl(assetUrl, {
-              cache: 'default',
-              credentials: 'same-origin',
-              ...(signal ? { signal } : {}),
-            }),
-            signal,
-          );
-          if (!res.ok) return false;
-          await drainBodyWithProgress(res, signal, onProgress);
-          return true;
-        } catch {
-          return false;
-        }
-      }),
-    );
-    return !signal?.aborted && outcomes.every(Boolean);
+    return prewarmAssetUrls(assets, fetchImpl, prewarmOptions);
   } catch {
     return false;
   }
@@ -616,6 +684,8 @@ export function createIdleReloadScheduler(
 
 export interface VersionUpdateControllerOptions {
   currentVersion?: string;
+  runtimeVersion?: string;
+  shellHost?: NaraShellHost | null;
   pollIntervalMs?: number;
   idleAutoReloadMs?: number;
   longAbsenceReloadMs?: number;
@@ -650,6 +720,8 @@ export function createVersionUpdateController(
   options: VersionUpdateControllerOptions,
 ): VersionUpdateController {
   const currentVersion = options.currentVersion ?? getCurrentBuildVersion();
+  const currentRuntimeVersion = options.runtimeVersion ?? getCurrentRuntimeVersion();
+  const shellHost = options.shellHost !== undefined ? options.shellHost : getNaraShellHost();
   const pollIntervalMs = options.pollIntervalMs ?? VERSION_POLL_INTERVAL_MS;
   const idleAutoReloadMs = options.idleAutoReloadMs ?? IDLE_AUTO_RELOAD_MS;
   const longAbsenceReloadMs = options.longAbsenceReloadMs ?? LONG_ABSENCE_RELOAD_MS;
@@ -697,6 +769,7 @@ export function createVersionUpdateController(
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
   let shortcutResetTimer: ReturnType<typeof setTimeout> | null = null;
   let inFlightCheck: Promise<boolean> | null = null;
+  let inFlightManifestFetch: Promise<VersionManifest | null> | null = null;
   let prewarmPromise: Promise<boolean> | null = null;
   let prewarmAbortController: AbortController | null = null;
   let prewarmStallTimer: ReturnType<typeof setTimeout> | null = null;
@@ -706,6 +779,77 @@ export function createVersionUpdateController(
   let nextPrewarmRetryAt: number | null = null;
   let channel: BroadcastChannel | null = null;
   let activitySeq = 0;
+  let latestManifest: VersionManifest | null = null;
+
+  const fetchManifestCoalesced = (): Promise<VersionManifest | null> => {
+    if (!inFlightManifestFetch) {
+      const work = fetchVersionManifest(fetchImpl).finally(() => {
+        if (inFlightManifestFetch === work) {
+          inFlightManifestFetch = null;
+        }
+      });
+      inFlightManifestFetch = work;
+    }
+    return inFlightManifestFetch;
+  };
+
+  const canHotSwapLatest = (): boolean =>
+    Boolean(
+      shellHost &&
+      latestManifest &&
+      latestManifest.version === state.latestVersion &&
+      latestManifest.runtimeVersion &&
+      currentRuntimeVersion &&
+      currentRuntimeVersion !== 'dev' &&
+      latestManifest.runtimeVersion === currentRuntimeVersion &&
+      isSafeUiBundleManifest(latestManifest.ui),
+    );
+
+  const commitUpdate = async (
+    isAuto: boolean,
+    optionsCommit?: {
+      shouldCommit?: () => boolean;
+      onBeforeReload?: () => void;
+    },
+  ): Promise<'committed' | 'aborted' | 'failed'> => {
+    let attemptedHotSwap = false;
+    if (canHotSwapLatest() && shellHost && latestManifest?.ui) {
+      attemptedHotSwap = true;
+      const outcome = await shellHost.swapUi({
+        version: latestManifest.version,
+        uiVersion: latestManifest.uiVersion,
+        ui: latestManifest.ui,
+        auto: isAuto,
+        shouldCommit: optionsCommit?.shouldCommit,
+      });
+      if (outcome === 'swapped') {
+        optionsCommit?.onBeforeReload?.();
+        return 'committed';
+      }
+      if (outcome === 'aborted') {
+        return 'aborted';
+      }
+      if (disposed) return 'aborted';
+    }
+    if (isAuto && attemptedHotSwap) {
+      // Auto-update only prewarmed UI bundle assets; before falling back to a full navigation
+      // reload (which drops leader connections), verify navigation HTML + shell assets are reachable.
+      const navPrewarmOk = await Promise.race([
+        prewarmLatestAssets(fetchImpl, '/'),
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), PREWARM_TIMEOUT_MS)),
+      ]);
+      if (disposed) return 'aborted';
+      if (!navPrewarmOk) {
+        return 'failed';
+      }
+    }
+    if (optionsCommit?.shouldCommit && !optionsCommit.shouldCommit()) {
+      return 'aborted';
+    }
+    optionsCommit?.onBeforeReload?.();
+    reloadFn();
+    return 'committed';
+  };
 
   const isDocumentVisible = () =>
     typeof document === 'undefined' ? true : document.visibilityState === 'visible';
@@ -803,10 +947,20 @@ export function createVersionUpdateController(
         }, prewarmStallTimeoutMs);
       };
       armStallTimer();
-      prewarmPromise = prewarmLatestAssets(fetchImpl, '/', {
-        signal: abortController?.signal,
-        onProgress: armStallTimer,
-      })
+      const hotSwapUrls =
+        canHotSwapLatest() && latestManifest?.ui
+          ? [latestManifest.ui.entry, ...latestManifest.ui.css]
+          : null;
+      const prewarmWork = hotSwapUrls
+        ? prewarmAssetUrls(hotSwapUrls, fetchImpl, {
+            signal: abortController?.signal,
+            onProgress: armStallTimer,
+          })
+        : prewarmLatestAssets(fetchImpl, '/', {
+            signal: abortController?.signal,
+            onProgress: armStallTimer,
+          });
+      prewarmPromise = prewarmWork
         .then((ok) => {
           if (ok && !disposed && prewarmGen === gen) {
             prewarmFailureCount = 0;
@@ -876,17 +1030,18 @@ export function createVersionUpdateController(
     }, Math.max(0, delayMs));
   };
 
-  const checkNow = async (): Promise<boolean> => {
+  const checkNow = async (force = false): Promise<boolean> => {
     if (disposed || isDev) return state.updateAvailable;
-    if (state.updateAvailable && !isSameVersionCooldownActive()) return true;
+    if (!force && state.updateAvailable && !isSameVersionCooldownActive()) return true;
     if (inFlightCheck) return inFlightCheck;
 
     clearPollTimer();
     inFlightCheck = (async () => {
-      const manifest = await fetchVersionManifest(fetchImpl);
+      const manifest = await fetchManifestCoalesced();
       if (disposed) return false;
       state = { ...state, lastCheckedAt: now() };
       if (manifest && manifest.version !== currentVersion) {
+        latestManifest = manifest;
         markUpdateDetected(manifest.version, true);
         return true;
       }
@@ -934,8 +1089,14 @@ export function createVersionUpdateController(
       }
       autoReloadInFlight = true;
       const startActivitySeq = activitySeq;
-      const targetVersion = state.latestVersion;
       try {
+        // If a previous prewarm attempt failed (e.g. build B's hashed assets were replaced by
+        // build C), revalidate `/version.json` first so the tab stops retrying vanished URLs.
+        if (prewarmFailureCount > 0) {
+          await checkNow(true);
+          if (disposed || !state.updateAvailable) return;
+        }
+        const targetVersion = state.latestVersion;
         const prewarmAttempt = ensurePrewarm();
         const attemptGen = prewarmGen;
         const prewarmOk = await Promise.race([
@@ -969,16 +1130,18 @@ export function createVersionUpdateController(
         nextPrewarmRetryAt = null;
 
         // Recheck opt-in, connectivity, busy state, intervening user activity, visibility, and cooldown
-        // right before committing navigation so typing/attachments or disabling the toggle are respected.
-        if (
-          !state.autoReloadEnabled ||
-          state.updating ||
-          !isOnline() ||
-          options.isBusy() ||
-          activitySeq !== startActivitySeq ||
-          !isDocumentVisible() ||
-          getAutoReloadCooldownRemainingMs() !== null
-        ) {
+        // right before committing navigation (and again inside `swapUi` after CSS/ESM finish loading)
+        // so typing/attachments or disabling the toggle are respected without interrupting work.
+        const canStillCommitAuto = () =>
+          !disposed &&
+          state.autoReloadEnabled &&
+          isOnline() &&
+          !options.isBusy() &&
+          activitySeq === startActivitySeq &&
+          isDocumentVisible() &&
+          getAutoReloadCooldownRemainingMs() === null;
+
+        if (state.updating || !canStillCommitAuto()) {
           syncManifestPolling();
           idleScheduler?.activity();
           return;
@@ -986,12 +1149,32 @@ export function createVersionUpdateController(
 
         state = { ...state, updating: true };
         emit();
-        const reloadAt = now();
-        markLastReloadAt(storage, reloadAt);
-        if (targetVersion) {
-          markLastAutoReload(storage, targetVersion, reloadAt);
+        const outcome = await commitUpdate(true, {
+          shouldCommit: canStillCommitAuto,
+          onBeforeReload: () => {
+            const reloadAt = now();
+            markLastReloadAt(storage, reloadAt);
+            if (targetVersion) {
+              markLastAutoReload(storage, targetVersion, reloadAt);
+            }
+          },
+        });
+        if (outcome === 'failed' && !disposed) {
+          state = { ...state, updating: false };
+          emit();
+          prewarmFailureCount += 1;
+          const backoffMs = Math.min(
+            pollIntervalMs,
+            AUTO_RELOAD_PREWARM_RETRY_BASE_MS * 2 ** (prewarmFailureCount - 1),
+          );
+          nextPrewarmRetryAt = now() + backoffMs;
+          idleScheduler?.scheduleRetry(backoffMs);
+        } else if (outcome === 'aborted' && !disposed) {
+          state = { ...state, updating: false };
+          emit();
+          syncManifestPolling();
+          idleScheduler?.activity();
         }
-        reloadFn();
       } finally {
         autoReloadInFlight = false;
       }
@@ -1014,8 +1197,11 @@ export function createVersionUpdateController(
     await Promise.all([prewarmWithCap, visualDelay]);
     if (disposed) return;
 
-    markLastReloadAt(storage, now());
-    reloadFn();
+    await commitUpdate(false, {
+      onBeforeReload: () => {
+        markLastReloadAt(storage, now());
+      },
+    });
   };
 
   const applyAutoReloadEnabled = (enabled: boolean, persist: boolean) => {
@@ -1059,7 +1245,7 @@ export function createVersionUpdateController(
   // Deduplicate per advertised version so transient `/version.json` failures or skewed edge
   // responses cannot turn every subsequent `/proxy/*` response into a manifest fetch loop.
   const checkedObservedVersions = new Set<string>();
-  const handleObservedServerVersion = (observed: string) => {
+  const handleObservedServerVersion = (observed: string, manifest?: VersionManifest) => {
     if (
       disposed ||
       observed === currentVersion ||
@@ -1072,14 +1258,23 @@ export function createVersionUpdateController(
       checkedObservedVersions.clear();
     }
     checkedObservedVersions.add(observed);
-    void checkNow();
+    if (manifest && manifest.version === observed) {
+      latestManifest = manifest;
+      markUpdateDetected(manifest.version, true);
+      return;
+    }
+    void checkNow(true);
   };
   const unsubscribeObservedVersion =
     !isDev && !options.previewUpdate
       ? subscribeObservedServerVersion(handleObservedServerVersion)
       : null;
-  if (!isDev && !options.previewUpdate && lastObservedServerVersion) {
-    handleObservedServerVersion(lastObservedServerVersion);
+  const initialBus = getObservedVersionBus();
+  if (!isDev && !options.previewUpdate && initialBus.lastObserved) {
+    handleObservedServerVersion(
+      initialBus.lastObserved,
+      initialBus.lastManifest as VersionManifest | undefined,
+    );
   }
 
   // Cross-tab BroadcastChannel sync
@@ -1094,6 +1289,13 @@ export function createVersionUpdateController(
           data.version !== currentVersion
         ) {
           markUpdateDetected(data.version, false);
+          if (shellHost && latestManifest?.version !== data.version) {
+            void fetchManifestCoalesced().then((manifest) => {
+              if (!disposed && manifest && manifest.version === state.latestVersion) {
+                latestManifest = manifest;
+              }
+            });
+          }
         }
       };
     } catch {

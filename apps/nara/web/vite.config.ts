@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import { naraReleaseArtifactsPlugin, resolveNaraBuildVersion } from './buildPlugins';
+import { SHELL_PACKAGE_MODULE_EXPORTS, SHELL_RUNTIME_MODULE_EXPORTS } from './shellRuntimeExports';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..', '..', '..');
@@ -80,9 +81,123 @@ function agentNetCoreWasmPlugin(coreWasm: { sourcePath: string; url: string; fil
   };
 }
 
+/**
+ * Proxies persistent Thin Shell runtime modules (`browserRuntime`, `browserMedia`,
+ * `draftCloudSocket`, `newThreadDraftStore`, `draftSync`, `diagnosticsReporter`) through
+ * `globalThis.__NARA_SHELL__.modules` during `NARA_BUILD_TARGET=ui` builds so the UI bundle
+ * never ships a duplicate copy of the network/WASM/auth runtime.
+ */
+function naraUiShellRuntimeProxyPlugin(): Plugin {
+  const srcRoot = path.resolve(__dirname, 'src');
+  const demoRuntimeFile = path.resolve(srcRoot, 'dev', 'demoRuntime.ts');
+  const keyByResolvedFile = new Map<string, string>();
+  for (const key of Object.keys(SHELL_RUNTIME_MODULE_EXPORTS)) {
+    keyByResolvedFile.set(path.resolve(srcRoot, `${key}.ts`), key);
+  }
+  const VIRTUAL_PREFIX = '\0nara-shell-runtime:';
+  const VIRTUAL_DEMO_STUB = '\0nara-ui-demo-stub';
+  const allExports: Record<string, readonly string[]> = {
+    ...SHELL_RUNTIME_MODULE_EXPORTS,
+    ...SHELL_PACKAGE_MODULE_EXPORTS,
+  };
+
+  return {
+    name: 'nara-ui-shell-runtime-proxy',
+    enforce: 'pre',
+    async resolveId(source, importer, options) {
+      if (!importer || source.startsWith('\0')) return null;
+      if (Object.prototype.hasOwnProperty.call(SHELL_PACKAGE_MODULE_EXPORTS, source)) {
+        return `${VIRTUAL_PREFIX}${source}`;
+      }
+      const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
+      if (!resolved) return null;
+      const cleanId = path.resolve(resolved.id.split('?')[0] ?? resolved.id);
+      if (cleanId === demoRuntimeFile) {
+        return VIRTUAL_DEMO_STUB;
+      }
+      const key = keyByResolvedFile.get(cleanId);
+      if (key) {
+        return `${VIRTUAL_PREFIX}${key}`;
+      }
+      return null;
+    },
+    load(id) {
+      if (id === VIRTUAL_DEMO_STUB) {
+        return 'export const parseDemoScenario = () => null; export const createDemoRuntime = () => null;';
+      }
+      if (!id.startsWith(VIRTUAL_PREFIX)) return null;
+      const key = id.slice(VIRTUAL_PREFIX.length);
+      const exportsList = allExports[key];
+      if (!exportsList) return null;
+      const lines = [
+        `const __mod = globalThis.__NARA_SHELL__ && globalThis.__NARA_SHELL__.modules && globalThis.__NARA_SHELL__.modules[${JSON.stringify(key)}];`,
+        `if (!__mod) { throw new Error(${JSON.stringify(`Missing Nara Thin Shell runtime module: ${key}`)}); }`,
+        ...exportsList.map((name) => `export const ${name} = __mod[${JSON.stringify(name)}];`),
+      ];
+      return lines.join('\n');
+    },
+  };
+}
+
 export default defineConfig(({ mode }) => {
+  const buildTarget = process.env.NARA_BUILD_TARGET?.trim() || 'default';
   const buildVersion = resolveNaraBuildVersion(mode, repoRoot);
   const coreWasm = resolveCoreWasmAssetInfo(mode);
+
+  if (buildTarget === 'ui') {
+    // Step 1 of two-step build: compile the hot-swappable React UI bundle (`ui-entry.tsx` + CSS).
+    // Leave `__NARA_BUILD_VERSION__` empty so UI chunk hashes stay deterministic (runtime reads
+    // `window.__NARA_SHELL__.currentUiVersion` / `window.__NARA_BOOT__.version`).
+    return {
+      root: __dirname,
+      define: {
+        __NARA_BUILD_VERSION__: JSON.stringify(''),
+        __NARA_CORE_WASM_URL__: JSON.stringify(coreWasm.url),
+      },
+      plugins: [naraUiShellRuntimeProxyPlugin(), react()],
+      build: {
+        outDir,
+        emptyOutDir: true,
+        copyPublicDir: false,
+        manifest: '.ui-manifest.json',
+        sourcemap: false,
+        rollupOptions: {
+          input: {
+            ui: path.resolve(__dirname, 'src/ui-entry.tsx'),
+          },
+          preserveEntrySignatures: 'exports-only',
+        },
+      },
+    };
+  }
+
+  if (buildTarget === 'shell') {
+    // Step 2 of two-step build: compile the persistent Thin Shell (`index.html` -> `src/shell.ts`),
+    // preserving Step 1's UI assets in `dist/web/`. Never bake timestamped `__NARA_BUILD_VERSION__`
+    // into shell JS so `runtimeVersion` stays byte-identical across UI-only deploys.
+    return {
+      root: __dirname,
+      define: {
+        __NARA_BUILD_VERSION__: JSON.stringify(''),
+        __NARA_CORE_WASM_URL__: JSON.stringify(coreWasm.url),
+      },
+      plugins: [
+        agentNetCoreWasmPlugin(coreWasm),
+        naraReleaseArtifactsPlugin({
+          announcementsDir,
+          outDir,
+          buildVersion,
+          writeVersionJson: false,
+        }),
+      ],
+      build: {
+        outDir,
+        emptyOutDir: false,
+        manifest: '.shell-manifest.json',
+        sourcemap: false,
+      },
+    };
+  }
 
   return {
     root: __dirname,

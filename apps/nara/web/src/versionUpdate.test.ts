@@ -19,6 +19,18 @@ import {
   resetObservedServerVersion,
   writeAutoReloadOnUpdate,
 } from './versionUpdate';
+import {
+  createNaraShellHost,
+  isSafeUiBundleManifest,
+  restoreUiHandover,
+  setNaraShellHost,
+  type UiHandoverSnapshot,
+} from './shellHost';
+import {
+  installModuleLoadRecovery,
+  isModuleLoadError,
+  nextModuleLoadReloadDelayMs,
+} from './moduleLoadRecovery';
 
 function createMemoryStorage(initial: Record<string, string> = {}) {
   const map = new Map<string, string>(Object.entries(initial));
@@ -1068,6 +1080,562 @@ describe('versionUpdate', () => {
       controller.dispose();
       disposeObserver();
       resetObservedServerVersion();
+    }
+  });
+
+  // Basis: Thin Shell UI-only hot-swap must update UI bundles without full page reload when
+  // `runtimeVersion` matches, defer without reloading if user resumes activity mid-swap, and
+  // fall back to full reload when `runtimeVersion` changes or swap fails.
+  // Coverage gap: Prior tests only exercised full-page `reloadFn()` updates.
+  // Minimal failing input: `/version.json` with matching `runtimeVersion` + safe `ui` manifest vs aborted auto-swap vs mismatched `runtimeVersion`.
+  // Tier: unit (in-memory fakes + fake timers).
+  it('hot-swaps UI bundle via NaraShellHost when runtimeVersion matches, defers on mid-swap activity, and falls back to full reload on runtime change or swap failure', async () => {
+    let nowMs = 500_000_000;
+    const fetchedUrls: string[] = [];
+    let remoteManifest: Record<string, unknown> = {
+      version: 'build-ui-v2',
+      runtimeVersion: 'rt-hash-1',
+      uiVersion: 'ui-hash-2',
+      ui: {
+        entry: '/assets/ui-v2.js',
+        css: ['/assets/ui-v2.css'],
+      },
+    };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      fetchedUrls.push(url);
+      if (url === '/version.json') {
+        return new Response(JSON.stringify(remoteManifest), { status: 200 });
+      }
+      if (url === '/') {
+        return new Response('<script type="module" src="/assets/full.js"></script>', { status: 200 });
+      }
+      return new Response('ok', { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const swapUi = vi.fn(async () => 'swapped' as 'swapped' | 'aborted' | 'failed');
+    const fakeHost = {
+      contractVersion: 1,
+      runtimeVersion: 'rt-hash-1',
+      currentUiVersion: 'build-ui-v1',
+      currentUiHash: 'ui-hash-1',
+      uiMounted: true,
+      singletons: {},
+      observedVersionBus: { listeners: new Set<(v: string) => void>(), lastObserved: null },
+      pendingHandover: null,
+      unattendedSwapPending: false,
+      swapUi,
+      onUserInteractionAfterUnattendedSwap: () => () => undefined,
+    };
+    setNaraShellHost(fakeHost);
+
+    try {
+      const reloadFn = vi.fn();
+      const c1 = createVersionUpdateController({
+        currentVersion: 'build-ui-v1',
+        currentRuntimeVersion: 'rt-hash-1',
+        fetchImpl: fetchMock,
+        storage: createMemoryStorage({ [AUTO_RELOAD_ON_UPDATE_KEY]: '1' }),
+        reloadFn,
+        now: () => nowMs,
+        isBusy: () => false,
+        isOnline: () => true,
+        onStateChange: () => {},
+      });
+
+      await c1.checkNow();
+      nowMs += IDLE_AUTO_RELOAD_MS;
+      await vi.advanceTimersByTimeAsync(IDLE_AUTO_RELOAD_MS);
+
+      // UI-only deploy pre-warms manifest assets directly (no `/` HTML fetch) and invokes swapUi without reloading.
+      expect(fetchedUrls).toContain('/assets/ui-v2.js');
+      expect(fetchedUrls).toContain('/assets/ui-v2.css');
+      expect(fetchedUrls).not.toContain('/');
+      expect(swapUi).toHaveBeenCalledTimes(1);
+      expect(swapUi).toHaveBeenCalledWith(
+        expect.objectContaining({
+          version: 'build-ui-v2',
+          uiVersion: 'ui-hash-2',
+          ui: { entry: '/assets/ui-v2.js', css: ['/assets/ui-v2.css'] },
+          auto: true,
+        }),
+      );
+      expect(reloadFn).not.toHaveBeenCalled();
+      c1.dispose();
+
+      // If an automatic swap is aborted (e.g. user started typing while ESM/CSS was loading),
+      // controller defers cleanly without falling back to full page reload or marking auto-reload done.
+      let busyDuringSwap = false;
+      swapUi.mockImplementationOnce(async (target?: { shouldCommit?: () => boolean }) => {
+        busyDuringSwap = true;
+        return target?.shouldCommit && !target.shouldCommit() ? 'aborted' : 'swapped';
+      });
+      const abortStorage = createMemoryStorage({ [AUTO_RELOAD_ON_UPDATE_KEY]: '1' });
+      const reloadAborted = vi.fn();
+      const cAbort = createVersionUpdateController({
+        currentVersion: 'build-ui-v1',
+        currentRuntimeVersion: 'rt-hash-1',
+        fetchImpl: fetchMock,
+        storage: abortStorage,
+        reloadFn: reloadAborted,
+        now: () => nowMs,
+        isBusy: () => busyDuringSwap,
+        isOnline: () => true,
+        onStateChange: () => {},
+      });
+      await cAbort.checkNow();
+      nowMs += IDLE_AUTO_RELOAD_MS;
+      await vi.advanceTimersByTimeAsync(IDLE_AUTO_RELOAD_MS);
+      expect(reloadAborted).not.toHaveBeenCalled();
+      expect(cAbort.getState().updating).toBe(false);
+      expect(abortStorage.getItem(UPDATE_LAST_AUTO_RELOAD_KEY)).toBeNull();
+      cAbort.dispose();
+
+      // If swapUi returns 'failed', controller falls back cleanly to full page reload.
+      swapUi.mockResolvedValueOnce('failed');
+      const reloadFallback = vi.fn();
+      const c2 = createVersionUpdateController({
+        currentVersion: 'build-ui-v1',
+        currentRuntimeVersion: 'rt-hash-1',
+        fetchImpl: fetchMock,
+        storage: createMemoryStorage(),
+        reloadFn: reloadFallback,
+        now: () => nowMs,
+        isBusy: () => false,
+        isOnline: () => true,
+        onStateChange: () => {},
+      });
+      await c2.checkNow();
+      await vi.advanceTimersByTimeAsync(0);
+      await c2.triggerReload({ visualDelayMs: 0 });
+      expect(swapUi).toHaveBeenCalledTimes(3);
+      expect(reloadFallback).toHaveBeenCalledTimes(1);
+      c2.dispose();
+
+      // When runtimeVersion changes, skip swapUi and do a normal full reload.
+      remoteManifest = {
+        version: 'build-rt-v2',
+        runtimeVersion: 'rt-hash-2',
+        uiVersion: 'ui-hash-3',
+        ui: { entry: '/assets/ui-v3.js', css: ['/assets/ui-v3.css'] },
+      };
+      const reloadRuntime = vi.fn();
+      const c3 = createVersionUpdateController({
+        currentVersion: 'build-ui-v1',
+        currentRuntimeVersion: 'rt-hash-1',
+        fetchImpl: fetchMock,
+        storage: createMemoryStorage(),
+        reloadFn: reloadRuntime,
+        now: () => nowMs,
+        isBusy: () => false,
+        isOnline: () => true,
+        onStateChange: () => {},
+      });
+      await c3.checkNow();
+      await vi.advanceTimersByTimeAsync(0);
+      await c3.triggerReload({ visualDelayMs: 0 });
+      expect(swapUi).toHaveBeenCalledTimes(3);
+      expect(reloadRuntime).toHaveBeenCalledTimes(1);
+      c3.dispose();
+
+      // When build B's assets vanish (404) before prewarm finishes, retrying revalidates
+      // `/version.json` and advances to build C instead of looping on B's dead URLs.
+      let manifestForRetry: Record<string, unknown> = {
+        version: 'build-ui-B',
+        runtimeVersion: 'rt-hash-1',
+        uiVersion: 'ui-hash-B',
+        ui: { entry: '/assets/ui-B-gone.js', css: ['/assets/ui-B.css'] },
+      };
+      const retryFetch = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === '/version.json') {
+          return new Response(JSON.stringify(manifestForRetry), { status: 200 });
+        }
+        if (url === '/assets/ui-B-gone.js') {
+          return new Response('Not Found', { status: 404 });
+        }
+        return new Response('ok', { status: 200 });
+      }) as unknown as typeof fetch;
+
+      swapUi.mockResolvedValueOnce('swapped');
+      const reloadRetry = vi.fn();
+      const cRetry = createVersionUpdateController({
+        currentVersion: 'build-ui-v1',
+        currentRuntimeVersion: 'rt-hash-1',
+        fetchImpl: retryFetch,
+        storage: createMemoryStorage({ [AUTO_RELOAD_ON_UPDATE_KEY]: '1' }),
+        reloadFn: reloadRetry,
+        now: () => nowMs,
+        isBusy: () => false,
+        isOnline: () => true,
+        onStateChange: () => {},
+      });
+      await cRetry.checkNow();
+      nowMs += IDLE_AUTO_RELOAD_MS;
+      await vi.advanceTimersByTimeAsync(IDLE_AUTO_RELOAD_MS);
+      expect(swapUi).toHaveBeenCalledTimes(3);
+
+      // Build C replaces B; once backoff expires, controller revalidates `/version.json` and swaps to C!
+      manifestForRetry = {
+        version: 'build-ui-C',
+        runtimeVersion: 'rt-hash-1',
+        uiVersion: 'ui-hash-C',
+        ui: { entry: '/assets/ui-C.js', css: ['/assets/ui-C.css'] },
+      };
+      nowMs += AUTO_RELOAD_PREWARM_RETRY_BASE_MS;
+      await vi.advanceTimersByTimeAsync(AUTO_RELOAD_PREWARM_RETRY_BASE_MS);
+      expect(cRetry.getState().latestVersion).toBe('build-ui-C');
+      expect(swapUi).toHaveBeenCalledTimes(4);
+      expect(reloadRetry).not.toHaveBeenCalled();
+      cRetry.dispose();
+    } finally {
+      setNaraShellHost(null);
+    }
+  });
+
+  // Basis: Atomic UI hot-swap must validate asset URLs, keep staged CSS inert until commit,
+  // rollback cleanly on preload failure or mid-load abort without touching the live UI, wait for
+  // hydrated scroll containers before consuming handover, guard unattended read receipts until user
+  // interaction, and fall back to full reload if mounting the new UI throws after unmount.
+  // Coverage gap: New Thin Shell lifecycle (`createNaraShellHost`) had zero unit coverage.
+  // Minimal failing input: (a) bad manifest/CSS load error; (b) `shouldCommit: () => false` abort;
+  // (c) valid auto-swap with inert CSS -> active + deferred transcript hydration + pointerdown wake; (d) post-unmount mount() throw.
+  // Tier: unit (lightweight DOM + window fakes).
+  it('performs atomic CSS/ESM swap with inert staging, abort/error rollback, deferred scroll handover, unattended wake guard, and post-unmount fail-safe reload', async () => {
+    expect(isSafeUiBundleManifest({ entry: '/assets/ui-1.js', css: ['/assets/ui-1.css'] })).toBe(true);
+    expect(isSafeUiBundleManifest({ entry: 'https://evil.example/ui.js', css: [] })).toBe(false);
+    expect(isSafeUiBundleManifest({ entry: '/assets/../x.js', css: [] })).toBe(false);
+    expect(isSafeUiBundleManifest({ entry: '/assets/ui.js', css: ['//evil.example/a.css'] })).toBe(false);
+
+    type FakeLink = { href: string; media: string; dataset: Record<string, string>; removed: boolean; remove: () => void };
+    const links: FakeLink[] = [];
+    const makeLink = (href: string, state: string): FakeLink => {
+      const link: FakeLink = {
+        href,
+        media: state === 'staging' ? 'not all' : 'all',
+        dataset: { naraUiCss: state },
+        removed: false,
+        remove: () => {
+          link.removed = true;
+          const idx = links.indexOf(link);
+          if (idx >= 0) links.splice(idx, 1);
+        },
+      };
+      links.push(link);
+      return link;
+    };
+    const oldLink = makeLink('/assets/ui-v1.css', 'active');
+
+    const scrollers: Record<string, { scrollTop: number; scrollHeight: number; clientHeight: number }> = {
+      '.nara-thread-primary-pane .nara-thread-scroll, .nara-thread-scroll': {
+        scrollTop: 420,
+        scrollHeight: 2000,
+        clientHeight: 600,
+      },
+      '.nara-thread-list': {
+        scrollTop: 95,
+        scrollHeight: 1200,
+        clientHeight: 600,
+      },
+    };
+    const fakeDoc = {
+      querySelector: (sel: string) => scrollers[sel] ?? null,
+      querySelectorAll: (sel: string) =>
+        sel === 'link[data-nara-ui-css="active"]'
+          ? links.filter((l) => l.dataset.naraUiCss === 'active')
+          : [],
+    } as unknown as Document;
+
+    const winListeners = new Map<string, Set<() => void>>();
+    const fakeWin = {
+      addEventListener: (type: string, fn: EventListenerOrEventListenerObject) => {
+        if (!winListeners.has(type)) winListeners.set(type, new Set());
+        winListeners.get(type)!.add(fn as () => void);
+      },
+      removeEventListener: (type: string, fn: EventListenerOrEventListenerObject) => {
+        winListeners.get(type)?.delete(fn as () => void);
+      },
+      location: { reload: vi.fn() },
+    };
+
+    const reloadFn = vi.fn();
+    let v1Unmounted = false;
+    let prepareRanBeforeUnmount = false;
+    let v2Handover: UiHandoverSnapshot | null | undefined;
+    let importMode: 'fail' | 'stall' | 'ok' = 'fail';
+    let shouldThrowOnMount = false;
+
+    const shell = createNaraShellHost({
+      runtimeVersion: 'rt-1',
+      initialVersion: 'v1',
+      initialUiHash: 'ui-1',
+      rootEl: {} as HTMLElement,
+      doc: fakeDoc,
+      win: fakeWin,
+      stagingTimeoutMs: 500,
+      reloadFn,
+      now: () => 12345,
+      loadStylesheet: async (href) => makeLink(href, 'staging') as unknown as HTMLLinkElement,
+      importModule: async () => {
+        if (importMode === 'fail') throw new Error('network error');
+        if (importMode === 'stall') return new Promise(() => {});
+        return {
+          prepare: async () => {
+            prepareRanBeforeUnmount = !v1Unmounted;
+          },
+          mount: (_root: HTMLElement, opts?: { handover?: UiHandoverSnapshot | null }) => {
+            if (shouldThrowOnMount) throw new Error('render crash');
+            v2Handover = opts?.handover;
+            return { unmount: vi.fn() };
+          },
+        };
+      },
+    });
+
+    expect(shell.host.uiMounted).toBe(false);
+    shell.mountInitial({
+      mount: () => ({
+        unmount: () => {
+          v1Unmounted = true;
+        },
+      }),
+    });
+    expect(shell.host.uiMounted).toBe(true);
+
+    // 1. Failed preload rolls back cleanly without unmounting v1 or leaking staged CSS
+    expect(
+      await shell.host.swapUi({
+        version: 'v2',
+        uiVersion: 'ui-2',
+        ui: { entry: '/assets/ui-v2.js', css: ['/assets/ui-v2.css'] },
+      }),
+    ).toBe('failed');
+    expect(v1Unmounted).toBe(false);
+    expect(oldLink.removed).toBe(false);
+    expect(links).toEqual([oldLink]);
+    expect(reloadFn).not.toHaveBeenCalled();
+
+    // 1b. Stalled dynamic import settles on stagingTimeoutMs without wedging future swaps
+    importMode = 'stall';
+    const stalledSwap = shell.host.swapUi({
+      version: 'v2',
+      uiVersion: 'ui-2',
+      ui: { entry: '/assets/ui-v2.js', css: ['/assets/ui-v2.css'] },
+    });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await stalledSwap).toBe('failed');
+    expect(v1Unmounted).toBe(false);
+    expect(links).toEqual([oldLink]);
+
+    // 2. Pre-commit abort (e.g. user started typing during load) rolls back staged CSS and returns 'aborted'
+    importMode = 'ok';
+    expect(
+      await shell.host.swapUi({
+        version: 'v2',
+        uiVersion: 'ui-2',
+        ui: { entry: '/assets/ui-v2.js', css: ['/assets/ui-v2.css'] },
+        auto: true,
+        shouldCommit: () => false,
+      }),
+    ).toBe('aborted');
+    expect(v1Unmounted).toBe(false);
+    expect(links).toEqual([oldLink]);
+
+    // 3. Successful auto-swap runs prepare() before unmount, unmounts v1, activates inert CSS (`media="all"`),
+    // removes old CSS, passes scroll handover, and arms unattended guard until first user interaction.
+    const woke = vi.fn();
+    const unsubWake = shell.host.onUserInteractionAfterUnattendedSwap(woke);
+    expect(
+      await shell.host.swapUi({
+        version: 'v2',
+        uiVersion: 'ui-2',
+        ui: { entry: '/assets/ui-v2.js', css: ['/assets/ui-v2.css'] },
+        auto: true,
+      }),
+    ).toBe('swapped');
+
+    expect(prepareRanBeforeUnmount).toBe(true);
+    expect(v1Unmounted).toBe(true);
+    expect(oldLink.removed).toBe(true);
+    expect(links).toHaveLength(1);
+    expect(links[0]!.href).toBe('/assets/ui-v2.css');
+    expect(links[0]!.media).toBe('all');
+    expect(links[0]!.dataset.naraUiCss).toBe('active');
+    expect(shell.host.currentUiVersion).toBe('v2');
+    expect(shell.host.currentUiHash).toBe('ui-2');
+    expect(v2Handover?.scrollPositions).toEqual({ 'thread-scroll': 420, 'thread-list': 95 });
+    expect(shell.host.unattendedSwapPending).toBe(true);
+
+    // Deferred handover: sidebar is scrollable immediately while transcript has not hydrated yet;
+    // first pass restores sidebar only and preserves transcript key until messages hydrate.
+    scrollers['.nara-thread-primary-pane .nara-thread-scroll, .nara-thread-scroll'] = {
+      scrollTop: 0,
+      scrollHeight: 600,
+      clientHeight: 600,
+    };
+    scrollers['.nara-thread-list'] = {
+      scrollTop: 0,
+      scrollHeight: 1200,
+      clientHeight: 600,
+    };
+    expect(restoreUiHandover(fakeDoc, v2Handover, 12400)).toBe(false);
+    expect(scrollers['.nara-thread-list']!.scrollTop).toBe(95);
+    expect(scrollers['.nara-thread-primary-pane .nara-thread-scroll, .nara-thread-scroll']!.scrollTop).toBe(0);
+
+    // Once transcript hydrates (`scrollHeight > clientHeight`), second pass restores it and completes.
+    scrollers['.nara-thread-primary-pane .nara-thread-scroll, .nara-thread-scroll']!.scrollHeight = 2000;
+    expect(restoreUiHandover(fakeDoc, v2Handover, 12500)).toBe(true);
+    expect(scrollers['.nara-thread-primary-pane .nara-thread-scroll, .nara-thread-scroll']!.scrollTop).toBe(420);
+
+    // First pointerdown clears unattended guard and wakes subscribers
+    for (const fn of winListeners.get('pointerdown') ?? []) fn();
+    expect(shell.host.unattendedSwapPending).toBe(false);
+    expect(woke).toHaveBeenCalledTimes(1);
+    unsubWake();
+
+    // 4. Post-unmount mount() crash immediately falls back to full reload so UI never stays blank
+    shouldThrowOnMount = true;
+    expect(
+      await shell.host.swapUi({
+        version: 'v3',
+        uiVersion: 'ui-3',
+        ui: { entry: '/assets/ui-v3.js', css: ['/assets/ui-v3.css'] },
+      }),
+    ).toBe('failed');
+    expect(reloadFn).toHaveBeenCalledTimes(1);
+    shell.dispose();
+  });
+
+  // Basis: Boot-time module load failures must self-heal via UI hot-swap or 3s -> 10s -> 30s reload
+  // backoff (pausing while offline), whereas already-mounted UI chunk failures (e.g. lazy locale
+  // chunks) must NOT force-disconnect a working session — only surface an update notice when a new
+  // build is actually live.
+  // Coverage gap: New `moduleLoadRecovery.ts` had zero unit coverage.
+  // Minimal failing input: `uiMounted: true` lazy chunk failure (no reload) vs `uiMounted: false` boot failure (hot-swap + offline/backoff reload).
+  // Tier: unit (in-memory storage + fake EventTarget + fake timers).
+  it('keeps mounted UI open on lazy chunk failures and self-heals boot failures via hot-swap or 3s -> 10s -> 30s reload backoff', async () => {
+    expect(isModuleLoadError(new Error('Failed to fetch dynamically imported module: /assets/zh-CN-old.js'))).toBe(true);
+    expect(isModuleLoadError(new Error('Unable to preload CSS for /assets/old.css'))).toBe(true);
+    expect(isModuleLoadError(new Error('Unrelated network error'))).toBe(false);
+
+    let nowMs = 600_000_000;
+    let online = true;
+    const listeners = new Map<string, Set<(ev: Event) => void>>();
+    const fakeTarget = {
+      addEventListener: (type: string, fn: EventListenerOrEventListenerObject) => {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type)!.add(fn as (ev: Event) => void);
+      },
+      removeEventListener: (type: string, fn: EventListenerOrEventListenerObject) => {
+        listeners.get(type)?.delete(fn as (ev: Event) => void);
+      },
+    };
+    const emit = (type: string, ev: Record<string, unknown> = {}) => {
+      for (const fn of [...(listeners.get(type) ?? [])]) {
+        fn(ev as unknown as Event);
+      }
+    };
+
+    const storage = createMemoryStorage();
+    const reloadFn = vi.fn();
+    const swapUi = vi.fn(async () => 'swapped' as 'swapped' | 'aborted' | 'failed');
+    let remoteManifest: Record<string, unknown> = {
+      version: 'v1',
+      runtimeVersion: 'rt-1',
+      uiVersion: 'ui-1',
+      ui: { entry: '/assets/ui-v1.js', css: ['/assets/ui-v1.css'] },
+    };
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify(remoteManifest), { status: 200 })) as unknown as typeof fetch;
+
+    const observedVersions: string[] = [];
+    const fakeHost = {
+      contractVersion: 1,
+      runtimeVersion: 'rt-1',
+      currentUiVersion: 'v1',
+      currentUiHash: 'ui-1',
+      uiMounted: true,
+      singletons: {},
+      observedVersionBus: {
+        listeners: new Set<(v: string) => void>([(v) => observedVersions.push(v)]),
+        lastObserved: null,
+      },
+      pendingHandover: null,
+      unattendedSwapPending: false,
+      swapUi,
+      onUserInteractionAfterUnattendedSwap: () => () => undefined,
+    };
+    setNaraShellHost(fakeHost);
+
+    const recovery = installModuleLoadRecovery({
+      shellHost: fakeHost,
+      fetchImpl,
+      storage,
+      isOnline: () => online,
+      reloadFn,
+      now: () => nowMs,
+      target: fakeTarget,
+    });
+
+    try {
+      // 1. Already-mounted UI: transient locale chunk failure on SAME version does NOT reload or swap
+      await recovery.handleFailure(new Error('Failed to fetch dynamically imported module: /assets/ja.js'));
+      vi.advanceTimersByTime(60_000);
+      expect(swapUi).not.toHaveBeenCalled();
+      expect(reloadFn).not.toHaveBeenCalled();
+      expect(observedVersions).toEqual([]);
+
+      // Already-mounted UI when a newer deploy IS live: announces via observed version bus without reloading
+      remoteManifest = {
+        version: 'v2',
+        runtimeVersion: 'rt-1',
+        uiVersion: 'ui-2',
+        ui: { entry: '/assets/ui-v2.js', css: ['/assets/ui-v2.css'] },
+      };
+      await recovery.handleFailure(new Error('Failed to fetch dynamically imported module: /assets/ja.js'));
+      vi.advanceTimersByTime(60_000);
+      expect(observedVersions).toEqual(['v2']);
+      expect(swapUi).not.toHaveBeenCalled();
+      expect(reloadFn).not.toHaveBeenCalled();
+
+      // 2. Boot-time failure (`uiMounted: false`): matching runtimeVersion heals via hot-swap with zero full reload
+      fakeHost.uiMounted = false;
+      const preventDefault = vi.fn();
+      emit('vite:preloadError', {
+        preventDefault,
+        payload: new Error('Failed to fetch dynamically imported module'),
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(preventDefault).toHaveBeenCalledTimes(1);
+      expect(swapUi).toHaveBeenCalledTimes(1);
+      expect(reloadFn).not.toHaveBeenCalled();
+
+      // 3. Boot-time failure with runtime change while offline -> defers until `online`, then reloads 3s -> 10s -> 30s
+      remoteManifest = { version: 'v3', runtimeVersion: 'rt-2' };
+      online = false;
+      await recovery.handleFailure(new Error('Importing a module script failed'));
+      vi.advanceTimersByTime(60_000);
+      expect(reloadFn).not.toHaveBeenCalled();
+
+      online = true;
+      emit('online');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(nextModuleLoadReloadDelayMs(storage, nowMs)).toBe(3_000);
+      vi.advanceTimersByTime(2_999);
+      expect(reloadFn).not.toHaveBeenCalled();
+      nowMs += 3_000;
+      vi.advanceTimersByTime(1);
+      expect(reloadFn).toHaveBeenCalledTimes(1);
+
+      // Subsequent retries escalate 10s -> 30s
+      expect(nextModuleLoadReloadDelayMs(storage, nowMs)).toBe(10_000);
+      await recovery.handleFailure(new Error('Importing a module script failed'));
+      nowMs += 10_000;
+      vi.advanceTimersByTime(10_000);
+      expect(reloadFn).toHaveBeenCalledTimes(2);
+      expect(nextModuleLoadReloadDelayMs(storage, nowMs)).toBe(30_000);
+    } finally {
+      recovery.dispose();
+      setNaraShellHost(null);
     }
   });
 });
