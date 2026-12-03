@@ -3452,13 +3452,37 @@ export function ThreadView({
     }
     return true;
   };
+  // Buttons that call a plugin tool run it on the device that owns the thread, under the
+  // thread's own permissions; the result comes back to this button only.
+  const answerCallRef = useRef<NonNullable<RichAnswerHost['callPlugin']>>(async () => ({ ok: false, message: '' }));
+  answerCallRef.current = async (request) => {
+    try {
+      return await api.callAnswerPlugin(activeThread.id, request);
+    } catch (err) {
+      // A device on an older Cindy does not know this channel yet.
+      if (/CHANNEL_NOT_ALLOWED/.test(err instanceof Error ? err.message : String(err))) {
+        return { ok: false, message: t('richAnswer.callNeedsDesktopUpdate') };
+      }
+      throw err;
+    }
+  };
   const answerHost = useMemo<RichAnswerHost>(
     () => ({
       stateScope: `${accountScope}:${activeThread.executorId}:${activeThread.id}`,
       send: activeThread.executorOnline ? (text, receiptKey) => answerSendRef.current(text, receiptKey) : null,
-      callPlugin: null,
+      // The device refuses component calls for threads it runs on an SSH host, so do not offer them.
+      callPlugin:
+        activeThread.executorOnline && !activeThread.remoteHostId
+          ? (request) => answerCallRef.current(request)
+          : null,
     }),
-    [accountScope, activeThread.executorId, activeThread.id, activeThread.executorOnline],
+    [
+      accountScope,
+      activeThread.executorId,
+      activeThread.id,
+      activeThread.executorOnline,
+      activeThread.remoteHostId,
+    ],
   );
 
   // Track URL hash reactively so fragment-only navigation (`#msg=...`) and browser

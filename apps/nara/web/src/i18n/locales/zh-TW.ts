@@ -175,6 +175,7 @@ const zhTW: MessageCatalog = {
   'richAnswer.callDone': '已送出',
   'richAnswer.callUnavailable': '這個按鈕的操作無法使用，請讓助理檢查。',
   'richAnswer.callFailed': '沒有成功，填寫內容已保留，可以重試。',
+  'richAnswer.callNeedsDesktopUpdate': '請先更新執行這個任務的電腦上的 Cindy，再使用這個按鈕。',
   'richAnswer.resultTooLarge': '已執行，但結果太大，這裡顯示不下。',
   'richAnswer.addRow': '新增一列',
   'richAnswer.removeRow': '刪除這一列',

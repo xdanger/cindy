@@ -175,6 +175,7 @@ const de: MessageCatalog = {
   'richAnswer.callDone': 'Gesendet',
   'richAnswer.callUnavailable': 'Die Aktion dieser Schaltfläche ist nicht verfügbar. Bitte den Assistenten, sie zu prüfen.',
   'richAnswer.callFailed': 'Hat nicht geklappt. Deine Eingaben bleiben erhalten; versuche es erneut.',
+  'richAnswer.callNeedsDesktopUpdate': 'Aktualisiere Cindy auf dem Computer, der diese Aufgabe ausführt, um diese Schaltfläche zu nutzen.',
   'richAnswer.resultTooLarge': 'Ausgeführt, aber das Ergebnis ist zu groß für diese Ansicht.',
   'richAnswer.addRow': 'Zeile hinzufügen',
   'richAnswer.removeRow': 'Zeile entfernen',

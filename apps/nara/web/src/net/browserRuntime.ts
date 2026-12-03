@@ -8,6 +8,7 @@ import {
   confirmRemoteSessionDeletion,
   ORCA_EXECUTION_DEVICES_CHANNEL,
   projectionContainsInput,
+  resolveRemoteInvokeTimeoutMs,
   SESSION_DELETE_STATUS_CHANNEL,
   SHARED_TASK_HOST_CHANNEL,
   TASK_MIGRATION_CHANNEL,
@@ -96,6 +97,11 @@ import { BrowserThreadAggregator, makeThreadKey, parseThreadKey } from './thread
 import { threadDraftSync } from '../draftSync';
 import { newThreadDraftStore } from '../newThreadDraftStore';
 import { clearRichAnswerViewState } from '../richAnswerHost';
+import {
+  RICH_ANSWER_CALL_CHANNEL,
+  type RichCallRequest,
+  type RichPluginCallResult,
+} from '@cindy/maker-shared/rich-answer';
 import { draftCloudSocket, makeDraftScopeFromAuth } from '../draftCloudSocket';
 import {
   applyTurnCostPatchToMessages,
@@ -238,6 +244,9 @@ export type NaraRuntimeEvent =
     }
   | { type: 'runner-renamed'; data: { deviceId: string; name: string } }
   | BrowserControllerEvent;
+
+const ANSWER_PLUGIN_CALL_RPC_TIMEOUT_MS =
+  (resolveRemoteInvokeTimeoutMs(RICH_ANSWER_CALL_CHANNEL) ?? 330_000) + 15_000;
 
 export interface BrowserNaraRuntimeOptions {
   localCache?: NaraLocalCache;
@@ -2054,6 +2063,8 @@ export class BrowserNaraRuntime {
         return this.listScheduleRuns(args[0] as string, args[1] as number | undefined);
       case 'pauseSchedule':
         return this.pauseSchedule(args[0] as string);
+      case 'callAnswerPlugin':
+        return this.callAnswerPlugin(args[0] as string, args[1] as RichCallRequest);
       case 'resumeSchedule':
         return this.resumeSchedule(args[0] as string);
       case 'runScheduleNow':
@@ -6611,6 +6622,31 @@ export class BrowserNaraRuntime {
         return runs;
       },
       { retryOnFailover: true },
+    );
+  }
+
+  /**
+   * An answer button asks the device that runs the thread to call a plugin tool. The device
+   * resolves the plugin and applies the thread's own permission check; this side only carries
+   * the click. One click is one invoke: it may have written something, so it is never retried
+   * on a link reset or a leader change, and a failure goes back to the button for the viewer.
+   */
+  async callAnswerPlugin(threadId: string, request: RichCallRequest): Promise<RichPluginCallResult> {
+    return this.runOrProxy(
+      'callAnswerPlugin',
+      [threadId, request],
+      async () => {
+        const parsed = parseThreadKey(threadId);
+        if (!parsed) throw new Error('Invalid thread id');
+        await this.controller.ensureLink(parsed.executorId);
+        return this.controller.invoke<RichPluginCallResult>(parsed.executorId, RICH_ANSWER_CALL_CHANNEL, [
+          parsed.sessionId,
+          request,
+        ]);
+      },
+      // The device may wait for a confirmation before running the tool; a standby tab has to
+      // outlast the invoke's own deadline so it reports that outcome instead of a local timeout.
+      { timeoutMs: ANSWER_PLUGIN_CALL_RPC_TIMEOUT_MS },
     );
   }
 
