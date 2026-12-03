@@ -98,6 +98,8 @@ export interface BrowserControllerEvent {
 
 export interface DeviceListSnapshotMeta {
   directoryConfirmed: boolean;
+  /** True only when every applicable directory source (Device-Link, plus Agent-Net when active) succeeded. */
+  allDirectoriesConfirmed?: boolean;
   presenceEpoch: number;
 }
 
@@ -131,6 +133,7 @@ const DEFAULT_MEDIA_RETRY_DELAY_MS = 500;
 const FOREGROUND_SUSPEND_RESTART_THRESHOLD_MS = 20_000;
 const HIDDEN_SUSPEND_CHECK_INTERVAL_MS = 5_000;
 const FOREGROUND_RESUME_DEDUP_MS = 1_000;
+const HIDDEN_RELAY_PROBE_DEDUP_MS = 15_000;
 /**
  * Bounded wait for an in-flight relay/legacy reconnect before sending `link-open` (mirrors
  * Mobile's `ensureOnlineForRequest`, sized for cross-border WebSocket handshake latency).
@@ -392,10 +395,12 @@ export class BrowserNaraController {
   private suspendWatchTimer: ReturnType<typeof setInterval> | null = null;
   private lastSuspendTickAt: number | null = null;
   private detectedSuspendWhileHidden = false;
+  private pendingHiddenRelayProbe = false;
   private wasFrozen = false;
   private wasOffline = false;
   private lastForegroundRestartAt = 0;
   private lastForegroundResumeAt = 0;
+  private lastHiddenProbeAt = 0;
 
   constructor(private readonly auth: BrowserAuth) {}
 
@@ -1075,8 +1080,10 @@ export class BrowserNaraController {
         // Clear cached presence on disconnect so stale offline snapshots never survive reconnect.
         this.presenceById.clear();
       } else if (prevStatus !== 'online') {
-        // A freshly established connection supersedes any earlier suspension detection.
+        // A freshly established connection supersedes any earlier suspension or freeze detection.
         this.detectedSuspendWhileHidden = false;
+        this.pendingHiddenRelayProbe = false;
+        this.wasFrozen = false;
         if (this.suspendWatchTimer !== null) {
           this.lastSuspendTickAt = Date.now();
         }
@@ -1256,6 +1263,7 @@ export class BrowserNaraController {
         const isHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
         if (isHidden) {
           this.detectedSuspendWhileHidden = true;
+          this.pendingHiddenRelayProbe = true;
         } else {
           this.handleVisibleSuspendWake(gap);
         }
@@ -1270,15 +1278,47 @@ export class BrowserNaraController {
     }
     this.lastSuspendTickAt = null;
     this.detectedSuspendWhileHidden = false;
+    this.pendingHiddenRelayProbe = false;
   }
 
-  private checkVisibleSuspendWake(skipReopenDeviceId?: string): void {
-    if (this.suspendWatchTimer === null || this.lastSuspendTickAt === null) return;
+  private checkSuspendWakeBeforeTraffic(skipReopenDeviceId?: string): void {
+    if (this.suspendWatchTimer === null) return;
     const isHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
-    if (isHidden) return;
     const now = Date.now();
-    const gap = now - this.lastSuspendTickAt;
-    if (gap < FOREGROUND_SUSPEND_RESTART_THRESHOLD_MS) return;
+    const gap = this.lastSuspendTickAt !== null ? Math.max(0, now - this.lastSuspendTickAt) : 0;
+
+    if (isHidden) {
+      if (gap >= FOREGROUND_SUSPEND_RESTART_THRESHOLD_MS) {
+        this.detectedSuspendWhileHidden = true;
+        this.pendingHiddenRelayProbe = true;
+        this.lastSuspendTickAt = now;
+      }
+      if (!this.pendingHiddenRelayProbe) {
+        return;
+      }
+      // Consume the one-shot probe trigger so one earlier timer gap (e.g. Chrome 1/min background
+      // throttling) does not cause recurring probes while timers are firing normally again. Keep
+      // `detectedSuspendWhileHidden` / `wasFrozen` intact for foreground return without tearing
+      // down a healthy shared relay or canceling unrelated in-flight peer link opens.
+      this.pendingHiddenRelayProbe = false;
+      if (now - this.lastHiddenProbeAt < HIDDEN_RELAY_PROBE_DEDUP_MS) {
+        return;
+      }
+      const client = this.client;
+      if (client && client.getStatus() === 'online') {
+        this.lastHiddenProbeAt = now;
+        // Probe only the Agent-Net relay uplink (which has no keepalive heartbeat and does not
+        // put DeviceLinkClient into a probe window that rejects background invokes with BACKPRESSURE).
+        this.nudgeAgentNetSocket({
+          wakeDisconnectedRelay: false,
+          networkChanged: false,
+          probeRelay: true,
+        });
+      }
+      return;
+    }
+
+    if (!this.wasFrozen && gap < FOREGROUND_SUSPEND_RESTART_THRESHOLD_MS) return;
     this.lastSuspendTickAt = now;
     this.handleVisibleSuspendWake(gap, skipReopenDeviceId);
   }
@@ -1306,6 +1346,7 @@ export class BrowserNaraController {
     };
     const onFreeze = () => {
       this.wasFrozen = true;
+      this.pendingHiddenRelayProbe = true;
       this.startSuspendWatch();
     };
     const onPageHide = () => {
@@ -1357,6 +1398,7 @@ export class BrowserNaraController {
     this.wasOffline = false;
     this.lastForegroundRestartAt = 0;
     this.lastForegroundResumeAt = 0;
+    this.lastHiddenProbeAt = 0;
   }
 
   private nudgeAgentNetSocket(opts: { wakeDisconnectedRelay: boolean; networkChanged: boolean; probeRelay: boolean }): void {
@@ -1491,6 +1533,7 @@ export class BrowserNaraController {
     if (status === 'stopped') return;
     const now = Date.now();
     this.detectedSuspendWhileHidden = false;
+    this.pendingHiddenRelayProbe = false;
     this.wasFrozen = false;
     if (now - this.lastForegroundRestartAt < FOREGROUND_RESUME_DEDUP_MS) {
       return;
@@ -1545,6 +1588,7 @@ export class BrowserNaraController {
       this.detectedSuspendWhileHidden ||
       suspendGapMs >= FOREGROUND_SUSPEND_RESTART_THRESHOLD_MS;
     this.detectedSuspendWhileHidden = false;
+    this.pendingHiddenRelayProbe = false;
     if (this.suspendWatchTimer !== null) {
       this.lastSuspendTickAt = now;
     }
@@ -1613,6 +1657,8 @@ export class BrowserNaraController {
         this.lastForegroundRestartAt = now;
         this.lastForegroundResumeAt = now;
         this.detectedSuspendWhileHidden = false;
+        this.pendingHiddenRelayProbe = false;
+        this.wasFrozen = false;
         if (this.suspendWatchTimer !== null) {
           this.lastSuspendTickAt = now;
         }
@@ -1633,6 +1679,8 @@ export class BrowserNaraController {
     // server-imposed 1013 congestion, 1012 service-restart, or 4409 duplicate-identity cooldowns.
     if (recoveredFromOffline) {
       this.detectedSuspendWhileHidden = false;
+      this.pendingHiddenRelayProbe = false;
+      this.wasFrozen = false;
       if (this.suspendWatchTimer !== null) {
         this.lastSuspendTickAt = now;
       }
@@ -1731,6 +1779,7 @@ export class BrowserNaraController {
 
     // Fetch official Device-Link directory and Agent-Net signed directory in parallel
     // to avoid paying two sequential cross-border RTTs on every sync.
+    const agentNetDirectoryExpected = Boolean(this.agentNetApi && !this.agentNetRefused);
     const [dlResult, anResult] = await Promise.all([
       this.officialFetch<{
         devices?: Array<{
@@ -1751,8 +1800,8 @@ export class BrowserNaraController {
           this.log('warn', `拉取设备目录失败：${error instanceof Error ? error.message : String(error)}`);
           return { ok: false as const, devices: [] };
         }),
-      this.agentNetApi && !this.agentNetRefused
-        ? this.agentNetApi
+      agentNetDirectoryExpected
+        ? this.agentNetApi!
             .directory(AbortSignal.timeout(8_000))
             .then((directory) => ({ ok: true as const, directory }))
             .catch((error) => {
@@ -1763,6 +1812,7 @@ export class BrowserNaraController {
     ]);
 
     const directoryConfirmed = dlResult.ok || anResult.ok;
+    const allDirectoriesConfirmed = dlResult.ok && (!agentNetDirectoryExpected || anResult.ok);
 
     // 1. Official Device-Link directory
     const legacyNameMetaById = new Map<string, { name: string; selfName?: string | null }>();
@@ -1895,6 +1945,7 @@ export class BrowserNaraController {
     }
     return attachDeviceListSnapshotMeta(devices, {
       directoryConfirmed,
+      allDirectoriesConfirmed,
       presenceEpoch: snapshotPresenceEpoch,
     });
   }
@@ -2078,7 +2129,7 @@ export class BrowserNaraController {
     deviceId: string,
     opts?: { autoRecovery?: boolean },
   ): Promise<LinkAcceptPayload> {
-    this.checkVisibleSuspendWake(deviceId);
+    this.checkSuspendWakeBeforeTraffic(deviceId);
     const client = this.requireClient();
     const existing = this.linkedDevices.get(deviceId);
     if (existing && !client.needsLinkRecovery(deviceId)) {
@@ -2691,7 +2742,7 @@ export class BrowserNaraController {
 
   async subscribe(deviceId: string, topics: Topic[], opts?: { force?: boolean }): Promise<void> {
     if (topics.length === 0) return;
-    this.checkVisibleSuspendWake(deviceId);
+    this.checkSuspendWakeBeforeTraffic(deviceId);
     const uniqueTopics = [...new Set(topics)];
     const client = this.requireClient();
     const existing = this.linkedDevices.get(deviceId);

@@ -262,8 +262,10 @@ import {
   CoalescedSyncScheduler,
   INITIAL_SYNC_DIAGNOSTICS,
   getActiveSyncErrorCount,
+  isCleanThreadsSyncResult,
   pushSyncRun,
   pushTraceEvent,
+  shouldSyncOnAuthEvent,
   type SyncDiagnosticsState,
 } from './syncDiagnostics';
 import {
@@ -473,6 +475,7 @@ export function App() {
   const [schedules, setSchedules] = useState<UnifiedSchedule[]>([]);
   const [schedulesLoading, setSchedulesLoading] = useState(false);
   const [schedulesSyncedOnce, setSchedulesSyncedOnce] = useState(false);
+  const schedulesLiveSyncedRef = useRef(false);
   const [failedScheduleRunnerIds, setFailedScheduleRunnerIds] = useState<Set<string>>(() => new Set());
   const scheduleSyncTimerRef = useRef<number | null>(null);
   const schedulesInFlightRef = useRef(false);
@@ -1059,6 +1062,7 @@ export function App() {
   const threadOpenEpochRef = useRef<number>(0);
   const threadFreshRevisionRef = useRef<number>(0);
   const liveSyncedStatusesRef = useRef<Set<'active' | 'archived'>>(new Set());
+  const cleanSyncedStatusesRef = useRef<Set<'active' | 'archived'>>(new Set());
   const syncSchedulerRef = useRef<CoalescedSyncScheduler | null>(null);
   const needsThreadResubscribeRef = useRef<boolean>(false);
   const pendingSubscribeThreadIdRef = useRef<string | null>(null);
@@ -1776,6 +1780,11 @@ export function App() {
         if (res.authoritative !== false) {
           liveSyncedStatusesRef.current.add(targetMode);
         }
+        if (isCleanThreadsSyncResult(res)) {
+          cleanSyncedStatusesRef.current.add(targetMode);
+        } else {
+          cleanSyncedStatusesRef.current.delete(targetMode);
+        }
         setLoadingStatusSwitch(false);
         setThreads(res.threads);
         if (onlineEpochRef.current === syncOnlineEpoch) {
@@ -1883,6 +1892,7 @@ export function App() {
         }
       } catch (err) {
         if (seq === threadsSyncSeqRef.current) {
+          cleanSyncedStatusesRef.current.delete(targetMode);
           setLoadingStatusSwitch(false);
         }
         const finishedAt = Date.now();
@@ -1992,9 +2002,13 @@ export function App() {
       try {
         const res = await api.listSchedules(force, normalizedTargets);
         setSchedules(res.schedules);
-        if (res.errors.length === 0 && !normalizedTargets) {
+        if (res.errors.length > 0 || res.directoryComplete === false) {
+          schedulesLiveSyncedRef.current = false;
+        } else if (!normalizedTargets) {
+          schedulesLiveSyncedRef.current = true;
           setSchedulesSyncedOnce(true);
-        } else if (res.schedules.length > 0) {
+        }
+        if (res.schedules.length > 0) {
           setSchedulesSyncedOnce(true);
         }
         setFailedScheduleRunnerIds((prev) => {
@@ -2025,6 +2039,7 @@ export function App() {
           });
         }
       } catch (err) {
+        schedulesLiveSyncedRef.current = false;
         setSyncDiag((prev) =>
           pushTraceEvent(prev, {
             id: diagSeqRef.current++,
@@ -2856,6 +2871,7 @@ export function App() {
   const bootstrap = useCallback(async () => {
     try {
       const state = await api.getState();
+      authRef.current = state.auth;
       setAuth(state.auth);
       setController(state.controller);
       controllerStatusRef.current = state.controller?.status ?? null;
@@ -2874,7 +2890,9 @@ export function App() {
       // fail with `not connected to relay` before the initial handshake completes.
       if (state.auth.authenticated && state.controller?.status === 'online') {
         scheduleThreadsSync('bootstrap', true);
-        scheduleSchedulesSync(true);
+        if (!schedulesInFlightRef.current && !schedulesLiveSyncedRef.current) {
+          scheduleSchedulesSync(true);
+        }
       }
     } catch {
       setBootstrapped(true);
@@ -3160,7 +3178,9 @@ export function App() {
       }
 
       if (event.type === 'auth') {
+        const prevAuth = authRef.current;
         const next = event.data;
+        authRef.current = next;
         setAuth(next);
         if (!next.authenticated) {
           diagnosticsReporter.clearPendingQueue();
@@ -3169,12 +3189,31 @@ export function App() {
           setSyncDiag(INITIAL_SYNC_DIAGNOSTICS);
         }
         if (next.authenticated) {
-          if (controllerStatusRef.current === 'online') {
+          const controllerOnline = controllerStatusRef.current === 'online';
+          if (
+            shouldSyncOnAuthEvent({
+              prev: prevAuth,
+              next,
+              controllerOnline,
+              hasLiveSynced: cleanSyncedStatusesRef.current.has(statusModeRef.current),
+            })
+          ) {
             scheduleThreadsSync('event:auth', true);
+          }
+          if (
+            shouldSyncOnAuthEvent({
+              prev: prevAuth,
+              next,
+              controllerOnline,
+              hasLiveSynced: schedulesLiveSyncedRef.current,
+            })
+          ) {
             scheduleSchedulesSync(true);
           }
         } else {
           liveSyncedStatusesRef.current.clear();
+          cleanSyncedStatusesRef.current.clear();
+          schedulesLiveSyncedRef.current = false;
           deepLinkThreadRef.current = null;
           setDeepLinkThread(null);
           setDeepLinkUnavailableId(null);
@@ -5940,7 +5979,11 @@ export function App() {
         region={auth?.region ?? 'global'}
         onRegionChange={async (next, opts) => {
           liveSyncedStatusesRef.current.clear();
+          cleanSyncedStatusesRef.current.clear();
+          schedulesLiveSyncedRef.current = false;
+          setSchedulesSyncedOnce(false);
           const state = await api.setRegion(next, opts);
+          authRef.current = state.auth;
           setAuth(state.auth);
           setController(state.controller);
         }}
@@ -6365,6 +6408,9 @@ export function App() {
             setAccountOpen(false);
             if (isMobile) setMobileDrawerOpen(false);
             liveSyncedStatusesRef.current.clear();
+            cleanSyncedStatusesRef.current.clear();
+            schedulesLiveSyncedRef.current = false;
+            setSchedulesSyncedOnce(false);
             subscribedThreadIdRef.current = null;
             pendingSubscribeThreadIdRef.current = null;
             diagnosticsReporter.clearPendingQueue();

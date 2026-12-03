@@ -231,6 +231,8 @@ export interface ThreadsResponse {
   authoritative?: boolean;
   /** True when at least one device directory endpoint succeeded for this snapshot. */
   directoryConfirmed?: boolean;
+  /** True only when all applicable device directory sources succeeded for this snapshot. */
+  directoryComplete?: boolean;
   /** Provenance of the tab/leader attempt that executed this sync. */
   syncProvenance?: SyncProvenance;
 }
@@ -646,6 +648,8 @@ export interface UnifiedSchedule {
 export interface SchedulesResponse {
   schedules: UnifiedSchedule[];
   errors: RunnerSyncError[];
+  /** True only when all applicable device directory sources succeeded for this snapshot. */
+  directoryComplete?: boolean;
 }
 
 export interface RunScheduleNowResult {

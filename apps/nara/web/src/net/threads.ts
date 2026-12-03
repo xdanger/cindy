@@ -956,6 +956,7 @@ export class BrowserThreadAggregator {
     const runners = await this.controller.listDevices();
     const listMeta = getDeviceListSnapshotMeta(runners);
     const directoryConfirmed = listMeta?.directoryConfirmed ?? true;
+    const directoryComplete = listMeta?.allDirectoriesConfirmed ?? directoryConfirmed;
     const listPresenceEpoch = listMeta?.presenceEpoch ?? 0;
     if (this.generation !== startGen) {
       return {
@@ -966,6 +967,8 @@ export class BrowserThreadAggregator {
           runners: [],
           errors: [],
           unhealthyRunners: [],
+          directoryConfirmed: false,
+          directoryComplete: false,
         },
         authoritativeRunnerIds: [],
         hasAuthoritativeUpdate: false,
@@ -1749,6 +1752,8 @@ export class BrowserThreadAggregator {
           runners: [],
           errors: [],
           unhealthyRunners: [],
+          directoryConfirmed: false,
+          directoryComplete: false,
         },
         authoritativeRunnerIds: [],
         hasAuthoritativeUpdate: false,
@@ -1784,6 +1789,7 @@ export class BrowserThreadAggregator {
         errors,
         unhealthyRunners,
         directoryConfirmed,
+        directoryComplete,
       },
       authoritativeRunnerIds,
       hasAuthoritativeUpdate,

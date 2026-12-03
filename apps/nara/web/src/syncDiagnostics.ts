@@ -7,7 +7,49 @@
  */
 
 import { getActiveLocale, translate } from './i18n';
-import type { RunnerSyncError } from './types';
+import type { AuthState, RunnerSyncError, ThreadsResponse } from './types';
+
+export interface AuthSyncDecisionInput {
+  prev: Pick<AuthState, 'authenticated' | 'region' | 'user'> | null;
+  next: Pick<AuthState, 'authenticated' | 'region' | 'user' | 'error'>;
+  controllerOnline: boolean;
+  hasLiveSynced: boolean;
+}
+
+/**
+ * True when a full threads sync completed cleanly across every applicable directory source and
+ * online runner—including accounts whose confirmed directory legitimately contains zero devices
+ * (where `authoritative` stays `false` for cache-persistence safety).
+ */
+export function isCleanThreadsSyncResult(
+  res: Pick<ThreadsResponse, 'authoritative' | 'directoryComplete' | 'runners' | 'errors' | 'unhealthyRunners'>,
+): boolean {
+  if (res.directoryComplete === false) return false;
+  if (res.errors.length > 0 || (res.unhealthyRunners?.length ?? 0) > 0) return false;
+  if (res.authoritative !== false) return true;
+  return res.directoryComplete === true && res.runners.length === 0;
+}
+
+/**
+ * Decides whether an inbound `auth` runtime event should trigger a forced sync for a given domain
+ * (threads or schedules).
+ *
+ * Routine background access-token refreshes (and failed refresh attempts that keep the local
+ * session authenticated while setting `next.error`) emit `auth` events for the exact same
+ * authenticated identity; firing forced syncs on those wakes hidden/asleep tabs into half-open
+ * connections and turns transient token-refresh failures into `SYNC_TIMEOUT`/`SYNC_OFFLINE` errors.
+ */
+export function shouldSyncOnAuthEvent(input: AuthSyncDecisionInput): boolean {
+  const { prev, next, controllerOnline, hasLiveSynced } = input;
+  if (!next.authenticated || !controllerOnline) return false;
+  if (next.error) return false;
+  const sameAuthenticatedIdentity = Boolean(
+    prev?.authenticated &&
+      prev.region === next.region &&
+      (prev.user?.id ?? null) === (next.user?.id ?? null),
+  );
+  return !sameAuthenticatedIdentity || !hasLiveSynced;
+}
 
 export type SyncTarget = 'threads' | 'messages';
 export type SyncOutcome = 'running' | 'ok' | 'coalesced' | 'stale-dropped' | 'error';
