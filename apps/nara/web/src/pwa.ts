@@ -574,10 +574,13 @@ export async function closeThreadNotifications(
   }
 }
 
-export async function closeAllNotifications(): Promise<void> {
-  globalNotificationEpoch += 1;
-  threadNotificationEpochs.clear();
-  dismissedRequestIds.clear();
+/**
+ * Closes direct `Notification` fallback instances owned by the current UI mount without
+ * touching Service Worker notifications (which route clicks via the SW message channel).
+ * Called when unmounting a UI bundle during Thin Shell hot-swaps so no stale `onclick`
+ * callbacks or untracked fallback notifications survive across mounts.
+ */
+export function closeFallbackNotifications(): void {
   for (const entry of [...activeFallbackNotifications]) {
     try {
       entry.notification.close();
@@ -586,6 +589,13 @@ export async function closeAllNotifications(): Promise<void> {
     }
     activeFallbackNotifications.delete(entry);
   }
+}
+
+export async function closeAllNotifications(): Promise<void> {
+  globalNotificationEpoch += 1;
+  threadNotificationEpochs.clear();
+  dismissedRequestIds.clear();
+  closeFallbackNotifications();
   const registration = await getActiveServiceWorkerRegistration();
   if (!registration) return;
   try {

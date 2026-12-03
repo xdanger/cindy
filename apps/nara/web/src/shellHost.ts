@@ -51,6 +51,7 @@ export interface NaraShellSingletons {
   sentMediaPreviewCache?: unknown;
   remoteMediaCache?: unknown;
   richAnswerStore?: unknown;
+  slashCommandCache?: unknown;
 }
 
 export interface ObservedVersionBus {

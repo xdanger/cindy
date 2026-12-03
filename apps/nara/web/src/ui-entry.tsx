@@ -17,6 +17,7 @@ import {
 } from './i18n';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { App } from './App';
+import { closeFallbackNotifications } from './pwa';
 import {
   getNaraShellHost,
   restoreUiHandover,
@@ -107,6 +108,7 @@ export function mount(
     unmount() {
       disposed = true;
       cancelHandoverRestore();
+      closeFallbackNotifications();
       if (root) {
         root.unmount();
         root = null;
