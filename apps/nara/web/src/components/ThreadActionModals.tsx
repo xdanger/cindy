@@ -44,8 +44,9 @@ import {
 import type { UnifiedThread, WorktreeRemovalPreflight } from '../types';
 import { isImeComposing } from './ComposerPickers';
 
+// Native players count: with `controls` they take keyboard focus, and Tab has to be able to reach them.
 const FOCUSABLE_SELECTOR =
-  'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), video[controls], audio[controls], [tabindex]:not([tabindex="-1"])';
 
 /**
  * Accessible modal focus scope: sets initial focus inside the dialog, traps Tab /

@@ -4,7 +4,7 @@
  * click, and `expand` opens a part over the window.
  */
 import { Loader2, Maximize2, Play, X } from 'lucide-react';
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { repairMermaidSource } from '@cindy/maker-shared/mermaid-autofix';
 import { api } from '../api';
@@ -211,16 +211,23 @@ export function RichDeviceMedia({ kind, executorId, executorOnline, fetchUrl, fi
 
 /** A part the answer marks `expand:true` can open over the window. It closes with its close
  * button or Esc, not a click outside, so a stray click cannot dismiss work in progress. */
-export function RichExpandable({ label, body, children }: {
+const InsideFullView = createContext(false);
+
+export function RichExpandable({ label, body, style, children }: {
   label: string;
   /** The enlarged copy lays itself out for the dialog's width, not the message column's. */
   body: (width?: number) => ReactNode;
+  /** How the part sits in its parent (width, grow, margins): the wrapper is the parent's child now. */
+  style?: CSSProperties;
   children: ReactNode;
 }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
+  // One full view at a time: inside it, parts show as they are. Two stacked dialogs would
+  // fight over Tab, and one Escape would close both.
+  if (useContext(InsideFullView)) return <>{children}</>;
   return (
-    <div className="rich-answer-expandable">
+    <div className="rich-answer-expandable" style={style}>
       {children}
       <button type="button" className="rich-answer-btn is-quiet is-icon rich-answer-expand" aria-label={t('richAnswer.expand')} title={t('richAnswer.expand')} onClick={() => setOpen(true)}>
         <Maximize2 size={14} aria-hidden="true" />
@@ -258,7 +265,9 @@ function RichExpandedDialog({ label, body, onClose }: { label: string; body: (wi
             <X size={14} aria-hidden="true" />
           </button>
         </div>
-        <div ref={measured} className="rich-answer rich-answer-expanded-body">{body(width)}</div>
+        <div ref={measured} className="rich-answer rich-answer-expanded-body">
+          <InsideFullView.Provider value={true}>{body(width)}</InsideFullView.Provider>
+        </div>
       </div>
     </div>,
     document.body,

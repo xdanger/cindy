@@ -52,7 +52,8 @@ export function RichAnnotate({ node, src, value, onChange, mediaContext }: {
   const { t } = useI18n();
   const unavailable = <p className="rich-answer-caption" role="status">{t('richAnswer.annotate.imageUnavailable')}</p>;
   if (!src) return unavailable;
-  const canvas = (url: string) => <AnnotateCanvas node={node} url={url} value={value} onChange={onChange} />;
+  // Keyed by the image: a corrected source starts a fresh canvas instead of keeping the old one's failure.
+  const canvas = (url: string) => <AnnotateCanvas key={url} node={node} url={url} value={value} onChange={onChange} />;
   const target = resolveDesktopMediaTarget(src, mediaContext, { kindHint: 'image' });
   if (target.kind === 'direct-image') return canvas(target.url);
   if (target.kind === 'desktop-image' && mediaContext?.executorId)
@@ -60,9 +61,48 @@ export function RichAnnotate({ node, src, value, onChange, mediaContext }: {
   return unavailable;
 }
 
+type LoadedImage = { url: string; revoke?: () => void };
+type ImageLoad = { promise: Promise<LoadedImage>; holders: number; abort: AbortController };
+
 /**
- * An image on the device. One inside the thread's folder loads on its own, like the same
- * image in Markdown; one outside it is fetched only when the viewer asks.
+ * Full images fetched for annotation, shared while any canvas shows them. The inline canvas
+ * and its full view are two components over the same picture; without this, each opening of
+ * the full view would transfer the whole image from the device again.
+ */
+const imageLoads = new Map<string, ImageLoad>();
+
+function holdImageLoad(key: string, start: (signal: AbortSignal) => Promise<LoadedImage>): { promise: Promise<LoadedImage>; release: () => void } {
+  let load = imageLoads.get(key);
+  if (!load) {
+    const abort = new AbortController();
+    const created: ImageLoad = { promise: start(abort.signal), holders: 0, abort };
+    // A failed load is forgotten, so the next attempt starts over.
+    created.promise.catch(() => {
+      if (imageLoads.get(key) === created) imageLoads.delete(key);
+    });
+    imageLoads.set(key, created);
+    load = created;
+  }
+  const held = load;
+  held.holders += 1;
+  let released = false;
+  return {
+    promise: held.promise,
+    release: () => {
+      if (released) return;
+      released = true;
+      held.holders -= 1;
+      if (held.holders > 0) return;
+      if (imageLoads.get(key) === held) imageLoads.delete(key);
+      held.abort.abort();
+      void held.promise.then((image) => image.revoke?.()).catch(() => undefined);
+    },
+  };
+}
+
+/**
+ * An image on the device. One inside the thread's folder loads on its own once its canvas is
+ * on screen, like the same image in Markdown; one outside it is fetched only when the viewer asks.
  */
 function DeviceImage({ target, executorId, executorOnline, children }: {
   target: Extract<ResolvedDesktopMediaTarget, { kind: 'desktop-image' }>;
@@ -72,63 +112,72 @@ function DeviceImage({ target, executorId, executorOnline, children }: {
 }) {
   const { t } = useI18n();
   const automatic = target.autoPreview ? target.previewFetchUrl : undefined;
+  // An explicit click asks for the original file, which may be larger than the preview allows.
+  const original = applyBrowserDownloadSizeCap(target.fetchUrl);
+  const keyOf = (url: string) => `${executorId}\0${url}`;
   const [state, setState] = useState<{ status: 'idle' | 'loading' | 'failed' } | { status: 'ready'; url: string }>({ status: 'idle' });
-  const release = useRef<(() => void) | null>(null);
-  const abort = useRef<AbortController | null>(null);
+  const held = useRef<{ release: () => void } | null>(null);
+  const host = useRef<HTMLDivElement>(null);
   const load = (url: string) => {
-    abort.current?.abort();
-    const controller = new AbortController();
-    abort.current = controller;
-    setState({ status: 'loading' });
+    held.current?.release();
     // The full image, not a thumbnail: marks are placed while zoomed in.
-    api
-      .fetchRemoteMedia(executorId, url, { thumbnail: false, signal: controller.signal })
-      .then((fetched) => {
-        if (controller.signal.aborted) {
-          fetched.revoke?.();
-          return;
-        }
-        release.current = fetched.revoke ?? null;
-        setState({ status: 'ready', url: fetched.url });
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setState({ status: 'failed' });
-      });
+    const hold = holdImageLoad(keyOf(url), async (signal) => {
+      const fetched = await api.fetchRemoteMedia(executorId, url, { thumbnail: false, signal });
+      return { url: fetched.url, revoke: fetched.revoke };
+    });
+    held.current = hold;
+    setState({ status: 'loading' });
+    hold.promise.then(
+      (image) => {
+        if (held.current === hold) setState({ status: 'ready', url: image.url });
+      },
+      () => {
+        if (held.current !== hold) return;
+        hold.release();
+        held.current = null;
+        setState({ status: 'failed' });
+      },
+    );
   };
   const loadRef = useRef(load);
   loadRef.current = load;
-  const host = useRef<HTMLDivElement>(null);
-  // Loads once per image, and only once it is on screen: a canvas in a tab the viewer never
-  // opens transfers nothing. After a failure or while offline the button below retries.
+  // What this canvas holds is given back only when it goes away, not when the device's
+  // connection state flips while the image is on screen.
+  useEffect(() => () => {
+    held.current?.release();
+    held.current = null;
+  }, []);
+  const pending = state.status === 'idle';
   useEffect(() => {
-    const element = host.current;
-    let observer: IntersectionObserver | null = null;
-    if (automatic && executorOnline && element) {
-      if (typeof IntersectionObserver === 'undefined') {
-        loadRef.current(automatic);
-      } else {
-        observer = new IntersectionObserver((entries) => {
-          if (!entries.some((entry) => entry.isIntersecting)) return;
-          observer?.disconnect();
-          loadRef.current(automatic);
-        });
-        observer.observe(element);
-      }
+    if (!pending) return;
+    // Another canvas over the same picture already has it: join that load, no transfer.
+    const loaded = [original, automatic].find((url) => url && imageLoads.has(keyOf(url)));
+    if (loaded) {
+      loadRef.current(loaded);
+      return;
     }
-    return () => {
-      observer?.disconnect();
-      abort.current?.abort();
-      release.current?.();
-      release.current = null;
-    };
-  }, [automatic]);
+    const element = host.current;
+    if (!automatic || !executorOnline || !element) return;
+    // Only once it is on screen: a canvas in a tab the viewer never opens transfers nothing.
+    if (typeof IntersectionObserver === 'undefined') {
+      loadRef.current(automatic);
+      return;
+    }
+    const observer = new IntersectionObserver((entries) => {
+      if (!entries.some((entry) => entry.isIntersecting)) return;
+      observer.disconnect();
+      loadRef.current(automatic);
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+    // Re-runs when the device comes back online, so an image that could not start then does now.
+  }, [automatic, original, executorOnline, pending]);
   if (state.status === 'ready') return <>{children(state.url)}</>;
   const busy = state.status === 'loading';
   return (
     <div ref={host} className="rich-answer-layout rich-answer-stack">
-      {/* An explicit click asks for the original file, which may be larger than the preview allows. */}
       <button type="button" className="rich-answer-btn is-quiet rich-answer-device-media" disabled={busy || !executorOnline} aria-busy={busy || undefined}
-        title={target.fileName} onClick={() => load(applyBrowserDownloadSizeCap(target.fetchUrl))}>
+        title={target.fileName} onClick={() => load(original)}>
         {busy ? <span className="nara-spin" aria-hidden="true"><Loader2 size={14} /></span> : <ImageIcon size={14} aria-hidden="true" />}
         <span>{target.fileName}</span>
       </button>

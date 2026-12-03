@@ -589,19 +589,58 @@ describe('Answer components in assistant replies', () => {
   });
 
   it('opens a part marked expand over the window and closes it with Escape', async () => {
-    const table: Op = { id: 't', kind: 'table', props: { label: 'Scenes', expand: true, style: { maxWidth: 400 }, columns: [{ key: 'scene', label: 'Scene' }], rows: [{ scene: 'Bridge' }] } };
-    renderRow({ kind: 'assistant', key: 'm-expand', text: fence([table]) });
+    const ops: Op[] = [
+      { id: 'box', kind: 'stack', props: { label: 'Report', expand: true, style: { maxWidth: 400, flexGrow: 3, padding: 12 } } },
+      { id: 't', kind: 'table', parent: 'box', props: { label: 'Scenes', expand: true, columns: [{ key: 'scene', label: 'Scene' }], rows: [{ scene: 'Bridge' }] } },
+    ];
+    renderRow({ kind: 'assistant', key: 'm-expand', text: fence(ops) });
     expect(document.querySelector('[role="dialog"]')).toBeNull();
-    // Offering a full view does not take the part's own style away.
-    expect(container.querySelector('.rich-answer-table-block')?.getAttribute('style')).toContain('max-width: min(400px, 100%)');
+    // The wrapper that carries the button is what the parent layout sees, so how the part sits
+    // in its parent moves there; how it looks inside stays on the part.
+    const wrapper = container.querySelector('.rich-answer-expandable')!;
+    expect(wrapper.getAttribute('style')).toContain('max-width: min(400px, 100%)');
+    expect(wrapper.getAttribute('style')).toContain('flex-grow: 3');
+    expect(wrapper.querySelector('.rich-answer-stack')?.getAttribute('style')).toContain('padding: 12px');
+
     await act(async () => container.querySelector<HTMLButtonElement>('.rich-answer-expand')!.click());
     const dialog = document.querySelector('[role="dialog"]')!;
     expect(dialog.querySelector('.rich-answer-table td')?.textContent).toBe('Bridge');
+    // One full view at a time: the table inside does not offer another one.
+    expect(dialog.querySelector('.rich-answer-expand')).toBeNull();
     // A click outside the panel does not dismiss it; only Close or Escape do.
     await act(async () => dialog.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })));
-    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
     await act(async () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
     expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it('fetches a device image for annotation once, shared with its full view', async () => {
+    const fetchMedia = vi.spyOn(api, 'fetchRemoteMedia').mockResolvedValue({ url: 'blob:shot', mimeType: 'image/png', size: 10 });
+    const marks: Op = { id: 'marks', kind: 'annotate', props: { label: 'Shot', src: '/work/cindy/out/shot.png', expand: true, style: { maxWidth: 320, padding: 8 } } };
+    renderRow({ kind: 'assistant', key: 'm-annotate-device', text: fence([marks]) });
+    await settle();
+    expect(fetchMedia).toHaveBeenCalledTimes(1);
+    // The full image, for placing marks while zoomed in.
+    expect(fetchMedia.mock.calls[0]![2]).toMatchObject({ thumbnail: false });
+    expect(container.querySelector('.rich-annotate-image img')?.getAttribute('src')).toBe('blob:shot');
+    // The canvas takes no style itself; its shell carries the node's.
+    expect(container.querySelector('.rich-answer-content')?.getAttribute('style')).toContain('padding: 8px');
+
+    await act(async () => container.querySelector<HTMLButtonElement>('.rich-answer-expand')!.click());
+    await settle();
+    expect(document.querySelector('[role="dialog"] .rich-annotate-image img')?.getAttribute('src')).toBe('blob:shot');
+    expect(fetchMedia).toHaveBeenCalledTimes(1);
+    await act(async () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+  });
+
+  it('starts a fresh canvas when an annotation image that failed is replaced', async () => {
+    const withSrc = (src: string) => fence([{ id: 'marks', kind: 'annotate', props: { src, alt: 'Shot' } }]);
+    renderRow({ kind: 'assistant', key: 'm-annotate-src', text: withSrc('https://example.com/missing.png') });
+    await act(async () => container.querySelector('.rich-annotate-image img')!.dispatchEvent(new Event('error')));
+    expect(container.querySelector('.rich-annotate')).toBeNull();
+    expect(container.textContent).toContain("This image isn't available");
+    renderRow({ kind: 'assistant', key: 'm-annotate-src', text: withSrc('https://example.com/shot.png') });
+    expect(container.querySelector('.rich-annotate-image img')?.getAttribute('src')).toBe('https://example.com/shot.png');
   });
 
   it('turns a click on an annotated image into a numbered mark the answer can send', async () => {
