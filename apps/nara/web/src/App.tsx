@@ -6465,7 +6465,8 @@ export function App() {
           ? preflightHint
           : await api.getWorktreeRemovalPreview(thread.id);
       if (preflight !== 'clean') {
-        setThreadModal({ kind: 'archive', threadId: thread.id, preflight });
+        // The preview is async: never replace a dialog the user opened in the meantime.
+        setThreadModal((prev) => prev ?? { kind: 'archive', threadId: thread.id, preflight });
         return;
       }
       try {

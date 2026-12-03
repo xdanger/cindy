@@ -83,6 +83,14 @@ export function useThreadHoverCard(enabled: boolean) {
 
   useEffect(() => clearTimer, [clearTimer]);
 
+  // The anchor is measured once; a resized window invalidates it, so close instead of drifting.
+  const isOpen = hover !== null;
+  useEffect(() => {
+    if (!isOpen) return;
+    window.addEventListener('resize', dismiss);
+    return () => window.removeEventListener('resize', dismiss);
+  }, [isOpen, dismiss]);
+
   return { hover, onRowPointerEnter, dismiss };
 }
 
