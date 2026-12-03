@@ -158,6 +158,39 @@ describe('useThreadPrStatus', () => {
     expect(seen).toEqual([]);
   });
 
+  it('asks again when a cue arrives while an earlier read is still on its way', async () => {
+    // The read in flight was asked before the request was linked, so its empty answer is stale.
+    let answerFirst: (entries: ThreadPrEntry[]) => void = () => {};
+    getThreadPrStatus
+      .mockReturnValueOnce(new Promise((resolve) => (answerFirst = resolve)))
+      .mockResolvedValue([entry('merged')]);
+    await mount();
+    await advance(0);
+    await act(async () => setProps({ signal: 'b' }));
+    await advance(0);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(1);
+    await act(async () => answerFirst([]));
+    await advance(0);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(2);
+    expect(seen.map((item) => item.ref.prNumber)).toEqual([7]);
+  });
+
+  it('reads again on returning to the page once the last answer is a minute old', async () => {
+    getThreadPrStatus.mockResolvedValue([]);
+    await mount();
+    await advance(0);
+    // Nothing linked: no timer runs, however long the page stays open.
+    await advance(30 * 60_000);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(1);
+    window.dispatchEvent(new Event('focus'));
+    await advance(0);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(2);
+    // Clicking in and out of the window does not read each time.
+    window.dispatchEvent(new Event('focus'));
+    await advance(30_000);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(2);
+  });
+
   it('drops an answer that arrives after the account changed', async () => {
     let answer: (entries: ThreadPrEntry[]) => void = () => {};
     getThreadPrStatus.mockReturnValue(new Promise((resolve) => (answer = resolve)));

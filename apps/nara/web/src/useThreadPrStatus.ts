@@ -8,6 +8,8 @@ import { threadPrCache } from './threadPrStatusCache';
 const MIN_REREAD_MS = 10_000;
 /** A new link or a finished turn is followed by the computer saving and linking it; read after that. */
 const SETTLE_MS = 1_200;
+/** Coming back to the page reads again only if the last answer is at least this old. */
+const RETURN_REREAD_MS = 60_000;
 /** Unanswered first reads are tried again a few times, then left until the next cue. */
 const RETRY_DELAYS_MS = [5_000, 20_000, 60_000] as const;
 const MAX_CACHED_THREADS = 64;
@@ -47,6 +49,9 @@ function readThreadPrStatus(threadId: string): Promise<boolean> {
  * Reads when the task is opened, again shortly after `signal` changes (the transcript gained a
  * request link or a turn ended), and every 90 seconds while a request can still change. Nothing is
  * read while `enabled` is false or the page is hidden.
+ *
+ * The computer does not announce a request linked or reopened elsewhere, and nothing here polls
+ * for one. Returning to the page is the cue instead: whoever changed it elsewhere comes back.
  */
 export function useThreadPrStatus({
   threadId,
@@ -72,14 +77,17 @@ export function useThreadPrStatus({
       if (timer !== null) window.clearTimeout(timer);
       timer = null;
     };
-    const schedule = (delayMs: number) => {
+    const schedule = (delayMs: number, afterCue = false) => {
       clearTimer();
       if (disposed || document.hidden) return;
-      timer = window.setTimeout(() => void load(), delayMs);
+      timer = window.setTimeout(() => void load(afterCue), Math.max(0, delayMs));
     };
     let failures = 0;
-    const load = async () => {
+    const load = async (afterCue: boolean) => {
       timer = null;
+      // An answer already on its way may have been asked before the cue: let it land, then ask again.
+      if (afterCue) await inflight.get(threadId);
+      if (disposed || startedIn !== threadPrCache.generation) return;
       const learned = await readThreadPrStatus(threadId);
       if (disposed || startedIn !== threadPrCache.generation) return;
       const entries = cache.get(threadId)?.entries ?? EMPTY;
@@ -98,19 +106,29 @@ export function useThreadPrStatus({
     };
     const start = () => {
       const cached = cache.get(threadId);
-      schedule(cached ? Math.max(SETTLE_MS, MIN_REREAD_MS - (Date.now() - cached.fetchedAt)) : 0);
+      schedule(cached ? Math.max(SETTLE_MS, MIN_REREAD_MS - (Date.now() - cached.fetchedAt)) : 0, true);
+    };
+    const resume = () => {
+      if (document.hidden) return;
+      const cached = cache.get(threadId);
+      if (!cached) return start();
+      const age = Date.now() - cached.fetchedAt;
+      if (age >= RETURN_REREAD_MS) schedule(0, true);
+      else if (timer === null && cached.entries.some(isLivePrEntry)) schedule(PR_STATUS_REFRESH_INTERVAL_MS - age);
     };
     const onVisibilityChange = () => {
       if (document.hidden) clearTimer();
-      else start();
+      else resume();
     };
 
     start();
     document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('focus', resume);
     return () => {
       disposed = true;
       clearTimer();
       document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('focus', resume);
     };
   }, [threadId, enabled, signal]);
 

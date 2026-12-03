@@ -161,7 +161,11 @@ export function buildTranscriptRows(items: readonly TranscriptItem[], inTurn: bo
       }
       const folds =
         item.kind === 'activity' ||
-        (item.kind === 'assistant' && !answer.has(i) && !item.isLive && !isDeliveryProseText(item.text));
+        (item.kind === 'assistant' &&
+          !answer.has(i) &&
+          !item.isLive &&
+          !item.carriesToolMedia &&
+          !isDeliveryProseText(item.text));
       if (folds) {
         run.push({ item: item as AssistantItem | ActivityItem, index: i });
         continue;
@@ -247,29 +251,41 @@ export function buildWorkBeats(children: readonly WorkFoldChild[], maxBeats: num
   const cap = Math.max(1, maxBeats);
   if (total <= cap) return groups.map((steps) => sampleBeats(steps, steps.length));
   if (groups.length > cap) return [sampleBeats(groups.flat(), cap)];
-  return groups.map((steps) =>
-    sampleBeats(steps, Math.min(steps.length, Math.max(1, Math.round((steps.length * cap) / total)))),
-  );
+  // One tick per group first, then the rest of the budget by size, largest remainder first, so
+  // the strip never draws more than `cap` ticks.
+  const spare = cap - groups.length;
+  const shares = groups.map((steps) => ((steps.length - 1) * spare) / (total - groups.length));
+  const counts = shares.map((share) => 1 + Math.floor(share));
+  let left = cap - counts.reduce((sum, count) => sum + count, 0);
+  const byRemainder = shares
+    .map((share, index) => ({ index, remainder: share - Math.floor(share) }))
+    .sort((a, b) => b.remainder - a.remainder);
+  for (const { index } of byRemainder) {
+    if (left <= 0) break;
+    if (counts[index]! >= groups[index]!.length) continue;
+    counts[index]! += 1;
+    left -= 1;
+  }
+  return groups.map((steps, index) => sampleBeats(steps, Math.min(steps.length, counts[index]!)));
 }
 
 export function collectWorkSteps(children: readonly WorkFoldChild[]): ActivityStep[] {
   return children.flatMap((child) => (child.item.kind === 'activity' ? child.item.steps : []));
 }
 
-/** What the fold's steps produced, shown under the fold whether it is open or not. */
-export function collectWorkMedia(children: readonly WorkFoldChild[]): TranscriptToolMedia[] {
-  const seen = new Set<string>();
-  const media: TranscriptToolMedia[] = [];
-  for (const child of children) {
-    if (child.item.kind !== 'activity' || !child.item.media) continue;
-    for (const entry of child.item.media) {
-      const key = `${entry.kind}:${entry.url}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      media.push(entry);
-    }
-  }
-  return media;
+/**
+ * What the fold's steps produced, shown under the fold whether it is open or not. Each group of
+ * steps keeps its own strip and key: a later step may write a new image to the same path, and
+ * the key is what tells the two versions apart.
+ */
+export function collectWorkMedia(
+  children: readonly WorkFoldChild[],
+): Array<{ key: string; media: readonly TranscriptToolMedia[] }> {
+  return children.flatMap((child) =>
+    child.item.kind === 'activity' && child.item.media?.length
+      ? [{ key: child.item.key, media: child.item.media }]
+      : [],
+  );
 }
 
 /** The fold holding a message, for opening it when a link points at that message. */

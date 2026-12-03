@@ -69,6 +69,9 @@ describe('mergePrEntries', () => {
     const failed: PrStatusResult = { ok: false, owner: 'acme', repo: 'app', prNumber: 1, reason: 'fetch-failed' };
     expect(mergePrEntries([merged], [{ ref: ref(1), status: null }])[0]!.status).toEqual(merged.status);
     expect(mergePrEntries([merged], [{ ref: ref(1), status: failed }])[0]!.status).toEqual(merged.status);
+    // The computer answered that the request is gone: "ready to merge" must not linger.
+    const gone: PrStatusResult = { ok: false, owner: 'acme', repo: 'app', prNumber: 1, reason: 'not-found' };
+    expect(mergePrEntries([merged], [{ ref: ref(1), status: gone }])[0]!.status).toEqual(gone);
     // A request seen for the first time has nothing to fall back on.
     expect(mergePrEntries([merged], [{ ref: ref(2), status: null }])[0]!.status).toBeNull();
     // A fresh answer always wins.
@@ -85,6 +88,17 @@ describe('isLivePrEntry', () => {
     expect(live(ok(1, { status: 'draft' }))).toBe(true);
     expect(live(ok(1, { status: 'merged' }))).toBe(false);
     expect(live(ok(1, { status: 'closed' }))).toBe(false);
+    const failure = (reason: 'fetch-failed' | 'not-found' | 'gh-not-logged-in'): PrStatusResult => ({
+      ok: false,
+      owner: 'acme',
+      repo: 'app',
+      prNumber: 1,
+      reason,
+    });
+    // A passing failure is tried again; one that needs something outside to change is not.
+    expect(live(failure('fetch-failed'))).toBe(true);
+    expect(live(failure('not-found'))).toBe(false);
+    expect(live(failure('gh-not-logged-in'))).toBe(false);
   });
 });
 

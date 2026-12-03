@@ -168,6 +168,11 @@ export type TranscriptItem =
        */
       stateKey?: string;
       usage?: TranscriptTurnUsage;
+      /**
+       * This reply draws something the steps before it produced, so that output was dropped from
+       * their strip. Hiding the reply would hide the only copy.
+       */
+      carriesToolMedia?: boolean;
     }
   | { kind: 'error'; key: string; text: string }
   | {
@@ -2414,6 +2419,7 @@ export function buildTranscriptItems(
     if (renderedUrls.size === 0) continue;
     const filtered = cur.media.filter((entry) => !renderedUrls.has(entry.url));
     if (filtered.length === cur.media.length) continue;
+    next.carriesToolMedia = true;
     if (filtered.length > 0) {
       cur.media = filtered;
     } else {

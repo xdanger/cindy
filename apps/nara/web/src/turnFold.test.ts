@@ -212,36 +212,54 @@ describe('work fold helpers', () => {
     const beats = buildWorkBeats(fold.children, 40).flat();
     expect(beats.length).toBeLessThanOrEqual(40);
     expect(beats.filter((beat) => beat.error)).toHaveLength(1);
+    // Many small groups beside one large one still fit the budget.
+    const uneven = [user('u1', 0), say('a', 1)];
+    for (let i = 0; i < 39; i += 1) uneven.push(...tool(`big${i}`, 2 + i));
+    for (let i = 0; i < 10; i += 1) uneven.push(say(`n${i}`, 100 + i * 2), ...tool(`small${i}`, 101 + i * 2));
+    uneven.push(say('answer', 200));
+    const clusters = buildWorkBeats(folds(rowsOf(uneven))[0]!.children, 40);
+    expect(clusters).toHaveLength(11);
+    expect(clusters.flat()).toHaveLength(40);
     // Under the cap every step has its own tick.
     expect(buildWorkBeats(fold.children, 200).flat()).toHaveLength(100);
   });
 
-  it('gathers what the folded steps produced once per file', () => {
-    const image = { ok: true, result: { xdt_image_url: 'cindy-media://blobs/a.png' } };
-    const fold = folds(
-      rowsOf([
-        user('u1', 0),
-        say('a', 1),
-        {
-          id: 'g1-use',
-          toolUseId: 'g1',
-          role: 'tool_use',
-          content: { toolName: 'ghost_call', input: { tool: 'draw' } },
-          createdAt: at(2),
-        },
-        { id: 'g1-result', toolUseId: 'g1', role: 'tool_result', content: image, createdAt: at(3) },
-        say('b', 4),
-        {
-          id: 'g2-use',
-          toolUseId: 'g2',
-          role: 'tool_use',
-          content: { toolName: 'ghost_call', input: { tool: 'draw' } },
-          createdAt: at(5),
-        },
-        { id: 'g2-result', toolUseId: 'g2', role: 'tool_result', content: image, createdAt: at(6) },
-        say('answer', 10),
-      ]),
-    )[0]!;
-    expect(collectWorkMedia(fold.children).map((entry) => entry.url)).toEqual(['cindy-media://blobs/a.png']);
+  it('keeps what each group of steps produced apart, and never folds the reply that shows it', () => {
+    const image = (name: string) => ({ ok: true, result: { xdt_image_url: `cindy-media://blobs/${name}.png` } });
+    const draw = (id: string, seconds: number, result: unknown): RawMessage[] => [
+      {
+        id: `${id}-use`,
+        toolUseId: id,
+        role: 'tool_use',
+        content: { toolName: 'ghost_call', input: { tool: 'draw' } },
+        createdAt: at(seconds),
+      },
+      { id: `${id}-result`, toolUseId: id, role: 'tool_result', content: result, createdAt: at(seconds + 1) },
+    ];
+    const rows = rowsOf([
+      user('u1', 0),
+      say('a', 1),
+      ...draw('g1', 2, image('same')),
+      say('b', 4),
+      // The same address again: a later step may have written a new image there.
+      ...draw('g2', 5, image('same')),
+      say('c', 7),
+      ...draw('g3', 8, image('shown')),
+      // A short note that draws the last image itself, by reference.
+      say('preview', 10, 'Here it is: ![Preview][result]\n\n[result]: cindy-media://blobs/shown.png'),
+      ...tool('t4', 12),
+      say('answer', 20),
+    ]);
+    expect(shape(rows)).toEqual([
+      'user:u1',
+      'work[a act-g1-use b act-g2-use c act-g3-use] tail=0',
+      'assistant:preview',
+      'activity:act-t4-use',
+      'assistant:answer',
+    ]);
+    expect(collectWorkMedia(folds(rows)[0]!.children).map((group) => [group.key, group.media.length])).toEqual([
+      ['act-g1-use', 1],
+      ['act-g2-use', 1],
+    ]);
   });
 });

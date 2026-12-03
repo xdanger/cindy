@@ -3319,6 +3319,7 @@ export function ThreadView({
     threadId: activeThread.id,
     enabled:
       isChatTabActive &&
+      !covered &&
       activeThread.executorOnline &&
       Boolean(activeThread.sessionId) &&
       !activeThread.remoteHostId &&
@@ -3728,6 +3729,7 @@ export function ThreadView({
     renderTranscriptItem(child.item, child.index, true, liveTail);
   const renderWorkMedia = (media: readonly TranscriptToolMedia[], cacheScope: string) => (
     <ToolMediaStrip
+      key={cacheScope}
       media={media}
       mediaContext={{
         executorId: activeThread.executorId,
@@ -4106,9 +4108,9 @@ export function ThreadView({
                 </div>
               )}
 
-              {transcriptItems.length > 0 && (
-                <PrStatusPanel threadId={activeThread.id} entries={prEntries} />
-              )}
+              {/* Not tied to the transcript: a task keeps the requests linked by hand after its
+                  messages are cleared. */}
+              <PrStatusPanel threadId={activeThread.id} entries={prEntries} />
             </div>
             </RichAnswerHostProvider>
           </div>

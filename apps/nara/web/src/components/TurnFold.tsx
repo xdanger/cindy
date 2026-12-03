@@ -240,7 +240,7 @@ export function TurnFold({
         );
       })}
 
-      {media.length > 0 && renderMedia(media, row.key)}
+      {media.map((group) => renderMedia(group.media, group.key))}
     </div>
   );
 }
