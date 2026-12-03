@@ -1,0 +1,374 @@
+// @vitest-environment jsdom
+// Basis: Nara showed an assistant reply's `cindy-ui` block as a raw code block of JSON operations, because the whole reply went to Markdown. Replies now draw those blocks as answer components.
+// Coverage gap: No Nara test rendered an assistant reply holding a component block; MarkdownProse.test only covers Markdown and user messages.
+// Minimal failing input: An assistant row whose text holds a ```cindy-ui fence with one `create` line printed that line verbatim; a block still streaming its last line reported "could not be displayed"; a `send` button had no path to the thread.
+// Tier: unit (jsdom; ThreadView's browser runtime imports need it)
+import React, { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.hoisted(() => {
+  const store = new Map<string, string>();
+  const storage: Storage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, String(v)),
+    removeItem: (k: string) => void store.delete(k),
+    clear: () => store.clear(),
+    key: (i: number) => [...store.keys()][i] ?? null,
+    get length() {
+      return store.size;
+    },
+  };
+  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
+});
+
+import { api } from '../api';
+import { threadDraftSync } from '../draftSync';
+import { I18nProvider } from '../i18n';
+import { clearRichAnswerViewState, mergeRichAnswerViewState } from '../richAnswerHost';
+import type { TranscriptItem } from '../transcriptModel';
+import type { RawMessage, StreamingState, UnifiedThread } from '../types';
+import { ThreadView, TranscriptItemRow } from './ThreadView';
+
+type Op = { id: string; kind: string; parent?: string; props?: Record<string, unknown> };
+
+const lines = (ops: readonly Op[]): string[] =>
+  ops.map((op, index) => JSON.stringify({ ...(index === 0 ? { version: 1 } : {}), seq: index + 1, op: 'create', ...op }));
+const fence = (ops: readonly Op[]): string => `\`\`\`cindy-ui\n${lines(ops).join('\n')}\n\`\`\``;
+
+const SEND_FORM: Op[] = [
+  { id: 'where', kind: 'input', props: { label: 'Destination', default: 'the park' } },
+  { id: 'go', kind: 'button', props: { label: 'Plan it', send: { op: 'concat', args: ['/plan a trip to ', { ref: 'where' }] } } },
+];
+
+const IDLE_STREAMING: StreamingState = { text: '', thinking: '', tools: [], segments: [], active: false };
+
+function makeThread(overrides: Partial<UnifiedThread> = {}): UnifiedThread {
+  return {
+    id: 'dev-1::s-1',
+    sessionId: 's-1',
+    executorId: 'dev-1',
+    executorName: 'Mac Studio',
+    executorOnline: true,
+    title: 'Answer components',
+    preview: null,
+    workingDir: '/work/cindy',
+    projectDir: '/work/cindy',
+    projectName: 'cindy',
+    agentKind: 'codex',
+    model: 'gpt-5',
+    status: 'active',
+    pinned: false,
+    running: false,
+    needsYou: false,
+    waitingOn: 'none',
+    pendingInteractionCount: 0,
+    createdAt: 1_000,
+    updatedAt: 2_000,
+    ...overrides,
+  };
+}
+
+async function settle(): Promise<void> {
+  await act(async () => {
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  });
+}
+
+describe('Answer components in assistant replies', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    HTMLElement.prototype.scrollIntoView = () => {};
+    if (typeof globalThis.ResizeObserver === 'undefined') {
+      globalThis.ResizeObserver = class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      };
+    }
+    localStorage.clear();
+    clearRichAnswerViewState();
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      cb(0);
+      return 1;
+    });
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    vi.restoreAllMocks();
+  });
+
+  function renderRow(item: TranscriptItem, opts: { streaming?: boolean } = {}): void {
+    act(() => {
+      root.render(
+        <I18nProvider initialLocale="en">
+          <TranscriptItemRow
+            item={item}
+            executorId="dev-1"
+            executorOnline
+            workingDir="/work/cindy"
+            sessionId="s-1"
+            visible
+            streaming={opts.streaming}
+            onPreviewImage={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+  }
+
+  function renderThread(opts: {
+    messages: RawMessage[];
+    thread?: UnifiedThread;
+    onSend: (...args: unknown[]) => Promise<void>;
+  }): void {
+    vi.spyOn(api, 'retainDeviceConfig').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'getDeviceConfigSnapshot').mockReturnValue({
+      primaryLoaded: true,
+      coreReady: true,
+      hasStalePrimary: false,
+      remoteCatalogsFresh: true,
+      hasStaleWorkdirs: false,
+      meta: { agents: [{ id: 'codex', name: 'Codex' }], providers: [], workdirs: ['/work/cindy'] },
+    } as ReturnType<typeof api.getDeviceConfigSnapshot>);
+    vi.spyOn(api, 'subscribeEvents').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'listSlashCommands').mockResolvedValue({ commands: [] });
+    act(() => {
+      root.render(
+        <I18nProvider initialLocale="en">
+          <ThreadView
+            accountScope="user-1"
+            featureTabs={[]}
+            activeTabId="chat"
+            activeThread={opts.thread ?? makeThread()}
+            messages={opts.messages}
+            streaming={IDLE_STREAMING}
+            pendingInteractions={[]}
+            inputProjection={{ pendingQueue: [], queuePaused: false, turnInProgress: false, error: null, errorRetryText: null }}
+            inTurn={false}
+            loadingMessages={false}
+            shortcuts={{ sendMessage: '⌘↩', closeTab: '⌘W' }}
+            onSelectTab={() => undefined}
+            onCloseTab={() => undefined}
+            onSend={opts.onSend}
+            onAbort={async () => undefined}
+            onArchiveToggle={async () => undefined}
+            onResolveInteraction={async () => undefined}
+            modelSwitchIntent={null}
+          />
+        </I18nProvider>,
+      );
+    });
+  }
+
+  const sendButton = (): HTMLButtonElement => {
+    const button = container.querySelector<HTMLButtonElement>('.rich-answer-send > button');
+    if (!button) throw new Error('send button not rendered');
+    return button;
+  };
+
+  it('draws a finished block as components between its Markdown, and copies it as readable text', async () => {
+    const writeText = vi.fn(async (_text: string) => undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    const text = [
+      'Here is **the summary**.',
+      fence([
+        { id: 'title', kind: 'heading', props: { text: 'Frame time' } },
+        { id: 'fps', kind: 'stat', props: { label: 'Per frame', value: 3.99, suffix: ' ms' } },
+        { id: 'shot', kind: 'image', props: { src: '/work/cindy/out/shot 1.png', alt: 'Night scene' } },
+      ]),
+      'Anything else?',
+    ].join('\n\n');
+    act(() => {
+      root.render(
+        <I18nProvider initialLocale="en">
+          <TranscriptItemRow
+            item={{ kind: 'assistant', key: 'm-done', text }}
+            executorId="dev-1"
+            executorOnline
+            workingDir="/work/cindy"
+            sessionId="s-1"
+            visible
+            showActionBar
+            onPreviewImage={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    expect(container.querySelector('.rich-answer-heading')?.textContent).toBe('Frame time');
+    expect(container.querySelector('.rich-answer-stat output')?.textContent).toBe('3.99 ms');
+    expect(container.querySelector('strong')?.textContent).toBe('the summary');
+    expect(container.textContent).toContain('Anything else?');
+    expect(container.textContent).not.toContain('"op"');
+    expect(container.querySelector('.nara-code-block')).toBeNull();
+    // A file on the device goes through Nara's device image loader, never straight into <img src>.
+    expect(container.querySelector('.rich-answer-media .nara-md-image-slot')).not.toBeNull();
+    expect(container.querySelector('img[src^="/work"]')).toBeNull();
+
+    const copy = container.querySelector<HTMLButtonElement>('.nara-msg-action-bar button, .nara-msg-actions button');
+    await act(async () => {
+      copy?.click();
+      await Promise.resolve();
+    });
+    expect(writeText).toHaveBeenCalledTimes(1);
+    const copied = writeText.mock.calls[0]![0];
+    expect(copied).toContain('Frame time');
+    expect(copied).toContain('Per frame: 3.99 ms');
+    expect(copied).not.toContain('"op"');
+  });
+
+  it('keeps a block that is still streaming its last line quiet until the reply completes', () => {
+    const [first, second] = lines(SEND_FORM);
+    const partial = `Pick a place:\n\n\`\`\`cindy-ui\n${first}\n${second!.slice(0, 40)}`;
+    renderRow({ kind: 'assistant', key: 'm-live', text: partial }, { streaming: true });
+
+    expect(container.querySelector('input.rich-answer-input')).not.toBeNull();
+    expect(container.textContent).not.toContain('could not be displayed');
+    expect(container.textContent).not.toContain('"op"');
+    expect(container.querySelector('.rich-answer-send')).toBeNull();
+
+    const whole = `Pick a place:\n\n\`\`\`cindy-ui\n${first}\n${second}\n\`\`\``;
+    renderRow({ kind: 'assistant', key: 'm-live', text: whole }, { streaming: true });
+    expect(sendButton().textContent).toBe('Plan it');
+    // Outside a thread there is nowhere to send to, so the button cannot be pressed.
+    expect(sendButton().disabled).toBe(true);
+  });
+
+  it('sends the button text literally through the thread, once, without touching the draft', async () => {
+    threadDraftSync.updateDraft('user-1', 'dev-1::s-1', { text: 'half-written', attachments: [], stashedDrafts: [] }, { immediatePersist: true });
+    const onSend = vi.fn(async (..._args: unknown[]) => undefined);
+    onSend.mockRejectedValueOnce(new Error('link dropped'));
+    renderThread({ messages: [{ id: 'm-send', role: 'assistant', content: fence(SEND_FORM), createdAt: 1_500 }], onSend });
+    await settle();
+
+    const field = container.querySelector<HTMLInputElement>('input.rich-answer-input')!;
+    expect(field.value).toBe('the park');
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'the museum');
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(container.querySelector('.rich-answer-send-preview')?.textContent).toBe('/plan a trip to the museum');
+
+    await act(async () => sendButton().click());
+    await settle();
+    expect(container.querySelector('.rich-answer-send [role="alert"]')?.textContent).toContain('was not submitted');
+    expect(sendButton().disabled).toBe(false);
+
+    await act(async () => sendButton().click());
+    await settle();
+    expect(sendButton().textContent).toBe('Submitted');
+    expect(sendButton().disabled).toBe(true);
+    await act(async () => sendButton().click());
+    await settle();
+
+    expect(onSend).toHaveBeenCalledTimes(2);
+    const [failed, accepted] = onSend.mock.calls as [unknown[], unknown[]];
+    // Literal text: a leading slash is not resolved into command ranges, and no attachments ride along.
+    expect(accepted.slice(0, 3)).toEqual(['/plan a trip to the museum', 'send', undefined]);
+    expect(Object.keys(accepted[3] as object)).toEqual(['clientId']);
+    // The retry reuses the failed attempt's id so the device accepts the text at most once.
+    expect((accepted[3] as { clientId: string }).clientId).toBe((failed[3] as { clientId: string }).clientId);
+    expect(threadDraftSync.getDraft('user-1', 'dev-1::s-1').text).toBe('half-written');
+  });
+
+  it('gives two buttons that send the same text their own delivery ids', async () => {
+    const onSend = vi.fn(async (..._args: unknown[]) => undefined);
+    const twins: Op[] = [
+      { id: 'a', kind: 'button', props: { label: 'Yes', send: 'Go ahead' } },
+      { id: 'b', kind: 'button', props: { label: 'Yes, really', send: 'Go ahead' } },
+    ];
+    renderThread({ messages: [{ id: 'm-twins', role: 'assistant', content: fence(twins), createdAt: 1_500 }], onSend });
+    await settle();
+    const buttons = [...container.querySelectorAll<HTMLButtonElement>('.rich-answer-send > button')];
+    await act(async () => buttons[0]!.click());
+    await act(async () => buttons[1]!.click());
+    await settle();
+    expect(onSend).toHaveBeenCalledTimes(2);
+    const ids = onSend.mock.calls.map((call) => (call[3] as { clientId: string }).clientId);
+    // The device drops a repeated id, so a shared one would lose the second message.
+    expect(new Set(ids).size).toBe(2);
+  });
+
+  it('carries entries from a live reply to its saved row, and not into the next live reply', async () => {
+    const text = fence(SEND_FORM);
+    const typeInto = async (value: string) => {
+      const field = container.querySelector<HTMLInputElement>('input.rich-answer-input')!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value);
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    };
+    const shown = () => container.querySelector<HTMLInputElement>('input.rich-answer-input')!.value;
+
+    renderRow({ kind: 'assistant', key: 'live-text', text, isLive: true, persistId: 'm-9', createdAtMs: 10 });
+    await typeInto('the harbour');
+    // The device saved the reply: the row now comes from history under the message id.
+    renderRow({ kind: 'assistant', key: 'm-9', text, createdAtMs: 10 });
+    expect(shown()).toBe('the harbour');
+
+    // A reply whose id the device has not announced yet is told apart by when it started.
+    renderRow({ kind: 'assistant', key: 'live-text', text, isLive: true, createdAtMs: 20 });
+    await typeInto('the hills');
+    renderRow({ kind: 'assistant', key: 'live-text', text, isLive: true, createdAtMs: 30 });
+    expect(shown()).toBe('the park');
+  });
+
+  it('draws a deep chain of single-child tabs once per level', () => {
+    // Drawing each child both before and inside the tabs branch doubled the work per level:
+    // 30 levels meant about a billion draws and a frozen thread.
+    const depth = 30;
+    const chain: Op[] = Array.from({ length: depth }, (_, level) => ({
+      id: `t${level}`,
+      kind: 'tabs',
+      ...(level > 0 ? { parent: `t${level - 1}` } : {}),
+      props: { label: `L${level}` },
+    }));
+    chain.push({ id: 'leaf', kind: 'text', parent: `t${depth - 1}`, props: { text: 'bottom of the chain' } });
+    renderRow({ kind: 'assistant', key: 'm-deep', text: fence(chain) });
+    expect(container.querySelectorAll('.rich-answer-text')).toHaveLength(1);
+    expect(container.querySelector('.rich-answer-text')?.textContent).toBe('bottom of the chain');
+  });
+
+  it.each([
+    {
+      name: 'a tab that changed nothing leaves another tab\'s newer entry alone',
+      stored: [['a', { v: 'newer' }], ['b', { v: 2 }]],
+      seen: [['a', { v: 'old' }]],
+      next: [['a', { v: 'old' }]],
+      expected: null,
+    },
+    {
+      name: 'only the entry this tab changed is written over the stored snapshot',
+      stored: [['a', { v: 'newer' }], ['b', { v: 2 }]],
+      seen: [['a', { v: 'old' }], ['c', { v: 1 }]],
+      next: [['a', { v: 'old' }], ['c', { v: 5 }]],
+      expected: [['a', { v: 'newer' }], ['b', { v: 2 }], ['c', { v: 5 }]],
+    },
+  ])('saves view state across browser tabs: $name', ({ stored, seen, next, expected }) => {
+    const snapshot = (entries: unknown) => JSON.stringify({ version: 1, entries });
+    const merged = mergeRichAnswerViewState(snapshot(stored), snapshot(seen), snapshot(next));
+    expect(merged === null ? null : JSON.parse(merged).entries).toEqual(expected);
+  });
+
+  it('disables the send button while the device that owns the thread is offline', async () => {
+    const onSend = vi.fn(async (..._args: unknown[]) => undefined);
+    renderThread({
+      thread: makeThread({ executorOnline: false }),
+      messages: [{ id: 'm-offline', role: 'assistant', content: fence(SEND_FORM), createdAt: 1_500 }],
+      onSend,
+    });
+    await settle();
+    expect(sendButton().disabled).toBe(true);
+    await act(async () => sendButton().click());
+    expect(onSend).not.toHaveBeenCalled();
+  });
+});

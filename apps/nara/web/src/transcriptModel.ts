@@ -161,6 +161,8 @@ export type TranscriptItem =
       createdAtMs?: number;
       text: string;
       isLive?: boolean;
+      /** Device message id a live row will be saved under, once the device has announced it. */
+      persistId?: string;
       usage?: TranscriptTurnUsage;
     }
   | { kind: 'error'; key: string; text: string }
@@ -780,6 +782,7 @@ type FlatEvent =
       clientId?: string;
       text: string;
       isLive?: boolean;
+      persistId?: string;
       usage?: TranscriptTurnUsage;
       timestampMs?: number;
       clock?: TimestampClock;
@@ -1936,6 +1939,7 @@ export function buildTranscriptItems(
               key: entry.key,
               text: entry.text,
               isLive: true,
+              ...(entry.persistId ? { persistId: entry.persistId } : {}),
               ...(atMs !== undefined ? { timestampMs: atMs, clock: 'local' as const } : {}),
             },
           });
@@ -2250,6 +2254,7 @@ export function buildTranscriptItems(
         ...(ev.timestampMs !== undefined ? { createdAtMs: ev.timestampMs } : {}),
         text: ev.text,
         ...(ev.isLive ? { isLive: true } : {}),
+        ...(ev.persistId ? { persistId: ev.persistId } : {}),
         ...(ev.usage ? { usage: ev.usage } : {}),
       });
       continue;

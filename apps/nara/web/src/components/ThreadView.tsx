@@ -128,7 +128,9 @@ import {
   type MarkdownComposerHandle,
 } from './MarkdownComposer';
 import { projectSlashCommandsInText } from '@cindy/maker-shared/composer-palette';
-import { MarkdownProse, UserMessageMarkdown } from './MarkdownProse';
+import { RichAnswerHostProvider, type RichAnswerHost } from '../richAnswerHost';
+import { AssistantBody, assistantPlainText } from './AssistantBody';
+import { UserMessageMarkdown } from './MarkdownProse';
 import { ToolMediaStrip } from './DesktopMediaViews';
 import { MessageActionBar } from './MessageActionBar';
 import { ModelPicker } from './ModelPicker';
@@ -281,6 +283,16 @@ function FeatureTabIcon({ kind, size = 12 }: { kind: ThreadFeatureTabKind; size?
   }
 }
 
+/**
+ * Identity of a reply for the entries a viewer makes in its components. A live row is saved
+ * under the device's message id, so it uses that id as soon as the device announces it and its
+ * entries carry over; before that the reply's start time keeps it apart from other live replies.
+ */
+function answerStateKey(item: Extract<TranscriptItem, { kind: 'assistant' }>): string {
+  if (!item.isLive) return item.key;
+  return item.persistId ?? `live:${item.createdAtMs ?? ''}`;
+}
+
 export const TranscriptItemRow = memo(
   function TranscriptItemRow({
     item,
@@ -291,6 +303,7 @@ export const TranscriptItemRow = memo(
     sessionId,
     remoteHostId,
     visible,
+    streaming = false,
     showActionBar = false,
     alwaysShowActionBar = false,
     canFork = false,
@@ -312,6 +325,8 @@ export const TranscriptItemRow = memo(
     sessionId?: string | null;
     remoteHostId?: string | null;
     visible: boolean;
+    /** This assistant reply may still receive text. */
+    streaming?: boolean;
     showActionBar?: boolean;
     alwaysShowActionBar?: boolean;
     canFork?: boolean;
@@ -464,8 +479,10 @@ export const TranscriptItemRow = memo(
         data-transcript-key={item.key}
         data-message-client-id={clientId}
       >
-        <MarkdownProse
+        <AssistantBody
           text={item.text}
+          streaming={streaming || Boolean(item.isLive)}
+          messageKey={answerStateKey(item)}
           mediaContext={{
             executorId,
             executorOnline,
@@ -481,7 +498,7 @@ export const TranscriptItemRow = memo(
         {showActionBar && (
           <MessageActionBar
             align="left"
-            copyText={item.text}
+            copyText={assistantPlainText(item.text)}
             copyLinkText={copyLinkText}
             createdAtMs={item.createdAtMs}
             usage={item.usage}
@@ -506,6 +523,7 @@ export const TranscriptItemRow = memo(
       prev.sessionId !== next.sessionId ||
       prev.remoteHostId !== next.remoteHostId ||
       prev.visible !== next.visible ||
+      prev.streaming !== next.streaming ||
       prev.showActionBar !== next.showActionBar ||
       prev.alwaysShowActionBar !== next.alwaysShowActionBar ||
       prev.canFork !== next.canFork ||
@@ -531,6 +549,7 @@ export const TranscriptItemRow = memo(
         a.clientId === b.clientId &&
         a.createdAtMs === b.createdAtMs &&
         a.isLive === b.isLive &&
+        a.persistId === b.persistId &&
         a.usage?.money?.amount === b.usage?.money?.amount &&
         a.usage?.money?.currency === b.usage?.money?.currency &&
         a.usage?.money?.kind === b.usage?.money?.kind &&
@@ -3391,8 +3410,56 @@ export function ThreadView({
       }
     }
 
-    return { showBar, canForkRow, lastCompletedAssistantIndex };
+    // While the turn runs, its newest reply may still receive text even after the device has
+    // persisted the row, so an unfinished component block there keeps waiting for its next line.
+    let growingAssistantIndex = -1;
+    if (inTurn) {
+      for (let i = transcriptItems.length - 1; i >= 0; i -= 1) {
+        const item = transcriptItems[i]!;
+        if (item.kind === 'assistant') {
+          growingAssistantIndex = i;
+          break;
+        }
+        if (item.kind === 'user' && item.delivery !== 'steer') break;
+      }
+    }
+
+    return { showBar, canForkRow, lastCompletedAssistantIndex, growingAssistantIndex };
   }, [transcriptItems, hasMoreOlder, inTurn, threadCanFork]);
+
+  // Buttons inside an answer send literal text as the user. They bypass the composer: no slash
+  // command resolution, and the draft, attachments and stashed drafts stay as they are.
+  const answerSendRef = useRef<NonNullable<RichAnswerHost['send']>>(async () => false);
+  const answerSendClientIdsRef = useRef(new Map<string, string>());
+  answerSendRef.current = async (text, receiptKey) => {
+    const threadId = activeThread.id;
+    // A retry of the same button reuses the id of its failed attempt, so a send whose outcome
+    // was uncertain is accepted by the device at most once; another button gets its own id.
+    const attempts = answerSendClientIdsRef.current;
+    const attemptKey = `${receiptKey}\0${text}`;
+    const clientId = attempts.get(attemptKey) ?? randomUuid();
+    if (attempts.size >= 32 && !attempts.has(attemptKey)) attempts.clear();
+    attempts.set(attemptKey, clientId);
+    try {
+      await onSend(text, isStreaming ? 'enqueue' : 'send', undefined, { clientId });
+    } catch {
+      return false;
+    }
+    attempts.delete(attemptKey);
+    if (mountedRef.current && activeThreadIdRef.current === threadId) {
+      nearBottomRef.current = true;
+      scrollToBottom('auto');
+    }
+    return true;
+  };
+  const answerHost = useMemo<RichAnswerHost>(
+    () => ({
+      stateScope: `${accountScope}:${activeThread.executorId}:${activeThread.id}`,
+      send: activeThread.executorOnline ? (text, receiptKey) => answerSendRef.current(text, receiptKey) : null,
+      callPlugin: null,
+    }),
+    [accountScope, activeThread.executorId, activeThread.id, activeThread.executorOnline],
+  );
 
   // Track URL hash reactively so fragment-only navigation (`#msg=...`) and browser
   // Back/Forward re-target within the currently open thread.
@@ -3883,6 +3950,7 @@ export function ThreadView({
             </div>
           )}
           <div ref={scrollRef} className="nara-thread-scroll" onScroll={handleTranscriptScroll}>
+            <RichAnswerHostProvider value={answerHost}>
             <div className="nara-thread-column">
               {loadingMessages && transcriptItems.length === 0 ? (
                 <div className="nara-empty-muted" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
@@ -3912,6 +3980,7 @@ export function ThreadView({
                       sessionId={activeThread.sessionId}
                       remoteHostId={activeThread.remoteHostId}
                       visible={isChatTabActive}
+                      streaming={idx === transcriptActionMeta.growingAssistantIndex}
                       showActionBar={transcriptActionMeta.showBar[idx]}
                       alwaysShowActionBar={idx === transcriptActionMeta.lastCompletedAssistantIndex}
                       canFork={transcriptActionMeta.canForkRow[idx] && Boolean(onForkMessage)}
@@ -3935,6 +4004,7 @@ export function ThreadView({
                 </div>
               )}
             </div>
+            </RichAnswerHostProvider>
           </div>
 
           {showScrollToBottom && (
