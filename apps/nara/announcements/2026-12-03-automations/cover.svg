@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 240" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="640" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1A1836"/>
+      <stop offset="52%" stop-color="#2D2658"/>
+      <stop offset="100%" stop-color="#162744"/>
+    </linearGradient>
+    <radialGradient id="glowA" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(170 120) scale(200 140)">
+      <stop offset="0%" stop-color="#E8A16D" stop-opacity="0.3"/>
+      <stop offset="100%" stop-color="#E8A16D" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowB" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(480 110) rotate(-16) scale(220 135)">
+      <stop offset="0%" stop-color="#8EC7E4" stop-opacity="0.3"/>
+      <stop offset="100%" stop-color="#8EC7E4" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+    </linearGradient>
+    <linearGradient id="dial" x1="110" y1="60" x2="230" y2="180" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4A3E86"/>
+      <stop offset="100%" stop-color="#1E1A3A"/>
+    </linearGradient>
+    <linearGradient id="arc" x1="100" y1="0" x2="240" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E8A16D"/>
+      <stop offset="100%" stop-color="#8EC7E4"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="640" height="240" fill="url(#bg)"/>
+  <rect width="640" height="240" fill="url(#glowA)"/>
+  <rect width="640" height="240" fill="url(#glowB)"/>
+
+  <!-- Subtle grid -->
+  <g stroke="#FFFFFF" stroke-opacity="0.06" stroke-width="1">
+    <path d="M0 60H640M0 120H640M0 180H640"/>
+    <path d="M128 0V240M256 0V240M384 0V240M512 0V240"/>
+  </g>
+
+  <!-- Clock dial -->
+  <circle cx="170" cy="120" r="78" stroke="#FFFFFF" stroke-opacity="0.1" stroke-width="1.2" stroke-dasharray="3 7"/>
+  <circle cx="170" cy="120" r="62" fill="url(#dial)" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="1.3"/>
+  <path d="M170 58A62 62 0 0 1 225 149" stroke="url(#arc)" stroke-width="4" stroke-linecap="round"/>
+  <g stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="2" stroke-linecap="round">
+    <path d="M170 68V75M170 165V172M118 120H125M215 120H222"/>
+  </g>
+  <path d="M170 120V88" stroke="#F2EFF9" stroke-width="3" stroke-linecap="round"/>
+  <path d="M170 120L192 132" stroke="#E8A16D" stroke-width="3" stroke-linecap="round"/>
+  <circle cx="170" cy="120" r="4.5" fill="#F2EFF9"/>
+  <circle cx="225" cy="149" r="5" fill="#8EC7E4"/>
+
+  <!-- Repeat arrows linking dial to panel -->
+  <path d="M252 96C282 80 314 78 344 86" stroke="#E8A16D" stroke-opacity="0.75" stroke-width="2" stroke-linecap="round" stroke-dasharray="5 5"/>
+  <path d="M338 80L346 86L338 92" stroke="#E8A16D" stroke-opacity="0.8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M344 158C314 168 282 166 252 150" stroke="#8EC7E4" stroke-opacity="0.75" stroke-width="2" stroke-linecap="round" stroke-dasharray="5 5"/>
+  <path d="M258 144L250 150L258 156" stroke="#8EC7E4" stroke-opacity="0.8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Automation detail panel -->
+  <rect x="362" y="34" width="238" height="172" rx="18" fill="url(#glass)" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="1.25"/>
+  <!-- Header: title + pause/resume switch -->
+  <rect x="384" y="54" width="104" height="8" rx="4" fill="#F2EFF9" fill-opacity="0.85"/>
+  <rect x="384" y="70" width="66" height="6" rx="3" fill="#DFDAEE" fill-opacity="0.45"/>
+  <rect x="542" y="54" width="38" height="22" rx="11" fill="#E8A16D" fill-opacity="0.9"/>
+  <circle cx="569" cy="65" r="8" fill="#171521"/>
+
+  <!-- Next run countdown chip -->
+  <rect x="384" y="90" width="92" height="22" rx="11" fill="#171521" fill-opacity="0.55" stroke="#8EC7E4" stroke-opacity="0.5"/>
+  <circle cx="397" cy="101" r="5" stroke="#8EC7E4" stroke-width="1.4"/>
+  <path d="M397 98.5V101L399 102.5" stroke="#8EC7E4" stroke-width="1.3" stroke-linecap="round"/>
+  <rect x="408" y="98" width="56" height="6" rx="3" fill="#8EC7E4" fill-opacity="0.75"/>
+  <!-- Run now pill -->
+  <rect x="486" y="90" width="94" height="22" rx="11" fill="#171521" fill-opacity="0.45" stroke="#FFFFFF" stroke-opacity="0.16"/>
+  <path d="M499 95.5L507 101L499 106.5Z" fill="#E8A16D"/>
+  <rect x="514" y="98" width="52" height="6" rx="3" fill="#F0EEF7" fill-opacity="0.6"/>
+
+  <!-- Run health bars -->
+  <g>
+    <rect x="384" y="128" width="12" height="28" rx="4" fill="#7FD3A8" fill-opacity="0.85"/>
+    <rect x="401" y="128" width="12" height="28" rx="4" fill="#7FD3A8" fill-opacity="0.85"/>
+    <rect x="418" y="128" width="12" height="28" rx="4" fill="#7FD3A8" fill-opacity="0.85"/>
+    <rect x="435" y="128" width="12" height="28" rx="4" fill="#E8A16D" fill-opacity="0.85"/>
+    <rect x="452" y="128" width="12" height="28" rx="4" fill="#7FD3A8" fill-opacity="0.85"/>
+    <rect x="469" y="128" width="12" height="28" rx="4" fill="#7FD3A8" fill-opacity="0.85"/>
+    <rect x="486" y="128" width="12" height="28" rx="4" fill="#7FD3A8" fill-opacity="0.85"/>
+    <rect x="503" y="128" width="12" height="28" rx="4" fill="#FFFFFF" fill-opacity="0.12" stroke="#FFFFFF" stroke-opacity="0.25" stroke-dasharray="3 3"/>
+  </g>
+
+  <!-- Run history rows -->
+  <circle cx="389" cy="174" r="3.5" fill="#7FD3A8"/>
+  <rect x="400" y="171" width="112" height="6" rx="3" fill="#DFDAEE" fill-opacity="0.5"/>
+  <rect x="546" y="171" width="34" height="6" rx="3" fill="#B6B0CA" fill-opacity="0.4"/>
+  <circle cx="389" cy="190" r="3.5" fill="#E8A16D"/>
+  <rect x="400" y="187" width="86" height="6" rx="3" fill="#DFDAEE" fill-opacity="0.38"/>
+  <rect x="546" y="187" width="34" height="6" rx="3" fill="#B6B0CA" fill-opacity="0.32"/>
+</svg>
