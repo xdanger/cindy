@@ -354,6 +354,15 @@ html[data-nara-mobile-keyboard="open"] {
   box-sizing: border-box;
 }
 
+/* Standard scrollbar props keep macOS overlay scrollbars, and draw a thin thumb on a
+   transparent track instead of the bordered classic track when scrollbars always show. */
+@media not (forced-colors: active) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--nara-fg-muted) 70%, transparent) transparent;
+  }
+}
+
 html {
   font-size: calc(16px * var(--nara-text-scale, 1));
   -webkit-text-size-adjust: 100%;
@@ -1391,6 +1400,9 @@ button:disabled {
   overflow-y: hidden;
   overscroll-behavior-x: contain;
   -webkit-overflow-scrolling: touch;
+  /* Chromium ignores ::-webkit-scrollbar while scrollbar-width/color are set. */
+  scrollbar-width: auto;
+  scrollbar-color: auto;
 }
 
 .nara-status-pills::-webkit-scrollbar {
