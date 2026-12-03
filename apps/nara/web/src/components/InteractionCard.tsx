@@ -1,9 +1,20 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+  type Ref,
+} from 'react';
 import {
   AlertCircle,
   Check,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Circle,
   File,
   FileText,
@@ -15,9 +26,11 @@ import {
   MessageSquare,
   Minimize2,
   Monitor,
+  PenLine,
   Puzzle,
   Shield,
   ShieldAlert,
+  Sparkles,
 } from 'lucide-react';
 import {
   answerKey,
@@ -44,6 +57,17 @@ import {
   stripRedundantQuestionPrefix,
   type TranscriptPlanReviewStatus,
 } from '../transcriptModel';
+import {
+  askUserDraftStore,
+  findNextUnaddressedIndex,
+  getQuestionStepStatus,
+  interactionSubmissionStore,
+  parseRecommendedOption,
+  planReviewDraftStore,
+  splitOptionLabelLead,
+  unwrapInteractionRequest,
+} from '../interactionQuestionModel';
+import { isImeComposing } from './ComposerPickers';
 import { MarkdownProse } from './MarkdownProse';
 
 type TranslateFn = (key: MessageKey, params?: Record<string, string | number>) => string;
@@ -264,13 +288,24 @@ export function formatInteractionNotificationSummary(
   return tr('notifications.interactionBody');
 }
 
+export interface InteractionQueueMeta {
+  index: number;
+  total: number;
+  onSelect: (index: number) => void;
+}
+
 function CardShell({
   tone = 'neutral',
   icon,
   title,
+  titleMeta,
   badge,
   badgeTone = 'muted',
   headerAction,
+  queueMeta,
+  onCollapse,
+  cardRef,
+  askWizard,
   busy,
   error,
   children,
@@ -279,18 +314,27 @@ function CardShell({
   tone?: 'neutral' | 'caution' | 'danger' | 'desktop';
   icon: ReactNode;
   title: ReactNode;
+  titleMeta?: ReactNode;
   badge?: ReactNode;
   badgeTone?: 'muted' | 'danger' | 'accent';
   headerAction?: ReactNode;
+  queueMeta?: InteractionQueueMeta;
+  onCollapse?: () => void;
+  cardRef?: Ref<HTMLDivElement>;
+  askWizard?: boolean;
   busy?: boolean;
   error?: string | null;
   children?: ReactNode;
   footer?: ReactNode;
 }) {
+  const { t } = useI18n();
   return (
     <div
+      ref={cardRef}
+      tabIndex={askWizard ? -1 : undefined}
       className={`nara-icard is-tone-${tone}`}
       data-composer-busy={busy ? 'true' : undefined}
+      data-ask-wizard={askWizard ? 'true' : undefined}
       role="region"
     >
       <div className="nara-icard-header">
@@ -299,10 +343,49 @@ function CardShell({
             {icon}
           </span>
           <span className="nara-icard-title">{title}</span>
+          {titleMeta}
         </div>
         <div className="nara-icard-header-right">
           {badge && <span className={`nara-icard-badge is-${badgeTone}`}>{badge}</span>}
           {headerAction}
+          {queueMeta && queueMeta.total > 1 && (
+            <div className="nara-icard-queue-switch">
+              <button
+                type="button"
+                className="nara-icard-icon-btn is-compact"
+                disabled={queueMeta.index <= 0}
+                title={t('thread.interaction.prevPending')}
+                aria-label={t('thread.interaction.prevPending')}
+                onClick={() => queueMeta.onSelect(Math.max(0, queueMeta.index - 1))}
+              >
+                <ChevronLeft size={13} />
+              </button>
+              <span className="nara-icard-queue-count">
+                {queueMeta.index + 1}/{queueMeta.total}
+              </span>
+              <button
+                type="button"
+                className="nara-icard-icon-btn is-compact"
+                disabled={queueMeta.index >= queueMeta.total - 1}
+                title={t('thread.interaction.nextPending')}
+                aria-label={t('thread.interaction.nextPending')}
+                onClick={() => queueMeta.onSelect(Math.min(queueMeta.total - 1, queueMeta.index + 1))}
+              >
+                <ChevronRight size={13} />
+              </button>
+            </div>
+          )}
+          {onCollapse && (
+            <button
+              type="button"
+              className="nara-icard-icon-btn"
+              title={t('thread.interaction.collapse')}
+              aria-label={t('thread.interaction.collapse')}
+              onClick={onCollapse}
+            >
+              <ChevronDown size={14} />
+            </button>
+          )}
         </div>
       </div>
 
@@ -325,6 +408,8 @@ function DesktopOnlyCard({
   title,
   body,
   badge,
+  queueMeta,
+  onCollapse,
   footer,
   error,
   busy,
@@ -333,6 +418,8 @@ function DesktopOnlyCard({
   title: string;
   body: string;
   badge: string;
+  queueMeta?: InteractionQueueMeta;
+  onCollapse?: () => void;
   footer?: ReactNode;
   error?: string | null;
   busy?: boolean;
@@ -343,6 +430,8 @@ function DesktopOnlyCard({
       icon={icon}
       title={title}
       badge={badge}
+      queueMeta={queueMeta}
+      onCollapse={onCollapse}
       busy={busy}
       error={error}
       footer={footer}
@@ -359,12 +448,16 @@ function PermissionInteractionCard({
   req,
   submitting,
   error,
+  queueMeta,
+  onCollapse,
   onSubmit,
 }: {
   req: InteractionRequest;
   submitting: boolean;
   error: string | null;
-  onSubmit: (decision: unknown) => Promise<void>;
+  queueMeta?: InteractionQueueMeta;
+  onCollapse?: () => void;
+  onSubmit: (decision: unknown) => Promise<boolean>;
 }) {
   const { t } = useI18n();
   const pluginInstall = useMemo(() => inspectPluginInstallConsent(req), [req]);
@@ -430,6 +523,8 @@ function PermissionInteractionCard({
       title={t('thread.interaction.permissionTitle', { tool: toolLabel })}
       badge={isHighRisk ? t('thread.interaction.highRisk') : t('thread.interaction.permissionEyebrow')}
       badgeTone={isHighRisk ? 'danger' : 'muted'}
+      queueMeta={queueMeta}
+      onCollapse={onCollapse}
       busy={submitting || armedHighRisk}
       error={error}
       footer={
@@ -532,93 +627,674 @@ function setOwnKey<T>(prev: Record<string, T>, key: string, value: T): Record<st
   return next;
 }
 
+const SINGLE_SELECT_ADVANCE_DELAY_MS = 180;
+const STEP_DOT_INLINE_MAX = 6;
+
+function OptionLabelText({
+  text,
+  hasDescription,
+}: {
+  text: string;
+  hasDescription: boolean;
+}) {
+  const split = hasDescription ? null : splitOptionLabelLead(text);
+  if (!split) {
+    return <InlineCodeText text={text} />;
+  }
+  return (
+    <>
+      <span className="nara-icard-option-lead">
+        <InlineCodeText text={split.lead} />
+      </span>
+      <InlineCodeText text={split.rest} />
+    </>
+  );
+}
+
 function AskUserInteractionCard({
   req,
+  threadId,
   submitting,
   error,
+  queueMeta,
+  onCollapse,
   onSubmit,
 }: {
   req: InteractionRequest;
+  threadId?: string;
   submitting: boolean;
   error: string | null;
-  onSubmit: (decision: unknown) => Promise<void>;
+  queueMeta?: InteractionQueueMeta;
+  onCollapse?: () => void;
+  onSubmit: (decision: unknown) => Promise<boolean>;
 }) {
   const { t } = useI18n();
-  const questions = useMemo(() => (Array.isArray(req.questions) ? req.questions : []), [req.questions]);
-  const [selectedOptions, setSelectedOptions] = useState<Record<string, string[]>>(
-    () => Object.create(null) as Record<string, string[]>,
+  const questions = useMemo(
+    () => (Array.isArray(req.questions) ? req.questions : []),
+    [req.questions],
   );
-  const [customTexts, setCustomTexts] = useState<Record<string, string>>(
-    () => Object.create(null) as Record<string, string>,
-  );
-
-  useEffect(() => {
-    setSelectedOptions(Object.create(null) as Record<string, string[]>);
-    setCustomTexts(Object.create(null) as Record<string, string>);
-  }, [req.requestId]);
-
+  const totalQuestions = questions.length;
   const questionKeys = useMemo(
     () => questions.map((q, idx) => normalizeQuestionKey(q, idx)),
     [questions],
   );
 
-  const builtAnswers = useMemo(() => {
-    const out = Object.create(null) as Record<string, string>;
-    questions.forEach((q, idx) => {
-      const key = questionKeys[idx]!;
-      const picked = ownGet(selectedOptions, key) ?? [];
-      const custom = (ownGet(customTexts, key) ?? '').trim();
-      if (q.multiSelect) {
-        const encoded = encodeMultiSelectAnswer(
-          Array.isArray(q.options) ? q.options : [],
-          new Set(picked),
-          custom,
-        );
-        if (encoded !== '[]') {
-          out[key] = encoded;
-        }
-      } else if (custom) {
-        out[key] = custom;
-      } else if (picked[0]) {
-        out[key] = picked[0];
-      }
-    });
-    return out;
-  }, [questions, questionKeys, selectedOptions, customTexts]);
+  const initialDraft = useMemo(
+    () => (threadId ? askUserDraftStore.get(threadId, req.requestId) : null),
+    // Hydrate only when switching thread/request.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [threadId, req.requestId],
+  );
 
-  const hasAnyAnswer = Object.keys(builtAnswers).length > 0;
+  const [currentIndex, setCurrentIndex] = useState<number>(() =>
+    initialDraft && totalQuestions > 0
+      ? Math.min(Math.max(0, initialDraft.currentIndex), totalQuestions - 1)
+      : 0,
+  );
+  const [selectedOptions, setSelectedOptions] = useState<Record<string, string[]>>(
+    () => initialDraft?.selectedOptions ?? (Object.create(null) as Record<string, string[]>),
+  );
+  const [customTexts, setCustomTexts] = useState<Record<string, string>>(
+    () => initialDraft?.customTexts ?? (Object.create(null) as Record<string, string>),
+  );
+  const [skippedKeys, setSkippedKeys] = useState<Set<string>>(
+    () => new Set(initialDraft?.skippedKeys ?? []),
+  );
+  const [slideDirection, setSlideDirection] = useState<'forward' | 'backward' | null>(null);
+  const [stepRenderSeq, setStepRenderSeq] = useState(0);
+  const [customFocused, setCustomFocused] = useState(false);
+
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const customInputRef = useRef<HTMLInputElement | null>(null);
+  const openTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const advanceTimerRef = useRef<number | null>(null);
+  const resolvedRef = useRef(false);
+  const restoreFocusRef = useRef(false);
+
+  const cancelPendingAdvance = useCallback(() => {
+    if (advanceTimerRef.current !== null) {
+      window.clearTimeout(advanceTimerRef.current);
+      advanceTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => cancelPendingAdvance, [cancelPendingAdvance]);
+
+  useEffect(() => {
+    cancelPendingAdvance();
+    resolvedRef.current = false;
+    const restored = threadId ? askUserDraftStore.get(threadId, req.requestId) : null;
+    setCurrentIndex(
+      restored && totalQuestions > 0
+        ? Math.min(Math.max(0, restored.currentIndex), totalQuestions - 1)
+        : 0,
+    );
+    setSelectedOptions(
+      restored?.selectedOptions ?? (Object.create(null) as Record<string, string[]>),
+    );
+    setCustomTexts(restored?.customTexts ?? (Object.create(null) as Record<string, string>));
+    setSkippedKeys(new Set(restored?.skippedKeys ?? []));
+    setSlideDirection(null);
+    setCustomFocused(false);
+  }, [req.requestId, threadId, totalQuestions, cancelPendingAdvance]);
+
+  useEffect(() => {
+    if (totalQuestions > 0 && currentIndex >= totalQuestions) {
+      setCurrentIndex(totalQuestions - 1);
+    }
+  }, [currentIndex, totalQuestions]);
+
+  // Persist draft in memory while navigating across threads/tabs or collapsing.
+  // Cleared only once submission resolves successfully so failed submits keep latest edits.
+  useEffect(() => {
+    if (!threadId || resolvedRef.current) return;
+    askUserDraftStore.set(threadId, req.requestId, {
+      currentIndex,
+      selectedOptions,
+      customTexts,
+      skippedKeys: [...skippedKeys],
+    });
+  }, [threadId, req.requestId, currentIndex, selectedOptions, customTexts, skippedKeys]);
+
+  const computeAnswers = useCallback(
+    (
+      nextSelected: Record<string, string[]>,
+      nextCustom: Record<string, string>,
+    ): Record<string, string> => {
+      const out = Object.create(null) as Record<string, string>;
+      questions.forEach((q, idx) => {
+        const key = questionKeys[idx]!;
+        const picked = ownGet(nextSelected, key) ?? [];
+        const custom = (ownGet(nextCustom, key) ?? '').trim();
+        if (q.multiSelect) {
+          const encoded = encodeMultiSelectAnswer(
+            Array.isArray(q.options) ? q.options : [],
+            new Set(picked),
+            custom,
+          );
+          if (encoded !== '[]') {
+            out[key] = encoded;
+          }
+        } else if (custom) {
+          out[key] = custom;
+        } else if (picked[0]) {
+          out[key] = picked[0];
+        }
+      });
+      return out;
+    },
+    [questions, questionKeys],
+  );
+
+  const builtAnswers = useMemo(
+    () => computeAnswers(selectedOptions, customTexts),
+    [computeAnswers, selectedOptions, customTexts],
+  );
+
+  const answeredKeySet = useMemo(() => new Set(Object.keys(builtAnswers)), [builtAnswers]);
+  const hasAnyAnswer = answeredKeySet.size > 0;
   const hasDraft =
     submitting ||
+    hasAnyAnswer ||
+    skippedKeys.size > 0 ||
     Object.values(selectedOptions).some((list) => list.length > 0) ||
     Object.values(customTexts).some((value) => value.trim().length > 0);
 
-  const toggleOption = (key: string, label: string, multiSelect: boolean) => {
-    if (multiSelect) {
-      setSelectedOptions((prev) => {
-        const current = ownGet(prev, key) ?? [];
-        const next = current.includes(label)
-          ? current.filter((item) => item !== label)
-          : [...current, label];
-        return setOwnKey(prev, key, next);
-      });
-    } else {
-      setSelectedOptions((prev) =>
-        setOwnKey(prev, key, ownGet(prev, key)?.[0] === label ? [] : [label]),
-      );
-      setCustomTexts((prev) => (ownGet(prev, key) ? setOwnKey(prev, key, '') : prev));
-    }
-  };
+  const safeIndex = totalQuestions > 0 ? Math.min(currentIndex, totalQuestions - 1) : 0;
+  const currentQ = questions[safeIndex];
+  const currentKey = questionKeys[safeIndex] ?? `q_${safeIndex}`;
+  const currentOptions = useMemo(
+    () => (Array.isArray(currentQ?.options) ? currentQ.options : []),
+    [currentQ],
+  );
+  const currentIsMulti = currentQ?.multiSelect === true;
+  const currentPicked = ownGet(selectedOptions, currentKey) ?? [];
+  const currentCustomVal = ownGet(customTexts, currentKey) ?? '';
+  const currentHasAnswer = answeredKeySet.has(currentKey);
+  const currentIsSkipped = skippedKeys.has(currentKey);
+  const otherUnaddressed = findNextUnaddressedIndex(
+    questionKeys,
+    answeredKeySet,
+    skippedKeys,
+    safeIndex,
+  );
+  const isFinalStep = totalQuestions <= 1 || otherUnaddressed === -1;
 
-  const handleSubmit = () => {
+  // Auto-resize open-ended textarea when its content changes.
+  useEffect(() => {
+    const el = openTextareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 132)}px`;
+  }, [currentCustomVal, safeIndex, currentOptions.length]);
+
+  // Restore focus inside the new step when navigation unmounted a focused control.
+  useEffect(() => {
+    if (!restoreFocusRef.current) return;
+    restoreFocusRef.current = false;
+    const cardEl = cardRef.current;
+    if (!cardEl) return;
+    const target =
+      cardEl.querySelector<HTMLElement>(
+        '.nara-icard-step-stage [role="radio"][aria-checked="true"], .nara-icard-step-stage [role="checkbox"][aria-checked="true"], .nara-icard-step-stage [role="radio"], .nara-icard-step-stage [role="checkbox"], .nara-icard-step-stage textarea, .nara-icard-step-stage input',
+      ) ?? cardEl;
+    target.focus();
+  }, [safeIndex, stepRenderSeq]);
+
+  const goToIndex = useCallback(
+    (targetIdx: number, direction?: 'forward' | 'backward') => {
+      cancelPendingAdvance();
+      if (targetIdx < 0 || targetIdx >= totalQuestions || targetIdx === safeIndex) return;
+      const active = document.activeElement;
+      if (active && cardRef.current?.contains(active)) {
+        restoreFocusRef.current = true;
+      }
+      setSlideDirection(direction ?? (targetIdx > safeIndex ? 'forward' : 'backward'));
+      setStepRenderSeq((n) => n + 1);
+      setCustomFocused(false);
+      setCurrentIndex(targetIdx);
+    },
+    [cancelPendingAdvance, safeIndex, totalQuestions],
+  );
+
+  const submitDecision = useCallback(
+    (answersToSend: Record<string, string>, skippedToSend: ReadonlySet<string>) => {
+      cancelPendingAdvance();
+      const skippedList = [...skippedToSend].filter((k) => !Object.prototype.hasOwnProperty.call(answersToSend, k));
+      const decision = buildAskUserQuestionDecision(
+        answersToSend,
+        skippedList.length > 0 ? { skippedKeys: skippedList } : undefined,
+      );
+      void onSubmit(decision).then(
+        (ok) => {
+          if (ok) {
+            resolvedRef.current = true;
+            if (threadId) askUserDraftStore.delete(threadId, req.requestId);
+          }
+        },
+        () => undefined,
+      );
+    },
+    [cancelPendingAdvance, onSubmit, req.requestId, threadId],
+  );
+
+  const handleSubmit = useCallback(() => {
     if (submitting || !hasAnyAnswer) return;
-    void onSubmit(buildAskUserQuestionDecision(builtAnswers));
-  };
+    submitDecision(builtAnswers, skippedKeys);
+  }, [builtAnswers, hasAnyAnswer, skippedKeys, submitDecision, submitting]);
+
+  const handlePrimaryAction = useCallback(() => {
+    if (submitting) return;
+    if (!isFinalStep) {
+      if (!currentHasAnswer && !currentIsSkipped) return;
+      goToIndex(otherUnaddressed, 'forward');
+      return;
+    }
+    if (!hasAnyAnswer || (!currentHasAnswer && !currentIsSkipped)) return;
+    handleSubmit();
+  }, [
+    currentHasAnswer,
+    currentIsSkipped,
+    goToIndex,
+    handleSubmit,
+    hasAnyAnswer,
+    isFinalStep,
+    otherUnaddressed,
+    submitting,
+  ]);
+
+  const handleSkipCurrent = useCallback(() => {
+    if (submitting || totalQuestions === 0) return;
+    cancelPendingAdvance();
+    const nextSelected = setOwnKey(selectedOptions, currentKey, []);
+    const nextCustom = setOwnKey(customTexts, currentKey, '');
+    const nextSkipped = new Set(skippedKeys);
+    nextSkipped.add(currentKey);
+    const nextAnswers = computeAnswers(nextSelected, nextCustom);
+    const nextAnsweredSet = new Set(Object.keys(nextAnswers));
+
+    setSelectedOptions(nextSelected);
+    setCustomTexts(nextCustom);
+    setSkippedKeys(nextSkipped);
+
+    const nextUnaddressed = findNextUnaddressedIndex(
+      questionKeys,
+      nextAnsweredSet,
+      nextSkipped,
+      safeIndex,
+    );
+    if (nextUnaddressed !== -1) {
+      goToIndex(nextUnaddressed, 'forward');
+    } else {
+      submitDecision(nextAnswers, nextSkipped);
+    }
+  }, [
+    cancelPendingAdvance,
+    computeAnswers,
+    currentKey,
+    customTexts,
+    goToIndex,
+    questionKeys,
+    safeIndex,
+    selectedOptions,
+    skippedKeys,
+    submitDecision,
+    submitting,
+    totalQuestions,
+  ]);
+
+  const handleOptionClick = useCallback(
+    (label: string) => {
+      if (submitting) return;
+      cancelPendingAdvance();
+
+      if (currentIsMulti) {
+        setSelectedOptions((prev) => {
+          const current = ownGet(prev, currentKey) ?? [];
+          const nextList = current.includes(label)
+            ? current.filter((item) => item !== label)
+            : [...current, label];
+          return setOwnKey(prev, currentKey, nextList);
+        });
+        setSkippedKeys((prev) => {
+          if (!prev.has(currentKey)) return prev;
+          const next = new Set(prev);
+          next.delete(currentKey);
+          return next;
+        });
+        return;
+      }
+
+      const wasSelected = !currentCustomVal.trim() && currentPicked[0] === label;
+      if (wasSelected) {
+        setSelectedOptions((prev) => setOwnKey(prev, currentKey, []));
+        return;
+      }
+
+      const nextSelected = setOwnKey(selectedOptions, currentKey, [label]);
+      const nextCustom = ownGet(customTexts, currentKey)
+        ? setOwnKey(customTexts, currentKey, '')
+        : customTexts;
+      const nextSkipped = new Set(skippedKeys);
+      nextSkipped.delete(currentKey);
+
+      setSelectedOptions(nextSelected);
+      if (nextCustom !== customTexts) setCustomTexts(nextCustom);
+      if (skippedKeys.has(currentKey)) setSkippedKeys(nextSkipped);
+
+      const nextAnswers = computeAnswers(nextSelected, nextCustom);
+      const nextAnsweredSet = new Set(Object.keys(nextAnswers));
+      const nextUnaddressed = findNextUnaddressedIndex(
+        questionKeys,
+        nextAnsweredSet,
+        nextSkipped,
+        safeIndex,
+      );
+      if (nextUnaddressed !== -1) {
+        advanceTimerRef.current = window.setTimeout(() => {
+          advanceTimerRef.current = null;
+          goToIndex(nextUnaddressed, 'forward');
+        }, SINGLE_SELECT_ADVANCE_DELAY_MS);
+      }
+    },
+    [
+      cancelPendingAdvance,
+      computeAnswers,
+      currentCustomVal,
+      currentIsMulti,
+      currentKey,
+      currentPicked,
+      customTexts,
+      goToIndex,
+      questionKeys,
+      safeIndex,
+      selectedOptions,
+      skippedKeys,
+      submitting,
+    ],
+  );
+
+  const handleCustomChange = useCallback(
+    (nextValue: string) => {
+      cancelPendingAdvance();
+      setCustomTexts((prev) => setOwnKey(prev, currentKey, nextValue));
+      if (!currentIsMulti && nextValue.trim()) {
+        setSelectedOptions((prev) =>
+          ownGet(prev, currentKey)?.length ? setOwnKey(prev, currentKey, []) : prev,
+        );
+      }
+      if (nextValue.trim() && skippedKeys.has(currentKey)) {
+        setSkippedKeys((prev) => {
+          const next = new Set(prev);
+          next.delete(currentKey);
+          return next;
+        });
+      }
+    },
+    [cancelPendingAdvance, currentIsMulti, currentKey, skippedKeys],
+  );
+
+  // Keyboard flow scoped strictly to this visible, owning interaction card so
+  // concurrent Lead + Orca worker wizards or hidden tabs never steal shortcuts.
+  useEffect(() => {
+    if (submitting || totalQuestions === 0) return;
+
+    const isCardVisible = (el: HTMLElement): boolean => {
+      if (!el.isConnected) return false;
+      if (el.closest('[hidden], [aria-hidden="true"], [inert]')) return false;
+      let node: HTMLElement | null = el;
+      while (node) {
+        if (
+          node.style.display === 'none' ||
+          node.style.visibility === 'hidden' ||
+          (node as HTMLElement & { inert?: boolean }).inert === true
+        ) {
+          return false;
+        }
+        node = node.parentElement;
+      }
+      return true;
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.altKey || isImeComposing(e)) return;
+      if (document.querySelector('.nara-modal-backdrop')) return;
+      const cardEl = cardRef.current;
+      if (!cardEl || !isCardVisible(cardEl)) return;
+
+      const active = document.activeElement as HTMLElement | null;
+      const activeCard = active?.closest('.nara-icard') ?? null;
+      // Never handle keys when another interaction card holds focus.
+      if (activeCard && activeCard !== cardEl) return;
+
+      const isEditable =
+        active !== null &&
+        (active.tagName === 'INPUT' ||
+          active.tagName === 'TEXTAREA' ||
+          active.tagName === 'SELECT' ||
+          active.isContentEditable);
+
+      if (isEditable) {
+        if (cardEl.contains(active)) {
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            active.blur();
+          } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+            if (currentHasAnswer || currentIsSkipped) {
+              if (!isFinalStep || hasAnyAnswer) {
+                e.preventDefault();
+                handlePrimaryAction();
+              }
+            }
+          }
+        }
+        return;
+      }
+
+      // Respect focus ownership outside this card even when only one wizard exists:
+      // unrelated interactive controls (e.g. Lead toolbar buttons while a Worker
+      // wizard is open) take precedence over bare card shortcuts.
+      if (!activeCard) {
+        const isUnfocusedBody =
+          active === null || active === document.body || active === document.documentElement;
+        if (!isUnfocusedBody) {
+          const isInteractiveControl = Boolean(
+            active.closest(
+              'button, a[href], summary, [role="button"], [role="tab"], [role="menuitem"], [role="option"], [role="listbox"], [role="combobox"], [role="switch"]',
+            ),
+          );
+          if (isInteractiveControl) return;
+        }
+        const visibleWizards = [
+          ...document.querySelectorAll<HTMLElement>('.nara-icard[data-ask-wizard="true"]'),
+        ].filter(isCardVisible);
+        const paneSelector = '.nara-orca-worker-pane, .nara-thread-panel, .nara-sidebar, header';
+        const activePane = !isUnfocusedBody ? active?.closest(paneSelector) ?? null : null;
+        const cardPane = cardEl.closest(paneSelector);
+        if (activePane && cardPane && activePane !== cardPane) return;
+        if (visibleWizards.length > 1) {
+          if (!activePane || activePane !== cardPane) return;
+          const paneWizards = visibleWizards.filter((w) => activePane.contains(w));
+          if (paneWizards.length !== 1 || paneWizards[0] !== cardEl) return;
+        }
+      }
+
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+        if ((currentHasAnswer || currentIsSkipped) && (!isFinalStep || hasAnyAnswer)) {
+          e.preventDefault();
+          handlePrimaryAction();
+        }
+        return;
+      }
+
+      if (e.metaKey || e.ctrlKey) return;
+
+      if (e.key >= '1' && e.key <= '9' && currentOptions.length > 0) {
+        const num = Number(e.key);
+        if (num <= currentOptions.length) {
+          e.preventDefault();
+          handleOptionClick(currentOptions[num - 1]!.label);
+          return;
+        }
+        if (num === currentOptions.length + 1) {
+          e.preventDefault();
+          customInputRef.current?.focus();
+          return;
+        }
+      }
+
+      if (totalQuestions > 1 && e.key === 'ArrowLeft' && safeIndex > 0) {
+        e.preventDefault();
+        goToIndex(safeIndex - 1, 'backward');
+        return;
+      }
+      if (totalQuestions > 1 && e.key === 'ArrowRight' && safeIndex < totalQuestions - 1) {
+        e.preventDefault();
+        goToIndex(safeIndex + 1, 'forward');
+        return;
+      }
+      if (
+        e.key === 'Enter' &&
+        active?.tagName !== 'BUTTON' &&
+        active?.tagName !== 'A' &&
+        (currentHasAnswer || currentIsSkipped)
+      ) {
+        if (!isFinalStep || hasAnyAnswer) {
+          e.preventDefault();
+          handlePrimaryAction();
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    currentHasAnswer,
+    currentIsSkipped,
+    currentOptions,
+    goToIndex,
+    handleOptionClick,
+    handlePrimaryAction,
+    handleSubmit,
+    hasAnyAnswer,
+    isFinalStep,
+    safeIndex,
+    submitting,
+    totalQuestions,
+  ]);
+
+  if (!currentQ) return null;
+
+  const cleanedQuestion = stripRedundantQuestionPrefix(
+    currentQ.question || currentQ.header || currentKey,
+  );
+  const distinctHeader = isDistinctHeader(currentQ.header, cleanedQuestion)
+    ? currentQ.header!.trim()
+    : null;
+  const headerTitle = distinctHeader || t('thread.interaction.questionTitle');
+  const customActive = currentCustomVal.trim().length > 0;
+  const primaryDisabled =
+    submitting ||
+    (!isFinalStep
+      ? !currentHasAnswer && !currentIsSkipped
+      : !hasAnyAnswer || (!currentHasAnswer && !currentIsSkipped));
+
+  const stepperHeader =
+    totalQuestions > 1 ? (
+      <div className="nara-icard-stepper">
+        {totalQuestions <= STEP_DOT_INLINE_MAX && (
+          <div
+            className="nara-icard-step-track"
+            role="tablist"
+            aria-label={t('thread.interaction.questionStepsAria')}
+          >
+            {questions.map((q, idx) => {
+              const key = questionKeys[idx]!;
+              const status = getQuestionStepStatus(key, answeredKeySet, skippedKeys);
+              const isCurrent = idx === safeIndex;
+              const qSummary = stripRedundantQuestionPrefix(q.header || q.question || key);
+              const statusLabel =
+                status === 'answered'
+                  ? t('thread.interaction.status.answered')
+                  : status === 'skipped'
+                    ? t('thread.interaction.status.skipped')
+                    : t('thread.interaction.status.unanswered');
+              const rawAns = ownGet(builtAnswers, key);
+              const ansPreview = rawAns
+                ? parseRecommendedOption(rawAns).displayLabel.slice(0, 48)
+                : '';
+              const tip = `${idx + 1}/${totalQuestions} · ${qSummary.slice(0, 60)} (${ansPreview || statusLabel})`;
+              return (
+                <button
+                  key={`${key}-${idx}`}
+                  type="button"
+                  role="tab"
+                  aria-selected={isCurrent}
+                  aria-label={t('thread.interaction.questionStepLabel', {
+                    current: idx + 1,
+                    total: totalQuestions,
+                  })}
+                  title={tip}
+                  disabled={submitting}
+                  className={`nara-icard-step-seg is-${status} ${isCurrent ? 'is-current' : ''}`}
+                  onClick={() => goToIndex(idx)}
+                />
+              );
+            })}
+          </div>
+        )}
+        <span
+          className="nara-icard-step-counter"
+          aria-live="polite"
+          aria-label={t('thread.interaction.questionStepLabel', {
+            current: safeIndex + 1,
+            total: totalQuestions,
+          })}
+        >
+          {safeIndex + 1}/{totalQuestions}
+        </span>
+        <div className="nara-icard-step-nav">
+          <button
+            type="button"
+            className="nara-icard-icon-btn is-compact"
+            disabled={submitting || safeIndex <= 0}
+            title={t('thread.interaction.prevQuestion')}
+            aria-label={t('thread.interaction.prevQuestion')}
+            onClick={() => goToIndex(safeIndex - 1, 'backward')}
+          >
+            <ChevronLeft size={13} />
+          </button>
+          <button
+            type="button"
+            className="nara-icard-icon-btn is-compact"
+            disabled={submitting || safeIndex >= totalQuestions - 1}
+            title={t('thread.interaction.nextQuestion')}
+            aria-label={t('thread.interaction.nextQuestion')}
+            onClick={() => goToIndex(safeIndex + 1, 'forward')}
+          >
+            <ChevronRight size={13} />
+          </button>
+        </div>
+      </div>
+    ) : undefined;
 
   return (
     <CardShell
+      cardRef={cardRef}
+      askWizard
       tone="neutral"
       icon={<HelpCircle size={14} />}
-      title={t('thread.interaction.questionTitle')}
+      title={headerTitle}
+      titleMeta={
+        currentIsMulti ? (
+          <span className="nara-icard-qhint-pill">
+            {t('thread.interaction.multiSelectHint')}
+          </span>
+        ) : undefined
+      }
+      headerAction={stepperHeader}
+      queueMeta={queueMeta}
+      onCollapse={onCollapse}
       busy={hasDraft}
       error={error}
       footer={
@@ -627,126 +1303,177 @@ function AskUserInteractionCard({
             type="button"
             className="nara-icard-btn is-ghost"
             disabled={submitting}
-            onClick={() =>
-              void onSubmit(buildAskUserQuestionDecision({}, { skippedKeys: questionKeys }))
-            }
+            onClick={handleSkipCurrent}
           >
             {t('thread.interaction.skipQuestion')}
           </button>
           <button
             type="button"
             className="nara-icard-btn is-primary"
-            disabled={submitting || !hasAnyAnswer}
-            onClick={handleSubmit}
+            disabled={primaryDisabled}
+            onClick={handlePrimaryAction}
           >
             {submitting && <Loader2 size={13} className="nara-spin" aria-hidden="true" />}
-            <span>{t('thread.interaction.submitAnswer')}</span>
+            <span>
+              {isFinalStep
+                ? t('thread.interaction.submitAnswer')
+                : t('thread.interaction.nextQuestion')}
+            </span>
+            {!isFinalStep && !submitting && <ChevronRight size={14} aria-hidden="true" />}
           </button>
         </>
       }
     >
       <div
-        className="nara-icard-questions"
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && hasAnyAnswer && !submitting) {
-            e.preventDefault();
-            handleSubmit();
-          }
-        }}
+        key={`${req.requestId}-${safeIndex}-${stepRenderSeq}`}
+        className={`nara-icard-step-stage ${
+          slideDirection === 'forward'
+            ? 'is-slide-forward'
+            : slideDirection === 'backward'
+              ? 'is-slide-backward'
+              : ''
+        }`}
       >
-        {questions.map((q, idx) => {
-          const key = questionKeys[idx]!;
-          const cleanedQuestion = stripRedundantQuestionPrefix(q.question || q.header || key);
-          const showHeader = isDistinctHeader(q.header, cleanedQuestion);
-          const options = Array.isArray(q.options) ? q.options : [];
-          const picked = ownGet(selectedOptions, key) ?? [];
-          const customVal = ownGet(customTexts, key) ?? '';
-          const isMulti = q.multiSelect === true;
+        <div className="nara-icard-qblock">
+          <div className="nara-icard-qtext">
+            <InlineCodeText text={cleanedQuestion} />
+          </div>
 
-          return (
-            <div key={key} className="nara-icard-qblock">
-              {(showHeader || isMulti) && (
-                <div className="nara-icard-qmeta">
-                  {showHeader && <span className="nara-icard-qheader">{q.header}</span>}
-                  {isMulti && (
-                    <span className="nara-icard-qhint">
-                      {t('thread.interaction.multiSelectHint')}
+          {currentOptions.length > 0 ? (
+            <div
+              className="nara-icard-options"
+              role={currentIsMulti ? 'group' : 'radiogroup'}
+              aria-label={cleanedQuestion}
+            >
+              {currentOptions.map((opt) => {
+                const selected = currentIsMulti
+                  ? currentPicked.includes(opt.label)
+                  : !customActive && currentPicked[0] === opt.label;
+                const { displayLabel, recommended } = parseRecommendedOption(
+                  opt.label,
+                  opt.recommended,
+                );
+                return (
+                  <button
+                    key={opt.label}
+                    type="button"
+                    role={currentIsMulti ? 'checkbox' : 'radio'}
+                    aria-checked={selected}
+                    disabled={submitting}
+                    className={`nara-icard-option ${selected ? 'is-selected' : ''} ${
+                      recommended ? 'is-recommended' : ''
+                    }`}
+                    onClick={() => handleOptionClick(opt.label)}
+                  >
+                    <span
+                      className={`nara-icard-indicator ${
+                        currentIsMulti ? 'is-checkbox' : 'is-radio'
+                      } ${selected ? 'is-selected' : ''}`}
+                      aria-hidden="true"
+                    >
+                      {selected &&
+                        (currentIsMulti ? (
+                          <Check size={10} strokeWidth={2.75} />
+                        ) : (
+                          <span className="nara-icard-radio-dot" />
+                        ))}
                     </span>
-                  )}
-                </div>
-              )}
-              <div className="nara-icard-qtext">
-                <InlineCodeText text={cleanedQuestion} />
-              </div>
-
-              {options.length > 0 && (
-                <div
-                  className="nara-icard-options"
-                  role={isMulti ? 'group' : 'radiogroup'}
-                  aria-label={cleanedQuestion}
-                >
-                  {options.map((opt) => {
-                    const selected = isMulti
-                      ? picked.includes(opt.label)
-                      : !customVal.trim() && picked[0] === opt.label;
-                    return (
-                      <button
-                        key={opt.label}
-                        type="button"
-                        role={isMulti ? 'checkbox' : 'radio'}
-                        aria-checked={selected}
-                        disabled={submitting}
-                        className={`nara-icard-option ${selected ? 'is-selected' : ''}`}
-                        onClick={() => toggleOption(key, opt.label, isMulti)}
+                    <span className="nara-icard-option-copy">
+                      <span className="nara-icard-option-label">
+                        <OptionLabelText
+                          text={displayLabel}
+                          hasDescription={Boolean(opt.description)}
+                        />
+                      </span>
+                      {opt.description && (
+                        <span className="nara-icard-option-desc">{opt.description}</span>
+                      )}
+                    </span>
+                    {recommended && (
+                      <span
+                        className="nara-icard-rec-mark"
+                        title={t('thread.interaction.recommended')}
+                        aria-label={t('thread.interaction.recommended')}
                       >
-                        <span
-                          className={`nara-icard-indicator ${isMulti ? 'is-checkbox' : 'is-radio'} ${selected ? 'is-selected' : ''}`}
-                          aria-hidden="true"
-                        >
-                          {selected &&
-                            (isMulti ? (
-                              <Check size={10} strokeWidth={2.75} />
-                            ) : (
-                              <span className="nara-icard-radio-dot" />
-                            ))}
-                        </span>
-                        <span className="nara-icard-option-copy">
-                          <span className="nara-icard-option-label">
-                            <InlineCodeText text={opt.label} />
-                          </span>
-                          {opt.description && (
-                            <span className="nara-icard-option-desc">{opt.description}</span>
-                          )}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
+                        <Sparkles size={13} aria-hidden="true" />
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
 
-              <input
-                type="text"
-                className="nara-icard-input"
-                disabled={submitting}
-                placeholder={
-                  options.length > 0
-                    ? t('thread.interaction.answerPlaceholder')
-                    : t('thread.interaction.answerOnlyPlaceholder')
-                }
-                value={customVal}
-                onChange={(e) => {
-                  const nextValue = e.target.value;
-                  setCustomTexts((prev) => setOwnKey(prev, key, nextValue));
-                  if (!isMulti && nextValue.trim()) {
-                    setSelectedOptions((prev) =>
-                      ownGet(prev, key)?.length ? setOwnKey(prev, key, []) : prev,
-                    );
-                  }
-                }}
-              />
+              <div
+                className={`nara-icard-option is-custom ${customActive ? 'is-selected' : ''} ${
+                  customFocused ? 'is-focused' : ''
+                }`}
+                onClick={() => customInputRef.current?.focus()}
+              >
+                {customActive ? (
+                  <span
+                    className={`nara-icard-indicator ${
+                      currentIsMulti ? 'is-checkbox' : 'is-radio'
+                    } is-selected`}
+                    aria-hidden="true"
+                  >
+                    {currentIsMulti ? (
+                      <Check size={10} strokeWidth={2.75} />
+                    ) : (
+                      <span className="nara-icard-radio-dot" />
+                    )}
+                  </span>
+                ) : (
+                  <span className="nara-icard-custom-icon" aria-hidden="true">
+                    <PenLine size={13} />
+                  </span>
+                )}
+                <input
+                  ref={customInputRef}
+                  type="text"
+                  className="nara-icard-custom-input"
+                  disabled={submitting}
+                  placeholder={t('thread.interaction.answerPlaceholder')}
+                  value={currentCustomVal}
+                  onFocus={() => setCustomFocused(true)}
+                  onBlur={() => setCustomFocused(false)}
+                  onChange={(e) => handleCustomChange(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !isImeComposing(e)) {
+                      if (currentHasAnswer && !submitting) {
+                        e.preventDefault();
+                        handlePrimaryAction();
+                      }
+                    }
+                  }}
+                />
+              </div>
             </div>
-          );
-        })}
+          ) : (
+            <textarea
+              ref={openTextareaRef}
+              rows={2}
+              className="nara-icard-textarea"
+              disabled={submitting}
+              placeholder={t('thread.interaction.answerOnlyPlaceholder')}
+              value={currentCustomVal}
+              onChange={(e) => handleCustomChange(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !isImeComposing(e)) {
+                  if (e.metaKey || e.ctrlKey) {
+                    if ((currentHasAnswer || currentIsSkipped) && (!isFinalStep || hasAnyAnswer) && !submitting) {
+                      e.preventDefault();
+                      handlePrimaryAction();
+                    }
+                    return;
+                  }
+                  if (!e.shiftKey && currentHasAnswer && !submitting) {
+                    e.preventDefault();
+                    handlePrimaryAction();
+                  }
+                }
+              }}
+            />
+          )}
+        </div>
       </div>
     </CardShell>
   );
@@ -754,25 +1481,63 @@ function AskUserInteractionCard({
 
 function PlanReviewInteractionCard({
   req,
+  threadId,
   submitting,
   error,
+  queueMeta,
+  onCollapse,
   onSubmit,
 }: {
   req: InteractionRequest;
+  threadId?: string;
   submitting: boolean;
   error: string | null;
-  onSubmit: (decision: unknown) => Promise<void>;
+  queueMeta?: InteractionQueueMeta;
+  onCollapse?: () => void;
+  onSubmit: (decision: unknown) => Promise<boolean>;
 }) {
   const { t } = useI18n();
-  const [expanded, setExpanded] = useState(false);
-  const [requestingChanges, setRequestingChanges] = useState(false);
-  const [feedback, setFeedback] = useState('');
+  const initialDraft = useMemo(
+    () => (threadId ? planReviewDraftStore.get(threadId, req.requestId) : null),
+    // Hydrate only when switching thread/request.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [threadId, req.requestId],
+  );
+  const [expanded, setExpanded] = useState(() => initialDraft?.expanded ?? false);
+  const [requestingChanges, setRequestingChanges] = useState(
+    () => initialDraft?.requestingChanges ?? false,
+  );
+  const [feedback, setFeedback] = useState(() => initialDraft?.feedback ?? '');
+  const resolvedRef = useRef(false);
 
   useEffect(() => {
-    setExpanded(false);
-    setRequestingChanges(false);
-    setFeedback('');
-  }, [req.requestId]);
+    resolvedRef.current = false;
+    const restored = threadId ? planReviewDraftStore.get(threadId, req.requestId) : null;
+    setExpanded(restored?.expanded ?? false);
+    setRequestingChanges(restored?.requestingChanges ?? false);
+    setFeedback(restored?.feedback ?? '');
+  }, [req.requestId, threadId]);
+
+  useEffect(() => {
+    if (!threadId || resolvedRef.current) return;
+    planReviewDraftStore.set(threadId, req.requestId, {
+      expanded,
+      requestingChanges,
+      feedback,
+    });
+  }, [threadId, req.requestId, expanded, requestingChanges, feedback]);
+
+  const submitPlanDecision = useCallback(
+    (decision: unknown) => {
+      void onSubmit(decision).then((ok) => {
+        if (ok) {
+          resolvedRef.current = true;
+          if (threadId) planReviewDraftStore.delete(threadId, req.requestId);
+        }
+      });
+    },
+    [onSubmit, req.requestId, threadId],
+  );
 
   const plan = req.plan ?? '';
   const shortPath = req.planFilePath
@@ -798,6 +1563,8 @@ function PlanReviewInteractionCard({
           </button>
         ) : undefined
       }
+      queueMeta={queueMeta}
+      onCollapse={onCollapse}
       busy={submitting || feedback.trim().length > 0}
       error={error}
       footer={
@@ -818,7 +1585,7 @@ function PlanReviewInteractionCard({
               type="button"
               className="nara-icard-btn is-primary"
               disabled={submitting || !feedback.trim()}
-              onClick={() => void onSubmit(buildPlanReviewDecision(false, plan, feedback))}
+              onClick={() => submitPlanDecision(buildPlanReviewDecision(false, plan, feedback))}
             >
               {submitting && <Loader2 size={13} className="nara-spin" aria-hidden="true" />}
               <span>{t('thread.interaction.sendFeedback')}</span>
@@ -831,7 +1598,7 @@ function PlanReviewInteractionCard({
               className="nara-icard-btn is-ghost-danger"
               disabled={submitting}
               onClick={() =>
-                void onSubmit(buildPlanReviewDecision(false, plan, 'Rejected from Nara'))
+                submitPlanDecision(buildPlanReviewDecision(false, plan, 'Rejected from Nara'))
               }
             >
               {t('thread.interaction.deny')}
@@ -849,7 +1616,7 @@ function PlanReviewInteractionCard({
                 type="button"
                 className="nara-icard-btn is-primary"
                 disabled={submitting}
-                onClick={() => void onSubmit(buildPlanReviewDecision(true, plan))}
+                onClick={() => submitPlanDecision(buildPlanReviewDecision(true, plan))}
               >
                 {submitting && <Loader2 size={13} className="nara-spin" aria-hidden="true" />}
                 <span>{t('thread.interaction.approvePlan')}</span>
@@ -882,12 +1649,16 @@ function GhostGrantInteractionCard({
   req,
   submitting,
   error,
+  queueMeta,
+  onCollapse,
   onSubmit,
 }: {
   req: InteractionRequest;
   submitting: boolean;
   error: string | null;
-  onSubmit: (decision: unknown) => Promise<void>;
+  queueMeta?: InteractionQueueMeta;
+  onCollapse?: () => void;
+  onSubmit: (decision: unknown) => Promise<boolean>;
 }) {
   const { t } = useI18n();
   const [allowDirs, setAllowDirs] = useState(false);
@@ -906,6 +1677,8 @@ function GhostGrantInteractionCard({
         title={t('thread.interaction.ghostGrantDesktopTitle')}
         body={t('thread.interaction.desktopOnlyBody')}
         badge={t('thread.interaction.desktopOnlyBadge')}
+        queueMeta={queueMeta}
+        onCollapse={onCollapse}
         busy={submitting}
         error={error}
       />
@@ -928,6 +1701,8 @@ function GhostGrantInteractionCard({
       icon={<FolderLock size={14} />}
       title={t(titleKey, { name: ghostName })}
       badge={countBadge}
+      queueMeta={queueMeta}
+      onCollapse={onCollapse}
       busy={submitting}
       error={error}
       footer={
@@ -1016,11 +1791,15 @@ function GhostGrantInteractionCard({
 function IssueConfirmInteractionCard({
   submitting,
   error,
+  queueMeta,
+  onCollapse,
 }: {
   req: InteractionRequest;
   submitting: boolean;
   error: string | null;
-  onSubmit: (decision: unknown) => Promise<void>;
+  queueMeta?: InteractionQueueMeta;
+  onCollapse?: () => void;
+  onSubmit: (decision: unknown) => Promise<boolean>;
 }) {
   const { t } = useI18n();
   return (
@@ -1029,6 +1808,8 @@ function IssueConfirmInteractionCard({
       title={t('thread.interaction.issueDesktopTitle')}
       body={t('thread.interaction.desktopOnlyBody')}
       badge={t('thread.interaction.desktopOnlyBadge')}
+      queueMeta={queueMeta}
+      onCollapse={onCollapse}
       busy={submitting}
       error={error}
     />
@@ -1039,12 +1820,16 @@ function PluginSetupInteractionCard({
   req,
   submitting,
   error,
+  queueMeta,
+  onCollapse,
   onSubmit,
 }: {
   req: InteractionRequest;
   submitting: boolean;
   error: string | null;
-  onSubmit: (decision: unknown) => Promise<void>;
+  queueMeta?: InteractionQueueMeta;
+  onCollapse?: () => void;
+  onSubmit: (decision: unknown) => Promise<boolean>;
 }) {
   const { t } = useI18n();
   const sharedReq = req as unknown as InteractionRequestLike;
@@ -1067,6 +1852,8 @@ function PluginSetupInteractionCard({
       icon={<Puzzle size={14} />}
       title={title}
       badge={t('thread.interaction.desktopOnlyBadge')}
+      queueMeta={queueMeta}
+      onCollapse={onCollapse}
       busy={submitting}
       error={error}
       footer={
@@ -1117,32 +1904,46 @@ function PluginSetupInteractionCard({
 
 export function InteractionCard({
   entry,
+  threadId,
+  queueMeta,
+  onCollapse,
   onResolve,
 }: {
   entry: PendingInteractionEntry;
+  threadId?: string;
+  queueMeta?: InteractionQueueMeta;
+  onCollapse?: () => void;
   onResolve: (requestId: string, decision: unknown) => Promise<void>;
 }) {
   const { t } = useI18n();
   const req = (entry.request ?? entry) as InteractionRequest;
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const requestId = req?.requestId ?? '';
+  const submissionKey = interactionSubmissionStore.makeKey(threadId, requestId);
+  const submissionState = useSyncExternalStore(
+    useCallback(
+      (listener) =>
+        requestId ? interactionSubmissionStore.subscribe(submissionKey, listener) : () => undefined,
+      [requestId, submissionKey],
+    ),
+    () => interactionSubmissionStore.get(submissionKey),
+  );
+  const { submitting, error } = submissionState;
 
-  useEffect(() => {
-    setSubmitting(false);
-    setError(null);
-  }, [req?.requestId]);
+  if (!requestId) return null;
 
-  if (!req?.requestId) return null;
-
-  const submit = async (decision: unknown) => {
-    setSubmitting(true);
-    setError(null);
+  const submit = async (decision: unknown): Promise<boolean> => {
+    if (interactionSubmissionStore.get(submissionKey).submitting) return false;
+    interactionSubmissionStore.set(submissionKey, { submitting: true, error: null });
     try {
-      await onResolve(req.requestId, decision);
+      await onResolve(requestId, decision);
+      interactionSubmissionStore.delete(submissionKey);
+      return true;
     } catch {
-      setError(t('thread.interaction.submitFailed'));
-    } finally {
-      setSubmitting(false);
+      interactionSubmissionStore.set(submissionKey, {
+        submitting: false,
+        error: t('thread.interaction.submitFailed'),
+      });
+      return false;
     }
   };
 
@@ -1152,6 +1953,8 @@ export function InteractionCard({
         req={req}
         submitting={submitting}
         error={error}
+        queueMeta={queueMeta}
+        onCollapse={onCollapse}
         onSubmit={submit}
       />
     );
@@ -1161,8 +1964,11 @@ export function InteractionCard({
     return (
       <AskUserInteractionCard
         req={req}
+        threadId={threadId}
         submitting={submitting}
         error={error}
+        queueMeta={queueMeta}
+        onCollapse={onCollapse}
         onSubmit={submit}
       />
     );
@@ -1172,8 +1978,11 @@ export function InteractionCard({
     return (
       <PlanReviewInteractionCard
         req={req}
+        threadId={threadId}
         submitting={submitting}
         error={error}
+        queueMeta={queueMeta}
+        onCollapse={onCollapse}
         onSubmit={submit}
       />
     );
@@ -1185,6 +1994,8 @@ export function InteractionCard({
         req={req}
         submitting={submitting}
         error={error}
+        queueMeta={queueMeta}
+        onCollapse={onCollapse}
         onSubmit={submit}
       />
     );
@@ -1196,6 +2007,8 @@ export function InteractionCard({
         req={req}
         submitting={submitting}
         error={error}
+        queueMeta={queueMeta}
+        onCollapse={onCollapse}
         onSubmit={submit}
       />
     );
@@ -1207,6 +2020,8 @@ export function InteractionCard({
         req={req}
         submitting={submitting}
         error={error}
+        queueMeta={queueMeta}
+        onCollapse={onCollapse}
         onSubmit={submit}
       />
     );
@@ -1225,9 +2040,128 @@ export function InteractionCard({
       title={desktopTitle}
       body={t('thread.interaction.desktopOnlyBody')}
       badge={t('thread.interaction.desktopOnlyBadge')}
+      queueMeta={queueMeta}
+      onCollapse={onCollapse}
       busy={submitting}
       error={error}
     />
+  );
+}
+
+/**
+ * Single-line compact bar shown when the user collapses an actionable interaction
+ * card to inspect transcript context or access the composer / Stop button.
+ */
+function hasCachedDraftForEntry(
+  threadId: string | undefined,
+  entry: PendingInteractionEntry,
+): boolean {
+  const req = unwrapInteractionRequest(entry);
+  if (!req) return false;
+  if (interactionSubmissionStore.get(interactionSubmissionStore.makeKey(threadId, req.requestId)).submitting) {
+    return true;
+  }
+  if (!threadId) return false;
+  if (req.kind === 'ask_user_question') {
+    const draft = askUserDraftStore.get(threadId, req.requestId);
+    if (!draft) return false;
+    return (
+      draft.skippedKeys.length > 0 ||
+      Object.values(draft.selectedOptions).some((list) => list.length > 0) ||
+      Object.values(draft.customTexts).some((text) => text.trim().length > 0)
+    );
+  }
+  if (req.kind === 'plan_review') {
+    const draft = planReviewDraftStore.get(threadId, req.requestId);
+    return Boolean(draft && draft.feedback.trim().length > 0);
+  }
+  return false;
+}
+
+export function CollapsedInteractionBar({
+  entry,
+  threadId,
+  pendingEntries,
+  pendingCount = 1,
+  onExpand,
+}: {
+  entry: PendingInteractionEntry;
+  threadId?: string;
+  pendingEntries?: readonly PendingInteractionEntry[];
+  pendingCount?: number;
+  onExpand: () => void;
+}) {
+  const { t } = useI18n();
+  const req = unwrapInteractionRequest(entry);
+  if (!req) return null;
+
+  const entriesToCheck = pendingEntries && pendingEntries.length > 0 ? pendingEntries : [entry];
+  const hasAnyDraft = entriesToCheck.some((item) => hasCachedDraftForEntry(threadId, item));
+
+  let icon: ReactNode = <HelpCircle size={14} />;
+  let tone: 'neutral' | 'caution' = 'neutral';
+  let label = t('thread.interaction.genericTitle');
+  let meta: string | null = null;
+  let summary = '';
+
+  if (req.kind === 'ask_user_question') {
+    icon = <HelpCircle size={14} />;
+    label = t('thread.interaction.questionTitle');
+    const questions = Array.isArray(req.questions) ? req.questions : [];
+    const draft = threadId ? askUserDraftStore.get(threadId, req.requestId) : null;
+    const activeIdx =
+      draft && questions.length > 0
+        ? Math.min(Math.max(0, draft.currentIndex), questions.length - 1)
+        : 0;
+    if (questions.length > 1) {
+      meta = `${activeIdx + 1}/${questions.length}`;
+    }
+    const q = questions[activeIdx];
+    summary = q ? stripRedundantQuestionPrefix(q.question || q.header || '') : '';
+  } else if (req.kind === 'permission') {
+    icon = <Shield size={14} />;
+    tone = 'caution';
+    const tool = req.displayName || req.toolName || 'Tool';
+    label = t('thread.interaction.permissionTitle', { tool });
+    summary = req.description?.trim() ?? '';
+  } else if (req.kind === 'plan_review') {
+    icon = <FileText size={14} />;
+    label = t('thread.interaction.planTitle');
+    summary = req.planFilePath
+      ? req.planFilePath.split(/[\\/]/).filter(Boolean).pop() ?? req.planFilePath
+      : '';
+  } else if (req.kind === 'ghost_grant_confirm') {
+    icon = <FolderLock size={14} />;
+    tone = 'caution';
+    const name = req.ghostName?.trim() || req.ghostId?.trim() || 'Plugin';
+    label = t(
+      req.lane === 'reveal_path'
+        ? 'thread.interaction.ghostGrantRevealTitle'
+        : 'thread.interaction.ghostGrantTitle',
+      { name },
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      className={`nara-icard-mini is-tone-${tone}`}
+      data-composer-busy={hasAnyDraft ? 'true' : undefined}
+      onClick={onExpand}
+      title={t('thread.interaction.expand')}
+      aria-label={t('thread.interaction.expand')}
+    >
+      <span className={`nara-icard-icon is-tone-${tone}`} aria-hidden="true">
+        {icon}
+      </span>
+      <span className="nara-icard-mini-label">{label}</span>
+      {meta && <span className="nara-icard-mini-meta">{meta}</span>}
+      {summary && <span className="nara-icard-mini-summary">{summary}</span>}
+      <span className="nara-icard-mini-right">
+        {pendingCount > 1 && <span className="nara-icard-badge is-muted">+{pendingCount - 1}</span>}
+        <ChevronUp size={14} aria-hidden="true" />
+      </span>
+    </button>
   );
 }
 
@@ -1295,14 +2229,22 @@ export function TranscriptAskUserCard({
               )}
               {item.status === 'answered' && item.answerItems.length > 0 ? (
                 <div className="nara-tcard-answers">
-                  {item.answerItems.map((ans, aIdx) => (
-                    <span key={aIdx} className="nara-tcard-answer-chip">
-                      <Check size={11} aria-hidden="true" />
-                      <span>
-                        <InlineCodeText text={ans} />
+                  {item.answerItems.map((ans, aIdx) => {
+                    const matchedOption =
+                      Array.isArray(item.question.options) &&
+                      item.question.options.some((opt) => opt.label === ans);
+                    const displayAns = matchedOption
+                      ? parseRecommendedOption(ans).displayLabel
+                      : ans;
+                    return (
+                      <span key={aIdx} className="nara-tcard-answer-chip">
+                        <Check size={11} aria-hidden="true" />
+                        <span>
+                          <InlineCodeText text={displayAns} />
+                        </span>
                       </span>
-                    </span>
-                  ))}
+                    );
+                  })}
                 </div>
               ) : (
                 <div className="nara-tcard-muted">
