@@ -23,13 +23,13 @@
 ## Branch and Merge Workflow
 
 - Keep `main` and `origin/main` as `--ff-only` mirrors of `upstream/main`; never commit directly.
-- Use `nara` / `origin/nara` (`.worktrees/nara`) as the long-lived dev trunk. Sync upstream via `git merge --signoff upstream/main` (prefer a sync PR into `origin/nara` with a merge commit so `nara-ci` runs before `nara-deploy` deploys production); never rebase or force-push `nara`.
+- Use `nara` / `origin/nara` as the long-lived dev trunk. Sync upstream via `git merge --signoff upstream/main` (prefer a sync PR into `origin/nara` with a merge commit so `nara-ci` runs before `nara-deploy` deploys production); never rebase or force-push `nara`.
 - Branch short-lived work off `origin/nara` in dedicated `.worktrees/<name>` worktrees and merge via PR into `origin/nara`.
 - After finishing a Nara change (unless told to stop locally), ship end to end without waiting for approval:
   1. Run local `codex review` and fix valid findings.
   2. Open a ready-for-review PR into `origin/nara`.
-  3. Shepherd the PR (`pr-shepherd`) through CI, review comments, merge, and cleanup of the feature branch/worktree (do not `git switch nara` in the primary worktree).
+  3. Shepherd the PR (`pr-shepherd`) through CI, review comments, merge, and cleanup of the feature branch/worktree without switching other worktrees onto `nara`.
   4. Verify deployment: merging to `origin/nara` triggers `nara-deploy` (`runcindy.com`); wait for it to pass and confirm `https://runcindy.com/proxy/health` succeeds.
-  5. Update local `nara` in `.worktrees/nara` (`git pull --ff-only origin nara`), skipping if dirty or unable to fast-forward.
+  5. Update local `nara` in whichever worktree has it checked out (`git pull --ff-only origin nara`), skipping if dirty or unable to fast-forward.
 - Upstream shared changes (`apps/desktop`, `packages/*`) early from `upstream/main`; once confirmed landed and superseded upstream, take `--theirs` on those files during `nara` merges, otherwise reconcile both sides.
 - For graduation, run a final merge sync with `upstream/main`, then open an upstream PR either directly from `nara` (squash) or from a clean topic branch branched off `upstream/main`.
