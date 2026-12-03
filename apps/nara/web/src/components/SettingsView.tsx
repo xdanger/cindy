@@ -1,4 +1,10 @@
-import { useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+} from 'react';
 import {
   AppWindow,
   Bell,
@@ -6,6 +12,7 @@ import {
   Check,
   CornerDownLeft,
   Download,
+  Gauge,
   Globe,
   Keyboard,
   Monitor,
@@ -94,6 +101,7 @@ function handleRadioGroupKeyDown<T>(
 
 export function SettingsView({
   section,
+  usagePanel,
   theme,
   palette,
   textSize,
@@ -127,6 +135,11 @@ export function SettingsView({
   onClose,
 }: {
   section: SettingsSection;
+  /**
+   * The Usage section's content. Injected so this view stays free of the runtime: the page
+   * reads live quotas from the user's computers.
+   */
+  usagePanel?: ReactNode;
   theme: ThemeMode;
   palette: ColorPaletteId;
   textSize: TextSize;
@@ -321,6 +334,12 @@ export function SettingsView({
       badge: SHORTCUT_DEFINITIONS.length,
       title: `${t('settings.tab.shortcuts')} (${shortcutsShortcut})`,
     },
+    {
+      id: 'usage',
+      label: t('settings.tab.usage'),
+      icon: <Gauge size={15} />,
+      title: t('settings.tab.usage'),
+    },
   ];
 
   const activeTitle =
@@ -328,7 +347,9 @@ export function SettingsView({
       ? t('settings.tab.appearance')
       : section === 'shortcuts'
         ? t('settings.tab.shortcuts')
-        : t('settings.tab.general');
+        : section === 'usage'
+          ? t('settings.tab.usage')
+          : t('settings.tab.general');
 
   return (
     <OverlayPanelModal
@@ -894,6 +915,8 @@ export function SettingsView({
             )}
           </div>
         )}
+
+        {section === 'usage' && usagePanel}
     </OverlayPanelModal>
   );
 }

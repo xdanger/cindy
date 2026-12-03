@@ -92,8 +92,11 @@ import type {
   WorktreeRemovalPreflight,
 } from '../types';
 import { sortUnifiedSchedules } from '../schedules';
+import { readDemoProviderUsage, readDemoUsageOverview } from './demoProviderUsage';
 import type { RichCallRequest, RichPluginCallResult } from '@cindy/maker-shared/rich-answer';
 import { DEMO_RICH_ANSWER } from './demoRichAnswer';
+import type { ProviderUsageDeviceRead } from '../net/providerUsageRead';
+import type { UsageOverview } from '../providerUsage';
 
 export type DemoScenario = 'default' | 'empty' | 'offline' | 'login';
 
@@ -3792,6 +3795,18 @@ export class DemoNaraRuntime {
       }
     }
     return null;
+  }
+
+  async readProviderUsage(deviceId: string, _signal?: AbortSignal): Promise<ProviderUsageDeviceRead> {
+    if (this.scenario === 'empty') {
+      return { deviceId, accounts: [], failedProviderIds: [], readAtMs: Date.now() };
+    }
+    return readDemoProviderUsage(deviceId, Date.now());
+  }
+
+  async readUsageOverview(deviceId: string, _signal?: AbortSignal): Promise<UsageOverview | null> {
+    if (this.scenario === 'empty') return null;
+    return readDemoUsageOverview(deviceId, Date.now());
   }
 
   async getOrcaCollaborationSettings(_executorId: string): Promise<OrcaCollaborationSettings> {
