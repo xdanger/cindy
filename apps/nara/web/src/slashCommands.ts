@@ -5,6 +5,7 @@
  * `apps/desktop/src/renderer/features/skillhub/lib/builtInSkillPresentation.ts`.
  */
 import { leadingSlashInvocation } from '@cindy/maker-shared/composer-palette';
+import { getNaraShellHost } from './shellHost';
 
 export { leadingSlashInvocation };
 
@@ -483,11 +484,38 @@ export function reconcileSlashCommandsRefresh(
 
 const KEY_SEPARATOR = '\u0000';
 const MAX_CACHE_ENTRIES = 64;
-const slashCommandCache = new Map<string, ListSlashCommandsResult>();
-let slashCommandCacheGeneration = 0;
+
+interface SlashCommandCacheState {
+  cache: Map<string, ListSlashCommandsResult>;
+  generation: number;
+}
+
+const fallbackSlashCommandCacheState: SlashCommandCacheState = {
+  cache: new Map<string, ListSlashCommandsResult>(),
+  generation: 0,
+};
+
+/**
+ * Resolves the shared slash-command cache & generation counter from the persistent Thin Shell
+ * when running under dual-bundle hot-swap so `BrowserNaraRuntime.logout()` / `setRegion()` /
+ * `handleRemoteHubEvent()` invalidations always invalidate the UI bundle's live cache.
+ */
+function getSlashCommandCacheState(): SlashCommandCacheState {
+  const host = getNaraShellHost();
+  if (!host) return fallbackSlashCommandCacheState;
+  let state = host.singletons.slashCommandCache as SlashCommandCacheState | undefined;
+  if (!state) {
+    state = {
+      cache: new Map<string, ListSlashCommandsResult>(),
+      generation: 0,
+    };
+    host.singletons.slashCommandCache = state;
+  }
+  return state;
+}
 
 export function getSlashCommandCacheGeneration(): number {
-  return slashCommandCacheGeneration;
+  return getSlashCommandCacheState().generation;
 }
 
 export function buildSlashCommandCacheKey(params: {
@@ -513,7 +541,7 @@ export function buildSlashCommandCacheKey(params: {
 }
 
 export function readSlashCommandCache(key: string): ListSlashCommandsResult | null {
-  return slashCommandCache.get(key) ?? null;
+  return getSlashCommandCacheState().cache.get(key) ?? null;
 }
 
 export function writeSlashCommandCache(
@@ -521,17 +549,18 @@ export function writeSlashCommandCache(
   result: ListSlashCommandsResult,
   expectedGeneration?: number,
 ): boolean {
-  if (expectedGeneration !== undefined && expectedGeneration !== slashCommandCacheGeneration) {
+  const state = getSlashCommandCacheState();
+  if (expectedGeneration !== undefined && expectedGeneration !== state.generation) {
     return false;
   }
-  if (slashCommandCache.has(key)) {
-    slashCommandCache.delete(key);
+  if (state.cache.has(key)) {
+    state.cache.delete(key);
   }
-  slashCommandCache.set(key, result);
-  while (slashCommandCache.size > MAX_CACHE_ENTRIES) {
-    const oldestKey = slashCommandCache.keys().next().value;
+  state.cache.set(key, result);
+  while (state.cache.size > MAX_CACHE_ENTRIES) {
+    const oldestKey = state.cache.keys().next().value;
     if (oldestKey === undefined) break;
-    slashCommandCache.delete(oldestKey);
+    state.cache.delete(oldestKey);
   }
   return true;
 }
@@ -539,15 +568,17 @@ export function writeSlashCommandCache(
 export function evictSlashCommandCacheForDevice(deviceId: string): void {
   const target = deviceId.trim();
   if (!target) return;
-  for (const key of slashCommandCache.keys()) {
+  const { cache } = getSlashCommandCacheState();
+  for (const key of cache.keys()) {
     const parts = key.split(KEY_SEPARATOR);
     if (parts[1] === target) {
-      slashCommandCache.delete(key);
+      cache.delete(key);
     }
   }
 }
 
 export function resetSlashCommandCache(): void {
-  slashCommandCacheGeneration += 1;
-  slashCommandCache.clear();
+  const state = getSlashCommandCacheState();
+  state.generation += 1;
+  state.cache.clear();
 }

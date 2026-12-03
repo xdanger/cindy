@@ -19,7 +19,7 @@ import {
   translate,
   type MessageKey,
   type SupportedLocale,
-} from './i18n';
+} from './i18n/core';
 import { parseMessageTimestamp } from './messageOrder';
 import { projectSlashCommandsInText } from '@cindy/maker-shared/composer-palette';
 import {

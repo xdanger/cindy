@@ -1,0 +1,270 @@
+/**
+ * Self-healing recovery for stale dynamic ESM / CSS chunk load failures after deploys
+ * (inspired by Amp's `module-load.retry` backoff, enhanced to prefer zero-disconnect
+ * Thin Shell UI hot-swap before falling back to a full page reload).
+ */
+import { isSafeUiBundleManifest, type NaraShellHost } from './shellHost';
+import { fetchVersionManifest, notifyObservedServerVersion } from './versionUpdate';
+
+export const MODULE_LOAD_RETRY_KEY = 'nara_module_load_retry_v1';
+const RETRY_DELAYS_MS = [3_000, 10_000, 30_000] as const;
+const RETRY_WINDOW_MS = 5 * 60 * 1000;
+
+const MODULE_LOAD_ERROR_RE =
+  /dynamically imported module|Importing a module script failed|Unable to preload CSS/i;
+
+export function isModuleLoadError(error: unknown): boolean {
+  if (!error) return false;
+  if (typeof error === 'string') return MODULE_LOAD_ERROR_RE.test(error);
+  if (error instanceof Error) return MODULE_LOAD_ERROR_RE.test(error.message);
+  if (typeof error === 'object') {
+    const msg = (error as { message?: unknown }).message;
+    if (typeof msg === 'string') return MODULE_LOAD_ERROR_RE.test(msg);
+  }
+  return false;
+}
+
+function readRetryState(
+  storage: Pick<Storage, 'getItem'> | null | undefined,
+  nowMs: number,
+): { attemptCount: number; lastRetryAt: number } | null {
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(MODULE_LOAD_RETRY_KEY);
+    if (!raw) return null;
+    const [countRaw, tsRaw] = raw.split(':');
+    const attemptCount = Number(countRaw);
+    const lastRetryAt = Number(tsRaw);
+    const age = nowMs - lastRetryAt;
+    if (
+      !Number.isInteger(attemptCount) ||
+      attemptCount < 1 ||
+      !Number.isFinite(lastRetryAt) ||
+      age < 0 ||
+      age >= RETRY_WINDOW_MS
+    ) {
+      return null;
+    }
+    return { attemptCount, lastRetryAt };
+  } catch {
+    return null;
+  }
+}
+
+export function nextModuleLoadReloadDelayMs(
+  storage: Pick<Storage, 'getItem'> | null | undefined,
+  nowMs = Date.now(),
+): number {
+  const prev = readRetryState(storage, nowMs);
+  const index = Math.min(prev?.attemptCount ?? 0, RETRY_DELAYS_MS.length - 1);
+  return RETRY_DELAYS_MS[index]!;
+}
+
+function recordReloadAttempt(
+  storage: Pick<Storage, 'getItem' | 'setItem'> | null | undefined,
+  nowMs: number,
+): void {
+  if (!storage) return;
+  try {
+    const prev = readRetryState(storage, nowMs);
+    const nextCount = (prev?.attemptCount ?? 0) + 1;
+    storage.setItem(MODULE_LOAD_RETRY_KEY, `${nextCount}:${nowMs}`);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export interface ModuleLoadRecoveryOptions {
+  shellHost?: NaraShellHost | null;
+  fetchImpl?: typeof fetch;
+  storage?: Pick<Storage, 'getItem' | 'setItem'> | null;
+  isOnline?: () => boolean;
+  reloadFn?: () => void;
+  now?: () => number;
+  target?: Pick<Window, 'addEventListener' | 'removeEventListener'> | null;
+}
+
+export interface ModuleLoadRecoveryController {
+  handleFailure(error: unknown): Promise<void>;
+  dispose(): void;
+}
+
+export function installModuleLoadRecovery(
+  options: ModuleLoadRecoveryOptions = {},
+): ModuleLoadRecoveryController {
+  const fetchImpl = options.fetchImpl ?? ((...args) => fetch(...args));
+  const storage =
+    options.storage !== undefined
+      ? options.storage
+      : typeof sessionStorage !== 'undefined'
+        ? sessionStorage
+        : null;
+  const isOnline =
+    options.isOnline ??
+    (() => (typeof navigator === 'undefined' ? true : navigator.onLine !== false));
+  const reloadFn =
+    options.reloadFn ??
+    (() => {
+      if (typeof window !== 'undefined') {
+        window.location.reload();
+      }
+    });
+  const now = options.now ?? (() => Date.now());
+  const eventTarget =
+    options.target !== undefined
+      ? options.target
+      : typeof window !== 'undefined'
+        ? window
+        : null;
+
+  let disposed = false;
+  let recoveryInFlight: Promise<void> | null = null;
+  let reloadTimer: ReturnType<typeof setTimeout> | null = null;
+  let waitingForOnline = false;
+
+  const clearScheduledReload = () => {
+    if (reloadTimer !== null) {
+      clearTimeout(reloadTimer);
+      reloadTimer = null;
+    }
+  };
+
+  const executeReload = () => {
+    clearScheduledReload();
+    waitingForOnline = false;
+    if (disposed) return;
+    recordReloadAttempt(storage, now());
+    reloadFn();
+  };
+
+  const scheduleFallbackReload = () => {
+    if (disposed || reloadTimer !== null) return;
+    if (!isOnline()) {
+      waitingForOnline = true;
+      return;
+    }
+    const delayMs = nextModuleLoadReloadDelayMs(storage, now());
+    reloadTimer = setTimeout(() => {
+      reloadTimer = null;
+      executeReload();
+    }, delayMs);
+  };
+
+  const attemptRecovery = async (): Promise<void> => {
+    if (disposed) return;
+    const host = options.shellHost;
+    const uiAlreadyMounted = Boolean(host?.uiMounted);
+
+    // When a working UI is already mounted (e.g. a lazy locale chunk fails transiently while
+    // `I18nProvider` keeps the active language intact), NEVER force-disconnect or reload the tab.
+    // Instead, check `/version.json` and, if a newer deploy is live, surface the standard update
+    // notice non-disruptively via the observed version bus.
+    if (uiAlreadyMounted) {
+      if (!isOnline() || !host || !host.runtimeVersion || host.runtimeVersion === 'dev') {
+        return;
+      }
+      try {
+        const manifest = await fetchVersionManifest(fetchImpl);
+        if (disposed) return;
+        if (manifest && manifest.version !== host.currentUiVersion) {
+          notifyObservedServerVersion(manifest.version, manifest);
+        }
+      } catch {
+        // Keep the working UI undisturbed on transient network errors.
+      }
+      return;
+    }
+
+    // Boot-time failure (no UI mounted yet): recover automatically via zero-disconnect UI swap
+    // when runtimeVersion matches, or fall back to backed-off reload (3s -> 10s -> 30s).
+    if (!isOnline()) {
+      waitingForOnline = true;
+      return;
+    }
+    if (host && host.runtimeVersion && host.runtimeVersion !== 'dev') {
+      try {
+        const manifest = await fetchVersionManifest(fetchImpl);
+        if (disposed) return;
+        if (
+          manifest &&
+          manifest.runtimeVersion === host.runtimeVersion &&
+          manifest.version !== host.currentUiVersion &&
+          isSafeUiBundleManifest(manifest.ui)
+        ) {
+          const outcome = await host.swapUi({
+            version: manifest.version,
+            uiVersion: manifest.uiVersion,
+            ui: manifest.ui,
+          });
+          if (outcome === 'swapped') {
+            clearScheduledReload();
+            waitingForOnline = false;
+            return;
+          }
+        }
+      } catch {
+        // Fall through to backed-off full reload
+      }
+    }
+    scheduleFallbackReload();
+  };
+
+  const handleFailure = (error: unknown): Promise<void> => {
+    if (disposed || !isModuleLoadError(error)) return Promise.resolve();
+    if (recoveryInFlight) return recoveryInFlight;
+    recoveryInFlight = attemptRecovery().finally(() => {
+      recoveryInFlight = null;
+    });
+    return recoveryInFlight;
+  };
+
+  const onVitePreloadError = (event: Event) => {
+    const ext = event as Event & { payload?: unknown; detail?: unknown };
+    const payload = ext.payload ?? ext.detail;
+    if (typeof event.preventDefault === 'function') {
+      event.preventDefault();
+    }
+    void handleFailure(payload ?? new Error('Unable to preload CSS'));
+  };
+
+  const onUnhandledRejection = (event: PromiseRejectionEvent) => {
+    if (isModuleLoadError(event.reason)) {
+      void handleFailure(event.reason);
+    }
+  };
+
+  const onOnline = () => {
+    if (disposed || !waitingForOnline) return;
+    waitingForOnline = false;
+    void attemptRecovery();
+  };
+
+  const onOffline = () => {
+    if (reloadTimer !== null) {
+      clearScheduledReload();
+      waitingForOnline = true;
+    }
+  };
+
+  if (eventTarget) {
+    eventTarget.addEventListener('vite:preloadError', onVitePreloadError as EventListener);
+    eventTarget.addEventListener('unhandledrejection', onUnhandledRejection as EventListener);
+    eventTarget.addEventListener('online', onOnline);
+    eventTarget.addEventListener('offline', onOffline);
+  }
+
+  return {
+    handleFailure,
+    dispose() {
+      disposed = true;
+      clearScheduledReload();
+      waitingForOnline = false;
+      if (eventTarget) {
+        eventTarget.removeEventListener('vite:preloadError', onVitePreloadError as EventListener);
+        eventTarget.removeEventListener('unhandledrejection', onUnhandledRejection as EventListener);
+        eventTarget.removeEventListener('online', onOnline);
+        eventTarget.removeEventListener('offline', onOffline);
+      }
+    },
+  };
+}

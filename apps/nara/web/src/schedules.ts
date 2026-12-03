@@ -12,7 +12,7 @@ import type {
   UnifiedSchedule,
   UnifiedThread,
 } from './types';
-import { modernLocaleOf, translate, type SupportedLocale } from './i18n';
+import { modernLocaleOf, translate, type SupportedLocale } from './i18n/core';
 import { makeThreadKey } from './net/threads';
 import { collapseWorktreeDir, extractProjectBasename } from './net/projectNaming';
 

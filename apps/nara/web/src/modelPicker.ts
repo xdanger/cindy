@@ -20,7 +20,7 @@ import {
   type UnifiedModelEntry,
 } from '@cindy/model-providers';
 import { isModelVisible } from '@cindy/model-providers/sections';
-import { getActiveLocale, translate } from './i18n';
+import { translateRuntime } from './i18n/runtimeBridge';
 import { normalizeWorkingDirPrefKey } from './net/localCache';
 import type {
   ModelSpeed,
@@ -133,7 +133,7 @@ const HARNESS_LABELS: Record<string, string> = {
 };
 
 function getHarnessLabel(id: string): string {
-  if (id === 'acp') return translate(getActiveLocale(), 'modelPicker.harness.plugin');
+  if (id === 'acp') return translateRuntime('modelPicker.harness.plugin');
   return HARNESS_LABELS[id] ?? id;
 }
 
@@ -229,8 +229,8 @@ export function normalizePluginEngines(raw: unknown): NaraPluginEngine[] {
       parsedModes.length > 0
         ? parsedModes
         : [
-            { id: 'ask', displayName: translate(getActiveLocale(), 'modelPicker.permission.default') },
-            { id: 'bypassPermissions', displayName: translate(getActiveLocale(), 'modelPicker.permission.fullAccess') },
+            { id: 'ask', displayName: translateRuntime('modelPicker.permission.default') },
+            { id: 'bypassPermissions', displayName: translateRuntime('modelPicker.permission.fullAccess') },
           ];
     const requestedDefault = trimmedText(item.defaultPermissionMode, 64);
     const defaultPermissionMode =

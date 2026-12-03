@@ -6,11 +6,11 @@
   "description": "RunCindy (Nara): zero-knowledge E2EE web client for Cindy devices over Agent-Net WASM and Cloudflare Workers.",
   "scripts": {
     "ensure:agent-net": "node scripts/ensure-agent-net.mjs",
-    "build": "vite build --config web/vite.config.ts",
+    "build": "node scripts/build-web.mjs",
     "dev:web": "vite --config web/vite.config.ts",
     "dev:worker": "npx --yes wrangler@4 dev --port 8787 --ip 0.0.0.0",
     "dev:server": "node scripts/ensure-agent-net.mjs && node --import tsx --import ../host/src/loaders/register-raw.mjs server/main.ts",
-    "start": "vite build --config web/vite.config.ts && npx --yes wrangler@4 dev --port 3477 --ip 127.0.0.1",
+    "start": "node scripts/build-web.mjs && npx --yes wrangler@4 dev --port 3477 --ip 127.0.0.1",
     "serve": "npx --yes wrangler@4 dev --port 3477 --ip 127.0.0.1",
     "cf:dry-run": "npx --yes wrangler@4 deploy --dry-run",
     "cf:deploy": "npx --yes wrangler@4 deploy",
