@@ -94,6 +94,7 @@
   --nara-tag-text-c: 0.18;
   --nara-tag-text-strong-l: 46%;
   --nara-tag-text-strong-c: 0.18;
+  --nara-tag-text-cap-off: 0;
   --nara-tag-text-white: var(--nara-fg);
   --nara-tag-text-white-strong: var(--nara-fg);
 
@@ -231,6 +232,7 @@ html[data-nara-mobile-keyboard="open"] {
   --nara-tag-text-c: 0.1;
   --nara-tag-text-strong-l: 84%;
   --nara-tag-text-strong-c: 0.12;
+  --nara-tag-text-cap-off: 1;
   --nara-tag-text-white: #f0f0f0;
   --nara-tag-text-white-strong: #ffffff;
 
@@ -325,6 +327,7 @@ html[data-nara-mobile-keyboard="open"] {
     --nara-tag-text-c: 0.1;
     --nara-tag-text-strong-l: 84%;
     --nara-tag-text-strong-c: 0.12;
+    --nara-tag-text-cap-off: 1;
     --nara-tag-text-white: #f0f0f0;
     --nara-tag-text-white-strong: #ffffff;
 
@@ -2024,7 +2027,11 @@ button:disabled {
 
 .nara-thread-title[data-tag-color] {
   color: oklch(
-    var(--nara-tag-text-l) calc(var(--nara-tag-text-c) * var(--nara-tag-text-chroma, 1))
+    var(--nara-tag-text-l)
+      min(
+        calc(var(--nara-tag-text-c) * var(--nara-tag-text-chroma, 1)),
+        max(var(--nara-tag-text-cap, 1), var(--nara-tag-text-cap-off))
+      )
       var(--nara-tag-text-hue, 0)
   );
 }
@@ -2035,14 +2042,16 @@ button:disabled {
 }
 
 /* Hues follow Amp where it has the color. Coral sits between red and orange,
- * so it drops chroma to stay distinct from both. */
+ * so it drops chroma to stay distinct from both. A cap is the most chroma sRGB
+ * holds for that hue at the light-theme lightness: past it browsers clip the
+ * color lighter and the title loses contrast on hovered and selected rows. */
 .nara-thread-title[data-tag-color="red"] { --nara-tag-text-hue: 22; }
 .nara-thread-title[data-tag-color="coral"] { --nara-tag-text-hue: 38; --nara-tag-text-chroma: 0.55; }
-.nara-thread-title[data-tag-color="orange"] { --nara-tag-text-hue: 62; }
-.nara-thread-title[data-tag-color="yellow"] { --nara-tag-text-hue: 90; }
-.nara-thread-title[data-tag-color="green"] { --nara-tag-text-hue: 150; }
-.nara-thread-title[data-tag-color="teal"] { --nara-tag-text-hue: 185; }
-.nara-thread-title[data-tag-color="blue"] { --nara-tag-text-hue: 250; }
+.nara-thread-title[data-tag-color="orange"] { --nara-tag-text-hue: 62; --nara-tag-text-cap: 0.105; }
+.nara-thread-title[data-tag-color="yellow"] { --nara-tag-text-hue: 90; --nara-tag-text-cap: 0.09; }
+.nara-thread-title[data-tag-color="green"] { --nara-tag-text-hue: 150; --nara-tag-text-cap: 0.12; }
+.nara-thread-title[data-tag-color="teal"] { --nara-tag-text-hue: 185; --nara-tag-text-cap: 0.078; }
+.nara-thread-title[data-tag-color="blue"] { --nara-tag-text-hue: 250; --nara-tag-text-cap: 0.125; }
 .nara-thread-title[data-tag-color="indigo"] { --nara-tag-text-hue: 275; }
 .nara-thread-title[data-tag-color="purple"] { --nara-tag-text-hue: 300; }
 .nara-thread-title[data-tag-color="pink"] { --nara-tag-text-hue: 345; }
