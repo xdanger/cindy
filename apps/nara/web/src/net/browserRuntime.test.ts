@@ -4678,6 +4678,116 @@ describe('BrowserNaraRuntime & review regressions', () => {
 
       rt.dispose();
     });
+
+    // Production entry: BrowserNaraRuntime.bootstrap() cold-start path with a valid cached Agent-Net device cert.
+    // Observable behavior: starts controller.start() immediately without blocking on a pending network OAuth
+    // token refresh, and tears down controller.stop() if the background auth refresh fails permanently (401).
+    // Coverage gap: Existing cold-start test had no cached Agent-Net cert so controller.start() waited on OAuth.
+    // Minimal failing input: Persisted session + valid cached Agent-Net cert + hanging OAuth refresh fetch.
+    // Tier: unit
+    it('starts controller immediately on cold restart when a valid cached Agent-Net cert exists and stops it if auth fails with 401', async () => {
+      const { ed25519 } = await import('@noble/curves/ed25519');
+      const { certificatePayload } = await import('@cindy/agent-net-protocol');
+      const { toBase64Url } = await import('@cindy/agent-net/portable');
+      const { deriveIdentityFromSeed, sha256Base64Url, signText } = await import('./browserCrypto');
+
+      const sharedIdb = createSharedInMemoryIdb();
+      const rtSeed = new BrowserNaraRuntime({
+        localCache: new NaraLocalCache({ indexedDBFactory: sharedIdb, writeDebounceMs: 0 }),
+      });
+      const region = rtSeed.auth.getRegion();
+      const deviceId = rtSeed.auth.deviceId;
+      const userId = 'user-fast-cert';
+
+      localStorage.setItem(
+        `nara_auth_session_v1_${region}`,
+        JSON.stringify({
+          version: 1,
+          region,
+          deviceId,
+          refreshToken: 'rt-fast-1',
+          membership: {
+            id: userId,
+            displayName: 'Fast Cert User',
+            email: 'fast@example.com',
+            kind: 'personal',
+            orgId: null,
+            orgName: null,
+            role: 'owner',
+          },
+        }),
+      );
+
+      // Seed a cryptographically valid cached Agent-Net certificate in localStorage
+      const slot = sha256Base64Url(
+        JSON.stringify(['cindy-agent-net/browser-vault/2', region, userId, deviceId]),
+      ).slice(0, 32);
+      const storageKey = `nara_agent_net_id_v2_${slot}`;
+      const seed = toBase64Url(new Uint8Array(32).fill(7));
+      const identity = deriveIdentityFromSeed(storageKey, seed, deviceId);
+      const rootPrivateKey = new Uint8Array(32).fill(9);
+      const rootPublicKey = toBase64Url(ed25519.getPublicKey(rootPrivateKey));
+      const nowMs = Date.now();
+      const unsignedCert = {
+        v: 2 as const,
+        networkId: 'net-fast-1',
+        subject: userId,
+        deviceId,
+        serial: 'serial-fast-1',
+        signingKey: identity.signingKey,
+        transportKey: identity.transportKey,
+        role: 'owner' as const,
+        issuedAt: nowMs - 60_000,
+        expiresAt: nowMs + 7 * 24 * 60 * 60_000,
+      };
+      const certificate = {
+        ...unsignedCert,
+        signature: signText(rootPrivateKey, certificatePayload(unsignedCert)),
+      };
+      localStorage.setItem(
+        storageKey,
+        JSON.stringify({ version: 2, seed, rootPublicKey, certificate }),
+      );
+      rtSeed.dispose();
+
+      let resolveRefresh!: (res: Response) => void;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(
+          () =>
+            new Promise<Response>((resolve) => {
+              resolveRefresh = resolve;
+            }),
+        ),
+      );
+
+      const rt = new BrowserNaraRuntime({
+        localCache: new NaraLocalCache({ indexedDBFactory: sharedIdb, writeDebounceMs: 0 }),
+      });
+      const startSpy = vi.spyOn(rt.controller, 'start').mockResolvedValue(undefined);
+      const stopSpy = vi.spyOn(rt.controller, 'stop').mockResolvedValue(undefined);
+
+      try {
+        expect(rt.controller.hasValidCachedAgentNetCertificate(region, userId)).toBe(true);
+        const state = await rt.bootstrap();
+        expect(state.auth.authenticated).toBe(true);
+        // Must have started controller immediately without waiting for hanging OAuth refresh
+        expect(startSpy).toHaveBeenCalledTimes(1);
+
+        // If background OAuth refresh permanently rejects with 401, controller must be stopped
+        resolveRefresh(
+          new Response(JSON.stringify({ error: { code: 'INVALID_REFRESH_TOKEN', message: 'revoked' } }), {
+            status: 401,
+            headers: { 'content-type': 'application/json' },
+          }),
+        );
+        await vi.waitFor(() => {
+          expect(stopSpy).toHaveBeenCalled();
+        });
+      } finally {
+        rt.dispose();
+      }
+    });
   });
 
   // Basis: Nara `/` slash command suggest must align with Desktop's remote device-link routing

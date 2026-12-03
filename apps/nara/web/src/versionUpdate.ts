@@ -27,7 +27,101 @@ export const PREWARM_STALL_TIMEOUT_MS = 10_000;
 export const UPDATE_LAST_RELOAD_KEY = 'nara_update_last_reload_at_v1';
 export const UPDATE_LAST_AUTO_RELOAD_KEY = 'nara_update_last_auto_reload_v1';
 export const AUTO_RELOAD_ON_UPDATE_KEY = 'nara_auto_reload_on_update_v1';
+export const NARA_VERSION_HEADER = 'x-nara-version';
 const UPDATE_SYNC_CHANNEL = 'nara_version_update_v1';
+
+type ObservedVersionListener = (version: string) => void;
+const observedVersionListeners = new Set<ObservedVersionListener>();
+let lastObservedServerVersion: string | null = null;
+
+/**
+ * Reports a server build version observed passively on a same-origin response header
+ * (`x-nara-version`), allowing active version update controllers to verify `/version.json`
+ * immediately instead of waiting for the 5-minute poll timer.
+ */
+export function notifyObservedServerVersion(version: string | null | undefined): void {
+  if (typeof version !== 'string') return;
+  const trimmed = version.trim();
+  if (!trimmed || trimmed === 'dev') return;
+  lastObservedServerVersion = trimmed;
+  for (const listener of [...observedVersionListeners]) {
+    try {
+      listener(trimmed);
+    } catch {
+      // Ignore listener errors so fetch callers are never disrupted
+    }
+  }
+}
+
+export function resetObservedServerVersion(): void {
+  lastObservedServerVersion = null;
+}
+
+export function subscribeObservedServerVersion(listener: ObservedVersionListener): () => void {
+  observedVersionListeners.add(listener);
+  return () => {
+    observedVersionListeners.delete(listener);
+  };
+}
+
+function isSameOriginProxyRequest(input: RequestInfo | URL, origin: string): boolean {
+  try {
+    const rawUrl =
+      typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.href
+          : typeof Request !== 'undefined' && input instanceof Request
+            ? input.url
+            : '';
+    if (!rawUrl) return false;
+    const parsed = new URL(rawUrl, origin);
+    return parsed.origin === origin && parsed.pathname.startsWith('/proxy/');
+  } catch {
+    return false;
+  }
+}
+
+const VERSION_OBSERVER_WRAPPED = Symbol('nara.versionHeaderObserver');
+
+/**
+ * Lightly wraps `target.fetch` to read `x-nara-version` from same-origin `/proxy/*`
+ * responses without inspecting or buffering response bodies. Returns a `dispose` callback
+ * that restores the original `fetch`.
+ */
+export function installVersionHeaderObserver(
+  target: Pick<typeof globalThis, 'fetch'> & { location?: { origin?: string } } = globalThis,
+): () => void {
+  const originalFetch = target.fetch;
+  if (typeof originalFetch !== 'function') return () => undefined;
+  if ((originalFetch as unknown as Record<symbol, unknown>)[VERSION_OBSERVER_WRAPPED]) {
+    return () => undefined;
+  }
+  const wrappedFetch: typeof fetch = function (this: unknown, input: RequestInfo | URL, init?: RequestInit) {
+    const origin = target.location?.origin;
+    const shouldInspect = Boolean(origin && isSameOriginProxyRequest(input, origin));
+    const result = originalFetch.call(this, input, init);
+    if (!shouldInspect) return result;
+    return result.then((response) => {
+      try {
+        const headerVersion = response?.headers?.get?.(NARA_VERSION_HEADER);
+        if (headerVersion) {
+          notifyObservedServerVersion(headerVersion);
+        }
+      } catch {
+        // Ignore header inspection errors
+      }
+      return response;
+    });
+  };
+  (wrappedFetch as unknown as Record<symbol, unknown>)[VERSION_OBSERVER_WRAPPED] = true;
+  target.fetch = wrappedFetch;
+  return () => {
+    if (target.fetch === wrappedFetch) {
+      target.fetch = originalFetch;
+    }
+  };
+}
 
 export type AutoReloadReason = 'idle' | 'return';
 
@@ -157,12 +251,12 @@ export function markLastAutoReload(
 }
 
 /**
- * Extracts same-origin Vite hashed asset URLs (`/assets/*.js` and `/assets/*.css`) from index HTML.
+ * Extracts same-origin Vite hashed asset URLs (`/assets/*.js`, `/assets/*.css`, `/assets/*.wasm`) from index HTML.
  * Rejects any non-`/assets/` or cross-origin URLs so pre-warming is strictly scoped to Nara's own bundle.
  */
 export function extractAssetUrlsFromHtml(html: string): string[] {
   const urls = new Set<string>();
-  const attrRe = /(?:src|href)\s*=\s*["'](\/assets\/[^"'?#\s]+\.(?:js|css)(?:\?[^"'\s]*)?)["']/gi;
+  const attrRe = /(?:src|href)\s*=\s*["'](\/assets\/[^"'?#\s]+\.(?:js|css|wasm)(?:\?[^"'\s]*)?)["']/gi;
   for (const match of html.matchAll(attrRe)) {
     const candidate = match[1];
     if (candidate && !candidate.includes('..') && !candidate.startsWith('//')) {
@@ -961,6 +1055,33 @@ export function createVersionUpdateController(
     }, 5_000);
   };
 
+  // Passive version detection from `x-nara-version` headers on `/proxy/*` responses.
+  // Deduplicate per advertised version so transient `/version.json` failures or skewed edge
+  // responses cannot turn every subsequent `/proxy/*` response into a manifest fetch loop.
+  const checkedObservedVersions = new Set<string>();
+  const handleObservedServerVersion = (observed: string) => {
+    if (
+      disposed ||
+      observed === currentVersion ||
+      observed === state.latestVersion ||
+      checkedObservedVersions.has(observed)
+    ) {
+      return;
+    }
+    if (checkedObservedVersions.size >= 16) {
+      checkedObservedVersions.clear();
+    }
+    checkedObservedVersions.add(observed);
+    void checkNow();
+  };
+  const unsubscribeObservedVersion =
+    !isDev && !options.previewUpdate
+      ? subscribeObservedServerVersion(handleObservedServerVersion)
+      : null;
+  if (!isDev && !options.previewUpdate && lastObservedServerVersion) {
+    handleObservedServerVersion(lastObservedServerVersion);
+  }
+
   // Cross-tab BroadcastChannel sync
   if (!isDev && typeof BroadcastChannel !== 'undefined') {
     try {
@@ -1064,6 +1185,7 @@ export function createVersionUpdateController(
     notifyNativeReloadShortcut,
     dispose() {
       disposed = true;
+      unsubscribeObservedVersion?.();
       clearPollTimer();
       abortInFlightPrewarm();
       if (shortcutResetTimer !== null) {

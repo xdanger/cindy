@@ -4,6 +4,7 @@ import {
   AUTO_RELOAD_ON_UPDATE_KEY,
   AUTO_RELOAD_PREWARM_RETRY_BASE_MS,
   IDLE_AUTO_RELOAD_MS,
+  NARA_VERSION_HEADER,
   PREWARM_STALL_TIMEOUT_MS,
   PREWARM_TIMEOUT_MS,
   UPDATE_LAST_AUTO_RELOAD_KEY,
@@ -12,8 +13,10 @@ import {
   createIdleReloadScheduler,
   createVersionUpdateController,
   extractAssetUrlsFromHtml,
+  installVersionHeaderObserver,
   prewarmLatestAssets,
   readAutoReloadOnUpdate,
+  resetObservedServerVersion,
   writeAutoReloadOnUpdate,
 } from './versionUpdate';
 
@@ -967,6 +970,104 @@ describe('versionUpdate', () => {
     } finally {
       vi.stubGlobal('window', origWindow);
       vi.stubGlobal('BroadcastChannel', origBC);
+    }
+  });
+
+  // Production entry: installVersionHeaderObserver() + createVersionUpdateController() + extractAssetUrlsFromHtml().
+  // Observable behavior: passive `x-nara-version` header on same-origin `/proxy/*` responses triggers immediate
+  // `/version.json` verification (ignoring cross-origin or non-proxy responses), and hashed `.wasm` preloads are prewarmed.
+  // Coverage gap: Prior tests only exercised timer/visibility polling and js/css prewarm extraction.
+  // Minimal failing input: Same-origin `/proxy/health` returning a newer `x-nara-version` before the 5-min poll fires.
+  // Tier: unit
+  it('triggers immediate version check from x-nara-version header on /proxy/* responses and extracts hashed wasm preloads', async () => {
+    resetObservedServerVersion();
+    expect(
+      extractAssetUrlsFromHtml(
+        '<link rel="preload" href="/assets/core-92f1d0bfafc7.wasm" as="fetch" crossorigin="anonymous">' +
+          '<script type="module" src="/assets/app-123.js"></script>' +
+          '<link rel="preload" href="https://evil.example/assets/x.wasm" as="fetch">',
+      ),
+    ).toEqual(['/assets/core-92f1d0bfafc7.wasm', '/assets/app-123.js']);
+
+    const observedHeaders = new Map<string, string | null>([
+      ['https://runcindy.com/proxy/health', 'build-v2'],
+      ['https://runcindy.com/other', 'build-v9'],
+      ['https://other.example/proxy/health', 'build-v9'],
+    ]);
+    const fakeGlobal: {
+      fetch: typeof fetch;
+      location: { origin: string };
+    } = {
+      location: { origin: 'https://runcindy.com' },
+      fetch: vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), 'https://runcindy.com').href;
+        const ver = observedHeaders.get(url);
+        return new Response('ok', {
+          status: 200,
+          headers: ver ? { [NARA_VERSION_HEADER]: ver } : {},
+        });
+      }) as unknown as typeof fetch,
+    };
+
+    const disposeObserver = installVersionHeaderObserver(fakeGlobal);
+    const controllerFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/version.json') {
+        return new Response(JSON.stringify({ version: 'build-v2' }), { status: 200 });
+      }
+      if (url === '/') {
+        return new Response('<script type="module" src="/assets/v2.js"></script>', { status: 200 });
+      }
+      return new Response('ok', { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const states: Array<{ updateAvailable: boolean; latestVersion: string | null }> = [];
+    const controller = createVersionUpdateController({
+      currentVersion: 'build-v1',
+      fetchImpl: controllerFetch,
+      storage: createMemoryStorage(),
+      isBusy: () => false,
+      isOnline: () => true,
+      onStateChange: (next) => {
+        states.push({ updateAvailable: next.updateAvailable, latestVersion: next.latestVersion });
+      },
+    });
+
+    try {
+      // Cross-origin and non-/proxy/* responses must not trigger version checks
+      await fakeGlobal.fetch('https://other.example/proxy/health');
+      await fakeGlobal.fetch('/other');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(controllerFetch).not.toHaveBeenCalled();
+
+      // Repeated proxy responses advertising a version whose /version.json check fails are deduplicated
+      observedHeaders.set('https://runcindy.com/proxy/health', 'build-v3-skewed');
+      let v3ManifestCalls = 0;
+      controllerFetch.mockImplementationOnce(async (input: RequestInfo | URL) => {
+        if (String(input) === '/version.json') {
+          v3ManifestCalls += 1;
+          return new Response('unavailable', { status: 503 });
+        }
+        return new Response('ok', { status: 200 });
+      });
+      await fakeGlobal.fetch('/proxy/health');
+      await vi.advanceTimersByTimeAsync(0);
+      await fakeGlobal.fetch('/proxy/health');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(v3ManifestCalls).toBe(1);
+      expect(controller.getState().updateAvailable).toBe(false);
+
+      // Same-origin /proxy/* response with newer x-nara-version triggers checkNow() immediately
+      observedHeaders.set('https://runcindy.com/proxy/health', 'build-v2');
+      await fakeGlobal.fetch('/proxy/health');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(controller.getState().updateAvailable).toBe(true);
+      expect(controller.getState().latestVersion).toBe('build-v2');
+      expect(states.some((s) => s.updateAvailable && s.latestVersion === 'build-v2')).toBe(true);
+    } finally {
+      controller.dispose();
+      disposeObserver();
+      resetObservedServerVersion();
     }
   });
 });
