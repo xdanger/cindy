@@ -663,7 +663,7 @@ textarea.rich-answer-input {
   box-shadow: 0 0 0 1px var(--nara-border);
 }
 
-/* The step in progress breathes like the live step of a running task. */
+/* The step in progress breathes, so a glance shows where things stand. */
 .rich-answer-steps li[data-status='current'] .rich-answer-step-dot {
   animation: rich-answer-step-live 2s ease-in-out infinite;
 }
