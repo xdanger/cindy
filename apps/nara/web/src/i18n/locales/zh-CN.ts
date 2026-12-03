@@ -410,6 +410,7 @@ const zhCN: MessageCatalog = {
   'status.sync.outcome.ok': '正常',
   'status.sync.outcome.error': '异常',
   'status.sync.outcome.running': '运行中',
+  'status.sync.outcome.interrupted': '已中断',
   'status.sync.outcome.coalesced': '已合并',
   'status.sync.outcome.staleDropped': '已丢弃',
   'status.sync.target.threads': '任务',

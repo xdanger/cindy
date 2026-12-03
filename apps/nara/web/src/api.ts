@@ -111,7 +111,8 @@ export const api = {
     limit = 80,
     executorId?: string | null,
     force = false,
-  ): Promise<ThreadsResponse> => runtime.listThreads(status, limit, executorId, force),
+    onlyRunnerIds?: readonly string[] | null,
+  ): Promise<ThreadsResponse> => runtime.listThreads(status, limit, executorId, force, onlyRunnerIds),
 
   getCachedThreads: (status: 'active' | 'archived' = 'active'): ThreadsResponse | null =>
     runtime.getCachedThreads(status),

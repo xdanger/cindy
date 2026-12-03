@@ -4262,12 +4262,15 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       fakeAnSocket.relayStalled.mockClear();
 
       // 1. Tab becomes hidden and experiences a +60s timer gap (e.g. Chrome 1/min background
-      // timer throttling without OS sleep): passive watchdog does not replace relay or probe.
+      // timer throttling without OS sleep): passive watchdog does not replace relay, probe, or
+      // advance suspendWakeEpoch.
+      const epochBeforeHiddenGap = controller.getSuspendWakeEpoch();
       env.setVisibility('hidden');
       vi.setSystemTime(Date.now() + 60_000);
       await vi.advanceTimersByTimeAsync(5_000);
       expect(fakeAnSocket.replaceRelayConnection).not.toHaveBeenCalled();
       expect(fakeAnSocket.relayStalled).not.toHaveBeenCalled();
+      expect(controller.getSuspendWakeEpoch()).toBe(epochBeforeHiddenGap);
 
       // 2. First active invoke while hidden probes the Agent-Net relay uplink once
       // (non-destructively) without tearing down the healthy shared relay, invalidating cached
@@ -4281,6 +4284,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       expect(res1).toMatchObject({ channel: 'maker:schedule:list-sidebar-index-runs' });
       expect(fakeAnSocket.replaceRelayConnection).not.toHaveBeenCalled();
       expect(fakeAnSocket.relayStalled).toHaveBeenCalledTimes(1);
+      expect(controller.getSuspendWakeEpoch()).toBe(epochBeforeHiddenGap);
       expect(env.getHostLinkOpenCount('siena')).toBe(1);
       expect(env.getHostLinkOpenCount('florence')).toBe(1);
 
@@ -4291,24 +4295,90 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       expect(fakeAnSocket.relayStalled).toHaveBeenCalledTimes(1);
       expect(fakeAnSocket.replaceRelayConnection).not.toHaveBeenCalled();
 
-      // 4. Returning to 'visible' still remembers `detectedSuspendWhileHidden` and runs full recovery.
+      // 4. Returning to 'visible' still remembers `detectedSuspendWhileHidden`, runs full recovery,
+      // and advances suspendWakeEpoch.
+      // 4. Returning to foreground still triggers full recovery because `detectedSuspendWhileHidden`
+      // was preserved, without advancing `suspendWakeEpoch` for a normal 30s/60s Chrome hidden
+      // timer throttle (only confirmed OS sleep >=120s, freeze, or bfcache advances the epoch).
       env.resetHostPeer('siena');
       env.setVisibility('visible');
       expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(1);
+      expect(controller.getSuspendWakeEpoch()).toBe(epochBeforeHiddenGap);
       await controller.ensureLink('siena');
       expect(env.getHostLinkOpenCount('siena')).toBe(2);
 
-      // 5. Explicit `freeze` while hidden followed by offline->online reconnect discards `wasFrozen`
-      // so later foreground return (>2s after reconnect) does not double-replace the fresh relay.
+      // 4b. Visible-tab wall-clock jump checked synchronously via `checkSuspendWake()`:
+      // a 13s short sleep (below the 20s connection-restart threshold but above 10s / 12s invoke timeout)
+      // advances `suspendWakeEpoch` without tearing down healthy sockets, while a 30s sleep also recovers.
+      await vi.advanceTimersByTimeAsync(2_000);
+      const epochBeforeShortSleep = controller.getSuspendWakeEpoch();
+      const replaceBeforeShortSleep = fakeAnSocket.replaceRelayConnection.mock.calls.length;
+      vi.setSystemTime(Date.now() + 13_000);
+      expect(controller.checkSuspendWake()).toBe(epochBeforeShortSleep + 1);
+      expect(controller.checkSuspendWake()).toBe(epochBeforeShortSleep + 1);
+      expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(replaceBeforeShortSleep);
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      const epochBeforeVisibleSleep = controller.getSuspendWakeEpoch();
+      vi.setSystemTime(Date.now() + 30_000);
+      expect(controller.checkSuspendWake()).toBe(epochBeforeVisibleSleep + 1);
+      expect(controller.checkSuspendWake()).toBe(epochBeforeVisibleSleep + 1);
+
+      // 4c. If `online` fires after an OS sleep before the watchdog or `checkSuspendWake()` runs,
+      // `handleNetworkOnline()` MUST advance `suspendWakeEpoch` before resetting `lastSuspendTickAt`
+      // so pre-sleep in-flight syncs that reject during recovery still observe the epoch jump.
+      await vi.advanceTimersByTimeAsync(2_000);
+      const epochBeforeOnlineWake = controller.getSuspendWakeEpoch();
+      env.dispatchOffline();
+      vi.setSystemTime(Date.now() + 30_000);
+      env.dispatchOnline();
+      expect(controller.getSuspendWakeEpoch()).toBe(epochBeforeOnlineWake + 1);
+      expect(controller.checkSuspendWake()).toBe(epochBeforeOnlineWake + 1);
+
+      // 4d. While hidden, a genuine long OS sleep (>= 120s) advances `suspendWakeEpoch` via
+      // `checkSuspendWake()` without forcing a hidden reconnect, whereas a 60s hidden throttle does not.
       await vi.advanceTimersByTimeAsync(2_000);
       env.setVisibility('hidden');
+      const epochBeforeHiddenThrottle = controller.getSuspendWakeEpoch();
+      const replaceCountBeforeHiddenSleep = fakeAnSocket.replaceRelayConnection.mock.calls.length;
+      vi.setSystemTime(Date.now() + 60_000);
+      expect(controller.checkSuspendWake()).toBe(epochBeforeHiddenThrottle);
+      vi.setSystemTime(Date.now() + 130_000);
+      expect(controller.checkSuspendWake()).toBe(epochBeforeHiddenThrottle + 1);
+      expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(replaceCountBeforeHiddenSleep);
+      env.setVisibility('visible');
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      // 4e. Apply the hidden-gap threshold (120s) consistently when `visibilitychange` fires before
+      // any watchdog tick: a 30s hidden gap (indistinguishable from Chrome's 60s background throttle)
+      // does not advance `suspendWakeEpoch`, whereas a 130s hidden sleep does.
+      env.setVisibility('hidden');
+      const epochBeforeDirectVisThrottle = controller.getSuspendWakeEpoch();
+      vi.setSystemTime(Date.now() + 30_000);
+      env.setVisibility('visible');
+      expect(controller.getSuspendWakeEpoch()).toBe(epochBeforeDirectVisThrottle);
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      env.setVisibility('hidden');
+      const epochBeforeDirectVisSleep = controller.getSuspendWakeEpoch();
+      vi.setSystemTime(Date.now() + 130_000);
+      env.setVisibility('visible');
+      expect(controller.getSuspendWakeEpoch()).toBe(epochBeforeDirectVisSleep + 1);
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      // 5. Explicit `freeze` while hidden advances suspendWakeEpoch, and offline->online reconnect
+      // discards `wasFrozen` so later foreground return (>2s after reconnect) does not double-replace.
+      await vi.advanceTimersByTimeAsync(2_000);
+      const epochBeforeFreeze = controller.getSuspendWakeEpoch();
+      env.setVisibility('hidden');
       env.dispatchFreeze();
+      expect(controller.getSuspendWakeEpoch()).toBe(epochBeforeFreeze + 1);
       env.dispatchOffline();
       env.dispatchOnline();
-      expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(2);
+      expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(7);
       await vi.advanceTimersByTimeAsync(2_000);
       env.setVisibility('visible');
-      expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(2);
+      expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(7);
     } finally {
       await controller.stop();
       openBindingsSpy.mockRestore();
@@ -4369,5 +4439,40 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       directoryConfirmed: true,
       allDirectoriesConfirmed: true,
     });
+    expect(controller.getLatestDirectorySnapshot()).toMatchObject({
+      directoryConfirmed: true,
+      directoryComplete: true,
+    });
+
+    // If a subsequent `listDevices()` (e.g. from schedules refresh) observes a runner offline,
+    // `getLatestDirectorySnapshot()` reflects the newer offline state immediately.
+    internal.officialFetch.mockResolvedValueOnce({
+      devices: [{ deviceId: 'dl-1', name: 'DL', online: false, remoteControlEnabled: true }],
+    });
+    await controller.listDevices();
+    expect(controller.getLatestDirectorySnapshot()?.runners[0]?.online).toBe(false);
+
+    // If a subsequent `listDevices()` fails outright, the cached snapshot is cleared so retries refresh.
+    internal.officialFetch.mockRejectedValueOnce(new Error('network down'));
+    await controller.listDevices();
+    expect(controller.getLatestDirectorySnapshot()).toBeNull();
+
+    // A `listDevices()` started before a relay disconnect (`statusOnlineEpoch` bump) must NOT
+    // repopulate `lastDirectorySnapshot` after the disconnect cleared it.
+    let resolveStaleDir!: (value: { devices: Array<Record<string, unknown>> }) => void;
+    internal.officialFetch.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveStaleDir = resolve;
+        }),
+    );
+    const staleDirPromise = controller.listDevices();
+    (controller as unknown as { statusOnlineEpoch: number; lastDirectorySnapshot: unknown }).statusOnlineEpoch += 1;
+    (controller as unknown as { lastDirectorySnapshot: unknown }).lastDirectorySnapshot = null;
+    resolveStaleDir({
+      devices: [{ deviceId: 'dl-1', name: 'Stale', online: true, remoteControlEnabled: true }],
+    });
+    await staleDirPromise;
+    expect(controller.getLatestDirectorySnapshot()).toBeNull();
   });
 });

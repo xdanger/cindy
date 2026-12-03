@@ -64,6 +64,14 @@ export interface ThreadControllerPort {
     devices: readonly RunnerDevice[],
     sinceEpoch: number,
   ): RunnerDevice[];
+  getLatestDirectorySnapshot?(): {
+    runners: RunnerDevice[];
+    directoryConfirmed: boolean;
+    directoryComplete: boolean;
+    presenceEpoch: number;
+  } | null;
+  getSuspendWakeEpoch?(): number;
+  checkSuspendWake?(): number;
   ensureLink(deviceId: string): Promise<unknown>;
   subscribe(deviceId: string, topics: Topic[]): Promise<void>;
   invoke<T = unknown>(deviceId: string, channel: string, args?: unknown[]): Promise<T>;
@@ -204,6 +212,7 @@ interface LiveSessionPatch {
 }
 
 interface RunnerBackoffEntry {
+  executorName: string;
   failures: number;
   nextRetryAt: number;
   lastError: string;
@@ -236,6 +245,57 @@ function isLocalControllerNotReadyError(error: unknown): boolean {
   return /not connected to relay|远控客户端尚未启动|controller not started|remote client is not ready|relay not connected/i.test(msg);
 }
 
+const SUSPEND_INTERRUPTIBLE_CODES = new Set([
+  'INVOKE_TIMEOUT',
+  'TIMEOUT',
+  'REQUEST_TIMEOUT',
+  'AGENT_NET_REQUEST_TIMEOUT',
+  'ABORTED',
+  'LINK_NOT_OPEN',
+  'PEER_RESET',
+  'NOT_CONNECTED',
+  'DEVICE_OFFLINE',
+]);
+
+function isSuspendInterruptibleSyncError(errorCode: string | undefined, message: string): boolean {
+  const text = message.trim().toLowerCase();
+  // Never mask explicit auth, permission, remote-disabled, protocol, or backpressure failures.
+  if (
+    text.includes('access_revoked') ||
+    text.includes('unauthorized') ||
+    text.includes('forbidden') ||
+    /\b(?:401|403)\b/.test(text) ||
+    text.includes('remote_disabled') ||
+    text.includes('remote control is disabled') ||
+    text.includes('channel_not_allowed') ||
+    text.includes('backpressure') ||
+    text.includes('expired before socket write') ||
+    text.includes('agent_net_session_backlog') ||
+    text.includes('agent_net_session_frame_too_large') ||
+    text.includes('agent_net_session_frame_invalid') ||
+    text.includes('payload_too_large') ||
+    text.includes('version_mismatch')
+  ) {
+    return false;
+  }
+  const normalizedCode = (errorCode ?? '').trim().toUpperCase();
+  if (normalizedCode) {
+    return SUSPEND_INTERRUPTIBLE_CODES.has(normalizedCode);
+  }
+  return (
+    text.includes('timeout') ||
+    text.includes('timed out') ||
+    text.includes('no invoke-result within') ||
+    text.includes('no link-accept within') ||
+    text.includes('control link') ||
+    text.includes('peer_reset') ||
+    text.includes('peer reset') ||
+    text.includes('not connected') ||
+    text.includes('disconnect') ||
+    text.includes('abort')
+  );
+}
+
 export interface BrowserThreadAggregatorOptions {
   /** Shared single-flight alias reader (e.g. `DeviceConfigSyncStore.fetchProjectAliasesForSync`). */
   readProjectAliases?: (
@@ -264,6 +324,21 @@ export class BrowserThreadAggregator {
   private readonly liveTouchedThreads = new Set<string>();
   private readonly liveSessionPatches = new Map<string, LiveSessionPatch>();
   private readonly inFlightRunnerSyncCounts = new Map<string, number>();
+  private nextRunnerSyncSeq = 0;
+  private runnerCooldownOverrideEpoch = 0;
+  private readonly runnerAppliedSeqByLimit = new Map<string, Map<number, number>>();
+  private readonly inFlightRunnerLimits = new Map<string, Map<number, number>>();
+  private readonly runnerMaxSyncedLimit = new Map<string, number>();
+  private readonly threadWriteSeq = new Map<string, number>();
+  private readonly pendingForceRefreshKeys = new Map<string, number>();
+  private directorySnapshotSeq = 0;
+  private lastDirectorySnapshot: {
+    seq: number;
+    runners: RunnerDevice[];
+    directoryConfirmed: boolean;
+    directoryComplete: boolean;
+    presenceEpoch: number;
+  } | null = null;
   private patchPushSeq = 0;
   private generation = 0;
 
@@ -298,6 +373,15 @@ export class BrowserThreadAggregator {
     this.liveTouchedThreads.clear();
     this.liveSessionPatches.clear();
     this.inFlightRunnerSyncCounts.clear();
+    this.nextRunnerSyncSeq = 0;
+    this.runnerCooldownOverrideEpoch = 0;
+    this.runnerAppliedSeqByLimit.clear();
+    this.inFlightRunnerLimits.clear();
+    this.runnerMaxSyncedLimit.clear();
+    this.threadWriteSeq.clear();
+    this.pendingForceRefreshKeys.clear();
+    this.directorySnapshotSeq = 0;
+    this.lastDirectorySnapshot = null;
     this.patchPushSeq = 0;
   }
 
@@ -920,6 +1004,10 @@ export class BrowserThreadAggregator {
     }
   }
 
+  getRunnerCooldownOverrideEpoch(): number {
+    return this.runnerCooldownOverrideEpoch;
+  }
+
   getCachedThread(threadId: string): UnifiedThread | undefined {
     return this.cache.get(threadId);
   }
@@ -936,6 +1024,7 @@ export class BrowserThreadAggregator {
     status?: 'active' | 'archived';
     limitPerRunner?: number;
     executorId?: string | null;
+    onlyRunnerIds?: readonly string[] | null;
     force?: boolean;
   } = {}): Promise<ThreadsResponse> {
     return (await this.syncAllDetailed(opts)).response;
@@ -945,19 +1034,72 @@ export class BrowserThreadAggregator {
     status?: 'active' | 'archived';
     limitPerRunner?: number;
     executorId?: string | null;
+    onlyRunnerIds?: readonly string[] | null;
     force?: boolean;
   } = {}): Promise<SyncAllDetailedResult> {
     const status = opts.status === 'archived' ? 'archived' : 'active';
     const limitPerRunner = Math.min(Math.max(1, opts.limitPerRunner ?? 80), 200);
     const targetExecutorId = opts.executorId ?? null;
+    const onlyRunnerSet =
+      opts.onlyRunnerIds && opts.onlyRunnerIds.length > 0 ? new Set(opts.onlyRunnerIds) : null;
     const force = opts.force === true;
     const startGen = this.generation;
 
-    const runners = await this.controller.listDevices();
-    const listMeta = getDeviceListSnapshotMeta(runners);
-    const directoryConfirmed = listMeta?.directoryConfirmed ?? true;
-    const directoryComplete = listMeta?.allDirectoriesConfirmed ?? directoryConfirmed;
-    const listPresenceEpoch = listMeta?.presenceEpoch ?? 0;
+    let runners: RunnerDevice[];
+    let directoryConfirmed: boolean;
+    let directoryComplete: boolean;
+    let listPresenceEpoch: number;
+
+    const cachedDirectory = this.controller.getLatestDirectorySnapshot
+      ? this.controller.getLatestDirectorySnapshot()
+      : this.lastDirectorySnapshot;
+    const cachedCoversAllTargets =
+      onlyRunnerSet !== null &&
+      cachedDirectory !== null &&
+      cachedDirectory.directoryConfirmed &&
+      cachedDirectory.directoryComplete &&
+      cachedDirectory.runners.length > 0 &&
+      [...onlyRunnerSet].every((id) => cachedDirectory.runners.some((r) => r.deviceId === id));
+    if (onlyRunnerSet && cachedCoversAllTargets && cachedDirectory) {
+      runners =
+        this.controller.reconcileDevicesWithLivePresence?.(
+          cachedDirectory.runners,
+          cachedDirectory.presenceEpoch,
+        ) ?? cachedDirectory.runners.map((r) => ({ ...r }));
+      directoryConfirmed = cachedDirectory.directoryConfirmed;
+      directoryComplete = cachedDirectory.directoryComplete;
+      listPresenceEpoch = cachedDirectory.presenceEpoch;
+    } else {
+      const directorySeq = ++this.directorySnapshotSeq;
+      runners = await this.controller.listDevices();
+      const listMeta = getDeviceListSnapshotMeta(runners);
+      directoryConfirmed = listMeta?.directoryConfirmed ?? true;
+      directoryComplete = listMeta?.allDirectoriesConfirmed ?? directoryConfirmed;
+      listPresenceEpoch = listMeta?.presenceEpoch ?? 0;
+      if (
+        this.generation === startGen &&
+        (this.lastDirectorySnapshot === null || directorySeq >= this.lastDirectorySnapshot.seq)
+      ) {
+        if (directoryConfirmed) {
+          this.lastDirectorySnapshot = {
+            seq: directorySeq,
+            runners: runners.map((r) => ({ ...r })),
+            directoryConfirmed,
+            directoryComplete,
+            presenceEpoch: listPresenceEpoch,
+          };
+        } else if (this.lastDirectorySnapshot) {
+          // A newer directory refresh failed outright: invalidate confirmation on the older
+          // cached snapshot so targeted retries re-fetch instead of reporting stale completeness.
+          this.lastDirectorySnapshot = {
+            ...this.lastDirectorySnapshot,
+            seq: directorySeq,
+            directoryConfirmed: false,
+            directoryComplete: false,
+          };
+        }
+      }
+    }
     if (this.generation !== startGen) {
       return {
         response: {
@@ -975,24 +1117,35 @@ export class BrowserThreadAggregator {
       };
     }
     const runnerById = new Map(runners.map((r) => [r.deviceId, r]));
+    // Whenever a directory read is incomplete (e.g. one of Device-Link / Agent-Net failed),
+    // absence from the partial roster does not establish that an omitted runner is offline.
+    const missingMeansOffline = directoryComplete;
 
     // Clear failure cooldown for runners that are now offline or removed
     for (const id of [...this.runnerBackoff.keys()]) {
       const r = runnerById.get(id);
-      if (!r || !r.online || !r.remoteControlEnabled) {
+      if ((!r && missingMeansOffline) || (r && (!r.online || !r.remoteControlEnabled))) {
         this.runnerBackoff.delete(id);
       }
     }
     for (const id of [...this.runnerMetaBackoff.keys()]) {
       const r = runnerById.get(id);
-      if (!r || !r.online || !r.remoteControlEnabled) {
+      if ((!r && missingMeansOffline) || (r && (!r.online || !r.remoteControlEnabled))) {
         this.runnerMetaBackoff.delete(id);
       }
     }
     for (const id of [...this.runnerMetaFreshUntil.keys()]) {
       const r = runnerById.get(id);
-      if (!r || !r.online || !r.remoteControlEnabled) {
+      if ((!r && missingMeansOffline) || (r && (!r.online || !r.remoteControlEnabled))) {
         this.runnerMetaFreshUntil.delete(id);
+      }
+    }
+    for (const key of [...this.pendingForceRefreshKeys.keys()]) {
+      const sep = key.lastIndexOf('::');
+      const id = sep > 0 ? key.slice(0, sep) : key;
+      const r = runnerById.get(id);
+      if ((!r && directoryComplete) || (r && (!r.online || !r.remoteControlEnabled))) {
+        this.pendingForceRefreshKeys.delete(key);
       }
     }
 
@@ -1002,7 +1155,7 @@ export class BrowserThreadAggregator {
         thread.executorName = runner.name;
         thread.executorOnline = runner.online && runner.remoteControlEnabled;
         if (!thread.executorOnline) thread.running = false;
-      } else {
+      } else if (missingMeansOffline) {
         thread.executorOnline = false;
         thread.running = false;
       }
@@ -1014,24 +1167,49 @@ export class BrowserThreadAggregator {
         buddy.executorName = runner.name;
         buddy.executorOnline = runner.online && runner.remoteControlEnabled;
         if (!buddy.executorOnline) buddy.running = false;
-      } else {
+      } else if (missingMeansOffline) {
         buddy.executorOnline = false;
         buddy.running = false;
       }
     }
 
-    const activeRunners = runners.filter(
+    const eligibleRunners = runners.filter(
       (r) => r.online && r.remoteControlEnabled && (!targetExecutorId || r.deviceId === targetExecutorId),
     );
+    const activeRunners = onlyRunnerSet
+      ? eligibleRunners.filter((r) => onlyRunnerSet.has(r.deviceId))
+      : eligibleRunners;
     const errors: RunnerSyncError[] = [];
     const unhealthyRunners: RunnerSyncError[] = [];
     const authoritativeRunnerIds: string[] = [];
+    const interruptedRunnerIds: string[] = [];
     const now = this.nowFn();
+
+    const activeRunnerIds = new Set(activeRunners.map((r) => r.deviceId));
+    if (onlyRunnerSet || !directoryComplete) {
+      for (const [id, existingBackoff] of this.runnerBackoff.entries()) {
+        if (activeRunnerIds.has(id)) continue;
+        if (targetExecutorId && id !== targetExecutorId) continue;
+        const runner = runnerById.get(id);
+        // Preserve unresolved failures for runners not polled in this pass (skipped by
+        // `onlyRunnerSet`, omitted by a partial directory, or past cooldown): none of these
+        // establishes recovery.
+        unhealthyRunners.push({
+          executorId: id,
+          executorName: runner?.name ?? existingBackoff.executorName,
+          error: existingBackoff.lastError,
+          ...(existingBackoff.lastErrorCode ? { errorCode: existingBackoff.lastErrorCode } : {}),
+          ...(now < existingBackoff.nextRetryAt ? { retryAt: existingBackoff.nextRetryAt } : {}),
+        });
+      }
+    }
 
     await Promise.all(
       activeRunners.map(async (runner) => {
+        const syncKey = `${runner.deviceId}::${status}`;
+        const effectiveForce = force || this.pendingForceRefreshKeys.has(syncKey);
         const existingBackoff = this.runnerBackoff.get(runner.deviceId);
-        if (!force && existingBackoff && now < existingBackoff.nextRetryAt) {
+        if (!effectiveForce && existingBackoff && now < existingBackoff.nextRetryAt) {
           unhealthyRunners.push({
             executorId: runner.deviceId,
             executorName: runner.name,
@@ -1044,20 +1222,68 @@ export class BrowserThreadAggregator {
         let syncRegistered = false;
         let hadPriorInFlightSync = false;
         let patchSeqBeforeFetch = 0;
+        const myRunnerSyncSeq = ++this.nextRunnerSyncSeq;
+        // Reconcile at least the runner's previously cached page width (e.g. 200 after Show Older)
+        // so later 80-row refreshes from another tab still prune deleted/archived rows cleanly
+        // without truncating the wider page.
+        const effectiveLimit = Math.max(limitPerRunner, this.runnerMaxSyncedLimit.get(syncKey) ?? 0);
+        let activeLimits = this.inFlightRunnerLimits.get(syncKey);
+        if (!activeLimits) {
+          activeLimits = new Map();
+          this.inFlightRunnerLimits.set(syncKey, activeLimits);
+        }
+        const hadWiderInFlightAtStart = [...activeLimits.values()].some(
+          (otherLimit) => otherLimit > effectiveLimit,
+        );
+        activeLimits.set(myRunnerSyncSeq, effectiveLimit);
+        // Only treat this read as superseded after a newer equal-or-wider read actually succeeds,
+        // so a newer request that times out never discards a valid older response.
+        const isSuperseded = (): boolean => {
+          if (this.generation !== startGen) return true;
+          const appliedLimits = this.runnerAppliedSeqByLimit.get(syncKey);
+          if (appliedLimits) {
+            for (const [otherLimit, otherAppliedSeq] of appliedLimits.entries()) {
+              if (otherLimit >= effectiveLimit && otherAppliedSeq > myRunnerSyncSeq) {
+                return true;
+              }
+            }
+          }
+          return false;
+        };
+        const hasWiderConcurrentRead = (): boolean => {
+          if (hadWiderInFlightAtStart) return true;
+          const inFlight = this.inFlightRunnerLimits.get(syncKey);
+          if (inFlight) {
+            for (const [otherSeq, otherLimit] of inFlight.entries()) {
+              if (otherSeq !== myRunnerSyncSeq && otherLimit > effectiveLimit) {
+                return true;
+              }
+            }
+          }
+          return false;
+        };
+        let suspendEpochBeforeOp =
+          this.controller.checkSuspendWake?.() ?? this.controller.getSuspendWakeEpoch?.() ?? 0;
         try {
           await this.controller.ensureLink(runner.deviceId);
-          if (this.generation !== startGen) return;
+          if (isSuperseded()) {
+            return;
+          }
+          // Re-baseline after link-open completes so a wake during `ensureLink()` does not
+          // suppress a genuine post-wake timeout on the subsequent `sessions:list` request.
+          suspendEpochBeforeOp =
+            this.controller.checkSuspendWake?.() ?? this.controller.getSuspendWakeEpoch?.() ?? 0;
           const priorInFlight = this.inFlightRunnerSyncCounts.get(runner.deviceId) ?? 0;
           hadPriorInFlightSync = priorInFlight > 0;
           patchSeqBeforeFetch = this.patchPushSeq;
-          const needsFreshList = force || this.hasPendingPatchForRunner(runner.deviceId, now);
+          const needsFreshList = effectiveForce || this.hasPendingPatchForRunner(runner.deviceId, now);
           this.inFlightRunnerSyncCounts.set(runner.deviceId, priorInFlight + 1);
           syncRegistered = true;
 
           const metaVersionBeforeFetch = this.runnerMetaVersion.get(runner.deviceId) ?? 0;
           const existingMetaBackoff = this.runnerMetaBackoff.get(runner.deviceId);
-          const metaInCooldown = !force && Boolean(existingMetaBackoff && now < existingMetaBackoff.nextRetryAt);
-          const metaStillFresh = !force && (this.runnerMetaFreshUntil.get(runner.deviceId) ?? 0) > now;
+          const metaInCooldown = !effectiveForce && Boolean(existingMetaBackoff && now < existingMetaBackoff.nextRetryAt);
+          const metaStillFresh = !effectiveForce && (this.runnerMetaFreshUntil.get(runner.deviceId) ?? 0) > now;
           const skipMeta = metaInCooldown || metaStillFresh;
           let metaTransientError = false;
 
@@ -1079,7 +1305,7 @@ export class BrowserThreadAggregator {
             }
             if (this.options?.readProjectAliases) {
               const shared = await this.options.readProjectAliases(runner.deviceId, {
-                force,
+                force: effectiveForce,
                 platform: runner.platform || 'darwin',
               });
               if (this.generation !== startGen) return fallbackCached;
@@ -1202,7 +1428,7 @@ export class BrowserThreadAggregator {
             await Promise.all([
               this.controller.subscribe(runner.deviceId, ['sessions']).catch(() => undefined),
               this.controller.invoke(runner.deviceId, 'local-db:sessions:list', [
-                limitPerRunner,
+                effectiveLimit,
                 status,
                 listOptions,
               ]),
@@ -1219,7 +1445,9 @@ export class BrowserThreadAggregator {
                 : Promise.resolve(null),
             ]);
 
-          if (this.generation !== startGen) return;
+          if (isSuperseded()) {
+            return;
+          }
 
           if (!skipMeta) {
             const invalidatedDuringFetch =
@@ -1314,7 +1542,9 @@ export class BrowserThreadAggregator {
             fetchedBuddyRows = botsFetchOk && missingBuddySessionIds.length === 0;
             if (missingBuddySessionIds.length > 0) {
               const hydrated = await fetchBuddySessionBatches(missingBuddySessionIds);
-              if (this.generation !== startGen) return;
+            if (isSuperseded()) {
+              return;
+            }
               fetchedBuddyRows = botsFetchOk && hydrated.ok;
               if (!fetchedBuddyRows) {
                 this.runnerMetaFreshUntil.delete(runner.deviceId);
@@ -1564,33 +1794,91 @@ export class BrowserThreadAggregator {
               createdAt,
               updatedAt,
             };
-            this.cache.set(key, thread);
-            runnerThreads.push(thread);
+            const existingWriteSeq = this.threadWriteSeq.get(key) ?? 0;
+            if (existingWriteSeq <= myRunnerSyncSeq) {
+              this.cache.set(key, thread);
+              this.threadWriteSeq.set(key, myRunnerSyncSeq);
+              runnerThreads.push(thread);
+            } else {
+              runnerThreads.push(this.cache.get(key) ?? thread);
+            }
           }
 
-          for (const [key, cached] of this.cache.entries()) {
-            if (cached.executorId !== runner.deviceId || seenIds.has(key)) continue;
+          const maxSyncedLimit = this.runnerMaxSyncedLimit.get(syncKey) ?? 0;
+          this.runnerMaxSyncedLimit.set(syncKey, Math.max(maxSyncedLimit, effectiveLimit));
+          let appliedLimits = this.runnerAppliedSeqByLimit.get(syncKey);
+          if (!appliedLimits) {
+            appliedLimits = new Map();
+            this.runnerAppliedSeqByLimit.set(syncKey, appliedLimits);
+          }
+          appliedLimits.set(
+            effectiveLimit,
+            Math.max(appliedLimits.get(effectiveLimit) ?? 0, myRunnerSyncSeq),
+          );
+          const shouldPreservePatchedRow = (key: string): boolean => {
             const livePatch = this.liveSessionPatches.get(key);
             const mayPredatePatch =
               livePatch != null &&
               reconcileNow - livePatch.recordedAtMs < LIVE_PATCH_TTL_MS &&
               (livePatch.seq > patchSeqBeforeFetch || hadPriorInFlightSync);
-            const shouldPreservePatchedRow =
+            return (
               mayPredatePatch &&
               (livePatch.status === status ||
                 (status === 'active' &&
                   livePatch.activityAt != null &&
                   livePatch.status !== 'archived' &&
-                  livePatch.status !== 'deleted'));
-            if (shouldPreservePatchedRow) {
-              continue;
-            }
+                  livePatch.status !== 'deleted'))
+            );
+          };
+          // Only prune ordinary rows beyond our query window when this read is at least as wide as
+          // any previously cached page (or returned zero rows with no wider read in flight).
+          // Buddy rows (fetched separately) and pinned rows (always appended beyond SQL LIMIT) are
+          // always reconciled regardless of page size, recording removal seq so stale wide reads
+          // cannot re-insert them.
+          const canPruneOrdinaryRows =
+            !hasWiderConcurrentRead() &&
+            (effectiveLimit >= maxSyncedLimit || unwrapArray(rawSessions).length === 0);
+          for (const [key, cached] of this.cache.entries()) {
+            if (cached.executorId !== runner.deviceId || seenIds.has(key)) continue;
+            if ((this.threadWriteSeq.get(key) ?? 0) > myRunnerSyncSeq) continue;
+            if (shouldPreservePatchedRow(key)) continue;
             if (cached.isBuddyThread) {
               if (fetchedBuddyRows) {
                 this.cache.delete(key);
+                this.threadWriteSeq.set(key, myRunnerSyncSeq);
               }
-            } else if (cached.status === status) {
+            } else if (cached.status === status && (canPruneOrdinaryRows || cached.pinned)) {
               this.cache.delete(key);
+              this.threadWriteSeq.set(key, myRunnerSyncSeq);
+            }
+          }
+          if (!canPruneOrdinaryRows) {
+            // Keep unpinned rows bounded at `Math.max(maxSyncedLimit, effectiveLimit)` when a
+            // narrower read overlaps an in-flight wider read; pinned and live-patched rows sit outside cap.
+            const retentionCap = Math.max(maxSyncedLimit, effectiveLimit);
+            const overflowCandidates: UnifiedThread[] = [];
+            for (const cached of this.cache.values()) {
+              if (
+                cached.executorId !== runner.deviceId ||
+                cached.isBuddyThread ||
+                cached.pinned ||
+                cached.status !== status
+              ) {
+                continue;
+              }
+              overflowCandidates.push(cached);
+            }
+            if (overflowCandidates.length > retentionCap) {
+              overflowCandidates.sort(
+                (a, b) =>
+                  Number(seenIds.has(b.id)) - Number(seenIds.has(a.id)) ||
+                  b.updatedAt - a.updatedAt,
+              );
+              for (const evict of overflowCandidates.slice(retentionCap)) {
+                if ((this.threadWriteSeq.get(evict.id) ?? 0) > myRunnerSyncSeq) continue;
+                if (shouldPreservePatchedRow(evict.id)) continue;
+                this.cache.delete(evict.id);
+              }
             }
           }
           if (isSoleRunnerSync) {
@@ -1690,6 +1978,9 @@ export class BrowserThreadAggregator {
             }
           }
           this.runnerBackoff.delete(runner.deviceId);
+          if (effectiveForce && (this.pendingForceRefreshKeys.get(syncKey) ?? 0) <= myRunnerSyncSeq) {
+            this.pendingForceRefreshKeys.delete(syncKey);
+          }
           this.liveSyncedStatuses.add(`${runner.deviceId}::${status}`);
           if (aliasesFetchOk) this.liveSyncedAliasRunners.add(runner.deviceId);
           if (workdirsFetchOk) this.liveSyncedWorkdirRunners.add(runner.deviceId);
@@ -1697,9 +1988,42 @@ export class BrowserThreadAggregator {
           authoritativeRunnerIds.push(runner.deviceId);
           void runnerThreads;
         } catch (error) {
-          if (this.generation !== startGen) return;
+          if (isSuperseded()) {
+            return;
+          }
           const message = error instanceof Error ? error.message : String(error);
           const errorCode = extractErrorCode(error);
+          if (isSuspendInterruptibleSyncError(errorCode, message)) {
+            const suspendEpochAfter =
+              this.controller.checkSuspendWake?.() ?? this.controller.getSuspendWakeEpoch?.() ?? 0;
+            if (suspendEpochAfter !== suspendEpochBeforeOp) {
+              // The local OS/browser slept or froze while this read-only sync was in flight
+              // (expiring pre-sleep timers or invalidating stale links on wake). Do not poison
+              // runner backoff or emit a false-positive sync error; callers schedule a targeted
+              // post-wake refresh for only the interrupted runner(s) on the recovered connection.
+              if (effectiveForce) {
+                // An explicit forced refresh bypassed cooldown and requested fresh sessions/metadata;
+                // carry that freshness requirement for this runner+status only (and expire its cooldown
+                // while preserving `lastError`) so the follow-up pass retries freshly without forcing siblings.
+                this.pendingForceRefreshKeys.set(
+                  syncKey,
+                  Math.max(this.pendingForceRefreshKeys.get(syncKey) ?? 0, myRunnerSyncSeq),
+                );
+                const priorBackoff = this.runnerBackoff.get(runner.deviceId);
+                if (priorBackoff) {
+                  priorBackoff.nextRetryAt = 0;
+                }
+                this.runnerMetaFreshUntil.delete(runner.deviceId);
+                this.runnerMetaBackoff.delete(runner.deviceId);
+                this.runnerCooldownOverrideEpoch += 1;
+              }
+              interruptedRunnerIds.push(runner.deviceId);
+              return;
+            }
+          }
+          if (effectiveForce && (this.pendingForceRefreshKeys.get(syncKey) ?? 0) <= myRunnerSyncSeq) {
+            this.pendingForceRefreshKeys.delete(syncKey);
+          }
           if (isLocalControllerNotReadyError(error)) {
             // Local relay socket is still connecting/reconnecting — do not lock out remote
             // runners for 15s; let the upcoming `status:online` event sync them immediately.
@@ -1716,6 +2040,7 @@ export class BrowserThreadAggregator {
           const delayMs = Math.min(RUNNER_BACKOFF_BASE_MS * 2 ** (failures - 1), RUNNER_BACKOFF_MAX_MS);
           const retryAt = this.nowFn() + delayMs;
           this.runnerBackoff.set(runner.deviceId, {
+            executorName: runner.name,
             failures,
             nextRetryAt: retryAt,
             lastError: message,
@@ -1731,6 +2056,23 @@ export class BrowserThreadAggregator {
           errors.push(entry);
           unhealthyRunners.push(entry);
         } finally {
+          if (this.generation === startGen) {
+            const active = this.inFlightRunnerLimits.get(syncKey);
+            if (active) {
+              active.delete(myRunnerSyncSeq);
+              if (active.size === 0) {
+                this.inFlightRunnerLimits.delete(syncKey);
+                // No older in-flight read remains for this runner+status; retire write sequences
+                // for any evicted tasks so `threadWriteSeq` stays bounded by `this.cache`.
+                const keyPrefix = `${runner.deviceId}::`;
+                for (const seqKey of this.threadWriteSeq.keys()) {
+                  if (seqKey.startsWith(keyPrefix) && !this.cache.has(seqKey)) {
+                    this.threadWriteSeq.delete(seqKey);
+                  }
+                }
+              }
+            }
+          }
           if (syncRegistered && this.generation === startGen) {
             const nextCount = (this.inFlightRunnerSyncCounts.get(runner.deviceId) ?? 1) - 1;
             if (nextCount <= 0) {
@@ -1772,7 +2114,8 @@ export class BrowserThreadAggregator {
 
     const hasAuthoritativeUpdate =
       authoritativeRunnerIds.length > 0 ||
-      (activeRunners.length === 0 &&
+      (!onlyRunnerSet &&
+        activeRunners.length === 0 &&
         runners.length > 0 &&
         errors.length === 0 &&
         unhealthyRunners.length === 0);
@@ -1790,6 +2133,9 @@ export class BrowserThreadAggregator {
         unhealthyRunners,
         directoryConfirmed,
         directoryComplete,
+        ...(interruptedRunnerIds.length > 0
+          ? { interruptedBySuspend: true, interruptedRunnerIds }
+          : {}),
       },
       authoritativeRunnerIds,
       hasAuthoritativeUpdate,
@@ -1797,6 +2143,11 @@ export class BrowserThreadAggregator {
   }
 
   renameRunner(deviceId: string, name: string): void {
+    for (const runner of this.lastDirectorySnapshot?.runners ?? []) {
+      if (runner.deviceId === deviceId) {
+        runner.name = name;
+      }
+    }
     for (const thread of this.cache.values()) {
       if (thread.executorId === deviceId) {
         thread.executorName = name;

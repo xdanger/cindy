@@ -412,6 +412,7 @@ const zhHansLzh: MessageCatalog = {
   'status.sync.outcome.ok': '无虞',
   'status.sync.outcome.error': '有异',
   'status.sync.outcome.running': '方行',
+  'status.sync.outcome.interrupted': '中辍',
   'status.sync.outcome.coalesced': '已并',
   'status.sync.outcome.staleDropped': '已弃',
   'status.sync.target.threads': '差事',

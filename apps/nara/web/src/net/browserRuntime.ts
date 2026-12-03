@@ -734,7 +734,12 @@ export class BrowserNaraRuntime {
   private authInvalidationGen = 0;
   private readonly inFlightListThreads = new Map<
     string,
-    { promise: Promise<ThreadsResponse>; joinedTabs: Set<string> }
+    {
+      promise: Promise<ThreadsResponse>;
+      joinedTabs: Set<string>;
+      cooldownEpoch: number;
+      suspendEpoch: number;
+    }
   >();
   private readonly inFlightThreadMessageReads = new Map<
     string,
@@ -1785,6 +1790,7 @@ export class BrowserNaraRuntime {
           args[2] as string | null | undefined,
           args[3] as boolean | undefined,
           ctx.fromTabId,
+          args[4] as readonly string[] | null | undefined,
         );
       case 'createThread':
         return this.createThread(args[0] as CreateThreadPayload);
@@ -3575,7 +3581,10 @@ export class BrowserNaraRuntime {
     limit = 80,
     executorId?: string | null,
     force = false,
+    onlyRunnerIds?: readonly string[] | null,
   ): Promise<ThreadsResponse> {
+    const normalizedOnlyRunners =
+      onlyRunnerIds && onlyRunnerIds.length > 0 ? [...new Set(onlyRunnerIds)] : null;
     const attachProvenance = (err: unknown, provenance: SyncProvenance): void => {
       if (err && typeof err === 'object') {
         (err as { syncProvenance?: SyncProvenance }).syncProvenance = provenance;
@@ -3589,8 +3598,16 @@ export class BrowserNaraRuntime {
       try {
         const res = await this.runOrProxy<ThreadsResponse>(
           'listThreads',
-          [status, limit, executorId, force],
-          () => this.listThreadsForCaller(status, limit, executorId, force, this.tabLeader.tabId),
+          [status, limit, executorId, force, normalizedOnlyRunners],
+          () =>
+            this.listThreadsForCaller(
+              status,
+              limit,
+              executorId,
+              force,
+              this.tabLeader.tabId,
+              normalizedOnlyRunners,
+            ),
           {
             retryOnFailover: true,
             onAttempt: (prov) => {
@@ -3598,7 +3615,7 @@ export class BrowserNaraRuntime {
             },
           },
         );
-        if (!executorId && Array.isArray(res.runners)) {
+        if (!executorId && !normalizedOnlyRunners && Array.isArray(res.runners)) {
           this.cachedRunners = res.runners.map((r) => ({ ...r }));
         }
         return { ...res, syncProvenance: attemptProvenance };
@@ -3610,7 +3627,14 @@ export class BrowserNaraRuntime {
     const localProvenance: SyncProvenance = { tabRole: 'leader' };
     try {
       const res = await this.runTrackedLeaderOp(() =>
-        this.listThreadsForCaller(status, limit, executorId, force, this.tabLeader.tabId),
+        this.listThreadsForCaller(
+          status,
+          limit,
+          executorId,
+          force,
+          this.tabLeader.tabId,
+          normalizedOnlyRunners,
+        ),
       );
       return { ...res, syncProvenance: localProvenance };
     } catch (err) {
@@ -3625,10 +3649,31 @@ export class BrowserNaraRuntime {
     executorId: string | null | undefined,
     force = false,
     callerTabId: string,
+    onlyRunnerIds?: readonly string[] | null,
   ): Promise<ThreadsResponse> {
     const startGen = this.scopeGeneration;
-    const inflightKey = `${startGen}:${status}:${limit}:${executorId ?? '*'}:${force ? '1' : '0'}`;
-    const existing = this.inFlightListThreads.get(inflightKey);
+    const currentCooldownEpoch = this.aggregator.getRunnerCooldownOverrideEpoch();
+    const currentSuspendEpoch = this.controller.getSuspendWakeEpoch();
+    const onlyKey =
+      onlyRunnerIds && onlyRunnerIds.length > 0 ? [...new Set(onlyRunnerIds)].sort().join(',') : '*';
+    const inflightKey = `${startGen}:${status}:${limit}:${executorId ?? '*'}:${onlyKey}:${force ? '1' : '0'}`;
+    const fullKey = `${startGen}:${status}:${limit}:${executorId ?? '*'}:*:${force ? '1' : '0'}`;
+    const fullForcedKey = `${startGen}:${status}:${limit}:${executorId ?? '*'}:*:1`;
+    const isReusable = (entry: { cooldownEpoch: number; suspendEpoch: number } | undefined): boolean =>
+      Boolean(
+        entry &&
+          entry.cooldownEpoch === currentCooldownEpoch &&
+          entry.suspendEpoch === currentSuspendEpoch,
+      );
+    const exactExisting = this.inFlightListThreads.get(inflightKey);
+    const compatibleFull =
+      onlyKey !== '*'
+        ? (this.inFlightListThreads.get(fullKey) ??
+          (!force ? this.inFlightListThreads.get(fullForcedKey) : undefined))
+        : undefined;
+    const existing =
+      (isReusable(exactExisting) ? exactExisting : undefined) ??
+      (isReusable(compatibleFull) ? compatibleFull : undefined);
     if (existing && !existing.joinedTabs.has(callerTabId)) {
       existing.joinedTabs.add(callerTabId);
       return existing.promise;
@@ -3642,7 +3687,13 @@ export class BrowserNaraRuntime {
         response: rawRes,
         authoritativeRunnerIds,
         hasAuthoritativeUpdate,
-      } = await this.aggregator.syncAllDetailed({ status, limitPerRunner: limit, executorId, force });
+      } = await this.aggregator.syncAllDetailed({
+        status,
+        limitPerRunner: limit,
+        executorId,
+        onlyRunnerIds,
+        force,
+      });
       if (this.scopeGeneration === startGen && authoritativeRunnerIds.length > 0) {
         const authoritativeSet = new Set(authoritativeRunnerIds);
         for (let i = 0; i < rawRes.threads.length; i += 1) {
@@ -3675,14 +3726,25 @@ export class BrowserNaraRuntime {
         this.scopeGeneration === startGen
           ? this.applyRecentRenamesToThreadsResponse(rawRes, startRenameEpoch, executorId)
           : rawRes;
-      if (startScope && this.scopeGeneration === startGen && this.activeScope === startScope && !executorId) {
-        this.cachedRunners = res.runners.map((r) => ({ ...r }));
+      if (
+        startScope &&
+        this.scopeGeneration === startGen &&
+        this.activeScope === startScope &&
+        !executorId
+      ) {
+        if (onlyKey === '*') {
+          this.cachedRunners = res.runners.map((r) => ({ ...r }));
+        }
         if (hasAuthoritativeUpdate) {
           this.hydratedStatuses.add(status);
+          const persistedRes =
+            onlyKey !== '*' && this.cachedRunners.length > 0
+              ? { ...res, runners: this.cachedRunners.map((r) => ({ ...r })) }
+              : res;
           const snapFpKey = `${startScope}::${status}`;
-          const snapFp = computeThreadsSnapshotFingerprint(res);
+          const snapFp = computeThreadsSnapshotFingerprint(persistedRes);
           if (this.lastPersistedSnapshotFp.get(snapFpKey) !== snapFp) {
-            void this.localCache.putThreadsSnapshot(startScope, status, res).then((ok) => {
+            void this.localCache.putThreadsSnapshot(startScope, status, persistedRes).then((ok) => {
               if (ok && this.scopeGeneration === startGen && this.activeScope === startScope) {
                 this.lastPersistedSnapshotFp.set(snapFpKey, snapFp);
               }
@@ -3741,7 +3803,12 @@ export class BrowserNaraRuntime {
         this.inFlightListThreads.delete(inflightKey);
       }
     });
-    this.inFlightListThreads.set(inflightKey, { promise: work, joinedTabs: new Set([callerTabId]) });
+    this.inFlightListThreads.set(inflightKey, {
+      promise: work,
+      joinedTabs: new Set([callerTabId]),
+      cooldownEpoch: currentCooldownEpoch,
+      suspendEpoch: currentSuspendEpoch,
+    });
     return work;
   }
 

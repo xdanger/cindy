@@ -412,6 +412,7 @@ const es: MessageCatalog = {
   'status.sync.outcome.ok': 'Correcto',
   'status.sync.outcome.error': 'Error',
   'status.sync.outcome.running': 'En ejecución',
+  'status.sync.outcome.interrupted': 'Interrumpida',
   'status.sync.outcome.coalesced': 'Fusionada',
   'status.sync.outcome.staleDropped': 'Descartada',
   'status.sync.target.threads': 'Hilos',
