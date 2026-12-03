@@ -1269,13 +1269,6 @@ export function createVersionUpdateController(
     !isDev && !options.previewUpdate
       ? subscribeObservedServerVersion(handleObservedServerVersion)
       : null;
-  const initialBus = getObservedVersionBus();
-  if (!isDev && !options.previewUpdate && initialBus.lastObserved) {
-    handleObservedServerVersion(
-      initialBus.lastObserved,
-      initialBus.lastManifest as VersionManifest | undefined,
-    );
-  }
 
   // Cross-tab BroadcastChannel sync
   if (!isDev && typeof BroadcastChannel !== 'undefined') {
@@ -1322,6 +1315,16 @@ export function createVersionUpdateController(
         },
       })
     : null;
+
+  // Replay any server version/manifest observed before this controller mounted (AFTER `channel`
+  // and `idleScheduler` are initialized so synchronous `markUpdateDetected` never hits TDZ).
+  const initialBus = getObservedVersionBus();
+  if (!isDev && !options.previewUpdate && initialBus.lastObserved) {
+    handleObservedServerVersion(
+      initialBus.lastObserved,
+      initialBus.lastManifest as VersionManifest | undefined,
+    );
+  }
 
   const onActivity = () => {
     activitySeq += 1;

@@ -1288,6 +1288,32 @@ describe('versionUpdate', () => {
       expect(swapUi).toHaveBeenCalledTimes(4);
       expect(reloadRetry).not.toHaveBeenCalled();
       cRetry.dispose();
+
+      // Replaying a pre-populated observed manifest at controller creation must not throw TDZ on idleScheduler
+      // and must adopt the manifest without issuing an extra `/version.json` request.
+      fakeHost.observedVersionBus.lastObserved = 'build-ui-D';
+      (fakeHost.observedVersionBus as { lastManifest?: unknown }).lastManifest = {
+        version: 'build-ui-D',
+        runtimeVersion: 'rt-hash-1',
+        uiVersion: 'ui-hash-D',
+        ui: { entry: '/assets/ui-D.js', css: ['/assets/ui-D.css'] },
+      };
+      const replayFetch = vi.fn(async () => new Response('ok', { status: 200 })) as unknown as typeof fetch;
+      const cReplay = createVersionUpdateController({
+        currentVersion: 'build-ui-v1',
+        currentRuntimeVersion: 'rt-hash-1',
+        fetchImpl: replayFetch,
+        storage: createMemoryStorage(),
+        reloadFn: vi.fn(),
+        now: () => nowMs,
+        isBusy: () => false,
+        isOnline: () => true,
+        onStateChange: () => {},
+      });
+      expect(cReplay.getState().updateAvailable).toBe(true);
+      expect(cReplay.getState().latestVersion).toBe('build-ui-D');
+      expect(replayFetch).not.toHaveBeenCalledWith('/version.json', expect.anything());
+      cReplay.dispose();
     } finally {
       setNaraShellHost(null);
     }
@@ -1486,6 +1512,16 @@ describe('versionUpdate', () => {
     scrollers['.nara-thread-primary-pane .nara-thread-scroll, .nara-thread-scroll']!.scrollHeight = 2000;
     expect(restoreUiHandover(fakeDoc, v2Handover, 12500)).toBe(true);
     expect(scrollers['.nara-thread-primary-pane .nara-thread-scroll, .nara-thread-scroll']!.scrollTop).toBe(420);
+
+    // Top-of-thread (`scrollTop === 0`) is preserved and restored even if the new ThreadView initially scrolled to bottom.
+    const topHandover: UiHandoverSnapshot = {
+      capturedAt: 12500,
+      unattended: true,
+      scrollPositions: { 'thread-scroll': 0 },
+    };
+    scrollers['.nara-thread-primary-pane .nara-thread-scroll, .nara-thread-scroll']!.scrollTop = 1400;
+    expect(restoreUiHandover(fakeDoc, topHandover, 12600)).toBe(true);
+    expect(scrollers['.nara-thread-primary-pane .nara-thread-scroll, .nara-thread-scroll']!.scrollTop).toBe(0);
 
     // First pointerdown clears unattended guard and wakes subscribers
     for (const fn of winListeners.get('pointerdown') ?? []) fn();

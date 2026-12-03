@@ -208,7 +208,7 @@ export function captureUiHandover(
     for (const [key, selector] of HANDOVER_SCROLL_SELECTORS) {
       try {
         const el = doc.querySelector<HTMLElement>(selector);
-        if (el && Number.isFinite(el.scrollTop) && el.scrollTop > 0) {
+        if (el && Number.isFinite(el.scrollTop) && el.scrollTop >= 0) {
           scrollPositions[key] = el.scrollTop;
         }
       } catch {
@@ -246,7 +246,7 @@ export function restoreUiHandover(
   let remaining = 0;
   for (const [key, selector] of HANDOVER_SCROLL_SELECTORS) {
     const top = handover.scrollPositions[key];
-    if (typeof top !== 'number' || !Number.isFinite(top) || top <= 0) {
+    if (typeof top !== 'number' || !Number.isFinite(top) || top < 0) {
       delete handover.scrollPositions[key];
       continue;
     }
@@ -491,6 +491,10 @@ export function createNaraShellHost(options: CreateShellHostOptions): {
           }
           host.currentUiVersion = target.version;
           host.currentUiHash = target.uiVersion ?? null;
+          // Clear any pre-swap observed version/manifest so the newly mounted UI never replays
+          // an older intermediate deploy cached before this swap committed.
+          host.observedVersionBus.lastObserved = null;
+          host.observedVersionBus.lastManifest = undefined;
           activeMount = nextUi.mount(options.rootEl, { handover });
           host.uiMounted = true;
           return 'swapped';
