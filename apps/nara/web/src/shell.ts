@@ -5,6 +5,10 @@
  * `draftCloudSocket`, media caches, draft stores, diagnostics) so UI-only updates can
  * hot-swap `ui-entry.tsx` + CSS without dropping Agent-Net / WebSocket / WebRTC sessions.
  */
+import type {
+  SHELL_PACKAGE_MODULE_EXPORTS,
+  SHELL_RUNTIME_MODULE_EXPORTS,
+} from '../shellRuntimeExports';
 import {
   createNaraShellHost,
   getNaraBootConfig,
@@ -98,9 +102,23 @@ shell.host.singletons.threadDraftSync = threadDraftSync;
 shell.host.singletons.diagnosticsReporter = diagnosticsReporter;
 shell.host.singletons.sentMediaPreviewCache = sentMediaPreviewCache;
 shell.host.singletons.remoteMediaCache = remoteMediaCache;
+type ShellRuntimeModuleContract = {
+  [K in keyof typeof SHELL_RUNTIME_MODULE_EXPORTS]: Record<
+    (typeof SHELL_RUNTIME_MODULE_EXPORTS)[K][number],
+    unknown
+  >;
+} & {
+  [K in keyof typeof SHELL_PACKAGE_MODULE_EXPORTS]: Record<
+    (typeof SHELL_PACKAGE_MODULE_EXPORTS)[K][number],
+    unknown
+  >;
+};
+
 // Expose the exact runtime module contract consumed by hot-swapped UI bundles so the
 // production UI build can proxy these modules without bundling a second copy of the runtime.
-shell.host.modules = {
+// Typed via `ShellRuntimeModuleContract` so any drift between `shellRuntimeExports.ts` and
+// `shell.ts` fails `tsc --noEmit` immediately.
+const runtimeModules: ShellRuntimeModuleContract = {
   'net/browserRuntime': {
     browserRuntime,
     CONTEXT_WINDOW_CONFIRMATION_ERROR_CODE,
@@ -147,6 +165,7 @@ shell.host.modules = {
     clearRichAnswerViewState,
     mergeRichAnswerViewState,
     releaseRichAnswerSendId,
+    richAnswerCallReceipts,
     richAnswerCalls,
     richAnswerMemory,
     richAnswerStillSignedIn,
@@ -165,6 +184,7 @@ shell.host.modules = {
     isModelVisible,
   },
 };
+shell.host.modules = runtimeModules;
 setNaraShellHost(shell.host);
 
 // 3. Install passive `x-nara-version` header observer + stale-chunk self-healing once per tab.
