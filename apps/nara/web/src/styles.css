@@ -2763,27 +2763,29 @@ button:disabled {
   box-shadow: inset 0 0 0 1.25px color-mix(in srgb, var(--nara-fg-muted) 60%, transparent);
 }
 
+/* The live node marks where the run is now: the step being executed, or the newest step while the
+   agent decides what to do next. A soft halo breathes out of it, slowly enough to stay peripheral. */
+.nara-activity-item[data-step-live] .nara-activity-node {
+  background: var(--nara-fg);
+}
+
 .nara-activity-item[data-step-state='error'] .nara-activity-node {
   background: var(--nara-red);
 }
 
-.nara-activity-item[data-step-state='running'] .nara-activity-node {
-  background: var(--nara-fg);
-}
-
-.nara-activity-item[data-step-state='running'] .nara-activity-node::after {
-  animation: nara-activity-beacon 1.8s cubic-bezier(0.16, 0.6, 0.3, 1) infinite;
+.nara-activity-item[data-step-live] .nara-activity-node::after {
+  animation: nara-activity-beacon 2.4s cubic-bezier(0.2, 0.6, 0.35, 1) infinite;
 }
 
 @keyframes nara-activity-beacon {
   from {
-    opacity: 0.4;
+    opacity: 0.3;
     transform: scale(1);
   }
-  70%,
+  65%,
   to {
     opacity: 0;
-    transform: scale(3.2);
+    transform: scale(2.6);
   }
 }
 
@@ -2823,15 +2825,15 @@ button:disabled {
   color: var(--nara-fg-muted);
 }
 
-/* The step in flight reads one notch brighter than the ones behind it. */
-.nara-activity-item[data-step-state='running'] .nara-activity-verb,
-.nara-activity-item[data-step-state='running'] .nara-activity-thinking-text,
+/* The live step reads one notch brighter than the ones behind it. */
+.nara-activity-item[data-step-live] .nara-activity-verb,
+.nara-activity-item[data-step-live] .nara-activity-thinking-text,
 .nara-activity-row:not(.is-static):hover .nara-activity-verb,
 .nara-activity-row:not(.is-static):hover .nara-activity-thinking-text {
   color: var(--nara-fg-secondary);
 }
 
-.nara-activity-item[data-step-state='running'] .nara-activity-target,
+.nara-activity-item[data-step-live] .nara-activity-target,
 .nara-activity-row:not(.is-static):hover .nara-activity-target {
   color: var(--nara-fg);
 }
@@ -2943,7 +2945,7 @@ button:disabled {
   }
 }
 
-/* Forced colors drop fills and shadows, so step states switch to shape: filled, hollow, square, ringed. */
+/* Forced colors drop fills and shadows, so step states switch to shape: filled, hollow, square; the live node is ringed. */
 @media (forced-colors: active) {
   .nara-activity-node,
   .nara-activity-glyph-dot,
@@ -2975,10 +2977,12 @@ button:disabled {
     background: CanvasText;
     border-radius: 0;
   }
-  .nara-activity-item[data-step-state='running'] .nara-activity-node {
-    background: Highlight;
+  .nara-activity-item[data-step-live] .nara-activity-node {
     outline: 1px solid Highlight;
     outline-offset: 2px;
+  }
+  .nara-activity-item[data-step-state='running'] .nara-activity-node {
+    background: Highlight;
   }
   .nara-activity-node::after {
     display: none;

@@ -972,6 +972,23 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
       ),
     );
     expect(settledMarkup).toContain('data-step-state="done"');
+    // A fast tool settles long before the next call arrives; the newest step of a running group
+    // must stay the live one, or nothing marks where the run currently is.
+    expect(settledMarkup).toContain('data-step-live="true"');
+    // With overlapping calls, only the one still executing is live, not the settled tail after it.
+    const overlapMarkup = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        null,
+        createElement(ActivityGroup, {
+          steps: [{ ...unsettledStep, id: 's-slow', running: true }, settledStep],
+          running: true,
+          startedAtMs: localT0,
+        }),
+      ),
+    );
+    expect(overlapMarkup.match(/data-step-live="true"/g)).toHaveLength(1);
+    expect(overlapMarkup).toMatch(/data-step-id="s-slow"[^>]*data-step-live="true"/);
 
     // 4. History refresh prunes persisted reply A from timeline while keeping live reply B intact,
     // subsequent live update_plan snapshot updates persisted tool input, initial live ACP event does NOT
