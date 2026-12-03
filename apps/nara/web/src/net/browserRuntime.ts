@@ -244,6 +244,13 @@ export type NaraRuntimeEvent =
   | { type: 'runner-renamed'; data: { deviceId: string; name: string } }
   | BrowserControllerEvent;
 
+const USAGE_PROVIDER_LIST_TTL_MS = 10 * 60_000;
+const USAGE_PROVIDER_LIST_PUSH_CHANNELS: ReadonlySet<string> = new Set([
+  'maker:provider:changed',
+  'provider-group:changed',
+  'subscription-accounts:changed',
+]);
+
 export interface BrowserNaraRuntimeOptions {
   localCache?: NaraLocalCache;
   tabLeader?: TabConnectionLeader;
@@ -784,6 +791,8 @@ export class BrowserNaraRuntime {
   private readonly schedulesCacheByDevice = new Map<string, UnifiedSchedule[]>();
   private readonly inFlightListSchedules = new Map<string, Promise<SchedulesResponse>>();
   private readonly runnerMetaMemCache = new Map<string, RunnerMetaResponse>();
+  /** Provider lists fetched only for usage reads; see `usageProviderList`. */
+  private readonly usageProviderLists = new Map<string, { providers: unknown[]; at: number }>();
   private readonly runnerMetaLiveVersion = new Map<string, number>();
   private readonly threadMessagesMemCache = new Map<string, ThreadMessagesResponse>();
   private readonly threadMessagesLiveVersion = new Map<string, number>();
@@ -1104,6 +1113,9 @@ export class BrowserNaraRuntime {
         const changed = this.aggregator.applyRemotePush(push.deviceId, push.channel, push.payload);
         this.applyRemotePushToLocalCache(push.deviceId, push.channel, push.payload, changed);
         this.deviceConfigs.handleRemotePush(push.deviceId, push.channel, push.payload);
+        if (USAGE_PROVIDER_LIST_PUSH_CHANNELS.has(push.channel)) {
+          this.usageProviderLists.delete(push.deviceId);
+        }
         const liveSnap = this.liveThreads.applyRemotePush(push.deviceId, push.channel, push.payload);
         if (liveSnap) {
           // Emit locally only: Followers receive the O(1) `remote-push` delta over BroadcastChannel
@@ -2143,6 +2155,7 @@ export class BrowserNaraRuntime {
   }
 
   private clearMemoryCaches(): void {
+    this.usageProviderLists.clear();
     this.confirmedThreadSubscriptions.clear();
     this.creationOnlySubscriptions.clear();
     this.hydratedStatuses.clear();
@@ -7763,13 +7776,7 @@ export class BrowserNaraRuntime {
       async () => {
         // The runner announces quota changes on the sessions topic.
         void this.controller.subscribe?.(deviceId, ['sessions'])?.catch(() => undefined);
-        if (!this.deviceConfigs.peekLiveProviders(deviceId)) {
-          await this.deviceConfigs.refreshProviders(deviceId);
-        }
-        const providers = this.deviceConfigs.peekLiveProviders(deviceId);
-        if (!providers) {
-          throw Object.assign(new Error('Provider list unavailable'), { code: 'PROVIDERS_UNAVAILABLE' });
-        }
+        const providers = await this.usageProviderList(deviceId);
         return readDeviceProviderUsage({
           invoke: (id, channel, args) => this.controller.invoke(id, channel, args),
           device: { id: deviceId, name: deviceId },
@@ -7779,6 +7786,28 @@ export class BrowserNaraRuntime {
       },
       { retryOnFailover: true },
     );
+  }
+
+  /**
+   * The runner's provider list for a usage read: the model picker's live list when it has one,
+   * otherwise a list fetched for this purpose and reused until the runner announces a provider
+   * change or `USAGE_PROVIDER_LIST_TTL_MS` passes (a change announced while disconnected is
+   * never heard).
+   */
+  private async usageProviderList(deviceId: string): Promise<readonly unknown[]> {
+    const live = this.deviceConfigs.peekLiveProviders(deviceId);
+    if (live) return live;
+    const cached = this.usageProviderLists.get(deviceId);
+    if (cached && Date.now() - cached.at < USAGE_PROVIDER_LIST_TTL_MS) return cached.providers;
+    const scopeGen = this.scopeGeneration;
+    const providers = await this.deviceConfigs.fetchProviderList(deviceId);
+    if (!providers) {
+      throw Object.assign(new Error('Provider list unavailable'), { code: 'PROVIDERS_UNAVAILABLE' });
+    }
+    if (scopeGen === this.scopeGeneration) {
+      this.usageProviderLists.set(deviceId, { providers, at: Date.now() });
+    }
+    return providers;
   }
 
   /** Reads the 30-day usage summary one runner keeps for the whole account. */

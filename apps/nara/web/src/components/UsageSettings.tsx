@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { CircleAlert, CloudOff, Coins, LogOut, Monitor, RotateCcw, Sparkles, Wallet } from 'lucide-react';
 import { formatCompactTokens } from '@cindy/maker-shared/usage-format';
 import { formatLocalizedList, formatLocalizedNumber, useI18n, type SupportedLocale } from '../i18n';
@@ -19,8 +19,8 @@ import {
   type UsageOverview,
   type UsageWindow,
 } from '../providerUsage';
-import { useProviderUsage } from '../useProviderUsage';
-import type { RunnerDevice } from '../types';
+import { useProviderUsage, usageAccountScope } from '../useProviderUsage';
+import type { AuthState, RunnerDevice } from '../types';
 import { ModelBrandIcon } from './ModelPicker';
 
 const MINUTE = 60_000;
@@ -347,7 +347,7 @@ function BalanceCard({ balance, nowMs }: { balance: UsageBalance; nowMs: number 
   );
 }
 
-function UsageHistory({ overview }: { overview: UsageOverview }) {
+function UsageHistory({ overview, deviceName }: { overview: UsageOverview; deviceName: string | null }) {
   const { t, locale } = useI18n();
   const [hovered, setHovered] = useState<number | null>(null);
   const days = overview.days;
@@ -372,11 +372,25 @@ function UsageHistory({ overview }: { overview: UsageOverview }) {
   const models = overview.models.slice(0, TOP_MODELS);
   const topTokens = models[0]?.tokens ?? 0;
   const tokensText = (count: number) => t('messageActionBar.turnTokens', { tokens: formatCompactTokens(Math.round(count)) });
+  // The nearest day to the pointer or finger: a column is far narrower than a fingertip.
+  const scrub = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const box = event.currentTarget.getBoundingClientRect();
+    if (box.width <= 0) return;
+    const index = Math.floor(((event.clientX - box.left) / box.width) * days.length);
+    setHovered(Math.min(lastIndex, Math.max(0, index)));
+  };
 
   return (
     <section className="nara-settings-card nara-usage-history" aria-label={t('usage.history.title')}>
       <header className="nara-usage-history-head">
         <span className="nara-usage-history-title">{t('usage.history.title')}</span>
+        {deviceName && (
+          // This runner counts only itself, so the totals below are one computer's.
+          <span className="nara-usage-fact nara-usage-history-scope" title={deviceName}>
+            <Monitor size={11} aria-hidden="true" />
+            <span>{deviceName}</span>
+          </span>
+        )}
         <span className="nara-usage-history-note">{t('usage.history.valueNote')}</span>
       </header>
 
@@ -421,10 +435,17 @@ function UsageHistory({ overview }: { overview: UsageOverview }) {
             className={`nara-usage-chart ${hovered !== null ? 'scrubbing' : ''}`}
             role="group"
             aria-label={t('usage.history.chartAria')}
-            onMouseLeave={() => setHovered(null)}
           >
             <span className="nara-usage-chart-peak">{formatMoney(stats.max, symbol, locale)}</span>
-            <div className="nara-usage-chart-plot">
+            <div
+              className="nara-usage-chart-plot"
+              onPointerDown={scrub}
+              onPointerMove={scrub}
+              onPointerLeave={(event) => {
+                // A finger lifting keeps its day selected; a mouse leaving returns to today.
+                if (event.pointerType === 'mouse') setHovered(null);
+              }}
+            >
               {days.map((day, index) => {
                 const value = dayValue(day);
                 return (
@@ -433,7 +454,6 @@ function UsageHistory({ overview }: { overview: UsageOverview }) {
                     type="button"
                     className={`nara-usage-col ${index === shownIndex && hovered !== null ? 'active' : ''}`}
                     aria-label={`${formatDay(day.day, locale)}: ${formatMoney(value, symbol, locale)}, ${tokensText(day.tokens)}`}
-                    onMouseEnter={() => setHovered(index)}
                     onFocus={() => setHovered(index)}
                     onBlur={() => setHovered((current) => (current === index ? null : current))}
                   >
@@ -443,7 +463,8 @@ function UsageHistory({ overview }: { overview: UsageOverview }) {
                           <span
                             key={harness}
                             className={`nara-usage-seg ${harness}`}
-                            style={{ flexGrow: day.value[harness] }}
+                            // Shares of the day, so a total under one unit still fills its bar.
+                            style={{ flexGrow: day.value[harness] / value }}
                           />
                         ) : null,
                       )}
@@ -494,7 +515,13 @@ function SkeletonCard() {
   );
 }
 
-export function UsageSettings({ runners }: { runners: readonly RunnerDevice[] }) {
+export function UsageSettings({
+  runners,
+  auth,
+}: {
+  runners: readonly RunnerDevice[];
+  auth: AuthState | null;
+}) {
   const { t } = useI18n();
   const usageRunners = useMemo(
     () =>
@@ -503,7 +530,7 @@ export function UsageSettings({ runners }: { runners: readonly RunnerDevice[] })
         .map((runner) => ({ deviceId: runner.deviceId, name: runner.name, online: runner.online })),
     [runners],
   );
-  const usage = useProviderUsage(usageRunners);
+  const usage = useProviderUsage(usageRunners, usageAccountScope(auth));
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
@@ -547,7 +574,7 @@ export function UsageSettings({ runners }: { runners: readonly RunnerDevice[] })
         )}
       </section>
 
-      {hasHistory && <UsageHistory overview={usage.overview!} />}
+      {hasHistory && <UsageHistory overview={usage.overview!} deviceName={usage.overviewDeviceName} />}
     </div>
   );
 }

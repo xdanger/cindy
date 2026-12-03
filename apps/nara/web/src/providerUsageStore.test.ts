@@ -318,6 +318,91 @@ describe('ProviderUsageStore', () => {
     expect(store.getSnapshot().overview?.generatedAtMs).toBe(2);
   });
 
+  it('drops everything when the signed-in identity changes or signs out', async () => {
+    const { store, settle } = harness();
+    store.setAccountScope('global:alice:');
+    store.setRunners([runner('mac')]);
+    store.subscribe(() => undefined);
+    await settle();
+    expect(store.getSnapshot().accounts).toHaveLength(1);
+
+    // Same identity again (a remount): nothing is thrown away.
+    store.setAccountScope('global:alice:');
+    expect(store.getSnapshot().accounts).toHaveLength(1);
+
+    store.setAccountScope('');
+    expect(store.getSnapshot().accounts).toEqual([]);
+  });
+
+  it('drops the 30-day summary with the runner that answered it and asks another', async () => {
+    const { store, overviewAsked, overviews, settle } = harness();
+    const from = (generatedAtMs: number, scope: 'local' | 'all'): UsageOverview => ({
+      generatedAtMs,
+      moneySymbol: '$',
+      scope,
+      balance: null,
+      days: [],
+      models: [],
+    });
+    overviews.set('mac', from(1, 'local'));
+    overviews.set('pc', from(2, 'all'));
+    store.setRunners([runner('mac'), runner('pc')]);
+    store.subscribe(() => undefined);
+    await settle();
+    // A runner that counts only itself is named, so its totals are not read as the account's.
+    expect(store.getSnapshot()).toMatchObject({ overview: { generatedAtMs: 1 }, overviewDeviceName: 'mac' });
+
+    store.setRunners([runner('pc')]);
+    expect(store.getSnapshot().overview).toBeNull();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(overviewAsked).toEqual(['mac', 'pc']);
+    expect(store.getSnapshot()).toMatchObject({ overview: { generatedAtMs: 2 }, overviewDeviceName: null });
+  });
+
+  it('does not ask further runners for the summary once the page has closed', async () => {
+    const pendingOverview: Array<(value: UsageOverview | null) => void> = [];
+    const asked: string[] = [];
+    const store = new ProviderUsageStore({
+      readDevice: () => new Promise(() => undefined),
+      readOverview: (deviceId) => {
+        asked.push(deviceId);
+        return new Promise((resolve) => pendingOverview.push(resolve));
+      },
+      now: () => Date.now(),
+    });
+    store.setRunners([runner('mac'), runner('pc')]);
+    const unsubscribe = store.subscribe(() => undefined);
+    expect(asked).toEqual(['mac']);
+
+    unsubscribe();
+    pendingOverview[0]!(null);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(asked).toEqual(['mac']);
+  });
+
+  it('dates cards kept over a failed provider read by the read that produced them', async () => {
+    const { store, pending, settle } = harness();
+    store.setRunners([runner('mac')]);
+    store.subscribe(() => undefined);
+    await settle();
+    const firstReadAt = Date.now();
+
+    await vi.advanceTimersByTimeAsync(USAGE_POLL_MS);
+    for (const read of pending.splice(0)) {
+      read.resolve({ deviceId: 'mac', accounts: [], failedProviderIds: ['anthropic'], readAtMs: Date.now() });
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getSnapshot().accounts).toMatchObject([{ lastSeenAtMs: firstReadAt }]);
+
+    // A second failure does not move the date forward either.
+    await vi.advanceTimersByTimeAsync(USAGE_POLL_MS);
+    for (const read of pending.splice(0)) {
+      read.resolve({ deviceId: 'mac', accounts: [], failedProviderIds: ['anthropic'], readAtMs: Date.now() });
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getSnapshot().accounts).toMatchObject([{ lastSeenAtMs: firstReadAt }]);
+  });
+
   it('treats only quota and account-list pushes as change notifications', () => {
     expect(isUsagePushChannel('usage:claude-subscription-changed')).toBe(true);
     expect(isUsagePushChannel('subscription-accounts:changed')).toBe(true);

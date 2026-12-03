@@ -289,6 +289,12 @@ describe('mergeUsageAccounts', () => {
       cards: [{ devices: ['mac', 'pc'], running: 0 }],
     },
     {
+      name: 'two keyless connections on one computer stay separate however alike their windows',
+      a: { family: 'kimi' as const, providerId: 'kimi-a' },
+      b: { family: 'kimi' as const, providerId: 'kimi-b' },
+      cards: [{ devices: ['mac'], running: 0 }, { devices: ['mac'], running: 0 }],
+    },
+    {
       name: 'pool members with look-alike windows stay separate',
       a: { pooled: true },
       b: { pooled: true },

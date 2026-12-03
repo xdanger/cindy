@@ -930,15 +930,24 @@ export class DeviceConfigSyncStore {
   }
 
   /**
-   * Providers answered live by the runner and not invalidated since, or null when the next
-   * consumer must `refreshProviders` first. Lets a provider-only reader (Settings → Usage) share
-   * the model picker's list without loading agents, favorites and plugins.
+   * Providers answered live by the runner and not invalidated since, or null when there is no
+   * such list. Lets a provider-only reader (Settings → Usage) share the model picker's list.
    */
   peekLiveProviders(deviceId: string): unknown[] | null {
     const state = this.devices.get(deviceId);
     if (!state || !state.tracked || !state.providersLive) return null;
     if (state.staleDomains.has('providers') || state.meta.providersLoadError) return null;
     return state.meta.providers;
+  }
+
+  /**
+   * Reads just the runner's provider list, for a reader that needs nothing else. Unlike
+   * `refreshProviders` it asks for no harness capabilities and leaves this store untouched, so
+   * the model picker still loads its complete, consistent set on its own.
+   */
+  async fetchProviderList(deviceId: string): Promise<unknown[] | null> {
+    const raw = await this.fetchProvidersFor(deviceId);
+    return raw === null ? null : parseProviderListPayload(raw).providers;
   }
 
   peekWorkdirs(deviceId: string): string[] | null {

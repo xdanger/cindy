@@ -9230,8 +9230,15 @@ button:disabled {
 .nara-usage-history-head {
   display: flex;
   align-items: baseline;
-  justify-content: space-between;
   gap: 12px;
+}
+
+.nara-usage-history-scope {
+  align-self: center;
+}
+
+.nara-usage-history-note {
+  margin-left: auto;
 }
 
 .nara-usage-history-title {
@@ -9353,6 +9360,8 @@ button:disabled {
   padding-top: 18px;
   border-top: 1px solid var(--nara-border);
   border-bottom: 1px solid var(--nara-border-strong);
+  /* Scrubbing sideways reads days; vertical drags still scroll the page. */
+  touch-action: pan-y;
 }
 
 .nara-usage-col {

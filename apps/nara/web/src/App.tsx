@@ -7663,7 +7663,7 @@ export function App() {
       {route.kind === 'settings' && (
         <SettingsView
           section={settingsSection}
-          usagePanel={<UsageSettings runners={runners} />}
+          usagePanel={<UsageSettings runners={runners} auth={auth} />}
           theme={theme}
           palette={palette}
           textSize={textSize}

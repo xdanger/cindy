@@ -634,6 +634,9 @@ export function sameUsageAccount(a: UsageAccount, b: UsageAccount): boolean {
   if (a.accountKeys.some((key) => b.accountKeys.includes(key))) return true;
   // Pool entries are known distinct accounts; similar windows alone cannot identify them.
   if (a.pooled || b.pooled) return false;
+  // Two connections on one computer are listed separately by that computer: calendar-aligned
+  // resets can make different accounts look alike, so windows only match across computers.
+  if (a.devices.some((device) => b.devices.some((other) => other.id === device.id))) return false;
   return sameWindows(a, b);
 }
 

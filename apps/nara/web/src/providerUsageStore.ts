@@ -55,6 +55,11 @@ export interface UsageRunner {
 export interface ProviderUsageSnapshot {
   accounts: UsageAccount[];
   overview: UsageOverview | null;
+  /**
+   * The computer the overview covers when its runner counts only its own usage; null when the
+   * overview covers the whole account.
+   */
+  overviewDeviceName: string | null;
   /** True until every online runner has answered (or failed) once. */
   loading: boolean;
   hasOnlineRunner: boolean;
@@ -84,6 +89,7 @@ interface DeviceState {
 const EMPTY_SNAPSHOT: ProviderUsageSnapshot = {
   accounts: [],
   overview: null,
+  overviewDeviceName: null,
   loading: false,
   hasOnlineRunner: false,
   unreadableDeviceIds: [],
@@ -101,7 +107,11 @@ export class ProviderUsageStore {
   private running = 0;
   private readonly queue: string[] = [];
   private overview: UsageOverview | null = null;
+  /** The runner that answered `overview`: it leaves with that runner. */
+  private overviewSourceId: string | null = null;
   private overviewReadAtMs = 0;
+  /** undefined until the owner says whose data this is. */
+  private accountScope: string | undefined;
   private overviewInFlight = false;
   /** Called when the retained data is dropped, so the owner can release its listeners. */
   onRelease: (() => void) | null = null;
@@ -154,6 +164,12 @@ export class ProviderUsageStore {
       if (state.pushTimer !== null) clearTimeout(state.pushTimer);
       this.devices.delete(deviceId);
     }
+    if (this.overviewSourceId !== null && !known.has(this.overviewSourceId)) {
+      // ...and the summary it answered; another runner is asked on this pass.
+      this.overview = null;
+      this.overviewSourceId = null;
+      this.overviewReadAtMs = 0;
+    }
     for (const runner of next) {
       if (!runner.online || wasOnline.has(runner.deviceId)) continue;
       // Back online: notifications may have been missed while it was away.
@@ -197,6 +213,16 @@ export class ProviderUsageStore {
     }, delay);
   }
 
+  /**
+   * Whose data the store holds (empty when signed out). A different scope than the one the
+   * readings were taken under drops them at once.
+   */
+  setAccountScope(scope: string): void {
+    const previous = this.accountScope;
+    this.accountScope = scope;
+    if (previous !== undefined && previous !== scope) this.reset();
+  }
+
   /** Account switch or sign-out: nothing read for the previous account may be shown again. */
   reset(): void {
     this.generation += 1;
@@ -207,6 +233,7 @@ export class ProviderUsageStore {
     this.queue.length = 0;
     this.running = 0;
     this.overview = null;
+    this.overviewSourceId = null;
     this.overviewReadAtMs = 0;
     this.overviewInFlight = false;
     this.publish();
@@ -340,18 +367,27 @@ export class ProviderUsageStore {
     this.overviewInFlight = true;
     this.overviewReadAtMs = this.deps.now();
     let overview: UsageOverview | null = null;
+    let sourceId: string | null = null;
     for (const runner of this.runners.filter((r) => r.online)) {
+      // The page may have closed while the previous runner was answering.
+      if (!this.isActive()) break;
       try {
         overview = await this.deps.readOverview(runner.deviceId);
       } catch {
         overview = null;
       }
       if (generation !== this.generation) return;
-      if (overview) break;
+      // A runner removed while it was answering no longer speaks for the account.
+      if (overview && !this.runners.some((r) => r.deviceId === runner.deviceId)) overview = null;
+      if (overview) {
+        sourceId = runner.deviceId;
+        break;
+      }
     }
     this.overviewInFlight = false;
     if (overview) {
       this.overview = overview;
+      this.overviewSourceId = sourceId;
       this.publish();
     } else {
       // No runner had a summary yet (still collecting, or all too old): ask again on the next
@@ -377,14 +413,19 @@ export class ProviderUsageStore {
       const device = { id: runner.deviceId, name: runner.name };
       for (const account of state.read.accounts) {
         const named = { ...account, devices: [device] };
-        accounts.push(
-          runner.online ? named : retainedUsageAccount(named, state.read.readAtMs, now),
-        );
+        // A card carried over a failed read already knows when it was really read.
+        const seenAtMs = account.lastSeenAtMs ?? (runner.online ? null : state.read.readAtMs);
+        accounts.push(seenAtMs === null ? named : retainedUsageAccount(named, seenAtMs, now));
       }
     }
+    const overviewSource =
+      this.overview?.scope === 'local'
+        ? this.runners.find((runner) => runner.deviceId === this.overviewSourceId)
+        : undefined;
     this.snapshot = {
       accounts: mergeUsageAccounts(accounts),
       overview: this.overview,
+      overviewDeviceName: overviewSource?.name ?? null,
       loading,
       hasOnlineRunner,
       unreadableDeviceIds,
@@ -393,13 +434,18 @@ export class ProviderUsageStore {
   }
 }
 
-/** A provider whose reading failed this time keeps the cards it had. */
+/**
+ * A provider whose reading failed this time keeps the cards it had, dated by the read that
+ * actually produced them so they show as an older reading rather than a current one.
+ */
 function withRetainedFailures(
   read: ProviderUsageDeviceRead,
   previous: ProviderUsageDeviceRead | null,
 ): ProviderUsageDeviceRead {
   if (!previous || read.failedProviderIds.length === 0) return read;
   const failed = new Set(read.failedProviderIds);
-  const kept = previous.accounts.filter((account) => failed.has(account.providerId));
+  const kept = previous.accounts
+    .filter((account) => failed.has(account.providerId))
+    .map((account) => ({ ...account, lastSeenAtMs: account.lastSeenAtMs ?? previous.readAtMs }));
   return kept.length > 0 ? { ...read, accounts: [...read.accounts, ...kept] } : read;
 }

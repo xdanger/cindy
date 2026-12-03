@@ -1,5 +1,6 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import { api } from './api';
+import type { AuthState } from './types';
 import {
   ProviderUsageStore,
   isUsagePushChannel,
@@ -22,7 +23,6 @@ function ensureStore(): ProviderUsageStore {
     readOverview: (deviceId) => api.readUsageOverview(deviceId),
     now: () => Date.now(),
   });
-  let accountKey: string | null | undefined;
   const offEvents = api.subscribeEvents((event) => {
     if (event.type === 'remote-push') {
       const push = event.data as { deviceId?: unknown; channel?: unknown };
@@ -30,9 +30,7 @@ function ensureStore(): ProviderUsageStore {
         created.notifyChanged(push.deviceId);
       }
     } else if (event.type === 'auth') {
-      const next = event.data.authenticated ? (event.data.user?.id ?? null) : null;
-      if (accountKey !== undefined && accountKey !== next) created.reset();
-      accountKey = next;
+      created.setAccountScope(usageAccountScope(event.data));
     }
   });
   const onVisibility = () => created.setVisible(document.visibilityState === 'visible');
@@ -51,11 +49,24 @@ function ensureStore(): ProviderUsageStore {
   return created;
 }
 
-/** Provider quotas and the 30-day summary across the account's runners, refreshed silently. */
-export function useProviderUsage(runners: readonly UsageRunner[]): ProviderUsageSnapshot {
+/** One key per signed-in identity; empty when signed out. */
+export function usageAccountScope(auth: AuthState | null): string {
+  return auth?.authenticated ? `${auth.region}:${auth.user?.id ?? ''}:${auth.user?.orgId ?? ''}` : '';
+}
+
+/**
+ * Provider quotas and the 30-day summary across the account's runners, refreshed silently.
+ * `accountScope` names whose data is on screen, so readings taken for another identity are
+ * dropped even when the change happened before this page first mounted.
+ */
+export function useProviderUsage(
+  runners: readonly UsageRunner[],
+  accountScope: string,
+): ProviderUsageSnapshot {
   const active = ensureStore();
   useEffect(() => {
+    active.setAccountScope(accountScope);
     active.setRunners(runners);
-  }, [active, runners]);
+  }, [active, accountScope, runners]);
   return useSyncExternalStore(active.subscribe, active.getSnapshot);
 }
