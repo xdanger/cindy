@@ -794,7 +794,7 @@ export class BrowserNaraRuntime {
   private readonly runnerMetaMemCache = new Map<string, RunnerMetaResponse>();
   /** Provider lists fetched only for usage reads; see `usageProviderList`. */
   private readonly usageProviderLists = new Map<string, { providers: unknown[]; at: number }>();
-  /** Bumped when a runner disconnects, so a list fetched across the gap is not cached. */
+  /** Bumped on every invalidation, so a list fetched across one is not cached. */
   private readonly usageProviderListGen = new Map<string, number>();
   private readonly runnerMetaLiveVersion = new Map<string, number>();
   private readonly threadMessagesMemCache = new Map<string, ThreadMessagesResponse>();
@@ -1119,7 +1119,8 @@ export class BrowserNaraRuntime {
         this.applyRemotePushToLocalCache(push.deviceId, push.channel, push.payload, changed);
         this.deviceConfigs.handleRemotePush(push.deviceId, push.channel, push.payload);
         if (USAGE_PROVIDER_LIST_PUSH_CHANNELS.has(push.channel)) {
-          this.usageProviderLists.delete(push.deviceId);
+          // Also keeps a list requested before this change from being cached when it lands.
+          this.invalidateUsageProviderList(push.deviceId);
         }
         const liveSnap = this.liveThreads.applyRemotePush(push.deviceId, push.channel, push.payload);
         if (liveSnap) {
@@ -7839,7 +7840,10 @@ export class BrowserNaraRuntime {
     return providers;
   }
 
-  /** The runner dropped off or its link closed: a provider change may go unheard from here on. */
+  /**
+   * The runner announced a provider change, dropped off, or its link closed: the cached list is
+   * gone and a fetch already under way answers its caller without being kept.
+   */
   private invalidateUsageProviderList(deviceId: string): void {
     this.usageProviderLists.delete(deviceId);
     this.usageProviderListGen.set(deviceId, (this.usageProviderListGen.get(deviceId) ?? 0) + 1);
