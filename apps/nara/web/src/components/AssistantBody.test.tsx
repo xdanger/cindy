@@ -308,6 +308,31 @@ describe('Answer components in assistant replies', () => {
     expect(sendButton().textContent).not.toBe('Submitted');
   });
 
+  it('does not send again what another tab of this browser already sent from the same button', async () => {
+    const onSend = vi.fn(async (..._args: unknown[]) => undefined);
+    const messages: RawMessage[] = [{ id: 'm-tabs', role: 'assistant', content: fence(SEND_FORM), createdAt: 1_500 }];
+    renderThread({ messages, onSend });
+    await settle();
+    await act(async () => sendButton().click());
+    await settle();
+    expect(onSend).toHaveBeenCalledTimes(1);
+    const savedByOtherTab = localStorage.getItem('nara_rich_answer_view_state_v1')!;
+
+    // This tab had the reply open before the other tab sent: its own state knows nothing of it.
+    act(() => root.unmount());
+    clearRichAnswerViewState();
+    root = createRoot(container);
+    renderThread({ messages, onSend });
+    await settle();
+    localStorage.setItem('nara_rich_answer_view_state_v1', savedByOtherTab);
+    expect(sendButton().disabled).toBe(false);
+
+    await act(async () => sendButton().click());
+    await settle();
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(sendButton().textContent).toBe('Submitted');
+  });
+
   it('gives two buttons that send the same text their own delivery ids', async () => {
     const onSend = vi.fn(async (..._args: unknown[]) => undefined);
     const twins: Op[] = [

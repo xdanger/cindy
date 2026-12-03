@@ -88,6 +88,7 @@ import {
 import { resolveDesktopMediaTarget } from '../desktopMedia';
 import { useI18n, type MessageKey } from '../i18n';
 import {
+  adoptRichAnswerReceipt,
   richAnswerCalls,
   richAnswerMemory,
   richAnswerStillSignedIn,
@@ -217,6 +218,7 @@ function RichCallAction({ node, request, issue, stateKey, receiptKey, ready }: {
         disabled={disabled}
         onClick={() => {
           if (disabled || !request || !caller) return;
+          adoptRichAnswerReceipt(receiptKey);
           const stillSignedIn = richAnswerStillSignedIn();
           void richAnswerCalls.call(receiptKey, { stateKey, result, once }, request, async (input) => {
             const outcome = await caller(input);
@@ -286,6 +288,7 @@ function RichSendAction({ node, text, issue, receiptKey, ready }: {
         disabled={disabled}
         onClick={() => {
           if (disabled || !text || !send) return;
+          adoptRichAnswerReceipt(receiptKey);
           void richAnswerSubmissions.submit(receiptKey, text, (value) => send(value, receiptKey));
         }}
       >
