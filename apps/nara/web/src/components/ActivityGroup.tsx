@@ -43,7 +43,7 @@ function ActivityStepRow({
   animateEnter,
 }: {
   step: ActivityStep;
-  /** Where the run currently is: this node carries the pulse. */
+  /** Where the run currently is: the light sweeps this row. */
   live: boolean;
   expanded: boolean;
   onToggle: (stepId: string) => void;
@@ -86,22 +86,33 @@ function ActivityStepRow({
     );
   }, [showDetail]);
 
+  const rowText = isThinking ? (
+    <span className="nara-activity-thinking-text">{step.target || verbLabel}</span>
+  ) : (
+    <>
+      <span className="nara-activity-verb">{verbLabel}</span>
+      {step.target && (
+        <span className={`nara-activity-target ${step.monoTarget ? 'mono' : ''}`}>{step.target}</span>
+      )}
+    </>
+  );
+
   const rowContent = (
     <>
       <span className="nara-activity-node" aria-hidden="true" />
 
-      {isThinking ? (
-        <span className="nara-activity-thinking-text">{step.target || verbLabel}</span>
-      ) : (
-        <>
-          <span className="nara-activity-verb">{verbLabel}</span>
-          {step.target && (
-            <span className={`nara-activity-target ${step.monoTarget ? 'mono' : ''}`}>
-              {step.target}
-            </span>
-          )}
-          {step.isError && <span className="nara-activity-err-badge">{t('thread.activity.error')}</span>}
-        </>
+      <span className="nara-activity-row-text">
+        {rowText}
+        {/* The light crossing the live step: a moving window onto a brighter copy of the same text. */}
+        {live && (
+          <span className="nara-activity-sheen" aria-hidden="true">
+            <span className="nara-activity-sheen-text">{rowText}</span>
+          </span>
+        )}
+      </span>
+
+      {!isThinking && step.isError && (
+        <span className="nara-activity-err-badge">{t('thread.activity.error')}</span>
       )}
 
       {hasDetail && (
@@ -340,14 +351,7 @@ export function ActivityGroup({
         <span className="nara-activity-glyph-ring" />
         <span className="nara-activity-glyph-dot" />
       </span>
-      <span className="nara-activity-header-text">
-        {headerLabel}
-        {running && (
-          <span className="nara-activity-sheen" aria-hidden="true">
-            <span className="nara-activity-sheen-text">{headerLabel}</span>
-          </span>
-        )}
-      </span>
+      <span className="nara-activity-header-text">{headerLabel}</span>
       {durationLabel && <span className="nara-activity-duration">{durationLabel}</span>}
       {view.canToggle && (
         <ChevronRight
