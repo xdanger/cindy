@@ -168,6 +168,32 @@ describe('useThreadPrStatus', () => {
     expect(getThreadPrStatus).toHaveBeenCalledTimes(2);
   });
 
+  it('reads for a cue whose read was still pending when the page was hidden', async () => {
+    getThreadPrStatus.mockResolvedValueOnce([]).mockResolvedValue([entry('merged')]);
+    await mount();
+    await advance(0);
+    // The cue schedules a read ten seconds after the last one; the viewer switches tabs before it runs.
+    await act(async () => setProps({ signal: 'b' }));
+    await advance(2_000);
+    setHidden(true);
+    await advance(20_000);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(1);
+    setHidden(false);
+    await advance(1_200);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops the 90-second read too when the computer stops answering', async () => {
+    getThreadPrStatus.mockResolvedValueOnce([entry('open')]).mockRejectedValue(new Error('timeout'));
+    await mount();
+    await advance(0);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(1);
+    await advance(60 * 60_000);
+    // The timed read, then three retries; the open request stays shown as last known.
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(5);
+    expect(seen.map((item) => item.status?.ok && item.status.status)).toEqual(['open']);
+  });
+
   it('gives up on a computer that does not answer after a few tries, keeping what it showed', async () => {
     getThreadPrStatus.mockRejectedValue(new Error('offline'));
     await mount();

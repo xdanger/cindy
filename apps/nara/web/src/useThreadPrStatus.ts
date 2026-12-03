@@ -79,44 +79,50 @@ export function useThreadPrStatus({
     let timer: number | null = null;
     const startedIn = threadPrCache.generation;
 
+    // `owed`: the pending read answers a cue, so it must still happen if the page is hidden first.
+    let timerOwed = false;
+    let cueWaiting = false;
     const clearTimer = () => {
       if (timer !== null) window.clearTimeout(timer);
       timer = null;
     };
-    // A cue that arrives while the page is hidden is kept and read on return.
-    let cueWaiting = false;
-    const schedule = (delayMs: number, afterCue = false) => {
+    const schedule = (delayMs: number, afterCue = false, owed = afterCue) => {
       clearTimer();
       if (disposed) return;
       if (document.hidden) {
-        cueWaiting ||= afterCue;
+        cueWaiting ||= owed;
         return;
       }
-      cueWaiting &&= !afterCue;
+      if (afterCue) cueWaiting = false;
+      timerOwed = owed;
       timer = window.setTimeout(() => void load(afterCue), Math.max(0, delayMs));
     };
+    // Reads in a row that taught nothing. Past the retries the hook waits for the next cue rather
+    // than keep asking a computer that does not answer.
     let failures = 0;
     const load = async (afterCue: boolean) => {
       timer = null;
       // An answer already on its way may have been asked before the cue: let it land, then ask again.
       if (afterCue) await inflight.get(threadId);
       if (disposed || startedIn !== threadPrCache.generation) return;
+      if (document.hidden) {
+        cueWaiting = true;
+        return;
+      }
       const learned = await readThreadPrStatus(threadId);
       if (disposed || startedIn !== threadPrCache.generation) return;
       const entries = cache.get(threadId)?.entries ?? EMPTY;
-      if (learned) {
-        failures = 0;
-        setShown({ threadId, entries });
-      } else {
-        failures += 1;
-      }
-      if (entries.some(isLivePrEntry)) {
-        schedule(PR_STATUS_REFRESH_INTERVAL_MS);
-      } else if (!learned && failures <= RETRY_DELAYS_MS.length) {
+      if (learned) setShown({ threadId, entries });
+      // Links without any status are as good as no answer: the status calls failed.
+      const answered = learned && !entries.some((entry) => entry.status === null);
+      failures = answered ? 0 : failures + 1;
+      if (!answered) {
         // A page that has just loaded may ask before its link to the computer is up.
-        schedule(RETRY_DELAYS_MS[failures - 1]!);
-      } else if (learned && afterCue) {
-        schedule(CONFIRM_MS);
+        if (failures <= RETRY_DELAYS_MS.length) schedule(RETRY_DELAYS_MS[failures - 1]!);
+      } else if (entries.some(isLivePrEntry)) {
+        schedule(PR_STATUS_REFRESH_INTERVAL_MS);
+      } else if (afterCue) {
+        schedule(CONFIRM_MS, false, true);
       }
     };
     const start = () => {
@@ -132,8 +138,9 @@ export function useThreadPrStatus({
       else if (timer === null && cached.entries.some(isLivePrEntry)) schedule(PR_STATUS_REFRESH_INTERVAL_MS - age);
     };
     const onVisibilityChange = () => {
-      if (document.hidden) clearTimer();
-      else resume();
+      if (!document.hidden) return resume();
+      if (timer !== null && timerOwed) cueWaiting = true;
+      clearTimer();
     };
 
     start();
