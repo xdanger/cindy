@@ -4597,4 +4597,1923 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
     expect(reconciledById.get('an-direct')).toMatchObject({ online: false, rttMs: null });
     expect(reconciledById.get('an-unobserved')).toMatchObject({ transport: 'agent-net', path: null, rttMs: null });
   });
+
+  describe('Agent-Net session drop recovery', () => {
+    const createFixture = async () => {
+      vi.useFakeTimers({
+        toFake: [
+          'setTimeout',
+          'clearTimeout',
+          'setInterval',
+          'clearInterval',
+          'setImmediate',
+          'clearImmediate',
+          'Date',
+          'performance',
+        ],
+      });
+      const env = installInMemoryRelayEnv('visible', {
+        requireLinkReadyForInvoke: true,
+        enableCoreWasm: true,
+        reliableTransport: true,
+      });
+      const controller = makeLiveController();
+      const { fakeAnSocket, openBindingsSpy, createTransport } = installFakeAgentNetPrimary(
+        env,
+        controller,
+      );
+      const rawSentEnvelopes: Array<{ id?: string; kind?: string; dst?: string; payload?: unknown }> = [];
+      const baseAnSend = fakeAnSocket.send.bind(fakeAnSocket);
+      fakeAnSocket.send = (data: string) => {
+        try {
+          rawSentEnvelopes.push(
+            JSON.parse(data) as { id?: string; kind?: string; dst?: string; payload?: unknown },
+          );
+        } catch {
+          // ignore non-JSON test frames
+        }
+        baseAnSend(data);
+      };
+      fakeAnSocket.canConnectSession.mockReturnValue(true);
+      fakeAnSocket.supports.mockReturnValue(true);
+      vi.setSystemTime(new Date('2026-12-03T20:49:35.000Z'));
+      await controller.start();
+      await env.flushMicrotasks();
+      const transport = await createTransport();
+
+      const useSessionsArg = fakeAnSocket.useSessions.mock.calls[0]?.[0] as
+        | {
+            handlers?: (peer: string) => {
+              onBroken?: (code: string) => void;
+              onClose?: (reason: string) => void;
+            };
+          }
+        | undefined;
+      expect(useSessionsArg?.handlers).toBeTypeOf('function');
+      const onDirectory = openBindingsSpy.mock.calls[0]?.[0]?.onDirectory;
+      expect(onDirectory).toBeTypeOf('function');
+
+      const subscribedChannels: string[][] = [];
+      const makeSession = (version: string, opts?: { hangOpen?: boolean }) => {
+        let resolveOpen: ((value: { appVersion: string; allowlistHash: string }) => void) | null =
+          null;
+        let rejectOpen: ((err: Error) => void) | null = null;
+        const session = {
+          closedReason: null as string | null,
+          open: vi.fn(
+            () =>
+              opts?.hangOpen
+                ? new Promise<{ appVersion: string; allowlistHash: string }>((resolve, reject) => {
+                    resolveOpen = resolve;
+                    rejectOpen = reject;
+                  })
+                : Promise.resolve({ appVersion: version, allowlistHash: `hash-${version}` }),
+          ),
+          request: vi.fn(async (channel: string, args: unknown[]) => {
+            if (channel === 'device-link:subscribe') {
+              const topics = (args[0] as { topics?: string[] } | undefined)?.topics ?? [];
+              subscribedChannels.push(topics);
+              return { ok: true, result: { ok: true, result: { subscribed: topics } } };
+            }
+            return { ok: true, result: { ok: true, result: { channel } } };
+          }),
+          close: vi.fn(),
+          cancelRequest: vi.fn(),
+          bufferedAmount: 0,
+          acceptOpen(overrideVersion = version) {
+            resolveOpen?.({ appVersion: overrideVersion, allowlistHash: `hash-${overrideVersion}` });
+          },
+          failOpen(code: string) {
+            this.closedReason = code;
+            rejectOpen?.(Object.assign(new Error(`session ${code}`), { code }));
+          },
+        };
+        return session;
+      };
+
+      type FakeSession = ReturnType<typeof makeSession>;
+      let activeSession: FakeSession | null = null;
+      fakeAnSocket.session.mockImplementation((peer: string) =>
+        peer === 'sess-peer' ? (activeSession as never) : null,
+      );
+
+      const attachSession = (
+        session: FakeSession,
+        opts?: { emitOnlinePresence?: boolean },
+      ): { onBroken?: (code: string) => void; onClose?: (reason: string) => void } => {
+        activeSession = session;
+        transport.connectedRelay('sess-peer', opts);
+        return useSessionsArg!.handlers!('sess-peer');
+      };
+
+      const dropSession = (
+        session: FakeSession | null,
+        handlers: { onBroken?: (code: string) => void } | null,
+        opts?: { emitOfflinePresence?: boolean },
+      ) => {
+        activeSession = null;
+        if (session) session.failOpen('DEVICE_OFFLINE');
+        handlers?.onBroken?.('DEVICE_OFFLINE');
+        transport.disconnected('sess-peer', opts ?? { emitOfflinePresence: true });
+      };
+
+      const deliverPresence = (remoteControlEnabled: boolean) => {
+        env.deliverServerFrame(0, {
+          v: PROTOCOL_VERSION,
+          kind: 'presence-changed',
+          payload: {
+            deviceId: 'sess-peer',
+            deviceName: 'Sess Peer',
+            platform: 'desktop',
+            online: true,
+            remoteControlEnabled,
+            lastSeenAt: Date.now(),
+          },
+        });
+      };
+
+      const deliverLinkClose = (reason: string) => {
+        env.deliverServerFrame(0, {
+          v: PROTOCOL_VERSION,
+          kind: 'link-close',
+          src: 'sess-peer',
+          dst: 'web-self',
+          payload: { reason },
+        });
+      };
+
+      const deliverLinkAccept = (id: string, appVersion: string) => {
+        env.deliverServerFrame(0, {
+          v: PROTOCOL_VERSION,
+          kind: 'link-accept',
+          id,
+          src: 'sess-peer',
+          dst: 'web-self',
+          payload: {
+            appVersion,
+            allowlistHash: `hash-${appVersion}`,
+            capabilities: ['reliable-transport-v1'],
+            transportStreamId: `host-stream-${appVersion}`,
+            transportBaseSeq: 1,
+          },
+        });
+      };
+
+      const cleanup = async () => {
+        await controller.stop();
+        openBindingsSpy.mockRestore();
+        env.restore();
+        vi.useRealTimers();
+      };
+
+      return {
+        env,
+        controller,
+        fakeAnSocket,
+        transport,
+        onDirectory: onDirectory!,
+        subscribedChannels,
+        rawSentEnvelopes,
+        makeSession,
+        setActiveSession: (s: FakeSession | null) => {
+          activeSession = s;
+        },
+        attachSession,
+        attachSessionHandlers: () => useSessionsArg!.handlers!('sess-peer'),
+        dropSession,
+        deliverPresence,
+        deliverLinkClose,
+        deliverLinkAccept,
+        cleanup,
+      };
+    };
+
+    // 测试价值
+    // - 生产入口与可观察结果：`BrowserNaraController.ensureLink()` 与真实 `AgentNetSessionLinks` +
+    //   `routeSessionPeers` 交互：陈旧会话在建链期间因旧通道断开抛 `DEVICE_OFFLINE` 且对端仍在目录
+    //   在线时，被动等待重拨并在新会话上完成建链，不绕过 peer backoff 重复调 `connectSession()`；
+    //   若旧会话接受后在结果处理前已断开，拒绝该陈旧 accept 并在新会话上继续恢复。
+    // - Bug／规则依据：生产 2026-12-03T20:49:40Z（Chrome `7f9d9f15e5`, `heartbeat:30s`）与 20:49:58Z
+    //   （iPhone Safari `be8634ddf9`, `visibility:visible`）两起 `SYNC_OFFLINE`。
+    // - 现有覆盖缺口：此前瞬断测试未覆盖活跃 `AgentNetSessionLinks` 会话瞬断与旧会话晚到 accept。
+    // - 最小失败输入：会话 `open()` 在途时触发 `onBroken('DEVICE_OFFLINE')` + `presence(false)` 且
+    //   `canConnectSession=true`；或 `acceptOpen()` 后立即断开并替换新会话。
+    // - tier：unit
+    it('recovers an in-flight session link-open across transient drops without bypassing redial backoff', async () => {
+      const fx = await createFixture();
+      try {
+        const session1 = fx.makeSession('0.1.151', { hangOpen: true });
+        const session2 = fx.makeSession('0.1.152');
+        const handlers1 = fx.attachSession(session1, { emitOnlinePresence: true });
+        fx.fakeAnSocket.connectSession.mockClear();
+        fx.fakeAnSocket.connectSession.mockResolvedValue(true);
+
+        let openError: unknown;
+        const openPromise = fx.controller.ensureLink('sess-peer').catch((err) => {
+          openError = err;
+          throw err;
+        });
+        await fx.env.flushMicrotasks();
+        expect(session1.open).toHaveBeenCalledTimes(1);
+        expect(fx.fakeAnSocket.connectSession).toHaveBeenCalledTimes(1);
+
+        fx.dropSession(session1, handlers1);
+        await fx.env.flushMicrotasks();
+        expect(openError).toBeUndefined();
+        expect(fx.fakeAnSocket.connectSession).toHaveBeenCalledTimes(1);
+
+        const handlers2 = fx.attachSession(session2);
+        await fx.env.flushMicrotasks();
+        await expect(openPromise).resolves.toMatchObject({ appVersion: '0.1.152' });
+        expect(session2.open).toHaveBeenCalledTimes(1);
+        expect(fx.fakeAnSocket.connectSession).toHaveBeenCalledTimes(1);
+
+        // The successful open must have consumed any deferred reopen marker so a later failed
+        // reopen on the same session does NOT trigger an extra retry handshake.
+        fx.deliverPresence(true);
+        await fx.controller.subscribe('sess-peer', ['sessions']);
+        session2.open.mockImplementation(() => new Promise(() => undefined));
+        handlers2.onClose?.('transport-timeout');
+        await fx.env.flushMicrotasks();
+        expect(session2.open).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(31_000);
+        await fx.env.flushMicrotasks();
+        expect(session2.open).toHaveBeenCalledTimes(2);
+      } finally {
+        await fx.cleanup();
+      }
+    });
+
+    it('rejects a stale accept from a dropped Agent-Net session and continues recovery on the replacement session', async () => {
+      const fx = await createFixture();
+      try {
+        const session1 = fx.makeSession('0.1.151-dead', { hangOpen: true });
+        const session2 = fx.makeSession('0.1.152-live');
+        const handlers1 = fx.attachSession(session1, { emitOnlinePresence: true });
+
+        const openPromise = fx.controller.ensureLink('sess-peer');
+        await fx.env.flushMicrotasks();
+        expect(session1.open).toHaveBeenCalledTimes(1);
+
+        // Session 1 resolves accept and drops synchronously before microtasks process the accept.
+        session1.acceptOpen('0.1.151-dead');
+        session1.closedReason = 'DEVICE_OFFLINE';
+        fx.setActiveSession(null);
+        handlers1.onBroken?.('DEVICE_OFFLINE');
+        fx.transport.disconnected('sess-peer', { emitOfflinePresence: true });
+        await fx.env.flushMicrotasks();
+
+        // Replacement session 2 attaches -> ensureLink must return session 2's accept, never dead session 1's.
+        fx.attachSession(session2);
+        await fx.env.flushMicrotasks();
+        await expect(openPromise).resolves.toMatchObject({ appVersion: '0.1.152-live' });
+        expect(session2.open).toHaveBeenCalledTimes(1);
+      } finally {
+        await fx.cleanup();
+      }
+
+      // Also verify when session1 drops on a later microtask (after attempt.then ran while still live,
+      // before Promise.race's final return): final outcome revalidation rejects the dead accept and recovers.
+      const fx2 = await createFixture();
+      try {
+        const session1 = fx2.makeSession('0.1.151-race-dead', { hangOpen: true });
+        const session2 = fx2.makeSession('0.1.152-race-live');
+        const handlers1 = fx2.attachSession(session1, { emitOnlinePresence: true });
+
+        const openPromise = fx2.controller.ensureLink('sess-peer');
+        await fx2.env.flushMicrotasks();
+        session1.acceptOpen('0.1.151-race-dead');
+        queueMicrotask(() => {
+          session1.closedReason = 'DEVICE_OFFLINE';
+          fx2.setActiveSession(null);
+          handlers1.onBroken?.('DEVICE_OFFLINE');
+          fx2.transport.disconnected('sess-peer', { emitOfflinePresence: true });
+        });
+        await fx2.env.flushMicrotasks();
+
+        fx2.attachSession(session2);
+        await fx2.env.flushMicrotasks();
+        await expect(openPromise).resolves.toMatchObject({ appVersion: '0.1.152-race-live' });
+        expect(session2.open).toHaveBeenCalledTimes(1);
+      } finally {
+        await fx2.cleanup();
+      }
+    });
+
+    it('honors per-peer redial backoff when link-close transport-timeout wins right before the first session drops', async () => {
+      const fx = await createFixture();
+      try {
+        const session1 = fx.makeSession('0.1.170-stale', { hangOpen: true });
+        const session2 = fx.makeSession('0.1.170-live');
+        const handlers1 = fx.attachSession(session1, { emitOnlinePresence: true });
+        fx.fakeAnSocket.connectSession.mockClear();
+
+        const openPromise = fx.controller.ensureLink('sess-peer');
+        await fx.env.flushMicrotasks();
+        expect(fx.fakeAnSocket.connectSession).toHaveBeenCalledTimes(1);
+
+        // transport-timeout wins retrySignal right before session1 drops.
+        handlers1.onClose?.('transport-timeout');
+        fx.dropSession(session1, handlers1);
+        await fx.env.flushMicrotasks();
+        // Must enter passive recovery without calling connectSession() again.
+        expect(fx.fakeAnSocket.connectSession).toHaveBeenCalledTimes(1);
+
+        fx.attachSession(session2);
+        await fx.env.flushMicrotasks();
+        await expect(openPromise).resolves.toMatchObject({ appVersion: '0.1.170-live' });
+        expect(session2.open).toHaveBeenCalledTimes(1);
+        expect(fx.fakeAnSocket.connectSession).toHaveBeenCalledTimes(1);
+      } finally {
+        await fx.cleanup();
+      }
+    });
+
+    it('restores saved subscriptions when a healthy replacement session arrives right before a retry-cap failure settles', async () => {
+      const fx = await createFixture();
+      try {
+        const sessionInit = fx.makeSession('0.1.171-init');
+        const sessionStale1 = fx.makeSession('0.1.171-stale-1', { hangOpen: true });
+        const sessionStale2 = fx.makeSession('0.1.171-stale-2', { hangOpen: true });
+        const sessionStale3 = fx.makeSession('0.1.171-stale-3', { hangOpen: true });
+        const sessionHealthy = fx.makeSession('0.1.171-healthy');
+        const initHandlers = fx.attachSession(sessionInit, { emitOnlinePresence: true });
+        await fx.controller.subscribe('sess-peer', ['sessions']);
+        fx.subscribedChannels.length = 0;
+
+        fx.dropSession(null, initHandlers);
+        await fx.env.flushMicrotasks();
+        const h1 = fx.attachSession(sessionStale1);
+        await fx.env.flushMicrotasks();
+        const failingOpen = fx.controller.ensureLink('sess-peer');
+        await fx.env.flushMicrotasks();
+
+        // Retry 1 -> stale2, retry 2 (at cap) -> stale3.
+        fx.dropSession(sessionStale1, h1);
+        await fx.env.flushMicrotasks();
+        const h2 = fx.attachSession(sessionStale2);
+        await fx.env.flushMicrotasks();
+        fx.dropSession(sessionStale2, h2);
+        await fx.env.flushMicrotasks();
+        const h3 = fx.attachSession(sessionStale3);
+        await fx.env.flushMicrotasks();
+        expect(sessionStale3.open).toHaveBeenCalledTimes(1);
+
+        // Final retry fails with DEVICE_OFFLINE while healthy replacement + online presence arrive
+        // in the same turn (before openingLinks clears).
+        fx.dropSession(sessionStale3, h3);
+        fx.attachSession(sessionHealthy, { emitOnlinePresence: true });
+        await expect(failingOpen).rejects.toMatchObject({ code: 'DEVICE_OFFLINE' });
+        await fx.env.flushMicrotasks();
+        expect(sessionHealthy.open).toHaveBeenCalledTimes(1);
+        expect(fx.subscribedChannels).toEqual([['sessions']]);
+      } finally {
+        await fx.cleanup();
+      }
+
+      // If no live replacement session exists when the retry-cap failure settles, deferred reopen
+      // must NOT fire or call connectSession() (honoring per-peer redial backoff).
+      const fxNoLive = await createFixture();
+      try {
+        const sessionInit = fxNoLive.makeSession('0.1.172-init');
+        const sessionStale1 = fxNoLive.makeSession('0.1.172-stale-1', { hangOpen: true });
+        const sessionStale2 = fxNoLive.makeSession('0.1.172-stale-2', { hangOpen: true });
+        const sessionStale3 = fxNoLive.makeSession('0.1.172-stale-3', { hangOpen: true });
+        const initHandlers = fxNoLive.attachSession(sessionInit, { emitOnlinePresence: true });
+        await fxNoLive.controller.subscribe('sess-peer', ['sessions']);
+        fxNoLive.dropSession(null, initHandlers);
+        await fxNoLive.env.flushMicrotasks();
+        const h1 = fxNoLive.attachSession(sessionStale1);
+        await fxNoLive.env.flushMicrotasks();
+        fxNoLive.fakeAnSocket.connectSession.mockClear();
+        const failingOpen = fxNoLive.controller.ensureLink('sess-peer');
+        await fxNoLive.env.flushMicrotasks();
+        expect(fxNoLive.fakeAnSocket.connectSession).toHaveBeenCalledTimes(1);
+
+        fxNoLive.dropSession(sessionStale1, h1);
+        await fxNoLive.env.flushMicrotasks();
+        const h2 = fxNoLive.attachSession(sessionStale2);
+        await fxNoLive.env.flushMicrotasks();
+        fxNoLive.dropSession(sessionStale2, h2);
+        await fxNoLive.env.flushMicrotasks();
+        const h3 = fxNoLive.attachSession(sessionStale3);
+        await fxNoLive.env.flushMicrotasks();
+
+        // Final retry fails with NO replacement session attached -> must NOT call connectSession().
+        fxNoLive.dropSession(sessionStale3, h3);
+        await expect(failingOpen).rejects.toMatchObject({ code: 'DEVICE_OFFLINE' });
+        await fxNoLive.env.flushMicrotasks();
+        expect(fxNoLive.fakeAnSocket.connectSession).toHaveBeenCalledTimes(1);
+      } finally {
+        await fxNoLive.cleanup();
+      }
+
+      // If in-flight recovery already tried the replacement session and that handshake timed out,
+      // finally must NOT reopen that same session again with a fresh 30s budget.
+      const fxTimedOut = await createFixture();
+      try {
+        const sessionInit = fxTimedOut.makeSession('0.1.173-init');
+        const sessionStale = fxTimedOut.makeSession('0.1.173-stale', { hangOpen: true });
+        const sessionHanging = fxTimedOut.makeSession('0.1.173-hang', { hangOpen: true });
+        const initHandlers = fxTimedOut.attachSession(sessionInit, { emitOnlinePresence: true });
+        await fxTimedOut.controller.subscribe('sess-peer', ['sessions']);
+
+        fxTimedOut.dropSession(null, initHandlers);
+        await fxTimedOut.env.flushMicrotasks();
+        const hStale = fxTimedOut.attachSession(sessionStale);
+        await fxTimedOut.env.flushMicrotasks();
+        const openPromise = fxTimedOut.controller.ensureLink('sess-peer');
+        const openExpect = expect(openPromise).rejects.toMatchObject({ code: 'INVOKE_TIMEOUT' });
+        await fxTimedOut.env.flushMicrotasks();
+
+        fxTimedOut.dropSession(sessionStale, hStale);
+        await fxTimedOut.env.flushMicrotasks();
+        fxTimedOut.attachSession(sessionHanging, { emitOnlinePresence: true });
+        await fxTimedOut.env.flushMicrotasks();
+        expect(sessionHanging.open).toHaveBeenCalledTimes(1);
+
+        await vi.advanceTimersByTimeAsync(31_000);
+        await openExpect;
+        await fxTimedOut.env.flushMicrotasks();
+        expect(sessionHanging.open).toHaveBeenCalledTimes(1);
+      } finally {
+        await fxTimedOut.cleanup();
+      }
+    });
+
+    it('recovers across a flapping replacement channel during sessionWait and legacy-to-session handoff', async () => {
+      const fx = await createFixture();
+      try {
+        const routedClient = (
+          fx.controller as unknown as {
+            routedClient: {
+              legacyConnection: () => unknown;
+              connectionFor: (peer: string) => unknown;
+            };
+          }
+        ).routedClient;
+        const legacyConn = routedClient.legacyConnection();
+        expect(legacyConn).toBeTruthy();
+        const connectionForSpy = vi
+          .spyOn(routedClient, 'connectionFor')
+          .mockImplementation((peer: string) => (peer === 'sess-peer' ? legacyConn : null));
+        try {
+          const sessionStale = fx.makeSession('0.1.164-stale', { hangOpen: true });
+          const sessionLive = fx.makeSession('0.1.164');
+          const handlers = fx.attachSession(sessionStale, { emitOnlinePresence: true });
+          fx.fakeAnSocket.connectSession.mockClear();
+
+          const handoffOpen = fx.controller.ensureLink('sess-peer');
+          await fx.env.flushMicrotasks();
+          expect(sessionStale.open).toHaveBeenCalledTimes(1);
+          expect(fx.fakeAnSocket.connectSession).toHaveBeenCalledTimes(1);
+
+          fx.dropSession(sessionStale, handlers);
+          await fx.env.flushMicrotasks();
+
+          // Replacement channel connects (enters sessionWait) and drops before session attaches:
+          // must wait passively without calling connectSession() again.
+          fx.transport.connectedRelay('sess-peer');
+          await fx.env.flushMicrotasks();
+          fx.transport.disconnected('sess-peer', { emitOfflinePresence: true });
+          await vi.advanceTimersByTimeAsync(4_500);
+          expect(fx.fakeAnSocket.connectSession).toHaveBeenCalledTimes(1);
+
+          fx.attachSession(sessionLive);
+          await fx.env.flushMicrotasks();
+          await expect(handoffOpen).resolves.toMatchObject({ appVersion: '0.1.164' });
+          expect(sessionLive.open).toHaveBeenCalledTimes(1);
+          expect(fx.fakeAnSocket.connectSession).toHaveBeenCalledTimes(1);
+        } finally {
+          connectionForSpy.mockRestore();
+        }
+      } finally {
+        await fx.cleanup();
+      }
+    });
+
+    it('preserves and rehydrates cached subscriptions when a replacement session attaches before online presence', async () => {
+      const fx = await createFixture();
+      try {
+        const session1 = fx.makeSession('0.1.152');
+        const session2 = fx.makeSession('0.1.153');
+        const handlers1 = fx.attachSession(session1, { emitOnlinePresence: true });
+        await fx.controller.subscribe('sess-peer', ['sessions']);
+        expect(fx.subscribedChannels).toEqual([['sessions']]);
+
+        fx.dropSession(null, handlers1);
+        await fx.env.flushMicrotasks();
+
+        // Replacement channel + session2 attach BEFORE online presence arrives.
+        fx.attachSession(session2);
+        await fx.env.flushMicrotasks();
+        expect(session2.open).toHaveBeenCalledTimes(0);
+
+        // Online presence arrives on session2 -> reopens and rehydrates 'sessions'.
+        fx.transport.connectedRelay('sess-peer', { emitOnlinePresence: true });
+        await fx.env.flushMicrotasks();
+        expect(session2.open).toHaveBeenCalledTimes(1);
+        expect(fx.subscribedChannels).toEqual([['sessions'], ['sessions']]);
+      } finally {
+        await fx.cleanup();
+      }
+    });
+
+    it('rejects immediately with DEVICE_OFFLINE on directory offline (waiting, during sessionWait, or while a direct channel is still alive) and on final first-drop offline', async () => {
+      // 1. Directory offline during recovery wait even while a doomed redial keeps canConnectSession() true.
+      const fx1 = await createFixture();
+      try {
+        const session = fx1.makeSession('0.1.155', { hangOpen: true });
+        const handlers = fx1.attachSession(session, { emitOnlinePresence: true });
+        fx1.fakeAnSocket.connectSession.mockClear();
+        const offlineOpen = fx1.controller.ensureLink('sess-peer');
+        await fx1.env.flushMicrotasks();
+        fx1.dropSession(session, handlers);
+        await fx1.env.flushMicrotasks();
+        fx1.fakeAnSocket.canConnectSession.mockReturnValue(true);
+        fx1.fakeAnSocket.supports.mockReturnValue(false);
+        fx1.onDirectory([]);
+        await expect(offlineOpen).rejects.toMatchObject({ code: 'DEVICE_OFFLINE' });
+        expect(fx1.fakeAnSocket.connectSession).toHaveBeenCalledTimes(1);
+      } finally {
+        await fx1.cleanup();
+      }
+
+      // 2. Directory offline during sessionWait grace after replacement channel drops.
+      const fx2 = await createFixture();
+      try {
+        const session = fx2.makeSession('0.1.160', { hangOpen: true });
+        const handlers = fx2.attachSession(session, { emitOnlinePresence: true });
+        const graceOfflineOpen = fx2.controller.ensureLink('sess-peer');
+        const graceOfflineExpect = expect(graceOfflineOpen).rejects.toMatchObject({
+          code: 'DEVICE_OFFLINE',
+        });
+        await fx2.env.flushMicrotasks();
+        fx2.dropSession(session, handlers);
+        await fx2.env.flushMicrotasks();
+        fx2.transport.connectedRelay('sess-peer');
+        await fx2.env.flushMicrotasks();
+        fx2.transport.disconnected('sess-peer', { emitOfflinePresence: true });
+        fx2.fakeAnSocket.canConnectSession.mockReturnValue(true);
+        fx2.fakeAnSocket.supports.mockReturnValue(false);
+        fx2.onDirectory([]);
+        await graceOfflineExpect;
+      } finally {
+        await fx2.cleanup();
+      }
+
+      // 3. Roster offline (`online: false`) arriving while a direct channel is still alive
+      // (`supports() === true`, `canConnectSession() === true`) is still honored when that channel drops.
+      const fx3 = await createFixture();
+      try {
+        fx3.onDirectory([{ certificate: { deviceId: 'sess-peer' }, online: true } as never]);
+        const session = fx3.makeSession('0.1.163', { hangOpen: true });
+        const handlers = fx3.attachSession(session, { emitOnlinePresence: true });
+        const directRosterOfflineOpen = fx3.controller.ensureLink('sess-peer');
+        await fx3.env.flushMicrotasks();
+        fx3.onDirectory([{ certificate: { deviceId: 'sess-peer' }, online: false } as never]);
+        fx3.dropSession(session, handlers);
+        await expect(directRosterOfflineOpen).rejects.toMatchObject({ code: 'DEVICE_OFFLINE' });
+      } finally {
+        await fx3.cleanup();
+      }
+
+      // 4. Final first-drop offline (`canConnectSession=false`, `supports=false`) preserves DEVICE_OFFLINE.
+      const fx4 = await createFixture();
+      try {
+        const session = fx4.makeSession('0.1.162', { hangOpen: true });
+        const handlers = fx4.attachSession(session, { emitOnlinePresence: true });
+        const finalOfflineOpen = fx4.controller.ensureLink('sess-peer');
+        await fx4.env.flushMicrotasks();
+        fx4.fakeAnSocket.canConnectSession.mockReturnValue(false);
+        fx4.fakeAnSocket.supports.mockReturnValue(false);
+        fx4.dropSession(session, handlers);
+        await expect(finalOfflineOpen).rejects.toMatchObject({ code: 'DEVICE_OFFLINE' });
+      } finally {
+        await fx4.cleanup();
+      }
+
+      // 5. Silently vanished runner (roster still says online, no replacement arrives): bounded
+      // recovery wait rejects with DEVICE_OFFLINE after 6s instead of stalling the 30s budget,
+      // even if a replacement channel briefly connects and drops before negotiating a session.
+      const fx5 = await createFixture();
+      try {
+        fx5.fakeAnSocket.pathTo.mockReturnValue('relay' as 'direct');
+        const session = fx5.makeSession('0.1.174', { hangOpen: true });
+        const handlers = fx5.attachSession(session, { emitOnlinePresence: true });
+        const vanishedOpen = fx5.controller.ensureLink('sess-peer');
+        const vanishedExpect = expect(vanishedOpen).rejects.toMatchObject({ code: 'DEVICE_OFFLINE' });
+        await fx5.env.flushMicrotasks();
+        fx5.dropSession(session, handlers);
+        await fx5.env.flushMicrotasks();
+        // Replacement channel connects at t=1s, sits in sessionWait for 1.5s, then drops;
+        // a second replacement connects at t=5.5s without negotiating a session:
+        // total recovery wait across routeWait + redial wait must still reject at 6s instead of
+        // handing an unready route to routeSessionPeers.openLink() with a fresh grace wait.
+        await vi.advanceTimersByTimeAsync(1_000);
+        fx5.transport.connectedRelay('sess-peer');
+        await fx5.env.flushMicrotasks();
+        // A brief OFF -> ON remote-control toggle during replacement routeWait must resume the
+        // bounded recovery wait rather than falling through to an unbounded sessionWait.
+        fx5.deliverPresence(false);
+        fx5.deliverPresence(true);
+        await vi.advanceTimersByTimeAsync(1_500);
+        fx5.transport.disconnected('sess-peer', { emitOfflinePresence: true });
+        await vi.advanceTimersByTimeAsync(3_000);
+        fx5.transport.connectedRelay('sess-peer');
+        await vi.advanceTimersByTimeAsync(1_000);
+        await vanishedExpect;
+      } finally {
+        await fx5.cleanup();
+      }
+
+      // 5b. Roster offline arriving AFTER a retried openLink was dispatched over a relayed session
+      // rejects immediately with DEVICE_OFFLINE instead of holding until the 30s deadline.
+      const fx5b = await createFixture();
+      try {
+        fx5b.fakeAnSocket.pathTo.mockReturnValue('relay' as 'direct');
+        const sessionStale = fx5b.makeSession('0.1.179-stale', { hangOpen: true });
+        const sessionSilent = fx5b.makeSession('0.1.179-silent', { hangOpen: true });
+        const handlers = fx5b.attachSession(sessionStale, { emitOnlinePresence: true });
+        const retriedOpen = fx5b.controller.ensureLink('sess-peer');
+        const retriedExpect = expect(retriedOpen).rejects.toMatchObject({ code: 'DEVICE_OFFLINE' });
+        await fx5b.env.flushMicrotasks();
+        fx5b.dropSession(sessionStale, handlers);
+        await fx5b.env.flushMicrotasks();
+        fx5b.attachSession(sessionSilent);
+        await fx5b.env.flushMicrotasks();
+        expect(sessionSilent.open).toHaveBeenCalledTimes(1);
+        fx5b.onDirectory([{ certificate: { deviceId: 'sess-peer' }, online: false } as never]);
+        await retriedExpect;
+        // Canceling on offline roster uses 'transport-timeout' (preserving Desktop's pending
+        // invoke result cache) rather than permanent 'user' close, and rejects any late accept.
+        expect(sessionSilent.close).toHaveBeenCalledWith('transport-timeout');
+        expect(sessionSilent.close).not.toHaveBeenCalledWith('user');
+      } finally {
+        await fx5b.cleanup();
+      }
+    });
+
+    it('preserves resumable session writes across roster-offline aborts and grace expiry, and restores subscriptions on roster-only online transitions (including mid-cleanup)', async () => {
+      // 1. If a write from the previous session is awaiting reopen (`hasPendingRequestsTo`),
+      // aborting a replacement handshake on offline roster must NOT call closeLink (which sets
+      // outboundClosed=true and aborts awaitReopened for the in-flight write).
+      const fx5b2 = await createFixture();
+      try {
+        fx5b2.fakeAnSocket.pathTo.mockReturnValue('relay' as 'direct');
+        const sessionOrig = fx5b2.makeSession('0.1.182-orig');
+        sessionOrig.open.mockResolvedValueOnce({
+          appVersion: '0.1.182-orig',
+          allowlistHash: 'hash-0.1.182',
+          agentNetInvokeEpoch: 'epoch-1',
+          agentNetResumeOnly: true,
+        } as never);
+        let failWrite: ((res: { ok: false; error: { code: string; message: string } }) => void) | null =
+          null;
+        sessionOrig.request.mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              failWrite = resolve;
+            }) as never,
+        );
+        const sessionSilent = fx5b2.makeSession('0.1.182-silent', { hangOpen: true });
+        const sessionNext = fx5b2.makeSession('0.1.182-next');
+        sessionNext.open.mockResolvedValueOnce({
+          appVersion: '0.1.182-next',
+          allowlistHash: 'hash-0.1.182',
+          agentNetInvokeEpoch: 'epoch-1',
+          agentNetResumeOnly: true,
+        } as never);
+        sessionNext.request.mockResolvedValueOnce({
+          ok: true,
+          result: { ok: true, result: { saved: true } },
+        });
+        const origH = fx5b2.attachSession(sessionOrig, { emitOnlinePresence: true });
+        await fx5b2.controller.ensureLink('sess-peer');
+
+        // Start a non-idempotent write on sessionOrig, then drop sessionOrig -> write waits in awaitReopened().
+        const writePromise = fx5b2.controller.invoke<{ saved: boolean }>(
+          'sess-peer',
+          'maker:send',
+          [{ text: 'hi' }],
+        );
+        await fx5b2.env.flushMicrotasks();
+        expect(sessionOrig.request).toHaveBeenCalledTimes(1);
+        fx5b2.dropSession(null, origH);
+        failWrite!({ ok: false, error: { code: 'DEVICE_OFFLINE', message: 'dropped' } });
+        await fx5b2.env.flushMicrotasks();
+
+        // Trigger a retried ensureLink on sessionSilent, then abort it with offline roster:
+        // sessionSilent.close must NOT be called (keeping outboundClosed=false for writePromise).
+        const silentH = fx5b2.attachSession(sessionSilent);
+        const retryOpen = fx5b2.controller.ensureLink('sess-peer');
+        const retryExpect = expect(retryOpen).rejects.toMatchObject({ code: 'DEVICE_OFFLINE' });
+        await fx5b2.env.flushMicrotasks();
+        fx5b2.dropSession(sessionSilent, silentH);
+        await fx5b2.env.flushMicrotasks();
+        const sessionSilent2 = fx5b2.makeSession('0.1.182-silent2', { hangOpen: true });
+        fx5b2.attachSession(sessionSilent2);
+        await fx5b2.env.flushMicrotasks();
+        fx5b2.onDirectory([{ certificate: { deviceId: 'sess-peer' }, online: false } as never]);
+        await retryExpect;
+        expect(sessionSilent2.close).not.toHaveBeenCalled();
+
+        // Runner returns on sessionNext with the same invoke epoch -> automatically reopens even
+        // with no saved subscriptions and recovers writePromise without any manual ensureLink().
+        fx5b2.onDirectory([{ certificate: { deviceId: 'sess-peer' }, online: true } as never]);
+        fx5b2.attachSession(sessionNext, { emitOnlinePresence: true });
+        await fx5b2.env.flushMicrotasks();
+        expect(sessionNext.open).toHaveBeenCalledTimes(1);
+        await expect(writePromise).resolves.toEqual({ saved: true });
+      } finally {
+        await fx5b2.cleanup();
+      }
+
+      // 5c. After a roster-offline abort on a kept replacement channel, a roster-only offline ->
+      // online transition (without a new presence-changed frame) automatically reopens and
+      // restores saved subscriptions without ever sending a permanent 'user' close.
+      const fx5c = await createFixture();
+      try {
+        fx5c.fakeAnSocket.pathTo.mockReturnValue('relay' as 'direct');
+        const sInit = fx5c.makeSession('0.1.180-init');
+        const sStale = fx5c.makeSession('0.1.180-stale', { hangOpen: true });
+        const sLate = fx5c.makeSession('0.1.180-late', { hangOpen: true });
+        const initH = fx5c.attachSession(sInit, { emitOnlinePresence: true });
+        await fx5c.controller.subscribe('sess-peer', ['sessions']);
+        fx5c.subscribedChannels.length = 0;
+
+        fx5c.dropSession(null, initH);
+        await fx5c.env.flushMicrotasks();
+        const staleH = fx5c.attachSession(sStale, { emitOnlinePresence: true });
+        await fx5c.env.flushMicrotasks();
+        // Auto-reopen started on sStale; drop sStale and attach sLate (with online presence),
+        // then abort on offline roster while channel stays attached.
+        fx5c.dropSession(sStale, staleH);
+        await fx5c.env.flushMicrotasks();
+        fx5c.attachSession(sLate, { emitOnlinePresence: true });
+        await fx5c.env.flushMicrotasks();
+        expect(sLate.open).toHaveBeenCalledTimes(1);
+        fx5c.onDirectory([{ certificate: { deviceId: 'sess-peer' }, online: false } as never]);
+        await fx5c.env.flushMicrotasks();
+        expect(sLate.close).toHaveBeenCalledWith('transport-timeout');
+        expect(sLate.close).not.toHaveBeenCalledWith('user');
+
+        // Roster flips back online WITHOUT a new presence-changed frame -> reopens & restores ['sessions'].
+        sLate.open.mockResolvedValueOnce({
+          appVersion: '0.1.180',
+          allowlistHash: 'hash-0.1.180',
+        });
+        fx5c.onDirectory([{ certificate: { deviceId: 'sess-peer' }, online: true } as never]);
+        await fx5c.env.flushMicrotasks();
+        expect(sLate.open).toHaveBeenCalledTimes(2);
+        expect(fx5c.subscribedChannels).toEqual([['sessions']]);
+      } finally {
+        await fx5c.cleanup();
+      }
+
+      // 2b. Roster flips back online MID-CLEANUP (synchronously during closeLink before openingLinks
+      // unwinds) -> deferredDirectoryReopenPeers preserves the transition and restores ['sessions'].
+      const fx5c2 = await createFixture();
+      try {
+        fx5c2.fakeAnSocket.pathTo.mockReturnValue('relay' as 'direct');
+        const sInit = fx5c2.makeSession('0.1.180b-init');
+        const sStale = fx5c2.makeSession('0.1.180b-stale', { hangOpen: true });
+        const sLate = fx5c2.makeSession('0.1.180b-late', { hangOpen: true });
+        const initH = fx5c2.attachSession(sInit, { emitOnlinePresence: true });
+        await fx5c2.controller.subscribe('sess-peer', ['sessions']);
+        fx5c2.subscribedChannels.length = 0;
+
+        fx5c2.dropSession(null, initH);
+        await fx5c2.env.flushMicrotasks();
+        const staleH = fx5c2.attachSession(sStale, { emitOnlinePresence: true });
+        await fx5c2.env.flushMicrotasks();
+        fx5c2.dropSession(sStale, staleH);
+        await fx5c2.env.flushMicrotasks();
+        fx5c2.attachSession(sLate, { emitOnlinePresence: true });
+        await fx5c2.env.flushMicrotasks();
+        expect(sLate.open).toHaveBeenCalledTimes(1);
+
+        // Emit online roster right inside closeLink('transport-timeout') while openingLinks still
+        // holds the unwinding attempt.
+        sLate.open.mockResolvedValueOnce({
+          appVersion: '0.1.180b',
+          allowlistHash: 'hash-0.1.180b',
+        });
+        sLate.close.mockImplementationOnce(() => {
+          fx5c2.onDirectory([{ certificate: { deviceId: 'sess-peer' }, online: true } as never]);
+        });
+        fx5c2.onDirectory([{ certificate: { deviceId: 'sess-peer' }, online: false } as never]);
+        await fx5c2.env.flushMicrotasks();
+        expect(sLate.open).toHaveBeenCalledTimes(2);
+        expect(fx5c2.subscribedChannels).toEqual([['sessions']]);
+      } finally {
+        await fx5c2.cleanup();
+      }
+    });
+
+    it('handles raw Device-Link fallback drops, retired accepts, late session readiness, and legacy promotion backoff without dialing dropped routes', async () => {
+      // 1. Replacement channel completes session grace without negotiating a session and falls
+      // back to raw Device Link over Agent-Net; if that channel drops before accepting, recovery
+      // returns to bounded passive redial (settling within 6s instead of waiting out 30s).
+      const fx5d = await createFixture();
+      try {
+        fx5d.fakeAnSocket.pathTo.mockReturnValue('relay' as 'direct');
+        fx5d.env.loseNextLinkOpens(2);
+        const sessionStale = fx5d.makeSession('0.1.181-stale', { hangOpen: true });
+        const handlers = fx5d.attachSession(sessionStale, { emitOnlinePresence: true });
+        const fallbackDropOpen = fx5d.controller.ensureLink('sess-peer');
+        const fallbackDropExpect = expect(fallbackDropOpen).rejects.toMatchObject({
+          code: 'DEVICE_OFFLINE',
+        });
+        await fx5d.env.flushMicrotasks();
+        fx5d.dropSession(sessionStale, handlers);
+        await fx5d.env.flushMicrotasks();
+        // Replacement channel connects and sits past the 4s relay session grace (no session attaches),
+        // dispatching a raw Device Link link-open on Agent-Net, then drops 500ms later.
+        fx5d.transport.connectedRelay('sess-peer');
+        await vi.advanceTimersByTimeAsync(4_500);
+        expect(
+          fx5d.rawSentEnvelopes.filter((env) => env.kind === 'link-open' && env.dst === 'sess-peer'),
+        ).toHaveLength(1);
+        fx5d.transport.disconnected('sess-peer', { emitOfflinePresence: true });
+        await vi.advanceTimersByTimeAsync(2_500);
+        await fallbackDropExpect;
+        // Canceling the dropped raw Device-Link handshake must stay local and never send a
+        // link-close frame into AgentNetSocket.route() (which would trigger an immediate dial()
+        // bypassing scheduled per-peer redial backoff).
+        expect(
+          fx5d.rawSentEnvelopes.filter((env) => env.kind === 'link-close' && env.dst === 'sess-peer'),
+        ).toHaveLength(0);
+        expect(
+          fx5d.rawSentEnvelopes.filter((env) => env.kind === 'link-open' && env.dst === 'sess-peer'),
+        ).toHaveLength(1);
+      } finally {
+        await fx5d.cleanup();
+      }
+
+      // 5e. While a resumable session write (maker:send) is waiting to recover its result, a
+      // replacement channel that outlasts the 4s session grace must NOT fall through to raw
+      // Device Link (which would invoke noteDeviceLinkLink() and fail the write with DEVICE_OFFLINE);
+      // instead it preserves session recovery state so a later session retrieves the write result.
+      const fx5e = await createFixture();
+      try {
+        fx5e.fakeAnSocket.pathTo.mockReturnValue('relay' as 'direct');
+        const sessionOrig = fx5e.makeSession('0.1.183-orig');
+        sessionOrig.open.mockResolvedValueOnce({
+          appVersion: '0.1.183-orig',
+          allowlistHash: 'hash-0.1.183',
+          agentNetInvokeEpoch: 'epoch-grace',
+          agentNetResumeOnly: true,
+        } as never);
+        let failWrite: ((res: { ok: false; error: { code: string; message: string } }) => void) | null =
+          null;
+        sessionOrig.request.mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              failWrite = resolve;
+            }) as never,
+        );
+        const sessionNext = fx5e.makeSession('0.1.183-next');
+        sessionNext.open.mockResolvedValueOnce({
+          appVersion: '0.1.183-next',
+          allowlistHash: 'hash-0.1.183',
+          agentNetInvokeEpoch: 'epoch-grace',
+          agentNetResumeOnly: true,
+        } as never);
+        sessionNext.request.mockResolvedValueOnce({
+          ok: true,
+          result: { ok: true, result: { saved: true } },
+        });
+        const origH = fx5e.attachSession(sessionOrig, { emitOnlinePresence: true });
+        await fx5e.controller.ensureLink('sess-peer');
+
+        let writeSettled = false;
+        const writePromise = fx5e.controller
+          .invoke<{ saved: boolean }>('sess-peer', 'maker:send', [{ text: 'preserve-me' }])
+          .finally(() => {
+            writeSettled = true;
+          });
+        await fx5e.env.flushMicrotasks();
+        expect(sessionOrig.request).toHaveBeenCalledTimes(1);
+        fx5e.dropSession(null, origH);
+        failWrite!({ ok: false, error: { code: 'DEVICE_OFFLINE', message: 'dropped' } });
+        await fx5e.env.flushMicrotasks();
+
+        // Replacement channel connects and outlasts the 4s relay session grace without a session yet.
+        fx5e.transport.connectedRelay('sess-peer');
+        const reopenPromise = fx5e.controller.ensureLink('sess-peer');
+        const reopenExpect = expect(reopenPromise).rejects.toMatchObject({ code: 'DEVICE_OFFLINE' });
+        await vi.advanceTimersByTimeAsync(4_500);
+        // Must NOT fall through to raw Device Link or fail the in-flight write.
+        expect(
+          fx5e.rawSentEnvelopes.filter((env) => env.kind === 'link-open' && env.dst === 'sess-peer'),
+        ).toHaveLength(0);
+        expect(writeSettled).toBe(false);
+
+        // Even after the 6s recovery budget expires without a session, session recovery state stays intact.
+        await vi.advanceTimersByTimeAsync(2_000);
+        await reopenExpect;
+        expect(
+          fx5e.rawSentEnvelopes.filter((env) => env.kind === 'link-open' && env.dst === 'sess-peer'),
+        ).toHaveLength(0);
+        expect(writeSettled).toBe(false);
+
+        // When the replacement session later attaches with the same invoke epoch, the controller
+        // automatically reopens (even with zero subscriptions) and the write recovers.
+        fx5e.attachSession(sessionNext, { emitOnlinePresence: true });
+        await fx5e.env.flushMicrotasks();
+        expect(sessionNext.open).toHaveBeenCalledTimes(1);
+        await expect(writePromise).resolves.toEqual({ saved: true });
+      } finally {
+        await fx5e.cleanup();
+      }
+
+      // 5e2. If a pending session write expires during the 6s recovery wait while a replacement
+      // channel stays live without negotiating a session, ensureLink() re-checks pending requests
+      // and falls back to raw Device Link within the original handshake budget instead of throwing.
+      const fx5e2 = await createFixture();
+      try {
+        fx5e2.fakeAnSocket.pathTo.mockReturnValue('relay' as 'direct');
+        const sessionOrig = fx5e2.makeSession('0.1.183b-orig');
+        sessionOrig.open.mockResolvedValueOnce({
+          appVersion: '0.1.183b-orig',
+          allowlistHash: 'hash-0.1.183b',
+          agentNetInvokeEpoch: 'epoch-expire',
+          agentNetResumeOnly: true,
+        } as never);
+        let failWrite: ((res: { ok: false; error: { code: string; message: string } }) => void) | null =
+          null;
+        sessionOrig.request.mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              failWrite = resolve;
+            }) as never,
+        );
+        const origH = fx5e2.attachSession(sessionOrig, { emitOnlinePresence: true });
+        await fx5e2.controller.ensureLink('sess-peer');
+
+        // Start a write with a 5s deadline (expires during the 6s recovery wait, rethrowing DEVICE_OFFLINE).
+        let writeSettled = false;
+        const writePromise = fx5e2.controller
+          .invoke<{ saved: boolean }>('sess-peer', 'maker:send', [{ text: 'short-deadline' }], {
+            timeoutMs: 5_000,
+          })
+          .finally(() => {
+            writeSettled = true;
+          });
+        const writeExpect = expect(writePromise).rejects.toMatchObject({ code: 'DEVICE_OFFLINE' });
+        await fx5e2.env.flushMicrotasks();
+        fx5e2.dropSession(null, origH);
+        failWrite!({ ok: false, error: { code: 'DEVICE_OFFLINE', message: 'dropped' } });
+        await fx5e2.env.flushMicrotasks();
+
+        // Replacement channel stays live without a session. While the write is still alive (4.5s),
+        // ensureLink() must NOT fall back to Device Link. Once the write expires (5s) and the 6s
+        // recovery wait finishes, ensureLink() re-checks and succeeds on raw Device Link.
+        fx5e2.transport.connectedRelay('sess-peer');
+        const reopenPromise = fx5e2.controller.ensureLink('sess-peer');
+        await vi.advanceTimersByTimeAsync(4_500);
+        expect(writeSettled).toBe(false);
+        expect(
+          fx5e2.rawSentEnvelopes.filter((env) => env.kind === 'link-open' && env.dst === 'sess-peer'),
+        ).toHaveLength(0);
+        await vi.advanceTimersByTimeAsync(2_000);
+        await writeExpect;
+        expect(writeSettled).toBe(true);
+        await expect(reopenPromise).resolves.toMatchObject({ appVersion: expect.any(String) });
+        expect(
+          fx5e2.rawSentEnvelopes.filter((env) => env.kind === 'link-open' && env.dst === 'sess-peer'),
+        ).toHaveLength(1);
+      } finally {
+        await fx5e2.cleanup();
+      }
+
+      // 5f. If a raw Device Link fallback receives link-accept right before its Agent-Net channel
+      // drops (making outcome.isLive() false when the race settles), ensureLink() must reject the
+      // retired accept and continue recovery onto the replacement carrier instead of committing it.
+      const fx5f = await createFixture();
+      try {
+        fx5f.fakeAnSocket.pathTo.mockReturnValue('relay' as 'direct');
+        fx5f.env.loseNextLinkOpens(1);
+        const sessionStale = fx5f.makeSession('0.1.184-stale', { hangOpen: true });
+        const sessionNext = fx5f.makeSession('0.1.184-next');
+        const handlers = fx5f.attachSession(sessionStale, { emitOnlinePresence: true });
+        let settledAppVersion: string | null = null;
+        const openPromise = fx5f.controller.ensureLink('sess-peer').then((accepted) => {
+          settledAppVersion = accepted.appVersion;
+          return accepted;
+        });
+        await fx5f.env.flushMicrotasks();
+        fx5f.dropSession(sessionStale, handlers);
+        await fx5f.env.flushMicrotasks();
+
+        // Replacement channel outlasts 4s relay grace and sends raw Device Link link-open.
+        fx5f.transport.connectedRelay('sess-peer');
+        await vi.advanceTimersByTimeAsync(4_500);
+        const rawOpen = fx5f.rawSentEnvelopes.find(
+          (env) => env.kind === 'link-open' && env.dst === 'sess-peer' && typeof env.id === 'string',
+        );
+        expect(rawOpen?.id).toBeTypeOf('string');
+
+        // Deliver link-accept and immediately drop the channel in the same synchronous turn so
+        // outcome.isLive() is false when Promise.race resolves.
+        fx5f.deliverLinkAccept(rawOpen!.id!, '0.1.184-retired-raw');
+        fx5f.transport.disconnected('sess-peer', { emitOfflinePresence: true });
+        await fx5f.env.flushMicrotasks();
+        expect(settledAppVersion).toBeNull();
+
+        // Replacement session attaches and satisfies ensureLink() cleanly.
+        fx5f.attachSession(sessionNext, { emitOnlinePresence: true });
+        await fx5f.env.flushMicrotasks();
+        await expect(openPromise).resolves.toMatchObject({ appVersion: '0.1.184-next' });
+        expect(sessionNext.open).toHaveBeenCalledTimes(1);
+      } finally {
+        await fx5f.cleanup();
+      }
+
+      // 5g. If a raw Device Link fallback open goes unanswered and the replacement Agent-Net session
+      // finishes negotiating on that same channel after the grace period, session readiness wakes
+      // the in-flight fallback and completes ensureLink() on the session within the existing deadline.
+      const fx5g = await createFixture();
+      try {
+        fx5g.fakeAnSocket.pathTo.mockReturnValue('relay' as 'direct');
+        fx5g.env.loseNextLinkOpens(1);
+        const sessionStale = fx5g.makeSession('0.1.185-stale', { hangOpen: true });
+        const sessionLate = fx5g.makeSession('0.1.185-late-session');
+        const handlers = fx5g.attachSession(sessionStale, { emitOnlinePresence: true });
+        const openPromise = fx5g.controller.ensureLink('sess-peer');
+        await fx5g.env.flushMicrotasks();
+        fx5g.dropSession(sessionStale, handlers);
+        await fx5g.env.flushMicrotasks();
+
+        // Replacement channel outlasts 4s relay grace and sends an unanswered raw Device Link open.
+        fx5g.transport.connectedRelay('sess-peer');
+        await vi.advanceTimersByTimeAsync(4_500);
+        expect(
+          fx5g.rawSentEnvelopes.filter((env) => env.kind === 'link-open' && env.dst === 'sess-peer'),
+        ).toHaveLength(1);
+
+        // Replacement Agent-Net session finishes negotiating on that same channel 500ms later.
+        fx5g.setActiveSession(sessionLate);
+        fx5g.attachSessionHandlers();
+        await fx5g.env.flushMicrotasks();
+        await expect(openPromise).resolves.toMatchObject({ appVersion: '0.1.185-late-session' });
+        expect(sessionLate.open).toHaveBeenCalledTimes(1);
+      } finally {
+        await fx5g.cleanup();
+      }
+
+      // 5h. Legacy-to-Agent-Net promotion during session recovery must NOT send a raw Agent-Net
+      // link-open (which would trigger an immediate dial() bypassing backoff) if the Agent-Net
+      // channel dropped before the legacy accept arrived; instead it returns to passive recovery
+      // and completes on the replacement session.
+      const fx5h = await createFixture();
+      try {
+        fx5h.fakeAnSocket.pathTo.mockReturnValue('relay' as 'direct');
+        const sessionStale = fx5h.makeSession('0.1.191-stale', { hangOpen: true });
+        const sessionNext = fx5h.makeSession('0.1.191-next');
+        const handlers = fx5h.attachSession(sessionStale, { emitOnlinePresence: true });
+        const openPromise = fx5h.controller.ensureLink('sess-peer');
+        await fx5h.env.flushMicrotasks();
+        fx5h.dropSession(sessionStale, handlers);
+        await fx5h.env.flushMicrotasks();
+
+        // Simulate legacy routing whose delayed link-accept advertises agent-net-node-v2 and
+        // triggers openOnPrimary promotion AFTER the Agent-Net channel has already dropped.
+        fx5h.fakeAnSocket.knowsPeer.mockReturnValue(false);
+        fx5h.env.setHostExtraAcceptCapabilities('sess-peer', ['agent-net-node-v2']);
+        fx5h.env.setHostLinkAcceptDelay('sess-peer', 50);
+        fx5h.transport.connectedRelay('sess-peer');
+        await vi.advanceTimersByTimeAsync(4_020);
+        // Drop Agent-Net channel before the 50ms legacy link-accept arrives.
+        fx5h.transport.disconnected('sess-peer', { emitOfflinePresence: true });
+        await vi.advanceTimersByTimeAsync(100);
+        // openOnPrimary must NOT send a raw link-open to the disconnected Agent-Net peer.
+        expect(
+          fx5h.rawSentEnvelopes.filter((env) => env.kind === 'link-open' && env.dst === 'sess-peer'),
+        ).toHaveLength(0);
+
+        fx5h.fakeAnSocket.knowsPeer.mockReturnValue(true);
+        fx5h.attachSession(sessionNext, { emitOnlinePresence: true });
+        await fx5h.env.flushMicrotasks();
+        await expect(openPromise).resolves.toMatchObject({ appVersion: '0.1.191-next' });
+        expect(
+          fx5h.rawSentEnvelopes.filter((env) => env.kind === 'link-open' && env.dst === 'sess-peer'),
+        ).toHaveLength(0);
+      } finally {
+        await fx5h.cleanup();
+      }
+    });
+
+    it('keeps live direct/TURN channels and live replacement sessions alive across stale offline directory snapshots', async () => {
+      // 6. Offline roster update during sessionWait on a RELAYED replacement channel that has not
+      // negotiated a session rejects immediately with DEVICE_OFFLINE without leaking into an untracked open.
+      const fx6 = await createFixture();
+      try {
+        fx6.fakeAnSocket.pathTo.mockReturnValue('relay' as 'direct');
+        const session = fx6.makeSession('0.1.175', { hangOpen: true });
+        const handlers = fx6.attachSession(session, { emitOnlinePresence: true });
+        const routeOfflineOpen = fx6.controller.ensureLink('sess-peer');
+        const routeOfflineExpect = expect(routeOfflineOpen).rejects.toMatchObject({
+          code: 'DEVICE_OFFLINE',
+        });
+        await fx6.env.flushMicrotasks();
+        fx6.dropSession(session, handlers);
+        await fx6.env.flushMicrotasks();
+        // Relayed replacement channel connects (enters sessionWait, no session yet), then roster marks offline.
+        fx6.transport.connectedRelay('sess-peer');
+        await fx6.env.flushMicrotasks();
+        fx6.onDirectory([{ certificate: { deviceId: 'sess-peer' }, online: false } as never]);
+        await routeOfflineExpect;
+      } finally {
+        await fx6.cleanup();
+      }
+
+      // 7. Live replacement DIRECT or TURN (`pathTo === 'relay'` with `usesSharedRelay === false`)
+      // channel negotiating a session is NOT aborted by an offline relay roster update.
+      const fx7 = await createFixture();
+      try {
+        fx7.fakeAnSocket.pathTo.mockReturnValue('relay' as 'direct');
+        fx7.fakeAnSocket.peerSnapshot.mockReturnValue({
+          path: 'relay',
+          rttMs: 25,
+          usesSharedRelay: false,
+        } as never);
+        const sessionStale = fx7.makeSession('0.1.176-stale', { hangOpen: true });
+        const sessionTurn = fx7.makeSession('0.1.176-turn');
+        const handlers = fx7.attachSession(sessionStale, { emitOnlinePresence: true });
+        const turnOpen = fx7.controller.ensureLink('sess-peer');
+        await fx7.env.flushMicrotasks();
+        fx7.dropSession(sessionStale, handlers);
+        await fx7.env.flushMicrotasks();
+        fx7.transport.connectedRelay('sess-peer');
+        await fx7.env.flushMicrotasks();
+        // Relay roster marks peer offline, but TURN path (`usesSharedRelay: false`) is live -> must keep waiting.
+        fx7.onDirectory([{ certificate: { deviceId: 'sess-peer' }, online: false } as never]);
+        await fx7.env.flushMicrotasks();
+        fx7.setActiveSession(sessionTurn);
+        fx7.attachSessionHandlers();
+        await fx7.env.flushMicrotasks();
+        await expect(turnOpen).resolves.toMatchObject({ appVersion: '0.1.176-turn' });
+        expect(sessionTurn.open).toHaveBeenCalledTimes(1);
+      } finally {
+        await fx7.cleanup();
+      }
+
+      // 8. Live replacement session already available on the shared relay when old session fails
+      // after an older offline roster snapshot still supersedes that older snapshot and completes
+      // link-open (only a newer offline update may cancel the replacement handshake).
+      const fx8 = await createFixture();
+      try {
+        fx8.fakeAnSocket.pathTo.mockReturnValue('relay' as 'direct');
+        const sessionStale = fx8.makeSession('0.1.177-stale', { hangOpen: true });
+        const sessionReplacement = fx8.makeSession('0.1.177-replacement', { hangOpen: true });
+        const handlers = fx8.attachSession(sessionStale, { emitOnlinePresence: true });
+        const openPromise = fx8.controller.ensureLink('sess-peer');
+        await fx8.env.flushMicrotasks();
+        // Older offline roster snapshot arrives, then stale session fails just as replacement attaches.
+        fx8.onDirectory([{ certificate: { deviceId: 'sess-peer' }, online: false } as never]);
+        fx8.dropSession(sessionStale, handlers);
+        fx8.transport.connectedRelay('sess-peer');
+        fx8.setActiveSession(sessionReplacement);
+        fx8.attachSessionHandlers();
+        await fx8.env.flushMicrotasks();
+        expect(sessionReplacement.open).toHaveBeenCalledTimes(1);
+        sessionReplacement.acceptOpen('0.1.177-replacement');
+        await expect(openPromise).resolves.toMatchObject({ appVersion: '0.1.177-replacement' });
+      } finally {
+        await fx8.cleanup();
+      }
+    });
+
+    it('preserves subscription recovery across remote-control toggle-off (including Desktop link-close toggle-off) and interim ensureLink calls', async () => {
+      const fx = await createFixture();
+      try {
+        const sessionInit = fx.makeSession('0.1.159-init');
+        const sessionStale = fx.makeSession('0.1.159-stale', { hangOpen: true });
+        const sessionSilent = fx.makeSession('0.1.159-silent', { hangOpen: true });
+        const initHandlers = fx.attachSession(sessionInit, { emitOnlinePresence: true });
+        await fx.controller.subscribe('sess-peer', ['sessions']);
+        expect(fx.subscribedChannels).toEqual([['sessions']]);
+
+        fx.dropSession(null, initHandlers);
+        await fx.env.flushMicrotasks();
+        const staleHandlers = fx.attachSession(sessionStale);
+        await fx.env.flushMicrotasks();
+        const remoteDisabledOpen = fx.controller.ensureLink('sess-peer');
+        await fx.env.flushMicrotasks();
+        fx.dropSession(sessionStale, staleHandlers);
+        await fx.env.flushMicrotasks();
+        fx.attachSession(sessionSilent);
+        await fx.env.flushMicrotasks();
+        expect(sessionSilent.open).toHaveBeenCalledTimes(1);
+
+        // Desktop sends disabled presence followed by link-close('toggle-off').
+        fx.deliverPresence(false);
+        await expect(remoteDisabledOpen).rejects.toMatchObject({ code: 'REMOTE_DISABLED' });
+        fx.deliverLinkClose('toggle-off');
+        await fx.env.flushMicrotasks();
+
+        // An interim ensureLink() while still disabled must reject without disarming recovery.
+        await expect(fx.controller.ensureLink('sess-peer')).rejects.toMatchObject({
+          code: 'REMOTE_DISABLED',
+        });
+
+        // Re-enabling remote control automatically opens a fresh handshake and restores 'sessions'.
+        sessionSilent.open.mockResolvedValueOnce({
+          appVersion: '0.1.159',
+          allowlistHash: 'hash-0.1.159',
+        });
+        fx.deliverPresence(true);
+        await fx.env.flushMicrotasks();
+        expect(sessionSilent.open).toHaveBeenCalledTimes(2);
+        expect(fx.subscribedChannels).toEqual([['sessions'], ['sessions']]);
+      } finally {
+        await fx.cleanup();
+      }
+    });
+
+    it('recovers cleanly when remote control toggles OFF -> ON during the first handshake or in the same batch during retry (including at the retry cap)', async () => {
+      // 1. Toggle OFF -> ON while the first handshake is pending must not poison later session-drop recovery.
+      const fx1 = await createFixture();
+      try {
+        const sessionStale = fx1.makeSession('0.1.165-stale', { hangOpen: true });
+        const sessionLive = fx1.makeSession('0.1.165');
+        const handlers = fx1.attachSession(sessionStale, { emitOnlinePresence: true });
+        const openPromise = fx1.controller.ensureLink('sess-peer');
+        await fx1.env.flushMicrotasks();
+        fx1.deliverPresence(false);
+        fx1.deliverPresence(true);
+        fx1.dropSession(sessionStale, handlers);
+        await fx1.env.flushMicrotasks();
+        fx1.attachSession(sessionLive);
+        await fx1.env.flushMicrotasks();
+        await expect(openPromise).resolves.toMatchObject({ appVersion: '0.1.165' });
+        expect(sessionLive.open).toHaveBeenCalledTimes(1);
+      } finally {
+        await fx1.cleanup();
+      }
+
+      // 2. Same-batch OFF -> ON during a retried open leaves the live handshake alone (never
+      // sending a permanent 'toggle-off' close) and restores topics once the handshake accepts.
+      const fx2 = await createFixture();
+      try {
+        const sessionInit = fx2.makeSession('0.1.166-init');
+        const sessionStale = fx2.makeSession('0.1.166-stale', { hangOpen: true });
+        const sessionLive = fx2.makeSession('0.1.166-live', { hangOpen: true });
+        const initHandlers = fx2.attachSession(sessionInit, { emitOnlinePresence: true });
+        await fx2.controller.subscribe('sess-peer', ['sessions']);
+        fx2.dropSession(null, initHandlers);
+        await fx2.env.flushMicrotasks();
+        const staleHandlers = fx2.attachSession(sessionStale);
+        await fx2.env.flushMicrotasks();
+        const sameBatchOpen = fx2.controller.ensureLink('sess-peer');
+        await fx2.env.flushMicrotasks();
+        fx2.dropSession(sessionStale, staleHandlers);
+        await fx2.env.flushMicrotasks();
+        fx2.attachSession(sessionLive);
+        await fx2.env.flushMicrotasks();
+        expect(sessionLive.open).toHaveBeenCalledTimes(1);
+
+        fx2.deliverPresence(false);
+        fx2.deliverPresence(true);
+        await fx2.env.flushMicrotasks();
+        expect(sessionLive.close).not.toHaveBeenCalled();
+        expect(sessionLive.open).toHaveBeenCalledTimes(1);
+        sessionLive.acceptOpen('0.1.166');
+        await expect(sameBatchOpen).resolves.toMatchObject({ appVersion: '0.1.166' });
+        await fx2.env.flushMicrotasks();
+        expect(sessionLive.close).not.toHaveBeenCalled();
+        expect(sessionLive.open).toHaveBeenCalledTimes(1);
+        expect(fx2.subscribedChannels).toEqual([['sessions'], ['sessions']]);
+      } finally {
+        await fx2.cleanup();
+      }
+
+      // 3. Same-batch OFF -> ON at the retry cap also leaves the live handshake alone (never
+      // sending 'toggle-off' or failing with REMOTE_DISABLED) and completes cleanly on accept.
+      const fx3 = await createFixture();
+      try {
+        const sessionInit = fx3.makeSession('0.1.167-init');
+        const sessionStale1 = fx3.makeSession('0.1.167-stale-1', { hangOpen: true });
+        const sessionStale2 = fx3.makeSession('0.1.167-stale-2', { hangOpen: true });
+        const sessionLive = fx3.makeSession('0.1.167-live', { hangOpen: true });
+        const initHandlers = fx3.attachSession(sessionInit, { emitOnlinePresence: true });
+        await fx3.controller.subscribe('sess-peer', ['sessions']);
+        fx3.subscribedChannels.length = 0;
+
+        fx3.dropSession(null, initHandlers);
+        await fx3.env.flushMicrotasks();
+        const h1 = fx3.attachSession(sessionStale1);
+        await fx3.env.flushMicrotasks();
+        const capBatchOpen = fx3.controller.ensureLink('sess-peer');
+        await fx3.env.flushMicrotasks();
+
+        fx3.dropSession(sessionStale1, h1);
+        await fx3.env.flushMicrotasks();
+        const h2 = fx3.attachSession(sessionStale2);
+        await fx3.env.flushMicrotasks();
+
+        fx3.dropSession(sessionStale2, h2);
+        await fx3.env.flushMicrotasks();
+        fx3.attachSession(sessionLive);
+        await fx3.env.flushMicrotasks();
+        expect(sessionLive.open).toHaveBeenCalledTimes(1);
+
+        fx3.deliverPresence(false);
+        fx3.deliverPresence(true);
+        await fx3.env.flushMicrotasks();
+        expect(sessionLive.close).not.toHaveBeenCalled();
+        expect(sessionLive.open).toHaveBeenCalledTimes(1);
+        sessionLive.acceptOpen('0.1.167');
+        await expect(capBatchOpen).resolves.toMatchObject({ appVersion: '0.1.167' });
+        await fx3.env.flushMicrotasks();
+        expect(sessionLive.close).not.toHaveBeenCalled();
+        expect(sessionLive.open).toHaveBeenCalledTimes(1);
+        expect(fx3.subscribedChannels).toEqual([['sessions']]);
+      } finally {
+        await fx3.cleanup();
+      }
+
+      // 4. Disabled presence + link-close('toggle-off') + enabled presence in one batch during retry:
+      // the invalidated old attempt must NOT close the replacement handshake started by enabled presence.
+      const fx4 = await createFixture();
+      try {
+        const sessionInit = fx4.makeSession('0.1.168-init');
+        const sessionStale = fx4.makeSession('0.1.168-stale', { hangOpen: true });
+        const sessionLive = fx4.makeSession('0.1.168-live', { hangOpen: true });
+        const initHandlers = fx4.attachSession(sessionInit, { emitOnlinePresence: true });
+        await fx4.controller.subscribe('sess-peer', ['sessions']);
+        fx4.subscribedChannels.length = 0;
+
+        fx4.dropSession(null, initHandlers);
+        await fx4.env.flushMicrotasks();
+        const staleHandlers = fx4.attachSession(sessionStale);
+        await fx4.env.flushMicrotasks();
+        const oldOpen = fx4.controller.ensureLink('sess-peer');
+        await fx4.env.flushMicrotasks();
+        fx4.dropSession(sessionStale, staleHandlers);
+        await fx4.env.flushMicrotasks();
+        const liveHandlers = fx4.attachSession(sessionLive);
+        await fx4.env.flushMicrotasks();
+        expect(sessionLive.open).toHaveBeenCalledTimes(1);
+
+        sessionLive.open.mockResolvedValueOnce({
+          appVersion: '0.1.168',
+          allowlistHash: 'hash-0.1.168',
+        });
+        fx4.deliverPresence(false);
+        liveHandlers.onClose?.('toggle-off');
+        fx4.deliverPresence(true);
+        await expect(oldOpen).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+        await fx4.env.flushMicrotasks();
+        expect(sessionLive.close).not.toHaveBeenCalled();
+        expect(fx4.subscribedChannels).toEqual([['sessions']]);
+      } finally {
+        await fx4.cleanup();
+      }
+
+      // 5. Explicit remote-control disablement survives a subsequent channel drop (synthetic offline
+      // presence) and rejects promptly with REMOTE_DISABLED instead of waiting for redial.
+      const fx5 = await createFixture();
+      try {
+        const session = fx5.makeSession('0.1.169', { hangOpen: true });
+        const handlers = fx5.attachSession(session, { emitOnlinePresence: true });
+        const openPromise = fx5.controller.ensureLink('sess-peer');
+        await fx5.env.flushMicrotasks();
+        fx5.deliverPresence(false);
+        fx5.dropSession(session, handlers);
+        await expect(openPromise).rejects.toMatchObject({ code: 'REMOTE_DISABLED' });
+      } finally {
+        await fx5.cleanup();
+      }
+    });
+
+    it('cancels session recovery immediately on closeDevice (sending user close frame) and preserves ACCESS_REVOKED on revocation', async () => {
+      // 1. closeDevice() during recovery wait rejects with LINK_NOT_OPEN even if canConnectSession() is false.
+      const fx1 = await createFixture();
+      try {
+        const session = fx1.makeSession('0.1.154', { hangOpen: true });
+        const handlers = fx1.attachSession(session, { emitOnlinePresence: true });
+        const canceledOpen = fx1.controller.ensureLink('sess-peer');
+        await fx1.env.flushMicrotasks();
+        fx1.dropSession(session, handlers);
+        await fx1.env.flushMicrotasks();
+        fx1.fakeAnSocket.canConnectSession.mockReturnValue(false);
+        await fx1.controller.closeDevice('sess-peer');
+        await expect(canceledOpen).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+      } finally {
+        await fx1.cleanup();
+      }
+
+      // 2. closeDevice() during sessionWait grace and after a retried session open() settles immediately
+      // and sends the 'user' close frame over the live session before hiding it.
+      const fx2 = await createFixture();
+      try {
+        const sessionStale = fx2.makeSession('0.1.157-stale', { hangOpen: true });
+        const handlers = fx2.attachSession(sessionStale, { emitOnlinePresence: true });
+        const graceCancelOpen = fx2.controller.ensureLink('sess-peer');
+        await fx2.env.flushMicrotasks();
+        fx2.dropSession(sessionStale, handlers);
+        await fx2.env.flushMicrotasks();
+        fx2.transport.connectedRelay('sess-peer');
+        await fx2.env.flushMicrotasks();
+        await fx2.controller.closeDevice('sess-peer');
+        await expect(graceCancelOpen).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+      } finally {
+        await fx2.cleanup();
+      }
+
+      const fx3 = await createFixture();
+      try {
+        const sessionStale = fx3.makeSession('0.1.158-stale', { hangOpen: true });
+        const sessionSilent = fx3.makeSession('0.1.158-silent', { hangOpen: true });
+        const handlers = fx3.attachSession(sessionStale, { emitOnlinePresence: true });
+        const dispatchedCancelOpen = fx3.controller.ensureLink('sess-peer');
+        await fx3.env.flushMicrotasks();
+        fx3.dropSession(sessionStale, handlers);
+        await fx3.env.flushMicrotasks();
+        fx3.attachSession(sessionSilent);
+        await fx3.env.flushMicrotasks();
+        expect(sessionSilent.open).toHaveBeenCalledTimes(1);
+        await fx3.controller.closeDevice('sess-peer');
+        await expect(dispatchedCancelOpen).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+        expect(sessionSilent.close).toHaveBeenCalledWith('user');
+      } finally {
+        await fx3.cleanup();
+      }
+
+      // 3. Peer link-close('revoked') preserves ACCESS_REVOKED (both while open is pending and
+      // when revocation arrives right after accept commits before a waiting invoke dispatches).
+      const fx4 = await createFixture();
+      try {
+        const session = fx4.makeSession('0.1.161', { hangOpen: true });
+        fx4.attachSession(session, { emitOnlinePresence: true });
+        const revokedOpen = fx4.controller.ensureLink('sess-peer');
+        await fx4.env.flushMicrotasks();
+        fx4.deliverLinkClose('revoked');
+        await expect(revokedOpen).rejects.toMatchObject({ code: 'ACCESS_REVOKED' });
+      } finally {
+        await fx4.cleanup();
+      }
+
+      const fx5 = await createFixture();
+      try {
+        const session = fx5.makeSession('0.1.178', { hangOpen: true });
+        const handlers = fx5.attachSession(session, { emitOnlinePresence: true });
+        const invokePromise = fx5.controller.invoke('sess-peer', 'local-db:sessions:list', []);
+        const invokeExpect = expect(invokePromise).rejects.toMatchObject({
+          code: 'ACCESS_REVOKED',
+        });
+        await fx5.env.flushMicrotasks();
+        // Accept resolves, then revocation arrives right as accept commits before invoke dispatches.
+        session.acceptOpen('0.1.178');
+        queueMicrotask(() => {
+          handlers.onClose?.('revoked');
+        });
+        await fx5.env.flushMicrotasks();
+        await invokeExpect;
+        expect(session.request).not.toHaveBeenCalled();
+      } finally {
+        await fx5.cleanup();
+      }
+    });
+
+    it('restores subscriptions on mid-cleanup re-enable, maps confirmed offline after LINK_NOT_OPEN to DEVICE_OFFLINE, and leaves a second controller on the same runner undisturbed', async () => {
+      // 1. Mid-cleanup re-enable: enabled presence arrives after REMOTE_DISABLED cancels a retried
+      // handshake (inside closeLink) but before ensureLink()'s finally clears openingLinks.
+      const fx1 = await createFixture();
+      try {
+        const sessionInit = fx1.makeSession('0.1.186-init');
+        const sessionStale = fx1.makeSession('0.1.186-stale', { hangOpen: true });
+        const sessionLive = fx1.makeSession('0.1.186-live', { hangOpen: true });
+        const initH = fx1.attachSession(sessionInit, { emitOnlinePresence: true });
+        await fx1.controller.subscribe('sess-peer', ['sessions']);
+        fx1.subscribedChannels.length = 0;
+
+        fx1.dropSession(null, initH);
+        await fx1.env.flushMicrotasks();
+        const staleH = fx1.attachSession(sessionStale);
+        await fx1.env.flushMicrotasks();
+        const openPromise = fx1.controller.ensureLink('sess-peer');
+        const openExpect = expect(openPromise).rejects.toMatchObject({ code: 'REMOTE_DISABLED' });
+        await fx1.env.flushMicrotasks();
+        fx1.dropSession(sessionStale, staleH);
+        await fx1.env.flushMicrotasks();
+        fx1.attachSession(sessionLive);
+        await fx1.env.flushMicrotasks();
+        expect(sessionLive.open).toHaveBeenCalledTimes(1);
+
+        // Simulate enabled presence arriving right as closeLink('toggle-off') runs, while
+        // openingLinks still holds the unwinding attempt.
+        sessionLive.open.mockResolvedValueOnce({
+          appVersion: '0.1.186-live',
+          allowlistHash: 'hash-0.1.186',
+        });
+        sessionLive.close.mockImplementationOnce(() => {
+          fx1.deliverPresence(true);
+        });
+        fx1.deliverPresence(false);
+        await openExpect;
+        await fx1.env.flushMicrotasks();
+        expect(sessionLive.open).toHaveBeenCalledTimes(2);
+        expect(fx1.subscribedChannels).toEqual([['sessions']]);
+      } finally {
+        await fx1.cleanup();
+      }
+
+      // 2. Session drops with LINK_NOT_OPEN and relay directory confirms offline during recovery
+      // wait -> must reject with DEVICE_OFFLINE (not stale LINK_NOT_OPEN).
+      const fx2 = await createFixture();
+      try {
+        fx2.fakeAnSocket.pathTo.mockReturnValue('relay' as 'direct');
+        const session = fx2.makeSession('0.1.187', { hangOpen: true });
+        const handlers = fx2.attachSession(session, { emitOnlinePresence: true });
+        const openPromise = fx2.controller.ensureLink('sess-peer');
+        const openExpect = expect(openPromise).rejects.toMatchObject({ code: 'DEVICE_OFFLINE' });
+        await fx2.env.flushMicrotasks();
+        // Fail the in-flight open with LINK_NOT_OPEN and drop the session.
+        session.failOpen('LINK_NOT_OPEN');
+        fx2.dropSession(null, handlers);
+        await fx2.env.flushMicrotasks();
+        // Relay directory confirms peer offline while recovery is waiting.
+        fx2.onDirectory([{ certificate: { deviceId: 'sess-peer' }, online: false } as never]);
+        await openExpect;
+      } finally {
+        await fx2.cleanup();
+      }
+
+      // 3. Same-session recovery after roster-offline abort with a pending write: abandoning the
+      // silent handshake without closeLink (keeping outboundClosed=false) still supersedes the
+      // abandoned handshake when the runner returns on that same session, recovering the write.
+      const fx3 = await createFixture();
+      try {
+        fx3.fakeAnSocket.pathTo.mockReturnValue('relay' as 'direct');
+        const sessionOrig = fx3.makeSession('0.1.189-orig');
+        sessionOrig.open.mockResolvedValueOnce({
+          appVersion: '0.1.189-orig',
+          allowlistHash: 'hash-0.1.189',
+          agentNetInvokeEpoch: 'epoch-same-sess',
+          agentNetResumeOnly: true,
+        } as never);
+        let failWrite: ((res: { ok: false; error: { code: string; message: string } }) => void) | null =
+          null;
+        sessionOrig.request.mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              failWrite = resolve;
+            }) as never,
+        );
+        const sessionSilent = fx3.makeSession('0.1.189-silent', { hangOpen: true });
+        const sessionKept = fx3.makeSession('0.1.189-kept', { hangOpen: true });
+        const origH = fx3.attachSession(sessionOrig, { emitOnlinePresence: true });
+        await fx3.controller.ensureLink('sess-peer');
+
+        const writePromise = fx3.controller.invoke<{ recoveredSameSession: boolean }>(
+          'sess-peer',
+          'maker:send',
+          [{ text: 'same-session' }],
+        );
+        await fx3.env.flushMicrotasks();
+        fx3.dropSession(null, origH);
+        failWrite!({ ok: false, error: { code: 'DEVICE_OFFLINE', message: 'dropped' } });
+        await fx3.env.flushMicrotasks();
+
+        const silentH = fx3.attachSession(sessionSilent);
+        const retryOpen = fx3.controller.ensureLink('sess-peer');
+        const retryExpect = expect(retryOpen).rejects.toMatchObject({ code: 'DEVICE_OFFLINE' });
+        await fx3.env.flushMicrotasks();
+        fx3.dropSession(sessionSilent, silentH);
+        await fx3.env.flushMicrotasks();
+        fx3.attachSession(sessionKept, { emitOnlinePresence: true });
+        await fx3.env.flushMicrotasks();
+        expect(sessionKept.open).toHaveBeenCalledTimes(1);
+
+        // Roster goes offline while sessionKept.open() #1 is still hanging unanswered.
+        fx3.onDirectory([{ certificate: { deviceId: 'sess-peer' }, online: false } as never]);
+        await retryExpect;
+        expect(sessionKept.close).not.toHaveBeenCalled();
+
+        // Runner returns on the SAME sessionKept while open #1 is still hanging: auto-reopen
+        // must supersede open #1 with a fresh open #2 and recover writePromise.
+        sessionKept.open.mockResolvedValueOnce({
+          appVersion: '0.1.189-kept',
+          allowlistHash: 'hash-0.1.189',
+          agentNetInvokeEpoch: 'epoch-same-sess',
+          agentNetResumeOnly: true,
+        } as never);
+        sessionKept.request.mockResolvedValueOnce({
+          ok: true,
+          result: { ok: true, result: { recoveredSameSession: true } },
+        });
+        fx3.onDirectory([{ certificate: { deviceId: 'sess-peer' }, online: true } as never]);
+        await fx3.env.flushMicrotasks();
+        expect(sessionKept.open).toHaveBeenCalledTimes(2);
+        await expect(writePromise).resolves.toEqual({ recoveredSameSession: true });
+      } finally {
+        await fx3.cleanup();
+      }
+
+      // 4. Direct/TURN -> shared-relay path fallback while roster is already marked offline wakes
+      // the pending retried open immediately with DEVICE_OFFLINE (without waiting 30s).
+      const fx4 = await createFixture();
+      try {
+        fx4.fakeAnSocket.pathTo.mockReturnValue('relay' as 'direct');
+        fx4.fakeAnSocket.peerSnapshot.mockReturnValue({
+          path: 'relay',
+          rttMs: 20,
+          usesSharedRelay: false,
+        } as never);
+        const sessionStale = fx4.makeSession('0.1.190-stale', { hangOpen: true });
+        const sessionTurn = fx4.makeSession('0.1.190-turn', { hangOpen: true });
+        const staleH = fx4.attachSession(sessionStale, { emitOnlinePresence: true });
+        const openPromise = fx4.controller.ensureLink('sess-peer');
+        const openExpect = expect(openPromise).rejects.toMatchObject({ code: 'DEVICE_OFFLINE' });
+        await fx4.env.flushMicrotasks();
+        fx4.dropSession(sessionStale, staleH);
+        await fx4.env.flushMicrotasks();
+        fx4.attachSession(sessionTurn);
+        await fx4.env.flushMicrotasks();
+        expect(sessionTurn.open).toHaveBeenCalledTimes(1);
+
+        // Roster marks peer offline while TURN path (`usesSharedRelay: false`) is still active:
+        // must keep waiting without aborting.
+        fx4.onDirectory([{ certificate: { deviceId: 'sess-peer' }, online: false } as never]);
+        await fx4.env.flushMicrotasks();
+        expect(sessionTurn.close).not.toHaveBeenCalled();
+
+        // Path falls back in-place to the shared relay (`usesSharedRelay: true`) with NO new
+        // directory update -> must re-evaluate offline status immediately and reject DEVICE_OFFLINE.
+        fx4.fakeAnSocket.peerSnapshot.mockReturnValue({
+          path: 'relay',
+          rttMs: 85,
+          usesSharedRelay: true,
+        } as never);
+        fx4.transport.connectedRelay('sess-peer');
+        await openExpect;
+        expect(sessionTurn.close).toHaveBeenCalledWith('transport-timeout');
+      } finally {
+        await fx4.cleanup();
+      }
+
+      // 5. Recovery blast-radius through a single shared runner serving both Controller A and
+      // Controller B: Controller A's session drops and recovers while Controller B's already-
+      // dispatched invoke completes through the shared runner undisturbed.
+      const fxA = await createFixture();
+      const authB = {
+        deviceId: 'web-peer-b',
+        deviceName: 'Cindy Web B',
+        getRegion: () => 'cn' as const,
+        getUserId: () => 'user-a',
+        getAccessToken: vi.fn(async () => 'tok-live-b'),
+        refreshAccessToken: vi.fn(async () => 'tok-live-b'),
+        getPublicEndpoints: () => ({ agentNetApiBaseUrl: 'https://agent-net.cindy.com.cn' }),
+      };
+      const controllerB = new BrowserNaraController(authB as never);
+      const { fakeAnSocket: fakeAnSocketB, createTransport: createTransportB } =
+        installFakeAgentNetPrimary(fxA.env, controllerB);
+      fakeAnSocketB.canConnectSession.mockReturnValue(true);
+      fakeAnSocketB.supports.mockReturnValue(true);
+      try {
+        const runnerLinks = new Map<string, { open: boolean; openCount: number; closeReasons: string[] }>();
+        const runnerInFlight: Array<{
+          controllerId: string;
+          channel: string;
+          resolve: (res: unknown) => void;
+        }> = [];
+        const createRunnerSession = (
+          controllerId: string,
+          version: string,
+          opts?: { hangOpen?: boolean; deferRequests?: boolean },
+        ) => {
+          const base = fxA.makeSession(version, { hangOpen: opts?.hangOpen });
+          const origOpen = base.open.getMockImplementation()!;
+          base.open.mockImplementation(() => {
+            const state = runnerLinks.get(controllerId) ?? {
+              open: false,
+              openCount: 0,
+              closeReasons: [],
+            };
+            state.openCount += 1;
+            runnerLinks.set(controllerId, state);
+            if (opts?.hangOpen) {
+              return origOpen();
+            }
+            state.open = true;
+            return Promise.resolve({ appVersion: version, allowlistHash: `hash-${version}` });
+          });
+          base.close.mockImplementation((reason?: string) => {
+            const state = runnerLinks.get(controllerId);
+            if (state) {
+              state.open = false;
+              state.closeReasons.push(String(reason ?? 'unknown'));
+            }
+            if (reason !== 'transport-timeout') {
+              for (let i = runnerInFlight.length - 1; i >= 0; i -= 1) {
+                if (runnerInFlight[i]!.controllerId === controllerId) {
+                  runnerInFlight[i]!.resolve({
+                    ok: false,
+                    error: { code: 'LINK_NOT_OPEN', message: `closed (${reason})` },
+                  });
+                  runnerInFlight.splice(i, 1);
+                }
+              }
+            }
+          });
+          base.request.mockImplementation((channel: string) => {
+            const state = runnerLinks.get(controllerId);
+            if (!state?.open) {
+              return Promise.resolve({
+                ok: false,
+                error: { code: 'LINK_NOT_OPEN', message: 'runner link not open' },
+              }) as never;
+            }
+            if (opts?.deferRequests) {
+              return new Promise((resolve) => {
+                runnerInFlight.push({ controllerId, channel, resolve });
+              }) as never;
+            }
+            return Promise.resolve({
+              ok: true,
+              result: { ok: true, result: { controllerId, channel } },
+            }) as never;
+          });
+          return base;
+        };
+        const flushRunnerInvokes = () => {
+          for (const item of runnerInFlight.splice(0)) {
+            const state = runnerLinks.get(item.controllerId);
+            if (!state?.open) {
+              item.resolve({
+                ok: false,
+                error: { code: 'LINK_NOT_OPEN', message: 'runner link closed before reply' },
+              });
+            } else {
+              item.resolve({
+                ok: true,
+                result: { ok: true, result: { controllerId: item.controllerId, channel: item.channel } },
+              });
+            }
+          }
+        };
+
+        await controllerB.start();
+        await fxA.env.flushMicrotasks();
+        const transportB = await createTransportB();
+        const useSessionsB = fakeAnSocketB.useSessions.mock.calls[0]?.[0] as
+          | { handlers?: (peer: string) => { onBroken?: (code: string) => void } }
+          | undefined;
+        const sessionB = createRunnerSession('web-peer-b', '0.1.188-b', { deferRequests: true });
+        fakeAnSocketB.session.mockImplementation((peer: string) =>
+          peer === 'sess-peer' ? (sessionB as never) : null,
+        );
+        transportB.connectedRelay('sess-peer', { emitOnlinePresence: true });
+        useSessionsB?.handlers?.('sess-peer');
+        await fxA.env.flushMicrotasks();
+        await controllerB.ensureLink('sess-peer');
+        const invokeB = controllerB.invoke<{ controllerId: string; channel: string }>(
+          'sess-peer',
+          'local-db:sessions:list',
+          [],
+        );
+        await fxA.env.flushMicrotasks();
+        expect(runnerInFlight).toHaveLength(1);
+
+        // Controller A's session drops mid-open and recovers onto a replacement session on the
+        // same shared runner, then completes an invoke through it.
+        const sessionA1 = createRunnerSession('web-self', '0.1.188-a1', { hangOpen: true });
+        const sessionA2 = createRunnerSession('web-self', '0.1.188-a2');
+        const handlersA1 = fxA.attachSession(sessionA1, { emitOnlinePresence: true });
+        const openA = fxA.controller.ensureLink('sess-peer');
+        await fxA.env.flushMicrotasks();
+        fxA.dropSession(sessionA1, handlersA1);
+        await fxA.env.flushMicrotasks();
+        fxA.attachSession(sessionA2, { emitOnlinePresence: true });
+        await expect(openA).resolves.toMatchObject({ appVersion: '0.1.188-a2' });
+        await expect(
+          fxA.controller.invoke<{ controllerId: string; channel: string }>(
+            'sess-peer',
+            'local-db:sessions:list',
+            [],
+          ),
+        ).resolves.toEqual({ controllerId: 'web-self', channel: 'local-db:sessions:list' });
+
+        // Shared runner completes Controller B's already-dispatched invoke cleanly; B's link was
+        // never closed or re-opened.
+        flushRunnerInvokes();
+        await expect(invokeB).resolves.toEqual({
+          controllerId: 'web-peer-b',
+          channel: 'local-db:sessions:list',
+        });
+        expect(runnerLinks.get('web-peer-b')).toEqual({ open: true, openCount: 1, closeReasons: [] });
+        expect(runnerLinks.get('web-self')?.open).toBe(true);
+      } finally {
+        await controllerB.stop();
+        await fxA.cleanup();
+      }
+    });
+
+    it('honors redial backoff after a pending write expires mid-negotiation and rechecks stale recovery-wait wakes in both orderings', async () => {
+      // 1. Last pending write expires while a replacement channel is negotiating a session and
+      // that channel then drops -> must stay in passive recovery (no connectSession() call).
+      const fx1 = await createFixture();
+      try {
+        fx1.fakeAnSocket.pathTo.mockReturnValue('relay' as 'direct');
+        const sessionOrig = fx1.makeSession('0.1.192-orig');
+        sessionOrig.open.mockResolvedValueOnce({
+          appVersion: '0.1.192-orig',
+          allowlistHash: 'hash-0.1.192',
+          agentNetInvokeEpoch: 'epoch-backoff',
+          agentNetResumeOnly: true,
+        } as never);
+        let failWrite: ((res: { ok: false; error: { code: string; message: string } }) => void) | null =
+          null;
+        sessionOrig.request.mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              failWrite = resolve;
+            }) as never,
+        );
+        const origH = fx1.attachSession(sessionOrig, { emitOnlinePresence: true });
+        await fx1.controller.ensureLink('sess-peer');
+
+        const writePromise = fx1.controller.invoke('sess-peer', 'maker:send', [{ text: 'expire' }], {
+          timeoutMs: 1_000,
+        });
+        const writeExpect = expect(writePromise).rejects.toMatchObject({ code: 'DEVICE_OFFLINE' });
+        await fx1.env.flushMicrotasks();
+        fx1.dropSession(null, origH);
+        failWrite!({ ok: false, error: { code: 'DEVICE_OFFLINE', message: 'dropped' } });
+        await fx1.env.flushMicrotasks();
+        fx1.fakeAnSocket.connectSession.mockClear();
+
+        // Replacement channel connects (enters sessionWait), write expires at 1s, then channel
+        // drops at 1.5s: recovery must NOT call connectSession() again after disconnect.
+        fx1.transport.connectedRelay('sess-peer');
+        const reopenPromise = fx1.controller.ensureLink('sess-peer');
+        await vi.advanceTimersByTimeAsync(1_500);
+        await writeExpect;
+        fx1.fakeAnSocket.connectSession.mockClear();
+        fx1.transport.disconnected('sess-peer', { emitOfflinePresence: true });
+        await fx1.env.flushMicrotasks();
+        expect(fx1.fakeAnSocket.connectSession).not.toHaveBeenCalled();
+
+        const sessionNext = fx1.makeSession('0.1.192-next');
+        fx1.attachSession(sessionNext, { emitOnlinePresence: true });
+        await expect(reopenPromise).resolves.toMatchObject({ appVersion: '0.1.192-next' });
+        expect(fx1.fakeAnSocket.connectSession).not.toHaveBeenCalled();
+      } finally {
+        await fx1.cleanup();
+      }
+
+      // 2. Same-turn offline -> online + replacement session while waiting in passive recovery
+      // recovers cleanly instead of rejecting from the stale offline wake.
+      const fx2 = await createFixture();
+      try {
+        fx2.fakeAnSocket.pathTo.mockReturnValue('relay' as 'direct');
+        const sessionStale = fx2.makeSession('0.1.193-stale', { hangOpen: true });
+        const sessionNext = fx2.makeSession('0.1.193-next');
+        const handlers = fx2.attachSession(sessionStale, { emitOnlinePresence: true });
+        const openPromise = fx2.controller.ensureLink('sess-peer');
+        await fx2.env.flushMicrotasks();
+        fx2.dropSession(sessionStale, handlers);
+        await fx2.env.flushMicrotasks();
+
+        // Offline directory fires first, then online directory + replacement session arrive in the
+        // same synchronous turn before the wait resumes.
+        fx2.onDirectory([{ certificate: { deviceId: 'sess-peer' }, online: false } as never]);
+        fx2.onDirectory([{ certificate: { deviceId: 'sess-peer' }, online: true } as never]);
+        fx2.attachSession(sessionNext, { emitOnlinePresence: true });
+        await expect(openPromise).resolves.toMatchObject({ appVersion: '0.1.193-next' });
+        expect(sessionNext.open).toHaveBeenCalledTimes(1);
+      } finally {
+        await fx2.cleanup();
+      }
+
+      // 3. Reverse ordering: shared-relay replacement session attaches, then offline directory
+      // arrives in the same synchronous turn before the wait resumes -> rejects DEVICE_OFFLINE
+      // without dispatching a doomed sessionNext.open().
+      const fx3 = await createFixture();
+      try {
+        fx3.fakeAnSocket.pathTo.mockReturnValue('relay' as 'direct');
+        const sessionStale = fx3.makeSession('0.1.194-stale', { hangOpen: true });
+        const sessionNext = fx3.makeSession('0.1.194-next', { hangOpen: true });
+        const handlers = fx3.attachSession(sessionStale, { emitOnlinePresence: true });
+        const openPromise = fx3.controller.ensureLink('sess-peer');
+        const openExpect = expect(openPromise).rejects.toMatchObject({ code: 'DEVICE_OFFLINE' });
+        await fx3.env.flushMicrotasks();
+        fx3.dropSession(sessionStale, handlers);
+        await fx3.env.flushMicrotasks();
+
+        fx3.transport.connectedRelay('sess-peer');
+        fx3.setActiveSession(sessionNext);
+        fx3.attachSessionHandlers();
+        fx3.onDirectory([{ certificate: { deviceId: 'sess-peer' }, online: false } as never]);
+        await openExpect;
+        expect(sessionNext.open).not.toHaveBeenCalled();
+      } finally {
+        await fx3.cleanup();
+      }
+    });
+  });
 });
