@@ -14,6 +14,7 @@ export interface NewThreadDraftRestore {
   workingDir?: string;
   prompt?: string;
   modelSelection?: ModelSelectionState | null;
+  permissionMode?: string | null;
   attachments?: readonly PreservedDraftAttachment[];
   keepProtected?: boolean;
   error?: string | null;
@@ -58,6 +59,7 @@ export function buildOptimisticThread(input: {
   agentDeviceId?: string | null;
   effort?: string | null;
   fastMode?: import('./types').ModelSpeed;
+  permissionMode?: string | null;
   prompt?: string;
   attachments?: readonly NaraSerializedAttachment[];
   slashCommandRanges?: readonly { start: number; end: number }[];
@@ -101,6 +103,7 @@ export function buildOptimisticThread(input: {
     ...(input.agentDeviceId !== undefined ? { agentDeviceId: input.agentDeviceId } : {}),
     ...(input.effort !== undefined ? { effort: input.effort } : {}),
     ...(input.fastMode !== undefined ? { fastMode: input.fastMode } : {}),
+    ...(input.permissionMode !== undefined ? { permissionMode: input.permissionMode } : {}),
     status: 'active',
     pinned: false,
     running: hasInitialInput,

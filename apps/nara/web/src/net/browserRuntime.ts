@@ -201,6 +201,7 @@ export type NaraRuntimeEvent =
           deviceId: string;
           prefs: CachedExecutorComposerPrefs;
           supportsDirModel?: boolean;
+          supportsDirPermission?: boolean;
         };
       };
     }
@@ -1690,6 +1691,23 @@ export class BrowserNaraRuntime {
             incoming.lastModelByDir = mergedByDir;
           }
         }
+        // Rolling upgrade guard: an older leader tab omits `supportsDirPermission: true` and
+        // may echo an absent or stale permission snapshot from IndexedDB. Preserve locally
+        // written permission fields on top so newer follower writes survive mixed-version rollouts.
+        if (ev.data.executorPrefs.supportsDirPermission !== true && existing) {
+          if (existing.lastPermissionMode !== undefined) {
+            incoming.lastPermissionMode = existing.lastPermissionMode;
+          }
+          if (existing.lastPermissionModeByDir) {
+            const mergedPermByDir: Record<string, string> = {
+              ...(incoming.lastPermissionModeByDir ?? {}),
+              ...cloneExecutorComposerPrefs(existing).lastPermissionModeByDir,
+            };
+            if (Object.keys(mergedPermByDir).length > 0) {
+              incoming.lastPermissionModeByDir = mergedPermByDir;
+            }
+          }
+        }
         this.cachedExecutorPrefs.set(ev.data.executorPrefs.deviceId, incoming);
       }
     } else if (ev.type === 'remote-push' && ev.data && typeof ev.data === 'object') {
@@ -1857,6 +1875,8 @@ export class BrowserNaraRuntime {
             pendingIntent?: ThreadModelSwitchIntent | null;
           } | undefined,
         );
+      case 'setThreadPermissionMode':
+        return this.setThreadPermissionMode(args[0] as string, args[1] as string);
       case 'subscribeThreadForPeer': {
         const threadId = args[0] as string;
         this.creationOnlySubscriptions.delete(threadId);
@@ -2087,7 +2107,7 @@ export class BrowserNaraRuntime {
           args[1] as ExecutorComposerPrefsPatch,
           args[2] as string | null | undefined,
         );
-        return { ok: true, supportsDirModel: true };
+        return { ok: true, supportsDirModel: true, supportsDirPermission: true };
       default:
         throw Object.assign(new Error(`Unknown cross-tab RPC method: ${method}`), {
           code: 'UNKNOWN_RPC',
@@ -2423,7 +2443,7 @@ export class BrowserNaraRuntime {
       if (existing?.session && typeof existing.session === 'object') {
         let sessionChanged = false;
         const nextSession: Record<string, unknown> = { ...existing.session };
-        for (const field of ['agentKind', 'model', 'providerId', 'agentDeviceId', 'effort', 'fastMode'] as const) {
+        for (const field of ['agentKind', 'model', 'providerId', 'agentDeviceId', 'effort', 'fastMode', 'permissionMode'] as const) {
           if (field in patch && nextSession[field] !== patch[field]) {
             nextSession[field] = patch[field];
             sessionChanged = true;
@@ -3385,11 +3405,15 @@ export class BrowserNaraRuntime {
       this.cachedExecutorPrefs.set(trimmed, buildNextExecutorPrefs());
     }
 
-    const persistOnLeader = async (): Promise<{ ok: true; supportsDirModel: true }> => {
+    const persistOnLeader = async (): Promise<{
+      ok: true;
+      supportsDirModel: true;
+      supportsDirPermission: true;
+    }> => {
       const startGen = this.scopeGeneration;
       const activeScope = this.activeScope ?? this.getCurrentScope();
       if (!activeScope || activeScope !== originScope) {
-        return { ok: true, supportsDirModel: true };
+        return { ok: true, supportsDirModel: true, supportsDirPermission: true };
       }
       const next = buildNextExecutorPrefs();
       this.executorPrefsTouched.add(trimmed);
@@ -3399,7 +3423,7 @@ export class BrowserNaraRuntime {
         this.scopeGeneration !== startGen ||
         (this.activeScope ?? this.getCurrentScope()) !== originScope
       ) {
-        return { ok: true, supportsDirModel: true };
+        return { ok: true, supportsDirModel: true, supportsDirPermission: true };
       }
       this.emit({
         type: 'user-prefs',
@@ -3409,37 +3433,49 @@ export class BrowserNaraRuntime {
             deviceId: trimmed,
             prefs: cloneExecutorComposerPrefs(next),
             supportsDirModel: true,
+            supportsDirPermission: true,
           },
         },
       });
-      return { ok: true, supportsDirModel: true };
+      return { ok: true, supportsDirModel: true, supportsDirPermission: true };
     };
 
     try {
-      const result = await this.runOrProxy<{ ok?: boolean; supportsDirModel?: boolean } | void>(
+      const result = await this.runOrProxy<
+        { ok?: boolean; supportsDirModel?: boolean; supportsDirPermission?: boolean } | void
+      >(
         'saveExecutorComposerPrefs',
         [trimmed, patch, originScope],
         persistOnLeader,
         { retryOnFailover: true },
       );
       // Rolling upgrade fallback: an older leader tab handles `saveExecutorComposerPrefs`
-      // without persisting `lastModelForDir` (and omits `supportsDirModel: true`).
-      // Persist `lastModelForDir` directly into shared IndexedDB so the directory preference is never lost.
-      if (
+      // without persisting newer fields (`lastModelForDir` / `lastPermissionMode*`).
+      // Persist any unacknowledged fields directly into shared IndexedDB so preferences survive.
+      const needsLocalDirModelFallback =
         patch.lastModelForDir !== undefined &&
-        !(result && typeof result === 'object' && result.supportsDirModel === true)
-      ) {
+        !(result && typeof result === 'object' && result.supportsDirModel === true);
+      const needsLocalDirPermissionFallback =
+        (patch.lastPermissionMode !== undefined || patch.lastPermissionModeForDir !== undefined) &&
+        !(result && typeof result === 'object' && result.supportsDirPermission === true);
+      if (needsLocalDirModelFallback || needsLocalDirPermissionFallback) {
         const activeScope = this.activeScope ?? this.getCurrentScope();
         if (activeScope === originScope) {
-          const dirOnlyPatch: ExecutorComposerPrefsPatch = {
-            lastModelForDir: patch.lastModelForDir,
+          const fallbackPatch: ExecutorComposerPrefsPatch = {
+            ...(needsLocalDirModelFallback ? { lastModelForDir: patch.lastModelForDir } : {}),
+            ...(needsLocalDirPermissionFallback && patch.lastPermissionMode !== undefined
+              ? { lastPermissionMode: patch.lastPermissionMode }
+              : {}),
+            ...(needsLocalDirPermissionFallback && patch.lastPermissionModeForDir !== undefined
+              ? { lastPermissionModeForDir: patch.lastPermissionModeForDir }
+              : {}),
           };
           this.executorPrefsTouched.add(trimmed);
           this.cachedExecutorPrefs.set(
             trimmed,
-            mergeExecutorComposerPrefs(this.cachedExecutorPrefs.get(trimmed), dirOnlyPatch, Date.now()),
+            mergeExecutorComposerPrefs(this.cachedExecutorPrefs.get(trimmed), fallbackPatch, Date.now()),
           );
-          await this.localCache.putExecutorComposerPrefs(originScope, trimmed, dirOnlyPatch);
+          await this.localCache.putExecutorComposerPrefs(originScope, trimmed, fallbackPatch);
         }
       }
     } catch (err) {
@@ -7154,7 +7190,7 @@ export class BrowserNaraRuntime {
     patch: Record<string, unknown>,
     opts?: { fromHost?: boolean },
   ): void {
-    const modelFields = ['agentKind', 'model', 'providerId', 'agentDeviceId', 'effort', 'fastMode'] as const;
+    const modelFields = ['agentKind', 'model', 'providerId', 'agentDeviceId', 'effort', 'fastMode', 'permissionMode'] as const;
     const presentFields = modelFields.filter((field) => field in patch && patch[field] !== undefined);
     if (presentFields.length === 0) return;
     const nextSeq = (this.sessionModelMutationSeq.get(threadId) ?? 0) + 1;
@@ -7183,7 +7219,7 @@ export class BrowserNaraRuntime {
     if (!snapshot || typeof snapshot !== 'object') return;
     const fieldMap = this.sessionModelFieldVersions.get(threadId);
     if (!fieldMap || fieldMap.size === 0) return;
-    const modelFields = ['agentKind', 'model', 'providerId', 'agentDeviceId', 'effort', 'fastMode'] as const;
+    const modelFields = ['agentKind', 'model', 'providerId', 'agentDeviceId', 'effort', 'fastMode', 'permissionMode'] as const;
     for (const field of modelFields) {
       const existing = fieldMap.get(field);
       if (existing && existing.version > startModelMutationSeq) {
@@ -7228,6 +7264,8 @@ export class BrowserNaraRuntime {
         ensureClone().effort = asNullableString(entry.value);
       } else if (field === 'fastMode') {
         ensureClone().fastMode = normalizeModelSpeed(entry.value);
+      } else if (field === 'permissionMode') {
+        ensureClone().permissionMode = asNullableString(entry.value);
       }
     }
     return merged ?? thread;
@@ -7263,6 +7301,7 @@ export class BrowserNaraRuntime {
       agentDeviceId?: string | null;
       effort?: string | null;
       fastMode?: boolean | 'ultrafast';
+      permissionMode?: string | null;
     },
   ): void {
     const parsed = parseThreadKey(threadId);
@@ -7276,6 +7315,7 @@ export class BrowserNaraRuntime {
       if (patch.agentDeviceId !== undefined) cachedThread.agentDeviceId = patch.agentDeviceId;
       if (patch.effort !== undefined) cachedThread.effort = patch.effort;
       if (patch.fastMode !== undefined) cachedThread.fastMode = patch.fastMode;
+      if (patch.permissionMode !== undefined) cachedThread.permissionMode = patch.permissionMode;
     }
     const existing = this.threadMessagesMemCache.get(threadId);
     if (existing?.session && typeof existing.session === 'object') {
@@ -7286,6 +7326,7 @@ export class BrowserNaraRuntime {
       if (patch.agentDeviceId !== undefined) nextSession.agentDeviceId = patch.agentDeviceId;
       if (patch.effort !== undefined) nextSession.effort = patch.effort;
       if (patch.fastMode !== undefined) nextSession.fastMode = patch.fastMode;
+      if (patch.permissionMode !== undefined) nextSession.permissionMode = patch.permissionMode;
       const updated = { ...existing, session: nextSession };
       this.setMemThreadMessages(threadId, updated);
       const scope = this.activeScope;
@@ -7293,6 +7334,32 @@ export class BrowserNaraRuntime {
         this.persistThreadMessagesIfChanged(scope, this.scopeGeneration, threadId, updated);
       }
     }
+  }
+
+  async setThreadPermissionMode(
+    threadId: string,
+    mode: string,
+  ): Promise<{ hostPatchedDuringSwitch: boolean }> {
+    return this.runOrProxy('setThreadPermissionMode', [threadId, mode], async () => {
+      const parsed = parseThreadKey(threadId);
+      if (!parsed) throw new Error('Invalid thread id');
+      const normalized = mode.trim();
+      if (!normalized) throw new Error('Invalid permission mode');
+      const permVerBefore =
+        this.sessionModelFieldVersions.get(threadId)?.get('permissionMode')?.version ?? 0;
+      await this.controller.invoke(parsed.executorId, 'maker:set-permission-mode', [
+        parsed.sessionId,
+        normalized,
+      ]);
+      const patched =
+        (this.sessionModelFieldVersions.get(threadId)?.get('permissionMode')?.version ?? 0) !==
+        permVerBefore;
+      if (!patched) {
+        this.applyCommittedThreadModelLocally(threadId, { permissionMode: normalized });
+      }
+      this.emit({ type: 'threads-changed', data: { reason: 'set-permission-mode', threadId } });
+      return { hostPatchedDuringSwitch: patched };
+    });
   }
 
   async switchThreadModel(

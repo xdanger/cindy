@@ -130,6 +130,15 @@ import { MarkdownProse, UserMessageMarkdown } from './MarkdownProse';
 import { ToolMediaStrip } from './DesktopMediaViews';
 import { MessageActionBar } from './MessageActionBar';
 import { ModelPicker } from './ModelPicker';
+import { PermissionPicker } from './PermissionPicker';
+import {
+  DEFAULT_PERMISSION_MODE,
+  getSupportedPermissionModes,
+  normalizeStoredPermissionMode,
+  shouldShowPermissionMenu,
+  type DefaultPermissionMode,
+  type SharedPermissionMode,
+} from '../permissionMode';
 import { buildMessageShareUrl } from '../threadContextMenuModel';
 import { SlashCommandPalette } from './SlashCommandPalette';
 import type { SlashCommandRange } from '../slashCommands';
@@ -682,6 +691,7 @@ export function ThreadView({
   onRegisterScrollAnchorCapture,
   shortcuts,
   sendMode = DEFAULT_COMPOSER_SEND_MODE,
+  defaultPermissionMode = DEFAULT_PERMISSION_MODE,
   isMobile = false,
   embedded = false,
   covered = false,
@@ -691,6 +701,7 @@ export function ThreadView({
   onCloseTab,
   onNewThread,
   onSwitchModel,
+  onSetPermissionMode,
   renderFeatureTab,
   onSend,
   onAbort,
@@ -752,6 +763,7 @@ export function ThreadView({
     closeTab: string;
   };
   sendMode?: ComposerSendMode;
+  defaultPermissionMode?: DefaultPermissionMode;
   isMobile?: boolean;
   embedded?: boolean;
   covered?: boolean;
@@ -764,6 +776,7 @@ export function ThreadView({
     threadId: string,
     payload: SwitchThreadModelPayload,
   ) => Promise<SwitchThreadModelResult>;
+  onSetPermissionMode?: (threadId: string, mode: SharedPermissionMode) => Promise<void>;
   renderFeatureTab?: (tab: ThreadFeatureTab, thread: UnifiedThread) => ReactNode;
   onSend: (
     text: string,
@@ -862,6 +875,26 @@ export function ThreadView({
   const isTouchOnly = useVirtualKeyboardActive();
   const [sendError, setSendError] = useState<string | null>(null);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [permissionPickerOpen, setPermissionPickerOpen] = useState(false);
+  const [switchingPermissionThreads, setSwitchingPermissionThreads] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [optimisticPermissionByThread, setOptimisticPermissionByThread] = useState<
+    Record<string, SharedPermissionMode>
+  >({});
+  const inFlightPermissionSwitchThreadsRef = useRef<Set<string>>(new Set());
+  const queuedPermissionSwitchesRef = useRef<
+    Map<
+      string,
+      {
+        executorId: string;
+        workingDirForPref?: string;
+        mode: SharedPermissionMode;
+      }
+    >
+  >(new Map());
+  const onSetPermissionModeRef = useRef(onSetPermissionMode);
+  onSetPermissionModeRef.current = onSetPermissionMode;
   const [switchingModelThreads, setSwitchingModelThreads] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
@@ -1446,6 +1479,7 @@ export function ThreadView({
     setShowScrollToBottom(false);
     setSendError(null);
     setModelPickerOpen(false);
+    setPermissionPickerOpen(false);
     setIsDragOver(false);
     setAborting(false);
     setWithdrawingEditClientId(null);
@@ -1664,22 +1698,60 @@ export function ThreadView({
   const isSshCodexThread =
     Boolean(activeThread.remoteHostId) &&
     normalizeAgentKindToHarness(activeThread.agentKind) === 'codex';
+  const switchingModel = switchingModelThreads.has(activeThread.id);
+  const switchingPermission = switchingPermissionThreads.has(activeThread.id);
   const canSwitchModel =
     Boolean(onSwitchModel) &&
     activeThread.executorOnline &&
     !creationPending &&
     !isReviewThread &&
-    !isSshCodexThread;
+    !isSshCodexThread &&
+    !switchingPermission;
 
-  const { catalog: rawModelCatalog, loading: loadingModelCatalog } = useRunnerModelCatalog({
+  // Disable permission changes while a model/engine switch is in flight or deferred/preparing
+  // so an ACP admission snapshot cannot overwrite a newly narrowed permission mode.
+  const canSwitchPermission =
+    Boolean(onSetPermissionMode) &&
+    activeThread.executorOnline &&
+    !creationPending &&
+    !isReviewThread &&
+    !switchingModel &&
+    !modelSwitchIntent;
+  const rawCommittedPermissionMode = useMemo(
+    () => normalizeStoredPermissionMode(activeThread.permissionMode),
+    [activeThread.permissionMode],
+  );
+  const optimisticPermissionMode = optimisticPermissionByThread[activeThread.id] ?? null;
+  // Display the runner's actual committed (or optimistic) permission mode independently of
+  // `supportedPermissionModes` so a missing/loading remote ACP catalog never mislabels an
+  // existing Full access thread as Default permissions; `PermissionPicker` disables changes
+  // when `supportedPermissionModes` is empty.
+  const displayedPermissionMode: SharedPermissionMode =
+    optimisticPermissionMode ?? rawCommittedPermissionMode ?? 'ask';
+  const showPermissionMenu =
+    shouldShowPermissionMenu(defaultPermissionMode, displayedPermissionMode) ||
+    switchingPermission;
+  const isCommittedAcpThread =
+    isPluginEngineProviderId(activeThread.providerId) || activeThread.agentKind === 'acp';
+
+  const {
+    catalog: rawModelCatalog,
+    runnerMeta: threadRunnerMeta,
+    loading: loadingModelCatalog,
+  } = useRunnerModelCatalog({
     executorId: activeThread.executorId,
     enabled:
       !covered &&
       activeThread.executorOnline &&
       !creationPending &&
       isChatTabActive &&
-      !isSshCodexThread,
-    pickerOpen: !covered && modelPickerOpen && isChatTabActive && !isSshCodexThread,
+      (!isSshCodexThread || showPermissionMenu),
+    pickerOpen:
+      !covered &&
+      (modelPickerOpen || permissionPickerOpen) &&
+      isChatTabActive &&
+      (!isSshCodexThread || permissionPickerOpen),
+    refreshPluginsOnPickerOpen: modelPickerOpen || isCommittedAcpThread,
   });
 
   const modelCatalog = useMemo(
@@ -1745,7 +1817,6 @@ export function ThreadView({
     composerRef,
   });
 
-  const switchingModel = switchingModelThreads.has(activeThread.id);
   const optimisticModelSelection = optimisticModelByThread[activeThread.id] ?? null;
   const matchedModelSelection = useMemo(
     () =>
@@ -1798,9 +1869,17 @@ export function ThreadView({
     });
   }, []);
 
+  const drainPermissionSwitchQueueRef = useRef<(targetThreadId: string) => void>(() => {});
+  const drainModelSwitchQueueRef = useRef<(targetThreadId: string) => void>(() => {});
+
   const drainModelSwitchQueue = useCallback(
     (targetThreadId: string) => {
-      if (inFlightModelSwitchThreadsRef.current.has(targetThreadId)) return;
+      if (
+        inFlightModelSwitchThreadsRef.current.has(targetThreadId) ||
+        inFlightPermissionSwitchThreadsRef.current.has(targetThreadId)
+      ) {
+        return;
+      }
       const queued = queuedModelSwitchesRef.current.get(targetThreadId);
       if (!queued) return;
       queuedModelSwitchesRef.current.delete(targetThreadId);
@@ -1869,11 +1948,15 @@ export function ThreadView({
             drainModelSwitchQueue(targetThreadId);
           } else {
             clearThreadModelSwitchUi(targetThreadId);
+            if (queuedPermissionSwitchesRef.current.has(targetThreadId)) {
+              drainPermissionSwitchQueueRef.current(targetThreadId);
+            }
           }
         });
     },
     [clearThreadModelSwitchUi],
   );
+  drainModelSwitchQueueRef.current = drainModelSwitchQueue;
 
   const handleSelectModel = useCallback(
     (next: ModelSelectionState) => {
@@ -1926,6 +2009,158 @@ export function ThreadView({
     ],
   );
 
+  const threadPermissionHarness = useMemo(
+    () => normalizeAgentKindToHarness(committedModelRoute.agentKind ?? activeThread.agentKind),
+    [committedModelRoute.agentKind, activeThread.agentKind],
+  );
+  const supportedPermissionModes = useMemo(
+    () =>
+      getSupportedPermissionModes({
+        harness: threadPermissionHarness,
+        providerId: committedModelRoute.providerId ?? activeThread.providerId ?? null,
+        agentDeviceId: committedModelRoute.agentDeviceId ?? activeThread.agentDeviceId ?? null,
+        localDeviceId: activeThread.executorId,
+        runnerMeta: threadRunnerMeta,
+      }),
+    [
+      threadPermissionHarness,
+      committedModelRoute.providerId,
+      committedModelRoute.agentDeviceId,
+      activeThread.providerId,
+      activeThread.agentDeviceId,
+      activeThread.executorId,
+      threadRunnerMeta,
+    ],
+  );
+  useEffect(() => {
+    if ((!showPermissionMenu || !canSwitchPermission) && permissionPickerOpen) {
+      setPermissionPickerOpen(false);
+    }
+  }, [showPermissionMenu, canSwitchPermission, permissionPickerOpen]);
+
+  const clearThreadPermissionSwitchUi = useCallback((targetThreadId: string) => {
+    setSwitchingPermissionThreads((prev) => {
+      if (!prev.has(targetThreadId)) return prev;
+      const next = new Set(prev);
+      next.delete(targetThreadId);
+      return next;
+    });
+    setOptimisticPermissionByThread((prev) => {
+      if (!(targetThreadId in prev)) return prev;
+      const next = { ...prev };
+      delete next[targetThreadId];
+      return next;
+    });
+  }, []);
+
+  const drainPermissionSwitchQueue = useCallback(
+    (targetThreadId: string) => {
+      if (
+        inFlightPermissionSwitchThreadsRef.current.has(targetThreadId) ||
+        inFlightModelSwitchThreadsRef.current.has(targetThreadId)
+      ) {
+        return;
+      }
+      const queued = queuedPermissionSwitchesRef.current.get(targetThreadId);
+      if (!queued) {
+        clearThreadPermissionSwitchUi(targetThreadId);
+        return;
+      }
+      queuedPermissionSwitchesRef.current.delete(targetThreadId);
+      const setPermFn = onSetPermissionModeRef.current;
+      if (!setPermFn) {
+        clearThreadPermissionSwitchUi(targetThreadId);
+        return;
+      }
+      inFlightPermissionSwitchThreadsRef.current.add(targetThreadId);
+      void setPermFn(targetThreadId, queued.mode)
+        .then(() => {
+          if (queued.executorId) {
+            void api.saveExecutorComposerPrefs(queued.executorId, {
+              lastPermissionMode: queued.mode,
+              ...(queued.workingDirForPref !== undefined
+                ? {
+                    lastPermissionModeForDir: {
+                      workingDir: queued.workingDirForPref,
+                      permissionMode: queued.mode,
+                    },
+                  }
+                : {}),
+            });
+          }
+        })
+        .catch((err) => {
+          if (mountedRef.current && activeThreadIdRef.current === targetThreadId) {
+            setSendError(err instanceof Error ? err.message : String(err));
+          }
+        })
+        .finally(() => {
+          inFlightPermissionSwitchThreadsRef.current.delete(targetThreadId);
+          if (!mountedRef.current) return;
+          if (queuedPermissionSwitchesRef.current.has(targetThreadId)) {
+            drainPermissionSwitchQueue(targetThreadId);
+          } else {
+            clearThreadPermissionSwitchUi(targetThreadId);
+            if (queuedModelSwitchesRef.current.has(targetThreadId)) {
+              drainModelSwitchQueueRef.current(targetThreadId);
+            }
+          }
+        });
+    },
+    [clearThreadPermissionSwitchUi],
+  );
+  drainPermissionSwitchQueueRef.current = drainPermissionSwitchQueue;
+
+  const handleSelectPermissionMode = useCallback(
+    (next: SharedPermissionMode) => {
+      if (!canSwitchPermission || !onSetPermissionModeRef.current) return;
+      if (next === displayedPermissionMode) return;
+      const targetThreadId = activeThread.id;
+      setOptimisticPermissionByThread((prev) => ({ ...prev, [targetThreadId]: next }));
+      const isLocalUserThread =
+        !activeThread.remoteHostId &&
+        !activeThread.isBuddyThread &&
+        !activeThread.isAutomationThread &&
+        activeThread.orcaRole !== 'worker' &&
+        activeThread.source?.trim().toLowerCase() !== 'bot';
+      const workingDirForPref = isLocalUserThread
+        ? activeThread.workspaceKind === 'dialogue'
+          ? ''
+          : (activeThread.projectDir ?? activeThread.workingDir ?? '')
+        : undefined;
+      queuedPermissionSwitchesRef.current.set(targetThreadId, {
+        executorId: activeThread.executorId,
+        ...(workingDirForPref !== undefined ? { workingDirForPref } : {}),
+        mode: next,
+      });
+      setSendError(null);
+      if (!inFlightPermissionSwitchThreadsRef.current.has(targetThreadId)) {
+        setSwitchingPermissionThreads((prev) => {
+          if (prev.has(targetThreadId)) return prev;
+          const nextSet = new Set(prev);
+          nextSet.add(targetThreadId);
+          return nextSet;
+        });
+        drainPermissionSwitchQueue(targetThreadId);
+      }
+    },
+    [
+      activeThread.id,
+      activeThread.executorId,
+      activeThread.remoteHostId,
+      activeThread.isBuddyThread,
+      activeThread.isAutomationThread,
+      activeThread.orcaRole,
+      activeThread.source,
+      activeThread.workspaceKind,
+      activeThread.projectDir,
+      activeThread.workingDir,
+      canSwitchPermission,
+      displayedPermissionMode,
+      drainPermissionSwitchQueue,
+    ],
+  );
+
   const hasStreaming = Boolean(
     streaming.text ||
       streaming.thinking ||
@@ -1947,7 +2182,7 @@ export function ThreadView({
     executorOnline: activeThread.executorOnline,
     creationPending,
     sending,
-    switchingModel,
+    switchingModel: switchingModel || switchingPermission,
     aborting,
     awaitingTurnStart,
     isStreaming,
@@ -2104,6 +2339,7 @@ export function ThreadView({
     if (!covered) return;
     setLightboxImage(null);
     setModelPickerOpen(false);
+    setPermissionPickerOpen(false);
     setOpenQueueMenu(null);
 
     editAbortControllerRef.current?.abort();
@@ -2124,7 +2360,15 @@ export function ThreadView({
   }, [covered]);
 
   const handleSubmit = async () => {
-    if (switchingModel || inFlightModelSwitchThreadsRef.current.has(activeThread.id)) return;
+    if (
+      switchingModel ||
+      switchingPermission ||
+      inFlightModelSwitchThreadsRef.current.has(activeThread.id) ||
+      inFlightPermissionSwitchThreadsRef.current.has(activeThread.id) ||
+      queuedPermissionSwitchesRef.current.has(activeThread.id)
+    ) {
+      return;
+    }
     if (actionButton.kind !== 'send' || actionButton.disabled) return;
     const rawText = draft.trim();
     const ready = attachments.readyAttachments;
@@ -4060,6 +4304,23 @@ export function ThreadView({
                 >
                   <Paperclip size={15} />
                 </button>
+                {showPermissionMenu && (
+                  <PermissionPicker
+                    modes={supportedPermissionModes}
+                    value={displayedPermissionMode}
+                    switching={switchingPermission}
+                    disabled={!canSwitchPermission}
+                    disabledTitle={
+                      isReviewThread ? t('thread.permissionSwitchLockedReview') : null
+                    }
+                    open={permissionPickerOpen}
+                    onOpenChange={(next) => {
+                      setPermissionPickerOpen(next);
+                      if (next) setModelPickerOpen(false);
+                    }}
+                    onSelect={handleSelectPermissionMode}
+                  />
+                )}
                 <ModelPicker
                   catalog={modelCatalog}
                   selection={displayedModelSelection}
@@ -4084,7 +4345,10 @@ export function ThreadView({
                         : null
                   }
                   open={modelPickerOpen}
-                  onOpenChange={setModelPickerOpen}
+                  onOpenChange={(next) => {
+                    setModelPickerOpen(next);
+                    if (next) setPermissionPickerOpen(false);
+                  }}
                   onSelect={handleSelectModel}
                 />
               </div>

@@ -151,14 +151,26 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
   });
 
   function renderView(opts: {
-    inputProjection: ThreadInputProjection;
+    activeThread?: UnifiedThread;
+    inputProjection?: ThreadInputProjection;
+    inTurn?: boolean;
+    modelSwitchIntent?: import('../types').ThreadModelSwitchIntent | null;
+    defaultPermissionMode?: 'ask' | 'acceptEdits' | 'auto' | 'bypassPermissions';
+    onSetPermissionMode?: ReturnType<typeof vi.fn>;
     onSend?: ReturnType<typeof vi.fn>;
     onWithdrawQueuedInput?: ReturnType<typeof vi.fn>;
     onGetQueuedInputReceipt?: ReturnType<typeof vi.fn>;
     onRemoveQueuedInput?: ReturnType<typeof vi.fn>;
     onSetQueuedInputEditLock?: ReturnType<typeof vi.fn>;
   }) {
-    const thread = makeThread();
+    const thread = opts.activeThread ?? makeThread();
+    const inputProjection = opts.inputProjection ?? {
+      pendingQueue: [],
+      queuePaused: false,
+      turnInProgress: false,
+      error: null,
+      errorRetryText: null,
+    };
     const onSend = opts.onSend ?? vi.fn(async () => undefined);
     const onWithdrawQueuedInput =
       opts.onWithdrawQueuedInput ??
@@ -179,7 +191,7 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
     const onSetQueuedInputEditLock =
       opts.onSetQueuedInputEditLock ??
       vi.fn(async (_tid: string, cid: string, locked: boolean) => ({
-        ...opts.inputProjection,
+        ...inputProjection,
         queueEditLocks: locked ? [cid] : [],
       }));
 
@@ -192,12 +204,14 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
             activeTabId="chat"
             activeThread={thread}
             messages={[]}
-            streaming={EMPTY_STREAMING}
+            streaming={opts.inTurn === false ? { ...EMPTY_STREAMING, active: false } : EMPTY_STREAMING}
             pendingInteractions={[]}
-            inputProjection={opts.inputProjection}
-            inTurn={true}
+            inputProjection={inputProjection}
+            inTurn={opts.inTurn ?? true}
             loadingMessages={false}
             shortcuts={{ sendMessage: '⌘↩', closeTab: '⌘W' }}
+            defaultPermissionMode={opts.defaultPermissionMode}
+            onSetPermissionMode={opts.onSetPermissionMode}
             onSelectTab={() => undefined}
             onCloseTab={() => undefined}
             onSend={onSend}
@@ -208,6 +222,7 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
             onSetQueuedInputEditLock={onSetQueuedInputEditLock}
             onArchiveToggle={async () => undefined}
             onResolveInteraction={async () => undefined}
+            modelSwitchIntent={opts.modelSwitchIntent ?? null}
           />
         </I18nProvider>,
       );
@@ -593,5 +608,201 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
     expect(synced.text).toBe('');
     expect(synced.attachments.map((a) => a.path)).toEqual(['xdt-oss-attach://recovered-key']);
     expect(synced.stashedDrafts.map((d) => d.text)).toEqual(['second recovered prompt']);
+  });
+
+  // Test value:
+  // - Production entry & observable result: `ThreadView` composer `PermissionPicker` visibility, `onSetPermissionMode` invocation, and per-directory permission persistence via `api.saveExecutorComposerPrefs`.
+  // - Rule basis: Conversation composer hides the permission icon under `auto` default and exposes it when a non-auto default is chosen, remembering mid-session switches per working directory.
+  // - Coverage gap: ThreadView composer permission menu and directory persistence had no DOM integration test.
+  // - Minimal failing input: Rendering ThreadView with `defaultPermissionMode="bypassPermissions"` missing the trigger or failing to persist `lastPermissionModeForDir` after switching.
+  // - Tier: unit
+  it('hides permission icon under auto default and switches + remembers directory permission when non-auto default is active', async () => {
+    const savePrefsSpy = vi.spyOn(api, 'saveExecutorComposerPrefs').mockResolvedValue(undefined);
+    const onSetPermissionMode = vi.fn(async () => {});
+
+    // 1. Default `auto`: permission icon menu is hidden
+    renderView({
+      activeThread: makeThread({ agentKind: 'claude-code', permissionMode: 'auto' }),
+      defaultPermissionMode: 'auto',
+      onSetPermissionMode,
+    });
+    await flushMicrotasks();
+    expect(container.querySelector('[data-testid="nara-permission-trigger"]')).toBeNull();
+
+    // 2. Non-auto default (`ask`): permission icon menu is rendered next to attach,
+    //    blocks sends while a permission change is in flight, and saves under `projectDir` for worktrees.
+    let resolveSwitch!: () => void;
+    const pendingSwitch = new Promise<void>((resolve) => {
+      resolveSwitch = resolve;
+    });
+    const slowSetPermission = vi.fn(() => pendingSwitch);
+    const onSend = vi.fn(async () => undefined);
+    threadDraftSync.updateDraft('user-1', 'dev-1::s-perm', { text: 'hello' });
+    renderView({
+      activeThread: makeThread({
+        id: 'dev-1::s-perm',
+        sessionId: 's-perm',
+        agentKind: 'claude-code',
+        workingDir: '/work/.worktrees/cindy-wt',
+        projectDir: '/work/cindy',
+        permissionMode: 'ask',
+        running: false,
+      }),
+      inTurn: false,
+      defaultPermissionMode: 'ask',
+      onSetPermissionMode: slowSetPermission,
+      onSend,
+    });
+    await flushMicrotasks();
+    // Before switching permission, send button is enabled with the seeded draft.
+    expect(container.querySelector<HTMLButtonElement>('.nara-send-circle')?.disabled).toBe(false);
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="nara-permission-trigger"]',
+    );
+    expect(trigger).not.toBeNull();
+    expect(trigger!.getAttribute('aria-label')).toContain('Default permissions');
+
+    act(() => {
+      trigger!.click();
+    });
+    await flushMicrotasks();
+    const fullAccessBtn = container.querySelector<HTMLButtonElement>(
+      '[data-permission-mode="bypassPermissions"]',
+    );
+    expect(fullAccessBtn).not.toBeNull();
+    act(() => {
+      fullAccessBtn!.click();
+    });
+    await flushMicrotasks();
+
+    // Send circle must stay disabled while permission switch is in flight.
+    const sendBtn = container.querySelector<HTMLButtonElement>('.nara-send-circle');
+    expect(sendBtn).not.toBeNull();
+    expect(sendBtn!.disabled).toBe(true);
+
+    await act(async () => {
+      resolveSwitch();
+      await pendingSwitch;
+    });
+    await flushMicrotasks();
+
+    expect(container.querySelector<HTMLButtonElement>('.nara-send-circle')?.disabled).toBe(false);
+
+    expect(slowSetPermission).toHaveBeenCalledWith('dev-1::s-perm', 'bypassPermissions');
+    expect(savePrefsSpy).toHaveBeenCalledWith('dev-1', {
+      lastPermissionMode: 'bypassPermissions',
+      lastPermissionModeForDir: {
+        workingDir: '/work/cindy',
+        permissionMode: 'bypassPermissions',
+      },
+    });
+  });
+
+  // Test value:
+  // - Production entry & observable result: `ThreadView` permission visibility for non-auto threads under `auto` default, truthful display on unverified remote ACP catalogs, and skipping plugin refreshes for built-in permission menus.
+  // - Rule basis: User-control rule (Full access threads remain inspectable/reducible under `auto` default), ACP degradation rule (missing remote catalog disables switching without mislabeling Full access), and server-channel rule (built-in permission menu skips `refreshRunnerPluginsForPicker`).
+  // - Coverage gap: Existing ThreadView permission test did not cover non-auto thread under `auto` default, missing remote ACP catalog, or plugin refresh gating.
+  // - Minimal failing input: Full access thread under `defaultPermissionMode="auto"` hiding the trigger, or remote ACP Full access thread displaying `Default permissions` while catalog is missing, or built-in permission menu triggering `refreshRunnerPluginsForPicker`.
+  // - Tier: unit
+  it('shows non-auto thread permission under auto default, displays actual remote ACP mode while catalog is missing, and skips plugin refresh for built-in permission menus', async () => {
+    const refreshPluginsSpy = vi
+      .spyOn(api, 'refreshRunnerPluginsForPicker')
+      .mockResolvedValue(undefined);
+    const onSetPermissionMode = vi.fn(async () => {});
+
+    // 1. Existing Full access thread under `auto` default still shows trigger, and opening it
+    //    on a built-in Claude Code thread does NOT refresh plugin catalogs.
+    renderView({
+      activeThread: makeThread({
+        id: 'dev-1::s-full-under-auto',
+        sessionId: 's-full-under-auto',
+        agentKind: 'claude-code',
+        permissionMode: 'bypassPermissions',
+      }),
+      defaultPermissionMode: 'auto',
+      onSetPermissionMode,
+    });
+    await flushMicrotasks();
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="nara-permission-trigger"]',
+    );
+    expect(trigger).not.toBeNull();
+    expect(trigger!.disabled).toBe(false);
+    expect(trigger!.getAttribute('aria-label')).toContain('Full access');
+
+    refreshPluginsSpy.mockClear();
+    act(() => {
+      trigger!.click();
+    });
+    await flushMicrotasks();
+    expect(refreshPluginsSpy).not.toHaveBeenCalled();
+
+    // 2. Remote ACP thread with missing remote catalog: displays actual `Full access` mode
+    //    on the trigger (not mislabeled as Default permissions) and disables switching.
+    renderView({
+      activeThread: makeThread({
+        id: 'dev-1::s-remote-acp',
+        sessionId: 's-remote-acp',
+        agentKind: 'acp',
+        providerId: 'plugin-engine:antigravity',
+        agentDeviceId: 'remote-dev-9',
+        permissionMode: 'bypassPermissions',
+      }),
+      defaultPermissionMode: 'ask',
+      onSetPermissionMode,
+    });
+    await flushMicrotasks();
+    const remoteTrigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="nara-permission-trigger"]',
+    );
+    expect(remoteTrigger).not.toBeNull();
+    expect(remoteTrigger!.getAttribute('aria-label')).toContain('Full access');
+    expect(remoteTrigger!.disabled).toBe(true);
+
+    // 3. Fallback rule: a legacy/unset thread (permissionMode undefined -> effective Default permissions)
+    //    under `defaultPermissionMode="auto"` is NOT auto approve, so the permission icon must still appear.
+    renderView({
+      activeThread: makeThread({
+        id: 'dev-1::s-legacy-unset',
+        sessionId: 's-legacy-unset',
+        agentKind: 'claude-code',
+        permissionMode: undefined,
+      }),
+      defaultPermissionMode: 'auto',
+      onSetPermissionMode,
+    });
+    await flushMicrotasks();
+    const legacyTrigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="nara-permission-trigger"]',
+    );
+    expect(legacyTrigger).not.toBeNull();
+    expect(legacyTrigger!.getAttribute('aria-label')).toContain('Default permissions');
+
+    // 4. While a model/ACP engine switch is pending (modelSwitchIntent), permission switching
+    //    is disabled so an ACP admission snapshot cannot overwrite a narrowed permission mode.
+    renderView({
+      activeThread: makeThread({
+        id: 'dev-1::s-acp-switching',
+        sessionId: 's-acp-switching',
+        agentKind: 'claude-code',
+        permissionMode: 'bypassPermissions',
+      }),
+      defaultPermissionMode: 'ask',
+      modelSwitchIntent: {
+        targetAgentKind: 'acp',
+        model: 'gemini-4-neon',
+        providerId: 'acp-plugin:antigravity:acp',
+        agentDeviceId: null,
+        effort: null,
+        fastMode: false,
+      },
+      onSetPermissionMode,
+    });
+    await flushMicrotasks();
+    const lockedTrigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="nara-permission-trigger"]',
+    );
+    expect(lockedTrigger).not.toBeNull();
+    expect(lockedTrigger!.disabled).toBe(true);
   });
 });

@@ -961,6 +961,21 @@ const ja: MessageCatalog = {
   'orca.sidebar.collabBadge': "Worker {count} 件",
   'orca.modal.permissionDefault': "デフォルト",
   'orca.toast.dispatchFailed': "Worker は作成されましたが、初期タスクの送信に失敗しました：{reason}",
+  'thread.permissionSwitchLockedReview': 'レビュースレッドでは権限を変更できません',
+  'settings.general.defaultPermissionTitle': 'デフォルト権限',
+  'settings.general.defaultPermissionDesc': '新規スレッドに適用されます。自動レビュー以外では入力欄に権限メニューを表示します。',
+  'permission.triggerAria': '権限モード：{mode}',
+  'permission.menuLabel': '権限モード',
+  'permission.mode.ask.label': 'デフォルト権限',
+  'permission.mode.ask.desc': '必要な操作のみ確認します。',
+  'permission.mode.acceptEdits.label': '編集を自動承認',
+  'permission.mode.acceptEdits.desc': 'ファイル編集は自動許可し、その他は確認します。',
+  'permission.mode.auto.label': '自動レビュー',
+  'permission.mode.auto.desc': 'AI が操作を承認します（少し待つ場合があります）。',
+  'permission.mode.plan.label': '計画モード',
+  'permission.mode.plan.desc': '計画のみ行い、ファイルは編集しません。',
+  'permission.mode.bypassPermissions.label': 'フルアクセス',
+  'permission.mode.bypassPermissions.desc': 'すべての操作を確認なしで実行します。',
 };
 
 export default ja;

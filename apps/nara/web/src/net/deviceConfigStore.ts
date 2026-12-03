@@ -1315,10 +1315,32 @@ export class DeviceConfigSyncStore {
           const obj = cap as Record<string, unknown>;
           const hasFastMode = typeof obj.hasFastMode === 'boolean' ? obj.hasFastMode : undefined;
           const availableModels = parseCapabilityModels(obj.availableModels);
-          if (hasFastMode === undefined && availableModels === undefined) return undefined;
+          const rawPermModes = Array.isArray(obj.permissionModes)
+            ? obj.permissionModes.flatMap((entry) => {
+                if (typeof entry === 'string' && entry.trim()) return [entry.trim()];
+                if (
+                  entry &&
+                  typeof entry === 'object' &&
+                  typeof (entry as { id?: unknown }).id === 'string' &&
+                  (entry as { id: string }).id.trim()
+                ) {
+                  return [(entry as { id: string }).id.trim()];
+                }
+                return [];
+              })
+            : [];
+          const permissionModes = rawPermModes.length > 0 ? rawPermModes : undefined;
+          if (
+            hasFastMode === undefined &&
+            availableModels === undefined &&
+            permissionModes === undefined
+          ) {
+            return undefined;
+          }
           return {
             ...(hasFastMode !== undefined ? { hasFastMode } : {}),
             ...(availableModels !== undefined ? { availableModels } : {}),
+            ...(permissionModes !== undefined ? { permissionModes } : {}),
           };
         } catch {
           return undefined;

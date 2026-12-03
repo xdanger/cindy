@@ -961,6 +961,21 @@ const zhTW: MessageCatalog = {
   'orca.sidebar.collabBadge': "{count} 個協同 Worker",
   'orca.modal.permissionDefault': "預設權限",
   'orca.toast.dispatchFailed': "Worker 已建立，但初始任務派發失敗：{reason}",
+  'thread.permissionSwitchLockedReview': '審閱任務不支援切換權限',
+  'settings.general.defaultPermissionTitle': '預設權限',
+  'settings.general.defaultPermissionDesc': '用於新建對話；選擇非自動審核時，輸入框會顯示權限選單。',
+  'permission.triggerAria': '權限模式：{mode}',
+  'permission.menuLabel': '權限模式',
+  'permission.mode.ask.label': '預設權限',
+  'permission.mode.ask.desc': '需要時由你確認。',
+  'permission.mode.acceptEdits.label': '允許編輯',
+  'permission.mode.acceptEdits.desc': '直接編輯檔案，其餘按需確認。',
+  'permission.mode.auto.label': '自動審核',
+  'permission.mode.auto.desc': '由 AI 審核操作，可能略增等待。',
+  'permission.mode.plan.label': '計畫模式',
+  'permission.mode.plan.desc': '僅分析規劃，不改檔案。',
+  'permission.mode.bypassPermissions.label': '完整存取',
+  'permission.mode.bypassPermissions.desc': '自動允許所有操作，無需詢問。',
 };
 
 export default zhTW;

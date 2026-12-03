@@ -961,6 +961,21 @@ const ko: MessageCatalog = {
   'orca.sidebar.collabBadge': "Worker {count}개",
   'orca.modal.permissionDefault': "기본값",
   'orca.toast.dispatchFailed': "Worker가 생성되었지만 초기 작업 전달에 실패했습니다: {reason}",
+  'thread.permissionSwitchLockedReview': '리뷰 스레드에서는 권한을 변경할 수 없습니다',
+  'settings.general.defaultPermissionTitle': '기본 권한',
+  'settings.general.defaultPermissionDesc': '새 스레드에 적용됩니다. 자동 리뷰 외 모드를 선택하면 입력창에 권한 메뉴가 표시됩니다.',
+  'permission.triggerAria': '권한 모드: {mode}',
+  'permission.menuLabel': '권한 모드',
+  'permission.mode.ask.label': '기본 권한',
+  'permission.mode.ask.desc': '필요할 때 직접 확인합니다.',
+  'permission.mode.acceptEdits.label': '편집 자동 승인',
+  'permission.mode.acceptEdits.desc': '파일 편집은 바로 허용하고 나머지는 확인합니다.',
+  'permission.mode.auto.label': '자동 리뷰',
+  'permission.mode.auto.desc': 'AI가 작업을 승인하며 약간의 대기 시간이 생길 수 있습니다.',
+  'permission.mode.plan.label': '계획 모드',
+  'permission.mode.plan.desc': '계획만 수립하고 파일은 수정하지 않습니다.',
+  'permission.mode.bypassPermissions.label': '전체 접근',
+  'permission.mode.bypassPermissions.desc': '모든 작업을 묻지 않고 실행합니다.',
 };
 
 export default ko;

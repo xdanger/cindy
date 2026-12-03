@@ -149,6 +149,12 @@ export interface CachedExecutorComposerPrefs {
    * keyed by `normalizeWorkingDirPrefKey` (`""` = Dialogue / no directory).
    */
   lastModelByDir?: Record<string, CachedComposerModelPref>;
+  lastPermissionMode?: string;
+  /**
+   * Per-working-directory last permission mode selection,
+   * keyed by `normalizeWorkingDirPrefKey` (`""` = Dialogue / no directory).
+   */
+  lastPermissionModeByDir?: Record<string, string>;
   /** Explicit empty string `""` means Dialogue (no directory); `undefined` means never chosen yet. */
   lastWorkingDir?: string;
   updatedAt: number;
@@ -181,6 +187,12 @@ export interface ExecutorComposerPrefsPatch {
   lastModelForDir?: {
     workingDir: string;
     model: CachedComposerModelPref;
+  };
+  lastPermissionMode?: string;
+  /** Persist `permissionMode` as the last selection for `workingDir` (normalized; `""` = Dialogue). */
+  lastPermissionModeForDir?: {
+    workingDir: string;
+    permissionMode: string;
   };
   lastWorkingDir?: string;
 }
@@ -252,6 +264,20 @@ export function cloneExecutorComposerPrefs(
       cloned.lastModelByDir = byDir;
     }
   }
+  if (typeof prefs.lastPermissionMode === 'string' && prefs.lastPermissionMode.trim()) {
+    cloned.lastPermissionMode = prefs.lastPermissionMode.trim();
+  }
+  if (prefs.lastPermissionModeByDir && typeof prefs.lastPermissionModeByDir === 'object') {
+    const permByDir: Record<string, string> = {};
+    for (const [k, v] of Object.entries(prefs.lastPermissionModeByDir)) {
+      if (typeof v === 'string' && v.trim()) {
+        setRecordEntry(permByDir, k, v.trim());
+      }
+    }
+    if (Object.keys(permByDir).length > 0) {
+      cloned.lastPermissionModeByDir = permByDir;
+    }
+  }
   if (prefs.lastWorkingDir !== undefined) {
     cloned.lastWorkingDir = prefs.lastWorkingDir;
   }
@@ -289,10 +315,59 @@ export function mergeExecutorComposerPrefs(
     }
     next.lastModelByDir = nextByDir;
   }
+  if (typeof patch.lastPermissionMode === 'string' && patch.lastPermissionMode.trim()) {
+    next.lastPermissionMode = patch.lastPermissionMode.trim();
+  }
+  if (
+    patch.lastPermissionModeForDir !== undefined &&
+    typeof patch.lastPermissionModeForDir.permissionMode === 'string' &&
+    patch.lastPermissionModeForDir.permissionMode.trim()
+  ) {
+    const dirKey = normalizeWorkingDirPrefKey(patch.lastPermissionModeForDir.workingDir);
+    const nextPermByDir: Record<string, string> = {};
+    if (next.lastPermissionModeByDir) {
+      for (const [k, v] of Object.entries(next.lastPermissionModeByDir)) {
+        if (k === dirKey) continue;
+        setRecordEntry(nextPermByDir, k, v);
+      }
+    }
+    setRecordEntry(nextPermByDir, dirKey, patch.lastPermissionModeForDir.permissionMode.trim());
+    const keys = Object.keys(nextPermByDir);
+    if (keys.length > MAX_SAVED_DIR_MODELS) {
+      const overflow = keys.length - MAX_SAVED_DIR_MODELS;
+      for (let i = 0; i < overflow; i += 1) {
+        delete nextPermByDir[keys[i]!];
+      }
+    }
+    next.lastPermissionModeByDir = nextPermByDir;
+  }
   if (patch.lastWorkingDir !== undefined) {
     next.lastWorkingDir = patch.lastWorkingDir.trim();
   }
   return next;
+}
+
+export function getSavedPermissionModeForDir(
+  prefs: CachedExecutorComposerPrefs | null | undefined,
+  workingDir: string | null | undefined,
+): string | null {
+  const map = prefs?.lastPermissionModeByDir;
+  if (!map || typeof map !== 'object') return null;
+  const dirKey = normalizeWorkingDirPrefKey(workingDir);
+  if (Object.prototype.hasOwnProperty.call(map, dirKey)) {
+    const entry = map[dirKey];
+    return typeof entry === 'string' && entry.trim() ? entry.trim() : null;
+  }
+  const rawTrimmed = typeof workingDir === 'string' ? workingDir.trim() : '';
+  if (
+    rawTrimmed &&
+    rawTrimmed !== dirKey &&
+    Object.prototype.hasOwnProperty.call(map, rawTrimmed)
+  ) {
+    const entry = map[rawTrimmed];
+    return typeof entry === 'string' && entry.trim() ? entry.trim() : null;
+  }
+  return null;
 }
 
 export function getSavedModelForDir(

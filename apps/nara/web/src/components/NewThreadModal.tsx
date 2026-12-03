@@ -13,7 +13,21 @@ import {
   type ModelSelectionState,
 } from '../modelPicker';
 import { extractVisibleWorkdirs } from '../net/browserRuntime';
-import { getSavedModelForDir, normalizeWorkingDirPrefKey } from '../net/localCache';
+import {
+  getSavedModelForDir,
+  getSavedPermissionModeForDir,
+  normalizeWorkingDirPrefKey,
+} from '../net/localCache';
+import {
+  DEFAULT_PERMISSION_MODE,
+  findLastThreadPermissionModeForDir,
+  getSupportedPermissionModes,
+  normalizeStoredPermissionMode,
+  resolveEffectivePermissionMode,
+  shouldShowPermissionMenu,
+  type DefaultPermissionMode,
+  type SharedPermissionMode,
+} from '../permissionMode';
 import { randomUuid } from '../net/browserCrypto';
 import {
   hasMeaningfulNewThreadDraft,
@@ -64,10 +78,11 @@ import {
   type MarkdownComposerHandle,
 } from './MarkdownComposer';
 import { ModelPicker } from './ModelPicker';
+import { PermissionPicker } from './PermissionPicker';
 import { SlashCommandPalette } from './SlashCommandPalette';
 import { useSlashCommands } from '../useSlashCommands';
 
-type OpenComposerPicker = 'device' | 'workdir' | 'model' | null;
+type OpenComposerPicker = 'device' | 'workdir' | 'model' | 'permission' | null;
 
 export type { AgentOption };
 
@@ -158,6 +173,31 @@ function readSavedDirModelSelection(
   );
 }
 
+function readSavedDirPermissionMode(
+  executorId: string,
+  workingDir: string,
+): SharedPermissionMode | null {
+  if (!executorId) return null;
+  return normalizeStoredPermissionMode(
+    getSavedPermissionModeForDir(api.getLastExecutorComposerPrefs(executorId), workingDir),
+  );
+}
+
+function writeSavedPermissionMode(
+  executorId: string,
+  workingDir: string,
+  mode: SharedPermissionMode,
+): void {
+  if (!executorId) return;
+  void api.saveExecutorComposerPrefs(executorId, {
+    lastPermissionMode: mode,
+    lastPermissionModeForDir: {
+      workingDir: workingDir.trim(),
+      permissionMode: mode,
+    },
+  });
+}
+
 function readSavedExecutorFallbackModelSelection(
   accountScope: string,
   executorId: string,
@@ -212,6 +252,7 @@ export function NewThreadModal({
   restoreDraft,
   sendShortcut,
   sendMode = DEFAULT_COMPOSER_SEND_MODE,
+  defaultPermissionMode = DEFAULT_PERMISSION_MODE,
   onRefreshRunners,
   onDraftBusyChange,
   onConsumeRestoreDraft,
@@ -227,6 +268,7 @@ export function NewThreadModal({
   restoreDraft?: NewThreadDraftRestore | null;
   sendShortcut: string;
   sendMode?: ComposerSendMode;
+  defaultPermissionMode?: DefaultPermissionMode;
   onRefreshRunners?: () => void;
   onDraftBusyChange?: (busy: boolean) => void;
   onConsumeRestoreDraft?: () => void;
@@ -251,6 +293,8 @@ export function NewThreadModal({
   const [loadingWorkdirs, setLoadingWorkdirs] = useState(false);
   const [runnerMeta, setRunnerMeta] = useState<RunnerMetaResponse | null>(null);
   const [modelSelection, setModelSelection] = useState<ModelSelectionState | null>(null);
+  const [permissionMode, setPermissionMode] = useState<SharedPermissionMode | null>(null);
+  const [hasExplicitDraftPermission, setHasExplicitDraftPermission] = useState(false);
   const [loadingRoster, setLoadingRoster] = useState(false);
   const [loadingRemoteCatalogs, setLoadingRemoteCatalogs] = useState(false);
   const [rosterLoadError, setRosterLoadError] = useState<string | null>(null);
@@ -301,6 +345,10 @@ export function NewThreadModal({
   const selectionSourceRef = useRef<'explicit' | 'dir-saved' | 'dir-thread' | 'fallback' | null>(
     null,
   );
+  const permissionModeRef = useRef<SharedPermissionMode | null>(permissionMode);
+  permissionModeRef.current = permissionMode;
+  const permissionSourceRef = useRef<'explicit' | 'dir-saved' | 'dir-thread' | null>(null);
+  const draftPermissionModeRef = useRef<SharedPermissionMode | null>(null);
   const threadsRef = useRef(threads);
   threadsRef.current = threads;
   const draftExecutorIdRef = useRef<string>('');
@@ -333,6 +381,7 @@ export function NewThreadModal({
     prompt: string;
     workingDir: string;
     modelSelection: ModelSelectionState | null;
+    permissionMode: SharedPermissionMode | null;
     attachments: PreservedDraftAttachment[];
   } | null>(null);
   const restoreStashedOnNextOpenRef = useRef(false);
@@ -382,6 +431,50 @@ export function NewThreadModal({
     () => resolveSelectedModel(modelSelection, catalog),
     [modelSelection, catalog],
   );
+  const useNonAutoSelection =
+    shouldShowPermissionMenu(defaultPermissionMode) ||
+    (hasExplicitDraftPermission && permissionMode !== null && permissionMode !== 'auto');
+  const supportedPermissionModes = useMemo(
+    () =>
+      getSupportedPermissionModes({
+        harness: resolvedModel?.harness.id ?? modelSelection?.harness,
+        providerId: resolvedModel?.item.providerId,
+        agentDeviceId: resolvedModel?.item.agentDeviceId,
+        localDeviceId: executorId,
+        itemPermissionModes: resolvedModel?.item.permissionModes,
+        runnerMeta,
+      }),
+    [resolvedModel, modelSelection?.harness, executorId, runnerMeta],
+  );
+  const engineSupportsAuto = supportedPermissionModes.includes('auto');
+  const requestedPermissionMode: SharedPermissionMode = useMemo(() => {
+    if (useNonAutoSelection) {
+      return permissionMode ?? defaultPermissionMode;
+    }
+    if (supportedPermissionModes.length > 0 && !engineSupportsAuto && permissionMode) {
+      return permissionMode;
+    }
+    return 'auto';
+  }, [
+    useNonAutoSelection,
+    permissionMode,
+    defaultPermissionMode,
+    supportedPermissionModes.length,
+    engineSupportsAuto,
+  ]);
+  const effectivePermissionMode = useMemo(
+    () =>
+      resolveEffectivePermissionMode({
+        requested: requestedPermissionMode,
+        supportedModes: supportedPermissionModes,
+        fallback: resolvedModel?.item.defaultPermissionMode ?? null,
+      }),
+    [requestedPermissionMode, supportedPermissionModes, resolvedModel?.item.defaultPermissionMode],
+  );
+  const showPermissionMenu =
+    useNonAutoSelection ||
+    (supportedPermissionModes.length > 0 &&
+      shouldShowPermissionMenu(defaultPermissionMode, effectivePermissionMode));
 
   const slash = useSlashCommands({
     enabled: open && Boolean(executorId),
@@ -601,7 +694,9 @@ export function NewThreadModal({
 
       setPrompt(synced.cleared ? '' : synced.prompt);
 
-      let targetExec = activeExecutorIdRef.current;
+      const prevTargetExec = activeExecutorIdRef.current;
+      const prevDir = workingDirRef.current;
+      let targetExec = prevTargetExec;
       if (!synced.cleared && savedExec && onlineRunnersRef.current.some((r) => r.deviceId === savedExec)) {
         targetExec = savedExec;
         prevExecutorIdRef.current = savedExec;
@@ -623,8 +718,50 @@ export function NewThreadModal({
       } else if (targetExec) {
         resolvedDir = readSavedWorkingDir(targetExec);
       }
+      const targetUnchanged =
+        !synced.cleared &&
+        Boolean(targetExec) &&
+        targetExec === prevTargetExec &&
+        normalizeWorkingDirPrefKey(resolvedDir) === normalizeWorkingDirPrefKey(prevDir);
       workingDirRef.current = resolvedDir;
       setWorkingDir(resolvedDir);
+      const syncedPerm = meaningful
+        ? normalizeStoredPermissionMode(synced.permissionMode)
+        : null;
+      draftPermissionModeRef.current = syncedPerm;
+
+      if (!synced.cleared && syncedPerm && dirMatchesActiveRunner) {
+        permissionSourceRef.current = 'explicit';
+        setHasExplicitDraftPermission(true);
+        permissionModeRef.current = syncedPerm;
+        setPermissionMode(syncedPerm);
+      } else if (targetUnchanged && permissionSourceRef.current !== 'explicit') {
+        // Text-only sync on the same Runner and directory without an explicit permission:
+        // keep the current draft's permission stable instead of re-running history lookup.
+        setHasExplicitDraftPermission(false);
+      } else if (targetExec) {
+        setHasExplicitDraftPermission(false);
+        const dirSavedPerm = readSavedDirPermissionMode(targetExec, resolvedDir);
+        if (dirSavedPerm) {
+          permissionSourceRef.current = 'dir-saved';
+          permissionModeRef.current = dirSavedPerm;
+          setPermissionMode(dirSavedPerm);
+        } else {
+          const threadPerm = findLastThreadPermissionModeForDir({
+            threads: threadsRef.current,
+            executorId: targetExec,
+            workingDir: resolvedDir,
+          });
+          permissionSourceRef.current = threadPerm ? 'dir-thread' : null;
+          permissionModeRef.current = threadPerm;
+          setPermissionMode(threadPerm);
+        }
+      } else {
+        setHasExplicitDraftPermission(false);
+        permissionSourceRef.current = null;
+        permissionModeRef.current = null;
+        setPermissionMode(null);
+      }
 
       if (!synced.cleared && synced.modelSelection && dirMatchesActiveRunner) {
         desiredSelectionRef.current = synced.modelSelection;
@@ -847,6 +984,11 @@ export function NewThreadModal({
         modelSelection: retainOfflineTarget
           ? draftModelSelectionRef.current
           : modelSelectionRef.current,
+        permissionMode: retainOfflineTarget
+          ? draftPermissionModeRef.current
+          : permissionSourceRef.current === 'explicit'
+            ? permissionModeRef.current
+            : null,
         attachments: nextDraftAtts,
       },
       { immediatePersist: true, immediateCloudPush: true },
@@ -984,6 +1126,35 @@ export function NewThreadModal({
     modelSelectionRef.current = initialSelection;
     setModelSelection(initialSelection);
 
+    const draftPerm =
+      draftPermissionModeRef.current &&
+      (!draftExecutorIdRef.current || draftExecutorIdRef.current === executorId)
+        ? draftPermissionModeRef.current
+        : null;
+    if (draftPerm) {
+      permissionSourceRef.current = 'explicit';
+      setHasExplicitDraftPermission(true);
+      permissionModeRef.current = draftPerm;
+      setPermissionMode(draftPerm);
+    } else {
+      setHasExplicitDraftPermission(false);
+      const dirSavedPerm = readSavedDirPermissionMode(executorId, resolvedWorkingDir);
+      if (dirSavedPerm) {
+        permissionSourceRef.current = 'dir-saved';
+        permissionModeRef.current = dirSavedPerm;
+        setPermissionMode(dirSavedPerm);
+      } else {
+        const threadPerm = findLastThreadPermissionModeForDir({
+          threads: threadsRef.current,
+          executorId,
+          workingDir: resolvedWorkingDir,
+        });
+        permissionSourceRef.current = threadPerm ? 'dir-thread' : null;
+        permissionModeRef.current = threadPerm;
+        setPermissionMode(threadPerm);
+      }
+    }
+
     // If the persistent DeviceConfigSyncStore already holds a clean live primary snapshot for
     // this runner (and this is not an explicit Retry), reuse it with 0 duplicate primary RPCs
     // and independently refresh remote catalogs only if they are missing, stale, or expired.
@@ -1112,6 +1283,10 @@ export function NewThreadModal({
           prompt,
           workingDir,
           modelSelection,
+          permissionMode:
+            showPermissionMenu && permissionSourceRef.current === 'explicit'
+              ? permissionModeRef.current
+              : null,
           attachments: existingUploadedFiles,
         };
       }
@@ -1130,6 +1305,24 @@ export function NewThreadModal({
         setModelSelection(restoreDraft.modelSelection);
       }
       const sameDevice = executorId === restoreDraft.executorId;
+      const restoredPerm = normalizeStoredPermissionMode(restoreDraft.permissionMode);
+      const appliedRestoredPerm = sameDevice ? restoredPerm : null;
+      if (appliedRestoredPerm) {
+        permissionSourceRef.current = 'explicit';
+        setHasExplicitDraftPermission(true);
+        draftPermissionModeRef.current = appliedRestoredPerm;
+        permissionModeRef.current = appliedRestoredPerm;
+        setPermissionMode(appliedRestoredPerm);
+      } else {
+        setHasExplicitDraftPermission(false);
+        draftPermissionModeRef.current = null;
+        const dirSavedPerm = executorId
+          ? readSavedDirPermissionMode(executorId, restoredDir)
+          : null;
+        permissionSourceRef.current = dirSavedPerm ? 'dir-saved' : null;
+        permissionModeRef.current = dirSavedPerm;
+        setPermissionMode(dirSavedPerm);
+      }
       attachments.restoreReadyAttachments(restoreDraft.attachments ?? [], executorId, {
         reupload: Boolean(restoreDraft.keepProtected) || !sameDevice,
       });
@@ -1141,6 +1334,7 @@ export function NewThreadModal({
             executorId,
             workingDir: restoreDraft.workingDir ?? '',
             modelSelection: restoreDraft.modelSelection ?? modelSelection,
+            permissionMode: appliedRestoredPerm,
           },
           { immediatePersist: true, immediateCloudPush: true },
         );
@@ -1165,9 +1359,27 @@ export function NewThreadModal({
         modelSelectionRef.current = stashed.modelSelection;
         setModelSelection(stashed.modelSelection);
       }
+      const stashedSameDevice = executorId === stashed.executorId;
+      const appliedStashedPerm = stashedSameDevice ? stashed.permissionMode : null;
+      if (appliedStashedPerm) {
+        permissionSourceRef.current = 'explicit';
+        setHasExplicitDraftPermission(true);
+        draftPermissionModeRef.current = appliedStashedPerm;
+        permissionModeRef.current = appliedStashedPerm;
+        setPermissionMode(appliedStashedPerm);
+      } else {
+        setHasExplicitDraftPermission(false);
+        draftPermissionModeRef.current = null;
+        const dirSavedPerm = executorId
+          ? readSavedDirPermissionMode(executorId, stashed.workingDir)
+          : null;
+        permissionSourceRef.current = dirSavedPerm ? 'dir-saved' : null;
+        permissionModeRef.current = dirSavedPerm;
+        setPermissionMode(dirSavedPerm);
+      }
       if (stashed.attachments.length > 0) {
         attachments.restoreReadyAttachments(stashed.attachments, executorId, {
-          reupload: executorId !== stashed.executorId,
+          reupload: !stashedSameDevice,
         });
       }
       if (accountScope) {
@@ -1178,12 +1390,13 @@ export function NewThreadModal({
             executorId,
             workingDir: stashed.workingDir,
             modelSelection: stashed.modelSelection ?? modelSelection,
+            permissionMode: appliedStashedPerm,
           },
           { immediatePersist: true, immediateCloudPush: true },
         );
       }
     }
-  }, [open, accountScope, restoreDraft, executorId, onlineRunners, attachments, prompt, workingDir, modelSelection]);
+  }, [open, accountScope, restoreDraft, executorId, onlineRunners, attachments, prompt, workingDir, modelSelection, showPermissionMenu]);
 
   // Refresh the matching list when opening a popover only when stale/expired or not yet fresh,
   // avoiding duplicate Device Link traffic while the store is already synced via live pushes.
@@ -1335,6 +1548,16 @@ export function NewThreadModal({
     setModelSelection(threadMatch);
   }, [open, executorId, threads, catalog]);
 
+  // Do NOT re-evaluate permission mode from late-arriving `threads` history while the modal
+  // is already open: a background history sync must never silently elevate an open draft's
+  // permission mode (e.g. from Default permissions to Full access) before the user clicks Send.
+
+  useEffect(() => {
+    if (!showPermissionMenu && openPicker === 'permission') {
+      setOpenPicker(null);
+    }
+  }, [showPermissionMenu, openPicker]);
+
   if (!open) return null;
 
   const canSubmit =
@@ -1390,6 +1613,32 @@ export function NewThreadModal({
     }
   };
 
+  const handleSelectPermissionMode = (next: SharedPermissionMode) => {
+    permissionSourceRef.current = 'explicit';
+    setHasExplicitDraftPermission(true);
+    draftPermissionModeRef.current = next;
+    pendingCreatedThreadRef.current = null;
+    permissionModeRef.current = next;
+    setPermissionMode(next);
+    if (executorId) writeSavedPermissionMode(executorId, workingDirRef.current, next);
+    if (
+      accountScope &&
+      !suppressDraftSyncRef.current &&
+      (promptRef.current.trim().length > 0 ||
+        workingDirRef.current.trim().length > 0 ||
+        attachments.items.length > 0)
+    ) {
+      newThreadDraftStore.updateDraft(
+        accountScope,
+        {
+          executorId,
+          permissionMode: next,
+        },
+        { immediatePersist: true },
+      );
+    }
+  };
+
   const handleSubmit = async () => {
     if (!executorId || submitting || loadingRoster) return;
     if (attachments.revalidateExpiredAttachments(isRetainedAttachmentExpired)) {
@@ -1437,6 +1686,15 @@ export function NewThreadModal({
         workingDir: trimmedWorkingDir,
         model: effectiveModelSelection,
       },
+      ...(showPermissionMenu
+        ? {
+            lastPermissionMode: effectivePermissionMode,
+            lastPermissionModeForDir: {
+              workingDir: trimmedWorkingDir,
+              permissionMode: effectivePermissionMode,
+            },
+          }
+        : {}),
       lastWorkingDir: trimmedWorkingDir,
     });
     if (accountScope) {
@@ -1463,9 +1721,7 @@ export function NewThreadModal({
         : {}),
       effort: resolvedModel.effort || undefined,
       fastMode: resolvedModel.item.kind === 'plugin' ? false : resolvedModel.speed,
-      ...(resolvedModel.item.kind === 'plugin' && resolvedModel.item.defaultPermissionMode
-        ? { permissionMode: resolvedModel.item.defaultPermissionMode }
-        : {}),
+      permissionMode: effectivePermissionMode,
     };
     if (onSubmitDraft) {
       // Attachments are already uploaded to OSS/Agent-Net; hand off creation + first-message
@@ -1484,6 +1740,8 @@ export function NewThreadModal({
       draftExecutorIdRef.current = '';
       draftWorkingDirRef.current = null;
       draftModelSelectionRef.current = null;
+      draftPermissionModeRef.current = null;
+      setHasExplicitDraftPermission(false);
       savedLocalBlobsRef.current.clear();
       draftAttachmentMetaRef.current.clear();
       lastPersistedAttachmentsSigRef.current = '';
@@ -1541,6 +1799,8 @@ export function NewThreadModal({
       draftExecutorIdRef.current = '';
       draftWorkingDirRef.current = null;
       draftModelSelectionRef.current = null;
+      draftPermissionModeRef.current = null;
+      setHasExplicitDraftPermission(false);
       savedLocalBlobsRef.current.clear();
       draftAttachmentMetaRef.current.clear();
       lastPersistedAttachmentsSigRef.current = '';
@@ -1785,6 +2045,11 @@ export function NewThreadModal({
                   modelSelection: retainOfflineTarget
                     ? draftModelSelectionRef.current
                     : modelSelectionRef.current,
+                  permissionMode: retainOfflineTarget
+                    ? draftPermissionModeRef.current
+                    : permissionSourceRef.current === 'explicit'
+                      ? permissionModeRef.current
+                      : null,
                 });
               }
             }}
@@ -1878,6 +2143,7 @@ export function NewThreadModal({
                   draftExecutorIdRef.current = nextId;
                   draftWorkingDirRef.current = null;
                   draftModelSelectionRef.current = null;
+                  draftPermissionModeRef.current = null;
                   setWorkingDir('');
                 }
                 setExecutorId(nextId);
@@ -1911,6 +2177,7 @@ export function NewThreadModal({
                       executorId: nextId,
                       workingDir: nextDir,
                       modelSelection: nextDraftModel,
+                      permissionMode: null,
                     },
                     { immediatePersist: true },
                   );
@@ -1974,6 +2241,24 @@ export function NewThreadModal({
                     desiredSelectionRef.current = modelSelectionRef.current;
                     selectionSourceRef.current = 'fallback';
                   }
+
+                  draftPermissionModeRef.current = null;
+                  setHasExplicitDraftPermission(false);
+                  const dirSavedPerm = readSavedDirPermissionMode(executorId, nextDir);
+                  if (dirSavedPerm) {
+                    permissionSourceRef.current = 'dir-saved';
+                    permissionModeRef.current = dirSavedPerm;
+                    setPermissionMode(dirSavedPerm);
+                  } else {
+                    const threadPerm = findLastThreadPermissionModeForDir({
+                      threads,
+                      executorId,
+                      workingDir: nextDir,
+                    });
+                    permissionSourceRef.current = threadPerm ? 'dir-thread' : null;
+                    permissionModeRef.current = threadPerm;
+                    setPermissionMode(threadPerm);
+                  }
                 }
 
                 if (accountScope && !suppressDraftSyncRef.current) {
@@ -1985,6 +2270,7 @@ export function NewThreadModal({
                       workingDir: nextDir,
                       executorId: activeExecutorIdRef.current,
                       modelSelection: nextModel,
+                      ...(dirChanged ? { permissionMode: null } : {}),
                     },
                     { immediatePersist: true },
                   );
@@ -2001,6 +2287,17 @@ export function NewThreadModal({
               onOpenChange={(next) => setOpenPicker(next ? 'model' : null)}
               onSelect={handleSelectModel}
             />
+
+            {showPermissionMenu && (
+              <PermissionPicker
+                modes={supportedPermissionModes}
+                value={effectivePermissionMode}
+                disabled={!executorId || submitting}
+                open={openPicker === 'permission'}
+                onOpenChange={(next) => setOpenPicker(next ? 'permission' : null)}
+                onSelect={handleSelectPermissionMode}
+              />
+            )}
           </div>
 
           <div className="nara-command-footer-actions">

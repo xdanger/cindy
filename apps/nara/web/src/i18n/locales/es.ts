@@ -961,6 +961,21 @@ const es: MessageCatalog = {
   'orca.sidebar.collabBadge': "{count} Workers",
   'orca.modal.permissionDefault': "Predeterminado",
   'orca.toast.dispatchFailed': "Worker creado, pero no se pudo enviar la tarea inicial: {reason}",
+  'thread.permissionSwitchLockedReview': 'El permiso está fijado para los hilos de revisión',
+  'settings.general.defaultPermissionTitle': 'Permiso predeterminado',
+  'settings.general.defaultPermissionDesc': 'Se aplica a los nuevos hilos. Otros modos muestran un menú de permisos en el cuadro de entrada.',
+  'permission.triggerAria': 'Permiso: {mode}',
+  'permission.menuLabel': 'Modo de permisos',
+  'permission.mode.ask.label': 'Permisos predeterminados',
+  'permission.mode.ask.desc': 'Confirmas las acciones cuando hace falta.',
+  'permission.mode.acceptEdits.label': 'Aceptar ediciones',
+  'permission.mode.acceptEdits.desc': 'Edita archivos directamente; confirmas el resto.',
+  'permission.mode.auto.label': 'Aprobación automática',
+  'permission.mode.auto.desc': 'La IA revisa las acciones; puede añadir espera.',
+  'permission.mode.plan.label': 'Modo de plan',
+  'permission.mode.plan.desc': 'Solo planifica; no edita archivos.',
+  'permission.mode.bypassPermissions.label': 'Acceso total',
+  'permission.mode.bypassPermissions.desc': 'Ejecuta todas las acciones sin preguntar.',
 };
 
 export default es;

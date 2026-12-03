@@ -88,6 +88,7 @@ export interface ModelPickerItem {
   defaultEffort: string;
   defaultSpeed: ModelSpeed;
   defaultPermissionMode?: string;
+  permissionModes?: string[];
   favoriteUid?: string;
   /** True when multiple primary rows share this displayName and the UI should render a localized preset hint. */
   needsDisambiguation?: true;
@@ -739,6 +740,7 @@ export function buildModelPickerCatalog(meta: RunnerMetaResponse): ModelPickerCa
       defaultEffort: reconcileEffortForHarness(opts.requestedEffort, harness),
       defaultSpeed: false,
       defaultPermissionMode: opts.engine.defaultPermissionMode,
+      permissionModes: opts.engine.permissionModes.map((m) => m.id),
       ...(opts.favoriteUid ? { favoriteUid: opts.favoriteUid } : {}),
       sourceTag: opts.engine.agentDeviceName
         ? `${opts.engine.name} · ${opts.engine.agentDeviceName}`

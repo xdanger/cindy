@@ -19,10 +19,12 @@ export function useRunnerModelCatalog({
   executorId,
   enabled,
   pickerOpen,
+  refreshPluginsOnPickerOpen = true,
 }: {
   executorId: string;
   enabled: boolean;
   pickerOpen: boolean;
+  refreshPluginsOnPickerOpen?: boolean;
 }): {
   catalog: ModelPickerCatalog;
   runnerMeta: RunnerMetaResponse | null;
@@ -138,7 +140,9 @@ export function useRunnerModelCatalog({
     const snap = api.getDeviceConfigSnapshot(executorId);
     const needsPrimary = !snap || !snap.primaryLoaded || snap.hasStalePrimary;
     const needsRemote = !snap || !snap.remoteCatalogsFresh;
-    void api.refreshRunnerPluginsForPicker(executorId).catch(() => undefined);
+    if (refreshPluginsOnPickerOpen) {
+      void api.refreshRunnerPluginsForPicker(executorId).catch(() => undefined);
+    }
     if (needsPrimary) {
       void api
         .getRunnerMeta(executorId, { onlyStale: true })
@@ -153,7 +157,7 @@ export function useRunnerModelCatalog({
     return () => {
       active = false;
     };
-  }, [executorId, enabled, pickerOpen]);
+  }, [executorId, enabled, pickerOpen, refreshPluginsOnPickerOpen]);
 
   useEffect(() => {
     if (!enabled || !executorId) return;

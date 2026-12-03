@@ -430,6 +430,12 @@ export const api = {
     },
   ): Promise<SwitchThreadModelResult> => runtime.switchThreadModel(threadId, payload, opts),
 
+  setThreadPermissionMode: (
+    threadId: string,
+    mode: string,
+  ): Promise<{ hostPatchedDuringSwitch: boolean }> =>
+    runtime.setThreadPermissionMode(threadId, mode),
+
   getTabLeadership: (): 'leader' | 'standby' => runtime.getTabLeadership(),
 
   getLeaderBuildVersion: (): string | null => runtime.getLeaderBuildVersion(),

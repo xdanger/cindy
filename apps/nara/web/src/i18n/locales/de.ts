@@ -961,6 +961,21 @@ const de: MessageCatalog = {
   'orca.sidebar.collabBadge': "{count} Workers",
   'orca.modal.permissionDefault': "Standard",
   'orca.toast.dispatchFailed': "Worker erstellt, aber die erste Aufgabe konnte nicht gesendet werden: {reason}",
+  'thread.permissionSwitchLockedReview': 'Für Review-Threads sind die Berechtigungen festgelegt',
+  'settings.general.defaultPermissionTitle': 'Standardberechtigung',
+  'settings.general.defaultPermissionDesc': 'Für neue Threads. Andere Modi zeigen ein Berechtigungsmenü im Eingabefeld.',
+  'permission.triggerAria': 'Berechtigung: {mode}',
+  'permission.menuLabel': 'Berechtigungsmodus',
+  'permission.mode.ask.label': 'Standardberechtigungen',
+  'permission.mode.ask.desc': 'Aktionen bei Bedarf bestätigen.',
+  'permission.mode.acceptEdits.label': 'Änderungen zulassen',
+  'permission.mode.acceptEdits.desc': 'Dateien direkt bearbeiten; Sonstiges bestätigen.',
+  'permission.mode.auto.label': 'Automatische Freigabe',
+  'permission.mode.auto.desc': 'KI prüft Aktionen; kann Wartezeit hinzufügen.',
+  'permission.mode.plan.label': 'Planmodus',
+  'permission.mode.plan.desc': 'Nur planen; keine Dateiänderungen.',
+  'permission.mode.bypassPermissions.label': 'Vollzugriff',
+  'permission.mode.bypassPermissions.desc': 'Alle Aktionen ohne Rückfrage ausführen.',
 };
 
 export default de;

@@ -961,6 +961,21 @@ const ptBR: MessageCatalog = {
   'orca.sidebar.collabBadge': "{count} Workers",
   'orca.modal.permissionDefault': "Padrão",
   'orca.toast.dispatchFailed': "Worker criado, mas não foi possível enviar a tarefa inicial: {reason}",
+  'thread.permissionSwitchLockedReview': 'As permissões são fixas para conversas de revisão',
+  'settings.general.defaultPermissionTitle': 'Permissão padrão',
+  'settings.general.defaultPermissionDesc': 'Usada em novas conversas. Outros modos mostram um menu de permissões no campo de entrada.',
+  'permission.triggerAria': 'Permissão: {mode}',
+  'permission.menuLabel': 'Modo de permissão',
+  'permission.mode.ask.label': 'Permissões padrão',
+  'permission.mode.ask.desc': 'Confirma ações quando necessário.',
+  'permission.mode.acceptEdits.label': 'Aceitar edições',
+  'permission.mode.acceptEdits.desc': 'Edita arquivos diretamente; confirma o restante.',
+  'permission.mode.auto.label': 'Aprovação automática',
+  'permission.mode.auto.desc': 'A IA revisa ações; pode adicionar espera.',
+  'permission.mode.plan.label': 'Modo de planejamento',
+  'permission.mode.plan.desc': 'Apenas planeja; não edita arquivos.',
+  'permission.mode.bypassPermissions.label': 'Acesso total',
+  'permission.mode.bypassPermissions.desc': 'Executa todas as ações sem perguntar.',
 };
 
 export default ptBR;

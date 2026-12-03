@@ -207,6 +207,7 @@ export interface UnifiedThread {
   agentDeviceId?: string | null;
   effort?: string | null;
   fastMode?: ModelSpeed;
+  permissionMode?: string | null;
   remoteHostId?: string | null;
   source?: string | null;
   workspaceKind?: string | null;
@@ -596,6 +597,7 @@ export interface NaraCapabilityModel {
 export interface NaraAgentCapabilitySnapshot {
   hasFastMode?: boolean;
   availableModels?: NaraCapabilityModel[];
+  permissionModes?: string[];
 }
 
 export interface NaraNewMakerDraftSnapshot {

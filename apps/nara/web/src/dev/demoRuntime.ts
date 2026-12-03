@@ -1721,6 +1721,8 @@ export class DemoNaraRuntime {
             pendingIntent?: ThreadModelSwitchIntent | null;
           } | undefined,
         );
+      case 'setThreadPermissionMode':
+        return this.setThreadPermissionMode(args[0] as string, args[1] as string);
       case 'uploadAttachment':
         return this.uploadAttachment(args[0] as string, args[1] as File, {
           signal: ctx.signal,
@@ -2082,6 +2084,9 @@ export class DemoNaraRuntime {
         projectName,
         agentKind: payload.agentKind || 'claude-code',
         model: payload.model || 'claude-sonnet-4-5',
+        ...(payload.effort ? { effort: payload.effort } : {}),
+        ...(payload.fastMode !== undefined ? { fastMode: payload.fastMode } : {}),
+        ...(payload.permissionMode ? { permissionMode: payload.permissionMode } : {}),
         status: 'active',
         pinned: false,
         running: false,
@@ -3451,6 +3456,36 @@ export class DemoNaraRuntime {
       ]);
     }
     return this.records.get(threadId)?.pendingModelIntent ?? null;
+  }
+
+  async setThreadPermissionMode(
+    threadId: string,
+    mode: string,
+  ): Promise<{ hostPatchedDuringSwitch: boolean }> {
+    if (this.isFollowerProxy()) {
+      return this.tabHub.callRpc<{ hostPatchedDuringSwitch: boolean }>('setThreadPermissionMode', [
+        threadId,
+        mode,
+      ]);
+    }
+    const rec = this.records.get(threadId);
+    if (!rec) throw new Error('Thread not found');
+    const normalized = mode.trim();
+    if (!normalized) throw new Error('Invalid permission mode');
+    rec.thread = { ...rec.thread, permissionMode: normalized };
+    this.emit({
+      type: 'remote-push',
+      data: {
+        deviceId: rec.thread.executorId,
+        channel: 'local-db:sessions:patched',
+        payload: {
+          sessionId: rec.thread.sessionId,
+          patch: { permissionMode: normalized },
+        },
+      },
+    });
+    this.emit({ type: 'threads-changed', data: { reason: 'set-permission-mode', threadId } });
+    return { hostPatchedDuringSwitch: true };
   }
 
   async switchThreadModel(

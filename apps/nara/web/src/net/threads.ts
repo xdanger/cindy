@@ -914,6 +914,17 @@ export class BrowserThreadAggregator {
             changed = true;
           }
         }
+        if ('permissionMode' in patch) {
+          const next =
+            typeof patch.permissionMode === 'string' && patch.permissionMode.trim()
+              ? patch.permissionMode.trim()
+              : null;
+          if ((thread.permissionMode ?? null) !== next) {
+            thread.permissionMode = next;
+            this.liveTouchedThreads.add(key);
+            changed = true;
+          }
+        }
         if ('title' in patch && typeof patch.title === 'string') {
           const nextTitle = patch.title.trim();
           if (thread.title !== nextTitle) {
@@ -1844,6 +1855,10 @@ export class BrowserThreadAggregator {
                 typeof row.effort === 'string' && row.effort.trim() ? row.effort.trim() : null,
               fastMode:
                 row.fastMode === true || row.fastMode === 'ultrafast' ? row.fastMode : false,
+              permissionMode:
+                typeof row.permissionMode === 'string' && row.permissionMode.trim()
+                  ? row.permissionMode.trim()
+                  : null,
               remoteHostId,
               source:
                 typeof row.source === 'string' && row.source.trim() ? row.source.trim() : null,
