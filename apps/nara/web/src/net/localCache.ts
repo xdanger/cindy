@@ -139,6 +139,7 @@ export interface CachedLastViewedRoute {
   buddyId?: string;
   threadId?: string;
   tabId?: string;
+  workerId?: string;
 }
 
 export interface CachedExecutorComposerPrefs {

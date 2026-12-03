@@ -13,6 +13,7 @@ import {
   Pin,
   Search,
   SquarePen,
+  Users,
   X,
 } from 'lucide-react';
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
@@ -447,6 +448,18 @@ export function ThreadSidebar({
           <div className="nara-thread-title-row">
             <div className="nara-thread-title">{displayTitle}</div>
             <ThreadTagDots tags={thread.tags} />
+            {thread.orcaRole === 'lead' && (
+              <span
+                className="nara-thread-meta-icon orca"
+                title={
+                  (thread.orcaWorkerCount ?? 0) > 0
+                    ? t('orca.sidebar.collabBadge', { count: thread.orcaWorkerCount ?? 0 })
+                    : t('orca.panel.title')
+                }
+              >
+                <Users size={11} strokeWidth={1.9} />
+              </span>
+            )}
             {isSnoozed && (
               <span className="nara-thread-meta-icon" title={t('threadMenu.snooze.title')}>
                 <Clock size={11} strokeWidth={1.85} />

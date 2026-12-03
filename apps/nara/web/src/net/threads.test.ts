@@ -2095,4 +2095,85 @@ describe('BrowserThreadAggregator per-runner failure backoff', () => {
     await agg.syncAllDetailed({ status: 'active', onlyRunnerIds: ['dev-a'] });
     expect(listDevicesMock).toHaveBeenCalledTimes(callsBeforePartialDir + 2);
   });
+
+  // Test value:
+  // - Production entry & observable result: `BrowserThreadAggregator.syncAll` + `applyRemotePush` preserve `orcaLeadSessionId`, `orcaRemoteLead`, and live `orcaRole` patches.
+  // - Rule basis: Orca Lead/Worker sidebar hiding and instant UI updates when collaboration starts or stops.
+  // - Coverage gap: `threads.ts` previously dropped `orcaLeadSessionId`/`orcaRemoteLead` and ignored `orcaRole` in `local-db:sessions:patched`.
+  // - Minimal failing input: `sessions:list` row with `orcaRole: 'worker'`, `orcaLeadSessionId`, and `orcaRemoteLead`, followed by a `local-db:sessions:patched` `orcaRole: 'lead'` patch.
+  // - Tier: unit
+  it('parses orcaLeadSessionId / orcaRemoteLead and applies live orcaRole patches', async () => {
+    const runners: RunnerDevice[] = [
+      {
+        deviceId: 'dev-1',
+        name: 'Mac Studio',
+        online: true,
+        remoteControlEnabled: true,
+        busy: false,
+        platform: 'darwin',
+        appVersion: '0.20.0',
+        lastSeenAt: 10_000,
+        transport: 'agent-net',
+        path: 'p2p-direct',
+        rttMs: 12,
+        linked: true,
+        isSelf: false,
+      },
+    ];
+    const controller = {
+      listDevices: vi.fn(async () => runners),
+      ensureLink: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async (_deviceId: string, channel: string) => {
+        if (channel === 'local-db:sessions:list') {
+          return [
+            { id: 'lead-1', title: 'Lead', updatedAt: 5_000, createdAt: 4_000, orcaRole: null },
+            {
+              id: 'w-local',
+              title: 'Worker',
+              updatedAt: 5_100,
+              createdAt: 4_100,
+              orcaRole: 'worker',
+              orcaLeadSessionId: 'lead-1',
+            },
+            {
+              id: 'w-remote',
+              title: 'Remote Worker',
+              updatedAt: 5_200,
+              createdAt: 4_200,
+              orcaRemoteLead: {
+                leadDeviceId: 'dev-2',
+                leadDeviceName: 'Linux Box',
+                leadSessionId: 'lead-remote',
+                workerLabel: 'dev',
+              },
+            },
+          ];
+        }
+        return [];
+      }),
+    };
+    const agg = new BrowserThreadAggregator(controller);
+    const res = await agg.syncAll('active', 80);
+
+    const localW = res.threads.find((t) => t.sessionId === 'w-local');
+    const remoteW = res.threads.find((t) => t.sessionId === 'w-remote');
+    expect(localW?.orcaRole).toBe('worker');
+    expect(localW?.orcaLeadSessionId).toBe('lead-1');
+    expect(remoteW?.orcaRemoteLead).toEqual({
+      leadDeviceId: 'dev-2',
+      leadDeviceName: 'Linux Box',
+      leadSessionId: 'lead-remote',
+      leadTitle: null,
+      workerLabel: 'dev',
+      releasedAt: null,
+    });
+
+    const changed = agg.applyRemotePush('dev-1', 'local-db:sessions:patched', {
+      sessionId: 'lead-1',
+      patch: { orcaRole: 'lead' },
+    });
+    expect(changed).toBe(true);
+    expect(agg.getCachedThread('dev-1::lead-1')?.orcaRole).toBe('lead');
+  });
 });

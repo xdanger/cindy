@@ -1,6 +1,7 @@
 import type { AuthRegion, ProviderConfig, SocialProvider } from '@cindy/auth-client';
 import type { SharedTaskHostCommand } from '@cindy/device-link';
 import type { SessionDeleteTarget, TaskTagRequest, TaskTagResult } from '@cindy/maker-shared';
+import type { OrcaCollaborationSettings, OrcaTeamWorker } from '@cindy/maker-shared/orca-team';
 import type { NaraSerializedAttachment } from './attachments';
 import {
   browserRuntime,
@@ -21,6 +22,12 @@ import type {
   ForkThreadResult,
   MovedThreadProjectResult,
   OlderThreadMessagesResponse,
+  OrcaCollabPolicyResult,
+  OrcaCreateWorkerOptions,
+  OrcaEnableTeamOptions,
+  OrcaExecutionDeviceOption,
+  OrcaTeamMutationResult,
+  OrcaUpdateWorkerOptions,
   PendingSsoLogin,
   RawMessage,
   RunnerDevice,
@@ -445,4 +452,50 @@ export const api = {
 
   subscribeEvents: (listener: (event: NaraRuntimeEvent) => void): (() => void) =>
     runtime.onEvent(listener),
+
+  listOrcaWorkers: (leadThreadId: string): Promise<OrcaTeamWorker[]> =>
+    runtime.listOrcaWorkers(leadThreadId),
+
+  getOrcaLeadByWorkerThread: (workerThreadId: string): Promise<string | null> =>
+    runtime.getOrcaLeadByWorkerThread(workerThreadId),
+
+  getOrcaCollaborationSettings: (executorId: string): Promise<OrcaCollaborationSettings> =>
+    runtime.getOrcaCollaborationSettings(executorId),
+
+  getOrcaCollabPolicy: (
+    executorId: string,
+    workspaceKind: 'project' | 'dialogue',
+    workingDir?: string | null,
+  ): Promise<OrcaCollabPolicyResult> =>
+    runtime.getOrcaCollabPolicy(executorId, workspaceKind, workingDir),
+
+  listOrcaExecutionDevices: (executorId: string): Promise<OrcaExecutionDeviceOption[]> =>
+    runtime.listOrcaExecutionDevices(executorId),
+
+  enableOrcaTeam: (
+    leadThreadId: string,
+    options: OrcaEnableTeamOptions,
+  ): Promise<OrcaTeamMutationResult> => runtime.enableOrcaTeam(leadThreadId, options),
+
+  disableOrcaTeam: (leadThreadId: string): Promise<void> => runtime.disableOrcaTeam(leadThreadId),
+
+  createOrcaWorker: (
+    leadThreadId: string,
+    options: OrcaCreateWorkerOptions,
+  ): Promise<OrcaTeamMutationResult> => runtime.createOrcaWorker(leadThreadId, options),
+
+  switchOrcaWorkerFocus: (leadThreadId: string, workerIdOrLabel: string): Promise<void> =>
+    runtime.switchOrcaWorkerFocus(leadThreadId, workerIdOrLabel),
+
+  acknowledgeOrcaWorkerDone: (leadThreadId: string, workerId: string): Promise<void> =>
+    runtime.acknowledgeOrcaWorkerDone(leadThreadId, workerId),
+
+  updateOrcaWorker: (
+    leadThreadId: string,
+    workerId: string,
+    patch: OrcaUpdateWorkerOptions,
+  ): Promise<void> => runtime.updateOrcaWorker(leadThreadId, workerId, patch),
+
+  archiveOrcaWorker: (leadThreadId: string, workerId: string): Promise<void> =>
+    runtime.archiveOrcaWorker(leadThreadId, workerId),
 };

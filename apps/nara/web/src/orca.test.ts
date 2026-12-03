@@ -1,0 +1,253 @@
+import { describe, expect, it } from 'vitest';
+import type { OrcaTeamWorker } from '@cindy/maker-shared/orca-team';
+import {
+  buildSyntheticWorkerThread,
+  formatOrcaWorkerPillLabel,
+  parseOrcaRemoteLead,
+  projectSidebarThreadsWithOrca,
+  resolveOrcaLeadThreadKeyForWorker,
+  resolveSelectedWorker,
+  resolveWorkerThreadKey,
+} from './orca';
+import type { RunnerDevice, UnifiedThread } from './types';
+
+function makeThread(overrides: Partial<UnifiedThread> & { id: string }): UnifiedThread {
+  const [executorId, sessionId] = overrides.id.split('::');
+  return {
+    sessionId: sessionId ?? 'sess-1',
+    executorId: executorId ?? 'dev-1',
+    executorName: 'Mac Studio',
+    executorOnline: true,
+    title: 'Task',
+    preview: null,
+    workingDir: '/repo',
+    projectDir: '/repo',
+    projectName: 'repo',
+    agentKind: 'claude-code',
+    model: 'claude-opus-5-5',
+    status: 'active',
+    pinned: false,
+    running: false,
+    needsYou: false,
+    waitingOn: 'none',
+    pendingInteractionCount: 0,
+    createdAt: 1_000,
+    updatedAt: 2_000,
+    ...overrides,
+  };
+}
+
+function makeWorker(overrides: Partial<OrcaTeamWorker> = {}): OrcaTeamWorker {
+  return {
+    workerId: 'w-1',
+    sessionId: 'sess-w1',
+    role: 'developer',
+    label: 'developer',
+    status: 'idle',
+    focused: false,
+    agentKind: 'claude-code',
+    model: 'claude-opus-5-5',
+    effort: 'high',
+    title: 'Worker · developer',
+    ...overrides,
+  };
+}
+
+describe('Orca collaboration projection and routing helpers', () => {
+  // Test value:
+  // - Production entry & observable result: `projectSidebarThreadsWithOrca` filters same-device and bound cross-device Orca workers out of Nara's sidebar while aggregating worker running/needsYou/count onto the Lead row.
+  // - Rule basis: Desktop parity (workers live in the Lead's right collaboration panel, never as standalone left-sidebar rows).
+  // - Coverage gap: Previously Nara had no worker filtering or status aggregation in `App.tsx`.
+  // - Minimal failing input: Lead + active same-device worker (`running: true`) + active cross-device `orcaRemoteLead` worker (`needsYou: true`) + released remote worker + orphaned remote worker.
+  // - Tier: unit
+  it('hides bound Orca workers from sidebar and aggregates active worker status onto the Lead', () => {
+    const lead = makeThread({
+      id: 'dev-a::lead-1',
+      orcaRole: 'lead',
+      running: false,
+      needsYou: false,
+    });
+    const localWorker = makeThread({
+      id: 'dev-a::worker-local',
+      orcaRole: 'worker',
+      orcaLeadSessionId: 'lead-1',
+      running: true,
+    });
+    const archivedLocalWorker = makeThread({
+      id: 'dev-a::worker-archived',
+      orcaRole: 'worker',
+      orcaLeadSessionId: 'lead-1',
+      status: 'archived',
+      running: true,
+    });
+    const boundRemoteWorker = makeThread({
+      id: 'dev-b::worker-remote',
+      orcaRemoteLead: {
+        leadDeviceId: 'dev-a',
+        leadSessionId: 'lead-1',
+        workerLabel: 'remote-dev',
+        releasedAt: null,
+      },
+      needsYou: true,
+      pendingInteractionCount: 1,
+    });
+    const releasedRemoteWorker = makeThread({
+      id: 'dev-b::worker-released',
+      orcaRemoteLead: {
+        leadDeviceId: 'dev-a',
+        leadSessionId: 'lead-1',
+        workerLabel: 'old',
+        releasedAt: 123_456,
+      },
+    });
+    const orphanRemoteWorker = makeThread({
+      id: 'dev-b::worker-orphan',
+      orcaRemoteLead: {
+        leadDeviceId: 'dev-offline',
+        leadSessionId: 'lead-missing',
+        workerLabel: 'orphan',
+        releasedAt: null,
+      },
+    });
+
+    const localProxyForRemote = makeThread({
+      id: 'dev-a::worker-proxy-remote',
+      title: 'Worker · developer · remote-dev',
+      orcaRole: 'worker',
+      orcaLeadSessionId: 'lead-1',
+    });
+
+    const projected = projectSidebarThreadsWithOrca([
+      lead,
+      localWorker,
+      archivedLocalWorker,
+      localProxyForRemote,
+      boundRemoteWorker,
+      releasedRemoteWorker,
+      orphanRemoteWorker,
+    ]);
+
+    expect(projected.map((t) => t.id)).toEqual([
+      'dev-a::lead-1',
+      'dev-b::worker-released',
+      'dev-b::worker-orphan',
+    ]);
+    const projectedLead = projected[0]!;
+    expect(projectedLead.running).toBe(true);
+    expect(projectedLead.needsYou).toBe(true);
+    expect(projectedLead.waitingOn).toBe('user');
+    expect(projectedLead.pendingInteractionCount).toBe(1);
+    // Proxy + real remote session count once (localWorker + boundRemoteWorker = 2, not 3).
+    expect(projectedLead.orcaWorkerCount).toBe(2);
+    expect(projectedLead.orcaAttentionWorkerId).toBe('worker-remote');
+
+    // Archived mode retains archived Worker history rows so they remain discoverable.
+    const archivedProjected = projectSidebarThreadsWithOrca([archivedLocalWorker], 'archived');
+    expect(archivedProjected.map((t) => t.id)).toEqual(['dev-a::worker-archived']);
+
+    // When a cached active Lead is offline, keep online cross-device Workers visible in the sidebar.
+    const offlineLead = makeThread({
+      id: 'dev-off::lead-off',
+      orcaRole: 'lead',
+      executorOnline: false,
+    });
+    const onlineRemoteWorkerOfOfflineLead = makeThread({
+      id: 'dev-b::worker-reachable',
+      executorOnline: true,
+      orcaRemoteLead: {
+        leadDeviceId: 'dev-off',
+        leadSessionId: 'lead-off',
+        workerLabel: 'reachable',
+        releasedAt: null,
+      },
+      needsYou: true,
+    });
+    const offlineLeadProjected = projectSidebarThreadsWithOrca([
+      offlineLead,
+      onlineRemoteWorkerOfOfflineLead,
+    ]);
+    expect(offlineLeadProjected.map((t) => t.id)).toEqual([
+      'dev-off::lead-off',
+      'dev-b::worker-reachable',
+    ]);
+  });
+
+  // Test value:
+  // - Production entry & observable result: `resolveWorkerThreadKey`, `resolveSelectedWorker`, `buildSyntheticWorkerThread`, `resolveOrcaLeadThreadKeyForWorker`, `parseOrcaRemoteLead`, `formatOrcaWorkerPillLabel`.
+  // - Rule basis: Cross-device workers must route to `executionDevice.deviceId::remoteSessionId` instead of the Lead host's proxy session, and `?worker=` URLs must resolve deterministically.
+  // - Coverage gap: No existing coverage for cross-device worker thread key resolution or synthetic thread hydration.
+  // - Minimal failing input: Worker with `executionDevice: { deviceId: 'dev-b', remoteSessionId: 'remote-1', reachable: false }`.
+  // - Tier: unit
+  it('routes cross-device workers to executionDevice and resolves selection hints cleanly', () => {
+    const localWorker = makeWorker({ workerId: 'w1', sessionId: 's-w1', role: '美术', label: 'art', focused: false });
+    const remoteWorker = makeWorker({
+      workerId: 'w2',
+      sessionId: 's-proxy',
+      role: 'developer',
+      label: 'developer-2',
+      status: 'running',
+      focused: true,
+      executionDevice: {
+        deviceId: 'dev-b',
+        remoteSessionId: 's-real-b',
+        deviceName: 'Linux Box',
+        reachable: false,
+      },
+    });
+
+    expect(resolveWorkerThreadKey('dev-a', localWorker)).toBe('dev-a::s-w1');
+    expect(resolveWorkerThreadKey('dev-a', remoteWorker)).toBe('dev-b::s-real-b');
+
+    expect(resolveSelectedWorker([localWorker, remoteWorker], 's-real-b')?.workerId).toBe('w2');
+    expect(resolveSelectedWorker([localWorker, remoteWorker], 'art')?.workerId).toBe('w1');
+    expect(resolveSelectedWorker([localWorker, remoteWorker], undefined)?.workerId).toBe('w2');
+
+    expect(formatOrcaWorkerPillLabel(localWorker)).toBe('美术');
+    expect(formatOrcaWorkerPillLabel(remoteWorker)).toBe('developer-2');
+
+    const lead = makeThread({ id: 'dev-a::lead-1', orcaRole: 'lead' });
+    const runners: RunnerDevice[] = [
+      {
+        deviceId: 'dev-b',
+        name: 'Linux Box',
+        online: true,
+        remoteControlEnabled: true,
+        busy: false,
+        platform: 'linux',
+        appVersion: '0.20.0',
+        lastSeenAt: 1_000,
+        transport: 'agent-net',
+        path: 'relay',
+        rttMs: 20,
+        linked: true,
+        isSelf: false,
+      },
+    ];
+    const synthetic = buildSyntheticWorkerThread(lead, remoteWorker, null, runners);
+    expect(synthetic.id).toBe('dev-b::s-real-b');
+    expect(synthetic.executorId).toBe('dev-b');
+    expect(synthetic.executorOnline).toBe(false);
+    expect(synthetic.running).toBe(true);
+    expect(synthetic.orcaRole).toBe('worker');
+
+    const parsedRemote = parseOrcaRemoteLead(
+      JSON.stringify({ leadDeviceId: 'dev-a', leadSessionId: 'lead-1', workerLabel: 'dev' }),
+    );
+    expect(parsedRemote).toEqual({
+      leadDeviceId: 'dev-a',
+      leadDeviceName: null,
+      leadSessionId: 'lead-1',
+      leadTitle: null,
+      workerLabel: 'dev',
+      releasedAt: null,
+    });
+    expect(
+      resolveOrcaLeadThreadKeyForWorker({
+        executorId: 'dev-b',
+        orcaRole: null,
+        orcaLeadSessionId: null,
+        orcaRemoteLead: parsedRemote,
+      }),
+    ).toBe('dev-a::lead-1');
+  });
+});

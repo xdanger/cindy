@@ -683,8 +683,10 @@ export function ThreadView({
   shortcuts,
   sendMode = DEFAULT_COMPOSER_SEND_MODE,
   isMobile = false,
+  embedded = false,
   covered = false,
   leadingControl,
+  headerExtraAction,
   onSelectTab,
   onCloseTab,
   onNewThread,
@@ -751,8 +753,10 @@ export function ThreadView({
   };
   sendMode?: ComposerSendMode;
   isMobile?: boolean;
+  embedded?: boolean;
   covered?: boolean;
   leadingControl?: ReactNode;
+  headerExtraAction?: ReactNode;
   onSelectTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
   onNewThread?: () => void;
@@ -3328,7 +3332,7 @@ export function ThreadView({
 
   return (
     <>
-      {isMobile ? (
+      {embedded ? null : isMobile ? (
         <>
           {/* Amp-style Mobile Thread Header */}
           <header className="nara-mobile-topbar">
@@ -3349,6 +3353,7 @@ export function ThreadView({
             </div>
 
             <div className="nara-mobile-topbar-right">
+              {headerExtraAction}
               {threadSchedules &&
                 threadSchedules.length > 0 &&
                 onToggleSchedulePause &&
@@ -3451,6 +3456,7 @@ export function ThreadView({
                 {activeThread.executorName}
               </span>
             </span>
+            {headerExtraAction}
             <button
               type="button"
               className="nara-icon-btn"

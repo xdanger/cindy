@@ -9,6 +9,7 @@ import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import { getDeviceListSnapshotMeta } from './browserController';
 import type {
   BuddyProfile,
+  OrcaRemoteLeadInfo,
   RunnerDevice,
   RunnerProjectOption,
   RunnerSyncError,
@@ -190,6 +191,49 @@ const META_CACHE_TTL_MS = 120_000;
 const MAX_LIVE_PATCH_ENTRIES = 256;
 const LIVE_PATCH_TTL_MS = 60_000;
 
+export function parseOrcaRemoteLead(raw: unknown): OrcaRemoteLeadInfo | null {
+  if (!raw) return null;
+  let value = raw;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    try {
+      value = JSON.parse(trimmed);
+    } catch {
+      return null;
+    }
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const obj = value as Record<string, unknown>;
+  const leadDeviceId =
+    typeof obj.leadDeviceId === 'string' && obj.leadDeviceId.trim()
+      ? obj.leadDeviceId.trim()
+      : null;
+  const leadSessionId =
+    typeof obj.leadSessionId === 'string' && obj.leadSessionId.trim()
+      ? obj.leadSessionId.trim()
+      : null;
+  if (!leadDeviceId || !leadSessionId) return null;
+  return {
+    leadDeviceId,
+    leadDeviceName:
+      typeof obj.leadDeviceName === 'string' && obj.leadDeviceName.trim()
+        ? obj.leadDeviceName.trim()
+        : null,
+    leadSessionId,
+    leadTitle:
+      typeof obj.leadTitle === 'string' && obj.leadTitle.trim() ? obj.leadTitle.trim() : null,
+    workerLabel:
+      typeof obj.workerLabel === 'string' && obj.workerLabel.trim()
+        ? obj.workerLabel.trim()
+        : null,
+    releasedAt:
+      typeof obj.releasedAt === 'number' && Number.isFinite(obj.releasedAt)
+        ? obj.releasedAt
+        : null,
+  };
+}
+
 interface LiveSessionFieldPatch {
   title?: string;
   pinnedAt?: string | null;
@@ -200,6 +244,9 @@ interface LiveSessionFieldPatch {
   projectDir?: string | null;
   workspaceKind?: string | null;
   tags?: TaskTag[];
+  orcaRole?: string | null;
+  orcaLeadSessionId?: string | null;
+  orcaRemoteLead?: OrcaRemoteLeadInfo | null;
 }
 
 interface LiveSessionPatch {
@@ -769,6 +816,21 @@ export class BrowserThreadAggregator {
         if ('tags' in patch) {
           pushedFields.tags = normalizeTaskTags(patch.tags);
         }
+        if ('orcaRole' in patch) {
+          pushedFields.orcaRole =
+            typeof patch.orcaRole === 'string' && patch.orcaRole.trim()
+              ? patch.orcaRole.trim()
+              : null;
+        }
+        if ('orcaLeadSessionId' in patch) {
+          pushedFields.orcaLeadSessionId =
+            typeof patch.orcaLeadSessionId === 'string' && patch.orcaLeadSessionId.trim()
+              ? patch.orcaLeadSessionId.trim()
+              : null;
+        }
+        if ('orcaRemoteLead' in patch) {
+          pushedFields.orcaRemoteLead = parseOrcaRemoteLead(patch.orcaRemoteLead);
+        }
       }
       const hasPushedFields = Object.keys(pushedFields).length > 0;
       if (patchStatus !== null || activityTs > 0 || hasPushedFields) {
@@ -956,6 +1018,33 @@ export class BrowserThreadAggregator {
         if ('tags' in patch) {
           const nextTags = normalizeTaskTags(patch.tags);
           thread.tags = nextTags;
+          this.liveTouchedThreads.add(key);
+          changed = true;
+        }
+        if ('orcaRole' in patch) {
+          const nextRole =
+            typeof patch.orcaRole === 'string' && patch.orcaRole.trim()
+              ? patch.orcaRole.trim()
+              : null;
+          if ((thread.orcaRole ?? null) !== nextRole) {
+            thread.orcaRole = nextRole;
+            this.liveTouchedThreads.add(key);
+            changed = true;
+          }
+        }
+        if ('orcaLeadSessionId' in patch) {
+          const nextLeadId =
+            typeof patch.orcaLeadSessionId === 'string' && patch.orcaLeadSessionId.trim()
+              ? patch.orcaLeadSessionId.trim()
+              : null;
+          if ((thread.orcaLeadSessionId ?? null) !== nextLeadId) {
+            thread.orcaLeadSessionId = nextLeadId;
+            this.liveTouchedThreads.add(key);
+            changed = true;
+          }
+        }
+        if ('orcaRemoteLead' in patch) {
+          thread.orcaRemoteLead = parseOrcaRemoteLead(patch.orcaRemoteLead);
           this.liveTouchedThreads.add(key);
           changed = true;
         }
@@ -1760,9 +1849,23 @@ export class BrowserThreadAggregator {
                 typeof row.source === 'string' && row.source.trim() ? row.source.trim() : null,
               workspaceKind,
               orcaRole:
-                typeof row.orcaRole === 'string' && row.orcaRole.trim()
-                  ? row.orcaRole.trim()
-                  : null,
+                patchedFields && patchedFields.orcaRole !== undefined
+                  ? patchedFields.orcaRole
+                  : typeof row.orcaRole === 'string' && row.orcaRole.trim()
+                    ? row.orcaRole.trim()
+                    : null,
+              orcaLeadSessionId:
+                patchedFields && patchedFields.orcaLeadSessionId !== undefined
+                  ? patchedFields.orcaLeadSessionId
+                  : typeof row.orcaLeadSessionId === 'string' && row.orcaLeadSessionId.trim()
+                    ? row.orcaLeadSessionId.trim()
+                    : null,
+              orcaRemoteLead:
+                patchedFields && patchedFields.orcaRemoteLead !== undefined
+                  ? patchedFields.orcaRemoteLead
+                  : 'orcaRemoteLead' in row
+                    ? parseOrcaRemoteLead(row.orcaRemoteLead)
+                    : (prev?.orcaRemoteLead ?? null),
               sideChatPromoted: row.sideChatPromoted === true,
               ...(automationThread ? { isAutomationThread: true } : {}),
               status:

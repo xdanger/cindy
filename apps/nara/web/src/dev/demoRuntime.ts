@@ -13,6 +13,11 @@ import {
 } from '@cindy/device-link';
 import { projectSlashCommandsInText } from '@cindy/maker-shared/composer-palette';
 import {
+  DEFAULT_ORCA_COLLABORATION_SETTINGS,
+  type OrcaCollaborationSettings,
+  type OrcaTeamWorker,
+} from '@cindy/maker-shared/orca-team';
+import {
   TASK_TAG_PRESETS,
   type SessionDeleteTarget,
   type TaskTag,
@@ -58,6 +63,12 @@ import type {
   ForkThreadResult,
   LogEntry,
   MovedThreadProjectResult,
+  OrcaCollabPolicyResult,
+  OrcaCreateWorkerOptions,
+  OrcaEnableTeamOptions,
+  OrcaExecutionDeviceOption,
+  OrcaTeamMutationResult,
+  OrcaUpdateWorkerOptions,
   PendingInteractionEntry,
   PendingSsoLogin,
   RawMessage,
@@ -113,6 +124,7 @@ const DAY = 24 * HOUR;
 function buildDemoSeed(scenario: DemoScenario, now: number): {
   runners: RunnerDevice[];
   records: Map<string, DemoThreadRecord>;
+  orcaWorkersByLead: Map<string, OrcaTeamWorker[]>;
   logs: LogEntry[];
 } {
   const allOffline = scenario === 'offline';
@@ -174,13 +186,244 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
   ];
 
   const records = new Map<string, DemoThreadRecord>();
+  const orcaWorkersByLead = new Map<string, OrcaTeamWorker[]>();
   if (scenario === 'empty' || scenario === 'login') {
-    return { runners, records, logs };
+    return { runners, records, orcaWorkersByLead, logs };
   }
 
   const addRecord = (rec: DemoThreadRecord) => {
     records.set(rec.thread.id, rec);
   };
+
+  // 0. Orca Collaboration Lead + 3 Workers (Unity / 美术 / 策划)
+  const orcaLeadId = 'runner-studio::sess-orca-lead';
+  addRecord({
+    thread: {
+      id: orcaLeadId,
+      sessionId: 'sess-orca-lead',
+      executorId: 'runner-studio',
+      executorName: 'MacBook Pro · Studio',
+      executorOnline: !allOffline,
+      title: '曹操传 · 协同开发',
+      preview: '夜战单帧耗时已降至 3.99 ms，正在同步美术与策划收尾…',
+      workingDir: '/workspace/caocao-3d',
+      projectDir: '/workspace/caocao-3d',
+      projectName: 'caocao-3d',
+      agentKind: 'claude-code',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      effort: 'high',
+      fastMode: false,
+      orcaRole: 'lead',
+      status: 'active',
+      pinned: true,
+      running: false,
+      needsYou: false,
+      waitingOn: 'none',
+      pendingInteractionCount: 0,
+      createdAt: now - 48 * 60 * 1000,
+      updatedAt: now - 5_000,
+    },
+    inTurn: false,
+    pendingInteractions: [],
+    messages: [
+      {
+        id: 'm-orca-lead-1',
+        role: 'user',
+        content: '把夜战场景的渲染帧率压到 4ms 以内，同时让美术检查光影截图、策划核对关卡数值。',
+        createdAt: now - 42 * 60 * 1000,
+      },
+      {
+        id: 'm-orca-lead-2',
+        role: 'assistant',
+        content:
+          '已分派给 3 位协同 Worker 并行处理：\n\n- **Unity**：完成 Clustered Lighting 与 InstancedMesh 批处理，夜战单帧耗时从 `5.37 ms` 降到 `3.99 ms`（Draw Calls `281 → 172`）。\n- **美术**：已输出三张实机截图对照，桥头与水面色调无损。\n- **策划**：正在复核夜战视野衰减与伏兵触发半径。',
+        createdAt: now - 4 * 60 * 1000,
+      },
+    ],
+  });
+
+  addRecord({
+    thread: {
+      id: 'runner-studio::sess-orca-w-unity',
+      sessionId: 'sess-orca-w-unity',
+      executorId: 'runner-studio',
+      executorName: 'MacBook Pro · Studio',
+      executorOnline: !allOffline,
+      title: 'Worker · Unity',
+      preview: 'Clustered lighting texture baked (6 KB), Draw Calls reduced by 39%.',
+      workingDir: '/workspace/caocao-3d',
+      projectDir: '/workspace/caocao-3d',
+      projectName: 'caocao-3d',
+      agentKind: 'claude-code',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      effort: 'high',
+      fastMode: false,
+      source: 'orca',
+      orcaRole: 'worker',
+      orcaLeadSessionId: 'sess-orca-lead',
+      status: 'active',
+      pinned: false,
+      running: false,
+      needsYou: false,
+      waitingOn: 'none',
+      pendingInteractionCount: 0,
+      createdAt: now - 40 * 60 * 1000,
+      updatedAt: now - 6 * 60 * 1000,
+    },
+    inTurn: false,
+    pendingInteractions: [],
+    messages: [
+      {
+        id: 'm-orca-w-unity-1',
+        role: 'user',
+        content: '优化夜战着色器与小物件合批，确保零画质折损。',
+        createdAt: now - 40 * 60 * 1000,
+      },
+      {
+        id: 'm-orca-w-unity-2',
+        role: 'assistant',
+        content:
+          '已完成两项核心优化：\n1. 44×32 空间分簇夜灯网格预烘焙为极小查表纹理（6 KB），片元着色器无光暗区 0 次循环跳过。\n2. 铁火盆、篝火、灯笼全部合批为 `InstancedMesh`，Draw Calls `281 → 172`（-39%）。',
+        createdAt: now - 6 * 60 * 1000,
+      },
+    ],
+  });
+
+  addRecord({
+    thread: {
+      id: 'runner-studio::sess-orca-w-art',
+      sessionId: 'sess-orca-w-art',
+      executorId: 'runner-studio',
+      executorName: 'MacBook Pro · Studio',
+      executorOnline: !allOffline,
+      title: 'Worker · 美术',
+      preview: '三张实机夜战截图已验收，画质与泛光层次一致。',
+      workingDir: '/workspace/caocao-3d',
+      projectDir: '/workspace/caocao-3d',
+      projectName: 'caocao-3d',
+      agentKind: 'claude-code',
+      model: 'claude-sonnet-5-5',
+      providerId: 'anthropic',
+      effort: 'medium',
+      fastMode: false,
+      source: 'orca',
+      orcaRole: 'worker',
+      orcaLeadSessionId: 'sess-orca-lead',
+      status: 'active',
+      pinned: false,
+      running: false,
+      needsYou: false,
+      waitingOn: 'none',
+      pendingInteractionCount: 0,
+      createdAt: now - 39 * 60 * 1000,
+      updatedAt: now - 3 * 60 * 1000,
+    },
+    inTurn: false,
+    pendingInteractions: [],
+    messages: [
+      {
+        id: 'm-orca-w-art-1',
+        role: 'user',
+        content: '对比优化前后夜战封面与汴水之战场景的泛光与色彩还原度。',
+        createdAt: now - 39 * 60 * 1000,
+      },
+      {
+        id: 'm-orca-w-art-2',
+        role: 'assistant',
+        content:
+          '同帧像素均值对比通过：桥头画面 RGB `[15.87, 14.94, 22.66] → [15.90, 15.02, 22.63]`，视觉几乎完全一致。可以直接打开夜战试玩版体验手感。',
+        createdAt: now - 3 * 60 * 1000,
+      },
+    ],
+  });
+
+  addRecord({
+    thread: {
+      id: 'runner-studio::sess-orca-w-design',
+      sessionId: 'sess-orca-w-design',
+      executorId: 'runner-studio',
+      executorName: 'MacBook Pro · Studio',
+      executorOnline: !allOffline,
+      title: 'Worker · 策划',
+      preview: '正在核对夜战伏兵触发半径与火计伤害系数…',
+      workingDir: '/workspace/caocao-3d',
+      projectDir: '/workspace/caocao-3d',
+      projectName: 'caocao-3d',
+      agentKind: 'codex',
+      model: 'codex/gpt-5.4',
+      providerId: 'openai',
+      effort: 'high',
+      fastMode: false,
+      source: 'orca',
+      orcaRole: 'worker',
+      orcaLeadSessionId: 'sess-orca-lead',
+      status: 'active',
+      pinned: false,
+      running: !allOffline,
+      needsYou: false,
+      waitingOn: 'none',
+      pendingInteractionCount: 0,
+      createdAt: now - 38 * 60 * 1000,
+      updatedAt: now - 20_000,
+    },
+    inTurn: !allOffline,
+    pendingInteractions: [],
+    messages: [
+      {
+        id: 'm-orca-w-design-1',
+        role: 'user',
+        content: '复核汴水之战夜战视野范围与伏兵触发距离。',
+        createdAt: now - 38 * 60 * 1000,
+      },
+      {
+        id: 'm-orca-w-design-2',
+        role: 'assistant',
+        content: '正在对照关卡配置表检查火盆光照半径与伏兵警戒圈的重叠边界…',
+        createdAt: now - 20_000,
+      },
+    ],
+  });
+
+  orcaWorkersByLead.set(orcaLeadId, [
+    {
+      workerId: 'w-unity',
+      sessionId: 'sess-orca-w-unity',
+      role: 'Unity',
+      label: 'unity',
+      status: 'idle',
+      focused: false,
+      agentKind: 'claude-code',
+      model: 'claude-opus-5-5',
+      effort: 'high',
+      title: 'Worker · Unity',
+    },
+    {
+      workerId: 'w-art',
+      sessionId: 'sess-orca-w-art',
+      role: '美术',
+      label: 'art',
+      status: 'done',
+      focused: true,
+      agentKind: 'claude-code',
+      model: 'claude-sonnet-5-5',
+      effort: 'medium',
+      title: 'Worker · 美术',
+    },
+    {
+      workerId: 'w-design',
+      sessionId: 'sess-orca-w-design',
+      role: '策划',
+      label: 'design',
+      status: allOffline ? 'idle' : 'running',
+      focused: false,
+      agentKind: 'codex',
+      model: 'codex/gpt-5.4',
+      effort: 'high',
+      title: 'Worker · 策划',
+    },
+  ]);
 
   // 1. Pinned + Running (live streaming preview)
   addRecord({
@@ -876,7 +1119,7 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
     ],
   });
 
-  return { runners, records, logs };
+  return { runners, records, orcaWorkersByLead, logs };
 }
 
 function buildDemoSchedules(
@@ -1165,6 +1408,7 @@ export class DemoNaraRuntime {
   private authenticated: boolean;
   private readonly runners: RunnerDevice[];
   private readonly records: Map<string, DemoThreadRecord>;
+  private readonly orcaWorkersByLead: Map<string, OrcaTeamWorker[]>;
   private readonly logs: LogEntry[];
   private schedules: UnifiedSchedule[];
   private readonly runsByScheduleId: Map<string, ScheduleRunEntry[]>;
@@ -1184,6 +1428,7 @@ export class DemoNaraRuntime {
     const seed = buildDemoSeed(scenario, now);
     this.runners = seed.runners;
     this.records = seed.records;
+    this.orcaWorkersByLead = seed.orcaWorkersByLead;
     this.logs = seed.logs;
     const schedSeed = buildDemoSchedules(scenario, now);
     this.schedules = schedSeed.schedules;
@@ -3423,6 +3668,411 @@ export class DemoNaraRuntime {
     return () => {
       this.listeners.delete(listener);
     };
+  }
+
+  async listOrcaWorkers(leadThreadId: string): Promise<OrcaTeamWorker[]> {
+    return [...(this.orcaWorkersByLead.get(leadThreadId) ?? [])];
+  }
+
+  async getOrcaLeadByWorkerThread(workerThreadId: string): Promise<string | null> {
+    const rec = this.records.get(workerThreadId);
+    if (rec?.thread.orcaLeadSessionId) {
+      return `${rec.thread.executorId}::${rec.thread.orcaLeadSessionId}`;
+    }
+    for (const [leadId, workers] of this.orcaWorkersByLead.entries()) {
+      const leadRec = this.records.get(leadId);
+      if (!leadRec) continue;
+      if (
+        workers.some(
+          (w) =>
+            `${leadRec.thread.executorId}::${w.sessionId}` === workerThreadId ||
+            (w.executionDevice &&
+              `${w.executionDevice.deviceId}::${w.executionDevice.remoteSessionId}` === workerThreadId),
+        )
+      ) {
+        return leadId;
+      }
+    }
+    return null;
+  }
+
+  async getOrcaCollaborationSettings(_executorId: string): Promise<OrcaCollaborationSettings> {
+    return DEFAULT_ORCA_COLLABORATION_SETTINGS;
+  }
+
+  async getOrcaCollabPolicy(
+    _executorId: string,
+    _workspaceKind: 'project' | 'dialogue',
+    _workingDir?: string | null,
+  ): Promise<OrcaCollabPolicyResult> {
+    return { enabled: this.scenario !== 'offline', unsupported: false };
+  }
+
+  async listOrcaExecutionDevices(executorId: string): Promise<OrcaExecutionDeviceOption[]> {
+    return this.runners
+      .filter((r) => r.online && r.remoteControlEnabled && r.deviceId !== executorId)
+      .map((r) => ({
+        deviceId: r.deviceId,
+        name: r.name,
+        platform: r.platform,
+        supported: true,
+      }));
+  }
+
+  async enableOrcaTeam(
+    leadThreadId: string,
+    options: OrcaEnableTeamOptions,
+  ): Promise<OrcaTeamMutationResult> {
+    const leadRec = this.records.get(leadThreadId);
+    if (!leadRec) throw new Error('Thread not found');
+    leadRec.thread = { ...leadRec.thread, orcaRole: 'lead' };
+    const seq = this.nextSeq++;
+    const workerId = `w-demo-${seq}`;
+    const workerSessionId = `sess-orca-w-${seq}`;
+    const targetExecutorId = options.executionDeviceId || leadRec.thread.executorId;
+    const targetRunner = this.runners.find((r) => r.deviceId === targetExecutorId);
+    const workerThreadKey = `${targetExecutorId}::${workerSessionId}`;
+    const workerAgent = options.workerAgent === 'acp' ? 'claude-code' : options.workerAgent;
+    const now = Date.now();
+    const initialMessages: RawMessage[] = options.delegateTask?.trim()
+      ? [
+          {
+            id: `m-orca-init-${seq}`,
+            role: 'user',
+            content: options.delegateTask.trim(),
+            createdAt: now,
+          },
+        ]
+      : [];
+    const workerRecord: OrcaTeamWorker = {
+      workerId,
+      sessionId: workerSessionId,
+      role: options.role,
+      label: options.label,
+      status: options.delegateTask?.trim() ? 'running' : 'idle',
+      focused: true,
+      agentKind: workerAgent,
+      model: options.model ?? leadRec.thread.model ?? 'claude-opus-5-5',
+      effort: options.effort ?? leadRec.thread.effort ?? 'high',
+      title: `Worker · ${options.role}`,
+      ...(options.executionDeviceId && options.executionDeviceId !== leadRec.thread.executorId
+        ? {
+            executionDevice: {
+              deviceId: options.executionDeviceId,
+              remoteSessionId: workerSessionId,
+              deviceName: targetRunner?.name ?? options.executionDeviceId,
+              reachable: targetRunner?.online ?? true,
+            },
+          }
+        : {}),
+    };
+    this.records.set(workerThreadKey, {
+      thread: {
+        id: workerThreadKey,
+        sessionId: workerSessionId,
+        executorId: targetExecutorId,
+        executorName: targetRunner?.name ?? leadRec.thread.executorName,
+        executorOnline: targetRunner?.online ?? leadRec.thread.executorOnline,
+        title: `Worker · ${options.role}`,
+        preview: options.delegateTask?.trim() || null,
+        workingDir: options.workingDir ?? leadRec.thread.workingDir,
+        projectDir: leadRec.thread.projectDir,
+        projectName: leadRec.thread.projectName,
+        agentKind: options.workerAgent,
+        model: workerRecord.model,
+        providerId: options.providerId ?? leadRec.thread.providerId ?? null,
+        effort: workerRecord.effort,
+        fastMode: options.fast ?? false,
+        source: 'orca',
+        orcaRole: targetExecutorId === leadRec.thread.executorId ? 'worker' : null,
+        orcaLeadSessionId:
+          targetExecutorId === leadRec.thread.executorId ? leadRec.thread.sessionId : null,
+        orcaRemoteLead:
+          targetExecutorId !== leadRec.thread.executorId
+            ? {
+                leadDeviceId: leadRec.thread.executorId,
+                leadDeviceName: leadRec.thread.executorName,
+                leadSessionId: leadRec.thread.sessionId,
+                leadTitle: leadRec.thread.title,
+                workerLabel: options.label,
+                releasedAt: null,
+              }
+            : null,
+        status: 'active',
+        pinned: false,
+        running: workerRecord.status === 'running',
+        needsYou: false,
+        waitingOn: 'none',
+        pendingInteractionCount: 0,
+        createdAt: now,
+        updatedAt: now,
+      },
+      messages: initialMessages,
+      pendingInteractions: [],
+      inTurn: workerRecord.status === 'running',
+    });
+    this.orcaWorkersByLead.set(leadThreadId, [workerRecord]);
+    this.emit({
+      type: 'remote-push',
+      data: {
+        deviceId: leadRec.thread.executorId,
+        channel: 'local-db:sessions:patched',
+        payload: { sessionId: leadRec.thread.sessionId, patch: { orcaRole: 'lead' } },
+      },
+    });
+    this.emit({
+      type: 'orca-workers-changed',
+      data: {
+        executorId: leadRec.thread.executorId,
+        leadSessionId: leadRec.thread.sessionId,
+        leadThreadId,
+      },
+    });
+    this.emit({ type: 'threads-changed', data: { reason: 'orca-enable', threadId: leadThreadId } });
+    return { ok: true, workerId, workerSessionId };
+  }
+
+  async disableOrcaTeam(leadThreadId: string): Promise<void> {
+    const leadRec = this.records.get(leadThreadId);
+    if (!leadRec) return;
+    leadRec.thread = { ...leadRec.thread, orcaRole: null };
+    const existing = this.orcaWorkersByLead.get(leadThreadId) ?? [];
+    for (const w of existing) {
+      const wKey = w.executionDevice
+        ? `${w.executionDevice.deviceId}::${w.executionDevice.remoteSessionId}`
+        : `${leadRec.thread.executorId}::${w.sessionId}`;
+      const wRec = this.records.get(wKey);
+      if (wRec) {
+        wRec.thread = { ...wRec.thread, status: 'archived', running: false };
+      }
+    }
+    this.orcaWorkersByLead.delete(leadThreadId);
+    this.emit({
+      type: 'remote-push',
+      data: {
+        deviceId: leadRec.thread.executorId,
+        channel: 'local-db:sessions:patched',
+        payload: { sessionId: leadRec.thread.sessionId, patch: { orcaRole: null } },
+      },
+    });
+    this.emit({
+      type: 'orca-workers-changed',
+      data: {
+        executorId: leadRec.thread.executorId,
+        leadSessionId: leadRec.thread.sessionId,
+        leadThreadId,
+      },
+    });
+    this.emit({ type: 'threads-changed', data: { reason: 'orca-disable', threadId: leadThreadId } });
+  }
+
+  async createOrcaWorker(
+    leadThreadId: string,
+    options: OrcaCreateWorkerOptions,
+  ): Promise<OrcaTeamMutationResult> {
+    const leadRec = this.records.get(leadThreadId);
+    if (!leadRec) throw new Error('Thread not found');
+    const existing = this.orcaWorkersByLead.get(leadThreadId) ?? [];
+    const seq = this.nextSeq++;
+    const workerId = `w-demo-${seq}`;
+    const workerSessionId = `sess-orca-w-${seq}`;
+    const targetExecutorId = options.executionDeviceId || leadRec.thread.executorId;
+    const targetRunner = this.runners.find((r) => r.deviceId === targetExecutorId);
+    const workerThreadKey = `${targetExecutorId}::${workerSessionId}`;
+    const workerAgent = options.agent === 'acp' ? 'claude-code' : options.agent;
+    const now = Date.now();
+    const initialMessages: RawMessage[] = options.initialTask?.trim()
+      ? [
+          {
+            id: `m-orca-init-${seq}`,
+            role: 'user',
+            content: options.initialTask.trim(),
+            createdAt: now,
+          },
+        ]
+      : [];
+    const nextWorker: OrcaTeamWorker = {
+      workerId,
+      sessionId: workerSessionId,
+      role: options.role,
+      label: options.label,
+      status: options.initialTask?.trim() ? 'running' : 'idle',
+      focused: true,
+      agentKind: workerAgent,
+      model: options.model ?? leadRec.thread.model ?? 'claude-opus-5-5',
+      effort: options.effort ?? leadRec.thread.effort ?? 'high',
+      title: `Worker · ${options.role}`,
+      ...(options.executionDeviceId && options.executionDeviceId !== leadRec.thread.executorId
+        ? {
+            executionDevice: {
+              deviceId: options.executionDeviceId,
+              remoteSessionId: workerSessionId,
+              deviceName: targetRunner?.name ?? options.executionDeviceId,
+              reachable: targetRunner?.online ?? true,
+            },
+          }
+        : {}),
+    };
+    this.records.set(workerThreadKey, {
+      thread: {
+        id: workerThreadKey,
+        sessionId: workerSessionId,
+        executorId: targetExecutorId,
+        executorName: targetRunner?.name ?? leadRec.thread.executorName,
+        executorOnline: targetRunner?.online ?? leadRec.thread.executorOnline,
+        title: `Worker · ${options.role}`,
+        preview: options.initialTask?.trim() || null,
+        workingDir: options.workingDir ?? leadRec.thread.workingDir,
+        projectDir: leadRec.thread.projectDir,
+        projectName: leadRec.thread.projectName,
+        agentKind: options.agent,
+        model: nextWorker.model,
+        providerId: options.providerId ?? leadRec.thread.providerId ?? null,
+        effort: nextWorker.effort,
+        fastMode: options.fast ?? false,
+        source: 'orca',
+        orcaRole: targetExecutorId === leadRec.thread.executorId ? 'worker' : null,
+        orcaLeadSessionId:
+          targetExecutorId === leadRec.thread.executorId ? leadRec.thread.sessionId : null,
+        orcaRemoteLead:
+          targetExecutorId !== leadRec.thread.executorId
+            ? {
+                leadDeviceId: leadRec.thread.executorId,
+                leadDeviceName: leadRec.thread.executorName,
+                leadSessionId: leadRec.thread.sessionId,
+                leadTitle: leadRec.thread.title,
+                workerLabel: options.label,
+                releasedAt: null,
+              }
+            : null,
+        status: 'active',
+        pinned: false,
+        running: nextWorker.status === 'running',
+        needsYou: false,
+        waitingOn: 'none',
+        pendingInteractionCount: 0,
+        createdAt: now,
+        updatedAt: now,
+      },
+      messages: initialMessages,
+      pendingInteractions: [],
+      inTurn: nextWorker.status === 'running',
+    });
+    const updatedList = [...existing.map((w) => ({ ...w, focused: false })), nextWorker];
+    this.orcaWorkersByLead.set(leadThreadId, updatedList);
+    this.emit({
+      type: 'orca-workers-changed',
+      data: {
+        executorId: leadRec.thread.executorId,
+        leadSessionId: leadRec.thread.sessionId,
+        leadThreadId,
+      },
+    });
+    this.emit({ type: 'threads-changed', data: { reason: 'orca-worker-create', threadId: leadThreadId } });
+    return {
+      ok: true,
+      workerId,
+      workerSessionId,
+      softLimitExceeded: updatedList.length > DEFAULT_ORCA_COLLABORATION_SETTINGS.workerSoftLimit,
+    };
+  }
+
+  async switchOrcaWorkerFocus(leadThreadId: string, workerIdOrLabel: string): Promise<void> {
+    const leadRec = this.records.get(leadThreadId);
+    const list = this.orcaWorkersByLead.get(leadThreadId);
+    if (!leadRec || !list) return;
+    const next = list.map((w) => ({
+      ...w,
+      focused: w.workerId === workerIdOrLabel || w.label === workerIdOrLabel || w.sessionId === workerIdOrLabel,
+    }));
+    this.orcaWorkersByLead.set(leadThreadId, next);
+    this.emit({
+      type: 'orca-workers-changed',
+      data: {
+        executorId: leadRec.thread.executorId,
+        leadSessionId: leadRec.thread.sessionId,
+        leadThreadId,
+      },
+    });
+  }
+
+  async acknowledgeOrcaWorkerDone(leadThreadId: string, workerId: string): Promise<void> {
+    const leadRec = this.records.get(leadThreadId);
+    const list = this.orcaWorkersByLead.get(leadThreadId);
+    if (!leadRec || !list) return;
+    let changed = false;
+    const next = list.map((w) => {
+      if (w.workerId === workerId && w.status === 'done') {
+        changed = true;
+        return { ...w, status: 'idle' as const };
+      }
+      return w;
+    });
+    if (!changed) return;
+    this.orcaWorkersByLead.set(leadThreadId, next);
+    this.emit({
+      type: 'orca-workers-changed',
+      data: {
+        executorId: leadRec.thread.executorId,
+        leadSessionId: leadRec.thread.sessionId,
+        leadThreadId,
+      },
+    });
+  }
+
+  async updateOrcaWorker(
+    leadThreadId: string,
+    workerId: string,
+    patch: OrcaUpdateWorkerOptions,
+  ): Promise<void> {
+    const leadRec = this.records.get(leadThreadId);
+    const list = this.orcaWorkersByLead.get(leadThreadId);
+    if (!leadRec || !list) return;
+    const next = list.map((w) => {
+      if (w.workerId !== workerId) return w;
+      const role = patch.role?.trim() || w.role;
+      const label = patch.label?.trim() || w.label;
+      return { ...w, role, label, title: `Worker · ${role}` };
+    });
+    this.orcaWorkersByLead.set(leadThreadId, next);
+    this.emit({
+      type: 'orca-workers-changed',
+      data: {
+        executorId: leadRec.thread.executorId,
+        leadSessionId: leadRec.thread.sessionId,
+        leadThreadId,
+      },
+    });
+  }
+
+  async archiveOrcaWorker(leadThreadId: string, workerId: string): Promise<void> {
+    const leadRec = this.records.get(leadThreadId);
+    const list = this.orcaWorkersByLead.get(leadThreadId);
+    if (!leadRec || !list) return;
+    const target = list.find((w) => w.workerId === workerId);
+    if (target) {
+      const wKey = target.executionDevice
+        ? `${target.executionDevice.deviceId}::${target.executionDevice.remoteSessionId}`
+        : `${leadRec.thread.executorId}::${target.sessionId}`;
+      const wRec = this.records.get(wKey);
+      if (wRec) {
+        wRec.thread = { ...wRec.thread, status: 'archived', running: false };
+      }
+    }
+    const remaining = list.filter((w) => w.workerId !== workerId);
+    if (remaining.length > 0 && !remaining.some((w) => w.focused)) {
+      remaining[0] = { ...remaining[0]!, focused: true };
+    }
+    this.orcaWorkersByLead.set(leadThreadId, remaining);
+    this.emit({
+      type: 'orca-workers-changed',
+      data: {
+        executorId: leadRec.thread.executorId,
+        leadSessionId: leadRec.thread.sessionId,
+        leadThreadId,
+      },
+    });
+    this.emit({ type: 'threads-changed', data: { reason: 'orca-worker-archive', threadId: leadThreadId } });
   }
 }
 

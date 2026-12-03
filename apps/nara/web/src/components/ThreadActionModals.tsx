@@ -52,7 +52,7 @@ const FOCUSABLE_SELECTOR =
  * Shift+Tab within the panel, handles Escape (respecting IME), and restores focus
  * to the previously focused element when closed.
  */
-function useModalFocusScope(
+export function useModalFocusScope(
   modalRef: RefObject<HTMLDivElement | null>,
   onEscape: () => void,
   initialFocusRef?: RefObject<HTMLElement | null>,

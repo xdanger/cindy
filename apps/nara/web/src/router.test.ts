@@ -194,4 +194,44 @@ describe('Nara URL router', () => {
     expect(parseBackgroundWorkspaceUrl('/threads/dev-mac/sess-42?tab=terminal')).toEqual(activeThread);
     expect(parseBackgroundWorkspaceUrl('/settings/general')).toBeNull();
   });
+
+  // Test value:
+  // - Production entry & observable result: `parseNaraUrl`, `formatNaraUrl`, `routesEqual` round-trip `?worker=` on thread and buddy routes alongside `?archived=1` and `?tab=`.
+  // - Rule basis: Nara URL routing invariant (selected Orca Worker survives reload and link sharing).
+  // - Coverage gap: `?worker=` query parameter had no router test coverage.
+  // - Minimal failing input: `/threads/dev-1/lead-1?worker=sess-w2&archived=1`.
+  // - Tier: unit
+  it('round-trips Orca worker query parameter on thread and buddy routes', () => {
+    const parsedThread = parseNaraUrl('/threads/dev-1/lead-1', '?worker=sess-w2&archived=1&tab=files');
+    expect(parsedThread).toEqual({
+      kind: 'threads',
+      statusMode: 'archived',
+      threadId: 'dev-1::lead-1',
+      tabId: 'files',
+      workerId: 'sess-w2',
+    });
+    expect(formatNaraUrl(parsedThread)).toBe('/threads/dev-1/lead-1?archived=1&tab=files&worker=sess-w2');
+
+    const parsedBuddy = parseNaraUrl('/buddies/cindy/threads/dev-1/lead-2', '?worker=sess-w3');
+    expect(parsedBuddy).toEqual({
+      kind: 'buddy',
+      buddyId: BUILTIN_CINDY_BUDDY_ID,
+      threadId: 'dev-1::lead-2',
+      workerId: 'sess-w3',
+    });
+    expect(formatNaraUrl(parsedBuddy)).toBe('/buddies/cindy/threads/dev-1/lead-2?worker=sess-w3');
+
+    expect(
+      routesEqual(
+        { kind: 'threads', statusMode: 'active', threadId: 'dev-1::lead-1', workerId: 'w1' },
+        { kind: 'threads', statusMode: 'active', threadId: 'dev-1::lead-1', workerId: 'w2' },
+      ),
+    ).toBe(false);
+    expect(
+      routesEqual(
+        { kind: 'threads', statusMode: 'active', threadId: 'dev-1::lead-1', workerId: 'w1' },
+        { kind: 'threads', statusMode: 'active', threadId: 'dev-1::lead-1', workerId: 'w1' },
+      ),
+    ).toBe(true);
+  });
 });

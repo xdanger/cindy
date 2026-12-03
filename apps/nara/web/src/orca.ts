@@ -1,0 +1,353 @@
+/**
+ * Orca collaboration (Lead + Workers) projection, routing, and panel state helpers for Nara.
+ */
+import type { OrcaTeamWorker } from '@cindy/maker-shared/orca-team';
+import { makeThreadKey, parseOrcaRemoteLead } from './net/threads';
+import type { RunnerDevice, UnifiedThread } from './types';
+
+export { parseOrcaRemoteLead };
+
+export const DEFAULT_ORCA_PANEL_WIDTH = 460;
+export const MIN_ORCA_PANEL_WIDTH = 320;
+export const MAX_ORCA_PANEL_WIDTH = 860;
+
+const PANEL_WIDTH_STORAGE_KEY = 'nara_orca_panel_width';
+const PANEL_COLLAPSED_STORAGE_KEY = 'nara_orca_panel_collapsed';
+
+export function isOrcaLeadThread(
+  thread: Pick<UnifiedThread, 'orcaRole'> | null | undefined,
+): boolean {
+  return thread?.orcaRole === 'lead';
+}
+
+export function isOrcaWorkerThread(
+  thread: Pick<UnifiedThread, 'orcaRole'> | null | undefined,
+): boolean {
+  return thread?.orcaRole === 'worker';
+}
+
+/**
+ * Resolves the owning Lead composite thread ID (`${executorId}::${leadSessionId}`) for a
+ * worker thread (either same-device `orcaRole === 'worker'` or active cross-device `orcaRemoteLead`).
+ */
+export function resolveOrcaLeadThreadKeyForWorker(
+  thread: Pick<UnifiedThread, 'executorId' | 'orcaRole' | 'orcaLeadSessionId' | 'orcaRemoteLead'>,
+): string | null {
+  if (thread.orcaRemoteLead && thread.orcaRemoteLead.releasedAt == null) {
+    return makeThreadKey(thread.orcaRemoteLead.leadDeviceId, thread.orcaRemoteLead.leadSessionId);
+  }
+  if (thread.orcaRole === 'worker' && thread.orcaLeadSessionId) {
+    return makeThreadKey(thread.executorId, thread.orcaLeadSessionId);
+  }
+  return null;
+}
+
+function matchesRemoteWorkerProxy(
+  localWorker: UnifiedThread,
+  remoteLabels: ReadonlySet<string>,
+): boolean {
+  if (remoteLabels.size === 0) return false;
+  const title = localWorker.title?.trim().toLowerCase() ?? '';
+  if (!title) return false;
+  for (const label of remoteLabels) {
+    if (
+      title === `worker · ${label}` ||
+      title.endsWith(` · ${label}`)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Projects sidebar threads for Nara:
+ * 1. In `active` mode, hides same-device Orca worker rows (`orcaRole === 'worker'`) and active
+ *    cross-device remote workers (`orcaRemoteLead` without `releasedAt`) whose Lead is present
+ *    in the unified sidebar list.
+ * 2. In `archived` mode, keeps archived Worker threads visible so archived Worker transcripts
+ *    remain discoverable in the archive list (active rosters exclude archived Workers).
+ * 3. Aggregates active worker `running`, `needsYou`, `pendingInteractionCount`, deduplicated
+ *    worker count (avoiding double-counting cross-device proxy + remote rows), and first
+ *    attention-needing worker session onto the owning Lead row.
+ */
+export function projectSidebarThreadsWithOrca(
+  threads: readonly UnifiedThread[],
+  statusMode: 'active' | 'archived' = 'active',
+): UnifiedThread[] {
+  if (statusMode === 'archived') {
+    return [...threads];
+  }
+
+  const byId = new Map<string, UnifiedThread>();
+  for (const t of threads) {
+    byId.set(t.id, t);
+  }
+
+  const remoteWorkersByLeadId = new Map<string, UnifiedThread[]>();
+  const remoteLabelsByLeadId = new Map<string, Set<string>>();
+  const localWorkersByLeadId = new Map<string, UnifiedThread[]>();
+  const hiddenRemoteWorkerIds = new Set<string>();
+
+  for (const t of threads) {
+    if (t.orcaRemoteLead && t.orcaRemoteLead.releasedAt == null) {
+      const leadKey = makeThreadKey(t.orcaRemoteLead.leadDeviceId, t.orcaRemoteLead.leadSessionId);
+      const lead = byId.get(leadKey);
+      // Only hide an online remote Worker when its owning Lead is also online and able to host
+      // the collaboration roster; if the Lead device is offline, keep the online remote Worker
+      // accessible in the sidebar.
+      if (lead && lead.status === 'active' && (lead.executorOnline || !t.executorOnline)) {
+        hiddenRemoteWorkerIds.add(t.id);
+        if (t.status === 'active') {
+          const list = remoteWorkersByLeadId.get(leadKey) ?? [];
+          list.push(t);
+          remoteWorkersByLeadId.set(leadKey, list);
+          const lbl = t.orcaRemoteLead.workerLabel?.trim().toLowerCase();
+          if (lbl) {
+            const set = remoteLabelsByLeadId.get(leadKey) ?? new Set<string>();
+            set.add(lbl);
+            remoteLabelsByLeadId.set(leadKey, set);
+          }
+        }
+      }
+      continue;
+    }
+
+    if (t.orcaRole === 'worker' && t.orcaLeadSessionId && t.status === 'active') {
+      const leadKey = makeThreadKey(t.executorId, t.orcaLeadSessionId);
+      const list = localWorkersByLeadId.get(leadKey) ?? [];
+      list.push(t);
+      localWorkersByLeadId.set(leadKey, list);
+    }
+  }
+
+  const result: UnifiedThread[] = [];
+  for (const t of threads) {
+    if (t.orcaRole === 'worker') continue;
+    if (hiddenRemoteWorkerIds.has(t.id)) continue;
+
+    const remoteWorkers = remoteWorkersByLeadId.get(t.id) ?? [];
+    const remoteLabels = remoteLabelsByLeadId.get(t.id);
+    const localWorkers = (localWorkersByLeadId.get(t.id) ?? []).filter(
+      (lw) => !remoteLabels || !matchesRemoteWorkerProxy(lw, remoteLabels),
+    );
+    const boundWorkers = [...localWorkers, ...remoteWorkers];
+
+    if (boundWorkers.length === 0) {
+      if (t.orcaRole === 'lead') {
+        result.push({
+          ...t,
+          orcaWorkerCount: t.orcaWorkerCount ?? 0,
+        });
+      } else {
+        result.push(t);
+      }
+      continue;
+    }
+
+    const anyWorkerRunning = boundWorkers.some((w) => w.running);
+    const attentionWorker = boundWorkers.find((w) => w.needsYou) ?? null;
+    const extraPending = boundWorkers.reduce(
+      (sum, w) => sum + (w.pendingInteractionCount || 0),
+      0,
+    );
+
+    result.push({
+      ...t,
+      running: t.running || anyWorkerRunning,
+      needsYou: t.needsYou || Boolean(attentionWorker),
+      waitingOn:
+        t.needsYou || attentionWorker
+          ? 'user'
+          : t.waitingOn,
+      pendingInteractionCount: t.pendingInteractionCount + extraPending,
+      orcaWorkerCount: Math.max(t.orcaWorkerCount ?? 0, boundWorkers.length),
+      orcaAttentionWorkerId: attentionWorker ? attentionWorker.sessionId : null,
+    });
+  }
+
+  return result;
+}
+
+/**
+ * Resolves the real composite thread key (`${executorId}::${sessionId}`) for a Worker record.
+ * Cross-device workers point to their `executionDevice`'s real session instead of the Lead host's
+ * proxy session.
+ */
+export function resolveWorkerThreadKey(
+  leadExecutorId: string,
+  worker: Pick<OrcaTeamWorker, 'sessionId' | 'executionDevice'>,
+): string {
+  if (worker.executionDevice?.deviceId && worker.executionDevice?.remoteSessionId) {
+    return makeThreadKey(worker.executionDevice.deviceId, worker.executionDevice.remoteSessionId);
+  }
+  return makeThreadKey(leadExecutorId, worker.sessionId);
+}
+
+/**
+ * Resolves which Worker should be selected given an explicit `?worker=` route hint.
+ */
+export function resolveSelectedWorker(
+  workers: readonly OrcaTeamWorker[],
+  requestedWorkerId?: string | null,
+): OrcaTeamWorker | null {
+  if (workers.length === 0) return null;
+  const req = requestedWorkerId?.trim();
+  if (req) {
+    const matched = workers.find(
+      (w) =>
+        w.sessionId === req ||
+        w.workerId === req ||
+        w.label === req ||
+        w.executionDevice?.remoteSessionId === req,
+    );
+    if (matched) return matched;
+  }
+  return workers.find((w) => w.focused) ?? workers[0] ?? null;
+}
+
+/**
+ * Concise pill label for a Worker in the collaboration strip.
+ */
+export function formatOrcaWorkerPillLabel(
+  worker: Pick<OrcaTeamWorker, 'role' | 'label'>,
+): string {
+  const role = worker.role?.trim();
+  const label = worker.label?.trim();
+  if (role && label && role.toLowerCase() !== label.toLowerCase()) {
+    // When role is custom/CJK and label is a slug (e.g. role "美术", label "worker"), prefer role.
+    // When multiple workers share a predefined role (e.g. developer / developer-2), show label.
+    if (/-\d+$/.test(label)) return label;
+    return role;
+  }
+  return role || label || 'Worker';
+}
+
+/**
+ * Synthesizes a valid `UnifiedThread` for an Orca Worker when it isn't yet present in the
+ * runner's synced `threads` cache (e.g. freshly created or cross-device execution runner).
+ */
+export function buildSyntheticWorkerThread(
+  leadThread: UnifiedThread,
+  worker: OrcaTeamWorker,
+  existingThread: UnifiedThread | null | undefined,
+  runners: readonly RunnerDevice[],
+): UnifiedThread {
+  const threadKey = resolveWorkerThreadKey(leadThread.executorId, worker);
+  const execDevice = worker.executionDevice;
+  const executorId = execDevice?.deviceId ?? leadThread.executorId;
+  const sessionId = execDevice?.remoteSessionId ?? worker.sessionId;
+  const matchedRunner = runners.find((r) => r.deviceId === executorId);
+  const executorOnline =
+    execDevice?.reachable === false
+      ? false
+      : matchedRunner
+        ? matchedRunner.online && matchedRunner.remoteControlEnabled
+        : existingThread?.executorOnline ?? leadThread.executorOnline;
+  const executorName =
+    matchedRunner?.name ??
+    execDevice?.deviceName ??
+    existingThread?.executorName ??
+    leadThread.executorName;
+
+  if (existingThread) {
+    return {
+      ...existingThread,
+      id: threadKey,
+      sessionId,
+      executorId,
+      executorName,
+      executorOnline,
+      orcaRole: 'worker',
+      orcaLeadSessionId: existingThread.orcaLeadSessionId ?? leadThread.sessionId,
+      running: existingThread.running || worker.status === 'running',
+      agentKind: existingThread.agentKind ?? (worker.pluginEngineProviderId ? 'acp' : worker.agentKind),
+      model: existingThread.model ?? worker.model ?? null,
+      effort: existingThread.effort ?? worker.effort ?? null,
+      agentDeviceId: existingThread.agentDeviceId ?? worker.agentDeviceId ?? null,
+    };
+  }
+
+  return {
+    id: threadKey,
+    sessionId,
+    executorId,
+    executorName,
+    executorOnline,
+    title: worker.title?.trim() || formatOrcaWorkerPillLabel(worker),
+    preview: null,
+    workingDir: leadThread.workingDir,
+    projectDir: leadThread.projectDir,
+    projectName: leadThread.projectName,
+    agentKind: worker.pluginEngineProviderId ? 'acp' : worker.agentKind,
+    model: worker.model ?? null,
+    providerId: worker.pluginEngineProviderId ?? null,
+    agentDeviceId: worker.agentDeviceId ?? null,
+    effort: worker.effort ?? null,
+    fastMode: false,
+    remoteHostId: execDevice ? null : leadThread.remoteHostId ?? null,
+    source: 'orca',
+    workspaceKind: leadThread.workspaceKind ?? null,
+    orcaRole: 'worker',
+    orcaLeadSessionId: leadThread.sessionId,
+    status: 'active',
+    pinned: false,
+    running: worker.status === 'running',
+    needsYou: false,
+    waitingOn: 'none',
+    pendingInteractionCount: 0,
+    createdAt: leadThread.createdAt,
+    updatedAt: Date.now(),
+  };
+}
+
+export function clampOrcaPanelWidth(width: number, viewportWidth?: number): number {
+  const maxByViewport =
+    viewportWidth && Number.isFinite(viewportWidth) && viewportWidth > 0
+      ? Math.max(MIN_ORCA_PANEL_WIDTH, Math.floor(viewportWidth * 0.62))
+      : MAX_ORCA_PANEL_WIDTH;
+  return Math.max(
+    MIN_ORCA_PANEL_WIDTH,
+    Math.min(Math.min(MAX_ORCA_PANEL_WIDTH, maxByViewport), Math.round(width)),
+  );
+}
+
+export function loadOrcaPanelWidth(): number {
+  if (typeof localStorage === 'undefined') return DEFAULT_ORCA_PANEL_WIDTH;
+  try {
+    const raw = Number(localStorage.getItem(PANEL_WIDTH_STORAGE_KEY));
+    if (Number.isFinite(raw) && raw >= MIN_ORCA_PANEL_WIDTH && raw <= MAX_ORCA_PANEL_WIDTH) {
+      return raw;
+    }
+  } catch {
+    // Ignore storage read failures
+  }
+  return DEFAULT_ORCA_PANEL_WIDTH;
+}
+
+export function saveOrcaPanelWidth(width: number): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(PANEL_WIDTH_STORAGE_KEY, String(clampOrcaPanelWidth(width)));
+  } catch {
+    // Ignore storage write failures
+  }
+}
+
+export function loadOrcaPanelCollapsed(): boolean {
+  if (typeof localStorage === 'undefined') return false;
+  try {
+    return localStorage.getItem(PANEL_COLLAPSED_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function saveOrcaPanelCollapsed(collapsed: boolean): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(PANEL_COLLAPSED_STORAGE_KEY, collapsed ? '1' : '0');
+  } catch {
+    // Ignore storage write failures
+  }
+}
