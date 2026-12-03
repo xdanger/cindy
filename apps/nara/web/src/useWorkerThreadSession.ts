@@ -249,14 +249,11 @@ export function useWorkerThreadSession({
     [clearAwaitingTurnStart],
   );
 
-  // Subscribe + hydrate when active worker thread changes
+  const workerAvailable = Boolean(controllerOnline && workerThread?.executorOnline);
+
+  // Hydrate cached / live snapshot immediately whenever the active worker thread changes
   useEffect(() => {
-    const prevId = prevSubscribedIdRef.current;
     if (!threadId) {
-      if (prevId) {
-        prevSubscribedIdRef.current = null;
-        void api.unsubscribeThread(prevId).catch(() => undefined);
-      }
       setMessages([]);
       messagesRef.current = [];
       setStreaming(EMPTY_STREAMING);
@@ -273,7 +270,6 @@ export function useWorkerThreadSession({
       return;
     }
 
-    // Immediate cache / live-state hydration
     const mem = api.peekCachedThreadMessages(threadId);
     const live = api.peekThreadLiveState(threadId);
     const initialMsgs = mem ? unwrapMessages(mem.messages) : [];
@@ -302,10 +298,28 @@ export function useWorkerThreadSession({
       });
     }
 
+    return () => {
+      cancelled = true;
+    };
+  }, [threadId, clearAwaitingTurnStart]);
+
+  // Subscribe and rehydrate from the worker's runner whenever the target thread changes
+  // or its execution device comes back online.
+  useEffect(() => {
+    const prevId = prevSubscribedIdRef.current;
+    if (!threadId) {
+      if (prevId) {
+        prevSubscribedIdRef.current = null;
+        void api.unsubscribeThread(prevId).catch(() => undefined);
+      }
+      return;
+    }
+
+    let cancelled = false;
     prevSubscribedIdRef.current = threadId;
-    if (controllerOnline) {
+    if (workerAvailable) {
       void api.subscribeThread(threadId, prevId && prevId !== threadId ? prevId : null).catch(() => undefined);
-      void loadMessages(threadId, { silent: initialMsgs.length > 0 });
+      void loadMessages(threadId, { silent: messagesRef.current.length > 0 });
       void api
         .getThreadModelSwitchIntent(threadId)
         .then((intent) => {
@@ -321,7 +335,7 @@ export function useWorkerThreadSession({
     return () => {
       cancelled = true;
     };
-  }, [threadId, controllerOnline, loadMessages, clearAwaitingTurnStart]);
+  }, [threadId, workerAvailable, loadMessages]);
 
   // Ensure secondary subscription is always cleaned up on unmount
   useEffect(() => {

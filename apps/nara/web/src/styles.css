@@ -12417,26 +12417,13 @@ button:disabled {
   color: var(--nara-fg-muted);
 }
 
-/* Orca Start / Create / Edit Worker Modal */
+/* Orca Start / Create / Edit Worker Modal (extends .nara-action-modal) */
 .nara-orca-modal {
   width: min(460px, calc(100vw - 24px));
-  padding: 0;
-  overflow: hidden;
 }
 
 .nara-orca-confirm-modal {
   width: min(380px, calc(100vw - 24px));
-  padding: 18px 20px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.nara-orca-modal-title-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--nara-fg);
 }
 
 .nara-orca-modal-body {
@@ -12444,6 +12431,9 @@ button:disabled {
   flex-direction: column;
   gap: 14px;
   padding: 14px 18px 18px;
+  overflow-y: auto;
+  flex: 1;
+  min-height: 0;
 }
 
 .nara-orca-modal-intro {

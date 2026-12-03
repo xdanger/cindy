@@ -11,6 +11,7 @@ import {
 import { api } from '../api';
 import { useI18n, type MessageKey } from '../i18n';
 import { useRunnerModelCatalog } from '../useRunnerModelCatalog';
+import { useModalFocusScope } from './ThreadActionModals';
 import type {
   OrcaCreateWorkerOptions,
   OrcaEnableTeamOptions,
@@ -91,8 +92,17 @@ export function OrcaWorkerModal({
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const modalRef = useRef<HTMLDivElement | null>(null);
   const taskInputRef = useRef<HTMLTextAreaElement | null>(null);
   const roleInputRef = useRef<HTMLInputElement | null>(null);
+
+  useModalFocusScope(
+    modalRef,
+    () => {
+      if (!submitting) onClose();
+    },
+    isEdit ? roleInputRef : taskInputRef,
+  );
 
   // Query execution devices supported by the Lead's runner (never offered for SSH Leads).
   useEffect(() => {
@@ -167,25 +177,6 @@ export function OrcaWorkerModal({
     }
     return out;
   }, [catalog.allItems, targetExecutorId, leadThread.executorId]);
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !submitting) {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose, submitting]);
-
-  useEffect(() => {
-    if (isEdit) {
-      roleInputRef.current?.focus();
-    } else {
-      taskInputRef.current?.focus();
-    }
-  }, [isEdit]);
 
   const effectiveRole = customRoleOpen ? customRoleInput.trim() : role.trim();
 
@@ -337,16 +328,18 @@ export function OrcaWorkerModal({
       }}
     >
       <div
-        className="nara-modal nara-orca-modal"
+        ref={modalRef}
+        tabIndex={-1}
+        className="nara-action-modal nara-orca-modal"
         role="dialog"
         aria-modal="true"
         aria-label={titleText}
       >
-        <div className="nara-modal-header">
-          <div className="nara-orca-modal-title-row">
+        <div className="nara-action-modal-head">
+          <h2 className="nara-action-modal-title">
             <Users size={15} strokeWidth={1.85} />
-            <h2 className="nara-modal-title">{titleText}</h2>
-          </div>
+            <span>{titleText}</span>
+          </h2>
           <button
             type="button"
             className="nara-icon-btn"

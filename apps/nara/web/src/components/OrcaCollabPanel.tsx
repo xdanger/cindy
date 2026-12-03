@@ -29,7 +29,80 @@ import {
 import { THREAD_CHAT_TAB_ID } from '../threadTabs';
 import type { RunnerDevice, UnifiedThread } from '../types';
 import { useWorkerThreadSession } from '../useWorkerThreadSession';
+import { useModalFocusScope } from './ThreadActionModals';
 import { ThreadView } from './ThreadView';
+
+function OrcaConfirmDialog({
+  title,
+  description,
+  cancelLabel,
+  confirmLabel,
+  busy,
+  onClose,
+  onConfirm,
+}: {
+  title: string;
+  description: string;
+  cancelLabel: string;
+  confirmLabel: string;
+  busy: boolean;
+  onClose: () => void;
+  onConfirm: () => void;
+}) {
+  const modalRef = useRef<HTMLDivElement | null>(null);
+  const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
+  useModalFocusScope(
+    modalRef,
+    () => {
+      if (!busy) onClose();
+    },
+    cancelBtnRef,
+  );
+  return (
+    <div
+      className="nara-modal-backdrop"
+      role="presentation"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && !busy) onClose();
+      }}
+    >
+      <div
+        ref={modalRef}
+        tabIndex={-1}
+        className="nara-action-modal nara-orca-confirm-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+      >
+        <div className="nara-action-modal-head">
+          <h3 className="nara-action-modal-title">{title}</h3>
+        </div>
+        <div className="nara-action-modal-body">
+          <p className="nara-action-modal-desc">{description}</p>
+        </div>
+        <div className="nara-action-modal-footer">
+          <button
+            ref={cancelBtnRef}
+            type="button"
+            className="nara-btn-secondary"
+            onClick={onClose}
+            disabled={busy}
+          >
+            {cancelLabel}
+          </button>
+          <button
+            type="button"
+            className="nara-btn-danger"
+            onClick={onConfirm}
+            disabled={busy}
+          >
+            {confirmLabel}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 function WorkerAgentGlyph({ worker, running }: { worker: OrcaTeamWorker; running: boolean }) {
   if (running) {
@@ -478,74 +551,30 @@ export function OrcaCollabPanel({
 
       {/* Confirm End Collaboration */}
       {confirmEndOpen && (
-        <div
-          className="nara-modal-backdrop"
-          role="presentation"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget && !mutating) setConfirmEndOpen(false);
-          }}
-        >
-          <div className="nara-modal nara-orca-confirm-modal" role="dialog" aria-modal="true">
-            <h3 className="nara-modal-title">{t('orca.action.stopConfirmTitle')}</h3>
-            <p className="nara-orca-modal-intro">{t('orca.action.stopConfirmDesc')}</p>
-            <div className="nara-orca-modal-footer">
-              <button
-                type="button"
-                className="nara-btn-secondary"
-                onClick={() => setConfirmEndOpen(false)}
-                disabled={mutating}
-              >
-                {t('common.cancel')}
-              </button>
-              <button
-                type="button"
-                className="nara-btn-danger"
-                onClick={() => void handleConfirmEnd()}
-                disabled={mutating}
-              >
-                {t('orca.action.stop')}
-              </button>
-            </div>
-          </div>
-        </div>
+        <OrcaConfirmDialog
+          title={t('orca.action.stopConfirmTitle')}
+          description={t('orca.action.stopConfirmDesc')}
+          cancelLabel={t('common.cancel')}
+          confirmLabel={t('orca.action.stop')}
+          busy={mutating}
+          onClose={() => setConfirmEndOpen(false)}
+          onConfirm={() => void handleConfirmEnd()}
+        />
       )}
 
       {/* Confirm Archive Worker */}
       {confirmArchiveWorker && (
-        <div
-          className="nara-modal-backdrop"
-          role="presentation"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget && !mutating) setConfirmArchiveWorker(null);
-          }}
-        >
-          <div className="nara-modal nara-orca-confirm-modal" role="dialog" aria-modal="true">
-            <h3 className="nara-modal-title">
-              {t('orca.action.archiveConfirmTitle', {
-                name: formatOrcaWorkerPillLabel(confirmArchiveWorker),
-              })}
-            </h3>
-            <p className="nara-orca-modal-intro">{t('orca.action.archiveConfirmDesc')}</p>
-            <div className="nara-orca-modal-footer">
-              <button
-                type="button"
-                className="nara-btn-secondary"
-                onClick={() => setConfirmArchiveWorker(null)}
-                disabled={mutating}
-              >
-                {t('common.cancel')}
-              </button>
-              <button
-                type="button"
-                className="nara-btn-danger"
-                onClick={() => void handleConfirmArchive()}
-                disabled={mutating}
-              >
-                {t('orca.action.archiveWorker')}
-              </button>
-            </div>
-          </div>
-        </div>
+        <OrcaConfirmDialog
+          title={t('orca.action.archiveConfirmTitle', {
+            name: formatOrcaWorkerPillLabel(confirmArchiveWorker),
+          })}
+          description={t('orca.action.archiveConfirmDesc')}
+          cancelLabel={t('common.cancel')}
+          confirmLabel={t('orca.action.archiveWorker')}
+          busy={mutating}
+          onClose={() => setConfirmArchiveWorker(null)}
+          onConfirm={() => void handleConfirmArchive()}
+        />
       )}
     </section>
   );
