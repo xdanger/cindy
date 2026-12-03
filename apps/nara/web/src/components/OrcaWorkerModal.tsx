@@ -148,8 +148,8 @@ export function OrcaWorkerModal({
       let workerAgent: WorkerModalAgent | null = null;
       let wireModelId = item.modelId;
       if (item.kind === 'plugin') {
-        // Plugin engines can run on the Lead host directly.
-        if (targetExecutorId !== leadThread.executorId) continue;
+        // Plugin engines are only supported on non-SSH Leads running on the Lead host directly.
+        if (isSshLead || targetExecutorId !== leadThread.executorId) continue;
         workerAgent = 'acp';
         const matchedHarness =
           item.harnesses.find((h) => h.id === item.defaultHarness) ?? item.harnesses[0];
@@ -176,7 +176,7 @@ export function OrcaWorkerModal({
       });
     }
     return out;
-  }, [catalog.allItems, targetExecutorId, leadThread.executorId]);
+  }, [catalog.allItems, isSshLead, targetExecutorId, leadThread.executorId]);
 
   const effectiveRole = customRoleOpen ? customRoleInput.trim() : role.trim();
 
@@ -469,7 +469,7 @@ export function OrcaWorkerModal({
                       const val = e.target.value;
                       setSelectedModelKey(val);
                       const picked = modelChoices.find((m) => m.key === val);
-                      if (picked) setAgent(picked.agent);
+                      setAgent(picked ? picked.agent : defaultAgentForLead(leadThread));
                     }}
                     disabled={submitting}
                   >
@@ -496,6 +496,7 @@ export function OrcaWorkerModal({
                     onChange={(e) => {
                       setExecutionDeviceId(e.target.value);
                       setSelectedModelKey('');
+                      setAgent(defaultAgentForLead(leadThread));
                     }}
                     disabled={submitting}
                   >
