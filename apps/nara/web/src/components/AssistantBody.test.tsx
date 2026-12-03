@@ -450,7 +450,8 @@ describe('Answer components in assistant replies', () => {
     await act(async () => callButton().click());
     await settle();
     expect(call).toHaveBeenCalledTimes(1);
-    expect(call).toHaveBeenCalledWith('dev-1::s-1', { plugin: 'profiler', tool: 'capture', args: { scene: 'camp' } });
+    // The button's identity rides along, so the same press from two tabs is one call.
+    expect(call).toHaveBeenCalledWith('dev-1::s-1', { plugin: 'profiler', tool: 'capture', args: { scene: 'camp' } }, expect.stringContaining(':call:run'));
     expect(container.querySelector('.rich-answer-table td')?.textContent).toBe('camp 01');
     // `once`: an accepted call cannot be clicked a second time.
     expect(callButton().textContent).toBe('Submitted');
@@ -466,11 +467,19 @@ describe('Answer components in assistant replies', () => {
       notice: 'Update Cindy on the computer',
     },
     {
-      name: 'a dropped link leaves the entries and invites a retry',
+      name: 'a call that never left leaves the entries and invites a retry',
       thread: {},
       failure: new Error('[LINK_NOT_OPEN] link closed'),
       clickable: true,
       notice: "Didn't go through",
+    },
+    {
+      name: 'a call whose answer was lost asks to check before retrying',
+      thread: {},
+      failure: null,
+      unconfirmed: true,
+      clickable: true,
+      notice: 'Check whether it went through',
     },
     {
       name: 'a thread the device runs over SSH does not offer the call',
@@ -479,9 +488,10 @@ describe('Answer components in assistant replies', () => {
       clickable: false,
       notice: null,
     },
-  ])('plugin button: $name', async ({ thread, failure, clickable, notice }) => {
+  ])('plugin button: $name', async ({ thread, failure, unconfirmed, clickable, notice }) => {
     const call = vi.spyOn(api, 'callAnswerPlugin');
     if (failure) call.mockRejectedValue(failure);
+    if (unconfirmed) call.mockResolvedValue({ ok: false, message: '', unconfirmed: true });
     renderThread({
       thread: makeThread(thread),
       messages: [{ id: `m-call-${clickable}-${notice}`, role: 'assistant', content: fence(CALL_FORM), createdAt: 1_500 }],

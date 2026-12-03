@@ -202,30 +202,91 @@ const CONTROLLER_CAPABILITIES = [
   CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1,
 ];
 
+const AGENT_NET_NODE_SENTINEL_TOKEN = 'agent-net-browser-node';
+const LEGACY_FALLBACK_TOKEN_TIMEOUT_MS = 15_000;
+
 let compiledCorePromise: Promise<WebAssembly.Module> | null = null;
+
+export function getCoreWasmUrl(): string {
+  try {
+    if (typeof __NARA_CORE_WASM_URL__ === 'string' && __NARA_CORE_WASM_URL__.trim()) {
+      return __NARA_CORE_WASM_URL__.trim();
+    }
+  } catch {
+    // Fallback outside Vite define (e.g., vitest)
+  }
+  return '/core.wasm';
+}
+
+function isHtmlSpaFallbackResponse(response: Response): boolean {
+  const contentType = response.headers?.get?.('content-type')?.toLowerCase() ?? '';
+  return contentType.includes('text/html');
+}
+
+function hasWasmMagicHeader(bytes: Uint8Array): boolean {
+  return (
+    bytes.byteLength >= 4 &&
+    bytes[0] === 0x00 &&
+    bytes[1] === 0x61 &&
+    bytes[2] === 0x73 &&
+    bytes[3] === 0x6d
+  );
+}
+
+async function compileWasmFromUrl(url: string): Promise<WebAssembly.Module> {
+  const response = await fetch(url, { credentials: 'same-origin' });
+  if (!response.ok || isHtmlSpaFallbackResponse(response)) {
+    throw new Error(`Failed to fetch ${url} (${response.status})`);
+  }
+  if (typeof WebAssembly.compileStreaming === 'function') {
+    try {
+      return await WebAssembly.compileStreaming(response.clone());
+    } catch {
+      // Fallback if Content-Type is not application/wasm in local dev
+    }
+  }
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (!hasWasmMagicHeader(bytes)) {
+    throw new Error(`Invalid WASM payload from ${url}`);
+  }
+  return WebAssembly.compile(bytes);
+}
 
 async function loadCoreWasmModule(): Promise<WebAssembly.Module> {
   if (!compiledCorePromise) {
     compiledCorePromise = (async () => {
-      const response = await fetch('/core.wasm', { credentials: 'same-origin' });
-      if (!response.ok) {
-        throw new Error(`Failed to fetch /core.wasm (${response.status})`);
-      }
-      if (typeof WebAssembly.compileStreaming === 'function') {
-        try {
-          return await WebAssembly.compileStreaming(response.clone());
-        } catch {
-          // Fallback if Content-Type is not application/wasm in local dev
+      const primaryUrl = getCoreWasmUrl();
+      try {
+        return await compileWasmFromUrl(primaryUrl);
+      } catch (primaryError) {
+        if (primaryUrl === '/core.wasm') {
+          throw primaryError;
         }
+        // If a deploy replaced the hashed /assets/core-<hash>.wasm (returning 404 or SPA HTML),
+        // fall back to the compatibility unhashed /core.wasm endpoint.
+        return await compileWasmFromUrl('/core.wasm');
       }
-      const bytes = await response.arrayBuffer();
-      return WebAssembly.compile(bytes);
     })().catch((error) => {
       compiledCorePromise = null;
       throw error;
     });
   }
   return compiledCorePromise;
+}
+
+/**
+ * Starts fetching and streaming-compiling the Agent-Net core WASM module ahead of
+ * `controller.start()` so compilation overlaps with app boot and auth refresh.
+ * Failures clear the cached promise so subsequent live connection attempts retry cleanly.
+ */
+export function preloadCoreWasmModule(): Promise<void> | null {
+  if (typeof fetch !== 'function' || typeof WebAssembly === 'undefined') {
+    return null;
+  }
+  return loadCoreWasmModule().then(
+    () => undefined,
+    () => undefined,
+  );
 }
 
 interface PresenceCacheEntry {
@@ -240,7 +301,10 @@ export interface DirectoryPresenceMergeInput {
   listEpoch: number;
   selfId: string;
   linkedDevices: ReadonlySet<string> | ReadonlyMap<string, unknown>;
-  getRouteSnapshot: (deviceId: string) => { path?: 'direct' | 'relay' | null; rttMs?: number | null } | null | undefined;
+  getRouteSnapshot: (
+    deviceId: string,
+    transport: RunnerDevice['transport'],
+  ) => { path?: 'direct' | 'relay' | null; rttMs?: number | null } | null | undefined;
   isAgentNetSupported: (deviceId: string) => boolean;
 }
 
@@ -279,8 +343,11 @@ export function overlayPresenceOnDirectory({
     const existing = byId.get(id);
     const hasFreshDirectory = freshDirectoryIds.has(id) && Boolean(existing);
     const isNewerThanDirectory = epoch > listEpoch;
-    const routeSnap = getRouteSnapshot(id);
     const isAnOnline = isAgentNetSupported(id);
+    const transport: RunnerDevice['transport'] = isAnOnline
+      ? 'agent-net'
+      : existing?.transport ?? 'device-link';
+    const routeSnap = getRouteSnapshot(id, transport);
 
     if (hasFreshDirectory && existing && !isNewerThanDirectory) {
       if (existing.online && !snap.online) {
@@ -321,9 +388,11 @@ export function overlayPresenceOnDirectory({
       platform: snap.platform || existing?.platform || 'unknown',
       appVersion: snap.appVersion || existing?.appVersion || '',
       lastSeenAt: Math.max(normalizeLastSeenAt(snap.lastSeenAt), existing?.lastSeenAt ?? 0) || (snap.online ? Date.now() : 0),
-      transport: isAnOnline ? 'agent-net' : existing?.transport ?? 'device-link',
-      path: routeSnap?.path ?? existing?.path ?? null,
-      rttMs: routeSnap?.rttMs ?? existing?.rttMs ?? null,
+      transport,
+      path: transport === 'agent-net' ? (routeSnap?.path ?? existing?.path ?? null) : null,
+      rttMs: snap.online
+        ? (routeSnap?.rttMs ?? (existing?.transport === transport ? existing.rttMs : null) ?? null)
+        : null,
       linked: isLinked(id),
       isSelf: id === selfId,
     });
@@ -450,31 +519,99 @@ export class BrowserNaraController {
     this.emit({ type: 'log', data: entry });
   }
 
+  private readPeerLinkRttById(): Map<string, number> {
+    const rttById = new Map<string, number>();
+    const snapshots = this.routedClient?.getPeerLinkSnapshots?.();
+    if (!snapshots) return rttById;
+    for (const snap of snapshots) {
+      if (
+        snap.open &&
+        typeof snap.rttMs === 'number' &&
+        Number.isFinite(snap.rttMs) &&
+        snap.rttMs >= 0
+      ) {
+        rttById.set(snap.deviceId, snap.rttMs);
+      }
+    }
+    return rttById;
+  }
+
+  private getPassiveRouteSnapshot(
+    deviceId: string,
+    transport: RunnerDevice['transport'],
+    peerLinkRttById?: ReadonlyMap<string, number>,
+  ): { path?: 'direct' | 'relay' | null; rttMs?: number | null } | null {
+    if (transport === 'agent-net') {
+      const agentSnap = this.agentNetSocket?.peerSnapshot(deviceId);
+      if (!agentSnap) return null;
+      return {
+        path: agentSnap.path,
+        rttMs:
+          agentSnap.path === 'direct'
+            ? (agentSnap.directRttMs ?? agentSnap.rttMs ?? null)
+            : (agentSnap.rttMs ?? null),
+      };
+    }
+    if (transport !== 'device-link') {
+      return null;
+    }
+    const peerLinkRtt = peerLinkRttById
+      ? (peerLinkRttById.get(deviceId) ?? null)
+      : (this.readPeerLinkRttById().get(deviceId) ?? null);
+    return peerLinkRtt !== null ? { rttMs: peerLinkRtt } : null;
+  }
+
   reconcileDevicesWithLivePresence(
     devices: readonly RunnerDevice[],
     sinceEpoch: number,
   ): RunnerDevice[] {
+    const peerLinkRttById = this.readPeerLinkRttById();
     let changed = false;
     const next = devices.map((device) => {
       const entry = this.presenceById.get(device.deviceId);
-      if (!entry || entry.epoch <= sinceEpoch) {
-        return device;
-      }
-      const { snap } = entry;
-      const nextOnline = Boolean(snap.online);
-      const nextRemote = nextOnline
-        ? snap.remoteControlEnabled
+      const hasNewerPresence = Boolean(entry && entry.epoch > sinceEpoch);
+      const nextOnline = hasNewerPresence ? Boolean(entry!.snap.online) : device.online;
+      const nextRemote = hasNewerPresence
+        ? nextOnline
+          ? entry!.snap.remoteControlEnabled
+          : device.remoteControlEnabled
         : device.remoteControlEnabled;
-      const nextBusy = nextOnline ? Boolean(snap.busy) : false;
-      const nextLastSeenAt = Math.max(
-        device.lastSeenAt || 0,
-        normalizeLastSeenAt(snap.lastSeenAt),
-      );
+      const nextBusy = hasNewerPresence
+        ? nextOnline
+          ? Boolean(entry!.snap.busy)
+          : false
+        : device.busy;
+      const nextLastSeenAt = hasNewerPresence
+        ? Math.max(device.lastSeenAt || 0, normalizeLastSeenAt(entry!.snap.lastSeenAt))
+        : device.lastSeenAt;
+      const agentNetOwned =
+        this.sessionLinks?.ownsOutbound?.(device.deviceId) === true ||
+        (this.agentNetSocket?.supports(device.deviceId) === true &&
+          this.agentNetSocket?.peerSnapshot(device.deviceId) != null);
+      const nextTransport: RunnerDevice['transport'] = agentNetOwned
+        ? 'agent-net'
+        : device.transport === 'agent-net' &&
+            this.isPeerAgentNetFallbackAuthenticated(device.deviceId)
+          ? 'device-link'
+          : device.transport;
+      const liveRoute = nextOnline
+        ? this.getPassiveRouteSnapshot(device.deviceId, nextTransport, peerLinkRttById)
+        : null;
+      const nextPath =
+        nextTransport === 'agent-net'
+          ? nextOnline
+            ? (liveRoute?.path ?? (device.path === 'direct' ? null : device.path))
+            : device.path
+          : null;
+      const nextRttMs = nextOnline ? (liveRoute?.rttMs ?? null) : null;
       if (
         device.online === nextOnline &&
         device.remoteControlEnabled === nextRemote &&
         device.busy === nextBusy &&
-        device.lastSeenAt === nextLastSeenAt
+        device.lastSeenAt === nextLastSeenAt &&
+        device.transport === nextTransport &&
+        device.path === nextPath &&
+        device.rttMs === nextRttMs
       ) {
         return device;
       }
@@ -485,6 +622,9 @@ export class BrowserNaraController {
         remoteControlEnabled: nextRemote,
         busy: nextBusy,
         lastSeenAt: nextLastSeenAt,
+        transport: nextTransport,
+        path: nextPath,
+        rttMs: nextRttMs,
       };
     });
     return changed ? next : [...devices];
@@ -604,6 +744,60 @@ export class BrowserNaraController {
     return AGENT_NET_STORAGE_PREFIX + slot;
   }
 
+  private readStoredAgentNetIdentity(key: string): StoredAgentNetIdentity | null {
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as Partial<StoredAgentNetIdentity>;
+      if (parsed?.version === 2 && typeof parsed.seed === 'string') {
+        return parsed as StoredAgentNetIdentity;
+      }
+    } catch {
+      // Ignore unavailable or corrupted localStorage entries
+    }
+    return null;
+  }
+
+  private isAgentNetCertificateValid(
+    record: StoredAgentNetIdentity,
+    identity: BrowserAgentNetIdentity,
+    userId: string,
+  ): boolean {
+    const existingCert = record.certificate;
+    const existingRoot = record.rootPublicKey;
+    return Boolean(
+      existingCert &&
+      existingRoot &&
+      verifyAgentNetCertificate(existingRoot, existingCert) &&
+      existingCert.subject === userId &&
+      existingCert.deviceId === this.auth.deviceId &&
+      existingCert.signingKey === identity.signingKey &&
+      existingCert.transportKey === identity.transportKey &&
+      existingCert.expiresAt - Date.now() > RENEWAL_MARGIN_MS,
+    );
+  }
+
+  /**
+   * Returns true when `localStorage` already holds a cryptographically valid, non-expiring
+   * Agent-Net device certificate for `(region, userId)`. When true, Agent-Net can connect
+   * immediately using local Ed25519 signing without waiting for an OAuth token refresh.
+   */
+  hasValidCachedAgentNetCertificate(
+    region: string = this.auth.getRegion(),
+    userId: string | null = this.auth.getUserId(),
+  ): boolean {
+    if (!userId || this.agentNetRefused) return false;
+    try {
+      const key = this.identityStorageKey(region, userId);
+      const record = this.readStoredAgentNetIdentity(key);
+      if (!record?.certificate || !record.rootPublicKey) return false;
+      const identity = deriveIdentityFromSeed(key, record.seed, this.auth.deviceId);
+      return this.isAgentNetCertificateValid(record, identity, userId);
+    } catch {
+      return false;
+    }
+  }
+
   private async ensureAgentNetMember(
     region: string,
     userId: string,
@@ -611,18 +805,7 @@ export class BrowserNaraController {
   ): Promise<{ api: PortableAgentNetClient; identity: BrowserAgentNetIdentity }> {
     const key = this.identityStorageKey(region, userId);
     const context = key;
-    const raw = localStorage.getItem(key);
-    let record: StoredAgentNetIdentity | null = null;
-    if (raw) {
-      try {
-        const parsed = JSON.parse(raw) as Partial<StoredAgentNetIdentity>;
-        if (parsed?.version === 2 && typeof parsed.seed === 'string') {
-          record = parsed as StoredAgentNetIdentity;
-        }
-      } catch {
-        record = null;
-      }
-    }
+    let record = this.readStoredAgentNetIdentity(key);
     if (!record) {
       assertCurrent();
       record = { version: 2, seed: toBase64Url(randomBytes(32)) };
@@ -631,17 +814,7 @@ export class BrowserNaraController {
 
     const identity = deriveIdentityFromSeed(context, record.seed, this.auth.deviceId);
     const signer = createBrowserSigner(identity);
-    const existingCert = record.certificate;
-    const existingRoot = record.rootPublicKey;
-    const certValid =
-      existingCert &&
-      existingRoot &&
-      verifyAgentNetCertificate(existingRoot, existingCert) &&
-      existingCert.subject === userId &&
-      existingCert.deviceId === this.auth.deviceId &&
-      existingCert.signingKey === identity.signingKey &&
-      existingCert.transportKey === identity.transportKey &&
-      existingCert.expiresAt - Date.now() > RENEWAL_MARGIN_MS;
+    const certValid = this.isAgentNetCertificateValid(record, identity, userId);
 
     if (!certValid) {
       this.log('info', '正在向官方 Agent-Net 签发本浏览器 E2EE 证书…');
@@ -1001,7 +1174,11 @@ export class BrowserNaraController {
           }
           return verifyPeerTransportAttestation(peer, requestId, proof);
         },
-        getToken: async () => (this.agentNetSocket && !this.agentNetRefused ? 'agent-net-browser-node' : relayOptions.getToken()),
+        getToken: async () =>
+          !this.agentNetRefused &&
+          (this.agentNetSocket || this.hasValidCachedAgentNetCertificate(region, userId))
+            ? AGENT_NET_NODE_SENTINEL_TOKEN
+            : relayOptions.getToken(),
         createWebSocket: async (url, headers) => {
           encrypted = false;
           this.primaryEncrypted = false;
@@ -1012,7 +1189,31 @@ export class BrowserNaraController {
             this.log('info', '已通过浏览器 WASM Agent-Net 建立端到端加密通道');
             return socket;
           }
-          return relayOptions.createWebSocket!(url, headers);
+          // Recheck active account/region scope before acquiring a token or opening legacy relay
+          // so a superseded attempt cannot mix a new account's token with an old region's URL.
+          assertCurrent();
+          // When getToken() optimistically bypassed OAuth refresh for Agent-Net, fetch a real
+          // Bearer token with a bounded timeout before falling back to Device Link Relay.
+          let fallbackHeaders = headers;
+          const authHeader = headers?.authorization ?? headers?.Authorization;
+          if (authHeader === `Bearer ${AGENT_NET_NODE_SENTINEL_TOKEN}`) {
+            let tokenTimer: ReturnType<typeof setTimeout> | null = null;
+            const realToken = await Promise.race([
+              relayOptions.getToken(),
+              new Promise<null>((resolve) => {
+                tokenTimer = setTimeout(() => resolve(null), LEGACY_FALLBACK_TOKEN_TIMEOUT_MS);
+              }),
+            ]).finally(() => {
+              if (tokenTimer !== null) clearTimeout(tokenTimer);
+            });
+            assertCurrent();
+            if (!realToken) {
+              throw new Error('AUTH_TOKEN_UNAVAILABLE');
+            }
+            fallbackHeaders = { ...headers, authorization: `Bearer ${realToken}` };
+          }
+          assertCurrent();
+          return relayOptions.createWebSocket!(url, fallbackHeaders);
         },
       },
       undefined,
@@ -1912,12 +2113,15 @@ export class BrowserNaraController {
     const directoryConfirmed = dlResult.ok || anResult.ok;
     const allDirectoriesConfirmed = dlResult.ok && (!agentNetDirectoryExpected || anResult.ok);
 
+    const peerLinkRttById = this.readPeerLinkRttById();
+
     // 1. Official Device-Link directory
     const legacyNameMetaById = new Map<string, { name: string; selfName?: string | null }>();
     if (dlResult.ok) {
       for (const d of dlResult.devices) {
         if (!d?.deviceId) continue;
         freshDirectoryIds.add(d.deviceId);
+        const online = Boolean(d.online);
         const name = d.name || d.deviceName || d.selfName || d.deviceId.slice(0, 8);
         legacyNameMetaById.set(d.deviceId, {
           name,
@@ -1926,7 +2130,7 @@ export class BrowserNaraController {
         byId.set(d.deviceId, {
           deviceId: d.deviceId,
           name,
-          online: Boolean(d.online),
+          online,
           remoteControlEnabled: Boolean(d.remoteControlEnabled),
           busy: Boolean(d.busy),
           platform: d.platform ?? 'unknown',
@@ -1934,7 +2138,7 @@ export class BrowserNaraController {
           lastSeenAt: normalizeLastSeenAt(d.lastSeenAt),
           transport: 'device-link',
           path: null,
-          rttMs: null,
+          rttMs: online ? (peerLinkRttById.get(d.deviceId) ?? null) : null,
           linked: this.linkedDevices.has(d.deviceId),
           isSelf: d.deviceId === selfId,
         });
@@ -1949,7 +2153,11 @@ export class BrowserNaraController {
         this.knownAgentNetPeers.set(id, entry.certificate);
         freshDirectoryIds.add(id);
         const existing = byId.get(id);
-        const snap = this.agentNetSocket?.peerSnapshot(id);
+        const online = Boolean(entry.online) || Boolean(existing?.online);
+        const transport: RunnerDevice['transport'] = this.isPeerAgentNetFallbackAuthenticated(id)
+          ? 'device-link'
+          : 'agent-net';
+        const snap = this.getPassiveRouteSnapshot(id, transport, peerLinkRttById);
         const partialV2 = this.partialV2Renames.get(id);
         const entryName = entry.name ?? '';
         const entrySelf = entry.selfName ?? null;
@@ -1977,15 +2185,15 @@ export class BrowserNaraController {
         byId.set(id, {
           deviceId: id,
           name: partialOverrideName || preserved || entryName || existing?.name || id.slice(0, 8),
-          online: Boolean(entry.online) || Boolean(existing?.online),
+          online,
           remoteControlEnabled: Boolean(entry.remoteControlEnabled) || Boolean(existing?.remoteControlEnabled),
           busy: entry.busy === true || Boolean(existing?.busy),
           platform: entry.platform || existing?.platform || 'desktop',
           appVersion: entry.appVersion || existing?.appVersion || '',
           lastSeenAt: Math.max(normalizeLastSeenAt(entry.lastSeenAt), existing?.lastSeenAt ?? 0),
-          transport: 'agent-net',
-          path: snap?.path ?? 'relay',
-          rttMs: snap?.path === 'direct' ? (snap.directRttMs ?? snap.rttMs ?? null) : (snap?.rttMs ?? null),
+          transport,
+          path: transport === 'agent-net' ? (snap?.path ?? 'relay') : null,
+          rttMs: online ? (snap?.rttMs ?? null) : null,
           linked: this.linkedDevices.has(id),
           isSelf: id === selfId,
         });
@@ -2000,7 +2208,7 @@ export class BrowserNaraController {
       listEpoch,
       selfId,
       linkedDevices: this.linkedDevices,
-      getRouteSnapshot: (id) => this.agentNetSocket?.peerSnapshot(id),
+      getRouteSnapshot: (id, transport) => this.getPassiveRouteSnapshot(id, transport, peerLinkRttById),
       isAgentNetSupported: (id) => this.agentNetSocket?.supports(id) === true,
     });
 
@@ -2869,7 +3077,8 @@ export class BrowserNaraController {
     if (!result.ok) {
       const code = result.error?.code ?? 'REMOTE_ERROR';
       const message = result.error?.message ?? 'Remote invocation failed';
-      throw Object.assign(new Error(`[${code}] ${message}`), { code });
+      // `deviceAnswered` tells a refusal the device sent back from a request whose reply was lost.
+      throw Object.assign(new Error(`[${code}] ${message}`), { code, deviceAnswered: true });
     }
     return result.result as T;
   }

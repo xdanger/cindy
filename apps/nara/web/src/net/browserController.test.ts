@@ -4484,4 +4484,117 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
     await staleDirPromise;
     expect(controller.getLatestDirectorySnapshot()).toBeNull();
   });
+
+  // Basis: Device-Link reliable transport already collects passive peer-to-peer ACK srttMs
+  // exposed via `routedClient.getPeerLinkSnapshots()`; `BrowserNaraController` must surface that
+  // passive RTT for open Device-Link peers (and refresh it in `reconcileDevicesWithLivePresence`
+  // after initial sync invokes) without sending any probe traffic or mixing transports.
+  // Coverage gap: existing `listDevices()` and `reconcileDevicesWithLivePresence()` tests only
+  // exercised Agent-Net `peerSnapshot` RTT and left Device-Link peers at `rttMs: null`.
+  // Minimal failing input: `listDevices()` with an online Device-Link peer whose
+  // `routedClient.getPeerLinkSnapshots()` has `{ deviceId: 'dl-open', open: true, rttMs: 42 }` ->
+  // previously returned `rttMs: null`.
+  // Tier: unit
+  it('surfaces passive Device-Link peer RTT from routedClient.getPeerLinkSnapshots in listDevices and reconcileDevicesWithLivePresence', async () => {
+    const controller = makeLiveController();
+    let peerSnapshots: Array<{
+      deviceId: string;
+      path: 'direct' | 'relay';
+      rttMs: number | null;
+      open: boolean;
+      sentAgoMs: number | null;
+      receivedAgoMs: number | null;
+    }> = [
+      { deviceId: 'dl-open', path: 'relay', rttMs: 42, open: true, sentAgoMs: 10, receivedAgoMs: 5 },
+      { deviceId: 'dl-closed', path: 'relay', rttMs: 99, open: false, sentAgoMs: 10, receivedAgoMs: 5 },
+      { deviceId: 'dl-offline', path: 'relay', rttMs: 33, open: true, sentAgoMs: 10, receivedAgoMs: 5 },
+      { deviceId: 'an-direct', path: 'relay', rttMs: 77, open: true, sentAgoMs: 10, receivedAgoMs: 5 },
+      { deviceId: 'an-fallback', path: 'relay', rttMs: 65, open: true, sentAgoMs: 10, receivedAgoMs: 5 },
+      { deviceId: 'an-disabled-fallback', path: 'relay', rttMs: 61, open: true, sentAgoMs: 10, receivedAgoMs: 5 },
+    ];
+    const internal = controller as unknown as {
+      officialFetch: ReturnType<typeof vi.fn>;
+      agentNetApi: { directory: ReturnType<typeof vi.fn>; request: ReturnType<typeof vi.fn> } | null;
+      agentNetSocket: {
+        peerSnapshot: ReturnType<typeof vi.fn>;
+        supports: ReturnType<typeof vi.fn>;
+      } | null;
+      routedClient: { getPeerLinkSnapshots: ReturnType<typeof vi.fn> } | null;
+      client: { getPeerLinkSnapshots: ReturnType<typeof vi.fn> } | null;
+      presenceById: Map<string, { snap: PresenceSnapshot; epoch: number }>;
+      authenticatedPeerAgentNetMode: Map<string, boolean>;
+    };
+    internal.officialFetch = vi.fn(async () => ({
+      devices: [
+        { deviceId: 'dl-open', name: 'DL Open', online: true, remoteControlEnabled: true },
+        { deviceId: 'dl-closed', name: 'DL Closed', online: true, remoteControlEnabled: true },
+        { deviceId: 'dl-offline', name: 'DL Offline', online: false, remoteControlEnabled: true },
+        { deviceId: 'dl-later', name: 'DL Later', online: true, remoteControlEnabled: true },
+        { deviceId: 'an-disabled-fallback', name: 'AN Disabled Fallback', online: true, remoteControlEnabled: true },
+      ],
+    }));
+    internal.agentNetApi = {
+      directory: vi.fn(async () => [
+        { certificate: { deviceId: 'an-direct' }, name: 'AN Direct', online: true, remoteControlEnabled: true },
+        { certificate: { deviceId: 'an-fallback' }, name: 'AN Fallback', online: true, remoteControlEnabled: true },
+        { certificate: { deviceId: 'an-disabled-fallback' }, name: 'AN Disabled Fallback', online: true, remoteControlEnabled: true },
+      ]),
+      request: vi.fn(),
+    };
+    internal.agentNetSocket = {
+      peerSnapshot: vi.fn((id: string) =>
+        id === 'an-direct' ? { path: 'direct', directRttMs: 11, rttMs: 28 } : null,
+      ),
+      supports: vi.fn((id: string) => id === 'an-direct' || id === 'an-fallback'),
+    };
+    internal.authenticatedPeerAgentNetMode.set('an-disabled-fallback', false);
+    internal.routedClient = {
+      getPeerLinkSnapshots: vi.fn(() => peerSnapshots),
+    };
+    // Session-routing facade returning a masked/closed snapshot must not hide routedClient's Device-Link RTT.
+    internal.client = {
+      getPeerLinkSnapshots: vi.fn(() => [
+        { deviceId: 'dl-open', path: 'relay', rttMs: null, open: false, sentAgoMs: null, receivedAgoMs: null },
+      ]),
+    };
+
+    const devices = await controller.listDevices();
+    const byId = new Map(devices.map((d) => [d.deviceId, d]));
+    expect(byId.get('dl-open')).toMatchObject({ transport: 'device-link', path: null, rttMs: 42 });
+    expect(byId.get('dl-closed')).toMatchObject({ transport: 'device-link', path: null, rttMs: null });
+    expect(byId.get('dl-offline')).toMatchObject({ transport: 'device-link', online: false, rttMs: null });
+    expect(byId.get('dl-later')).toMatchObject({ transport: 'device-link', path: null, rttMs: null });
+    expect(byId.get('an-direct')).toMatchObject({ transport: 'agent-net', path: 'direct', rttMs: 11 });
+    // Agent-Net rows without authenticated fallback must not borrow Device-Link RTT from another transport.
+    expect(byId.get('an-fallback')).toMatchObject({ transport: 'agent-net', path: 'relay', rttMs: null });
+    // Directory-listed peers with authenticated Agent-Net disabled fallback surface as Device Link with its RTT.
+    expect(byId.get('an-disabled-fallback')).toMatchObject({ transport: 'device-link', path: null, rttMs: 61 });
+
+    // After initial invokes complete:
+    // - `dl-later` gains a passive ACK RTT once its link opens;
+    // - `dl-open` stays online after its link closes, so its stale RTT is cleared;
+    // - `an-direct` going offline via newer presence clears its RTT;
+    // - an unobserved Agent-Net runner (`path: null`) keeps `path: null` instead of guessing `'relay'`.
+    peerSnapshots = [
+      { deviceId: 'dl-open', path: 'relay', rttMs: 42, open: false, sentAgoMs: 10, receivedAgoMs: 5 },
+      { deviceId: 'dl-later', path: 'relay', rttMs: 58, open: true, sentAgoMs: 5, receivedAgoMs: 2 },
+    ];
+    internal.presenceById.set('an-direct', {
+      snap: makePresence({ deviceId: 'an-direct', online: false, remoteControlEnabled: true }),
+      epoch: 10,
+    });
+    const unobservedAgentNet = makeRunner({
+      deviceId: 'an-unobserved',
+      transport: 'agent-net',
+      path: null,
+      rttMs: null,
+    });
+
+    const reconciled = controller.reconcileDevicesWithLivePresence([...devices, unobservedAgentNet], 5);
+    const reconciledById = new Map(reconciled.map((d) => [d.deviceId, d]));
+    expect(reconciledById.get('dl-later')).toMatchObject({ transport: 'device-link', path: null, rttMs: 58 });
+    expect(reconciledById.get('dl-open')).toMatchObject({ online: true, rttMs: null });
+    expect(reconciledById.get('an-direct')).toMatchObject({ online: false, rttMs: null });
+    expect(reconciledById.get('an-unobserved')).toMatchObject({ transport: 'agent-net', path: null, rttMs: null });
+  });
 });

@@ -7,7 +7,8 @@ import {
   RichCallController,
   RichInteractionMemory,
   RichSubmissionController,
-  type RichPluginCaller,
+  type RichCallRequest,
+  type RichPluginCallResult,
   type RichValues,
 } from '@cindy/maker-shared/rich-answer';
 
@@ -180,8 +181,11 @@ export interface RichAnswerHost {
    * `receiptKey` names the button, so its retries can be told apart from another button's send.
    */
   send: ((text: string, receiptKey: string) => Promise<boolean>) | null;
-  /** Runs a plugin tool on the device that owns the thread; null where unsupported. */
-  callPlugin: RichPluginCaller | null;
+  /**
+   * Runs a plugin tool on the device that owns the thread; null where unsupported.
+   * `receiptKey` names the button, so the same press from two tabs is one call.
+   */
+  callPlugin: ((request: RichCallRequest, receiptKey: string) => Promise<RichPluginCallResult>) | null;
 }
 
 const DETACHED_HOST: RichAnswerHost = { stateScope: '', send: null, callPlugin: null };
