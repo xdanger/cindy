@@ -1109,19 +1109,14 @@ function parseProxyTarget(pathname: string): { region: ProxyRegion; service: Pro
 }
 
 const X_NARA_VERSION_HEADER = 'x-nara-version';
-const VERSION_LOOKUP_TIMEOUT_MS = 250;
 // Cache only resolved version strings (never in-flight Promises) so a cancelled or disconnected
 // Worker request context can never stall or poison subsequent `/proxy/*` requests in the isolate.
 const deployedVersionByAssets = new WeakMap<NonNullable<WorkerEnv['ASSETS']>, string>();
 
-async function resolveDeployedVersion(env: WorkerEnv, origin: string): Promise<string | null> {
+function warmDeployedVersion(env: WorkerEnv, origin: string): Promise<string | null> | null {
   const assets = env.ASSETS;
-  if (!assets) return null;
-  const cached = deployedVersionByAssets.get(assets);
-  if (cached) return cached;
-
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  const lookup = (async (): Promise<string | null> => {
+  if (!assets || deployedVersionByAssets.has(assets)) return null;
+  return (async (): Promise<string | null> => {
     try {
       const res = await assets.fetch(new Request(new URL('/version.json', origin).toString()));
       if (!res.ok) return null;
@@ -1134,15 +1129,6 @@ async function resolveDeployedVersion(env: WorkerEnv, origin: string): Promise<s
       return null;
     }
   })();
-
-  const bounded = new Promise<string | null>((resolve) => {
-    timer = setTimeout(() => resolve(null), VERSION_LOOKUP_TIMEOUT_MS);
-  });
-  try {
-    return await Promise.race([lookup, bounded]);
-  } finally {
-    if (timer !== null) clearTimeout(timer);
-  }
 }
 
 function attachDeployedVersionHeader(response: Response, version: string | null): Response {
@@ -1165,12 +1151,16 @@ export async function handleProxyRequest(
   turnLimiter: TurnCredentialLimiter = defaultTurnLimiter,
   diagnosticsLimiter: DiagnosticsIngestLimiter = defaultDiagnosticsLimiter,
   draftsLimiter: DiagnosticsIngestLimiter = defaultDraftsLimiter,
+  ctx?: { waitUntil?: (promise: Promise<unknown>) => void },
 ): Promise<Response> {
   const url = new URL(request.url);
   const isProxyPath = url.pathname.startsWith('/proxy/');
   const isWebSocketUpgrade = request.headers.get('upgrade')?.toLowerCase() === 'websocket';
-  const versionPromise =
-    isProxyPath && !isWebSocketUpgrade ? resolveDeployedVersion(env, url.origin) : null;
+  const warmPromise =
+    isProxyPath && !isWebSocketUpgrade ? warmDeployedVersion(env, url.origin) : null;
+  if (warmPromise && typeof ctx?.waitUntil === 'function') {
+    ctx.waitUntil(warmPromise);
+  }
 
   const response = await handleProxyRequestInner(
     request,
@@ -1181,10 +1171,12 @@ export async function handleProxyRequest(
     diagnosticsLimiter,
     draftsLimiter,
   );
-  if (!versionPromise || response.status === 101) {
+  if (!isProxyPath || isWebSocketUpgrade || response.status === 101 || !env.ASSETS) {
     return response;
   }
-  const version = await versionPromise;
+  // Never delay a completed proxy response waiting for an uncached `/version.json` read;
+  // only attach `x-nara-version` if already resolved/cached by the time the response is ready.
+  const version = deployedVersionByAssets.get(env.ASSETS) ?? null;
   return attachDeployedVersionHeader(response, version);
 }
 
@@ -2364,7 +2356,19 @@ async function handleProxyRequestInner(
 }
 
 export default {
-  async fetch(request: Request, env: WorkerEnv): Promise<Response> {
-    return handleProxyRequest(request, env);
+  async fetch(
+    request: Request,
+    env: WorkerEnv,
+    ctx?: { waitUntil?: (promise: Promise<unknown>) => void },
+  ): Promise<Response> {
+    return handleProxyRequest(
+      request,
+      env,
+      fetch,
+      defaultTurnLimiter,
+      defaultDiagnosticsLimiter,
+      defaultDraftsLimiter,
+      ctx,
+    );
   },
 };

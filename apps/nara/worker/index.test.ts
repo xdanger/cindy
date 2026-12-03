@@ -1514,12 +1514,20 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
       }),
     };
 
+    const pendingWaitUntil: Promise<unknown>[] = [];
+    const ctx = { waitUntil: (p: Promise<unknown>) => pendingWaitUntil.push(p) };
+
     const health1 = await handleProxyRequest(
       new Request('https://runcindy.com/proxy/health'),
       { ASSETS: assets },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      ctx,
     );
     expect(health1.status).toBe(200);
-    expect(health1.headers.get('x-nara-version')).toBe('abc1234567-1796000000000');
+    await Promise.all(pendingWaitUntil);
 
     const ticketRes = await handleProxyRequest(
       new Request('https://runcindy.com/proxy/ws-ticket', {
@@ -1538,6 +1546,17 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
     expect(ticketRes.headers.get('set-cookie')).toContain('__Host-nara_wst_');
     // Cached after first read for this ASSETS binding
     expect(versionReads).toBe(1);
+
+    // Slow / hanging /version.json lookup must never block a completed /proxy/* response
+    const hangingAssets = {
+      fetch: vi.fn(() => new Promise<Response>(() => {})),
+    };
+    const fastRes = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/health'),
+      { ASSETS: hangingAssets },
+    );
+    expect(fastRes.status).toBe(200);
+    expect(fastRes.headers.get('x-nara-version')).toBeNull();
 
     // WebSocket upgrade requests must pass through without cloning/wrapping the response
     const wsUpstream = vi.fn(async () => new Response(null, { status: 200 }));
