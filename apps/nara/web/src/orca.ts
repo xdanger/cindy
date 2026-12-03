@@ -42,24 +42,51 @@ export function resolveOrcaLeadThreadKeyForWorker(
   return null;
 }
 
+function matchesRemoteWorkerProxy(
+  localWorker: UnifiedThread,
+  remoteLabels: ReadonlySet<string>,
+): boolean {
+  if (remoteLabels.size === 0) return false;
+  const title = localWorker.title?.trim().toLowerCase() ?? '';
+  if (!title) return false;
+  for (const label of remoteLabels) {
+    if (
+      title === `worker · ${label}` ||
+      title.endsWith(` · ${label}`)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Projects sidebar threads for Nara:
- * 1. Hides all same-device Orca worker rows (`orcaRole === 'worker'`).
- * 2. Hides active cross-device remote workers (`orcaRemoteLead` without `releasedAt`) when their
- *    Lead is already present in the unified sidebar list (Nara shows all devices together, so the
- *    worker belongs exclusively inside its Lead's collaboration panel).
- * 3. Aggregates active worker `running`, `needsYou`, `pendingInteractionCount`, worker count, and
- *    first attention-needing worker session onto the owning Lead row.
+ * 1. In `active` mode, hides same-device Orca worker rows (`orcaRole === 'worker'`) and active
+ *    cross-device remote workers (`orcaRemoteLead` without `releasedAt`) whose Lead is present
+ *    in the unified sidebar list.
+ * 2. In `archived` mode, keeps archived Worker threads visible so archived Worker transcripts
+ *    remain discoverable in the archive list (active rosters exclude archived Workers).
+ * 3. Aggregates active worker `running`, `needsYou`, `pendingInteractionCount`, deduplicated
+ *    worker count (avoiding double-counting cross-device proxy + remote rows), and first
+ *    attention-needing worker session onto the owning Lead row.
  */
 export function projectSidebarThreadsWithOrca(
   threads: readonly UnifiedThread[],
+  statusMode: 'active' | 'archived' = 'active',
 ): UnifiedThread[] {
+  if (statusMode === 'archived') {
+    return [...threads];
+  }
+
   const byId = new Map<string, UnifiedThread>();
   for (const t of threads) {
     byId.set(t.id, t);
   }
 
-  const workersByLeadId = new Map<string, UnifiedThread[]>();
+  const remoteWorkersByLeadId = new Map<string, UnifiedThread[]>();
+  const remoteLabelsByLeadId = new Map<string, Set<string>>();
+  const localWorkersByLeadId = new Map<string, UnifiedThread[]>();
   const hiddenRemoteWorkerIds = new Set<string>();
 
   for (const t of threads) {
@@ -69,9 +96,15 @@ export function projectSidebarThreadsWithOrca(
       if (lead && lead.status === 'active') {
         hiddenRemoteWorkerIds.add(t.id);
         if (t.status === 'active') {
-          const list = workersByLeadId.get(leadKey) ?? [];
+          const list = remoteWorkersByLeadId.get(leadKey) ?? [];
           list.push(t);
-          workersByLeadId.set(leadKey, list);
+          remoteWorkersByLeadId.set(leadKey, list);
+          const lbl = t.orcaRemoteLead.workerLabel?.trim().toLowerCase();
+          if (lbl) {
+            const set = remoteLabelsByLeadId.get(leadKey) ?? new Set<string>();
+            set.add(lbl);
+            remoteLabelsByLeadId.set(leadKey, set);
+          }
         }
       }
       continue;
@@ -79,9 +112,9 @@ export function projectSidebarThreadsWithOrca(
 
     if (t.orcaRole === 'worker' && t.orcaLeadSessionId && t.status === 'active') {
       const leadKey = makeThreadKey(t.executorId, t.orcaLeadSessionId);
-      const list = workersByLeadId.get(leadKey) ?? [];
+      const list = localWorkersByLeadId.get(leadKey) ?? [];
       list.push(t);
-      workersByLeadId.set(leadKey, list);
+      localWorkersByLeadId.set(leadKey, list);
     }
   }
 
@@ -90,8 +123,14 @@ export function projectSidebarThreadsWithOrca(
     if (t.orcaRole === 'worker') continue;
     if (hiddenRemoteWorkerIds.has(t.id)) continue;
 
-    const boundWorkers = workersByLeadId.get(t.id);
-    if (!boundWorkers || boundWorkers.length === 0) {
+    const remoteWorkers = remoteWorkersByLeadId.get(t.id) ?? [];
+    const remoteLabels = remoteLabelsByLeadId.get(t.id);
+    const localWorkers = (localWorkersByLeadId.get(t.id) ?? []).filter(
+      (lw) => !remoteLabels || !matchesRemoteWorkerProxy(lw, remoteLabels),
+    );
+    const boundWorkers = [...localWorkers, ...remoteWorkers];
+
+    if (boundWorkers.length === 0) {
       if (t.orcaRole === 'lead') {
         result.push({
           ...t,

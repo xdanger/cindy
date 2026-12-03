@@ -136,24 +136,31 @@ export function OrcaWorkerModal({
     for (const item of catalog.allItems) {
       if (item.agentDeviceId) continue;
       let workerAgent: WorkerModalAgent | null = null;
+      let wireModelId = item.modelId;
       if (item.kind === 'plugin') {
         // Plugin engines can run on the Lead host directly.
         if (targetExecutorId !== leadThread.executorId) continue;
         workerAgent = 'acp';
+        const matchedHarness =
+          item.harnesses.find((h) => h.id === item.defaultHarness) ?? item.harnesses[0];
+        wireModelId = matchedHarness?.wireModelId || item.modelId;
       } else {
         const harness = item.defaultHarness;
         if (harness === 'claude-code' || harness === 'codex' || harness === 'pi') {
           workerAgent = harness;
+          const matchedHarness =
+            item.harnesses.find((h) => h.id === harness) ?? item.harnesses[0];
+          wireModelId = matchedHarness?.wireModelId || item.modelId;
         }
       }
-      if (!workerAgent) continue;
-      const key = `${workerAgent}|${item.modelId}|${item.providerId ?? ''}`;
+      if (!workerAgent || !wireModelId) continue;
+      const key = `${workerAgent}|${wireModelId}|${item.providerId ?? ''}`;
       if (seen.has(key)) continue;
       seen.add(key);
       out.push({
         key,
         agent: workerAgent,
-        modelId: item.modelId,
+        modelId: wireModelId,
         providerId: item.providerId || null,
         label: `${item.displayName || item.modelId}${item.providerName ? ` · ${item.providerName}` : ''}`,
       });
@@ -238,18 +245,23 @@ export function OrcaWorkerModal({
       !remoteExecId &&
       leadThread.agentKind === 'acp' &&
       Boolean(leadThread.providerId);
+    if (!chosenModel && remoteExecId && agent === 'acp') {
+      setErrorMsg(t('orca.modal.modelLabel'));
+      return;
+    }
     const effectiveAgent: WorkerModalAgent = chosenModel
       ? chosenModel.agent
       : inheritedAcp
         ? 'acp'
-        : agent === 'acp'
-          ? 'claude-code'
-          : agent;
+        : agent;
     const effectiveProviderId = chosenModel
       ? chosenModel.providerId ?? undefined
       : inheritedAcp
         ? leadThread.providerId ?? undefined
         : undefined;
+    // When choosing an explicit model hosted on the task computer, pass `agentDeviceId: null`
+    // so a Lead whose Agent runs on another computer does not override the chosen local model.
+    const explicitAgentDeviceId = chosenModel ? null : undefined;
     const trimmedTask = task.trim() || undefined;
     const explicitPermission =
       permissionChoice === 'default' ? undefined : permissionChoice;
@@ -264,6 +276,7 @@ export function OrcaWorkerModal({
           ...(trimmedTask ? { delegateTask: trimmedTask } : {}),
           ...(chosenModel ? { model: chosenModel.modelId } : {}),
           ...(effectiveProviderId ? { providerId: effectiveProviderId } : {}),
+          ...(explicitAgentDeviceId !== undefined ? { agentDeviceId: explicitAgentDeviceId } : {}),
           ...(explicitPermission ? { workerPermissionMode: explicitPermission } : {}),
           ...(remoteExecId ? { executionDeviceId: remoteExecId } : {}),
         });
@@ -275,6 +288,7 @@ export function OrcaWorkerModal({
           ...(trimmedTask ? { initialTask: trimmedTask } : {}),
           ...(chosenModel ? { model: chosenModel.modelId } : {}),
           ...(effectiveProviderId ? { providerId: effectiveProviderId } : {}),
+          ...(explicitAgentDeviceId !== undefined ? { agentDeviceId: explicitAgentDeviceId } : {}),
           ...(explicitPermission ? { workerPermissionMode: explicitPermission } : {}),
           ...(remoteExecId ? { executionDeviceId: remoteExecId } : {}),
         });
@@ -467,7 +481,9 @@ export function OrcaWorkerModal({
                     disabled={submitting}
                   >
                     <option value="">
-                      {t('orca.modal.modelDefault', { agent: agentDisplayName(agent) })}
+                      {executionDeviceId !== leadThread.executorId && agent === 'acp'
+                        ? t('orca.modal.modelLabel')
+                        : t('orca.modal.modelDefault', { agent: agentDisplayName(agent) })}
                     </option>
                     {modelChoices.map((choice) => (
                       <option key={choice.key} value={choice.key}>
@@ -523,7 +539,14 @@ export function OrcaWorkerModal({
             <button
               type="submit"
               className="nara-btn-primary"
-              disabled={submitting || !effectiveRole}
+              disabled={
+                submitting ||
+                !effectiveRole ||
+                (!isEdit &&
+                  executionDeviceId !== leadThread.executorId &&
+                  agent === 'acp' &&
+                  !selectedModelKey)
+              }
             >
               {!submitting && <Check size={14} />}
               <span>{submitLabel}</span>

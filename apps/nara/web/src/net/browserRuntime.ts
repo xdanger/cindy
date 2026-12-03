@@ -7671,7 +7671,10 @@ export class BrowserNaraRuntime {
     );
   }
 
-  private static extractDispatchReceipt(raw: Record<string, unknown> | null | undefined): {
+  private static extractDispatchReceipt(
+    raw: Record<string, unknown> | null | undefined,
+    taskRequested: boolean,
+  ): {
     dispatched?: boolean;
     dispatchError?: string | null;
   } {
@@ -7687,14 +7690,17 @@ export class BrowserNaraRuntime {
         : outcomeFailed
           ? false
           : undefined;
-    const dispatchError =
-      outcomeFailed || dispatched === false
-        ? (typeof outcome?.message === 'string' && outcome.message.trim()
-            ? outcome.message.trim()
-            : typeof outcome?.error === 'string' && outcome.error.trim()
-              ? outcome.error.trim()
-              : 'Initial task could not be dispatched')
-        : null;
+    // Creating a worker or enabling collaboration with an omitted task intentionally returns
+    // `dispatched: false` without a failure outcome; only treat that as an error when a task
+    // was actually requested or the host reported a failed dispatchOutcome.
+    const failedToDispatch = outcomeFailed || (taskRequested && dispatched === false);
+    const dispatchError = failedToDispatch
+      ? (typeof outcome?.message === 'string' && outcome.message.trim()
+          ? outcome.message.trim()
+          : typeof outcome?.error === 'string' && outcome.error.trim()
+            ? outcome.error.trim()
+            : 'Initial task could not be dispatched')
+      : null;
     return {
       ...(dispatched !== undefined ? { dispatched } : {}),
       ...(dispatchError ? { dispatchError } : {}),
@@ -7730,7 +7736,7 @@ export class BrowserNaraRuntime {
         ok: true,
         workerId: typeof raw?.workerId === 'string' ? raw.workerId : undefined,
         workerSessionId: typeof raw?.workerSessionId === 'string' ? raw.workerSessionId : undefined,
-        ...BrowserNaraRuntime.extractDispatchReceipt(raw),
+        ...BrowserNaraRuntime.extractDispatchReceipt(raw, Boolean(options.delegateTask?.trim())),
       };
     });
   }
@@ -7784,7 +7790,7 @@ export class BrowserNaraRuntime {
         workerId: typeof raw?.workerId === 'string' ? raw.workerId : undefined,
         workerSessionId: typeof raw?.workerSessionId === 'string' ? raw.workerSessionId : undefined,
         softLimitExceeded: raw?.softLimitExceeded === true,
-        ...BrowserNaraRuntime.extractDispatchReceipt(raw),
+        ...BrowserNaraRuntime.extractDispatchReceipt(raw, Boolean(options.initialTask?.trim())),
       };
     });
   }
@@ -7811,11 +7817,20 @@ export class BrowserNaraRuntime {
       'acknowledgeOrcaWorkerDone',
       [leadThreadId, workerId],
       async () => {
-        await this.controller
-          .invoke(parsed.executorId, 'maker:worker:acknowledge-done', [
+        try {
+          await this.controller.invoke(parsed.executorId, 'maker:worker:acknowledge-done', [
             { leadSessionId: parsed.sessionId, workerId },
-          ])
-          .catch(() => undefined);
+          ]);
+        } catch (err) {
+          // Only suppress CHANNEL_NOT_ALLOWED for older peers; propagate transient failures so
+          // the caller can retry acknowledgement on the next visible check.
+          const code = (err as { code?: unknown } | null)?.code;
+          const msg = err instanceof Error ? err.message : String(err ?? '');
+          if (code === 'CHANNEL_NOT_ALLOWED' || /CHANNEL_NOT_ALLOWED/i.test(msg)) {
+            return;
+          }
+          throw err;
+        }
       },
       { retryOnFailover: true },
     );

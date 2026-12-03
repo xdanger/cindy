@@ -1572,14 +1572,20 @@ export function App() {
     searchOpen;
   const chatCoveredRef = useRef(chatCovered);
   chatCoveredRef.current = chatCovered;
+  // Updated later in render once compact collaboration layout / Orca modal state are computed.
+  const leadPaneHiddenByCollabRef = useRef(false);
   useEffect(() => {
     const gate = readReceiptGateRef.current;
     const viewedId = getViewedThreadId();
-    // Scrolled up or covered by the mobile drawer, the latest reply is not what the user sees.
-    const scroller = document.querySelector<HTMLElement>('.nara-thread-scroll');
+    // Scrolled up or covered by the mobile drawer / compact collab panel, the latest reply is not what the user sees.
+    const scroller =
+      document.querySelector<HTMLElement>('.nara-thread-primary-pane .nara-thread-scroll') ??
+      document.querySelector<HTMLElement>('.nara-thread-scroll');
     const isTailVisible = () =>
       !chatCoveredRef.current &&
+      !leadPaneHiddenByCollabRef.current &&
       scroller !== null &&
+      scroller.clientHeight > 0 &&
       scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= READ_RECEIPT_TAIL_SLACK_PX;
     const tailVisible = isTailVisible();
     const threadId = gate.next({
@@ -4176,6 +4182,7 @@ export function App() {
           ),
           scheduleIndex,
         ),
+        statusMode,
       ),
     [threads, pendingCreationsById, statusMode, scheduleIndex],
   );
@@ -4327,8 +4334,21 @@ export function App() {
       Boolean(activeThread.orcaRemoteLead && activeThread.orcaRemoteLead.releasedAt == null);
     if (!isDirectWorker) return;
     let cancelled = false;
+    const canOpenLeadCollab = (leadThreadKey: string): boolean => {
+      if (controller?.status !== 'online') return false;
+      const parsedLead = parseThreadKey(leadThreadKey);
+      if (!parsedLead) return false;
+      const cachedLead = threadsRef.current.find((t) => t.id === leadThreadKey);
+      if (cachedLead && cachedLead.status !== 'active') return false;
+      const leadRunner = runners.find((r) => r.deviceId === parsedLead.executorId);
+      if (leadRunner) {
+        return leadRunner.online;
+      }
+      return Boolean(cachedLead?.executorOnline);
+    };
     const redirectToLead = (leadThreadKey: string) => {
       if (cancelled || !leadThreadKey || leadThreadKey === activeThread.id) return;
+      if (!canOpenLeadCollab(leadThreadKey)) return;
       navigate(
         {
           kind: 'threads',
@@ -4357,7 +4377,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [activeThread, auth?.authenticated, controller?.status, navigate]);
+  }, [activeThread, auth?.authenticated, controller?.status, navigate, runners]);
 
   const syncActiveThreadWorkerInUrl = useCallback(
     (workerSessionId: string | null) => {
@@ -4382,6 +4402,11 @@ export function App() {
   const orcaPanelVisible = Boolean(
     activeIsOrcaLead && (compactCollabLayout ? mobileOrcaOpen : !orcaPanelCollapsed),
   );
+  const leadPaneHiddenByCollab = (compactCollabLayout && orcaPanelVisible) || orcaModalMode !== null;
+  leadPaneHiddenByCollabRef.current = leadPaneHiddenByCollab;
+  useEffect(() => {
+    setReadReceiptTick((n) => n + 1);
+  }, [leadPaneHiddenByCollab]);
 
   const orcaTeam = useOrcaTeam({
     leadThread: activeThread,
@@ -7440,7 +7465,8 @@ export function App() {
             setOrcaPanelCollapsed(false);
             saveOrcaPanelCollapsed(false);
             if (compactCollabLayout) setMobileOrcaOpen(true);
-            if (res.dispatched === false || res.dispatchError) {
+            const taskRequested = Boolean(opts.delegateTask?.trim());
+            if (res.dispatchError || (taskRequested && res.dispatched === false)) {
               showToast(
                 t('orca.toast.dispatchFailed', { reason: res.dispatchError || '' }).trim(),
                 'error',
@@ -7452,7 +7478,8 @@ export function App() {
             const res = await orcaTeam.createWorker(targetLeadId, opts);
             setOrcaPanelCollapsed(false);
             saveOrcaPanelCollapsed(false);
-            if (res.dispatched === false || res.dispatchError) {
+            const taskRequested = Boolean(opts.initialTask?.trim());
+            if (res.dispatchError || (taskRequested && res.dispatched === false)) {
               showToast(
                 t('orca.toast.dispatchFailed', { reason: res.dispatchError || '' }).trim(),
                 'error',

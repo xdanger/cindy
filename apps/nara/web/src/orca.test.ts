@@ -110,10 +110,18 @@ describe('Orca collaboration projection and routing helpers', () => {
       },
     });
 
+    const localProxyForRemote = makeThread({
+      id: 'dev-a::worker-proxy-remote',
+      title: 'Worker · developer · remote-dev',
+      orcaRole: 'worker',
+      orcaLeadSessionId: 'lead-1',
+    });
+
     const projected = projectSidebarThreadsWithOrca([
       lead,
       localWorker,
       archivedLocalWorker,
+      localProxyForRemote,
       boundRemoteWorker,
       releasedRemoteWorker,
       orphanRemoteWorker,
@@ -129,8 +137,13 @@ describe('Orca collaboration projection and routing helpers', () => {
     expect(projectedLead.needsYou).toBe(true);
     expect(projectedLead.waitingOn).toBe('user');
     expect(projectedLead.pendingInteractionCount).toBe(1);
+    // Proxy + real remote session count once (localWorker + boundRemoteWorker = 2, not 3).
     expect(projectedLead.orcaWorkerCount).toBe(2);
     expect(projectedLead.orcaAttentionWorkerId).toBe('worker-remote');
+
+    // Archived mode retains archived Worker history rows so they remain discoverable.
+    const archivedProjected = projectSidebarThreadsWithOrca([archivedLocalWorker], 'archived');
+    expect(archivedProjected.map((t) => t.id)).toEqual(['dev-a::worker-archived']);
   });
 
   // Test value:

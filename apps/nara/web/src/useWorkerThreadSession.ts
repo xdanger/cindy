@@ -163,6 +163,7 @@ export function useWorkerThreadSession({
 
   const clearedAtRef = useRef<number | null>(null);
   const loadSeqRef = useRef(0);
+  const liveRevisionRef = useRef(0);
   const prevSubscribedIdRef = useRef<string | null>(null);
   const captureScrollAnchorRef = useRef<(() => void) | null>(null);
   const awaitingTimerRef = useRef<number | null>(null);
@@ -178,6 +179,7 @@ export function useWorkerThreadSession({
   const loadMessages = useCallback(
     async (targetId: string, opts?: { silent?: boolean; forceReplace?: boolean }) => {
       const seq = ++loadSeqRef.current;
+      const revAtStart = liveRevisionRef.current;
       if (!opts?.silent) {
         setLoadingMessages(true);
       }
@@ -206,18 +208,34 @@ export function useWorkerThreadSession({
           setMessages(merged.messages);
           setHasMoreOlder(merged.hasMoreOlder);
         }
-        if (Array.isArray(res.pendingInteractions)) {
-          setPendingInteractions(res.pendingInteractions);
-          setPendingInteractionsKnown(true);
-        }
-        if (typeof res.inTurn === 'boolean') {
-          setInTurn(res.inTurn);
-          if (res.inTurn) clearAwaitingTurnStart();
+        // Preserve newer live state if streaming/activity/interaction events arrived mid-read.
+        if (liveRevisionRef.current === revAtStart) {
+          const latestLive = api.peekThreadLiveState(targetId);
+          if (latestLive) {
+            setInTurn(latestLive.inTurn);
+            if (latestLive.inTurn) clearAwaitingTurnStart();
+            setPendingInteractions(latestLive.pendingInteractions);
+            setPendingInteractionsKnown(true);
+            if (latestLive.inputProjection) {
+              setInputProjection(latestLive.inputProjection);
+            }
+          } else {
+            if (Array.isArray(res.pendingInteractions)) {
+              setPendingInteractions(res.pendingInteractions);
+              setPendingInteractionsKnown(true);
+            }
+            if (typeof res.inTurn === 'boolean') {
+              setInTurn(res.inTurn);
+              if (res.inTurn) clearAwaitingTurnStart();
+            }
+          }
         }
         void api
           .getThreadInputProjection(targetId)
           .then((proj) => {
-            if (threadIdRef.current === targetId) setInputProjection(proj ?? null);
+            if (threadIdRef.current === targetId && liveRevisionRef.current === revAtStart) {
+              setInputProjection(proj ?? null);
+            }
           })
           .catch(() => undefined);
       } catch {
@@ -332,6 +350,7 @@ export function useWorkerThreadSession({
       if (event.type === 'thread-live-state') {
         const snap = event.data;
         if (snap.threadId !== activeId) return;
+        liveRevisionRef.current += 1;
         setStreaming(snap.streaming);
         setInTurn(snap.inTurn);
         if (
@@ -423,6 +442,7 @@ export function useWorkerThreadSession({
       }
 
       if (channel === 'local-db:sessions:activity') {
+        liveRevisionRef.current += 1;
         const phase = typeof payload.phase === 'string' ? payload.phase : '';
         const classified = classifyActivityPhase(phase);
         const running = classified === 'running';
@@ -432,6 +452,7 @@ export function useWorkerThreadSession({
       }
 
       if (channel === SESSION_SYNC_CHANNEL) {
+        liveRevisionRef.current += 1;
         const ev =
           payload.event && typeof payload.event === 'object'
             ? (payload.event as { type?: string; data?: Record<string, unknown> })
@@ -458,6 +479,7 @@ export function useWorkerThreadSession({
       }
 
       if (channel === 'maker:interaction-request' && payload.request) {
+        liveRevisionRef.current += 1;
         const req = payload.request as InteractionRequest;
         setPendingInteractions((prev) => {
           const idx = prev.findIndex((x) => (x.request?.requestId ?? x.requestId) === req.requestId);
@@ -469,6 +491,7 @@ export function useWorkerThreadSession({
       }
 
       if (channel === 'maker:interaction-dismissed' && typeof payload.requestId === 'string') {
+        liveRevisionRef.current += 1;
         const reqId = payload.requestId;
         setPendingInteractions((prev) =>
           prev.filter((x) => (x.request?.requestId ?? x.requestId) !== reqId),
@@ -477,6 +500,7 @@ export function useWorkerThreadSession({
       }
 
       if (channel === 'maker:input:projection') {
+        liveRevisionRef.current += 1;
         const normalized = normalizeInputProjection(payload);
         if (normalized) {
           setInputProjection(normalized);
@@ -517,6 +541,7 @@ export function useWorkerThreadSession({
       }
 
       if (channel === 'maker:event' && payload.event) {
+        liveRevisionRef.current += 1;
         const ev = payload.event as { type?: string; data?: Record<string, unknown> };
         if (
           (ev.type === 'status' && ev.data?.isRunning === false) ||
