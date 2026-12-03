@@ -248,7 +248,20 @@ export type NaraRuntimeEvent =
 const ANSWER_PLUGIN_CALL_RPC_TIMEOUT_MS =
   (resolveRemoteInvokeTimeoutMs(RICH_ANSWER_CALL_CHANNEL) ?? 330_000) + 15_000;
 
-/** The request left this browser but no answer came back: the plugin tool may or may not have run. */
+/**
+ * Refusals the device raises before it resolves or runs the tool (see Desktop's
+ * `mcp-apps/answerPluginCall.ts` and its handler in `mcp-apps/ipc.ts`). Only these, and a
+ * device too old to know the channel, prove that nothing ran.
+ */
+const ANSWER_CALL_REFUSED_BEFORE_RUNNING =
+  /\b(?:ANSWER_CALL_OWNER_ONLY|ANSWER_CALL_INVALID_REQUEST|ANSWER_CALL_BUSY|ANSWER_CALL_REMOTE_UNSUPPORTED|ANSWER_CALL_NOT_READY|CHANNEL_NOT_ALLOWED)\b/;
+
+function refusedBeforeRunning(err: unknown): boolean {
+  if (!err || typeof err !== 'object' || !(err as { deviceAnswered?: unknown }).deviceAnswered) return false;
+  return ANSWER_CALL_REFUSED_BEFORE_RUNNING.test(err instanceof Error ? err.message : '');
+}
+
+/** The request reached the link but its outcome is not known: the plugin tool may or may not have run. */
 export type AnswerPluginCallOutcome = RichPluginCallResult | { ok: false; message: ''; unconfirmed: true };
 const ANSWER_PLUGIN_CALL_UNCONFIRMED: AnswerPluginCallOutcome = { ok: false, message: '', unconfirmed: true };
 
@@ -6702,19 +6715,22 @@ export class BrowserNaraRuntime {
     const call = (async (): Promise<AnswerPluginCallOutcome> => {
       const parsed = parseThreadKey(threadId);
       if (!parsed) throw new Error('Invalid thread id');
-      let dispatched = false;
+      let written = false;
       try {
         await this.controller.ensureLink(parsed.executorId);
         return await this.controller.invoke<RichPluginCallResult>(
           parsed.executorId,
           RICH_ANSWER_CALL_CHANNEL,
           [parsed.sessionId, request],
-          { beforeDispatch: () => { dispatched = true; } },
+          // A click always reaches the device: an earlier identical click's result is not reused.
+          { onRequestWritten: () => { written = true; }, noResultCache: true },
         );
       } catch (err) {
-        const deviceAnswered = Boolean(err && typeof err === 'object' && (err as { deviceAnswered?: unknown }).deviceAnswered);
-        // Never sent, or refused by the device itself: the tool did not run.
-        if (!dispatched || deviceAnswered) throw err;
+        // Never written to the link, or turned away by the device before it ran anything.
+        if (!written || refusedBeforeRunning(err)) throw err;
+        // Anything else, a device error included, leaves open whether the tool ran: the device
+        // also answers with an error when the tool ran and a check after it failed, or when a
+        // result was too large to send back.
         return ANSWER_PLUGIN_CALL_UNCONFIRMED;
       }
     })().finally(() => {

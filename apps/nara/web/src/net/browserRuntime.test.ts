@@ -3235,30 +3235,50 @@ describe('BrowserNaraRuntime & review regressions', () => {
     it.each([
       {
         name: 'the device answers with a result',
-        invoke: async () => ({ ok: true, result: { id: 7 } }),
+        invoke: async (written: () => void) => {
+          written();
+          return { ok: true, result: { id: 7 } };
+        },
         linked: true,
         expected: { ok: true, result: { id: 7 } },
       },
       {
-        name: 'the request left but no answer came back',
-        invoke: async (opts?: { beforeDispatch?: () => void }) => {
-          opts?.beforeDispatch?.();
+        name: 'the request was written but no answer came back',
+        invoke: async (written: () => void) => {
+          written();
           throw Object.assign(new Error('[INVOKE_TIMEOUT] timed out'), { code: 'INVOKE_TIMEOUT' });
         },
         linked: true,
         expected: { ok: false, message: '', unconfirmed: true },
       },
       {
-        name: 'the device itself refuses',
-        invoke: async (opts?: { beforeDispatch?: () => void }) => {
-          opts?.beforeDispatch?.();
-          throw Object.assign(new Error('[REMOTE_ERROR] ANSWER_CALL_BUSY'), { code: 'REMOTE_ERROR', deviceAnswered: true });
+        name: 'the device reports an error from after the tool ran',
+        invoke: async (written: () => void) => {
+          written();
+          throw Object.assign(new Error('[PRECONDITION_FAILED] ANSWER_CALL_CHANGED'), { code: 'PRECONDITION_FAILED', deviceAnswered: true });
+        },
+        linked: true,
+        expected: { ok: false, message: '', unconfirmed: true },
+      },
+      {
+        name: 'the device turns the call away before running anything',
+        invoke: async (written: () => void) => {
+          written();
+          throw Object.assign(new Error('[PRECONDITION_FAILED] ANSWER_CALL_BUSY'), { code: 'PRECONDITION_FAILED', deviceAnswered: true });
         },
         linked: true,
         expected: 'ANSWER_CALL_BUSY',
       },
       {
-        name: 'the request never leaves this browser',
+        name: 'the link is up but the request is refused before it is written',
+        invoke: async () => {
+          throw Object.assign(new Error('[BACKPRESSURE] send queue full'), { code: 'BACKPRESSURE' });
+        },
+        linked: true,
+        expected: 'BACKPRESSURE',
+      },
+      {
+        name: 'the link cannot be opened',
         invoke: async () => ({ ok: true, result: {} }),
         linked: false,
         expected: 'LINK_NOT_OPEN',
@@ -3269,8 +3289,8 @@ describe('BrowserNaraRuntime & review regressions', () => {
       vi.spyOn(rt.controller, 'ensureLink').mockImplementation(async () => {
         if (!linked) throw Object.assign(new Error('[LINK_NOT_OPEN] link closed'), { code: 'LINK_NOT_OPEN' });
       });
-      const sent = vi.spyOn(rt.controller, 'invoke').mockImplementation(((_d: string, _c: string, _a?: unknown[], opts?: { beforeDispatch?: () => void }) =>
-        invoke(opts)) as typeof rt.controller.invoke);
+      const sent = vi.spyOn(rt.controller, 'invoke').mockImplementation(((_d: string, _c: string, _a?: unknown[], opts?: { onRequestWritten?: () => void }) =>
+        invoke(() => opts?.onRequestWritten?.())) as typeof rt.controller.invoke);
 
       const outcome = rt.callAnswerPlugin('dev-1::s-1', request, 'receipt-1');
       if (typeof expected === 'string') {
@@ -3282,6 +3302,8 @@ describe('BrowserNaraRuntime & review regressions', () => {
       expect(sent).toHaveBeenCalledTimes(linked ? 1 : 0);
       if (linked) {
         expect(sent.mock.calls[0]!.slice(0, 3)).toEqual(['dev-1', 'maker:answer-plugin-call:v1', ['s-1', request]]);
+        // A click always reaches the device instead of being answered from an earlier one.
+        expect(sent.mock.calls[0]![3]).toMatchObject({ noResultCache: true });
       }
       rt.dispose();
     });
