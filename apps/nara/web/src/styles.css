@@ -2923,6 +2923,11 @@ button:disabled {
   display: none;
 }
 
+/* With no header glyph above it, the rail starts at the first node. */
+.nara-activity-group[data-activity-headless] .nara-activity-item:first-child::before {
+  display: none;
+}
+
 .nara-activity-row {
   position: relative;
   display: flex;
@@ -3228,6 +3233,480 @@ button.nara-activity-file:disabled .nara-activity-file-name {
   color: var(--nara-fg-secondary);
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+/* Work fold. A turn's process as one line: how long it took, then the rhythm of its steps as
+   ticks. Each child folds on its own grid track, so a phase that finishes mid-run closes into the
+   line while the phase after it stays in view. */
+.nara-fold {
+  --fold-gap: 14px;
+}
+
+.nara-fold-header .nara-activity-chevron {
+  margin-left: -3px;
+}
+
+.nara-fold[data-fold-settled] > .nara-fold-header .nara-activity-glyph-ring {
+  border-color: currentColor;
+  animation: nara-activity-ring-out 0.5s ease-out backwards;
+}
+
+.nara-fold[data-fold-settled] > .nara-fold-header .nara-activity-glyph-dot {
+  animation: nara-activity-dot-in 0.42s var(--activity-ease) backwards;
+}
+
+.nara-fold[data-fold-settled] > .nara-fold-header .nara-activity-header-text {
+  animation: nara-activity-label-in 0.36s var(--activity-ease) backwards;
+}
+
+/* Ticks sit on a centre line like a waveform. When the line is too narrow the oldest ticks are the
+   ones cut, so the step the run is on stays in view. */
+.nara-fold-beats {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  min-width: 0;
+  height: 14px;
+  margin-left: 2px;
+  overflow: hidden;
+  color: var(--nara-fg-muted);
+  opacity: 0.55;
+  transition: opacity 0.16s ease;
+}
+
+.nara-fold-header:hover .nara-fold-beats,
+.nara-fold-header[aria-expanded='true'] .nara-fold-beats,
+.nara-fold[data-fold-running='true'] .nara-fold-beats {
+  opacity: 0.9;
+}
+
+.nara-fold-beat-cluster {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 2px;
+}
+
+.nara-fold-beat {
+  display: block;
+  flex-shrink: 0;
+  width: 2px;
+  height: 3px;
+  border-radius: 1px;
+  background: currentColor;
+}
+
+.nara-fold-beat[data-level='2'] {
+  height: 6px;
+}
+
+.nara-fold-beat[data-level='3'] {
+  height: 9px;
+}
+
+.nara-fold-beat[data-level='4'] {
+  height: 13px;
+}
+
+.nara-fold-beat[data-error] {
+  background: var(--nara-red);
+}
+
+.nara-fold-beat[data-live] {
+  background: var(--activity-beam);
+}
+
+.nara-fold-section {
+  display: grid;
+  grid-template-rows: 1fr;
+  min-width: 0;
+  transition:
+    grid-template-rows 0.3s var(--activity-ease),
+    opacity 0.22s ease;
+}
+
+.nara-fold-section[data-open='false'] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+}
+
+.nara-fold-section-clip {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.nara-fold-section-pad {
+  padding-top: var(--fold-gap);
+}
+
+/* Opened by the viewer, the finished phases read as a log beside the reply they led to: smaller
+   and quieter. A phase folding away on its own keeps its look until it is gone. */
+.nara-fold[data-fold-expanded] .nara-fold-section:not([data-tail]) .nara-msg-assistant {
+  color: var(--nara-fg-secondary);
+  font-size: 0.84375rem;
+  line-height: 1.6;
+}
+
+.nara-fold > .nara-tool-media {
+  margin-top: var(--fold-gap);
+}
+
+@media (forced-colors: active) {
+  .nara-fold-beat {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+  .nara-fold-beat[data-live] {
+    background: Highlight;
+  }
+}
+
+/* Pull request panel. One line per request linked to the task: its state, its checks as
+   proportions of a bar, and the one thing that matters about it now. */
+.nara-pr-panel {
+  --pr-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --pr-good: var(--nara-green);
+  --pr-bad: var(--nara-red);
+  --pr-wait: var(--nara-amber);
+  --pr-done: var(--nara-tag-purple);
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  padding: 0 4px 0 9px;
+  border: 1px solid var(--nara-border);
+  border-radius: 12px;
+}
+
+.nara-pr-row {
+  min-width: 0;
+}
+
+.nara-pr-row + .nara-pr-row {
+  border-top: 1px solid var(--nara-border);
+}
+
+.nara-pr-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 38px;
+}
+
+.nara-pr-glyph {
+  position: relative;
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  color: var(--nara-fg-muted);
+}
+
+.nara-pr-glyph::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.13;
+}
+
+.nara-pr-glyph[data-state='open'] {
+  color: var(--pr-good);
+}
+
+.nara-pr-glyph[data-state='merged'] {
+  color: var(--pr-done);
+}
+
+.nara-pr-glyph[data-state='closed'] {
+  color: var(--pr-bad);
+}
+
+.nara-pr-glyph-icon {
+  position: relative;
+  display: flex;
+}
+
+/* Checks in flight: a light circles the glyph. Transform only, on an HTML box. */
+.nara-pr-glyph-orbit {
+  position: absolute;
+  inset: -2.5px;
+  border: 1.5px solid transparent;
+  border-top-color: currentColor;
+  border-radius: 50%;
+  opacity: 0.75;
+  animation: nara-activity-orbit 1.4s cubic-bezier(0.5, 0.15, 0.5, 0.85) infinite;
+}
+
+.nara-pr-glyph-ripple {
+  position: absolute;
+  inset: 0;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.nara-pr-link {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
+  color: var(--nara-fg);
+  font-size: 0.84375rem;
+  line-height: 1.45;
+  text-decoration: none;
+}
+
+.nara-pr-number {
+  flex-shrink: 0;
+  color: var(--nara-fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.nara-pr-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-decoration: underline;
+  text-decoration-color: transparent;
+  text-underline-offset: 3px;
+  transition: text-decoration-color 0.16s ease;
+}
+
+.nara-pr-link:hover .nara-pr-title,
+.nara-pr-link:focus-visible .nara-pr-title {
+  text-decoration-color: var(--nara-fg-muted);
+}
+
+.nara-pr-link:focus-visible,
+.nara-pr-toggle:focus-visible {
+  outline: 1.5px solid var(--nara-border-strong);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+.nara-pr-meter {
+  display: flex;
+  flex-shrink: 0;
+  width: 48px;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--nara-fg-muted) 18%, transparent);
+}
+
+.nara-pr-meter-part {
+  position: relative;
+  flex-basis: 0;
+  min-width: 0;
+  overflow: hidden;
+  transition: flex-grow 0.6s var(--pr-ease);
+}
+
+.nara-pr-meter-part[data-kind='failed'] {
+  background: var(--pr-bad);
+}
+
+.nara-pr-meter-part[data-kind='pending'] {
+  background: color-mix(in srgb, var(--pr-wait) 38%, transparent);
+}
+
+.nara-pr-meter-part[data-kind='passed'] {
+  background: var(--pr-good);
+}
+
+.nara-pr-meter-part[data-kind='skipped'] {
+  background: color-mix(in srgb, var(--nara-fg-muted) 45%, transparent);
+}
+
+.nara-pr-meter-sheen {
+  position: absolute;
+  inset: 0;
+  width: 70%;
+  background: linear-gradient(90deg, transparent, var(--pr-wait), transparent);
+  animation: nara-pr-sheen 1.7s linear infinite;
+}
+
+@keyframes nara-pr-sheen {
+  from {
+    transform: translateX(-110%);
+  }
+  to {
+    transform: translateX(160%);
+  }
+}
+
+.nara-pr-headline {
+  flex-shrink: 0;
+  color: var(--nara-fg-muted);
+  font-size: 0.78125rem;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.nara-pr-row[data-tone='good'] .nara-pr-headline {
+  color: var(--pr-good);
+}
+
+.nara-pr-row[data-tone='bad'] .nara-pr-headline {
+  color: var(--pr-bad);
+}
+
+.nara-pr-row[data-tone='wait'] .nara-pr-headline {
+  color: var(--pr-wait);
+}
+
+.nara-pr-row[data-tone='done'] .nara-pr-headline {
+  color: var(--pr-done);
+}
+
+.nara-pr-toggle {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  margin-left: -4px;
+  border-radius: 6px;
+}
+
+.nara-pr-toggle:hover .nara-activity-chevron {
+  opacity: 1;
+}
+
+.nara-pr-detail {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition:
+    grid-template-rows 0.28s var(--pr-ease),
+    opacity 0.2s ease;
+}
+
+.nara-pr-detail[data-open='false'] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+}
+
+.nara-pr-detail-clip {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.nara-pr-detail-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+  padding: 0 8px 10px 32px;
+  color: var(--nara-fg-muted);
+  font-size: 0.75rem;
+  line-height: 1.5;
+}
+
+.nara-pr-branches,
+.nara-pr-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  min-width: 0;
+}
+
+.nara-pr-facts {
+  gap: 2px 12px;
+}
+
+.nara-pr-branch {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+  font-size: 0.71875rem;
+  letter-spacing: -0.01em;
+}
+
+.nara-pr-sep {
+  opacity: 0.6;
+}
+
+.nara-pr-fact {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.nara-pr-fact[data-kind='failed'] {
+  color: var(--pr-bad);
+}
+
+.nara-pr-fact[data-kind='pending'],
+.nara-pr-fact[data-kind='threads'] {
+  color: var(--pr-wait);
+}
+
+.nara-pr-fact[data-kind='passed'] {
+  color: var(--pr-good);
+}
+
+.nara-pr-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* On a narrow column the headline says what the bar would, and takes a line of its own so a long
+   translation cannot push the link or the details button out of the row. */
+@container (max-width: 440px) {
+  .nara-pr-meter {
+    display: none;
+  }
+  .nara-pr-line {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    column-gap: 10px;
+    padding: 6px 0;
+  }
+  .nara-pr-headline {
+    grid-row: 2;
+    grid-column: 2;
+    white-space: normal;
+  }
+  .nara-pr-toggle {
+    grid-row: 1;
+    grid-column: 3;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-pr-panel *,
+  .nara-pr-panel *::before,
+  .nara-pr-panel *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+  .nara-pr-glyph-orbit,
+  .nara-pr-meter-sheen {
+    display: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .nara-pr-meter-part {
+    forced-color-adjust: none;
+  }
 }
 
 .nara-turn-pulse {

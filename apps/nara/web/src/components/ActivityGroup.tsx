@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ChevronRight, FileText, Image as ImageIcon } from 'lucide-react';
 import type { FilePreviewTarget } from '../filePreview';
 import { useI18n } from '../i18n';
+import { useElapsedMs } from '../useElapsedMs';
 import {
   buildActivityHeaderLabel,
   formatActivityDuration,
@@ -243,6 +244,7 @@ export function ActivityGroup({
   startedAtMs,
   durationMs,
   visible = true,
+  headless = false,
   fileLinks,
 }: {
   steps: readonly ActivityStep[];
@@ -250,6 +252,11 @@ export function ActivityGroup({
   startedAtMs?: number;
   durationMs?: number;
   visible?: boolean;
+  /**
+   * While running, show the live steps without a header of their own: the work fold above
+   * already says the turn is working and for how long.
+   */
+  headless?: boolean;
   /** When given, a step's file becomes a link that opens it. */
   fileLinks?: ActivityFileLinks;
 }) {
@@ -280,44 +287,9 @@ export function ActivityGroup({
     return () => window.clearTimeout(timer);
   }, [justSettled]);
 
-  const [elapsedMs, setElapsedMs] = useState(() =>
-    startedAtMs !== undefined ? Math.max(0, Date.now() - startedAtMs) : 0,
-  );
+  const elapsedMs = useElapsedMs(running, startedAtMs, visible);
 
-  useEffect(() => {
-    if (!running || startedAtMs === undefined || !visible) return;
-    let timer: number | null = null;
-    const update = () => setElapsedMs(Math.max(0, Date.now() - startedAtMs));
-    const startTimer = () => {
-      if (timer !== null) return;
-      update();
-      timer = window.setInterval(update, 1000);
-    };
-    const stopTimer = () => {
-      if (timer === null) return;
-      window.clearInterval(timer);
-      timer = null;
-    };
-    const onVisibilityChange = () => {
-      if (typeof document !== 'undefined' && document.hidden) {
-        stopTimer();
-      } else {
-        startTimer();
-      }
-    };
-    onVisibilityChange();
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', onVisibilityChange);
-    }
-    return () => {
-      stopTimer();
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', onVisibilityChange);
-      }
-    };
-  }, [running, startedAtMs, visible]);
-
-  const view = resolveActivityGroupView({ steps, running, expanded });
+  const view = resolveActivityGroupView({ steps, running, expanded: expanded && !(headless && running) });
   const visibleCount = view.visibleSteps.length;
 
   // Keep the rows mounted while the list folds shut, then drop them.
@@ -429,9 +401,10 @@ export function ActivityGroup({
     <div
       className="nara-activity-group"
       data-activity-running={running ? 'true' : 'false'}
+      data-activity-headless={headless && running ? 'true' : undefined}
       data-activity-settled={justSettled ? 'true' : undefined}
     >
-      {view.canToggle ? (
+      {headless && running ? null : view.canToggle ? (
         <button
           type="button"
           className={`nara-activity-header ${running ? 'is-running' : ''}`}
