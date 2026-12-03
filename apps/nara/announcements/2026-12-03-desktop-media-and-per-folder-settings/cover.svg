@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 240" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="640" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#19162B"/>
+      <stop offset="52%" stop-color="#2B2352"/>
+      <stop offset="100%" stop-color="#16263F"/>
+    </linearGradient>
+    <radialGradient id="glowA" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(190 120) rotate(12) scale(220 140)">
+      <stop offset="0%" stop-color="#A28FE1" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="#A28FE1" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowB" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(490 110) rotate(-14) scale(210 135)">
+      <stop offset="0%" stop-color="#E8A16D" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#E8A16D" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+    </linearGradient>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#3B4F86"/>
+      <stop offset="100%" stop-color="#8EC7E4" stop-opacity="0.7"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="640" height="240" fill="url(#bg)"/>
+  <rect width="640" height="240" fill="url(#glowA)"/>
+  <rect width="640" height="240" fill="url(#glowB)"/>
+
+  <!-- Subtle grid -->
+  <g stroke="#FFFFFF" stroke-opacity="0.06" stroke-width="1">
+    <path d="M0 60H640M0 120H640M0 180H640"/>
+    <path d="M128 0V240M256 0V240M384 0V240M512 0V240"/>
+  </g>
+
+  <!-- Reply card with inline image -->
+  <rect x="56" y="30" width="268" height="180" rx="18" fill="url(#glass)" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="1.25"/>
+  <rect x="76" y="48" width="140" height="6" rx="3" fill="#F2EFF9" fill-opacity="0.8"/>
+  <rect x="76" y="62" width="100" height="6" rx="3" fill="#DFDAEE" fill-opacity="0.45"/>
+  <!-- Image preview -->
+  <rect x="76" y="80" width="150" height="96" rx="10" fill="url(#sky)" stroke="#FFFFFF" stroke-opacity="0.25"/>
+  <circle cx="102" cy="104" r="9" fill="#E8A16D"/>
+  <path d="M76 162L114 126L144 152L168 132L226 170V166C226 171.5 221.5 176 216 176H86C80.5 176 76 171.5 76 166Z" fill="#1E1A3A" fill-opacity="0.75"/>
+  <!-- Expand corner -->
+  <rect x="200" y="86" width="20" height="20" rx="6" fill="#171521" fill-opacity="0.6"/>
+  <path d="M205 96V91H210M215 101V106H210" stroke="#F2EFF9" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" transform="translate(0 -1)"/>
+  <!-- File chip with download -->
+  <rect x="236" y="80" width="72" height="44" rx="10" fill="#171521" fill-opacity="0.55" stroke="#8EC7E4" stroke-opacity="0.45"/>
+  <rect x="246" y="90" width="14" height="18" rx="3" stroke="#8EC7E4" stroke-width="1.4"/>
+  <rect x="266" y="93" width="32" height="5" rx="2.5" fill="#F0EEF7" fill-opacity="0.6"/>
+  <rect x="266" y="103" width="22" height="5" rx="2.5" fill="#DFDAEE" fill-opacity="0.35"/>
+  <rect x="236" y="132" width="72" height="44" rx="10" fill="#E8A16D" fill-opacity="0.16" stroke="#E8A16D" stroke-opacity="0.55"/>
+  <path d="M272 142V158M265 152L272 159L279 152" stroke="#E8A16D" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M262 165H282" stroke="#E8A16D" stroke-width="2" stroke-linecap="round"/>
+  <rect x="76" y="188" width="120" height="6" rx="3" fill="#DFDAEE" fill-opacity="0.32"/>
+
+  <!-- Encrypted transfer path -->
+  <path d="M330 120C358 120 366 92 398 92" stroke="#8EC7E4" stroke-opacity="0.7" stroke-width="1.8" stroke-linecap="round" stroke-dasharray="4 5"/>
+  <rect x="340" y="132" width="20" height="16" rx="4" fill="#171521" fill-opacity="0.6" stroke="#8EC7E4" stroke-opacity="0.55"/>
+  <path d="M344 132V128C344 124.7 346.7 122 350 122C353.3 122 356 124.7 356 128V132" stroke="#8EC7E4" stroke-width="1.5"/>
+
+  <!-- Folder with remembered settings -->
+  <path d="M404 62C404 56.5 408.5 52 414 52H452L464 64H570C575.5 64 580 68.5 580 74V186C580 191.5 575.5 196 570 196H414C408.5 196 404 191.5 404 186Z" fill="url(#glass)" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="1.25"/>
+  <!-- Model pill -->
+  <rect x="424" y="86" width="136" height="24" rx="12" fill="#171521" fill-opacity="0.6" stroke="#E8A16D" stroke-opacity="0.5"/>
+  <path d="M440 92L434 100H439L437 106L444 98H439L440 92Z" fill="#E8A16D"/>
+  <rect x="452" y="95" width="70" height="6" rx="3" fill="#F0EEF7" fill-opacity="0.75"/>
+  <!-- Effort dots -->
+  <rect x="424" y="120" width="60" height="24" rx="12" fill="#171521" fill-opacity="0.5" stroke="#FFFFFF" stroke-opacity="0.16"/>
+  <circle cx="440" cy="132" r="3" fill="#8EC7E4" fill-opacity="0.9"/>
+  <circle cx="451" cy="132" r="3" fill="#8EC7E4" fill-opacity="0.65"/>
+  <circle cx="462" cy="132" r="3" fill="#8EC7E4" fill-opacity="0.35"/>
+  <!-- Permission shield -->
+  <rect x="494" y="120" width="28" height="24" rx="8" fill="#171521" fill-opacity="0.5" stroke="#A28FE1" stroke-opacity="0.55"/>
+  <path d="M508 125L515 128V133C515 137 512 140 508 141C504 140 501 137 501 133V128Z" stroke="#C9BDF2" stroke-width="1.4" stroke-linejoin="round"/>
+  <!-- Memory marker -->
+  <rect x="424" y="158" width="96" height="6" rx="3" fill="#DFDAEE" fill-opacity="0.4"/>
+  <rect x="424" y="172" width="64" height="6" rx="3" fill="#DFDAEE" fill-opacity="0.28"/>
+  <circle cx="556" cy="172" r="12" fill="#7FD3A8" fill-opacity="0.2" stroke="#7FD3A8" stroke-opacity="0.6"/>
+  <path d="M550 172L554.5 176.5L562 168" stroke="#7FD3A8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
