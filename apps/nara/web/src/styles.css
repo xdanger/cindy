@@ -2754,7 +2754,7 @@ button:disabled {
   position: absolute;
   inset: 0;
   border-radius: 50%;
-  background: var(--nara-fg);
+  background: inherit;
   opacity: 0;
 }
 
@@ -2764,28 +2764,42 @@ button:disabled {
 }
 
 /* The live node marks where the run is now: the step being executed, or the newest step while the
-   agent decides what to do next. A soft halo breathes out of it, slowly enough to stay peripheral. */
+   agent decides what to do next. The dot itself breathes, which is what reads at a glance on a 5px
+   mark, and a ring ripples out of it on each beat. The dip stops at half strength so the dot keeps
+   3:1 against the surface; a failed step does not dip at all and pulses through its ring only. */
 .nara-activity-item[data-step-live] .nara-activity-node {
   background: var(--nara-fg);
+  animation: nara-activity-live-core 2s ease-in-out infinite;
 }
 
 .nara-activity-item[data-step-state='error'] .nara-activity-node {
   background: var(--nara-red);
+  animation: none;
 }
 
 .nara-activity-item[data-step-live] .nara-activity-node::after {
-  animation: nara-activity-beacon 2.4s cubic-bezier(0.2, 0.6, 0.35, 1) infinite;
+  animation: nara-activity-beacon 2s cubic-bezier(0.25, 0.5, 0.4, 1) infinite;
+}
+
+@keyframes nara-activity-live-core {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.5;
+  }
 }
 
 @keyframes nara-activity-beacon {
   from {
-    opacity: 0.3;
+    opacity: 0.5;
     transform: scale(1);
   }
-  65%,
+  70%,
   to {
     opacity: 0;
-    transform: scale(2.6);
+    transform: scale(3.2);
   }
 }
 
@@ -2980,6 +2994,7 @@ button:disabled {
   .nara-activity-item[data-step-live] .nara-activity-node {
     outline: 1px solid Highlight;
     outline-offset: 2px;
+    animation: none;
   }
   .nara-activity-item[data-step-state='running'] .nara-activity-node {
     background: Highlight;
