@@ -25,7 +25,7 @@ const { getThreadPrStatus } = vi.hoisted(() => {
     },
   };
   Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
-  return { getThreadPrStatus: vi.fn<(threadId: string) => Promise<ThreadPrEntry[]>>() };
+  return { getThreadPrStatus: vi.fn<(threadId: string, signal?: AbortSignal) => Promise<ThreadPrEntry[]>>() };
 });
 vi.mock('./api', () => ({ api: { getThreadPrStatus } }));
 
@@ -234,6 +234,29 @@ describe('useThreadPrStatus', () => {
     window.dispatchEvent(new Event('focus'));
     await advance(30_000);
     expect(getThreadPrStatus).toHaveBeenCalledTimes(3);
+  });
+
+  it('stops a read in flight when the page is hidden or the view goes away, and reads again on return', async () => {
+    const signals: AbortSignal[] = [];
+    getThreadPrStatus.mockImplementation(
+      (_threadId: string, signal?: AbortSignal) =>
+        new Promise((_resolve, reject) => {
+          if (signal) signals.push(signal);
+          signal?.addEventListener('abort', () => reject(new Error('aborted')));
+        }),
+    );
+    await mount();
+    await advance(0);
+    expect(signals).toHaveLength(1);
+    setHidden(true);
+    await advance(0);
+    // The runtime sends no further call for an aborted read.
+    expect(signals[0]!.aborted).toBe(true);
+    setHidden(false);
+    await advance(0);
+    expect(signals).toHaveLength(2);
+    await act(async () => setProps({ enabled: false }));
+    expect(signals[1]!.aborted).toBe(true);
   });
 
   it('drops an answer that arrives after the account changed', async () => {

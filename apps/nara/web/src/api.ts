@@ -304,7 +304,8 @@ export const api = {
   getWorktreeRemovalPreview: (threadId: string): Promise<WorktreeRemovalPreflight> =>
     runtime.getWorktreeRemovalPreview(threadId),
 
-  getThreadPrStatus: (threadId: string): Promise<ThreadPrEntry[]> => runtime.getThreadPrStatus(threadId),
+  getThreadPrStatus: (threadId: string, signal?: AbortSignal): Promise<ThreadPrEntry[]> =>
+    runtime.getThreadPrStatus(threadId, signal),
 
   executeTaskTags: (executorId: string, request: TaskTagRequest): Promise<TaskTagResult> =>
     runtime.executeTaskTags(executorId, request),

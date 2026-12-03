@@ -22,13 +22,24 @@ const MAX_CACHED_THREADS = 64;
 const EMPTY: ThreadPrEntry[] = [];
 const { entries: cache, inflight } = threadPrCache;
 
+// How many mounted, enabled views show each task, and the handle that stops a task's read once
+// none is left or the page is hidden: the calls not yet sent are then never sent.
+const watchers = new Map<string, number>();
+const aborters = new Map<string, AbortController>();
+
+function stopReading(threadId: string): void {
+  aborters.get(threadId)?.abort();
+}
+
 /** One read per task at a time, shared by whoever asks. Resolves false when nothing was learned. */
 function readThreadPrStatus(threadId: string): Promise<boolean> {
   const pending = inflight.get(threadId);
   if (pending) return pending;
   const startedIn = threadPrCache.generation;
+  const aborter = new AbortController();
+  aborters.set(threadId, aborter);
   const read = api
-    .getThreadPrStatus(threadId)
+    .getThreadPrStatus(threadId, aborter.signal)
     .then((next) => {
       if (startedIn !== threadPrCache.generation) return false;
       const entries = mergePrEntries(cache.get(threadId)?.entries ?? EMPTY, next);
@@ -44,6 +55,7 @@ function readThreadPrStatus(threadId: string): Promise<boolean> {
     .catch(() => false)
     .finally(() => {
       if (inflight.get(threadId) === read) inflight.delete(threadId);
+      if (aborters.get(threadId) === aborter) aborters.delete(threadId);
     });
   inflight.set(threadId, read);
   return read;
@@ -111,6 +123,11 @@ export function useThreadPrStatus({
       }
       const learned = await readThreadPrStatus(threadId);
       if (disposed || startedIn !== threadPrCache.generation) return;
+      if (document.hidden) {
+        // Cut short by the page being hidden, or answered into a hidden page: look again on return.
+        cueWaiting = true;
+        return;
+      }
       const entries = cache.get(threadId)?.entries ?? EMPTY;
       if (learned) setShown({ threadId, entries });
       // Links without any status are as good as no answer: the status calls failed.
@@ -141,14 +158,23 @@ export function useThreadPrStatus({
       if (!document.hidden) return resume();
       if (timer !== null && timerOwed) cueWaiting = true;
       clearTimer();
+      stopReading(threadId);
     };
 
+    watchers.set(threadId, (watchers.get(threadId) ?? 0) + 1);
     start();
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('focus', resume);
     return () => {
       disposed = true;
       clearTimer();
+      const left = (watchers.get(threadId) ?? 1) - 1;
+      if (left > 0) {
+        watchers.set(threadId, left);
+      } else {
+        watchers.delete(threadId);
+        stopReading(threadId);
+      }
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('focus', resume);
     };

@@ -2135,7 +2135,7 @@ export class BrowserNaraRuntime {
       case 'getWorktreeRemovalPreview':
         return this.getWorktreeRemovalPreview(args[0] as string);
       case 'getThreadPrStatus':
-        return this.getThreadPrStatus(args[0] as string);
+        return this.getThreadPrStatus(args[0] as string, ctx.signal);
       case 'executeTaskTags':
         return this.executeTaskTags(args[0] as string, args[1] as TaskTagRequest);
       case 'moveThreadToProject':
@@ -6363,30 +6363,33 @@ export class BrowserNaraRuntime {
    * The pull or merge requests the computer has linked to this task, each with the status that
    * computer holds for it. Throws when the computer cannot be asked, so the caller keeps what it
    * shows; a status that could not be read comes back as null beside its request.
+   *
+   * Once `signal` is aborted (nobody is looking at the task any more) no further call is sent:
+   * the links may already be on their way back, but the status calls after them are not made.
    */
-  async getThreadPrStatus(threadId: string): Promise<ThreadPrEntry[]> {
+  async getThreadPrStatus(threadId: string, signal?: AbortSignal): Promise<ThreadPrEntry[]> {
     const parsed = parseThreadKey(threadId);
     if (!parsed) return [];
     return this.runOrProxy('getThreadPrStatus', [threadId], async () => {
+      const invoke = this.usageInvoke(signal);
       const refs = selectSessionPrRefs(
-        await this.controller.invoke<unknown>(parsed.executorId, 'git-context:pr-refs:list', [
-          parsed.sessionId,
-        ]),
+        await invoke(parsed.executorId, 'git-context:pr-refs:list', [parsed.sessionId]),
       );
       if (refs.length === 0) return [];
       let statuses: PrStatusResult[] = [];
       try {
         statuses = await remotePrStatuses(refs.map(prStatusQuery), parsed.sessionId, (channel, args) =>
-          this.controller.invoke<unknown>(parsed.executorId, channel, args),
+          invoke(parsed.executorId, channel, args),
         );
-      } catch {
+      } catch (error) {
+        if (signal?.aborted) throw error;
         // The requests are still worth showing; their status follows on the next read.
       }
       return refs.map((ref) => ({
         ref,
         status: statuses.find((status) => status && prStatusKey(status) === prStatusKey(ref)) ?? null,
       }));
-    }, { retryOnFailover: true });
+    }, { retryOnFailover: true, ...(signal ? { signal } : {}) });
   }
 
   async executeTaskTags(executorId: string, request: TaskTagRequest): Promise<TaskTagResult> {
