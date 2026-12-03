@@ -301,7 +301,10 @@ export interface DirectoryPresenceMergeInput {
   listEpoch: number;
   selfId: string;
   linkedDevices: ReadonlySet<string> | ReadonlyMap<string, unknown>;
-  getRouteSnapshot: (deviceId: string) => { path?: 'direct' | 'relay' | null; rttMs?: number | null } | null | undefined;
+  getRouteSnapshot: (
+    deviceId: string,
+    transport: RunnerDevice['transport'],
+  ) => { path?: 'direct' | 'relay' | null; rttMs?: number | null } | null | undefined;
   isAgentNetSupported: (deviceId: string) => boolean;
 }
 
@@ -340,8 +343,11 @@ export function overlayPresenceOnDirectory({
     const existing = byId.get(id);
     const hasFreshDirectory = freshDirectoryIds.has(id) && Boolean(existing);
     const isNewerThanDirectory = epoch > listEpoch;
-    const routeSnap = getRouteSnapshot(id);
     const isAnOnline = isAgentNetSupported(id);
+    const transport: RunnerDevice['transport'] = isAnOnline
+      ? 'agent-net'
+      : existing?.transport ?? 'device-link';
+    const routeSnap = getRouteSnapshot(id, transport);
 
     if (hasFreshDirectory && existing && !isNewerThanDirectory) {
       if (existing.online && !snap.online) {
@@ -382,9 +388,11 @@ export function overlayPresenceOnDirectory({
       platform: snap.platform || existing?.platform || 'unknown',
       appVersion: snap.appVersion || existing?.appVersion || '',
       lastSeenAt: Math.max(normalizeLastSeenAt(snap.lastSeenAt), existing?.lastSeenAt ?? 0) || (snap.online ? Date.now() : 0),
-      transport: isAnOnline ? 'agent-net' : existing?.transport ?? 'device-link',
-      path: routeSnap?.path ?? existing?.path ?? null,
-      rttMs: routeSnap?.rttMs ?? existing?.rttMs ?? null,
+      transport,
+      path: transport === 'agent-net' ? (routeSnap?.path ?? existing?.path ?? null) : null,
+      rttMs: snap.online
+        ? (routeSnap?.rttMs ?? (existing?.transport === transport ? existing.rttMs : null) ?? null)
+        : null,
       linked: isLinked(id),
       isSelf: id === selfId,
     });
@@ -511,31 +519,99 @@ export class BrowserNaraController {
     this.emit({ type: 'log', data: entry });
   }
 
+  private readPeerLinkRttById(): Map<string, number> {
+    const rttById = new Map<string, number>();
+    const snapshots = this.routedClient?.getPeerLinkSnapshots?.();
+    if (!snapshots) return rttById;
+    for (const snap of snapshots) {
+      if (
+        snap.open &&
+        typeof snap.rttMs === 'number' &&
+        Number.isFinite(snap.rttMs) &&
+        snap.rttMs >= 0
+      ) {
+        rttById.set(snap.deviceId, snap.rttMs);
+      }
+    }
+    return rttById;
+  }
+
+  private getPassiveRouteSnapshot(
+    deviceId: string,
+    transport: RunnerDevice['transport'],
+    peerLinkRttById?: ReadonlyMap<string, number>,
+  ): { path?: 'direct' | 'relay' | null; rttMs?: number | null } | null {
+    if (transport === 'agent-net') {
+      const agentSnap = this.agentNetSocket?.peerSnapshot(deviceId);
+      if (!agentSnap) return null;
+      return {
+        path: agentSnap.path,
+        rttMs:
+          agentSnap.path === 'direct'
+            ? (agentSnap.directRttMs ?? agentSnap.rttMs ?? null)
+            : (agentSnap.rttMs ?? null),
+      };
+    }
+    if (transport !== 'device-link') {
+      return null;
+    }
+    const peerLinkRtt = peerLinkRttById
+      ? (peerLinkRttById.get(deviceId) ?? null)
+      : (this.readPeerLinkRttById().get(deviceId) ?? null);
+    return peerLinkRtt !== null ? { rttMs: peerLinkRtt } : null;
+  }
+
   reconcileDevicesWithLivePresence(
     devices: readonly RunnerDevice[],
     sinceEpoch: number,
   ): RunnerDevice[] {
+    const peerLinkRttById = this.readPeerLinkRttById();
     let changed = false;
     const next = devices.map((device) => {
       const entry = this.presenceById.get(device.deviceId);
-      if (!entry || entry.epoch <= sinceEpoch) {
-        return device;
-      }
-      const { snap } = entry;
-      const nextOnline = Boolean(snap.online);
-      const nextRemote = nextOnline
-        ? snap.remoteControlEnabled
+      const hasNewerPresence = Boolean(entry && entry.epoch > sinceEpoch);
+      const nextOnline = hasNewerPresence ? Boolean(entry!.snap.online) : device.online;
+      const nextRemote = hasNewerPresence
+        ? nextOnline
+          ? entry!.snap.remoteControlEnabled
+          : device.remoteControlEnabled
         : device.remoteControlEnabled;
-      const nextBusy = nextOnline ? Boolean(snap.busy) : false;
-      const nextLastSeenAt = Math.max(
-        device.lastSeenAt || 0,
-        normalizeLastSeenAt(snap.lastSeenAt),
-      );
+      const nextBusy = hasNewerPresence
+        ? nextOnline
+          ? Boolean(entry!.snap.busy)
+          : false
+        : device.busy;
+      const nextLastSeenAt = hasNewerPresence
+        ? Math.max(device.lastSeenAt || 0, normalizeLastSeenAt(entry!.snap.lastSeenAt))
+        : device.lastSeenAt;
+      const agentNetOwned =
+        this.sessionLinks?.ownsOutbound?.(device.deviceId) === true ||
+        (this.agentNetSocket?.supports(device.deviceId) === true &&
+          this.agentNetSocket?.peerSnapshot(device.deviceId) != null);
+      const nextTransport: RunnerDevice['transport'] = agentNetOwned
+        ? 'agent-net'
+        : device.transport === 'agent-net' &&
+            this.isPeerAgentNetFallbackAuthenticated(device.deviceId)
+          ? 'device-link'
+          : device.transport;
+      const liveRoute = nextOnline
+        ? this.getPassiveRouteSnapshot(device.deviceId, nextTransport, peerLinkRttById)
+        : null;
+      const nextPath =
+        nextTransport === 'agent-net'
+          ? nextOnline
+            ? (liveRoute?.path ?? (device.path === 'direct' ? null : device.path))
+            : device.path
+          : null;
+      const nextRttMs = nextOnline ? (liveRoute?.rttMs ?? null) : null;
       if (
         device.online === nextOnline &&
         device.remoteControlEnabled === nextRemote &&
         device.busy === nextBusy &&
-        device.lastSeenAt === nextLastSeenAt
+        device.lastSeenAt === nextLastSeenAt &&
+        device.transport === nextTransport &&
+        device.path === nextPath &&
+        device.rttMs === nextRttMs
       ) {
         return device;
       }
@@ -546,6 +622,9 @@ export class BrowserNaraController {
         remoteControlEnabled: nextRemote,
         busy: nextBusy,
         lastSeenAt: nextLastSeenAt,
+        transport: nextTransport,
+        path: nextPath,
+        rttMs: nextRttMs,
       };
     });
     return changed ? next : [...devices];
@@ -2034,12 +2113,15 @@ export class BrowserNaraController {
     const directoryConfirmed = dlResult.ok || anResult.ok;
     const allDirectoriesConfirmed = dlResult.ok && (!agentNetDirectoryExpected || anResult.ok);
 
+    const peerLinkRttById = this.readPeerLinkRttById();
+
     // 1. Official Device-Link directory
     const legacyNameMetaById = new Map<string, { name: string; selfName?: string | null }>();
     if (dlResult.ok) {
       for (const d of dlResult.devices) {
         if (!d?.deviceId) continue;
         freshDirectoryIds.add(d.deviceId);
+        const online = Boolean(d.online);
         const name = d.name || d.deviceName || d.selfName || d.deviceId.slice(0, 8);
         legacyNameMetaById.set(d.deviceId, {
           name,
@@ -2048,7 +2130,7 @@ export class BrowserNaraController {
         byId.set(d.deviceId, {
           deviceId: d.deviceId,
           name,
-          online: Boolean(d.online),
+          online,
           remoteControlEnabled: Boolean(d.remoteControlEnabled),
           busy: Boolean(d.busy),
           platform: d.platform ?? 'unknown',
@@ -2056,7 +2138,7 @@ export class BrowserNaraController {
           lastSeenAt: normalizeLastSeenAt(d.lastSeenAt),
           transport: 'device-link',
           path: null,
-          rttMs: null,
+          rttMs: online ? (peerLinkRttById.get(d.deviceId) ?? null) : null,
           linked: this.linkedDevices.has(d.deviceId),
           isSelf: d.deviceId === selfId,
         });
@@ -2071,7 +2153,11 @@ export class BrowserNaraController {
         this.knownAgentNetPeers.set(id, entry.certificate);
         freshDirectoryIds.add(id);
         const existing = byId.get(id);
-        const snap = this.agentNetSocket?.peerSnapshot(id);
+        const online = Boolean(entry.online) || Boolean(existing?.online);
+        const transport: RunnerDevice['transport'] = this.isPeerAgentNetFallbackAuthenticated(id)
+          ? 'device-link'
+          : 'agent-net';
+        const snap = this.getPassiveRouteSnapshot(id, transport, peerLinkRttById);
         const partialV2 = this.partialV2Renames.get(id);
         const entryName = entry.name ?? '';
         const entrySelf = entry.selfName ?? null;
@@ -2099,15 +2185,15 @@ export class BrowserNaraController {
         byId.set(id, {
           deviceId: id,
           name: partialOverrideName || preserved || entryName || existing?.name || id.slice(0, 8),
-          online: Boolean(entry.online) || Boolean(existing?.online),
+          online,
           remoteControlEnabled: Boolean(entry.remoteControlEnabled) || Boolean(existing?.remoteControlEnabled),
           busy: entry.busy === true || Boolean(existing?.busy),
           platform: entry.platform || existing?.platform || 'desktop',
           appVersion: entry.appVersion || existing?.appVersion || '',
           lastSeenAt: Math.max(normalizeLastSeenAt(entry.lastSeenAt), existing?.lastSeenAt ?? 0),
-          transport: 'agent-net',
-          path: snap?.path ?? 'relay',
-          rttMs: snap?.path === 'direct' ? (snap.directRttMs ?? snap.rttMs ?? null) : (snap?.rttMs ?? null),
+          transport,
+          path: transport === 'agent-net' ? (snap?.path ?? 'relay') : null,
+          rttMs: online ? (snap?.rttMs ?? null) : null,
           linked: this.linkedDevices.has(id),
           isSelf: id === selfId,
         });
@@ -2122,7 +2208,7 @@ export class BrowserNaraController {
       listEpoch,
       selfId,
       linkedDevices: this.linkedDevices,
-      getRouteSnapshot: (id) => this.agentNetSocket?.peerSnapshot(id),
+      getRouteSnapshot: (id, transport) => this.getPassiveRouteSnapshot(id, transport, peerLinkRttById),
       isAgentNetSupported: (id) => this.agentNetSocket?.supports(id) === true,
     });
 

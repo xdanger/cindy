@@ -3404,6 +3404,11 @@ export function App() {
           recentPresenceByDeviceRef.current.clear();
           setRunnersFreshTracked(false);
           setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
+          setRunners((prev) =>
+            prev.some((r) => r.rttMs !== null)
+              ? prev.map((r) => (r.rttMs !== null ? { ...r, rttMs: null } : r))
+              : prev,
+          );
           needsThreadResubscribeRef.current = true;
         } else {
           scheduleThreadsSync('status:online', true);
@@ -3504,6 +3509,7 @@ export function App() {
                         ? snap.remoteControlEnabled
                         : r.remoteControlEnabled,
                     busy: typeof snap.busy === 'boolean' ? snap.busy : r.busy,
+                    rttMs: snap.online ? r.rttMs : null,
                     lastSeenAt: Math.max(
                       r.lastSeenAt || 0,
                       parsedLastSeen,
@@ -3564,6 +3570,13 @@ export function App() {
 
       if (event.type === 'link-closed') {
         const info = event.data as { deviceId?: string } | undefined;
+        if (info?.deviceId) {
+          setRunners((prev) =>
+            prev.map((r) =>
+              r.deviceId === info.deviceId ? { ...r, linked: false, rttMs: null } : r,
+            ),
+          );
+        }
         setSyncDiag((prev) =>
           pushTraceEvent(prev, {
             id: diagSeqRef.current++,
