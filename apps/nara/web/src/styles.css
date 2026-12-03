@@ -1418,7 +1418,20 @@ button:disabled {
   border-radius: 999px;
 }
 
-.nara-status-pills::-webkit-scrollbar-thumb:hover {
+@media (hover: hover) {
+  .nara-status-pills::-webkit-scrollbar-thumb {
+    background: transparent;
+  }
+
+  .nara-status-pills:hover::-webkit-scrollbar-thumb,
+  .nara-status-pills:focus-visible::-webkit-scrollbar-thumb,
+  .nara-status-pills:has(:focus-visible)::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--nara-fg-muted) 70%, transparent);
+  }
+}
+
+.nara-status-pills::-webkit-scrollbar-thumb:hover,
+.nara-status-pills::-webkit-scrollbar-thumb:active {
   background: var(--nara-fg-secondary);
 }
 
@@ -1426,6 +1439,19 @@ button:disabled {
   .nara-status-pills {
     scrollbar-width: thin;
     scrollbar-color: color-mix(in srgb, var(--nara-fg-muted) 70%, transparent) transparent;
+  }
+
+  @media (hover: hover) {
+    .nara-status-pills {
+      scrollbar-color: transparent transparent;
+    }
+
+    .nara-status-pills:hover,
+    .nara-status-pills:active,
+    .nara-status-pills:focus-visible,
+    .nara-status-pills:has(:focus-visible) {
+      scrollbar-color: color-mix(in srgb, var(--nara-fg-muted) 70%, transparent) transparent;
+    }
   }
 }
 
