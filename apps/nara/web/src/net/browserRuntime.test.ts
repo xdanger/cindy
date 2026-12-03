@@ -7,7 +7,7 @@
 // receiving a needs-interaction activity push, or switching to a Pi-only device / email-disabled provider config.
 // Tier: unit
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ProviderConfig } from '@cindy/auth-client';
+import { AuthApiError, type ProviderConfig } from '@cindy/auth-client';
 
 function createMemoryStorage(): Storage {
   const map = new Map<string, string>();
@@ -77,6 +77,12 @@ import type { AuthState, RunnerDevice } from '../types';
 import { reconcileAgentSelection } from '../components/NewThreadModal';
 import { reconcileLoginTab } from '../components/LoginView';
 import { EMPTY_STREAMING, reconcileStreamingWithMessages } from '../streamingReconcile';
+import {
+  DEFAULT_THREAD_FILTERS,
+  loadThreadFilters,
+  saveThreadFilters,
+  threadProjectFilterStorageKey,
+} from '../threadFilters';
 
 describe('BrowserNaraRuntime & review regressions', () => {
   const origLocalStorage = globalThis.localStorage;
@@ -4987,6 +4993,162 @@ describe('BrowserNaraRuntime & review regressions', () => {
       expect(changedReasons).toContain('set-permission-mode');
 
       unsub();
+      rt.dispose();
+    });
+
+    // Test value:
+    // - Production entry & observable result: `BrowserNaraRuntime.logout()` and single-tab definitive session rejection (401/403 refresh failure) purge account-scoped saved project filters while keeping browser-wide filter preferences intact.
+    // - Rule basis: Account-scoped data isolation on sign-out (`docs/dev-rules/engineering-conventions.md` §8.4).
+    // - Coverage gap: Existing logout tests verified IndexedDB/draft cleanup but did not verify saved sidebar project filters are removed across both explicit logout and rejected refresh flows.
+    // - Minimal failing input: Saving a project filter under `cn:u1:org-1`, then running `logout()` or triggering an unauthenticated auth transition with no persisted session.
+    // - Tier: unit
+    it('purges account-scoped project filters on explicit logout and single-tab definitive session rejection', async () => {
+      const scopeA = 'cn:u1:org-1';
+      const scopeB = 'cn:u2:org-2';
+      const rt = new BrowserNaraRuntime();
+      const intern = rt as unknown as {
+        activeScope: string | null;
+        auth: {
+          logout: () => Promise<void>;
+          hasPersistedSession: () => boolean;
+          clearLocalSession: () => boolean;
+          listeners: Set<(state: AuthState) => void>;
+        };
+      };
+      vi.spyOn(intern.auth, 'logout').mockResolvedValue(undefined);
+      vi.spyOn(intern.auth, 'hasPersistedSession').mockReturnValue(false);
+
+      // 1. Explicit logout purges Account A's project filter without erasing global prefs or Account B.
+      intern.activeScope = 'cn:u1';
+      saveThreadFilters(
+        { timeRange: '24h', project: 'secret-repo', waitingOn: 'user', groupByProject: false },
+        scopeA,
+      );
+      saveThreadFilters(
+        { timeRange: '24h', project: 'other-repo', waitingOn: 'user', groupByProject: false },
+        scopeB,
+      );
+
+      await rt.logout();
+      expect(localStorage.getItem(threadProjectFilterStorageKey(scopeA)!)).toBeNull();
+      expect(loadThreadFilters(scopeA)).toEqual({
+        timeRange: '24h',
+        project: 'all',
+        waitingOn: 'user',
+        groupByProject: false,
+      });
+      expect(loadThreadFilters(scopeB).project).toBe('other-repo');
+
+      // 2. Single-tab definitive session rejection (auth listener emits unauthenticated with no persisted session)
+      // also purges Account A's project filter.
+      intern.activeScope = 'cn:u1';
+      saveThreadFilters({ ...DEFAULT_THREAD_FILTERS, project: 'rejected-session-repo' }, scopeA);
+      expect(loadThreadFilters(scopeA).project).toBe('rejected-session-repo');
+
+      for (const listener of intern.auth.listeners) {
+        listener({ authenticated: false, region: 'cn', user: null });
+      }
+      expect(localStorage.getItem(threadProjectFilterStorageKey(scopeA)!)).toBeNull();
+      expect(loadThreadFilters(scopeA).project).toBe('all');
+
+      // 3. Cross-tab cache invalidation purges pre-logout project filters even when activeScope is already null,
+      //    and preserves filters saved at the post-logout generation even if a late invalidation arrives on a suspended tab.
+      saveThreadFilters({ ...DEFAULT_THREAD_FILTERS, project: 'stale-follower-repo' }, scopeA);
+      const localCache = (
+        rt as unknown as {
+          localCache: {
+            clearScope: (scope: string) => Promise<void>;
+            invalidationListeners?: Set<(scope: string | null) => void>;
+          };
+        }
+      ).localCache;
+      await localCache.clearScope('cn:u1');
+      expect(intern.activeScope).toBeNull();
+      for (const cb of localCache.invalidationListeners ?? []) {
+        cb('cn:u1');
+      }
+      expect(localStorage.getItem(threadProjectFilterStorageKey(scopeA)!)).toBeNull();
+
+      // Re-login after logout saves a new project filter stamped with the post-logout generation;
+      // a late invalidation arriving on a suspended tab (even with activeScope still 'cn:u1') must NOT delete it.
+      saveThreadFilters({ ...DEFAULT_THREAD_FILTERS, project: 'fresh-relogin-repo' }, scopeA);
+      intern.activeScope = 'cn:u1';
+      for (const cb of localCache.invalidationListeners ?? []) {
+        cb('cn:u1');
+      }
+      expect(loadThreadFilters(scopeA).project).toBe('fresh-relogin-repo');
+
+      // 4. During a slow logout: leader writes for the signing-out account are blocked, while a separate
+      //    sibling tab signing back in and writing at the new generation is preserved when logout resolves.
+      let onAuthLogoutEntered!: () => void;
+      const authLogoutEntered = new Promise<void>((resolve) => {
+        onAuthLogoutEntered = resolve;
+      });
+      let finishServerLogout!: () => void;
+      vi.spyOn(intern.auth, 'logout').mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            finishServerLogout = resolve;
+            onAuthLogoutEntered();
+          }),
+      );
+      intern.activeScope = 'cn:u1';
+      saveThreadFilters({ ...DEFAULT_THREAD_FILTERS, project: 'before-logout-repo' }, scopeA);
+      const logoutPromise = rt.logout();
+      await authLogoutEntered;
+      // Leader tab clicking a project during slow logout is ignored.
+      saveThreadFilters({ ...DEFAULT_THREAD_FILTERS, project: 'leader-stale-click' }, scopeA);
+      expect(localStorage.getItem(threadProjectFilterStorageKey(scopeA)!)).toBeNull();
+      // Sibling tab (separate JS realm) signs back into Account A and saves a new project at the current generation.
+      const invMap = JSON.parse(
+        localStorage.getItem('nara_local_cache_invalidation_v1') ?? '{}',
+      ) as Record<string, number>;
+      localStorage.setItem(
+        threadProjectFilterStorageKey(scopeA)!,
+        JSON.stringify({
+          v: 1,
+          project: 'relogin-repo',
+          scopeGen: invMap['cn:u1'] ?? 0,
+          globalGen: invMap['*'] ?? 0,
+        }),
+      );
+      finishServerLogout();
+      await logoutPromise;
+      expect(loadThreadFilters(scopeA).project).toBe('relogin-repo');
+
+      // 5. Rejecting a dormant persisted session with 401 via restoreSession() purges its saved project filter.
+      const authIntern = intern.auth as unknown as {
+        region: 'cn' | 'global';
+        deviceId: string;
+        client: { refresh: () => Promise<unknown> };
+        restoreSession: () => Promise<AuthState>;
+      };
+      authIntern.region = 'global';
+      localStorage.setItem(
+        'nara_auth_session_v1_global',
+        JSON.stringify({
+          version: 1,
+          region: 'global',
+          deviceId: authIntern.deviceId,
+          refreshToken: 'rt-dormant',
+          membership: {
+            id: 'u-dormant',
+            orgId: 'org-d',
+            kind: 'personal',
+            role: 'owner',
+            displayName: 'Dormant',
+          },
+        }),
+      );
+      saveThreadFilters({ ...DEFAULT_THREAD_FILTERS, project: 'dormant-repo' }, 'global:u-dormant:org-d');
+      vi.spyOn(authIntern.client, 'refresh').mockRejectedValueOnce(
+        new AuthApiError('invalid_grant', 401, 'session expired'),
+      );
+      const restored = await authIntern.restoreSession();
+      expect(restored.authenticated).toBe(false);
+      expect(localStorage.getItem('nara_auth_session_v1_global')).toBeNull();
+      expect(localStorage.getItem(threadProjectFilterStorageKey('global:u-dormant:org-d')!)).toBeNull();
+
       rt.dispose();
     });
   });
