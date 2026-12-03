@@ -460,6 +460,14 @@ export function useWorkerThreadSession({
     readReceiptTick,
   ]);
 
+  // Feed thread-list attention transitions into the worker gate (covers missed live activity pushes)
+  useEffect(() => {
+    if (!threadId) return;
+    if (readReceiptGateRef.current.observeAttention(threadId, workerNeedsAttention)) {
+      setReadReceiptTick((n) => n + 1);
+    }
+  }, [threadId, workerNeedsAttention]);
+
   // Ensure secondary subscription is always cleaned up on unmount
   useEffect(() => {
     return () => {
@@ -585,6 +593,21 @@ export function useWorkerThreadSession({
         const running = classified === 'running';
         clearAwaitingTurnStart();
         setInTurn(running);
+        const attention = typeof payload.attention === 'boolean' ? payload.attention : undefined;
+        const completionToken =
+          typeof payload.completionToken === 'string' && payload.completionToken.trim()
+            ? payload.completionToken.trim()
+            : undefined;
+        const listNeedsAttention = classified === 'interaction' || attention === true;
+        const attentionRose =
+          (listNeedsAttention || attention === false || classified !== 'other') &&
+          readReceiptGateRef.current.observeAttention(activeId, listNeedsAttention);
+        const newResult =
+          completionToken !== undefined &&
+          readReceiptGateRef.current.observeResult(activeId, completionToken);
+        if (attentionRose || newResult) {
+          setReadReceiptTick((n) => n + 1);
+        }
         return;
       }
 
