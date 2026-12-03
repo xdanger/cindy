@@ -89,6 +89,12 @@ import {
   type ThreadsSnapshotStatus,
 } from './localCache';
 import { TabConnectionLeader, type TabLeadershipState } from './tabLeader';
+import {
+  readDeviceProviderUsage,
+  readDeviceUsageOverview,
+  type ProviderUsageDeviceRead,
+} from './providerUsageRead';
+import type { UsageOverview } from '../providerUsage';
 import { TabSyncHub, type RpcHandlerContext } from './tabSyncHub';
 import { getCurrentBuildVersion } from '../versionUpdate';
 import { ThreadLiveStateStore, type ThreadLiveSnapshot } from './threadLiveState';
@@ -2008,6 +2014,10 @@ export class BrowserNaraRuntime {
         return this.listOrcaWorkers(args[0] as string);
       case 'getOrcaLeadByWorkerThread':
         return this.getOrcaLeadByWorkerThread(args[0] as string);
+      case 'readProviderUsage':
+        return this.readProviderUsage(args[0] as string);
+      case 'readUsageOverview':
+        return this.readUsageOverview(args[0] as string);
       case 'getOrcaCollaborationSettings':
         return this.getOrcaCollaborationSettings(args[0] as string);
       case 'getOrcaCollabPolicy':
@@ -7738,6 +7748,49 @@ export class BrowserNaraRuntime {
         const leadSessionId = readOrcaTeamLeadSessionId(raw);
         return leadSessionId ? makeThreadKey(parsed.executorId, leadSessionId) : null;
       },
+      { retryOnFailover: true },
+    );
+  }
+
+  /**
+   * Reads one runner's provider quotas (Settings → Usage). Reuses the provider list the model
+   * picker already holds; every usage channel answers from the runner's own cache.
+   */
+  async readProviderUsage(deviceId: string): Promise<ProviderUsageDeviceRead> {
+    return this.runOrProxy(
+      'readProviderUsage',
+      [deviceId],
+      async () => {
+        // The runner announces quota changes on the sessions topic.
+        void this.controller.subscribe?.(deviceId, ['sessions'])?.catch(() => undefined);
+        if (!this.deviceConfigs.peekLiveProviders(deviceId)) {
+          await this.deviceConfigs.refreshProviders(deviceId);
+        }
+        const providers = this.deviceConfigs.peekLiveProviders(deviceId);
+        if (!providers) {
+          throw Object.assign(new Error('Provider list unavailable'), { code: 'PROVIDERS_UNAVAILABLE' });
+        }
+        return readDeviceProviderUsage({
+          invoke: (id, channel, args) => this.controller.invoke(id, channel, args),
+          device: { id: deviceId, name: deviceId },
+          providers,
+          nowMs: Date.now(),
+        });
+      },
+      { retryOnFailover: true },
+    );
+  }
+
+  /** Reads the 30-day usage summary one runner keeps for the whole account. */
+  async readUsageOverview(deviceId: string): Promise<UsageOverview | null> {
+    return this.runOrProxy(
+      'readUsageOverview',
+      [deviceId],
+      () =>
+        readDeviceUsageOverview(
+          (id, channel, args) => this.controller.invoke(id, channel, args),
+          deviceId,
+        ),
       { retryOnFailover: true },
     );
   }

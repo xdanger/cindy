@@ -15,6 +15,8 @@ import {
 } from './net/browserRuntime';
 import { createDemoRuntime, parseDemoScenario } from './dev/demoRuntime';
 import type { PendingThreadCreation } from './pendingThreadCreation';
+import type { ProviderUsageDeviceRead } from './net/providerUsageRead';
+import type { UsageOverview } from './providerUsage';
 import type {
   AppStateResponse,
   CreateThreadPayload,
@@ -405,6 +407,12 @@ export const api = {
 
   getRunnerRemoteCatalogs: (deviceId: string): Promise<RunnerRemoteCatalogsResult> =>
     runtime.getRunnerRemoteCatalogs(deviceId),
+
+  readProviderUsage: (deviceId: string): Promise<ProviderUsageDeviceRead> =>
+    runtime.readProviderUsage(deviceId),
+
+  readUsageOverview: (deviceId: string): Promise<UsageOverview | null> =>
+    runtime.readUsageOverview(deviceId),
 
   listSlashCommands: (params: ListSlashCommandsParams): Promise<ListSlashCommandsResult> =>
     runtime.listSlashCommands(params),

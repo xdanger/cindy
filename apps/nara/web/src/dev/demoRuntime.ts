@@ -92,6 +92,9 @@ import type {
   WorktreeRemovalPreflight,
 } from '../types';
 import { sortUnifiedSchedules } from '../schedules';
+import { readDemoProviderUsage, readDemoUsageOverview } from './demoProviderUsage';
+import type { ProviderUsageDeviceRead } from '../net/providerUsageRead';
+import type { UsageOverview } from '../providerUsage';
 
 export type DemoScenario = 'default' | 'empty' | 'offline' | 'login';
 
@@ -3729,6 +3732,18 @@ export class DemoNaraRuntime {
       }
     }
     return null;
+  }
+
+  async readProviderUsage(deviceId: string): Promise<ProviderUsageDeviceRead> {
+    if (this.scenario === 'empty') {
+      return { deviceId, accounts: [], failedProviderIds: [], readAtMs: Date.now() };
+    }
+    return readDemoProviderUsage(deviceId, Date.now());
+  }
+
+  async readUsageOverview(deviceId: string): Promise<UsageOverview | null> {
+    if (this.scenario === 'empty') return null;
+    return readDemoUsageOverview(deviceId, Date.now());
   }
 
   async getOrcaCollaborationSettings(_executorId: string): Promise<OrcaCollaborationSettings> {

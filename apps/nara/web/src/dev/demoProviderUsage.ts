@@ -1,0 +1,270 @@
+/**
+ * Dev fixture answers for the Settings → Usage page (`?demo=`). They are raw runner payloads
+ * fed through the production readers, so the demo exercises the same parsing as a real runner.
+ */
+import {
+  readDeviceProviderUsage,
+  readDeviceUsageOverview,
+  USAGE_OVERVIEW_CHANNEL,
+  type ProviderUsageDeviceRead,
+  type UsageInvoke,
+} from '../net/providerUsageRead';
+import type { UsageOverview } from '../providerUsage';
+
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
+
+function oauthProvider(id: string, name: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id,
+    name,
+    source: 'builtin',
+    connected: true,
+    models: {},
+    auth: { method: 'oauth' },
+    access: { kind: 'subscription' },
+    ...extra,
+  };
+}
+
+const PROVIDERS: Record<string, Record<string, unknown>[]> = {
+  'runner-studio': [
+    oauthProvider('anthropic', 'Anthropic'),
+    oauthProvider('openai', 'OpenAI'),
+    oauthProvider('xai', 'xAI', { auth: { method: 'oauth', native: 'xai' } }),
+    {
+      id: 'kimi-code',
+      name: 'Kimi Code',
+      source: 'user',
+      connected: true,
+      models: {},
+      auth: { method: 'api-key' },
+      access: { kind: 'api' },
+      kimiCodingUsageAgents: ['claude-code'],
+    },
+  ],
+  'runner-linux': [
+    oauthProvider('anthropic', 'Anthropic'),
+    oauthProvider('openai', 'OpenAI'),
+    {
+      id: 'glm',
+      name: 'GLM Coding Plan',
+      source: 'user',
+      connected: true,
+      models: {},
+      auth: { method: 'api-key' },
+      access: { kind: 'api' },
+      zhipuCodingPlanUsage: true,
+    },
+  ],
+};
+
+function claudeWork(now: number, running: number): Record<string, unknown> {
+  return {
+    id: 'default',
+    paused: false,
+    running,
+    status: 'ready',
+    identity: 'work@acme.dev',
+    accountKey: 'claude-work',
+    plan: 'max',
+    planTier: 'max_20x',
+    usage: {
+      claude: {
+        fiveHour: { utilization: 62, resetsAt: (now + 2 * HOUR + 14 * MIN) / 1000 },
+        sevenDay: { utilization: 31, resetsAt: (now + 3 * DAY + 5 * HOUR) / 1000 },
+        scoped: [
+          { modelDisplayName: 'Opus', modelId: 'opus', utilization: 88, resetsAt: (now + 3 * DAY + 5 * HOUR) / 1000 },
+        ],
+        source: 'oauth-endpoint',
+        updatedAt: now - 40_000,
+      },
+    },
+  };
+}
+
+function demoInvoke(now: number): UsageInvoke {
+  return async (deviceId, channel, args) => {
+    const request = (args[0] ?? {}) as { providerId?: string };
+    if (channel === 'maker:subscription-accounts') {
+      if (request.providerId === 'anthropic' && deviceId === 'runner-studio') {
+        return {
+          providerId: 'anthropic',
+          kind: 'anthropic',
+          configured: true,
+          accounts: [
+            claudeWork(now, 2),
+            {
+              id: 'personal',
+              paused: false,
+              running: 0,
+              status: 'limited',
+              identity: 'me@home.io',
+              label: 'Personal',
+              accountKey: 'claude-personal',
+              plan: 'max',
+              planTier: 'max_5x',
+              usage: {
+                claude: {
+                  fiveHour: { utilization: 100, resetsAt: (now + 48 * MIN) / 1000 },
+                  sevenDay: { utilization: 74, resetsAt: (now + 1 * DAY + 2 * HOUR) / 1000 },
+                  source: 'oauth-endpoint',
+                  updatedAt: now - 70_000,
+                },
+              },
+            },
+          ],
+        };
+      }
+      if (request.providerId === 'anthropic') {
+        return { providerId: 'anthropic', kind: 'anthropic', configured: true, accounts: [claudeWork(now, 1)] };
+      }
+      if (request.providerId === 'openai' && deviceId === 'runner-studio') {
+        return {
+          providerId: 'openai',
+          kind: 'openai',
+          configured: true,
+          accounts: [
+            {
+              id: 'default',
+              paused: false,
+              running: 1,
+              status: 'ready',
+              identity: 'dev@acme.dev',
+              accountKey: 'codex-acme',
+              planType: 'pro',
+              usage: {
+                codex: {
+                  planType: 'pro',
+                  buckets: {
+                    codex: {
+                      limitId: 'codex',
+                      limitName: 'Codex',
+                      updatedAt: now - 20_000,
+                      primary: { usedPercent: 22, windowMinutes: 300, resetsAt: (now + 3 * HOUR + 6 * MIN) / 1000 },
+                      secondary: { usedPercent: 91, windowMinutes: 10_080, resetsAt: (now + 1 * DAY + 5 * HOUR) / 1000 },
+                    },
+                  },
+                  credits: { hasCredits: true, unlimited: false, balance: '1250' },
+                },
+              },
+            },
+          ],
+        };
+      }
+      if (request.providerId === 'openai') {
+        return {
+          providerId: 'openai',
+          kind: 'openai',
+          configured: true,
+          accounts: [
+            { id: 'team', paused: false, running: 0, status: 'signed-out', identity: 'team@acme.dev', planType: 'team' },
+          ],
+        };
+      }
+      throw Object.assign(new Error('[NOT_FOUND] no pool'), { code: 'NOT_FOUND' });
+    }
+    if (channel === 'maker:usage:xai-subscription') {
+      return {
+        planLabel: 'SuperGrok',
+        creditUsagePercent: 12,
+        resetsAt: (now + 5 * DAY + 3 * HOUR) / 1000,
+        prepaidBalance: 18.4,
+        updatedAt: now - 3 * MIN,
+      };
+    }
+    if (channel === 'maker:usage:kimi-coding') {
+      return {
+        status: 'ready',
+        stale: false,
+        snapshot: {
+          kind: 'kimi-coding-quota',
+          fetchedAt: now - 90_000,
+          windows: [
+            { id: 'limit_5h', usedPercent: 40, resetsAt: now + 1 * HOUR + 30 * MIN },
+            { id: 'limit_7d', usedPercent: 55, resetsAt: now + 2 * DAY + 8 * HOUR },
+            { id: 'limit_month_total', usedPercent: 20, resetsAt: now + 19 * DAY },
+          ],
+        },
+      };
+    }
+    if (channel === 'maker:usage:zhipu-coding-plan') {
+      return {
+        status: 'ready',
+        stale: false,
+        snapshot: {
+          kind: 'zhipu-coding-plan-quota',
+          noPlan: false,
+          level: 'pro',
+          fetchedAt: now - 2 * MIN,
+          fiveHour: { usedPercent: 5, resetsAt: now + 4 * HOUR + 20 * MIN },
+          weekly: { usedPercent: 97, resetsAt: now + 6 * DAY },
+        },
+      };
+    }
+    if (channel === USAGE_OVERVIEW_CHANNEL) {
+      const days: string[] = [];
+      const daily: Record<string, unknown>[] = [];
+      for (let i = 29; i >= 0; i -= 1) {
+        const date = new Date(now - i * DAY);
+        days.push(
+          `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`,
+        );
+        // Deterministic weekday-shaped load; weekends are quiet.
+        const weekend = date.getDay() === 0 || date.getDay() === 6;
+        const wave = 0.6 + 0.4 * Math.sin((29 - i) * 0.9);
+        const base = (weekend ? 6 : 38) * wave;
+        const claude = Math.round(base * 100) / 100;
+        const codex = Math.round(base * 0.55 * 100) / 100;
+        const pi = (29 - i) % 4 === 0 ? Math.round(base * 0.2 * 100) / 100 : 0;
+        const tokens = [claude * 1.9e6, codex * 2.4e6, pi * 1.1e6];
+        daily.push({
+          money: [claude, codex, pi],
+          paid: Math.round(pi * 100) / 100,
+          tokens,
+          models: [claude * 0.7, codex, claude * 0.3, pi],
+          modelTokens: [tokens[0]! * 0.55, tokens[1]!, tokens[0]! * 0.45, tokens[2]!],
+        });
+      }
+      return {
+        ok: true,
+        snapshot: {
+          version: 1,
+          generatedAtMs: now,
+          updatedAtMs: now - MIN,
+          locale: 'en',
+          moneySymbol: '$',
+          sources: [
+            { id: 'cindy', kind: 'balance', name: 'Balance', value: '$86.20', fill: 0.43, level: 'normal', resetsAtMs: null },
+          ],
+          usage: {
+            scope: 'all',
+            days,
+            daily,
+            models: [
+              { name: 'Claude Opus 4.7', harness: 'claude-code' },
+              { name: 'GPT-6 Astra', harness: 'codex' },
+              { name: 'Claude Sonnet 5', harness: 'claude-code' },
+            ],
+          },
+          strings: {},
+        },
+      };
+    }
+    throw Object.assign(new Error(`[CHANNEL_NOT_ALLOWED] ${channel}`), { code: 'CHANNEL_NOT_ALLOWED' });
+  };
+}
+
+export function readDemoProviderUsage(deviceId: string, now: number): Promise<ProviderUsageDeviceRead> {
+  return readDeviceProviderUsage({
+    invoke: demoInvoke(now),
+    device: { id: deviceId, name: deviceId },
+    providers: PROVIDERS[deviceId] ?? [],
+    nowMs: now,
+  });
+}
+
+export function readDemoUsageOverview(deviceId: string, now: number): Promise<UsageOverview | null> {
+  return readDeviceUsageOverview(demoInvoke(now), deviceId);
+}

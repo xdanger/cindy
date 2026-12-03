@@ -929,6 +929,18 @@ export class DeviceConfigSyncStore {
     return state?.tracked ? state.meta : null;
   }
 
+  /**
+   * Providers answered live by the runner and not invalidated since, or null when the next
+   * consumer must `refreshProviders` first. Lets a provider-only reader (Settings → Usage) share
+   * the model picker's list without loading agents, favorites and plugins.
+   */
+  peekLiveProviders(deviceId: string): unknown[] | null {
+    const state = this.devices.get(deviceId);
+    if (!state || !state.tracked || !state.providersLive) return null;
+    if (state.staleDomains.has('providers') || state.meta.providersLoadError) return null;
+    return state.meta.providers;
+  }
+
   peekWorkdirs(deviceId: string): string[] | null {
     const state = this.devices.get(deviceId);
     if (!state?.tracked) return null;
