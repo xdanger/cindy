@@ -27,6 +27,14 @@ import {
   type TaskTagResult,
 } from '@cindy/maker-shared';
 import {
+  DEFAULT_ORCA_COLLABORATION_SETTINGS,
+  parseOrcaCollaborationSettings,
+  parseOrcaTeamWorkers,
+  readOrcaTeamLeadSessionId,
+  type OrcaCollaborationSettings,
+  type OrcaTeamWorker,
+} from '@cindy/maker-shared/orca-team';
+import {
   createForkRequestId,
   recoverForkRequest,
   shouldForgetForkRequest,
@@ -124,6 +132,10 @@ import type {
   ForkThreadResult,
   MovedThreadProjectResult,
   OlderThreadMessagesResponse,
+  OrcaCreateWorkerOptions,
+  OrcaEnableTeamOptions,
+  OrcaTeamMutationResult,
+  OrcaUpdateWorkerOptions,
   PendingSsoLogin,
   RawMessage,
   RunnerDevice,
@@ -201,6 +213,7 @@ export type NaraRuntimeEvent =
     }
   | { type: 'thread-live-state'; data: ThreadLiveSnapshot }
   | { type: 'threads-changed'; data: { reason: string; threadId?: string } }
+  | { type: 'orca-workers-changed'; data: { executorId: string; leadSessionId: string; leadThreadId: string } }
   | { type: 'schedules-changed'; data: { reason: string; executorId?: string; scheduleId?: string } }
   | {
       type: 'pending-creations';
@@ -1928,6 +1941,30 @@ export class BrowserNaraRuntime {
         );
       case 'deleteMessage':
         return this.deleteMessage(args[0] as string, args[1] as string);
+      case 'listOrcaWorkers':
+        return this.listOrcaWorkers(args[0] as string);
+      case 'getOrcaLeadByWorkerThread':
+        return this.getOrcaLeadByWorkerThread(args[0] as string);
+      case 'getOrcaCollaborationSettings':
+        return this.getOrcaCollaborationSettings(args[0] as string);
+      case 'enableOrcaTeam':
+        return this.enableOrcaTeam(args[0] as string, args[1] as OrcaEnableTeamOptions);
+      case 'disableOrcaTeam':
+        return this.disableOrcaTeam(args[0] as string);
+      case 'createOrcaWorker':
+        return this.createOrcaWorker(args[0] as string, args[1] as OrcaCreateWorkerOptions);
+      case 'switchOrcaWorkerFocus':
+        return this.switchOrcaWorkerFocus(args[0] as string, args[1] as string);
+      case 'acknowledgeOrcaWorkerDone':
+        return this.acknowledgeOrcaWorkerDone(args[0] as string, args[1] as string);
+      case 'updateOrcaWorker':
+        return this.updateOrcaWorker(
+          args[0] as string,
+          args[1] as string,
+          args[2] as OrcaUpdateWorkerOptions,
+        );
+      case 'archiveOrcaWorker':
+        return this.archiveOrcaWorker(args[0] as string, args[1] as string);
       case 'getMessagesAroundClientId':
         return this.getMessagesAroundClientId(
           args[0] as string,
@@ -2367,6 +2404,24 @@ export class BrowserNaraRuntime {
           }
         }
       }
+    }
+
+    if (channel === 'maker:orca:worker-changed') {
+      const leadSessionId =
+        typeof p.leadSessionId === 'string' && p.leadSessionId.trim()
+          ? p.leadSessionId.trim()
+          : sessionId;
+      if (leadSessionId) {
+        this.emit({
+          type: 'orca-workers-changed',
+          data: {
+            executorId: deviceId,
+            leadSessionId,
+            leadThreadId: makeThreadKey(deviceId, leadSessionId),
+          },
+        });
+      }
+      return;
     }
 
     if (channel === 'maker:schedule:event') {
@@ -7493,6 +7548,224 @@ export class BrowserNaraRuntime {
       });
     }
     return { deferred: false, hostPatchedDuringSwitch: patched, kind: 'switch-agent', intent: null };
+  }
+
+  // ─── Orca Collaboration (Lead + Workers) ────────────────────────────────────
+
+  async listOrcaWorkers(leadThreadId: string): Promise<OrcaTeamWorker[]> {
+    const parsed = parseThreadKey(leadThreadId);
+    if (!parsed) return [];
+    return this.runOrProxy(
+      'listOrcaWorkers',
+      [leadThreadId],
+      async () => {
+        const raw = await this.controller.invoke<unknown>(
+          parsed.executorId,
+          'local-db:orca-workflows:list-workers-by-lead',
+          [parsed.sessionId],
+        );
+        return parseOrcaTeamWorkers(raw);
+      },
+      { retryOnFailover: true },
+    );
+  }
+
+  async getOrcaLeadByWorkerThread(workerThreadId: string): Promise<string | null> {
+    const parsed = parseThreadKey(workerThreadId);
+    if (!parsed) return null;
+    return this.runOrProxy(
+      'getOrcaLeadByWorkerThread',
+      [workerThreadId],
+      async () => {
+        const raw = await this.controller
+          .invoke<unknown>(parsed.executorId, 'local-db:orca-workflows:get-by-worker-session', [
+            parsed.sessionId,
+          ])
+          .catch(() => null);
+        const leadSessionId = readOrcaTeamLeadSessionId(raw);
+        return leadSessionId ? makeThreadKey(parsed.executorId, leadSessionId) : null;
+      },
+      { retryOnFailover: true },
+    );
+  }
+
+  async getOrcaCollaborationSettings(executorId: string): Promise<OrcaCollaborationSettings> {
+    if (!executorId) return DEFAULT_ORCA_COLLABORATION_SETTINGS;
+    return this.runOrProxy(
+      'getOrcaCollaborationSettings',
+      [executorId],
+      async () => {
+        const raw = await this.controller
+          .invoke<unknown>(executorId, 'maker:collaboration-settings:get', [])
+          .catch(() => null);
+        return parseOrcaCollaborationSettings(raw);
+      },
+      { retryOnFailover: true },
+    );
+  }
+
+  async enableOrcaTeam(
+    leadThreadId: string,
+    options: OrcaEnableTeamOptions,
+  ): Promise<OrcaTeamMutationResult> {
+    const parsed = parseThreadKey(leadThreadId);
+    if (!parsed) throw new Error('Invalid thread id');
+    return this.runOrProxy('enableOrcaTeam', [leadThreadId, options], async () => {
+      const raw = await this.controller.invoke<Record<string, unknown> | null>(
+        parsed.executorId,
+        'maker:session:enable-orca',
+        [parsed.sessionId, options],
+      );
+      this.aggregator.applyRemotePush(parsed.executorId, 'local-db:sessions:patched', {
+        sessionId: parsed.sessionId,
+        patch: { orcaRole: 'lead' },
+      });
+      this.emit({
+        type: 'orca-workers-changed',
+        data: {
+          executorId: parsed.executorId,
+          leadSessionId: parsed.sessionId,
+          leadThreadId,
+        },
+      });
+      this.emit({ type: 'threads-changed', data: { reason: 'orca-enable', threadId: leadThreadId } });
+      return {
+        ok: true,
+        workerId: typeof raw?.workerId === 'string' ? raw.workerId : undefined,
+        workerSessionId: typeof raw?.workerSessionId === 'string' ? raw.workerSessionId : undefined,
+      };
+    });
+  }
+
+  async disableOrcaTeam(leadThreadId: string): Promise<void> {
+    const parsed = parseThreadKey(leadThreadId);
+    if (!parsed) throw new Error('Invalid thread id');
+    return this.runOrProxy('disableOrcaTeam', [leadThreadId], async () => {
+      await this.controller.invoke(parsed.executorId, 'maker:session:disable-orca', [
+        parsed.sessionId,
+      ]);
+      this.aggregator.applyRemotePush(parsed.executorId, 'local-db:sessions:patched', {
+        sessionId: parsed.sessionId,
+        patch: { orcaRole: null },
+      });
+      this.emit({
+        type: 'orca-workers-changed',
+        data: {
+          executorId: parsed.executorId,
+          leadSessionId: parsed.sessionId,
+          leadThreadId,
+        },
+      });
+      this.emit({ type: 'threads-changed', data: { reason: 'orca-disable', threadId: leadThreadId } });
+    });
+  }
+
+  async createOrcaWorker(
+    leadThreadId: string,
+    options: OrcaCreateWorkerOptions,
+  ): Promise<OrcaTeamMutationResult> {
+    const parsed = parseThreadKey(leadThreadId);
+    if (!parsed) throw new Error('Invalid thread id');
+    return this.runOrProxy('createOrcaWorker', [leadThreadId, options], async () => {
+      const raw = await this.controller.invoke<Record<string, unknown> | null>(
+        parsed.executorId,
+        'maker:worker:create',
+        [{ leadSessionId: parsed.sessionId, ...options }],
+      );
+      this.emit({
+        type: 'orca-workers-changed',
+        data: {
+          executorId: parsed.executorId,
+          leadSessionId: parsed.sessionId,
+          leadThreadId,
+        },
+      });
+      this.emit({ type: 'threads-changed', data: { reason: 'orca-worker-create', threadId: leadThreadId } });
+      return {
+        ok: true,
+        workerId: typeof raw?.workerId === 'string' ? raw.workerId : undefined,
+        workerSessionId: typeof raw?.workerSessionId === 'string' ? raw.workerSessionId : undefined,
+        softLimitExceeded: raw?.softLimitExceeded === true,
+      };
+    });
+  }
+
+  async switchOrcaWorkerFocus(leadThreadId: string, workerIdOrLabel: string): Promise<void> {
+    const parsed = parseThreadKey(leadThreadId);
+    if (!parsed) return;
+    return this.runOrProxy(
+      'switchOrcaWorkerFocus',
+      [leadThreadId, workerIdOrLabel],
+      async () => {
+        await this.controller.invoke(parsed.executorId, 'maker:worker:switch-focus', [
+          { leadSessionId: parsed.sessionId, workerIdOrLabel },
+        ]);
+      },
+      { retryOnFailover: true },
+    );
+  }
+
+  async acknowledgeOrcaWorkerDone(leadThreadId: string, workerId: string): Promise<void> {
+    const parsed = parseThreadKey(leadThreadId);
+    if (!parsed) return;
+    return this.runOrProxy(
+      'acknowledgeOrcaWorkerDone',
+      [leadThreadId, workerId],
+      async () => {
+        await this.controller
+          .invoke(parsed.executorId, 'maker:worker:acknowledge-done', [
+            { leadSessionId: parsed.sessionId, workerId },
+          ])
+          .catch(() => undefined);
+      },
+      { retryOnFailover: true },
+    );
+  }
+
+  async updateOrcaWorker(
+    leadThreadId: string,
+    workerId: string,
+    patch: OrcaUpdateWorkerOptions,
+  ): Promise<void> {
+    const parsed = parseThreadKey(leadThreadId);
+    if (!parsed) throw new Error('Invalid thread id');
+    return this.runOrProxy('updateOrcaWorker', [leadThreadId, workerId, patch], async () => {
+      await this.controller.invoke(parsed.executorId, 'maker:worker:update', [
+        {
+          leadSessionId: parsed.sessionId,
+          workerId,
+          ...(patch.role !== undefined ? { role: patch.role } : {}),
+          ...(patch.label !== undefined ? { label: patch.label } : {}),
+        },
+      ]);
+      this.emit({
+        type: 'orca-workers-changed',
+        data: {
+          executorId: parsed.executorId,
+          leadSessionId: parsed.sessionId,
+          leadThreadId,
+        },
+      });
+    });
+  }
+
+  async archiveOrcaWorker(leadThreadId: string, workerId: string): Promise<void> {
+    const parsed = parseThreadKey(leadThreadId);
+    if (!parsed) throw new Error('Invalid thread id');
+    return this.runOrProxy('archiveOrcaWorker', [leadThreadId, workerId], async () => {
+      await this.controller.invoke(parsed.executorId, 'maker:worker:archive', [
+        { leadSessionId: parsed.sessionId, workerId },
+      ]);
+      this.emit({
+        type: 'orca-workers-changed',
+        data: {
+          executorId: parsed.executorId,
+          leadSessionId: parsed.sessionId,
+          leadThreadId,
+        },
+      });
+      this.emit({ type: 'threads-changed', data: { reason: 'orca-worker-archive', threadId: leadThreadId } });
+    });
   }
 }
 
