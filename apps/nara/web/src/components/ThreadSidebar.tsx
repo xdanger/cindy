@@ -7,6 +7,7 @@ import {
   Clock,
   Diamond,
   FolderClosed,
+  History,
   ListFilter,
   Loader2,
   PanelLeftClose,
@@ -1061,6 +1062,7 @@ export function ThreadSidebar({
             className="nara-footer-link"
             onClick={onShowOlder}
           >
+            <History size={12} className="nara-footer-link-icon is-stacked-only" aria-hidden="true" />
             <span>{t('threads.showOlder')}</span>
           </button>
         )}
@@ -1069,7 +1071,7 @@ export function ThreadSidebar({
           className={`nara-footer-link ${statusMode === 'archived' ? 'active' : ''}`}
           onClick={() => onStatusModeChange(statusMode === 'archived' ? 'active' : 'archived')}
         >
-          <Archive size={12} />
+          <Archive size={12} className="nara-footer-link-icon" />
           <span>{statusMode === 'archived' ? t('threads.backToActive') : t('threads.recentlyArchived')}</span>
         </button>
       </div>
