@@ -70,6 +70,8 @@ const decide: DemoNode[] = [
     kind: 'table',
     parent: 'scenes',
     props: {
+      label: '各场景耗时',
+      expand: true,
       columns: [
         { key: 'scene', label: '场景' },
         { key: 'before', label: '优化前' },
@@ -141,6 +143,32 @@ const capture: DemoNode[] = [
   },
 ];
 
+const origin = typeof window === 'undefined' ? 'https://runcindy.com' : window.location.origin;
+
+const explain: DemoNode[] = [
+  { id: 'formula', kind: 'math', props: { text: 't_{\\text{frame}} = \\frac{1000}{\\text{fps}} \\le 4\\,\\text{ms} \\iff \\text{fps} \\ge 250' } },
+  {
+    id: 'pipeline',
+    kind: 'diagram',
+    props: {
+      text: 'flowchart LR\n  A[场景提交] --> B{灯光数 > 64?}\n  B -- 是 --> C[Clustered Lighting]\n  B -- 否 --> D[Forward]\n  C --> E[合批]\n  D --> E\n  E --> F[后处理]',
+    },
+  },
+];
+
+const review: DemoNode[] = [
+  {
+    id: 'marks',
+    kind: 'annotate',
+    props: { label: '在截图上标出要改的地方', src: `${origin}/app-icon-512.png`, alt: '夜战截图', tools: ['point', 'box', 'arrow'] },
+  },
+  {
+    id: 'send-marks',
+    kind: 'button',
+    props: { label: '按标注修改', send: { op: 'concat', args: ['请按这些标注修改截图：', { op: 'json', args: [{ ref: 'marks' }] }] } },
+  },
+];
+
 export const DEMO_RICH_ANSWER = [
   '夜战场景已压到 **4 ms** 以内，三项指标如下。',
   block(overview),
@@ -148,4 +176,8 @@ export const DEMO_RICH_ANSWER = [
   block(decide),
   '也可以先让插件重新采样：',
   block(capture),
+  '预算怎么来的、渲染走哪条路径：',
+  block(explain),
+  '最后，在截图上标出问题：',
+  block(review),
 ].join('\n\n');
