@@ -3190,7 +3190,7 @@ export class DemoNaraRuntime {
   async fetchRemoteMedia(
     _deviceId: string,
     url: string,
-    opts?: { thumbnail?: boolean; sha256?: string; signal?: AbortSignal },
+    opts?: { thumbnail?: boolean; sha256?: string; cacheVersion?: string; signal?: AbortSignal },
   ): Promise<{ url: string; mimeType: string; size: number; revoke?: () => void }> {
     const localHit = sentMediaPreviewCache.lookup(url, opts?.sha256);
     if (localHit) {

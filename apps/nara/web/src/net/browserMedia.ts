@@ -27,6 +27,8 @@ const HEADER = MEDIA_ENCRYPTED_HEADER_BYTES;
 const BLOCK = MEDIA_PLAINTEXT_CHUNK_BYTES;
 const TAG_BYTES = 16;
 const MAX_PLAINTEXT_BYTES = 2 * 1024 * 1024 * 1024;
+/** Browser-safe in-memory decryption cap to avoid OOM when downloading encrypted Agent-Net media. */
+export const MAX_BROWSER_IN_MEMORY_MEDIA_BYTES = 128 * 1024 * 1024;
 const MEDIA_INFO_PREFIX = 'cindy-agent-net/media-key/3';
 
 export interface EncryptedMediaApiPort {
@@ -465,6 +467,9 @@ export async function openBrowserEncryptedMedia(opts: {
       ) {
         throw new Error('INVALID_MEDIA_HEADER');
       }
+      if (size > MAX_BROWSER_IN_MEMORY_MEDIA_BYTES) {
+        throw new Error('MEDIA_TOO_LARGE_FOR_BROWSER');
+      }
       return { rawHeader, size, totalEncrypted };
     },
     opts.signal,
@@ -892,3 +897,21 @@ export class RemoteMediaCache {
 }
 
 export const remoteMediaCache = new RemoteMediaCache();
+
+/**
+ * Builds the `remoteMediaCache` key for a thumbnail fetch.
+ * Content-addressed / cached Desktop schemes (`cindy-media://`, `xdt-image://`) share one entry
+ * across messages, while mutable filesystem paths (`xdt-file://`, `xdt-audio://`) include an
+ * optional `cacheVersion` (e.g. transcript item key) so overwritten files refresh per message.
+ */
+export function buildRemoteThumbCacheKey(
+  deviceId: string,
+  url: string,
+  cacheVersion?: string,
+): string {
+  const isMutablePath = url.startsWith('xdt-file://') || url.startsWith('xdt-audio://');
+  if (isMutablePath && cacheVersion) {
+    return `${deviceId}::thumb::v=${cacheVersion}::${url}`;
+  }
+  return `${deviceId}::thumb::${url}`;
+}

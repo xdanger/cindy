@@ -1880,7 +1880,7 @@ export class BrowserNaraRuntime {
           args[0] as string,
           args[1] as string,
           {
-            ...(args[2] as { thumbnail?: boolean; sha256?: string } | undefined),
+            ...(args[2] as { thumbnail?: boolean; sha256?: string; cacheVersion?: string } | undefined),
             signal: ctx.signal,
           },
         );
@@ -5211,14 +5211,14 @@ export class BrowserNaraRuntime {
   async fetchRemoteMedia(
     deviceId: string,
     url: string,
-    opts?: { thumbnail?: boolean; sha256?: string; signal?: AbortSignal },
+    opts?: { thumbnail?: boolean; sha256?: string; cacheVersion?: string; signal?: AbortSignal },
   ): Promise<{ url: string; mimeType: string; size: number; revoke?: () => void }> {
     if (!this.isFollowerProxy()) {
       return this.runTrackedLeaderOp(() => this.controller.fetchRemoteMedia(deviceId, url, opts));
     }
     const transferred = await this.runOrProxy<{ blob: Blob; mimeType: string; size: number }>(
       'fetchRemoteMediaBlob',
-      [deviceId, url, { thumbnail: opts?.thumbnail, sha256: opts?.sha256 }],
+      [deviceId, url, { thumbnail: opts?.thumbnail, sha256: opts?.sha256, cacheVersion: opts?.cacheVersion }],
       async () => {
         const res = await this.controller.fetchRemoteMedia(deviceId, url, opts);
         try {

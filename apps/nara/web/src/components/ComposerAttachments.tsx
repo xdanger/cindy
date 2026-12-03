@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Check,
+  Download,
+  ExternalLink,
   File as FileIcon,
   FileCode,
   FileSpreadsheet,
@@ -23,14 +26,27 @@ import {
   type NaraAttachmentCategory,
   type NaraSerializedAttachment,
 } from '../attachments';
+import {
+  applyBrowserDownloadSizeCap,
+  downloadDesktopMedia,
+  downloadResolvedUrl,
+  resolveDesktopMediaTarget,
+  type DesktopMediaContext,
+} from '../desktopMedia';
 import { useI18n, type MessageKey } from '../i18n';
 import {
   formatMediaUploadError,
   isTransientAgentNetMediaError,
-  remoteMediaCache,
   sentMediaPreviewCache,
 } from '../net/browserMedia';
 import type { TranscriptUserFile, TranscriptUserImage } from '../transcriptModel';
+import {
+  DesktopFileDownloadButton,
+  useRemoteDesktopImage,
+  type LightboxImageTarget,
+} from './DesktopMediaViews';
+
+export type { LightboxImageTarget };
 
 const MAX_CONCURRENT_UPLOADS = 2;
 
@@ -62,14 +78,6 @@ export interface HydratableDraftAttachment {
   staleUploadedPath?: string;
   needsUpload: boolean;
   loadingRemoteBlob?: boolean;
-}
-
-export interface LightboxImageTarget {
-  url: string;
-  name: string;
-  executorId?: string;
-  sha256?: string;
-  isLocalPreview?: boolean;
 }
 
 function classifyUploadErrorKey(error: unknown): MessageKey | null {
@@ -1171,148 +1179,102 @@ export function ComposerAttachmentTray({
 
 function RemoteImageThumb({
   image,
-  executorId,
-  executorOnline,
+  mediaContext,
   visible,
+  cacheScope,
   onOpen,
 }: {
   image: TranscriptUserImage;
-  executorId: string;
-  executorOnline: boolean;
+  mediaContext: DesktopMediaContext;
   visible: boolean;
+  cacheScope?: string;
   onOpen: (target: LightboxImageTarget) => void;
 }) {
   const { t } = useI18n();
   const hostRef = useRef<HTMLSpanElement | null>(null);
-  const [inView, setInView] = useState(
-    () => typeof IntersectionObserver === 'undefined',
-  );
-  const [retryNonce, setRetryNonce] = useState(0);
-  const [resolvedUrl, setResolvedUrl] = useState<string | null>(() => {
-    const cached = sentMediaPreviewCache.lookup(image.url, image.sha256);
-    if (cached) return cached.url;
-    const cachedRemote = remoteMediaCache.get(`${executorId}::thumb::${image.url}`);
-    if (cachedRemote) return cachedRemote.url;
-    if (/^(data:image\/|blob:|https?:\/\/)/i.test(image.url)) return image.url;
-    return null;
+  const { executorId, executorOnline } = mediaContext;
+
+  const sentCached = sentMediaPreviewCache.lookup(image.url, image.sha256);
+  const target = resolveDesktopMediaTarget(image.url, mediaContext, { kindHint: 'image' });
+  const autoPreview =
+    Boolean(sentCached) ||
+    target.kind === 'direct-image' ||
+    (target.kind === 'desktop-image' ? target.autoPreview : false);
+  const previewUrl = sentCached
+    ? image.url
+    : target.kind === 'desktop-image'
+      ? (target.previewFetchUrl ?? null)
+      : target.kind === 'direct-image'
+        ? target.url
+        : null;
+  const fullSourceUrl = sentCached
+    ? image.url
+    : target.kind === 'desktop-image' || target.kind === 'desktop-file'
+      ? target.fetchUrl
+      : target.kind === 'direct-image'
+        ? target.url
+        : null;
+  const isDirectOrLocal =
+    Boolean(sentCached) ||
+    target.kind === 'direct-image' ||
+    (fullSourceUrl !== null && !isFetchableDesktopMediaUrl(fullSourceUrl));
+
+  const { resolvedUrl, failed, retry, markFailed } = useRemoteDesktopImage({
+    fetchUrl: autoPreview ? previewUrl : null,
+    executorId,
+    executorOnline,
+    visible,
+    enabled: autoPreview && previewUrl !== null,
+    sha256: image.sha256,
+    cacheVersion: cacheScope,
+    hostRef,
   });
-  const resolvedForKeyRef = useRef<string | null>(
-    resolvedUrl ? `${executorId}::${image.url}` : null,
-  );
-  const [failed, setFailed] = useState(false);
 
-  // Track current viewport intersection while unresolved so offscreen rows do not fetch early
-  // or burst-refetch after switching feature tabs.
-  useEffect(() => {
-    if (!visible) {
-      if (typeof IntersectionObserver !== 'undefined') setInView(false);
-      return;
-    }
-    if (resolvedUrl && !failed) return;
-    if (typeof IntersectionObserver === 'undefined') {
-      setInView(true);
-      return;
-    }
-    const el = hostRef.current;
-    if (!el) return;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        const latest = entries[entries.length - 1];
-        if (latest) {
-          setInView(latest.isIntersecting);
-        }
-      },
-      { rootMargin: '240px 0px' },
+  // Out-of-workdir local image paths require an explicit user click instead of automatic reads.
+  if (!sentCached && target.kind === 'desktop-image' && !target.autoPreview) {
+    return (
+      <span ref={hostRef} className="nara-msg-image-slot">
+        <button
+          type="button"
+          className="nara-msg-attach-chip is-downloadable"
+          disabled={!executorOnline}
+          onClick={() =>
+            onOpen({
+              url: target.fetchUrl,
+              name: image.name,
+              executorId,
+              executorOnline,
+              sha256: image.sha256,
+              isLocalPreview: false,
+            })
+          }
+          title={executorOnline ? image.name : `${image.name} — ${t('composer.attachOffline')}`}
+          aria-label={image.name}
+        >
+          <ImageIcon size={13} aria-hidden="true" />
+          <span className="nara-msg-attach-chip-name">{image.name}</span>
+        </button>
+      </span>
     );
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [visible, resolvedUrl, failed]);
+  }
 
-  useEffect(() => {
-    const currentKey = `${executorId}::${image.url}`;
-    const cached = sentMediaPreviewCache.lookup(image.url, image.sha256);
-    if (cached) {
-      resolvedForKeyRef.current = currentKey;
-      setResolvedUrl(cached.url);
-      setFailed(false);
-      return;
+  if (failed || (!autoPreview && !fullSourceUrl)) {
+    if (!previewUrl) {
+      return (
+        <span ref={hostRef} className="nara-msg-image-slot">
+          <span className="nara-msg-attach-chip is-fallback" title={image.name}>
+            <ImageIcon size={13} aria-hidden="true" />
+            <span className="nara-msg-attach-chip-name">{image.name}</span>
+          </span>
+        </span>
+      );
     }
-    const cachedRemote = remoteMediaCache.get(`${executorId}::thumb::${image.url}`);
-    if (cachedRemote) {
-      resolvedForKeyRef.current = currentKey;
-      setResolvedUrl(cachedRemote.url);
-      setFailed(false);
-      return;
-    }
-    if (/^(data:image\/|blob:|https?:\/\/)/i.test(image.url)) {
-      resolvedForKeyRef.current = currentKey;
-      setResolvedUrl(image.url);
-      setFailed(false);
-      return;
-    }
-    if (resolvedForKeyRef.current === currentKey && !failed) {
-      return;
-    }
-    if (!isFetchableDesktopMediaUrl(image.url)) {
-      setFailed(true);
-      return;
-    }
-    if (!visible || !inView) {
-      return;
-    }
-    if (!executorOnline) {
-      // Wait for the Runner to reconnect instead of locking this image in a dead error state.
-      setFailed(false);
-      return;
-    }
-
-    const controller = new AbortController();
-    let revoke: (() => void) | undefined;
-    let active = true;
-    setFailed(false);
-
-    void api
-      .fetchRemoteMedia(executorId, image.url, {
-        thumbnail: true,
-        sha256: image.sha256,
-        signal: controller.signal,
-      })
-      .then((res) => {
-        if (!active) {
-          res.revoke?.();
-          return;
-        }
-        revoke = res.revoke;
-        resolvedForKeyRef.current = currentKey;
-        setResolvedUrl(res.url);
-        setFailed(false);
-      })
-      .catch(() => {
-        if (active && !controller.signal.aborted) {
-          setFailed(true);
-        }
-      });
-
-    return () => {
-      active = false;
-      controller.abort();
-      revoke?.();
-    };
-  }, [executorId, executorOnline, visible, inView, image.url, image.sha256, retryNonce]);
-
-  if (failed) {
     return (
       <span ref={hostRef} className="nara-msg-image-slot">
         <button
           type="button"
           className="nara-msg-attach-chip is-fallback is-retryable"
-          onClick={() => {
-            remoteMediaCache.delete(`${executorId}::thumb::${image.url}`);
-            resolvedForKeyRef.current = null;
-            setResolvedUrl(null);
-            setFailed(false);
-            setRetryNonce((n) => n + 1);
-          }}
+          onClick={retry}
           title={`${image.name} — ${t('composer.attachRetry')}`}
           aria-label={`${image.name} — ${t('composer.attachRetry')}`}
         >
@@ -1332,11 +1294,13 @@ function RemoteImageThumb({
         disabled={!resolvedUrl && !executorOnline}
         onClick={() =>
           onOpen({
-            url: resolvedUrl ?? image.url,
+            url: fullSourceUrl ?? resolvedUrl ?? '',
+            previewUrl: resolvedUrl ?? undefined,
             name: image.name,
             executorId,
+            executorOnline,
             sha256: image.sha256,
-            isLocalPreview: Boolean(resolvedUrl) || !isFetchableDesktopMediaUrl(image.url),
+            isLocalPreview: isDirectOrLocal,
           })
         }
         title={image.name}
@@ -1348,7 +1312,7 @@ function RemoteImageThumb({
             alt={image.name}
             className="nara-msg-image-img"
             loading="lazy"
-            onError={() => setFailed(true)}
+            onError={markFailed}
           />
         ) : executorOnline ? (
           <span className="nara-msg-image-skeleton" aria-label={t('composer.imageLoading')}>
@@ -1371,6 +1335,11 @@ export function UserMessageAttachments({
   files,
   executorId,
   executorOnline = true,
+  workingDir,
+  projectDir,
+  sessionId,
+  remoteHostId,
+  cacheScope,
   visible = true,
   onPreviewImage,
 }: {
@@ -1378,6 +1347,11 @@ export function UserMessageAttachments({
   files?: readonly TranscriptUserFile[];
   executorId: string;
   executorOnline?: boolean;
+  workingDir?: string | null;
+  projectDir?: string | null;
+  sessionId?: string | null;
+  remoteHostId?: string | null;
+  cacheScope?: string;
   visible?: boolean;
   onPreviewImage: (target: LightboxImageTarget) => void;
 }) {
@@ -1385,6 +1359,15 @@ export function UserMessageAttachments({
   const hasImages = Boolean(images && images.length > 0);
   const hasFiles = Boolean(files && files.length > 0);
   if (!hasImages && !hasFiles) return null;
+
+  const mediaContext: DesktopMediaContext = {
+    executorId,
+    executorOnline,
+    workingDir,
+    projectDir,
+    sessionId,
+    remoteHostId,
+  };
 
   return (
     <div className="nara-msg-attachments">
@@ -1394,9 +1377,9 @@ export function UserMessageAttachments({
             <RemoteImageThumb
               key={`${img.url}-${idx}`}
               image={img}
-              executorId={executorId}
-              executorOnline={executorOnline}
+              mediaContext={mediaContext}
               visible={visible}
+              cacheScope={cacheScope}
               onOpen={onPreviewImage}
             />
           ))}
@@ -1405,6 +1388,22 @@ export function UserMessageAttachments({
       {hasFiles && (
         <div className="nara-msg-files-row">
           {files!.map((file, idx) => {
+            const resolved = resolveDesktopMediaTarget(file.path, mediaContext, { kindHint: 'file' });
+            if (resolved.kind === 'desktop-file' || resolved.kind === 'desktop-image') {
+              return (
+                <DesktopFileDownloadButton
+                  key={`${file.path || file.name}-${idx}`}
+                  executorId={executorId}
+                  executorOnline={executorOnline}
+                  fetchUrl={resolved.fetchUrl}
+                  fileName={file.name}
+                  size={file.size}
+                  sha256={file.sha256}
+                  mediaKind={resolved.kind === 'desktop-file' ? resolved.mediaKind : 'file'}
+                  variant="chip"
+                />
+              );
+            }
             const category = categorizeAttachment(file.name);
             return (
               <div
@@ -1442,20 +1441,34 @@ export function ImageLightbox({
   onCloseRef.current = onClose;
   const hadTargetRef = useRef(false);
   const [src, setSrc] = useState<string | null>(null);
+  const [fullResSrc, setFullResSrc] = useState<{ url: string; mimeType?: string } | null>(null);
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [downloadStatus, setDownloadStatus] = useState<'idle' | 'downloading' | 'done' | 'error'>('idle');
+  const downloadAbortRef = useRef<AbortController | null>(null);
+  const downloadDoneTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const inFlightFullResRef = useRef<Promise<{ url: string; mimeType?: string }> | null>(null);
 
   useEffect(() => {
     if (!target) {
       if (hadTargetRef.current) {
         hadTargetRef.current = false;
+        downloadAbortRef.current?.abort();
+        downloadAbortRef.current = null;
+        if (downloadDoneTimerRef.current !== null) {
+          clearTimeout(downloadDoneTimerRef.current);
+          downloadDoneTimerRef.current = null;
+        }
         setSrc(null);
+        setFullResSrc(null);
         setLoading(false);
         setFailed(false);
+        setDownloadStatus('idle');
       }
       return;
     }
     hadTargetRef.current = true;
+    setDownloadStatus('idle');
 
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     closeBtnRef.current?.focus();
@@ -1507,66 +1520,247 @@ export function ImageLightbox({
 
   useEffect(() => {
     if (!target) return;
-    if (target.isLocalPreview || /^(data:image\/|blob:|https?:\/\/)/i.test(target.url)) {
-      setSrc(target.url);
-      setLoading(false);
-      setFailed(false);
-      return;
-    }
+    setFullResSrc(null);
+    inFlightFullResRef.current = null;
+
+    // Resolve locally uploaded attachment bytes first so Download always receives a real blob URL
+    // rather than an un-fetchable Desktop scheme URL.
     const cached = sentMediaPreviewCache.lookup(target.url, target.sha256);
     if (cached) {
       setSrc(cached.url);
+      setFullResSrc({ url: cached.url, mimeType: cached.mimeType });
       setLoading(false);
       setFailed(false);
       return;
     }
-    if (!target.executorId || !isFetchableDesktopMediaUrl(target.url)) {
-      setSrc(null);
+
+    const isDirectBrowserUrl = /^(?:data:image\/|blob:|https?:\/\/|\/\/[^/\\])/i.test(target.url);
+    if (target.isLocalPreview || isDirectBrowserUrl) {
+      const displayUrl = target.previewUrl || (isDirectBrowserUrl ? target.url : null);
+      const downloadableUrl = isDirectBrowserUrl ? target.url : displayUrl;
+      setSrc(displayUrl);
+      setFullResSrc(downloadableUrl ? { url: downloadableUrl } : null);
       setLoading(false);
-      setFailed(true);
+      setFailed(!displayUrl);
+      return;
+    }
+
+    const hasPreview = Boolean(target.previewUrl);
+    if (hasPreview) {
+      setSrc(target.previewUrl!);
+      setLoading(false);
+      setFailed(false);
+    }
+
+    if (!target.executorId || !isFetchableDesktopMediaUrl(target.url)) {
+      if (!hasPreview) {
+        setSrc(null);
+        setLoading(false);
+        setFailed(true);
+      }
+      return;
+    }
+
+    if (target.executorOnline === false) {
+      if (!hasPreview) {
+        setSrc(null);
+        setLoading(false);
+        setFailed(true);
+      }
       return;
     }
 
     const controller = new AbortController();
     let revoke: (() => void) | undefined;
     let active = true;
-    setLoading(true);
-    setFailed(false);
+    if (!hasPreview) {
+      setLoading(true);
+      setFailed(false);
+    }
 
-    // Use inline E2EE thumbnail transport (up to 1024px WebP over the Noise session)
-    // so remote previews never trigger unencrypted legacy OSS uploads on Desktop.
-    // Locally uploaded images in this browser session already resolve from `sentMediaPreviewCache`
-    // above at full original resolution.
-    void api
-      .fetchRemoteMedia(target.executorId, target.url, {
-        thumbnail: true,
+    // Fetch full-resolution original bytes over E2EE Agent-Net (or authenticated fallback).
+    // When a thumbnail `previewUrl` is already shown, it stays visible immediately and upgrades
+    // smoothly once full-resolution bytes arrive. Share the in-flight promise with Download so
+    // clicking Download mid-upgrade never starts a duplicate relay transfer.
+    const fullResWork = api
+      .fetchRemoteMedia(target.executorId, applyBrowserDownloadSizeCap(target.url), {
+        thumbnail: false,
         sha256: target.sha256,
         signal: controller.signal,
       })
       .then((res) => {
         if (!active) {
           res.revoke?.();
-          return;
+          throw new DOMException('Aborted', 'AbortError');
         }
         revoke = res.revoke;
+        const resolved = { url: res.url, mimeType: res.mimeType };
         setSrc(res.url);
+        setFullResSrc(resolved);
         setLoading(false);
-      })
+        setFailed(false);
+        return resolved;
+      });
+
+    inFlightFullResRef.current = fullResWork;
+
+    void fullResWork
       .catch(() => {
-        if (active && !controller.signal.aborted) {
-          setLoading(false);
-          setFailed(true);
+        if (!active || controller.signal.aborted) return;
+        // If full-res fails when no preview is displayed, fall back once to inline thumbnail.
+        if (!hasPreview) {
+          void api
+            .fetchRemoteMedia(target.executorId!, target.url, {
+              thumbnail: true,
+              sha256: target.sha256,
+              signal: controller.signal,
+            })
+            .then((thumb) => {
+              if (!active) {
+                thumb.revoke?.();
+                return;
+              }
+              revoke = thumb.revoke;
+              setSrc(thumb.url);
+              setLoading(false);
+              setFailed(false);
+            })
+            .catch(() => {
+              if (active && !controller.signal.aborted) {
+                setLoading(false);
+                setFailed(true);
+              }
+            });
+        }
+      })
+      .finally(() => {
+        if (inFlightFullResRef.current === fullResWork) {
+          inFlightFullResRef.current = null;
         }
       });
 
     return () => {
       active = false;
+      if (inFlightFullResRef.current === fullResWork) {
+        inFlightFullResRef.current = null;
+      }
       controller.abort();
       revoke?.();
     };
   }, [target]);
 
+  const handleDownload = useCallback(() => {
+    if (!target || downloadStatus === 'downloading') return;
+    downloadAbortRef.current?.abort();
+    if (downloadDoneTimerRef.current !== null) {
+      clearTimeout(downloadDoneTimerRef.current);
+      downloadDoneTimerRef.current = null;
+    }
+
+    const controller = new AbortController();
+    downloadAbortRef.current = controller;
+    setDownloadStatus('downloading');
+
+    const awaitWithAbort = <T,>(promise: Promise<T>): Promise<T> =>
+      new Promise<T>((resolve, reject) => {
+        if (controller.signal.aborted) {
+          reject(controller.signal.reason ?? new DOMException('Aborted', 'AbortError'));
+          return;
+        }
+        const onAbort = () =>
+          reject(controller.signal.reason ?? new DOMException('Aborted', 'AbortError'));
+        controller.signal.addEventListener('abort', onAbort, { once: true });
+        promise.then(
+          (val) => {
+            controller.signal.removeEventListener('abort', onAbort);
+            resolve(val);
+          },
+          (err) => {
+            controller.signal.removeEventListener('abort', onAbort);
+            reject(err);
+          },
+        );
+      });
+
+    const isRemoteDesktopSource = Boolean(
+      target.executorId && isFetchableDesktopMediaUrl(target.url),
+    );
+    const canFetchOriginalFromDesktop = isRemoteDesktopSource && target.executorOnline !== false;
+
+    const work = fullResSrc
+      ? downloadResolvedUrl(fullResSrc.url, target.name, {
+          mimeType: fullResSrc.mimeType,
+          signal: controller.signal,
+        }).catch((err) => {
+          // If a legacy signed OSS URL expired while the lightbox stayed open, refresh it once.
+          if (
+            !controller.signal.aborted &&
+            canFetchOriginalFromDesktop &&
+            /^https?:\/\//i.test(fullResSrc.url)
+          ) {
+            setFullResSrc(null);
+            return downloadDesktopMedia({
+              executorId: target.executorId!,
+              fetchUrl: target.url,
+              fileName: target.name,
+              sha256: target.sha256,
+              signal: controller.signal,
+            });
+          }
+          throw err;
+        })
+      : inFlightFullResRef.current
+        ? awaitWithAbort(inFlightFullResRef.current).then((resolved) =>
+            downloadResolvedUrl(resolved.url, target.name, {
+              mimeType: resolved.mimeType,
+              signal: controller.signal,
+            }),
+          )
+        : canFetchOriginalFromDesktop
+          ? downloadDesktopMedia({
+              executorId: target.executorId!,
+              fetchUrl: target.url,
+              fileName: target.name,
+              sha256: target.sha256,
+              signal: controller.signal,
+            })
+          : !isRemoteDesktopSource && src
+            ? downloadResolvedUrl(src, target.name, { signal: controller.signal })
+            : Promise.reject(new Error('Original image unavailable'));
+
+    void work
+      .then(() => {
+        if (controller.signal.aborted) return;
+        setDownloadStatus('done');
+        downloadDoneTimerRef.current = setTimeout(() => {
+          downloadDoneTimerRef.current = null;
+          setDownloadStatus('idle');
+        }, 1800);
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        setDownloadStatus('error');
+      });
+  }, [target, fullResSrc, src, downloadStatus]);
+
   if (!target) return null;
+
+  const isRemoteDesktopSource = Boolean(
+    target.executorId && isFetchableDesktopMediaUrl(target.url),
+  );
+  const isExternalWebSource = /^(?:https?:\/\/|\/\/[^/\\])/i.test(target.url);
+  const canDownload = Boolean(
+    fullResSrc ||
+      (isRemoteDesktopSource ? target.executorOnline !== false : src),
+  );
+  const downloadLabel =
+    downloadStatus === 'downloading'
+      ? t('composer.attachDownloading')
+      : downloadStatus === 'error'
+        ? t('composer.attachDownloadFailed')
+        : isRemoteDesktopSource && !fullResSrc && target.executorOnline === false
+          ? t('composer.attachOffline')
+          : t('composer.imageDownload');
 
   return (
     <div
@@ -1581,16 +1775,50 @@ export function ImageLightbox({
     >
       <div className="nara-lightbox-header">
         <span className="nara-lightbox-title">{target.name}</span>
-        <button
-          ref={closeBtnRef}
-          type="button"
-          className="nara-lightbox-close"
-          onClick={onClose}
-          title={t('composer.imagePreviewClose')}
-          aria-label={t('composer.imagePreviewClose')}
-        >
-          <X size={16} />
-        </button>
+        <div className="nara-lightbox-actions">
+          {isExternalWebSource && (
+            <a
+              href={target.url}
+              target="_blank"
+              rel="noreferrer noopener"
+              className="nara-lightbox-action"
+              title={t('composer.imageOpenOriginal')}
+              aria-label={t('composer.imageOpenOriginal')}
+            >
+              <ExternalLink size={15} />
+            </a>
+          )}
+          <button
+            type="button"
+            className={`nara-lightbox-action ${downloadStatus === 'error' ? 'is-error' : ''}`}
+            disabled={!canDownload || downloadStatus === 'downloading'}
+            onClick={handleDownload}
+            title={downloadLabel}
+            aria-label={downloadLabel}
+          >
+            {downloadStatus === 'downloading' ? (
+              <span className="nara-spin" aria-hidden="true">
+                <Loader2 size={15} />
+              </span>
+            ) : downloadStatus === 'done' ? (
+              <Check size={15} />
+            ) : downloadStatus === 'error' ? (
+              <AlertCircle size={15} />
+            ) : (
+              <Download size={15} />
+            )}
+          </button>
+          <button
+            ref={closeBtnRef}
+            type="button"
+            className="nara-lightbox-close"
+            onClick={onClose}
+            title={t('composer.imagePreviewClose')}
+            aria-label={t('composer.imagePreviewClose')}
+          >
+            <X size={16} />
+          </button>
+        </div>
       </div>
       <div className="nara-lightbox-stage" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
         {loading ? (
@@ -1606,6 +1834,7 @@ export function ImageLightbox({
             src={src}
             alt={target.name}
             className="nara-lightbox-img"
+            referrerPolicy={/^(https?:\/\/)/i.test(src) ? 'no-referrer' : undefined}
             onError={() => setFailed(true)}
           />
         )}

@@ -127,6 +127,7 @@ import {
 } from './MarkdownComposer';
 import { projectSlashCommandsInText } from '@cindy/maker-shared/composer-palette';
 import { MarkdownProse, UserMessageMarkdown } from './MarkdownProse';
+import { ToolMediaStrip } from './DesktopMediaViews';
 import { MessageActionBar } from './MessageActionBar';
 import { ModelPicker } from './ModelPicker';
 import { buildMessageShareUrl } from '../threadContextMenuModel';
@@ -274,6 +275,10 @@ export const TranscriptItemRow = memo(
     item,
     executorId,
     executorOnline,
+    workingDir,
+    projectDir,
+    sessionId,
+    remoteHostId,
     visible,
     showActionBar = false,
     alwaysShowActionBar = false,
@@ -291,6 +296,10 @@ export const TranscriptItemRow = memo(
     item: TranscriptItem;
     executorId: string;
     executorOnline: boolean;
+    workingDir?: string | null;
+    projectDir?: string | null;
+    sessionId?: string | null;
+    remoteHostId?: string | null;
     visible: boolean;
     showActionBar?: boolean;
     alwaysShowActionBar?: boolean;
@@ -348,6 +357,11 @@ export const TranscriptItemRow = memo(
                 files={item.files}
                 executorId={executorId}
                 executorOnline={executorOnline}
+                workingDir={workingDir}
+                projectDir={projectDir}
+                sessionId={sessionId}
+                remoteHostId={remoteHostId}
+                cacheScope={item.key}
                 visible={visible}
                 onPreviewImage={onPreviewImage}
               />
@@ -387,6 +401,22 @@ export const TranscriptItemRow = memo(
             durationMs={item.durationMs}
             visible={visible}
           />
+          {item.media && item.media.length > 0 && (
+            <ToolMediaStrip
+              media={item.media}
+              mediaContext={{
+                executorId,
+                executorOnline,
+                workingDir,
+                projectDir,
+                sessionId,
+                remoteHostId,
+              }}
+              visible={visible}
+              cacheScope={item.key}
+              onPreviewImage={onPreviewImage}
+            />
+          )}
         </div>
       );
     }
@@ -423,7 +453,20 @@ export const TranscriptItemRow = memo(
         data-transcript-key={item.key}
         data-message-client-id={clientId}
       >
-        <MarkdownProse text={item.text} />
+        <MarkdownProse
+          text={item.text}
+          mediaContext={{
+            executorId,
+            executorOnline,
+            workingDir,
+            projectDir,
+            sessionId,
+            remoteHostId,
+            visible,
+            cacheScope: item.key,
+            onPreviewImage,
+          }}
+        />
         {showActionBar && (
           <MessageActionBar
             align="left"
@@ -447,6 +490,10 @@ export const TranscriptItemRow = memo(
     if (
       prev.executorId !== next.executorId ||
       prev.executorOnline !== next.executorOnline ||
+      prev.workingDir !== next.workingDir ||
+      prev.projectDir !== next.projectDir ||
+      prev.sessionId !== next.sessionId ||
+      prev.remoteHostId !== next.remoteHostId ||
       prev.visible !== next.visible ||
       prev.showActionBar !== next.showActionBar ||
       prev.alwaysShowActionBar !== next.alwaysShowActionBar ||
@@ -588,6 +635,16 @@ export const TranscriptItemRow = memo(
           sa.outputText !== sb.outputText ||
           sa.isError !== sb.isError
         ) {
+          return false;
+        }
+      }
+      const mediaA = a.media ?? [];
+      const mediaB = b.media ?? [];
+      if (mediaA.length !== mediaB.length) return false;
+      for (let i = 0; i < mediaA.length; i += 1) {
+        const ma = mediaA[i]!;
+        const mb = mediaB[i]!;
+        if (ma.kind !== mb.kind || ma.url !== mb.url || ma.name !== mb.name) {
           return false;
         }
       }
@@ -3462,6 +3519,10 @@ export function ThreadView({
                       item={item}
                       executorId={activeThread.executorId}
                       executorOnline={activeThread.executorOnline}
+                      workingDir={activeThread.workingDir}
+                      projectDir={activeThread.projectDir}
+                      sessionId={activeThread.sessionId}
+                      remoteHostId={activeThread.remoteHostId}
                       visible={isChatTabActive}
                       showActionBar={transcriptActionMeta.showBar[idx]}
                       alwaysShowActionBar={idx === transcriptActionMeta.lastCompletedAssistantIndex}

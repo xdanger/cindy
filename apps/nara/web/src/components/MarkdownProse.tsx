@@ -1,22 +1,133 @@
-import { Fragment, useMemo, useState, type ReactNode } from 'react';
+import { Fragment, createContext, useContext, useMemo, useState, type ReactNode } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkCjkFriendly from 'remark-cjk-friendly';
 import { getSchema } from '@tiptap/core';
 import type { Node as PMNode, Schema } from '@tiptap/pm/model';
-import { Check, Copy } from 'lucide-react';
+import { Check, Copy, Image as ImageIcon } from 'lucide-react';
+import {
+  RAW_NARA_IMAGE_SRC_PROP,
+  RAW_NARA_LINK_HREF_PROP,
+  desktopMediaUrlTransform,
+  remarkPreserveDesktopDestinations,
+  resolveDesktopMediaTarget,
+  type DesktopMediaContext,
+} from '../desktopMedia';
 import { useI18n } from '../i18n';
 import {
   createMarkdownComposerExtensions,
   parseMarkdownToDoc,
   trimBareUrl,
 } from '../markdownComposerSchema';
+import {
+  DesktopFileDownloadButton,
+  DesktopMarkdownImage,
+  type LightboxImageTarget,
+} from './DesktopMediaViews';
+
+export interface MarkdownMediaContext extends DesktopMediaContext {
+  visible?: boolean;
+  cacheScope?: string;
+  onPreviewImage?: (target: LightboxImageTarget) => void;
+}
+
+const InsideMarkdownLinkContext = createContext(false);
+
+function MarkdownDesktopImageNode({
+  rawSrc,
+  altText,
+  ctx,
+  visible,
+  cacheScope,
+  onPreviewImage,
+}: {
+  rawSrc: string | undefined;
+  altText: string;
+  ctx: DesktopMediaContext;
+  visible: boolean;
+  cacheScope?: string;
+  onPreviewImage?: (target: LightboxImageTarget) => void;
+}) {
+  const insideLink = useContext(InsideMarkdownLinkContext);
+  const resolved = resolveDesktopMediaTarget(rawSrc, ctx, { kindHint: 'image', fromMarkdown: true });
+
+  if (resolved.kind === 'direct-image') {
+    return (
+      <DesktopMarkdownImage
+        directUrl={resolved.url}
+        alt={altText}
+        fileName={resolved.fileName}
+        executorId={ctx.executorId}
+        executorOnline={ctx.executorOnline}
+        visible={visible}
+        cacheVersion={cacheScope}
+        insideLink={insideLink}
+        onPreviewImage={onPreviewImage}
+      />
+    );
+  }
+
+  if (resolved.kind === 'desktop-image') {
+    return (
+      <DesktopMarkdownImage
+        fetchUrl={resolved.fetchUrl}
+        previewFetchUrl={resolved.previewFetchUrl}
+        autoPreview={resolved.autoPreview}
+        alt={altText}
+        fileName={resolved.fileName}
+        executorId={ctx.executorId}
+        executorOnline={ctx.executorOnline}
+        visible={visible}
+        cacheVersion={cacheScope}
+        insideLink={insideLink}
+        onPreviewImage={onPreviewImage}
+      />
+    );
+  }
+
+  if (resolved.kind === 'desktop-file') {
+    if (insideLink) {
+      return (
+        <span className="nara-md-image-slot">
+          <span className="nara-msg-attach-chip is-fallback">
+            <span className="nara-msg-attach-chip-name">{altText.trim() || resolved.fileName}</span>
+          </span>
+        </span>
+      );
+    }
+    return (
+      <span className="nara-md-image-slot">
+        <DesktopFileDownloadButton
+          executorId={ctx.executorId}
+          executorOnline={ctx.executorOnline}
+          fetchUrl={resolved.fetchUrl}
+          fileName={resolved.fileName}
+          mediaKind={resolved.mediaKind}
+          variant="chip"
+        >
+          {altText.trim() || resolved.fileName}
+        </DesktopFileDownloadButton>
+      </span>
+    );
+  }
+
+  const label = altText.trim() || rawSrc || '';
+  return label ? (
+    <span className="nara-md-image-slot">
+      <span className="nara-msg-attach-chip is-fallback">
+        <ImageIcon size={13} aria-hidden="true" />
+        <span className="nara-msg-attach-chip-name">{label}</span>
+      </span>
+    </span>
+  ) : null;
+}
 
 export const USER_MARKDOWN_MAX_CHARS = 24_000;
 export const USER_MARKDOWN_MAX_LINES = 400;
 export const USER_MARKDOWN_MAX_QUOTE_DEPTH = 16;
 
 const BASE_REMARK_PLUGINS = [remarkGfm, remarkCjkFriendly];
+const DESKTOP_REMARK_PLUGINS = [remarkGfm, remarkCjkFriendly, remarkPreserveDesktopDestinations];
 
 function CodeBlock({ className, children }: { className?: string; children: string }) {
   const { t } = useI18n();
@@ -79,12 +190,164 @@ const BASE_MARKDOWN_COMPONENTS: Components = {
       </a>
     );
   },
+  img({ src, alt }) {
+    if (!src) {
+      return alt ? (
+        <span className="nara-msg-attach-chip is-fallback">
+          <ImageIcon size={13} aria-hidden="true" />
+          <span className="nara-msg-attach-chip-name">{alt}</span>
+        </span>
+      ) : null;
+    }
+    return <img src={src} alt={alt ?? ''} loading="lazy" referrerPolicy="no-referrer" />;
+  },
 };
 
-export function MarkdownProse({ text }: { text: string }) {
+export function MarkdownProse({
+  text,
+  mediaContext,
+}: {
+  text: string;
+  mediaContext?: MarkdownMediaContext;
+}) {
+  const executorId = mediaContext?.executorId ?? '';
+  const executorOnline = mediaContext?.executorOnline ?? false;
+  const workingDir = mediaContext?.workingDir ?? null;
+  const projectDir = mediaContext?.projectDir ?? null;
+  const sessionId = mediaContext?.sessionId ?? null;
+  const remoteHostId = mediaContext?.remoteHostId ?? null;
+  const visible = mediaContext?.visible ?? true;
+  const cacheScope = mediaContext?.cacheScope;
+  const onPreviewImage = mediaContext?.onPreviewImage;
+
+  const components = useMemo<Components>(() => {
+    if (!executorId) return BASE_MARKDOWN_COMPONENTS;
+    const ctx: DesktopMediaContext = {
+      executorId,
+      executorOnline,
+      workingDir,
+      projectDir,
+      sessionId,
+      remoteHostId,
+    };
+
+    return {
+      ...BASE_MARKDOWN_COMPONENTS,
+      img({ src, alt, node: _node, ...rest }) {
+        const rawSrcProp = (rest as Record<string, unknown>)[RAW_NARA_IMAGE_SRC_PROP];
+        const rawSrc = typeof rawSrcProp === 'string' && rawSrcProp ? rawSrcProp : src;
+        const altText = typeof alt === 'string' ? alt : '';
+        return (
+          <MarkdownDesktopImageNode
+            rawSrc={rawSrc}
+            altText={altText}
+            ctx={ctx}
+            visible={visible}
+            cacheScope={cacheScope}
+            onPreviewImage={onPreviewImage}
+          />
+        );
+      },
+      a({ href, children, node: _node, ...rest }) {
+        const rawHrefProp = (rest as Record<string, unknown>)[RAW_NARA_LINK_HREF_PROP];
+        const rawHref = typeof rawHrefProp === 'string' && rawHrefProp ? rawHrefProp : href;
+        const resolved = resolveDesktopMediaTarget(rawHref, ctx, { kindHint: 'file', fromMarkdown: true });
+        const linkChildren = (
+          <InsideMarkdownLinkContext.Provider value={true}>
+            {children}
+          </InsideMarkdownLinkContext.Provider>
+        );
+
+        if (resolved.kind === 'external-link') {
+          return (
+            <a href={resolved.url} target="_blank" rel="noreferrer noopener">
+              {linkChildren}
+            </a>
+          );
+        }
+
+        if (resolved.kind === 'desktop-image') {
+          if (onPreviewImage) {
+            return (
+              <button
+                type="button"
+                className="nara-md-file-link"
+                disabled={!executorOnline}
+                onClick={() =>
+                  onPreviewImage({
+                    url: resolved.fetchUrl,
+                    name: resolved.fileName,
+                    executorId,
+                    executorOnline,
+                    isLocalPreview: false,
+                  })
+                }
+                title={resolved.fileName}
+              >
+                <span className="nara-md-file-link-icon" aria-hidden="true">
+                  <ImageIcon size={12.5} />
+                </span>
+                <span className="nara-md-file-link-text">{linkChildren}</span>
+              </button>
+            );
+          }
+          return (
+            <DesktopFileDownloadButton
+              executorId={executorId}
+              executorOnline={executorOnline}
+              fetchUrl={resolved.fetchUrl}
+              fileName={resolved.fileName}
+              variant="inline-link"
+            >
+              {linkChildren}
+            </DesktopFileDownloadButton>
+          );
+        }
+
+        if (resolved.kind === 'desktop-file') {
+          return (
+            <DesktopFileDownloadButton
+              executorId={executorId}
+              executorOnline={executorOnline}
+              fetchUrl={resolved.fetchUrl}
+              fileName={resolved.fileName}
+              mediaKind={resolved.mediaKind}
+              variant="inline-link"
+            >
+              {linkChildren}
+            </DesktopFileDownloadButton>
+          );
+        }
+
+        if (href && /^(?:https?:|mailto:|tel:|#|\/\/[^/\\])/i.test(href)) {
+          return (
+            <a href={href} target="_blank" rel="noreferrer noopener">
+              {linkChildren}
+            </a>
+          );
+        }
+        return <>{children}</>;
+      },
+    };
+  }, [
+    executorId,
+    executorOnline,
+    workingDir,
+    projectDir,
+    sessionId,
+    remoteHostId,
+    visible,
+    cacheScope,
+    onPreviewImage,
+  ]);
+
   return (
     <div className="nara-prose">
-      <ReactMarkdown remarkPlugins={BASE_REMARK_PLUGINS} components={BASE_MARKDOWN_COMPONENTS}>
+      <ReactMarkdown
+        remarkPlugins={executorId ? DESKTOP_REMARK_PLUGINS : BASE_REMARK_PLUGINS}
+        components={components}
+        urlTransform={executorId ? desktopMediaUrlTransform : undefined}
+      >
         {text}
       </ReactMarkdown>
     </div>
