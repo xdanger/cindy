@@ -1783,9 +1783,16 @@ export class DemoNaraRuntime {
     limit = 80,
     executorId?: string | null,
     force = false,
+    onlyRunnerIds?: readonly string[] | null,
   ): Promise<ThreadsResponse> {
     if (this.isFollowerProxy()) {
-      return this.tabHub.callRpc<ThreadsResponse>('listThreads', [status, limit, executorId, force]);
+      return this.tabHub.callRpc<ThreadsResponse>('listThreads', [
+        status,
+        limit,
+        executorId,
+        force,
+        onlyRunnerIds ?? null,
+      ]);
     }
     return this.buildThreadsSnapshotSync(status, limit, executorId);
   }

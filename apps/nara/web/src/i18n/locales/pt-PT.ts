@@ -412,6 +412,7 @@ const ptPT: MessageCatalog = {
   'status.sync.outcome.ok': 'OK',
   'status.sync.outcome.error': 'Erro',
   'status.sync.outcome.running': 'Em execução',
+  'status.sync.outcome.interrupted': 'Interrompida',
   'status.sync.outcome.coalesced': 'Agrupada',
   'status.sync.outcome.staleDropped': 'Descartada',
   'status.sync.target.threads': 'Tópicos',

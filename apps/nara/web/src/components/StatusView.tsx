@@ -446,6 +446,8 @@ export function StatusView({
         return t('status.sync.outcome.error');
       case 'running':
         return t('status.sync.outcome.running');
+      case 'interrupted':
+        return t('status.sync.outcome.interrupted');
       case 'coalesced':
         return t('status.sync.outcome.coalesced');
       case 'stale-dropped':
@@ -905,7 +907,9 @@ export function StatusView({
                       ? 'err'
                       : run.outcome === 'running'
                         ? 'busy'
-                        : run.outcome === 'coalesced' || run.outcome === 'stale-dropped'
+                        : run.outcome === 'coalesced' ||
+                            run.outcome === 'stale-dropped' ||
+                            run.outcome === 'interrupted'
                           ? 'muted'
                           : 'ok';
                   const dur = run.durationMs ?? 0;
@@ -999,7 +1003,9 @@ export function StatusView({
                       ? 'err'
                       : run.outcome === 'running'
                         ? 'busy'
-                        : run.outcome === 'coalesced' || run.outcome === 'stale-dropped'
+                        : run.outcome === 'coalesced' ||
+                            run.outcome === 'stale-dropped' ||
+                            run.outcome === 'interrupted'
                           ? 'muted'
                           : 'ok';
                   return (

@@ -260,5 +260,173 @@ describe('CoalescedSyncScheduler & SyncDiagnostics', () => {
         unhealthyRunners: [{ executorId: 'dev-1', executorName: 'Mini', error: 'cooldown' }],
       }),
     ).toBe(false);
+    expect(
+      isCleanThreadsSyncResult({
+        authoritative: true,
+        directoryComplete: true,
+        interruptedBySuspend: true,
+        runners: [],
+        errors: [],
+        unhealthyRunners: [],
+      }),
+    ).toBe(false);
+  });
+
+  // Basis: suspend-interrupted sync runs must neither clear unresolved active errors nor swallow
+  // genuine sibling-runner errors from the same run, and CoalescedSyncScheduler must carry targeted
+  // runner IDs monotonically (unioning targeted retries while letting any global sync widen scope).
+  // Coverage gap: prior tests did not cover `outcome: 'interrupted'` in `pushSyncRun` or targeted
+  // `runnerIds` coalescing in `CoalescedSyncScheduler`.
+  // Minimal failing input: seed `lastThreadsError` + `lastRunnerErrors`, push an `'interrupted'`
+  // run (first empty errors, then with a sibling failure), then confirm recovery on `'ok'`; and
+  // schedule targeted vs global requests on `CoalescedSyncScheduler`.
+  // Tier: unit
+  it('preserves unresolved errors on interrupted outcomes and coalesces targeted runner retries monotonically', async () => {
+    let diag = pushSyncRun(INITIAL_SYNC_DIAGNOSTICS, {
+      id: 1,
+      target: 'threads',
+      reason: 'init',
+      startedAt: 100,
+      finishedAt: 200,
+      durationMs: 100,
+      outcome: 'ok',
+      runnerErrors: [{ executorId: 'dev-a', executorName: 'Mac A', error: 'timeout' }],
+      unhealthyRunners: [{ executorId: 'dev-a', executorName: 'Mac A', error: 'timeout' }],
+    });
+    diag = pushSyncRun(diag, {
+      id: 2,
+      target: 'threads',
+      reason: 'heartbeat:30s',
+      startedAt: 300,
+      finishedAt: 400,
+      durationMs: 100,
+      outcome: 'error',
+      error: 'directory offline',
+    });
+    expect(diag.lastThreadsError).toBe('directory offline');
+    expect(diag.lastRunnerErrors.map((e) => e.executorId)).toEqual(['dev-a']);
+    expect(diag.errorCount).toBe(2);
+
+    // Interrupted run where dev-a itself was interrupted preserves dev-a's prior error and
+    // does not increment errorCount.
+    diag = pushSyncRun(diag, {
+      id: 3,
+      target: 'threads',
+      reason: 'heartbeat:30s',
+      startedAt: 500,
+      finishedAt: 900,
+      durationMs: 400,
+      outcome: 'interrupted',
+      runnerErrors: [],
+      unhealthyRunners: [],
+      interruptedRunnerIds: ['dev-a'],
+    });
+    expect(diag.lastThreadsError).toBe('directory offline');
+    expect(diag.lastRunnerErrors.map((e) => e.executorId)).toEqual(['dev-a']);
+    expect(diag.errorCount).toBe(2);
+
+    // Interrupted run where dev-a was interrupted and dev-c genuinely failed surfaces dev-c
+    // while preserving dev-a's undetermined error.
+    diag = pushSyncRun(diag, {
+      id: 4,
+      target: 'threads',
+      reason: 'heartbeat:30s',
+      startedAt: 1000,
+      finishedAt: 1400,
+      durationMs: 400,
+      outcome: 'interrupted',
+      runnerErrors: [{ executorId: 'dev-c', executorName: 'Mac C', error: 'disabled' }],
+      unhealthyRunners: [{ executorId: 'dev-c', executorName: 'Mac C', error: 'disabled' }],
+      interruptedRunnerIds: ['dev-a'],
+    });
+    expect(diag.lastThreadsError).toBe('directory offline');
+    expect(diag.lastRunnerErrors.map((e) => e.executorId)).toEqual(['dev-a', 'dev-c']);
+    expect(diag.errorCount).toBe(3);
+
+    // Interrupted run where ONLY dev-b was interrupted clears dev-a (which proved healthy/offline)
+    // while retaining dev-c which was still reported in unhealthyRunners.
+    diag = pushSyncRun(diag, {
+      id: 5,
+      target: 'threads',
+      reason: 'heartbeat:30s',
+      startedAt: 1450,
+      finishedAt: 1490,
+      durationMs: 40,
+      outcome: 'interrupted',
+      runnerErrors: [],
+      unhealthyRunners: [{ executorId: 'dev-c', executorName: 'Mac C', error: 'disabled' }],
+      interruptedRunnerIds: ['dev-b'],
+    });
+    expect(diag.lastThreadsError).toBe('directory offline');
+    expect(diag.lastRunnerErrors.map((e) => e.executorId)).toEqual(['dev-c']);
+    expect(diag.errorCount).toBe(3);
+
+    // Subsequent clean 'ok' run clears top-level error and replaces active runner errors.
+    diag = pushSyncRun(diag, {
+      id: 6,
+      target: 'threads',
+      reason: 'suspend-wake',
+      startedAt: 1500,
+      finishedAt: 1600,
+      durationMs: 100,
+      outcome: 'ok',
+      runnerErrors: [],
+      unhealthyRunners: [],
+    });
+    expect(diag.lastThreadsError).toBeNull();
+    expect(diag.lastRunnerErrors).toEqual([]);
+
+    vi.useFakeTimers();
+    try {
+      const calls: Array<{ reason: string; runnerIds: string[] | null | undefined }> = [];
+      let releaseFirst: (() => void) | null = null;
+      const scheduler = new CoalescedSyncScheduler({
+        debounceMs: 100,
+        run: async (reason, runnerIds) => {
+          calls.push({ reason, runnerIds });
+          if (calls.length === 1) {
+            await new Promise<void>((resolve) => {
+              releaseFirst = resolve;
+            });
+          }
+        },
+      });
+
+      // 1. Targeted + targeted during debounce window merges into union.
+      scheduler.request('suspend-wake', false, ['dev-b']);
+      scheduler.request('suspend-wake', false, ['dev-c']);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(calls).toEqual([{ reason: 'suspend-wake', runnerIds: ['dev-b', 'dev-c'] }]);
+
+      // 2. While in flight, a global request followed by a targeted request MUST stay global (`null`).
+      scheduler.request('presence', false);
+      scheduler.request('suspend-wake', false, ['dev-b']);
+      releaseFirst!();
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(calls[1]).toEqual({ reason: 'suspend-wake', runnerIds: null });
+
+      // 3. A targeted request followed by a global request during debounce widens to global (`null`).
+      scheduler.request('suspend-wake', false, ['dev-b']);
+      scheduler.request('status:online', false);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(calls[2]).toEqual({ reason: 'status:online', runnerIds: null });
+
+      // 4. Direct full sync (`absorbPendingTargeted`) cancels a queued targeted retry so it cannot
+      // supersede Show Older, while leaving a queued global sync intact.
+      scheduler.request('suspend-wake', false, ['dev-b']);
+      expect(scheduler.absorbPendingTargeted()).toBe(true);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(calls).toHaveLength(3);
+
+      scheduler.request('presence', false);
+      expect(scheduler.absorbPendingTargeted()).toBe(false);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(calls[3]).toEqual({ reason: 'presence', runnerIds: null });
+
+      scheduler.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

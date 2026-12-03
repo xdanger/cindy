@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { RunnerDevice } from '../types';
+import { attachDeviceListSnapshotMeta } from './browserController';
 import { BrowserThreadAggregator, type ThreadControllerPort } from './threads';
 
 function makeRunner(id: string, name: string, online = true): RunnerDevice {
@@ -1431,5 +1432,667 @@ describe('BrowserThreadAggregator per-runner failure backoff', () => {
       waitingOn: 'schedule',
       isAutomationThread: true,
     });
+  });
+
+  // Basis: Production 2026-12-03T00:15:02Z (`durationMs: 2521638`), 01:00:42Z (`1610473`),
+  // 01:34:36Z (`2034021`), and 01:51:14Z (`981902`) on `4eeb1768fc` (`heartbeat:30s`): read-only
+  // syncs already in flight when the client OS slept rejected on wake with `INVOKE_TIMEOUT` or
+  // `LINK_NOT_OPEN`, poisoning `runnerBackoff` and emitting false-positive R2 sync errors.
+  // Coverage gap: prior aggregator tests did not check `getSuspendWakeEpoch` / `checkSuspendWake`
+  // mid-flight suspension interruption vs real post-wake timeouts vs non-interruptible errors.
+  // Minimal failing input: `invoke` rejects with `INVOKE_TIMEOUT` while `checkSuspendWake()`
+  // advances the suspend epoch -> `interruptedBySuspend: true`, zero errors, zero backoff so
+  // immediate non-forced retry runs; real timeout with unchanged epoch still records errors &
+  // backoff; `REMOTE_DISABLED` / `UNAUTHORIZED` are never suppressed even if epoch advances.
+  // Tier: unit
+  it('treats mid-flight OS sleep interruptions as non-error without backoff, while reporting real post-wake and auth/remote errors', async () => {
+    const runners = [makeRunner('dev-1', 'Mac Studio', true)];
+    let suspendEpoch = 0;
+    let pendingSleepJump = false;
+    let mode:
+      | 'sleep-timeout'
+      | 'sleep-link-closed'
+      | 'sleep-during-list-devices'
+      | 'sleep-during-ensure-link'
+      | 'ok'
+      | 'real-timeout'
+      | 'remote-disabled' = 'sleep-timeout';
+    const invokeMock = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel === 'local-db:sessions:list') {
+        if (mode === 'sleep-timeout') {
+          pendingSleepJump = true;
+          throw Object.assign(new Error('no invoke-result within 12000ms'), {
+            code: 'INVOKE_TIMEOUT',
+          });
+        }
+        if (mode === 'sleep-link-closed') {
+          suspendEpoch += 1;
+          throw Object.assign(new Error('Control link attempt superseded or closed'), {
+            code: 'LINK_NOT_OPEN',
+          });
+        }
+        if (
+          mode === 'sleep-during-list-devices' ||
+          mode === 'sleep-during-ensure-link' ||
+          mode === 'real-timeout'
+        ) {
+          throw Object.assign(new Error('no invoke-result within 12000ms'), {
+            code: 'INVOKE_TIMEOUT',
+          });
+        }
+        if (mode === 'remote-disabled') {
+          suspendEpoch += 1;
+          throw Object.assign(new Error('Remote control is disabled'), {
+            code: 'REMOTE_DISABLED',
+          });
+        }
+        return [{ id: 's-1', title: 'Recovered', updatedAt: 5_000, createdAt: 4_000 }];
+      }
+      return [];
+    });
+    const controller: ThreadControllerPort = {
+      listDevices: vi.fn(async () => {
+        if (mode === 'sleep-during-list-devices') {
+          suspendEpoch += 1;
+        }
+        return runners;
+      }),
+      getSuspendWakeEpoch: () => suspendEpoch,
+      checkSuspendWake: () => {
+        if (pendingSleepJump) {
+          pendingSleepJump = false;
+          suspendEpoch += 1;
+        }
+        return suspendEpoch;
+      },
+      ensureLink: vi.fn(async () => {
+        if (mode === 'sleep-during-ensure-link') {
+          suspendEpoch += 1;
+        }
+      }),
+      subscribe: vi.fn(async () => undefined),
+      invoke: invokeMock,
+    };
+
+    const agg = new BrowserThreadAggregator(controller, () => 10_000);
+
+    // 1. Pre-sleep INVOKE_TIMEOUT detected synchronously by checkSuspendWake() on wake tick:
+    // no runner error, no backoff, marked interruptedBySuspend with the interrupted runner ID.
+    const sleepTimeoutRes = await agg.syncAllDetailed({ status: 'active' });
+    expect(sleepTimeoutRes.hasAuthoritativeUpdate).toBe(false);
+    expect(sleepTimeoutRes.response.interruptedBySuspend).toBe(true);
+    expect(sleepTimeoutRes.response.interruptedRunnerIds).toEqual(['dev-1']);
+    expect(sleepTimeoutRes.response.errors).toEqual([]);
+    expect(sleepTimeoutRes.response.unhealthyRunners).toEqual([]);
+
+    // 2. Wake handler invalidated link first (LINK_NOT_OPEN after epoch already advanced):
+    // also treated as suspend interruption without backoff.
+    mode = 'sleep-link-closed';
+    const sleepClosedRes = await agg.syncAllDetailed({ status: 'active' });
+    expect(sleepClosedRes.response.interruptedBySuspend).toBe(true);
+    expect(sleepClosedRes.response.interruptedRunnerIds).toEqual(['dev-1']);
+    expect(sleepClosedRes.response.errors).toEqual([]);
+
+    // 3. Immediate non-forced follow-up sync runs immediately (proving runnerBackoff was NOT poisoned).
+    mode = 'ok';
+    const recoveredRes = await agg.syncAllDetailed({ status: 'active' });
+    expect(recoveredRes.hasAuthoritativeUpdate).toBe(true);
+    expect(recoveredRes.response.interruptedBySuspend).toBeUndefined();
+    expect(recoveredRes.response.interruptedRunnerIds).toBeUndefined();
+    expect(recoveredRes.response.threads.map((t) => t.sessionId)).toEqual(['s-1']);
+
+    // 4a. Sleep during `listDevices()` BEFORE `sessions:list` starts must NOT suppress a genuine
+    // post-wake timeout on `sessions:list`.
+    mode = 'sleep-during-list-devices';
+    const postWakeFailRes = await agg.syncAllDetailed({ status: 'active' });
+    expect(postWakeFailRes.response.interruptedBySuspend).toBeUndefined();
+    expect(postWakeFailRes.response.errors).toHaveLength(1);
+    expect(postWakeFailRes.response.errors[0]?.errorCode).toBe('INVOKE_TIMEOUT');
+    expect(postWakeFailRes.response.unhealthyRunners).toHaveLength(1);
+
+    // 4b. Sleep during `ensureLink()` that still succeeds must re-baseline before `sessions:list`,
+    // so a genuine post-wake timeout on `sessions:list` is still reported and backed off.
+    mode = 'sleep-during-ensure-link';
+    const postLinkFailRes = await agg.syncAllDetailed({ status: 'active', force: true });
+    expect(postLinkFailRes.response.interruptedBySuspend).toBeUndefined();
+    expect(postLinkFailRes.response.errors).toHaveLength(1);
+    expect(postLinkFailRes.response.errors[0]?.errorCode).toBe('INVOKE_TIMEOUT');
+    expect(postLinkFailRes.response.unhealthyRunners).toHaveLength(1);
+
+    // 4c. Real post-wake INVOKE_TIMEOUT (suspend epoch unchanged) MUST still report error and back off.
+    mode = 'real-timeout';
+    const realFailRes = await agg.syncAllDetailed({ status: 'active', force: true });
+    expect(realFailRes.response.interruptedBySuspend).toBeUndefined();
+    expect(realFailRes.response.errors).toHaveLength(1);
+    expect(realFailRes.response.errors[0]?.errorCode).toBe('INVOKE_TIMEOUT');
+    expect(realFailRes.response.unhealthyRunners).toHaveLength(1);
+
+    // 5. Non-interruptible errors (e.g. REMOTE_DISABLED) must NEVER be masked even if suspend occurred.
+    mode = 'remote-disabled';
+    const remoteDisabledRes = await agg.syncAllDetailed({ status: 'active', force: true });
+    expect(remoteDisabledRes.response.interruptedBySuspend).toBeUndefined();
+    expect(remoteDisabledRes.response.errors).toHaveLength(1);
+    expect(remoteDisabledRes.response.errors[0]?.errorCode).toBe('REMOTE_DISABLED');
+  });
+
+  // Basis: when one runner is interrupted by suspend while sibling runners succeeded (or genuinely
+  // failed into backoff), targeted retry via `onlyRunnerIds` must avoid re-fetching directories and
+  // repeating `sessions:list` on already-healthy runners while returning the full merged snapshot
+  // and preserving active unhealthy runner state.
+  // Coverage gap: prior tests only exercised full syncAll() or single-runner filtered `executorId`.
+  // Minimal failing input: 3 online runners (A ok, B interrupted by sleep, C real timeout); follow-up
+  // `syncAllDetailed({ onlyRunnerIds: ['dev-b'] })` retries only B without calling `listDevices()` or
+  // invoking A/C, returns A+B threads, and retains C in `unhealthyRunners`.
+  // Tier: unit
+  it('retries only interrupted runners via onlyRunnerIds without refetching directories or healthy runners', async () => {
+    const runners: RunnerDevice[] = [
+      {
+        deviceId: 'dev-a',
+        name: 'Mac A',
+        online: true,
+        remoteControlEnabled: true,
+        busy: false,
+        platform: 'darwin',
+        appVersion: '0.1.151',
+        lastSeenAt: 1000,
+      },
+      {
+        deviceId: 'dev-b',
+        name: 'Mac B',
+        online: true,
+        remoteControlEnabled: true,
+        busy: false,
+        platform: 'darwin',
+        appVersion: '0.1.151',
+        lastSeenAt: 1000,
+      },
+      {
+        deviceId: 'dev-c',
+        name: 'Mac C',
+        online: true,
+        remoteControlEnabled: true,
+        busy: false,
+        platform: 'darwin',
+        appVersion: '0.1.151',
+        lastSeenAt: 1000,
+      },
+    ];
+
+    let suspendEpoch = 0;
+    let bInterruptedOnce = true;
+    const listDevicesMock = vi.fn(async () => runners);
+    const invokeMock = vi.fn(async (deviceId: string, channel: string) => {
+      if (channel === 'local-db:sessions:list') {
+        if (deviceId === 'dev-a') {
+          return [{ id: 's-a', title: 'From A', updatedAt: 6_000, createdAt: 5_000 }];
+        }
+        if (deviceId === 'dev-b') {
+          if (bInterruptedOnce) {
+            bInterruptedOnce = false;
+            suspendEpoch += 1;
+            throw Object.assign(new Error('Control link closed'), { code: 'LINK_NOT_OPEN' });
+          }
+          return [{ id: 's-b', title: 'From B', updatedAt: 7_000, createdAt: 6_000 }];
+        }
+        if (deviceId === 'dev-c') {
+          throw Object.assign(new Error('Remote control disabled'), { code: 'REMOTE_DISABLED' });
+        }
+      }
+      return [];
+    });
+    const controller: ThreadControllerPort = {
+      listDevices: listDevicesMock,
+      getSuspendWakeEpoch: () => suspendEpoch,
+      checkSuspendWake: () => suspendEpoch,
+      ensureLink: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      invoke: invokeMock,
+    };
+
+    let nowMs = 10_000;
+    const agg = new BrowserThreadAggregator(controller, () => nowMs);
+
+    const first = await agg.syncAllDetailed({ status: 'active' });
+    expect(listDevicesMock).toHaveBeenCalledTimes(1);
+    expect(first.response.interruptedBySuspend).toBe(true);
+    expect(first.response.interruptedRunnerIds).toEqual(['dev-b']);
+    expect(first.response.errors.map((e) => e.executorId)).toEqual(['dev-c']);
+    expect(first.response.threads.map((t) => t.sessionId)).toEqual(['s-a']);
+
+    invokeMock.mockClear();
+    // Advance past dev-c's backoff window (simulating a long OS sleep): skipping dev-c in the
+    // targeted retry must STILL retain dev-c in unhealthyRunners without a stale retryAt.
+    nowMs = 500_000;
+
+    const retry = await agg.syncAllDetailed({
+      status: 'active',
+      onlyRunnerIds: first.response.interruptedRunnerIds,
+    });
+    expect(listDevicesMock).toHaveBeenCalledTimes(1);
+    expect(invokeMock.mock.calls.every(([deviceId]) => deviceId === 'dev-b')).toBe(true);
+    expect(retry.response.interruptedBySuspend).toBeUndefined();
+    expect(retry.response.threads.map((t) => t.sessionId)).toEqual(['s-b', 's-a']);
+    expect(retry.response.errors).toEqual([]);
+    expect(retry.response.unhealthyRunners?.map((e) => e.executorId)).toEqual(['dev-c']);
+    expect(retry.response.unhealthyRunners?.[0]?.retryAt).toBeUndefined();
+
+    // Overlapping global syncs: a late-resolving older directory read must not overwrite a newer roster.
+    let resolveStaleList!: (value: RunnerDevice[]) => void;
+    const staleListPromise = new Promise<RunnerDevice[]>((resolve) => {
+      resolveStaleList = resolve;
+    });
+    listDevicesMock.mockImplementationOnce(() => staleListPromise);
+    const newerRunner: RunnerDevice = {
+      deviceId: 'dev-d',
+      name: 'Mac D',
+      online: true,
+      remoteControlEnabled: true,
+      busy: false,
+      platform: 'darwin',
+      appVersion: '0.1.151',
+      lastSeenAt: 2000,
+    };
+    listDevicesMock.mockImplementationOnce(async () => [...runners, newerRunner]);
+
+    const olderSync = agg.syncAllDetailed({ status: 'active' });
+    const newerSync = agg.syncAllDetailed({ status: 'active' });
+    await newerSync;
+    resolveStaleList([runners[0]!]);
+    await olderSync;
+
+    const afterOverlap = await agg.syncAllDetailed({
+      status: 'active',
+      onlyRunnerIds: ['dev-b'],
+    });
+    expect(afterOverlap.response.runners.map((r) => r.deviceId)).toEqual([
+      'dev-a',
+      'dev-b',
+      'dev-c',
+      'dev-d',
+    ]);
+
+    // If a targeted retry names a runner absent from the cached confirmed directory snapshot,
+    // `syncAllDetailed()` MUST fall back to `listDevices()` instead of silently skipping it.
+    const callsBeforeMissingTarget = listDevicesMock.mock.calls.length;
+    const missingRunner: RunnerDevice = {
+      deviceId: 'dev-e',
+      name: 'Mac E',
+      online: true,
+      remoteControlEnabled: true,
+      busy: false,
+      platform: 'darwin',
+      appVersion: '0.1.151',
+      lastSeenAt: 3000,
+    };
+    listDevicesMock.mockImplementationOnce(async () => [...runners, newerRunner, missingRunner]);
+    invokeMock.mockClear();
+    await agg.syncAllDetailed({ status: 'active', onlyRunnerIds: ['dev-e'] });
+    expect(listDevicesMock).toHaveBeenCalledTimes(callsBeforeMissingTarget + 1);
+    expect(invokeMock.mock.calls.some(([deviceId]) => deviceId === 'dev-e')).toBe(true);
+
+    // If a newer directory refresh fails outright (`directoryConfirmed: false`), a subsequent
+    // targeted retry MUST refresh the directory instead of returning stale `directoryComplete: true`.
+    const unconfirmedRoster = attachDeviceListSnapshotMeta([runners[0]!, runners[1]!], {
+      directoryConfirmed: false,
+      allDirectoriesConfirmed: false,
+      presenceEpoch: 10,
+    });
+    const callsBeforeFailedDir = listDevicesMock.mock.calls.length;
+    listDevicesMock.mockImplementationOnce(async () => unconfirmedRoster);
+    const failedDirSync = await agg.syncAllDetailed({ status: 'active' });
+    expect(failedDirSync.response.directoryConfirmed).toBe(false);
+    expect(failedDirSync.response.directoryComplete).toBe(false);
+    listDevicesMock.mockImplementationOnce(async () => runners);
+    await agg.syncAllDetailed({ status: 'active', onlyRunnerIds: ['dev-b'] });
+    expect(listDevicesMock).toHaveBeenCalledTimes(callsBeforeFailedDir + 2);
+
+    // If a forced sync (`force: true`) is interrupted on a runner in cooldown, its cooldown is
+    // expired while unrelated cooled-down runners keep theirs, so a non-forced follow-up retries it.
+    let cMode: 'timeout' | 'interrupt' | 'ok' = 'timeout';
+    invokeMock.mockImplementation(async (deviceId: string, channel: string) => {
+      if (channel === 'local-db:sessions:list') {
+        if (deviceId === 'dev-c') {
+          if (cMode === 'timeout') {
+            throw Object.assign(new Error('Real timeout'), { code: 'INVOKE_TIMEOUT' });
+          }
+          if (cMode === 'interrupt') {
+            cMode = 'ok';
+            suspendEpoch += 1;
+            throw Object.assign(new Error('Control link closed'), { code: 'LINK_NOT_OPEN' });
+          }
+          return [{ id: 's-c-recovered', title: 'C Recovered', updatedAt: 9_000, createdAt: 8_000 }];
+        }
+        if (deviceId === 'dev-b') {
+          throw Object.assign(new Error('Real timeout'), { code: 'INVOKE_TIMEOUT' });
+        }
+        return [{ id: 's-a', title: 'From A', updatedAt: 6_000, createdAt: 5_000 }];
+      }
+      return [];
+    });
+    // Put both dev-b and dev-c into fresh cooldown at nowMs = 600_000.
+    nowMs = 600_000;
+    const seedFail = await agg.syncAllDetailed({ status: 'active', force: true });
+    expect(seedFail.response.unhealthyRunners?.map((e) => e.executorId).sort()).toEqual([
+      'dev-b',
+      'dev-c',
+    ]);
+    // Interrupt a manual force sync targeting dev-c while dev-b remains in cooldown.
+    cMode = 'interrupt';
+    const forcedInterrupted = await agg.syncAllDetailed({
+      status: 'active',
+      onlyRunnerIds: ['dev-c'],
+      force: true,
+    });
+    expect(forcedInterrupted.response.interruptedRunnerIds).toEqual(['dev-c']);
+    invokeMock.mockClear();
+    // Non-forced global follow-up retries dev-c with forced freshness (`fresh: true` + metadata)
+    // while respecting dev-b's cooldown.
+    const globalFollowUp = await agg.syncAllDetailed({ status: 'active' });
+    const devCSessionsCall = invokeMock.mock.calls.find(
+      ([deviceId, channel]) => deviceId === 'dev-c' && channel === 'local-db:sessions:list',
+    );
+    expect(devCSessionsCall?.[2]).toEqual([80, 'active', { includePinned: true, fresh: true }]);
+    expect(
+      invokeMock.mock.calls.some(
+        ([deviceId, channel]) => deviceId === 'dev-c' && channel === 'local-db:bots:list',
+      ),
+    ).toBe(true);
+    expect(invokeMock.mock.calls.some(([deviceId]) => deviceId === 'dev-b')).toBe(false);
+    expect(globalFollowUp.response.threads.some((t) => t.sessionId === 's-c-recovered')).toBe(true);
+    expect(globalFollowUp.response.unhealthyRunners?.map((e) => e.executorId)).toEqual(['dev-b']);
+
+    // Late-resolving smaller wake retry must not prune a newer larger (e.g. Show Older 200-row)
+    // sync's rows from the shared cache or mark hasAuthoritativeUpdate true.
+    let resolveSlowRetry!: (rows: Array<Record<string, unknown>>) => void;
+    const slowRetryPromise = new Promise<Array<Record<string, unknown>>>((resolve) => {
+      resolveSlowRetry = resolve;
+    });
+    invokeMock.mockImplementation(async (deviceId: string, channel: string, args?: unknown[]) => {
+      if (channel === 'local-db:sessions:list' && deviceId === 'dev-a') {
+        if ((args?.[0] as number) === 80) {
+          return slowRetryPromise;
+        }
+        return [
+          { id: 's-a-1', title: 'Row 1', updatedAt: 10_000, createdAt: 9_000 },
+          { id: 's-a-2', title: 'Older Row 2', updatedAt: 8_000, createdAt: 7_000 },
+        ];
+      }
+      return [];
+    });
+    const slowRetry = agg.syncAllDetailed({
+      status: 'active',
+      limitPerRunner: 80,
+      onlyRunnerIds: ['dev-a'],
+    });
+    const showOlder = await agg.syncAllDetailed({ status: 'active', limitPerRunner: 200 });
+    expect(showOlder.response.threads.filter((t) => t.executorId === 'dev-a').map((t) => t.sessionId)).toEqual([
+      's-a-1',
+      's-a-2',
+    ]);
+    resolveSlowRetry([{ id: 's-a-1', title: 'Row 1', updatedAt: 10_000, createdAt: 9_000 }]);
+    const lateRetryRes = await slowRetry;
+    expect(lateRetryRes.hasAuthoritativeUpdate).toBe(false);
+    expect(agg.getCachedSnapshot('active', 'dev-a').map((t) => t.sessionId)).toEqual([
+      's-a-1',
+      's-a-2',
+    ]);
+
+    // Reverse overlap (two tabs on fresh cache before 200-row finishes): 200-row Show Older starts
+    // first and is still in flight when an 80-row wake retry starts -> the 80-row retry returns
+    // fresh rows without pruning older cached rows or superseding Show Older.
+    let resolveShowOlder!: (rows: Array<Record<string, unknown>>) => void;
+    const showOlderPromise = new Promise<Array<Record<string, unknown>>>((resolve) => {
+      resolveShowOlder = resolve;
+    });
+    const aggOverlap = new BrowserThreadAggregator(controller, () => nowMs);
+    invokeMock.mockImplementation(async (deviceId: string, channel: string) => {
+      if (channel === 'local-db:sessions:list' && deviceId === 'dev-a') {
+        return [
+          { id: 's-a-1', title: 'Row 1', updatedAt: 10_000, createdAt: 9_000 },
+          { id: 's-a-2', title: 'Older Row 2', updatedAt: 8_000, createdAt: 7_000 },
+        ];
+      }
+      return [];
+    });
+    await aggOverlap.syncAllDetailed({ status: 'active', limitPerRunner: 80 });
+    let overlapCallCount = 0;
+    invokeMock.mockImplementation(async (deviceId: string, channel: string) => {
+      if (channel === 'local-db:sessions:list' && deviceId === 'dev-a') {
+        overlapCallCount += 1;
+        if (overlapCallCount === 1) {
+          return showOlderPromise;
+        }
+        return [
+          { id: 's-a-1', title: 'Row 1 Updated', updatedAt: 11_000, createdAt: 9_000 },
+          { id: 's-a-new', title: 'Brand New Task', updatedAt: 12_000, createdAt: 12_000 },
+        ];
+      }
+      return [];
+    });
+    const wideInFlight = aggOverlap.syncAllDetailed({ status: 'active', limitPerRunner: 200 });
+    await Promise.resolve();
+    const narrowOverlap = await aggOverlap.syncAllDetailed({
+      status: 'active',
+      limitPerRunner: 2,
+      onlyRunnerIds: ['dev-a'],
+    });
+    expect(narrowOverlap.hasAuthoritativeUpdate).toBe(true);
+    expect(narrowOverlap.response.threads.find((t) => t.sessionId === 's-a-1')?.title).toBe(
+      'Row 1 Updated',
+    );
+    // Older cached row `s-a-2` was NOT pruned by the narrower overlap!
+    expect(aggOverlap.getCachedSnapshot('active', 'dev-a').map((t) => t.sessionId)).toEqual([
+      's-a-new',
+      's-a-1',
+      's-a-2',
+    ]);
+    resolveShowOlder([
+      { id: 's-a-1', title: 'Row 1', updatedAt: 10_000, createdAt: 9_000 },
+      { id: 's-a-2', title: 'Older Row 2', updatedAt: 8_000, createdAt: 7_000 },
+      { id: 's-a-3', title: 'Older Row 3', updatedAt: 6_000, createdAt: 5_000 },
+    ]);
+    const wideRes = await wideInFlight;
+    expect(wideRes.hasAuthoritativeUpdate).toBe(true);
+    // Older wider read merged extra older rows WITHOUT clobbering fresher fields OR deleting newer tasks!
+    expect(aggOverlap.getCachedSnapshot('active', 'dev-a').map((t) => t.sessionId)).toEqual([
+      's-a-new',
+      's-a-1',
+      's-a-2',
+      's-a-3',
+    ]);
+    expect(
+      aggOverlap.getCachedSnapshot('active', 'dev-a').find((t) => t.sessionId === 's-a-1')?.title,
+    ).toBe('Row 1 Updated');
+
+    // A narrower read (80 rows) must NOT discard an in-flight wider 200-row Show Older response,
+    // and once a 200-row page is cached, subsequent 80-row retries reconcile at effectiveLimit 200
+    // so deleted/unpinned tasks are pruned cleanly.
+    let resolveInFlightWide!: (rows: Array<Record<string, unknown>>) => void;
+    const inFlightWidePromise = new Promise<Array<Record<string, unknown>>>((resolve) => {
+      resolveInFlightWide = resolve;
+    });
+    const aggFresh = new BrowserThreadAggregator(controller, () => nowMs);
+    invokeMock.mockImplementation(async () => []);
+    await aggFresh.syncAllDetailed({ status: 'active', limitPerRunner: 80 });
+    let wideCallCount = 0;
+    invokeMock.mockImplementation(async (deviceId: string, channel: string) => {
+      if (channel === 'local-db:sessions:list' && deviceId === 'dev-a') {
+        wideCallCount += 1;
+        if (wideCallCount === 1) {
+          return inFlightWidePromise;
+        }
+        return [{ id: 's-a-1', title: 'Row 1 Updated', updatedAt: 11_000, createdAt: 9_000 }];
+      }
+      return [];
+    });
+    const inFlightWide = aggFresh.syncAllDetailed({ status: 'active', limitPerRunner: 200 });
+    await Promise.resolve();
+    await aggFresh.syncAllDetailed({ status: 'active', limitPerRunner: 80, onlyRunnerIds: ['dev-a'] });
+    resolveInFlightWide([
+      { id: 's-a-1', title: 'Row 1 Old', updatedAt: 10_000, createdAt: 9_000 },
+      { id: 's-a-older', title: 'Restored Older', updatedAt: 4_000, createdAt: 4_000 },
+    ]);
+    const inFlightWideRes = await inFlightWide;
+    expect(inFlightWideRes.authoritativeRunnerIds).toContain('dev-a');
+    expect(
+      aggFresh.getCachedSnapshot('active', 'dev-a').some((t) => t.sessionId === 's-a-older'),
+    ).toBe(true);
+
+    // Completing an archived read while an active wide read is still in flight must NOT clear
+    // deletion sequence records for an unpinned/removed active task.
+    let resolvePinnedWide!: (rows: Array<Record<string, unknown>>) => void;
+    const pinnedWidePromise = new Promise<Array<Record<string, unknown>>>((resolve) => {
+      resolvePinnedWide = resolve;
+    });
+    const aggPinned = new BrowserThreadAggregator(controller, () => nowMs);
+    invokeMock.mockImplementation(async (deviceId: string, channel: string) => {
+      if (channel === 'local-db:sessions:list' && deviceId === 'dev-a') {
+        return [
+          {
+            id: 's-pin-removed',
+            title: 'Pinned Then Deleted',
+            pinnedAt: '2026-12-01T00:00:00Z',
+            updatedAt: 9_000,
+            createdAt: 8_000,
+          },
+        ];
+      }
+      return [];
+    });
+    await aggPinned.syncAllDetailed({ status: 'active', limitPerRunner: 80 });
+    let pinnedCall = 0;
+    invokeMock.mockImplementation(async (deviceId: string, channel: string, args?: unknown[]) => {
+      if (channel === 'local-db:sessions:list' && deviceId === 'dev-a') {
+        if (args?.[1] === 'archived') return [];
+        pinnedCall += 1;
+        if (pinnedCall === 1) return pinnedWidePromise;
+        return [{ id: 's-other', title: 'Other', updatedAt: 10_000, createdAt: 9_000 }];
+      }
+      return [];
+    });
+    const activeWide = aggPinned.syncAllDetailed({ status: 'active', limitPerRunner: 200 });
+    await Promise.resolve();
+    await aggPinned.syncAllDetailed({ status: 'active', limitPerRunner: 80, onlyRunnerIds: ['dev-a'] });
+    await aggPinned.syncAllDetailed({ status: 'archived', limitPerRunner: 80, onlyRunnerIds: ['dev-a'] });
+    resolvePinnedWide([
+      {
+        id: 's-pin-removed',
+        title: 'Pinned Then Deleted',
+        pinnedAt: '2026-12-01T00:00:00Z',
+        updatedAt: 9_000,
+        createdAt: 8_000,
+      },
+    ]);
+    await activeWide;
+    expect(aggPinned.getCachedSnapshot('active', 'dev-a').map((t) => t.sessionId)).toEqual([
+      's-other',
+    ]);
+
+    // Re-seed 4 rows (including 1 pinned row) at limit 200, then verify that a subsequent 80-row
+    // retry reconciles at the cached 200-row width (`effectiveLimit = 200`) so deleted/unpinned
+    // tasks are pruned cleanly while keeping remaining rows intact.
+    let seenRetryLimits: number[] = [];
+    invokeMock.mockImplementation(async (deviceId: string, channel: string, args?: unknown[]) => {
+      if (channel === 'local-db:sessions:list' && deviceId === 'dev-a') {
+        seenRetryLimits.push(args?.[0] as number);
+        if (seenRetryLimits.length === 1) {
+          return [
+            { id: 's-a-new', title: 'Brand New Task', updatedAt: 12_000, createdAt: 12_000 },
+            { id: 's-a-1', title: 'Row 1 Updated', updatedAt: 11_000, createdAt: 9_000 },
+            { id: 's-a-2', title: 'Older Row 2', updatedAt: 8_000, createdAt: 7_000 },
+            {
+              id: 's-a-pin',
+              title: 'Unpinned Later',
+              pinnedAt: '2026-12-01T00:00:00Z',
+              updatedAt: 5_000,
+              createdAt: 4_000,
+            },
+          ];
+        }
+        return [
+          { id: 's-a-new', title: 'Brand New Task', updatedAt: 12_000, createdAt: 12_000 },
+          { id: 's-a-1', title: 'Row 1 Updated', updatedAt: 11_000, createdAt: 9_000 },
+        ];
+      }
+      return [];
+    });
+    await agg.syncAllDetailed({ status: 'active', limitPerRunner: 200, onlyRunnerIds: ['dev-a'] });
+    const afterWideRetry = await agg.syncAllDetailed({
+      status: 'active',
+      limitPerRunner: 80,
+      onlyRunnerIds: ['dev-a'],
+    });
+    expect(afterWideRetry.hasAuthoritativeUpdate).toBe(true);
+    expect(seenRetryLimits).toEqual([200, 200]);
+    expect(agg.getCachedSnapshot('active', 'dev-a').map((t) => t.sessionId)).toEqual([
+      's-a-new',
+      's-a-1',
+    ]);
+
+    // If an older read succeeds while a newer wider read times out, the older valid response MUST
+    // still commit instead of being discarded by a failed newer request.
+    let resolveOlderOk!: (rows: Array<Record<string, unknown>>) => void;
+    const olderOkPromise = new Promise<Array<Record<string, unknown>>>((resolve) => {
+      resolveOlderOk = resolve;
+    });
+    let failNextCall = false;
+    invokeMock.mockImplementation(async (deviceId: string, channel: string) => {
+      if (channel === 'local-db:sessions:list' && deviceId === 'dev-a') {
+        if (!failNextCall) {
+          failNextCall = true;
+          return olderOkPromise;
+        }
+        throw Object.assign(new Error('no invoke-result within 12000ms'), { code: 'INVOKE_TIMEOUT' });
+      }
+      return [];
+    });
+    const olderPending = agg.syncAllDetailed({
+      status: 'active',
+      limitPerRunner: 80,
+      onlyRunnerIds: ['dev-a'],
+    });
+    const newerFailed = await agg.syncAllDetailed({
+      status: 'active',
+      limitPerRunner: 200,
+      onlyRunnerIds: ['dev-a'],
+      force: true,
+    });
+    expect(newerFailed.response.errors).toHaveLength(1);
+    resolveOlderOk([{ id: 's-a-valid', title: 'Valid Older', updatedAt: 14_000, createdAt: 14_000 }]);
+    const olderResolved = await olderPending;
+    expect(olderResolved.hasAuthoritativeUpdate).toBe(true);
+    expect(agg.getCachedSnapshot('active', 'dev-a').map((t) => t.sessionId)).toEqual(['s-a-valid']);
+
+    // Seed dev-c online in cache via complete directory, then let a partial directory refresh
+    // invalidate cached completeness, and verify a targeted retry reloads the directory AND
+    // preserves dev-c's cached online state even if the reloaded directory is still partial.
+    invokeMock.mockImplementation(async (deviceId: string, channel: string) => {
+      if (channel === 'local-db:sessions:list' && deviceId === 'dev-c') {
+        return [{ id: 's-c-live', title: 'Live C', updatedAt: 12_000, createdAt: 11_000 }];
+      }
+      if (channel === 'local-db:sessions:list' && deviceId === 'dev-a') {
+        return [{ id: 's-a-1', title: 'Row 1 Updated', updatedAt: 11_000, createdAt: 9_000 }];
+      }
+      return [];
+    });
+    const partialRoster = attachDeviceListSnapshotMeta([runners[0]!], {
+      directoryConfirmed: true,
+      allDirectoriesConfirmed: false,
+      presenceEpoch: 20,
+    });
+    listDevicesMock.mockImplementationOnce(async () => runners);
+    await agg.syncAllDetailed({ status: 'active' });
+    expect(agg.getCachedSnapshot('active', 'dev-c')[0]?.executorOnline).toBe(true);
+    const callsBeforePartialDir = listDevicesMock.mock.calls.length;
+    // Retry targeting dev-a with a partial directory (e.g. missing from cache -> reloads partialRoster):
+    // must reload listDevices() AND preserve sibling dev-c's online flag.
+    listDevicesMock.mockImplementationOnce(async () => partialRoster);
+    await agg.syncAllDetailed({ status: 'active', onlyRunnerIds: ['dev-a', 'dev-missing'] });
+    expect(listDevicesMock).toHaveBeenCalledTimes(callsBeforePartialDir + 1);
+    expect(agg.getCachedSnapshot('active', 'dev-c')[0]?.executorOnline).toBe(true);
+    // Next targeted retry sees cached snapshot is partial (`directoryComplete: false`) so it reloads too.
+    listDevicesMock.mockImplementationOnce(async () => runners);
+    await agg.syncAllDetailed({ status: 'active', onlyRunnerIds: ['dev-a'] });
+    expect(listDevicesMock).toHaveBeenCalledTimes(callsBeforePartialDir + 2);
   });
 });

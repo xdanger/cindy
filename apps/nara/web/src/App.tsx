@@ -263,6 +263,7 @@ import {
   INITIAL_SYNC_DIAGNOSTICS,
   getActiveSyncErrorCount,
   isCleanThreadsSyncResult,
+  mergePartialRunners,
   pushSyncRun,
   pushTraceEvent,
   shouldSyncOnAuthEvent,
@@ -489,6 +490,11 @@ export function App() {
   });
   const [runners, setRunners] = useState<RunnerDevice[]>([]);
   const [runnersFresh, setRunnersFresh] = useState(false);
+  const runnersFreshRef = useRef(false);
+  const setRunnersFreshTracked = useCallback((next: boolean) => {
+    runnersFreshRef.current = next;
+    setRunnersFresh(next);
+  }, []);
   const [liveOnlineDeviceIds, setLiveOnlineDeviceIds] = useState<Set<string>>(() => new Set());
   const onlineEpochRef = useRef(0);
   const presenceEpochRef = useRef(0);
@@ -1730,7 +1736,17 @@ export function App() {
   }, []);
 
   const runThreadsSyncNow = useCallback(
-    async (reason: string, mode?: 'active' | 'archived', limit?: number, force = false) => {
+    async (
+      reason: string,
+      mode?: 'active' | 'archived',
+      limit?: number,
+      force = false,
+      onlyRunnerIds?: readonly string[] | null,
+    ) => {
+      const isTargetedRetry = Boolean(onlyRunnerIds && onlyRunnerIds.length > 0);
+      if (!isTargetedRetry) {
+        syncSchedulerRef.current?.absorbPendingTargeted();
+      }
       const targetMode = mode ?? statusModeRef.current;
       const targetLimit = limit ?? limitPerRunnerRef.current;
       const runId = diagSeqRef.current++;
@@ -1757,7 +1773,7 @@ export function App() {
           : {}),
       };
       try {
-        const res = await api.listThreads(targetMode, targetLimit, null, force);
+        const res = await api.listThreads(targetMode, targetLimit, null, force, onlyRunnerIds);
         const finishedAt = Date.now();
         const onlineCount = res.runners.filter((r) => r.online && r.remoteControlEnabled).length;
         if (seq !== threadsSyncSeqRef.current) {
@@ -1787,7 +1803,7 @@ export function App() {
         }
         setLoadingStatusSwitch(false);
         setThreads(res.threads);
-        if (onlineEpochRef.current === syncOnlineEpoch) {
+        if (!isTargetedRetry && onlineEpochRef.current === syncOnlineEpoch) {
           const reconciledRunners = reconcileRunnersWithNewerPresence(
             res.runners,
             recentPresenceByDeviceRef.current,
@@ -1796,12 +1812,17 @@ export function App() {
           const reconciledOnlineCount = reconciledRunners.filter(
             (r) => r.online && r.remoteControlEnabled,
           ).length;
-          setRunners(reconciledRunners);
+          const canMergePartial = runnersFreshRef.current;
+          setRunners((prev) =>
+            res.directoryComplete === false && canMergePartial
+              ? mergePartialRunners(prev, reconciledRunners)
+              : reconciledRunners,
+          );
           if (
             controllerStatusRef.current === 'online' &&
             (res.directoryConfirmed !== false || reconciledOnlineCount > 0)
           ) {
-            setRunnersFresh(true);
+            setRunnersFreshTracked(true);
             setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
           }
         }
@@ -1860,12 +1881,13 @@ export function App() {
             startedAt,
             finishedAt,
             durationMs: finishedAt - startedAt,
-            outcome: 'ok',
+            outcome: res.interruptedBySuspend ? 'interrupted' : 'ok',
             threadCount: res.threads.length,
             runnerCount: res.runners.length,
             onlineRunnerCount: onlineCount,
             runnerErrors: res.errors,
             unhealthyRunners: res.unhealthyRunners ?? res.errors,
+            ...(res.interruptedRunnerIds ? { interruptedRunnerIds: res.interruptedRunnerIds } : {}),
           }),
         );
         if (res.errors && res.errors.length > 0) {
@@ -1889,6 +1911,18 @@ export function App() {
               },
             });
           }
+        }
+        if (
+          res.interruptedBySuspend &&
+          typeof document !== 'undefined' &&
+          document.visibilityState === 'visible' &&
+          controllerStatusRef.current === 'online'
+        ) {
+          const retryIds =
+            res.interruptedRunnerIds && res.interruptedRunnerIds.length > 0
+              ? res.interruptedRunnerIds
+              : null;
+          syncSchedulerRef.current?.request('suspend-wake', false, retryIds);
         }
       } catch (err) {
         if (seq === threadsSyncSeqRef.current) {
@@ -1944,7 +1978,17 @@ export function App() {
   useEffect(() => {
     const scheduler = new CoalescedSyncScheduler({
       debounceMs: 180,
-      run: (reason) => runThreadsSyncNow(reason),
+      run: (reason, runnerIds) => {
+        if (
+          runnerIds &&
+          runnerIds.length > 0 &&
+          ((typeof document !== 'undefined' && document.visibilityState !== 'visible') ||
+            controllerStatusRef.current !== 'online')
+        ) {
+          return Promise.resolve();
+        }
+        return runThreadsSyncNow(reason, undefined, undefined, false, runnerIds);
+      },
       onCoalesced: (reason) => {
         const now = Date.now();
         const runId = diagSeqRef.current++;
@@ -3234,7 +3278,7 @@ export function App() {
           setRunners([]);
           onlineEpochRef.current += 1;
           recentPresenceByDeviceRef.current.clear();
-          setRunnersFresh(false);
+          setRunnersFreshTracked(false);
           setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
           setThreadTabsByThread({});
           setActiveThreadId(null);
@@ -3273,7 +3317,7 @@ export function App() {
         if (next.status !== 'online') {
           onlineEpochRef.current += 1;
           recentPresenceByDeviceRef.current.clear();
-          setRunnersFresh(false);
+          setRunnersFreshTracked(false);
           setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
           needsThreadResubscribeRef.current = true;
         } else {
@@ -3293,15 +3337,20 @@ export function App() {
 
       if (event.type === 'devices') {
         const snap = event.data as
-          | { runners?: RunnerDevice[]; directoryConfirmed?: boolean }
+          | { runners?: RunnerDevice[]; directoryConfirmed?: boolean; directoryComplete?: boolean }
           | undefined;
         if (controllerStatusRef.current === 'online' && Array.isArray(snap?.runners)) {
           const snapshotOnlineCount = snap.runners.filter(
             (r) => r.online && r.remoteControlEnabled,
           ).length;
           if (snap.directoryConfirmed !== false || snapshotOnlineCount > 0) {
-            setRunners(snap.runners);
-            setRunnersFresh(true);
+            const canMergePartial = runnersFreshRef.current;
+            setRunners((prev) =>
+              snap.directoryComplete === false && canMergePartial
+                ? mergePartialRunners(prev, snap.runners!)
+                : snap.runners!,
+            );
+            setRunnersFreshTracked(true);
             setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
           }
         }
@@ -4837,7 +4886,7 @@ export function App() {
             controllerStatusRef.current === 'online' &&
             (res.directoryConfirmed !== false || reconciledOnlineCount > 0)
           ) {
-            setRunnersFresh(true);
+            setRunnersFreshTracked(true);
             setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
           }
         }
@@ -5275,7 +5324,7 @@ export function App() {
           controllerStatusRef.current === 'online' &&
           (refreshed.directoryConfirmed !== false || reconciledOnlineCount > 0)
         ) {
-          setRunnersFresh(true);
+          setRunnersFreshTracked(true);
           setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
         }
       }

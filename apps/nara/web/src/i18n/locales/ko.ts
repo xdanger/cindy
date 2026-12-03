@@ -412,6 +412,7 @@ const ko: MessageCatalog = {
   'status.sync.outcome.ok': '정상',
   'status.sync.outcome.error': '오류',
   'status.sync.outcome.running': '실행 중',
+  'status.sync.outcome.interrupted': '중단됨',
   'status.sync.outcome.coalesced': '병합됨',
   'status.sync.outcome.staleDropped': '제외됨',
   'status.sync.target.threads': '스레드',

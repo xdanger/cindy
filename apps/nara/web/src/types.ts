@@ -233,6 +233,10 @@ export interface ThreadsResponse {
   directoryConfirmed?: boolean;
   /** True only when all applicable device directory sources succeeded for this snapshot. */
   directoryComplete?: boolean;
+  /** True when at least one online runner's sync was interrupted mid-flight by OS sleep/freeze. */
+  interruptedBySuspend?: boolean;
+  /** Online runner IDs whose read-only sync was interrupted mid-flight by OS sleep/freeze. */
+  interruptedRunnerIds?: string[];
   /** Provenance of the tab/leader attempt that executed this sync. */
   syncProvenance?: SyncProvenance;
 }

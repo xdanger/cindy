@@ -412,6 +412,7 @@ const ja: MessageCatalog = {
   'status.sync.outcome.ok': '正常',
   'status.sync.outcome.error': 'エラー',
   'status.sync.outcome.running': '実行中',
+  'status.sync.outcome.interrupted': '中断',
   'status.sync.outcome.coalesced': '統合済み',
   'status.sync.outcome.staleDropped': '破棄済み',
   'status.sync.target.threads': 'スレッド',

@@ -412,6 +412,7 @@ const zhTW: MessageCatalog = {
   'status.sync.outcome.ok': '正常',
   'status.sync.outcome.error': '異常',
   'status.sync.outcome.running': '執行中',
+  'status.sync.outcome.interrupted': '已中斷',
   'status.sync.outcome.coalesced': '已合併',
   'status.sync.outcome.staleDropped': '已略過',
   'status.sync.target.threads': '任務',

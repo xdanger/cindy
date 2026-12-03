@@ -408,6 +408,7 @@ export const en = {
   'status.sync.outcome.ok': 'Done',
   'status.sync.outcome.error': 'Error',
   'status.sync.outcome.running': 'Running',
+  'status.sync.outcome.interrupted': 'Interrupted',
   'status.sync.outcome.coalesced': 'Coalesced',
   'status.sync.outcome.staleDropped': 'Dropped',
   'status.sync.target.threads': 'Threads',

@@ -7,7 +7,31 @@
  */
 
 import { getActiveLocale, translate } from './i18n';
-import type { AuthState, RunnerSyncError, ThreadsResponse } from './types';
+import type { AuthState, RunnerDevice, RunnerSyncError, ThreadsResponse } from './types';
+
+/**
+ * Merges a partial directory snapshot (`directoryComplete === false`) into the previously known
+ * runner list so a single failed directory source never drops healthy runners from another source.
+ */
+export function mergePartialRunners(
+  prev: readonly RunnerDevice[],
+  incoming: readonly RunnerDevice[],
+): RunnerDevice[] {
+  if (prev.length === 0) return [...incoming];
+  const incomingById = new Map(incoming.map((r) => [r.deviceId, r]));
+  const merged: RunnerDevice[] = [...incoming];
+  for (const runner of prev) {
+    if (!incomingById.has(runner.deviceId)) {
+      merged.push(runner);
+    }
+  }
+  return merged.sort(
+    (a, b) =>
+      Number(b.online) - Number(a.online) ||
+      Number(b.remoteControlEnabled) - Number(a.remoteControlEnabled) ||
+      b.lastSeenAt - a.lastSeenAt,
+  );
+}
 
 export interface AuthSyncDecisionInput {
   prev: Pick<AuthState, 'authenticated' | 'region' | 'user'> | null;
@@ -22,8 +46,12 @@ export interface AuthSyncDecisionInput {
  * (where `authoritative` stays `false` for cache-persistence safety).
  */
 export function isCleanThreadsSyncResult(
-  res: Pick<ThreadsResponse, 'authoritative' | 'directoryComplete' | 'runners' | 'errors' | 'unhealthyRunners'>,
+  res: Pick<
+    ThreadsResponse,
+    'authoritative' | 'directoryComplete' | 'interruptedBySuspend' | 'runners' | 'errors' | 'unhealthyRunners'
+  >,
 ): boolean {
+  if (res.interruptedBySuspend) return false;
   if (res.directoryComplete === false) return false;
   if (res.errors.length > 0 || (res.unhealthyRunners?.length ?? 0) > 0) return false;
   if (res.authoritative !== false) return true;
@@ -52,7 +80,7 @@ export function shouldSyncOnAuthEvent(input: AuthSyncDecisionInput): boolean {
 }
 
 export type SyncTarget = 'threads' | 'messages';
-export type SyncOutcome = 'running' | 'ok' | 'coalesced' | 'stale-dropped' | 'error';
+export type SyncOutcome = 'running' | 'ok' | 'interrupted' | 'coalesced' | 'stale-dropped' | 'error';
 
 export interface SyncRunRecord {
   id: number;
@@ -69,6 +97,8 @@ export interface SyncRunRecord {
   runnerErrors?: RunnerSyncError[];
   /** Current online runners still unhealthy (fresh errors + runners cooling down). */
   unhealthyRunners?: RunnerSyncError[];
+  /** Runners whose reads were interrupted by suspend in this run (health undetermined). */
+  interruptedRunnerIds?: string[];
   error?: string;
 }
 
@@ -124,6 +154,26 @@ export function getActiveSyncErrorCount(state: SyncDiagnosticsState): number {
 const MAX_RUN_HISTORY = 60;
 const MAX_PUSH_HISTORY = 60;
 
+function mergeInterruptedRunnerErrors(
+  prev: readonly RunnerSyncError[],
+  incoming: readonly RunnerSyncError[],
+  interruptedRunnerIds?: readonly string[],
+): RunnerSyncError[] {
+  const interruptedSet =
+    interruptedRunnerIds && interruptedRunnerIds.length > 0 ? new Set(interruptedRunnerIds) : null;
+  const byId = new Map<string, RunnerSyncError>();
+  for (const err of prev) {
+    // Keep prior active errors only for runners whose health this interrupted pass could not determine.
+    if (!interruptedSet || interruptedSet.has(err.executorId)) {
+      byId.set(err.executorId, err);
+    }
+  }
+  for (const err of incoming) {
+    byId.set(err.executorId, err);
+  }
+  return [...byId.values()];
+}
+
 export function pushSyncRun(
   state: SyncDiagnosticsState,
   record: SyncRunRecord,
@@ -139,8 +189,16 @@ export function pushSyncRun(
           : state.lastThreadsError
       : state.lastThreadsError;
   const nextLastRunnerErrors =
-    record.target === 'threads' && record.outcome === 'ok'
-      ? (record.unhealthyRunners ?? record.runnerErrors ?? [])
+    record.target === 'threads'
+      ? record.outcome === 'ok'
+        ? (record.unhealthyRunners ?? record.runnerErrors ?? [])
+        : record.outcome === 'interrupted'
+          ? mergeInterruptedRunnerErrors(
+              state.lastRunnerErrors,
+              record.unhealthyRunners ?? record.runnerErrors ?? [],
+              record.interruptedRunnerIds,
+            )
+          : state.lastRunnerErrors
       : state.lastRunnerErrors;
 
   return {
@@ -185,7 +243,7 @@ export function pushTraceEvent(
 
 export interface CoalescedSyncSchedulerOptions {
   debounceMs: number;
-  run: (reason: string) => Promise<void>;
+  run: (reason: string, runnerIds?: string[] | null) => Promise<void>;
   onCoalesced?: (reason: string) => void;
   onQueueChange?: (queuedReason: string | null) => void;
 }
@@ -195,23 +253,45 @@ export interface CoalescedSyncSchedulerOptions {
  *
  * Guarantees at most 1 in-flight `syncAll()` at a time; bursts of `presence` or
  * `local-db:sessions:*` events collapse into a single trailing follow-up pass.
+ * Targeted runner retries (`runnerIds`) coalesce monotonically: targeted + targeted
+ * merges into their union, while any global request widens the pending pass to global.
  */
 export class CoalescedSyncScheduler {
   private inFlight = false;
   private pendingReason: string | null = null;
+  private pendingRunnerIds: Set<string> | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
 
   constructor(private readonly opts: CoalescedSyncSchedulerOptions) {}
 
-  request(reason: string, immediate = false): void {
+  private mergePendingScope(hadPending: boolean, runnerIds?: readonly string[] | null): void {
+    const normalized = runnerIds && runnerIds.length > 0 ? runnerIds : null;
+    if (!normalized) {
+      this.pendingRunnerIds = null;
+      return;
+    }
+    if (!hadPending) {
+      this.pendingRunnerIds = new Set(normalized);
+      return;
+    }
+    if (this.pendingRunnerIds !== null) {
+      for (const id of normalized) {
+        this.pendingRunnerIds.add(id);
+      }
+    }
+  }
+
+  request(reason: string, immediate = false, runnerIds?: readonly string[] | null): void {
     if (this.disposed) return;
 
     if (this.inFlight) {
-      if (this.pendingReason !== null) {
+      const hadPending = this.pendingReason !== null;
+      if (hadPending) {
         this.opts.onCoalesced?.(reason);
       }
       this.pendingReason = reason;
+      this.mergePendingScope(hadPending, runnerIds);
       this.opts.onQueueChange?.(this.pendingReason);
       return;
     }
@@ -221,48 +301,80 @@ export class CoalescedSyncScheduler {
         clearTimeout(this.timer);
         this.timer = null;
       }
-      if (this.pendingReason !== null) {
-        this.opts.onCoalesced?.(this.pendingReason);
-        this.pendingReason = null;
+      const hadPending = this.pendingReason !== null;
+      if (hadPending) {
+        this.opts.onCoalesced?.(this.pendingReason!);
+      }
+      this.mergePendingScope(hadPending, runnerIds);
+      const effectiveRunnerIds = this.pendingRunnerIds ? [...this.pendingRunnerIds] : null;
+      this.pendingReason = null;
+      this.pendingRunnerIds = null;
+      if (hadPending) {
         this.opts.onQueueChange?.(null);
       }
-      void this.execute(reason);
+      void this.execute(reason, effectiveRunnerIds);
       return;
     }
 
     if (this.timer) {
       this.opts.onCoalesced?.(reason);
       this.pendingReason = reason;
+      this.mergePendingScope(true, runnerIds);
       this.opts.onQueueChange?.(this.pendingReason);
       return;
     }
 
     this.pendingReason = reason;
+    this.mergePendingScope(false, runnerIds);
     this.opts.onQueueChange?.(this.pendingReason);
     this.timer = setTimeout(() => {
       this.timer = null;
       const next = this.pendingReason ?? reason;
+      const nextRunnerIds = this.pendingRunnerIds ? [...this.pendingRunnerIds] : null;
       this.pendingReason = null;
+      this.pendingRunnerIds = null;
       this.opts.onQueueChange?.(null);
-      void this.execute(next);
+      void this.execute(next, nextRunnerIds);
     }, this.opts.debounceMs);
   }
 
-  private async execute(reason: string): Promise<void> {
+  private async execute(reason: string, runnerIds: string[] | null): Promise<void> {
     if (this.disposed) return;
     this.inFlight = true;
     try {
-      await this.opts.run(reason);
+      await this.opts.run(reason, runnerIds);
     } finally {
       this.inFlight = false;
       if (!this.disposed && this.pendingReason !== null) {
         const followUp = this.pendingReason;
+        const followUpRunnerIds = this.pendingRunnerIds ? [...this.pendingRunnerIds] : null;
         this.pendingReason = null;
+        this.pendingRunnerIds = null;
         this.opts.onQueueChange?.(null);
         // Schedule trailing follow-up on next debounce window so rapid post-sync bursts also merge.
-        this.request(followUp, false);
+        this.request(followUp, false, followUpRunnerIds);
       }
     }
+  }
+
+  /**
+   * Cancels a queued targeted-runner retry (leaving any queued global sync intact) when a
+   * broader direct sync (such as Show Older or manual force refresh) starts outside the scheduler.
+   */
+  absorbPendingTargeted(): boolean {
+    if (this.disposed || this.pendingReason === null || this.pendingRunnerIds === null) {
+      return false;
+    }
+    const absorbed = this.pendingReason;
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    this.pendingReason = null;
+    this.pendingRunnerIds = null;
+    this.opts.onCoalesced?.(absorbed);
+    this.opts.onQueueChange?.(null);
+    return true;
   }
 
   dispose(): void {
@@ -272,5 +384,6 @@ export class CoalescedSyncScheduler {
       this.timer = null;
     }
     this.pendingReason = null;
+    this.pendingRunnerIds = null;
   }
 }
