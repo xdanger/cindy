@@ -18,6 +18,7 @@ import {
 import { toBase64Url } from '@cindy/agent-net/portable';
 import { randomBytes, randomUuid, sha256Base64Url } from './browserCrypto';
 import { translateRuntime } from '../i18n/runtimeBridge';
+import { clearScopedModelNameCache } from '../modelNameCache';
 import { clearScopedThreadProjectFilters } from '../threadFilters';
 import type { AuthState, PendingSsoLogin, SsoDiscovery } from '../types';
 
@@ -536,7 +537,9 @@ export class BrowserAuth {
             const rejectedSession = readStoredSession(targetRegion, this.deviceId);
             const rejectedUserId = rejectedSession?.membership?.id?.trim();
             if (rejectedUserId) {
-              clearScopedThreadProjectFilters(`${targetRegion}:${rejectedUserId}`);
+              const rejectedScope = `${targetRegion}:${rejectedUserId}`;
+              clearScopedThreadProjectFilters(rejectedScope);
+              clearScopedModelNameCache(rejectedScope);
             }
             this.clearPersistedSession();
           }

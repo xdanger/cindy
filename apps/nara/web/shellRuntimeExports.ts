@@ -55,6 +55,17 @@ export const SHELL_RUNTIME_MODULE_EXPORTS = {
     'richAnswerStillSignedIn',
     'richAnswerSubmissions',
   ],
+  modelNameCache: [
+    'clearScopedModelNameCache',
+    'isModelNameCacheStorageEvent',
+    'modelNameCacheStorageKey',
+    'readModelNameInvalidationGenerations',
+    'recordCatalogModelNames',
+    'recordResolvedModelDisplay',
+    'recordRunnerMetaModelNames',
+    'resolveCachedModelDisplay',
+    'subscribeModelNameCache',
+  ],
 } as const satisfies Record<string, readonly string[]>;
 
 /**

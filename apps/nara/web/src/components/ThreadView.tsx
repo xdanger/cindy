@@ -46,6 +46,14 @@ import {
   threadDraftSync,
 } from '../draftSync';
 import {
+  isModelNameCacheStorageEvent,
+  readModelNameInvalidationGenerations,
+  recordRunnerMetaModelNames,
+  resolveCachedModelDisplay,
+  subscribeModelNameCache,
+  type ModelNameInvalidationGenerations,
+} from '../modelNameCache';
+import {
   filterCatalogForThread,
   formatFallbackModelDisplay,
   isPluginEngineProviderId,
@@ -1878,6 +1886,49 @@ export function ThreadView({
     composerRef,
   });
 
+  const [modelNameCacheVersion, setModelNameCacheVersion] = useState(0);
+  const modelNameGenRef = useRef<{
+    scope: string;
+    gens: ModelNameInvalidationGenerations;
+  } | null>(null);
+  if (!modelNameGenRef.current || modelNameGenRef.current.scope !== accountScope) {
+    modelNameGenRef.current = {
+      scope: accountScope,
+      gens: readModelNameInvalidationGenerations(accountScope),
+    };
+  }
+  useEffect(() => {
+    if (!accountScope) return;
+    const bump = () => setModelNameCacheVersion((v) => v + 1);
+    const unsubscribe = subscribeModelNameCache(accountScope, bump);
+    const onStorage = (event: StorageEvent) => {
+      if (isModelNameCacheStorageEvent(accountScope, event.key)) {
+        bump();
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => {
+      unsubscribe();
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [accountScope]);
+
+  useEffect(() => {
+    if (
+      accountScope &&
+      activeThread.executorId &&
+      threadRunnerMeta &&
+      threadRunnerMeta.deviceId === activeThread.executorId &&
+      !threadRunnerMeta.agentsLoadError
+    ) {
+      recordRunnerMetaModelNames(accountScope, threadRunnerMeta, {
+        deviceId: activeThread.executorId,
+        expectedGenerations: modelNameGenRef.current?.gens,
+        replaceRemoteCatalogs: false,
+      });
+    }
+  }, [accountScope, activeThread.executorId, threadRunnerMeta]);
+
   const optimisticModelSelection = optimisticModelByThread[activeThread.id] ?? null;
   const matchedModelSelection = useMemo(
     () =>
@@ -1887,9 +1938,32 @@ export function ThreadView({
     [effectiveModelRoute, modelCatalog, activeThread.executorId],
   );
   const displayedModelSelection = optimisticModelSelection ?? matchedModelSelection;
+  const cachedEffectiveModelDisplay = useMemo(
+    () =>
+      resolveCachedModelDisplay(accountScope, effectiveModelRoute, {
+        executorId: activeThread.executorId,
+      }),
+    [accountScope, effectiveModelRoute, activeThread.executorId, modelNameCacheVersion],
+  );
   const fallbackModelDisplay = useMemo(
-    () => formatFallbackModelDisplay(effectiveModelRoute),
-    [effectiveModelRoute],
+    () => formatFallbackModelDisplay(effectiveModelRoute, cachedEffectiveModelDisplay),
+    [effectiveModelRoute, cachedEffectiveModelDisplay],
+  );
+  const cachedCommittedModelDisplay = useMemo(
+    () =>
+      modelSwitchIntent && !optimisticModelSelection
+        ? resolveCachedModelDisplay(accountScope, committedModelRoute, {
+            executorId: activeThread.executorId,
+          })
+        : null,
+    [
+      accountScope,
+      modelSwitchIntent,
+      optimisticModelSelection,
+      committedModelRoute,
+      activeThread.executorId,
+      modelNameCacheVersion,
+    ],
   );
   const committedModelDisplay = useMemo<FallbackModelDisplay | null>(() => {
     if (!modelSwitchIntent || optimisticModelSelection) return null;
@@ -1906,14 +1980,32 @@ export function ThreadView({
         speed: resolvedCommitted.speed,
       };
     }
-    return formatFallbackModelDisplay(committedModelRoute);
+    return formatFallbackModelDisplay(committedModelRoute, cachedCommittedModelDisplay);
   }, [
     modelSwitchIntent,
     optimisticModelSelection,
     committedModelRoute,
     modelCatalog,
     activeThread.executorId,
+    cachedCommittedModelDisplay,
   ]);
+
+  // Schedule a one-shot local expiry invalidation when either fallback display comes from a
+  // time-bounded remote/shared catalog so open offline threads drop stale labels on time.
+  const earliestCachedModelExpiry = useMemo(() => {
+    const a = cachedEffectiveModelDisplay?.expiresAt;
+    const b = cachedCommittedModelDisplay?.expiresAt;
+    if (typeof a === 'number' && typeof b === 'number') return Math.min(a, b);
+    return typeof a === 'number' ? a : typeof b === 'number' ? b : null;
+  }, [cachedEffectiveModelDisplay?.expiresAt, cachedCommittedModelDisplay?.expiresAt]);
+  useEffect(() => {
+    if (earliestCachedModelExpiry === null) return;
+    const delayMs = Math.max(0, earliestCachedModelExpiry - Date.now()) + 20;
+    const timer = window.setTimeout(() => {
+      setModelNameCacheVersion((v) => v + 1);
+    }, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [earliestCachedModelExpiry]);
 
   const clearThreadModelSwitchUi = useCallback((targetThreadId: string) => {
     setOptimisticModelByThread((prev) => {
