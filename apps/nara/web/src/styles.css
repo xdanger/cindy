@@ -4792,6 +4792,8 @@ button:disabled {
 
 .nara-msg-image-slot {
   display: inline-flex;
+  align-items: center;
+  gap: 4px;
   max-width: 100%;
 }
 
@@ -4813,6 +4815,28 @@ button:disabled {
 .nara-msg-attach-chip-retry {
   color: var(--nara-fg-muted);
   flex-shrink: 0;
+}
+
+.nara-msg-attach-chip-retry-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 7px;
+  border: 1px solid var(--nara-border);
+  background: color-mix(in srgb, var(--nara-surface) 72%, transparent);
+  color: var(--nara-fg-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.nara-msg-attach-chip-retry-btn:hover {
+  background: var(--nara-hover);
+  border-color: var(--nara-border-strong);
+  color: var(--nara-fg);
 }
 
 .nara-msg-attach-chip-icon {
@@ -4873,6 +4897,7 @@ button:disabled {
 .nara-md-image-slot {
   display: inline-flex;
   align-items: center;
+  gap: 4px;
   max-width: 100%;
   margin: 4px 0;
   vertical-align: middle;
