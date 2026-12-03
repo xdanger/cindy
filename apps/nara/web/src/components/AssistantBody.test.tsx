@@ -602,7 +602,10 @@ describe('Answer components in assistant replies', () => {
     expect(wrapper.getAttribute('style')).toContain('flex-grow: 3');
     expect(wrapper.querySelector('.rich-answer-stack')?.getAttribute('style')).toContain('padding: 12px');
 
-    await act(async () => container.querySelector<HTMLButtonElement>('.rich-answer-expand')!.click());
+    // The container's own button comes after its content, the nested table's button included.
+    const buttons = container.querySelectorAll<HTMLButtonElement>('.rich-answer-expand');
+    expect(buttons).toHaveLength(2);
+    await act(async () => buttons[1]!.click());
     const dialog = document.querySelector('[role="dialog"]')!;
     expect(dialog.querySelector('.rich-answer-table td')?.textContent).toBe('Bridge');
     // One full view at a time: the table inside does not offer another one, yet keeps its
