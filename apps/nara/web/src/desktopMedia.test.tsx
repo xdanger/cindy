@@ -1,0 +1,533 @@
+// @vitest-environment jsdom
+// Basis: Desktop images embedded in assistant Markdown (`cindy-media://`, `xdt-image://`, `xdt-file://`, `file://`, local paths, `~/`, workspace-relative paths) previously rendered as broken alt-text boxes in Nara web, and Desktop file attachments / Markdown file links could not be downloaded.
+// Coverage gap: No existing Nara test covered Desktop media target resolution (including workdir `baseDir` scoping, SSH workdir boundaries, extensionless files, and raw destination preservation), Markdown inline image proxying & linked images & file download links, downloadable user file attachment chips, or ImageLightbox in-flight download coalescing and cached sent-image downloads.
+// Minimal failing input: Rendering `MarkdownProse` with `![封面：绿色 AJ11](cindy-media://blobs/a.png)` or `![cover](assets/cover.png)` previously stripped `src` to `""` or requested `/assets/cover.png` from the web origin; out-of-workdir images must require an explicit click; SSH out-of-workdir attachments must fail closed without falling back to raw URLs; clicking a user file attachment chip did nothing.
+// Tier: unit (jsdom)
+import React, { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.hoisted(() => {
+  const store = new Map<string, string>();
+  const storage: Storage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, String(v)),
+    removeItem: (k: string) => void store.delete(k),
+    clear: () => store.clear(),
+    key: (i: number) => [...store.keys()][i] ?? null,
+    get length() {
+      return store.size;
+    },
+  };
+  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
+});
+
+import { api } from './api';
+import { ImageLightbox, UserMessageAttachments } from './components/ComposerAttachments';
+import { MarkdownProse } from './components/MarkdownProse';
+import {
+  AUTO_PREVIEW_MAX_BYTES,
+  BROWSER_DOWNLOAD_MAX_BYTES,
+  desktopMediaUrlTransform,
+  downloadDesktopMedia,
+  downloadResolvedUrl,
+  ensureDownloadFilename,
+  resolveDesktopMediaTarget,
+  type DesktopMediaContext,
+} from './desktopMedia';
+import { I18nProvider } from './i18n';
+import { remoteMediaCache, sentMediaPreviewCache } from './net/browserMedia';
+
+const BASE_CTX: DesktopMediaContext = {
+  executorId: 'dev-mac',
+  executorOnline: true,
+  workingDir: '/Users/alice/projects/demo',
+  projectDir: '/Users/alice/projects/demo',
+  sessionId: 'sess-1',
+};
+
+const SSH_CTX: DesktopMediaContext = {
+  executorId: 'dev-mac',
+  executorOnline: true,
+  workingDir: '/srv/work/repo',
+  sessionId: 'sess-ssh-1',
+  remoteHostId: 'ssh-prod-1',
+};
+
+async function flushMicrotasks(): Promise<void> {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+describe('resolveDesktopMediaTarget', () => {
+  it('resolves managed Desktop schemes, workdir-scoped auto-previews, out-of-workdir click-only images, and extensionless files', () => {
+    expect(resolveDesktopMediaTarget('cindy-media://blobs/abc.png', BASE_CTX, { kindHint: 'image' })).toEqual({
+      kind: 'desktop-image',
+      fetchUrl: 'cindy-media://blobs/abc.png',
+      previewFetchUrl: 'cindy-media://blobs/abc.png',
+      autoPreview: true,
+      fileName: 'abc.png',
+      mimeType: 'image/png',
+    });
+
+    expect(resolveDesktopMediaTarget('cindy-media://blobs/clip.mp4', BASE_CTX, { kindHint: 'image' })).toEqual({
+      kind: 'desktop-file',
+      fetchUrl: 'cindy-media://blobs/clip.mp4',
+      fileName: 'clip.mp4',
+      mimeType: 'video/mp4',
+      mediaKind: 'video',
+    });
+
+    expect(resolveDesktopMediaTarget('xdt-image://session-1/shot.webp', BASE_CTX, { kindHint: 'image' })).toEqual({
+      kind: 'desktop-image',
+      fetchUrl: 'xdt-image://session-1/shot.webp',
+      previewFetchUrl: 'xdt-image://session-1/shot.webp',
+      autoPreview: true,
+      fileName: 'shot.webp',
+    });
+
+    // Inside workingDir -> autoPreview enabled with baseDir + maxBytes enforcement
+    expect(resolveDesktopMediaTarget('assets/cover 1.jpg', BASE_CTX, { kindHint: 'image' })).toEqual({
+      kind: 'desktop-image',
+      fetchUrl: 'xdt-file://open?path=%2FUsers%2Falice%2Fprojects%2Fdemo%2Fassets%2Fcover+1.jpg',
+      previewFetchUrl: `xdt-file://open?path=%2FUsers%2Falice%2Fprojects%2Fdemo%2Fassets%2Fcover+1.jpg&baseDir=%2FUsers%2Falice%2Fprojects%2Fdemo&maxBytes=${AUTO_PREVIEW_MAX_BYTES}`,
+      autoPreview: true,
+      fileName: 'cover 1.jpg',
+      mimeType: 'image/jpeg',
+    });
+
+    // Preserves & intersects caller-supplied baseDir / maxBytes on existing xdt-file:// URLs
+    const constrained = resolveDesktopMediaTarget(
+      'xdt-file://open?path=%2FUsers%2Falice%2Fprojects%2Fdemo%2Fsub%2Fa.png&baseDir=%2FUsers%2Falice%2Fprojects%2Fdemo%2Fsub&maxBytes=1024',
+      BASE_CTX,
+      { kindHint: 'image' },
+    );
+    expect(constrained.kind).toBe('desktop-image');
+    if (constrained.kind === 'desktop-image') {
+      const fetchParams = new URL(constrained.fetchUrl).searchParams;
+      expect(fetchParams.get('baseDir')).toBe('/Users/alice/projects/demo/sub');
+      expect(fetchParams.get('maxBytes')).toBe('1024');
+      const previewParams = new URL(constrained.previewFetchUrl!).searchParams;
+      expect(previewParams.get('baseDir')).toBe('/Users/alice/projects/demo/sub');
+      expect(previewParams.get('maxBytes')).toBe('1024');
+    }
+
+    // Scheme-relative web URLs work in Markdown but not as raw attachment paths
+    expect(resolveDesktopMediaTarget('//cdn.example.com/pic.png', BASE_CTX, { kindHint: 'image', fromMarkdown: true })).toEqual({
+      kind: 'direct-image',
+      url: '//cdn.example.com/pic.png',
+      fileName: 'pic.png',
+    });
+    expect(resolveDesktopMediaTarget('//cdn.example.com/docs', BASE_CTX, { kindHint: 'file', fromMarkdown: true })).toEqual({
+      kind: 'external-link',
+      url: '//cdn.example.com/docs',
+    });
+    expect(resolveDesktopMediaTarget('//fileserver/share/a.png', BASE_CTX, { kindHint: 'image' })).toEqual({
+      kind: 'unresolvable',
+    });
+
+    // Markdown percent escapes decode once, while raw attachment paths stay literal
+    const mdDecoded = resolveDesktopMediaTarget('assets/my%20photo.jpg', BASE_CTX, {
+      kindHint: 'image',
+      fromMarkdown: true,
+    });
+    expect(mdDecoded.kind).toBe('desktop-image');
+    if (mdDecoded.kind === 'desktop-image') {
+      expect(new URL(mdDecoded.fetchUrl).searchParams.get('path')).toBe(
+        '/Users/alice/projects/demo/assets/my photo.jpg',
+      );
+    }
+    const rawLiteral = resolveDesktopMediaTarget('/Users/alice/projects/demo/assets/my%20photo.jpg', BASE_CTX, {
+      kindHint: 'image',
+    });
+    expect(rawLiteral.kind).toBe('desktop-image');
+    if (rawLiteral.kind === 'desktop-image') {
+      expect(new URL(rawLiteral.fetchUrl).searchParams.get('path')).toBe(
+        '/Users/alice/projects/demo/assets/my%20photo.jpg',
+      );
+    }
+
+    // Outside workingDir -> click-only (autoPreview: false, no previewFetchUrl)
+    expect(resolveDesktopMediaTarget('/Users/alice/Desktop/cover 1.jpg', BASE_CTX, { kindHint: 'image' })).toEqual({
+      kind: 'desktop-image',
+      fetchUrl: 'xdt-file://open?path=%2FUsers%2Falice%2FDesktop%2Fcover+1.jpg',
+      autoPreview: false,
+      fileName: 'cover 1.jpg',
+      mimeType: 'image/jpeg',
+    });
+
+    expect(resolveDesktopMediaTarget('~/Pictures/draft.png', BASE_CTX, { kindHint: 'image' })).toEqual({
+      kind: 'desktop-image',
+      fetchUrl: 'xdt-file://open?path=%2FUsers%2Falice%2FPictures%2Fdraft.png',
+      autoPreview: false,
+      fileName: 'draft.png',
+      mimeType: 'image/png',
+    });
+
+    // Extensionless POSIX absolute path stays downloadable
+    expect(resolveDesktopMediaTarget('/Users/alice/projects/demo/Makefile', BASE_CTX, { kindHint: 'file' })).toEqual({
+      kind: 'desktop-file',
+      fetchUrl: 'xdt-file://open?path=%2FUsers%2Falice%2Fprojects%2Fdemo%2FMakefile',
+      fileName: 'Makefile',
+      mediaKind: 'file',
+    });
+
+    expect(resolveDesktopMediaTarget('file:///Users/alice/out%20dir/report.pdf', BASE_CTX, { kindHint: 'file' })).toEqual({
+      kind: 'desktop-file',
+      fetchUrl: 'xdt-file://open?path=%2FUsers%2Falice%2Fout+dir%2Freport.pdf',
+      fileName: 'report.pdf',
+      mediaKind: 'file',
+    });
+
+    expect(resolveDesktopMediaTarget('C:\\Users\\alice\\docs\\spec.docx', BASE_CTX, { kindHint: 'file' })).toEqual({
+      kind: 'desktop-file',
+      fetchUrl: 'xdt-file://open?path=C%3A%5CUsers%5Calice%5Cdocs%5Cspec.docx',
+      fileName: 'spec.docx',
+      mediaKind: 'file',
+    });
+  });
+
+  it('enforces SSH workdir boundaries and rejects unsafe or non-fetchable targets', () => {
+    const inside = resolveDesktopMediaTarget('assets/chart.png', SSH_CTX, { kindHint: 'image' });
+    expect(inside.kind).toBe('desktop-image');
+    if (inside.kind === 'desktop-image') {
+      expect(inside.autoPreview).toBe(true);
+      const parsed = new URL(inside.previewFetchUrl!);
+      expect(parsed.searchParams.get('path')).toBe('/srv/work/repo/assets/chart.png');
+      expect(parsed.searchParams.get('sessionId')).toBe('sess-ssh-1');
+      expect(parsed.searchParams.get('remoteHostId')).toBe('ssh-prod-1');
+      expect(parsed.searchParams.get('workdir')).toBe('/srv/work/repo');
+      expect(parsed.searchParams.get('baseDir')).toBe('/srv/work/repo');
+    }
+
+    expect(resolveDesktopMediaTarget('../secret.png', SSH_CTX, { kindHint: 'image' })).toEqual({
+      kind: 'unresolvable',
+    });
+    expect(resolveDesktopMediaTarget('/etc/passwd.txt', SSH_CTX, { kindHint: 'file' })).toEqual({
+      kind: 'unresolvable',
+    });
+    expect(resolveDesktopMediaTarget('javascript:alert(1)', BASE_CTX, { kindHint: 'file' })).toEqual({
+      kind: 'unresolvable',
+    });
+    expect(resolveDesktopMediaTarget('file://fileserver/share/a.png', BASE_CTX, { kindHint: 'image' })).toEqual({
+      kind: 'unresolvable',
+    });
+    expect(resolveDesktopMediaTarget('/Users/alice/folder/', BASE_CTX, { kindHint: 'file' })).toEqual({
+      kind: 'unresolvable',
+    });
+    expect(
+      resolveDesktopMediaTarget(
+        'xdt-oss-attach://m/key123?mime=application%2Fpdf&name=a.pdf&size=10&sha256=' + 'a'.repeat(64),
+        BASE_CTX,
+        { kindHint: 'file' },
+      ),
+    ).toEqual({ kind: 'unresolvable' });
+    expect(resolveDesktopMediaTarget('/Users/alice/cover.png', null, { kindHint: 'image' })).toEqual({
+      kind: 'unresolvable',
+    });
+  });
+
+  it('preserves Desktop schemes in desktopMediaUrlTransform and propagates HTTP download errors', async () => {
+    expect(desktopMediaUrlTransform('cindy-media://blobs/a.png', 'src', {} as never)).toBe(
+      'cindy-media://blobs/a.png',
+    );
+    expect(desktopMediaUrlTransform('xdt-file://open?path=%2Fa.pdf', 'href', {} as never)).toBe(
+      'xdt-file://open?path=%2Fa.pdf',
+    );
+    expect(desktopMediaUrlTransform('javascript:alert(1)', 'href', {} as never)).toBe('');
+    expect(ensureDownloadFilename('封面图', 'image/png')).toBe('封面图.png');
+    expect(ensureDownloadFilename('report.pdf', 'application/pdf')).toBe('report.pdf');
+
+    // Expired signed URL returning 403 and CORS TypeError must both propagate without calling window.open
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue(null);
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response('Forbidden', { status: 403 }),
+    );
+    await expect(downloadResolvedUrl('https://oss.example.com/expired.pdf', 'expired.pdf')).rejects.toThrow(
+      'HTTP 403',
+    );
+    expect(openSpy).not.toHaveBeenCalled();
+
+    fetchSpy.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await expect(downloadResolvedUrl('https://oss.example.com/cors.pdf', 'cors.pdf')).rejects.toThrow(
+      'Failed to fetch',
+    );
+    expect(openSpy).not.toHaveBeenCalled();
+    openSpy.mockRestore();
+    fetchSpy.mockRestore();
+  });
+});
+
+describe('Desktop media preview & attachment download UI', () => {
+  let host: HTMLDivElement;
+  let root: Root;
+  let originalCreateObjectURL: typeof URL.createObjectURL;
+  let originalRevokeObjectURL: typeof URL.revokeObjectURL;
+
+  beforeEach(() => {
+    remoteMediaCache.clear();
+    sentMediaPreviewCache.clear();
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    originalCreateObjectURL = URL.createObjectURL;
+    originalRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => 'blob:mock-object-url');
+    URL.revokeObjectURL = vi.fn();
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+    URL.createObjectURL = originalCreateObjectURL;
+    URL.revokeObjectURL = originalRevokeObjectURL;
+    vi.restoreAllMocks();
+  });
+
+  it('auto-previews managed and workdir-scoped images, requires click outside workdir, avoids nested buttons on linked images, and downloads linked files', async () => {
+    const fetchSpy = vi.spyOn(api, 'fetchRemoteMedia').mockImplementation(async (_dev, url, opts) => {
+      if (opts?.thumbnail) {
+        return {
+          url: `data:image/webp;base64,thumb:${url}`,
+          mimeType: 'image/webp',
+          size: 42,
+        };
+      }
+      return {
+        url: 'blob:downloaded-file',
+        mimeType: 'application/pdf',
+        size: 1024,
+        revoke: vi.fn(),
+      };
+    });
+
+    const anchorClickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    const onPreview = vi.fn();
+
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <MarkdownProse
+            text={[
+              '![封面：绿色 AJ11](cindy-media://blobs/cover.png)',
+              '',
+              '![工作区原图](assets/my%20photo.jpg)',
+              '',
+              '![目录外图片](/Users/alice/Desktop/outside.jpg)',
+              '',
+              '[![外链徽章](cindy-media://blobs/badge.png)](https://runcindy.com)',
+              '',
+              '下载 [完整报告](reports/final.pdf)',
+            ].join('\n')}
+            mediaContext={{ ...BASE_CTX, visible: true, cacheScope: 'msg-1', onPreviewImage: onPreview }}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushMicrotasks();
+
+    // Out-of-workdir image must NOT be auto-fetched on render; Markdown `%20` decodes to a space
+    const calledUrls = fetchSpy.mock.calls.map((c) => c[1]);
+    expect(calledUrls).toContain('cindy-media://blobs/cover.png');
+    expect(calledUrls).toContain(
+      `xdt-file://open?path=%2FUsers%2Falice%2Fprojects%2Fdemo%2Fassets%2Fmy+photo.jpg&baseDir=%2FUsers%2Falice%2Fprojects%2Fdemo&maxBytes=${AUTO_PREVIEW_MAX_BYTES}`,
+    );
+    expect(calledUrls.some((u) => u.includes('outside.jpg'))).toBe(false);
+
+    // Out-of-workdir image exposes an explicit click-to-preview button
+    const outsideBtn = Array.from(host.querySelectorAll<HTMLButtonElement>('button.nara-msg-attach-chip')).find(
+      (b) => b.textContent?.includes('目录外图片'),
+    );
+    expect(outsideBtn).toBeDefined();
+    await act(async () => {
+      outsideBtn!.click();
+    });
+    expect(onPreview).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: 'xdt-file://open?path=%2FUsers%2Falice%2FDesktop%2Foutside.jpg',
+        name: 'outside.jpg',
+      }),
+    );
+
+    // Linked image renders inside <a> without any nested <button>
+    const externalLink = host.querySelector<HTMLAnchorElement>('a[href="https://runcindy.com"]');
+    expect(externalLink).not.toBeNull();
+    expect(externalLink?.querySelector('img.nara-md-image-img')).not.toBeNull();
+    expect(externalLink?.querySelector('button')).toBeNull();
+
+    // Clicking the linked Desktop PDF triggers full-file fetch (`thumbnail: false`) and browser download
+    const fileBtn = host.querySelector<HTMLButtonElement>('button.nara-md-file-link');
+    expect(fileBtn).not.toBeNull();
+    expect(fileBtn?.textContent).toContain('完整报告');
+    await act(async () => {
+      fileBtn!.click();
+    });
+    await flushMicrotasks();
+
+    expect(fetchSpy).toHaveBeenCalledWith(
+      'dev-mac',
+      `xdt-file://open?path=%2FUsers%2Falice%2Fprojects%2Fdemo%2Freports%2Ffinal.pdf&maxBytes=${BROWSER_DOWNLOAD_MAX_BYTES}`,
+      expect.objectContaining({ thumbnail: false }),
+    );
+    expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails closed on SSH out-of-workdir user image attachments without fetching raw Desktop paths', async () => {
+    const fetchSpy = vi.spyOn(api, 'fetchRemoteMedia');
+
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <UserMessageAttachments
+            images={[
+              { url: 'xdt-file://open?path=%2Fetc%2Fsecret.png', name: 'secret.png' },
+            ]}
+            executorId="dev-mac"
+            executorOnline
+            workingDir="/srv/work/repo"
+            sessionId="sess-ssh-1"
+            remoteHostId="ssh-prod-1"
+            onPreviewImage={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushMicrotasks();
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(host.querySelector('button.nara-msg-image-btn')).toBeNull();
+    expect(host.querySelector('.nara-msg-attach-chip.is-fallback')?.textContent).toContain('secret.png');
+  });
+
+  it('coalesces in-flight Lightbox original transfer with Download and downloads cached locally-sent images', async () => {
+    let resolveFullRes!: (res: { url: string; mimeType: string; size: number; revoke: () => void }) => void;
+    const fetchSpy = vi.spyOn(api, 'fetchRemoteMedia').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveFullRes = resolve;
+        }),
+    );
+    const clickedAnchors: Array<{ href: string; download: string }> = [];
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      clickedAnchors.push({ href: this.href, download: this.download });
+    });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <ImageLightbox
+            target={{
+              url: 'cindy-media://blobs/hi-res.png',
+              previewUrl: 'data:image/webp;base64,instant-thumb',
+              name: 'hi-res.png',
+              executorId: 'dev-mac',
+              executorOnline: true,
+              isLocalPreview: false,
+            }}
+            onClose={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    // Click Download while Lightbox's full-res upgrade is still in flight -> must NOT start a second RPC
+    const downloadBtn = host.querySelector<HTMLButtonElement>('button.nara-lightbox-action');
+    expect(downloadBtn).not.toBeNull();
+    await act(async () => {
+      downloadBtn!.click();
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    // Complete the shared full-res transfer -> both Lightbox and Download receive it
+    await act(async () => {
+      resolveFullRes({
+        url: 'blob:shared-original',
+        mimeType: 'image/png',
+        size: 4096,
+        revoke: vi.fn(),
+      });
+    });
+    await flushMicrotasks();
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(clickedAnchors).toContainEqual({
+      href: 'blob:shared-original',
+      download: 'hi-res.png',
+    });
+
+    // Locally sent image cached in sentMediaPreviewCache downloads directly even when marked isLocalPreview
+    const sentBlob = new Blob(['png-bytes'], { type: 'image/png' });
+    sentMediaPreviewCache.register(['cindy-media://blobs/local-sent.png'], sentBlob, 'image/png');
+    clickedAnchors.length = 0;
+
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <ImageLightbox
+            target={{
+              url: 'cindy-media://blobs/local-sent.png',
+              previewUrl: 'blob:mock-object-url',
+              name: 'local-sent.png',
+              executorId: 'dev-mac',
+              executorOnline: true,
+              isLocalPreview: true,
+            }}
+            onClose={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushMicrotasks();
+
+    const sentDownloadBtn = host.querySelector<HTMLButtonElement>('button.nara-lightbox-action');
+    await act(async () => {
+      sentDownloadBtn!.click();
+    });
+    await flushMicrotasks();
+
+    expect(clickedAnchors).toContainEqual({
+      href: 'blob:mock-object-url',
+      download: 'local-sent.png',
+    });
+
+    // External web image shows an explicit "Open original" anchor for CORS-blocked origins
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <ImageLightbox
+            target={{
+              url: 'https://cdn.example.com/photo.png',
+              name: 'photo.png',
+              isLocalPreview: true,
+            }}
+            onClose={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushMicrotasks();
+    const openOriginal = host.querySelector<HTMLAnchorElement>('a.nara-lightbox-action');
+    expect(openOriginal?.getAttribute('href')).toBe('https://cdn.example.com/photo.png');
+  });
+
+  it('reuses sentMediaPreviewCache in downloadDesktopMedia without redundant remote fetches', async () => {
+    const blob = new Blob(['hello'], { type: 'text/plain' });
+    sentMediaPreviewCache.register(['cindy-media://blobs/cached.txt'], blob, 'text/plain');
+    const fetchSpy = vi.spyOn(api, 'fetchRemoteMedia');
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    await downloadDesktopMedia({
+      executorId: 'dev-mac',
+      fetchUrl: 'cindy-media://blobs/cached.txt',
+      fileName: 'cached.txt',
+    });
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+  });
+});
