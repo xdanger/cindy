@@ -155,6 +155,11 @@ const zhHansLzh: MessageCatalog = {
   'thread.modelSwitchContextWindowConfirm': '欲换至上下文窗口较小之模型，须于宿主之机确认。',
   'codeBlock.copy': '录之',
   'codeBlock.copied': '已录',
+  'filePreview.loadFailed': '此卷未能启',
+  'filePreview.tooLarge': '卷帙过巨，不可先览',
+  'filePreview.notText': '此类之卷不可先览',
+  'filePreview.viewSource': '观其原文',
+  'filePreview.viewRendered': '观其成文',
 
   // Answer Components
   'richAnswer.invalidImageReference': '图之引用无效，未能示之。',

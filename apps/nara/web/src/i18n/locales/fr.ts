@@ -155,6 +155,11 @@ const fr: MessageCatalog = {
   'thread.modelSwitchContextWindowConfirm': 'Passer à une fenêtre de contexte plus petite nécessite une confirmation sur l’appareil hôte.',
   'codeBlock.copy': 'Copier',
   'codeBlock.copied': 'Copié',
+  'filePreview.loadFailed': 'Impossible d’ouvrir ce fichier',
+  'filePreview.tooLarge': 'Trop volumineux pour l’aperçu',
+  'filePreview.notText': 'Aucun aperçu pour ce type de fichier',
+  'filePreview.viewSource': 'Afficher la source',
+  'filePreview.viewRendered': 'Afficher le rendu',
 
   // Answer Components
   'richAnswer.invalidImageReference': 'La référence de cette image est invalide.',

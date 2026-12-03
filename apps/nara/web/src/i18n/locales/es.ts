@@ -155,6 +155,11 @@ const es: MessageCatalog = {
   'thread.modelSwitchContextWindowConfirm': 'Cambiar a una ventana de contexto más pequeña requiere confirmación en el dispositivo anfitrión.',
   'codeBlock.copy': 'Copiar',
   'codeBlock.copied': 'Copiado',
+  'filePreview.loadFailed': 'No se pudo abrir este archivo',
+  'filePreview.tooLarge': 'Demasiado grande para la vista previa',
+  'filePreview.notText': 'Sin vista previa para este tipo de archivo',
+  'filePreview.viewSource': 'Ver código fuente',
+  'filePreview.viewRendered': 'Ver vista previa',
 
   // Answer Components
   'richAnswer.invalidImageReference': 'La referencia de esta imagen no es válida.',

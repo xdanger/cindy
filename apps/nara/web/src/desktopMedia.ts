@@ -29,6 +29,11 @@ export interface DesktopMediaContext {
   projectDir?: string | null;
   sessionId?: string | null;
   remoteHostId?: string | null;
+  /**
+   * Folder that relative paths are resolved against when it is not the task folder, e.g. the
+   * folder of an opened document for the links inside it. Access limits still use `workingDir`.
+   */
+  relativeBaseDir?: string | null;
 }
 
 export type ResolvedDesktopMediaTarget =
@@ -191,7 +196,8 @@ function inferHomeDirFromContext(ctx: DesktopMediaContext): string | null {
 
 function joinDesktopPath(baseDir: string, relPath: string): string | null {
   const trimmedBase = baseDir.trim().replace(/[\\/]+$/, '');
-  if (!trimmedBase) return null;
+  // Only the POSIX root trims to nothing and is still a folder.
+  if (!trimmedBase && !baseDir.trim().startsWith('/')) return null;
   const sep = isWindowsPath(trimmedBase) && trimmedBase.includes('\\') ? '\\' : '/';
   const cleanRel = relPath.replace(/^[\\/]+/, '');
   return normalizeAbsolutePath(`${trimmedBase}${sep}${cleanRel}`);
@@ -565,9 +571,9 @@ export function resolveDesktopMediaTarget(
     if (!homeDir) return { kind: 'unresolvable' };
     resolvedAbs = joinDesktopPath(homeDir, rawFsPath.slice(2));
   } else {
-    const workingDir = ctx.workingDir?.trim();
-    if (!workingDir) return { kind: 'unresolvable' };
-    resolvedAbs = joinDesktopPath(workingDir, rawFsPath);
+    const baseDir = ctx.relativeBaseDir?.trim() || ctx.workingDir?.trim();
+    if (!baseDir) return { kind: 'unresolvable' };
+    resolvedAbs = joinDesktopPath(baseDir, rawFsPath);
   }
 
   if (!resolvedAbs) return { kind: 'unresolvable' };

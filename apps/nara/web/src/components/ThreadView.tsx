@@ -84,7 +84,9 @@ import {
   type LiveStreamingTool,
   type TranscriptItem,
 } from '../transcriptModel';
-import { ActivityGroup } from './ActivityGroup';
+import { resolveFilePreviewTarget, type FilePreviewTarget } from '../filePreview';
+import { ActivityGroup, type ActivityFileLinks } from './ActivityGroup';
+import { FilePreviewModal } from './FilePreviewModal';
 import {
   CollapsedInteractionBar,
   InteractionCard,
@@ -320,6 +322,7 @@ export const TranscriptItemRow = memo(
     onDelete,
     onCopiedLink,
     onPreviewImage,
+    onOpenFile,
     onOpenAutomationById,
   }: {
     item: TranscriptItem;
@@ -343,9 +346,29 @@ export const TranscriptItemRow = memo(
     onDelete?: (messageClientId: string) => void;
     onCopiedLink?: (ok: boolean) => void;
     onPreviewImage: (target: LightboxImageTarget) => void;
+    onOpenFile?: (target: FilePreviewTarget) => void;
     onOpenAutomationById?: (executorId: string, scheduleId: string) => void;
   }) {
     const { t } = useI18n();
+    const fileLinks = useMemo<ActivityFileLinks | undefined>(
+      () =>
+        onOpenFile && executorId
+          ? {
+              resolve: (filePath) =>
+                resolveFilePreviewTarget(filePath, {
+                  executorId,
+                  executorOnline,
+                  workingDir,
+                  projectDir,
+                  sessionId,
+                  remoteHostId,
+                }),
+              online: executorOnline,
+              open: onOpenFile,
+            }
+          : undefined,
+      [onOpenFile, executorId, executorOnline, workingDir, projectDir, sessionId, remoteHostId],
+    );
     if (item.kind === 'user') {
       const hasAttachments = Boolean(item.images?.length || item.files?.length);
       const origin = item.automationOrigin;
@@ -423,6 +446,14 @@ export const TranscriptItemRow = memo(
       );
     }
     if (item.kind === 'activity') {
+      const mediaContext = {
+        executorId,
+        executorOnline,
+        workingDir,
+        projectDir,
+        sessionId,
+        remoteHostId,
+      };
       return (
         <div data-transcript-key={item.key}>
           <ActivityGroup
@@ -431,18 +462,12 @@ export const TranscriptItemRow = memo(
             startedAtMs={item.startedAtMs}
             durationMs={item.durationMs}
             visible={visible}
+            fileLinks={fileLinks}
           />
           {item.media && item.media.length > 0 && (
             <ToolMediaStrip
               media={item.media}
-              mediaContext={{
-                executorId,
-                executorOnline,
-                workingDir,
-                projectDir,
-                sessionId,
-                remoteHostId,
-              }}
+              mediaContext={mediaContext}
               visible={visible}
               cacheScope={item.key}
               onPreviewImage={onPreviewImage}
@@ -540,6 +565,7 @@ export const TranscriptItemRow = memo(
       prev.onDelete !== next.onDelete ||
       prev.onCopiedLink !== next.onCopiedLink ||
       prev.onPreviewImage !== next.onPreviewImage ||
+      prev.onOpenFile !== next.onOpenFile ||
       prev.onOpenAutomationById !== next.onOpenAutomationById
     ) {
       return false;
@@ -664,6 +690,7 @@ export const TranscriptItemRow = memo(
           sa.verbKey !== sb.verbKey ||
           sa.target !== sb.target ||
           sa.monoTarget !== sb.monoTarget ||
+          sa.filePath !== sb.filePath ||
           sa.toolUseId !== sb.toolUseId ||
           sa.running !== sb.running ||
           sa.inputText !== sb.inputText ||
@@ -946,6 +973,7 @@ export function ThreadView({
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<LightboxImageTarget | null>(null);
+  const [filePreview, setFilePreview] = useState<FilePreviewTarget | null>(null);
   const [activeInteractionId, setActiveInteractionId] = useState<string | null>(null);
   const [interactionsCollapsed, setInteractionsCollapsed] = useState(false);
   const seenBlockingInteractionIdsRef = useRef<Set<string>>(new Set());
@@ -1518,6 +1546,7 @@ export function ThreadView({
     dragDepthRef.current = 0;
     pendingSendClientIdRef.current = null;
     setLightboxImage(null);
+    setFilePreview(null);
     setActiveInteractionId(null);
     setInteractionsCollapsed(false);
     seenBlockingInteractionIdsRef.current = new Set();
@@ -2382,6 +2411,7 @@ export function ThreadView({
   useEffect(() => {
     if (!covered) return;
     setLightboxImage(null);
+    setFilePreview(null);
     setModelPickerOpen(false);
     setPermissionPickerOpen(false);
     setOpenQueueMenu(null);
@@ -3313,6 +3343,22 @@ export function ThreadView({
     );
   }, []);
 
+  // A step's file opens here: images in the image viewer, everything else in the file viewer.
+  const handleOpenFile = useCallback((target: FilePreviewTarget) => {
+    if (target.kind !== 'image') {
+      setFilePreview(target);
+      return;
+    }
+    const thread = activeThreadRef.current;
+    setLightboxImage({
+      url: target.fetchUrl,
+      name: target.fileName,
+      executorId: thread.executorId,
+      executorOnline: thread.executorOnline,
+      isLocalPreview: false,
+    });
+  }, []);
+
   // Compute per-row action bar visibility matching Desktop rules:
   // - User rows show the bar (with Fork disabled on the session's very first user message).
   // - Assistant rows show the bar only on turn-final completed replies (not mid-turn narration
@@ -3982,6 +4028,7 @@ export function ThreadView({
                       onDelete={onDeleteMessage ? handleDeleteAtMessage : undefined}
                       onCopiedLink={handleMessageLinkCopied}
                       onPreviewImage={setLightboxImage}
+                      onOpenFile={handleOpenFile}
                       onOpenAutomationById={onOpenAutomationById}
                     />
                   );
@@ -4753,6 +4800,21 @@ export function ThreadView({
       })()}
 
       <ImageLightbox target={lightboxImage} onClose={() => setLightboxImage(null)} />
+      {filePreview && (
+        <FilePreviewModal
+          key={filePreview.fetchUrl}
+          target={filePreview}
+          mediaContext={{
+            executorId: activeThread.executorId,
+            executorOnline: activeThread.executorOnline,
+            workingDir: activeThread.workingDir,
+            projectDir: activeThread.projectDir,
+            sessionId: activeThread.sessionId,
+            remoteHostId: activeThread.remoteHostId,
+          }}
+          onClose={() => setFilePreview(null)}
+        />
+      )}
     </>
   );
 }

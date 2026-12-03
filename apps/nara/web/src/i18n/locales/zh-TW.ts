@@ -155,6 +155,11 @@ const zhTW: MessageCatalog = {
   'thread.modelSwitchContextWindowConfirm': '切換至較小上下文視窗的模型需要在宿主裝置上確認。',
   'codeBlock.copy': '複製',
   'codeBlock.copied': '已複製',
+  'filePreview.loadFailed': '無法開啟此檔案',
+  'filePreview.tooLarge': '檔案過大，無法預覽',
+  'filePreview.notText': '此類型檔案無法預覽',
+  'filePreview.viewSource': '檢視原始碼',
+  'filePreview.viewRendered': '檢視預覽',
 
   // Answer Components
   'richAnswer.invalidImageReference': '圖片引用無效，無法顯示。',

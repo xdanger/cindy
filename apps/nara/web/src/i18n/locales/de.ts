@@ -155,6 +155,11 @@ const de: MessageCatalog = {
   'thread.modelSwitchContextWindowConfirm': 'Der Wechsel zu einem kleineren Kontextfenster erfordert eine Bestätigung auf dem Host-Gerät.',
   'codeBlock.copy': 'Kopieren',
   'codeBlock.copied': 'Kopiert',
+  'filePreview.loadFailed': 'Datei konnte nicht geöffnet werden',
+  'filePreview.tooLarge': 'Zu groß für die Vorschau',
+  'filePreview.notText': 'Keine Vorschau für diesen Dateityp',
+  'filePreview.viewSource': 'Quelltext anzeigen',
+  'filePreview.viewRendered': 'Vorschau anzeigen',
 
   // Answer Components
   'richAnswer.invalidImageReference': 'Dieser Bildverweis ist ungültig.',
