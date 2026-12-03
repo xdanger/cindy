@@ -144,6 +144,32 @@ describe('Orca collaboration projection and routing helpers', () => {
     // Archived mode retains archived Worker history rows so they remain discoverable.
     const archivedProjected = projectSidebarThreadsWithOrca([archivedLocalWorker], 'archived');
     expect(archivedProjected.map((t) => t.id)).toEqual(['dev-a::worker-archived']);
+
+    // When a cached active Lead is offline, keep online cross-device Workers visible in the sidebar.
+    const offlineLead = makeThread({
+      id: 'dev-off::lead-off',
+      orcaRole: 'lead',
+      executorOnline: false,
+    });
+    const onlineRemoteWorkerOfOfflineLead = makeThread({
+      id: 'dev-b::worker-reachable',
+      executorOnline: true,
+      orcaRemoteLead: {
+        leadDeviceId: 'dev-off',
+        leadSessionId: 'lead-off',
+        workerLabel: 'reachable',
+        releasedAt: null,
+      },
+      needsYou: true,
+    });
+    const offlineLeadProjected = projectSidebarThreadsWithOrca([
+      offlineLead,
+      onlineRemoteWorkerOfOfflineLead,
+    ]);
+    expect(offlineLeadProjected.map((t) => t.id)).toEqual([
+      'dev-off::lead-off',
+      'dev-b::worker-reachable',
+    ]);
   });
 
   // Test value:

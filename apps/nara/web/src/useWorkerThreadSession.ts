@@ -9,6 +9,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { SESSION_SYNC_CHANNEL } from '@cindy/device-link';
 import { api } from './api';
+import {
+  normalizeInputProjection,
+  shouldAcceptInputProjection,
+} from './net/browserRuntime';
 import type { NaraSerializedAttachment } from './attachments';
 import {
   applyRevalidatedOlderPage,
@@ -43,13 +47,6 @@ import type {
   ThreadModelSwitchIntent,
   UnifiedThread,
 } from './types';
-
-function normalizeInputProjection(raw: unknown): ThreadInputProjection | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const p = raw as Record<string, unknown>;
-  if (!Array.isArray(p.queuedItems)) return null;
-  return raw as ThreadInputProjection;
-}
 
 function normalizeModelSwitchIntent(raw: unknown): ThreadModelSwitchIntent | null {
   if (!raw || typeof raw !== 'object') return null;
@@ -158,6 +155,18 @@ export function useWorkerThreadSession({
   const [pendingInteractions, setPendingInteractions] = useState<PendingInteractionEntry[]>([]);
   const [pendingInteractionsKnown, setPendingInteractionsKnown] = useState(true);
   const [inputProjection, setInputProjection] = useState<ThreadInputProjection | null>(null);
+  const inputProjectionRef = useRef<ThreadInputProjection | null>(null);
+  inputProjectionRef.current = inputProjection;
+  const applyInputProjection = useCallback(
+    (targetThreadId: string, next: ThreadInputProjection | null): boolean => {
+      if (threadIdRef.current !== targetThreadId || !next) return false;
+      if (!shouldAcceptInputProjection(inputProjectionRef.current, next)) return false;
+      inputProjectionRef.current = next;
+      setInputProjection(next);
+      return true;
+    },
+    [],
+  );
   const [modelSwitchIntent, setModelSwitchIntent] = useState<ThreadModelSwitchIntent | null>(null);
   const [inTurn, setInTurn] = useState(false);
   const [awaitingTurnStart, setAwaitingTurnStart] = useState(false);
@@ -236,7 +245,7 @@ export function useWorkerThreadSession({
             setPendingInteractions(latestLive.pendingInteractions);
             setPendingInteractionsKnown(true);
             if (latestLive.inputProjection) {
-              setInputProjection(latestLive.inputProjection);
+              applyInputProjection(targetId, latestLive.inputProjection);
             }
           } else {
             if (Array.isArray(res.pendingInteractions)) {
@@ -253,7 +262,12 @@ export function useWorkerThreadSession({
           .getThreadInputProjection(targetId)
           .then((proj) => {
             if (threadIdRef.current === targetId && liveRevisionRef.current === revAtStart) {
-              setInputProjection(proj ?? null);
+              if (proj) {
+                applyInputProjection(targetId, proj);
+              } else if (!inputProjectionRef.current) {
+                inputProjectionRef.current = null;
+                setInputProjection(null);
+              }
             }
           })
           .catch(() => undefined);
@@ -286,6 +300,7 @@ export function useWorkerThreadSession({
       setStreaming(EMPTY_STREAMING);
       setPendingInteractions([]);
       setPendingInteractionsKnown(true);
+      inputProjectionRef.current = null;
       setInputProjection(null);
       setModelSwitchIntent(null);
       setInTurn(false);
@@ -307,7 +322,9 @@ export function useWorkerThreadSession({
     setStreaming(live?.streaming ?? EMPTY_STREAMING);
     setPendingInteractions(live?.pendingInteractions ?? mem?.pendingInteractions ?? []);
     setPendingInteractionsKnown(true);
-    setInputProjection(live?.inputProjection ?? null);
+    const initialProj = live?.inputProjection ?? null;
+    inputProjectionRef.current = initialProj;
+    setInputProjection(initialProj);
     setInTurn(live?.inTurn ?? mem?.inTurn ?? Boolean(threadRef.current?.running));
     clearAwaitingTurnStart();
     setModelSwitchIntent(null);
@@ -509,7 +526,7 @@ export function useWorkerThreadSession({
         setPendingInteractions(snap.pendingInteractions);
         setPendingInteractionsKnown(true);
         if (snap.inputProjection) {
-          setInputProjection(snap.inputProjection);
+          applyInputProjection(activeId, snap.inputProjection);
         }
         return;
       }
@@ -662,8 +679,7 @@ export function useWorkerThreadSession({
       if (channel === 'maker:input:projection') {
         liveRevisionRef.current += 1;
         const normalized = normalizeInputProjection(payload);
-        if (normalized) {
-          setInputProjection(normalized);
+        if (normalized && applyInputProjection(activeId, normalized)) {
           if (normalized.turnInProgress === false) {
             clearAwaitingTurnStart();
             setInTurn(false);
@@ -791,8 +807,8 @@ export function useWorkerThreadSession({
       }
       try {
         const res = await api.sendMessage(activeId, text, mode, attachments ?? [], opts);
-        if (res.inputProjection && threadIdRef.current === activeId) {
-          setInputProjection(res.inputProjection);
+        if (res.inputProjection) {
+          applyInputProjection(activeId, res.inputProjection);
         }
       } catch (err) {
         clearAwaitingTurnStart();
@@ -800,7 +816,7 @@ export function useWorkerThreadSession({
         throw err;
       }
     },
-    [inTurn, clearAwaitingTurnStart, onToast],
+    [inTurn, applyInputProjection, clearAwaitingTurnStart, onToast],
   );
 
   const onAbort = useCallback(async () => {
@@ -808,48 +824,48 @@ export function useWorkerThreadSession({
     if (!activeId) return;
     const res = await api.abortThread(activeId);
     clearAwaitingTurnStart();
-    if (res.inputProjection && threadIdRef.current === activeId) {
-      setInputProjection(res.inputProjection);
+    if (res.inputProjection) {
+      applyInputProjection(activeId, res.inputProjection);
     }
-  }, [clearAwaitingTurnStart]);
+  }, [applyInputProjection, clearAwaitingTurnStart]);
 
   const onResumeQueue = useCallback(async () => {
     const activeId = threadIdRef.current;
     if (!activeId) return;
     const proj = await api.resumeThreadQueue(activeId);
-    if (proj && threadIdRef.current === activeId) setInputProjection(proj);
-  }, []);
+    if (proj) applyInputProjection(activeId, proj);
+  }, [applyInputProjection]);
 
   const onRetryInputError = useCallback(async () => {
     const activeId = threadIdRef.current;
     if (!activeId) return;
     const proj = await api.retryThreadInputError(activeId);
-    if (proj && threadIdRef.current === activeId) setInputProjection(proj);
-  }, []);
+    if (proj) applyInputProjection(activeId, proj);
+  }, [applyInputProjection]);
 
   const onClearInputError = useCallback(async () => {
     const activeId = threadIdRef.current;
     if (!activeId) return;
     const proj = await api.clearThreadInputError(activeId);
-    if (proj && threadIdRef.current === activeId) setInputProjection(proj);
-  }, []);
+    if (proj) applyInputProjection(activeId, proj);
+  }, [applyInputProjection]);
 
   const onRemoveQueuedInput = useCallback(async (clientId: string) => {
     const activeId = threadIdRef.current;
     if (!activeId) return;
     const proj = await api.removeQueuedInput(activeId, clientId);
-    if (proj && threadIdRef.current === activeId) setInputProjection(proj);
-  }, []);
+    if (proj) applyInputProjection(activeId, proj);
+  }, [applyInputProjection]);
 
   const onWithdrawQueuedInput = useCallback(
     async (targetThreadId: string, clientId: string, opts?: { hadEditLock?: boolean }) => {
       const res = await api.withdrawQueuedInput(targetThreadId, clientId, opts);
-      if (res.inputProjection && threadIdRef.current === targetThreadId) {
-        setInputProjection(res.inputProjection);
+      if (res.inputProjection) {
+        applyInputProjection(targetThreadId, res.inputProjection);
       }
       return res;
     },
-    [],
+    [applyInputProjection],
   );
 
   const onGetQueuedInputReceipt = useCallback(
@@ -861,10 +877,10 @@ export function useWorkerThreadSession({
   const onSetQueuedInputEditLock = useCallback(
     async (targetThreadId: string, clientId: string, locked: boolean) => {
       const proj = await api.setQueuedInputEditLock(targetThreadId, clientId, locked);
-      if (proj && threadIdRef.current === targetThreadId) setInputProjection(proj);
+      if (proj) applyInputProjection(targetThreadId, proj);
       return proj;
     },
-    [],
+    [applyInputProjection],
   );
 
   const onSteerQueuedInput = useCallback(async (item: QueuedInputItem) => {
@@ -876,11 +892,11 @@ export function useWorkerThreadSession({
       files: item.files,
       slashCommandRanges: item.slashCommandRanges,
     });
-    if (res.inputProjection && threadIdRef.current === activeId) {
-      setInputProjection(res.inputProjection);
+    if (res.inputProjection) {
+      applyInputProjection(activeId, res.inputProjection);
     }
     return res.steered;
-  }, []);
+  }, [applyInputProjection]);
 
   const onResolveInteraction = useCallback(
     async (requestId: string, decision: unknown) => {

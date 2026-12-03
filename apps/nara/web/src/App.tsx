@@ -4478,6 +4478,12 @@ export function App() {
     setOrcaPanelCollapsed((prev) => {
       const next = !prev;
       saveOrcaPanelCollapsed(next);
+      if (next) {
+        // Clear `?worker=` when collapsing the desktop panel so reload and compact transitions stay closed.
+        syncActiveThreadWorkerInUrl(null);
+      } else if (orcaTeam.selectedWorker?.sessionId) {
+        syncActiveThreadWorkerInUrl(orcaTeam.selectedWorker.sessionId);
+      }
       return next;
     });
   }, [compactCollabLayout, syncActiveThreadWorkerInUrl, orcaTeam.selectedWorker?.sessionId]);

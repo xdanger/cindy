@@ -93,7 +93,10 @@ export function projectSidebarThreadsWithOrca(
     if (t.orcaRemoteLead && t.orcaRemoteLead.releasedAt == null) {
       const leadKey = makeThreadKey(t.orcaRemoteLead.leadDeviceId, t.orcaRemoteLead.leadSessionId);
       const lead = byId.get(leadKey);
-      if (lead && lead.status === 'active') {
+      // Only hide an online remote Worker when its owning Lead is also online and able to host
+      // the collaboration roster; if the Lead device is offline, keep the online remote Worker
+      // accessible in the sidebar.
+      if (lead && lead.status === 'active' && (lead.executorOnline || !t.executorOnline)) {
         hiddenRemoteWorkerIds.add(t.id);
         if (t.status === 'active') {
           const list = remoteWorkersByLeadId.get(leadKey) ?? [];
