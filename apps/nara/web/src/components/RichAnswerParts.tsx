@@ -223,9 +223,10 @@ export function RichExpandable({ label, body, style, children }: {
 }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
-  // One full view at a time: inside it, parts show as they are. Two stacked dialogs would
-  // fight over Tab, and one Escape would close both.
-  if (useContext(InsideFullView)) return <>{children}</>;
+  // One full view at a time: inside it a part keeps its wrapper, and with it its place in the
+  // layout, but offers no second view. Two stacked dialogs would fight over Tab, and one
+  // Escape would close both.
+  if (useContext(InsideFullView)) return <div className="rich-answer-expandable" style={style}>{children}</div>;
   return (
     <div className="rich-answer-expandable" style={style}>
       {children}

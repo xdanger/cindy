@@ -591,7 +591,7 @@ describe('Answer components in assistant replies', () => {
   it('opens a part marked expand over the window and closes it with Escape', async () => {
     const ops: Op[] = [
       { id: 'box', kind: 'stack', props: { label: 'Report', expand: true, style: { maxWidth: 400, flexGrow: 3, padding: 12 } } },
-      { id: 't', kind: 'table', parent: 'box', props: { label: 'Scenes', expand: true, columns: [{ key: 'scene', label: 'Scene' }], rows: [{ scene: 'Bridge' }] } },
+      { id: 't', kind: 'table', parent: 'box', props: { label: 'Scenes', expand: true, style: { flexGrow: 2 }, columns: [{ key: 'scene', label: 'Scene' }], rows: [{ scene: 'Bridge' }] } },
     ];
     renderRow({ kind: 'assistant', key: 'm-expand', text: fence(ops) });
     expect(document.querySelector('[role="dialog"]')).toBeNull();
@@ -605,8 +605,10 @@ describe('Answer components in assistant replies', () => {
     await act(async () => container.querySelector<HTMLButtonElement>('.rich-answer-expand')!.click());
     const dialog = document.querySelector('[role="dialog"]')!;
     expect(dialog.querySelector('.rich-answer-table td')?.textContent).toBe('Bridge');
-    // One full view at a time: the table inside does not offer another one.
+    // One full view at a time: the table inside does not offer another one, yet keeps its
+    // place in the layout.
     expect(dialog.querySelector('.rich-answer-expand')).toBeNull();
+    expect(dialog.querySelector('.rich-answer-expandable')?.getAttribute('style')).toContain('flex-grow: 2');
     // A click outside the panel does not dismiss it; only Close or Escape do.
     await act(async () => dialog.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })));
     expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
