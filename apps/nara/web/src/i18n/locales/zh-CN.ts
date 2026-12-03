@@ -806,6 +806,11 @@ const zhCN: MessageCatalog = {
   // Code Block
   'codeBlock.copy': '复制',
   'codeBlock.copied': '已复制',
+  'filePreview.loadFailed': '无法打开此文件',
+  'filePreview.tooLarge': '文件过大，无法预览',
+  'filePreview.notText': '此类型文件无法预览',
+  'filePreview.viewSource': '查看源码',
+  'filePreview.viewRendered': '查看预览',
 
   // Answer Components
   'richAnswer.invalidImageReference': '图片引用无效，无法显示。',

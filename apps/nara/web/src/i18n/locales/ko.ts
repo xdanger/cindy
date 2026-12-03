@@ -155,6 +155,11 @@ const ko: MessageCatalog = {
   'thread.modelSwitchContextWindowConfirm': '더 작은 컨텍스트 창으로 전환하려면 호스트 기기에서 확인해야 합니다.',
   'codeBlock.copy': '복사',
   'codeBlock.copied': '복사됨',
+  'filePreview.loadFailed': '이 파일을 열 수 없습니다',
+  'filePreview.tooLarge': '파일이 너무 커서 미리 볼 수 없습니다',
+  'filePreview.notText': '이 형식은 미리 볼 수 없습니다',
+  'filePreview.viewSource': '소스 보기',
+  'filePreview.viewRendered': '미리보기로 보기',
 
   // Answer Components
   'richAnswer.invalidImageReference': '이미지 참조가 올바르지 않아 표시할 수 없습니다.',

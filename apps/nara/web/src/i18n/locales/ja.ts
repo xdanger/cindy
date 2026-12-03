@@ -155,6 +155,11 @@ const ja: MessageCatalog = {
   'thread.modelSwitchContextWindowConfirm': 'より小さいコンテキストウィンドウへの切り替えは、ホストデバイス側での確認が必要です。',
   'codeBlock.copy': 'コピー',
   'codeBlock.copied': 'コピーしました',
+  'filePreview.loadFailed': 'このファイルを開けませんでした',
+  'filePreview.tooLarge': '大きすぎてプレビューできません',
+  'filePreview.notText': 'この形式はプレビューできません',
+  'filePreview.viewSource': 'ソースを表示',
+  'filePreview.viewRendered': 'プレビューを表示',
 
   // Answer Components
   'richAnswer.invalidImageReference': '画像の参照先が無効なため、表示できません。',

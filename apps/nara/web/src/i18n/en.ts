@@ -804,6 +804,11 @@ export const en = {
   // Code Block
   'codeBlock.copy': 'Copy',
   'codeBlock.copied': 'Copied',
+  'filePreview.loadFailed': "Couldn't open this file",
+  'filePreview.tooLarge': 'Too large to preview',
+  'filePreview.notText': 'No preview for this file type',
+  'filePreview.viewSource': 'View source',
+  'filePreview.viewRendered': 'View rendered',
 
   // Answer Components
   'richAnswer.invalidImageReference': 'This image reference is invalid.',

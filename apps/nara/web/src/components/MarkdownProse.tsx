@@ -216,6 +216,7 @@ export function MarkdownProse({
   const projectDir = mediaContext?.projectDir ?? null;
   const sessionId = mediaContext?.sessionId ?? null;
   const remoteHostId = mediaContext?.remoteHostId ?? null;
+  const relativeBaseDir = mediaContext?.relativeBaseDir ?? null;
   const visible = mediaContext?.visible ?? true;
   const cacheScope = mediaContext?.cacheScope;
   const onPreviewImage = mediaContext?.onPreviewImage;
@@ -229,6 +230,7 @@ export function MarkdownProse({
       projectDir,
       sessionId,
       remoteHostId,
+      relativeBaseDir,
     };
 
     return {
@@ -336,6 +338,7 @@ export function MarkdownProse({
     projectDir,
     sessionId,
     remoteHostId,
+    relativeBaseDir,
     visible,
     cacheScope,
     onPreviewImage,

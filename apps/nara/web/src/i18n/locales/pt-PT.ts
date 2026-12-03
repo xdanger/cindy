@@ -155,6 +155,11 @@ const ptPT: MessageCatalog = {
   'thread.modelSwitchContextWindowConfirm': 'Mudar para uma janela de contexto menor requer confirmação no dispositivo anfitrião.',
   'codeBlock.copy': 'Copiar',
   'codeBlock.copied': 'Copiado',
+  'filePreview.loadFailed': 'Não foi possível abrir este ficheiro',
+  'filePreview.tooLarge': 'Demasiado grande para pré-visualizar',
+  'filePreview.notText': 'Sem pré-visualização para este tipo de ficheiro',
+  'filePreview.viewSource': 'Ver código-fonte',
+  'filePreview.viewRendered': 'Ver pré-visualização',
 
   // Answer Components
   'richAnswer.invalidImageReference': 'A referência desta imagem é inválida.',

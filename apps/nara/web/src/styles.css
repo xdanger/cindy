@@ -3007,6 +3007,91 @@ button:disabled {
   letter-spacing: -0.01em;
 }
 
+/* A step's file opens on click. It stays text, marked only by a small icon and a hairline under the
+   name, and its states change colour alone so nothing in the row moves. */
+.nara-activity-row.has-file > .nara-activity-row-text {
+  align-self: stretch;
+}
+
+.nara-activity-file {
+  display: inline-flex;
+  align-items: center;
+  align-self: stretch;
+  gap: 4px;
+  margin-left: -2px;
+  padding: 0 2px;
+  border-radius: 4px;
+}
+
+.nara-activity-file > svg {
+  flex-shrink: 0;
+  opacity: 0.75;
+}
+
+.nara-activity-file-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  text-decoration-color: color-mix(in srgb, currentColor 34%, transparent);
+  transition: text-decoration-color 0.16s ease;
+}
+
+button.nara-activity-file:hover .nara-activity-file-name,
+button.nara-activity-file:focus-visible .nara-activity-file-name {
+  text-decoration-color: currentColor;
+}
+
+.nara-activity-item:not([data-step-live]) button.nara-activity-file:hover {
+  color: var(--nara-fg);
+  transition-duration: 0.16s;
+}
+
+button.nara-activity-file:focus-visible {
+  outline: 1.5px solid var(--nara-border-strong);
+  outline-offset: -1.5px;
+}
+
+/* Offline, the file cannot be fetched: the name stays where it is and only loses its hairline. */
+button.nara-activity-file:disabled {
+  opacity: 1;
+  cursor: inherit;
+}
+
+button.nara-activity-file:disabled .nara-activity-file-name {
+  text-decoration-color: transparent;
+}
+
+/* The row's toggle lies under its content so the file link is not nested inside another button. */
+.nara-activity-row.has-file:not(.is-static) {
+  cursor: pointer;
+}
+
+.nara-activity-row-hit {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+
+.nara-activity-row-hit:focus-visible {
+  outline: 1.5px solid var(--nara-border-strong);
+  outline-offset: -1.5px;
+}
+
+.nara-activity-row.has-file > :not(.nara-activity-row-hit) {
+  pointer-events: none;
+}
+
+.nara-activity-row.has-file button.nara-activity-file:not(:disabled) {
+  pointer-events: auto;
+}
+
+.nara-activity-row.has-file:focus-within .nara-activity-chevron:not(.is-expanded) {
+  opacity: 0.75;
+}
+
 .nara-activity-thinking-text {
   color: var(--nara-fg-muted);
 }
@@ -6153,6 +6238,225 @@ button:disabled {
 .nara-lightbox-status {
   color: rgba(255, 255, 255, 0.8);
   font-size: 0.84375rem;
+}
+
+/* File viewer: a file a tool read or changed, opened from its activity row. */
+.nara-file-preview-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 110;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--nara-scrim);
+  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(3px);
+  animation: nara-file-preview-fade 0.16s ease both;
+}
+
+.nara-file-preview {
+  display: flex;
+  flex-direction: column;
+  width: min(920px, 100%);
+  height: min(820px, 100%);
+  min-height: 0;
+  overflow: hidden;
+  border-radius: 14px;
+  background: var(--nara-elevated);
+  box-shadow: var(--nara-shadow-modal);
+  animation: nara-file-preview-rise 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes nara-file-preview-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes nara-file-preview-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+}
+
+.nara-file-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-shrink: 0;
+  padding: 8px 8px 8px 16px;
+  border-bottom: 1px solid var(--nara-border);
+}
+
+.nara-file-preview-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.nara-file-preview-name {
+  flex-shrink: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.84375rem;
+  font-weight: 500;
+  color: var(--nara-fg);
+}
+
+.nara-file-preview-dir {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  /* Keep the nearest folders in view when the path is too long for the header. */
+  direction: rtl;
+  text-align: left;
+  font-family: var(--font-mono);
+  font-size: 0.71875rem;
+  color: var(--nara-fg-muted);
+}
+
+.nara-file-preview-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.nara-file-preview-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  color: var(--nara-fg-muted);
+  transition: color 0.12s ease;
+}
+
+.nara-file-preview-action:hover {
+  color: var(--nara-fg);
+}
+
+.nara-file-preview-action:focus-visible {
+  outline: 1.5px solid var(--nara-border-strong);
+  outline-offset: -1.5px;
+}
+
+.nara-file-preview-status {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  font-size: 0.84375rem;
+  color: var(--nara-fg-secondary);
+}
+
+/* A fast read shows no spinner at all; a slow one fades it in. */
+.nara-file-preview-spinner {
+  display: inline-flex;
+  color: var(--nara-fg-muted);
+}
+
+.nara-file-preview-status:has(> .nara-file-preview-spinner) {
+  animation: nara-file-preview-fade 0.2s ease 0.3s both;
+}
+
+.nara-file-preview-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.nara-file-preview-body:focus-visible {
+  outline: 1.5px solid var(--nara-border-strong);
+  outline-offset: -1.5px;
+}
+
+.nara-file-preview-body.is-document {
+  padding: 20px 28px 32px;
+}
+
+.nara-file-preview-body.is-source {
+  display: flex;
+  align-items: flex-start;
+  font-family: var(--font-mono);
+  font-size: 0.78125rem;
+  line-height: 1.6;
+}
+
+.nara-file-preview-gutter,
+.nara-file-preview-source {
+  margin: 0;
+  padding: 14px 0 20px;
+  font: inherit;
+}
+
+.nara-file-preview-gutter {
+  position: sticky;
+  left: 0;
+  flex-shrink: 0;
+  min-width: 3.25em;
+  padding-left: 14px;
+  padding-right: 12px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: color-mix(in srgb, var(--nara-fg-muted) 62%, transparent);
+  background: var(--nara-elevated);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.nara-file-preview-source {
+  flex: 1 0 auto;
+  padding-right: 20px;
+  color: var(--nara-fg);
+  tab-size: 2;
+}
+
+.nara-file-preview-source > code {
+  font: inherit;
+  background: none;
+  padding: 0;
+}
+
+@media (max-width: 767px) {
+  .nara-file-preview-backdrop {
+    top: var(--nara-shell-top, 0px);
+    bottom: auto;
+    height: var(--nara-shell-height, 100dvh);
+    padding: max(10px, var(--nara-safe-top)) max(10px, var(--nara-safe-right))
+      max(10px, var(--nara-safe-bottom)) max(10px, var(--nara-safe-left));
+  }
+
+  .nara-file-preview-body.is-document {
+    padding: 16px 16px 24px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-file-preview-backdrop,
+  .nara-file-preview,
+  .nara-file-preview-status:has(> .nara-file-preview-spinner) {
+    animation: none;
+  }
+
+  .nara-file-preview-action,
+  .nara-activity-file-name {
+    transition: none;
+  }
 }
 
 .nara-composer-textarea {

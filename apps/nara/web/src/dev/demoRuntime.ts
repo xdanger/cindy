@@ -110,6 +110,50 @@ export function parseDemoScenario(search: string): DemoScenario | null {
   return 'default';
 }
 
+/** Files the demo device can serve, by name, so a step's file link opens something. */
+const DEMO_FILE_TEXT: Readonly<Record<string, string>> = {
+  'AGENTS.md': [
+    '# Nara',
+    '',
+    'Nara is the web client for Cindy. It follows two design principles.',
+    '',
+    '## Simple',
+    '',
+    '1. **Remove and merge**: leave out what is not needed.',
+    '2. **Icons first**: a control that an icon explains carries no label.',
+    '',
+    '## Refined',
+    '',
+    '- Anything in progress gets a small, restrained animation.',
+    '- Complex state is drawn, not listed.',
+    '',
+    '```ts',
+    'export const ROUTES = [\'/thread\', \'/status\', \'/settings\'] as const;',
+    '```',
+    '',
+  ].join('\n'),
+  'ThreadView.tsx': Array.from(
+    { length: 120 },
+    (_, i) =>
+      i % 12 === 0
+        ? `export function Section${i / 12}({ title }: { title: string }) {`
+        : i % 12 === 11
+          ? '}'
+          : `  const value${i} = useMemo(() => computeLayout(title, ${i}), [title]); // demo line ${i + 1}`,
+  ).join('\n'),
+  'styles.css': '.nara-activity-file {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n}\n',
+};
+
+function demoFileText(url: string): string | null {
+  if (!url.startsWith('xdt-file://')) return null;
+  try {
+    const path = new URL(url).searchParams.get('path') ?? '';
+    return DEMO_FILE_TEXT[path.split('/').pop() ?? ''] ?? null;
+  } catch {
+    return null;
+  }
+}
+
 interface DemoThreadRecord {
   thread: UnifiedThread;
   messages: RawMessage[];
@@ -599,6 +643,44 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
         role: 'tool_result',
         content: 'Read 590 lines from ThreadView.tsx.',
         createdAt: now - 68_000,
+      },
+      {
+        id: 'm-stream-9a',
+        toolUseId: 'demo-call-5',
+        role: 'tool_use',
+        content: {
+          toolName: 'Read',
+          input: { file_path: '/workspace/cindy/apps/nara/AGENTS.md' },
+        },
+        createdAt: now - 60_000,
+      },
+      {
+        id: 'm-stream-9b',
+        toolUseId: 'demo-call-5',
+        role: 'tool_result',
+        content: 'Read 34 lines from AGENTS.md.',
+        createdAt: now - 58_000,
+      },
+      {
+        id: 'm-stream-9c',
+        toolUseId: 'demo-call-6',
+        role: 'tool_use',
+        content: {
+          toolName: 'Edit',
+          input: {
+            file_path: 'apps/nara/web/src/styles.css',
+            old_string: 'gap: 4px;',
+            new_string: 'gap: 6px;',
+          },
+        },
+        createdAt: now - 40_000,
+      },
+      {
+        id: 'm-stream-9d',
+        toolUseId: 'demo-call-6',
+        role: 'tool_result',
+        content: 'The file apps/nara/web/src/styles.css has been updated.',
+        createdAt: now - 38_000,
       },
       {
         id: 'm-stream-10',
@@ -3495,6 +3577,17 @@ export class DemoNaraRuntime {
     const localHit = sentMediaPreviewCache.lookup(url, opts?.sha256);
     if (localHit) {
       return { url: localHit.url, mimeType: localHit.mimeType, size: localHit.size };
+    }
+    const demoFile = demoFileText(url);
+    if (demoFile !== null) {
+      const blob = new Blob([demoFile], { type: 'text/plain' });
+      const objectUrl = URL.createObjectURL(blob);
+      return {
+        url: objectUrl,
+        mimeType: blob.type,
+        size: blob.size,
+        revoke: () => URL.revokeObjectURL(objectUrl),
+      };
     }
     throw new Error('Demo remote media unavailable');
   }

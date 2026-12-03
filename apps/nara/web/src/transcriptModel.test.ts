@@ -109,6 +109,39 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
     expect(steps[2]).toMatchObject({ verb: 'Read', target: 'a.md', monoTarget: false });
   });
 
+  // Which steps offer a file to open: the one file a step read or changed, where it now lives.
+  const codexChange = (path: string, type: string, movePath?: string) => ({
+    path,
+    kind: { type, ...(movePath ? { move_path: movePath } : {}) },
+    diff: '',
+  });
+  it.each([
+    ['a read', { toolName: 'Read', input: { file_path: '/workspace/a.md' } }, '/workspace/a.md'],
+    ['a relative read', { toolName: 'read_file', input: { Path: 'docs/b.md' } }, 'docs/b.md'],
+    ['a directory listing', { toolName: 'ls', input: { path: '/workspace' } }, undefined],
+    ['a web fetch', { toolName: 'WebFetch', input: { url: 'https://example.com/a.md' } }, undefined],
+    ['an edit', { toolName: 'Edit', input: { file_path: '/workspace/a.ts' } }, '/workspace/a.ts'],
+    ['one changed file', { toolName: 'file_change', input: { changes: [codexChange('/w/a.ts', 'update')] } }, '/w/a.ts'],
+    [
+      'one moved file',
+      { toolName: 'file_change', input: { changes: [codexChange('/w/old.ts', 'update', '/w/new.ts')] } },
+      '/w/new.ts',
+    ],
+    ['one deleted file', { toolName: 'file_change', input: { changes: [codexChange('/w/a.ts', 'delete')] } }, undefined],
+    [
+      'several changed files',
+      {
+        toolName: 'file_change',
+        input: { changes: [codexChange('/w/a.ts', 'update'), codexChange('/w/b.ts', 'add')] },
+      },
+      undefined,
+    ],
+    ['an ACP deletion', { toolName: 'Delete a.ts', acpKind: 'delete', input: { path: '/w/a.ts' } }, undefined],
+    ['a command', { toolName: 'Bash', input: { command: 'cat /workspace/a.md' } }, undefined],
+  ])('gives %s the file its row opens', (_label, call, filePath) => {
+    expect(describeToolCall({ id: '1', ...call }).filePath).toBe(filePath);
+  });
+
   it('preserves unrecognized assistant JSON object replies as fenced JSON instead of dropping them', () => {
     const items = buildTranscriptItems([
       { id: 'u1', role: 'user', content: 'Return JSON' },
@@ -910,6 +943,31 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
       expect(mergedAct.steps[1]?.running).toBe(true);
       expect(mergedAct.steps[1]?.verb).toBe('Edited');
     }
+
+    // A saved ACP read keeps the file its live event named, though the two show their input differently.
+    const liveRead = applyStreamingToolUse(EMPTY_STREAMING, {
+      tool: { name: 'Read main.ts', acpKind: 'read', input: { path: '/work/main.ts' }, toolUseId: 'call-acp-2' },
+      now: localT0,
+    });
+    const readItems = buildTranscriptItems(
+      [
+        { id: 'u1', role: 'user', content: 'Read main.ts', createdAt: hostT0 },
+        {
+          id: 'db-tu-2',
+          toolUseId: 'call-acp-2',
+          role: 'tool_use',
+          content: { toolName: 'Read main.ts', input: { path: '/work/main.ts' } },
+          createdAt: hostT0 + 1_000,
+        },
+      ],
+      liveRead,
+      true,
+    );
+    const readAct = readItems[1]!;
+    expect(readAct.kind === 'activity' && readAct.steps[0]).toMatchObject({
+      category: 'read',
+      filePath: '/work/main.ts',
+    });
 
     // 2. Late corrected final text snapshot updates the matching persisted assistant row in place
     const correctedLive = applyStreamingText(EMPTY_STREAMING, {
