@@ -175,6 +175,8 @@ const es: MessageCatalog = {
   'richAnswer.callDone': 'Enviado',
   'richAnswer.callUnavailable': 'La acción de este botón no está disponible. Pide al asistente que la revise.',
   'richAnswer.callFailed': 'No se completó. Lo que escribiste se conserva; vuelve a intentarlo.',
+  'richAnswer.callNeedsDesktopUpdate': 'Actualiza Cindy en el ordenador que ejecuta esta tarea para usar este botón.',
+  'richAnswer.callUnconfirmed': 'No llegó el resultado. Comprueba si se completó antes de volver a intentarlo.',
   'richAnswer.resultTooLarge': 'Hecho, pero el resultado es demasiado grande para mostrarlo aquí.',
   'richAnswer.addRow': 'Añadir fila',
   'richAnswer.removeRow': 'Quitar fila',

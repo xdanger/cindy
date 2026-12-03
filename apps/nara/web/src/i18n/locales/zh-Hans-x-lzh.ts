@@ -175,6 +175,8 @@ const zhHansLzh: MessageCatalog = {
   'richAnswer.callDone': '已呈',
   'richAnswer.callUnavailable': '此钮之事不可行，请助手察之。',
   'richAnswer.callFailed': '未成，所填尚存，可再试。',
+  'richAnswer.callNeedsDesktopUpdate': '请先更行此务之机上 Cindy，乃用此钮。',
+  'richAnswer.callUnconfirmed': '未得回音。先察其已行否，再议重试。',
   'richAnswer.resultTooLarge': '已行之，然所得过繁，此处不能尽列。',
   'richAnswer.addRow': '增一行',
   'richAnswer.removeRow': '去此行',

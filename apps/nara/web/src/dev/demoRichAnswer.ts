@@ -116,9 +116,36 @@ const decide: DemoNode[] = [
   },
 ];
 
+const capture: DemoNode[] = [
+  {
+    id: 'recapture',
+    kind: 'button',
+    props: {
+      label: '重新采样三帧',
+      call: { plugin: 'frame-profiler', tool: 'capture_frames', args: { scene: '营地火攻' } },
+      result: 'sample',
+    },
+  },
+  {
+    id: 'frames',
+    kind: 'table',
+    props: {
+      label: '采样结果',
+      columns: [
+        { key: 'name', label: '帧' },
+        { key: 'ms', label: '耗时（ms）' },
+        { key: 'state', label: '状态' },
+      ],
+      rows: { ref: 'sample.frames' },
+    },
+  },
+];
+
 export const DEMO_RICH_ANSWER = [
   '夜战场景已压到 **4 ms** 以内，三项指标如下。',
   block(overview),
   '营地火攻还没达标，选一个方案我就继续：',
   block(decide),
+  '也可以先让插件重新采样：',
+  block(capture),
 ].join('\n\n');

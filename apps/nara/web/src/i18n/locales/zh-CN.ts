@@ -826,6 +826,8 @@ const zhCN: MessageCatalog = {
   'richAnswer.callDone': '已提交',
   'richAnswer.callUnavailable': '这个按钮的操作无法使用，请让助手检查。',
   'richAnswer.callFailed': '没有成功，填写内容已保留，可以重试。',
+  'richAnswer.callNeedsDesktopUpdate': '请先更新运行这个任务的电脑上的 Cindy，再使用这个按钮。',
+  'richAnswer.callUnconfirmed': '没有收到结果。请先确认是否已经执行，再决定要不要重试。',
   'richAnswer.resultTooLarge': '已执行，但结果太大，这里显示不下。',
   'richAnswer.addRow': '添加一行',
   'richAnswer.removeRow': '删除这一行',

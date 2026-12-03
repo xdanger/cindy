@@ -433,6 +433,126 @@ describe('Answer components in assistant replies', () => {
     expect(merged === null ? null : JSON.parse(merged).entries).toEqual(expected);
   });
 
+  const CALL_FORM: Op[] = [
+    { id: 'run', kind: 'button', props: { label: 'Sample frames', call: { plugin: 'profiler', tool: 'capture', args: { scene: 'camp' } }, result: 'sample', once: true } },
+    { id: 'rows', kind: 'table', props: { columns: [{ key: 'name', label: 'Frame' }, { key: 'ms', label: 'ms' }], rows: { ref: 'sample.frames' } } },
+  ];
+  const callButton = (): HTMLButtonElement => container.querySelector<HTMLButtonElement>('.rich-answer-send > button')!;
+
+  it('runs a plugin button on the device that owns the thread and shows what comes back', async () => {
+    const call = vi.spyOn(api, 'callAnswerPlugin').mockResolvedValue({ ok: true, result: { frames: [{ name: 'camp 01', ms: 4.31 }] } });
+    renderThread({ messages: [{ id: 'm-call', role: 'assistant', content: fence(CALL_FORM), createdAt: 1_500 }], onSend: async () => undefined });
+    await settle();
+    // Nothing is called, and the part that shows the result stays out, until the viewer clicks.
+    expect(call).not.toHaveBeenCalled();
+    expect(container.querySelector('.rich-answer-table')).toBeNull();
+
+    await act(async () => callButton().click());
+    await settle();
+    expect(call).toHaveBeenCalledTimes(1);
+    // The button's identity rides along, so the same press from two tabs is one call.
+    expect(call).toHaveBeenCalledWith('dev-1::s-1', { plugin: 'profiler', tool: 'capture', args: { scene: 'camp' } }, expect.stringContaining(':call:run'));
+    expect(container.querySelector('.rich-answer-table td')?.textContent).toBe('camp 01');
+    // `once`: an accepted call cannot be clicked a second time.
+    expect(callButton().textContent).toBe('Submitted');
+    expect(callButton().disabled).toBe(true);
+  });
+
+  it('shows the latest outcome of a button that may run again, not an earlier success', async () => {
+    const again: Op[] = [{ id: 'run', kind: 'button', props: { label: 'Refresh', call: { plugin: 'profiler', tool: 'capture', args: {} }, result: 'sample' } }];
+    const call = vi.spyOn(api, 'callAnswerPlugin').mockResolvedValueOnce({ ok: true, result: { frames: [] } });
+    call.mockResolvedValueOnce({ ok: false, message: '', unconfirmed: true });
+    renderThread({ messages: [{ id: 'm-call-again', role: 'assistant', content: fence(again), createdAt: 1_500 }], onSend: async () => undefined });
+    await settle();
+    await act(async () => callButton().click());
+    await settle();
+    expect(container.querySelector('.rich-answer-send [role="alert"]')).toBeNull();
+    await act(async () => callButton().click());
+    await settle();
+    expect(call).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('.rich-answer-send [role="alert"]')?.textContent).toContain('Check whether it went through');
+  });
+
+  it('treats a once button as spent when another tab completed it, even after failing here', async () => {
+    const call = vi.spyOn(api, 'callAnswerPlugin').mockResolvedValue({ ok: true, result: { frames: [] } });
+    const messages: RawMessage[] = [{ id: 'm-call-tabs', role: 'assistant', content: fence(CALL_FORM), createdAt: 1_500 }];
+    renderThread({ messages, onSend: async () => undefined });
+    await settle();
+    await act(async () => callButton().click());
+    await settle();
+    const savedByOtherTab = localStorage.getItem('nara_rich_answer_view_state_v1')!;
+
+    // This tab opened the reply earlier, and its own attempt failed.
+    act(() => root.unmount());
+    clearRichAnswerViewState();
+    root = createRoot(container);
+    call.mockReset();
+    call.mockRejectedValueOnce(new Error('[LINK_NOT_OPEN] link closed'));
+    renderThread({ messages, onSend: async () => undefined });
+    await settle();
+    await act(async () => callButton().click());
+    await settle();
+    expect(container.querySelector('.rich-answer-send [role="alert"]')).not.toBeNull();
+
+    // Meanwhile the other tab's call went through.
+    localStorage.setItem('nara_rich_answer_view_state_v1', savedByOtherTab);
+    await act(async () => callButton().click());
+    await settle();
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(callButton().textContent).toBe('Submitted');
+    expect(container.querySelector('.rich-answer-send [role="alert"]')).toBeNull();
+  });
+
+  it.each([
+    {
+      name: 'an older device that does not know the call asks for an update',
+      thread: {},
+      failure: Object.assign(new Error('[CHANNEL_NOT_ALLOWED] channel not allowed'), { code: 'CHANNEL_NOT_ALLOWED' }),
+      clickable: true,
+      notice: 'Update Cindy on the computer',
+    },
+    {
+      name: 'a call that never left leaves the entries and invites a retry',
+      thread: {},
+      failure: new Error('[LINK_NOT_OPEN] link closed'),
+      clickable: true,
+      notice: "Didn't go through",
+    },
+    {
+      name: 'a call whose answer was lost asks to check before retrying',
+      thread: {},
+      failure: null,
+      unconfirmed: true,
+      clickable: true,
+      notice: 'Check whether it went through',
+    },
+    {
+      name: 'a thread the device runs over SSH does not offer the call',
+      thread: { remoteHostId: 'host-1' },
+      failure: null,
+      clickable: false,
+      notice: null,
+    },
+  ])('plugin button: $name', async ({ thread, failure, unconfirmed, clickable, notice }) => {
+    const call = vi.spyOn(api, 'callAnswerPlugin');
+    if (failure) call.mockRejectedValue(failure);
+    if (unconfirmed) call.mockResolvedValue({ ok: false, message: '', unconfirmed: true });
+    renderThread({
+      thread: makeThread(thread),
+      messages: [{ id: `m-call-${clickable}-${notice}`, role: 'assistant', content: fence(CALL_FORM), createdAt: 1_500 }],
+      onSend: async () => undefined,
+    });
+    await settle();
+    expect(callButton().disabled).toBe(!clickable);
+    await act(async () => callButton().click());
+    await settle();
+    // One click is at most one call: a failure is shown, never retried on its own.
+    expect(call).toHaveBeenCalledTimes(clickable ? 1 : 0);
+    const alert = container.querySelector('.rich-answer-send [role="alert"]');
+    if (notice) expect(alert?.textContent).toContain(notice);
+    else expect(alert).toBeNull();
+  });
+
   it('disables the send button while the device that owns the thread is offline', async () => {
     const onSend = vi.fn(async (..._args: unknown[]) => undefined);
     renderThread({

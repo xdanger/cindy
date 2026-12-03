@@ -5,13 +5,25 @@
 import { describe, expect, it } from 'vitest';
 import type { UnifiedThread } from './types';
 import {
+  applyThreadFilterStorageEvent,
+  areThreadFiltersEqual,
+  clearScopedThreadProjectFilters,
   countWaitingOnFacets,
   DEFAULT_THREAD_FILTERS,
+  diffThreadFilters,
   filterThreads,
   getActiveFilterBadge,
+  GROUP_BY_PROJECT_STORAGE_KEY,
   groupThreadsByProject,
   listProjectFacets,
+  loadThreadFilters,
   NO_PROJECT_KEY,
+  saveThreadFilters,
+  saveThreadFiltersPatch,
+  threadProjectFilterStorageKey,
+  TIME_RANGE_STORAGE_KEY,
+  WAITING_ON_STORAGE_KEY,
+  type ThreadFiltersState,
 } from './threadFilters';
 
 const NOW = 1_700_000_000_000;
@@ -241,5 +253,242 @@ describe('threadFilters (Amp-style Filters & Group by Project)', () => {
       resolveTitle: (th) => th.title.trim() || '未命名任务',
     });
     expect(results.map((th) => th.id)).toEqual(['dev-a::untitled']);
+  });
+});
+
+function createMemoryStorage(
+  initial: Record<string, string> = {},
+): Pick<Storage, 'getItem' | 'setItem' | 'removeItem' | 'key' | 'length'> & {
+  map: Map<string, string>;
+} {
+  const map = new Map<string, string>(Object.entries(initial));
+  return {
+    map,
+    get length() {
+      return map.size;
+    },
+    key: (index: number) => [...map.keys()][index] ?? null,
+    getItem: (key: string) => map.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      map.set(key, String(value));
+    },
+    removeItem: (key: string) => {
+      map.delete(key);
+    },
+  };
+}
+
+// Test value:
+// - Production entry & observable result: `saveThreadFilters`, `saveThreadFiltersPatch`, `loadThreadFilters`, and `applyThreadFilterStorageEvent` persist and restore all sidebar filter fields (`timeRange`, `project`, `waitingOn`, `groupByProject`) independently, isolate `project` per signed-in account scope, and keep `nara_group_by_project` authoritative across mixed-version tabs.
+// - Rule basis: Bug fix for Nara web sidebar filters resetting `timeRange`, `project`, and `waitingOn` back to defaults on page refresh, plus owner-isolation (`docs/dev-rules/engineering-conventions.md` §8.4) and concurrent-write safety (§8.2).
+// - Coverage gap: Prior tests only covered pure filtering/grouping functions and never verified localStorage serialization, account-scoped project isolation, independent per-key writes across concurrent tabs, explicit reset patches, or invalid-value sanitization.
+// - Minimal failing input: Saving `{ timeRange: '24h', project: 'cindy', waitingOn: 'user', groupByProject: false }` and reloading previously discarded `timeRange`, `project`, and `waitingOn`; shared JSON keys could also overwrite concurrent changes or leave stale fields on Clear filters.
+// - Tier: unit
+describe('threadFilters persistence', () => {
+  const ACCOUNT_A = 'global:user-a:org-1';
+  const ACCOUNT_B = 'global:user-b:org-2';
+
+  it('persists and restores timeRange, project, waitingOn, and groupByProject across reloads', () => {
+    const storage = createMemoryStorage();
+    const cases: ThreadFiltersState[] = [
+      { timeRange: '24h', project: 'cindy', waitingOn: 'user', groupByProject: false },
+      { timeRange: '6h', project: NO_PROJECT_KEY, waitingOn: 'schedule', groupByProject: true },
+      { timeRange: '72h', project: 'all', waitingOn: 'anything', groupByProject: false },
+      { ...DEFAULT_THREAD_FILTERS },
+    ];
+
+    for (const next of cases) {
+      saveThreadFilters(next, ACCOUNT_A, storage);
+      const restored = loadThreadFilters(ACCOUNT_A, storage);
+      expect(restored).toEqual(next);
+      expect(storage.getItem(GROUP_BY_PROJECT_STORAGE_KEY)).toBe(String(next.groupByProject));
+      expect(areThreadFiltersEqual(restored, next)).toBe(true);
+    }
+
+    // Resetting back to defaults removes the non-grouping filter keys cleanly.
+    expect(storage.getItem(TIME_RANGE_STORAGE_KEY)).toBeNull();
+    expect(storage.getItem(WAITING_ON_STORAGE_KEY)).toBeNull();
+    expect(storage.getItem(threadProjectFilterStorageKey(ACCOUNT_A)!)).toBeNull();
+  });
+
+  it('isolates saved project filters by account scope so switching accounts never leaks projects', () => {
+    const storage = createMemoryStorage();
+    saveThreadFilters(
+      { timeRange: '24h', project: 'secret-repo', waitingOn: 'user', groupByProject: false },
+      ACCOUNT_A,
+      storage,
+    );
+
+    // Another signed-in account (or signed-out state) keeps global prefs but never inherits Account A's project.
+    expect(loadThreadFilters(ACCOUNT_B, storage)).toEqual({
+      timeRange: '24h',
+      project: 'all',
+      waitingOn: 'user',
+      groupByProject: false,
+    });
+    expect(loadThreadFilters('', storage)).toEqual({
+      timeRange: '24h',
+      project: 'all',
+      waitingOn: 'user',
+      groupByProject: false,
+    });
+
+    // Account B can store its own project without clobbering Account A.
+    saveThreadFilters(
+      { timeRange: '24h', project: 'other-repo', waitingOn: 'user', groupByProject: false },
+      ACCOUNT_B,
+      storage,
+    );
+    const ACCOUNT_A_PREFIX_COLLISION = 'global:user-a2:org-1';
+    saveThreadFiltersPatch({ project: 'sibling-repo' }, ACCOUNT_A_PREFIX_COLLISION, storage);
+    expect(loadThreadFilters(ACCOUNT_A, storage).project).toBe('secret-repo');
+    expect(loadThreadFilters(ACCOUNT_B, storage).project).toBe('other-repo');
+
+    // Signing out Account A (`region:userId` scope from BrowserRuntime) purges Account A's saved project
+    // while keeping browser-wide preferences and other accounts (including prefix-similar IDs) intact.
+    clearScopedThreadProjectFilters('global:user-a', storage);
+    expect(storage.getItem(threadProjectFilterStorageKey(ACCOUNT_A)!)).toBeNull();
+    expect(loadThreadFilters(ACCOUNT_A, storage)).toEqual({
+      timeRange: '24h',
+      project: 'all',
+      waitingOn: 'user',
+      groupByProject: false,
+    });
+    expect(loadThreadFilters(ACCOUNT_B, storage).project).toBe('other-repo');
+    expect(loadThreadFilters(ACCOUNT_A_PREFIX_COLLISION, storage).project).toBe('sibling-repo');
+
+    // Older-tab sign-out bumps `nara_local_cache_invalidation_v1` without knowing about the project key;
+    // restoring filters on next sign-in discards the stale pre-logout project without mutating storage during reads.
+    storage.setItem(
+      'nara_local_cache_invalidation_v1',
+      JSON.stringify({ 'global:user-b': 1 }),
+    );
+    expect(loadThreadFilters(ACCOUNT_B, storage).project).toBe('all');
+    expect(storage.getItem(threadProjectFilterStorageKey(ACCOUNT_B)!)).not.toBeNull();
+    // Stale cleanup happens in the invalidation path, not the read path.
+    clearScopedThreadProjectFilters('global:user-b', storage, { onlyIfStale: true });
+    expect(storage.getItem(threadProjectFilterStorageKey(ACCOUNT_B)!)).toBeNull();
+    // Saving after the sign-out stamps the new generation so it survives reload.
+    saveThreadFiltersPatch({ project: 'post-logout-repo' }, ACCOUNT_B, storage);
+    expect(loadThreadFilters(ACCOUNT_B, storage).project).toBe('post-logout-repo');
+    // A stale tab holding the pre-logout generation (scopeGen: 0) cannot write back a project filter.
+    saveThreadFiltersPatch(
+      { project: 'stale-tab-write' },
+      ACCOUNT_B,
+      storage,
+      { scopeGen: 0, globalGen: 0 },
+    );
+    expect(loadThreadFilters(ACCOUNT_B, storage).project).toBe('post-logout-repo');
+    expect(loadThreadFilters(ACCOUNT_A_PREFIX_COLLISION, storage).project).toBe('sibling-repo');
+  });
+
+  it('keeps independent keys across concurrent/mixed-version tabs and clears all active filters on explicit reset patch', () => {
+    const storage = createMemoryStorage({ [GROUP_BY_PROJECT_STORAGE_KEY]: 'false' });
+    expect(loadThreadFilters(ACCOUNT_A, storage)).toEqual({
+      ...DEFAULT_THREAD_FILTERS,
+      groupByProject: false,
+    });
+
+    // Tab 1 writes timeRange and Tab 2 writes waitingOn without reading each other's key (no RMW race).
+    saveThreadFiltersPatch({ timeRange: '24h' }, ACCOUNT_A, storage);
+    saveThreadFiltersPatch({ waitingOn: 'user' }, ACCOUNT_A, storage);
+    expect(loadThreadFilters(ACCOUNT_A, storage)).toEqual({
+      timeRange: '24h',
+      project: 'all',
+      waitingOn: 'user',
+      groupByProject: false,
+    });
+
+    // Older tab toggling only nara_group_by_project stays authoritative on reload.
+    storage.setItem(GROUP_BY_PROJECT_STORAGE_KEY, 'true');
+    expect(loadThreadFilters(ACCOUNT_A, storage)).toEqual({
+      timeRange: '24h',
+      project: 'all',
+      waitingOn: 'user',
+      groupByProject: true,
+    });
+
+    // Explicit Clear filters patch clears timeRange, project, and waitingOn even if the caller's tab was stale.
+    saveThreadFiltersPatch(
+      {
+        timeRange: DEFAULT_THREAD_FILTERS.timeRange,
+        project: DEFAULT_THREAD_FILTERS.project,
+        waitingOn: DEFAULT_THREAD_FILTERS.waitingOn,
+      },
+      ACCOUNT_A,
+      storage,
+    );
+    expect(loadThreadFilters(ACCOUNT_A, storage)).toEqual({
+      timeRange: 'all',
+      project: 'all',
+      waitingOn: 'all',
+      groupByProject: true,
+    });
+
+    // Cross-tab storage events read the live value from storage so a queued stale event
+    // cannot revert a newer local write (e.g. Tab A wrote 6h, then Tab B wrote 24h before
+    // processing Tab A's event), and ignore unrelated accounts/keys.
+    saveThreadFiltersPatch({ timeRange: '24h' }, ACCOUNT_A, storage);
+    const current: ThreadFiltersState = {
+      timeRange: '24h',
+      project: 'in-memory-project',
+      waitingOn: 'all',
+      groupByProject: true,
+    };
+    expect(
+      applyThreadFilterStorageEvent(current, TIME_RANGE_STORAGE_KEY, ACCOUNT_A, storage),
+    ).toEqual({ ...current, timeRange: '24h' });
+    expect(
+      applyThreadFilterStorageEvent(
+        current,
+        threadProjectFilterStorageKey(ACCOUNT_B)!,
+        ACCOUNT_A,
+        storage,
+      ),
+    ).toBeNull();
+    expect(
+      diffThreadFilters(current, { ...current, waitingOn: 'schedule' }),
+    ).toEqual({ waitingOn: 'schedule' });
+  });
+
+  it('sanitizes invalid stored field values and degrades cleanly when storage throws or is unavailable', () => {
+    const projectKeyA = threadProjectFilterStorageKey(ACCOUNT_A)!;
+    const invalidStorage = createMemoryStorage({
+      [TIME_RANGE_STORAGE_KEY]: '999h',
+      [WAITING_ON_STORAGE_KEY]: 'robot',
+      [projectKeyA]: '   ',
+      [GROUP_BY_PROJECT_STORAGE_KEY]: 'nope',
+    });
+    expect(loadThreadFilters(ACCOUNT_A, invalidStorage)).toEqual(DEFAULT_THREAD_FILTERS);
+
+    const partialStorage = createMemoryStorage({
+      [TIME_RANGE_STORAGE_KEY]: '12h',
+      [WAITING_ON_STORAGE_KEY]: 'invalid',
+      [projectKeyA]: '@taptap',
+      [GROUP_BY_PROJECT_STORAGE_KEY]: 'false',
+    });
+    expect(loadThreadFilters(ACCOUNT_A, partialStorage)).toEqual({
+      timeRange: '12h',
+      project: '@taptap',
+      waitingOn: 'all',
+      groupByProject: false,
+    });
+
+    const throwingStorage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> = {
+      getItem: () => {
+        throw new Error('denied');
+      },
+      setItem: () => {
+        throw new Error('quota exceeded');
+      },
+      removeItem: () => {
+        throw new Error('denied');
+      },
+    };
+    expect(loadThreadFilters(ACCOUNT_A, null)).toEqual(DEFAULT_THREAD_FILTERS);
+    expect(loadThreadFilters(ACCOUNT_A, throwingStorage)).toEqual(DEFAULT_THREAD_FILTERS);
+    expect(() =>
+      saveThreadFilters({ ...DEFAULT_THREAD_FILTERS, timeRange: '24h' }, ACCOUNT_A, throwingStorage),
+    ).not.toThrow();
   });
 });
