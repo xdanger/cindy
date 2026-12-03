@@ -64,6 +64,8 @@ import {
   DEFAULT_MAX_THREAD_MESSAGES,
   NaraLocalCache,
   boundThreadMessagesResponse,
+  cloneExecutorComposerPrefs,
+  mergeExecutorComposerPrefs,
   resolveAuthCacheScope,
   type CacheInvalidationSnapshot,
   type CachedComposerModelPref,
@@ -178,7 +180,11 @@ export type NaraRuntimeEvent =
       data: {
         scope: string;
         scopePrefs?: CachedScopePrefs | null;
-        executorPrefs?: { deviceId: string; prefs: CachedExecutorComposerPrefs };
+        executorPrefs?: {
+          deviceId: string;
+          prefs: CachedExecutorComposerPrefs;
+          supportsDirModel?: boolean;
+        };
       };
     }
   | {
@@ -1540,7 +1546,7 @@ export class BrowserNaraRuntime {
     if (Array.isArray(full.executorPrefs)) {
       for (const [deviceId, prefs] of full.executorPrefs) {
         if (!this.executorPrefsTouched.has(deviceId)) {
-          this.cachedExecutorPrefs.set(deviceId, { ...prefs });
+          this.cachedExecutorPrefs.set(deviceId, cloneExecutorComposerPrefs(prefs));
         }
       }
     }
@@ -1652,9 +1658,21 @@ export class BrowserNaraRuntime {
         this.cachedScopePrefs = ev.data.scopePrefs ? { ...ev.data.scopePrefs } : null;
       }
       if (ev.data.executorPrefs) {
-        this.cachedExecutorPrefs.set(ev.data.executorPrefs.deviceId, {
-          ...ev.data.executorPrefs.prefs,
-        });
+        const incoming = cloneExecutorComposerPrefs(ev.data.executorPrefs.prefs);
+        const existing = this.cachedExecutorPrefs.get(ev.data.executorPrefs.deviceId);
+        // Rolling upgrade guard: an older leader tab omits `supportsDirModel: true` and may
+        // echo either an absent or stale non-empty `lastModelByDir` snapshot from IndexedDB.
+        // Merge locally written per-directory entries on top so newer follower writes survive.
+        if (ev.data.executorPrefs.supportsDirModel !== true && existing?.lastModelByDir) {
+          const mergedByDir: Record<string, CachedComposerModelPref> = {
+            ...(incoming.lastModelByDir ?? {}),
+            ...cloneExecutorComposerPrefs(existing).lastModelByDir,
+          };
+          if (Object.keys(mergedByDir).length > 0) {
+            incoming.lastModelByDir = mergedByDir;
+          }
+        }
+        this.cachedExecutorPrefs.set(ev.data.executorPrefs.deviceId, incoming);
       }
     } else if (ev.type === 'remote-push' && ev.data && typeof ev.data === 'object') {
       const push = ev.data as { deviceId: string; channel: string; payload: unknown };
@@ -1742,7 +1760,10 @@ export class BrowserNaraRuntime {
           pendingCreations: sanitizePendingCreationsForBroadcast(this.mirroredPendingCreations),
           cachedRunners: this.cachedRunners.map((r) => ({ ...r })),
           scopePrefs: this.cachedScopePrefs ? { ...this.cachedScopePrefs } : null,
-          executorPrefs: [...this.cachedExecutorPrefs.entries()].map(([id, p]) => [id, { ...p }]),
+          executorPrefs: [...this.cachedExecutorPrefs.entries()].map(([id, p]) => [
+            id,
+            cloneExecutorComposerPrefs(p),
+          ]),
         };
         return payload;
       }
@@ -2016,7 +2037,7 @@ export class BrowserNaraRuntime {
           args[1] as ExecutorComposerPrefsPatch,
           args[2] as string | null | undefined,
         );
-        return { ok: true };
+        return { ok: true, supportsDirModel: true };
       default:
         throw Object.assign(new Error(`Unknown cross-tab RPC method: ${method}`), {
           code: 'UNKNOWN_RPC',
@@ -2211,7 +2232,7 @@ export class BrowserNaraRuntime {
           pref.executorPrefs &&
           !this.executorPrefsTouched.has(pref.deviceId)
         ) {
-          this.cachedExecutorPrefs.set(pref.deviceId, { ...pref.executorPrefs });
+          this.cachedExecutorPrefs.set(pref.deviceId, cloneExecutorComposerPrefs(pref.executorPrefs));
           hydratedAny = true;
         }
       }
@@ -3208,7 +3229,7 @@ export class BrowserNaraRuntime {
     const trimmed = deviceId.trim();
     if (!trimmed) return null;
     const entry = this.cachedExecutorPrefs.get(trimmed);
-    return entry ? { ...entry } : null;
+    return entry ? cloneExecutorComposerPrefs(entry) : null;
   }
 
   async saveScopePrefs(
@@ -3288,35 +3309,20 @@ export class BrowserNaraRuntime {
     if (!originScope || !currentScopeBefore || currentScopeBefore !== originScope) {
       return;
     }
-    const buildNextExecutorPrefs = (): CachedExecutorComposerPrefs => {
-      const prev = this.cachedExecutorPrefs.get(trimmed);
-      const next: CachedExecutorComposerPrefs = {
-        ...(prev ?? {}),
-        updatedAt: Date.now(),
-      };
-      if (patch.lastModel !== undefined) {
-        next.lastModel = {
-          itemId: patch.lastModel.itemId,
-          harness: patch.lastModel.harness,
-          effort: patch.lastModel.effort,
-          speed: patch.lastModel.speed,
-        };
-      }
-      if (patch.lastWorkingDir !== undefined) {
-        next.lastWorkingDir = patch.lastWorkingDir.trim();
-      }
-      return next;
-    };
+    const buildNextExecutorPrefs = (): CachedExecutorComposerPrefs =>
+      mergeExecutorComposerPrefs(this.cachedExecutorPrefs.get(trimmed), patch, Date.now());
 
     if (this.isFollowerProxy()) {
       this.executorPrefsTouched.add(trimmed);
       this.cachedExecutorPrefs.set(trimmed, buildNextExecutorPrefs());
     }
 
-    const persistOnLeader = async () => {
+    const persistOnLeader = async (): Promise<{ ok: true; supportsDirModel: true }> => {
       const startGen = this.scopeGeneration;
       const activeScope = this.activeScope ?? this.getCurrentScope();
-      if (!activeScope || activeScope !== originScope) return;
+      if (!activeScope || activeScope !== originScope) {
+        return { ok: true, supportsDirModel: true };
+      }
       const next = buildNextExecutorPrefs();
       this.executorPrefsTouched.add(trimmed);
       this.cachedExecutorPrefs.set(trimmed, next);
@@ -3325,21 +3331,49 @@ export class BrowserNaraRuntime {
         this.scopeGeneration !== startGen ||
         (this.activeScope ?? this.getCurrentScope()) !== originScope
       ) {
-        return;
+        return { ok: true, supportsDirModel: true };
       }
       this.emit({
         type: 'user-prefs',
-        data: { scope: originScope, executorPrefs: { deviceId: trimmed, prefs: { ...next } } },
+        data: {
+          scope: originScope,
+          executorPrefs: {
+            deviceId: trimmed,
+            prefs: cloneExecutorComposerPrefs(next),
+            supportsDirModel: true,
+          },
+        },
       });
+      return { ok: true, supportsDirModel: true };
     };
 
     try {
-      await this.runOrProxy(
+      const result = await this.runOrProxy<{ ok?: boolean; supportsDirModel?: boolean } | void>(
         'saveExecutorComposerPrefs',
         [trimmed, patch, originScope],
         persistOnLeader,
         { retryOnFailover: true },
       );
+      // Rolling upgrade fallback: an older leader tab handles `saveExecutorComposerPrefs`
+      // without persisting `lastModelForDir` (and omits `supportsDirModel: true`).
+      // Persist `lastModelForDir` directly into shared IndexedDB so the directory preference is never lost.
+      if (
+        patch.lastModelForDir !== undefined &&
+        !(result && typeof result === 'object' && result.supportsDirModel === true)
+      ) {
+        const activeScope = this.activeScope ?? this.getCurrentScope();
+        if (activeScope === originScope) {
+          const dirOnlyPatch: ExecutorComposerPrefsPatch = {
+            lastModelForDir: patch.lastModelForDir,
+          };
+          this.executorPrefsTouched.add(trimmed);
+          this.cachedExecutorPrefs.set(
+            trimmed,
+            mergeExecutorComposerPrefs(this.cachedExecutorPrefs.get(trimmed), dirOnlyPatch, Date.now()),
+          );
+          await this.localCache.putExecutorComposerPrefs(originScope, trimmed, dirOnlyPatch);
+        }
+      }
     } catch (err) {
       const code = err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined;
       if (code === 'UNKNOWN_RPC') {

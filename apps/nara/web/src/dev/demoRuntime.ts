@@ -34,6 +34,7 @@ import type {
   ScopePrefsPatch,
   ThreadLiveSnapshot,
 } from '../net/browserRuntime';
+import { cloneExecutorComposerPrefs, mergeExecutorComposerPrefs } from '../net/localCache';
 import { planThreadModelSwitch, type ThreadModelRoute } from '../modelPicker';
 import {
   mergeSlashCommands,
@@ -2962,7 +2963,7 @@ export class DemoNaraRuntime {
 
   getLastExecutorComposerPrefs(deviceId: string): CachedExecutorComposerPrefs | null {
     const entry = this.demoExecutorPrefs.get(deviceId.trim());
-    return entry ? { ...entry } : null;
+    return entry ? cloneExecutorComposerPrefs(entry) : null;
   }
 
   async saveScopePrefs(patch: ScopePrefsPatch): Promise<void> {
@@ -2987,17 +2988,7 @@ export class DemoNaraRuntime {
   ): Promise<void> {
     const trimmed = deviceId.trim();
     if (!trimmed) return;
-    const prev = this.demoExecutorPrefs.get(trimmed);
-    const next: CachedExecutorComposerPrefs = {
-      ...(prev ?? {}),
-      updatedAt: Date.now(),
-    };
-    if (patch.lastModel !== undefined) {
-      next.lastModel = { ...patch.lastModel };
-    }
-    if (patch.lastWorkingDir !== undefined) {
-      next.lastWorkingDir = patch.lastWorkingDir.trim();
-    }
+    const next = mergeExecutorComposerPrefs(this.demoExecutorPrefs.get(trimmed), patch, Date.now());
     this.demoExecutorPrefs.set(trimmed, next);
   }
 

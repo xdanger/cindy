@@ -1,0 +1,729 @@
+// @vitest-environment jsdom
+/**
+ * 测试价值
+ * - 生产入口与可观察结果：挂载真实 `NewThreadModal`（含 `WorkdirPicker` 与 `ModelPicker`），验证在网页版
+ *   新建任务时按所选目录（含具体项目目录、无目录 Dialogue 及多设备目录）自动恢复并记住最后一次的模型、
+ *   harness 与思考强度（effort），未记录目录回退到该目录最近一条本地任务或当前选择，并在提交时按目录持久化。
+ * - Bug／规则依据：用户需求「网页版里新建任务时，需要根据用户所选的目录来记住最后一次的模型、harness 和思考强度」。
+ * - 现有覆盖缺口：`NewThreadModal` 此前仅按 `executorId` 保存单一 `lastModel`，切换目录不会切换模型/harness/思考强度，
+ *   也无覆盖目录切换联动的组件测试。
+ * - 最小失败输入：在 `NewThreadModal` 中为 `/workspace/repo-a` 选 `Claude Code / low`，切到 `/workspace/repo-b`
+ *   选 `Pi / high`，再切回 `/workspace/repo-a` 或重开弹窗时仍停留在 `/workspace/repo-b` 的配置。
+ * - tier：unit（jsdom，仅 stub `api` 与 jsdom 布局 API，无真实网络或真实等待）。
+ */
+import React, { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.hoisted(() => {
+  const store = new Map<string, string>();
+  const storage: Storage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, String(v)),
+    removeItem: (k: string) => void store.delete(k),
+    clear: () => store.clear(),
+    key: (i: number) => [...store.keys()][i] ?? null,
+    get length() {
+      return store.size;
+    },
+  };
+  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
+});
+
+import { api } from '../api';
+import { I18nProvider } from '../i18n';
+import {
+  cloneExecutorComposerPrefs,
+  mergeExecutorComposerPrefs,
+  type CachedExecutorComposerPrefs,
+  type ExecutorComposerPrefsPatch,
+} from '../net/localCache';
+import { newThreadDraftStore } from '../newThreadDraftStore';
+import type { RunnerMetaResponse, UnifiedThread } from '../types';
+import { NewThreadModal } from './NewThreadModal';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+function installJsdomPolyfills(): void {
+  if (!Range.prototype.getClientRects) {
+    Range.prototype.getClientRects = () =>
+      ({
+        length: 0,
+        item: () => null,
+        [Symbol.iterator]: function* () {},
+      }) as unknown as DOMRectList;
+    Range.prototype.getBoundingClientRect = () =>
+      ({ top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0, toJSON() {} }) as DOMRect;
+  }
+  if (!Element.prototype.getClientRects) {
+    Element.prototype.getClientRects = () =>
+      ({
+        length: 0,
+        item: () => null,
+        [Symbol.iterator]: function* () {},
+      }) as unknown as DOMRectList;
+  }
+  HTMLElement.prototype.scrollIntoView = () => {};
+}
+
+function makeRunnerMeta(deviceId: string, workdirs: string[]): RunnerMetaResponse {
+  return {
+    deviceId,
+    workdirs,
+    agents: [
+      { id: 'claude-code', name: 'Claude Code' },
+      { id: 'codex', name: 'Codex' },
+      { id: 'pi', name: 'Pi' },
+    ],
+    providers: [
+      {
+        id: 'anthropic',
+        name: 'Claude',
+        connected: true,
+        agents: ['claude-code', 'pi'],
+        routing: {
+          'claude-code': { wireProtocol: 'anthropic-messages' },
+          pi: { wireProtocol: 'anthropic-messages' },
+        },
+        models: {
+          'claude-code': [
+            {
+              id: 'claude-opus-5-5',
+              name: 'Claude Opus 5.5',
+              group: 'anthropic',
+              efforts: ['low', 'medium', 'high'],
+              defaultEffort: 'medium',
+              defaultEnabled: true,
+            },
+          ],
+          pi: [
+            {
+              id: 'claude-opus-5-5',
+              name: 'Claude Opus 5.5',
+              group: 'anthropic',
+              efforts: ['low', 'medium', 'high'],
+              defaultEffort: 'medium',
+              defaultEnabled: true,
+            },
+          ],
+        },
+      },
+      {
+        id: 'openai',
+        name: 'OpenAI',
+        connected: true,
+        agents: ['codex'],
+        routing: {
+          codex: { wireProtocol: 'openai-responses' },
+        },
+        models: {
+          codex: [
+            {
+              id: 'gpt-6.2-astra',
+              name: 'GPT-6.2 Astra',
+              group: 'gpt',
+              efforts: ['medium', 'high', 'xhigh'],
+              defaultEffort: 'high',
+              defaultEnabled: true,
+            },
+          ],
+        },
+      },
+    ],
+    favorites: [],
+    pluginEngines: [],
+  };
+}
+
+describe('NewThreadModal per-directory model/harness/effort memory', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  let executorPrefsStore: Map<string, CachedExecutorComposerPrefs>;
+  let metaByDevice: Map<string, RunnerMetaResponse>;
+
+  const runners = [
+    {
+      deviceId: 'dev-mac',
+      name: 'MacBook',
+      platform: 'darwin',
+      online: true,
+      remoteControlEnabled: true,
+      busy: false,
+      appVersion: '1.0.0',
+      lastSeenAt: Date.now(),
+      transport: 'agent-net' as const,
+      path: 'direct',
+      rttMs: 12,
+      linked: true,
+      isSelf: false,
+    },
+    {
+      deviceId: 'dev-win',
+      name: 'Workstation',
+      platform: 'win32',
+      online: true,
+      remoteControlEnabled: true,
+      busy: false,
+      appVersion: '1.0.0',
+      lastSeenAt: Date.now(),
+      transport: 'agent-net' as const,
+      path: 'direct',
+      rttMs: 18,
+      linked: true,
+      isSelf: false,
+    },
+  ];
+
+  beforeEach(() => {
+    installJsdomPolyfills();
+    localStorage.clear();
+    newThreadDraftStore.clearDraft('acct-dir-mem');
+    executorPrefsStore = new Map();
+    metaByDevice = new Map([
+      [
+        'dev-mac',
+        makeRunnerMeta('dev-mac', [
+          '/workspace/repo-a',
+          '/workspace/repo-b',
+          '/workspace/repo-c',
+          '/workspace/repo-new',
+        ]),
+      ],
+      ['dev-win', makeRunnerMeta('dev-win', ['C:\\Work\\Game'])],
+    ]);
+
+    vi.spyOn(api, 'retainDeviceConfig').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'subscribeEvents').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'peekCachedRunnerWorkdirs').mockImplementation(
+      (deviceId) => (metaByDevice.get(deviceId)?.workdirs as string[] | undefined) ?? [],
+    );
+    vi.spyOn(api, 'peekCachedRunnerProjectAliases').mockReturnValue(null);
+    vi.spyOn(api, 'getRunnerWorkdirs').mockImplementation(async (deviceId) => {
+      return (metaByDevice.get(deviceId)?.workdirs as string[] | undefined) ?? [];
+    });
+    vi.spyOn(api, 'refreshRunnerPluginsForPicker').mockResolvedValue(undefined);
+    vi.spyOn(api, 'listSlashCommands').mockResolvedValue({ commands: [] });
+    vi.spyOn(api, 'getLastScopePrefs').mockReturnValue(null);
+    vi.spyOn(api, 'saveScopePrefs').mockResolvedValue(undefined);
+    vi.spyOn(api, 'getLastExecutorComposerPrefs').mockImplementation((deviceId) => {
+      const entry = executorPrefsStore.get(deviceId);
+      return entry ? cloneExecutorComposerPrefs(entry) : null;
+    });
+    vi.spyOn(api, 'saveExecutorComposerPrefs').mockImplementation(
+      async (deviceId: string, patch: ExecutorComposerPrefsPatch) => {
+        const next = mergeExecutorComposerPrefs(executorPrefsStore.get(deviceId), patch, Date.now());
+        executorPrefsStore.set(deviceId, next);
+      },
+    );
+    vi.spyOn(api, 'getDeviceConfigSnapshot').mockImplementation((deviceId) => {
+      const meta = metaByDevice.get(deviceId);
+      if (!meta) return null;
+      return {
+        primaryLoaded: true,
+        coreReady: true,
+        hasStalePrimary: false,
+        remoteCatalogsFresh: true,
+        hasStaleWorkdirs: false,
+        hasStaleProjectAliases: false,
+        meta,
+      } as ReturnType<typeof api.getDeviceConfigSnapshot>;
+    });
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+    vi.restoreAllMocks();
+  });
+
+  function clickButton(selectorOrEl: string | HTMLElement): void {
+    const el =
+      typeof selectorOrEl === 'string'
+        ? container.querySelector<HTMLElement>(selectorOrEl)
+        : selectorOrEl;
+    if (!el) throw new Error(`Missing element: ${selectorOrEl}`);
+    act(() => {
+      el.click();
+    });
+  }
+
+  async function flushMicrotasks(): Promise<void> {
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+  }
+
+  async function selectWorkdirByText(labelText: string): Promise<void> {
+    clickButton('button[aria-label="Project directory"]');
+    await flushMicrotasks();
+    const options = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('.nara-workdir-popover [role="option"]'),
+    );
+    const match = options.find((opt) => opt.textContent?.includes(labelText));
+    if (!match) {
+      throw new Error(
+        `Workdir option "${labelText}" not found in [${options.map((o) => o.textContent).join(', ')}]`,
+      );
+    }
+    clickButton(match);
+    await flushMicrotasks();
+  }
+
+  function ensureModelPopoverOpen(): void {
+    if (!container.querySelector('.nara-model-popover')) {
+      clickButton('button.nara-model-pill');
+    }
+  }
+
+  function selectModelByText(modelTitle: string): void {
+    ensureModelPopoverOpen();
+    const options = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('.nara-model-popover [role="option"]'),
+    );
+    const match = options.find((opt) =>
+      opt.querySelector('.nara-model-row-title')?.textContent?.includes(modelTitle),
+    );
+    if (!match) {
+      throw new Error(
+        `Model option "${modelTitle}" not found in [${options.map((o) => o.textContent).join(', ')}]`,
+      );
+    }
+    clickButton(match);
+  }
+
+  function selectSubmenuOption(optionLabel: string, choiceLabel: string): void {
+    ensureModelPopoverOpen();
+    const optionRows = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('.nara-model-option-row'),
+    );
+    const optionBtn = optionRows.find((btn) => btn.textContent?.includes(optionLabel));
+    if (!optionBtn) {
+      throw new Error(
+        `Model option row "${optionLabel}" not found in [${optionRows.map((r) => r.textContent).join(', ')}]`,
+      );
+    }
+    clickButton(optionBtn);
+    const choices = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('.nara-model-subrow'),
+    );
+    const choiceBtn = choices.find((btn) => btn.textContent?.trim() === choiceLabel);
+    if (!choiceBtn) {
+      throw new Error(
+        `Submenu choice "${choiceLabel}" not found in [${choices.map((c) => c.textContent).join(', ')}]`,
+      );
+    }
+    clickButton(choiceBtn);
+  }
+
+  function modelPillText(): string {
+    return container.querySelector<HTMLElement>('button.nara-model-pill')?.textContent ?? '';
+  }
+
+  function renderModal(props: Partial<React.ComponentProps<typeof NewThreadModal>> = {}): void {
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <NewThreadModal
+            open={true}
+            accountScope="acct-dir-mem"
+            runners={runners}
+            sendShortcut="⌘Enter"
+            onClose={vi.fn()}
+            onSubmitDraft={vi.fn()}
+            {...props}
+          />
+        </I18nProvider>,
+      );
+    });
+  }
+
+  it('remembers and restores distinct model, harness, and effort per directory (including Dialogue) across switches and modal reopens', async () => {
+    const onSubmitDraft = vi.fn();
+    renderModal({ onSubmitDraft });
+    await flushMicrotasks();
+
+    // 1. Select /workspace/repo-a -> choose Claude Opus 5.5 + Pi + Low
+    await selectWorkdirByText('repo-a');
+    selectModelByText('Claude Opus 5.5');
+    selectSubmenuOption('Harness', 'Pi');
+    selectSubmenuOption('Effort', 'Low');
+    await flushMicrotasks();
+    expect(modelPillText()).toContain('Claude Opus 5.5');
+    expect(modelPillText()).toContain('Low');
+
+    // 2. Select /workspace/repo-b -> choose GPT-6.2 Astra + Codex + Extra high
+    await selectWorkdirByText('repo-b');
+    selectModelByText('GPT-6.2 Astra');
+    selectSubmenuOption('Effort', 'Extra high');
+    await flushMicrotasks();
+    expect(modelPillText()).toContain('GPT-6.2 Astra');
+    expect(modelPillText()).toContain('Extra high');
+
+    // 3. Select No directory (Dialogue "") -> choose Claude Opus 5.5 + Claude Code + High
+    await selectWorkdirByText('No directory');
+    selectModelByText('Claude Opus 5.5');
+    selectSubmenuOption('Harness', 'Claude Code');
+    selectSubmenuOption('Effort', 'High');
+    await flushMicrotasks();
+    expect(modelPillText()).toContain('Claude Opus 5.5');
+    expect(modelPillText()).toContain('High');
+
+    // 4. Switch back to repo-a -> restores Claude Opus 5.5 + Pi + Low and submits those exact values
+    await selectWorkdirByText('repo-a');
+    expect(modelPillText()).toContain('Claude Opus 5.5');
+    expect(modelPillText()).toContain('Low');
+    clickButton('.nara-send-circle');
+    await flushMicrotasks();
+    await vi.waitFor(() => expect(onSubmitDraft).toHaveBeenCalledTimes(1));
+    expect(onSubmitDraft.mock.calls[0]![0]).toMatchObject({
+      executorId: 'dev-mac',
+      workingDir: '/workspace/repo-a',
+      agentKind: 'pi',
+      model: 'claude-opus-5-5',
+      effort: 'low',
+    });
+
+    // 5. Reopen modal -> restores last directory (repo-a) with its saved Pi/Low;
+    //    switching to repo-b restores Codex/xhigh; switching to Dialogue restores Claude Code/high.
+    renderModal({ open: false, onSubmitDraft });
+    renderModal({ open: true, onSubmitDraft });
+    await flushMicrotasks();
+    expect(modelPillText()).toContain('Claude Opus 5.5');
+    expect(modelPillText()).toContain('Low');
+
+    await selectWorkdirByText('repo-b');
+    expect(modelPillText()).toContain('GPT-6.2 Astra');
+    expect(modelPillText()).toContain('Extra high');
+    clickButton('.nara-send-circle');
+    await flushMicrotasks();
+    await vi.waitFor(() => expect(onSubmitDraft).toHaveBeenCalledTimes(2));
+    expect(onSubmitDraft.mock.calls[1]![0]).toMatchObject({
+      workingDir: '/workspace/repo-b',
+      agentKind: 'codex',
+      model: 'gpt-6.2-astra',
+      effort: 'xhigh',
+    });
+
+    renderModal({ open: false, onSubmitDraft });
+    renderModal({ open: true, onSubmitDraft });
+    await flushMicrotasks();
+    await selectWorkdirByText('No directory');
+    clickButton('.nara-send-circle');
+    await flushMicrotasks();
+    await vi.waitFor(() => expect(onSubmitDraft).toHaveBeenCalledTimes(3));
+    expect(onSubmitDraft.mock.calls[2]![0]).toMatchObject({
+      workingDir: undefined,
+      agentKind: 'claude-code',
+      model: 'claude-opus-5-5',
+      effort: 'high',
+    });
+  });
+
+  it('falls back to the latest local thread for an unseen directory, keeps current model for a brand-new directory, and isolates prefs per device', async () => {
+    const onSubmitDraft = vi.fn();
+    const existingThreads: UnifiedThread[] = [
+      {
+        id: 'dev-mac::s-repo-c',
+        sessionId: 's-repo-c',
+        executorId: 'dev-mac',
+        executorName: 'MacBook',
+        executorOnline: true,
+        title: 'Existing Codex task in repo-c',
+        preview: null,
+        workingDir: '/workspace/repo-c/.worktrees/feat',
+        projectDir: '/workspace/repo-c',
+        projectName: 'repo-c',
+        agentKind: 'codex',
+        model: 'gpt-6.2-astra',
+        providerId: 'openai',
+        effort: 'xhigh',
+        fastMode: false,
+        status: 'active',
+        pinned: false,
+        running: false,
+        needsYou: false,
+        waitingOn: 'none',
+        pendingInteractionCount: 0,
+        createdAt: 1000,
+        updatedAt: 2000,
+      },
+    ];
+
+    // Pre-seed dev-win with its own directory and model selection
+    executorPrefsStore.set('dev-win', {
+      lastWorkingDir: 'C:\\Work\\Game',
+      lastModelByDir: {
+        'c:/work/game': {
+          itemId: 'model:anthropic:claude-opus-5-5',
+          harness: 'pi',
+          effort: 'high',
+          speed: false,
+        },
+      },
+      updatedAt: 1000,
+    });
+
+    renderModal({ threads: existingThreads, onSubmitDraft });
+    await flushMicrotasks();
+
+    // Switch to repo-c (no saved pref, has existing Codex/xhigh thread) -> restores GPT-6.2 Astra + Codex + xhigh
+    await selectWorkdirByText('repo-c');
+    expect(modelPillText()).toContain('GPT-6.2 Astra');
+    expect(modelPillText()).toContain('Extra high');
+
+    // Switch to repo-new (no saved pref, no threads) -> retains current working selection and persists it on submit
+    await selectWorkdirByText('repo-new');
+    expect(modelPillText()).toContain('GPT-6.2 Astra');
+    expect(modelPillText()).toContain('Extra high');
+    clickButton('.nara-send-circle');
+    await flushMicrotasks();
+    await vi.waitFor(() => expect(onSubmitDraft).toHaveBeenCalledTimes(1));
+    expect(onSubmitDraft.mock.calls[0]![0]).toMatchObject({
+      workingDir: '/workspace/repo-new',
+      agentKind: 'codex',
+      model: 'gpt-6.2-astra',
+      effort: 'xhigh',
+    });
+    expect(executorPrefsStore.get('dev-mac')?.lastModelByDir?.['/workspace/repo-new']).toMatchObject({
+      harness: 'codex',
+      effort: 'xhigh',
+    });
+
+    // Switch device to dev-win -> restores dev-win's saved directory (C:\Work\Game) and its Pi/High selection
+    renderModal({ open: false, threads: existingThreads, onSubmitDraft });
+    renderModal({ open: true, threads: existingThreads, onSubmitDraft });
+    await flushMicrotasks();
+    clickButton('button[aria-label="Device"]');
+    const winOption = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('.nara-device-popover [role="option"]'),
+    ).find((el) => el.textContent?.includes('Workstation'));
+    if (!winOption) throw new Error('Workstation option not found');
+    clickButton(winOption);
+    await flushMicrotasks();
+
+    expect(modelPillText()).toContain('Claude Opus 5.5');
+    expect(modelPillText()).toContain('High');
+    clickButton('.nara-send-circle');
+    await flushMicrotasks();
+    await vi.waitFor(() => expect(onSubmitDraft).toHaveBeenCalledTimes(2));
+    expect(onSubmitDraft.mock.calls[1]![0]).toMatchObject({
+      executorId: 'dev-win',
+      workingDir: 'C:\\Work\\Game',
+      agentKind: 'pi',
+      model: 'claude-opus-5-5',
+      effort: 'high',
+    });
+  });
+
+  it('re-matches newer directory thread history once full catalog arrives and avoids syncing unrelated device fallback on device switch', async () => {
+    // Stage 1: dev-mac snapshot initially lacks OpenAI/Codex (only Claude available).
+    const baseFullMeta = makeRunnerMeta('dev-mac', ['/workspace/repo-c']);
+    const partialMeta: RunnerMetaResponse = {
+      ...baseFullMeta,
+      agents: [{ id: 'claude-code', name: 'Claude Code' }],
+      providers: [baseFullMeta.providers[0]!],
+    };
+    metaByDevice.set('dev-mac', partialMeta);
+
+    let eventListener: ((ev: { type: string; data: { deviceId: string } }) => void) | null = null;
+    vi.spyOn(api, 'subscribeEvents').mockImplementation((cb) => {
+      eventListener = cb as unknown as typeof eventListener;
+      return () => {
+        eventListener = null;
+      };
+    });
+
+    // Two threads in /workspace/repo-c: older Claude (matches Stage 1) and newer Codex (only matches Stage 2).
+    const threads: UnifiedThread[] = [
+      {
+        id: 'dev-mac::s-old',
+        sessionId: 's-old',
+        executorId: 'dev-mac',
+        executorName: 'MacBook',
+        executorOnline: true,
+        title: 'Older Claude task',
+        preview: null,
+        workingDir: '/workspace/repo-c',
+        projectDir: '/workspace/repo-c',
+        projectName: 'repo-c',
+        agentKind: 'claude-code',
+        model: 'claude-opus-5-5',
+        providerId: 'anthropic',
+        effort: 'low',
+        fastMode: false,
+        status: 'active',
+        pinned: false,
+        running: false,
+        needsYou: false,
+        waitingOn: 'none',
+        pendingInteractionCount: 0,
+        createdAt: 1000,
+        updatedAt: 1000,
+      },
+      {
+        id: 'dev-mac::s-new',
+        sessionId: 's-new',
+        executorId: 'dev-mac',
+        executorName: 'MacBook',
+        executorOnline: true,
+        title: 'Newer Codex task',
+        preview: null,
+        workingDir: '/workspace/repo-c',
+        projectDir: '/workspace/repo-c',
+        projectName: 'repo-c',
+        agentKind: 'codex',
+        model: 'gpt-6.2-astra',
+        providerId: 'openai',
+        effort: 'xhigh',
+        fastMode: false,
+        status: 'active',
+        pinned: false,
+        running: false,
+        needsYou: false,
+        waitingOn: 'none',
+        pendingInteractionCount: 0,
+        createdAt: 2000,
+        updatedAt: 2000,
+      },
+    ];
+
+    executorPrefsStore.set('dev-mac', {
+      lastWorkingDir: '/workspace/repo-c',
+      updatedAt: 1000,
+    });
+    // dev-win has an executor-wide lastModel, no per-dir pref for C:\Work\Game, and no cached meta yet
+    executorPrefsStore.set('dev-win', {
+      lastWorkingDir: 'C:\\Work\\Game',
+      lastModel: {
+        itemId: 'model:anthropic:claude-opus-5-5',
+        harness: 'claude-code',
+        effort: 'low',
+        speed: false,
+      },
+      updatedAt: 1000,
+    });
+    metaByDevice.delete('dev-win');
+    vi.spyOn(api, 'peekCachedRunnerMeta').mockReturnValue(null);
+    vi.spyOn(api, 'getCachedRunnerMeta').mockResolvedValue(null);
+    vi.spyOn(api, 'getRunnerMeta').mockResolvedValue(makeRunnerMeta('dev-win', ['C:\\Work\\Game']));
+
+    renderModal({ threads });
+    await flushMicrotasks();
+
+    // Stage 1 matched older local thread (Claude Opus 5.5 / Low)
+    expect(modelPillText()).toContain('Claude Opus 5.5');
+    expect(modelPillText()).toContain('Low');
+
+    // Stage 2 full catalog arrives -> upgrades to newer Codex/xhigh thread
+    metaByDevice.set('dev-mac', baseFullMeta);
+    act(() => {
+      eventListener?.({ type: 'device-config', data: { deviceId: 'dev-mac' } });
+    });
+    await flushMicrotasks();
+    expect(modelPillText()).toContain('GPT-6.2 Astra');
+    expect(modelPillText()).toContain('Extra high');
+
+    // Switching to dev-win while a draft is active must NOT sync dev-win's unrelated executor fallback
+    // into newThreadDraftStore as an explicit model selection.
+    clickButton('button[aria-label="Device"]');
+    const winOption = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('.nara-device-popover [role="option"]'),
+    ).find((el) => el.textContent?.includes('Workstation'));
+    if (!winOption) throw new Error('Workstation option not found');
+    clickButton(winOption);
+    await flushMicrotasks();
+
+    expect(newThreadDraftStore.getDraft('acct-dir-mem')).toMatchObject({
+      executorId: 'dev-win',
+      workingDir: 'C:\\Work\\Game',
+      modelSelection: null,
+    });
+  });
+
+  it('re-matches directory thread history when threads arrive after catalog and resets model when a synced draft switches directory without modelSelection', async () => {
+    // Seed saved preference for repo-a (Claude Opus / Pi / Low) and executor fallback (Claude / Low)
+    executorPrefsStore.set('dev-mac', {
+      lastWorkingDir: '/workspace/repo-c',
+      lastModel: {
+        itemId: 'model:anthropic:claude-opus-5-5',
+        harness: 'claude-code',
+        effort: 'low',
+        speed: false,
+      },
+      lastModelByDir: {
+        '/workspace/repo-a': {
+          itemId: 'model:anthropic:claude-opus-5-5',
+          harness: 'pi',
+          effort: 'low',
+          speed: false,
+        },
+      },
+      updatedAt: 1000,
+    });
+
+    // 1. Open modal while catalog is already cached on dev-mac, but `threads` is still empty
+    renderModal({ threads: [] });
+    await flushMicrotasks();
+    expect(modelPillText()).toContain('Claude Opus 5.5');
+    expect(modelPillText()).toContain('Low');
+
+    // 2. `threads` arrives with a Codex/xhigh thread in /workspace/repo-c -> modal upgrades from fallback
+    const syncedThreads: UnifiedThread[] = [
+      {
+        id: 'dev-mac::s-late',
+        sessionId: 's-late',
+        executorId: 'dev-mac',
+        executorName: 'MacBook',
+        executorOnline: true,
+        title: 'Late-arriving Codex task',
+        preview: null,
+        workingDir: '/workspace/repo-c',
+        projectDir: '/workspace/repo-c',
+        projectName: 'repo-c',
+        agentKind: 'codex',
+        model: 'gpt-6.2-astra',
+        providerId: 'openai',
+        effort: 'xhigh',
+        fastMode: false,
+        status: 'active',
+        pinned: false,
+        running: false,
+        needsYou: false,
+        waitingOn: 'none',
+        pendingInteractionCount: 0,
+        createdAt: 2000,
+        updatedAt: 2000,
+      },
+    ];
+    renderModal({ threads: syncedThreads });
+    await flushMicrotasks();
+    expect(modelPillText()).toContain('GPT-6.2 Astra');
+    expect(modelPillText()).toContain('Extra high');
+
+    // 3. Receive a synced draft on the same executor switching workingDir to /workspace/repo-a
+    //    with `modelSelection: null` -> must apply repo-a's saved Pi/Low instead of keeping Codex/xhigh.
+    act(() => {
+      newThreadDraftStore.applyCloudDraft('acct-dir-mem', {
+        schemaVersion: 1,
+        prompt: 'synced prompt',
+        executorId: 'dev-mac',
+        workingDir: '/workspace/repo-a',
+        modelSelection: null,
+        attachments: [],
+        serverRev: 1,
+        updatedAt: Date.now() + 1000,
+        cleared: false,
+      });
+    });
+    await flushMicrotasks();
+    expect(modelPillText()).toContain('Claude Opus 5.5');
+    expect(modelPillText()).toContain('Low');
+  });
+});

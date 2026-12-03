@@ -17,10 +17,14 @@ import type {
   UnifiedThread,
 } from '../types';
 import {
+  MAX_SAVED_DIR_MODELS,
   NARA_CACHE_DB_VERSION,
   NaraLocalCache,
   boundThreadMessagesResponse,
+  getSavedModelForDir,
   makeCacheScope,
+  mergeExecutorComposerPrefs,
+  normalizeWorkingDirPrefKey,
   resolveAuthCacheScope,
   type CachedRunnerAliases,
 } from './localCache';
@@ -1153,6 +1157,94 @@ describe('NaraLocalCache (IndexedDB SWR cache)', () => {
     const u2Prefs = await cache.getAllUserPrefs('global:u2');
     expect(u2Prefs).toHaveLength(1);
     expect(u2Prefs[0]?.executorPrefs?.lastWorkingDir).toBe('/Users/other/repo');
+
+    cache.dispose();
+  });
+
+  // Basis: Per-directory model/harness/effort memory in Nara NewThreadModal must normalize paths
+  // (POSIX trailing slashes, Windows backslashes/case, empty string for Dialogue), preserve sibling
+  // directories across partial patches, and cap stored directory entries via LRU eviction.
+  // Coverage gap: Prior userPrefs tests only stored a single executor-wide `lastModel`.
+  // Minimal failing input: Saving distinct selections for `/Users/dev/cindy/`, `C:\Work\App\`, and
+  // `""` (Dialogue), then reading with normalized equivalents or exceeding `MAX_SAVED_DIR_MODELS`.
+  // Tier: unit
+  it('persists per-directory lastModelByDir with path normalization and LRU capping', async () => {
+    expect(normalizeWorkingDirPrefKey('')).toBe('');
+    expect(normalizeWorkingDirPrefKey('   ')).toBe('');
+    expect(normalizeWorkingDirPrefKey('/')).toBe('/');
+    expect(normalizeWorkingDirPrefKey('/Users/dev/cindy///')).toBe('/Users/dev/cindy');
+    expect(normalizeWorkingDirPrefKey('C:\\Users\\Dev\\Cindy\\')).toBe('c:/users/dev/cindy');
+    expect(normalizeWorkingDirPrefKey('\\\\?\\C:\\Users\\Dev\\Cindy')).toBe('c:/users/dev/cindy');
+    expect(normalizeWorkingDirPrefKey('\\\\Server\\Share\\Repo\\')).toBe('//server/share/repo');
+
+    const idb = createFakeIdbFactory();
+    let now = 10_000;
+    const cache = new NaraLocalCache({
+      indexedDBFactory: idb,
+      nowFn: () => now,
+      writeDebounceMs: 0,
+    });
+
+    const repoAModel = {
+      itemId: 'builtin:anthropic:claude-opus-4-6',
+      harness: 'claude-code' as const,
+      effort: 'high',
+      speed: false as const,
+    };
+    const repoBModel = {
+      itemId: 'builtin:openai:gpt-5.4',
+      harness: 'codex' as const,
+      effort: 'xhigh',
+      speed: true as const,
+    };
+    const dialogueModel = {
+      itemId: 'builtin:anthropic:claude-sonnet-4-5',
+      harness: 'pi' as const,
+      effort: 'low',
+      speed: false as const,
+    };
+
+    await cache.putExecutorComposerPrefs('cn:u1', 'dev-mac', {
+      lastModel: repoAModel,
+      lastModelForDir: { workingDir: '/Users/dev/cindy/', model: repoAModel },
+      lastWorkingDir: '/Users/dev/cindy',
+    });
+    now = 11_000;
+    await cache.putExecutorComposerPrefs('cn:u1', 'dev-mac', {
+      lastModel: repoBModel,
+      lastModelForDir: { workingDir: 'C:\\Work\\App\\', model: repoBModel },
+    });
+    now = 12_000;
+    await cache.putExecutorComposerPrefs('cn:u1', 'dev-mac', {
+      lastModelForDir: { workingDir: '   ', model: dialogueModel },
+    });
+
+    const prefs = (await cache.getAllUserPrefs('cn:u1')).find(
+      (p) => p.kind === 'executor' && p.deviceId === 'dev-mac',
+    )?.executorPrefs;
+    expect(getSavedModelForDir(prefs, '/Users/dev/cindy')).toEqual(repoAModel);
+    expect(getSavedModelForDir(prefs, 'c:/work/app')).toEqual(repoBModel);
+    expect(getSavedModelForDir(prefs, '')).toEqual(dialogueModel);
+    expect(getSavedModelForDir(prefs, '/Users/dev/unseen')).toBeNull();
+    expect(prefs?.lastWorkingDir).toBe('/Users/dev/cindy');
+
+    // LRU cap keeps the most recently updated MAX_SAVED_DIR_MODELS entries.
+    let merged = prefs;
+    for (let i = 0; i < MAX_SAVED_DIR_MODELS + 5; i += 1) {
+      merged = mergeExecutorComposerPrefs(
+        merged,
+        {
+          lastModelForDir: {
+            workingDir: `/workspace/repo-${i}`,
+            model: { ...repoAModel, effort: i % 2 === 0 ? 'low' : 'high' },
+          },
+        },
+        20_000 + i,
+      );
+    }
+    expect(Object.keys(merged?.lastModelByDir ?? {})).toHaveLength(MAX_SAVED_DIR_MODELS);
+    expect(getSavedModelForDir(merged, '/workspace/repo-0')).toBeNull();
+    expect(getSavedModelForDir(merged, `/workspace/repo-${MAX_SAVED_DIR_MODELS + 4}`)).not.toBeNull();
 
     cache.dispose();
   });

@@ -21,6 +21,7 @@ import {
 } from '@cindy/model-providers';
 import { isModelVisible } from '@cindy/model-providers/sections';
 import { getActiveLocale, translate } from './i18n';
+import { normalizeWorkingDirPrefKey } from './net/localCache';
 import type {
   ModelSpeed,
   NaraModelFavorite,
@@ -28,6 +29,7 @@ import type {
   NaraPluginEngineModel,
   RunnerMetaResponse,
   ThreadModelSwitchIntent,
+  UnifiedThread,
 } from './types';
 
 export const PLUGIN_ENGINE_PROVIDER_PREFIX = 'acp-plugin:';
@@ -1353,6 +1355,84 @@ export function matchThreadModelSelection(
     effort: reconcileEffortForHarness(effort || undefined, best.harness),
     speed: reconcileSpeedForHarness(speed, best.harness),
   };
+}
+
+/**
+ * Finds the most recent local (non-SSH, non-buddy, non-automation, non-worker) thread
+ * in `workingDir` on `executorId` whose model/harness/effort resolves in `catalog`.
+ * Used as a fallback when no explicit per-directory preference is stored yet.
+ */
+export function findLastThreadModelSelectionForDir(opts: {
+  threads: readonly Pick<
+    UnifiedThread,
+    | 'executorId'
+    | 'workingDir'
+    | 'projectDir'
+    | 'workspaceKind'
+    | 'remoteHostId'
+    | 'isBuddyThread'
+    | 'isAutomationThread'
+    | 'orcaRole'
+    | 'source'
+    | 'agentKind'
+    | 'model'
+    | 'providerId'
+    | 'agentDeviceId'
+    | 'effort'
+    | 'fastMode'
+    | 'createdAt'
+    | 'updatedAt'
+  >[];
+  executorId: string;
+  workingDir: string;
+  catalog: ModelPickerCatalog;
+}): ModelSelectionState | null {
+  if (!opts.executorId || opts.catalog.allItems.length === 0 || opts.threads.length === 0) {
+    return null;
+  }
+  const targetDirKey = normalizeWorkingDirPrefKey(opts.workingDir);
+  const candidates = opts.threads.filter((th) => {
+    if (th.executorId !== opts.executorId) return false;
+    if (th.remoteHostId) return false;
+    if (th.isBuddyThread || th.isAutomationThread) return false;
+    if (th.orcaRole === 'worker') return false;
+    if (typeof th.source === 'string' && th.source.trim().toLowerCase() === 'bot') return false;
+    if (!th.agentKind || !th.model) return false;
+    const workKey = normalizeWorkingDirPrefKey(th.workingDir);
+    const projKey = normalizeWorkingDirPrefKey(th.projectDir);
+    const isDialogueThread =
+      th.workspaceKind === 'dialogue' || (workKey === '' && projKey === '');
+    if (targetDirKey === '') {
+      return isDialogueThread;
+    }
+    if (isDialogueThread) return false;
+    return workKey === targetDirKey || projKey === targetDirKey;
+  });
+  if (candidates.length === 0) return null;
+
+  candidates.sort((a, b) => {
+    const aRecency = Math.max(a.updatedAt || 0, a.createdAt || 0);
+    const bRecency = Math.max(b.updatedAt || 0, b.createdAt || 0);
+    if (bRecency !== aRecency) return bRecency - aRecency;
+    return (b.createdAt || 0) - (a.createdAt || 0);
+  });
+
+  for (const th of candidates) {
+    const matched = matchThreadModelSelection(
+      {
+        agentKind: th.agentKind,
+        model: th.model,
+        providerId: th.providerId,
+        agentDeviceId: th.agentDeviceId,
+        effort: th.effort,
+        fastMode: th.fastMode,
+      },
+      opts.catalog,
+      { localDeviceId: opts.executorId },
+    );
+    if (matched) return matched;
+  }
+  return null;
 }
 
 export function planThreadModelSwitch(opts: {
