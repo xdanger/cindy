@@ -110,7 +110,20 @@ import {
   copyTextToClipboard,
   isDirtyWorktreePreflight,
 } from './threadContextMenuModel';
-import { DEFAULT_THREAD_FILTERS, type ThreadFiltersState } from './threadFilters';
+import {
+  applyThreadFilterStorageEvent,
+  areThreadFiltersEqual,
+  diffThreadFilters,
+  GROUP_BY_PROJECT_STORAGE_KEY,
+  loadThreadFilters,
+  readThreadFilterInvalidationGenerations,
+  saveThreadFiltersPatch,
+  threadProjectFilterStorageKey,
+  TIME_RANGE_STORAGE_KEY,
+  WAITING_ON_STORAGE_KEY,
+  type ThreadFilterInvalidationGenerations,
+  type ThreadFiltersState,
+} from './threadFilters';
 import { formatInteractionNotificationSummary } from './components/InteractionCard';
 import { clearAllInteractionDrafts } from './interactionQuestionModel';
 import { ThreadView, type StreamingState } from './components/ThreadView';
@@ -153,6 +166,7 @@ import {
 import { HomeView } from './components/HomeView';
 import { StatusView } from './components/StatusView';
 import { SettingsView } from './components/SettingsView';
+import { UsageSettings } from './components/UsageSettings';
 import {
   COLOR_BLIND_STORAGE_KEY,
   PALETTE_STORAGE_KEY,
@@ -501,13 +515,33 @@ export function App() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [filter, setFilter] = useState<SidebarFilter>('all');
-  const [filters, setFilters] = useState<ThreadFiltersState>(() => {
-    const savedGroup = localStorage.getItem('nara_group_by_project');
-    return {
-      ...DEFAULT_THREAD_FILTERS,
-      groupByProject: savedGroup === null ? true : savedGroup === 'true',
-    };
+  const [filtersState, setFiltersState] = useState<{
+    scope: string;
+    filters: ThreadFiltersState;
+  }>(() => ({
+    scope: authScopeKey,
+    filters: loadThreadFilters(authScopeKey),
+  }));
+  const filters =
+    filtersState.scope === authScopeKey
+      ? filtersState.filters
+      : loadThreadFilters(authScopeKey);
+  const filtersRef = useRef(filters);
+  filtersRef.current = filters;
+  const signingOutScopeRef = useRef<string | null>(null);
+  const filterSessionGenRef = useRef<{
+    scope: string;
+    gens: ThreadFilterInvalidationGenerations;
+  }>({
+    scope: authScopeKey,
+    gens: readThreadFilterInvalidationGenerations(authScopeKey),
   });
+  if (filterSessionGenRef.current.scope !== authScopeKey) {
+    filterSessionGenRef.current = {
+      scope: authScopeKey,
+      gens: readThreadFilterInvalidationGenerations(authScopeKey),
+    };
+  }
   const [statusMode, setStatusMode] = useState<'active' | 'archived'>(() =>
     route.kind === 'threads' ? route.statusMode : 'active',
   );
@@ -1076,6 +1110,15 @@ export function App() {
     setDefaultPermissionMode(loadDefaultPermissionMode(authScopeKey));
   }, [authScopeKey]);
 
+  useEffect(() => {
+    const loaded = loadThreadFilters(authScopeKey);
+    setFiltersState((prev) =>
+      prev.scope === authScopeKey && areThreadFiltersEqual(prev.filters, loaded)
+        ? prev
+        : { scope: authScopeKey, filters: loaded },
+    );
+  }, [authScopeKey]);
+
   const handleChangeDefaultPermissionMode = useCallback(
     (next: DefaultPermissionMode) => {
       setDefaultPermissionMode(next);
@@ -1377,10 +1420,29 @@ export function App() {
     [isMobile, mobileDrawerOpen],
   );
 
-  const handleFiltersChange = useCallback((next: ThreadFiltersState) => {
-    setFilters(next);
-    localStorage.setItem('nara_group_by_project', String(next.groupByProject));
-  }, []);
+  const handleFiltersChange = useCallback(
+    (next: ThreadFiltersState, patch?: Partial<ThreadFiltersState>) => {
+      const effectivePatch = patch ?? diffThreadFilters(filtersRef.current, next);
+      const storageScope =
+        signingOutScopeRef.current && signingOutScopeRef.current === authScopeKey
+          ? null
+          : authScopeKey;
+      saveThreadFiltersPatch(
+        effectivePatch,
+        storageScope,
+        undefined,
+        storageScope ? filterSessionGenRef.current.gens : undefined,
+      );
+      setFiltersState((prev) => {
+        const base = prev.scope === authScopeKey ? prev.filters : loadThreadFilters(authScopeKey);
+        const updated = { ...base, ...effectivePatch };
+        return prev.scope === authScopeKey && areThreadFiltersEqual(prev.filters, updated)
+          ? prev
+          : { scope: authScopeKey, filters: updated };
+      });
+    },
+    [authScopeKey],
+  );
 
   const handleThemeChange = useCallback((next: ThemeMode) => {
     setTheme(next);
@@ -1537,14 +1599,33 @@ export function App() {
     const unsubscribeInstall = subscribeInstallPrompt(refreshPwaState);
 
     const onStorage = (event: StorageEvent) => {
+      const currentScope = authScopeKeyRef.current;
+      const projectFilterKey = threadProjectFilterStorageKey(currentScope);
+      if (
+        event.key === null ||
+        event.key === TIME_RANGE_STORAGE_KEY ||
+        event.key === WAITING_ON_STORAGE_KEY ||
+        event.key === GROUP_BY_PROJECT_STORAGE_KEY ||
+        (projectFilterKey !== null && event.key === projectFilterKey)
+      ) {
+        setFiltersState((prev) => {
+          const base = prev.scope === currentScope ? prev.filters : loadThreadFilters(currentScope);
+          const nextFilters = applyThreadFilterStorageEvent(
+            base,
+            event.key,
+            currentScope,
+          );
+          if (!nextFilters) return prev;
+          return prev.scope === currentScope && areThreadFiltersEqual(prev.filters, nextFilters)
+            ? prev
+            : { scope: currentScope, filters: nextFilters };
+        });
+      }
       if (event.key === NOTIFICATIONS_ENABLED_KEY) {
         setNotificationsEnabled(readNotificationsEnabled());
       } else if (event.key === 'nara_theme') {
         const nextTheme = event.newValue;
         setTheme(nextTheme === 'light' || nextTheme === 'dark' ? nextTheme : 'system');
-      } else if (event.key === 'nara_group_by_project') {
-        const nextGroup = event.newValue === null ? true : event.newValue === 'true';
-        setFilters((prev) => (prev.groupByProject === nextGroup ? prev : { ...prev, groupByProject: nextGroup }));
       } else if (event.key === 'nara_shortcuts_v1') {
         setShortcutOverrides(loadShortcutOverrides());
       } else if (event.key === 'nara_sidebar_width') {
@@ -6385,7 +6466,8 @@ export function App() {
           ? preflightHint
           : await api.getWorktreeRemovalPreview(thread.id);
       if (preflight !== 'clean') {
-        setThreadModal({ kind: 'archive', threadId: thread.id, preflight });
+        // The preview is async: never replace a dialog the user opened in the meantime.
+        setThreadModal((prev) => prev ?? { kind: 'archive', threadId: thread.id, preflight });
         return;
       }
       try {
@@ -6395,6 +6477,25 @@ export function App() {
       }
     },
     [executeArchiveThread, showToast, t],
+  );
+
+  // Sidebar quick archive: one flow at a time, so a slow worktree preview can never retarget
+  // a confirmation that is already open for another thread.
+  const quickArchiveBusyRef = useRef(false);
+  const threadModalOpenRef = useRef(false);
+  threadModalOpenRef.current = threadModal !== null;
+  const handleQuickArchiveToggle = useCallback(
+    async (thread: UnifiedThread) => {
+      if (quickArchiveBusyRef.current || threadModalOpenRef.current) return;
+      if (pendingCreationsRef.current[thread.id]) return;
+      quickArchiveBusyRef.current = true;
+      try {
+        await handleRequestArchiveToggle(thread);
+      } finally {
+        quickArchiveBusyRef.current = false;
+      }
+    },
+    [handleRequestArchiveToggle],
   );
 
   const executeDeleteThread = useCallback(
@@ -6747,6 +6848,8 @@ export function App() {
         sidebarBottomSlot={sidebarBottomSlot}
         contextMenuThreadId={threadContextMenu?.threadId ?? null}
         renamingThreadId={renamingThreadId}
+        onArchiveToggleThread={(thread) => void handleQuickArchiveToggle(thread)}
+        isThreadPendingCreation={(threadId) => Boolean(pendingCreationsById[threadId])}
         onToggleSidebar={() => setSidebarOpen(false)}
         onToggleSearch={() =>
           setSearchOpen((v) => {
@@ -6941,7 +7044,12 @@ export function App() {
             lastControllerIssueSigRef.current = null;
             setLogs([]);
             setSyncDiag(INITIAL_SYNC_DIAGNOSTICS);
-            await api.logout();
+            signingOutScopeRef.current = authScopeKeyRef.current || null;
+            try {
+              await api.logout();
+            } finally {
+              signingOutScopeRef.current = null;
+            }
             await bootstrap();
           }}
         >
@@ -7662,6 +7770,7 @@ export function App() {
       {route.kind === 'settings' && (
         <SettingsView
           section={settingsSection}
+          usagePanel={<UsageSettings runners={runners} auth={auth} />}
           theme={theme}
           palette={palette}
           textSize={textSize}

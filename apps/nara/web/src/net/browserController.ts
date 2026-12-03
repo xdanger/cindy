@@ -3042,7 +3042,14 @@ export class BrowserNaraController {
     deviceId: string,
     channel: string,
     args: unknown[] = [],
-    opts?: { timeoutMs?: number; beforeDispatch?: () => void },
+    opts?: {
+      timeoutMs?: number;
+      beforeDispatch?: () => void;
+      /** Runs once, when this call's request is first written to the link; never for a call that was refused before that. */
+      onRequestWritten?: () => void;
+      /** Never answer this call from an earlier identical call's result. */
+      noResultCache?: boolean;
+    },
   ): Promise<T> {
     const client = this.requireClient();
     await this.ensureLink(deviceId);
@@ -3059,7 +3066,13 @@ export class BrowserNaraController {
         deviceId,
         { channel, args },
         timeoutMs,
-        opts?.beforeDispatch ? { beforeDispatch: opts.beforeDispatch } : undefined,
+        opts?.beforeDispatch || opts?.onRequestWritten || opts?.noResultCache
+          ? {
+              ...(opts.beforeDispatch ? { beforeDispatch: opts.beforeDispatch } : {}),
+              ...(opts.onRequestWritten ? { onRequestWritten: opts.onRequestWritten } : {}),
+              ...(opts.noResultCache ? { noResultCache: true } : {}),
+            }
+          : undefined,
       );
     } catch (error) {
       const code =
@@ -3077,7 +3090,8 @@ export class BrowserNaraController {
     if (!result.ok) {
       const code = result.error?.code ?? 'REMOTE_ERROR';
       const message = result.error?.message ?? 'Remote invocation failed';
-      throw Object.assign(new Error(`[${code}] ${message}`), { code });
+      // `deviceAnswered`: the device replied with this error, as opposed to no reply arriving.
+      throw Object.assign(new Error(`[${code}] ${message}`), { code, deviceAnswered: true });
     }
     return result.result as T;
   }

@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   Archive,
+  ArchiveRestore,
   Check,
   ChevronDown,
   ChevronRight,
   Clock,
   Diamond,
   FolderClosed,
+  History,
   ListFilter,
   Loader2,
   PanelLeftClose,
@@ -27,7 +29,8 @@ import {
 import { formatThreadDisplayTitle, useI18n, type MessageKey } from '../i18n';
 import { isImeComposing } from './ComposerPickers';
 import { InlineThreadRename, ThreadTagDots } from './ThreadContextMenu';
-import { resolveContextMenuAnchor } from '../threadContextMenuModel';
+import { resolveContextMenuAnchor, resolveThreadMenuCapabilities } from '../threadContextMenuModel';
+import { ThreadHoverCard, threadHoverCardId, useThreadHoverCard } from './ThreadHoverCard';
 import {
   MobileDrawerDock,
   MobileDrawerHeader,
@@ -109,6 +112,8 @@ export function ThreadSidebar({
   onCommitRenameThread,
   onCancelRenameThread,
   onRenameError,
+  onArchiveToggleThread,
+  isThreadPendingCreation,
 }: {
   threads: UnifiedThread[];
   scheduleIndex?: ThreadScheduleIndex;
@@ -134,7 +139,7 @@ export function ThreadSidebar({
   onCloseSearch: () => void;
   onSearchChange: (q: string) => void;
   onFilterChange: (next: SidebarFilter) => void;
-  onFiltersChange: (next: ThreadFiltersState) => void;
+  onFiltersChange: (next: ThreadFiltersState, patch?: Partial<ThreadFiltersState>) => void;
   onStatusModeChange: (next: 'active' | 'archived') => void;
   onShowOlder: () => void;
   onSelectThread: (thread: UnifiedThread) => void;
@@ -146,8 +151,14 @@ export function ThreadSidebar({
   onCommitRenameThread?: (thread: UnifiedThread, nextTitle: string) => void;
   onCancelRenameThread?: () => void;
   onRenameError?: (message: string) => void;
+  onArchiveToggleThread?: (thread: UnifiedThread) => void;
+  /** Optimistic rows whose thread does not exist on the runner yet cannot be archived. */
+  isThreadPendingCreation?: (threadId: string) => boolean;
 }) {
   const { t } = useI18n();
+  const hoverEnabled = !isMobile && !contextMenuThreadId && !renamingThreadId;
+  const { hover, onRowPointerEnter, dismiss: dismissHover } = useThreadHoverCard(hoverEnabled);
+  let hoverCard: ReactNode = null;
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const filterWrapRef = useRef<HTMLDivElement | null>(null);
   const threadListRef = useRef<HTMLDivElement | null>(null);
@@ -312,7 +323,7 @@ export function ThreadSidebar({
         : filters.project;
 
   const updateFilters = (patch: Partial<ThreadFiltersState>, closeMenu = false) => {
-    onFiltersChange({ ...filters, ...patch });
+    onFiltersChange({ ...filters, ...patch }, patch);
     if (closeMenu) {
       setMenuOpen(false);
       setOpenSubmenu(null);
@@ -409,25 +420,59 @@ export function ThreadSidebar({
           });
     }
     const tooltip = scheduleHint ? `${baseTooltip}\n${scheduleHint}` : baseTooltip;
+    const caps = resolveThreadMenuCapabilities(thread);
+    const archiveAction =
+      !isMobile &&
+      onArchiveToggleThread &&
+      !caps.writesBlocked &&
+      !isThreadPendingCreation?.(thread.id)
+        ? caps.canUnarchive
+          ? 'unarchive'
+          : caps.canArchive
+            ? 'archive'
+            : null
+        : null;
+    const archiveBlocked = archiveAction === 'archive' && thread.running;
+    const archiveLabel = archiveBlocked
+      ? t('threadMenu.archiveRunningBlocked')
+      : t(archiveAction === 'unarchive' ? 'threadMenu.unarchive' : 'threadMenu.archive');
+    const hoverShown = hoverEnabled && hover?.threadId === thread.id;
+    if (hoverShown && hover) {
+      hoverCard = (
+        <ThreadHoverCard
+          thread={thread}
+          displayTitle={displayTitle}
+          scheduleHint={scheduleHint}
+          anchor={hover.anchor}
+        />
+      );
+    }
     return (
-      <button
+      <div
         key={thread.id}
-        type="button"
         role="listitem"
-        className={`nara-thread-row ${active ? 'active' : ''} ${isContextOpen ? 'context-open' : ''}`}
-        onClick={() => onSelectThread(thread)}
-        onDoubleClick={(e) => {
-          if (isMobile || !thread.executorOnline || !onStartRenameThread) return;
-          e.stopPropagation();
-          onStartRenameThread(thread);
-        }}
+        className={`nara-thread-row-wrap ${archiveAction ? 'has-action' : ''}`}
+        onPointerEnter={(e) => onRowPointerEnter(e, thread.id)}
+        onPointerLeave={dismissHover}
+        onPointerDown={dismissHover}
         onContextMenu={(e) => {
           if (!onThreadContextMenu) return;
           e.preventDefault();
           e.stopPropagation();
           onThreadContextMenu(thread, resolveContextMenuAnchor(e));
         }}
-        title={tooltip}
+      >
+      <button
+        type="button"
+        className={`nara-thread-row ${active ? 'active' : ''} ${isContextOpen ? 'context-open' : ''}`}
+        aria-describedby={hoverShown ? threadHoverCardId(thread.id) : undefined}
+        onClick={() => onSelectThread(thread)}
+        onDoubleClick={(e) => {
+          if (isMobile || !thread.executorOnline || !onStartRenameThread) return;
+          e.stopPropagation();
+          onStartRenameThread(thread);
+        }}
+        title={isMobile ? tooltip : undefined}
       >
         <div className={iconClass}>
           {thread.running ? (
@@ -470,6 +515,23 @@ export function ThreadSidebar({
           {thread.preview && <div className="nara-thread-preview">{thread.preview}</div>}
         </div>
       </button>
+      {archiveAction && (
+        <button
+          type="button"
+          className="nara-thread-row-action"
+          tabIndex={-1}
+          disabled={archiveBlocked}
+          title={archiveLabel}
+          aria-label={archiveLabel}
+          onClick={() => {
+            dismissHover();
+            onArchiveToggleThread?.(thread);
+          }}
+        >
+          {archiveAction === 'unarchive' ? <ArchiveRestore size={14} /> : <Archive size={14} />}
+        </button>
+      )}
+      </div>
     );
   };
 
@@ -855,6 +917,7 @@ export function ThreadSidebar({
         ref={threadListRef}
         className="nara-thread-list"
         role="list"
+        onScroll={dismissHover}
         onContextMenu={(e) => {
           e.preventDefault();
         }}
@@ -1052,6 +1115,8 @@ export function ThreadSidebar({
         )}
       </div>
 
+      {hoverCard}
+
       {sidebarBottomSlot}
 
       <div className="nara-sidebar-footer">
@@ -1061,6 +1126,7 @@ export function ThreadSidebar({
             className="nara-footer-link"
             onClick={onShowOlder}
           >
+            <History size={12} className="nara-footer-link-icon is-stacked-only" aria-hidden="true" />
             <span>{t('threads.showOlder')}</span>
           </button>
         )}
@@ -1069,7 +1135,7 @@ export function ThreadSidebar({
           className={`nara-footer-link ${statusMode === 'archived' ? 'active' : ''}`}
           onClick={() => onStatusModeChange(statusMode === 'archived' ? 'active' : 'archived')}
         >
-          <Archive size={12} />
+          <Archive size={12} className="nara-footer-link-icon" />
           <span>{statusMode === 'archived' ? t('threads.backToActive') : t('threads.recentlyArchived')}</span>
         </button>
       </div>

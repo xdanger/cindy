@@ -8,6 +8,7 @@ import {
   confirmRemoteSessionDeletion,
   ORCA_EXECUTION_DEVICES_CHANNEL,
   projectionContainsInput,
+  resolveRemoteInvokeTimeoutMs,
   SESSION_DELETE_STATUS_CHANNEL,
   SHARED_TASK_HOST_CHANNEL,
   TASK_MIGRATION_CHANNEL,
@@ -62,6 +63,12 @@ import {
   type NaraSerializedAttachment,
 } from '../attachments';
 import { BrowserAuth, REGION_PUBLIC_ENDPOINTS } from './browserAuth';
+import {
+  beginThreadProjectFilterSignOut,
+  clearAllScopedThreadProjectFilters,
+  clearScopedThreadProjectFilters,
+  endThreadProjectFilterSignOut,
+} from '../threadFilters';
 import { randomUuid } from './browserCrypto';
 import {
   BrowserNaraController,
@@ -93,6 +100,12 @@ import {
   type ThreadsSnapshotStatus,
 } from './localCache';
 import { TabConnectionLeader, type TabLeadershipState } from './tabLeader';
+import {
+  readDeviceProviderUsage,
+  readDeviceUsageOverview,
+  type ProviderUsageDeviceRead,
+} from './providerUsageRead';
+import type { UsageOverview } from '../providerUsage';
 import { TabSyncHub, type RpcHandlerContext } from './tabSyncHub';
 import { getCurrentBuildVersion } from '../versionUpdate';
 import { ThreadLiveStateStore, type ThreadLiveSnapshot } from './threadLiveState';
@@ -102,6 +115,11 @@ import { newThreadDraftStore } from '../newThreadDraftStore';
 import { clearRichAnswerViewState } from '../richAnswerHost';
 import { selectSessionPrRefs, type ThreadPrEntry } from '../prStatus';
 import { clearThreadPrStatusCache } from '../threadPrStatusCache';
+import {
+  RICH_ANSWER_CALL_CHANNEL,
+  type RichCallRequest,
+  type RichPluginCallResult,
+} from '@cindy/maker-shared/rich-answer';
 import { draftCloudSocket, makeDraftScopeFromAuth } from '../draftCloudSocket';
 import {
   applyTurnCostPatchToMessages,
@@ -244,6 +262,33 @@ export type NaraRuntimeEvent =
     }
   | { type: 'runner-renamed'; data: { deviceId: string; name: string } }
   | BrowserControllerEvent;
+
+const USAGE_PROVIDER_LIST_TTL_MS = 10 * 60_000;
+const USAGE_PROVIDER_LIST_PUSH_CHANNELS: ReadonlySet<string> = new Set([
+  'maker:provider:changed',
+  'provider-group:changed',
+  'subscription-accounts:changed',
+]);
+
+const ANSWER_PLUGIN_CALL_RPC_TIMEOUT_MS =
+  (resolveRemoteInvokeTimeoutMs(RICH_ANSWER_CALL_CHANNEL) ?? 330_000) + 15_000;
+
+/**
+ * Refusals the device raises before it resolves or runs the tool (see Desktop's
+ * `mcp-apps/answerPluginCall.ts` and its handler in `mcp-apps/ipc.ts`). Only these, and a
+ * device too old to know the channel, prove that nothing ran.
+ */
+const ANSWER_CALL_REFUSED_BEFORE_RUNNING =
+  /\b(?:ANSWER_CALL_OWNER_ONLY|ANSWER_CALL_INVALID_REQUEST|ANSWER_CALL_BUSY|ANSWER_CALL_REMOTE_UNSUPPORTED|ANSWER_CALL_NOT_READY|CHANNEL_NOT_ALLOWED)\b/;
+
+function refusedBeforeRunning(err: unknown): boolean {
+  if (!err || typeof err !== 'object' || !(err as { deviceAnswered?: unknown }).deviceAnswered) return false;
+  return ANSWER_CALL_REFUSED_BEFORE_RUNNING.test(err instanceof Error ? err.message : '');
+}
+
+/** The request reached the link but its outcome is not known: the plugin tool may or may not have run. */
+export type AnswerPluginCallOutcome = RichPluginCallResult | { ok: false; message: ''; unconfirmed: true };
+const ANSWER_PLUGIN_CALL_UNCONFIRMED: AnswerPluginCallOutcome = { ok: false, message: '', unconfirmed: true };
 
 export interface BrowserNaraRuntimeOptions {
   localCache?: NaraLocalCache;
@@ -761,6 +806,7 @@ export class BrowserNaraRuntime {
   private mirroredPendingCreations: Record<string, PendingThreadCreation> = {};
   private readonly leaderConfigRetainers = new Map<string, () => void>();
   private readonly inFlightThreadSubscribes = new Map<string, Promise<void>>();
+  private readonly answerPluginCalls = new Map<string, Promise<AnswerPluginCallOutcome>>();
   private readonly confirmedThreadSubscriptions = new Set<string>();
   private readonly creationOnlySubscriptions = new Set<string>();
   private authInvalidationGen = 0;
@@ -785,6 +831,10 @@ export class BrowserNaraRuntime {
   private readonly schedulesCacheByDevice = new Map<string, UnifiedSchedule[]>();
   private readonly inFlightListSchedules = new Map<string, Promise<SchedulesResponse>>();
   private readonly runnerMetaMemCache = new Map<string, RunnerMetaResponse>();
+  /** Provider lists fetched only for usage reads; see `usageProviderList`. */
+  private readonly usageProviderLists = new Map<string, { providers: unknown[]; at: number }>();
+  /** Bumped on every invalidation, so a list fetched across one is not cached. */
+  private readonly usageProviderListGen = new Map<string, number>();
   private readonly runnerMetaLiveVersion = new Map<string, number>();
   private readonly threadMessagesMemCache = new Map<string, ThreadMessagesResponse>();
   private readonly threadMessagesLiveVersion = new Map<string, number>();
@@ -933,6 +983,10 @@ export class BrowserNaraRuntime {
       },
     });
 
+    // Purge any stale pre-logout project filters left behind if an older tab signed out
+    // while no new-build tab was open, keeping filter reads strictly side-effect-free.
+    clearAllScopedThreadProjectFilters(undefined, { onlyIfStale: true });
+
     // Cross-tab logout/invalidation: immediately drop in-memory, aggregator, and local auth
     // state when a sibling tab clears this account's cache, notifying the UI without issuing
     // a second server logout. Also records invalidations arriving mid-`restoreSession()`.
@@ -951,6 +1005,7 @@ export class BrowserNaraRuntime {
         if (currentScope) {
           threadDraftSync.clearScope(currentScope);
           newThreadDraftStore.clearScope(currentScope);
+          clearScopedThreadProjectFilters(currentScope, undefined, { onlyIfStale: true });
           clearRichAnswerViewState();
           clearThreadPrStatusCache();
         }
@@ -973,8 +1028,14 @@ export class BrowserNaraRuntime {
       // its IndexedDB open fails with VersionError, so perform the persisted deletion here
       // without re-broadcasting.
       if (invalidatedScope === null) {
+        if (this.activeScope === null) {
+          clearAllScopedThreadProjectFilters(undefined, { onlyIfStale: true });
+        }
         void this.localCache.purgeAllFromStorage(() => this.activeScope === null);
       } else {
+        if (this.activeScope !== invalidatedScope) {
+          clearScopedThreadProjectFilters(invalidatedScope, undefined, { onlyIfStale: true });
+        }
         void this.localCache.purgeScopeFromStorage(
           invalidatedScope,
           () => this.activeScope !== invalidatedScope,
@@ -1094,6 +1155,7 @@ export class BrowserNaraRuntime {
           if (prevScope) {
             threadDraftSync.clearScope(prevScope);
             newThreadDraftStore.clearScope(prevScope);
+            clearScopedThreadProjectFilters(prevScope);
             clearRichAnswerViewState();
             clearThreadPrStatusCache();
             void this.localCache.clearScope(prevScope);
@@ -1109,6 +1171,10 @@ export class BrowserNaraRuntime {
         const changed = this.aggregator.applyRemotePush(push.deviceId, push.channel, push.payload);
         this.applyRemotePushToLocalCache(push.deviceId, push.channel, push.payload, changed);
         this.deviceConfigs.handleRemotePush(push.deviceId, push.channel, push.payload);
+        if (USAGE_PROVIDER_LIST_PUSH_CHANNELS.has(push.channel)) {
+          // Also keeps a list requested before this change from being cached when it lands.
+          this.invalidateUsageProviderList(push.deviceId);
+        }
         const liveSnap = this.liveThreads.applyRemotePush(push.deviceId, push.channel, push.payload);
         if (liveSnap) {
           // Emit locally only: Followers receive the O(1) `remote-push` delta over BroadcastChannel
@@ -1133,6 +1199,7 @@ export class BrowserNaraRuntime {
             becameConnectable,
           });
           this.deviceConfigs.handleDevicePresence(snap.deviceId, connectable, becameConnectable);
+          if (!connectable || becameConnectable) this.invalidateUsageProviderList(snap.deviceId);
           if (!connectable) {
             this.clearValidatedAnchorsForDevice(snap.deviceId);
           } else if (becameConnectable) {
@@ -1158,6 +1225,7 @@ export class BrowserNaraRuntime {
         if (typeof closedDeviceId === 'string' && closedDeviceId) {
           this.clearConfirmedSubscriptionsForDevice(closedDeviceId);
           this.deviceConfigs.handleLinkClosed(closedDeviceId);
+          this.invalidateUsageProviderList(closedDeviceId);
           this.clearValidatedAnchorsForDevice(closedDeviceId);
           this.cachedRunners = this.cachedRunners.map((r) =>
             r.deviceId === closedDeviceId ? { ...r, linked: false, rttMs: null } : r,
@@ -1621,6 +1689,7 @@ export class BrowserNaraRuntime {
           if (prevScope) {
             threadDraftSync.clearScope(prevScope);
             newThreadDraftStore.clearScope(prevScope);
+            clearScopedThreadProjectFilters(prevScope);
             clearRichAnswerViewState();
             clearThreadPrStatusCache();
             void this.localCache.purgeScopeFromStorage(
@@ -2021,6 +2090,10 @@ export class BrowserNaraRuntime {
         return this.listOrcaWorkers(args[0] as string);
       case 'getOrcaLeadByWorkerThread':
         return this.getOrcaLeadByWorkerThread(args[0] as string);
+      case 'readProviderUsage':
+        return this.readProviderUsage(args[0] as string, ctx.signal);
+      case 'readUsageOverview':
+        return this.readUsageOverview(args[0] as string, ctx.signal);
       case 'getOrcaCollaborationSettings':
         return this.getOrcaCollaborationSettings(args[0] as string);
       case 'getOrcaCollabPolicy':
@@ -2082,6 +2155,8 @@ export class BrowserNaraRuntime {
         return this.listScheduleRuns(args[0] as string, args[1] as number | undefined);
       case 'pauseSchedule':
         return this.pauseSchedule(args[0] as string);
+      case 'callAnswerPlugin':
+        return this.callAnswerPlugin(args[0] as string, args[1] as RichCallRequest, args[2] as string);
       case 'resumeSchedule':
         return this.resumeSchedule(args[0] as string);
       case 'runScheduleNow':
@@ -2148,6 +2223,8 @@ export class BrowserNaraRuntime {
   }
 
   private clearMemoryCaches(): void {
+    this.usageProviderLists.clear();
+    this.usageProviderListGen.clear();
     this.confirmedThreadSubscriptions.clear();
     this.creationOnlySubscriptions.clear();
     this.hydratedStatuses.clear();
@@ -3317,24 +3394,34 @@ export class BrowserNaraRuntime {
     await this.runOrProxy('logout', [], async () => {
       this.clearBackgroundAuthRetry(true);
       const prevScope = this.activeScope ?? this.getCurrentScope();
-      this.scopeGeneration += 1;
-      resetSlashCommandCache();
-      this.activeScope = null;
-      this.hydrationPromise = null;
-      this.mirroredAppState = null;
-      this.releaseAllLeaderConfigRetainers();
-      this.aggregator.clear();
-      this.controller.clearLogs();
-      this.clearMemoryCaches();
-      draftCloudSocket.disconnect();
       if (prevScope) {
-        threadDraftSync.clearScope(prevScope);
-        newThreadDraftStore.clearScope(prevScope);
-        clearRichAnswerViewState();
-        clearThreadPrStatusCache();
-        await this.localCache.clearScope(prevScope);
+        beginThreadProjectFilterSignOut(prevScope);
       }
-      await this.auth.logout();
+      try {
+        this.scopeGeneration += 1;
+        resetSlashCommandCache();
+        this.activeScope = null;
+        this.hydrationPromise = null;
+        this.mirroredAppState = null;
+        this.releaseAllLeaderConfigRetainers();
+        this.aggregator.clear();
+        this.controller.clearLogs();
+        this.clearMemoryCaches();
+        draftCloudSocket.disconnect();
+        if (prevScope) {
+          threadDraftSync.clearScope(prevScope);
+          newThreadDraftStore.clearScope(prevScope);
+          clearScopedThreadProjectFilters(prevScope);
+          clearRichAnswerViewState();
+          clearThreadPrStatusCache();
+          await this.localCache.clearScope(prevScope);
+        }
+        await this.auth.logout();
+      } finally {
+        if (prevScope) {
+          endThreadProjectFilterSignOut(prevScope);
+        }
+      }
     });
     // Rolling upgrade safeguard: if logout was proxied to a pre-v6 leader tab whose
     // `localCache.clearScope` fails with VersionError, ensure this v6 tab purges the
@@ -3353,6 +3440,7 @@ export class BrowserNaraRuntime {
           this.clearMemoryCaches();
           threadDraftSync.clearScope(followerScope);
         }
+        clearScopedThreadProjectFilters(followerScope);
         await this.localCache.purgeScopeFromStorage(
           followerScope,
           () => !this.auth.hasPersistedSession() && this.activeScope !== followerScope,
@@ -6695,6 +6783,64 @@ export class BrowserNaraRuntime {
     );
   }
 
+  /**
+   * An answer button asks the device that runs the thread to call a plugin tool. The device
+   * resolves the plugin and applies the thread's own permission check; this side only carries
+   * the click. One click is one invoke, never retried: the call may have written something.
+   * When the request left but no answer came back, the outcome is reported as unconfirmed
+   * instead of failed, because the tool may have run.
+   */
+  async callAnswerPlugin(threadId: string, request: RichCallRequest, receiptKey: string): Promise<AnswerPluginCallOutcome> {
+    try {
+      return await this.runOrProxy(
+        'callAnswerPlugin',
+        [threadId, request, receiptKey],
+        () => this.callAnswerPluginOnce(threadId, request, receiptKey),
+        // The device may wait for a confirmation before running the tool; a standby tab has to
+        // outlast the invoke's own deadline so it reports that outcome instead of a local timeout.
+        { timeoutMs: ANSWER_PLUGIN_CALL_RPC_TIMEOUT_MS },
+      );
+    } catch (err) {
+      // The leader tab went away or stopped answering while the call was with it.
+      const code = err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined;
+      if (code === 'RPC_TIMEOUT' || code === 'LEADER_CHANGED') return ANSWER_PLUGIN_CALL_UNCONFIRMED;
+      throw err;
+    }
+  }
+
+  /** Leader side. The same button pressed in two tabs while the call is running joins that one call. */
+  private callAnswerPluginOnce(threadId: string, request: RichCallRequest, receiptKey: string): Promise<AnswerPluginCallOutcome> {
+    const key = `${threadId}\0${receiptKey}\0${JSON.stringify(request)}`;
+    const running = this.answerPluginCalls.get(key);
+    if (running) return running;
+    const call = (async (): Promise<AnswerPluginCallOutcome> => {
+      const parsed = parseThreadKey(threadId);
+      if (!parsed) throw new Error('Invalid thread id');
+      let written = false;
+      try {
+        await this.controller.ensureLink(parsed.executorId);
+        return await this.controller.invoke<RichPluginCallResult>(
+          parsed.executorId,
+          RICH_ANSWER_CALL_CHANNEL,
+          [parsed.sessionId, request],
+          // A click always reaches the device: an earlier identical click's result is not reused.
+          { onRequestWritten: () => { written = true; }, noResultCache: true },
+        );
+      } catch (err) {
+        // Never written to the link, or turned away by the device before it ran anything.
+        if (!written || refusedBeforeRunning(err)) throw err;
+        // Anything else, a device error included, leaves open whether the tool ran: the device
+        // also answers with an error when the tool ran and a check after it failed, or when a
+        // result was too large to send back.
+        return ANSWER_PLUGIN_CALL_UNCONFIRMED;
+      }
+    })().finally(() => {
+      this.answerPluginCalls.delete(key);
+    });
+    this.answerPluginCalls.set(key, call);
+    return call;
+  }
+
   async pauseSchedule(scheduleKey: string): Promise<void> {
     return this.runOrProxy('pauseSchedule', [scheduleKey], async () => {
       const parsed = parseThreadKey(scheduleKey);
@@ -7786,6 +7932,89 @@ export class BrowserNaraRuntime {
         return leadSessionId ? makeThreadKey(parsed.executorId, leadSessionId) : null;
       },
       { retryOnFailover: true },
+    );
+  }
+
+  /**
+   * Reads one runner's provider quotas (Settings → Usage). Reuses the provider list the model
+   * picker already holds; every usage channel answers from the runner's own cache.
+   */
+  async readProviderUsage(deviceId: string, signal?: AbortSignal): Promise<ProviderUsageDeviceRead> {
+    return this.runOrProxy(
+      'readProviderUsage',
+      [deviceId],
+      async () => {
+        const invoke = this.usageInvoke(signal);
+        // The runner announces quota changes on the sessions topic.
+        void this.controller.subscribe?.(deviceId, ['sessions'])?.catch(() => undefined);
+        const providers = await this.usageProviderList(deviceId, signal);
+        return readDeviceProviderUsage({
+          invoke,
+          device: { id: deviceId, name: deviceId },
+          providers,
+          nowMs: Date.now(),
+        });
+      },
+      { retryOnFailover: true, ...(signal ? { signal } : {}) },
+    );
+  }
+
+  /**
+   * Usage reads stop at the next request once the page that wanted them is gone: a request
+   * already sent may finish, none is sent after.
+   */
+  private usageInvoke(signal?: AbortSignal): (deviceId: string, channel: string, args: unknown[]) => Promise<unknown> {
+    return (deviceId, channel, args) => {
+      if (signal?.aborted) {
+        return Promise.reject(Object.assign(new Error('Aborted'), { name: 'AbortError', code: 'ABORTED' }));
+      }
+      return this.controller.invoke(deviceId, channel, args);
+    };
+  }
+
+  /**
+   * The runner's provider list for a usage read: the model picker's live list when it has one,
+   * otherwise a list fetched for this purpose and reused until the runner announces a provider
+   * change or `USAGE_PROVIDER_LIST_TTL_MS` passes (a change announced while disconnected is
+   * never heard).
+   */
+  private async usageProviderList(deviceId: string, signal?: AbortSignal): Promise<readonly unknown[]> {
+    const live = this.deviceConfigs.peekLiveProviders(deviceId);
+    if (live) return live;
+    const cached = this.usageProviderLists.get(deviceId);
+    if (cached && Date.now() - cached.at < USAGE_PROVIDER_LIST_TTL_MS) return cached.providers;
+    if (signal?.aborted) {
+      throw Object.assign(new Error('Aborted'), { name: 'AbortError', code: 'ABORTED' });
+    }
+    const scopeGen = this.scopeGeneration;
+    const linkGen = this.usageProviderListGen.get(deviceId) ?? 0;
+    const providers = await this.deviceConfigs.fetchProviderList(deviceId);
+    if (!providers) {
+      throw Object.assign(new Error('Provider list unavailable'), { code: 'PROVIDERS_UNAVAILABLE' });
+    }
+    // A list that crossed a reconnect or an account change answers the caller but is not kept.
+    if (scopeGen === this.scopeGeneration && linkGen === (this.usageProviderListGen.get(deviceId) ?? 0)) {
+      this.usageProviderLists.set(deviceId, { providers, at: Date.now() });
+    }
+    return providers;
+  }
+
+  /**
+   * The runner announced a provider change, dropped off, or its link closed: the cached list is
+   * gone and a fetch already under way answers its caller without being kept.
+   */
+  private invalidateUsageProviderList(deviceId: string): void {
+    this.usageProviderLists.delete(deviceId);
+    this.usageProviderListGen.set(deviceId, (this.usageProviderListGen.get(deviceId) ?? 0) + 1);
+  }
+
+  /** Reads the 30-day usage summary one runner keeps for the whole account. */
+  async readUsageOverview(deviceId: string, signal?: AbortSignal): Promise<UsageOverview | null> {
+    return this.runOrProxy(
+      'readUsageOverview',
+      [deviceId],
+      () => readDeviceUsageOverview(this.usageInvoke(signal), deviceId),
+      { retryOnFailover: true, ...(signal ? { signal } : {}) },
     );
   }
 

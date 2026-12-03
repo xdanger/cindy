@@ -92,6 +92,8 @@ import type {
   WorktreeRemovalPreflight,
 } from '../types';
 import { sortUnifiedSchedules } from '../schedules';
+import { readDemoProviderUsage, readDemoUsageOverview } from './demoProviderUsage';
+import type { RichCallRequest, RichPluginCallResult } from '@cindy/maker-shared/rich-answer';
 import { DEMO_RICH_ANSWER } from './demoRichAnswer';
 import {
   DEMO_WORK_FOLD_SESSION_ID,
@@ -100,6 +102,8 @@ import {
   demoThreadPrEntries,
 } from './demoWorkFold';
 import type { ThreadPrEntry } from '../prStatus';
+import type { ProviderUsageDeviceRead } from '../net/providerUsageRead';
+import type { UsageOverview } from '../providerUsage';
 
 export type DemoScenario = 'default' | 'empty' | 'offline' | 'login';
 
@@ -3744,6 +3748,22 @@ export class DemoNaraRuntime {
     return runs.slice(0, limit).map((r) => ({ ...r }));
   }
 
+  /** Stands in for the device: the sample reply's button gets a canned plugin result. */
+  async callAnswerPlugin(_threadId: string, request: RichCallRequest, _receiptKey: string): Promise<RichPluginCallResult> {
+    if (request.tool !== 'capture_frames') return { ok: false, message: '' };
+    const scene = typeof request.args.scene === 'string' ? request.args.scene : '';
+    return {
+      ok: true,
+      result: {
+        frames: [
+          { name: `${scene} · 01`, ms: 4.31, state: '待优化' },
+          { name: `${scene} · 02`, ms: 3.96, state: '达标' },
+          { name: `${scene} · 03`, ms: 3.88, state: '达标' },
+        ],
+      },
+    };
+  }
+
   async pauseSchedule(scheduleKey: string): Promise<void> {
     this.schedules = this.schedules.map((s) =>
       s.id === scheduleKey
@@ -3871,6 +3891,18 @@ export class DemoNaraRuntime {
       }
     }
     return null;
+  }
+
+  async readProviderUsage(deviceId: string, _signal?: AbortSignal): Promise<ProviderUsageDeviceRead> {
+    if (this.scenario === 'empty') {
+      return { deviceId, accounts: [], failedProviderIds: [], readAtMs: Date.now() };
+    }
+    return readDemoProviderUsage(deviceId, Date.now());
+  }
+
+  async readUsageOverview(deviceId: string, _signal?: AbortSignal): Promise<UsageOverview | null> {
+    if (this.scenario === 'empty') return null;
+    return readDemoUsageOverview(deviceId, Date.now());
   }
 
   async getOrcaCollaborationSettings(_executorId: string): Promise<OrcaCollaborationSettings> {

@@ -1,3 +1,5 @@
+import type { RichCallRequest } from '@cindy/maker-shared/rich-answer';
+import type { AnswerPluginCallOutcome } from './net/browserRuntime';
 import type { AuthRegion, ProviderConfig, SocialProvider } from '@cindy/auth-client';
 import type { SharedTaskHostCommand } from '@cindy/device-link';
 import type { SessionDeleteTarget, TaskTagRequest, TaskTagResult } from '@cindy/maker-shared';
@@ -16,6 +18,8 @@ import {
 import { createDemoRuntime, parseDemoScenario } from './dev/demoRuntime';
 import type { PendingThreadCreation } from './pendingThreadCreation';
 import type { ThreadPrEntry } from './prStatus';
+import type { ProviderUsageDeviceRead } from './net/providerUsageRead';
+import type { UsageOverview } from './providerUsage';
 import type {
   AppStateResponse,
   CreateThreadPayload,
@@ -332,6 +336,9 @@ export const api = {
   listScheduleRuns: (scheduleKey: string, limit = 30): Promise<ScheduleRunEntry[]> =>
     runtime.listScheduleRuns(scheduleKey, limit),
 
+  callAnswerPlugin: (threadId: string, request: RichCallRequest, receiptKey: string): Promise<AnswerPluginCallOutcome> =>
+    runtime.callAnswerPlugin(threadId, request, receiptKey),
+
   pauseSchedule: async (scheduleKey: string): Promise<{ ok: boolean }> => {
     await runtime.pauseSchedule(scheduleKey);
     return { ok: true };
@@ -408,6 +415,12 @@ export const api = {
 
   getRunnerRemoteCatalogs: (deviceId: string): Promise<RunnerRemoteCatalogsResult> =>
     runtime.getRunnerRemoteCatalogs(deviceId),
+
+  readProviderUsage: (deviceId: string, signal?: AbortSignal): Promise<ProviderUsageDeviceRead> =>
+    runtime.readProviderUsage(deviceId, signal),
+
+  readUsageOverview: (deviceId: string, signal?: AbortSignal): Promise<UsageOverview | null> =>
+    runtime.readUsageOverview(deviceId, signal),
 
   listSlashCommands: (params: ListSlashCommandsParams): Promise<ListSlashCommandsResult> =>
     runtime.listSlashCommands(params),
