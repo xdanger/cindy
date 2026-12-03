@@ -87,8 +87,16 @@ export function useThreadHoverCard(enabled: boolean) {
   const isOpen = hover !== null;
   useEffect(() => {
     if (!isOpen) return;
+    // Escape closes the card without moving the pointer; the key still reaches other handlers.
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') dismiss();
+    };
     window.addEventListener('resize', dismiss);
-    return () => window.removeEventListener('resize', dismiss);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('resize', dismiss);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
   }, [isOpen, dismiss]);
 
   return { hover, onRowPointerEnter, dismiss };

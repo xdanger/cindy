@@ -11197,6 +11197,11 @@ button:disabled {
   transition: opacity 0.12s ease, color 0.12s ease;
 }
 
+/* Outranks the global `button:disabled` opacity so a blocked action stays hidden until hover. */
+.nara-thread-row-action:disabled {
+  opacity: 0;
+}
+
 .nara-thread-row-wrap:hover > .nara-thread-row-action {
   opacity: 1;
   pointer-events: auto;
