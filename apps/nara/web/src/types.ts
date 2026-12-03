@@ -331,6 +331,7 @@ export interface RawMessage {
 export interface InteractionQuestionOption {
   label: string;
   description?: string;
+  recommended?: boolean;
 }
 
 export interface InteractionQuestion {
@@ -398,6 +399,7 @@ export interface InteractionRequest {
   plan?: string;
   planFilePath?: string;
   questions?: InteractionQuestion[];
+  delivery?: 'async' | string;
   remoteConfirmSupported?: boolean;
   ghostId?: string;
   ghostName?: string;

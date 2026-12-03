@@ -112,6 +112,7 @@ import {
 } from './threadContextMenuModel';
 import { DEFAULT_THREAD_FILTERS, type ThreadFiltersState } from './threadFilters';
 import { formatInteractionNotificationSummary } from './components/InteractionCard';
+import { clearAllInteractionDrafts } from './interactionQuestionModel';
 import { ThreadView, type StreamingState } from './components/ThreadView';
 import { OrcaCollabPanel } from './components/OrcaCollabPanel';
 import { OrcaWorkerModal, type OrcaWorkerModalMode } from './components/OrcaWorkerModal';
@@ -939,6 +940,7 @@ export function App() {
     // Always drop synthesized deep-link fallback state on any account/region boundary change
     // so cached task metadata from a prior account can never leak into a newly signed-in account.
     if (prevScope !== authScopeKey) {
+      clearAllInteractionDrafts();
       setThreadContextMenu(null);
       setThreadModal(null);
       setRenamingThreadId(null);
@@ -6922,6 +6924,7 @@ export function App() {
             subscribedThreadIdRef.current = null;
             pendingSubscribeThreadIdRef.current = null;
             diagnosticsReporter.clearPendingQueue();
+            clearAllInteractionDrafts();
             lastControllerIssueSigRef.current = null;
             setLogs([]);
             setSyncDiag(INITIAL_SYNC_DIAGNOSTICS);

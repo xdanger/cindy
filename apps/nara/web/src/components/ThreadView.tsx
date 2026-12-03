@@ -86,10 +86,12 @@ import {
 } from '../transcriptModel';
 import { ActivityGroup } from './ActivityGroup';
 import {
+  CollapsedInteractionBar,
   InteractionCard,
   TranscriptAskUserCard,
   TranscriptPlanReviewCard,
 } from './InteractionCard';
+import { isWebActionableInteraction } from '../interactionQuestionModel';
 import {
   THREAD_CHAT_TAB_ID,
   type ThreadFeatureTab,
@@ -920,6 +922,9 @@ export function ThreadView({
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<LightboxImageTarget | null>(null);
+  const [activeInteractionId, setActiveInteractionId] = useState<string | null>(null);
+  const [interactionsCollapsed, setInteractionsCollapsed] = useState(false);
+  const seenBlockingInteractionIdsRef = useRef<Set<string>>(new Set());
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<MarkdownComposerHandle | null>(null);
   const composerBoxRef = useRef<HTMLDivElement | null>(null);
@@ -1489,6 +1494,9 @@ export function ThreadView({
     dragDepthRef.current = 0;
     pendingSendClientIdRef.current = null;
     setLightboxImage(null);
+    setActiveInteractionId(null);
+    setInteractionsCollapsed(false);
+    seenBlockingInteractionIdsRef.current = new Set();
     if (!isChatTabActiveRef.current) return;
     const el = scrollRef.current;
     if (el) {
@@ -2726,6 +2734,7 @@ export function ThreadView({
       setSendError(t('composer.attachFailedSend'));
       return;
     }
+    setInteractionsCollapsed(true);
     const targetThreadId = activeThread.id;
     const targetExecutorId = activeThread.executorId;
     const editScope = accountScopeRef.current;
@@ -3062,6 +3071,7 @@ export function ThreadView({
     ) {
       return;
     }
+    setInteractionsCollapsed(true);
     const targetThreadId = activeThread.id;
     const currentText = draft;
     const currentReadyAttachments = attachments.items
@@ -3574,6 +3584,74 @@ export function ThreadView({
     </div>
   );
 
+  // Auto-expand the interaction deck when a brand-new blocking interaction arrives
+  // (or clear collapsed state once all blocking interactions settle).
+  useEffect(() => {
+    const currentBlockingIds = new Set<string>();
+    let hasNewBlocking = false;
+    for (const entry of pendingInteractions) {
+      if (!isWebActionableInteraction(entry)) continue;
+      const id = entry.request?.requestId ?? entry.requestId ?? null;
+      if (!id) continue;
+      currentBlockingIds.add(id);
+      if (!seenBlockingInteractionIdsRef.current.has(id)) {
+        hasNewBlocking = true;
+      }
+    }
+    seenBlockingInteractionIdsRef.current = currentBlockingIds;
+    if (currentBlockingIds.size === 0 || hasNewBlocking) {
+      setInteractionsCollapsed(false);
+    }
+  }, [pendingInteractions]);
+
+  // Resolve the active pending interaction and whether the queue blocks the composer.
+  // Default priority puts synchronous blocking approvals/questions ahead of async questions,
+  // and composer hiding evaluates the entire queue while expanded so browsing a desktop-only
+  // card never bypasses another still-blocking request; collapsing the deck always restores
+  // the composer and Stop control cleanly.
+  const resolvedInteractionIndex = (() => {
+    if (pendingInteractions.length === 0) return -1;
+    if (activeInteractionId) {
+      const matched = pendingInteractions.findIndex(
+        (entry) => (entry.request?.requestId ?? entry.requestId ?? null) === activeInteractionId,
+      );
+      if (matched >= 0) return matched;
+    }
+    const firstSyncBlocking = pendingInteractions.findIndex(
+      (entry) =>
+        isWebActionableInteraction(entry) && entry.request?.delivery !== 'async',
+    );
+    if (firstSyncBlocking >= 0) return firstSyncBlocking;
+    const firstActionable = pendingInteractions.findIndex((entry) =>
+      isWebActionableInteraction(entry),
+    );
+    return firstActionable >= 0 ? firstActionable : 0;
+  })();
+  const activeInteractionEntry =
+    resolvedInteractionIndex >= 0 ? pendingInteractions[resolvedInteractionIndex]! : null;
+  const activeInteractionReqId =
+    activeInteractionEntry?.request?.requestId ?? activeInteractionEntry?.requestId ?? null;
+  const hasAnyBlockingInteraction = pendingInteractions.some((entry) =>
+    isWebActionableInteraction(entry),
+  );
+  const activeInteractionCollapsed = hasAnyBlockingInteraction && interactionsCollapsed;
+  const hideComposerForInteraction = hasAnyBlockingInteraction && !interactionsCollapsed;
+  const hasComposerAuxStrip = Boolean(
+    (pendingCreation?.status === 'error' && pendingCreation.error) ||
+      inputProjection?.error ||
+      (inputProjection &&
+        (inputProjection.pendingQueue.length > 0 || inputProjection.queuePaused)) ||
+      stashedDrafts.length > 0 ||
+      sendError ||
+      attachments.notice,
+  );
+  const composerHasHiddenDraft =
+    hideComposerForInteraction &&
+    (composerLocked ||
+      attachments.items.length > 0 ||
+      draft.trim().length > 0 ||
+      hasAnyStashedDrafts);
+
   return (
     <>
       {embedded ? null : isMobile ? (
@@ -3813,20 +3891,67 @@ export function ThreadView({
         </div>
 
         {/* Pending Interactions (Needs You) */}
-        {pendingInteractions.length > 0 && (
-          <div className="nara-interactions-wrap">
-            {pendingInteractions.map((entry, idx) => (
+        {activeInteractionEntry && (
+          <div
+            className={`nara-interactions-wrap ${
+              activeInteractionCollapsed
+                ? 'is-collapsed'
+                : hideComposerForInteraction
+                  ? hasComposerAuxStrip
+                    ? 'is-composer-hidden'
+                    : 'is-composer-hidden is-replacing-composer'
+                  : ''
+            }`}
+            data-composer-busy={composerHasHiddenDraft ? 'true' : undefined}
+          >
+            {activeInteractionCollapsed ? (
+              <CollapsedInteractionBar
+                entry={activeInteractionEntry}
+                threadId={activeThread.id}
+                pendingEntries={pendingInteractions}
+                pendingCount={pendingInteractions.length}
+                onExpand={() => setInteractionsCollapsed(false)}
+              />
+            ) : (
               <InteractionCard
-                key={entry.request?.requestId ?? entry.requestId ?? `inter-${idx}`}
-                entry={entry}
+                key={activeInteractionReqId ?? `inter-${resolvedInteractionIndex}`}
+                entry={activeInteractionEntry}
+                threadId={activeThread.id}
+                queueMeta={
+                  pendingInteractions.length > 1
+                    ? {
+                        index: resolvedInteractionIndex,
+                        total: pendingInteractions.length,
+                        onSelect: (nextIdx) => {
+                          const target = pendingInteractions[nextIdx];
+                          const targetId =
+                            target?.request?.requestId ?? target?.requestId ?? null;
+                          setActiveInteractionId(targetId);
+                        },
+                      }
+                    : undefined
+                }
+                onCollapse={
+                  hasAnyBlockingInteraction ? () => setInteractionsCollapsed(true) : undefined
+                }
                 onResolve={onResolveInteraction}
               />
-            ))}
+            )}
           </div>
         )}
 
-        {/* Floating Rounded Composer */}
-        <div className="nara-composer-outer">
+        {/* Floating Rounded Composer (kept mounted when hidden so editor undo history survives) */}
+        <div
+          className={`nara-composer-outer ${
+            hideComposerForInteraction
+              ? hasComposerAuxStrip
+                ? 'is-aux-only'
+                : 'is-hidden-by-interaction'
+              : ''
+          }`}
+          hidden={hideComposerForInteraction && !hasComposerAuxStrip}
+          aria-hidden={hideComposerForInteraction && !hasComposerAuxStrip ? true : undefined}
+        >
           {pendingCreation?.status === 'error' && pendingCreation.error && (
             <div className="nara-msg-error nara-input-error-bar" role="alert">
               <span className="nara-input-error-text">
@@ -4183,13 +4308,18 @@ export function ThreadView({
             </div>
           )}
           {(sendError || attachments.notice) && (
-            <div className="nara-msg-error" style={{ marginBottom: 8 }}>
+            <div className="nara-msg-error" style={{ marginBottom: hideComposerForInteraction ? 0 : 8 }}>
               {sendError || attachments.notice}
             </div>
           )}
           <div
             ref={composerBoxRef}
-            className={`nara-composer-box nara-command-card is-inline ${isDragOver ? 'is-drag-over' : ''}`}
+            className={`nara-composer-box nara-command-card is-inline ${isDragOver ? 'is-drag-over' : ''} ${
+              hideComposerForInteraction ? 'is-hidden-by-interaction' : ''
+            }`}
+            hidden={hideComposerForInteraction}
+            inert={hideComposerForInteraction || undefined}
+            aria-hidden={hideComposerForInteraction ? true : undefined}
             data-composer-busy={
               composerLocked ||
               attachments.items.length > 0 ||

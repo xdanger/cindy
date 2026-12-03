@@ -24,16 +24,27 @@ vi.hoisted(() => {
 });
 
 import { I18nProvider } from '../i18n';
+import {
+  askUserDraftStore,
+  clearAllInteractionDrafts,
+  interactionSubmissionStore,
+  parseRecommendedOption,
+  planReviewDraftStore,
+  splitOptionLabelLead,
+} from '../interactionQuestionModel';
 import { ThreadLiveStateStore } from '../net/threadLiveState';
 import type { PendingInteractionEntry } from '../types';
 import {
+  CollapsedInteractionBar,
   InteractionCard,
   TranscriptAskUserCard,
   TranscriptPlanReviewCard,
 } from './InteractionCard';
 
-function setNativeInputValue(input: HTMLInputElement, value: string): void {
-  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+function setNativeInputValue(input: HTMLInputElement | HTMLTextAreaElement, value: string): void {
+  const proto =
+    input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
   setter?.call(input, value);
   input.dispatchEvent(new Event('input', { bubbles: true }));
 }
@@ -55,6 +66,8 @@ describe('InteractionCard and transcript history cards', () => {
       root.unmount();
     });
     container.remove();
+    clearAllInteractionDrafts();
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -367,7 +380,7 @@ describe('InteractionCard and transcript history cards', () => {
     );
   });
 
-  it('handles prototype-named and __proto__ question IDs safely when submitting and skipping', async () => {
+  it('handles prototype-named and __proto__ question IDs safely across wizard steps when submitting and skipping', async () => {
     const onResolve = vi.fn(async () => {});
     const entry: PendingInteractionEntry = {
       request: {
@@ -382,12 +395,175 @@ describe('InteractionCard and transcript history cards', () => {
     };
     renderNode(<InteractionCard entry={entry} onResolve={onResolve} />);
 
-    const inputs = [...container.querySelectorAll('input[type="text"]')] as HTMLInputElement[];
-    expect(inputs).toHaveLength(3);
+    // Wizard renders one question at a time with 1/3 counter.
+    expect(container.textContent).toContain('Proto field?');
+    expect(container.textContent).not.toContain('Constructor name?');
+    const q1Textarea = container.querySelector('textarea') as HTMLTextAreaElement;
+    expect(q1Textarea).not.toBeNull();
     act(() => {
-      setNativeInputValue(inputs[0]!, 'proto-answer');
+      setNativeInputValue(q1Textarea, 'proto-answer');
     });
 
+    // Advance Q1 -> Q2, skip Q2 -> Q3, skip Q3 -> submits Q1 answer + skipped Q2/Q3.
+    const nextBtn = [...container.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Next'),
+    ) as HTMLButtonElement;
+    expect(nextBtn.disabled).toBe(false);
+    act(() => {
+      nextBtn.click();
+    });
+    expect(container.textContent).toContain('Constructor name?');
+
+    const skipQ2 = [...container.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Skip'),
+    ) as HTMLButtonElement;
+    act(() => {
+      skipQ2.click();
+    });
+    expect(container.textContent).toContain('Format?');
+
+    const skipQ3 = [...container.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Skip'),
+    ) as HTMLButtonElement;
+    await act(async () => {
+      skipQ3.click();
+    });
+    expect(onResolve).toHaveBeenCalledTimes(1);
+    const [, submittedDecision] = onResolve.mock.calls[0] as unknown as [
+      string,
+      { kind: string; answers: Record<string, string>; skippedKeys?: string[] },
+    ];
+    expect(submittedDecision.kind).toBe('ask_user_question');
+    expect(Object.prototype.hasOwnProperty.call(submittedDecision.answers, '__proto__')).toBe(true);
+    expect(submittedDecision.answers['__proto__']).toBe('proto-answer');
+    expect(submittedDecision.skippedKeys).toEqual(['constructor', 'toString']);
+
+    // Re-mounting a fresh request and skipping all 3 steps sends all prototype keys in skippedKeys.
+    renderNode(
+      <InteractionCard
+        entry={{
+          request: {
+            kind: 'ask_user_question',
+            requestId: 'acp-proto-2',
+            questions: [
+              { id: '__proto__', question: 'Proto field?' },
+              { id: 'constructor', question: 'Constructor name?' },
+              { id: 'toString', question: 'Format?' },
+            ],
+          },
+        }}
+        onResolve={onResolve}
+      />,
+    );
+    for (let step = 0; step < 3; step += 1) {
+      const skipBtn = [...container.querySelectorAll('button')].find((b) =>
+        b.textContent?.includes('Skip'),
+      ) as HTMLButtonElement;
+      await act(async () => {
+        skipBtn.click();
+      });
+    }
+    expect(onResolve).toHaveBeenLastCalledWith('acp-proto-2', {
+      kind: 'ask_user_question',
+      answers: {},
+      skippedKeys: ['__proto__', 'constructor', 'toString'],
+    });
+  });
+
+  it('steps through multi-question batches one at a time, lets users jump back and edit without auto-submitting, and requires explicit Submit on the last step', async () => {
+    vi.useFakeTimers();
+    const onResolve = vi.fn(async () => {});
+    const entry: PendingInteractionEntry = {
+      request: {
+        kind: 'ask_user_question',
+        requestId: 'multi-step-1',
+        questions: [
+          {
+            id: 'scope',
+            header: 'Scope',
+            question: 'Which layer should we update?',
+            options: [{ label: 'Phase 1' }, { label: 'Phase 2' }],
+          },
+          {
+            id: 'features',
+            header: 'Features',
+            question: 'Which checks to enable?',
+            multiSelect: true,
+            options: [{ label: 'Lint' }, { label: 'Tests' }],
+          },
+          {
+            id: 'domain',
+            header: 'Domain',
+            question: 'How to handle staging domain?',
+            options: [{ label: 'Mirror prod' }, { label: 'Keep current' }],
+          },
+        ],
+      },
+    };
+    renderNode(<InteractionCard entry={entry} threadId="thread-1" onResolve={onResolve} />);
+
+    // Step 1 visible; step 2/3 hidden.
+    expect(container.textContent).toContain('Which layer should we update?');
+    expect(container.textContent).not.toContain('Which checks to enable?');
+    expect(container.querySelector('.nara-icard-step-counter')?.textContent).toBe('1/3');
+
+    // Selecting single-select option on Q1 highlights immediately and advances after delay.
+    const q1Radios = [...container.querySelectorAll('[role="radio"]')] as HTMLButtonElement[];
+    act(() => {
+      q1Radios[0]!.click();
+    });
+    expect(q1Radios[0]!.getAttribute('aria-checked')).toBe('true');
+    expect(container.textContent).toContain('Which layer should we update?');
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(container.textContent).toContain('Which checks to enable?');
+    expect(container.querySelector('.nara-icard-step-counter')?.textContent).toBe('2/3');
+
+    // Multi-select Q2: toggle both options and click Next.
+    const q2Checks = [...container.querySelectorAll('[role="checkbox"]')] as HTMLButtonElement[];
+    act(() => {
+      q2Checks[0]!.click();
+      q2Checks[1]!.click();
+    });
+    const nextBtn = [...container.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Next'),
+    ) as HTMLButtonElement;
+    act(() => {
+      nextBtn.click();
+    });
+    expect(container.textContent).toContain('How to handle staging domain?');
+
+    // Final single-select Q3: clicking an option selects it WITHOUT auto-submitting.
+    const q3Radios = [...container.querySelectorAll('[role="radio"]')] as HTMLButtonElement[];
+    act(() => {
+      q3Radios[0]!.click();
+    });
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+    expect(onResolve).not.toHaveBeenCalled();
+    expect(q3Radios[0]!.getAttribute('aria-checked')).toBe('true');
+
+    // Jump back to Q1 via step segment tab and change answer: must NOT auto-submit.
+    const stepTabs = [...container.querySelectorAll('[role="tab"]')] as HTMLButtonElement[];
+    expect(stepTabs).toHaveLength(3);
+    act(() => {
+      stepTabs[0]!.click();
+    });
+    expect(container.textContent).toContain('Which layer should we update?');
+    const q1RadiosAgain = [...container.querySelectorAll('[role="radio"]')] as HTMLButtonElement[];
+    expect(q1RadiosAgain[0]!.getAttribute('aria-checked')).toBe('true');
+    act(() => {
+      q1RadiosAgain[1]!.click();
+    });
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+    expect(onResolve).not.toHaveBeenCalled();
+    expect(q1RadiosAgain[1]!.getAttribute('aria-checked')).toBe('true');
+
+    // Now click Submit right from Q1 (all questions addressed) and verify full payload.
     const submitBtn = [...container.querySelectorAll('button')].find((b) =>
       b.textContent?.includes('Submit'),
     ) as HTMLButtonElement;
@@ -395,27 +571,384 @@ describe('InteractionCard and transcript history cards', () => {
     await act(async () => {
       submitBtn.click();
     });
-    expect(onResolve).toHaveBeenCalledTimes(1);
-    const [, submittedDecision] = onResolve.mock.calls[0] as unknown as [
-      string,
-      { kind: string; answers: Record<string, string> },
-    ];
-    expect(submittedDecision.kind).toBe('ask_user_question');
-    expect(Object.prototype.hasOwnProperty.call(submittedDecision.answers, '__proto__')).toBe(true);
-    expect(submittedDecision.answers['__proto__']).toBe('proto-answer');
+    expect(onResolve).toHaveBeenCalledWith('multi-step-1', {
+      kind: 'ask_user_question',
+      answers: {
+        scope: 'Phase 2',
+        features: '["Lint","Tests"]',
+        domain: 'Mirror prod',
+      },
+    });
+  });
 
+  it('strips textual Recommended markers into an icon-only UI cue while preserving raw option labels on submit', async () => {
+    const rawRecLabel =
+      '(Recommended) Phase 1 完整对齐（推荐）：域名迁移 + turn_started/stepIndex 预览校验 + Edge WS 预升级鉴权';
+    const rawReasonLabel = 'Alt + 1..9（推荐，不占浏览器标签切换）';
+    const onResolve = vi.fn(async () => {});
+    const entry: PendingInteractionEntry = {
+      request: {
+        kind: 'ask_user_question',
+        requestId: 'rec-ui-1',
+        questions: [
+          {
+            id: 'q-rec',
+            question: 'Which approach?',
+            options: [
+              { label: rawRecLabel },
+              { label: rawReasonLabel },
+              { label: 'Plain option' },
+            ],
+          },
+        ],
+      },
+    };
+    renderNode(<InteractionCard entry={entry} onResolve={onResolve} />);
+
+    const radios = [...container.querySelectorAll('[role="radio"]')] as HTMLButtonElement[];
+    expect(radios).toHaveLength(3);
+
+    // First option: both "(Recommended)" and "（推荐）" stripped from text, icon badge + .is-recommended shown.
+    expect(radios[0]!.classList.contains('is-recommended')).toBe(true);
+    expect(radios[0]!.textContent).toContain('Phase 1 完整对齐：域名迁移');
+    expect(radios[0]!.textContent).not.toContain('Recommended');
+    expect(radios[0]!.textContent).not.toContain('推荐');
+    expect(radios[0]!.querySelector('.nara-icard-rec-mark')?.getAttribute('aria-label')).toBe(
+      'Recommended',
+    );
+    expect(radios[0]!.querySelector('.nara-icard-option-lead')?.textContent).toBe(
+      'Phase 1 完整对齐',
+    );
+
+    // Second option: reason inside parentheses preserved, "推荐，" stripped.
+    expect(radios[1]!.classList.contains('is-recommended')).toBe(true);
+    expect(radios[1]!.textContent).toBe('Alt + 1..9（不占浏览器标签切换）');
+
+    // Third option: not marked recommended.
+    expect(radios[2]!.classList.contains('is-recommended')).toBe(false);
+    expect(radios[2]!.querySelector('.nara-icard-rec-mark')).toBeNull();
+
+    // Selecting and submitting the recommended option preserves the exact original raw label.
+    act(() => {
+      radios[0]!.click();
+    });
+    const submitBtn = [...container.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Submit'),
+    ) as HTMLButtonElement;
+    await act(async () => {
+      submitBtn.click();
+    });
+    expect(onResolve).toHaveBeenCalledWith('rec-ui-1', {
+      kind: 'ask_user_question',
+      answers: { 'q-rec': rawRecLabel },
+    });
+
+    // Historical TranscriptAskUserCard strips "(Recommended)" / "（推荐）" ONLY when matching an offered option,
+    // and preserves literal custom free-text answers verbatim.
+    const classification = classifyAskUserCard({
+      status: 'answered',
+      questions: [
+        {
+          id: 'q-rec',
+          question: 'Which approach?',
+          options: [{ label: rawRecLabel }, { label: 'Plain option' }],
+        },
+        {
+          id: 'q-custom',
+          question: 'Release title?',
+          options: [{ label: 'Default title' }],
+        },
+      ],
+      answers: {
+        'q-rec': rawRecLabel,
+        'q-custom': 'Release Notes (Recommended)',
+      },
+    });
+    renderNode(<TranscriptAskUserCard classification={classification} />);
+    expect(container.textContent).toContain('Phase 1 完整对齐：域名迁移');
+    expect(container.textContent).not.toContain('（推荐）');
+    expect(container.textContent).toContain('Release Notes (Recommended)');
+
+    // Edge cases in pure helpers: empty-after-strip fallback, inline code span preservation, URL guard.
+    expect(parseRecommendedOption('(Recommended)')).toEqual({
+      displayLabel: '(Recommended)',
+      recommended: true,
+    });
+    expect(parseRecommendedOption('Keep `draft (Recommended).md`')).toEqual({
+      displayLabel: 'Keep `draft (Recommended).md`',
+      recommended: false,
+    });
+    expect(splitOptionLabelLead('https://example.com/very/long/path/that/exceeds/forty-four/chars')).toBeNull();
+  });
+
+  it('preserves multi-question draft across unmount/remount, keeps draft on failed submit, and supports keyboard selection + CollapsedInteractionBar', async () => {
+    vi.useFakeTimers();
+    let shouldFail = true;
+    const onResolve = vi.fn(async () => {
+      if (shouldFail) throw new Error('network');
+    });
+    const entry: PendingInteractionEntry = {
+      request: {
+        kind: 'ask_user_question',
+        requestId: 'draft-persist-1',
+        questions: [
+          { id: 'q1', question: 'First?', options: [{ label: 'Alpha' }, { label: 'Beta' }] },
+          { id: 'q2', question: 'Second?', options: [{ label: 'Gamma' }, { label: 'Delta' }] },
+        ],
+      },
+    };
+
+    renderNode(<InteractionCard entry={entry} threadId="thread-draft" onResolve={onResolve} />);
+
+    // Number key "1" selects first option and advances to Q2.
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: '1', bubbles: true }));
+    });
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(container.textContent).toContain('Second?');
+
+    // Unmount (e.g. collapsed into CollapsedInteractionBar) and check collapsed progress counter.
+    const onExpand = vi.fn();
+    renderNode(
+      <CollapsedInteractionBar
+        entry={entry}
+        threadId="thread-draft"
+        pendingCount={2}
+        onExpand={onExpand}
+      />,
+    );
+    expect(container.textContent).toContain('2/2');
+    expect(container.textContent).toContain('Second?');
+    expect(container.textContent).toContain('+1');
+    act(() => {
+      (container.querySelector('.nara-icard-mini') as HTMLButtonElement).click();
+    });
+    expect(onExpand).toHaveBeenCalledTimes(1);
+
+    // Remount InteractionCard: restored at step 2 with Q1 still answered.
+    renderNode(<InteractionCard entry={entry} threadId="thread-draft" onResolve={onResolve} />);
+    expect(container.textContent).toContain('Second?');
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: '2', bubbles: true }));
+    });
+
+    // First submit fails: error shown and draft stays intact in store.
+    const submitBtn = [...container.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Submit'),
+    ) as HTMLButtonElement;
+    await act(async () => {
+      submitBtn.click();
+    });
+    expect(container.textContent).toContain('Could not send response');
+    expect(askUserDraftStore.get('thread-draft', 'draft-persist-1')).not.toBeNull();
+
+    // Retry succeeds: draft is cleared.
+    shouldFail = false;
+    await act(async () => {
+      submitBtn.click();
+    });
+    expect(askUserDraftStore.get('thread-draft', 'draft-persist-1')).toBeNull();
+  });
+
+  it('scopes Cmd/Ctrl+Enter shortcuts to the focused card when Lead and Worker wizards are both mounted, preserves in-flight guard across remount, and keeps cleared draft after a failed final skip', async () => {
+    const onLeadResolve = vi.fn(async () => {});
+    const onWorkerResolve = vi.fn(async () => {});
+    const leadEntry: PendingInteractionEntry = {
+      request: {
+        kind: 'ask_user_question',
+        requestId: 'lead-ask-1',
+        questions: [{ id: 'lq', question: 'Lead Q?', options: [{ label: 'Lead A' }] }],
+      },
+    };
+    const workerEntry: PendingInteractionEntry = {
+      request: {
+        kind: 'ask_user_question',
+        requestId: 'worker-ask-1',
+        questions: [{ id: 'wq', question: 'Worker Q?', options: [{ label: 'Worker A' }] }],
+      },
+    };
+
+    renderNode(
+      <>
+        <div className="nara-thread-panel">
+          <InteractionCard entry={leadEntry} threadId="lead-1" onResolve={onLeadResolve} />
+        </div>
+        <div className="nara-orca-worker-pane">
+          <InteractionCard entry={workerEntry} threadId="worker-1" onResolve={onWorkerResolve} />
+        </div>
+      </>,
+    );
+
+    const allRadios = [...container.querySelectorAll('[role="radio"]')] as HTMLButtonElement[];
+    act(() => {
+      allRadios[0]!.click(); // select Lead A
+      allRadios[1]!.click(); // select Worker A
+      allRadios[1]!.focus(); // focus stays inside Worker card
+    });
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true }));
+    });
+    expect(onWorkerResolve).toHaveBeenCalledTimes(1);
+    expect(onLeadResolve).not.toHaveBeenCalled();
+
+    // In-flight guard survives unmount/remount while resolve promise is still pending.
+    let settleSlow!: (err?: Error) => void;
+    const onSlowResolve = vi.fn(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          settleSlow = (err?: Error) => (err ? reject(err) : resolve());
+        }),
+    );
+    const slowEntry: PendingInteractionEntry = {
+      request: {
+        kind: 'ask_user_question',
+        requestId: 'slow-skip-1',
+        questions: [{ id: 'sq', question: 'Slow Q?', options: [{ label: 'Keep me' }] }],
+      },
+    };
+    renderNode(<InteractionCard entry={slowEntry} threadId="thread-slow" onResolve={onSlowResolve} />);
+    act(() => {
+      (container.querySelector('[role="radio"]') as HTMLButtonElement).click();
+    });
+    // Now click Skip on the only question (clears selection and starts in-flight submit).
     const skipBtn = [...container.querySelectorAll('button')].find((b) =>
       b.textContent?.includes('Skip'),
-    );
-    expect(skipBtn).toBeDefined();
+    ) as HTMLButtonElement;
+    act(() => {
+      skipBtn.click();
+    });
+    expect(onSlowResolve).toHaveBeenCalledTimes(1);
+
+    // Unmount and remount before slow request finishes: button must stay disabled (submitting=true).
+    renderNode(<div />);
+    renderNode(<InteractionCard entry={slowEntry} threadId="thread-slow" onResolve={onSlowResolve} />);
+    const skipBtnAfterRemount = [...container.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Skip'),
+    ) as HTMLButtonElement;
+    expect(skipBtnAfterRemount.disabled).toBe(true);
+
+    // Reject the in-flight skip: error surfaces and previously cleared radio is NOT resurrected.
     await act(async () => {
-      skipBtn!.click();
+      settleSlow(new Error('offline'));
+      await Promise.resolve();
     });
-    expect(onResolve).toHaveBeenLastCalledWith('acp-proto-1', {
-      kind: 'ask_user_question',
-      answers: {},
-      skippedKeys: ['__proto__', 'constructor', 'toString'],
+    expect(container.textContent).toContain('Could not send response');
+    const radioAfterFail = container.querySelector('[role="radio"]') as HTMLButtonElement;
+    expect(radioAfterFail.getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('ignores Safari keyCode 229 IME Enter, respects external button focus, and persists PlanReview feedback drafts until sign-out clear', async () => {
+    const onAskResolve = vi.fn(async () => {});
+    const askEntry: PendingInteractionEntry = {
+      request: {
+        kind: 'ask_user_question',
+        requestId: 'ime-focus-1',
+        questions: [{ id: 'q1', question: 'Name?', options: [{ label: 'Alpha' }] }],
+      },
+    };
+    renderNode(
+      <>
+        <header>
+          <button type="button" data-testid="external-btn">
+            Toolbar
+          </button>
+        </header>
+        <InteractionCard entry={askEntry} threadId="t-ime" onResolve={onAskResolve} />
+      </>,
+    );
+
+    const input = container.querySelector('input[type="text"]') as HTMLInputElement;
+    act(() => {
+      setNativeInputValue(input, 'Draft');
+      input.focus();
     });
+    // Safari IME confirmation reports keyCode 229 with isComposing === false: must NOT submit.
+    await act(async () => {
+      const imeEvent = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+      Object.defineProperty(imeEvent, 'keyCode', { value: 229 });
+      input.dispatchEvent(imeEvent);
+    });
+    expect(onAskResolve).not.toHaveBeenCalled();
+
+    // External toolbar button focused: Cmd+Enter must NOT submit the wizard.
+    const extBtn = container.querySelector('[data-testid="external-btn"]') as HTMLButtonElement;
+    act(() => {
+      extBtn.focus();
+    });
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true }));
+    });
+    expect(onAskResolve).not.toHaveBeenCalled();
+
+    // PlanReview feedback draft survives unmount/remount and clears on sign-out clearAllInteractionDrafts().
+    const planEntry: PendingInteractionEntry = {
+      request: {
+        kind: 'plan_review',
+        requestId: 'plan-draft-1',
+        plan: '# Plan\nStep 1',
+      },
+    };
+    renderNode(<InteractionCard entry={planEntry} threadId="t-plan" onResolve={vi.fn(async () => {})} />);
+    const reqChangesBtn = [...container.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Request changes'),
+    ) as HTMLButtonElement;
+    act(() => {
+      reqChangesBtn.click();
+    });
+    const planTextarea = container.querySelector('textarea') as HTMLTextAreaElement;
+    act(() => {
+      setNativeInputValue(planTextarea, 'Add rollback step');
+    });
+
+    // Unmount and remount: feedback and requestingChanges mode restored.
+    renderNode(<div />);
+    renderNode(<InteractionCard entry={planEntry} threadId="t-plan" onResolve={vi.fn(async () => {})} />);
+    const restoredTextarea = container.querySelector('textarea') as HTMLTextAreaElement | null;
+    expect(restoredTextarea?.value).toBe('Add rollback step');
+    expect(planReviewDraftStore.get('t-plan', 'plan-draft-1')?.feedback).toBe('Add rollback step');
+
+    // Sign-out clears all drafts and submission state.
+    clearAllInteractionDrafts();
+    expect(planReviewDraftStore.get('t-plan', 'plan-draft-1')).toBeNull();
+    expect(askUserDraftStore.get('t-ime', 'ime-focus-1')).toBeNull();
+    expect(interactionSubmissionStore.get(interactionSubmissionStore.makeKey('t-ime', 'ime-focus-1')).submitting).toBe(false);
+
+    // Cmd/Ctrl+Enter on Q1 of a 2-question wizard advances to Q2 instead of prematurely submitting,
+    // and inert ancestors block keyboard shortcuts entirely.
+    const onMultiResolve = vi.fn(async () => {});
+    const twoQ: PendingInteractionEntry = {
+      request: {
+        kind: 'ask_user_question',
+        requestId: 'cmd-enter-guard-1',
+        questions: [
+          { id: 'a', question: 'Step one?', options: [{ label: 'One' }] },
+          { id: 'b', question: 'Step two?', options: [{ label: 'Two' }] },
+        ],
+      },
+    };
+    renderNode(
+      <div inert>
+        <InteractionCard entry={twoQ} onResolve={onMultiResolve} />
+      </div>,
+    );
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: '1', bubbles: true }));
+    });
+    expect((container.querySelector('[role="radio"]') as HTMLButtonElement).getAttribute('aria-checked')).toBe('false');
+
+    renderNode(<InteractionCard entry={twoQ} onResolve={onMultiResolve} />);
+    const q1Input = container.querySelector('input[type="text"]') as HTMLInputElement;
+    act(() => {
+      setNativeInputValue(q1Input, 'Custom one');
+      q1Input.focus();
+    });
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true }));
+    });
+    expect(onMultiResolve).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('Step two?');
   });
 
   it('updates same-requestId plugin_setup revisions in ThreadLiveStateStore instead of keeping revision 1', () => {
