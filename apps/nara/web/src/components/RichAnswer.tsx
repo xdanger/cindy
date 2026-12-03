@@ -213,9 +213,9 @@ function RichCallAction({ node, request, issue, stateKey, receiptKey, ready }: {
   const saved = useSyncExternalStore(richAnswerCallReceipts.subscribe, () => richAnswerCallReceipts.state(receiptKey, request));
   const { result, once } = richCallOptions(node);
   const busy = state.status === 'calling';
-  // Accepted here, or by another tab of this browser from the same button.
-  const accepted = state.status === 'done' || saved.status === 'done';
-  const spent = once && accepted;
+  // A once button is spent when its call was accepted here or, from the same button, in another
+  // tab of this browser. A button that may run again is never spent: its last attempt decides.
+  const spent = once && (state.status === 'done' || saved.status === 'done');
   const disabled = !ready || !caller || !request || busy || spent;
   return (
     <div className="rich-answer-layout rich-answer-stack rich-answer-send">
@@ -243,7 +243,7 @@ function RichCallAction({ node, request, issue, stateKey, receiptKey, ready }: {
           {t(ISSUE_KEYS[issue], { limit: RICH_EXPRESSION_ARGUMENT_LIMIT })}
         </p>
       )}
-      {(state.status === 'failed' ? !accepted : Boolean(state.errorCode)) && (
+      {(state.status === 'failed' ? !spent : Boolean(state.errorCode)) && (
         <p className="rich-answer-caption" role="alert">
           {state.error ?? t(state.errorCode === 'resultTooLarge' ? 'richAnswer.resultTooLarge' : 'richAnswer.callFailed')}
         </p>

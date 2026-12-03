@@ -21,6 +21,430 @@ export const DEFAULT_THREAD_FILTERS: ThreadFiltersState = {
   groupByProject: true,
 };
 
+export const TIME_RANGE_STORAGE_KEY = 'nara_thread_time_range';
+export const WAITING_ON_STORAGE_KEY = 'nara_thread_waiting_on';
+export const THREAD_PROJECT_FILTER_STORAGE_PREFIX = 'nara_thread_project_filter_v1:';
+export const GROUP_BY_PROJECT_STORAGE_KEY = 'nara_group_by_project';
+const CACHE_INVALIDATION_STORAGE_KEY = 'nara_local_cache_invalidation_v1';
+const GLOBAL_INVALIDATION_KEY = '*';
+
+const VALID_TIME_RANGES: ReadonlySet<TimeRangeFilter> = new Set([
+  'all',
+  '6h',
+  '12h',
+  '24h',
+  '72h',
+]);
+
+const VALID_WAITING_ON: ReadonlySet<WaitingOnFilter> = new Set([
+  'all',
+  'anything',
+  'user',
+  'schedule',
+]);
+
+export function isTimeRangeFilter(value: unknown): value is TimeRangeFilter {
+  return typeof value === 'string' && VALID_TIME_RANGES.has(value as TimeRangeFilter);
+}
+
+export function isWaitingOnFilter(value: unknown): value is WaitingOnFilter {
+  return typeof value === 'string' && VALID_WAITING_ON.has(value as WaitingOnFilter);
+}
+
+export function areThreadFiltersEqual(a: ThreadFiltersState, b: ThreadFiltersState): boolean {
+  return (
+    a.timeRange === b.timeRange &&
+    a.project === b.project &&
+    a.waitingOn === b.waitingOn &&
+    a.groupByProject === b.groupByProject
+  );
+}
+
+export function diffThreadFilters(
+  prev: ThreadFiltersState,
+  next: ThreadFiltersState,
+): Partial<ThreadFiltersState> {
+  const patch: Partial<ThreadFiltersState> = {};
+  if (prev.timeRange !== next.timeRange) patch.timeRange = next.timeRange;
+  if (prev.project !== next.project) patch.project = next.project;
+  if (prev.waitingOn !== next.waitingOn) patch.waitingOn = next.waitingOn;
+  if (prev.groupByProject !== next.groupByProject) patch.groupByProject = next.groupByProject;
+  return patch;
+}
+
+export function threadProjectFilterStorageKey(
+  accountScope: string | null | undefined,
+): string | null {
+  const trimmed = typeof accountScope === 'string' ? accountScope.trim() : '';
+  return trimmed ? `${THREAD_PROJECT_FILTER_STORAGE_PREFIX}${trimmed}` : null;
+}
+
+function getDefaultStorage(): Storage | null {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return window.localStorage;
+    }
+    return typeof localStorage !== 'undefined' ? localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeTimeRangeFilter(value: unknown): TimeRangeFilter {
+  return isTimeRangeFilter(value) ? value : DEFAULT_THREAD_FILTERS.timeRange;
+}
+
+function normalizeWaitingOnFilter(value: unknown): WaitingOnFilter {
+  return isWaitingOnFilter(value) ? value : DEFAULT_THREAD_FILTERS.waitingOn;
+}
+
+function normalizeGroupByProject(value: unknown): boolean {
+  if (value === 'true') return true;
+  if (value === 'false') return false;
+  return DEFAULT_THREAD_FILTERS.groupByProject;
+}
+
+function normalizeProjectFilter(value: unknown): string {
+  return typeof value === 'string' && value.trim().length > 0
+    ? value
+    : DEFAULT_THREAD_FILTERS.project;
+}
+
+function readStorageValue(storage: Pick<Storage, 'getItem'>, key: string): string | null {
+  try {
+    return storage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function extractCacheScope(accountScope: string | null | undefined): string | null {
+  const trimmed = typeof accountScope === 'string' ? accountScope.trim() : '';
+  if (!trimmed) return null;
+  const parts = trimmed.split(':');
+  if (parts.length >= 2 && parts[0] && parts[1]) {
+    return `${parts[0]}:${parts[1]}`;
+  }
+  return trimmed;
+}
+
+export interface ThreadFilterInvalidationGenerations {
+  scopeGen: number;
+  globalGen: number;
+}
+
+export function readThreadFilterInvalidationGenerations(
+  accountScope: string | null | undefined,
+  storage: Pick<Storage, 'getItem'> | null = getDefaultStorage(),
+): ThreadFilterInvalidationGenerations {
+  if (!storage) return { scopeGen: 0, globalGen: 0 };
+  return readInvalidationGenerations(extractCacheScope(accountScope), storage);
+}
+
+function readInvalidationGenerations(
+  cacheScope: string | null,
+  storage: Pick<Storage, 'getItem'>,
+): ThreadFilterInvalidationGenerations {
+  const raw = readStorageValue(storage, CACHE_INVALIDATION_STORAGE_KEY);
+  if (!raw) return { scopeGen: 0, globalGen: 0 };
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { scopeGen: 0, globalGen: 0 };
+    }
+    const record = parsed as Record<string, unknown>;
+    const rawGlobal = record[GLOBAL_INVALIDATION_KEY];
+    const rawScope = cacheScope ? record[cacheScope] : undefined;
+    return {
+      scopeGen:
+        typeof rawScope === 'number' && Number.isFinite(rawScope) && rawScope >= 0 ? rawScope : 0,
+      globalGen:
+        typeof rawGlobal === 'number' && Number.isFinite(rawGlobal) && rawGlobal >= 0
+          ? rawGlobal
+          : 0,
+    };
+  } catch {
+    return { scopeGen: 0, globalGen: 0 };
+  }
+}
+
+function parseStoredProjectEntry(
+  raw: string | null,
+): { project: string; scopeGen: number; globalGen: number } | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      !Array.isArray(parsed) &&
+      (parsed as Record<string, unknown>).v === 1 &&
+      typeof (parsed as Record<string, unknown>).project === 'string'
+    ) {
+      const rec = parsed as Record<string, unknown>;
+      return {
+        project: normalizeProjectFilter(rec.project),
+        scopeGen:
+          typeof rec.scopeGen === 'number' && Number.isFinite(rec.scopeGen) && rec.scopeGen >= 0
+            ? rec.scopeGen
+            : 0,
+        globalGen:
+          typeof rec.globalGen === 'number' && Number.isFinite(rec.globalGen) && rec.globalGen >= 0
+            ? rec.globalGen
+            : 0,
+      };
+    }
+  } catch {
+    // Plain-string fallback below
+  }
+  return {
+    project: normalizeProjectFilter(raw),
+    scopeGen: 0,
+    globalGen: 0,
+  };
+}
+
+function isStoredProjectEntryStale(
+  raw: string | null,
+  cacheScope: string | null,
+  storage: Pick<Storage, 'getItem'>,
+): boolean {
+  const entry = parseStoredProjectEntry(raw);
+  if (!entry) return false;
+  const current = readInvalidationGenerations(cacheScope, storage);
+  return current.scopeGen > entry.scopeGen || current.globalGen > entry.globalGen;
+}
+
+const signingOutCacheScopes = new Map<string, number>();
+
+export function beginThreadProjectFilterSignOut(accountScope: string | null | undefined): void {
+  const cacheScope = extractCacheScope(accountScope);
+  if (!cacheScope) return;
+  signingOutCacheScopes.set(cacheScope, (signingOutCacheScopes.get(cacheScope) ?? 0) + 1);
+}
+
+export function endThreadProjectFilterSignOut(accountScope: string | null | undefined): void {
+  const cacheScope = extractCacheScope(accountScope);
+  if (!cacheScope) return;
+  const count = signingOutCacheScopes.get(cacheScope) ?? 0;
+  if (count <= 1) {
+    signingOutCacheScopes.delete(cacheScope);
+  } else {
+    signingOutCacheScopes.set(cacheScope, count - 1);
+  }
+}
+
+function isCacheScopeSigningOut(accountScope: string | null | undefined): boolean {
+  const cacheScope = extractCacheScope(accountScope);
+  return cacheScope !== null && (signingOutCacheScopes.get(cacheScope) ?? 0) > 0;
+}
+
+function readScopedProjectFilter(
+  accountScope: string | null | undefined,
+  storage: Pick<Storage, 'getItem'>,
+): string {
+  const projectKey = threadProjectFilterStorageKey(accountScope);
+  if (!projectKey) return DEFAULT_THREAD_FILTERS.project;
+  const raw = readStorageValue(storage, projectKey);
+  const entry = parseStoredProjectEntry(raw);
+  if (!entry) return DEFAULT_THREAD_FILTERS.project;
+  const current = readInvalidationGenerations(extractCacheScope(accountScope), storage);
+  if (current.scopeGen > entry.scopeGen || current.globalGen > entry.globalGen) {
+    return DEFAULT_THREAD_FILTERS.project;
+  }
+  return entry.project;
+}
+
+export function loadThreadFilters(
+  accountScope?: string | null,
+  storage: Pick<Storage, 'getItem'> | null = getDefaultStorage(),
+): ThreadFiltersState {
+  if (!storage) return { ...DEFAULT_THREAD_FILTERS };
+  return {
+    timeRange: normalizeTimeRangeFilter(readStorageValue(storage, TIME_RANGE_STORAGE_KEY)),
+    project: readScopedProjectFilter(accountScope, storage),
+    waitingOn: normalizeWaitingOnFilter(readStorageValue(storage, WAITING_ON_STORAGE_KEY)),
+    groupByProject: normalizeGroupByProject(readStorageValue(storage, GROUP_BY_PROJECT_STORAGE_KEY)),
+  };
+}
+
+export function applyThreadFilterStorageEvent(
+  prev: ThreadFiltersState,
+  eventKey: string | null,
+  accountScope?: string | null,
+  storage: Pick<Storage, 'getItem'> | null = getDefaultStorage(),
+): ThreadFiltersState | null {
+  if (!storage) return null;
+  if (eventKey === null) {
+    return loadThreadFilters(accountScope, storage);
+  }
+  if (eventKey === TIME_RANGE_STORAGE_KEY) {
+    return {
+      ...prev,
+      timeRange: normalizeTimeRangeFilter(readStorageValue(storage, TIME_RANGE_STORAGE_KEY)),
+    };
+  }
+  if (eventKey === WAITING_ON_STORAGE_KEY) {
+    return {
+      ...prev,
+      waitingOn: normalizeWaitingOnFilter(readStorageValue(storage, WAITING_ON_STORAGE_KEY)),
+    };
+  }
+  if (eventKey === GROUP_BY_PROJECT_STORAGE_KEY) {
+    return {
+      ...prev,
+      groupByProject: normalizeGroupByProject(
+        readStorageValue(storage, GROUP_BY_PROJECT_STORAGE_KEY),
+      ),
+    };
+  }
+  const projectKey = threadProjectFilterStorageKey(accountScope);
+  if (projectKey !== null && eventKey === projectKey) {
+    return {
+      ...prev,
+      project: readScopedProjectFilter(accountScope, storage),
+    };
+  }
+  return null;
+}
+
+/**
+ * Purges saved account-scoped project filters for a signed-out account while keeping
+ * browser-wide preferences (time range, waiting on, group by project) intact.
+ * Accepts either `region:userId` (from `resolveAuthCacheScope`) or full `region:userId:orgId`.
+ * When `onlyIfStale` is set, entries stamped with the current or newer invalidation generation
+ * are preserved so delayed cross-tab logouts never erase a freshly re-logged-in session's filter.
+ */
+export function clearScopedThreadProjectFilters(
+  accountScope: string | null | undefined,
+  storage: Pick<Storage, 'getItem' | 'length' | 'key' | 'removeItem'> | null = getDefaultStorage(),
+  opts?: { onlyIfStale?: boolean },
+): void {
+  const exactKey = threadProjectFilterStorageKey(accountScope);
+  if (!exactKey || !storage) return;
+  const orgPrefix = `${exactKey}:`;
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < storage.length; i += 1) {
+      const k = storage.key(i);
+      if (k === exactKey || (k !== null && k.startsWith(orgPrefix))) {
+        if (opts?.onlyIfStale) {
+          const scopePart = k.slice(THREAD_PROJECT_FILTER_STORAGE_PREFIX.length);
+          if (!isStoredProjectEntryStale(readStorageValue(storage, k), extractCacheScope(scopePart), storage)) {
+            continue;
+          }
+        }
+        keysToRemove.push(k);
+      }
+    }
+    for (const k of keysToRemove) {
+      storage.removeItem(k);
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+export function clearAllScopedThreadProjectFilters(
+  storage: Pick<Storage, 'getItem' | 'length' | 'key' | 'removeItem'> | null = getDefaultStorage(),
+  opts?: { onlyIfStale?: boolean },
+): void {
+  if (!storage) return;
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < storage.length; i += 1) {
+      const k = storage.key(i);
+      if (k !== null && k.startsWith(THREAD_PROJECT_FILTER_STORAGE_PREFIX)) {
+        if (opts?.onlyIfStale) {
+          const scopePart = k.slice(THREAD_PROJECT_FILTER_STORAGE_PREFIX.length);
+          if (!isStoredProjectEntryStale(readStorageValue(storage, k), extractCacheScope(scopePart), storage)) {
+            continue;
+          }
+        }
+        keysToRemove.push(k);
+      }
+    }
+    for (const k of keysToRemove) {
+      storage.removeItem(k);
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+export function saveThreadFiltersPatch(
+  patch: Partial<ThreadFiltersState>,
+  accountScope?: string | null,
+  storage: (Pick<Storage, 'setItem' | 'removeItem'> & Partial<Pick<Storage, 'getItem'>>) | null = getDefaultStorage(),
+  expectedGenerations?: ThreadFilterInvalidationGenerations,
+): void {
+  if (!storage) return;
+  try {
+    if (patch.timeRange !== undefined) {
+      const timeRange = normalizeTimeRangeFilter(patch.timeRange);
+      if (timeRange === DEFAULT_THREAD_FILTERS.timeRange) {
+        storage.removeItem(TIME_RANGE_STORAGE_KEY);
+      } else {
+        storage.setItem(TIME_RANGE_STORAGE_KEY, timeRange);
+      }
+    }
+    if (patch.waitingOn !== undefined) {
+      const waitingOn = normalizeWaitingOnFilter(patch.waitingOn);
+      if (waitingOn === DEFAULT_THREAD_FILTERS.waitingOn) {
+        storage.removeItem(WAITING_ON_STORAGE_KEY);
+      } else {
+        storage.setItem(WAITING_ON_STORAGE_KEY, waitingOn);
+      }
+    }
+    if (patch.groupByProject !== undefined) {
+      storage.setItem(GROUP_BY_PROJECT_STORAGE_KEY, String(Boolean(patch.groupByProject)));
+    }
+    if (patch.project !== undefined) {
+      const projectKey = threadProjectFilterStorageKey(accountScope);
+      if (projectKey && !isCacheScopeSigningOut(accountScope)) {
+        const currentGens = storage.getItem
+          ? readInvalidationGenerations(
+              extractCacheScope(accountScope),
+              storage as Pick<Storage, 'getItem'>,
+            )
+          : { scopeGen: 0, globalGen: 0 };
+        if (
+          expectedGenerations &&
+          (currentGens.scopeGen > expectedGenerations.scopeGen ||
+            currentGens.globalGen > expectedGenerations.globalGen)
+        ) {
+          return;
+        }
+        const project = normalizeProjectFilter(patch.project);
+        if (project === DEFAULT_THREAD_FILTERS.project) {
+          storage.removeItem(projectKey);
+        } else {
+          const stampGens = expectedGenerations ?? currentGens;
+          storage.setItem(
+            projectKey,
+            JSON.stringify({
+              v: 1,
+              project,
+              scopeGen: stampGens.scopeGen,
+              globalGen: stampGens.globalGen,
+            }),
+          );
+        }
+      }
+    }
+  } catch {
+    // Ignore storage quota or private-mode errors
+  }
+}
+
+export function saveThreadFilters(
+  filters: ThreadFiltersState,
+  accountScope?: string | null,
+  storage: (Pick<Storage, 'setItem' | 'removeItem'> & Partial<Pick<Storage, 'getItem'>>) | null = getDefaultStorage(),
+): void {
+  saveThreadFiltersPatch(filters, accountScope, storage);
+}
+
 export const TIME_RANGE_OPTIONS: ReadonlyArray<{
   value: TimeRangeFilter;
   label: string;
