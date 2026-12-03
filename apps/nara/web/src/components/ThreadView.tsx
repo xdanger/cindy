@@ -669,8 +669,6 @@ const EMPTY_STASHED_DRAFTS: readonly StashedComposerDraft[] = [];
 const MAX_AUTO_BACKFILL_PAGES = 5;
 const MAX_FAILED_AUTO_RETRIES = 3;
 const OLDER_RETRY_COOLDOWN_MS = 5_000;
-// Below this dock width the inline tools would leave too little room for the text.
-const COMPOSER_INLINE_TOOLS_MIN_WIDTH_PX = 560;
 
 export function ThreadView({
   accountScope = '',
@@ -930,12 +928,6 @@ export function ThreadView({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<MarkdownComposerHandle | null>(null);
   const composerBoxRef = useRef<HTMLDivElement | null>(null);
-  const composerBodyRef = useRef<HTMLDivElement | null>(null);
-  const composerLayoutRef = useRef({ threadId: activeThread.id, fresh: true });
-  const [composerMultiline, setComposerMultiline] = useState(false);
-  const [composerNarrow, setComposerNarrow] = useState(false);
-  const composerMultilineRef = useRef(composerMultiline);
-  composerMultilineRef.current = composerMultiline;
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const queueMenuRef = useRef<HTMLDivElement | null>(null);
   const activeThreadIdRef = useRef<string>(activeThread.id);
@@ -2194,47 +2186,7 @@ export function ThreadView({
   const useQueueDropdownMenu = isMobile || isCoarsePointer;
   const composerLocked = sending || withdrawingEditClientId !== null;
 
-  // The dock keeps its tools beside a single line of text and drops them to their own row once
-  // the draft wraps. That row stays until the draft empties: widening the text column on
-  // expansion can unwrap the text, and following it back would flip the layout on every keystroke.
-  // A dock too narrow to fit both (split panes, phones) always uses the two-row layout.
-  const measureComposerMultiline = useCallback(() => {
-    const editor = composerBodyRef.current?.querySelector<HTMLElement>('.nara-md-composer');
-    if (!editor) return false;
-    const lineHeight = Number.parseFloat(getComputedStyle(editor).lineHeight);
-    return Number.isFinite(lineHeight) && editor.scrollHeight > lineHeight * 1.5;
-  }, []);
-  useEffect(() => {
-    // A thread switch delivers that thread's draft one commit later, so the first draft change
-    // after it is measured from scratch instead of inheriting the previous thread's row.
-    const switchedThread = composerLayoutRef.current.threadId !== activeThread.id;
-    const fresh = composerLayoutRef.current.fresh || switchedThread;
-    composerLayoutRef.current = { threadId: activeThread.id, fresh: switchedThread };
-    const next = !draft
-      ? false
-      : fresh
-        ? measureComposerMultiline()
-        : composerMultilineRef.current || measureComposerMultiline();
-    if (next !== composerMultilineRef.current) setComposerMultiline(next);
-  }, [activeThread.id, draft, measureComposerMultiline]);
-  useEffect(() => {
-    const box = composerBoxRef.current;
-    const editor = composerBodyRef.current?.querySelector<HTMLElement>('.nara-md-composer');
-    if (!box || !editor || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(() => {
-      setComposerNarrow(box.clientWidth < COMPOSER_INLINE_TOOLS_MIN_WIDTH_PX);
-      if (!composerMultilineRef.current && measureComposerMultiline()) setComposerMultiline(true);
-    });
-    observer.observe(box);
-    observer.observe(editor);
-    return () => observer.disconnect();
-  }, [activeThread.id, measureComposerMultiline]);
   const composerHasInput = Boolean(draft.trim()) || attachments.items.length > 0;
-  const composerExpanded =
-    isMobile ||
-    composerNarrow ||
-    attachments.items.length > 0 ||
-    (composerMultiline && draft.length > 0);
 
   // Feeds the pointer position to the dock's edge light; written straight to the element so
   // pointer movement never re-renders the thread.
@@ -4375,7 +4327,7 @@ export function ThreadView({
           )}
           <div
             ref={composerBoxRef}
-            className={`nara-composer-box nara-dock ${composerExpanded ? 'is-expanded' : ''} ${
+            className={`nara-composer-box nara-dock ${
               permissionPickerOpen ||
               modelPickerOpen ||
               slash.open ||
@@ -4418,7 +4370,7 @@ export function ThreadView({
                 <span>{t('composer.attachDropHint')}</span>
               </div>
             )}
-            <div ref={composerBodyRef} className="nara-dock-body">
+            <div className="nara-dock-body">
               <ComposerAttachmentTray
                 items={attachments.items}
                 disabled={composerLocked}
