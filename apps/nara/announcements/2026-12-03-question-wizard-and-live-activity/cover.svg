@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 240" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="640" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1A1836"/>
+      <stop offset="52%" stop-color="#2D2658"/>
+      <stop offset="100%" stop-color="#162744"/>
+    </linearGradient>
+    <radialGradient id="glowA" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(200 120) scale(220 140)">
+      <stop offset="0%" stop-color="#E8A16D" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#E8A16D" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowB" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(480 130) rotate(-14) scale(200 130)">
+      <stop offset="0%" stop-color="#8EC7E4" stop-opacity="0.3"/>
+      <stop offset="100%" stop-color="#8EC7E4" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="beacon" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(404 164) scale(22)">
+      <stop offset="0%" stop-color="#8EC7E4" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#8EC7E4" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="640" height="240" fill="url(#bg)"/>
+  <rect width="640" height="240" fill="url(#glowA)"/>
+  <rect width="640" height="240" fill="url(#glowB)"/>
+
+  <!-- Subtle grid -->
+  <g stroke="#FFFFFF" stroke-opacity="0.06" stroke-width="1">
+    <path d="M0 60H640M0 120H640M0 180H640"/>
+    <path d="M128 0V240M256 0V240M384 0V240M512 0V240"/>
+  </g>
+
+  <!-- Question wizard card -->
+  <rect x="64" y="34" width="268" height="172" rx="16" fill="url(#glass)" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="1.2"/>
+  <!-- Segmented progress -->
+  <rect x="82" y="50" width="40" height="6" rx="3" fill="#E8A16D"/>
+  <rect x="128" y="50" width="40" height="6" rx="3" fill="#E8A16D" fill-opacity="0.9"/>
+  <rect x="174" y="50" width="40" height="6" rx="3" fill="#FFFFFF" fill-opacity="0.22"/>
+  <rect x="220" y="50" width="40" height="6" rx="3" fill="#FFFFFF" fill-opacity="0.22"/>
+  <!-- Prev / next chevrons -->
+  <path d="M286 49L282 53L286 57" stroke="#F2EFF9" stroke-opacity="0.55" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M304 49L308 53L304 57" stroke="#F2EFF9" stroke-opacity="0.85" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Question line -->
+  <rect x="82" y="72" width="168" height="7" rx="3.5" fill="#F2EFF9" fill-opacity="0.85"/>
+  <rect x="82" y="86" width="116" height="6" rx="3" fill="#DFDAEE" fill-opacity="0.42"/>
+  <!-- Recommended option -->
+  <rect x="82" y="104" width="232" height="28" rx="9" fill="#E8A16D" fill-opacity="0.14" stroke="#E8A16D" stroke-opacity="0.5"/>
+  <rect x="82" y="104" width="4" height="28" rx="2" fill="#E8A16D"/>
+  <rect x="98" y="115" width="104" height="6" rx="3" fill="#F2EFF9" fill-opacity="0.8"/>
+  <path d="M298 110L300.2 115.8L306 118L300.2 120.2L298 126L295.8 120.2L290 118L295.8 115.8Z" fill="#F5C59A"/>
+  <!-- Other options -->
+  <rect x="82" y="138" width="232" height="26" rx="9" fill="#171521" fill-opacity="0.45" stroke="#FFFFFF" stroke-opacity="0.1"/>
+  <rect x="98" y="148" width="84" height="6" rx="3" fill="#DFDAEE" fill-opacity="0.45"/>
+  <rect x="82" y="170" width="232" height="26" rx="9" fill="#171521" fill-opacity="0.45" stroke="#FFFFFF" stroke-opacity="0.1"/>
+  <rect x="98" y="180" width="120" height="6" rx="3" fill="#DFDAEE" fill-opacity="0.38"/>
+
+  <!-- Activity rail -->
+  <rect x="382" y="34" width="208" height="172" rx="16" fill="#171521" fill-opacity="0.4" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.2"/>
+  <!-- Header ring -->
+  <circle cx="404" cy="58" r="7" stroke="#8EC7E4" stroke-opacity="0.35" stroke-width="2"/>
+  <path d="M404 51A7 7 0 0 1 411 58" stroke="#8EC7E4" stroke-width="2" stroke-linecap="round"/>
+  <rect x="420" y="55" width="72" height="6" rx="3" fill="#F2EFF9" fill-opacity="0.8"/>
+  <rect x="498" y="55" width="22" height="6" rx="3" fill="#DFDAEE" fill-opacity="0.35"/>
+  <!-- Rail line -->
+  <path d="M404 66V164" stroke="#FFFFFF" stroke-opacity="0.2" stroke-width="1"/>
+  <!-- Done steps -->
+  <circle cx="404" cy="86" r="3.5" fill="#DFDAEE" fill-opacity="0.55"/>
+  <rect x="418" y="83" width="96" height="6" rx="3" fill="#DFDAEE" fill-opacity="0.38"/>
+  <circle cx="404" cy="112" r="3.5" fill="#DFDAEE" fill-opacity="0.55"/>
+  <rect x="418" y="109" width="122" height="6" rx="3" fill="#DFDAEE" fill-opacity="0.38"/>
+  <circle cx="404" cy="138" r="3.5" fill="#E86D7A" fill-opacity="0.85"/>
+  <rect x="418" y="135" width="74" height="6" rx="3" fill="#DFDAEE" fill-opacity="0.34"/>
+  <!-- Live step with beacon -->
+  <circle cx="404" cy="164" r="22" fill="url(#beacon)"/>
+  <circle cx="404" cy="164" r="11" stroke="#8EC7E4" stroke-opacity="0.35" stroke-width="1.2"/>
+  <circle cx="404" cy="164" r="4.5" fill="#8EC7E4"/>
+  <rect x="418" y="161" width="108" height="6" rx="3" fill="#F2EFF9" fill-opacity="0.78"/>
+  <rect x="418" y="161" width="36" height="6" rx="3" fill="#FFFFFF" fill-opacity="0.45"/>
+</svg>
