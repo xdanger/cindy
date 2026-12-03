@@ -131,19 +131,13 @@ export function threadTitleTagColor(tags?: readonly TaskTag[]): TaskTagColor | u
 export function ThreadTagDots({ tags }: { tags?: readonly TaskTag[] }) {
   const { locale, t } = useI18n();
   if (!tags || tags.length === 0) return null;
-  const titleColor = threadTitleTagColor(tags);
-  const inTitle = tags.length === 1 && titleColor !== undefined;
   const visible = tags.slice(0, 4);
   const label = formatLocalizedList(
     tags.map((tag) => resolveTagDisplayName(tag, t)),
     locale,
   );
   return (
-    <span
-      className={`nara-thread-tag-dots ${inTitle ? 'is-in-title' : ''} ${titleColor === 'white' ? 'is-white' : ''}`}
-      aria-label={label}
-      title={label}
-    >
+    <span className="nara-thread-tag-dots" aria-label={label} title={label}>
       {visible.map((tag) => (
         <span
           key={tag.id}

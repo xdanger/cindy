@@ -88,14 +88,14 @@
 
   /* Tagged thread titles. Lightness and chroma follow Amp's thread colors:
    * one pair for resting rows, a stronger pair for the selected row. White
-   * cannot read on a light sidebar, so it keeps the default title and its dot. */
+   * cannot read on a light sidebar, so there it keeps the default title color
+   * and its dot alone marks the tag. */
   --nara-tag-text-l: 48%;
   --nara-tag-text-c: 0.18;
   --nara-tag-text-strong-l: 46%;
   --nara-tag-text-strong-c: 0.18;
   --nara-tag-text-white: var(--nara-fg);
   --nara-tag-text-white-strong: var(--nara-fg);
-  --nara-tag-white-dot-display: inline-flex;
 
   --nara-shimmer-base: #5a546a;
   --nara-shimmer-mid: #171428;
@@ -233,7 +233,6 @@ html[data-nara-mobile-keyboard="open"] {
   --nara-tag-text-strong-c: 0.12;
   --nara-tag-text-white: #f0f0f0;
   --nara-tag-text-white-strong: #ffffff;
-  --nara-tag-white-dot-display: none;
 
   --nara-shimmer-base: #a9a3b9;
   --nara-shimmer-mid: #d4d2db;
@@ -328,7 +327,6 @@ html[data-nara-mobile-keyboard="open"] {
     --nara-tag-text-strong-c: 0.12;
     --nara-tag-text-white: #f0f0f0;
     --nara-tag-text-white-strong: #ffffff;
-    --nara-tag-white-dot-display: none;
 
     --nara-shimmer-base: #a9a3b9;
     --nara-shimmer-mid: #d4d2db;
@@ -11220,15 +11218,6 @@ button:disabled {
   border-radius: 999px;
   border: 1px solid var(--nara-shell);
   flex-shrink: 0;
-}
-
-/* A lone tag already colors the title, so its dot would say the same thing twice. */
-.nara-thread-tag-dots.is-in-title {
-  display: none;
-}
-
-.nara-thread-tag-dots.is-in-title.is-white {
-  display: var(--nara-tag-white-dot-display);
 }
 
 .nara-thread-row.active .nara-thread-tag-dot {

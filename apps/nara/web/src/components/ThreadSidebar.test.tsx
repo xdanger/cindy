@@ -23,7 +23,6 @@ vi.hoisted(() => {
 });
 
 import { I18nProvider } from '../i18n';
-import type { TaskTag } from '@cindy/maker-shared';
 import { DEFAULT_THREAD_FILTERS } from '../threadFilters';
 import type { BuddyProfile, UnifiedThread } from '../types';
 import { BuddySidebar } from './BuddySidebar';
@@ -667,45 +666,5 @@ describe('Thread list keyboard navigation', () => {
     } finally {
       vi.unstubAllGlobals();
     }
-  });
-
-  // Basis: A tagged thread shows its first tag's color on the title; a lone colored tag folds its dot because the title already carries it, while several tags keep their dots.
-  // Coverage gap: No test rendered a tagged thread row, so the title color and the dot fallback were unverified.
-  // Minimal failing input: A thread with one red tag rendered a default-colored title beside a red dot.
-  it('colors a tagged thread title with its first tag and keeps dots only when they add information', () => {
-    const tag = (id: string, color: TaskTag['color']): TaskTag => ({
-      id,
-      name: id,
-      color,
-      favoriteOrder: null,
-      revision: 1,
-    });
-    renderThreadSidebar({
-      threads: [
-        makeThread({ id: 't-plain', title: 'Plain', updatedAt: 5_000 }),
-        makeThread({ id: 't-red', title: 'Red', updatedAt: 4_000, tags: [tag('a', 'red')] }),
-        makeThread({
-          id: 't-two',
-          title: 'Two',
-          updatedAt: 3_000,
-          tags: [tag('b', 'blue'), tag('c', 'green')],
-        }),
-        makeThread({ id: 't-none', title: 'None', updatedAt: 2_000, tags: [tag('d', 'none')] }),
-      ],
-    });
-
-    const summary = threadRows().map((row) => {
-      const dots = row.querySelector('.nara-thread-tag-dots');
-      return [
-        row.querySelector('.nara-thread-title')?.getAttribute('data-tag-color') ?? null,
-        dots ? (dots.classList.contains('is-in-title') ? 'folded' : 'shown') : 'absent',
-      ];
-    });
-    expect(summary).toEqual([
-      [null, 'absent'],
-      ['red', 'folded'],
-      ['blue', 'shown'],
-      [null, 'shown'],
-    ]);
   });
 });
