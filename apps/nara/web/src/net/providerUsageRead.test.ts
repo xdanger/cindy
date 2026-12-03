@@ -21,6 +21,7 @@ import {
   mergeUsageAccounts,
   parseUsageOverview,
   retainedUsageAccount,
+  usageLevel,
   type UsageAccount,
 } from '../providerUsage';
 import { readDeviceProviderUsage, type UsageInvoke } from './providerUsageRead';
@@ -344,6 +345,16 @@ describe('usage ordering and pace', () => {
       ['claude', ['roomy', 'tight', 'limited-soon', 'limited-late', 'signed-out']],
       ['codex', ['codex']],
     ]);
+  });
+
+  it.each([
+    [31, 'normal'],
+    [30, 'warn'],
+    [11, 'warn'],
+    [10, 'error'],
+    [0, 'error'],
+  ] as const)('colors %i%% left as %s, the same thresholds as every other Cindy surface', (left, level) => {
+    expect(usageLevel(left)).toBe(level);
   });
 
   it('binds on the tightest window and places the even-pace mark from the reset time', () => {

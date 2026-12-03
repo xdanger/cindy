@@ -408,11 +408,11 @@ export const api = {
   getRunnerRemoteCatalogs: (deviceId: string): Promise<RunnerRemoteCatalogsResult> =>
     runtime.getRunnerRemoteCatalogs(deviceId),
 
-  readProviderUsage: (deviceId: string): Promise<ProviderUsageDeviceRead> =>
-    runtime.readProviderUsage(deviceId),
+  readProviderUsage: (deviceId: string, signal?: AbortSignal): Promise<ProviderUsageDeviceRead> =>
+    runtime.readProviderUsage(deviceId, signal),
 
-  readUsageOverview: (deviceId: string): Promise<UsageOverview | null> =>
-    runtime.readUsageOverview(deviceId),
+  readUsageOverview: (deviceId: string, signal?: AbortSignal): Promise<UsageOverview | null> =>
+    runtime.readUsageOverview(deviceId, signal),
 
   listSlashCommands: (params: ListSlashCommandsParams): Promise<ListSlashCommandsResult> =>
     runtime.listSlashCommands(params),

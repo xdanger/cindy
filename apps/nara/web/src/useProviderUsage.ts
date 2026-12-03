@@ -19,8 +19,8 @@ let release: (() => void) | null = null;
 function ensureStore(): ProviderUsageStore {
   if (store) return store;
   const created = new ProviderUsageStore({
-    readDevice: (deviceId) => api.readProviderUsage(deviceId),
-    readOverview: (deviceId) => api.readUsageOverview(deviceId),
+    readDevice: (deviceId, signal) => api.readProviderUsage(deviceId, signal),
+    readOverview: (deviceId, signal) => api.readUsageOverview(deviceId, signal),
     now: () => Date.now(),
   });
   const offEvents = api.subscribeEvents((event) => {

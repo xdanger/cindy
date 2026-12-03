@@ -11,6 +11,7 @@
 import type { ProviderView } from '@cindy/model-providers';
 import { isOpenAiSubscriptionProvider } from '@cindy/model-providers/provider-identity';
 import { matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
+import { quotaLevelFromRemaining } from '@cindy/maker-shared/quota-level';
 import { isXaiWeeklyUsageCurrent } from '@cindy/maker-shared/subscription-usage';
 import type { XaiSubscriptionUsageSnapshot } from '@cindy/maker-shared/subscription-usage';
 
@@ -687,11 +688,13 @@ export function remainingPercent(window: UsageWindow): number {
   return clampPercent(100 - window.usedPercent);
 }
 
-/** A fifth left is worth a glance; a twentieth left means the next task may not finish. */
+/**
+ * The shared quota rule every Cindy surface colors by (30% or less left warns, 10% or less is
+ * critical), so a window never reads calm here and yellow on the desktop.
+ */
 export function usageLevel(remaining: number): UsageLevel {
-  if (remaining <= 5) return 'error';
-  if (remaining <= 20) return 'warn';
-  return 'normal';
+  const level = quotaLevelFromRemaining(remaining);
+  return level === 'crit' ? 'error' : level;
 }
 
 /**

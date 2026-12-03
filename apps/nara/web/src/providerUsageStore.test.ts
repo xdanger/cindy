@@ -57,9 +57,11 @@ function harness() {
   const overviewAsked: string[] = [];
   const overviews = new Map<string, UsageOverview | null>();
   const readDevice = vi.fn(
-    (deviceId: string) =>
+    (deviceId: string, signal?: AbortSignal) =>
       new Promise<ProviderUsageDeviceRead>((resolve, reject) => {
         pending.push({ deviceId, resolve, reject });
+        // Like the runtime: once the page is gone, work not yet sent is refused.
+        signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
       }),
   );
   const store = new ProviderUsageStore({
@@ -140,7 +142,7 @@ describe('ProviderUsageStore', () => {
     store.notifyChanged('unknown-device');
     await vi.advanceTimersByTimeAsync(USAGE_PUSH_MERGE_MS);
 
-    expect(readDevice.mock.calls).toEqual([['mac']]);
+    expect(readDevice.mock.calls.map(([id]) => id)).toEqual(['mac']);
   });
 
   it('turns steady notifications into spaced reads and still reads after the last change', async () => {
@@ -295,6 +297,26 @@ describe('ProviderUsageStore', () => {
     expect(store.isRetained()).toBe(false);
   });
 
+  it('cuts short a read still under way when the page closes, and reads again on return', async () => {
+    const { store, readDevice, settle } = harness();
+    store.setRunners([runner('mac')]);
+    const unsubscribe = store.subscribe(() => undefined);
+    const signal = readDevice.mock.calls[0]![1]!;
+    expect(signal.aborted).toBe(false);
+
+    unsubscribe();
+    expect(signal.aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    // Interrupted is not failed: the runner is not reported unreadable.
+    expect(store.getSnapshot().unreadableDeviceIds).toEqual([]);
+
+    store.subscribe(() => undefined);
+    expect(readDevice).toHaveBeenCalledTimes(2);
+    expect(readDevice.mock.calls[1]![1]!.aborted).toBe(false);
+    await settle();
+    expect(store.getSnapshot().accounts).toHaveLength(1);
+  });
+
   it('drops an answer that arrives after the account changed', async () => {
     const { store, pending, settle } = harness();
     store.setRunners([runner('mac')]);
@@ -408,7 +430,7 @@ describe('ProviderUsageStore', () => {
     const asked: string[] = [];
     const store = new ProviderUsageStore({
       readDevice: () => new Promise(() => undefined),
-      readOverview: (deviceId) => {
+      readOverview: (deviceId: string) => {
         asked.push(deviceId);
         return new Promise((resolve) => pendingOverview.push(resolve));
       },

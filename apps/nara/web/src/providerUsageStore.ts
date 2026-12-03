@@ -68,8 +68,9 @@ export interface ProviderUsageSnapshot {
 }
 
 export interface ProviderUsageStoreDeps {
-  readDevice(deviceId: string): Promise<ProviderUsageDeviceRead>;
-  readOverview(deviceId: string): Promise<UsageOverview | null>;
+  /** `signal` aborts when the page stops watching: nothing not yet sent may be sent after. */
+  readDevice(deviceId: string, signal: AbortSignal): Promise<ProviderUsageDeviceRead>;
+  readOverview(deviceId: string, signal: AbortSignal): Promise<UsageOverview | null>;
   now(): number;
 }
 
@@ -113,6 +114,8 @@ export class ProviderUsageStore {
   /** undefined until the owner says whose data this is. */
   private accountScope: string | undefined;
   private overviewInFlight = false;
+  /** Aborted whenever the page stops watching; replaced when it starts again. */
+  private watch = new AbortController();
   /** Called when the retained data is dropped, so the owner can release its listeners. */
   onRelease: (() => void) | null = null;
 
@@ -270,6 +273,7 @@ export class ProviderUsageStore {
   }
 
   private activate(): void {
+    if (this.watch.signal.aborted) this.watch = new AbortController();
     if (this.pollTimer === null) {
       this.pollTimer = setInterval(() => this.refreshStale(), USAGE_POLL_MS);
     }
@@ -277,6 +281,7 @@ export class ProviderUsageStore {
   }
 
   private deactivate(): void {
+    this.watch.abort();
     if (this.pollTimer !== null) {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
@@ -342,15 +347,23 @@ export class ProviderUsageStore {
     }
     state.startedAtMs = this.deps.now();
     this.running += 1;
+    const signal = this.watch.signal;
     let read: ProviderUsageDeviceRead | null = null;
     try {
-      read = await this.deps.readDevice(deviceId);
+      read = await this.deps.readDevice(deviceId, signal);
     } catch {
       read = null;
     }
     if (generation !== this.generation) return;
     this.running -= 1;
     state.inFlight = false;
+    if (!read && signal.aborted) {
+      // Cut short because the page went away, not because the runner failed: read on return.
+      state.dirty = true;
+      state.pending = false;
+      this.drain();
+      return;
+    }
     if (this.devices.get(deviceId) === state) {
       if (read) {
         state.read = withRetainedFailures(read, state.read);
@@ -380,7 +393,7 @@ export class ProviderUsageStore {
       // The page may have closed while the previous runner was answering.
       if (!this.isActive()) break;
       try {
-        overview = await this.deps.readOverview(runner.deviceId);
+        overview = await this.deps.readOverview(runner.deviceId, this.watch.signal);
       } catch {
         overview = null;
       }

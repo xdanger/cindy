@@ -3780,14 +3780,14 @@ export class DemoNaraRuntime {
     return null;
   }
 
-  async readProviderUsage(deviceId: string): Promise<ProviderUsageDeviceRead> {
+  async readProviderUsage(deviceId: string, _signal?: AbortSignal): Promise<ProviderUsageDeviceRead> {
     if (this.scenario === 'empty') {
       return { deviceId, accounts: [], failedProviderIds: [], readAtMs: Date.now() };
     }
     return readDemoProviderUsage(deviceId, Date.now());
   }
 
-  async readUsageOverview(deviceId: string): Promise<UsageOverview | null> {
+  async readUsageOverview(deviceId: string, _signal?: AbortSignal): Promise<UsageOverview | null> {
     if (this.scenario === 'empty') return null;
     return readDemoUsageOverview(deviceId, Date.now());
   }
