@@ -23,6 +23,7 @@ import {
   ShieldCheck,
   SquarePen,
   Sun,
+  Users,
 } from 'lucide-react';
 import { api } from './api';
 import { randomUuid } from './net/browserCrypto';
@@ -112,6 +113,23 @@ import {
 import { DEFAULT_THREAD_FILTERS, type ThreadFiltersState } from './threadFilters';
 import { formatInteractionNotificationSummary } from './components/InteractionCard';
 import { ThreadView, type StreamingState } from './components/ThreadView';
+import { OrcaCollabPanel } from './components/OrcaCollabPanel';
+import { OrcaWorkerModal, type OrcaWorkerModalMode } from './components/OrcaWorkerModal';
+import {
+  clampOrcaPanelWidth,
+  DEFAULT_ORCA_PANEL_WIDTH,
+  isOrcaLeadThread,
+  isOrcaWorkerThread,
+  loadOrcaPanelCollapsed,
+  loadOrcaPanelWidth,
+  parseOrcaRemoteLead,
+  projectSidebarThreadsWithOrca,
+  resolveOrcaLeadThreadKeyForWorker,
+  resolveWorkerThreadKey,
+  saveOrcaPanelCollapsed,
+  saveOrcaPanelWidth,
+} from './orca';
+import { useOrcaTeam } from './useOrcaTeam';
 import {
   applyStreamingText,
   applyStreamingThinking,
@@ -3598,7 +3616,10 @@ export function App() {
                 'pinnedAt' in patch ||
                 'snoozedUntil' in patch ||
                 'userSendAt' in patch ||
-                'tags' in patch
+                'tags' in patch ||
+                'orcaRole' in patch ||
+                'orcaLeadSessionId' in patch ||
+                'orcaRemoteLead' in patch
               ) {
                 setThreads((prev) => {
                   let changed = false;
@@ -3639,6 +3660,22 @@ export function App() {
                             ? new Date(patch.userSendAt).toISOString()
                             : null
                         : th.userSendAt;
+                    const nextOrcaRole =
+                      'orcaRole' in patch
+                        ? typeof patch.orcaRole === 'string' && patch.orcaRole.trim()
+                          ? patch.orcaRole.trim()
+                          : null
+                        : th.orcaRole;
+                    const nextOrcaLeadSessionId =
+                      'orcaLeadSessionId' in patch
+                        ? typeof patch.orcaLeadSessionId === 'string' && patch.orcaLeadSessionId.trim()
+                          ? patch.orcaLeadSessionId.trim()
+                          : null
+                        : th.orcaLeadSessionId;
+                    const nextOrcaRemoteLead =
+                      'orcaRemoteLead' in patch
+                        ? parseOrcaRemoteLead(patch.orcaRemoteLead)
+                        : th.orcaRemoteLead;
                     return {
                       ...th,
                       title: nextTitle,
@@ -3647,6 +3684,9 @@ export function App() {
                       snoozedUntil: nextSnoozedUntil,
                       snoozedAt: nextSnoozedAt,
                       userSendAt: nextUserSendAt,
+                      orcaRole: nextOrcaRole,
+                      orcaLeadSessionId: nextOrcaLeadSessionId,
+                      orcaRemoteLead: nextOrcaRemoteLead,
                       ...('tags' in patch ? { tags: normalizeTaskTags(patch.tags) } : {}),
                     };
                   });
@@ -4114,13 +4154,15 @@ export function App() {
   const scheduleIndex = useMemo(() => buildThreadScheduleIndex(schedules), [schedules]);
   const nonBuddyThreads = useMemo(
     () =>
-      applyScheduleBindingsToThreads(
-        mergeThreadsWithPendingCreations(
-          threads.filter((t) => !t.isBuddyThread),
-          pendingCreationsById,
-          statusMode,
+      projectSidebarThreadsWithOrca(
+        applyScheduleBindingsToThreads(
+          mergeThreadsWithPendingCreations(
+            threads.filter((t) => !t.isBuddyThread),
+            pendingCreationsById,
+            statusMode,
+          ),
+          scheduleIndex,
         ),
-        scheduleIndex,
       ),
     [threads, pendingCreationsById, statusMode, scheduleIndex],
   );
@@ -4158,6 +4200,224 @@ export function App() {
     activeThreadTabsState,
     routeTabIdForActiveThread,
   );
+  const routeWorkerIdForActiveThread =
+    activeThread &&
+    (effectiveBackgroundRoute.kind === 'threads' || effectiveBackgroundRoute.kind === 'buddy') &&
+    effectiveBackgroundRoute.threadId === activeThread.id
+      ? effectiveBackgroundRoute.workerId
+      : undefined;
+
+  const [orcaPanelWidth, setOrcaPanelWidth] = useState<number>(() => loadOrcaPanelWidth());
+  const [resizingOrcaPanel, setResizingOrcaPanel] = useState(false);
+  const [orcaPanelCollapsed, setOrcaPanelCollapsed] = useState<boolean>(() =>
+    loadOrcaPanelCollapsed(),
+  );
+  const [mobileOrcaOpen, setMobileOrcaOpen] = useState(false);
+  const [orcaModalMode, setOrcaModalMode] = useState<OrcaWorkerModalMode | null>(null);
+
+  const activeIsOrcaLead = isOrcaLeadThread(activeThread);
+  const canStartOrcaCollab = Boolean(
+    activeThread &&
+      !activeIsOrcaLead &&
+      !isOrcaWorkerThread(activeThread) &&
+      !activeThread.orcaRemoteLead &&
+      !activeThread.isBuddyThread &&
+      activeThread.status === 'active' &&
+      activeThread.executorOnline &&
+      controller?.status === 'online',
+  );
+
+  // When landing directly on a `?worker=` URL, ensure the collaboration panel opens.
+  useEffect(() => {
+    if (!activeIsOrcaLead) {
+      setMobileOrcaOpen(false);
+      return;
+    }
+    if (routeWorkerIdForActiveThread) {
+      setOrcaPanelCollapsed(false);
+      if (isMobile) setMobileOrcaOpen(true);
+    }
+  }, [activeThread?.id, activeIsOrcaLead, routeWorkerIdForActiveThread, isMobile]);
+
+  // Redirect direct visits to an Orca worker thread URL to its owning Lead with `?worker=...`.
+  useEffect(() => {
+    if (!activeThread || !auth?.authenticated) return;
+    const isDirectWorker =
+      isOrcaWorkerThread(activeThread) ||
+      Boolean(activeThread.orcaRemoteLead && activeThread.orcaRemoteLead.releasedAt == null);
+    if (!isDirectWorker) return;
+    let cancelled = false;
+    const redirectToLead = (leadThreadKey: string) => {
+      if (cancelled || !leadThreadKey || leadThreadKey === activeThread.id) return;
+      navigate(
+        {
+          kind: 'threads',
+          statusMode: activeThread.status === 'archived' ? 'archived' : 'active',
+          threadId: leadThreadKey,
+          workerId: activeThread.sessionId,
+        },
+        true,
+      );
+    };
+    const knownLeadKey = resolveOrcaLeadThreadKeyForWorker(activeThread);
+    if (knownLeadKey) {
+      redirectToLead(knownLeadKey);
+      return () => {
+        cancelled = true;
+      };
+    }
+    if (controller?.status === 'online' && activeThread.executorOnline) {
+      void api
+        .getOrcaLeadByWorkerThread(activeThread.id)
+        .then((leadKey) => {
+          if (leadKey) redirectToLead(leadKey);
+        })
+        .catch(() => undefined);
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [activeThread, auth?.authenticated, controller?.status, navigate]);
+
+  const syncActiveThreadWorkerInUrl = useCallback(
+    (workerSessionId: string | null) => {
+      const curRoute = routeRef.current;
+      if (curRoute.kind === 'threads' && curRoute.threadId) {
+        const nextRoute: NaraRoute = {
+          ...curRoute,
+          ...(workerSessionId ? { workerId: workerSessionId } : { workerId: undefined }),
+        };
+        navigate(nextRoute, true);
+      } else if (curRoute.kind === 'buddy' && curRoute.threadId) {
+        const nextRoute: NaraRoute = {
+          ...curRoute,
+          ...(workerSessionId ? { workerId: workerSessionId } : { workerId: undefined }),
+        };
+        navigate(nextRoute, true);
+      }
+    },
+    [navigate],
+  );
+
+  const orcaPanelVisible = Boolean(
+    activeIsOrcaLead && (isMobile ? mobileOrcaOpen : !orcaPanelCollapsed),
+  );
+
+  const orcaTeam = useOrcaTeam({
+    leadThread: activeThread,
+    routeWorkerId: routeWorkerIdForActiveThread,
+    panelVisible: orcaPanelVisible && !isOverlayOpen,
+    controllerOnline: controller?.status === 'online',
+    onSyncRouteWorkerId: syncActiveThreadWorkerInUrl,
+  });
+
+  const startOrcaPanelResize = useCallback(
+    (e: ReactPointerEvent<HTMLDivElement>) => {
+      if (isMobile) return;
+      e.preventDefault();
+      const startX = e.clientX;
+      const startWidth = orcaPanelWidth;
+      setResizingOrcaPanel(true);
+
+      const onMove = (ev: PointerEvent) => {
+        const delta = startX - ev.clientX;
+        const clamped = clampOrcaPanelWidth(startWidth + delta, window.innerWidth);
+        setOrcaPanelWidth(clamped);
+      };
+      const onUp = (ev: PointerEvent) => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+        setResizingOrcaPanel(false);
+        const finalWidth = clampOrcaPanelWidth(
+          startWidth + (startX - ev.clientX),
+          window.innerWidth,
+        );
+        setOrcaPanelWidth(finalWidth);
+        saveOrcaPanelWidth(finalWidth);
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+    },
+    [isMobile, orcaPanelWidth],
+  );
+
+  const resetOrcaPanelWidth = useCallback(() => {
+    setOrcaPanelWidth(DEFAULT_ORCA_PANEL_WIDTH);
+    saveOrcaPanelWidth(DEFAULT_ORCA_PANEL_WIDTH);
+  }, []);
+
+  const toggleOrcaPanel = useCallback(() => {
+    if (isMobile) {
+      setMobileOrcaOpen((prev) => !prev);
+      return;
+    }
+    setOrcaPanelCollapsed((prev) => {
+      const next = !prev;
+      saveOrcaPanelCollapsed(next);
+      return next;
+    });
+  }, [isMobile]);
+
+  const orcaAnyWorkerRunning = useMemo(
+    () =>
+      orcaTeam.workers.some((w) => {
+        if (w.status === 'running') return true;
+        if (!activeThread) return false;
+        return threadById.get(resolveWorkerThreadKey(activeThread.executorId, w))?.running === true;
+      }),
+    [orcaTeam.workers, activeThread, threadById],
+  );
+
+  const orcaAnyWorkerNeedsYou = useMemo(
+    () =>
+      orcaTeam.workers.some((w) => {
+        if (!activeThread) return false;
+        return threadById.get(resolveWorkerThreadKey(activeThread.executorId, w))?.needsYou === true;
+      }),
+    [orcaTeam.workers, activeThread, threadById],
+  );
+
+  const activeThreadCollabHeaderAction = activeIsOrcaLead ? (
+    <button
+      type="button"
+      className={`nara-orca-toggle-btn ${orcaPanelVisible ? 'active' : ''}`}
+      onClick={toggleOrcaPanel}
+      title={
+        orcaPanelVisible
+          ? t('orca.panel.toggleClose')
+          : t('orca.panel.toggleOpen', { count: orcaTeam.workers.length })
+      }
+      aria-label={
+        orcaPanelVisible
+          ? t('orca.panel.toggleClose')
+          : t('orca.panel.toggleOpen', { count: orcaTeam.workers.length })
+      }
+      aria-pressed={orcaPanelVisible}
+    >
+      <Users size={13} strokeWidth={1.9} />
+      {orcaTeam.workers.length > 0 && (
+        <span className="nara-orca-toggle-count">{orcaTeam.workers.length}</span>
+      )}
+      {orcaAnyWorkerNeedsYou ? (
+        <span className="nara-orca-toggle-dot needs" aria-hidden="true" />
+      ) : orcaAnyWorkerRunning ? (
+        <span className="nara-orca-toggle-dot running" aria-hidden="true" />
+      ) : null}
+    </button>
+  ) : canStartOrcaCollab ? (
+    <button
+      type="button"
+      className="nara-icon-btn"
+      onClick={() => setOrcaModalMode({ kind: 'start' })}
+      title={t('orca.action.start')}
+      aria-label={t('orca.action.start')}
+    >
+      <Users size={14} strokeWidth={1.85} />
+    </button>
+  ) : undefined;
+
   const onlineRunnerCount = useMemo(
     () => runners.filter((r) => r.online && r.remoteControlEnabled).length,
     [runners],
@@ -4184,6 +4444,7 @@ export function App() {
           statusMode: route.statusMode,
           threadId: route.threadId,
           ...(route.tabId ? { tabId: route.tabId } : {}),
+          ...(route.workerId ? { workerId: route.workerId } : {}),
         },
       });
     } else if (route.kind === 'buddy') {
@@ -4193,6 +4454,7 @@ export function App() {
           buddyId: route.buddyId,
           ...(route.threadId ? { threadId: route.threadId } : {}),
           ...(route.tabId ? { tabId: route.tabId } : {}),
+          ...(route.workerId ? { workerId: route.workerId } : {}),
         },
       });
     }
@@ -4212,6 +4474,7 @@ export function App() {
             statusMode: targetStatus,
             threadId: savedRoute.threadId,
             ...(savedRoute.tabId ? { tabId: savedRoute.tabId } : {}),
+            ...(savedRoute.workerId ? { workerId: savedRoute.workerId } : {}),
           },
           true,
         );
@@ -4225,6 +4488,7 @@ export function App() {
             buddyId: savedRoute.buddyId,
             ...(savedRoute.threadId ? { threadId: savedRoute.threadId } : {}),
             ...(savedRoute.tabId ? { tabId: savedRoute.tabId } : {}),
+            ...(savedRoute.workerId ? { workerId: savedRoute.workerId } : {}),
           },
           true,
         );
@@ -6312,6 +6576,20 @@ export function App() {
         }}
         onSelectThread={(thread) => {
           void openThread(thread, 'threads');
+          if (thread.orcaRole === 'lead' && thread.orcaAttentionWorkerId) {
+            setOrcaPanelCollapsed(false);
+            saveOrcaPanelCollapsed(false);
+            if (isMobile) setMobileOrcaOpen(true);
+            navigate(
+              {
+                kind: 'threads',
+                statusMode,
+                threadId: thread.id,
+                workerId: thread.orcaAttentionWorkerId,
+              },
+              true,
+            );
+          }
           if (isMobile) {
             setSearchQuery('');
             setSearchOpen(false);
@@ -6483,7 +6761,7 @@ export function App() {
 
   return (
     <div
-      className={`nara-shell ${isMobile ? 'is-mobile' : 'is-desktop'} ${resizingSidebar ? 'is-resizing' : ''}`}
+      className={`nara-shell ${isMobile ? 'is-mobile' : 'is-desktop'} ${resizingSidebar || resizingOrcaPanel ? 'is-resizing' : ''}`}
       style={shellStyle}
       onTouchStart={handleShellTouchStart}
       onTouchEnd={handleShellTouchEnd}
@@ -6702,32 +6980,38 @@ export function App() {
               </div>
             </div>
           ) : activeThread ? (
-            <ThreadView
-              accountScope={threadDraftScope}
-              featureTabs={activeThreadTabsState.tabs}
-              activeTabId={activeThreadTabId}
-              activeThread={activeThread}
-              messages={messages}
-              streaming={streaming}
-              pendingInteractions={pendingInteractions}
-              pendingInteractionsKnown={pendingInteractionsKnown}
-              inputProjection={inputProjection}
-              modelSwitchIntent={modelSwitchIntent}
-              pendingCreation={pendingCreationsById[activeThread.id] ?? null}
-              inTurn={inTurn}
-              awaitingTurnStart={awaitingTurnStart}
-              loadingMessages={loadingMessages}
-              hasMoreOlder={hasMoreOlderMessages}
-              loadingOlder={loadingOlderMessages}
-              canLoadOlderRemote={
-                controller?.status === 'online' && activeThread.executorOnline
-              }
-              onLoadOlder={handleLoadOlderMessages}
-              onTrimToRecentWindow={handleTrimToRecentWindow}
-              onRegisterScrollAnchorCapture={registerScrollAnchorCapture}
-              isMobile={isMobile}
-              covered={isOverlayOpen}
-              leadingControl={sidebarToggleControl}
+            <div className={`nara-thread-split ${orcaPanelVisible && !isMobile ? 'has-collab' : ''}`}>
+              <div
+                className="nara-thread-primary-pane"
+                style={isMobile && orcaPanelVisible ? { display: 'none' } : undefined}
+              >
+                <ThreadView
+                  accountScope={threadDraftScope}
+                  featureTabs={activeThreadTabsState.tabs}
+                  activeTabId={activeThreadTabId}
+                  activeThread={activeThread}
+                  messages={messages}
+                  streaming={streaming}
+                  pendingInteractions={pendingInteractions}
+                  pendingInteractionsKnown={pendingInteractionsKnown}
+                  inputProjection={inputProjection}
+                  modelSwitchIntent={modelSwitchIntent}
+                  pendingCreation={pendingCreationsById[activeThread.id] ?? null}
+                  inTurn={inTurn}
+                  awaitingTurnStart={awaitingTurnStart}
+                  loadingMessages={loadingMessages}
+                  hasMoreOlder={hasMoreOlderMessages}
+                  loadingOlder={loadingOlderMessages}
+                  canLoadOlderRemote={
+                    controller?.status === 'online' && activeThread.executorOnline
+                  }
+                  onLoadOlder={handleLoadOlderMessages}
+                  onTrimToRecentWindow={handleTrimToRecentWindow}
+                  onRegisterScrollAnchorCapture={registerScrollAnchorCapture}
+                  isMobile={isMobile}
+                  covered={isOverlayOpen || (isMobile && orcaPanelVisible)}
+                  leadingControl={sidebarToggleControl}
+                  headerExtraAction={activeThreadCollabHeaderAction}
               shortcuts={{
                 newThread: displayShortcuts.newThread,
                 sendMessage: displayShortcuts.sendMessage,
@@ -6975,6 +7259,54 @@ export function App() {
               onLoadMessageAroundClientId={handleLoadMessageAroundClientId}
               onToast={showToast}
             />
+              </div>
+              {orcaPanelVisible && !isMobile && (
+                <div
+                  className={`nara-collab-resizer ${resizingOrcaPanel ? 'active' : ''}`}
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label={t('orca.panel.resize')}
+                  title={t('orca.panel.resize')}
+                  onPointerDown={startOrcaPanelResize}
+                  onDoubleClick={resetOrcaPanelWidth}
+                />
+              )}
+              {orcaPanelVisible && (
+                <div
+                  className={`nara-collab-pane ${isMobile ? 'is-mobile' : ''}`}
+                  style={isMobile ? undefined : ({ width: orcaPanelWidth } as CSSProperties)}
+                >
+                  <OrcaCollabPanel
+                    accountScope={threadDraftScope}
+                    leadThread={activeThread}
+                    workers={orcaTeam.workers}
+                    loadingWorkers={orcaTeam.loading}
+                    settings={orcaTeam.settings}
+                    selectedWorker={orcaTeam.selectedWorker}
+                    threadById={threadById}
+                    runners={runners}
+                    controllerOnline={controller?.status === 'online'}
+                    isMobile={isMobile}
+                    covered={isOverlayOpen}
+                    sendMode={sendMode}
+                    shortcuts={{
+                      sendMessage: displayShortcuts.sendMessage,
+                      closeTab: displayShortcuts.closeTab,
+                    }}
+                    onSelectWorker={orcaTeam.selectWorker}
+                    onClosePanel={toggleOrcaPanel}
+                    onOpenCreateWorker={() => setOrcaModalMode({ kind: 'create' })}
+                    onOpenEditWorker={(worker) => setOrcaModalMode({ kind: 'edit', worker })}
+                    onArchiveWorker={(worker) => orcaTeam.archiveWorker(worker.workerId)}
+                    onDisableTeam={async () => {
+                      await orcaTeam.disableTeam();
+                      setMobileOrcaOpen(false);
+                    }}
+                    onToast={showToast}
+                  />
+                </div>
+              )}
+            </div>
           ) : (
             <HomeView
               onlineRunnerCount={onlineRunnerCount}
@@ -6989,6 +7321,32 @@ export function App() {
           )}
         </main>
       </div>
+
+      {orcaModalMode && activeThread && (
+        <OrcaWorkerModal
+          mode={orcaModalMode}
+          leadThread={activeThread}
+          existingWorkers={orcaTeam.workers}
+          runners={runners}
+          onClose={() => setOrcaModalMode(null)}
+          onStartCollab={async (opts) => {
+            await orcaTeam.enableTeam(opts);
+            setOrcaPanelCollapsed(false);
+            saveOrcaPanelCollapsed(false);
+            if (isMobile) setMobileOrcaOpen(true);
+            scheduleThreadsSync('orca:enable', true);
+          }}
+          onCreateWorker={async (opts) => {
+            await orcaTeam.createWorker(opts);
+            setOrcaPanelCollapsed(false);
+            saveOrcaPanelCollapsed(false);
+            scheduleThreadsSync('orca:worker-create', true);
+          }}
+          onUpdateWorker={async (workerId, patch) => {
+            await orcaTeam.updateWorker(workerId, patch);
+          }}
+        />
+      )}
 
       {/* Floating Amp-style Status Overlay Menu */}
       {route.kind === 'status' && (
