@@ -101,6 +101,7 @@ import { ThreadLiveStateStore, type ThreadLiveSnapshot } from './threadLiveState
 import { BrowserThreadAggregator, makeThreadKey, parseThreadKey } from './threads';
 import { threadDraftSync } from '../draftSync';
 import { newThreadDraftStore } from '../newThreadDraftStore';
+import { clearRichAnswerViewState } from '../richAnswerHost';
 import { draftCloudSocket, makeDraftScopeFromAuth } from '../draftCloudSocket';
 import {
   applyTurnCostPatchToMessages,
@@ -959,6 +960,7 @@ export class BrowserNaraRuntime {
         if (currentScope) {
           threadDraftSync.clearScope(currentScope);
           newThreadDraftStore.clearScope(currentScope);
+          clearRichAnswerViewState();
         }
         this.scopeGeneration += 1;
         this.activeScope = null;
@@ -1100,6 +1102,7 @@ export class BrowserNaraRuntime {
           if (prevScope) {
             threadDraftSync.clearScope(prevScope);
             newThreadDraftStore.clearScope(prevScope);
+            clearRichAnswerViewState();
             void this.localCache.clearScope(prevScope);
           }
         }
@@ -1628,6 +1631,7 @@ export class BrowserNaraRuntime {
           if (prevScope) {
             threadDraftSync.clearScope(prevScope);
             newThreadDraftStore.clearScope(prevScope);
+            clearRichAnswerViewState();
             void this.localCache.purgeScopeFromStorage(
               prevScope,
               () => !this.auth.hasPersistedSession() && this.activeScope !== prevScope,
@@ -3338,6 +3342,7 @@ export class BrowserNaraRuntime {
       if (prevScope) {
         threadDraftSync.clearScope(prevScope);
         newThreadDraftStore.clearScope(prevScope);
+        clearRichAnswerViewState();
         await this.localCache.clearScope(prevScope);
       }
       await this.auth.logout();

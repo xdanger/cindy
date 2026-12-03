@@ -18,6 +18,7 @@
 - **全站 URL 路由**：每个页面、Buddy、会话、Status Tab 与设置分区都必须对应独立可分享的 URL（[router.ts](web/src/router.ts)），刷新保持原位。
 - **多语言与术语一致**：所有 UI 文案通过 [i18n](web/src/i18n/index.tsx) 落地，默认匹配浏览器语言，未匹配回退英文（`en`），禁止中英混杂。
 - **可扩展快捷键**：所有全局快捷键统一在 [shortcuts.ts](web/src/shortcuts.ts) 声明并暴露到 `/settings/shortcuts`。
+- **答案组件跟随桌面端**：`cindy-ui` 的解析与求值只用 `@cindy/maker-shared/rich-answer`；[RichAnswer.tsx](web/src/components/RichAnswer.tsx) 与 [rich-answer.css](web/src/rich-answer.css) 移植自桌面端 `apps/desktop/src/renderer/components/chat/` 下的同名文件，合并 upstream 后对照桌面端的改动同步过来。
 - **更新公告**：按 [announcements/README.md](announcements/README.md) 的目录制多语言格式编写；封面图跨语言共用，禁止嵌入内容型文字（仅允许美术性装饰文字）。
 
 ## Branch and Merge Workflow
