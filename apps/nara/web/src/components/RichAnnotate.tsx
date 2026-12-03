@@ -3,13 +3,18 @@
  * (`apps/desktop/src/renderer/components/chat/RichAnnotate.tsx`). Marks are data (normalized
  * 0–1) bound like any input, so a button can send or submit them. Nothing here talks to the
  * model or a plugin.
+ *
+ * Where it departs from Desktop: a mark has to start on the image, the mark limit holds while
+ * drawing, undo history resets when another view of the same marks edits them, an image that
+ * fails to load says so, and zooming is left to the buttons and keys (Ctrl+wheel also zooms
+ * the page in a browser).
  */
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import {
   ArrowUpRight, Crosshair, Hand, Image as ImageIcon, Loader2, Maximize, Minus, MousePointer2, Pencil, Plus, Redo2, Square, Trash2, Undo2,
 } from 'lucide-react';
 import {
-  richMarks, richMarkTools, richNextMarkId, richStageHeight, richString,
+  richMarks, richMarksValue, richMarkTools, richNextMarkId, richStageHeight, richString,
   type RichData, type RichMark, type RichMarkType, type RichNode,
 } from '@cindy/maker-shared/rich-answer';
 import { api } from '../api';
@@ -92,10 +97,26 @@ function DeviceImage({ target, executorId, executorOnline, children }: {
   };
   const loadRef = useRef(load);
   loadRef.current = load;
-  // Loads once per image; after a failure or while offline the button below retries.
+  const host = useRef<HTMLDivElement>(null);
+  // Loads once per image, and only once it is on screen: a canvas in a tab the viewer never
+  // opens transfers nothing. After a failure or while offline the button below retries.
   useEffect(() => {
-    if (automatic && executorOnline) loadRef.current(automatic);
+    const element = host.current;
+    let observer: IntersectionObserver | null = null;
+    if (automatic && executorOnline && element) {
+      if (typeof IntersectionObserver === 'undefined') {
+        loadRef.current(automatic);
+      } else {
+        observer = new IntersectionObserver((entries) => {
+          if (!entries.some((entry) => entry.isIntersecting)) return;
+          observer?.disconnect();
+          loadRef.current(automatic);
+        });
+        observer.observe(element);
+      }
+    }
     return () => {
+      observer?.disconnect();
       abort.current?.abort();
       release.current?.();
       release.current = null;
@@ -104,9 +125,10 @@ function DeviceImage({ target, executorId, executorOnline, children }: {
   if (state.status === 'ready') return <>{children(state.url)}</>;
   const busy = state.status === 'loading';
   return (
-    <div className="rich-answer-layout rich-answer-stack">
+    <div ref={host} className="rich-answer-layout rich-answer-stack">
+      {/* An explicit click asks for the original file, which may be larger than the preview allows. */}
       <button type="button" className="rich-answer-btn is-quiet rich-answer-device-media" disabled={busy || !executorOnline} aria-busy={busy || undefined}
-        title={target.fileName} onClick={() => load(automatic ?? applyBrowserDownloadSizeCap(target.fetchUrl))}>
+        title={target.fileName} onClick={() => load(applyBrowserDownloadSizeCap(target.fetchUrl))}>
         {busy ? <span className="nara-spin" aria-hidden="true"><Loader2 size={14} /></span> : <ImageIcon size={14} aria-hidden="true" />}
         <span>{target.fileName}</span>
       </button>
@@ -128,6 +150,7 @@ function AnnotateCanvas({ node, url, value, onChange }: {
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const [draft, setDraft] = useState<RichMark | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
+  const [broken, setBroken] = useState(false);
   const [past, setPast] = useState<RichMark[][]>([]);
   const [future, setFuture] = useState<RichMark[][]>([]);
   const imageRef = useRef<HTMLDivElement>(null);
@@ -141,21 +164,38 @@ function AnnotateCanvas({ node, url, value, onChange }: {
   const scale = fit * zoom;
   const width = natural ? natural.w * scale : 0, height = natural ? natural.h * scale : 0;
 
+  // Another view of the same marks (the full view beside the inline one) may edit them. This
+  // view's history then no longer leads back to what is shown, so it starts over instead of
+  // undoing the other view's edits along with its own.
+  const ownEdit = useRef<string | null>(null);
+  const shownMarks = JSON.stringify(marks);
+  useEffect(() => {
+    if (ownEdit.current === shownMarks) return;
+    ownEdit.current = shownMarks;
+    setPast([]);
+    setFuture([]);
+  }, [shownMarks]);
+  const apply = (next: RichMark[]) => {
+    ownEdit.current = JSON.stringify(richMarks(richMarksValue(next)));
+    onChange(next);
+  };
   const commit = (next: RichMark[]) => {
+    // What is saved is what can be shown: a mark past the limit would be sent unseen.
+    if (richMarks(richMarksValue(next)).length < next.length) return;
     setPast((list) => [...list.slice(-49), marks]);
     setFuture([]);
-    onChange(next);
+    apply(next);
   };
   const undo = () => {
     if (!past.length) return;
     setFuture((list) => [marks, ...list]);
-    onChange(past[past.length - 1]);
+    apply(past[past.length - 1]);
     setPast((list) => list.slice(0, -1));
   };
   const redo = () => {
     if (!future.length) return;
     setPast((list) => [...list, marks]);
-    onChange(future[0]);
+    apply(future[0]);
     setFuture((list) => list.slice(1));
   };
   const remove = () => {
@@ -169,11 +209,15 @@ function AnnotateCanvas({ node, url, value, onChange }: {
   };
   const reset = () => { setZoom(1); setOffset({ x: 0, y: 0 }); };
 
-  const point = (event: PointerEvent) => {
+  // A stroke that runs off the image is clamped to its edge; a mark cannot start outside it,
+  // or a click on the stage's padding would be sent as a click on the picture.
+  const point = (event: PointerEvent, start = false) => {
     const rect = imageRef.current?.getBoundingClientRect();
     if (!rect || !rect.width || !rect.height) return null;
+    const x = (event.clientX - rect.left) / rect.width, y = (event.clientY - rect.top) / rect.height;
+    if (start && (x < 0 || x > 1 || y < 0 || y > 1)) return null;
     const clamp = (n: number) => Math.min(1, Math.max(0, n));
-    return { x: clamp((event.clientX - rect.left) / rect.width), y: clamp((event.clientY - rect.top) / rect.height) };
+    return { x: clamp(x), y: clamp(y) };
   };
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 && event.button !== 1) return;
@@ -184,7 +228,7 @@ function AnnotateCanvas({ node, url, value, onChange }: {
       drag.current = { x: event.clientX, y: event.clientY, ox: offset.x, oy: offset.y };
       return;
     }
-    const at = point(event);
+    const at = point(event, true);
     if (!at) return;
     const id = richNextMarkId(marks);
     if (tool === 'point') { commit([...marks, { id, type: 'point', ...at }]); setSelected(id); return; }
@@ -240,6 +284,7 @@ function AnnotateCanvas({ node, url, value, onChange }: {
 
   const shown = draft ? [...marks, draft] : marks;
   const label = richString(node, 'label', richString(node, 'alt'));
+  if (broken) return <p className="rich-answer-caption" role="status">{t('richAnswer.annotate.imageUnavailable')}</p>;
   const toolButton = (name: Tool) => (
     <button key={name} type="button" className="rich-answer-btn is-quiet is-icon" aria-pressed={tool === name}
       aria-label={t(TOOL_LABELS[name])} title={t(TOOL_LABELS[name])} onClick={() => setTool(name)}>
@@ -271,11 +316,10 @@ function AnnotateCanvas({ node, url, value, onChange }: {
         </div>
       </div>
       <div ref={stageRef} className="rich-annotate-stage" data-tool={tool} style={{ height: stageHeight }}
-        onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}
-        onWheel={(event) => { if (event.ctrlKey || event.metaKey) zoomBy(event.deltaY < 0 ? 1 : -1); }}>
+        onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}>
         <div ref={imageRef} className="rich-annotate-image"
           style={{ width, height, transform: `translate(${offset.x}px, ${offset.y}px)` }}>
-          <img src={url} alt={richString(node, 'alt')} draggable={false}
+          <img src={url} alt={richString(node, 'alt')} draggable={false} onError={() => setBroken(true)}
             onLoad={(event) => setNatural({ w: event.currentTarget.naturalWidth || 1, h: event.currentTarget.naturalHeight || 1 })} />
           {natural && (
             <svg viewBox={`0 0 ${natural.w} ${natural.h}`} preserveAspectRatio="none" aria-hidden="true">

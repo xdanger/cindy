@@ -537,12 +537,18 @@ describe('Answer components in assistant replies', () => {
     expect(fetchMedia.mock.calls[0]![0]).toBe('dev-1');
     expect(fetchMedia.mock.calls[0]![2]).toMatchObject({ thumbnail: false });
     expect(container.querySelector('video')?.getAttribute('src')).toBe('blob:clip');
+    // Bytes the browser cannot decode still leave the viewer a download.
+    await act(async () => container.querySelector('video')!.dispatchEvent(new Event('error')));
+    expect(container.querySelector('video')).toBeNull();
+    expect(container.querySelector('.nara-msg-attach-chip')).not.toBeNull();
   });
 
   it('opens a part marked expand over the window and closes it with Escape', async () => {
-    const table: Op = { id: 't', kind: 'table', props: { label: 'Scenes', expand: true, columns: [{ key: 'scene', label: 'Scene' }], rows: [{ scene: 'Bridge' }] } };
+    const table: Op = { id: 't', kind: 'table', props: { label: 'Scenes', expand: true, style: { maxWidth: 400 }, columns: [{ key: 'scene', label: 'Scene' }], rows: [{ scene: 'Bridge' }] } };
     renderRow({ kind: 'assistant', key: 'm-expand', text: fence([table]) });
     expect(document.querySelector('[role="dialog"]')).toBeNull();
+    // Offering a full view does not take the part's own style away.
+    expect(container.querySelector('.rich-answer-table-block')?.getAttribute('style')).toContain('max-width: min(400px, 100%)');
     await act(async () => container.querySelector<HTMLButtonElement>('.rich-answer-expand')!.click());
     const dialog = document.querySelector('[role="dialog"]')!;
     expect(dialog.querySelector('.rich-answer-table td')?.textContent).toBe('Bridge');
@@ -564,6 +570,11 @@ describe('Answer components in assistant replies', () => {
       ]),
     });
     await act(async () => container.querySelector('.rich-annotate-image img')!.dispatchEvent(new Event('load')));
+    // A press beside the picture is not a mark on its edge.
+    await act(async () => {
+      container.querySelector('.rich-annotate-stage')!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 260, clientY: 25 }));
+    });
+    expect(container.querySelector('.rich-annotate-label')).toBeNull();
     await act(async () => {
       container.querySelector('.rich-annotate-stage')!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 50, clientY: 25 }));
     });

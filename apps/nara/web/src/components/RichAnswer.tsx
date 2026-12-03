@@ -420,10 +420,13 @@ function RichAnswerDocument({ source, complete, stateKey, mediaContext }: {
   const render = (id: string, values: RichValues = rootValues, path = ''): ReactNode => {
     const node = nodeAt(id, values);
     if (!node || richHidden(node)) return null;
-    const content = renderContent(id, values, path);
-    const result = node.props.expand === true && isValidElement(content)
-      ? <RichExpandable label={richString(node, 'label')} body={(width) => renderContent(id, richWithWidth(values, width), path)}>{content}</RichExpandable>
+    const content = withVisualStyle(node, renderContent(id, values, path));
+    // The style stays on the part itself; the full-view wrapper only adds its button.
+    return node.props.expand === true && isValidElement(content)
+      ? <RichExpandable label={richString(node, 'label')} body={(width) => withVisualStyle(node, renderContent(id, richWithWidth(values, width), path))}>{content}</RichExpandable>
       : content;
+  };
+  const withVisualStyle = (node: RichNode, result: ReactNode): ReactNode => {
     const visual = richVisualStyle(node, palette);
     if (!isValidElement(result) || !Object.keys(visual).length) return result;
     const element = result as ReactElement<{ style?: CSSProperties }>;
