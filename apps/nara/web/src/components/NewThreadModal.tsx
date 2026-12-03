@@ -5,6 +5,7 @@ import { isUncertainDeliveryError } from '../net/tabSyncHub';
 import { useI18n } from '../i18n';
 import {
   buildModelPickerCatalog,
+  findLastThreadModelSelectionForDir,
   reconcileModelSelection,
   resolveSelectedModel,
   type AgentOption,
@@ -12,6 +13,7 @@ import {
   type ModelSelectionState,
 } from '../modelPicker';
 import { extractVisibleWorkdirs } from '../net/browserRuntime';
+import { getSavedModelForDir, normalizeWorkingDirPrefKey } from '../net/localCache';
 import { randomUuid } from '../net/browserCrypto';
 import {
   hasMeaningfulNewThreadDraft,
@@ -146,7 +148,17 @@ function normalizeSavedModelSelection(
   return null;
 }
 
-function readSavedModelSelection(
+function readSavedDirModelSelection(
+  executorId: string,
+  workingDir: string,
+): ModelSelectionState | null {
+  if (!executorId) return null;
+  return normalizeSavedModelSelection(
+    getSavedModelForDir(api.getLastExecutorComposerPrefs(executorId), workingDir),
+  );
+}
+
+function readSavedExecutorFallbackModelSelection(
   accountScope: string,
   executorId: string,
 ): ModelSelectionState | null {
@@ -169,10 +181,17 @@ function readSavedModelSelection(
 function writeSavedModelSelection(
   accountScope: string,
   executorId: string,
+  workingDir: string,
   selection: ModelSelectionState,
 ): void {
   if (!executorId) return;
-  void api.saveExecutorComposerPrefs(executorId, { lastModel: selection });
+  void api.saveExecutorComposerPrefs(executorId, {
+    lastModel: selection,
+    lastModelForDir: {
+      workingDir: workingDir.trim(),
+      model: selection,
+    },
+  });
   if (!accountScope) return;
   try {
     localStorage.setItem(
@@ -279,6 +298,11 @@ export function NewThreadModal({
   // Preserves the user's saved or explicitly picked model across stale cached previews
   // and progressive live/remote catalog arrivals so an auto-fallback never overwrites user intent.
   const desiredSelectionRef = useRef<ModelSelectionState | null>(null);
+  const selectionSourceRef = useRef<'explicit' | 'dir-saved' | 'dir-thread' | 'fallback' | null>(
+    null,
+  );
+  const threadsRef = useRef(threads);
+  threadsRef.current = threads;
   const draftExecutorIdRef = useRef<string>('');
   const draftWorkingDirRef = useRef<string | null>(null);
   const draftModelSelectionRef = useRef<ModelSelectionState | null>(null);
@@ -449,18 +473,62 @@ export function NewThreadModal({
 
       setRunnerMeta(meta);
       const nextCatalog = buildModelPickerCatalog(meta);
-      const desired =
-        desiredSelectionRef.current ?? readSavedModelSelection(accountScope, targetExecutorId);
-      // Only auto-pick a default model when the user has no saved/explicit route yet.
-      // Once a live draft acquires a usable default route, pin it in memory (without writing
-      // to localStorage) so later background/remote discovery adds choices without changing
-      // the route the open draft submits.
-      const nextSelection = reconcileModelSelection(desired, nextCatalog, {
-        allowFallback: desired === null,
-      });
-      if (opts.isLive && desired === null && nextSelection !== null) {
-        desiredSelectionRef.current = nextSelection;
+      let nextSelection: ModelSelectionState | null;
+      const source = selectionSourceRef.current;
+      if (source === 'explicit' || source === 'dir-saved') {
+        const desired = desiredSelectionRef.current;
+        nextSelection = reconcileModelSelection(desired, nextCatalog, {
+          allowFallback: desired === null,
+        });
+      } else {
+        const dirSaved = readSavedDirModelSelection(targetExecutorId, workingDirRef.current);
+        if (dirSaved) {
+          desiredSelectionRef.current = dirSaved;
+          selectionSourceRef.current = 'dir-saved';
+          nextSelection = reconcileModelSelection(dirSaved, nextCatalog, {
+            allowFallback: false,
+          });
+        } else {
+          const threadMatch = findLastThreadModelSelectionForDir({
+            threads: threadsRef.current,
+            executorId: targetExecutorId,
+            workingDir: workingDirRef.current,
+            catalog: nextCatalog,
+          });
+          if (threadMatch) {
+            desiredSelectionRef.current = threadMatch;
+            selectionSourceRef.current = 'dir-thread';
+            nextSelection = threadMatch;
+          } else if (
+            (source === 'dir-thread' || source === 'fallback') &&
+            desiredSelectionRef.current
+          ) {
+            nextSelection = reconcileModelSelection(desiredSelectionRef.current, nextCatalog, {
+              allowFallback: false,
+            });
+          } else {
+            const executorFallback = readSavedExecutorFallbackModelSelection(
+              accountScope,
+              targetExecutorId,
+            );
+            // Only auto-pick a default model when the user has no saved/explicit route yet.
+            // Once a live draft acquires a usable default route, pin it in memory (without writing
+            // to storage) so later background/remote discovery adds choices without changing
+            // the route the open draft submits.
+            nextSelection = reconcileModelSelection(executorFallback, nextCatalog, {
+              allowFallback: executorFallback === null,
+            });
+            if (opts.isLive) {
+              const pinned = executorFallback ?? nextSelection;
+              if (pinned !== null) {
+                desiredSelectionRef.current = pinned;
+                selectionSourceRef.current = 'fallback';
+              }
+            }
+          }
+        }
       }
+      modelSelectionRef.current = nextSelection;
       setModelSelection(nextSelection);
       if (nextCatalog.allItems.length === 0 && meta.providersLoadError) {
         setRosterLoadError(t('newThread.errLoadRoster', { error: meta.providersLoadError }));
@@ -547,19 +615,33 @@ export function NewThreadModal({
       // When a meaningful draft targets the active Runner, preserve an explicitly empty
       // working directory (`""`) instead of falling back to another browser's saved workdir.
       const dirMatchesActiveRunner = !savedExec || !targetExec || targetExec === savedExec;
+      let resolvedDir = '';
       if (synced.cleared || !meaningful) {
-        setWorkingDir(targetExec ? readSavedWorkingDir(targetExec) : '');
+        resolvedDir = targetExec ? readSavedWorkingDir(targetExec) : '';
       } else if (dirMatchesActiveRunner) {
-        setWorkingDir(savedDir);
+        resolvedDir = savedDir;
       } else if (targetExec) {
-        setWorkingDir(readSavedWorkingDir(targetExec));
-      } else {
-        setWorkingDir('');
+        resolvedDir = readSavedWorkingDir(targetExec);
       }
+      workingDirRef.current = resolvedDir;
+      setWorkingDir(resolvedDir);
 
       if (!synced.cleared && synced.modelSelection && dirMatchesActiveRunner) {
         desiredSelectionRef.current = synced.modelSelection;
+        selectionSourceRef.current = 'explicit';
+        modelSelectionRef.current = synced.modelSelection;
         setModelSelection(synced.modelSelection);
+      } else if ((synced.cleared || !meaningful) && targetExec) {
+        const dirSaved = readSavedDirModelSelection(targetExec, resolvedDir);
+        if (dirSaved) {
+          desiredSelectionRef.current = dirSaved;
+          selectionSourceRef.current = 'dir-saved';
+          modelSelectionRef.current = dirSaved;
+          setModelSelection(dirSaved);
+        } else {
+          desiredSelectionRef.current = null;
+          selectionSourceRef.current = null;
+        }
       }
 
       const metaMap = new Map<
@@ -835,18 +917,23 @@ export function NewThreadModal({
     // Apply the draft's Runner-bound working directory if it belongs to this Runner;
     // otherwise apply the Runner's own saved working directory when switching executors/accounts.
     const workdirKey = `${accountScope}::${executorId}`;
+    let resolvedWorkingDir = workingDirRef.current;
     if (
       draftExecutorIdRef.current &&
       executorId === draftExecutorIdRef.current &&
       draftWorkingDirRef.current !== null
     ) {
       appliedSavedWorkdirKeyRef.current = workdirKey;
-      if (workingDirRef.current !== draftWorkingDirRef.current) {
-        setWorkingDir(draftWorkingDirRef.current);
+      resolvedWorkingDir = draftWorkingDirRef.current;
+      if (workingDirRef.current !== resolvedWorkingDir) {
+        workingDirRef.current = resolvedWorkingDir;
+        setWorkingDir(resolvedWorkingDir);
       }
     } else if (appliedSavedWorkdirKeyRef.current !== workdirKey) {
       appliedSavedWorkdirKeyRef.current = workdirKey;
-      setWorkingDir(readSavedWorkingDir(executorId));
+      resolvedWorkingDir = readSavedWorkingDir(executorId);
+      workingDirRef.current = resolvedWorkingDir;
+      setWorkingDir(resolvedWorkingDir);
     }
 
     const draftModel =
@@ -854,15 +941,29 @@ export function NewThreadModal({
       (!draftExecutorIdRef.current || draftExecutorIdRef.current === executorId)
         ? draftModelSelectionRef.current
         : null;
-    const savedSelection = draftModel ?? readSavedModelSelection(accountScope, executorId);
-    desiredSelectionRef.current = savedSelection;
+    const dirSaved = draftModel
+      ? null
+      : readSavedDirModelSelection(executorId, resolvedWorkingDir);
+    const initialSelection =
+      draftModel ?? dirSaved ?? readSavedExecutorFallbackModelSelection(accountScope, executorId);
+    if (draftModel) {
+      desiredSelectionRef.current = draftModel;
+      selectionSourceRef.current = 'explicit';
+    } else if (dirSaved) {
+      desiredSelectionRef.current = dirSaved;
+      selectionSourceRef.current = 'dir-saved';
+    } else {
+      desiredSelectionRef.current = null;
+      selectionSourceRef.current = null;
+    }
     setRosterLoadError(null);
     setError(null);
     setRunnerMeta(null);
     setLoadingRemoteCatalogs(false);
     setRecentDirs(api.peekCachedRunnerWorkdirs(executorId) ?? []);
     setProjectAliases(api.peekCachedRunnerProjectAliases(executorId));
-    setModelSelection(savedSelection);
+    modelSelectionRef.current = initialSelection;
+    setModelSelection(initialSelection);
 
     // If the persistent DeviceConfigSyncStore already holds a clean live primary snapshot for
     // this runner (and this is not an explicit Retry), reuse it with 0 duplicate primary RPCs
@@ -996,13 +1097,17 @@ export function NewThreadModal({
         };
       }
       setPrompt(nextPrompt);
-      setWorkingDir(restoreDraft.workingDir ?? '');
+      const restoredDir = restoreDraft.workingDir ?? '';
+      workingDirRef.current = restoredDir;
+      setWorkingDir(restoredDir);
       setError(restoreDraft.error ?? null);
       draftExecutorIdRef.current = executorId;
-      draftWorkingDirRef.current = restoreDraft.workingDir ?? '';
+      draftWorkingDirRef.current = restoredDir;
       if (restoreDraft.modelSelection) {
         desiredSelectionRef.current = restoreDraft.modelSelection;
+        selectionSourceRef.current = 'explicit';
         draftModelSelectionRef.current = restoreDraft.modelSelection;
+        modelSelectionRef.current = restoreDraft.modelSelection;
         setModelSelection(restoreDraft.modelSelection);
       }
       const sameDevice = executorId === restoreDraft.executorId;
@@ -1030,12 +1135,15 @@ export function NewThreadModal({
       stashedDraftRef.current = null;
       restoreStashedOnNextOpenRef.current = false;
       setPrompt(stashed.prompt);
+      workingDirRef.current = stashed.workingDir;
       setWorkingDir(stashed.workingDir);
       draftExecutorIdRef.current = executorId;
       draftWorkingDirRef.current = stashed.workingDir;
       if (stashed.modelSelection) {
         desiredSelectionRef.current = stashed.modelSelection;
+        selectionSourceRef.current = 'explicit';
         draftModelSelectionRef.current = stashed.modelSelection;
+        modelSelectionRef.current = stashed.modelSelection;
         setModelSelection(stashed.modelSelection);
       }
       if (stashed.attachments.length > 0) {
@@ -1200,10 +1308,12 @@ export function NewThreadModal({
 
   const handleSelectModel = (next: ModelSelectionState) => {
     desiredSelectionRef.current = next;
+    selectionSourceRef.current = 'explicit';
     draftModelSelectionRef.current = next;
     pendingCreatedThreadRef.current = null;
+    modelSelectionRef.current = next;
     setModelSelection(next);
-    if (executorId) writeSavedModelSelection(accountScope, executorId, next);
+    if (executorId) writeSavedModelSelection(accountScope, executorId, workingDirRef.current, next);
     if (
       accountScope &&
       !suppressDraftSyncRef.current &&
@@ -1256,15 +1366,20 @@ export function NewThreadModal({
     const trimmedPrompt = resolvedSend.text;
     const slashCommandRanges = resolvedSend.slashCommandRanges;
     writeSavedExecutorId(executorId);
-    const effectiveModelSelection: ModelSelectionState = modelSelection ?? {
+    const effectiveModelSelection: ModelSelectionState = {
       itemId: resolvedModel.item.id,
       harness: resolvedModel.harness.id,
       effort: resolvedModel.effort,
       speed: resolvedModel.item.kind === 'plugin' ? false : resolvedModel.speed,
     };
+    const trimmedWorkingDir = workingDir.trim();
     void api.saveExecutorComposerPrefs(executorId, {
       lastModel: effectiveModelSelection,
-      lastWorkingDir: workingDir.trim(),
+      lastModelForDir: {
+        workingDir: trimmedWorkingDir,
+        model: effectiveModelSelection,
+      },
+      lastWorkingDir: trimmedWorkingDir,
     });
     if (accountScope) {
       try {
@@ -1329,7 +1444,7 @@ export function NewThreadModal({
         ...createConfig,
         runnerName: selectedRunner?.name ?? executorId.slice(0, 8),
         projectName: createConfig.workingDir ? resolveDirName(createConfig.workingDir) : null,
-        modelSelection,
+        modelSelection: effectiveModelSelection,
         ...(draftFiles.length > 0 ? { draftFiles } : {}),
         prompt: trimmedPrompt || undefined,
         ...(slashCommandRanges ? { slashCommandRanges } : {}),
@@ -1717,12 +1832,27 @@ export function NewThreadModal({
                     workingDirRef.current.trim().length > 0 ||
                     attachments.items.length > 0)
                 ) {
+                  const nextDir = readSavedWorkingDir(nextId);
+                  let nextDraftModel = readSavedDirModelSelection(nextId, nextDir);
+                  if (!nextDraftModel) {
+                    const nextMeta =
+                      api.getDeviceConfigSnapshot(nextId)?.meta ??
+                      api.peekCachedRunnerMeta(nextId);
+                    if (nextMeta && !nextMeta.agentsLoadError) {
+                      nextDraftModel = findLastThreadModelSelectionForDir({
+                        threads,
+                        executorId: nextId,
+                        workingDir: nextDir,
+                        catalog: buildModelPickerCatalog(nextMeta),
+                      });
+                    }
+                  }
                   newThreadDraftStore.updateDraft(
                     accountScope,
                     {
                       executorId: nextId,
-                      workingDir: readSavedWorkingDir(nextId),
-                      modelSelection: readSavedModelSelection(accountScope, nextId),
+                      workingDir: nextDir,
+                      modelSelection: nextDraftModel,
                     },
                     { immediatePersist: true },
                   );
@@ -1740,11 +1870,54 @@ export function NewThreadModal({
               open={openPicker === 'workdir'}
               onOpenChange={(next) => setOpenPicker(next ? 'workdir' : null)}
               onSelect={(nextDir) => {
-                if (nextDir !== workingDir) {
+                const prevDir = workingDirRef.current;
+                const dirChanged =
+                  normalizeWorkingDirPrefKey(nextDir) !== normalizeWorkingDirPrefKey(prevDir);
+                if (nextDir !== prevDir) {
                   pendingCreatedThreadRef.current = null;
                 }
+                workingDirRef.current = nextDir;
                 setWorkingDir(nextDir);
                 writeSavedWorkingDir(executorId, nextDir);
+
+                let nextModel = modelSelectionRef.current;
+                if (dirChanged && executorId) {
+                  const dirSaved = readSavedDirModelSelection(executorId, nextDir);
+                  if (dirSaved) {
+                    const reconciled =
+                      catalog.allItems.length > 0
+                        ? reconcileModelSelection(dirSaved, catalog, { allowFallback: false })
+                        : dirSaved;
+                    desiredSelectionRef.current = dirSaved;
+                    selectionSourceRef.current = 'dir-saved';
+                    draftModelSelectionRef.current = reconciled;
+                    nextModel = reconciled;
+                    modelSelectionRef.current = reconciled;
+                    setModelSelection(reconciled);
+                  } else if (catalog.allItems.length > 0) {
+                    const threadMatch = findLastThreadModelSelectionForDir({
+                      threads,
+                      executorId,
+                      workingDir: nextDir,
+                      catalog,
+                    });
+                    if (threadMatch) {
+                      desiredSelectionRef.current = threadMatch;
+                      selectionSourceRef.current = 'dir-thread';
+                      draftModelSelectionRef.current = threadMatch;
+                      nextModel = threadMatch;
+                      modelSelectionRef.current = threadMatch;
+                      setModelSelection(threadMatch);
+                    } else {
+                      desiredSelectionRef.current = modelSelectionRef.current;
+                      selectionSourceRef.current = 'fallback';
+                    }
+                  } else {
+                    desiredSelectionRef.current = modelSelectionRef.current;
+                    selectionSourceRef.current = 'fallback';
+                  }
+                }
+
                 if (accountScope && !suppressDraftSyncRef.current) {
                   draftExecutorIdRef.current = activeExecutorIdRef.current;
                   draftWorkingDirRef.current = nextDir;
@@ -1753,7 +1926,7 @@ export function NewThreadModal({
                     {
                       workingDir: nextDir,
                       executorId: activeExecutorIdRef.current,
-                      modelSelection: modelSelectionRef.current,
+                      modelSelection: nextModel,
                     },
                     { immediatePersist: true },
                   );

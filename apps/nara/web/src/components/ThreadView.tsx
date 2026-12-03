@@ -45,6 +45,7 @@ import {
   serializeStashedDrafts,
   threadDraftSync,
 } from '../draftSync';
+import { collapseWorktreeDir } from '../net/projectNaming';
 import {
   filterCatalogForThread,
   formatFallbackModelDisplay,
@@ -811,7 +812,12 @@ export function ThreadView({
   const queuedModelSwitchesRef = useRef<
     Map<
       string,
-      { executorId: string; selection: ModelSelectionState; catalog: ModelPickerCatalog }
+      {
+        executorId: string;
+        workingDirForModel?: string;
+        selection: ModelSelectionState;
+        catalog: ModelPickerCatalog;
+      }
     >
   >(new Map());
   const onSwitchModelRef = useRef(onSwitchModel);
@@ -1765,8 +1771,22 @@ export function ThreadView({
       })
         .then((res) => {
           if (!res.superseded && queued.executorId) {
+            const effectiveSelection: ModelSelectionState = {
+              itemId: resolved.item.id,
+              harness: resolved.harness.id,
+              effort: resolved.effort,
+              speed: resolved.item.kind === 'plugin' ? false : resolved.speed,
+            };
             void api.saveExecutorComposerPrefs(queued.executorId, {
-              lastModel: queued.selection,
+              lastModel: effectiveSelection,
+              ...(queued.workingDirForModel !== undefined
+                ? {
+                    lastModelForDir: {
+                      workingDir: queued.workingDirForModel,
+                      model: effectiveSelection,
+                    },
+                  }
+                : {}),
             });
           }
         })
@@ -1802,8 +1822,20 @@ export function ThreadView({
       if (!resolveSelectedModel(next, catalogSnapshot)) return;
       const targetThreadId = activeThread.id;
       setOptimisticModelByThread((prev) => ({ ...prev, [targetThreadId]: next }));
+      const isLocalUserThread =
+        !activeThread.remoteHostId &&
+        !activeThread.isBuddyThread &&
+        !activeThread.isAutomationThread &&
+        activeThread.orcaRole !== 'worker' &&
+        activeThread.source?.trim().toLowerCase() !== 'bot';
+      const workingDirForModel = isLocalUserThread
+        ? activeThread.workspaceKind === 'dialogue'
+          ? ''
+          : (collapseWorktreeDir(activeThread.projectDir ?? activeThread.workingDir) ?? '')
+        : undefined;
       queuedModelSwitchesRef.current.set(targetThreadId, {
         executorId: activeThread.executorId,
+        ...(workingDirForModel !== undefined ? { workingDirForModel } : {}),
         selection: next,
         catalog: catalogSnapshot,
       });
@@ -1818,7 +1850,20 @@ export function ThreadView({
         });
       }
     },
-    [activeThread.id, canSwitchModel, drainModelSwitchQueue],
+    [
+      activeThread.id,
+      activeThread.executorId,
+      activeThread.remoteHostId,
+      activeThread.isBuddyThread,
+      activeThread.isAutomationThread,
+      activeThread.orcaRole,
+      activeThread.source,
+      activeThread.workspaceKind,
+      activeThread.projectDir,
+      activeThread.workingDir,
+      canSwitchModel,
+      drainModelSwitchQueue,
+    ],
   );
 
   const hasStreaming = Boolean(

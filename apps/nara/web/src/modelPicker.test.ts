@@ -18,6 +18,7 @@ import {
   buildModelPickerCatalog,
   filterCatalogForThread,
   filterModelItems,
+  findLastThreadModelSelectionForDir,
   formatFallbackModelDisplay,
   matchThreadModelSelection,
   normalizePluginEngines,
@@ -1197,5 +1198,174 @@ describe('modelPicker catalog & selection', () => {
       ),
     ).toBe(true);
     expect(sshCatalog.primaryItems.map((i) => i.modelId)).toEqual(['claude-opus-5-5']);
+  });
+
+  // Basis: NewThreadModal falls back to the latest local user thread in a selected directory when
+  // no explicit per-directory model preference has been saved yet.
+  // Coverage gap: Existing modelPicker tests covered single-thread matching but not directory-scoped
+  // candidate filtering (worktree projectDir, Dialogue `""`, excluding SSH/buddy/automation/worker/bot).
+  // Minimal failing input: Selecting a directory whose newest thread is an SSH/buddy/worker or
+  // unavailable-model thread alongside an older local user thread with Codex + xhigh.
+  // Tier: unit
+  it('resolves the latest local user thread model/harness/effort for a directory while excluding SSH, buddy, automation, worker, and bot threads', () => {
+    const catalog = buildModelPickerCatalog(makeBaseMeta({ deviceId: 'dev-1' }));
+    const threads = [
+      // Excluded: SSH thread with newer timestamp
+      {
+        executorId: 'dev-1',
+        workingDir: '/workspace/repo-a',
+        projectDir: '/workspace/repo-a',
+        remoteHostId: 'ssh-prod',
+        agentKind: 'claude-code',
+        model: 'claude-opus-5-5',
+        providerId: 'anthropic',
+        effort: 'low',
+        createdAt: 9_000,
+        updatedAt: 9_000,
+      },
+      // Excluded: buddy thread
+      {
+        executorId: 'dev-1',
+        workingDir: '/workspace/repo-a',
+        projectDir: '/workspace/repo-a',
+        isBuddyThread: true,
+        agentKind: 'claude-code',
+        model: 'claude-opus-5-5',
+        providerId: 'anthropic',
+        effort: 'low',
+        createdAt: 8_500,
+        updatedAt: 8_500,
+      },
+      // Excluded: automation & worker & bot threads
+      {
+        executorId: 'dev-1',
+        workingDir: '/workspace/repo-a',
+        projectDir: '/workspace/repo-a',
+        isAutomationThread: true,
+        agentKind: 'claude-code',
+        model: 'claude-opus-5-5',
+        providerId: 'anthropic',
+        effort: 'low',
+        createdAt: 8_400,
+        updatedAt: 8_400,
+      },
+      {
+        executorId: 'dev-1',
+        workingDir: '/workspace/repo-a',
+        projectDir: '/workspace/repo-a',
+        orcaRole: 'worker',
+        agentKind: 'claude-code',
+        model: 'claude-opus-5-5',
+        providerId: 'anthropic',
+        effort: 'low',
+        createdAt: 8_300,
+        updatedAt: 8_300,
+      },
+      {
+        executorId: 'dev-1',
+        workingDir: '/workspace/repo-a',
+        projectDir: '/workspace/repo-a',
+        source: 'bot',
+        agentKind: 'claude-code',
+        model: 'claude-opus-5-5',
+        providerId: 'anthropic',
+        effort: 'low',
+        createdAt: 8_200,
+        updatedAt: 8_200,
+      },
+      // Newer local thread whose model is no longer in the catalog -> skipped
+      {
+        executorId: 'dev-1',
+        workingDir: '/workspace/repo-a',
+        projectDir: '/workspace/repo-a',
+        agentKind: 'codex',
+        model: 'deleted-legacy-model',
+        providerId: 'openai',
+        effort: 'high',
+        createdAt: 8_000,
+        updatedAt: 8_000,
+      },
+      // Valid worktree thread belonging to /workspace/repo-a -> should match
+      {
+        executorId: 'dev-1',
+        workingDir: '/workspace/repo-a/.worktrees/feat-x',
+        projectDir: '/workspace/repo-a',
+        agentKind: 'codex',
+        model: 'gpt-6.2-astra',
+        providerId: 'openai',
+        effort: 'xhigh',
+        fastMode: true as const,
+        createdAt: 5_000,
+        updatedAt: 6_000,
+      },
+      // Older thread in /workspace/repo-a
+      {
+        executorId: 'dev-1',
+        workingDir: '/workspace/repo-a',
+        projectDir: '/workspace/repo-a',
+        agentKind: 'claude-code',
+        model: 'claude-opus-5-5',
+        providerId: 'anthropic',
+        effort: 'medium',
+        createdAt: 2_000,
+        updatedAt: 2_000,
+      },
+      // Dialogue (no directory) thread that still carries a runtime workingDir on disk
+      {
+        executorId: 'dev-1',
+        workingDir: '/Users/dev/.cindy/dialogue',
+        projectDir: null,
+        workspaceKind: 'dialogue',
+        agentKind: 'pi',
+        model: 'claude-opus-5-5',
+        providerId: 'anthropic',
+        effort: 'low',
+        createdAt: 4_000,
+        updatedAt: 4_000,
+      },
+    ];
+
+    const repoAMatch = findLastThreadModelSelectionForDir({
+      threads,
+      executorId: 'dev-1',
+      workingDir: '/workspace/repo-a/',
+      catalog,
+    });
+    expect(repoAMatch).toMatchObject({
+      harness: 'codex',
+      effort: 'xhigh',
+      speed: true,
+    });
+    expect(resolveSelectedModel(repoAMatch, catalog)?.item.modelId).toBe('gpt-6.2-astra');
+
+    const dialogueMatch = findLastThreadModelSelectionForDir({
+      threads,
+      executorId: 'dev-1',
+      workingDir: '',
+      catalog,
+    });
+    expect(dialogueMatch).toMatchObject({
+      harness: 'pi',
+      effort: 'low',
+    });
+
+    // A dialogue thread's runtime workingDir must not leak into a directory lookup.
+    expect(
+      findLastThreadModelSelectionForDir({
+        threads,
+        executorId: 'dev-1',
+        workingDir: '/Users/dev/.cindy/dialogue',
+        catalog,
+      }),
+    ).toBeNull();
+
+    expect(
+      findLastThreadModelSelectionForDir({
+        threads,
+        executorId: 'dev-1',
+        workingDir: '/workspace/unseen',
+        catalog,
+      }),
+    ).toBeNull();
   });
 });
