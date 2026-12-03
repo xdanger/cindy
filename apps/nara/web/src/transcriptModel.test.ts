@@ -1531,4 +1531,97 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
     // 3. Unmatched clientId returns null without allocating a replacement list
     expect(applyTurnCostPatchToMessages(baseMessages, 'missing', tokenOnly!.patch)).toBeNull();
   });
+
+  // Basis: Tool results from Desktop (Art, Mivo, Feishu media download) embed `xdt_image_url(s)`,
+  // `xdt_video_url(s)`, and `xdt_audio_tracks`; Nara previously buried them inside collapsed JSON tool output.
+  // Coverage gap: Prior transcriptModel tests did not verify tool_result media extraction, `_xdt_render_image: false` suppression, or assistant Markdown deduplication.
+  // Minimal failing input: A `tool_result` containing `{"xdt_image_urls":["cindy-media://blobs/a.png","cindy-media://blobs/b.png"]}` followed by an assistant reply referencing `a.png` must surface only `b.png` on the activity item.
+  // Tier: unit
+  it('extracts tool_result media onto activity groups, honors _xdt_render_image:false, and deduplicates assistant Markdown URLs', () => {
+    const items = buildTranscriptItems([
+      {
+        id: 'tu-1',
+        role: 'tool_use',
+        content: JSON.stringify({ id: 'call-1', name: 'cindy-art', input: { prompt: 'green aj11' } }),
+      },
+      {
+        id: 'tr-1',
+        role: 'tool_result',
+        toolUseId: 'call-1',
+        content: JSON.stringify({
+          xdt_image_urls: ['cindy-media://blobs/a.png', 'cindy-media://blobs/b.png'],
+          xdt_video_url: 'cindy-media://blobs/demo.mp4',
+          xdt_audio_tracks: [{ audioUrl: 'cindy-media://blobs/bgm.mp3', title: 'Theme' }],
+          xdt_media_produced: [`cindy-media://blobs/${'f'.repeat(64)}.png`],
+        }),
+      },
+      {
+        id: 'tu-2',
+        role: 'tool_use',
+        content: JSON.stringify({ id: 'call-2', name: 'hidden-tool', input: {} }),
+      },
+      {
+        id: 'tr-2',
+        role: 'tool_result',
+        toolUseId: 'call-2',
+        content: JSON.stringify({
+          _xdt_render_image: false,
+          xdt_image_url: 'cindy-media://blobs/hidden.png',
+        }),
+      },
+      {
+        id: 'a-1',
+        role: 'assistant',
+        content: [
+          'Here is the cover:',
+          '![cover](cindy-media://blobs/a.png)',
+          'Raw ref in inline code: `cindy-media://blobs/b.png`',
+          '',
+          '    ![indented code example](cindy-media://blobs/demo.mp4)',
+          '',
+          '```txt',
+          '![fenced example](cindy-media://blobs/bgm.mp3)',
+          '```',
+        ].join('\n'),
+      },
+    ]);
+
+    const activity = items.find((item) => item.kind === 'activity');
+    expect(activity?.kind).toBe('activity');
+    if (activity?.kind === 'activity') {
+      // `a.png` was actually rendered as Markdown image -> deduplicated;
+      // `b.png`, `demo.mp4` (4-space indented code block), `bgm.mp3` (fenced), and `xdt_media_produced` -> preserved.
+      expect(activity.media).toEqual([
+        { kind: 'image', url: 'cindy-media://blobs/b.png' },
+        { kind: 'video', url: 'cindy-media://blobs/demo.mp4' },
+        { kind: 'audio', url: 'cindy-media://blobs/bgm.mp3', name: 'Theme' },
+        { kind: 'image', url: `cindy-media://blobs/${'f'.repeat(64)}.png` },
+      ]);
+    }
+
+    // Late tool_result arriving after an intervening assistant update still surfaces its media
+    const lateItems = buildTranscriptItems([
+      {
+        id: 'tu-late',
+        role: 'tool_use',
+        content: JSON.stringify({ id: 'call-late', name: 'cindy-art', input: {} }),
+      },
+      {
+        id: 'a-mid',
+        role: 'assistant',
+        content: 'Generating image…',
+      },
+      {
+        id: 'tr-late',
+        role: 'tool_result',
+        toolUseId: 'call-late',
+        content: JSON.stringify({ xdt_image_url: 'cindy-media://blobs/late.png' }),
+      },
+    ]);
+    const lateActivity = lateItems.find((item) => item.kind === 'activity');
+    expect(lateActivity?.kind).toBe('activity');
+    if (lateActivity?.kind === 'activity') {
+      expect(lateActivity.media).toEqual([{ kind: 'image', url: 'cindy-media://blobs/late.png' }]);
+    }
+  });
 });

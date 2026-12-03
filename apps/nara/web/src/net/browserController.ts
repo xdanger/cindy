@@ -63,6 +63,7 @@ import {
 } from '../attachments';
 import type { BrowserAuth } from './browserAuth';
 import {
+  buildRemoteThumbCacheKey,
   compressBrowserImageForUpload,
   computeOfficialAgentNetSlot,
   formatMediaUploadError,
@@ -3403,7 +3404,7 @@ export class BrowserNaraController {
   async fetchRemoteMedia(
     deviceId: string,
     url: string,
-    opts?: { thumbnail?: boolean; sha256?: string; signal?: AbortSignal },
+    opts?: { thumbnail?: boolean; sha256?: string; cacheVersion?: string; signal?: AbortSignal },
   ): Promise<{ url: string; mimeType: string; size: number; revoke?: () => void }> {
     const localHit = sentMediaPreviewCache.lookup(url, opts?.sha256);
     if (localHit) {
@@ -3414,7 +3415,7 @@ export class BrowserNaraController {
     }
 
     const useThumbnail = opts?.thumbnail !== false;
-    const cacheKey = useThumbnail ? `${deviceId}::thumb::${url}` : null;
+    const cacheKey = useThumbnail ? buildRemoteThumbCacheKey(deviceId, url, opts?.cacheVersion) : null;
     if (cacheKey) {
       const cachedThumb = remoteMediaCache.get(cacheKey);
       if (cachedThumb) {
@@ -3434,6 +3435,20 @@ export class BrowserNaraController {
       }
     };
 
+    const isCacheableMediaUrl = url.startsWith('cindy-media://') || url.startsWith('xdt-image://');
+    const cleanupOneOffAgentNetMedia = (key: string) => {
+      if (isCacheableMediaUrl || !key || !isAgentNetMediaReference(key) || !this.agentNetApi) {
+        return;
+      }
+      const parsedKey = parseAgentNetMediaKey(key);
+      if (!parsedKey) return;
+      void this.agentNetApi
+        .request('DELETE', `/media/${encodeURIComponent(parsedKey.id)}`, undefined, {
+          signal: AbortSignal.timeout(3_000),
+        })
+        .catch(() => undefined);
+    };
+
     const fetchOnce = async (skipCache: boolean, signal?: AbortSignal) => {
       assertCurrent(signal);
       const fetched = await this.invoke<{
@@ -3448,88 +3463,91 @@ export class BrowserNaraController {
           ...(skipCache ? { skipCache: true } : {}),
         },
       ]);
-      assertCurrent(signal);
-
-      if (typeof fetched?.inlineBase64 === 'string' && fetched.inlineBase64.length > 0) {
-        const mimeType = fetched.mimeType || 'image/webp';
-        return {
-          url: `data:${mimeType};base64,${fetched.inlineBase64}`,
-          mimeType,
-          size: typeof fetched.size === 'number' ? fetched.size : 0,
-        };
-      }
-
       const ossKey = typeof fetched?.ossKey === 'string' ? fetched.ossKey : '';
-      if (!ossKey) {
-        throw new Error('Remote media fetch returned empty key');
-      }
 
-      if (isAgentNetMediaReference(ossKey)) {
-        if (
-          (!this.agentNetApi || !this.agentNetIdentity) &&
-          !this.agentNetRefused &&
-          (this.agentNetMemberInFlight !== null || this.client !== null)
-        ) {
-          const userId = this.auth.getUserId();
-          if (userId) {
-            await raceWithAbort(
-              this.ensureAgentNetMemberSingleFlight(this.auth.getRegion(), userId, startGen),
-              signal,
-            ).catch(() => undefined);
-            assertCurrent(signal);
-          }
-        }
-        if (!this.agentNetApi || !this.agentNetIdentity) {
-          throw new Error('Agent-Net is unavailable for encrypted media');
-        }
-        const opened = await openBrowserEncryptedMedia({
-          api: this.agentNetApi,
-          identity: this.agentNetIdentity,
-          key: ossKey,
-          signal,
-          assertCurrent: () => assertCurrent(signal),
-        });
+      try {
         assertCurrent(signal);
-        const blobBytes = new Uint8Array(opened.bytes.byteLength);
-        blobBytes.set(opened.bytes);
-        const blob = new Blob([blobBytes], {
-          type: opened.contentType || fetched.mimeType || 'application/octet-stream',
-        });
-        const objectUrl = URL.createObjectURL(blob);
+
+        if (typeof fetched?.inlineBase64 === 'string' && fetched.inlineBase64.length > 0) {
+          const mimeType = fetched.mimeType || 'image/webp';
+          return {
+            url: `data:${mimeType};base64,${fetched.inlineBase64}`,
+            mimeType,
+            size: typeof fetched.size === 'number' ? fetched.size : 0,
+          };
+        }
+
+        if (!ossKey) {
+          throw new Error('Remote media fetch returned empty key');
+        }
+
+        if (isAgentNetMediaReference(ossKey)) {
+          if (
+            (!this.agentNetApi || !this.agentNetIdentity) &&
+            !this.agentNetRefused &&
+            (this.agentNetMemberInFlight !== null || this.client !== null)
+          ) {
+            const userId = this.auth.getUserId();
+            if (userId) {
+              await raceWithAbort(
+                this.ensureAgentNetMemberSingleFlight(this.auth.getRegion(), userId, startGen),
+                signal,
+              ).catch(() => undefined);
+              assertCurrent(signal);
+            }
+          }
+          if (!this.agentNetApi || !this.agentNetIdentity) {
+            throw new Error('Agent-Net is unavailable for encrypted media');
+          }
+          const opened = await openBrowserEncryptedMedia({
+            api: this.agentNetApi,
+            identity: this.agentNetIdentity,
+            key: ossKey,
+            signal,
+            assertCurrent: () => assertCurrent(signal),
+          });
+          assertCurrent(signal);
+          const blob = new Blob([opened.bytes as BlobPart], {
+            type: opened.contentType || fetched.mimeType || 'application/octet-stream',
+          });
+          const objectUrl = URL.createObjectURL(blob);
+          return {
+            url: objectUrl,
+            mimeType: blob.type,
+            size: opened.size,
+            revoke: () => URL.revokeObjectURL(objectUrl),
+          };
+        }
+
+        // Never downgrade an Agent-Net peer to plaintext legacy OSS when fetching remote media,
+        // unless the peer explicitly authenticated Agent-Net disabled mode over Device-Link fallback.
+        if (this.isKnownAgentNetPeer(deviceId) && !this.isPeerAgentNetFallbackAuthenticated(deviceId)) {
+          throw new Error('AGENT_NET_ENCRYPTED_MEDIA_REQUIRED');
+        }
+
+        const signed = await this.officialFetch<{ getUrl?: string }>(
+          'device-link',
+          '/api/device-link/media/presign-get',
+          {
+            method: 'POST',
+            body: { key: ossKey },
+            timeoutMs: 12_000,
+            assertCurrent: () => assertCurrent(signal),
+          },
+        );
+        if (!signed?.getUrl) {
+          throw new Error('Invalid remote media URL');
+        }
         return {
-          url: objectUrl,
-          mimeType: blob.type,
-          size: opened.size,
-          revoke: () => URL.revokeObjectURL(objectUrl),
+          url: signed.getUrl,
+          mimeType: fetched.mimeType || 'application/octet-stream',
+          size: typeof fetched.size === 'number' ? fetched.size : 0,
+          // Presigned OSS URLs expire; bound cache lifetime so reopening a thread refreshes them.
+          expiresAt: Date.now() + 5 * 60_000,
         };
+      } finally {
+        cleanupOneOffAgentNetMedia(ossKey);
       }
-
-      // Never downgrade an Agent-Net peer to plaintext legacy OSS when fetching remote media,
-      // unless the peer explicitly authenticated Agent-Net disabled mode over Device-Link fallback.
-      if (this.isKnownAgentNetPeer(deviceId) && !this.isPeerAgentNetFallbackAuthenticated(deviceId)) {
-        throw new Error('AGENT_NET_ENCRYPTED_MEDIA_REQUIRED');
-      }
-
-      const signed = await this.officialFetch<{ getUrl?: string }>(
-        'device-link',
-        '/api/device-link/media/presign-get',
-        {
-          method: 'POST',
-          body: { key: ossKey },
-          timeoutMs: 12_000,
-          assertCurrent: () => assertCurrent(signal),
-        },
-      );
-      if (!signed?.getUrl) {
-        throw new Error('Invalid remote media URL');
-      }
-      return {
-        url: signed.getUrl,
-        mimeType: fetched.mimeType || 'application/octet-stream',
-        size: typeof fetched.size === 'number' ? fetched.size : 0,
-        // Presigned OSS URLs expire; bound cache lifetime so reopening a thread refreshes them.
-        expiresAt: Date.now() + 5 * 60_000,
-      };
     };
 
     const runWithRetry = async (signal?: AbortSignal) => {

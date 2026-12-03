@@ -193,7 +193,7 @@ export const api = {
   fetchRemoteMedia: (
     deviceId: string,
     url: string,
-    opts?: { thumbnail?: boolean; sha256?: string; signal?: AbortSignal },
+    opts?: { thumbnail?: boolean; sha256?: string; cacheVersion?: string; signal?: AbortSignal },
   ): Promise<{ url: string; mimeType: string; size: number; revoke?: () => void }> =>
     runtime.fetchRemoteMedia(deviceId, url, opts),
 

@@ -29,6 +29,10 @@ import {
   normalizeAskSkippedKeys,
   type AskUserCardClassification,
 } from '@cindy/maker-shared/interaction';
+import {
+  extractPayloadToolResultFiles,
+  extractPayloadToolResultMedia,
+} from '@cindy/maker-shared/payload-summary';
 
 export type TranscriptPlanReviewStatus = 'pending' | 'approved' | 'revised' | 'cancelled' | 'expired';
 
@@ -119,6 +123,12 @@ export interface TranscriptUserFile {
   sha256?: string;
 }
 
+export interface TranscriptToolMedia {
+  kind: 'image' | 'video' | 'audio' | 'file';
+  url: string;
+  name?: string;
+}
+
 export interface TranscriptTurnUsage {
   money?: UsageCostMoney;
   isEstimate?: boolean;
@@ -172,6 +182,7 @@ export type TranscriptItem =
       kind: 'activity';
       key: string;
       steps: ActivityStep[];
+      media?: TranscriptToolMedia[];
       running: boolean;
       startedAtMs?: number;
       durationMs?: number;
@@ -801,9 +812,71 @@ type FlatEvent =
       toolUseId?: string;
       outputText: string;
       isError: boolean;
+      media?: TranscriptToolMedia[];
       timestampMs?: number;
       clock?: TimestampClock;
     };
+
+export function extractToolResultMedia(raw: unknown): TranscriptToolMedia[] {
+  const out: TranscriptToolMedia[] = [];
+  const seen = new Set<string>();
+
+  const push = (item: TranscriptToolMedia) => {
+    const key = `${item.kind}:${item.url}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(item);
+  };
+
+  const inspectText = (text: string) => {
+    if (!text) return;
+    for (const entry of extractPayloadToolResultMedia(text)) {
+      push({
+        kind: entry.kind,
+        url: entry.url,
+        ...(entry.title ? { name: entry.title } : {}),
+      });
+    }
+    for (const file of extractPayloadToolResultFiles(text)) {
+      push({
+        kind: 'file',
+        url: file.url,
+        ...(file.title ? { name: file.title } : {}),
+      });
+    }
+  };
+
+  const inspect = (candidate: unknown, depth: number) => {
+    if (depth > 3 || candidate == null) return;
+    if (typeof candidate === 'string') {
+      inspectText(candidate);
+      return;
+    }
+    if (Array.isArray(candidate)) {
+      for (const item of candidate) {
+        inspect(item, depth + 1);
+      }
+      return;
+    }
+    const obj = asRecord(candidate);
+    if (!obj) return;
+    if (obj._xdt_render_image === false) return;
+    try {
+      inspectText(JSON.stringify(obj));
+    } catch {
+      // Ignore unserializable objects.
+    }
+    for (const nestedKey of ['content', 'output', 'result', 'text']) {
+      const nested = obj[nestedKey];
+      if (nested !== undefined && nested !== candidate) {
+        inspect(nested, depth + 1);
+      }
+    }
+  };
+
+  inspect(raw, 0);
+  return out;
+}
 
 function parseTranscriptUserImages(raw: unknown): TranscriptUserImage[] {
   if (!Array.isArray(raw)) return [];
@@ -1242,7 +1315,17 @@ function flattenMessage(
     const obj = asRecord(parsed);
     const toolUseId = msgToolUseId ?? readString(obj?.toolUseId) ?? readString(obj?.tool_use_id) ?? undefined;
     const { text, isError } = extractToolOutputText(parsed);
-    return [{ kind: 'tool_result', key, toolUseId, outputText: text, isError }];
+    const media = extractToolResultMedia(parsed);
+    return [
+      {
+        kind: 'tool_result',
+        key,
+        toolUseId,
+        outputText: text,
+        isError,
+        ...(media.length > 0 ? { media } : {}),
+      },
+    ];
   }
 
   if (role === 'ask_user') {
@@ -1377,7 +1460,15 @@ function flattenMessage(
       } else if (obj.type === 'tool_result') {
         const toolUseId = readString(obj.tool_use_id) ?? readString(obj.toolUseId) ?? undefined;
         const { text, isError } = extractToolOutputText(obj);
-        events.push({ kind: 'tool_result', key: bKey, toolUseId, outputText: text, isError });
+        const media = extractToolResultMedia(obj);
+        events.push({
+          kind: 'tool_result',
+          key: bKey,
+          toolUseId,
+          outputText: text,
+          isError,
+          ...(media.length > 0 ? { media } : {}),
+        });
       } else {
         unrecognizedItems.push({ key: bKey, item: obj });
       }
@@ -1804,6 +1895,9 @@ export function buildTranscriptItems(
   interface PendingActivityGroup {
     key: string;
     steps: ActivityStep[];
+    media: TranscriptToolMedia[];
+    mediaKeys: Set<string>;
+    emittedItem?: Extract<TranscriptItem, { kind: 'activity' }>;
     running: boolean;
     host: ClockRange;
     local: ClockRange;
@@ -1887,14 +1981,17 @@ export function buildTranscriptItems(
       const startedAtMs = currentGroup.running
         ? currentGroup.local.start
         : (currentGroup.host.start ?? currentGroup.local.start);
-      items.push({
+      const activityItem: Extract<TranscriptItem, { kind: 'activity' }> = {
         kind: 'activity',
         key: currentGroup.key,
         steps: currentGroup.steps,
+        ...(currentGroup.media.length > 0 ? { media: currentGroup.media } : {}),
         running: currentGroup.running,
         ...(startedAtMs !== undefined ? { startedAtMs } : {}),
         ...(durationMs !== undefined ? { durationMs } : {}),
-      });
+      };
+      currentGroup.emittedItem = activityItem;
+      items.push(activityItem);
     }
     currentGroup = null;
   };
@@ -1904,6 +2001,8 @@ export function buildTranscriptItems(
       currentGroup = {
         key: `act-${key}`,
         steps: [],
+        media: [],
+        mediaKeys: new Set(),
         running,
         host: { count: 0, hasEnd: false },
         local: { count: 0, hasEnd: false },
@@ -1912,6 +2011,19 @@ export function buildTranscriptItems(
       currentGroup.running = true;
     }
     return currentGroup;
+  };
+
+  const appendGroupMedia = (group: PendingActivityGroup, media?: readonly TranscriptToolMedia[]) => {
+    if (!media || media.length === 0) return;
+    for (const item of media) {
+      const dedupeKey = `${item.kind}:${item.url}`;
+      if (group.mediaKeys.has(dedupeKey)) continue;
+      group.mediaKeys.add(dedupeKey);
+      group.media.push(item);
+    }
+    if (group.emittedItem && group.media.length > 0 && !group.emittedItem.media) {
+      group.emittedItem.media = group.media;
+    }
   };
 
   for (const ev of flat) {
@@ -2033,6 +2145,7 @@ export function buildTranscriptItems(
         targetEntry.step.outputText = ev.outputText;
         targetEntry.step.isError = ev.isError;
         targetEntry.step.running = false;
+        appendGroupMedia(targetEntry.group, ev.media);
       } else {
         const group = ensureGroup(ev.key, false);
         recordGroupTimestamp(group, ev.timestampMs, ev.clock ?? 'host');
@@ -2046,6 +2159,7 @@ export function buildTranscriptItems(
           outputText: ev.outputText,
           isError: ev.isError,
         });
+        appendGroupMedia(group, ev.media);
       }
     }
   }
@@ -2071,5 +2185,105 @@ export function buildTranscriptItems(
   }
   flushGroup();
 
+  // Deduplicate tool_result media URLs only when the immediately following assistant reply
+  // actually renders them as a Markdown image or link destination (ignoring code spans/fences).
+  for (let i = 0; i < items.length - 1; i += 1) {
+    const cur = items[i]!;
+    const next = items[i + 1]!;
+    if (cur.kind !== 'activity' || !cur.media?.length || next.kind !== 'assistant') continue;
+    const renderedUrls = extractRenderedMarkdownMediaUrls(next.text);
+    if (renderedUrls.size === 0) continue;
+    const filtered = cur.media.filter((entry) => !renderedUrls.has(entry.url));
+    if (filtered.length === cur.media.length) continue;
+    if (filtered.length > 0) {
+      cur.media = filtered;
+    } else {
+      delete cur.media;
+    }
+  }
+
   return items;
+}
+
+/**
+ * Strips fenced code blocks and inline code spans from Markdown, then collects image and link
+ * destination URLs that ReactMarkdown will actually render.
+ */
+function extractRenderedMarkdownMediaUrls(markdown: string): Set<string> {
+  const urls = new Set<string>();
+  if (!markdown.includes('](') && !markdown.includes('][')) return urls;
+
+  // 1. Drop fenced code blocks (``` or ~~~) and 4-space/tab indented CommonMark code blocks.
+  const lines = markdown.split(/\r?\n/);
+  const proseLines: string[] = [];
+  let fenceChar: '`' | '~' | null = null;
+  let fenceLen = 0;
+  let prevLineBlankOrStart = true;
+  let inIndentedCodeBlock = false;
+  for (const line of lines) {
+    const openMatch = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
+    if (!fenceChar && openMatch) {
+      const token = openMatch[1]!;
+      fenceChar = token[0] as '`' | '~';
+      fenceLen = token.length;
+      inIndentedCodeBlock = false;
+      prevLineBlankOrStart = false;
+      continue;
+    }
+    if (fenceChar) {
+      const closeRe = new RegExp(`^\\s{0,3}${fenceChar}{${fenceLen},}\\s*$`);
+      if (closeRe.test(line)) {
+        fenceChar = null;
+        fenceLen = 0;
+        prevLineBlankOrStart = true;
+      }
+      continue;
+    }
+    if (line.trim() === '') {
+      prevLineBlankOrStart = true;
+      proseLines.push(line);
+      continue;
+    }
+    const isIndented = /^(?: {4}|\t)/.test(line);
+    if (isIndented && (prevLineBlankOrStart || inIndentedCodeBlock)) {
+      inIndentedCodeBlock = true;
+      prevLineBlankOrStart = false;
+      continue;
+    }
+    inIndentedCodeBlock = false;
+    prevLineBlankOrStart = false;
+    proseLines.push(line);
+  }
+
+  // 2. Strip inline code spans (`...`, ``...``, etc.).
+  const withoutCode = proseLines.join('\n').replace(/(`+)([\s\S]*?)\1/g, '');
+
+  // 3. Collect reference-style definitions `[id]: url`.
+  const definitions = new Map<string, string>();
+  const defRe = /^\s{0,3}\[([^\]]+)\]:\s*<?([^\s>]+)>?/gm;
+  let match: RegExpExecArray | null;
+  while ((match = defRe.exec(withoutCode)) !== null) {
+    const id = match[1]!.trim().toLowerCase();
+    const dest = match[2]!.trim();
+    if (id && dest && !definitions.has(id)) {
+      definitions.set(id, dest);
+    }
+  }
+
+  // 4. Inline images & links: `![alt](url)` or `[label](url)` (optional `<...>` or `"title"`).
+  const inlineRe = /!?\[(?:[^\]\\]|\\.)*\]\(\s*(?:<([^>\r\n]+)>|([^\s)]+))(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)/g;
+  while ((match = inlineRe.exec(withoutCode)) !== null) {
+    const dest = (match[1] ?? match[2] ?? '').trim();
+    if (dest) urls.add(dest);
+  }
+
+  // 5. Reference images & links: `![alt][id]` or `[label][id]`.
+  const refRe = /!?\[((?:[^\]\\]|\\.)*)\]\[([^\]]*)\]/g;
+  while ((match = refRe.exec(withoutCode)) !== null) {
+    const id = (match[2]!.trim() || match[1]!.trim()).toLowerCase();
+    const dest = definitions.get(id);
+    if (dest) urls.add(dest);
+  }
+
+  return urls;
 }
