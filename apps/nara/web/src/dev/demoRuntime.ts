@@ -93,6 +93,13 @@ import type {
 } from '../types';
 import { sortUnifiedSchedules } from '../schedules';
 import { DEMO_RICH_ANSWER } from './demoRichAnswer';
+import {
+  DEMO_WORK_FOLD_SESSION_ID,
+  buildDemoWorkFoldMessages,
+  buildDemoWorkScript,
+  demoThreadPrEntries,
+} from './demoWorkFold';
+import type { ThreadPrEntry } from '../prStatus';
 
 export type DemoScenario = 'default' | 'empty' | 'offline' | 'login';
 
@@ -608,6 +615,37 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
       },
     ],
     liveStream: undefined,
+  });
+
+  // 1b. A long finished turn with a pull request; sending a message plays a scripted multi-phase run.
+  addRecord({
+    thread: {
+      id: `runner-studio::${DEMO_WORK_FOLD_SESSION_ID}`,
+      sessionId: DEMO_WORK_FOLD_SESSION_ID,
+      executorId: 'runner-studio',
+      executorName: 'MacBook Pro · Studio',
+      executorOnline: !allOffline,
+      title: 'Provider usage dashboard design',
+      preview: 'PR #129 已创建，等检查结束后处理审查意见。',
+      workingDir: '/workspace/cindy',
+      projectDir: '/workspace/cindy',
+      projectName: 'cindy',
+      agentKind: 'cc',
+      model: 'claude-fable-5-2',
+      providerId: 'anthropic',
+      effort: 'high',
+      status: 'active',
+      pinned: true,
+      running: false,
+      needsYou: false,
+      waitingOn: 'none',
+      pendingInteractionCount: 0,
+      createdAt: now - 40 * 60 * 1000,
+      updatedAt: now - 5 * 60 * 1000,
+    },
+    inTurn: false,
+    pendingInteractions: [],
+    messages: buildDemoWorkFoldMessages(now),
   });
 
   // 2. Pinned + Needs You (Permission + Plan Review cards)
@@ -2454,6 +2492,10 @@ export class DemoNaraRuntime {
     });
 
     this.clearThreadTimers(threadId);
+    if (sessionId === DEMO_WORK_FOLD_SESSION_ID) {
+      this.playDemoWorkScript(threadId, rec);
+      return null;
+    }
     const persistId = `demo-reply-${this.nextSeq++}`;
     const replyChunks = [
       `已收到你的消息（mode: \`${mode}\`）：\n\n> ${text}\n\n`,
@@ -2549,6 +2591,60 @@ export class DemoNaraRuntime {
 
     this.activeTimers.set(threadId, timers);
     return null;
+  }
+
+  /** Plays a multi-phase run as saved messages arriving one by one, then ends the turn. */
+  private playDemoWorkScript(threadId: string, rec: DemoThreadRecord): void {
+    const { executorId, sessionId } = rec.thread;
+    const { steps, totalMs } = buildDemoWorkScript(String(this.nextSeq++));
+    const timers = steps.map((step) =>
+      window.setTimeout(() => {
+        const message: RawMessage = { ...step.message, createdAt: Date.now() };
+        rec.messages.push(message);
+        this.emit({
+          type: 'remote-push',
+          data: {
+            deviceId: executorId,
+            channel: 'local-db:messages:created',
+            payload: { sessionId, message },
+          },
+        });
+      }, step.afterMs),
+    );
+    timers.push(
+      window.setTimeout(() => {
+        rec.thread.running = false;
+        rec.thread.updatedAt = Date.now();
+        rec.inTurn = false;
+        this.emit({
+          type: 'remote-push',
+          data: {
+            deviceId: executorId,
+            channel: 'local-db:sessions:activity',
+            payload: { sessionId, phase: 'completed' },
+          },
+        });
+        this.emit({
+          type: 'remote-push',
+          data: {
+            deviceId: executorId,
+            channel: 'maker:event',
+            payload: { sessionId, event: { type: 'done', data: {} } },
+          },
+        });
+      }, totalMs + 200),
+    );
+    this.activeTimers.set(threadId, timers);
+  }
+
+  private readonly demoPrReads = new Map<string, number>();
+
+  async getThreadPrStatus(threadId: string): Promise<ThreadPrEntry[]> {
+    const rec = this.records.get(threadId);
+    if (!rec) return [];
+    const step = this.demoPrReads.get(threadId) ?? 0;
+    this.demoPrReads.set(threadId, step + 1);
+    return demoThreadPrEntries(rec.thread.sessionId ?? '', step, Date.now());
   }
 
   async abortThread(threadId: string): Promise<null> {

@@ -86,8 +86,11 @@ import {
   type TranscriptToolMedia,
 } from '../transcriptModel';
 import { buildTranscriptRows, findWorkFoldKeyForClientId, type WorkFoldChild } from '../turnFold';
+import { derivePrSignal } from '../prStatus';
+import { useThreadPrStatus } from '../useThreadPrStatus';
 import { ActivityGroup } from './ActivityGroup';
 import { TurnFold } from './TurnFold';
+import { PrStatusPanel } from './PrStatusPanel';
 import {
   CollapsedInteractionBar,
   InteractionCard,
@@ -3302,6 +3305,33 @@ export function ThreadView({
   transcriptRowsRef.current = transcriptRows;
   const hashOpenedFoldRef = useRef<string | null>(null);
 
+  // Requests linked to this task. The computer links them from what the transcript shows and
+  // announces nothing, so the cue to read again is a new request link, a step that manages one,
+  // or the end of a turn.
+  const [turnsEnded, setTurnsEnded] = useState(0);
+  const [prevInTurn, setPrevInTurn] = useState(inTurn);
+  if (inTurn !== prevInTurn) {
+    setPrevInTurn(inTurn);
+    if (prevInTurn) setTurnsEnded((n) => n + 1);
+  }
+  const prSignal = useMemo(() => derivePrSignal(transcriptItems), [transcriptItems]);
+  const prEntries = useThreadPrStatus({
+    threadId: activeThread.id,
+    enabled:
+      isChatTabActive &&
+      activeThread.executorOnline &&
+      Boolean(activeThread.sessionId) &&
+      !activeThread.remoteHostId &&
+      !loadingMessages,
+    signal: `${prSignal}|${turnsEnded}`,
+  });
+  // A request that turns up while the viewer follows the reply must not land below the fold.
+  const prRowCount = prEntries.length;
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || prRowCount === 0 || !isChatTabActiveRef.current || locatingHashTargetRef.current) return;
+    if (nearBottomRef.current) setScrollTopProgrammatically(el, el.scrollHeight);
+  }, [prRowCount, setScrollTopProgrammatically]);
   // Which work folds the viewer has opened. Fold keys are unique across threads.
   const [expandedWorkKeys, setExpandedWorkKeys] = useState<ReadonlySet<string>>(() => new Set());
   const toggleWorkFold = useCallback((key: string) => {
@@ -4051,6 +4081,10 @@ export function ThreadView({
                 <div className="nara-turn-pulse" aria-label={t('thread.runningLabel')}>
                   <span className="nara-turn-pulse-dot" />
                 </div>
+              )}
+
+              {transcriptItems.length > 0 && (
+                <PrStatusPanel threadId={activeThread.id} entries={prEntries} />
               )}
             </div>
             </RichAnswerHostProvider>

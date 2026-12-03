@@ -1,0 +1,118 @@
+import { useEffect, useState } from 'react';
+import { PR_STATUS_REFRESH_INTERVAL_MS } from '@cindy/maker-shared';
+import { api } from './api';
+import { isLivePrEntry, mergePrEntries, type ThreadPrEntry } from './prStatus';
+import { threadPrCache } from './threadPrStatusCache';
+
+/** The computer answers status reads from a cache of about a minute; asking sooner returns the same. */
+const MIN_REREAD_MS = 10_000;
+/** A new link or a finished turn is followed by the computer saving and linking it; read after that. */
+const SETTLE_MS = 1_200;
+/** Unanswered first reads are tried again a few times, then left until the next cue. */
+const RETRY_DELAYS_MS = [5_000, 20_000, 60_000] as const;
+const MAX_CACHED_THREADS = 64;
+const EMPTY: ThreadPrEntry[] = [];
+const { entries: cache, inflight } = threadPrCache;
+
+/** One read per task at a time, shared by whoever asks. Resolves false when nothing was learned. */
+function readThreadPrStatus(threadId: string): Promise<boolean> {
+  const pending = inflight.get(threadId);
+  if (pending) return pending;
+  const startedIn = threadPrCache.generation;
+  const read = api
+    .getThreadPrStatus(threadId)
+    .then((next) => {
+      if (startedIn !== threadPrCache.generation) return false;
+      const entries = mergePrEntries(cache.get(threadId)?.entries ?? EMPTY, next);
+      cache.delete(threadId);
+      cache.set(threadId, { entries, fetchedAt: Date.now() });
+      if (cache.size > MAX_CACHED_THREADS) {
+        const oldest = cache.keys().next().value;
+        if (oldest !== undefined) cache.delete(oldest);
+      }
+      return true;
+    })
+    // The computer is away or too old to answer: keep what is shown and ask again at the next cue.
+    .catch(() => false)
+    .finally(() => {
+      if (inflight.get(threadId) === read) inflight.delete(threadId);
+    });
+  inflight.set(threadId, read);
+  return read;
+}
+
+/**
+ * The pull and merge requests linked to a task, with live status.
+ *
+ * Reads when the task is opened, again shortly after `signal` changes (the transcript gained a
+ * request link or a turn ended), and every 90 seconds while a request can still change. Nothing is
+ * read while `enabled` is false or the page is hidden.
+ */
+export function useThreadPrStatus({
+  threadId,
+  enabled,
+  signal,
+}: {
+  threadId: string;
+  enabled: boolean;
+  signal: string;
+}): ThreadPrEntry[] {
+  const [shown, setShown] = useState<{ threadId: string; entries: ThreadPrEntry[] }>(() => ({
+    threadId,
+    entries: cache.get(threadId)?.entries ?? EMPTY,
+  }));
+
+  useEffect(() => {
+    if (!enabled || !threadId) return;
+    let disposed = false;
+    let timer: number | null = null;
+    const startedIn = threadPrCache.generation;
+
+    const clearTimer = () => {
+      if (timer !== null) window.clearTimeout(timer);
+      timer = null;
+    };
+    const schedule = (delayMs: number) => {
+      clearTimer();
+      if (disposed || document.hidden) return;
+      timer = window.setTimeout(() => void load(), delayMs);
+    };
+    let failures = 0;
+    const load = async () => {
+      timer = null;
+      const learned = await readThreadPrStatus(threadId);
+      if (disposed || startedIn !== threadPrCache.generation) return;
+      const entries = cache.get(threadId)?.entries ?? EMPTY;
+      if (learned) {
+        failures = 0;
+        setShown({ threadId, entries });
+      } else {
+        failures += 1;
+      }
+      if (entries.some(isLivePrEntry)) {
+        schedule(PR_STATUS_REFRESH_INTERVAL_MS);
+      } else if (!learned && failures <= RETRY_DELAYS_MS.length) {
+        // A page that has just loaded may ask before its link to the computer is up.
+        schedule(RETRY_DELAYS_MS[failures - 1]!);
+      }
+    };
+    const start = () => {
+      const cached = cache.get(threadId);
+      schedule(cached ? Math.max(SETTLE_MS, MIN_REREAD_MS - (Date.now() - cached.fetchedAt)) : 0);
+    };
+    const onVisibilityChange = () => {
+      if (document.hidden) clearTimer();
+      else start();
+    };
+
+    start();
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      disposed = true;
+      clearTimer();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [threadId, enabled, signal]);
+
+  return shown.threadId === threadId ? shown.entries : (cache.get(threadId)?.entries ?? EMPTY);
+}

@@ -22,7 +22,11 @@ import {
   isSyntheticTriggerText,
   normalizeTaskTags,
   patchSessionWithDeleteTarget,
+  prStatusKey,
+  prStatusQuery,
   queueItemVisibleText,
+  remotePrStatuses,
+  type PrStatusResult,
   type SessionDeleteTarget,
   type TaskTagRequest,
   type TaskTagResult,
@@ -96,6 +100,8 @@ import { BrowserThreadAggregator, makeThreadKey, parseThreadKey } from './thread
 import { threadDraftSync } from '../draftSync';
 import { newThreadDraftStore } from '../newThreadDraftStore';
 import { clearRichAnswerViewState } from '../richAnswerHost';
+import { selectSessionPrRefs, type ThreadPrEntry } from '../prStatus';
+import { clearThreadPrStatusCache } from '../threadPrStatusCache';
 import { draftCloudSocket, makeDraftScopeFromAuth } from '../draftCloudSocket';
 import {
   applyTurnCostPatchToMessages,
@@ -946,6 +952,7 @@ export class BrowserNaraRuntime {
           threadDraftSync.clearScope(currentScope);
           newThreadDraftStore.clearScope(currentScope);
           clearRichAnswerViewState();
+          clearThreadPrStatusCache();
         }
         this.scopeGeneration += 1;
         this.activeScope = null;
@@ -1088,6 +1095,7 @@ export class BrowserNaraRuntime {
             threadDraftSync.clearScope(prevScope);
             newThreadDraftStore.clearScope(prevScope);
             clearRichAnswerViewState();
+            clearThreadPrStatusCache();
             void this.localCache.clearScope(prevScope);
           }
         }
@@ -1614,6 +1622,7 @@ export class BrowserNaraRuntime {
             threadDraftSync.clearScope(prevScope);
             newThreadDraftStore.clearScope(prevScope);
             clearRichAnswerViewState();
+            clearThreadPrStatusCache();
             void this.localCache.purgeScopeFromStorage(
               prevScope,
               () => !this.auth.hasPersistedSession() && this.activeScope !== prevScope,
@@ -2050,6 +2059,8 @@ export class BrowserNaraRuntime {
         return this.regenerateThreadTitle(args[0] as string);
       case 'getWorktreeRemovalPreview':
         return this.getWorktreeRemovalPreview(args[0] as string);
+      case 'getThreadPrStatus':
+        return this.getThreadPrStatus(args[0] as string);
       case 'executeTaskTags':
         return this.executeTaskTags(args[0] as string, args[1] as TaskTagRequest);
       case 'moveThreadToProject':
@@ -3320,6 +3331,7 @@ export class BrowserNaraRuntime {
         threadDraftSync.clearScope(prevScope);
         newThreadDraftStore.clearScope(prevScope);
         clearRichAnswerViewState();
+        clearThreadPrStatusCache();
         await this.localCache.clearScope(prevScope);
       }
       await this.auth.logout();
@@ -6255,6 +6267,36 @@ export class BrowserNaraRuntime {
         return 'unknown';
       }
     });
+  }
+
+  /**
+   * The pull or merge requests the computer has linked to this task, each with the status that
+   * computer holds for it. Throws when the computer cannot be asked, so the caller keeps what it
+   * shows; a status that could not be read comes back as null beside its request.
+   */
+  async getThreadPrStatus(threadId: string): Promise<ThreadPrEntry[]> {
+    const parsed = parseThreadKey(threadId);
+    if (!parsed) return [];
+    return this.runOrProxy('getThreadPrStatus', [threadId], async () => {
+      const refs = selectSessionPrRefs(
+        await this.controller.invoke<unknown>(parsed.executorId, 'git-context:pr-refs:list', [
+          parsed.sessionId,
+        ]),
+      );
+      if (refs.length === 0) return [];
+      let statuses: PrStatusResult[] = [];
+      try {
+        statuses = await remotePrStatuses(refs.map(prStatusQuery), parsed.sessionId, (channel, args) =>
+          this.controller.invoke<unknown>(parsed.executorId, channel, args),
+        );
+      } catch {
+        // The requests are still worth showing; their status follows on the next read.
+      }
+      return refs.map((ref) => ({
+        ref,
+        status: statuses.find((status) => status && prStatusKey(status) === prStatusKey(ref)) ?? null,
+      }));
+    }, { retryOnFailover: true });
   }
 
   async executeTaskTags(executorId: string, request: TaskTagRequest): Promise<TaskTagResult> {
