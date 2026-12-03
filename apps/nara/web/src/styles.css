@@ -1372,22 +1372,82 @@ button:disabled {
 /* Status filter strip: "N Needs You" / "N Running" */
 .nara-status-strip {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  padding: 8px 4px 6px;
+  padding: 8px 4px 2px;
   gap: 4px;
+  min-width: 0;
   flex-shrink: 0;
 }
 
 .nara-status-pills {
+  flex: 1 1 auto;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 4px;
+  padding: 1px 0 4px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.nara-status-pills::-webkit-scrollbar {
+  height: 4px;
+}
+
+.nara-status-pills::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.nara-status-pills::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--nara-fg-muted) 70%, transparent);
+  border-radius: 999px;
+}
+
+.nara-status-pills::-webkit-scrollbar-thumb:hover {
+  background: var(--nara-fg-secondary);
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .nara-status-pills {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--nara-fg-muted) 70%, transparent) transparent;
+  }
+}
+
+.nara-status-pills.can-scroll-left:not(.can-scroll-right) {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 14px, #000 100%);
+  mask-image: linear-gradient(to right, transparent 0, #000 14px, #000 100%);
+}
+
+.nara-status-pills.can-scroll-right:not(.can-scroll-left) {
+  -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 14px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 14px), transparent 100%);
+}
+
+.nara-status-pills.can-scroll-left.can-scroll-right {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    #000 14px,
+    #000 calc(100% - 14px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    #000 14px,
+    #000 calc(100% - 14px),
+    transparent 100%
+  );
 }
 
 .nara-status-btn {
   position: relative;
   height: 26px;
+  min-width: max-content;
   padding: 0 8px;
   border-radius: 7px;
   display: inline-flex;
@@ -1395,6 +1455,8 @@ button:disabled {
   gap: 5px;
   font-size: 0.75rem;
   color: var(--nara-fg-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: background 0.14s ease, color 0.14s ease;
 }
 
@@ -1413,6 +1475,7 @@ button:disabled {
   font-variant-numeric: tabular-nums;
   font-weight: 600;
   color: var(--nara-fg);
+  flex-shrink: 0;
 }
 
 .nara-needs-dot {
@@ -1420,6 +1483,7 @@ button:disabled {
   height: 6px;
   border-radius: 999px;
   background: var(--nara-blue);
+  flex-shrink: 0;
 }
 
 .nara-running-dot {
@@ -1427,6 +1491,7 @@ button:disabled {
   height: 6px;
   border-radius: 999px;
   background: var(--nara-green);
+  flex-shrink: 0;
   animation: nara-pulse 1.5s ease-in-out infinite;
 }
 
@@ -1450,11 +1515,13 @@ button:disabled {
 .nara-filter-wrap {
   position: relative;
   flex-shrink: 0;
+  max-width: 50%;
 }
 
 .nara-filter-trigger {
   height: 28px;
   min-width: 28px;
+  max-width: 100%;
   padding: 0 7px;
   border-radius: 999px;
   display: inline-flex;
@@ -1463,7 +1530,13 @@ button:disabled {
   gap: 5px;
   font-size: 0.75rem;
   color: var(--nara-fg-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: background 0.14s ease, color 0.14s ease;
+}
+
+.nara-filter-trigger svg {
+  flex-shrink: 0;
 }
 
 .nara-filter-trigger:hover,
@@ -1486,6 +1559,7 @@ button:disabled {
 }
 
 .nara-filter-badge-label {
+  min-width: 0;
   max-width: 96px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -9492,7 +9566,7 @@ button:disabled {
 }
 
 .nara-sidebar.is-mobile .nara-status-strip {
-  padding: 6px 12px 6px 14px;
+  padding: 6px 12px 2px 14px;
 }
 
 .nara-sidebar.is-mobile .nara-thread-list {
