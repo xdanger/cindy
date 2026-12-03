@@ -4,6 +4,7 @@ import {
   INITIAL_SYNC_DIAGNOSTICS,
   getActiveSyncErrorCount,
   pushSyncRun,
+  shouldSyncOnAuthEvent,
 } from './syncDiagnostics';
 
 describe('CoalescedSyncScheduler & SyncDiagnostics', () => {
@@ -121,5 +122,103 @@ describe('CoalescedSyncScheduler & SyncDiagnostics', () => {
     expect(state.lastRunnerErrors).toEqual([]);
     expect(getActiveSyncErrorCount(state)).toBe(0);
     expect(state.errorCount).toBe(2);
+  });
+
+  // Basis: Production 2026-12-02T22:04:28Z (`f0a45e986d`, `SYNC_OFFLINE`, `reason: "event:auth"`)
+  // and 2026-12-02T23:14:07Z (`4eeb1768fc`, `SYNC_TIMEOUT`, `reason: "event:auth"`,
+  // `durationMs: 270613`): `App.tsx` unconditionally scheduled a forced threads/schedules sync on
+  // every `auth` event with `authenticated: true`, including routine background token refreshes and
+  // failed `refreshAccessToken()` attempts that kept the local session authenticated with `error`.
+  // Coverage gap: no test verified gating of `event:auth` syncs across routine token refresh,
+  // failed token refresh, initial sign-in, account/region switches, and cached-only catch-up.
+  // Minimal failing input: already-authenticated & live-synced user receiving a routine refresh
+  // (`error: null`) or failed refresh (`error: "Failed to fetch"`) -> returns `false`; initial
+  // login, user/region change, or not-yet-live-synced session (`error: null`) -> returns `true`.
+  // Tier: unit
+  it('gates event:auth forced syncs to identity transitions or initial live catch-up without auth errors', () => {
+    const userA = {
+      id: 'user-a',
+      displayName: 'Alice',
+      kind: 'personal',
+      role: 'owner',
+      email: 'a@example.com',
+      orgId: null,
+      orgName: null,
+    };
+    const userB = { ...userA, id: 'user-b', displayName: 'Bob' };
+
+    // Routine background token refresh for an already live-synced session must NOT force a sync.
+    expect(
+      shouldSyncOnAuthEvent({
+        prev: { authenticated: true, region: 'cn', user: userA },
+        next: { authenticated: true, region: 'cn', user: userA, error: null },
+        controllerOnline: true,
+        hasLiveSynced: true,
+      }),
+    ).toBe(false);
+
+    // Failed background token refresh (e.g. during OS sleep/offline) keeps authenticated=true with
+    // error set and must NEVER force a sync, even if the domain has not synced live yet.
+    expect(
+      shouldSyncOnAuthEvent({
+        prev: { authenticated: true, region: 'cn', user: userA },
+        next: { authenticated: true, region: 'cn', user: userA, error: 'Failed to fetch' },
+        controllerOnline: true,
+        hasLiveSynced: false,
+      }),
+    ).toBe(false);
+
+    // Offline controller or logged-out state must not trigger event:auth sync.
+    expect(
+      shouldSyncOnAuthEvent({
+        prev: { authenticated: false, region: 'cn', user: null },
+        next: { authenticated: true, region: 'cn', user: userA, error: null },
+        controllerOnline: false,
+        hasLiveSynced: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldSyncOnAuthEvent({
+        prev: { authenticated: true, region: 'cn', user: userA },
+        next: { authenticated: false, region: 'cn', user: null, error: null },
+        controllerOnline: true,
+        hasLiveSynced: false,
+      }),
+    ).toBe(false);
+
+    // Initial login, account switch, region switch, and per-domain live catch-up (e.g. schedules
+    // still unsynced after threads succeeded) all sync.
+    expect(
+      shouldSyncOnAuthEvent({
+        prev: { authenticated: false, region: 'cn', user: null },
+        next: { authenticated: true, region: 'cn', user: userA, error: null },
+        controllerOnline: true,
+        hasLiveSynced: true,
+      }),
+    ).toBe(true);
+    expect(
+      shouldSyncOnAuthEvent({
+        prev: { authenticated: true, region: 'cn', user: userA },
+        next: { authenticated: true, region: 'cn', user: userB, error: null },
+        controllerOnline: true,
+        hasLiveSynced: true,
+      }),
+    ).toBe(true);
+    expect(
+      shouldSyncOnAuthEvent({
+        prev: { authenticated: true, region: 'cn', user: userA },
+        next: { authenticated: true, region: 'global', user: userA, error: null },
+        controllerOnline: true,
+        hasLiveSynced: true,
+      }),
+    ).toBe(true);
+    expect(
+      shouldSyncOnAuthEvent({
+        prev: { authenticated: true, region: 'cn', user: userA },
+        next: { authenticated: true, region: 'cn', user: userA, error: null },
+        controllerOnline: true,
+        hasLiveSynced: false,
+      }),
+    ).toBe(true);
   });
 });

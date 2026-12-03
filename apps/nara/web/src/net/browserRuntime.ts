@@ -6166,9 +6166,13 @@ export class BrowserNaraRuntime {
         const targetSet = normalizedTargets ? new Set(normalizedTargets) : null;
         const startGen = this.scopeGeneration;
         const work = (async (): Promise<SchedulesResponse> => {
-          const runners = (await this.controller.listDevices()).filter((r) => !r.isSelf);
+          const rawRunners = await this.controller.listDevices();
+          const listMeta = getDeviceListSnapshotMeta(rawRunners);
+          const directoryComplete =
+            listMeta?.allDirectoriesConfirmed ?? listMeta?.directoryConfirmed ?? true;
+          const runners = rawRunners.filter((r) => !r.isSelf);
           if (this.scopeGeneration !== startGen) {
-            return { schedules: [], errors: [] };
+            return { schedules: [], errors: [], directoryComplete: false };
           }
           const runnerById = new Map(runners.map((r) => [r.deviceId, r]));
           const onlineRunners = runners.filter(
@@ -6238,7 +6242,7 @@ export class BrowserNaraRuntime {
           );
 
           if (this.scopeGeneration !== startGen) {
-            return { schedules: [], errors: [] };
+            return { schedules: [], errors: [], directoryComplete: false };
           }
 
           const merged: UnifiedSchedule[] = [];
@@ -6259,6 +6263,7 @@ export class BrowserNaraRuntime {
           return {
             schedules: sortUnifiedSchedules(merged),
             errors,
+            directoryComplete,
           };
         })();
 

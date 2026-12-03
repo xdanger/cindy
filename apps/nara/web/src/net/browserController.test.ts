@@ -5,7 +5,11 @@ import { certificatePayload } from '@cindy/agent-net-protocol';
 import { AgentNetSocket, toBase64Url, type PeerChannel, type TransportOptions } from '@cindy/agent-net/portable';
 import { ed25519 } from '@noble/curves/ed25519';
 import type { RunnerDevice } from '../types';
-import { BrowserNaraController, overlayPresenceOnDirectory } from './browserController';
+import {
+  BrowserNaraController,
+  getDeviceListSnapshotMeta,
+  overlayPresenceOnDirectory,
+} from './browserController';
 import { deriveIdentityFromSeed, signText } from './browserCrypto';
 import { createBrowserCoreTransport } from './browserTransport';
 
@@ -4214,5 +4218,156 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       env.restore();
       vi.useRealTimers();
     }
+  });
+
+  // Basis: Production 2026-12-02T23:14:07Z (`4eeb1768fc`, `SYNC_TIMEOUT`): hidden tabs can hit
+  // Chrome's 1/min background timer throttling without OS sleep, so active traffic after a hidden
+  // timer gap must probe relay health once (non-destructively) instead of tearing down a healthy
+  // shared relay, canceling unrelated peers' link opens, or re-probing every 15s while timers are
+  // ticking normally again; meanwhile `detectedSuspendWhileHidden` must stay armed for foreground
+  // return and `wasFrozen` must be cleared once a reconnect recovers online.
+  // Coverage gap: prior suspend tests only checked foreground visibility return or visible-tab
+  // wall-clock jumps; none verified one-shot non-destructive probing on hidden timer gaps or
+  // clearing `wasFrozen` after a hidden offline->online recovery.
+  // Minimal failing input: link `'siena'` and `'florence'` while visible, hide tab, jump +60s ->
+  // (1) passive hidden tick does nothing; (2) first hidden `invoke('siena')` probes `relayStalled`
+  // once without replacing relay or invalidating links; (3) after 20s of normal ticks, a second
+  // hidden `invoke('siena')` does NOT re-probe; (4) switching to `'visible'` still runs full
+  // recovery; (5) hidden `freeze` followed by offline->online discards `wasFrozen` so returning
+  // to `'visible'` does not double-replace.
+  // Tier: unit
+  it('probes relay health once on hidden timer gaps without tearing down healthy links, and clears freeze state on reconnect', async () => {
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'setImmediate', 'clearImmediate', 'Date', 'performance'],
+    });
+    const env = installInMemoryRelayEnv('visible', {
+      requireLinkReadyForInvoke: true,
+      enableCoreWasm: true,
+      reliableTransport: true,
+    });
+    const controller = makeLiveController();
+    const { fakeAnSocket, openBindingsSpy, createTransport } = installFakeAgentNetPrimary(env, controller);
+    try {
+      vi.setSystemTime(new Date('2026-12-02T23:09:00.000Z'));
+      await controller.start();
+      await env.flushMicrotasks();
+      const transport = await createTransport();
+      transport.connectedRelay('siena', { emitOnlinePresence: true });
+      transport.connectedRelay('florence', { emitOnlinePresence: true });
+      await vi.advanceTimersByTimeAsync(5_000);
+      await controller.subscribe('siena', ['sessions']);
+      await controller.subscribe('florence', ['sessions']);
+      expect(env.getHostLinkOpenCount('siena')).toBe(1);
+      expect(env.getHostLinkOpenCount('florence')).toBe(1);
+      fakeAnSocket.relayStalled.mockClear();
+
+      // 1. Tab becomes hidden and experiences a +60s timer gap (e.g. Chrome 1/min background
+      // timer throttling without OS sleep): passive watchdog does not replace relay or probe.
+      env.setVisibility('hidden');
+      vi.setSystemTime(Date.now() + 60_000);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(fakeAnSocket.replaceRelayConnection).not.toHaveBeenCalled();
+      expect(fakeAnSocket.relayStalled).not.toHaveBeenCalled();
+
+      // 2. First active invoke while hidden probes the Agent-Net relay uplink once
+      // (non-destructively) without tearing down the healthy shared relay, invalidating cached
+      // links, or putting DeviceLinkClient into a probe window that rejects background channels
+      // like `maker:schedule:list-sidebar-index-runs` with BACKPRESSURE.
+      const res1 = await controller.invoke<{ channel: string }>(
+        'siena',
+        'maker:schedule:list-sidebar-index-runs',
+        [],
+      );
+      expect(res1).toMatchObject({ channel: 'maker:schedule:list-sidebar-index-runs' });
+      expect(fakeAnSocket.replaceRelayConnection).not.toHaveBeenCalled();
+      expect(fakeAnSocket.relayStalled).toHaveBeenCalledTimes(1);
+      expect(env.getHostLinkOpenCount('siena')).toBe(1);
+      expect(env.getHostLinkOpenCount('florence')).toBe(1);
+
+      // 3. Once timers resume ticking normally (>15s later without any new >=20s gap), subsequent
+      // hidden traffic must NOT re-probe repeatedly based on the old gap.
+      await vi.advanceTimersByTimeAsync(20_000);
+      await controller.invoke<{ channel: string }>('siena', 'local-db:sessions:list', []);
+      expect(fakeAnSocket.relayStalled).toHaveBeenCalledTimes(1);
+      expect(fakeAnSocket.replaceRelayConnection).not.toHaveBeenCalled();
+
+      // 4. Returning to 'visible' still remembers `detectedSuspendWhileHidden` and runs full recovery.
+      env.resetHostPeer('siena');
+      env.setVisibility('visible');
+      expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(1);
+      await controller.ensureLink('siena');
+      expect(env.getHostLinkOpenCount('siena')).toBe(2);
+
+      // 5. Explicit `freeze` while hidden followed by offline->online reconnect discards `wasFrozen`
+      // so later foreground return (>2s after reconnect) does not double-replace the fresh relay.
+      await vi.advanceTimersByTimeAsync(2_000);
+      env.setVisibility('hidden');
+      env.dispatchFreeze();
+      env.dispatchOffline();
+      env.dispatchOnline();
+      expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(2_000);
+      env.setVisibility('visible');
+      expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(2);
+    } finally {
+      await controller.stop();
+      openBindingsSpy.mockRestore();
+      env.restore();
+      vi.useRealTimers();
+    }
+  });
+
+  // Basis: `listDevices()` sets `directoryConfirmed` when either Device-Link or Agent-Net
+  // succeeds, so when Agent-Net fails while Device-Link succeeds, encrypted-only runners are
+  // omitted without error; catch-up gates in `App.tsx` need `allDirectoriesConfirmed` to avoid
+  // treating a partial directory lookup as complete.
+  // Coverage gap: no test verified `DeviceListSnapshotMeta.allDirectoriesConfirmed` across
+  // partial failure (Device-Link ok + Agent-Net fail) vs both ok vs Agent-Net inactive.
+  // Minimal failing input: `agentNetApi.directory()` rejects while `officialFetch` succeeds ->
+  // `directoryConfirmed` is `true` but `allDirectoriesConfirmed` is `false`; when both succeed
+  // (or Agent-Net is absent), `allDirectoriesConfirmed` is `true`.
+  // Tier: unit
+  it('marks allDirectoriesConfirmed false when Agent-Net directory fails while Device-Link succeeds', async () => {
+    const controller = makeLiveController();
+    const internal = controller as unknown as {
+      officialFetch: ReturnType<typeof vi.fn>;
+      agentNetApi: { directory: ReturnType<typeof vi.fn>; request: ReturnType<typeof vi.fn> } | null;
+    };
+    internal.officialFetch = vi.fn(async () => ({
+      devices: [{ deviceId: 'dl-1', name: 'DL', online: true, remoteControlEnabled: true }],
+    }));
+    internal.agentNetApi = {
+      directory: vi.fn(async () => {
+        throw new Error('agent-net timeout');
+      }),
+      request: vi.fn(),
+    };
+
+    const partial = await controller.listDevices();
+    expect(getDeviceListSnapshotMeta(partial)).toMatchObject({
+      directoryConfirmed: true,
+      allDirectoriesConfirmed: false,
+    });
+
+    internal.agentNetApi.directory.mockResolvedValueOnce([
+      {
+        certificate: { deviceId: 'an-1' },
+        name: 'AN',
+        online: true,
+        remoteControlEnabled: true,
+      },
+    ]);
+    const complete = await controller.listDevices();
+    expect(getDeviceListSnapshotMeta(complete)).toMatchObject({
+      directoryConfirmed: true,
+      allDirectoriesConfirmed: true,
+    });
+
+    internal.agentNetApi = null;
+    const legacyOnly = await controller.listDevices();
+    expect(getDeviceListSnapshotMeta(legacyOnly)).toMatchObject({
+      directoryConfirmed: true,
+      allDirectoriesConfirmed: true,
+    });
   });
 });
