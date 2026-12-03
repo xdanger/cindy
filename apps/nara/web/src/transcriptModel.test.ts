@@ -1752,6 +1752,57 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
         content: { file: 'xdt-file://open?path=%2Ftmp%2Fexport.csv' },
       },
       {
+        id: 'tu-acp-read-long',
+        role: 'tool_use',
+        content: JSON.stringify({
+          id: 'call-acp-read-long',
+          name: 'Read /repo/fixtures/media-result.json',
+          input: { path: '/repo/fixtures/media-result.json' },
+        }),
+      },
+      {
+        id: 'tr-acp-read-long',
+        role: 'tool_result',
+        toolUseId: 'call-acp-read-long',
+        content: JSON.stringify({
+          xdt_image_url: 'cindy-media://blobs/fixture-should-not-leak.png',
+        }),
+      },
+      {
+        id: 'tu-art-prompt',
+        role: 'tool_use',
+        content: JSON.stringify({
+          id: 'call-art-prompt',
+          name: 'cindy-art',
+          input: { prompt: 'Edit this image and Write HELLO on a mug' },
+        }),
+      },
+      {
+        id: 'tr-art-prompt',
+        role: 'tool_result',
+        toolUseId: 'call-art-prompt',
+        content: JSON.stringify({
+          xdt_image_urls: ['cindy-media://blobs/edited-mug.png'],
+        }),
+      },
+      {
+        id: 'tu-import-view',
+        role: 'tool_use',
+        content: JSON.stringify({
+          id: 'call-import-view',
+          name: 'media',
+          input: { path: 'view.png' },
+        }),
+      },
+      {
+        id: 'tr-import-view',
+        role: 'tool_result',
+        toolUseId: 'call-import-view',
+        content: JSON.stringify({
+          xdt_image_url: 'cindy-media://blobs/imported-view.png',
+        }),
+      },
+      {
         id: 'tu-structured',
         role: 'tool_use',
         content: JSON.stringify({ id: 'call-structured', name: 'ghost_call', input: {} }),
@@ -1804,6 +1855,8 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
       expect(activity.media).toEqual([
         { kind: 'file', url: 'xdt-file://open?path=%2Ftmp%2Fsummary.pdf', name: 'summary.pdf' },
         { kind: 'file', url: 'xdt-file://open?path=%2Ftmp%2Fexport.csv', name: 'export.csv' },
+        { kind: 'image', url: 'cindy-media://blobs/edited-mug.png' },
+        { kind: 'image', url: 'cindy-media://blobs/imported-view.png' },
         { kind: 'file', url: glbUrl, name: 'scene.glb' },
         { kind: 'file', url: 'xdt-file:///tmp/report100%.pdf', name: 'report100%.pdf' },
         { kind: 'file', url: 'xdt-file://open?path=%2Ftmp%2Frender.png', name: 'render.png' },

@@ -803,6 +803,7 @@ type FlatEvent =
       kind: 'tool_use';
       key: string;
       step: ActivityStep;
+      rawToolName?: string;
       timestampMs?: number;
       clock?: TimestampClock;
       localAtMs?: number;
@@ -850,12 +851,19 @@ const INLINE_MIME_EXT: Readonly<Record<string, string>> = {
 };
 
 const ACP_CODING_TOOL_TITLE_RE =
-  /^(?:read|edit|write|view|run|command|exec|bash|shell|terminal|search|grep|glob|find|list|delete|move|manage|apply|patch|diff|git|pnpm|npm|yarn|codex|rg|fd|eza)\b/i;
+  /^(?:read|edit|write|view|run|command|exec|bash|shell|terminal|search|grep|glob|find|list|delete|move|manage|apply|patch|diff|git|pnpm|npm|yarn|codex|rg|fd|eza)\s/i;
 
-function isCodingOrShellStep(step: ActivityStep | undefined): boolean {
+function isCodingOrShellTool(
+  step: ActivityStep | undefined,
+  rawToolName?: string,
+): boolean {
   if (!step) return false;
   if (step.category !== 'other') return true;
-  return ACP_CODING_TOOL_TITLE_RE.test(step.verb) || ACP_CODING_TOOL_TITLE_RE.test(step.target);
+  const trimmedName = rawToolName?.trim() ?? '';
+  if (!trimmedName || trimmedName.startsWith('mcp__') || trimmedName.startsWith('mcp:')) {
+    return false;
+  }
+  return ACP_CODING_TOOL_TITLE_RE.test(trimmedName);
 }
 
 function isLikelyCodeOrCommandOutput(text: string): boolean {
@@ -1474,6 +1482,7 @@ function flattenMessage(
         kind: 'tool_use',
         key,
         step: describeToolCall({ id: key, toolName, input, acpKind, toolUseId }),
+        rawToolName: toolName,
       },
     ];
   }
@@ -1622,6 +1631,7 @@ function flattenMessage(
           kind: 'tool_use',
           key: bKey,
           step: describeToolCall({ id: bKey, toolName, input: obj.input ?? null, acpKind, toolUseId }),
+          rawToolName: toolName,
         });
       } else if (obj.type === 'tool_result') {
         const toolUseId = readString(obj.tool_use_id) ?? readString(obj.toolUseId) ?? undefined;
@@ -1665,6 +1675,7 @@ function flattenMessage(
           kind: 'tool_use',
           key,
           step: describeToolCall({ id: key, toolName, input: obj.input ?? null, acpKind, toolUseId }),
+          rawToolName: toolName,
         },
       ];
     }
@@ -1880,6 +1891,7 @@ export function buildTranscriptItems(
               kind: 'tool_use',
               key: entry.key,
               step,
+              rawToolName: entry.tool.name,
               ...(atMs !== undefined ? { timestampMs: atMs, clock: 'local' as const } : {}),
             },
           });
@@ -2029,6 +2041,7 @@ export function buildTranscriptItems(
             kind: 'tool_use',
             key: `live-tool-${idx}`,
             step,
+            rawToolName: tool.name,
             ...(ts !== undefined ? { timestampMs: ts, clock: 'local' as const } : {}),
           });
         });
@@ -2070,9 +2083,12 @@ export function buildTranscriptItems(
   }
 
   const items: TranscriptItem[] = [];
-  const stepByToolUseId = new Map<string, { step: ActivityStep; group: PendingActivityGroup }>();
+  const stepByToolUseId = new Map<
+    string,
+    { step: ActivityStep; group: PendingActivityGroup; rawToolName?: string }
+  >();
   let currentGroup: PendingActivityGroup | null = null;
-  let lastToolStep: { step: ActivityStep; group: PendingActivityGroup } | null = null;
+  let lastToolStep: { step: ActivityStep; group: PendingActivityGroup; rawToolName?: string } | null = null;
 
   const recordClockTimestamp = (range: ClockRange, ts?: number, isEnd = false) => {
     if (ts === undefined || !Number.isFinite(ts)) return;
@@ -2292,7 +2308,7 @@ export function buildTranscriptItems(
         recordGroupTimestamp(group, ev.localAtMs, 'local');
       }
       group.steps.push(ev.step);
-      const entry = { step: ev.step, group };
+      const entry = { step: ev.step, group, rawToolName: ev.rawToolName };
       if (ev.step.toolUseId) {
         stepByToolUseId.set(ev.step.toolUseId, entry);
       }
@@ -2306,7 +2322,7 @@ export function buildTranscriptItems(
       // Shell, file-read, edit, and search tools return raw command output, source files, or test
       // fixtures — never promote arbitrary JSON/text from those tools into auto-previewed media or
       // download chips.
-      const media = isCodingOrShellStep(targetEntry?.step)
+      const media = isCodingOrShellTool(targetEntry?.step, targetEntry?.rawToolName)
         ? []
         : extractToolResultMedia(ev.rawResult, { allowLegacyTextFiles: true });
       if (targetEntry) {
