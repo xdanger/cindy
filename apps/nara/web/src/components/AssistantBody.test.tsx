@@ -263,6 +263,14 @@ describe('Answer components in assistant replies', () => {
     expect(container.querySelector('.rich-answer-send [role="alert"]')?.textContent).toContain('was not submitted');
     expect(sendButton().disabled).toBe(false);
 
+    // Leaving the thread and coming back must not forget the attempt: the device may have
+    // taken the message even though its reply was lost.
+    act(() => root.unmount());
+    root = createRoot(container);
+    renderThread({ messages: [{ id: 'm-send', role: 'assistant', content: fence(SEND_FORM), createdAt: 1_500 }], onSend });
+    await settle();
+    expect(container.querySelector<HTMLInputElement>('input.rich-answer-input')!.value).toBe('the museum');
+
     await act(async () => sendButton().click());
     await settle();
     expect(sendButton().textContent).toBe('Submitted');
@@ -278,6 +286,23 @@ describe('Answer components in assistant replies', () => {
     // The retry reuses the failed attempt's id so the device accepts the text at most once.
     expect((accepted[3] as { clientId: string }).clientId).toBe((failed[3] as { clientId: string }).clientId);
     expect(threadDraftSync.getDraft('user-1', 'dev-1::s-1').text).toBe('half-written');
+  });
+
+  it('saves nothing for a send that finishes after sign-out', async () => {
+    let finish: () => void = () => undefined;
+    const onSend = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+    renderThread({ messages: [{ id: 'm-signout', role: 'assistant', content: fence(SEND_FORM), createdAt: 1_500 }], onSend });
+    await settle();
+    await act(async () => sendButton().click());
+    await settle();
+    expect(onSend).toHaveBeenCalledTimes(1);
+
+    clearRichAnswerViewState();
+    await act(async () => finish());
+    await settle();
+    // The receipt would hold the previous account's message text.
+    expect(localStorage.getItem('nara_rich_answer_view_state_v1') ?? '').not.toContain('the park');
+    expect(sendButton().textContent).not.toBe('Submitted');
   });
 
   it('gives two buttons that send the same text their own delivery ids', async () => {
@@ -352,6 +377,13 @@ describe('Answer components in assistant replies', () => {
       seen: [['a', { v: 'old' }], ['c', { v: 1 }]],
       next: [['a', { v: 'old' }], ['c', { v: 5 }]],
       expected: [['a', { v: 'newer' }], ['b', { v: 2 }], ['c', { v: 5 }]],
+    },
+    {
+      name: 'two tabs filling in different fields of one form both keep theirs',
+      stored: [['a', { where: 'the museum', note: 'old' }]],
+      seen: [['a', { where: 'the park', note: 'old' }]],
+      next: [['a', { where: 'the park', note: 'slowly' }]],
+      expected: [['a', { where: 'the museum', note: 'slowly' }]],
     },
   ])('saves view state across browser tabs: $name', ({ stored, seen, next, expected }) => {
     const snapshot = (entries: unknown) => JSON.stringify({ version: 1, entries });

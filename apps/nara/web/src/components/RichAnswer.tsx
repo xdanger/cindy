@@ -90,6 +90,7 @@ import { useI18n, type MessageKey } from '../i18n';
 import {
   richAnswerCalls,
   richAnswerMemory,
+  richAnswerStillSignedIn,
   richAnswerSubmissions,
   useRichAnswerHost,
 } from '../richAnswerHost';
@@ -216,7 +217,13 @@ function RichCallAction({ node, request, issue, stateKey, receiptKey, ready }: {
         disabled={disabled}
         onClick={() => {
           if (disabled || !request || !caller) return;
-          void richAnswerCalls.call(receiptKey, { stateKey, result, once }, request, caller);
+          const stillSignedIn = richAnswerStillSignedIn();
+          void richAnswerCalls.call(receiptKey, { stateKey, result, once }, request, async (input) => {
+            const outcome = await caller(input);
+            // A result that arrives after sign-out is dropped instead of being saved.
+            if (!stillSignedIn()) throw new Error('signed out');
+            return outcome;
+          });
         }}
       >
         {spent ? t('richAnswer.callDone') : richString(node, 'label', richString(node, 'text')) || t('richAnswer.run')}
