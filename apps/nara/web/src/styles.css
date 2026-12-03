@@ -2443,6 +2443,32 @@ button:disabled {
   }
 }
 
+/* The beam that crosses the live step is the theme's accent, pushed to a lightness and chroma that
+   stand apart from grey text: a vivid mid-tone on light surfaces, a bright tint on dark ones. An
+   accent with no hue (the monochrome themes) has nothing to saturate, so `min(c * 12, 1)` fades the
+   lightness target back to plain contrast instead: near-black on light, near-white on dark. The
+   light target (L 0.5, chroma capped at 0.22) keeps the lit text above 4.5:1 on every theme's
+   surface, including where an already-saturated accent would clip to a lighter primary. */
+.nara-activity-group {
+  --activity-beam: var(--nara-shimmer-mid);
+}
+
+@supports (color: oklch(from red l c h)) {
+  .nara-activity-group {
+    --activity-beam: oklch(from var(--nara-accent) calc(0.15 + min(c * 12, 1) * 0.35) min(c * 2, 0.22) h);
+  }
+
+  :root[data-theme='dark'] .nara-activity-group {
+    --activity-beam: oklch(from var(--nara-accent) calc(0.97 - min(c * 12, 1) * 0.13) calc(c * 1.5) h);
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme='light']) .nara-activity-group {
+      --activity-beam: oklch(from var(--nara-accent) calc(0.97 - min(c * 12, 1) * 0.13) calc(c * 1.5) h);
+    }
+  }
+}
+
 .nara-activity-header {
   display: flex;
   align-items: center;
@@ -2759,8 +2785,8 @@ button:disabled {
 }
 
 /* A beam of light crosses the live step's text, then rests, and repeats. The text sits at the dim
-   end of the theme's shimmer pair; the beam is a window onto a copy of the same text at the bright
-   end. The window slides right while the copy slides left by the same distance, so the text holds
+   end of the theme's shimmer pair; the beam is a window onto a copy of the same text in
+   `--activity-beam`. The window slides right while the copy slides left by the same distance, so the text holds
    still and only transforms on HTML boxes animate. */
 .nara-activity-item[data-step-live] .nara-activity-row-text > .nara-activity-verb,
 .nara-activity-item[data-step-live] .nara-activity-row-text > .nara-activity-target,
@@ -2796,7 +2822,7 @@ button:disabled {
 }
 
 .nara-activity-sheen-text > * {
-  color: var(--nara-shimmer-mid);
+  color: var(--activity-beam);
 }
 
 @keyframes nara-activity-sheen {
