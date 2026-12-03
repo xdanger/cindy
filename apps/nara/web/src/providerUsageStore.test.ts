@@ -292,12 +292,30 @@ describe('ProviderUsageStore', () => {
     const { store, overviewAsked, overviews } = harness();
     const overview = { generatedAtMs: 1, moneySymbol: '$', scope: 'all', balance: null, days: [], models: [] } as UsageOverview;
     overviews.set('pc', overview);
-    store.setRunners([runner('mac'), runner('pc'), runner('mini')]);
+    // The page can mount before the runner list has loaded.
     store.subscribe(() => undefined);
     await vi.advanceTimersByTimeAsync(0);
+    expect(overviewAsked).toEqual([]);
 
+    store.setRunners([runner('mac'), runner('pc'), runner('mini')]);
+    await vi.advanceTimersByTimeAsync(0);
     expect(overviewAsked).toEqual(['mac', 'pc']);
     expect(store.getSnapshot().overview).toBe(overview);
+  });
+
+  it('asks for a missing 30-day summary again on the next poll, not sooner', async () => {
+    const { store, overviewAsked, overviews, settle } = harness();
+    store.setRunners([runner('mac')]);
+    store.subscribe(() => undefined);
+    await settle();
+    expect(overviewAsked).toEqual(['mac']);
+
+    await vi.advanceTimersByTimeAsync(USAGE_POLL_MS - 1);
+    expect(overviewAsked).toEqual(['mac']);
+    overviews.set('mac', { generatedAtMs: 2, moneySymbol: '$', scope: 'all', balance: null, days: [], models: [] });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(overviewAsked).toEqual(['mac', 'mac']);
+    expect(store.getSnapshot().overview?.generatedAtMs).toBe(2);
   });
 
   it('treats only quota and account-list pushes as change notifications', () => {

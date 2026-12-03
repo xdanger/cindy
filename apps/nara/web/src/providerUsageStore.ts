@@ -275,6 +275,7 @@ export class ProviderUsageStore {
     this.publish();
     if (
       !this.overviewInFlight &&
+      this.runners.some((runner) => runner.online) &&
       (this.overviewReadAtMs === 0 || now - this.overviewReadAtMs >= USAGE_OVERVIEW_POLL_MS)
     ) {
       void this.refreshOverview();
@@ -352,6 +353,10 @@ export class ProviderUsageStore {
     if (overview) {
       this.overview = overview;
       this.publish();
+    } else {
+      // No runner had a summary yet (still collecting, or all too old): ask again on the next
+      // regular poll instead of waiting out the summary's own, longer interval.
+      this.overviewReadAtMs = 0;
     }
   }
 
