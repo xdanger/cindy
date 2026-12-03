@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 240" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="640" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1A1836"/>
+      <stop offset="52%" stop-color="#2D2658"/>
+      <stop offset="100%" stop-color="#162744"/>
+    </linearGradient>
+    <radialGradient id="glowA" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(190 120) scale(220 140)">
+      <stop offset="0%" stop-color="#E8A16D" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#E8A16D" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowB" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(470 120) rotate(-14) scale(210 140)">
+      <stop offset="0%" stop-color="#8EC7E4" stop-opacity="0.3"/>
+      <stop offset="100%" stop-color="#8EC7E4" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+    </linearGradient>
+    <linearGradient id="beam" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#B9A2F5" stop-opacity="0"/>
+      <stop offset="50%" stop-color="#C9B6FF" stop-opacity="1"/>
+      <stop offset="100%" stop-color="#B9A2F5" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="240" fill="url(#bg)"/>
+  <rect width="640" height="240" fill="url(#glowA)"/>
+  <rect width="640" height="240" fill="url(#glowB)"/>
+  <g stroke="#FFFFFF" stroke-opacity="0.06" stroke-width="1">
+    <path d="M0 60H640M0 120H640M0 180H640"/>
+    <path d="M128 0V240M256 0V240M384 0V240M512 0V240"/>
+  </g>
+  <!-- Sidebar -->
+  <rect x="70" y="30" width="230" height="180" rx="16" fill="#171521" fill-opacity="0.45" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.2"/>
+  <!-- Status strip -->
+  <rect x="86" y="44" width="46" height="14" rx="7" fill="#FFFFFF" fill-opacity="0.1"/>
+  <circle cx="95" cy="51" r="3" fill="#E8A16D"/>
+  <rect x="138" y="44" width="46" height="14" rx="7" fill="#FFFFFF" fill-opacity="0.1"/>
+  <circle cx="147" cy="51" r="3" fill="#8EC7E4"/>
+  <!-- Rows with tag-colored titles -->
+  <circle cx="92" cy="80" r="3" fill="#7FCF9B"/>
+  <rect x="102" y="77" width="120" height="6" rx="3" fill="#7FCF9B" fill-opacity="0.85"/>
+  <rect x="102" y="88" width="82" height="4" rx="2" fill="#DFDAEE" fill-opacity="0.25"/>
+  <!-- Hovered row -->
+  <rect x="80" y="102" width="210" height="34" rx="9" fill="#FFFFFF" fill-opacity="0.1" stroke="#FFFFFF" stroke-opacity="0.16"/>
+  <circle cx="92" cy="114" r="3" fill="#E8A16D"/>
+  <rect x="102" y="111" width="132" height="6" rx="3" fill="#F5C59A" fill-opacity="0.95"/>
+  <rect x="102" y="122" width="92" height="4" rx="2" fill="#DFDAEE" fill-opacity="0.3"/>
+  <!-- Archive glyph -->
+  <rect x="262" y="109" width="18" height="18" rx="5" fill="#FFFFFF" fill-opacity="0.14"/>
+  <rect x="266" y="113" width="10" height="3" rx="1" stroke="#F2EFF9" stroke-opacity="0.85" stroke-width="1.2"/>
+  <path d="M267 116V122.5H275V116M269.5 119H272.5" stroke="#F2EFF9" stroke-opacity="0.85" stroke-width="1.2" stroke-linecap="round"/>
+  <circle cx="92" cy="152" r="3" fill="#8EA8F0"/>
+  <rect x="102" y="149" width="104" height="6" rx="3" fill="#A8BCF5" fill-opacity="0.85"/>
+  <rect x="102" y="160" width="70" height="4" rx="2" fill="#DFDAEE" fill-opacity="0.25"/>
+  <rect x="102" y="183" width="96" height="6" rx="3" fill="#DFDAEE" fill-opacity="0.45"/>
+  <rect x="102" y="194" width="64" height="4" rx="2" fill="#DFDAEE" fill-opacity="0.22"/>
+  <!-- Connector -->
+  <path d="M296 119H330" stroke="#FFFFFF" stroke-opacity="0.22" stroke-dasharray="2 4"/>
+  <!-- Hover card -->
+  <rect x="332" y="52" width="244" height="136" rx="16" fill="url(#glass)" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="1.2"/>
+  <rect x="350" y="70" width="180" height="8" rx="4" fill="#F5C59A" fill-opacity="0.95"/>
+  <rect x="350" y="84" width="120" height="8" rx="4" fill="#F5C59A" fill-opacity="0.7"/>
+  <g fill="#DFDAEE">
+    <rect x="350" y="106" width="38" height="5" rx="2.5" fill-opacity="0.35"/>
+    <rect x="400" y="106" width="96" height="5" rx="2.5" fill-opacity="0.65"/>
+    <rect x="350" y="122" width="38" height="5" rx="2.5" fill-opacity="0.35"/>
+    <rect x="400" y="122" width="70" height="5" rx="2.5" fill-opacity="0.65"/>
+    <rect x="350" y="138" width="38" height="5" rx="2.5" fill-opacity="0.35"/>
+    <rect x="400" y="138" width="128" height="5" rx="2.5" fill-opacity="0.65"/>
+    <rect x="350" y="154" width="38" height="5" rx="2.5" fill-opacity="0.35"/>
+  </g>
+  <circle cx="404" cy="156.5" r="5" stroke="#8EC7E4" stroke-width="1.2"/>
+  <path d="M404 154V156.5L405.8 158" stroke="#8EC7E4" stroke-width="1.2" stroke-linecap="round"/>
+  <rect x="414" y="154" width="60" height="5" rx="2.5" fill="#8EC7E4" fill-opacity="0.7"/>
+</svg>
