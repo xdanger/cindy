@@ -458,6 +458,21 @@ describe('Answer components in assistant replies', () => {
     expect(callButton().disabled).toBe(true);
   });
 
+  it('shows the latest outcome of a button that may run again, not an earlier success', async () => {
+    const again: Op[] = [{ id: 'run', kind: 'button', props: { label: 'Refresh', call: { plugin: 'profiler', tool: 'capture', args: {} }, result: 'sample' } }];
+    const call = vi.spyOn(api, 'callAnswerPlugin').mockResolvedValueOnce({ ok: true, result: { frames: [] } });
+    call.mockResolvedValueOnce({ ok: false, message: '', unconfirmed: true });
+    renderThread({ messages: [{ id: 'm-call-again', role: 'assistant', content: fence(again), createdAt: 1_500 }], onSend: async () => undefined });
+    await settle();
+    await act(async () => callButton().click());
+    await settle();
+    expect(container.querySelector('.rich-answer-send [role="alert"]')).toBeNull();
+    await act(async () => callButton().click());
+    await settle();
+    expect(call).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('.rich-answer-send [role="alert"]')?.textContent).toContain('Check whether it went through');
+  });
+
   it('treats a once button as spent when another tab completed it, even after failing here', async () => {
     const call = vi.spyOn(api, 'callAnswerPlugin').mockResolvedValue({ ok: true, result: { frames: [] } });
     const messages: RawMessage[] = [{ id: 'm-call-tabs', role: 'assistant', content: fence(CALL_FORM), createdAt: 1_500 }];
