@@ -234,6 +234,7 @@ export function ModelPicker({
   switching = false,
   disabled,
   disabledTitle = null,
+  changeCue = 0,
   open: controlledOpen,
   onOpenChange,
   onSelect,
@@ -248,6 +249,8 @@ export function ModelPicker({
   switching?: boolean;
   disabled: boolean;
   disabledTitle?: string | null;
+  /** Bump when the selection changed without the user picking it: a light laps the pill once. */
+  changeCue?: number;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   onSelect: (next: ModelSelectionState) => void;
@@ -264,6 +267,14 @@ export function ModelPicker({
   const [showOtherModels, setShowOtherModels] = useState(false);
   const [activeSubmenu, setActiveSubmenu] = useState<ActiveSubmenu>(null);
   const [previewItemId, setPreviewItemId] = useState<string | null>(null);
+  // Only a bump seen while mounted plays, so reopening the composer never replays an old cue.
+  const seenChangeCueRef = useRef(changeCue);
+  const [playingCue, setPlayingCue] = useState<number | null>(null);
+  useEffect(() => {
+    if (changeCue === seenChangeCueRef.current) return;
+    seenChangeCueRef.current = changeCue;
+    setPlayingCue(changeCue);
+  }, [changeCue]);
   const anchorRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
@@ -730,6 +741,16 @@ export function ModelPicker({
           setOpen(!open);
         }}
       >
+        {playingCue !== null && (
+          <span
+            key={playingCue}
+            className="nara-model-pill-cue"
+            aria-hidden="true"
+            onAnimationEnd={(e) => {
+              if (e.animationName === 'nara-model-pill-cue') setPlayingCue(null);
+            }}
+          />
+        )}
         {showPreparationBadge && preparationLabel && (
           <span
             className={`nara-model-pill-status${preparationStatus === 'failed' ? ' is-failed' : ''}`}

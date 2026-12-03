@@ -2523,21 +2523,25 @@ button:disabled {
    lightness target back to plain contrast instead: near-black on light, near-white on dark. The
    light target (L 0.5, chroma capped at 0.22) keeps the lit text above 4.5:1 on every theme's
    surface, including where an already-saturated accent would clip to a lighter primary. */
-.nara-activity-group {
+.nara-activity-group,
+.nara-model-pill-cue {
   --activity-beam: var(--nara-shimmer-mid);
 }
 
 @supports (color: oklch(from red l c h)) {
-  .nara-activity-group {
+  .nara-activity-group,
+  .nara-model-pill-cue {
     --activity-beam: oklch(from var(--nara-accent) calc(0.15 + min(c * 12, 1) * 0.35) min(c * 2, 0.22) h);
   }
 
-  :root[data-theme='dark'] .nara-activity-group {
+  :root[data-theme='dark'] .nara-activity-group,
+  :root[data-theme='dark'] .nara-model-pill-cue {
     --activity-beam: oklch(from var(--nara-accent) calc(0.97 - min(c * 12, 1) * 0.13) calc(c * 1.5) h);
   }
 
   @media (prefers-color-scheme: dark) {
-    :root:not([data-theme='light']) .nara-activity-group {
+    :root:not([data-theme='light']) .nara-activity-group,
+    :root:not([data-theme='light']) .nara-model-pill-cue {
       --activity-beam: oklch(from var(--nara-accent) calc(0.97 - min(c * 12, 1) * 0.13) calc(c * 1.5) h);
     }
   }
@@ -7039,7 +7043,68 @@ button:disabled {
 }
 
 .nara-model-pill {
+  position: relative;
   max-width: 280px;
+}
+
+/* Picking a directory can bring that directory's own model with it. A light then laps the pill's
+   border once to point at the swap. Only the border is lit: the pill keeps its size, surface and
+   place. The overlay is masked down to the border ring, and the light is a comet riding that ring. */
+.nara-model-pill-cue {
+  position: absolute;
+  inset: -1px;
+  padding: 1.5px;
+  border-radius: inherit;
+  pointer-events: none;
+  background: var(--activity-beam);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  animation: nara-model-pill-cue 1.3s ease-in-out both;
+}
+
+@keyframes nara-model-pill-cue {
+  0%, 100% { opacity: 0; }
+  14%, 72% { opacity: 1; }
+}
+
+@keyframes nara-model-pill-cue-lap {
+  to { offset-distance: 100%; }
+}
+
+/* Without motion (or without shaped motion paths) the whole ring lights up and fades instead. */
+@media (prefers-reduced-motion: no-preference) {
+  @supports (offset-path: inset(0 round 1px)) {
+    .nara-model-pill-cue {
+      background: none;
+    }
+
+    .nara-model-pill-cue::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 132px;
+      height: 32px;
+      background: linear-gradient(to right, transparent, var(--activity-beam));
+      offset-path: inset(0.75px round 9999px);
+      offset-anchor: 100% 50%;
+      offset-rotate: auto;
+      animation: nara-model-pill-cue-lap 1.3s cubic-bezier(0.45, 0, 0.25, 1) both;
+    }
+  }
+}
+
+/* Forced colours drop the comet's gradient, so the ring is lit in the system highlight instead. */
+@media (forced-colors: active) {
+  .nara-model-pill-cue {
+    background: Highlight;
+    forced-color-adjust: none;
+  }
+
+  .nara-model-pill-cue::before {
+    display: none;
+  }
 }
 
 .nara-model-pill.has-status {

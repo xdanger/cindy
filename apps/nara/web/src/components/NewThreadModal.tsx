@@ -293,6 +293,10 @@ export function NewThreadModal({
   const [loadingWorkdirs, setLoadingWorkdirs] = useState(false);
   const [runnerMeta, setRunnerMeta] = useState<RunnerMetaResponse | null>(null);
   const [modelSelection, setModelSelection] = useState<ModelSelectionState | null>(null);
+  // Bumped when a directory pick ends up swapping the model, so the model pill can point at it.
+  const [modelChangeCue, setModelChangeCue] = useState(0);
+  // Armed by a directory pick with what the model pill showed just before it; null while disarmed.
+  const dirPickShownModelRef = useRef<{ shown: string | null } | null>(null);
   const [permissionMode, setPermissionMode] = useState<SharedPermissionMode | null>(null);
   const [hasExplicitDraftPermission, setHasExplicitDraftPermission] = useState(false);
   const [loadingRoster, setLoadingRoster] = useState(false);
@@ -431,6 +435,33 @@ export function NewThreadModal({
     () => resolveSelectedModel(modelSelection, catalog),
     [modelSelection, catalog],
   );
+  // What the model pill shows and the next thread would run on. A favourite and the regular
+  // catalog row for the same route share one signature; an unresolved selection has none.
+  const shownModelSignature = useMemo(
+    () =>
+      resolvedModel
+        ? JSON.stringify([
+            resolvedModel.item.displayName,
+            resolvedModel.item.providerId,
+            resolvedModel.item.agentDeviceId ?? '',
+            resolvedModel.item.modelId,
+            resolvedModel.harness.id,
+            resolvedModel.effort,
+            resolvedModel.speed,
+          ])
+        : null,
+    [resolvedModel],
+  );
+  // After the user picks a directory, a different model on the pill is that directory's doing,
+  // whether its saved model applies at once or its history only arrives later.
+  useEffect(() => {
+    const armed = dirPickShownModelRef.current;
+    if (!armed || shownModelSignature === null) return;
+    if (armed.shown !== null && armed.shown !== shownModelSignature) {
+      setModelChangeCue((n) => n + 1);
+    }
+    armed.shown = shownModelSignature;
+  }, [shownModelSignature]);
   const useNonAutoSelection =
     shouldShowPermissionMenu(defaultPermissionMode) ||
     (hasExplicitDraftPermission && permissionMode !== null && permissionMode !== 'auto');
@@ -684,6 +715,8 @@ export function NewThreadModal({
     (synced: NewThreadDraft, targetScope: string) => {
       const gen = (hydrationGenRef.current += 1);
       suppressDraftSyncRef.current = true;
+      // A draft synced from another tab carries choices made there, not this tab's directory pick.
+      dirPickShownModelRef.current = null;
 
       const meaningful = hasMeaningfulNewThreadDraft(synced);
       const savedExec = synced.executorId || '';
@@ -1035,6 +1068,7 @@ export function NewThreadModal({
       pendingSendClientIdRef.current = null;
       pendingCreatedThreadRef.current = null;
       appliedSavedWorkdirKeyRef.current = '';
+      dirPickShownModelRef.current = null;
       setLightboxImage(null);
       return;
     }
@@ -1588,6 +1622,7 @@ export function NewThreadModal({
           };
 
   const handleSelectModel = (next: ModelSelectionState) => {
+    dirPickShownModelRef.current = null;
     desiredSelectionRef.current = next;
     selectionSourceRef.current = 'explicit';
     draftModelSelectionRef.current = next;
@@ -2144,6 +2179,7 @@ export function NewThreadModal({
                   draftWorkingDirRef.current = null;
                   draftModelSelectionRef.current = null;
                   draftPermissionModeRef.current = null;
+                  dirPickShownModelRef.current = null;
                   setWorkingDir('');
                 }
                 setExecutorId(nextId);
@@ -2204,6 +2240,12 @@ export function NewThreadModal({
                 workingDirRef.current = nextDir;
                 setWorkingDir(nextDir);
                 writeSavedWorkingDir(executorId, nextDir);
+
+                if (dirChanged) {
+                  dirPickShownModelRef.current = {
+                    shown: shownModelSignature ?? dirPickShownModelRef.current?.shown ?? null,
+                  };
+                }
 
                 let nextModel = modelSelectionRef.current;
                 if (dirChanged && executorId) {
@@ -2283,6 +2325,7 @@ export function NewThreadModal({
               selection={modelSelection}
               loading={loadingRoster || (loadingRemoteCatalogs && !resolvedModel)}
               disabled={!executorId}
+              changeCue={modelChangeCue}
               open={openPicker === 'model'}
               onOpenChange={(next) => setOpenPicker(next ? 'model' : null)}
               onSelect={handleSelectModel}

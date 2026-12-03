@@ -522,6 +522,89 @@ describe('NewThreadModal per-directory model/harness/effort memory', () => {
     });
   });
 
+  // 用户需求「切换目录导致系统替用户换了模型时，模型选项卡要有一次视觉提示；模型没变则不提示」。
+  // 既有用例只断言选项卡文字，覆盖不到提示何时出现。最小失败输入：repo-a 存 Opus、repo-b 存 GPT 后
+  // 从 repo-b 切回 repo-a。tier：unit（jsdom）。
+  it('cues the model pill only when picking a directory swaps the model, and never replays it', async () => {
+    const cue = () => container.querySelector('button.nara-model-pill .nara-model-pill-cue');
+    renderModal();
+    await flushMicrotasks();
+
+    // Picks the user makes themselves, and directories that keep the current model, stay quiet.
+    await selectWorkdirByText('repo-a');
+    selectModelByText('Claude Opus 5.5');
+    await selectWorkdirByText('repo-b');
+    expect(modelPillText()).toContain('Claude Opus 5.5');
+    selectModelByText('GPT-6.2 Astra');
+    await flushMicrotasks();
+    expect(cue()).toBeNull();
+
+    // repo-a brings its own model back: the pill is cued.
+    await selectWorkdirByText('repo-a');
+    expect(modelPillText()).toContain('Claude Opus 5.5');
+    expect(cue()).not.toBeNull();
+
+    // Reopening the composer does not replay a cue from the previous visit.
+    renderModal({ open: false });
+    renderModal({ open: true });
+    await flushMicrotasks();
+    expect(cue()).toBeNull();
+
+    // The cue leaves the pill once its lap has finished.
+    await selectWorkdirByText('repo-b');
+    expect(modelPillText()).toContain('GPT-6.2 Astra');
+    const lap = cue();
+    expect(lap).not.toBeNull();
+    // jsdom's style object makes React listen for the WebKit-prefixed name.
+    act(() => {
+      for (const type of ['animationend', 'webkitAnimationEnd']) {
+        lap!.dispatchEvent(
+          Object.assign(new Event(type, { bubbles: true }), {
+            animationName: 'nara-model-pill-cue',
+          }),
+        );
+      }
+    });
+    expect(cue()).toBeNull();
+
+    // A directory whose history only arrives after it was picked still cues the swap it causes.
+    await selectWorkdirByText('repo-c');
+    expect(modelPillText()).toContain('GPT-6.2 Astra');
+    expect(cue()).toBeNull();
+    renderModal({
+      threads: [
+        {
+          id: 'dev-mac::s-repo-c',
+          sessionId: 's-repo-c',
+          executorId: 'dev-mac',
+          executorName: 'MacBook',
+          executorOnline: true,
+          title: 'Existing Claude task in repo-c',
+          preview: null,
+          workingDir: '/workspace/repo-c',
+          projectDir: '/workspace/repo-c',
+          projectName: 'repo-c',
+          agentKind: 'claude-code',
+          model: 'claude-opus-5-5',
+          providerId: 'anthropic',
+          effort: 'high',
+          fastMode: false,
+          status: 'active',
+          pinned: false,
+          running: false,
+          needsYou: false,
+          waitingOn: 'none',
+          pendingInteractionCount: 0,
+          createdAt: 1000,
+          updatedAt: 2000,
+        },
+      ],
+    });
+    await flushMicrotasks();
+    expect(modelPillText()).toContain('Claude Opus 5.5');
+    expect(cue()).not.toBeNull();
+  });
+
   it('re-matches newer directory thread history once full catalog arrives and avoids syncing unrelated device fallback on device switch', async () => {
     // Stage 1: dev-mac snapshot initially lacks OpenAI/Codex (only Claude available).
     const baseFullMeta = makeRunnerMeta('dev-mac', ['/workspace/repo-c']);
