@@ -953,6 +953,8 @@ const es: MessageCatalog = {
   'orca.modal.submitEdit': "Guardar",
   'orca.modal.submitting': "Procesando…",
   'orca.sidebar.collabBadge': "{count} Workers",
+  'orca.modal.permissionDefault': "Predeterminado",
+  'orca.toast.dispatchFailed': "Worker creado, pero no se pudo enviar la tarea inicial: {reason}",
 };
 
 export default es;

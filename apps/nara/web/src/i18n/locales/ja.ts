@@ -953,6 +953,8 @@ const ja: MessageCatalog = {
   'orca.modal.submitEdit': "保存",
   'orca.modal.submitting': "処理中…",
   'orca.sidebar.collabBadge': "Worker {count} 件",
+  'orca.modal.permissionDefault': "デフォルト",
+  'orca.toast.dispatchFailed': "Worker は作成されましたが、初期タスクの送信に失敗しました：{reason}",
 };
 
 export default ja;

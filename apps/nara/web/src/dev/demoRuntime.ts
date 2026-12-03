@@ -62,8 +62,10 @@ import type {
   ForkThreadResult,
   LogEntry,
   MovedThreadProjectResult,
+  OrcaCollabPolicyResult,
   OrcaCreateWorkerOptions,
   OrcaEnableTeamOptions,
+  OrcaExecutionDeviceOption,
   OrcaTeamMutationResult,
   OrcaUpdateWorkerOptions,
   PendingInteractionEntry,
@@ -3705,6 +3707,25 @@ export class DemoNaraRuntime {
 
   async getOrcaCollaborationSettings(_executorId: string): Promise<OrcaCollaborationSettings> {
     return DEFAULT_ORCA_COLLABORATION_SETTINGS;
+  }
+
+  async getOrcaCollabPolicy(
+    _executorId: string,
+    _workspaceKind: 'project' | 'dialogue',
+    _workingDir?: string | null,
+  ): Promise<OrcaCollabPolicyResult> {
+    return { enabled: this.scenario !== 'offline', unsupported: false };
+  }
+
+  async listOrcaExecutionDevices(executorId: string): Promise<OrcaExecutionDeviceOption[]> {
+    return this.runners
+      .filter((r) => r.online && r.remoteControlEnabled && r.deviceId !== executorId)
+      .map((r) => ({
+        deviceId: r.deviceId,
+        name: r.name,
+        platform: r.platform,
+        supported: true,
+      }));
   }
 
   async enableOrcaTeam(

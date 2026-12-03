@@ -953,6 +953,8 @@ const de: MessageCatalog = {
   'orca.modal.submitEdit': "Speichern",
   'orca.modal.submitting': "Wird ausgeführt…",
   'orca.sidebar.collabBadge': "{count} Workers",
+  'orca.modal.permissionDefault': "Standard",
+  'orca.toast.dispatchFailed': "Worker erstellt, aber die erste Aufgabe konnte nicht gesendet werden: {reason}",
 };
 
 export default de;

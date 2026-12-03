@@ -953,6 +953,8 @@ const zhTW: MessageCatalog = {
   'orca.modal.submitEdit': "儲存",
   'orca.modal.submitting': "處理中…",
   'orca.sidebar.collabBadge': "{count} 個協同 Worker",
+  'orca.modal.permissionDefault': "預設權限",
+  'orca.toast.dispatchFailed': "Worker 已建立，但初始任務派發失敗：{reason}",
 };
 
 export default zhTW;

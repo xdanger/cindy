@@ -2,28 +2,30 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Check, Plus, Shield, ShieldCheck, Users, X } from 'lucide-react';
 import {
   createWorkerLabel,
-  DEFAULT_ORCA_WORKER_PERMISSION_MODE,
   normalizeOrcaWorkerLabel,
   normalizeOrcaWorkerRole,
   ORCA_PREDEFINED_WORKER_ROLES,
   type OrcaTeamWorker,
-  type OrcaWorkerAgentKind,
   type OrcaWorkerPermissionMode,
 } from '@cindy/maker-shared/orca-team';
+import { api } from '../api';
 import { useI18n, type MessageKey } from '../i18n';
 import { useRunnerModelCatalog } from '../useRunnerModelCatalog';
 import type {
   OrcaCreateWorkerOptions,
   OrcaEnableTeamOptions,
+  OrcaExecutionDeviceOption,
   OrcaUpdateWorkerOptions,
-  RunnerDevice,
   UnifiedThread,
 } from '../types';
 
 export type OrcaWorkerModalMode =
-  | { kind: 'start' }
-  | { kind: 'create' }
-  | { kind: 'edit'; worker: OrcaTeamWorker };
+  | { kind: 'start'; leadThreadId: string }
+  | { kind: 'create'; leadThreadId: string }
+  | { kind: 'edit'; leadThreadId: string; worker: OrcaTeamWorker };
+
+type WorkerModalAgent = 'claude-code' | 'codex' | 'pi' | 'acp';
+type WorkerPermissionChoice = 'default' | OrcaWorkerPermissionMode;
 
 const PREDEFINED_ROLE_LABEL_KEYS: Record<(typeof ORCA_PREDEFINED_WORKER_ROLES)[number], MessageKey> = {
   reviewer: 'orca.role.reviewer',
@@ -31,15 +33,17 @@ const PREDEFINED_ROLE_LABEL_KEYS: Record<(typeof ORCA_PREDEFINED_WORKER_ROLES)[n
   tester: 'orca.role.tester',
 };
 
-function defaultAgentForLead(leadThread: UnifiedThread): OrcaWorkerAgentKind {
+function defaultAgentForLead(leadThread: UnifiedThread): WorkerModalAgent {
   if (leadThread.agentKind === 'codex') return 'codex';
   if (leadThread.agentKind === 'pi') return 'pi';
+  if (leadThread.agentKind === 'acp') return 'acp';
   return 'claude-code';
 }
 
-function agentDisplayName(agent: OrcaWorkerAgentKind): string {
+function agentDisplayName(agent: WorkerModalAgent): string {
   if (agent === 'codex') return 'Codex';
   if (agent === 'pi') return 'Pi';
+  if (agent === 'acp') return 'Plugin Engine';
   return 'Claude Code';
 }
 
@@ -47,7 +51,6 @@ export function OrcaWorkerModal({
   mode,
   leadThread,
   existingWorkers,
-  runners,
   onClose,
   onStartCollab,
   onCreateWorker,
@@ -56,20 +59,19 @@ export function OrcaWorkerModal({
   mode: OrcaWorkerModalMode;
   leadThread: UnifiedThread;
   existingWorkers: readonly OrcaTeamWorker[];
-  runners: readonly RunnerDevice[];
   onClose: () => void;
-  onStartCollab: (options: OrcaEnableTeamOptions) => Promise<void>;
-  onCreateWorker: (options: OrcaCreateWorkerOptions) => Promise<void>;
-  onUpdateWorker: (workerId: string, patch: OrcaUpdateWorkerOptions) => Promise<void>;
+  onStartCollab: (leadThreadId: string, options: OrcaEnableTeamOptions) => Promise<void>;
+  onCreateWorker: (leadThreadId: string, options: OrcaCreateWorkerOptions) => Promise<void>;
+  onUpdateWorker: (
+    leadThreadId: string,
+    workerId: string,
+    patch: OrcaUpdateWorkerOptions,
+  ) => Promise<void>;
 }) {
   const { t } = useI18n();
   const isEdit = mode.kind === 'edit';
   const isStart = mode.kind === 'start';
-
-  const onlineRunners = useMemo(
-    () => runners.filter((r) => r.online && r.remoteControlEnabled),
-    [runners],
-  );
+  const isSshLead = Boolean(leadThread.remoteHostId?.trim());
 
   const [role, setRole] = useState<string>(() =>
     isEdit ? mode.worker.role : ORCA_PREDEFINED_WORKER_ROLES[0],
@@ -80,17 +82,38 @@ export function OrcaWorkerModal({
     isEdit ? (mode.worker.label ?? '') : '',
   );
   const [task, setTask] = useState('');
-  const [agent, setAgent] = useState<OrcaWorkerAgentKind>(() => defaultAgentForLead(leadThread));
+  const [agent, setAgent] = useState<WorkerModalAgent>(() => defaultAgentForLead(leadThread));
   const [selectedModelKey, setSelectedModelKey] = useState<string>('');
-  const [permissionMode, setPermissionMode] = useState<OrcaWorkerPermissionMode>(
-    DEFAULT_ORCA_WORKER_PERMISSION_MODE,
-  );
+  // Default follows the runner's configured Worker permission preference (omitted on wire).
+  const [permissionChoice, setPermissionChoice] = useState<WorkerPermissionChoice>('default');
   const [executionDeviceId, setExecutionDeviceId] = useState<string>(leadThread.executorId);
+  const [executionDevices, setExecutionDevices] = useState<OrcaExecutionDeviceOption[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const taskInputRef = useRef<HTMLTextAreaElement | null>(null);
   const roleInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Query execution devices supported by the Lead's runner (never offered for SSH Leads).
+  useEffect(() => {
+    if (isEdit || isSshLead) {
+      setExecutionDevices([]);
+      return;
+    }
+    let cancelled = false;
+    void api
+      .listOrcaExecutionDevices(leadThread.executorId)
+      .then((devices) => {
+        if (cancelled) return;
+        setExecutionDevices(devices.filter((d) => d.supported && d.deviceId !== leadThread.executorId));
+      })
+      .catch(() => {
+        if (!cancelled) setExecutionDevices([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isEdit, isSshLead, leadThread.executorId]);
 
   const targetExecutorId = isEdit ? leadThread.executorId : executionDeviceId || leadThread.executorId;
   const { catalog } = useRunnerModelCatalog({
@@ -99,22 +122,30 @@ export function OrcaWorkerModal({
     pickerOpen: !isEdit,
   });
 
+  // Only list routes hosted on `targetExecutorId` (omit cross-computer `agentDeviceId` entries
+  // that this compact selector doesn't negotiate separately), supporting both built-in & ACP.
   const modelChoices = useMemo(() => {
     const out: Array<{
       key: string;
-      agent: OrcaWorkerAgentKind;
+      agent: WorkerModalAgent;
       modelId: string;
       providerId: string | null;
       label: string;
     }> = [];
     const seen = new Set<string>();
     for (const item of catalog.allItems) {
-      if (item.kind !== 'builtin') continue;
-      const harness = item.defaultHarness;
-      const workerAgent: OrcaWorkerAgentKind | null =
-        harness === 'claude-code' || harness === 'codex' || harness === 'pi'
-          ? harness
-          : null;
+      if (item.agentDeviceId) continue;
+      let workerAgent: WorkerModalAgent | null = null;
+      if (item.kind === 'plugin') {
+        // Plugin engines can run on the Lead host directly.
+        if (targetExecutorId !== leadThread.executorId) continue;
+        workerAgent = 'acp';
+      } else {
+        const harness = item.defaultHarness;
+        if (harness === 'claude-code' || harness === 'codex' || harness === 'pi') {
+          workerAgent = harness;
+        }
+      }
       if (!workerAgent) continue;
       const key = `${workerAgent}|${item.modelId}|${item.providerId ?? ''}`;
       if (seen.has(key)) continue;
@@ -128,7 +159,7 @@ export function OrcaWorkerModal({
       });
     }
     return out;
-  }, [catalog.allItems]);
+  }, [catalog.allItems, targetExecutorId, leadThread.executorId]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -182,7 +213,7 @@ export function OrcaWorkerModal({
       }
       setSubmitting(true);
       try {
-        await onUpdateWorker(mode.worker.workerId, patch);
+        await onUpdateWorker(mode.leadThreadId, mode.worker.workerId, patch);
         onClose();
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : String(err));
@@ -197,35 +228,54 @@ export function OrcaWorkerModal({
       .filter((v): v is string => typeof v === 'string' && v.length > 0);
     const derivedLabel = createWorkerLabel(validatedRole.value, existingLabels);
     const chosenModel = modelChoices.find((m) => m.key === selectedModelKey) ?? null;
-    const effectiveAgent = chosenModel ? chosenModel.agent : agent;
     const remoteExecId =
-      executionDeviceId && executionDeviceId !== leadThread.executorId
+      !isSshLead && executionDeviceId && executionDeviceId !== leadThread.executorId
         ? executionDeviceId
         : undefined;
+    // Preserve ACP identity for ACP Leads when inheriting default model on the Lead host.
+    const inheritedAcp =
+      !chosenModel &&
+      !remoteExecId &&
+      leadThread.agentKind === 'acp' &&
+      Boolean(leadThread.providerId);
+    const effectiveAgent: WorkerModalAgent = chosenModel
+      ? chosenModel.agent
+      : inheritedAcp
+        ? 'acp'
+        : agent === 'acp'
+          ? 'claude-code'
+          : agent;
+    const effectiveProviderId = chosenModel
+      ? chosenModel.providerId ?? undefined
+      : inheritedAcp
+        ? leadThread.providerId ?? undefined
+        : undefined;
     const trimmedTask = task.trim() || undefined;
+    const explicitPermission =
+      permissionChoice === 'default' ? undefined : permissionChoice;
 
     setSubmitting(true);
     try {
       if (isStart) {
-        await onStartCollab({
+        await onStartCollab(mode.leadThreadId, {
           workerAgent: effectiveAgent,
           role: validatedRole.value,
           label: derivedLabel,
           ...(trimmedTask ? { delegateTask: trimmedTask } : {}),
           ...(chosenModel ? { model: chosenModel.modelId } : {}),
-          ...(chosenModel?.providerId ? { providerId: chosenModel.providerId } : {}),
-          workerPermissionMode: permissionMode,
+          ...(effectiveProviderId ? { providerId: effectiveProviderId } : {}),
+          ...(explicitPermission ? { workerPermissionMode: explicitPermission } : {}),
           ...(remoteExecId ? { executionDeviceId: remoteExecId } : {}),
         });
       } else {
-        await onCreateWorker({
+        await onCreateWorker(mode.leadThreadId, {
           role: validatedRole.value,
           label: derivedLabel,
           agent: effectiveAgent,
           ...(trimmedTask ? { initialTask: trimmedTask } : {}),
           ...(chosenModel ? { model: chosenModel.modelId } : {}),
-          ...(chosenModel?.providerId ? { providerId: chosenModel.providerId } : {}),
-          workerPermissionMode: permissionMode,
+          ...(effectiveProviderId ? { providerId: effectiveProviderId } : {}),
+          ...(explicitPermission ? { workerPermissionMode: explicitPermission } : {}),
           ...(remoteExecId ? { executionDeviceId: remoteExecId } : {}),
         });
       }
@@ -250,6 +300,19 @@ export function OrcaWorkerModal({
       : isStart
         ? t('orca.modal.submitStart')
         : t('orca.modal.submitCreate');
+
+  const cyclePermission = () => {
+    setPermissionChoice((prev) =>
+      prev === 'default' ? 'auto' : prev === 'auto' ? 'bypassPermissions' : 'default',
+    );
+  };
+
+  const permissionText =
+    permissionChoice === 'bypassPermissions'
+      ? t('orca.modal.permissionFull')
+      : permissionChoice === 'auto'
+        ? t('orca.modal.permissionAuto')
+        : t('orca.modal.permissionDefault');
 
   return (
     <div
@@ -378,25 +441,17 @@ export function OrcaWorkerModal({
                 <div className="nara-orca-task-toolbar">
                   <button
                     type="button"
-                    className={`nara-orca-perm-btn ${permissionMode === 'bypassPermissions' ? 'full' : ''}`}
-                    onClick={() =>
-                      setPermissionMode((prev) =>
-                        prev === 'bypassPermissions' ? 'auto' : 'bypassPermissions',
-                      )
-                    }
+                    className={`nara-orca-perm-btn ${permissionChoice === 'bypassPermissions' ? 'full' : ''}`}
+                    onClick={cyclePermission}
                     disabled={submitting}
                     title={t('orca.modal.permissionLabel')}
                   >
-                    {permissionMode === 'bypassPermissions' ? (
+                    {permissionChoice === 'bypassPermissions' ? (
                       <ShieldCheck size={13} />
                     ) : (
                       <Shield size={13} />
                     )}
-                    <span>
-                      {permissionMode === 'bypassPermissions'
-                        ? t('orca.modal.permissionFull')
-                        : t('orca.modal.permissionAuto')}
-                    </span>
+                    <span>{permissionText}</span>
                   </button>
 
                   <select
@@ -423,7 +478,7 @@ export function OrcaWorkerModal({
                 </div>
               </div>
 
-              {onlineRunners.length > 1 && (
+              {!isSshLead && executionDevices.length > 0 && (
                 <label className="nara-orca-field">
                   <span className="nara-orca-field-label">{t('orca.modal.deviceLabel')}</span>
                   <select
@@ -435,11 +490,12 @@ export function OrcaWorkerModal({
                     }}
                     disabled={submitting}
                   >
-                    {onlineRunners.map((runner) => (
-                      <option key={runner.deviceId} value={runner.deviceId}>
-                        {runner.deviceId === leadThread.executorId
-                          ? t('orca.modal.deviceCurrent', { name: runner.name })
-                          : runner.name}
+                    <option value={leadThread.executorId}>
+                      {t('orca.modal.deviceCurrent', { name: leadThread.executorName })}
+                    </option>
+                    {executionDevices.map((device) => (
+                      <option key={device.deviceId} value={device.deviceId}>
+                        {device.name}
                       </option>
                     ))}
                   </select>

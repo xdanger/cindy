@@ -955,6 +955,8 @@ const zhCN: MessageCatalog = {
   'orca.modal.submitEdit': "保存",
   'orca.modal.submitting': "处理中…",
   'orca.sidebar.collabBadge': "{count} 个协同 Worker",
+  'orca.modal.permissionDefault': "默认权限",
+  'orca.toast.dispatchFailed': "Worker 已创建，但初始任务派发失败：{reason}",
 };
 
 export default zhCN;

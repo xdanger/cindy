@@ -953,6 +953,8 @@ const ptBR: MessageCatalog = {
   'orca.modal.submitEdit': "Salvar",
   'orca.modal.submitting': "Processando…",
   'orca.sidebar.collabBadge': "{count} Workers",
+  'orca.modal.permissionDefault': "Padrão",
+  'orca.toast.dispatchFailed': "Worker criado, mas não foi possível enviar a tarefa inicial: {reason}",
 };
 
 export default ptBR;

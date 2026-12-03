@@ -90,8 +90,8 @@ export function OrcaCollabPanel({
   onClosePanel: () => void;
   onOpenCreateWorker: () => void;
   onOpenEditWorker: (worker: OrcaTeamWorker) => void;
-  onArchiveWorker: (worker: OrcaTeamWorker) => Promise<void>;
-  onDisableTeam: () => Promise<void>;
+  onArchiveWorker: (leadThreadId: string, worker: OrcaTeamWorker) => Promise<void>;
+  onDisableTeam: (leadThreadId: string) => Promise<void>;
   onToast?: (message: string, kind?: 'info' | 'error') => void;
 }) {
   const { t } = useI18n();
@@ -107,6 +107,14 @@ export function OrcaCollabPanel({
 
   const menuRef = useRef<HTMLDivElement | null>(null);
   const workerMenuRef = useRef<HTMLDivElement | null>(null);
+
+  // Dismiss any open menus/confirmations bound to the previous Lead when navigating Leads.
+  useEffect(() => {
+    setMenuOpen(false);
+    setWorkerMenu(null);
+    setConfirmEndOpen(false);
+    setConfirmArchiveWorker(null);
+  }, [leadThread.id]);
 
   useEffect(() => {
     if (!menuOpen && !workerMenu) return;
@@ -157,9 +165,10 @@ export function OrcaCollabPanel({
 
   const handleConfirmEnd = async () => {
     if (mutating) return;
+    const targetLeadId = leadThread.id;
     setMutating(true);
     try {
-      await onDisableTeam();
+      await onDisableTeam(targetLeadId);
       setConfirmEndOpen(false);
     } catch (err) {
       onToast?.(err instanceof Error ? err.message : String(err), 'error');
@@ -170,9 +179,11 @@ export function OrcaCollabPanel({
 
   const handleConfirmArchive = async () => {
     if (!confirmArchiveWorker || mutating) return;
+    const targetLeadId = leadThread.id;
+    const targetWorker = confirmArchiveWorker;
     setMutating(true);
     try {
-      await onArchiveWorker(confirmArchiveWorker);
+      await onArchiveWorker(targetLeadId, targetWorker);
       setConfirmArchiveWorker(null);
     } catch (err) {
       onToast?.(err instanceof Error ? err.message : String(err), 'error');

@@ -953,6 +953,8 @@ export const en = {
   'orca.modal.submitEdit': "Save",
   'orca.modal.submitting': "Working…",
   'orca.sidebar.collabBadge': "{count} Workers",
+  'orca.modal.permissionDefault': "Default",
+  'orca.toast.dispatchFailed': "Worker created, but initial task failed to dispatch: {reason}",
 } as const;
 
 export type MessageKey = keyof typeof en;

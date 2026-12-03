@@ -165,11 +165,27 @@ export interface OrcaUpdateWorkerOptions {
   label?: string;
 }
 
+export interface OrcaExecutionDeviceOption {
+  deviceId: string;
+  name: string;
+  platform: string | null;
+  supported: boolean;
+  supportsAgentDevice?: boolean;
+  supportsModelGroup?: boolean;
+}
+
+export interface OrcaCollabPolicyResult {
+  enabled: boolean;
+  unsupported: boolean;
+}
+
 export interface OrcaTeamMutationResult {
   ok: boolean;
   workerId?: string;
   workerSessionId?: string;
   softLimitExceeded?: boolean;
+  dispatched?: boolean;
+  dispatchError?: string | null;
 }
 
 export interface UnifiedThread {

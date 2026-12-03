@@ -22,8 +22,10 @@ import type {
   ForkThreadResult,
   MovedThreadProjectResult,
   OlderThreadMessagesResponse,
+  OrcaCollabPolicyResult,
   OrcaCreateWorkerOptions,
   OrcaEnableTeamOptions,
+  OrcaExecutionDeviceOption,
   OrcaTeamMutationResult,
   OrcaUpdateWorkerOptions,
   PendingSsoLogin,
@@ -459,6 +461,16 @@ export const api = {
 
   getOrcaCollaborationSettings: (executorId: string): Promise<OrcaCollaborationSettings> =>
     runtime.getOrcaCollaborationSettings(executorId),
+
+  getOrcaCollabPolicy: (
+    executorId: string,
+    workspaceKind: 'project' | 'dialogue',
+    workingDir?: string | null,
+  ): Promise<OrcaCollabPolicyResult> =>
+    runtime.getOrcaCollabPolicy(executorId, workspaceKind, workingDir),
+
+  listOrcaExecutionDevices: (executorId: string): Promise<OrcaExecutionDeviceOption[]> =>
+    runtime.listOrcaExecutionDevices(executorId),
 
   enableOrcaTeam: (
     leadThreadId: string,

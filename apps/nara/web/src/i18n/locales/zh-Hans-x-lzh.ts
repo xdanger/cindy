@@ -953,6 +953,8 @@ const zhHansLzh: MessageCatalog = {
   'orca.modal.submitEdit': "存",
   'orca.modal.submitting': "方办…",
   'orca.sidebar.collabBadge': "协同 Worker {count} 员",
+  'orca.modal.permissionDefault': "从常制",
+  'orca.toast.dispatchFailed': "Worker 已置，然初命未达：{reason}",
 };
 
 export default zhHansLzh;

@@ -6,6 +6,7 @@ import { getActiveLocale, translate } from '../i18n';
 import {
   buildSharedTaskInvitationLink,
   confirmRemoteSessionDeletion,
+  ORCA_EXECUTION_DEVICES_CHANNEL,
   projectionContainsInput,
   SESSION_DELETE_STATUS_CHANNEL,
   SHARED_TASK_HOST_CHANNEL,
@@ -30,6 +31,7 @@ import {
   DEFAULT_ORCA_COLLABORATION_SETTINGS,
   parseOrcaCollaborationSettings,
   parseOrcaTeamWorkers,
+  readOrcaCollabPolicy,
   readOrcaTeamLeadSessionId,
   type OrcaCollaborationSettings,
   type OrcaTeamWorker,
@@ -132,8 +134,10 @@ import type {
   ForkThreadResult,
   MovedThreadProjectResult,
   OlderThreadMessagesResponse,
+  OrcaCollabPolicyResult,
   OrcaCreateWorkerOptions,
   OrcaEnableTeamOptions,
+  OrcaExecutionDeviceOption,
   OrcaTeamMutationResult,
   OrcaUpdateWorkerOptions,
   PendingSsoLogin,
@@ -1947,6 +1951,14 @@ export class BrowserNaraRuntime {
         return this.getOrcaLeadByWorkerThread(args[0] as string);
       case 'getOrcaCollaborationSettings':
         return this.getOrcaCollaborationSettings(args[0] as string);
+      case 'getOrcaCollabPolicy':
+        return this.getOrcaCollabPolicy(
+          args[0] as string,
+          args[1] as 'project' | 'dialogue',
+          args[2] as string | null | undefined,
+        );
+      case 'listOrcaExecutionDevices':
+        return this.listOrcaExecutionDevices(args[0] as string);
       case 'enableOrcaTeam':
         return this.enableOrcaTeam(args[0] as string, args[1] as OrcaEnableTeamOptions);
       case 'disableOrcaTeam':
@@ -7604,6 +7616,91 @@ export class BrowserNaraRuntime {
     );
   }
 
+  async getOrcaCollabPolicy(
+    executorId: string,
+    workspaceKind: 'project' | 'dialogue',
+    workingDir?: string | null,
+  ): Promise<OrcaCollabPolicyResult> {
+    if (!executorId) return { enabled: false, unsupported: true };
+    return this.runOrProxy(
+      'getOrcaCollabPolicy',
+      [executorId, workspaceKind, workingDir ?? null],
+      async () => {
+        try {
+          const raw = await this.controller.invoke<unknown>(
+            executorId,
+            'maker:plugins:get-state',
+            ['collab', workingDir ?? null, workspaceKind],
+          );
+          return readOrcaCollabPolicy(raw, workspaceKind);
+        } catch {
+          return { enabled: false, unsupported: true };
+        }
+      },
+      { retryOnFailover: true },
+    );
+  }
+
+  async listOrcaExecutionDevices(executorId: string): Promise<OrcaExecutionDeviceOption[]> {
+    if (!executorId) return [];
+    return this.runOrProxy(
+      'listOrcaExecutionDevices',
+      [executorId],
+      async () => {
+        const raw = await this.controller
+          .invoke<unknown>(executorId, ORCA_EXECUTION_DEVICES_CHANNEL, [])
+          .catch(() => null);
+        const devices = (raw as { devices?: unknown } | null)?.devices;
+        if (!Array.isArray(devices)) return [];
+        const out: OrcaExecutionDeviceOption[] = [];
+        for (const item of devices) {
+          const row = item as Record<string, unknown> | null;
+          if (!row || typeof row.deviceId !== 'string' || !row.deviceId) continue;
+          out.push({
+            deviceId: row.deviceId,
+            name: typeof row.name === 'string' && row.name ? row.name : row.deviceId,
+            platform: typeof row.platform === 'string' ? row.platform : null,
+            supported: row.supported === true,
+            ...(row.supportsAgentDevice === true ? { supportsAgentDevice: true } : {}),
+            ...(row.supportsModelGroup === true ? { supportsModelGroup: true } : {}),
+          });
+        }
+        return out;
+      },
+      { retryOnFailover: true },
+    );
+  }
+
+  private static extractDispatchReceipt(raw: Record<string, unknown> | null | undefined): {
+    dispatched?: boolean;
+    dispatchError?: string | null;
+  } {
+    if (!raw) return {};
+    const outcome =
+      raw.dispatchOutcome && typeof raw.dispatchOutcome === 'object'
+        ? (raw.dispatchOutcome as Record<string, unknown>)
+        : null;
+    const outcomeFailed = outcome?.ok === false || outcome?.status === 'failed';
+    const dispatched =
+      typeof raw.dispatched === 'boolean'
+        ? raw.dispatched
+        : outcomeFailed
+          ? false
+          : undefined;
+    const dispatchError =
+      outcomeFailed || dispatched === false
+        ? (typeof outcome?.message === 'string' && outcome.message.trim()
+            ? outcome.message.trim()
+            : typeof outcome?.error === 'string' && outcome.error.trim()
+              ? outcome.error.trim()
+              : 'Initial task could not be dispatched')
+        : null;
+    return {
+      ...(dispatched !== undefined ? { dispatched } : {}),
+      ...(dispatchError ? { dispatchError } : {}),
+    };
+  }
+
   async enableOrcaTeam(
     leadThreadId: string,
     options: OrcaEnableTeamOptions,
@@ -7633,6 +7730,7 @@ export class BrowserNaraRuntime {
         ok: true,
         workerId: typeof raw?.workerId === 'string' ? raw.workerId : undefined,
         workerSessionId: typeof raw?.workerSessionId === 'string' ? raw.workerSessionId : undefined,
+        ...BrowserNaraRuntime.extractDispatchReceipt(raw),
       };
     });
   }
@@ -7686,6 +7784,7 @@ export class BrowserNaraRuntime {
         workerId: typeof raw?.workerId === 'string' ? raw.workerId : undefined,
         workerSessionId: typeof raw?.workerSessionId === 'string' ? raw.workerSessionId : undefined,
         softLimitExceeded: raw?.softLimitExceeded === true,
+        ...BrowserNaraRuntime.extractDispatchReceipt(raw),
       };
     });
   }

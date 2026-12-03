@@ -1,9 +1,12 @@
 /**
  * Orca collaboration team hook for the active Lead thread in Nara.
  *
- * Fetches worker rosters from the Lead's runner, reacts silently to
- * `orca-workers-changed` pushes, synchronizes focus/done-acknowledgement, and
- * exposes team management mutations (enable, disable, create, update, archive).
+ * Key invariants:
+ * - Roster and collaboration settings are strictly scoped by `leadThreadId` / `executorId`
+ *   so navigating directly from Lead A to Lead B never leaks A's workers or routes messages
+ *   to the wrong team.
+ * - Roster fetches coalesce to at most one in-flight RPC per Lead plus one trailing refresh.
+ * - `done` acknowledgements fire only when the panel AND the browser tab are foreground-visible.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -29,11 +32,16 @@ export interface UseOrcaTeamResult {
   selectedWorker: OrcaTeamWorker | null;
   selectWorker: (worker: OrcaTeamWorker) => void;
   refreshWorkers: () => Promise<void>;
-  enableTeam: (options: OrcaEnableTeamOptions) => Promise<OrcaTeamMutationResult>;
-  disableTeam: () => Promise<void>;
-  createWorker: (options: OrcaCreateWorkerOptions) => Promise<OrcaTeamMutationResult>;
-  updateWorker: (workerId: string, patch: OrcaUpdateWorkerOptions) => Promise<void>;
-  archiveWorker: (workerId: string) => Promise<void>;
+  enableTeam: (targetLeadThreadId: string, options: OrcaEnableTeamOptions) => Promise<OrcaTeamMutationResult>;
+  disableTeam: (targetLeadThreadId: string) => Promise<void>;
+  createWorker: (targetLeadThreadId: string, options: OrcaCreateWorkerOptions) => Promise<OrcaTeamMutationResult>;
+  updateWorker: (targetLeadThreadId: string, workerId: string, patch: OrcaUpdateWorkerOptions) => Promise<void>;
+  archiveWorker: (targetLeadThreadId: string, workerId: string) => Promise<void>;
+}
+
+function readDocumentVisible(): boolean {
+  if (typeof document === 'undefined') return true;
+  return document.visibilityState === 'visible';
 }
 
 export function useOrcaTeam({
@@ -54,84 +62,139 @@ export function useOrcaTeam({
   const leadExecutorId = leadThread?.executorId ?? null;
   const leadOnline = Boolean(leadThread?.executorOnline && controllerOnline);
 
-  const [workers, setWorkers] = useState<OrcaTeamWorker[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [settings, setSettings] = useState<OrcaCollaborationSettings>(
-    DEFAULT_ORCA_COLLABORATION_SETTINGS,
-  );
-  const [localSelectedId, setLocalSelectedId] = useState<string | null>(null);
+  const [roster, setRoster] = useState<{ leadThreadId: string | null; list: OrcaTeamWorker[] }>({
+    leadThreadId: null,
+    list: [],
+  });
+  const [loadingLeadId, setLoadingLeadId] = useState<string | null>(null);
+  const [settingsState, setSettingsState] = useState<{
+    executorId: string | null;
+    value: OrcaCollaborationSettings;
+  }>({
+    executorId: null,
+    value: DEFAULT_ORCA_COLLABORATION_SETTINGS,
+  });
+  const [localSelected, setLocalSelected] = useState<{
+    leadThreadId: string | null;
+    workerSessionId: string | null;
+  }>({ leadThreadId: null, workerSessionId: null });
+  const [docVisible, setDocVisible] = useState<boolean>(readDocumentVisible);
 
   const leadIdRef = useRef<string | null>(leadThreadId);
   leadIdRef.current = leadThreadId;
-  const fetchSeqRef = useRef(0);
+  const inFlightRefreshRef = useRef<Map<string, Promise<OrcaTeamWorker[]>>>(new Map());
+  const trailingRefreshRef = useRef<Set<string>>(new Set());
   const ackedDoneRef = useRef<Set<string>>(new Set());
 
-  const fetchWorkers = useCallback(
-    async (targetLeadId: string, opts?: { silent?: boolean }) => {
-      const seq = ++fetchSeqRef.current;
-      if (!opts?.silent) setLoading(true);
-      try {
-        const list = await api.listOrcaWorkers(targetLeadId);
-        if (leadIdRef.current !== targetLeadId || fetchSeqRef.current !== seq) return;
-        setWorkers(list);
-      } catch {
-        // Keep previous snapshot on transient errors
-      } finally {
-        if (leadIdRef.current === targetLeadId && fetchSeqRef.current === seq) {
-          setLoading(false);
-        }
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const onVisChange = () => setDocVisible(document.visibilityState === 'visible');
+    document.addEventListener('visibilitychange', onVisChange);
+    return () => document.removeEventListener('visibilitychange', onVisChange);
+  }, []);
+
+  const fetchWorkersCoalesced = useCallback(
+    async (targetLeadId: string, opts?: { silent?: boolean }): Promise<OrcaTeamWorker[]> => {
+      const existing = inFlightRefreshRef.current.get(targetLeadId);
+      if (existing) {
+        trailingRefreshRef.current.add(targetLeadId);
+        return existing;
       }
+
+      if (!opts?.silent && leadIdRef.current === targetLeadId) {
+        setLoadingLeadId(targetLeadId);
+      }
+
+      const run = (async (): Promise<OrcaTeamWorker[]> => {
+        let latestList: OrcaTeamWorker[] = [];
+        try {
+          do {
+            trailingRefreshRef.current.delete(targetLeadId);
+            const list = await api.listOrcaWorkers(targetLeadId);
+            latestList = list;
+            if (leadIdRef.current === targetLeadId) {
+              setRoster({ leadThreadId: targetLeadId, list });
+            }
+          } while (
+            trailingRefreshRef.current.has(targetLeadId) &&
+            leadIdRef.current === targetLeadId
+          );
+        } catch {
+          // Keep existing scoped state on transient network failure
+        } finally {
+          inFlightRefreshRef.current.delete(targetLeadId);
+          trailingRefreshRef.current.delete(targetLeadId);
+          setLoadingLeadId((prev) => (prev === targetLeadId ? null : prev));
+        }
+        return latestList;
+      })();
+
+      inFlightRefreshRef.current.set(targetLeadId, run);
+      return run;
     },
     [],
   );
 
-  // Reset & fetch when Lead thread changes
+  // Scoped values: never expose a previous Lead's roster or another runner's settings
+  const workers = useMemo(
+    () => (isLead && leadThreadId && roster.leadThreadId === leadThreadId ? roster.list : []),
+    [isLead, leadThreadId, roster],
+  );
+  const settings =
+    leadExecutorId && settingsState.executorId === leadExecutorId
+      ? settingsState.value
+      : DEFAULT_ORCA_COLLABORATION_SETTINGS;
+  const loading = Boolean(isLead && leadThreadId && loadingLeadId === leadThreadId);
+
+  // Reset selection & fetch when active Lead thread changes
   useEffect(() => {
-    setLocalSelectedId(null);
     ackedDoneRef.current.clear();
     if (!leadThreadId || !isLead) {
-      setWorkers([]);
-      setLoading(false);
+      setRoster({ leadThreadId: null, list: [] });
+      setLoadingLeadId(null);
       return;
     }
     if (!leadOnline) {
-      setLoading(false);
+      setLoadingLeadId(null);
       return;
     }
-    void fetchWorkers(leadThreadId);
-    if (leadExecutorId) {
+    void fetchWorkersCoalesced(leadThreadId);
+    if (leadExecutorId && settingsState.executorId !== leadExecutorId) {
+      const targetExec = leadExecutorId;
       void api
-        .getOrcaCollaborationSettings(leadExecutorId)
-        .then((next) => {
-          if (leadIdRef.current === leadThreadId) setSettings(next);
+        .getOrcaCollaborationSettings(targetExec)
+        .then((value) => {
+          setSettingsState({ executorId: targetExec, value });
         })
         .catch(() => undefined);
     }
-  }, [leadThreadId, leadExecutorId, isLead, leadOnline, fetchWorkers]);
+  }, [leadThreadId, leadExecutorId, isLead, leadOnline, fetchWorkersCoalesced, settingsState.executorId]);
 
-  // Silent background refresh on `orca-workers-changed` or leader promotion
+  // Silent coalesced refresh on `orca-workers-changed` or leader promotion
   useEffect(() => {
     if (!leadThreadId || !isLead) return;
     return api.subscribeEvents((event) => {
       if (event.type === 'orca-workers-changed' && event.data.leadThreadId === leadThreadId) {
-        void fetchWorkers(leadThreadId, { silent: true });
+        void fetchWorkersCoalesced(leadThreadId, { silent: true });
         return;
       }
       if (event.type === 'tab-leadership' && event.data === 'leader' && leadOnline) {
-        void fetchWorkers(leadThreadId, { silent: true });
+        void fetchWorkersCoalesced(leadThreadId, { silent: true });
       }
     });
-  }, [leadThreadId, isLead, leadOnline, fetchWorkers]);
+  }, [leadThreadId, isLead, leadOnline, fetchWorkersCoalesced]);
 
-  const effectiveHint = routeWorkerId || localSelectedId;
+  const scopedLocalSelection =
+    localSelected.leadThreadId === leadThreadId ? localSelected.workerSessionId : null;
+  const effectiveHint = routeWorkerId || scopedLocalSelection;
   const selectedWorker = useMemo(
     () => resolveSelectedWorker(workers, effectiveHint),
     [workers, effectiveHint],
   );
 
-  // Auto-acknowledge `done` status when the user is actively viewing that worker
+  // Auto-acknowledge `done` status ONLY when panel AND browser tab are visibly in foreground
   useEffect(() => {
-    if (!panelVisible || !leadThreadId || !leadOnline || !selectedWorker) return;
+    if (!panelVisible || !docVisible || !leadThreadId || !leadOnline || !selectedWorker) return;
     if (selectedWorker.status !== 'done') return;
     const ackKey = `${leadThreadId}:${selectedWorker.workerId}`;
     if (ackedDoneRef.current.has(ackKey)) return;
@@ -139,9 +202,8 @@ export function useOrcaTeam({
     void api.acknowledgeOrcaWorkerDone(leadThreadId, selectedWorker.workerId).catch(() => {
       ackedDoneRef.current.delete(ackKey);
     });
-  }, [panelVisible, leadThreadId, leadOnline, selectedWorker]);
+  }, [panelVisible, docVisible, leadThreadId, leadOnline, selectedWorker]);
 
-  // Clear ack cache when worker returns to running/idle so future completions can ack again
   useEffect(() => {
     if (!leadThreadId) return;
     for (const w of workers) {
@@ -153,12 +215,11 @@ export function useOrcaTeam({
 
   const selectWorker = useCallback(
     (worker: OrcaTeamWorker) => {
-      setLocalSelectedId(worker.sessionId);
+      if (!leadThreadId) return;
+      setLocalSelected({ leadThreadId, workerSessionId: worker.sessionId });
       onSyncRouteWorkerId?.(worker.sessionId);
-      if (leadThreadId && leadOnline) {
-        void api
-          .switchOrcaWorkerFocus(leadThreadId, worker.workerId)
-          .catch(() => undefined);
+      if (leadOnline) {
+        void api.switchOrcaWorkerFocus(leadThreadId, worker.workerId).catch(() => undefined);
       }
     },
     [leadThreadId, leadOnline, onSyncRouteWorkerId],
@@ -166,69 +227,84 @@ export function useOrcaTeam({
 
   const refreshWorkers = useCallback(async () => {
     if (!leadThreadId || !isLead) return;
-    await fetchWorkers(leadThreadId, { silent: true });
-  }, [leadThreadId, isLead, fetchWorkers]);
+    await fetchWorkersCoalesced(leadThreadId, { silent: true });
+  }, [leadThreadId, isLead, fetchWorkersCoalesced]);
 
   const enableTeam = useCallback(
-    async (options: OrcaEnableTeamOptions) => {
-      if (!leadThreadId) throw new Error('No active thread');
-      const result = await api.enableOrcaTeam(leadThreadId, options);
-      if (result.workerSessionId) {
-        setLocalSelectedId(result.workerSessionId);
-        onSyncRouteWorkerId?.(result.workerSessionId);
+    async (targetLeadThreadId: string, options: OrcaEnableTeamOptions) => {
+      const result = await api.enableOrcaTeam(targetLeadThreadId, options);
+      if (leadIdRef.current === targetLeadThreadId) {
+        if (result.workerSessionId) {
+          setLocalSelected({
+            leadThreadId: targetLeadThreadId,
+            workerSessionId: result.workerSessionId,
+          });
+          onSyncRouteWorkerId?.(result.workerSessionId);
+        }
+        await fetchWorkersCoalesced(targetLeadThreadId, { silent: true });
       }
-      await fetchWorkers(leadThreadId, { silent: true });
       return result;
     },
-    [leadThreadId, fetchWorkers, onSyncRouteWorkerId],
+    [fetchWorkersCoalesced, onSyncRouteWorkerId],
   );
 
-  const disableTeam = useCallback(async () => {
-    if (!leadThreadId) return;
-    await api.disableOrcaTeam(leadThreadId);
-    setWorkers([]);
-    setLocalSelectedId(null);
-    onSyncRouteWorkerId?.(null);
-  }, [leadThreadId, onSyncRouteWorkerId]);
+  const disableTeam = useCallback(
+    async (targetLeadThreadId: string) => {
+      await api.disableOrcaTeam(targetLeadThreadId);
+      if (leadIdRef.current === targetLeadThreadId) {
+        setRoster({ leadThreadId: targetLeadThreadId, list: [] });
+        setLocalSelected({ leadThreadId: targetLeadThreadId, workerSessionId: null });
+        onSyncRouteWorkerId?.(null);
+      }
+    },
+    [onSyncRouteWorkerId],
+  );
 
   const createWorker = useCallback(
-    async (options: OrcaCreateWorkerOptions) => {
-      if (!leadThreadId) throw new Error('No active thread');
-      const result = await api.createOrcaWorker(leadThreadId, options);
-      if (result.workerSessionId) {
-        setLocalSelectedId(result.workerSessionId);
-        onSyncRouteWorkerId?.(result.workerSessionId);
+    async (targetLeadThreadId: string, options: OrcaCreateWorkerOptions) => {
+      const result = await api.createOrcaWorker(targetLeadThreadId, options);
+      if (leadIdRef.current === targetLeadThreadId) {
+        if (result.workerSessionId) {
+          setLocalSelected({
+            leadThreadId: targetLeadThreadId,
+            workerSessionId: result.workerSessionId,
+          });
+          onSyncRouteWorkerId?.(result.workerSessionId);
+        }
+        await fetchWorkersCoalesced(targetLeadThreadId, { silent: true });
       }
-      await fetchWorkers(leadThreadId, { silent: true });
       return result;
     },
-    [leadThreadId, fetchWorkers, onSyncRouteWorkerId],
+    [fetchWorkersCoalesced, onSyncRouteWorkerId],
   );
 
   const updateWorker = useCallback(
-    async (workerId: string, patch: OrcaUpdateWorkerOptions) => {
-      if (!leadThreadId) throw new Error('No active thread');
-      await api.updateOrcaWorker(leadThreadId, workerId, patch);
-      await fetchWorkers(leadThreadId, { silent: true });
+    async (targetLeadThreadId: string, workerId: string, patch: OrcaUpdateWorkerOptions) => {
+      await api.updateOrcaWorker(targetLeadThreadId, workerId, patch);
+      if (leadIdRef.current === targetLeadThreadId) {
+        await fetchWorkersCoalesced(targetLeadThreadId, { silent: true });
+      }
     },
-    [leadThreadId, fetchWorkers],
+    [fetchWorkersCoalesced],
   );
 
   const archiveWorker = useCallback(
-    async (workerId: string) => {
-      if (!leadThreadId) throw new Error('No active thread');
-      const archivingSelected = selectedWorker?.workerId === workerId;
-      await api.archiveOrcaWorker(leadThreadId, workerId);
-      const nextList = await api.listOrcaWorkers(leadThreadId).catch(() => []);
-      if (leadIdRef.current !== leadThreadId) return;
-      setWorkers(nextList);
-      if (archivingSelected) {
+    async (targetLeadThreadId: string, workerId: string) => {
+      const archivingSelected =
+        leadIdRef.current === targetLeadThreadId && selectedWorker?.workerId === workerId;
+      await api.archiveOrcaWorker(targetLeadThreadId, workerId);
+      if (leadIdRef.current !== targetLeadThreadId) return;
+      const nextList = await fetchWorkersCoalesced(targetLeadThreadId, { silent: true });
+      if (leadIdRef.current === targetLeadThreadId && archivingSelected) {
         const fallback = nextList[0] ?? null;
-        setLocalSelectedId(fallback?.sessionId ?? null);
+        setLocalSelected({
+          leadThreadId: targetLeadThreadId,
+          workerSessionId: fallback?.sessionId ?? null,
+        });
         onSyncRouteWorkerId?.(fallback?.sessionId ?? null);
       }
     },
-    [leadThreadId, selectedWorker, onSyncRouteWorkerId],
+    [selectedWorker, fetchWorkersCoalesced, onSyncRouteWorkerId],
   );
 
   return {

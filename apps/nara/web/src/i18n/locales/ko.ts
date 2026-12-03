@@ -953,6 +953,8 @@ const ko: MessageCatalog = {
   'orca.modal.submitEdit': "저장",
   'orca.modal.submitting': "처리 중…",
   'orca.sidebar.collabBadge': "Worker {count}개",
+  'orca.modal.permissionDefault': "기본값",
+  'orca.toast.dispatchFailed': "Worker가 생성되었지만 초기 작업 전달에 실패했습니다: {reason}",
 };
 
 export default ko;
