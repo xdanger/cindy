@@ -35,21 +35,29 @@ function parseViewState(serialized: string | null): ViewStateEntries {
 
 const serializeViewState = (entries: ViewStateEntries): string => JSON.stringify({ version: 1, entries: [...entries] });
 
+const isFields = (value: unknown): value is Record<string, unknown> =>
+  Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
 /**
  * Other tabs of this browser save to the same key, and the shared memory always writes its
- * whole snapshot. Writing only what this tab changed since it last read or wrote keeps a tab
- * that changed nothing from putting its older copy over another tab's newer entries.
- * Returns null when this tab has nothing of its own to save.
+ * whole snapshot. Writing only the fields this tab changed since it last read or wrote keeps
+ * a tab from putting its older copy over what another tab saved, down to two tabs filling in
+ * different fields of the same form. Returns null when this tab has nothing of its own to save.
  */
 export function mergeRichAnswerViewState(stored: string | null, lastSeen: string | null, next: string): string | null {
   const seen = parseViewState(lastSeen);
   const merged = parseViewState(stored);
   let changed = false;
   for (const [key, value] of parseViewState(next)) {
-    if (JSON.stringify(seen.get(key)) === JSON.stringify(value)) continue;
+    if (!isFields(value)) continue;
+    const before = seen.get(key);
+    const seenFields = isFields(before) ? before : {};
+    const own = Object.entries(value).filter(([field, v]) => JSON.stringify(seenFields[field]) !== JSON.stringify(v));
+    if (!own.length) continue;
+    const current = merged.get(key);
     // Re-inserting moves the entry to the newest end, which is the order the bounds evict in.
     merged.delete(key);
-    merged.set(key, value);
+    merged.set(key, { ...(isFields(current) ? current : {}), ...Object.fromEntries(own) });
     changed = true;
   }
   if (!changed) return null;
@@ -94,8 +102,11 @@ export const richAnswerMemory = new RichInteractionMemory({
 export const richAnswerSubmissions = new RichSubmissionController(richAnswerMemory);
 export const richAnswerCalls = new RichCallController(richAnswerMemory);
 
+let viewStateEpoch = 0;
+
 /** Sign-out and account switches drop every saved entry, like the thread drafts beside them. */
 export function clearRichAnswerViewState(): void {
+  viewStateEpoch += 1;
   richAnswerMemory.clear();
   lastSeenViewState = null;
   try {
@@ -103,6 +114,41 @@ export function clearRichAnswerViewState(): void {
   } catch {
     // Nothing persisted to remove.
   }
+}
+
+/**
+ * A send or a call that was already on its way at sign-out still finishes afterwards. Its
+ * receipt holds what the previous account wrote, so it must not be saved once the entries
+ * have been dropped: the returned check is false from then on.
+ */
+export function richAnswerStillSignedIn(): () => boolean {
+  const epoch = viewStateEpoch;
+  return () => epoch === viewStateEpoch;
+}
+
+function textDigest(text: string): string {
+  let hash = 5381;
+  for (let i = 0; i < text.length; i += 1) hash = (Math.imul(hash, 33) ^ text.charCodeAt(i)) >>> 0;
+  return `${text.length}:${hash.toString(36)}`;
+}
+
+/**
+ * Delivery id for a button's send. A retry of the same text reuses the id of the attempt
+ * before it, so a send whose outcome was uncertain is accepted by the device at most once.
+ * The id is kept with the button's receipt, so it outlives leaving the thread and a reload.
+ */
+export function claimRichAnswerSendId(receiptKey: string, text: string, createId: () => string): string {
+  const saved = richAnswerMemory.get(receiptKey);
+  const digest = textDigest(text);
+  if (saved.attemptText === digest && typeof saved.attemptId === 'string' && saved.attemptId) return saved.attemptId;
+  const id = createId();
+  richAnswerMemory.set(receiptKey, { attemptText: digest, attemptId: id });
+  return id;
+}
+
+/** The device accepted the send: the next send from this button is a new message. */
+export function releaseRichAnswerSendId(receiptKey: string): void {
+  richAnswerMemory.set(receiptKey, { attemptText: '', attemptId: '' });
 }
 
 export interface RichAnswerHost {

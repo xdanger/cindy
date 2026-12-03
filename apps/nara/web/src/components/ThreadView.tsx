@@ -128,7 +128,13 @@ import {
   type MarkdownComposerHandle,
 } from './MarkdownComposer';
 import { projectSlashCommandsInText } from '@cindy/maker-shared/composer-palette';
-import { RichAnswerHostProvider, type RichAnswerHost } from '../richAnswerHost';
+import {
+  RichAnswerHostProvider,
+  claimRichAnswerSendId,
+  releaseRichAnswerSendId,
+  richAnswerStillSignedIn,
+  type RichAnswerHost,
+} from '../richAnswerHost';
 import { AssistantBody, assistantPlainText } from './AssistantBody';
 import { UserMessageMarkdown } from './MarkdownProse';
 import { ToolMediaStrip } from './DesktopMediaViews';
@@ -3430,22 +3436,19 @@ export function ThreadView({
   // Buttons inside an answer send literal text as the user. They bypass the composer: no slash
   // command resolution, and the draft, attachments and stashed drafts stay as they are.
   const answerSendRef = useRef<NonNullable<RichAnswerHost['send']>>(async () => false);
-  const answerSendClientIdsRef = useRef(new Map<string, string>());
   answerSendRef.current = async (text, receiptKey) => {
     const threadId = activeThread.id;
-    // A retry of the same button reuses the id of its failed attempt, so a send whose outcome
-    // was uncertain is accepted by the device at most once; another button gets its own id.
-    const attempts = answerSendClientIdsRef.current;
-    const attemptKey = `${receiptKey}\0${text}`;
-    const clientId = attempts.get(attemptKey) ?? randomUuid();
-    if (attempts.size >= 32 && !attempts.has(attemptKey)) attempts.clear();
-    attempts.set(attemptKey, clientId);
+    // A retry of the same button reuses the id of its failed attempt; another button gets its own.
+    const stillSignedIn = richAnswerStillSignedIn();
+    const clientId = claimRichAnswerSendId(receiptKey, text, randomUuid);
     try {
       await onSend(text, isStreaming ? 'enqueue' : 'send', undefined, { clientId });
     } catch {
       return false;
     }
-    attempts.delete(attemptKey);
+    // Signed out while the send was on its way: it went through, but nothing more is saved.
+    if (!stillSignedIn()) return false;
+    releaseRichAnswerSendId(receiptKey);
     if (mountedRef.current && activeThreadIdRef.current === threadId) {
       nearBottomRef.current = true;
       scrollToBottom('auto');
