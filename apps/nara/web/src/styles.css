@@ -44,6 +44,7 @@
 
   --nara-composer-outline: rgba(0, 0, 0, 0.15);
   --nara-composer-outline-focus: rgba(0, 0, 0, 0.24);
+  --nara-composer-shadow: 1;
 
   --nara-panel-ring: rgba(0, 0, 0, 0.06);
   --nara-panel-shadow:
@@ -184,6 +185,7 @@ html[data-nara-mobile-keyboard="open"] {
 
   --nara-composer-outline: rgba(255, 255, 255, 0.1);
   --nara-composer-outline-focus: rgba(255, 255, 255, 0.2);
+  --nara-composer-shadow: 3;
 
   --nara-panel-ring: rgba(255, 255, 255, 0.07);
   --nara-panel-shadow:
@@ -270,6 +272,7 @@ html[data-nara-mobile-keyboard="open"] {
 
     --nara-composer-outline: rgba(255, 255, 255, 0.1);
     --nara-composer-outline-focus: rgba(255, 255, 255, 0.2);
+    --nara-composer-shadow: 3;
 
     --nara-panel-ring: rgba(255, 255, 255, 0.07);
     --nara-panel-shadow:
@@ -1369,22 +1372,82 @@ button:disabled {
 /* Status filter strip: "N Needs You" / "N Running" */
 .nara-status-strip {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  padding: 8px 4px 6px;
+  padding: 8px 4px 2px;
   gap: 4px;
+  min-width: 0;
   flex-shrink: 0;
 }
 
 .nara-status-pills {
+  flex: 1 1 auto;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 4px;
+  padding: 1px 0 4px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.nara-status-pills::-webkit-scrollbar {
+  height: 4px;
+}
+
+.nara-status-pills::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.nara-status-pills::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--nara-fg-muted) 70%, transparent);
+  border-radius: 999px;
+}
+
+.nara-status-pills::-webkit-scrollbar-thumb:hover {
+  background: var(--nara-fg-secondary);
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .nara-status-pills {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--nara-fg-muted) 70%, transparent) transparent;
+  }
+}
+
+.nara-status-pills.can-scroll-left:not(.can-scroll-right) {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 14px, #000 100%);
+  mask-image: linear-gradient(to right, transparent 0, #000 14px, #000 100%);
+}
+
+.nara-status-pills.can-scroll-right:not(.can-scroll-left) {
+  -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 14px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 14px), transparent 100%);
+}
+
+.nara-status-pills.can-scroll-left.can-scroll-right {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    #000 14px,
+    #000 calc(100% - 14px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    #000 14px,
+    #000 calc(100% - 14px),
+    transparent 100%
+  );
 }
 
 .nara-status-btn {
   position: relative;
   height: 26px;
+  min-width: max-content;
   padding: 0 8px;
   border-radius: 7px;
   display: inline-flex;
@@ -1392,6 +1455,8 @@ button:disabled {
   gap: 5px;
   font-size: 0.75rem;
   color: var(--nara-fg-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: background 0.14s ease, color 0.14s ease;
 }
 
@@ -1410,6 +1475,7 @@ button:disabled {
   font-variant-numeric: tabular-nums;
   font-weight: 600;
   color: var(--nara-fg);
+  flex-shrink: 0;
 }
 
 .nara-needs-dot {
@@ -1417,6 +1483,7 @@ button:disabled {
   height: 6px;
   border-radius: 999px;
   background: var(--nara-blue);
+  flex-shrink: 0;
 }
 
 .nara-running-dot {
@@ -1424,6 +1491,7 @@ button:disabled {
   height: 6px;
   border-radius: 999px;
   background: var(--nara-green);
+  flex-shrink: 0;
   animation: nara-pulse 1.5s ease-in-out infinite;
 }
 
@@ -1447,11 +1515,13 @@ button:disabled {
 .nara-filter-wrap {
   position: relative;
   flex-shrink: 0;
+  max-width: 50%;
 }
 
 .nara-filter-trigger {
   height: 28px;
   min-width: 28px;
+  max-width: 100%;
   padding: 0 7px;
   border-radius: 999px;
   display: inline-flex;
@@ -1460,7 +1530,13 @@ button:disabled {
   gap: 5px;
   font-size: 0.75rem;
   color: var(--nara-fg-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: background 0.14s ease, color 0.14s ease;
+}
+
+.nara-filter-trigger svg {
+  flex-shrink: 0;
 }
 
 .nara-filter-trigger:hover,
@@ -1483,6 +1559,7 @@ button:disabled {
 }
 
 .nara-filter-badge-label {
+  min-width: 0;
   max-width: 96px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2440,6 +2517,32 @@ button:disabled {
   }
 }
 
+/* The beam that crosses the live step is the theme's accent, pushed to a lightness and chroma that
+   stand apart from grey text: a vivid mid-tone on light surfaces, a bright tint on dark ones. An
+   accent with no hue (the monochrome themes) has nothing to saturate, so `min(c * 12, 1)` fades the
+   lightness target back to plain contrast instead: near-black on light, near-white on dark. The
+   light target (L 0.5, chroma capped at 0.22) keeps the lit text above 4.5:1 on every theme's
+   surface, including where an already-saturated accent would clip to a lighter primary. */
+.nara-activity-group {
+  --activity-beam: var(--nara-shimmer-mid);
+}
+
+@supports (color: oklch(from red l c h)) {
+  .nara-activity-group {
+    --activity-beam: oklch(from var(--nara-accent) calc(0.15 + min(c * 12, 1) * 0.35) min(c * 2, 0.22) h);
+  }
+
+  :root[data-theme='dark'] .nara-activity-group {
+    --activity-beam: oklch(from var(--nara-accent) calc(0.97 - min(c * 12, 1) * 0.13) calc(c * 1.5) h);
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme='light']) .nara-activity-group {
+      --activity-beam: oklch(from var(--nara-accent) calc(0.97 - min(c * 12, 1) * 0.13) calc(c * 1.5) h);
+    }
+  }
+}
+
 .nara-activity-header {
   display: flex;
   align-items: center;
@@ -2756,8 +2859,8 @@ button:disabled {
 }
 
 /* A beam of light crosses the live step's text, then rests, and repeats. The text sits at the dim
-   end of the theme's shimmer pair; the beam is a window onto a copy of the same text at the bright
-   end. The window slides right while the copy slides left by the same distance, so the text holds
+   end of the theme's shimmer pair; the beam is a window onto a copy of the same text in
+   `--activity-beam`. The window slides right while the copy slides left by the same distance, so the text holds
    still and only transforms on HTML boxes animate. */
 .nara-activity-item[data-step-live] .nara-activity-row-text > .nara-activity-verb,
 .nara-activity-item[data-step-live] .nara-activity-row-text > .nara-activity-target,
@@ -2793,7 +2896,7 @@ button:disabled {
 }
 
 .nara-activity-sheen-text > * {
-  color: var(--nara-shimmer-mid);
+  color: var(--activity-beam);
 }
 
 @keyframes nara-activity-sheen {
@@ -4980,48 +5083,39 @@ button:disabled {
 }
 
 /* ─── Thread Dock Composer ─────────────────────────────────────────────────
-   Always on the page, so it rests almost dissolved into it: one line, a faint
-   surface, tools tucked away. It comes forward when the pointer nears, when it
-   takes focus, or while one of its pickers is open. */
-@property --nara-dock-glow {
-  syntax: "<number>";
-  inherits: true;
-  initial-value: 0;
-}
-
+   Always on the page, so it rests quietly: a faint border, no shadow, dimmed
+   tools. It comes forward when the pointer nears, when it takes focus, or while
+   one of its pickers is open. Nothing inside it moves between those states, and
+   its surface keeps one color throughout. */
 .nara-dock {
   --nara-dock-tint: var(--nara-user-bubble-glow-1);
   --nara-dock-x: 50%;
   --nara-dock-y: 100%;
-  --nara-dock-glow: 0;
   --nara-dock-control: 30px;
-  --nara-dock-pad: 10px;
-  --nara-dock-line: calc(0.90625rem * 1.55);
-  --nara-dock-inset: calc((var(--nara-dock-line) + 2 * var(--nara-dock-pad) - var(--nara-dock-control)) / 2);
+  --nara-dock-lift: 0;
+  --nara-dock-tool: var(--nara-fg-muted);
   --nara-dock-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
-  --nara-dock-ease: cubic-bezier(0.22, 1, 0.36, 1);
   position: relative;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: end;
+  display: flex;
+  flex-direction: column;
   overflow: visible;
   border: 1px solid color-mix(in srgb, var(--nara-composer-outline) 55%, transparent);
-  border-radius: 22px;
-  background-color: color-mix(
-    in srgb,
-    var(--nara-fg) 2.5%,
-    color-mix(in srgb, var(--nara-background) 50%, var(--nara-surface))
-  );
-  background-image: radial-gradient(
-    300px circle at var(--nara-dock-x) var(--nara-dock-y),
-    rgb(var(--nara-dock-tint) / calc(var(--nara-dock-glow) * 0.09)),
-    transparent 72%
-  );
-  transition:
-    border-color 0.28s ease,
-    background-color 0.28s ease,
-    box-shadow 0.4s var(--nara-dock-ease),
-    --nara-dock-glow 0.4s ease;
+  border-radius: 20px;
+  background: var(--nara-background);
+  /* Stacked layers that each fade over a longer distance, so the edge of the shadow is never
+     visible. The longest reach stays inside the gap below the dock. */
+  box-shadow:
+    0 1px 2px rgb(0 0 0 / calc(0.05 * var(--nara-dock-lift) * var(--nara-composer-shadow))),
+    0 3px 6px rgb(0 0 0 / calc(0.04 * var(--nara-dock-lift) * var(--nara-composer-shadow))),
+    0 6px 12px rgb(0 0 0 / calc(0.035 * var(--nara-dock-lift) * var(--nara-composer-shadow))),
+    0 0 20px rgb(0 0 0 / calc(0.03 * var(--nara-dock-lift) * var(--nara-composer-shadow)));
+  transition: border-color 0.28s ease, --nara-dock-lift 0.45s ease;
+}
+
+@property --nara-dock-lift {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
 }
 
 /* Edge light that follows the pointer around the border. */
@@ -5047,15 +5141,9 @@ button:disabled {
 
 .nara-composer-outer:hover > .nara-dock,
 .nara-composer-outer > .nara-dock.is-engaged {
+  --nara-dock-lift: 0.7;
+  --nara-dock-tool: var(--nara-fg);
   border-color: var(--nara-composer-outline);
-  background-color: var(--nara-background);
-  box-shadow:
-    0 1px 2px rgba(0, 0, 0, 0.04),
-    0 12px 28px -16px rgba(0, 0, 0, 0.2);
-}
-
-.nara-composer-outer:hover > .nara-dock {
-  --nara-dock-glow: 1;
 }
 
 .nara-composer-outer:hover > .nara-dock::before {
@@ -5063,12 +5151,9 @@ button:disabled {
 }
 
 .nara-composer-outer > .nara-dock:focus-within {
+  --nara-dock-lift: 1;
+  --nara-dock-tool: var(--nara-fg);
   border-color: var(--nara-composer-outline-focus);
-  background-color: var(--nara-background);
-  box-shadow:
-    0 0 0 3px rgb(var(--nara-dock-tint) / 0.1),
-    0 1px 2px rgba(0, 0, 0, 0.05),
-    0 12px 28px -16px rgba(0, 0, 0, 0.22);
 }
 
 .nara-composer-outer > .nara-dock.is-drag-over,
@@ -5079,7 +5164,7 @@ button:disabled {
 
 .nara-dock-body {
   min-width: 0;
-  padding: var(--nara-dock-pad) 6px var(--nara-dock-pad) 18px;
+  padding: 13px 18px 2px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -5093,11 +5178,15 @@ button:disabled {
 .nara-dock-tools {
   position: relative;
   min-width: 0;
-  padding: var(--nara-dock-inset) var(--nara-dock-inset) var(--nara-dock-inset) 0;
+  padding: 4px 7px 7px 9px;
   display: flex;
   align-items: center;
+  justify-content: space-between;
 }
 
+/* The tools hold their place at all times and only change strength: the muted text color at
+   rest, the full one once the dock is awake. Color rather than opacity, so they stay readable
+   where nothing can wake the dock before a tap. */
 .nara-dock-controls {
   min-width: 0;
   display: flex;
@@ -5105,22 +5194,14 @@ button:disabled {
   gap: 2px;
 }
 
-.nara-dock.is-expanded {
-  grid-template-columns: minmax(0, 1fr);
+.nara-dock .nara-attach-btn,
+.nara-dock .nara-composer-pill {
+  color: var(--nara-dock-tool);
+  transition: color 0.28s ease, background 0.12s ease, border-color 0.12s ease;
 }
 
-.nara-dock.is-expanded .nara-dock-body {
-  padding: 13px 18px 2px;
-}
-
-.nara-dock.is-expanded .nara-dock-tools {
-  justify-content: space-between;
-  padding: 4px var(--nara-dock-inset) var(--nara-dock-inset) 9px;
-  animation: nara-dock-tools-in 0.24s ease both;
-}
-
-@keyframes nara-dock-tools-in {
-  from { opacity: 0; }
+.nara-dock .nara-composer-pill-icon {
+  color: inherit;
 }
 
 .nara-dock .nara-attach-btn {
@@ -5136,11 +5217,10 @@ button:disabled {
 .nara-dock .nara-composer-pill {
   height: var(--nara-dock-control);
   min-width: 0;
-  max-width: 230px;
+  max-width: 280px;
   padding: 0 9px;
   border-color: transparent;
   background: transparent;
-  color: var(--nara-fg-secondary);
   font-size: 0.78125rem;
 }
 
@@ -5151,55 +5231,8 @@ button:disabled {
   color: var(--nara-fg);
 }
 
-.nara-dock.is-expanded .nara-composer-pill {
-  max-width: 280px;
-}
-
-/* With a pointer, the single-line dock keeps its tools out of sight until it is awake, then
-   they rise in one after another. Touch has no hover to wake it, and the two-row layout already
-   spends the space, so in both of those the tools are simply always present. */
-@media (hover: hover) and (pointer: fine) {
-  .nara-dock:not(.is-expanded) .nara-dock-controls {
-    opacity: 0;
-    transition: opacity 0.2s ease;
-  }
-
-  .nara-dock:not(.is-expanded) .nara-dock-controls .nara-attach-btn,
-  .nara-dock:not(.is-expanded) .nara-dock-controls .nara-composer-pill {
-    transform: translateY(4px);
-    transition:
-      transform 0.36s var(--nara-dock-ease),
-      background 0.12s ease,
-      border-color 0.12s ease,
-      color 0.12s ease;
-  }
-
-  .nara-composer-outer:hover > .nara-dock .nara-dock-controls,
-  .nara-dock:focus-within .nara-dock-controls,
-  .nara-dock.is-engaged .nara-dock-controls,
-  .nara-dock-controls:has(.nara-model-pill.has-status) {
-    opacity: 1;
-  }
-
-  .nara-composer-outer:hover > .nara-dock .nara-dock-controls :is(.nara-attach-btn, .nara-composer-pill),
-  .nara-dock:focus-within .nara-dock-controls :is(.nara-attach-btn, .nara-composer-pill),
-  .nara-dock.is-engaged .nara-dock-controls :is(.nara-attach-btn, .nara-composer-pill),
-  .nara-dock-controls:has(.nara-model-pill.has-status) :is(.nara-attach-btn, .nara-composer-pill) {
-    transform: none;
-  }
-
-  .nara-composer-outer:hover > .nara-dock .nara-permission-trigger,
-  .nara-dock:focus-within .nara-permission-trigger {
-    transition-delay: 0.04s, 0s, 0s, 0s;
-  }
-
-  .nara-composer-outer:hover > .nara-dock .nara-model-pill,
-  .nara-dock:focus-within .nara-model-pill {
-    transition-delay: 0.08s, 0s, 0s, 0s;
-  }
-}
-
-/* Send only exists while there is something to send; it springs in and nudges the tools aside. */
+/* Send only shows while there is something to send; its slot is always reserved, so it
+   springs in without moving anything else. */
 .nara-dock-action {
   flex-shrink: 0;
   width: var(--nara-dock-control);
@@ -5208,17 +5241,10 @@ button:disabled {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  transition:
-    width 0.36s var(--nara-dock-spring),
-    margin-left 0.36s var(--nara-dock-spring),
-    transform 0.36s var(--nara-dock-spring),
-    opacity 0.16s ease;
+  transition: transform 0.36s var(--nara-dock-spring), opacity 0.16s ease;
 }
 
 .nara-dock-action.is-idle {
-  width: 0;
-  margin-left: 0;
-  overflow: hidden;
   opacity: 0;
   transform: scale(0.4);
   pointer-events: none;
@@ -5280,16 +5306,14 @@ button:disabled {
 @media (prefers-reduced-motion: reduce) {
   .nara-dock,
   .nara-dock::before,
-  .nara-dock:not(.is-expanded) .nara-dock-controls,
-  .nara-dock:not(.is-expanded) .nara-dock-controls .nara-attach-btn,
-  .nara-dock:not(.is-expanded) .nara-dock-controls .nara-composer-pill,
+  .nara-dock .nara-attach-btn,
+  .nara-dock .nara-composer-pill,
   .nara-dock-action,
   .nara-dock .nara-send-circle svg,
   .nara-dock .nara-stop-circle {
     transition: none;
   }
 
-  .nara-dock.is-expanded .nara-dock-tools,
   .nara-dock .nara-stop-circle::before {
     animation: none;
   }
@@ -8933,7 +8957,7 @@ button:disabled {
 }
 
 .nara-sidebar.is-mobile .nara-status-strip {
-  padding: 6px 12px 6px 14px;
+  padding: 6px 12px 2px 14px;
 }
 
 .nara-sidebar.is-mobile .nara-thread-list {
@@ -9506,19 +9530,18 @@ button:disabled {
   }
   .nara-composer-outer > .nara-dock:not(.is-drag-over) {
     border-color: var(--nara-composer-outline);
-    background-color: var(--nara-background);
     box-shadow: none;
   }
   .nara-composer-outer > .nara-dock:focus-within:not(.is-drag-over) {
     border-color: var(--nara-composer-outline-focus);
   }
-  .nara-dock.is-expanded .nara-dock-body {
+  .nara-dock-body {
     padding: 11px 15px 0;
   }
-  .nara-dock.is-expanded .nara-dock-tools {
+  .nara-dock-tools {
     padding: 2px 6px 6px;
   }
-  .nara-dock.is-expanded .nara-composer-pill {
+  .nara-dock .nara-composer-pill {
     max-width: 190px;
     padding: 0 8px;
     font-size: 0.8125rem;

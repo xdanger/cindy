@@ -1149,6 +1149,7 @@ export class BrowserNaraRuntime {
                       ? snap.remoteControlEnabled
                       : r.remoteControlEnabled,
                   busy: typeof snap.busy === 'boolean' ? snap.busy : r.busy,
+                  rttMs: snap.online ? r.rttMs : null,
                 }
               : r,
           );
@@ -1159,11 +1160,19 @@ export class BrowserNaraRuntime {
           this.clearConfirmedSubscriptionsForDevice(closedDeviceId);
           this.deviceConfigs.handleLinkClosed(closedDeviceId);
           this.clearValidatedAnchorsForDevice(closedDeviceId);
+          this.cachedRunners = this.cachedRunners.map((r) =>
+            r.deviceId === closedDeviceId ? { ...r, linked: false, rttMs: null } : r,
+          );
         }
       } else if (ev.type === 'status' && ev.data && typeof ev.data === 'object') {
         const nextStatus = (ev.data as { status?: string }).status;
         if (nextStatus !== 'online') {
           this.confirmedThreadSubscriptions.clear();
+          if (this.cachedRunners.some((r) => r.rttMs !== null)) {
+            this.cachedRunners = this.cachedRunners.map((r) =>
+              r.rttMs !== null ? { ...r, rttMs: null } : r,
+            );
+          }
         } else if (this.tabLeader.getState() === 'leader') {
           this.resubscribeAllHubPeers();
         }
@@ -1646,8 +1655,16 @@ export class BrowserNaraRuntime {
                     ? snap.remoteControlEnabled
                     : r.remoteControlEnabled,
                 busy: typeof snap.busy === 'boolean' ? snap.busy : r.busy,
+                rttMs: snap.online ? r.rttMs : null,
               }
             : r,
+        );
+      }
+    } else if (ev.type === 'link-closed' && ev.data && typeof ev.data === 'object') {
+      const closedDeviceId = (ev.data as { deviceId?: unknown }).deviceId;
+      if (typeof closedDeviceId === 'string' && closedDeviceId) {
+        this.cachedRunners = this.cachedRunners.map((r) =>
+          r.deviceId === closedDeviceId ? { ...r, linked: false, rttMs: null } : r,
         );
       }
     } else if (ev.type === 'devices' && ev.data && typeof ev.data === 'object') {
@@ -2915,7 +2932,13 @@ export class BrowserNaraRuntime {
     work = (async () => {
       try {
         await this.runTrackedLeaderOp(() => this.auth.restoreSession());
-        if (this.disposed || this.auth.getRegion() !== startRegion) return;
+        if (this.disposed) return;
+        if (this.auth.getRegion() !== startRegion) {
+          if (!this.auth.getState().authenticated) {
+            void this.controller.stop();
+          }
+          return;
+        }
         if (this.auth.getState().authenticated) {
           const restoredScope = this.getCurrentScope();
           if (this.wasRestoredScopeInvalidated(restoredScope)) {
@@ -2942,6 +2965,8 @@ export class BrowserNaraRuntime {
           }
         } else if (expectedScope && this.tabLeader.getState() === 'leader') {
           this.clearBackgroundAuthRetry(true);
+          // Tear down any optimistically started Agent-Net connection if background auth failed permanently.
+          void this.controller.stop();
           this.tabHub.announceLeaderReady();
         }
       } catch {
@@ -3022,7 +3047,23 @@ export class BrowserNaraRuntime {
             }
             return;
           }
-          await this.activateScope(hydratedScope);
+          // Overlap IndexedDB cache hydration, background OAuth token refresh, and (when a valid
+          // cached Agent-Net device certificate is already present) Agent-Net connection startup so
+          // cold reloads reconnect without waiting serially for IDB + OAuth refresh first.
+          const activatePromise = this.activateScope(hydratedScope);
+          const bgSnapshot = this.restoreInvalidationSnapshot;
+          const isLeaderBeforeHydration =
+            this.tabLeader.getState() === 'leader' && !this.isFollowerProxy();
+          if (
+            isLeaderBeforeHydration &&
+            this.controller.hasValidCachedAgentNetCertificate(hydrated.region, hydrated.user?.id ?? null)
+          ) {
+            void this.controller.start();
+          }
+          if (isLeaderBeforeHydration) {
+            this.startBackgroundAuthRestore(hydratedScope, bgSnapshot);
+          }
+          await activatePromise;
           if (this.isFollowerProxy()) {
             this.isRestoringSession = false;
             this.restoreInvalidationSnapshot = null;
@@ -3031,8 +3072,6 @@ export class BrowserNaraRuntime {
           if (this.tabLeader.getState() === 'leader') {
             this.tabHub.announceLeaderReady();
           }
-          const bgSnapshot = this.restoreInvalidationSnapshot;
-          this.startBackgroundAuthRestore(hydratedScope, bgSnapshot);
           return;
         }
 

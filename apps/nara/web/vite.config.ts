@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -34,7 +35,15 @@ function resolveCoreWasmPath(): string {
   throw new Error(`Missing agent-net core.wasm at ${prebuiltCoreWasm}`);
 }
 
-function agentNetCoreWasmPlugin(): Plugin {
+function resolveCoreWasmAssetInfo(mode: string): { sourcePath: string; hash: string; url: string; fileName: string } {
+  const sourcePath = resolveCoreWasmPath();
+  const hash = createHash('sha256').update(fs.readFileSync(sourcePath)).digest('hex').slice(0, 12);
+  const fileName = `core-${hash}.wasm`;
+  const url = mode === 'development' ? '/core.wasm' : `/assets/${fileName}`;
+  return { sourcePath, hash, url, fileName };
+}
+
+function agentNetCoreWasmPlugin(coreWasm: { sourcePath: string; url: string; fileName: string }): Plugin {
   return {
     name: 'nara-agent-net-core-wasm',
     configureServer(server) {
@@ -46,24 +55,44 @@ function agentNetCoreWasmPlugin(): Plugin {
         res.end(bytes);
       });
     },
+    transformIndexHtml() {
+      return [
+        {
+          tag: 'link',
+          attrs: {
+            rel: 'preload',
+            href: coreWasm.url,
+            as: 'fetch',
+            crossorigin: 'anonymous',
+          },
+          injectTo: 'head-prepend',
+        },
+      ];
+    },
     closeBundle() {
       if (!fs.existsSync(outDir)) return;
-      fs.copyFileSync(resolveCoreWasmPath(), path.join(outDir, 'core.wasm'));
+      const assetsDir = path.join(outDir, 'assets');
+      fs.mkdirSync(assetsDir, { recursive: true });
+      fs.copyFileSync(coreWasm.sourcePath, path.join(assetsDir, coreWasm.fileName));
+      // Keep unhashed /core.wasm for backwards compatibility with older cached clients.
+      fs.copyFileSync(coreWasm.sourcePath, path.join(outDir, 'core.wasm'));
     },
   };
 }
 
 export default defineConfig(({ mode }) => {
   const buildVersion = resolveNaraBuildVersion(mode, repoRoot);
+  const coreWasm = resolveCoreWasmAssetInfo(mode);
 
   return {
     root: __dirname,
     define: {
       __NARA_BUILD_VERSION__: JSON.stringify(buildVersion),
+      __NARA_CORE_WASM_URL__: JSON.stringify(coreWasm.url),
     },
     plugins: [
       react(),
-      agentNetCoreWasmPlugin(),
+      agentNetCoreWasmPlugin(coreWasm),
       naraReleaseArtifactsPlugin({ announcementsDir, outDir, buildVersion }),
     ],
     server: {
