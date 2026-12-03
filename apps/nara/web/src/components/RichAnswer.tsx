@@ -55,6 +55,7 @@ import {
   richLaidOut,
   richLinePlot,
   richMarkdown,
+  richMarksValue,
   richMediaSource,
   richNumber,
   richNumberInput,
@@ -94,8 +95,9 @@ import {
   richAnswerSubmissions,
   useRichAnswerHost,
 } from '../richAnswerHost';
-import { DesktopFileDownloadButton } from './DesktopMediaViews';
 import { MarkdownProse, type MarkdownMediaContext } from './MarkdownProse';
+import { RichAnnotate } from './RichAnnotate';
+import { RichDeviceMedia, RichDiagram, RichExpandable, RichMath } from './RichAnswerParts';
 import '../rich-answer.css';
 
 /**
@@ -332,7 +334,7 @@ function RichSiteVideo({ video, title }: { video: NonNullable<ReturnType<typeof 
   );
 }
 
-/** Video and audio: web files play in place, files on the device are offered for download. */
+/** Video and audio: web files play in place, files on the device play once fetched on a click. */
 function RichPlayableMedia({ kind, src, alt, mediaContext }: {
   kind: 'video' | 'audio'; src: string; alt: string; mediaContext?: MarkdownMediaContext;
 }) {
@@ -347,16 +349,15 @@ function RichPlayableMedia({ kind, src, alt, mediaContext }: {
   }
   if ((resolved.kind === 'desktop-file' || resolved.kind === 'desktop-image') && mediaContext?.executorId) {
     return (
-      <DesktopFileDownloadButton
+      <RichDeviceMedia
+        key={resolved.fetchUrl}
+        kind={kind}
         executorId={mediaContext.executorId}
         executorOnline={mediaContext.executorOnline}
         fetchUrl={resolved.fetchUrl}
         fileName={resolved.fileName}
-        mediaKind={kind}
-        variant="chip"
-      >
-        {alt || resolved.fileName}
-      </DesktopFileDownloadButton>
+        label={alt || resolved.fileName}
+      />
     );
   }
   return null;
@@ -416,7 +417,10 @@ function RichAnswerDocument({ source, complete, stateKey, mediaContext }: {
   const render = (id: string, values: RichValues = rootValues, path = ''): ReactNode => {
     const node = nodeAt(id, values);
     if (!node || richHidden(node)) return null;
-    const result = renderContent(id, values, path);
+    const content = renderContent(id, values, path);
+    const result = node.props.expand === true && isValidElement(content)
+      ? <RichExpandable label={richString(node, 'label')} body={(width) => renderContent(id, richWithWidth(values, width), path)}>{content}</RichExpandable>
+      : content;
     const visual = richVisualStyle(node, palette);
     if (!isValidElement(result) || !Object.keys(visual).length) return result;
     const element = result as ReactElement<{ style?: CSSProperties }>;
@@ -505,10 +509,16 @@ function RichAnswerDocument({ source, complete, stateKey, mediaContext }: {
         </div>
       );
     }
-    // Nara's Markdown has no formula or diagram renderer: both keep their source readable.
-    const md = node.kind === 'math'
-      ? richMarkdown({ ...node, kind: 'code', props: { ...node.props, language: 'latex' } })
-      : richMarkdown(node);
+    if (node.kind === 'math' || node.kind === 'diagram') {
+      const text = richString(node, 'text');
+      return (
+        <div data-rich-node={id} className="rich-answer-content">
+          {node.kind === 'math' ? <RichMath text={text} /> : <RichDiagram text={text} />}
+          {richString(node, 'caption') && <div className="rich-answer-caption">{richString(node, 'caption')}</div>}
+        </div>
+      );
+    }
+    const md = richMarkdown(node);
     if (md !== null)
       return (
         <div data-rich-node={id} className="rich-answer-content">
@@ -750,6 +760,11 @@ function RichAnswerDocument({ source, complete, stateKey, mediaContext }: {
           </div>
         );
       }
+      case 'annotate':
+        return (
+          <RichAnnotate node={node} src={richMediaSource(node, values)} value={values[bind]} mediaContext={mediaContext}
+            onChange={(marks) => change(bind, richMarksValue(marks))} />
+        );
       case 'badge':
         return <span className="nara-badge rich-answer-badge">{richLabel(node, values)}</span>;
       case 'steps': {

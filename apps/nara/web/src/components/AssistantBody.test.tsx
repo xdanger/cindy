@@ -456,6 +456,70 @@ describe('Answer components in assistant replies', () => {
     else expect(alert).toBeNull();
   });
 
+  it.each([
+    { name: 'a formula is typeset once its library has loaded', text: 'a^2 + b^2 = c^2', typeset: true },
+    { name: 'a formula that cannot be typeset keeps its source', text: '\\frac{1}{', typeset: false },
+  ])('formulas: $name', async ({ text, typeset }) => {
+    renderRow({ kind: 'assistant', key: `m-math-${typeset}`, text: fence([{ id: 'f', kind: 'math', props: { text } }]) });
+    // Until the library arrives the source is what shows, never an empty block.
+    expect(container.querySelector('.rich-answer-part-source')?.textContent).toBe(text);
+    // The library is a separate chunk: once it has loaded, the component's own load settles
+    // within a few microtasks.
+    await act(async () => {
+      await Promise.all([import('katex'), import('katex/dist/katex.min.css')]);
+    });
+    await settle();
+    expect(container.querySelector('.rich-answer-math .katex') !== null).toBe(typeset);
+    expect(container.querySelector('.rich-answer-part-source') === null).toBe(typeset);
+  });
+
+  it('fetches a video on the device only when play is pressed, then plays it in place', async () => {
+    const fetchMedia = vi.spyOn(api, 'fetchRemoteMedia').mockResolvedValue({ url: 'blob:clip', mimeType: 'video/mp4', size: 10 });
+    renderRow({ kind: 'assistant', key: 'm-video', text: fence([{ id: 'v', kind: 'video', props: { src: '/work/cindy/out/clip.mp4', alt: 'Night run' } }]) });
+    const play = container.querySelector<HTMLButtonElement>('.rich-answer-device-media')!;
+    expect(play.textContent).toBe('Night run');
+    expect(fetchMedia).not.toHaveBeenCalled();
+    await act(async () => play.click());
+    await settle();
+    expect(fetchMedia).toHaveBeenCalledTimes(1);
+    expect(fetchMedia.mock.calls[0]![0]).toBe('dev-1');
+    expect(fetchMedia.mock.calls[0]![2]).toMatchObject({ thumbnail: false });
+    expect(container.querySelector('video')?.getAttribute('src')).toBe('blob:clip');
+  });
+
+  it('opens a part marked expand over the window and closes it with Escape', async () => {
+    const table: Op = { id: 't', kind: 'table', props: { label: 'Scenes', expand: true, columns: [{ key: 'scene', label: 'Scene' }], rows: [{ scene: 'Bridge' }] } };
+    renderRow({ kind: 'assistant', key: 'm-expand', text: fence([table]) });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    await act(async () => container.querySelector<HTMLButtonElement>('.rich-answer-expand')!.click());
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog.querySelector('.rich-answer-table td')?.textContent).toBe('Bridge');
+    // A click outside the panel does not dismiss it; only Close or Escape do.
+    await act(async () => dialog.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })));
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    await act(async () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it('turns a click on an annotated image into a numbered mark the answer can send', async () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 200, height: 100, right: 200, bottom: 100, x: 0, y: 0, toJSON() {} } as DOMRect);
+    renderRow({
+      kind: 'assistant',
+      key: 'm-annotate',
+      text: fence([
+        { id: 'marks', kind: 'annotate', props: { src: 'https://example.com/shot.png', alt: 'Shot', tools: ['point'] } },
+        { id: 'go', kind: 'button', props: { label: 'Apply', send: { op: 'json', args: [{ ref: 'marks' }] } } },
+      ]),
+    });
+    await act(async () => container.querySelector('.rich-annotate-image img')!.dispatchEvent(new Event('load')));
+    await act(async () => {
+      container.querySelector('.rich-annotate-stage')!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 50, clientY: 25 }));
+    });
+    expect(container.querySelector('.rich-annotate-label')?.textContent).toBe('A1');
+    // Positions are fractions of the image, so they mean the same at any zoom or screen size.
+    expect(container.querySelector('.rich-answer-send-preview')?.textContent).toBe('[{"id":"A1","type":"point","x":0.25,"y":0.25}]');
+  });
+
   it('disables the send button while the device that owns the thread is offline', async () => {
     const onSend = vi.fn(async (..._args: unknown[]) => undefined);
     renderThread({

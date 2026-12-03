@@ -472,6 +472,155 @@
   overflow-wrap: anywhere;
 }
 
+/* Full-window view of a part marked `expand`. */
+.rich-answer-expandable {
+  position: relative;
+}
+.rich-answer-expand {
+  position: absolute;
+  top: 0;
+  right: 0;
+  opacity: 0;
+}
+.rich-answer-expandable:hover > .rich-answer-expand,
+.rich-answer-expand:focus-visible {
+  opacity: 1;
+}
+.rich-answer-expanded {
+  width: calc(100vw - 64px);
+  height: calc(100vh - 64px);
+  max-width: none;
+}
+.rich-answer-expanded-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding-bottom: var(--space-3);
+}
+.rich-answer-expanded-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+/* Image annotation. Marks use the text color over a surface halo so they read on any photo. */
+.rich-annotate {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  outline: none;
+}
+.rich-annotate:focus-visible .rich-annotate-stage {
+  border-color: var(--text-secondary);
+}
+.rich-annotate-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.rich-annotate-tools {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.rich-annotate-tools [aria-pressed='true'] {
+  border-color: var(--text-primary);
+}
+.rich-annotate-zoom {
+  min-width: 44px;
+  text-align: center;
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+.rich-annotate-stage {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-xl);
+  background: var(--surface);
+  touch-action: none;
+  user-select: none;
+  cursor: crosshair;
+}
+.rich-annotate-stage[data-tool='pan'] {
+  cursor: grab;
+}
+.rich-annotate-stage[data-tool='select'] {
+  cursor: default;
+}
+.rich-answer-expanded-body .rich-annotate-stage {
+  height: calc(100vh - 200px);
+}
+.rich-annotate-image {
+  position: relative;
+  flex-shrink: 0;
+}
+.rich-annotate-image img,
+.rich-annotate-image svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.rich-annotate-image img {
+  object-fit: fill;
+  pointer-events: none;
+}
+.rich-annotate-image svg {
+  overflow: visible;
+}
+.rich-annotate-mark,
+.rich-annotate-mark line,
+.rich-annotate-mark polyline {
+  stroke: var(--text-primary);
+  stroke-width: 2px;
+}
+/* Drawn first under each mark, so lines stay visible on any photo (no shadow effects). */
+.rich-annotate-halo,
+.rich-annotate-halo line,
+.rich-annotate-halo polyline {
+  fill: none;
+  stroke: var(--surface);
+  stroke-width: 5px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+circle.rich-annotate-halo {
+  fill: var(--surface);
+}
+.rich-annotate-halo[data-selected] {
+  stroke-width: 6px;
+}
+circle.rich-annotate-mark {
+  fill: var(--text-primary);
+}
+.rich-annotate-mark[data-selected] {
+  stroke-width: 3px;
+}
+.rich-annotate-label {
+  position: absolute;
+  transform: translate(-50%, calc(-100% - 6px));
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-full);
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-default);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.rich-annotate-label[data-selected] {
+  border-color: var(--text-primary);
+}
+
 /* Send previews keep their line breaks; long ones fold until the user asks for all. */
 .rich-answer-send-preview {
   display: flex;
@@ -661,6 +810,94 @@ textarea.rich-answer-input {
   background: var(--nara-elevated);
   color: var(--nara-fg);
   box-shadow: 0 0 0 1px var(--nara-border);
+}
+
+/* Formulas and diagrams. Their source shows until the library has drawn them. */
+.rich-answer-math {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-block: var(--space-1);
+}
+.rich-answer-math .katex-display {
+  margin: 0;
+}
+.rich-answer-diagram {
+  overflow-x: auto;
+}
+.rich-answer-diagram svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin-inline: auto;
+}
+.rich-answer-part-source {
+  position: relative;
+  margin: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--nara-code-border);
+  border-radius: var(--radius-xl);
+  background: var(--nara-code-bg);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.rich-answer-part-busy {
+  position: absolute;
+  top: var(--space-2);
+  right: var(--space-2);
+  color: var(--nara-fg-muted);
+}
+.rich-answer-device-media {
+  align-self: flex-start;
+  max-width: 100%;
+}
+.rich-answer-device-media > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Full view: Nara's modal backdrop with a near-window panel. */
+.rich-answer-expand {
+  background: var(--nara-surface);
+}
+.rich-answer-expanded-backdrop {
+  align-items: center;
+  padding: 16px;
+}
+.rich-answer-expanded {
+  display: flex;
+  flex-direction: column;
+  width: calc(100vw - 64px);
+  height: calc(100dvh - 64px);
+  padding: 16px;
+  border-radius: 16px;
+  background: var(--nara-elevated);
+  box-shadow: var(--nara-shadow-modal);
+}
+.rich-answer-expanded-head > .rich-answer-heading {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rich-annotate-tools [aria-pressed='true'] {
+  background: var(--nara-selected);
+}
+@media (max-width: 600px) {
+  .rich-answer-expanded {
+    width: 100%;
+    height: calc(100dvh - 32px);
+    padding: 12px;
+  }
+}
+@media (pointer: coarse) {
+  /* No hover on touch screens: the full-view button is always there. */
+  .rich-answer-expand {
+    opacity: 1;
+  }
 }
 
 /* The step in progress breathes, so a glance shows where things stand. */
