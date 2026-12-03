@@ -7413,7 +7413,7 @@ export function App() {
                     runners={runners}
                     controllerOnline={controller?.status === 'online'}
                     isMobile={compactCollabLayout}
-                    covered={isOverlayOpen}
+                    covered={chatCovered || orcaModalMode !== null}
                     sendMode={sendMode}
                     shortcuts={{
                       sendMessage: displayShortcuts.sendMessage,

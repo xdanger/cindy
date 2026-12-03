@@ -20,6 +20,7 @@ import {
   unwrapMessages,
 } from './messageOrder';
 import { upsertPushedMessage } from './pendingThreadCreation';
+import { READ_RECEIPT_DWELL_MS, READ_RECEIPT_TAIL_SLACK_PX, ReadReceiptGate } from './readReceipt';
 import type { SlashCommandRange } from './slashCommands';
 import {
   applyStreamingText,
@@ -131,18 +132,23 @@ export function useWorkerThreadSession({
   workerThread,
   enabled,
   controllerOnline,
+  covered = false,
   onToast,
 }: {
   workerThread: UnifiedThread | null;
   enabled: boolean;
   controllerOnline: boolean;
+  covered?: boolean;
   onToast?: (message: string, kind?: 'info' | 'error') => void;
 }): UseWorkerThreadSessionResult {
   const threadId = enabled && workerThread ? workerThread.id : null;
+  const workerNeedsAttention = Boolean(enabled && workerThread?.needsYou);
   const threadRef = useRef<UnifiedThread | null>(workerThread);
   threadRef.current = workerThread;
   const threadIdRef = useRef<string | null>(threadId);
   threadIdRef.current = threadId;
+  const coveredRef = useRef(covered);
+  coveredRef.current = covered;
 
   const [messages, setMessages] = useState<RawMessage[]>([]);
   const messagesRef = useRef<RawMessage[]>([]);
@@ -167,6 +173,12 @@ export function useWorkerThreadSession({
   const prevSubscribedIdRef = useRef<string | null>(null);
   const captureScrollAnchorRef = useRef<(() => void) | null>(null);
   const awaitingTimerRef = useRef<number | null>(null);
+  const readReceiptGateRef = useRef(new ReadReceiptGate());
+  const [readReceiptTick, setReadReceiptTick] = useState(0);
+  const [freshHistoryThreadId, setFreshHistoryThreadId] = useState<string | null>(null);
+  const [freshHistoryRev, setFreshHistoryRev] = useState(0);
+  const historyLoadsInFlightRef = useRef(new Map<string, number>());
+  const [historyLoadsRev, setHistoryLoadsRev] = useState(0);
 
   const clearAwaitingTurnStart = useCallback(() => {
     if (awaitingTimerRef.current !== null) {
@@ -180,6 +192,11 @@ export function useWorkerThreadSession({
     async (targetId: string, opts?: { silent?: boolean; forceReplace?: boolean }) => {
       const seq = ++loadSeqRef.current;
       const revAtStart = liveRevisionRef.current;
+      historyLoadsInFlightRef.current.set(
+        targetId,
+        (historyLoadsInFlightRef.current.get(targetId) ?? 0) + 1,
+      );
+      setHistoryLoadsRev((n) => n + 1);
       if (!opts?.silent) {
         setLoadingMessages(true);
       }
@@ -208,6 +225,8 @@ export function useWorkerThreadSession({
           setMessages(merged.messages);
           setHasMoreOlder(merged.hasMoreOlder);
         }
+        setFreshHistoryThreadId(targetId);
+        setFreshHistoryRev((n) => n + 1);
         // Preserve newer live state if streaming/activity/interaction events arrived mid-read.
         if (liveRevisionRef.current === revAtStart) {
           const latestLive = api.peekThreadLiveState(targetId);
@@ -241,6 +260,13 @@ export function useWorkerThreadSession({
       } catch {
         // Keep cached messages visible if runner is temporarily offline/unreachable.
       } finally {
+        const remaining = (historyLoadsInFlightRef.current.get(targetId) ?? 1) - 1;
+        if (remaining <= 0) {
+          historyLoadsInFlightRef.current.delete(targetId);
+        } else {
+          historyLoadsInFlightRef.current.set(targetId, remaining);
+        }
+        setHistoryLoadsRev((n) => n + 1);
         if (threadIdRef.current === targetId && loadSeqRef.current === seq) {
           setLoadingMessages(false);
         }
@@ -253,6 +279,7 @@ export function useWorkerThreadSession({
 
   // Hydrate cached / live snapshot immediately whenever the active worker thread changes
   useEffect(() => {
+    setFreshHistoryThreadId(null);
     if (!threadId) {
       setMessages([]);
       messagesRef.current = [];
@@ -336,6 +363,102 @@ export function useWorkerThreadSession({
       cancelled = true;
     };
   }, [threadId, workerAvailable, loadMessages]);
+
+  // Re-evaluate worker read receipts when window focus or tab visibility changes
+  useEffect(() => {
+    const onFocusOrVisible = () => {
+      readReceiptGateRef.current.resetRetries();
+      setReadReceiptTick((n) => n + 1);
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    window.addEventListener('blur', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    return () => {
+      window.removeEventListener('focus', onFocusOrVisible);
+      window.removeEventListener('blur', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
+  }, []);
+
+  const hasRenderedMessages = messages.length > 0;
+  // Read receipt: clear unread attention on the worker's executing device once the visible
+  // collaboration pane has rendered fresh history and the user is at the tail.
+  useEffect(() => {
+    const gate = readReceiptGateRef.current;
+    const scroller = document.querySelector<HTMLElement>('.nara-collab-pane .nara-thread-scroll');
+    const isTailVisible = () =>
+      !coveredRef.current &&
+      scroller !== null &&
+      scroller.clientHeight > 0 &&
+      scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= READ_RECEIPT_TAIL_SLACK_PX;
+    const tailVisible = isTailVisible();
+    const targetId = gate.next({
+      threadId,
+      visible: typeof document !== 'undefined' && document.visibilityState === 'visible',
+      focused: typeof document !== 'undefined' && document.hasFocus(),
+      contentReady:
+        threadId !== null &&
+        threadId === freshHistoryThreadId &&
+        hasRenderedMessages &&
+        !loadingMessages &&
+        !historyLoadsInFlightRef.current.has(threadId) &&
+        tailVisible,
+      needsAttention: workerNeedsAttention,
+    });
+    if (!targetId) {
+      const retryDelay = gate.pendingRetryDelay();
+      const wakeTimer =
+        retryDelay === null
+          ? undefined
+          : setTimeout(() => setReadReceiptTick((n) => n + 1), retryDelay);
+      const watchScroll = Boolean(threadId && scroller && !tailVisible);
+      const onScroll = () => {
+        if (isTailVisible()) setReadReceiptTick((n) => n + 1);
+      };
+      if (watchScroll) scroller?.addEventListener('scroll', onScroll, { passive: true });
+      return () => {
+        clearTimeout(wakeTimer);
+        if (watchScroll) scroller?.removeEventListener('scroll', onScroll);
+      };
+    }
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    const dwellTimer = setTimeout(() => {
+      if (!isTailVisible()) {
+        setReadReceiptTick((n) => n + 1);
+        return;
+      }
+      gate.begin(targetId);
+      const settle = (delivered: boolean) => {
+        const retryDelay = gate.settle(targetId, delivered);
+        if (retryDelay !== null) {
+          retryTimer = setTimeout(() => setReadReceiptTick((n) => n + 1), retryDelay);
+        }
+      };
+      const stillReading = () =>
+        gate.isCurrent(targetId) &&
+        document.visibilityState === 'visible' &&
+        document.hasFocus() &&
+        isTailVisible();
+      api.clearThreadAttention(targetId, stillReading).then(
+        () => settle(true),
+        () => settle(false),
+      );
+    }, READ_RECEIPT_DWELL_MS);
+    return () => {
+      clearTimeout(dwellTimer);
+      clearTimeout(retryTimer);
+    };
+  }, [
+    threadId,
+    workerNeedsAttention,
+    hasRenderedMessages,
+    loadingMessages,
+    historyLoadsRev,
+    freshHistoryThreadId,
+    freshHistoryRev,
+    covered,
+    readReceiptTick,
+  ]);
 
   // Ensure secondary subscription is always cleaned up on unmount
   useEffect(() => {
@@ -741,9 +864,16 @@ export function useWorkerThreadSession({
       const th = threadRef.current;
       if (!th) return;
       await api.resolveInteraction(th.executorId, requestId, decision);
-      setPendingInteractions((prev) =>
-        prev.filter((x) => (x.request?.requestId ?? x.requestId) !== requestId),
-      );
+      // Plugin setup cards are owned by host revision/dismissal pushes; never drop optimistically.
+      const decisionKind =
+        decision && typeof decision === 'object'
+          ? (decision as { kind?: unknown }).kind
+          : undefined;
+      if (decisionKind !== 'plugin_setup') {
+        setPendingInteractions((prev) =>
+          prev.filter((x) => (x.request?.requestId ?? x.requestId) !== requestId),
+        );
+      }
     },
     [],
   );

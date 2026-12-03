@@ -233,6 +233,7 @@ export function OrcaCollabPanel({
     workerThread: selectedWorkerThread,
     enabled: Boolean(selectedWorkerThread),
     controllerOnline,
+    covered: covered || confirmEndOpen || Boolean(confirmArchiveWorker),
     onToast,
   });
 
