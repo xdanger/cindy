@@ -1108,6 +1108,56 @@ function parseProxyTarget(pathname: string): { region: ProxyRegion; service: Pro
   return { region, service, upstreamPath };
 }
 
+const X_NARA_VERSION_HEADER = 'x-nara-version';
+const VERSION_LOOKUP_TIMEOUT_MS = 250;
+// Cache only resolved version strings (never in-flight Promises) so a cancelled or disconnected
+// Worker request context can never stall or poison subsequent `/proxy/*` requests in the isolate.
+const deployedVersionByAssets = new WeakMap<NonNullable<WorkerEnv['ASSETS']>, string>();
+
+async function resolveDeployedVersion(env: WorkerEnv, origin: string): Promise<string | null> {
+  const assets = env.ASSETS;
+  if (!assets) return null;
+  const cached = deployedVersionByAssets.get(assets);
+  if (cached) return cached;
+
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const lookup = (async (): Promise<string | null> => {
+    try {
+      const res = await assets.fetch(new Request(new URL('/version.json', origin).toString()));
+      if (!res.ok) return null;
+      const data = (await res.json()) as { version?: unknown } | null;
+      const version = typeof data?.version === 'string' ? data.version.trim() : '';
+      if (!version || version === 'dev') return null;
+      deployedVersionByAssets.set(assets, version);
+      return version;
+    } catch {
+      return null;
+    }
+  })();
+
+  const bounded = new Promise<string | null>((resolve) => {
+    timer = setTimeout(() => resolve(null), VERSION_LOOKUP_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([lookup, bounded]);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+}
+
+function attachDeployedVersionHeader(response: Response, version: string | null): Response {
+  if (!version || response.status === 101 || response.headers.has(X_NARA_VERSION_HEADER)) {
+    return response;
+  }
+  const headers = new Headers(response.headers);
+  headers.set(X_NARA_VERSION_HEADER, version);
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 export async function handleProxyRequest(
   request: Request,
   env: WorkerEnv,
@@ -1117,7 +1167,36 @@ export async function handleProxyRequest(
   draftsLimiter: DiagnosticsIngestLimiter = defaultDraftsLimiter,
 ): Promise<Response> {
   const url = new URL(request.url);
+  const isProxyPath = url.pathname.startsWith('/proxy/');
+  const isWebSocketUpgrade = request.headers.get('upgrade')?.toLowerCase() === 'websocket';
+  const versionPromise =
+    isProxyPath && !isWebSocketUpgrade ? resolveDeployedVersion(env, url.origin) : null;
 
+  const response = await handleProxyRequestInner(
+    request,
+    url,
+    env,
+    upstreamFetch,
+    turnLimiter,
+    diagnosticsLimiter,
+    draftsLimiter,
+  );
+  if (!versionPromise || response.status === 101) {
+    return response;
+  }
+  const version = await versionPromise;
+  return attachDeployedVersionHeader(response, version);
+}
+
+async function handleProxyRequestInner(
+  request: Request,
+  url: URL,
+  env: WorkerEnv,
+  upstreamFetch: typeof fetch,
+  turnLimiter: TurnCredentialLimiter,
+  diagnosticsLimiter: DiagnosticsIngestLimiter,
+  draftsLimiter: DiagnosticsIngestLimiter,
+): Promise<Response> {
   if (url.pathname === '/proxy/health') {
     return jsonResponse(200, { ok: true, service: 'nara', regions: ['cn', 'global'] });
   }
@@ -1125,6 +1204,18 @@ export async function handleProxyRequest(
   if (!url.pathname.startsWith('/proxy/')) {
     if (env.ASSETS) {
       const assetRes = await env.ASSETS.fetch(request);
+      // Never serve the SPA HTML shell for missing hashed build assets under /assets/*;
+      // returning 404 lets stale tabs fall back cleanly (e.g. to /core.wasm or reload).
+      if (
+        url.pathname.startsWith('/assets/') &&
+        assetRes.status === 200 &&
+        (assetRes.headers.get('content-type') ?? '').toLowerCase().includes('text/html')
+      ) {
+        return new Response('Not found', {
+          status: 404,
+          headers: { 'cache-control': 'no-store' },
+        });
+      }
       const isAnnouncementsManifest =
         url.pathname === '/announcements.json' ||
         /^\/announcements\/[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8})*\.json$/.test(url.pathname);

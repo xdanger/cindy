@@ -1491,4 +1491,83 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
       ((await explicitResetPut.json()) as { draft: { permissionMode?: string } }).draft.permissionMode,
     ).toBeUndefined();
   });
+
+  // Production entry: handleProxyRequest() for /proxy/* routes with env.ASSETS serving /version.json.
+  // Observable behavior: attaches cached `x-nara-version` on HTTP /proxy/* responses (preserving set-cookie),
+  // skips WebSocket upgrade requests, and caches /version.json reads per ASSETS binding.
+  // Coverage gap: Existing worker tests did not exercise passive version header attachment.
+  // Minimal failing input: Two /proxy/* HTTP requests + one WS upgrade with ASSETS serving /version.json.
+  // Tier: unit
+  it('attaches cached x-nara-version header on non-WS /proxy/* responses and preserves set-cookie', async () => {
+    let versionReads = 0;
+    const assets = {
+      fetch: vi.fn(async (req: Request) => {
+        const u = new URL(req.url);
+        if (u.pathname === '/version.json') {
+          versionReads += 1;
+          return new Response(JSON.stringify({ version: 'abc1234567-1796000000000' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response('not found', { status: 404 });
+      }),
+    };
+
+    const health1 = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/health'),
+      { ASSETS: assets },
+    );
+    expect(health1.status).toBe(200);
+    expect(health1.headers.get('x-nara-version')).toBe('abc1234567-1796000000000');
+
+    const ticketRes = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/ws-ticket', {
+        method: 'POST',
+        headers: {
+          origin: 'https://runcindy.com',
+          'sec-fetch-site': 'same-origin',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ authorization: 'Bearer tok-1', service: 'device-link' }),
+      }),
+      { ASSETS: assets },
+    );
+    expect(ticketRes.status).toBe(200);
+    expect(ticketRes.headers.get('x-nara-version')).toBe('abc1234567-1796000000000');
+    expect(ticketRes.headers.get('set-cookie')).toContain('__Host-nara_wst_');
+    // Cached after first read for this ASSETS binding
+    expect(versionReads).toBe(1);
+
+    // WebSocket upgrade requests must pass through without cloning/wrapping the response
+    const wsUpstream = vi.fn(async () => new Response(null, { status: 200 }));
+    await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/global/device-link/api/device-link/ws', {
+        method: 'GET',
+        headers: {
+          origin: 'https://runcindy.com',
+          upgrade: 'websocket',
+          cookie: '__Host-nara_ws_ticket=QmVhcmVyIHRvay0x',
+        },
+      }),
+      { ASSETS: assets },
+      wsUpstream as unknown as typeof fetch,
+    );
+    expect(versionReads).toBe(1);
+
+    // Missing hashed assets under /assets/* that trigger SPA HTML fallback must return 404
+    const spaFallbackAssets = {
+      fetch: vi.fn(async () =>
+        new Response('<!doctype html><html></html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        }),
+      ),
+    };
+    const staleWasm = await handleProxyRequest(
+      new Request('https://runcindy.com/assets/core-stale123456.wasm'),
+      { ASSETS: spaFallbackAssets },
+    );
+    expect(staleWasm.status).toBe(404);
+  });
 });

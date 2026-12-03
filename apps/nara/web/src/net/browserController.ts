@@ -202,30 +202,91 @@ const CONTROLLER_CAPABILITIES = [
   CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1,
 ];
 
+const AGENT_NET_NODE_SENTINEL_TOKEN = 'agent-net-browser-node';
+const LEGACY_FALLBACK_TOKEN_TIMEOUT_MS = 15_000;
+
 let compiledCorePromise: Promise<WebAssembly.Module> | null = null;
+
+export function getCoreWasmUrl(): string {
+  try {
+    if (typeof __NARA_CORE_WASM_URL__ === 'string' && __NARA_CORE_WASM_URL__.trim()) {
+      return __NARA_CORE_WASM_URL__.trim();
+    }
+  } catch {
+    // Fallback outside Vite define (e.g., vitest)
+  }
+  return '/core.wasm';
+}
+
+function isHtmlSpaFallbackResponse(response: Response): boolean {
+  const contentType = response.headers?.get?.('content-type')?.toLowerCase() ?? '';
+  return contentType.includes('text/html');
+}
+
+function hasWasmMagicHeader(bytes: Uint8Array): boolean {
+  return (
+    bytes.byteLength >= 4 &&
+    bytes[0] === 0x00 &&
+    bytes[1] === 0x61 &&
+    bytes[2] === 0x73 &&
+    bytes[3] === 0x6d
+  );
+}
+
+async function compileWasmFromUrl(url: string): Promise<WebAssembly.Module> {
+  const response = await fetch(url, { credentials: 'same-origin' });
+  if (!response.ok || isHtmlSpaFallbackResponse(response)) {
+    throw new Error(`Failed to fetch ${url} (${response.status})`);
+  }
+  if (typeof WebAssembly.compileStreaming === 'function') {
+    try {
+      return await WebAssembly.compileStreaming(response.clone());
+    } catch {
+      // Fallback if Content-Type is not application/wasm in local dev
+    }
+  }
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (!hasWasmMagicHeader(bytes)) {
+    throw new Error(`Invalid WASM payload from ${url}`);
+  }
+  return WebAssembly.compile(bytes);
+}
 
 async function loadCoreWasmModule(): Promise<WebAssembly.Module> {
   if (!compiledCorePromise) {
     compiledCorePromise = (async () => {
-      const response = await fetch('/core.wasm', { credentials: 'same-origin' });
-      if (!response.ok) {
-        throw new Error(`Failed to fetch /core.wasm (${response.status})`);
-      }
-      if (typeof WebAssembly.compileStreaming === 'function') {
-        try {
-          return await WebAssembly.compileStreaming(response.clone());
-        } catch {
-          // Fallback if Content-Type is not application/wasm in local dev
+      const primaryUrl = getCoreWasmUrl();
+      try {
+        return await compileWasmFromUrl(primaryUrl);
+      } catch (primaryError) {
+        if (primaryUrl === '/core.wasm') {
+          throw primaryError;
         }
+        // If a deploy replaced the hashed /assets/core-<hash>.wasm (returning 404 or SPA HTML),
+        // fall back to the compatibility unhashed /core.wasm endpoint.
+        return await compileWasmFromUrl('/core.wasm');
       }
-      const bytes = await response.arrayBuffer();
-      return WebAssembly.compile(bytes);
     })().catch((error) => {
       compiledCorePromise = null;
       throw error;
     });
   }
   return compiledCorePromise;
+}
+
+/**
+ * Starts fetching and streaming-compiling the Agent-Net core WASM module ahead of
+ * `controller.start()` so compilation overlaps with app boot and auth refresh.
+ * Failures clear the cached promise so subsequent live connection attempts retry cleanly.
+ */
+export function preloadCoreWasmModule(): Promise<void> | null {
+  if (typeof fetch !== 'function' || typeof WebAssembly === 'undefined') {
+    return null;
+  }
+  return loadCoreWasmModule().then(
+    () => undefined,
+    () => undefined,
+  );
 }
 
 interface PresenceCacheEntry {
@@ -604,6 +665,60 @@ export class BrowserNaraController {
     return AGENT_NET_STORAGE_PREFIX + slot;
   }
 
+  private readStoredAgentNetIdentity(key: string): StoredAgentNetIdentity | null {
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as Partial<StoredAgentNetIdentity>;
+      if (parsed?.version === 2 && typeof parsed.seed === 'string') {
+        return parsed as StoredAgentNetIdentity;
+      }
+    } catch {
+      // Ignore unavailable or corrupted localStorage entries
+    }
+    return null;
+  }
+
+  private isAgentNetCertificateValid(
+    record: StoredAgentNetIdentity,
+    identity: BrowserAgentNetIdentity,
+    userId: string,
+  ): boolean {
+    const existingCert = record.certificate;
+    const existingRoot = record.rootPublicKey;
+    return Boolean(
+      existingCert &&
+      existingRoot &&
+      verifyAgentNetCertificate(existingRoot, existingCert) &&
+      existingCert.subject === userId &&
+      existingCert.deviceId === this.auth.deviceId &&
+      existingCert.signingKey === identity.signingKey &&
+      existingCert.transportKey === identity.transportKey &&
+      existingCert.expiresAt - Date.now() > RENEWAL_MARGIN_MS,
+    );
+  }
+
+  /**
+   * Returns true when `localStorage` already holds a cryptographically valid, non-expiring
+   * Agent-Net device certificate for `(region, userId)`. When true, Agent-Net can connect
+   * immediately using local Ed25519 signing without waiting for an OAuth token refresh.
+   */
+  hasValidCachedAgentNetCertificate(
+    region: string = this.auth.getRegion(),
+    userId: string | null = this.auth.getUserId(),
+  ): boolean {
+    if (!userId || this.agentNetRefused) return false;
+    try {
+      const key = this.identityStorageKey(region, userId);
+      const record = this.readStoredAgentNetIdentity(key);
+      if (!record?.certificate || !record.rootPublicKey) return false;
+      const identity = deriveIdentityFromSeed(key, record.seed, this.auth.deviceId);
+      return this.isAgentNetCertificateValid(record, identity, userId);
+    } catch {
+      return false;
+    }
+  }
+
   private async ensureAgentNetMember(
     region: string,
     userId: string,
@@ -611,18 +726,7 @@ export class BrowserNaraController {
   ): Promise<{ api: PortableAgentNetClient; identity: BrowserAgentNetIdentity }> {
     const key = this.identityStorageKey(region, userId);
     const context = key;
-    const raw = localStorage.getItem(key);
-    let record: StoredAgentNetIdentity | null = null;
-    if (raw) {
-      try {
-        const parsed = JSON.parse(raw) as Partial<StoredAgentNetIdentity>;
-        if (parsed?.version === 2 && typeof parsed.seed === 'string') {
-          record = parsed as StoredAgentNetIdentity;
-        }
-      } catch {
-        record = null;
-      }
-    }
+    let record = this.readStoredAgentNetIdentity(key);
     if (!record) {
       assertCurrent();
       record = { version: 2, seed: toBase64Url(randomBytes(32)) };
@@ -631,17 +735,7 @@ export class BrowserNaraController {
 
     const identity = deriveIdentityFromSeed(context, record.seed, this.auth.deviceId);
     const signer = createBrowserSigner(identity);
-    const existingCert = record.certificate;
-    const existingRoot = record.rootPublicKey;
-    const certValid =
-      existingCert &&
-      existingRoot &&
-      verifyAgentNetCertificate(existingRoot, existingCert) &&
-      existingCert.subject === userId &&
-      existingCert.deviceId === this.auth.deviceId &&
-      existingCert.signingKey === identity.signingKey &&
-      existingCert.transportKey === identity.transportKey &&
-      existingCert.expiresAt - Date.now() > RENEWAL_MARGIN_MS;
+    const certValid = this.isAgentNetCertificateValid(record, identity, userId);
 
     if (!certValid) {
       this.log('info', '正在向官方 Agent-Net 签发本浏览器 E2EE 证书…');
@@ -1001,7 +1095,11 @@ export class BrowserNaraController {
           }
           return verifyPeerTransportAttestation(peer, requestId, proof);
         },
-        getToken: async () => (this.agentNetSocket && !this.agentNetRefused ? 'agent-net-browser-node' : relayOptions.getToken()),
+        getToken: async () =>
+          !this.agentNetRefused &&
+          (this.agentNetSocket || this.hasValidCachedAgentNetCertificate(region, userId))
+            ? AGENT_NET_NODE_SENTINEL_TOKEN
+            : relayOptions.getToken(),
         createWebSocket: async (url, headers) => {
           encrypted = false;
           this.primaryEncrypted = false;
@@ -1012,7 +1110,31 @@ export class BrowserNaraController {
             this.log('info', '已通过浏览器 WASM Agent-Net 建立端到端加密通道');
             return socket;
           }
-          return relayOptions.createWebSocket!(url, headers);
+          // Recheck active account/region scope before acquiring a token or opening legacy relay
+          // so a superseded attempt cannot mix a new account's token with an old region's URL.
+          assertCurrent();
+          // When getToken() optimistically bypassed OAuth refresh for Agent-Net, fetch a real
+          // Bearer token with a bounded timeout before falling back to Device Link Relay.
+          let fallbackHeaders = headers;
+          const authHeader = headers?.authorization ?? headers?.Authorization;
+          if (authHeader === `Bearer ${AGENT_NET_NODE_SENTINEL_TOKEN}`) {
+            let tokenTimer: ReturnType<typeof setTimeout> | null = null;
+            const realToken = await Promise.race([
+              relayOptions.getToken(),
+              new Promise<null>((resolve) => {
+                tokenTimer = setTimeout(() => resolve(null), LEGACY_FALLBACK_TOKEN_TIMEOUT_MS);
+              }),
+            ]).finally(() => {
+              if (tokenTimer !== null) clearTimeout(tokenTimer);
+            });
+            assertCurrent();
+            if (!realToken) {
+              throw new Error('AUTH_TOKEN_UNAVAILABLE');
+            }
+            fallbackHeaders = { ...headers, authorization: `Bearer ${realToken}` };
+          }
+          assertCurrent();
+          return relayOptions.createWebSocket!(url, fallbackHeaders);
         },
       },
       undefined,
