@@ -605,6 +605,34 @@ describe('NewThreadModal per-directory model/harness/effort memory', () => {
     expect(cue()).not.toBeNull();
   });
 
+  // PR #131 review：选过目录后设备被自动换掉（当前设备下线），新设备带来的模型不是目录切换的结果，
+  // 不应提示。最小失败输入：在 dev-mac 选目录后从设备列表移除 dev-mac。tier：unit（jsdom）。
+  it('does not cue the model pill when the device changes under a picked directory', async () => {
+    executorPrefsStore.set('dev-win', {
+      lastWorkingDir: 'C:\\Work\\Game',
+      lastModelByDir: {
+        'c:/work/game': {
+          itemId: 'model:openai:gpt-6.2-astra',
+          harness: 'codex',
+          effort: 'xhigh',
+          speed: false,
+        },
+      },
+      updatedAt: 1000,
+    });
+    renderModal();
+    await flushMicrotasks();
+    await selectWorkdirByText('repo-a');
+    selectModelByText('Claude Opus 5.5');
+    await selectWorkdirByText('repo-b');
+    expect(modelPillText()).toContain('Claude Opus 5.5');
+
+    renderModal({ runners: [runners[1]!] });
+    await flushMicrotasks();
+    expect(modelPillText()).toContain('GPT-6.2 Astra');
+    expect(container.querySelector('button.nara-model-pill .nara-model-pill-cue')).toBeNull();
+  });
+
   it('re-matches newer directory thread history once full catalog arrives and avoids syncing unrelated device fallback on device switch', async () => {
     // Stage 1: dev-mac snapshot initially lacks OpenAI/Codex (only Claude available).
     const baseFullMeta = makeRunnerMeta('dev-mac', ['/workspace/repo-c']);

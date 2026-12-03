@@ -295,8 +295,9 @@ export function NewThreadModal({
   const [modelSelection, setModelSelection] = useState<ModelSelectionState | null>(null);
   // Bumped when a directory pick ends up swapping the model, so the model pill can point at it.
   const [modelChangeCue, setModelChangeCue] = useState(0);
-  // Armed by a directory pick with what the model pill showed just before it; null while disarmed.
-  const dirPickShownModelRef = useRef<{ shown: string | null } | null>(null);
+  // Armed by a directory pick with the device it was made on and what the model pill showed just
+  // before it; null while disarmed.
+  const dirPickShownModelRef = useRef<{ executorId: string; shown: string | null } | null>(null);
   const [permissionMode, setPermissionMode] = useState<SharedPermissionMode | null>(null);
   const [hasExplicitDraftPermission, setHasExplicitDraftPermission] = useState(false);
   const [loadingRoster, setLoadingRoster] = useState(false);
@@ -453,15 +454,21 @@ export function NewThreadModal({
     [resolvedModel],
   );
   // After the user picks a directory, a different model on the pill is that directory's doing,
-  // whether its saved model applies at once or its history only arrives later.
+  // whether its saved model applies at once or its history only arrives later. A device change,
+  // picked or automatic, brings its own model and ends that.
   useEffect(() => {
     const armed = dirPickShownModelRef.current;
-    if (!armed || shownModelSignature === null) return;
+    if (!armed) return;
+    if (armed.executorId !== executorId) {
+      dirPickShownModelRef.current = null;
+      return;
+    }
+    if (shownModelSignature === null) return;
     if (armed.shown !== null && armed.shown !== shownModelSignature) {
       setModelChangeCue((n) => n + 1);
     }
     armed.shown = shownModelSignature;
-  }, [shownModelSignature]);
+  }, [shownModelSignature, executorId]);
   const useNonAutoSelection =
     shouldShowPermissionMenu(defaultPermissionMode) ||
     (hasExplicitDraftPermission && permissionMode !== null && permissionMode !== 'auto');
@@ -2179,7 +2186,6 @@ export function NewThreadModal({
                   draftWorkingDirRef.current = null;
                   draftModelSelectionRef.current = null;
                   draftPermissionModeRef.current = null;
-                  dirPickShownModelRef.current = null;
                   setWorkingDir('');
                 }
                 setExecutorId(nextId);
@@ -2243,6 +2249,7 @@ export function NewThreadModal({
 
                 if (dirChanged) {
                   dirPickShownModelRef.current = {
+                    executorId,
                     shown: shownModelSignature ?? dirPickShownModelRef.current?.shown ?? null,
                   };
                 }
