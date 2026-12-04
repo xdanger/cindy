@@ -153,7 +153,7 @@ import {
   normalizeModelSpeed,
   planThreadModelSwitch,
   type ThreadModelRoute,
-} from '../modelPicker';
+} from '../modelPickerPure';
 import {
   mergeSlashCommands,
   normalizeAgentBuiltinCommands,

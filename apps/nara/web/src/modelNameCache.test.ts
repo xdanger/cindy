@@ -8,8 +8,13 @@
  * - Bug／规则依据：新建会话在 `creationPending` 或页面重载目录未加载时，输入框模型选择器回退展示原始 slug（如 `claude-opus-5-5`）；同时满足 `engineering-conventions.md` 缓存隔离/写入稳定性与 `remote-and-mobile-adaptation.md` 远端目录失效边界。
  * - 现有覆盖缺口：`modelPicker.test.ts` 仅验证无缓存时的 `formatFallbackModelDisplay`，未覆盖浏览器本地缓存的设备隔离、远端目录过期/撤销、原型属性名安全、跨 Tab 过期写入拦截、配额满降级与上限稳定性。
  * - 最小失败输入：自定义模型 ID 为 `constructor`、双设备同名模型不同标签、远端目录超时/撤销、登出后旧代次写入、已有持久化记录时 `QuotaExceededError`、以及 501 条模型的重复刷新。
+ * - 目录函数晚到：Thin Shell 不再打包模型目录，`unifiedModelEntries` 等由 UI 包经 `installModelNameCatalog` 交入。
+ *   Shell 在 UI 包下载期间就开始水合，此前到达的 `recordRunnerMetaModelNames` 必须留到目录就绪后按原顺序补记，
+ *   且期间发生的登出／失效代次递增仍要拦住它。最小失败输入：未安装目录时记录两个账号，其中一个随后失效。
  * - tier：unit（纯内存 fake Storage，无网络或 DOM 依赖）
  */
+// The UI bundle hands the model catalog helpers to the Thin Shell's name cache on load.
+import './modelNameCatalog';
 import { describe, expect, it, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
 import {
@@ -684,6 +689,47 @@ describe('modelNameCache', () => {
     clearAllScopedModelNameCache(storage, { onlyIfStale: true });
     expect(storage.getItem(keyB)).toBeNull();
     expect(storage.getItem(keyA)).not.toBeNull();
+  });
+
+  it('holds runner records made before the UI bundle installs the catalog, applies them on install, and drops one that was invalidated meanwhile', async () => {
+    // reset-modules: the installed catalog is module state with no uninstall; this case needs the cache as a page has it before the UI bundle loads
+    vi.resetModules();
+    const shellCache = await import('./modelNameCache');
+    const catalog = await import('@cindy/model-providers');
+    const storage = createMemoryStorage();
+    const route = { agentKind: 'claude-code', model: 'claude-opus-5-5', providerId: 'anthropic' };
+    const resolve = (scope: string) =>
+      shellCache.resolveCachedModelDisplay(scope, route, { executorId: 'dev-1', storage });
+
+    // The Thin Shell hydrates runner metadata while the UI bundle is still downloading.
+    expect(
+      shellCache.recordRunnerMetaModelNames(
+        'cn:u-early',
+        makeRunnerMeta({ deviceId: 'dev-1', opusLabel: 'Opus Early' }),
+        { storage },
+      ),
+    ).toBe(false);
+    expect(
+      shellCache.recordRunnerMetaModelNames(
+        'cn:u-gone',
+        makeRunnerMeta({ deviceId: 'dev-1', opusLabel: 'Opus Gone' }),
+        { storage },
+      ),
+    ).toBe(false);
+    expect(resolve('cn:u-early')).toBeNull();
+
+    // The second account is signed out (its invalidation generation moves on) before the UI loads.
+    storage.setItem('nara_local_cache_invalidation_v1', JSON.stringify({ 'cn:u-gone': 1 }));
+
+    shellCache.installModelNameCatalog({
+      catalogModelIdCandidates: catalog.catalogModelIdCandidates,
+      unifiedModelEntries: catalog.unifiedModelEntries,
+      unifiedModelKeyId: catalog.unifiedModelKeyId,
+    });
+
+    expect(resolve('cn:u-early')).toEqual({ displayName: 'Opus Early', iconKind: 'anthropic' });
+    expect(resolve('cn:u-gone')).toBeNull();
+    expect(storage.getItem(shellCache.modelNameCacheStorageKey('cn:u-gone')!)).toBeNull();
   });
 
   it('serves the newer in-memory update when localStorage throws QuotaExceededError on an existing record', () => {

@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import { naraReleaseArtifactsPlugin, resolveNaraBuildVersion } from './buildPlugins';
-import { SHELL_PACKAGE_MODULE_EXPORTS, SHELL_RUNTIME_MODULE_EXPORTS } from './shellRuntimeExports';
+import { SHELL_RUNTIME_MODULE_EXPORTS } from './shellRuntimeExports';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..', '..', '..');
@@ -96,19 +96,13 @@ function naraUiShellRuntimeProxyPlugin(): Plugin {
   }
   const VIRTUAL_PREFIX = '\0nara-shell-runtime:';
   const VIRTUAL_DEMO_STUB = '\0nara-ui-demo-stub';
-  const allExports: Record<string, readonly string[]> = {
-    ...SHELL_RUNTIME_MODULE_EXPORTS,
-    ...SHELL_PACKAGE_MODULE_EXPORTS,
-  };
+  const allExports: Record<string, readonly string[]> = SHELL_RUNTIME_MODULE_EXPORTS;
 
   return {
     name: 'nara-ui-shell-runtime-proxy',
     enforce: 'pre',
     async resolveId(source, importer, options) {
       if (!importer || source.startsWith('\0')) return null;
-      if (Object.prototype.hasOwnProperty.call(SHELL_PACKAGE_MODULE_EXPORTS, source)) {
-        return `${VIRTUAL_PREFIX}${source}`;
-      }
       const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
       if (!resolved) return null;
       const cleanId = path.resolve(resolved.id.split('?')[0] ?? resolved.id);
@@ -135,6 +129,33 @@ function naraUiShellRuntimeProxyPlugin(): Plugin {
         ...exportsList.map((name) => `export const ${name} = __mod[${JSON.stringify(name)}];`),
       ];
       return lines.join('\n');
+    },
+  };
+}
+
+/**
+ * Fails the Thin Shell build when the model catalog JSON is bundled into it. Any runtime import
+ * from the `@cindy/model-providers` package index does that (the package is not tree-shakeable),
+ * which would add ~1.6 MB to `index-*.js` and make every catalog update change `runtimeVersion`.
+ */
+function naraShellCatalogGuardPlugin(): Plugin {
+  const catalogDir = path.join(repoRoot, 'packages', 'model-providers', 'catalog') + path.sep;
+  return {
+    name: 'nara-shell-catalog-guard',
+    generateBundle(_options, bundle) {
+      for (const chunk of Object.values(bundle)) {
+        if (chunk.type !== 'chunk') continue;
+        for (const [id, info] of Object.entries(chunk.modules)) {
+          if (info.renderedLength === 0) continue;
+          const file = path.resolve(id.replace(/^\0/, '').split('?')[0] ?? id);
+          if (!file.startsWith(catalogDir)) continue;
+          this.error(
+            `Thin Shell chunk ${chunk.fileName} bundles the model catalog (${path.relative(repoRoot, file)}). ` +
+              'Shell modules must not import from the "@cindy/model-providers" package index at runtime: ' +
+              'use type imports, a catalog-free subpath, or helpers the UI bundle installs (see web/src/modelPickerPure.ts).',
+          );
+        }
+      }
     },
   };
 }
@@ -182,6 +203,7 @@ export default defineConfig(({ mode }) => {
         __NARA_CORE_WASM_URL__: JSON.stringify(coreWasm.url),
       },
       plugins: [
+        naraShellCatalogGuardPlugin(),
         agentNetCoreWasmPlugin(coreWasm),
         naraReleaseArtifactsPlugin({
           announcementsDir,

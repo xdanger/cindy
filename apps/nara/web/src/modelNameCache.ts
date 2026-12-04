@@ -23,13 +23,13 @@
  *   writes to `expectedGenerations` so stale writes cannot resurrect logged-out data.
  */
 import { isAntigravityEngine } from '@cindy/maker-shared/branding';
-import {
+import type {
+  AgentKind,
+  CatalogModel,
+  ProviderView,
   catalogModelIdCandidates,
   unifiedModelEntries,
   unifiedModelKeyId,
-  type AgentKind,
-  type CatalogModel,
-  type ProviderView,
 } from '@cindy/model-providers';
 import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
@@ -45,7 +45,7 @@ import {
   type ModelPickerCatalog,
   type ResolvedModelSelection,
   type ThreadModelRoute,
-} from './modelPicker';
+} from './modelPickerPure';
 import type { NaraRemoteRunnerCatalog, RunnerMetaResponse } from './types';
 
 export const MODEL_NAME_CACHE_STORAGE_PREFIX = 'nara_model_names_v1::';
@@ -157,9 +157,48 @@ export interface ResolveCachedModelDisplayOptions {
   now?: number;
 }
 
+/**
+ * Catalog-dependent helpers of `@cindy/model-providers`. Importing them here would bundle the
+ * model catalog JSON into the Thin Shell, so the UI bundle, which owns the catalog, hands them
+ * over through `installModelNameCatalog` when it loads (`modelNameCatalog.ts`).
+ */
+export interface ModelNameCatalog {
+  catalogModelIdCandidates: typeof catalogModelIdCandidates;
+  unifiedModelEntries: typeof unifiedModelEntries;
+  unifiedModelKeyId: typeof unifiedModelKeyId;
+}
+
 type StorageReader = Pick<Storage, 'getItem'>;
 type StorageWriter = Pick<Storage, 'setItem' | 'removeItem'> & Partial<Pick<Storage, 'getItem'>>;
 type StorageClearer = Pick<Storage, 'getItem' | 'length' | 'key' | 'removeItem'>;
+
+interface PendingRunnerMetaRecord {
+  accountScope: string;
+  meta: RunnerMetaResponse;
+  opts: RecordModelNamesOptions;
+}
+
+/** A page keeps at most this many runner-meta records waiting for the catalog; oldest drop first. */
+const MAX_PENDING_RUNNER_META_RECORDS = 64;
+
+let modelNameCatalog: ModelNameCatalog | null = null;
+/**
+ * The Thin Shell starts hydrating and reading runner metadata while the UI bundle is still
+ * downloading, so its records can arrive before the catalog does. They wait here in call order
+ * and replay once the catalog is installed.
+ */
+const pendingRunnerMetaRecords: PendingRunnerMetaRecord[] = [];
+
+/**
+ * Installs the catalog helpers and replays the records that waited for them. Each UI bundle
+ * installs its own copy on load, so a UI hot-swap also refreshes the catalog logic.
+ */
+export function installModelNameCatalog(catalog: ModelNameCatalog): void {
+  modelNameCatalog = catalog;
+  for (const pending of pendingRunnerMetaRecords.splice(0)) {
+    recordRunnerMetaModelNames(pending.accountScope, pending.meta, pending.opts);
+  }
+}
 
 interface ExtractedModelEntry {
   providerId: string;
@@ -731,6 +770,9 @@ function mergeLocalEntries(
 }
 
 function collectEntriesFromProviders(rawProviders: unknown, out: ExtractedModelEntry[]): void {
+  // Records wait in `pendingRunnerMetaRecords` until the catalog is installed, so it is only
+  // missing for a direct `extractLocalModelNamesFromRunnerMeta` call, which keeps exact IDs.
+  const catalog = modelNameCatalog;
   const parsed = parseProviderListPayload(
     Array.isArray(rawProviders) ? { providers: rawProviders } : rawProviders,
   );
@@ -763,7 +805,7 @@ function collectEntriesFromProviders(rawProviders: unknown, out: ExtractedModelE
           isPlugin: false,
         });
         const aliasIds = new Set<string>();
-        const normalizedId = unifiedModelKeyId(id);
+        const normalizedId = catalog ? catalog.unifiedModelKeyId(id) : id;
         if (normalizedId && normalizedId !== id) aliasIds.add(normalizedId);
         if (stripPrefix && id.startsWith(stripPrefix)) {
           const stripped = id.slice(stripPrefix.length).trim();
@@ -796,9 +838,9 @@ function collectEntriesFromProviders(rawProviders: unknown, out: ExtractedModelE
   // Re-emit display metadata from `unifiedModelEntries` so the recommended harness's
   // displayName and iconKind always match the live `ModelPicker` (even when a provider gives
   // the same model ID different names across harnesses).
-  if (parsed.providers.length > 0) {
+  if (catalog && parsed.providers.length > 0) {
     try {
-      const unified = unifiedModelEntries({
+      const unified = catalog.unifiedModelEntries({
         providers: parsed.providers,
         agents: BUILTIN_AGENTS,
         scope: 'draft',
@@ -1257,6 +1299,33 @@ export function recordRunnerMetaModelNames(
   const deviceId = explicitDeviceId || metaDeviceId;
   if (!deviceId) return false;
 
+  if (!modelNameCatalog) {
+    if (!accountScope) return false;
+    // Pin the record to the invalidation generations of this moment, so a sign-out or cache
+    // clear that happens before the replay still rejects it.
+    const storage = opts.storage;
+    const generationReader =
+      storage === undefined
+        ? getDefaultStorage()
+        : storage && typeof storage.getItem === 'function'
+          ? (storage as StorageReader)
+          : null;
+    pendingRunnerMetaRecords.push({
+      accountScope,
+      meta,
+      opts: {
+        ...opts,
+        expectedGenerations:
+          opts.expectedGenerations ??
+          readModelNameInvalidationGenerations(accountScope, generationReader),
+      },
+    });
+    if (pendingRunnerMetaRecords.length > MAX_PENDING_RUNNER_META_RECORDS) {
+      pendingRunnerMetaRecords.shift();
+    }
+    return false;
+  }
+
   const localEntries = extractLocalModelNamesFromRunnerMeta(meta);
   const hasRemoteField = Array.isArray(meta.remoteCatalogs);
   const fromCacheHydration = opts.fromCacheHydration === true;
@@ -1679,7 +1748,9 @@ export function resolveCachedModelDisplay(
   const isPlugin =
     isPluginEngineProviderId(providerId) ||
     normalizeAgentKindToHarness(route.agentKind) === 'acp';
-  const candidates = isPlugin ? [model] : catalogModelIdCandidates(model);
+  // Without the catalog only the exact ID can match; the UI bundle installs it before rendering.
+  const candidates =
+    isPlugin || !modelNameCatalog ? [model] : modelNameCatalog.catalogModelIdCandidates(model);
 
   const executorId = typeof opts.executorId === 'string' ? opts.executorId.trim() : '';
   const remoteDeviceId = normalizeAgentDeviceId(route.agentDeviceId, executorId || null);

@@ -9,6 +9,8 @@
  * - 最小失败输入：`ThreadView` 渲染 `pendingCreation`（`model: 'claude-opus-5-5'`, `providerId: 'anthropic'`, `effort: 'high'`）时，旧代码因 `useRunnerModelCatalog` 被禁用而展示 `claude-opus-5-5`。
  * - tier：unit（jsdom 组件渲染，纯内存 fake localStorage + stubbed api）
  */
+// The UI bundle hands the model catalog helpers to the Thin Shell's name cache on load.
+import '../modelNameCatalog';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';

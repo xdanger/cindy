@@ -5,10 +5,7 @@
  * `draftCloudSocket`, media caches, draft stores, diagnostics) so UI-only updates can
  * hot-swap `ui-entry.tsx` + CSS without dropping Agent-Net / WebSocket / WebRTC sessions.
  */
-import type {
-  SHELL_PACKAGE_MODULE_EXPORTS,
-  SHELL_RUNTIME_MODULE_EXPORTS,
-} from '../shellRuntimeExports';
+import type { SHELL_RUNTIME_MODULE_EXPORTS } from '../shellRuntimeExports';
 import {
   createNaraShellHost,
   getNaraBootConfig,
@@ -54,19 +51,10 @@ import {
   normalizeThreadModelSwitchIntent,
   shouldAcceptInputProjection,
 } from './net/browserRuntime';
-import {
-  UNIFIED_AGENT_PRIORITY,
-  isLocalOnlyProviderForAgent,
-  isSubscriptionDirectModel,
-  remoteInvocationModels,
-  resolveStoredModelEntry,
-  unifiedModelEntries,
-  withEffectiveModelContextWindows,
-} from '@cindy/model-providers';
-import { isModelVisible } from '@cindy/model-providers/sections';
 import { makeThreadKey, parseOrcaRemoteLead, parseThreadKey } from './net/threads';
 import {
   clearScopedModelNameCache,
+  installModelNameCatalog,
   isModelNameCacheStorageEvent,
   modelNameCacheStorageKey,
   readModelNameInvalidationGenerations,
@@ -116,11 +104,6 @@ shell.host.singletons.remoteMediaCache = remoteMediaCache;
 type ShellRuntimeModuleContract = {
   [K in keyof typeof SHELL_RUNTIME_MODULE_EXPORTS]: Record<
     (typeof SHELL_RUNTIME_MODULE_EXPORTS)[K][number],
-    unknown
-  >;
-} & {
-  [K in keyof typeof SHELL_PACKAGE_MODULE_EXPORTS]: Record<
-    (typeof SHELL_PACKAGE_MODULE_EXPORTS)[K][number],
     unknown
   >;
 };
@@ -184,6 +167,7 @@ const runtimeModules: ShellRuntimeModuleContract = {
   },
   modelNameCache: {
     clearScopedModelNameCache,
+    installModelNameCatalog,
     isModelNameCacheStorageEvent,
     modelNameCacheStorageKey,
     readModelNameInvalidationGenerations,
@@ -192,18 +176,6 @@ const runtimeModules: ShellRuntimeModuleContract = {
     recordRunnerMetaModelNames,
     resolveCachedModelDisplay,
     subscribeModelNameCache,
-  },
-  '@cindy/model-providers': {
-    UNIFIED_AGENT_PRIORITY,
-    isLocalOnlyProviderForAgent,
-    isSubscriptionDirectModel,
-    remoteInvocationModels,
-    resolveStoredModelEntry,
-    unifiedModelEntries,
-    withEffectiveModelContextWindows,
-  },
-  '@cindy/model-providers/sections': {
-    isModelVisible,
   },
 };
 shell.host.modules = runtimeModules;

@@ -40,7 +40,7 @@ import type {
   ThreadLiveSnapshot,
 } from '../net/browserRuntime';
 import { cloneExecutorComposerPrefs, mergeExecutorComposerPrefs } from '../net/localCache';
-import { planThreadModelSwitch, type ThreadModelRoute } from '../modelPicker';
+import { planThreadModelSwitch, type ThreadModelRoute } from '../modelPickerPure';
 import {
   mergeSlashCommands,
   type ListSlashCommandsParams,
