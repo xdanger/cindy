@@ -281,7 +281,6 @@ const zhHansLzh: MessageCatalog = {
   'thread.work.thought': '思 {duration}',
   'thread.work.workedPlain': '行迹',
   'thread.pr.panelLabel': 'PR 之状',
-  'thread.pr.details': '详',
   'thread.pr.threads': '未决之评',
   'thread.pr.checks.failed': '败',
   'thread.pr.checks.running': '方行',

@@ -178,6 +178,14 @@ export const api = {
   getCachedThreadMessages: (threadId: string): Promise<ThreadMessagesResponse | null> =>
     runtime.getCachedThreadMessages(threadId),
 
+  /** Local-only warm-up of a thread the user may open next; never reaches the network. */
+  prefetchThreadMessages: (threadId: string): Promise<boolean> =>
+    runtime.prefetchThreadMessages(threadId),
+
+  /** Ask before `peekCachedThreadMessages`: true when only a prefetch put the transcript in memory. */
+  hasUnopenedThreadPrefetch: (threadId: string): boolean =>
+    runtime.hasUnopenedThreadPrefetch(threadId),
+
   flushCache: (): Promise<void> => runtime.flushCache(),
 
   subscribeThread: async (threadId: string, previousThreadId?: string | null): Promise<{ ok: boolean }> => {

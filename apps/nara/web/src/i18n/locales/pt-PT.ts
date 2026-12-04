@@ -281,7 +281,6 @@ const ptPT: MessageCatalog = {
   'thread.work.thought': 'Pensou durante {duration}',
   'thread.work.workedPlain': 'Detalhes do trabalho',
   'thread.pr.panelLabel': 'Pull requests',
-  'thread.pr.details': 'Detalhes',
   'thread.pr.threads': 'Comentários de revisão por resolver',
   'thread.pr.checks.failed': 'Falhadas',
   'thread.pr.checks.running': 'Em execução',

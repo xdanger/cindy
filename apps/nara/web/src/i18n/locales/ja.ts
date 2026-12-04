@@ -281,7 +281,6 @@ const ja: MessageCatalog = {
   'thread.work.thought': '{duration} 思考',
   'thread.work.workedPlain': '作業の詳細',
   'thread.pr.panelLabel': 'プルリクエスト',
-  'thread.pr.details': '詳細',
   'thread.pr.threads': '未解決のレビューコメント',
   'thread.pr.checks.failed': '失敗',
   'thread.pr.checks.running': '実行中',

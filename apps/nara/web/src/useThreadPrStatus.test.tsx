@@ -311,11 +311,33 @@ describe('PrStatusPanel', () => {
         },
       },
     ]);
-    const link = container.querySelector<HTMLAnchorElement>('a.nara-pr-link')!;
+    const link = container.querySelector<HTMLAnchorElement>('a.nara-pr-number')!;
     expect(link.getAttribute('href')).toBe('https://github.com/acme/app/pull/7');
-    expect(link.textContent).toBe('#7Add the thing');
+    expect(link.textContent).toBe('#7');
+    // Read out of context, the link still says which request it is.
+    expect(link.getAttribute('aria-label')).toBe('acme/app#7 · Add the thing');
+    expect(container.querySelector('.nara-pr-title')!.textContent).toBe('Add the thing');
     expect(container.querySelector('.nara-pr-headline')!.textContent).toBe('2 checks failed');
     expect(container.querySelector('.nara-pr-meter')).not.toBeNull();
+  });
+
+  it('opens the row from its title and leaves for the request only from its number', () => {
+    render([entry('open')]);
+    const detail = () => container.querySelector('.nara-pr-detail')!.getAttribute('data-open');
+    const expand = container.querySelector<HTMLButtonElement>('.nara-pr-expand')!;
+    expect(detail()).toBe('false');
+    // The title is no link: a click meant to look closer must not navigate away.
+    expect(container.querySelector('.nara-pr-title')!.closest('a')).toBeNull();
+    act(() => container.querySelector<HTMLElement>('.nara-pr-title')!.click());
+    expect(detail()).toBe('true');
+    expect(expand.getAttribute('aria-expanded')).toBe('true');
+    // Following the number to the request's page leaves the row as it was.
+    const link = container.querySelector<HTMLAnchorElement>('a.nara-pr-number')!;
+    link.addEventListener('click', (event) => event.preventDefault());
+    act(() => link.click());
+    expect(detail()).toBe('true');
+    act(() => expand.click());
+    expect(detail()).toBe('false');
   });
 
   it('shows a settled request without a checks bar, and nothing at all when the task has none', () => {

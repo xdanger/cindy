@@ -281,7 +281,6 @@ const de: MessageCatalog = {
   'thread.work.thought': '{duration} nachgedacht',
   'thread.work.workedPlain': 'Arbeitsschritte',
   'thread.pr.panelLabel': 'Pull Requests',
-  'thread.pr.details': 'Details',
   'thread.pr.threads': 'Offene Review-Kommentare',
   'thread.pr.checks.failed': 'Fehlgeschlagen',
   'thread.pr.checks.running': 'Läuft',

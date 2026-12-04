@@ -281,7 +281,6 @@ const zhTW: MessageCatalog = {
   'thread.work.thought': '已思考 {duration}',
   'thread.work.workedPlain': '工作過程',
   'thread.pr.panelLabel': 'PR 狀態',
-  'thread.pr.details': '詳細資訊',
   'thread.pr.threads': '未解決的 review 留言',
   'thread.pr.checks.failed': '失敗',
   'thread.pr.checks.running': '執行中',

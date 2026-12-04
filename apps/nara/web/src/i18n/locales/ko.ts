@@ -281,7 +281,6 @@ const ko: MessageCatalog = {
   'thread.work.thought': '{duration} 동안 생각',
   'thread.work.workedPlain': '작업 내역',
   'thread.pr.panelLabel': '풀 리퀘스트',
-  'thread.pr.details': '세부 정보',
   'thread.pr.threads': '해결되지 않은 리뷰 댓글',
   'thread.pr.checks.failed': '실패',
   'thread.pr.checks.running': '실행 중',

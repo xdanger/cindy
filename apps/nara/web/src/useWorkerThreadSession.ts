@@ -304,8 +304,10 @@ export function useWorkerThreadSession({
           setLoadingMessages(false);
         }
         if (remaining <= 0 && pendingHistoryRefreshRef.current === targetId) {
-          pendingHistoryRefreshRef.current = null;
-          if (threadIdRef.current === targetId) {
+          const tabHidden =
+            typeof document !== 'undefined' && document.visibilityState === 'hidden';
+          if (!tabHidden && threadIdRef.current === targetId) {
+            pendingHistoryRefreshRef.current = null;
             void loadMessagesRef.current?.(targetId, { silent: true });
           }
         }
@@ -318,7 +320,9 @@ export function useWorkerThreadSession({
   const scheduleCoalescedHistoryRefresh = useCallback(
     (targetId: string) => {
       if (threadIdRef.current !== targetId) return;
-      if ((historyLoadsInFlightRef.current.get(targetId) ?? 0) > 0) {
+      const tabHidden =
+        typeof document !== 'undefined' && document.visibilityState === 'hidden';
+      if (tabHidden || (historyLoadsInFlightRef.current.get(targetId) ?? 0) > 0) {
         pendingHistoryRefreshRef.current = targetId;
         return;
       }
@@ -326,6 +330,23 @@ export function useWorkerThreadSession({
     },
     [loadMessages],
   );
+
+  // Flush any worker history invalidation deferred while the browser tab was hidden.
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') return;
+      const activeId = threadIdRef.current;
+      if (!activeId || pendingHistoryRefreshRef.current !== activeId) return;
+      if ((historyLoadsInFlightRef.current.get(activeId) ?? 0) > 0) return;
+      pendingHistoryRefreshRef.current = null;
+      void loadMessagesRef.current?.(activeId, { silent: true });
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, []);
 
   const workerAvailable = Boolean(controllerOnline && workerThread?.executorOnline);
 
