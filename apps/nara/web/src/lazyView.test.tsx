@@ -17,7 +17,8 @@ import { Component, act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LAZY_VIEW_RETRY_DELAY_MS, lazyPart, lazyView, preloadLazyViews } from './lazyView';
-import { setNaraShellHost, type NaraShellHost } from './shellHost';
+import { installModuleLoadRecovery } from './moduleLoadRecovery';
+import { getNaraShellHost, setNaraShellHost, type NaraShellHost } from './shellHost';
 
 const MISSING_CHUNK = () =>
   new TypeError('Failed to fetch dynamically imported module: https://runcindy.com/assets/View-old.js');
@@ -41,6 +42,8 @@ function installHost(swapUi: NaraShellHost['swapUi']): void {
   setNaraShellHost({
     runtimeVersion: 'shell-1',
     currentUiVersion: 'ui-old',
+    uiMounted: true,
+    singletons: {},
     swapUi,
   } as unknown as NaraShellHost);
 }
@@ -91,10 +94,12 @@ describe('lazy views', () => {
       fallback: (props) => <p>loading {props.name}</p>,
     });
 
+    expect(View.isLoaded()).toBe(false);
     act(() => root.render(<View name="first" />));
     expect(container.textContent).toBe('loading first');
     await settle();
     expect(container.textContent).toBe('hello first');
+    expect(View.isLoaded()).toBe(true);
 
     const Preloaded = lazyView(async () => helloModule, (mod) => mod.Hello, { fallback: <p>loading</p> });
     await Preloaded.preload();
@@ -187,6 +192,35 @@ describe('lazy views', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(LAZY_VIEW_RETRY_DELAY_MS); });
     expect(container.textContent).toBe('hello again');
     expect(swapUi).not.toHaveBeenCalled();
+  });
+
+  it('shares one version lookup with the Thin Shell listener that sees the same failed import', async () => {
+    const swapUi = vi.fn<NaraShellHost['swapUi']>(async () => 'swapped');
+    installHost(swapUi);
+    serveVersionManifest({ version: 'ui-old', runtimeVersion: 'shell-1' });
+    const shellRecovery = installModuleLoadRecovery({ shellHost: getNaraShellHost() });
+    // What Vite's import wrapper does in a production bundle: announce the failure, and resolve
+    // to nothing once a listener (the Thin Shell's) has taken the event.
+    const load = vi
+      .fn<() => Promise<typeof helloModule>>()
+      .mockImplementationOnce(async () => {
+        const event = new Event('vite:preloadError', { cancelable: true });
+        window.dispatchEvent(Object.assign(event, { payload: MISSING_CHUNK() }));
+        return undefined as unknown as typeof helloModule;
+      })
+      .mockResolvedValueOnce(helloModule);
+    const View = lazyView(load, (mod) => mod.Hello, { fallback: <p>loading</p> });
+
+    try {
+      act(() => root.render(<Boundary><View name="shared" /></Boundary>));
+      await settle();
+      expect(fetch).toHaveBeenCalledTimes(1);
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(LAZY_VIEW_RETRY_DELAY_MS); });
+      expect(container.textContent).toBe('hello shared');
+    } finally {
+      shellRecovery.dispose();
+    }
   });
 
   it('fails into the error boundary when the Thin Shell changed too, without swapping', async () => {

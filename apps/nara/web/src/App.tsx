@@ -342,6 +342,16 @@ function AppLoadingShell() {
  * workspace behind is already inert, so the click that opened it needs an answer and a way back.
  */
 function OverlayLoadingScrim({ onClose }: { onClose: () => void }) {
+  // The overlay's own Escape handling arrives with its chunk.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing) return;
+      event.preventDefault();
+      onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
   return (
     <div
       className="nara-modal-backdrop nara-overlay-panel-backdrop"
@@ -948,11 +958,15 @@ export function App() {
   const [loadingStatusSwitch, setLoadingStatusSwitch] = useState(false);
 
   const [newThreadOpen, setNewThreadOpen] = useState(false);
-  // The modal mounts on first open and then stays mounted like before. Mounting it closed at
-  // startup would fetch its chunk during first paint and let a failed fetch break an app that
-  // never showed the modal.
+  // The modal mounts on first open and, once its chunk has arrived, stays mounted like before.
+  // Mounting it closed at startup would fetch the chunk during first paint; keeping it mounted
+  // after it was closed mid-load would let a failed fetch interrupt whatever the user moved on to.
   const [newThreadModalMounted, setNewThreadModalMounted] = useState(false);
-  if (newThreadOpen && !newThreadModalMounted) setNewThreadModalMounted(true);
+  if (newThreadOpen && !newThreadModalMounted) {
+    setNewThreadModalMounted(true);
+  } else if (!newThreadOpen && newThreadModalMounted && !NewThreadModal.isLoaded()) {
+    setNewThreadModalMounted(false);
+  }
   const [newThreadExecutorId, setNewThreadExecutorId] = useState<string | null>(null);
   const [newThreadRestoreDraft, setNewThreadRestoreDraft] = useState<NewThreadDraftRestore | null>(null);
   const restoreDraftNonceRef = useRef(1);

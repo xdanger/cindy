@@ -4,7 +4,11 @@
  * Thin Shell UI hot-swap before falling back to a full page reload).
  */
 import { isSafeUiBundleManifest, type NaraShellHost } from './shellHost';
-import { fetchVersionManifest, notifyObservedServerVersion } from './versionUpdate';
+import {
+  fetchVersionManifest,
+  notifyObservedServerVersion,
+  type VersionManifest,
+} from './versionUpdate';
 
 export const MODULE_LOAD_RETRY_KEY = 'nara_module_load_retry_v1';
 const RETRY_DELAYS_MS = [3_000, 10_000, 30_000] as const;
@@ -25,6 +29,26 @@ export function isModuleLoadError(error: unknown): boolean {
 }
 
 /**
+ * Looks up the live version for chunk-failure recovery, one request at a time per tab. A failed
+ * lazy chunk reaches both the Thin Shell's `vite:preloadError` listener and the view that asked
+ * for it; they run separate copies of this module, so the lookup in flight is kept on the host.
+ */
+function fetchLiveVersionManifest(
+  host: NaraShellHost,
+  fetchImpl?: typeof fetch,
+): Promise<VersionManifest | null> {
+  const shared = host.singletons as NaraShellHost['singletons'] | undefined;
+  if (!shared) return fetchVersionManifest(fetchImpl);
+  const inFlight = shared.versionManifestLookup as Promise<VersionManifest | null> | undefined;
+  if (inFlight) return inFlight;
+  const lookup = fetchVersionManifest(fetchImpl).finally(() => {
+    if (shared.versionManifestLookup === lookup) shared.versionManifestLookup = undefined;
+  });
+  shared.versionManifestLookup = lookup;
+  return lookup;
+}
+
+/**
  * Replaces this tab's UI bundle with the live one when a UI-only deploy has superseded it, which
  * is what leaves its hashed chunks missing. Keeps every Thin Shell connection. Resolves true once
  * the new bundle is mounted; false when no such deploy is live or the Thin Shell itself changed.
@@ -40,7 +64,7 @@ export async function swapToLiveUiBundle(
   } = {},
 ): Promise<boolean> {
   if (!host || !host.runtimeVersion || host.runtimeVersion === 'dev') return false;
-  const manifest = await fetchVersionManifest(options.fetchImpl);
+  const manifest = await fetchLiveVersionManifest(host, options.fetchImpl);
   if (options.isCancelled?.()) return false;
   if (
     !manifest ||
@@ -199,7 +223,7 @@ export function installModuleLoadRecovery(
         return;
       }
       try {
-        const manifest = await fetchVersionManifest(fetchImpl);
+        const manifest = await fetchLiveVersionManifest(host, fetchImpl);
         if (disposed) return;
         if (manifest && manifest.version !== host.currentUiVersion) {
           notifyObservedServerVersion(manifest.version, manifest);

@@ -29,6 +29,8 @@ export const LAZY_VIEW_RETRY_DELAY_MS = 1_500;
 export type LazyComponent<P> = ((props: P) => ReactElement) & {
   /** Fetches the chunk ahead of use. Never throws; a later render reports or recovers a failure. */
   preload: () => Promise<void>;
+  /** True once the chunk has arrived, after which rendering never waits or fails. */
+  isLoaded: () => boolean;
 };
 
 /** "Is the view still on screen?" checks of the views waiting on the recovery in flight. */
@@ -106,6 +108,7 @@ function createLazyComponent<M, P extends object>(
         },
         () => undefined,
       ),
+    isLoaded: () => loaded !== null,
   });
 }
 
@@ -136,7 +139,7 @@ export function lazyView<M, P extends object>(
       createElement(Inner, props),
     );
   };
-  return Object.assign(View, { preload: Inner.preload });
+  return Object.assign(View, { preload: Inner.preload, isLoaded: Inner.isLoaded });
 }
 
 /**
