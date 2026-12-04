@@ -8006,46 +8006,41 @@ a.nara-pr-card:focus-visible {
   position: relative;
   max-width: 280px;
   --model-cue-beam: var(--activity-beam);
-  --model-cue-glow: transparent;
 }
 
 :root[data-theme='dark'] .nara-model-pill {
-  --model-cue-beam: #ffffff;
-  --model-cue-glow: rgba(255, 255, 255, 0.45);
+  --model-cue-beam: var(--nara-accent, #ffffff);
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) .nara-model-pill {
-    --model-cue-beam: #ffffff;
-    --model-cue-glow: rgba(255, 255, 255, 0.45);
+    --model-cue-beam: var(--nara-accent, #ffffff);
   }
 }
 
+/* Match `.nara-activity-sheen`'s `--activity-beam`, nudging Light-mode chromatic lightness from
+   0.50 to 0.45 so the lit text stays >=4.5:1 even on the pill's tinted hover/open surface. */
 @supports (color: oklch(from red l c h)) {
   .nara-model-pill {
-    --model-cue-beam: var(--activity-beam);
-    --model-cue-glow: color-mix(in srgb, var(--activity-beam) 22%, transparent);
+    --model-cue-beam: oklch(from var(--nara-accent) calc(0.15 + min(c * 12, 1) * 0.30) min(c * 2, 0.22) h);
   }
 
   :root[data-theme='dark'] .nara-model-pill {
-    --model-cue-beam: oklch(from var(--nara-accent) calc(0.99 - min(c * 12, 1) * 0.04) min(c * 0.85, 0.12) h);
-    --model-cue-glow: color-mix(in srgb, var(--activity-beam) 65%, transparent);
+    --model-cue-beam: var(--activity-beam);
   }
 
   @media (prefers-color-scheme: dark) {
     :root:not([data-theme='light']) .nara-model-pill {
-      --model-cue-beam: oklch(from var(--nara-accent) calc(0.99 - min(c * 12, 1) * 0.04) min(c * 0.85, 0.12) h);
-      --model-cue-glow: color-mix(in srgb, var(--activity-beam) 65%, transparent);
+      --model-cue-beam: var(--activity-beam);
     }
   }
 }
 
-/* Picking a directory can restore that directory's saved model, effort, or speed. A spotlight
-   sweeps once across only the part(s) that changed — model name, thinking effort, or both as one
-   continuous pass — using a sliding masked window over a counter-translated copy of the same text
-   so only GPU transforms animate and untouched segments stay still. */
+/* Picking a directory can restore that directory's saved model, effort, or speed. A single
+   spotlight beam — matching `.nara-activity-sheen` on live tool steps — sweeps once across only
+   the changed text segment (model name, thinking effort, or both as one pass). */
 .nara-model-pill-text-group {
-  --cue-dur: 1.05s;
+  --cue-dur: 1.15s;
   position: relative;
   display: inline-flex;
   align-items: center;
@@ -8054,7 +8049,7 @@ a.nara-pr-card:focus-visible {
 }
 
 .nara-model-pill-text-group.is-cued {
-  --cue-dur: 1.2s;
+  --cue-dur: 1.35s;
 }
 
 .nara-model-pill-segment {
@@ -8071,41 +8066,43 @@ a.nara-pr-card:focus-visible {
   flex-shrink: 0;
 }
 
-/* Soften the unlit model name only down to `--nara-shimmer-base` so contrast stays readable
-   (>4.5:1) in both Light and Dark modes while still letting the spotlight peak stand apart. */
+/* Match `.nara-activity-item[data-step-live]`: base text sits at `--nara-shimmer-base` while the
+   beam crosses so the `--activity-beam` copy stands apart with >4.5:1 contrast in Light and Dark. */
 .nara-model-pill-name-segment.is-cued > .nara-composer-pill-label,
-.nara-model-pill-text-group.is-cued > .nara-model-pill-name-segment > .nara-composer-pill-label {
+.nara-model-pill-effort-segment.is-cued > .nara-model-pill-effort,
+.nara-model-pill-text-group.is-cued > .nara-model-pill-name-segment > .nara-composer-pill-label,
+.nara-model-pill-text-group.is-cued > .nara-model-pill-effort-segment > .nara-model-pill-effort {
   animation: nara-model-pill-cue-base var(--cue-dur) ease-in-out both;
 }
 
 .nara-model-pill-cue-beam {
-  --cue-beam-w: 0.56;
+  --cue-beam-w: 0.42;
   position: absolute;
-  top: -4px;
-  bottom: -4px;
+  top: 0;
   left: 0;
   width: calc(100% * var(--cue-beam-w));
+  height: 100%;
   overflow: hidden;
   pointer-events: none;
   user-select: none;
-  -webkit-mask-image: linear-gradient(90deg, transparent, #000 32%, #000 68%, transparent);
-  mask-image: linear-gradient(90deg, transparent, #000 32%, #000 68%, transparent);
-  animation: nara-model-pill-cue-beam var(--cue-dur) cubic-bezier(0.37, 0, 0.63, 1) both;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 35%, #000 65%, transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 35%, #000 65%, transparent);
+  animation: nara-model-pill-cue-beam var(--cue-dur) linear both;
 }
 
 .nara-model-pill-cue-beam.is-wide {
-  --cue-beam-w: 0.42;
+  --cue-beam-w: 0.32;
 }
 
 .nara-model-pill-cue-beam-inner {
   position: absolute;
-  top: 4px;
+  top: 0;
   left: 0;
   width: calc(100% / var(--cue-beam-w));
-  height: calc(100% - 8px);
+  height: 100%;
   display: inline-flex;
   align-items: center;
-  animation: nara-model-pill-cue-beam-counter var(--cue-dur) cubic-bezier(0.37, 0, 0.63, 1) both;
+  animation: nara-model-pill-cue-beam-counter var(--cue-dur) linear both;
 }
 
 .nara-model-pill-cue-beam-inner.is-group {
@@ -8114,20 +8111,17 @@ a.nara-pr-card:focus-visible {
 
 .nara-model-pill-cue-beam-inner > .nara-composer-pill-label {
   min-width: 0;
-  padding-block: 4px;
-  margin-block: -4px;
 }
 
 /* Explicitly target both child classes so specificity beats `.nara-model-pill-effort` below. */
 .nara-model-pill-cue-beam-inner > .nara-composer-pill-label,
 .nara-model-pill-cue-beam-inner > .nara-model-pill-effort {
   color: var(--model-cue-beam);
-  text-shadow: 0 0 8px var(--model-cue-glow);
 }
 
 @keyframes nara-model-pill-cue-base {
-  12%,
-  72% {
+  15%,
+  85% {
     color: var(--nara-shimmer-base);
   }
 }
@@ -8155,70 +8149,89 @@ a.nara-pr-card:focus-visible {
   100% {
     opacity: 0;
   }
-  20%,
-  70% {
+  35%,
+  65% {
     opacity: 1;
   }
 }
 
 .nara-model-pill-speed.is-cued {
-  animation: nara-model-pill-cue-speed 1.05s ease-in-out both;
+  animation: nara-model-pill-cue-speed 1.15s ease-in-out both;
 }
 
 @keyframes nara-model-pill-cue-speed {
-  24%,
-  64% {
+  15%,
+  85% {
+    color: var(--nara-shimmer-base);
+  }
+  35%,
+  65% {
     color: var(--model-cue-beam);
-    filter: drop-shadow(0 0 5px var(--model-cue-glow));
   }
 }
 
-/* Without motion, a crisp accent underline fades in and out beneath only the changed segment so
-   text contrast stays untouched across every palette and hover state (including monochrome). */
+/* Without motion, a soft rounded spotlight glow fades in and out behind only the changed text
+   with full `--nara-fg` contrast — distinct across every palette (including grayscale/monochrome)
+   and hover state, with no spatial sweep and no underline. */
 @media (prefers-reduced-motion: reduce) {
   .nara-model-pill-name-segment.is-cued > .nara-composer-pill-label,
-  .nara-model-pill-text-group.is-cued > .nara-model-pill-name-segment > .nara-composer-pill-label {
+  .nara-model-pill-effort-segment.is-cued > .nara-model-pill-effort,
+  .nara-model-pill-text-group.is-cued > .nara-model-pill-name-segment > .nara-composer-pill-label,
+  .nara-model-pill-text-group.is-cued > .nara-model-pill-effort-segment > .nara-model-pill-effort {
     animation: none;
   }
 
   .nara-model-pill-cue-beam {
-    inset: auto 0 -2px 0;
+    inset: -2px -5px;
     width: auto;
-    height: 1.5px;
+    height: auto;
     border-radius: 9999px;
-    background: var(--model-cue-beam);
+    background: var(--nara-secondary-bg);
+    box-shadow: inset 0 0 0 1px var(--model-cue-beam);
     transform: none;
     -webkit-mask-image: none;
     mask-image: none;
     animation: nara-model-pill-cue-fade var(--cue-dur) ease-in-out both;
   }
 
+  @supports (color: color-mix(in srgb, red 50%, white)) {
+    .nara-model-pill-cue-beam {
+      background: color-mix(in srgb, var(--model-cue-beam) 18%, var(--nara-elevated));
+    }
+  }
+
   .nara-model-pill-cue-beam-inner {
-    display: none;
+    top: 2px;
+    left: 5px;
+    width: calc(100% - 10px);
+    height: calc(100% - 4px);
+    transform: none;
+    animation: none;
+  }
+
+  .nara-model-pill-cue-beam-inner > .nara-composer-pill-label,
+  .nara-model-pill-cue-beam-inner > .nara-model-pill-effort {
+    color: var(--nara-fg);
   }
 }
 
-/* Forced colours drop custom gradients and glows, so the changed part lights in Highlight instead
-   while preserving system ButtonText contrast at rest. */
+/* Forced colours drop custom gradients and accents, so the changed part lights in Highlight
+   instead while preserving system ButtonText contrast at rest. */
 @media (forced-colors: active) {
-  .nara-model-pill,
-  :root[data-theme='dark'] .nara-model-pill,
-  :root:not([data-theme='light']) .nara-model-pill {
-    --model-cue-beam: Highlight;
-    --model-cue-glow: transparent;
-  }
-
   .nara-model-pill-name-segment.is-cued > .nara-composer-pill-label,
-  .nara-model-pill-text-group.is-cued > .nara-model-pill-name-segment > .nara-composer-pill-label {
+  .nara-model-pill-effort-segment.is-cued > .nara-model-pill-effort,
+  .nara-model-pill-text-group.is-cued > .nara-model-pill-name-segment > .nara-composer-pill-label,
+  .nara-model-pill-text-group.is-cued > .nara-model-pill-effort-segment > .nara-model-pill-effort {
     animation: none;
   }
 
   .nara-model-pill-cue-beam {
-    inset: -4px 0;
+    inset: 0;
     width: 100%;
-    height: auto;
+    height: 100%;
     border-radius: 0;
     background: transparent;
+    box-shadow: none;
     transform: none;
     -webkit-mask-image: none;
     mask-image: none;
@@ -8227,11 +8240,10 @@ a.nara-pr-card:focus-visible {
   }
 
   .nara-model-pill-cue-beam-inner {
-    display: inline-flex;
-    top: 4px;
+    top: 0;
     left: 0;
     width: 100%;
-    height: calc(100% - 8px);
+    height: 100%;
     transform: none;
     animation: none;
   }
@@ -8239,15 +8251,14 @@ a.nara-pr-card:focus-visible {
   .nara-model-pill-cue-beam-inner > .nara-composer-pill-label,
   .nara-model-pill-cue-beam-inner > .nara-model-pill-effort {
     color: Highlight;
-    text-shadow: none;
   }
 
   .nara-model-pill .nara-model-pill-speed.is-cued,
   .nara-model-pill .nara-model-pill-speed.is-ultrafast.is-cued,
   .nara-model-pill.is-open .nara-model-pill-speed.is-cued {
-    color: ButtonText;
+    --nara-shimmer-base: ButtonText;
     --model-cue-beam: Highlight;
-    --model-cue-glow: transparent;
+    color: ButtonText;
     forced-color-adjust: none;
   }
 }
