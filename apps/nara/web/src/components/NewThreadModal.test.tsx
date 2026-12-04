@@ -522,68 +522,104 @@ describe('NewThreadModal per-directory model/harness/effort memory', () => {
     });
   });
 
-  // 用户需求「切换目录导致系统替用户换了模型时，模型选项卡要有一次视觉提示；模型没变则不提示」。
-  // 既有用例只断言选项卡文字，覆盖不到提示何时出现。最小失败输入：repo-a 存 Opus、repo-b 存 GPT 后
-  // 从 repo-b 切回 repo-a。tier：unit（jsdom）。
-  it('cues the model pill only when picking a directory swaps the model, and never replays it', async () => {
-    const cue = () => container.querySelector('button.nara-model-pill .nara-model-pill-cue');
+  // 用户需求「切换目录导致系统替用户换了模型或思考强度时，仅在发生变化的文字段打一道探照灯高光：
+  // 只变模型名时只照亮模型名，只变 thinking effort 时只照亮 effort，两者都变时统一扫过，没变则不提示」。
+  // 既有用例只断言选项卡文字，覆盖不到按字段局部高光何时出现与退出。最小失败输入：repo-a/b/c 分别保存
+  // 同模型不同 effort 与不同模型同 effort 后依次切换目录。tier：unit（jsdom）。
+  it('spotlights only the changed part of the model pill when a directory restores model or effort, and never replays it', async () => {
+    const beam = () => container.querySelector<HTMLElement>('button.nara-model-pill .nara-model-pill-cue-beam');
+    const cueTargets = () =>
+      Array.from(container.querySelectorAll<HTMLElement>('button.nara-model-pill [data-cue-target]')).map(
+        (el) => el.getAttribute('data-cue-target'),
+      );
+    const finishCue = (el: HTMLElement, animationName = 'nara-model-pill-cue-beam') => {
+      // jsdom's style object makes React listen for the WebKit-prefixed name.
+      act(() => {
+        for (const type of ['animationend', 'webkitAnimationEnd']) {
+          el.dispatchEvent(
+            Object.assign(new Event(type, { bubbles: true }), {
+              animationName,
+            }),
+          );
+        }
+      });
+    };
+
     renderModal();
     await flushMicrotasks();
 
-    // Picks the user makes themselves, and directories that keep the current model, stay quiet.
+    // Picks the user makes themselves, and directories that keep the current model & effort, stay quiet.
     await selectWorkdirByText('repo-a');
     selectModelByText('Claude Opus 5.5');
+    selectSubmenuOption('Effort', 'Low');
     await selectWorkdirByText('repo-b');
     expect(modelPillText()).toContain('Claude Opus 5.5');
-    selectModelByText('GPT-6.2 Astra');
+    expect(cueTargets()).toEqual([]);
+    selectSubmenuOption('Effort', 'High');
     await flushMicrotasks();
-    expect(cue()).toBeNull();
+    expect(cueTargets()).toEqual([]);
 
-    // repo-a brings its own model back: the pill is cued.
+    // Switching repo-b (Opus High) -> repo-a (Opus Low): ONLY thinking effort changed.
     await selectWorkdirByText('repo-a');
     expect(modelPillText()).toContain('Claude Opus 5.5');
-    expect(cue()).not.toBeNull();
+    expect(modelPillText()).toContain('Low');
+    expect(cueTargets()).toEqual(['effort']);
+    expect(beam()?.closest('.nara-model-pill-effort-segment')).not.toBeNull();
+    expect(beam()?.closest('.nara-model-pill-name-segment')).toBeNull();
 
     // Reopening the composer does not replay a cue from the previous visit.
     renderModal({ open: false });
     renderModal({ open: true });
     await flushMicrotasks();
-    expect(cue()).toBeNull();
+    expect(cueTargets()).toEqual([]);
 
-    // The cue leaves the pill once its lap has finished.
-    await selectWorkdirByText('repo-b');
-    expect(modelPillText()).toContain('GPT-6.2 Astra');
-    const lap = cue();
-    expect(lap).not.toBeNull();
-    // jsdom's style object makes React listen for the WebKit-prefixed name.
-    act(() => {
-      for (const type of ['animationend', 'webkitAnimationEnd']) {
-        lap!.dispatchEvent(
-          Object.assign(new Event(type, { bubbles: true }), {
-            animationName: 'nara-model-pill-cue',
-          }),
-        );
-      }
-    });
-    expect(cue()).toBeNull();
-
-    // A directory whose history only arrives after it was picked still cues the swap it causes.
+    // Set repo-c to GPT-6.2 Astra + High (same effort as repo-b, different model).
     await selectWorkdirByText('repo-c');
-    expect(modelPillText()).toContain('GPT-6.2 Astra');
-    expect(cue()).toBeNull();
+    selectModelByText('GPT-6.2 Astra');
+    selectSubmenuOption('Effort', 'High');
+    await flushMicrotasks();
+    expect(cueTargets()).toEqual([]);
+
+    // Switching repo-c (GPT High) -> repo-b (Opus High): ONLY model name changed.
+    await selectWorkdirByText('repo-b');
+    expect(modelPillText()).toContain('Claude Opus 5.5');
+    expect(modelPillText()).toContain('High');
+    expect(cueTargets()).toEqual(['model']);
+    expect(beam()?.closest('.nara-model-pill-name-segment')).not.toBeNull();
+
+    // The spotlight leaves the pill once its sweep animation finishes.
+    finishCue(beam()!);
+    expect(cueTargets()).toEqual([]);
+
+    // Switching repo-b (Opus High) -> repo-c (GPT High) -> repo-a (Opus Low): BOTH model and effort changed.
+    await selectWorkdirByText('repo-c');
+    expect(cueTargets()).toEqual(['model']);
+    await selectWorkdirByText('repo-a');
+    expect(modelPillText()).toContain('Claude Opus 5.5');
+    expect(modelPillText()).toContain('Low');
+    expect(cueTargets()).toEqual(['both']);
+    // Reduced-motion fade animation also cleans up the spotlight on end.
+    finishCue(beam()!, 'nara-model-pill-cue-fade');
+    expect(cueTargets()).toEqual([]);
+
+    // A directory whose history only arrives after it was picked still spotlights only the part that changed.
+    await selectWorkdirByText('No directory');
+    expect(modelPillText()).toContain('Claude Opus 5.5');
+    expect(modelPillText()).toContain('Low');
+    expect(cueTargets()).toEqual([]);
     renderModal({
       threads: [
         {
-          id: 'dev-mac::s-repo-c',
-          sessionId: 's-repo-c',
+          id: 'dev-mac::s-dialogue',
+          sessionId: 's-dialogue',
           executorId: 'dev-mac',
           executorName: 'MacBook',
           executorOnline: true,
-          title: 'Existing Claude task in repo-c',
+          title: 'Existing Claude task in dialogue',
           preview: null,
-          workingDir: '/workspace/repo-c',
-          projectDir: '/workspace/repo-c',
-          projectName: 'repo-c',
+          workingDir: '',
+          projectDir: '',
+          projectName: null,
           agentKind: 'claude-code',
           model: 'claude-opus-5-5',
           providerId: 'anthropic',
@@ -602,7 +638,164 @@ describe('NewThreadModal per-directory model/harness/effort memory', () => {
     });
     await flushMicrotasks();
     expect(modelPillText()).toContain('Claude Opus 5.5');
-    expect(cue()).not.toBeNull();
+    expect(modelPillText()).toContain('High');
+    expect(cueTargets()).toEqual(['effort']);
+  });
+
+  // codex review：同模型同思考强度下仅 speed 在 Standard / Fast 之间切换时，切到 Fast 应提示 speed 图标，
+  // 切回 Standard（speed 图标消失）不应静默丢提示，而应回退照亮模型名。
+  // 最小失败输入：repo-a 存 Fast、repo-b 存 Standard，来回切换目录。tier：unit（jsdom）。
+  it('cues the speed badge when a directory enables Fast and falls back to the model name when restoring Standard', async () => {
+    const baseMeta = makeRunnerMeta('dev-mac', ['/workspace/repo-a', '/workspace/repo-b']);
+    metaByDevice.set('dev-mac', {
+      ...baseMeta,
+      providers: baseMeta.providers.map((p) =>
+        p.id === 'anthropic'
+          ? {
+              ...p,
+              models: {
+                ...p.models,
+                'claude-code': p.models['claude-code']!.map((m) => ({
+                  ...m,
+                  supportsFastMode: true,
+                })),
+              },
+            }
+          : p,
+      ),
+    });
+    const cueTargets = () =>
+      Array.from(container.querySelectorAll<HTMLElement>('button.nara-model-pill [data-cue-target]')).map(
+        (el) => el.getAttribute('data-cue-target'),
+      );
+
+    renderModal();
+    await flushMicrotasks();
+
+    await selectWorkdirByText('repo-a');
+    selectModelByText('Claude Opus 5.5');
+    selectSubmenuOption('Speed', 'Fast');
+    await selectWorkdirByText('repo-b');
+    selectSubmenuOption('Speed', 'Standard');
+    await flushMicrotasks();
+    expect(cueTargets()).toEqual([]);
+
+    // Standard -> Fast: only the speed badge lights up.
+    await selectWorkdirByText('repo-a');
+    expect(cueTargets()).toEqual(['speed']);
+    const speedBadge = container.querySelector<HTMLElement>('button.nara-model-pill [data-cue-target="speed"]');
+    act(() => {
+      for (const type of ['animationend', 'webkitAnimationEnd']) {
+        speedBadge!.dispatchEvent(
+          Object.assign(new Event(type, { bubbles: true }), {
+            animationName: 'nara-model-pill-cue-speed',
+          }),
+        );
+      }
+    });
+    expect(cueTargets()).toEqual([]);
+
+    // Fast -> Standard: speed badge is gone, so the spotlight falls back to the model name.
+    await selectWorkdirByText('repo-b');
+    expect(cueTargets()).toEqual(['model']);
+
+    // Opening the model picker clears an active cue, and a manual pick while open never inherits one.
+    ensureModelPopoverOpen();
+    await flushMicrotasks();
+    expect(cueTargets()).toEqual([]);
+    selectSubmenuOption('Effort', 'Low');
+    await flushMicrotasks();
+    expect(cueTargets()).toEqual([]);
+
+    // Same visible model name across different harnesses (Claude Code High -> Pi Low) spotlights
+    // only the effort text that actually changed.
+    await selectWorkdirByText('repo-a');
+    selectSubmenuOption('Harness', 'Pi');
+    selectSubmenuOption('Effort', 'Low');
+    await selectWorkdirByText('repo-b');
+    selectSubmenuOption('Harness', 'Claude Code');
+    selectSubmenuOption('Effort', 'High');
+    selectSubmenuOption('Speed', 'Standard');
+    await flushMicrotasks();
+    await selectWorkdirByText('repo-a');
+    expect(modelPillText()).toContain('Claude Opus 5.5');
+    expect(modelPillText()).toContain('Low');
+    expect(cueTargets()).toEqual(['effort']);
+
+    // Batched directory history updates arriving while the model picker is open coalesce against
+    // the pre-open baseline (Opus Low -> Opus High -> GPT High) and spotlight both on close.
+    await selectWorkdirByText('No directory');
+    ensureModelPopoverOpen();
+    await flushMicrotasks();
+    expect(cueTargets()).toEqual([]);
+    renderModal({
+      threads: [
+        {
+          id: 'dev-mac::s-dialogue-deferred-1',
+          sessionId: 's-dialogue-deferred-1',
+          executorId: 'dev-mac',
+          executorName: 'MacBook',
+          executorOnline: true,
+          title: 'Deferred history batch 1 while picker open',
+          preview: null,
+          workingDir: '',
+          projectDir: '',
+          projectName: null,
+          agentKind: 'claude-code',
+          model: 'claude-opus-5-5',
+          providerId: 'anthropic',
+          effort: 'high',
+          fastMode: false,
+          status: 'active',
+          pinned: false,
+          running: false,
+          needsYou: false,
+          waitingOn: 'none',
+          pendingInteractionCount: 0,
+          createdAt: 1000,
+          updatedAt: 2000,
+        },
+      ],
+    });
+    await flushMicrotasks();
+    expect(cueTargets()).toEqual([]);
+    renderModal({
+      threads: [
+        {
+          id: 'dev-mac::s-dialogue-deferred-2',
+          sessionId: 's-dialogue-deferred-2',
+          executorId: 'dev-mac',
+          executorName: 'MacBook',
+          executorOnline: true,
+          title: 'Deferred history batch 2 while picker open',
+          preview: null,
+          workingDir: '',
+          projectDir: '',
+          projectName: null,
+          agentKind: 'codex',
+          model: 'gpt-6.2-astra',
+          providerId: 'openai',
+          effort: 'high',
+          fastMode: false,
+          status: 'active',
+          pinned: false,
+          running: false,
+          needsYou: false,
+          waitingOn: 'none',
+          pendingInteractionCount: 0,
+          createdAt: 2000,
+          updatedAt: 3000,
+        },
+      ],
+    });
+    await flushMicrotasks();
+    expect(cueTargets()).toEqual([]);
+    // Closing the model picker without picking spotlights both the model name and effort change.
+    clickButton('button.nara-model-pill');
+    await flushMicrotasks();
+    expect(modelPillText()).toContain('GPT-6.2 Astra');
+    expect(modelPillText()).toContain('High');
+    expect(cueTargets()).toEqual(['both']);
   });
 
   // PR #131 review：选过目录后设备被自动换掉（当前设备下线），新设备带来的模型不是目录切换的结果，
@@ -624,13 +817,18 @@ describe('NewThreadModal per-directory model/harness/effort memory', () => {
     await flushMicrotasks();
     await selectWorkdirByText('repo-a');
     selectModelByText('Claude Opus 5.5');
+    selectSubmenuOption('Effort', 'Low');
     await selectWorkdirByText('repo-b');
+    selectSubmenuOption('Effort', 'High');
+    // Trigger an active effort-only spotlight right before the Runner goes offline.
+    await selectWorkdirByText('repo-a');
     expect(modelPillText()).toContain('Claude Opus 5.5');
+    expect(container.querySelector('button.nara-model-pill [data-cue-target="effort"]')).not.toBeNull();
 
     renderModal({ runners: [runners[1]!] });
     await flushMicrotasks();
     expect(modelPillText()).toContain('GPT-6.2 Astra');
-    expect(container.querySelector('button.nara-model-pill .nara-model-pill-cue')).toBeNull();
+    expect(container.querySelector('button.nara-model-pill [data-cue-target]')).toBeNull();
   });
 
   it('re-matches newer directory thread history once full catalog arrives and avoids syncing unrelated device fallback on device switch', async () => {
