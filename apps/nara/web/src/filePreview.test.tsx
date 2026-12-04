@@ -13,7 +13,7 @@
 // by, the table and coloured-source drawings, or reading a file again on returning to its tab.
 // Minimal failing input: a link to `dist/app.zip`; a file tab whose id would carry the device path
 // into the page URL; a `.csv` with a quoted comma or 101 columns; a comment left open across the
-// 200-line chunk boundary; a 10,000-line file, which must not put 10,000 rows in the page; a tab
+// 200-line chunk boundary; a 10,200-line file, which must not put 10,200 rows in the page; a tab
 // shown again after the file changed on the device, or a turn ending while the file is being read.
 // Tier: unit (jsdom). The pure cases share this file because they are the same viewer's inputs.
 import { act } from 'react';
@@ -368,19 +368,25 @@ describe('opening a step file', () => {
       },
     );
     try {
-      serveFile(Array.from({ length: 10_000 }, (_, index) => `line ${index + 1}`).join('\n'));
+      serveFile(Array.from({ length: 10_200 }, (_, index) => `line ${index + 1}`).join('\n'));
       await openViewer('logs/relay.log');
       const drawn = () => Array.from(container.querySelectorAll<HTMLElement>('.nara-src-line'));
       // Every chunk holds its place, and only the first has its lines.
-      expect(observed).toHaveLength(50);
+      expect(observed).toHaveLength(51);
       expect(drawn()).toHaveLength(200);
+      const inView = { height: 800 } as DOMRectReadOnly;
 
       // Scrolled far down: that chunk is drawn, numbered from where it starts, and the first is put away.
       const far = observed[30]!;
       act(() =>
         report([
-          { target: far, isIntersecting: true },
-          { target: observed[0]!, isIntersecting: false, boundingClientRect: { height: 4_000 } as DOMRectReadOnly },
+          { target: far, isIntersecting: true, rootBounds: inView },
+          {
+            target: observed[0]!,
+            isIntersecting: false,
+            rootBounds: inView,
+            boundingClientRect: { height: 4_000 } as DOMRectReadOnly,
+          },
         ]),
       );
       expect(drawn()).toHaveLength(200);
@@ -388,6 +394,15 @@ describe('opening a step file', () => {
       expect(drawn()[0]!.style.counterReset).toBe('nara-src-line 6000');
       // The chunk put away keeps the height it had, so what follows does not move.
       expect((observed[0] as HTMLElement).style.blockSize).toBe('4000px');
+
+      // In a background tab the pane has no layout and everything reports as gone with no height.
+      // Nothing is put away on that, so the return finds the file where it was left.
+      act(() =>
+        report([
+          { target: far, isIntersecting: false, rootBounds: null, boundingClientRect: { height: 0 } as DOMRectReadOnly },
+        ]),
+      );
+      expect(drawn()[0]!.textContent).toBe('line 6001');
     } finally {
       vi.unstubAllGlobals();
     }
@@ -487,6 +502,26 @@ describe('opening a step file', () => {
       await renderFileTab(tabId, { active: true, agentRunning: true });
       await renderFileTab(tabId, { active: true, agentRunning: false });
       expect(fetchMedia).toHaveBeenCalledTimes(4);
+
+      // A device that was out of reach may have changed the file meanwhile: back, it is asked again.
+      await renderFileTab(tabId, { active: true, online: false });
+      expect(source()).toEqual(['v2', 'more']);
+      await renderFileTab(tabId, { active: true, online: true });
+      expect(fetchMedia).toHaveBeenCalledTimes(5);
+
+      // With the browser on another tab a turn ending reads nothing until the reader is back.
+      const pageVisibility = vi.spyOn(document, 'visibilityState', 'get');
+      const showPage = (state: DocumentVisibilityState) =>
+        act(async () => {
+          pageVisibility.mockReturnValue(state);
+          document.dispatchEvent(new Event('visibilitychange'));
+        });
+      await showPage('hidden');
+      await renderFileTab(tabId, { active: true, agentRunning: true });
+      await renderFileTab(tabId, { active: true, agentRunning: false });
+      expect(fetchMedia).toHaveBeenCalledTimes(5);
+      await showPage('visible');
+      expect(fetchMedia).toHaveBeenCalledTimes(6);
     } finally {
       vi.useRealTimers();
     }
@@ -538,6 +573,10 @@ describe('opening a step file', () => {
       expect(document.activeElement).toBe(after);
       tabFromPage(true);
       expect((document.activeElement as HTMLElement).getAttribute('aria-label')).toBe('Download demo.html');
+      // With nothing after the page, Tab still has somewhere to go: round to the first stop.
+      after.remove();
+      tabFromPage(false);
+      expect((document.activeElement as HTMLElement).getAttribute('aria-label')).toBe('View rendered');
     } finally {
       after.remove();
     }

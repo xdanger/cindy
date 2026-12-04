@@ -121,6 +121,17 @@ function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
   return true;
 }
 
+/** Whether this browser tab is the one in front. */
+function usePageVisible(): boolean {
+  const [visible, setVisible] = useState(() => typeof document === 'undefined' || document.visibilityState !== 'hidden');
+  useEffect(() => {
+    const onChange = () => setVisible(document.visibilityState !== 'hidden');
+    document.addEventListener('visibilitychange', onChange);
+    return () => document.removeEventListener('visibilitychange', onChange);
+  }, []);
+  return visible;
+}
+
 function prefersReducedMotion(): boolean {
   return typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
 }
@@ -132,7 +143,7 @@ function prefersReducedMotion(): boolean {
  * it. A longer one keeps only the chunks near the view: its line count, not its size, is what
  * would otherwise stall the page.
  */
-const SOURCE_MOUNT_ALL_MAX_LINES = 4_000;
+const SOURCE_MOUNT_ALL_MAX_LINES = 10_000;
 /** How far outside the view a chunk of a long file is still kept drawn. */
 const SOURCE_KEEP_MARGIN_PX = 1_600;
 
@@ -264,6 +275,10 @@ function FileSourceView({ text, language, wrap }: { text: string; language: stri
     const heights = heightsRef.current.byChunk;
     const observer = new IntersectionObserver(
       (entries) => {
+        // A pane in a background tab has no layout: every chunk reports as out of view and as
+        // having no height. Nothing is put away on that report, so the return finds the file as
+        // it was left.
+        if (!entries[0]?.rootBounds?.height) return;
         const changes = entries.map((entry) => {
           const index = Number((entry.target as HTMLElement).dataset.chunk);
           if (!entry.isIntersecting && !entry.target.classList.contains('is-parked')) {
@@ -595,11 +610,19 @@ export function FilePreviewPane({
 
   const readable = target.kind === 'text';
   const maxBytes = target.html ? HTML_PREVIEW_MAX_BYTES : FILE_PREVIEW_MAX_BYTES;
+  // On screen: in front in its thread, in a browser tab that is itself in front. Only then is the
+  // device asked for the file; a reason to read it that comes up meanwhile is kept for the return.
+  const pageVisible = usePageVisible();
+  const visible = active && pageVisible;
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+  const onlineRef = useRef(executorOnline);
+  onlineRef.current = executorOnline;
   const controllerRef = useRef<AbortController | null>(null);
+  /** A read is on its way. Kept apart from what is shown: a quiet read shows the old text meanwhile. */
+  const readingRef = useRef(false);
   const loadedAtRef = useRef(0);
-  const activeRef = useRef(active);
-  activeRef.current = active;
-  /** The agent finished a turn since the last read began: the file may have changed under it. */
+  /** The file may have changed since the last read began: a turn ended, or the device came back. */
   const staleRef = useRef(false);
 
   /**
@@ -611,20 +634,22 @@ export function FilePreviewPane({
       controllerRef.current?.abort();
       const controller = new AbortController();
       controllerRef.current = controller;
+      readingRef.current = true;
       staleRef.current = false;
       if (!quiet) setLoad({ phase: 'loading' });
-      // A turn that ended while this read was on its way may have changed the file after it was
-      // sent, so it is read once more; out of sight, that waits for the return.
-      const landed = (showingText: boolean) => {
+      // What landed may already be old (a turn ended while it was on its way), so it is read once
+      // more. `showingText` is null for a file that turned out not to be text: there is no more to read.
+      const landed = (showingText: boolean | null) => {
+        readingRef.current = false;
         loadedAtRef.current = Date.now();
-        if (staleRef.current && activeRef.current) read(showingText);
+        if (showingText !== null && staleRef.current && visibleRef.current && onlineRef.current) read(showingText);
       };
       loadFilePreviewContent(executorId, target.fetchUrl, controller.signal, maxBytes).then(
         (content) => {
           if (controller.signal.aborted) return;
           if (content.kind !== 'text') {
-            loadedAtRef.current = Date.now();
             setLoad({ phase: 'unavailable', reason: 'binary' });
+            landed(null);
             return;
           }
           setLoad((prev) =>
@@ -646,53 +671,56 @@ export function FilePreviewPane({
     [executorId, target.fetchUrl, maxBytes],
   );
 
-  // The first read waits until the pane is on screen, and is abandoned when the pane goes away.
-  const startedRef = useRef(false);
-  useEffect(() => {
-    if (!active || startedRef.current) return;
-    startedRef.current = true;
-    if (loadRef.current.phase === 'loading') read(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active]);
+  /**
+   * Reads the file when it is on screen and there is a reason to: it has not been read yet, it may
+   * have changed, or the last read is old enough. There is no refresh control: this is what keeps
+   * the file shown the file as it is. A read already on its way is left to land, and reads again
+   * itself if the file went stale under it.
+   */
+  const refresh = useCallback(() => {
+    const current = loadRef.current;
+    if (!readable || !visibleRef.current || !onlineRef.current || readingRef.current) return;
+    if (current.phase === 'unavailable' && current.reason === 'binary') return;
+    // Flicking between tabs is not worth a read each time.
+    const recent = Date.now() - loadedAtRef.current < REVALIDATE_MIN_INTERVAL_MS;
+    if (current.phase !== 'loading' && !staleRef.current && recent) return;
+    read(current.phase === 'text');
+  }, [readable, read]);
+
   useEffect(
     () => () => {
       controllerRef.current?.abort();
       // A pane whose effects are run again starts over instead of waiting on the read it gave up.
-      startedRef.current = false;
+      readingRef.current = false;
     },
     [],
   );
 
-  // A device that comes back is asked for a file it could not send before. Out of sight the pane
-  // asks for nothing; returning to it does.
+  // Coming on screen: the first read, or a fresh look at a file last read a while ago.
+  useEffect(() => {
+    if (visible) refresh();
+  }, [visible, refresh]);
+
+  // The agent finishing a turn is when the file is most likely to have changed.
+  const wasRunningRef = useRef(agentRunning);
+  useEffect(() => {
+    const turnEnded = wasRunningRef.current && !agentRunning;
+    wasRunningRef.current = agentRunning;
+    if (!turnEnded) return;
+    staleRef.current = true;
+    refresh();
+  }, [agentRunning, refresh]);
+
+  // A device that comes back is asked for a file it could not send before, and for one it did
+  // send: that one may have changed while the device was out of reach.
   const wasOnlineRef = useRef(executorOnline);
   useEffect(() => {
     const cameOnline = executorOnline && !wasOnlineRef.current;
     wasOnlineRef.current = executorOnline;
-    const current = loadRef.current;
-    if (cameOnline && active && readable && current.phase === 'unavailable' && current.reason !== 'binary') read(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [executorOnline, readable, read]);
-
-  // Coming back to the file, or the agent finishing a turn while it is on screen, reads it again
-  // without a spinner. There is no refresh control: the file shown is the file as it is.
-  const wasActiveRef = useRef(active);
-  const wasRunningRef = useRef(agentRunning);
-  useEffect(() => {
-    const returned = active && !wasActiveRef.current;
-    const turnEnded = wasRunningRef.current && !agentRunning;
-    wasActiveRef.current = active;
-    wasRunningRef.current = agentRunning;
-    if (turnEnded) staleRef.current = true;
-    if (!active || (!returned && !turnEnded)) return;
-    const current = loadRef.current;
-    // A read on its way sees the turn has ended when it lands, and reads again then.
-    if (!readable || !executorOnline || current.phase === 'loading') return;
-    if (current.phase === 'unavailable' && current.reason === 'binary') return;
-    // Flicking between tabs is not worth a read each time; a finished turn always is.
-    if (!staleRef.current && Date.now() - loadedAtRef.current < REVALIDATE_MIN_INTERVAL_MS) return;
-    read(current.phase === 'text');
-  }, [active, agentRunning, readable, executorOnline, read]);
+    if (!cameOnline) return;
+    staleRef.current = true;
+    refresh();
+  }, [executorOnline, refresh]);
 
   useEffect(() => {
     if (!copied) return;
@@ -791,7 +819,10 @@ export function FilePreviewPane({
             (el) => el === iframeRef.current || el.checkVisibility?.() !== false,
           );
           const at = iframeRef.current ? order.indexOf(iframeRef.current) : -1;
-          if (at >= 0) order[at + (data.shiftKey ? -1 : 1)]?.focus();
+          if (at < 0) return;
+          // Past the last stop on the page, or before the first, focus comes round to the other end.
+          const next = order[(at + (data.shiftKey ? -1 : 1) + order.length) % order.length];
+          if (next !== iframeRef.current) next?.focus();
           return;
         }
         // Over the conversation the pane is a dialog, and focus stays inside it.
