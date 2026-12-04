@@ -2,7 +2,7 @@
  * Orca collaboration (Lead + Workers) projection, routing, and panel state helpers for Nara.
  */
 import type { OrcaTeamWorker } from '@cindy/maker-shared/orca-team';
-import { makeThreadKey, parseOrcaRemoteLead } from './net/threads';
+import { makeThreadKey, parseOrcaRemoteLead, parseThreadKey } from './net/threads';
 import type { RunnerDevice, UnifiedThread } from './types';
 import type { TranscriptMessageSender } from './messageSender';
 
@@ -377,4 +377,29 @@ export function resolveMessageSenderTarget(
       : undefined;
   if (worker) return { threadId: resolveWorkerThreadKey(thread.executorId, worker), worker };
   return { threadId: makeThreadKey(deviceId ?? thread.executorId, sessionId) };
+}
+
+/** Where the files and images a thread's messages name are read. */
+export type MessageSenderHome = Pick<
+  UnifiedThread,
+  'executorId' | 'executorOnline' | 'workingDir' | 'projectDir' | 'sessionId' | 'remoteHostId'
+>;
+
+/**
+ * Where the files and images named in a message another agent sent are read: the sender's own
+ * thread. A sender on another device whose thread this browser has not synced yet is unreachable
+ * there, rather than read off the receiving device under the same path. Undefined when the
+ * sender is on the receiving device, or unknown.
+ */
+export function resolveMessageSenderHome(
+  thread: Pick<UnifiedThread, 'executorId'>,
+  target: { threadId: string } | null,
+  getThread: (threadId: string) => MessageSenderHome | undefined,
+): MessageSenderHome | undefined {
+  if (!target) return undefined;
+  const known = getThread(target.threadId);
+  if (known) return known;
+  const key = parseThreadKey(target.threadId);
+  if (!key || key.executorId === thread.executorId) return undefined;
+  return { ...key, executorOnline: false, workingDir: null, projectDir: null };
 }

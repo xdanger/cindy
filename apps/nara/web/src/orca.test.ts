@@ -7,6 +7,7 @@ import {
   projectSidebarThreadsWithOrca,
   resolveOrcaLeadThreadKeyForWorker,
   resolveSelectedWorker,
+  resolveMessageSenderHome,
   resolveMessageSenderTarget,
   resolveWorkerThreadKey,
 } from './orca';
@@ -287,5 +288,18 @@ describe('Orca collaboration projection and routing helpers', () => {
     });
     expect(resolveMessageSenderTarget(lead, { kind: 'task', title: 'Notes' }, [])).toBeNull();
     expect(resolveMessageSenderTarget(lead, { kind: 'workers', count: 3 }, [local])).toBeNull();
+
+    // The stand-in id carries no device, yet the Worker's files are on `dev-b`: before its real
+    // thread is synced they are unreachable there, not read off the Lead's device.
+    const proxied = resolveMessageSenderTarget(lead, { kind: 'worker', sessionId: 's-proxy' }, [remote]);
+    expect(resolveMessageSenderHome(lead, proxied, () => undefined)).toEqual({
+      executorId: 'dev-b',
+      sessionId: 's-real-b',
+      executorOnline: false,
+      workingDir: null,
+      projectDir: null,
+    });
+    const sameDevice = resolveMessageSenderTarget(lead, { kind: 'worker', sessionId: 's-w1' }, [local]);
+    expect(resolveMessageSenderHome(lead, sameDevice, () => undefined)).toBeUndefined();
   });
 });

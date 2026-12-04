@@ -13871,9 +13871,7 @@ a.nara-pr-card:focus-visible {
   .nara-msg-assistant.is-hash-target {
     animation: none;
   }
-  .nara-msg-agent-chevron {
-    transition: none;
-  }
+
   .nara-msg-action-bar,
   .nara-msg-action-btn,
   .nara-msg-action-btn[data-tooltip]::after,
@@ -14647,6 +14645,12 @@ a.nara-pr-card:focus-visible {
 
 .nara-msg-agent > .nara-msg-action-bar {
   margin-left: calc(var(--agent-glyph) + 7px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-msg-agent-chevron {
+    transition: none;
+  }
 }
 
 @media (pointer: coarse) {

@@ -548,8 +548,14 @@ export function OrcaCollabPanel({
             onArchiveToggle={async () => undefined}
             onResolveInteraction={workerSession.onResolveInteraction}
             // Files the Lead names live on the Lead's device, which a Worker's may not be.
-            resolveMessageSenderThread={(_thread, sender) =>
-              sender.kind === 'lead' ? leadThread : undefined
+            resolveMessageSenderHome={(thread, sender) =>
+              sender.kind === 'lead'
+                ? leadThread
+                : resolveMessageSenderHome(
+                    thread,
+                    resolveMessageSenderTarget(thread, sender, []),
+                    (threadId) => threadById.get(threadId),
+                  )
             }
             onToast={onToast}
           />

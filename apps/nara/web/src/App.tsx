@@ -141,6 +141,7 @@ import {
   parseOrcaRemoteLead,
   projectSidebarThreadsWithOrca,
   resolveOrcaLeadThreadKeyForWorker,
+  resolveMessageSenderHome,
   resolveMessageSenderTarget,
   resolveWorkerThreadKey,
   saveOrcaPanelCollapsed,
@@ -6326,11 +6327,11 @@ export function App() {
       resolveMessageSenderTarget(thread, sender, thread.id === senderLeadId ? orcaWorkers : []),
     [senderLeadId, orcaWorkers],
   );
-  const resolveMessageSenderThread = useCallback(
-    (thread: UnifiedThread, sender: TranscriptMessageSender) => {
-      const target = resolveSenderTarget(thread, sender);
-      return target ? threadById.get(target.threadId) : undefined;
-    },
+  const resolveSenderHome = useCallback(
+    (thread: UnifiedThread, sender: TranscriptMessageSender) =>
+      resolveMessageSenderHome(thread, resolveSenderTarget(thread, sender), (threadId) =>
+        threadById.get(threadId),
+      ),
     [resolveSenderTarget, threadById],
   );
   const selectOrcaWorker = orcaTeam.selectWorker;
@@ -7927,7 +7928,7 @@ export function App() {
               onOpenAutomation={handleOpenAutomation}
               onOpenAutomationById={handleOpenAutomationById}
               onOpenMessageSender={handleOpenMessageSender}
-              resolveMessageSenderThread={resolveMessageSenderThread}
+              resolveMessageSenderHome={resolveSenderHome}
               onScheduleHydrated={handleScheduleHydrated}
               buddyId={workspaceNavSection === 'buddy' ? (activeBuddy?.id ?? null) : null}
               forkingMessageClientId={forkingMessageClientId}

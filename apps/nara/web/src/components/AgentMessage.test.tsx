@@ -30,6 +30,7 @@ import { I18nProvider } from '../i18n';
 import type { TranscriptMessageSender } from '../messageSender';
 import { buildTranscriptItems, type TranscriptItem } from '../transcriptModel';
 import { api } from '../api';
+import { resolveMessageSenderHome, resolveMessageSenderTarget, type MessageSenderHome } from '../orca';
 import type { RawMessage, UnifiedThread } from '../types';
 import { TranscriptItemRow } from './ThreadView';
 
@@ -95,7 +96,7 @@ describe('Messages another agent sent into a thread', () => {
   function renderRow(
     row: RawMessage,
     onOpenSender?: (sender: TranscriptMessageSender) => void,
-    senderThread?: UnifiedThread,
+    senderHome?: MessageSenderHome,
   ): void {
     act(() => {
       root.render(
@@ -108,7 +109,7 @@ describe('Messages another agent sent into a thread', () => {
             visible
             onPreviewImage={() => {}}
             onOpenSender={onOpenSender}
-            senderThread={senderThread}
+            senderHome={senderHome}
           />
         </I18nProvider>,
       );
@@ -193,12 +194,19 @@ describe('Messages another agent sent into a thread', () => {
       .spyOn(api, 'fetchRemoteMedia')
       .mockResolvedValue({ url: 'data:image/webp;base64,AA==', mimeType: 'image/webp', size: 2 });
 
+    const homeOf = (...known: UnifiedThread[]) =>
+      resolveMessageSenderHome(
+        { executorId: 'dev-1' },
+        resolveMessageSenderTarget({ executorId: 'dev-1' }, userItem(report).sender!, []),
+        (threadId) => known.find((thread) => thread.id === threadId),
+      );
+
     // Until the sender's thread is known, its device counts as unreachable: nothing is fetched.
-    renderRow(report);
+    renderRow(report, undefined, homeOf());
     await settle();
     expect(fetched).not.toHaveBeenCalled();
 
-    renderRow(report, undefined, SENDER_THREAD);
+    renderRow(report, undefined, homeOf(SENDER_THREAD));
     await settle();
     expect(fetched.mock.calls.map(([executorId]) => executorId)).toEqual(['dev-2']);
   });

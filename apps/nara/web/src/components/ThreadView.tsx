@@ -171,6 +171,7 @@ import { ToolMediaStrip } from './DesktopMediaViews';
 import { MessageActionBar } from './MessageActionBar';
 import { AgentMessage } from './AgentMessage';
 import { sameMessageSender, type TranscriptMessageSender } from '../messageSender';
+import type { MessageSenderHome } from '../orca';
 import { ModelPicker } from './ModelPicker';
 import { PermissionPicker } from './PermissionPicker';
 import {
@@ -330,12 +331,7 @@ function answerStateKey(item: Extract<TranscriptItem, { kind: 'assistant' }>): s
   return item.stateKey ?? (item.isLive ? `live:${item.createdAtMs ?? ''}` : item.key);
 }
 
-type MediaHome = Pick<
-  UnifiedThread,
-  'executorId' | 'executorOnline' | 'workingDir' | 'projectDir' | 'sessionId' | 'remoteHostId'
->;
-
-const MEDIA_HOME_FIELDS = [
+const SENDER_HOME_FIELDS = [
   'executorId',
   'executorOnline',
   'workingDir',
@@ -344,35 +340,8 @@ const MEDIA_HOME_FIELDS = [
   'remoteHostId',
 ] as const;
 
-function sameMediaHome(a: MediaHome | undefined, b: MediaHome | undefined): boolean {
-  return a === b || (!!a && !!b && MEDIA_HOME_FIELDS.every((field) => a[field] === b[field]));
-}
-
-/**
- * Where the files and images named in a message another agent sent live: the sender's thread
- * when this browser knows it. A sender the host placed on another device is asked there, and
- * shown as unreachable until its thread is known; a path is never read off a different device
- * than the one it was written on.
- */
-function senderMediaHome(
-  sender: TranscriptMessageSender,
-  receiver: {
-    executorId: string;
-    executorOnline: boolean;
-    workingDir?: string | null;
-    projectDir?: string | null;
-    sessionId?: string | null;
-    remoteHostId?: string | null;
-  },
-  senderThread: MediaHome | undefined,
-) {
-  if (senderThread) {
-    return Object.fromEntries(MEDIA_HOME_FIELDS.map((field) => [field, senderThread[field]])) as MediaHome;
-  }
-  if (sender.kind !== 'workers' && sender.deviceId && sender.deviceId !== receiver.executorId) {
-    return { executorId: sender.deviceId, executorOnline: false, sessionId: sender.sessionId };
-  }
-  return receiver;
+function sameSenderHome(a: MessageSenderHome | undefined, b: MessageSenderHome | undefined): boolean {
+  return a === b || (!!a && !!b && SENDER_HOME_FIELDS.every((field) => a[field] === b[field]));
 }
 
 export const TranscriptItemRow = memo(
@@ -402,7 +371,7 @@ export const TranscriptItemRow = memo(
     onOpenFile,
     onOpenAutomationById,
     onOpenSender,
-    senderThread,
+    senderHome,
     onLoadWorkDetails,
     workDetailsInvalidationRev,
   }: {
@@ -434,8 +403,8 @@ export const TranscriptItemRow = memo(
     onOpenFile?: (target: FilePreviewTarget) => void;
     onOpenAutomationById?: (executorId: string, scheduleId: string) => void;
     onOpenSender?: (sender: TranscriptMessageSender) => void;
-    /** The thread of the agent that sent this row, when this browser knows it. */
-    senderThread?: UnifiedThread;
+    /** Where the files this row names are read, when not where the thread runs. */
+    senderHome?: MessageSenderHome;
     onLoadWorkDetails?: (
       ref: HistoryWorkReference & { revision?: string },
       opts?: { signal?: AbortSignal; after?: string },
@@ -514,11 +483,13 @@ export const TranscriptItemRow = memo(
             sender={sender}
             text={item.text}
             mediaContext={{
-              ...senderMediaHome(
-                sender,
-                { executorId, executorOnline, workingDir, projectDir, sessionId, remoteHostId },
-                senderThread,
-              ),
+              // A sender elsewhere has its files read there, never here under the same path.
+              executorId: senderHome?.executorId ?? executorId,
+              executorOnline: senderHome ? senderHome.executorOnline : executorOnline,
+              workingDir: senderHome ? senderHome.workingDir : workingDir,
+              projectDir: senderHome ? senderHome.projectDir : projectDir,
+              sessionId: senderHome ? senderHome.sessionId : sessionId,
+              remoteHostId: senderHome ? senderHome.remoteHostId : remoteHostId,
               visible,
               cacheScope: item.key,
               onPreviewImage,
@@ -710,7 +681,7 @@ export const TranscriptItemRow = memo(
       prev.onOpenFile !== next.onOpenFile ||
       prev.onOpenAutomationById !== next.onOpenAutomationById ||
       prev.onOpenSender !== next.onOpenSender ||
-      !sameMediaHome(prev.senderThread, next.senderThread) ||
+      !sameSenderHome(prev.senderHome, next.senderHome) ||
       prev.onLoadWorkDetails !== next.onLoadWorkDetails ||
       prev.workDetailsInvalidationRev !== next.workDetailsInvalidationRev
     ) {
@@ -933,7 +904,7 @@ export function ThreadView({
   onOpenAutomation,
   onOpenAutomationById,
   onOpenMessageSender,
-  resolveMessageSenderThread,
+  resolveMessageSenderHome,
   onScheduleHydrated,
   buddyId = null,
   forkingMessageClientId = null,
@@ -1036,10 +1007,10 @@ export function ThreadView({
   onOpenAutomationById?: (executorId: string, scheduleId: string) => void;
   /** Opens the thread of the agent that sent a message into this one. */
   onOpenMessageSender?: (thread: UnifiedThread, sender: TranscriptMessageSender) => void;
-  resolveMessageSenderThread?: (
+  resolveMessageSenderHome?: (
     thread: UnifiedThread,
     sender: TranscriptMessageSender,
-  ) => UnifiedThread | undefined;
+  ) => MessageSenderHome | undefined;
   onScheduleHydrated?: (schedule: UnifiedSchedule) => void;
   buddyId?: string | null;
   forkingMessageClientId?: string | null;
@@ -4101,9 +4072,9 @@ export function ThreadView({
         onOpenFile={handleOpenFile}
         onOpenAutomationById={onOpenAutomationById}
         onOpenSender={onOpenMessageSender ? handleOpenSender : undefined}
-        senderThread={
+        senderHome={
           item.kind === 'user' && item.sender
-            ? resolveMessageSenderThread?.(activeThread, item.sender)
+            ? resolveMessageSenderHome?.(activeThread, item.sender)
             : undefined
         }
         onLoadWorkDetails={onLoadWorkDetails}
