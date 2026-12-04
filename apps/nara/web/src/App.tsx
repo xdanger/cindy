@@ -7637,6 +7637,15 @@ export function App() {
                   covered={isOverlayOpen || (compactCollabLayout && orcaPanelVisible)}
                   leadingControl={sidebarToggleControl}
                   headerExtraAction={activeThreadCollabHeaderAction}
+                  executorDevice={
+                    runners.find((r) => r.deviceId === activeThread.executorId) ?? null
+                  }
+                  executorSyncError={
+                    syncDiag.lastRunnerErrors.find(
+                      (e) => e.executorId === activeThread.executorId,
+                    ) ?? null
+                  }
+                  onOpenDeviceStatus={() => navigate({ kind: 'status', tab: 'devices' })}
               shortcuts={{
                 newThread: displayShortcuts.newThread,
                 sendMessage: displayShortcuts.sendMessage,
