@@ -653,6 +653,7 @@ export class BrowserNaraController {
             : device.path
           : null;
       const nextRttMs = nextOnline ? (liveRoute?.rttMs ?? null) : null;
+      const nextLinked = nextOnline ? this.linkedDevices.has(device.deviceId) : false;
       if (
         device.online === nextOnline &&
         device.remoteControlEnabled === nextRemote &&
@@ -660,7 +661,8 @@ export class BrowserNaraController {
         device.lastSeenAt === nextLastSeenAt &&
         device.transport === nextTransport &&
         device.path === nextPath &&
-        device.rttMs === nextRttMs
+        device.rttMs === nextRttMs &&
+        device.linked === nextLinked
       ) {
         return device;
       }
@@ -674,6 +676,7 @@ export class BrowserNaraController {
         transport: nextTransport,
         path: nextPath,
         rttMs: nextRttMs,
+        linked: nextLinked,
       };
     });
     return changed ? next : [...devices];

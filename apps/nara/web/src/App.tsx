@@ -220,6 +220,7 @@ import {
   listThreadsForBuddy,
   pickDefaultBuddy,
   pickPrimaryThreadForBuddy,
+  reconcileBuddyAttentionAfterTerminalThreadPatch,
 } from './net/buddies';
 import { makeThreadKey, parseThreadKey } from './net/threads';
 import {
@@ -317,6 +318,7 @@ import {
   mergePartialRunners,
   pushSyncRun,
   pushTraceEvent,
+  shouldSkipScheduledThreadsSync,
   shouldSyncOnAuthEvent,
   type SyncDiagnosticsState,
 } from './syncDiagnostics';
@@ -2144,37 +2146,78 @@ export function App() {
           );
           return;
         }
-        if (res.authoritative !== false) {
-          liveSyncedStatusesRef.current.add(targetMode);
-        }
-        if (isCleanThreadsSyncResult(res)) {
-          cleanSyncedStatusesRef.current.add(targetMode);
-        } else {
+        if (!isTargetedRetry) {
+          if (res.authoritative !== false) {
+            liveSyncedStatusesRef.current.add(targetMode);
+          }
+          if (isCleanThreadsSyncResult(res)) {
+            cleanSyncedStatusesRef.current.add(targetMode);
+          } else {
+            cleanSyncedStatusesRef.current.delete(targetMode);
+          }
+        } else if (
+          res.interruptedBySuspend ||
+          res.directoryComplete === false ||
+          res.errors.length > 0 ||
+          (res.unhealthyRunners?.length ?? 0) > 0
+        ) {
           cleanSyncedStatusesRef.current.delete(targetMode);
         }
         setLoadingStatusSwitch(false);
         setThreads(res.threads);
-        if (!isTargetedRetry && onlineEpochRef.current === syncOnlineEpoch) {
+        if (onlineEpochRef.current === syncOnlineEpoch) {
           const reconciledRunners = reconcileRunnersWithNewerPresence(
             res.runners,
             recentPresenceByDeviceRef.current,
             syncPresenceEpoch,
           );
-          const reconciledOnlineCount = reconciledRunners.filter(
-            (r) => r.online && r.remoteControlEnabled,
-          ).length;
-          const canMergePartial = runnersFreshRef.current;
-          setRunners((prev) =>
-            res.directoryComplete === false && canMergePartial
-              ? mergePartialRunners(prev, reconciledRunners)
-              : reconciledRunners,
-          );
-          if (
-            controllerStatusRef.current === 'online' &&
-            (res.directoryConfirmed !== false || reconciledOnlineCount > 0)
-          ) {
-            setRunnersFreshTracked(true);
-            setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
+          if (!isTargetedRetry) {
+            const reconciledOnlineCount = reconciledRunners.filter(
+              (r) => r.online && r.remoteControlEnabled,
+            ).length;
+            const canMergePartial = runnersFreshRef.current;
+            setRunners((prev) =>
+              res.directoryComplete === false && canMergePartial
+                ? mergePartialRunners(prev, reconciledRunners)
+                : reconciledRunners,
+            );
+            if (
+              controllerStatusRef.current === 'online' &&
+              (res.directoryConfirmed !== false || reconciledOnlineCount > 0)
+            ) {
+              setRunnersFreshTracked(true);
+              setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
+            }
+          } else {
+            const targetSet = new Set(onlyRunnerIds!);
+            const updatedById = new Map(
+              reconciledRunners
+                .filter((r) => targetSet.has(r.deviceId))
+                .map((r) => [r.deviceId, r]),
+            );
+            if (updatedById.size > 0) {
+              setRunners((prev) => {
+                let changed = false;
+                const next = prev.map((r) => {
+                  const updated = updatedById.get(r.deviceId);
+                  if (!updated) return r;
+                  if (
+                    r.online === updated.online &&
+                    r.remoteControlEnabled === updated.remoteControlEnabled &&
+                    r.linked === updated.linked &&
+                    r.rttMs === updated.rttMs &&
+                    r.path === updated.path &&
+                    r.transport === updated.transport &&
+                    r.busy === updated.busy
+                  ) {
+                    return r;
+                  }
+                  changed = true;
+                  return { ...r, ...updated };
+                });
+                return changed ? next : prev;
+              });
+            }
           }
         }
         const nextBuddies = res.buddies ?? [];
@@ -2329,12 +2372,16 @@ export function App() {
   useEffect(() => {
     const scheduler = new CoalescedSyncScheduler({
       debounceMs: 180,
-      run: (reason, runnerIds) => {
+      run: (reason, runnerIds, meta) => {
         if (
-          runnerIds &&
-          runnerIds.length > 0 &&
-          ((typeof document !== 'undefined' && document.visibilityState !== 'visible') ||
-            controllerStatusRef.current !== 'online')
+          shouldSkipScheduledThreadsSync({
+            reason,
+            runnerIds,
+            visibleOnly: meta?.visibleOnly,
+            requirePrimaryOnline: meta?.requirePrimaryOnline,
+            visibilityState: typeof document !== 'undefined' ? document.visibilityState : 'visible',
+            controllerOnline: controllerStatusRef.current === 'online',
+          })
         ) {
           return Promise.resolve();
         }
@@ -2369,11 +2416,21 @@ export function App() {
   }, [runThreadsSyncNow]);
 
   const scheduleThreadsSync = useCallback(
-    (reason: string, immediate = false) => {
+    (reason: string, immediate = false, onlyRunnerIds?: readonly string[] | null) => {
+      if (
+        shouldSkipScheduledThreadsSync({
+          reason,
+          runnerIds: onlyRunnerIds,
+          visibilityState: typeof document !== 'undefined' ? document.visibilityState : 'visible',
+          controllerOnline: controllerStatusRef.current === 'online',
+        })
+      ) {
+        return;
+      }
       if (syncSchedulerRef.current) {
-        syncSchedulerRef.current.request(reason, immediate);
+        syncSchedulerRef.current.request(reason, immediate, onlyRunnerIds);
       } else {
-        void runThreadsSyncNow(reason);
+        void runThreadsSyncNow(reason, undefined, undefined, false, onlyRunnerIds);
       }
     },
     [runThreadsSyncNow],
@@ -3956,7 +4013,7 @@ export function App() {
             detail: 're-syncing runners',
           }),
         );
-        scheduleThreadsSync('event:link-closed');
+        scheduleThreadsSync('event:link-closed', false, info?.deviceId ? [info.deviceId] : null);
         return;
       }
 
@@ -4033,7 +4090,7 @@ export function App() {
             if (changed) threadsRef.current = next;
             return changed ? next : prev;
           });
-          scheduleThreadsSync(`push:${channel}`);
+          scheduleThreadsSync(`push:${channel}`, false, [deviceId]);
           return;
         }
 
@@ -4155,6 +4212,44 @@ export function App() {
                 ),
               );
             }
+            if (patch && (patch.status === 'archived' || patch.status === 'deleted')) {
+              // Apply terminal status locally to UI rows and the PWA attention badge (including
+              // Buddy member attention keys) so hidden tabs that skip background refresh RPCs
+              // neither keep stale rows nor resurrect previously deleted Buddy members.
+              if (
+                patch.status === 'deleted' ||
+                (patch.status === 'archived' && statusModeRef.current === 'active')
+              ) {
+                const filtered = threadsRef.current.filter((t) => t.id !== threadKey);
+                if (filtered.length !== threadsRef.current.length) {
+                  threadsRef.current = filtered;
+                  setThreads(filtered);
+                }
+              }
+              setThreadActiveAttention(threadKey, false);
+              void closeThreadNotifications(threadKey);
+              const cachedActiveThreads = api.getCachedThreads('active')?.threads ?? [];
+              const activeThreadsById = new Map<string, UnifiedThread>(
+                cachedActiveThreads.map((t) => [t.id, t]),
+              );
+              if (statusModeRef.current === 'active') {
+                for (const t of threadsRef.current) {
+                  activeThreadsById.set(t.id, t);
+                }
+              }
+              const reconciled = reconcileBuddyAttentionAfterTerminalThreadPatch(
+                buddiesRef.current,
+                [...activeThreadsById.values()],
+                threadKey,
+              );
+              if (reconciled.changed) {
+                for (const upd of reconciled.badgeUpdates) {
+                  setThreadActiveAttention(upd.key, upd.needsAttention);
+                }
+                buddiesRef.current = reconciled.buddies;
+                setBuddies(reconciled.buddies);
+              }
+            }
             if (patch && 'clearedAt' in patch && threadKey === activeThreadIdRef.current) {
               const nextClearedAt = parseMessageTimestamp(patch.clearedAt);
               if (nextClearedAt !== activeSessionClearedAtRef.current) {
@@ -4175,7 +4270,7 @@ export function App() {
               }
             }
           }
-          scheduleThreadsSync(`push:${channel}`);
+          scheduleThreadsSync(`push:${channel}`, false, [deviceId]);
           return;
         }
 
@@ -4468,7 +4563,7 @@ export function App() {
               void closeThreadNotifications(dismissedThreadId, reqId);
             }
           }
-          scheduleThreadsSync('push:interaction-dismissed');
+          scheduleThreadsSync('push:interaction-dismissed', false, [deviceId]);
           return;
         }
 
@@ -4547,7 +4642,7 @@ export function App() {
                 return next;
               });
             }
-            scheduleThreadsSync('pending-reconciled-push', true);
+            scheduleThreadsSync('pending-reconciled-push', true, [deviceId]);
           }
           if ((msg.role === 'user' || msg.role === 'assistant') && typeof msg.content === 'string') {
             const preview = msg.content.replace(/\s+/g, ' ').trim();
@@ -5933,7 +6028,7 @@ export function App() {
         ) {
           void api.unsubscribeThread(resolvedThreadId).catch(() => undefined);
         }
-        scheduleThreadsSync('thread-created', true);
+        scheduleThreadsSync('thread-created', true, [finalizedThread.executorId]);
       } catch (err) {
         if (authScopeKeyRef.current !== startScope) return;
         const createdThread =
@@ -6004,7 +6099,9 @@ export function App() {
             ) {
               void api.unsubscribeThread(actualThreadId).catch(() => undefined);
             }
-            scheduleThreadsSync('thread-created-stopped', true);
+            scheduleThreadsSync('thread-created-stopped', true, [
+              createdThread?.executorId || entry.optimisticThread.executorId,
+            ]);
           } else {
             if (activeThreadIdRef.current === threadId) {
               setInTurn(false);
@@ -6060,7 +6157,9 @@ export function App() {
           void api.unsubscribeThread(actualThreadId).catch(() => undefined);
         }
         if (sessionCreated) {
-          scheduleThreadsSync('thread-created-partial', true);
+          scheduleThreadsSync('thread-created-partial', true, [
+            createdThread?.executorId || entry.optimisticThread.executorId,
+          ]);
         }
       }
     },
@@ -6819,7 +6918,7 @@ export function App() {
             ? t('threadMenu.toast.movedToChat')
             : t('threadMenu.toast.movedToProject', { project: nextName ?? workingDir }),
         );
-        scheduleThreadsSync('move-project', true);
+        scheduleThreadsSync('move-project', true, [thread.executorId]);
       } catch {
         showToast(t('threadMenu.toast.moveFailed'), 'error');
       }
@@ -6876,7 +6975,7 @@ export function App() {
         leaveActiveThread(targetId, buddyFallback);
       }
       showToast(t(nextStatus === 'archived' ? 'threadMenu.toast.archived' : 'threadMenu.toast.restored'));
-      scheduleThreadsSync('archive-toggle', true);
+      scheduleThreadsSync('archive-toggle', true, [thread.executorId]);
     },
     [activeBuddy, leaveActiveThread, patchThreadInUiState, scheduleThreadsSync, showToast, t],
   );
@@ -6976,7 +7075,7 @@ export function App() {
         leaveActiveThread(targetId, buddyFallback);
       }
       showToast(t('threadMenu.toast.deleted'));
-      scheduleThreadsSync('delete-thread', true);
+      scheduleThreadsSync('delete-thread', true, [thread.executorId]);
     },
     [activeBuddy, leaveActiveThread, scheduleThreadsSync, showToast, t],
   );
@@ -7305,7 +7404,9 @@ export function App() {
         onShowOlder={() => {
           const nextLimit = 200;
           setLimitPerRunner(nextLimit);
-          void runThreadsSyncNow('show-older', statusMode, nextLimit);
+          limitPerRunnerRef.current = nextLimit;
+          const work = () => runThreadsSyncNow('show-older', statusMode, nextLimit);
+          void (syncSchedulerRef.current ? syncSchedulerRef.current.trackExternal(work) : work());
         }}
         onPrefetchThread={(thread) => {
           void api.prefetchThreadMessages(thread.id);
@@ -8013,7 +8114,7 @@ export function App() {
                     prev.filter((e) => (e.request?.requestId ?? e.requestId) !== requestId),
                   );
                 }
-                scheduleThreadsSync('interaction-resolved', true);
+                scheduleThreadsSync('interaction-resolved', true, [activeThread.executorId]);
               }}
               threadSchedules={activeThreadSchedules}
               onToggleSchedulePause={handleToggleSchedulePause}
@@ -8203,7 +8304,10 @@ export function App() {
               throw error;
             }
           }}
-          onForceSync={() => void runThreadsSyncNow('debug:manual', undefined, undefined, true)}
+          onForceSync={() => {
+            const work = () => runThreadsSyncNow('debug:manual', undefined, undefined, true);
+            void (syncSchedulerRef.current ? syncSchedulerRef.current.trackExternal(work) : work());
+          }}
           onClearSyncDiag={() => setSyncDiag(INITIAL_SYNC_DIAGNOSTICS)}
           onSendDiagnosticsNow={async () => {
             if (!controller) return;

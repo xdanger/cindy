@@ -251,3 +251,64 @@ export function pickPrimaryThreadForBuddy(
   }
   return matching[0] ?? null;
 }
+
+/**
+ * Recomputes Buddy membership and PWA attention badge updates when a single thread receives a
+ * terminal `archived` or `deleted` push patch. Uses `listThreadsForBuddy` against the mode-
+ * independent active threads cache so Archived view never drops attention for remaining active
+ * Buddy members (including cross-runner merged Buddies matched via `memberKeys` / `companionId`).
+ */
+export function reconcileBuddyAttentionAfterTerminalThreadPatch(
+  buddies: readonly BuddyProfile[],
+  activeThreads: readonly UnifiedThread[],
+  removedThreadKey: string,
+): {
+  changed: boolean;
+  buddies: BuddyProfile[];
+  badgeUpdates: Array<{ key: string; needsAttention: boolean }>;
+} {
+  let changed = false;
+  const badgeUpdates: Array<{ key: string; needsAttention: boolean }> = [];
+  const nextBuddies = buddies.map((b) => {
+    const matchedMembers = listThreadsForBuddy(activeThreads, b);
+    const touchesCanonical = b.canonicalThreadId === removedThreadKey;
+    const touchesMemberList = b.memberThreadIds?.includes(removedThreadKey) ?? false;
+    const touchesSessionIds = b.sessionIds.some(
+      (sid) => `${b.executorId}::${sid}` === removedThreadKey,
+    );
+    const touchesMatched = matchedMembers.some((t) => t.id === removedThreadKey);
+    if (!touchesCanonical && !touchesMemberList && !touchesSessionIds && !touchesMatched) {
+      return b;
+    }
+    changed = true;
+    const remainingMemberThreadIds = b.memberThreadIds?.filter((id) => id !== removedThreadKey);
+    const remainingSessionIds = b.sessionIds.filter(
+      (sid) => `${b.executorId}::${sid}` !== removedThreadKey,
+    );
+    const remainingActiveMembers = matchedMembers.filter(
+      (t) => t.id !== removedThreadKey && t.status !== 'archived',
+    );
+    const hasRemainingKnownMembers =
+      remainingActiveMembers.length > 0 ||
+      (remainingMemberThreadIds?.length ?? 0) > 0 ||
+      remainingSessionIds.length > 0;
+    const remainingNeedsYou =
+      remainingActiveMembers.some((t) => t.needsYou) ||
+      (activeThreads.length === 0 && hasRemainingKnownMembers && b.needsYou);
+    const oldBadgeKey = b.canonicalThreadId ?? `buddy:${b.id}`;
+    const nextCanonical = touchesCanonical ? null : b.canonicalThreadId;
+    const newBadgeKey = nextCanonical ?? `buddy:${b.id}`;
+    if (oldBadgeKey !== newBadgeKey) {
+      badgeUpdates.push({ key: oldBadgeKey, needsAttention: false });
+    }
+    badgeUpdates.push({ key: newBadgeKey, needsAttention: remainingNeedsYou });
+    return {
+      ...b,
+      ...(touchesCanonical ? { canonicalThreadId: null, canonicalSessionId: null } : {}),
+      ...(touchesMemberList ? { memberThreadIds: remainingMemberThreadIds } : {}),
+      ...(touchesSessionIds ? { sessionIds: remainingSessionIds } : {}),
+      needsYou: remainingNeedsYou,
+    };
+  });
+  return { changed, buddies: changed ? nextBuddies : [...buddies], badgeUpdates };
+}

@@ -79,6 +79,46 @@ export function shouldSyncOnAuthEvent(input: AuthSyncDecisionInput): boolean {
   return !sameAuthenticatedIdentity || !hasLiveSynced;
 }
 
+export function isBackgroundPushSyncReason(reason: string): boolean {
+  return (
+    reason.startsWith('push:') ||
+    reason === 'pending-reconciled-push' ||
+    reason === 'event:link-closed'
+  );
+}
+
+/**
+ * Decides whether a scheduled threads sync should be skipped before touching the network.
+ *
+ * - `suspend-wake` targeted retries only run while the tab is visible and the primary relay is
+ *   online (`visibility:visible` / `status:online` will run a full sync otherwise).
+ * - Background push triggers (`push:*`, `pending-reconciled-push`, `event:link-closed`) already
+ *   patch local UI state in-memory; firing remote RPCs while a tab is hidden/backgrounded (e.g.
+ *   mobile Safari suspending) leads to doomed 12s timeouts, while returning to the tab always
+ *   triggers `visibility:visible`.
+ */
+export function shouldSkipScheduledThreadsSync(input: {
+  reason: string;
+  runnerIds?: readonly string[] | null;
+  visibleOnly?: boolean;
+  requirePrimaryOnline?: boolean;
+  visibilityState: DocumentVisibilityState | undefined;
+  controllerOnline: boolean;
+}): boolean {
+  const { reason, runnerIds, visibleOnly, requirePrimaryOnline, visibilityState, controllerOnline } = input;
+  const isTargeted = Boolean(runnerIds && runnerIds.length > 0);
+  const needsPrimaryOnline = requirePrimaryOnline ?? (reason === 'suspend-wake' && isTargeted);
+  if (needsPrimaryOnline && !controllerOnline) {
+    return true;
+  }
+  const needsVisible =
+    visibleOnly ?? (isBackgroundPushSyncReason(reason) || (reason === 'suspend-wake' && isTargeted));
+  if (needsVisible && visibilityState !== 'visible') {
+    return true;
+  }
+  return false;
+}
+
 export type SyncTarget = 'threads' | 'messages';
 export type SyncOutcome = 'running' | 'ok' | 'interrupted' | 'coalesced' | 'stale-dropped' | 'error';
 
@@ -241,9 +281,16 @@ export function pushTraceEvent(
   };
 }
 
+export interface CoalescedSyncRunMeta {
+  /** True only when every request coalesced into this run requires a visible tab. */
+  visibleOnly: boolean;
+  /** True only when every request coalesced into this run requires the primary relay to be online. */
+  requirePrimaryOnline: boolean;
+}
+
 export interface CoalescedSyncSchedulerOptions {
   debounceMs: number;
-  run: (reason: string, runnerIds?: string[] | null) => Promise<void>;
+  run: (reason: string, runnerIds?: string[] | null, meta?: CoalescedSyncRunMeta) => Promise<void>;
   onCoalesced?: (reason: string) => void;
   onQueueChange?: (queuedReason: string | null) => void;
 }
@@ -258,12 +305,20 @@ export interface CoalescedSyncSchedulerOptions {
  */
 export class CoalescedSyncScheduler {
   private inFlight = false;
+  private externalInFlightCount = 0;
+  private externalGeneration = 0;
   private pendingReason: string | null = null;
   private pendingRunnerIds: Set<string> | null = null;
+  private pendingVisibleOnly = false;
+  private pendingRequirePrimaryOnline = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
 
   constructor(private readonly opts: CoalescedSyncSchedulerOptions) {}
+
+  private isBusy(): boolean {
+    return this.inFlight || this.externalInFlightCount > 0;
+  }
 
   private mergePendingScope(hadPending: boolean, runnerIds?: readonly string[] | null): void {
     const normalized = runnerIds && runnerIds.length > 0 ? runnerIds : null;
@@ -282,14 +337,93 @@ export class CoalescedSyncScheduler {
     }
   }
 
+  private requestGuards(
+    reason: string,
+    runnerIds?: readonly string[] | null,
+  ): CoalescedSyncRunMeta {
+    const isTargeted = Boolean(runnerIds && runnerIds.length > 0);
+    const isTargetedSuspendWake = reason === 'suspend-wake' && isTargeted;
+    return {
+      visibleOnly: isBackgroundPushSyncReason(reason) || isTargetedSuspendWake,
+      requirePrimaryOnline: isTargetedSuspendWake,
+    };
+  }
+
+  private mergePendingGuards(
+    hadPending: boolean,
+    reason: string,
+    runnerIds?: readonly string[] | null,
+  ): CoalescedSyncRunMeta {
+    const incoming = this.requestGuards(reason, runnerIds);
+    if (!hadPending) return incoming;
+    return {
+      visibleOnly: this.pendingVisibleOnly && incoming.visibleOnly,
+      requirePrimaryOnline: this.pendingRequirePrimaryOnline && incoming.requirePrimaryOnline,
+    };
+  }
+
+  private flushPendingIfIdle(): void {
+    if (this.disposed || this.isBusy() || this.pendingReason === null || this.timer !== null) {
+      return;
+    }
+    const followUp = this.pendingReason;
+    const followUpRunnerIds = this.pendingRunnerIds ? [...this.pendingRunnerIds] : null;
+    const followUpVisibleOnly = this.pendingVisibleOnly;
+    const followUpRequirePrimaryOnline = this.pendingRequirePrimaryOnline;
+    this.pendingReason = null;
+    this.pendingRunnerIds = null;
+    this.pendingVisibleOnly = false;
+    this.pendingRequirePrimaryOnline = false;
+    this.opts.onQueueChange?.(null);
+    // Schedule trailing follow-up on next debounce window so rapid post-sync bursts also merge.
+    this.request(followUp, false, followUpRunnerIds);
+    if (!followUpVisibleOnly) {
+      this.pendingVisibleOnly = false;
+    }
+    if (!followUpRequirePrimaryOnline) {
+      this.pendingRequirePrimaryOnline = false;
+    }
+  }
+
+  /**
+   * Tracks a direct caller-driven sync (e.g. Show Older or manual force refresh) as in-flight so
+   * scheduled background refreshes queue behind it instead of running concurrently and superseding
+   * its result, while immediate foreground actions (e.g. switching Active <-> Archived) can still
+   * supersede the obsolete external read right away.
+   */
+  async trackExternal<T>(work: () => Promise<T>): Promise<T> {
+    const gen = this.externalGeneration;
+    this.externalInFlightCount += 1;
+    try {
+      return await work();
+    } finally {
+      if (this.externalGeneration === gen) {
+        this.externalInFlightCount = Math.max(0, this.externalInFlightCount - 1);
+      }
+      this.flushPendingIfIdle();
+    }
+  }
+
   request(reason: string, immediate = false, runnerIds?: readonly string[] | null): void {
     if (this.disposed) return;
 
-    if (this.inFlight) {
+    const supersedesExternalMode = immediate && reason.startsWith('status-mode:');
+    if (supersedesExternalMode && this.externalInFlightCount > 0) {
+      // A mode switch (`Active <-> Archived`) obsoletes any in-flight external read (e.g. Active
+      // Show Older), so retire its generation immediately and stop it from blocking new-mode syncs.
+      this.externalGeneration += 1;
+      this.externalInFlightCount = 0;
+    }
+
+    const deferBehindBusy = this.inFlight || (this.externalInFlightCount > 0 && !supersedesExternalMode);
+    if (deferBehindBusy) {
       const hadPending = this.pendingReason !== null;
       if (hadPending) {
         this.opts.onCoalesced?.(reason);
       }
+      const mergedGuards = this.mergePendingGuards(hadPending, reason, runnerIds);
+      this.pendingVisibleOnly = mergedGuards.visibleOnly;
+      this.pendingRequirePrimaryOnline = mergedGuards.requirePrimaryOnline;
       this.pendingReason = reason;
       this.mergePendingScope(hadPending, runnerIds);
       this.opts.onQueueChange?.(this.pendingReason);
@@ -305,55 +439,67 @@ export class CoalescedSyncScheduler {
       if (hadPending) {
         this.opts.onCoalesced?.(this.pendingReason!);
       }
+      const mergedGuards = this.mergePendingGuards(hadPending, reason, runnerIds);
       this.mergePendingScope(hadPending, runnerIds);
       const effectiveRunnerIds = this.pendingRunnerIds ? [...this.pendingRunnerIds] : null;
       this.pendingReason = null;
       this.pendingRunnerIds = null;
+      this.pendingVisibleOnly = false;
+      this.pendingRequirePrimaryOnline = false;
       if (hadPending) {
         this.opts.onQueueChange?.(null);
       }
-      void this.execute(reason, effectiveRunnerIds);
+      void this.execute(reason, effectiveRunnerIds, mergedGuards);
       return;
     }
 
     if (this.timer) {
       this.opts.onCoalesced?.(reason);
+      const mergedGuards = this.mergePendingGuards(true, reason, runnerIds);
+      this.pendingVisibleOnly = mergedGuards.visibleOnly;
+      this.pendingRequirePrimaryOnline = mergedGuards.requirePrimaryOnline;
       this.pendingReason = reason;
       this.mergePendingScope(true, runnerIds);
       this.opts.onQueueChange?.(this.pendingReason);
       return;
     }
 
+    const initialGuards = this.mergePendingGuards(false, reason, runnerIds);
+    this.pendingVisibleOnly = initialGuards.visibleOnly;
+    this.pendingRequirePrimaryOnline = initialGuards.requirePrimaryOnline;
     this.pendingReason = reason;
     this.mergePendingScope(false, runnerIds);
     this.opts.onQueueChange?.(this.pendingReason);
     this.timer = setTimeout(() => {
       this.timer = null;
+      if (this.disposed || this.isBusy()) return;
       const next = this.pendingReason ?? reason;
       const nextRunnerIds = this.pendingRunnerIds ? [...this.pendingRunnerIds] : null;
+      const nextMeta: CoalescedSyncRunMeta = {
+        visibleOnly: this.pendingVisibleOnly,
+        requirePrimaryOnline: this.pendingRequirePrimaryOnline,
+      };
       this.pendingReason = null;
       this.pendingRunnerIds = null;
+      this.pendingVisibleOnly = false;
+      this.pendingRequirePrimaryOnline = false;
       this.opts.onQueueChange?.(null);
-      void this.execute(next, nextRunnerIds);
+      void this.execute(next, nextRunnerIds, nextMeta);
     }, this.opts.debounceMs);
   }
 
-  private async execute(reason: string, runnerIds: string[] | null): Promise<void> {
+  private async execute(
+    reason: string,
+    runnerIds: string[] | null,
+    meta: CoalescedSyncRunMeta,
+  ): Promise<void> {
     if (this.disposed) return;
     this.inFlight = true;
     try {
-      await this.opts.run(reason, runnerIds);
+      await this.opts.run(reason, runnerIds, meta);
     } finally {
       this.inFlight = false;
-      if (!this.disposed && this.pendingReason !== null) {
-        const followUp = this.pendingReason;
-        const followUpRunnerIds = this.pendingRunnerIds ? [...this.pendingRunnerIds] : null;
-        this.pendingReason = null;
-        this.pendingRunnerIds = null;
-        this.opts.onQueueChange?.(null);
-        // Schedule trailing follow-up on next debounce window so rapid post-sync bursts also merge.
-        this.request(followUp, false, followUpRunnerIds);
-      }
+      this.flushPendingIfIdle();
     }
   }
 
@@ -372,6 +518,8 @@ export class CoalescedSyncScheduler {
     }
     this.pendingReason = null;
     this.pendingRunnerIds = null;
+    this.pendingVisibleOnly = false;
+    this.pendingRequirePrimaryOnline = false;
     this.opts.onCoalesced?.(absorbed);
     this.opts.onQueueChange?.(null);
     return true;
@@ -385,5 +533,7 @@ export class CoalescedSyncScheduler {
     }
     this.pendingReason = null;
     this.pendingRunnerIds = null;
+    this.pendingVisibleOnly = false;
+    this.pendingRequirePrimaryOnline = false;
   }
 }
