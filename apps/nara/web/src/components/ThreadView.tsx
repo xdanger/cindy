@@ -169,6 +169,8 @@ import { AssistantBody, assistantPlainText } from './AssistantBody';
 import { UserMessageMarkdown } from './MarkdownProse';
 import { ToolMediaStrip } from './DesktopMediaViews';
 import { MessageActionBar } from './MessageActionBar';
+import { AgentMessage } from './AgentMessage';
+import { sameMessageSender, type TranscriptMessageSender } from '../messageSender';
 import { ModelPicker } from './ModelPicker';
 import { PermissionPicker } from './PermissionPicker';
 import {
@@ -354,6 +356,7 @@ export const TranscriptItemRow = memo(
     onPreviewImage,
     onOpenFile,
     onOpenAutomationById,
+    onOpenSender,
     onLoadWorkDetails,
     workDetailsInvalidationRev,
   }: {
@@ -384,6 +387,8 @@ export const TranscriptItemRow = memo(
     onPreviewImage: (target: LightboxImageTarget) => void;
     onOpenFile?: (target: FilePreviewTarget) => void;
     onOpenAutomationById?: (executorId: string, scheduleId: string) => void;
+    /** Present only when the sender of this row has a thread to open. */
+    onOpenSender?: (sender: TranscriptMessageSender) => void;
     onLoadWorkDetails?: (
       ref: HistoryWorkReference & { revision?: string },
       opts?: { signal?: AbortSignal; after?: string },
@@ -419,6 +424,66 @@ export const TranscriptItemRow = memo(
           : t('automations.thread.originLabel')
         : null;
       const clientId = item.clientId;
+      const attachments = hasAttachments ? (
+        <UserMessageAttachments
+          images={item.images}
+          files={item.files}
+          executorId={executorId}
+          executorOnline={executorOnline}
+          workingDir={workingDir}
+          projectDir={projectDir}
+          sessionId={sessionId}
+          remoteHostId={remoteHostId}
+          cacheScope={item.key}
+          visible={visible}
+          onPreviewImage={onPreviewImage}
+        />
+      ) : null;
+      const sender = item.sender;
+      const actionBar = showActionBar ? (
+        <MessageActionBar
+          align={sender ? 'left' : 'right'}
+          copyText={item.text}
+          copyLinkText={copyLinkText}
+          createdAtMs={item.createdAtMs}
+          executorOnline={executorOnline}
+          deleteBlocked={deleteBlocked}
+          forking={forking}
+          onFork={
+            canFork && clientId && onFork
+              ? // A fork continues from the viewer's own words; an agent's are not theirs to resend.
+                () => onFork(clientId, sender ? undefined : item.text || undefined)
+              : undefined
+          }
+          onDelete={canDelete && clientId && onDelete ? () => onDelete(clientId) : undefined}
+          onCopiedLink={onCopiedLink}
+        />
+      ) : null;
+      if (sender) {
+        return (
+          <AgentMessage
+            itemKey={item.key}
+            clientId={clientId}
+            sender={sender}
+            text={item.text}
+            mediaContext={{
+              executorId,
+              executorOnline,
+              workingDir,
+              projectDir,
+              sessionId,
+              remoteHostId,
+              visible,
+              cacheScope: item.key,
+              onPreviewImage,
+            }}
+            attachments={attachments}
+            onOpen={onOpenSender ? () => onOpenSender(sender) : undefined}
+          >
+            {actionBar}
+          </AgentMessage>
+        );
+      }
       return (
         <div
           className={`nara-msg-user-row ${origin && originLabel ? 'has-origin' : ''}`}
@@ -446,43 +511,14 @@ export const TranscriptItemRow = memo(
             </div>
           )}
           <div className={`nara-msg-user-bubble ${hasAttachments ? 'has-attachments' : ''}`}>
-            {hasAttachments && (
-              <UserMessageAttachments
-                images={item.images}
-                files={item.files}
-                executorId={executorId}
-                executorOnline={executorOnline}
-                workingDir={workingDir}
-                projectDir={projectDir}
-                sessionId={sessionId}
-                remoteHostId={remoteHostId}
-                cacheScope={item.key}
-                visible={visible}
-                onPreviewImage={onPreviewImage}
-              />
-            )}
+            {attachments}
             {item.text && (
               <div className="nara-msg-user-text">
                 <UserMessageMarkdown text={item.text} />
               </div>
             )}
           </div>
-          {showActionBar && (
-            <MessageActionBar
-              align="right"
-              copyText={item.text}
-              copyLinkText={copyLinkText}
-              createdAtMs={item.createdAtMs}
-              executorOnline={executorOnline}
-              deleteBlocked={deleteBlocked}
-              forking={forking}
-              onFork={
-                canFork && clientId && onFork ? () => onFork(clientId, item.text || undefined) : undefined
-              }
-              onDelete={canDelete && clientId && onDelete ? () => onDelete(clientId) : undefined}
-              onCopiedLink={onCopiedLink}
-            />
-          )}
+          {actionBar}
         </div>
       );
     }
@@ -623,6 +659,7 @@ export const TranscriptItemRow = memo(
       prev.onPreviewImage !== next.onPreviewImage ||
       prev.onOpenFile !== next.onOpenFile ||
       prev.onOpenAutomationById !== next.onOpenAutomationById ||
+      prev.onOpenSender !== next.onOpenSender ||
       prev.onLoadWorkDetails !== next.onLoadWorkDetails ||
       prev.workDetailsInvalidationRev !== next.workDetailsInvalidationRev
     ) {
@@ -690,6 +727,7 @@ export const TranscriptItemRow = memo(
       if (a.text !== b.text || a.clientId !== b.clientId || a.createdAtMs !== b.createdAtMs) {
         return false;
       }
+      if (!sameMessageSender(a.sender, b.sender)) return false;
       if (
         a.automationOrigin?.scheduleId !== b.automationOrigin?.scheduleId ||
         a.automationOrigin?.scheduleName !== b.automationOrigin?.scheduleName
@@ -843,6 +881,8 @@ export function ThreadView({
   onDeleteSchedule,
   onOpenAutomation,
   onOpenAutomationById,
+  onOpenMessageSender,
+  canOpenMessageSender,
   onScheduleHydrated,
   buddyId = null,
   forkingMessageClientId = null,
@@ -943,6 +983,9 @@ export function ThreadView({
   onDeleteSchedule?: (schedule: UnifiedSchedule) => Promise<void>;
   onOpenAutomation?: (schedule: UnifiedSchedule) => void;
   onOpenAutomationById?: (executorId: string, scheduleId: string) => void;
+  /** Opens the thread of the agent that sent a message into this one. */
+  onOpenMessageSender?: (thread: UnifiedThread, sender: TranscriptMessageSender) => void;
+  canOpenMessageSender?: (thread: UnifiedThread, sender: TranscriptMessageSender) => boolean;
   onScheduleHydrated?: (schedule: UnifiedSchedule) => void;
   buddyId?: string | null;
   forkingMessageClientId?: string | null;
@@ -3624,6 +3667,12 @@ export function ThreadView({
     onDeleteMessageRef.current?.(activeThreadRef.current, messageClientId);
   }, []);
 
+  const onOpenMessageSenderRef = useRef(onOpenMessageSender);
+  onOpenMessageSenderRef.current = onOpenMessageSender;
+  const handleOpenSender = useCallback((sender: TranscriptMessageSender) => {
+    onOpenMessageSenderRef.current?.(activeThreadRef.current, sender);
+  }, []);
+
   const handleMessageLinkCopied = useCallback((ok: boolean) => {
     onToastRef.current?.(
       tRef.current(ok ? 'messageActionBar.linkCopied' : 'messageActionBar.copyLinkFailed'),
@@ -3997,6 +4046,11 @@ export function ThreadView({
         onPreviewImage={setLightboxImage}
         onOpenFile={handleOpenFile}
         onOpenAutomationById={onOpenAutomationById}
+        onOpenSender={
+          item.kind === 'user' && item.sender && canOpenMessageSender?.(activeThread, item.sender)
+            ? handleOpenSender
+            : undefined
+        }
         onLoadWorkDetails={onLoadWorkDetails}
         workDetailsInvalidationRev={workDetailsInvalidationRev}
       />

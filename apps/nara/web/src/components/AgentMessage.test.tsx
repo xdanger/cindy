@@ -1,0 +1,216 @@
+// @vitest-environment jsdom
+// Basis: Nara drew what a collaboration Worker or Lead sent into a thread as the viewer's own
+//   message, in the right-hand bubble. Rows an agent sent now sit on the reply side under the
+//   sender's name (docs/product-rules/message-source.md: the label comes from host-stamped data).
+// Coverage gap: transcriptModel.test.ts and MarkdownProse.test.tsx only cover rows the viewer
+//   wrote; nothing read `agentMeta.origin` for collaboration or cross-task senders.
+// Minimal failing input: a `role: 'user'` row whose content is `{"orcaSource":"worker",…}` and
+//   whose origin is `{ kind: 'orca', senderLabel: 'developer' }` rendered `.nara-msg-user-bubble`.
+// Tier: unit (jsdom; the rows are rendered through ThreadView's real row component)
+import React, { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.hoisted(() => {
+  const store = new Map<string, string>();
+  const storage: Storage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, String(v)),
+    removeItem: (k: string) => void store.delete(k),
+    clear: () => store.clear(),
+    key: (i: number) => [...store.keys()][i] ?? null,
+    get length() {
+      return store.size;
+    },
+  };
+  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
+});
+
+import { I18nProvider } from '../i18n';
+import type { TranscriptMessageSender } from '../messageSender';
+import { buildTranscriptItems, type TranscriptItem } from '../transcriptModel';
+import type { RawMessage } from '../types';
+import { TranscriptItemRow } from './ThreadView';
+
+const orcaRow = (
+  source: 'lead' | 'worker',
+  text: string,
+  origin?: Record<string, unknown>,
+): RawMessage => ({
+  id: 'm-1',
+  clientId: 'm-1',
+  role: 'user',
+  content: JSON.stringify({ orcaSource: source, content: text }),
+  ...(origin ? { agentMeta: { origin: { kind: 'orca', ...origin } } } : {}),
+});
+
+const plainRow = (text: string, agentMeta?: Record<string, unknown>): RawMessage => ({
+  id: 'm-1',
+  clientId: 'm-1',
+  role: 'user',
+  content: text,
+  ...(agentMeta ? { agentMeta } : {}),
+});
+
+function userItem(row: RawMessage): Extract<TranscriptItem, { kind: 'user' }> {
+  const item = buildTranscriptItems([row])[0];
+  if (item?.kind !== 'user') throw new Error('expected one user row');
+  return item;
+}
+
+describe('Messages another agent sent into a thread', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    vi.restoreAllMocks();
+  });
+
+  function renderRow(row: RawMessage, onOpenSender?: (sender: TranscriptMessageSender) => void): void {
+    act(() => {
+      root.render(
+        <I18nProvider initialLocale="en">
+          <TranscriptItemRow
+            item={userItem(row)}
+            executorId="dev-1"
+            executorOnline
+            visible
+            onPreviewImage={() => {}}
+            onOpenSender={onOpenSender}
+          />
+        </I18nProvider>,
+      );
+    });
+  }
+
+  const cases: Array<[string, RawMessage, TranscriptMessageSender | undefined]> = [
+    ['what the viewer typed', plainRow('ship it'), undefined],
+    [
+      'a Worker report',
+      orcaRow('worker', 'done', { senderLabel: 'developer', senderSessionId: 's-w1' }),
+      { kind: 'worker', role: 'developer', sessionId: 's-w1' },
+    ],
+    [
+      'a Worker whose role the host could not find',
+      orcaRow('worker', 'done', { senderLabel: 'Worker', senderSessionId: 's-w1' }),
+      { kind: 'worker', sessionId: 's-w1' },
+    ],
+    ['a row saved before senders were stamped', orcaRow('worker', 'done'), { kind: 'worker' }],
+    [
+      'the Lead, inside a Worker thread',
+      orcaRow('lead', 'next step', { senderLabel: 'Lead', senderSessionId: 's-lead' }),
+      { kind: 'lead', sessionId: 's-lead' },
+    ],
+    [
+      'several automatic reports merged into one row',
+      orcaRow('worker', 'a\n\nb', {
+        senderLabel: '',
+        senderSessionId: 's-w1',
+        autoBridge: true,
+        autoBridgeBatchCount: 3,
+      }),
+      { kind: 'workers', count: 3 },
+    ],
+    [
+      'another task on another device',
+      plainRow('please review', {
+        origin: { kind: 'session', senderSessionId: 'dev-2::s-9', senderSessionTitle: 'Release notes' },
+      }),
+      { kind: 'task', title: 'Release notes', sessionId: 's-9', deviceId: 'dev-2' },
+    ],
+    [
+      'the owner speaking to the group’s Cindy',
+      plainRow('summarise this', {
+        origin: {
+          kind: 'session',
+          groupRequest: { groupId: 'g-1', groupName: 'Team', speakerId: 'u-1', speakerName: 'Kim' },
+        },
+      }),
+      undefined,
+    ],
+    [
+      'a plugin dispatching from a task',
+      plainRow('sync', {
+        origin: { kind: 'session', senderSessionId: 's-9' },
+        sourcePlugin: { pluginId: 'acme-sync', name: 'Sync' },
+      }),
+      undefined,
+    ],
+  ];
+
+  it.each(cases)('attributes %s', (_name, row, sender) => {
+    expect(userItem(row).sender).toEqual(sender);
+  });
+
+  it('shows a Worker report under the Worker’s name instead of in the viewer’s bubble', () => {
+    renderRow(orcaRow('worker', 'Frame time is **3.99 ms**.', { senderLabel: 'developer' }));
+
+    expect(container.querySelector('.nara-msg-user-bubble')).toBeNull();
+    expect(container.querySelector('.nara-msg-agent-name')?.textContent).toBe('developer');
+    expect(container.querySelector('.nara-msg-agent-content strong')?.textContent).toBe('3.99 ms');
+    // Nowhere to go without a known sender thread.
+    expect(container.querySelector('.nara-msg-agent-open')).toBeNull();
+  });
+
+  it.each([
+    ['[Auto-bridged: worker 已完成，系统自动回传结果]', 'Sent automatically on finish'],
+    ['[Auto-bridged: worker 异常终止]', 'Stopped with an error'],
+  ])('reads the host’s %s line as an icon, not as text', (marker, label) => {
+    renderRow(orcaRow('worker', `${marker}\n\nAll three shots match.`, { senderLabel: 'art', autoBridge: true }));
+
+    expect(container.querySelector('.nara-msg-agent-content')?.textContent).toBe('All three shots match.');
+    expect(container.querySelector('.nara-msg-agent-auto')?.getAttribute('aria-label')).toBe(label);
+  });
+
+  it('keeps a bracketed opening line the host did not stamp as automatic', () => {
+    renderRow(orcaRow('worker', '[Auto-bridged: quoted by the Worker]\n\nbody', { senderLabel: 'art' }));
+
+    expect(container.querySelector('.nara-msg-agent-content')?.textContent).toContain('[Auto-bridged: quoted');
+    expect(container.querySelector('.nara-msg-agent-auto')).toBeNull();
+  });
+
+  it('folds a long message to its opening lines until its header is clicked', () => {
+    const fits = { content: 80 };
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('nara-msg-agent-content') ? fits.content : 0;
+    });
+    vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function (this: Element) {
+      return this.classList.contains('nara-msg-agent-body') ? 136 : 0;
+    });
+
+    renderRow(orcaRow('worker', 'short', { senderLabel: 'developer' }));
+    expect(container.querySelector('button.nara-msg-agent-who')).toBeNull();
+
+    fits.content = 900;
+    act(() => root.unmount());
+    root = createRoot(container);
+    renderRow(orcaRow('worker', 'long report', { senderLabel: 'developer' }));
+    const header = container.querySelector<HTMLButtonElement>('button.nara-msg-agent-who');
+    expect(header?.getAttribute('aria-expanded')).toBe('false');
+    expect(container.querySelector('.nara-msg-agent-body.is-cut')).not.toBeNull();
+
+    act(() => header!.click());
+    expect(header?.getAttribute('aria-expanded')).toBe('true');
+    expect(container.querySelector('.nara-msg-agent-body.is-folded')).toBeNull();
+  });
+
+  it('opens the sender’s thread from the link beside its name', () => {
+    const onOpenSender = vi.fn();
+    renderRow(
+      orcaRow('worker', 'done', { senderLabel: 'developer', senderSessionId: 's-w1' }),
+      onOpenSender,
+    );
+
+    act(() => container.querySelector<HTMLButtonElement>('.nara-msg-agent-open')!.click());
+    expect(onOpenSender).toHaveBeenCalledWith({ kind: 'worker', role: 'developer', sessionId: 's-w1' });
+  });
+});

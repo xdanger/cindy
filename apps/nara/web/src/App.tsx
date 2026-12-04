@@ -141,10 +141,12 @@ import {
   parseOrcaRemoteLead,
   projectSidebarThreadsWithOrca,
   resolveOrcaLeadThreadKeyForWorker,
+  resolveMessageSenderTarget,
   resolveWorkerThreadKey,
   saveOrcaPanelCollapsed,
   saveOrcaPanelWidth,
 } from './orca';
+import type { TranscriptMessageSender } from './messageSender';
 import { useOrcaTeam } from './useOrcaTeam';
 import {
   applyStreamingText,
@@ -6317,6 +6319,40 @@ export function App() {
     [isMobile, navigate, openThread, threadById],
   );
 
+  const senderLeadId = activeThread?.id;
+  const orcaWorkers = orcaTeam.workers;
+  const resolveSenderTarget = useCallback(
+    (thread: UnifiedThread, sender: TranscriptMessageSender) =>
+      resolveMessageSenderTarget(
+        thread,
+        sender,
+        thread.id === senderLeadId ? orcaWorkers : [],
+        (threadId) => threadById.has(threadId),
+      ),
+    [senderLeadId, orcaWorkers, threadById],
+  );
+  const canOpenMessageSender = useCallback(
+    (thread: UnifiedThread, sender: TranscriptMessageSender) =>
+      resolveSenderTarget(thread, sender) !== null,
+    [resolveSenderTarget],
+  );
+  const selectOrcaWorker = orcaTeam.selectWorker;
+  const handleOpenMessageSender = useCallback(
+    (thread: UnifiedThread, sender: TranscriptMessageSender) => {
+      const target = resolveSenderTarget(thread, sender);
+      if (!target) return;
+      if (target.kind === 'thread') {
+        handleOpenThreadById(target.threadId);
+        return;
+      }
+      setOrcaPanelCollapsed(false);
+      saveOrcaPanelCollapsed(false);
+      if (compactCollabLayout) setMobileOrcaOpen(true);
+      selectOrcaWorker(target.worker);
+    },
+    [compactCollabLayout, handleOpenThreadById, resolveSenderTarget, selectOrcaWorker],
+  );
+
   const threadsNeedsYouCount = nonBuddyThreads.filter((th) => th.needsYou).length;
   const buddiesNeedsYouCount = buddies.filter((b) => b.needsYou).length;
   const totalNeedsYouCount = threadsNeedsYouCount + buddiesNeedsYouCount;
@@ -7893,6 +7929,8 @@ export function App() {
               onDeleteSchedule={handleDeleteSchedule}
               onOpenAutomation={handleOpenAutomation}
               onOpenAutomationById={handleOpenAutomationById}
+              onOpenMessageSender={handleOpenMessageSender}
+              canOpenMessageSender={canOpenMessageSender}
               onScheduleHydrated={handleScheduleHydrated}
               buddyId={workspaceNavSection === 'buddy' ? (activeBuddy?.id ?? null) : null}
               forkingMessageClientId={forkingMessageClientId}

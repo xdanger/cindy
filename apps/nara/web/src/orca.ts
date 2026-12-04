@@ -4,6 +4,7 @@
 import type { OrcaTeamWorker } from '@cindy/maker-shared/orca-team';
 import { makeThreadKey, parseOrcaRemoteLead } from './net/threads';
 import type { RunnerDevice, UnifiedThread } from './types';
+import type { TranscriptMessageSender } from './messageSender';
 
 export { parseOrcaRemoteLead };
 
@@ -350,4 +351,30 @@ export function saveOrcaPanelCollapsed(collapsed: boolean): void {
   } catch {
     // Ignore storage write failures
   }
+}
+
+/**
+ * Where the link on a message another agent sent leads: a Worker of this Lead opens in its
+ * collaboration panel, anything else as a thread. Null when there is nowhere to go.
+ *
+ * @param workers the roster of `thread` when it is the Lead on screen
+ */
+export function resolveMessageSenderTarget(
+  thread: Pick<UnifiedThread, 'executorId'>,
+  sender: TranscriptMessageSender,
+  workers: readonly OrcaTeamWorker[],
+  hasThread: (threadKey: string) => boolean,
+): { kind: 'worker'; worker: OrcaTeamWorker } | { kind: 'thread'; threadId: string } | null {
+  if (sender.kind === 'workers' || !sender.sessionId) return null;
+  const { sessionId, deviceId } = sender;
+  if (sender.kind === 'worker') {
+    const worker = workers.find((w) =>
+      deviceId
+        ? w.executionDevice?.deviceId === deviceId && w.executionDevice.remoteSessionId === sessionId
+        : w.sessionId === sessionId,
+    );
+    if (worker) return { kind: 'worker', worker };
+  }
+  const threadId = makeThreadKey(deviceId ?? thread.executorId, sessionId);
+  return hasThread(threadId) ? { kind: 'thread', threadId } : null;
 }
