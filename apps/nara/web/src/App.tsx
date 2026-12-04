@@ -7976,6 +7976,7 @@ export function App() {
                       closeTab: displayShortcuts.closeTab,
                     }}
                     onSelectWorker={orcaTeam.selectWorker}
+                    onOpenMessageSender={handleOpenMessageSender}
                     onClosePanel={toggleOrcaPanel}
                     onOpenCreateWorker={() =>
                       setOrcaModalMode({ kind: 'create', leadThreadId: activeThread.id })

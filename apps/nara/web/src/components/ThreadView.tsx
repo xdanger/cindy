@@ -4071,7 +4071,12 @@ export function ThreadView({
         onPreviewImage={setLightboxImage}
         onOpenFile={handleOpenFile}
         onOpenAutomationById={onOpenAutomationById}
-        onOpenSender={onOpenMessageSender ? handleOpenSender : undefined}
+        // Inside the collaboration panel the Lead is the thread beside this one.
+        onOpenSender={
+          onOpenMessageSender && !(embedded && item.kind === 'user' && item.sender?.kind === 'lead')
+            ? handleOpenSender
+            : undefined
+        }
         senderHome={
           item.kind === 'user' && item.sender
             ? resolveMessageSenderHome?.(activeThread, item.sender)

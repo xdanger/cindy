@@ -196,7 +196,7 @@ describe('Messages another agent sent into a thread', () => {
 
     const homeOf = (...known: UnifiedThread[]) =>
       resolveMessageSenderHome(
-        { executorId: 'dev-1' },
+        { executorId: 'dev-1', executorOnline: true },
         resolveMessageSenderTarget({ executorId: 'dev-1' }, userItem(report).sender!, []),
         (threadId) => known.find((thread) => thread.id === threadId),
       );

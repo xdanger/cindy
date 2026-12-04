@@ -265,7 +265,7 @@ describe('Orca collaboration projection and routing helpers', () => {
       sessionId: 's-proxy',
       executionDevice: { deviceId: 'dev-b', remoteSessionId: 's-real-b', deviceName: 'Linux Box', reachable: true },
     });
-    const lead = { executorId: 'dev-a' };
+    const lead = { executorId: 'dev-a', executorOnline: true };
 
     expect(resolveMessageSenderTarget(lead, { kind: 'worker', sessionId: 's-w1' }, [local, remote])).toEqual({
       threadId: 'dev-a::s-w1',
@@ -299,7 +299,15 @@ describe('Orca collaboration projection and routing helpers', () => {
       workingDir: null,
       projectDir: null,
     });
+    // On the Lead's own device the Worker is reachable, but its folder is not known yet.
     const sameDevice = resolveMessageSenderTarget(lead, { kind: 'worker', sessionId: 's-w1' }, [local]);
-    expect(resolveMessageSenderHome(lead, sameDevice, () => undefined)).toBeUndefined();
+    expect(resolveMessageSenderHome(lead, sameDevice, () => undefined)).toEqual({
+      executorId: 'dev-a',
+      sessionId: 's-w1',
+      executorOnline: true,
+      workingDir: null,
+      projectDir: null,
+    });
+    expect(resolveMessageSenderHome(lead, null, () => undefined)).toBeUndefined();
   });
 });

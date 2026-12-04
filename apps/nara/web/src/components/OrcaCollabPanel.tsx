@@ -28,6 +28,7 @@ import {
   resolveMessageSenderTarget,
   resolveWorkerThreadKey,
 } from '../orca';
+import type { TranscriptMessageSender } from '../messageSender';
 import { THREAD_CHAT_TAB_ID } from '../threadTabs';
 import type { RunnerDevice, UnifiedThread } from '../types';
 import { useWorkerThreadSession } from '../useWorkerThreadSession';
@@ -138,6 +139,7 @@ export function OrcaCollabPanel({
   sendMode,
   shortcuts,
   onSelectWorker,
+  onOpenMessageSender,
   onClosePanel,
   onOpenCreateWorker,
   onOpenEditWorker,
@@ -162,6 +164,7 @@ export function OrcaCollabPanel({
     closeTab: string;
   };
   onSelectWorker: (worker: OrcaTeamWorker) => void;
+  onOpenMessageSender?: (thread: UnifiedThread, sender: TranscriptMessageSender) => void;
   onClosePanel: () => void;
   onOpenCreateWorker: () => void;
   onOpenEditWorker: (worker: OrcaTeamWorker) => void;
@@ -549,6 +552,7 @@ export function OrcaCollabPanel({
             onSteerQueuedInput={workerSession.onSteerQueuedInput}
             onArchiveToggle={async () => undefined}
             onResolveInteraction={workerSession.onResolveInteraction}
+            onOpenMessageSender={onOpenMessageSender}
             // Files the Lead names live on the Lead's device, which a Worker's may not be.
             resolveMessageSenderHome={(thread, sender) =>
               sender.kind === 'lead'

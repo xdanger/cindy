@@ -387,12 +387,12 @@ export type MessageSenderHome = Pick<
 
 /**
  * Where the files and images named in a message another agent sent are read: the sender's own
- * thread. A sender on another device whose thread this browser has not synced yet is unreachable
- * there, rather than read off the receiving device under the same path. Undefined when the
- * sender is on the receiving device, or unknown.
+ * thread. Until this browser has synced that thread, its folder is unknown, so only full paths
+ * resolve; and on another device it is unreachable, rather than read off the receiving device
+ * under the same path. Undefined when the host named no sending task.
  */
 export function resolveMessageSenderHome(
-  thread: Pick<UnifiedThread, 'executorId'>,
+  thread: Pick<UnifiedThread, 'executorId' | 'executorOnline'>,
   target: { threadId: string } | null,
   getThread: (threadId: string) => MessageSenderHome | undefined,
 ): MessageSenderHome | undefined {
@@ -400,6 +400,11 @@ export function resolveMessageSenderHome(
   const known = getThread(target.threadId);
   if (known) return known;
   const key = parseThreadKey(target.threadId);
-  if (!key || key.executorId === thread.executorId) return undefined;
-  return { ...key, executorOnline: false, workingDir: null, projectDir: null };
+  if (!key) return undefined;
+  return {
+    ...key,
+    executorOnline: key.executorId === thread.executorId && thread.executorOnline,
+    workingDir: null,
+    projectDir: null,
+  };
 }
