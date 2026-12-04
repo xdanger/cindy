@@ -6063,30 +6063,12 @@ a.nara-pr-card:focus-visible {
   transform: scale(0.92);
 }
 
-/* A running turn shows as a quiet orbit around Stop; it only turns red once the pointer is on it. */
+/* Stop rests as a quiet outline and only turns red once the pointer is on it. */
 .nara-dock .nara-stop-circle {
-  position: relative;
   background: transparent;
   color: var(--nara-fg-secondary);
   box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--nara-fg) 11%, transparent);
   transition: background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease, opacity 0.14s ease, transform 0.12s ease;
-}
-
-.nara-dock .nara-stop-circle::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  padding: 1.5px;
-  border-radius: inherit;
-  background: conic-gradient(from 0deg, transparent 52%, currentColor);
-  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-  -webkit-mask-composite: xor;
-  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
-  animation: nara-spin 1.5s linear infinite;
-}
-
-.nara-dock .nara-stop-circle:disabled::before {
-  display: none;
 }
 
 .nara-dock .nara-stop-circle:hover:not(:disabled) {
@@ -6105,10 +6087,6 @@ a.nara-pr-card:focus-visible {
   .nara-dock .nara-send-circle svg,
   .nara-dock .nara-stop-circle {
     transition: none;
-  }
-
-  .nara-dock .nara-stop-circle::before {
-    animation: none;
   }
 }
 
