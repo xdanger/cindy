@@ -6515,5 +6515,115 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
         await fx3.cleanup();
       }
     });
+
+    it('debits successful routeWait from recovery budget, watches fallback drops after pending-write expiry, and blocks newer offline roster from being cleared by an older replacement session', async () => {
+      // 1. Successful routeWait (3.5s) still debits the shared 6s recovery budget: after 1s redial
+      // + 3.5s session negotiation = 4.5s spent, a subsequent session drop only waits the
+      // remaining 1.5s instead of 5s.
+      const fx1 = await createFixture();
+      try {
+        fx1.fakeAnSocket.pathTo.mockReturnValue('relay' as 'direct');
+        const session1 = fx1.makeSession('0.1.195-1', { hangOpen: true });
+        const session2 = fx1.makeSession('0.1.195-2', { hangOpen: true });
+        const h1 = fx1.attachSession(session1, { emitOnlinePresence: true });
+        const openPromise = fx1.controller.ensureLink('sess-peer');
+        const openExpect = expect(openPromise).rejects.toMatchObject({ code: 'DEVICE_OFFLINE' });
+        await fx1.env.flushMicrotasks();
+
+        // First drop: 1s passive redial wait, then replacement channel takes 3.5s to negotiate session2.
+        fx1.dropSession(session1, h1);
+        await vi.advanceTimersByTimeAsync(1_000);
+        fx1.transport.connectedRelay('sess-peer');
+        await vi.advanceTimersByTimeAsync(3_500);
+        fx1.setActiveSession(session2);
+        const h2 = fx1.attachSessionHandlers();
+        await fx1.env.flushMicrotasks();
+        expect(session2.open).toHaveBeenCalledTimes(1);
+
+        // session2 drops immediately: only 1.5s of the 6s budget remains, so advancing 2s must settle.
+        fx1.dropSession(session2, h2);
+        await vi.advanceTimersByTimeAsync(2_000);
+        await openExpect;
+      } finally {
+        await fx1.cleanup();
+      }
+
+      // 2. Pending write expires during the 6s wait (`lastAttemptUsedAgentNetSession=true`,
+      // `sessionDropRetries=0`) -> raw Device-Link fallback still registers channel-dropped racer
+      // and rejects DEVICE_OFFLINE immediately when the channel drops instead of hanging 30s.
+      const fx2 = await createFixture();
+      try {
+        fx2.fakeAnSocket.pathTo.mockReturnValue('relay' as 'direct');
+        fx2.env.loseNextLinkOpens(2);
+        const sessionOrig = fx2.makeSession('0.1.196-orig');
+        sessionOrig.open.mockResolvedValueOnce({
+          appVersion: '0.1.196-orig',
+          allowlistHash: 'hash-0.1.196',
+          agentNetInvokeEpoch: 'epoch-raw-drop',
+          agentNetResumeOnly: true,
+        } as never);
+        let failWrite: ((res: { ok: false; error: { code: string; message: string } }) => void) | null =
+          null;
+        sessionOrig.request.mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              failWrite = resolve;
+            }) as never,
+        );
+        const origH = fx2.attachSession(sessionOrig, { emitOnlinePresence: true });
+        await fx2.controller.ensureLink('sess-peer');
+
+        const writePromise = fx2.controller.invoke('sess-peer', 'maker:send', [{ text: 'expire' }], {
+          timeoutMs: 5_000,
+        });
+        const writeExpect = expect(writePromise).rejects.toMatchObject({ code: 'DEVICE_OFFLINE' });
+        await fx2.env.flushMicrotasks();
+        fx2.dropSession(null, origH);
+        failWrite!({ ok: false, error: { code: 'DEVICE_OFFLINE', message: 'dropped' } });
+        await fx2.env.flushMicrotasks();
+
+        // Replacement channel stays live without a session; write expires at 5s and 6s recovery
+        // wait finishes at 6s, falling back to unanswered raw Device Link. Dropping the channel
+        // must wake immediately and reject DEVICE_OFFLINE (not wait out the 30s deadline).
+        fx2.transport.connectedRelay('sess-peer');
+        const reopenPromise = fx2.controller.ensureLink('sess-peer');
+        const reopenExpect = expect(reopenPromise).rejects.toMatchObject({ code: 'DEVICE_OFFLINE' });
+        await vi.advanceTimersByTimeAsync(6_500);
+        await writeExpect;
+        expect(
+          fx2.rawSentEnvelopes.filter((env) => env.kind === 'link-open' && env.dst === 'sess-peer'),
+        ).toHaveLength(1);
+        fx2.transport.disconnected('sess-peer', { emitOfflinePresence: true });
+        await reopenExpect;
+      } finally {
+        await fx2.cleanup();
+      }
+
+      // 3. Replacement shared-relay session attaches FIRST, then a newer offline directory update
+      // arrives before the failed old handshake's catch runs -> must NOT clear directoryConfirmedOffline
+      // or dispatch a doomed open on the replacement session.
+      const fx3 = await createFixture();
+      try {
+        fx3.fakeAnSocket.pathTo.mockReturnValue('relay' as 'direct');
+        const sessionStale = fx3.makeSession('0.1.197-stale', { hangOpen: true });
+        const sessionReplacement = fx3.makeSession('0.1.197-replacement', { hangOpen: true });
+        const staleH = fx3.attachSession(sessionStale, { emitOnlinePresence: true });
+        const openPromise = fx3.controller.ensureLink('sess-peer');
+        const openExpect = expect(openPromise).rejects.toMatchObject({ code: 'DEVICE_OFFLINE' });
+        await fx3.env.flushMicrotasks();
+
+        // Fail stale session, attach replacement session on shared relay, then receive a NEWER
+        // offline directory update in the same synchronous turn before the catch resumes.
+        fx3.dropSession(sessionStale, staleH);
+        fx3.transport.connectedRelay('sess-peer');
+        fx3.setActiveSession(sessionReplacement);
+        fx3.attachSessionHandlers();
+        fx3.onDirectory([{ certificate: { deviceId: 'sess-peer' }, online: false } as never]);
+        await openExpect;
+        expect(sessionReplacement.open).not.toHaveBeenCalled();
+      } finally {
+        await fx3.cleanup();
+      }
+    });
   });
 });

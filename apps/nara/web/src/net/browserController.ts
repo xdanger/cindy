@@ -481,6 +481,10 @@ export class BrowserNaraController {
   private agentNetPeerDisconnectedWaiters = new Map<string, Set<() => void>>();
   private agentNetDirectoryWaiters = new Set<(directory?: readonly DeviceView[]) => void>();
   private agentNetRosterOnline: Map<string, boolean> | null = null;
+  private agentNetTopologySeq = 0;
+  private lastAgentNetDirectorySeq = 0;
+  private peerSessionAttachedSeq = new Map<string, number>();
+  private peerDirectoryOfflineSeq = new Map<string, number>();
   private peerLinkInvalidatedWaiters = new Map<string, Set<(reason?: string) => void>>();
   private peerRemoteDisabledWaiters = new Map<string, Set<() => void>>();
   private pendingSubscribes = new Map<string, Map<Topic, Promise<void>>>();
@@ -1161,6 +1165,9 @@ export class BrowserNaraController {
         socket.useSessions({
           laneFor: agentNetSessionLane,
           handlers: (peer) => {
+            if (isCurrentAttempt()) {
+              this.peerSessionAttachedSeq.set(peer, ++this.agentNetTopologySeq);
+            }
             const h = sessionLinks.handlers(peer);
             // Runs after AgentNetSocket commits the session entry so any legacy wait wakes immediately.
             queueMicrotask(() => {
@@ -2172,6 +2179,8 @@ export class BrowserNaraController {
     this.agentNetPeerDisconnectedWaiters.clear();
     this.agentNetDirectoryWaiters.clear();
     this.agentNetRosterOnline = null;
+    this.peerSessionAttachedSeq.clear();
+    this.peerDirectoryOfflineSeq.clear();
     this.peerRemoteDisabledWaiters.clear();
     this.pendingSubscribes.clear();
     this.rehydrateTopics.clear();
@@ -3001,6 +3010,9 @@ export class BrowserNaraController {
     // across `waitForSessionRouteWithinBudget` grace periods and while a stale direct channel is
     // still open) so a doomed in-flight redial cannot mask a confirmed offline peer into a stall.
     let directoryConfirmedOffline = this.isAgentNetRosterConfirmedOffline(deviceId);
+    let directoryOfflineSeq = directoryConfirmedOffline
+      ? (this.peerDirectoryOfflineSeq.get(deviceId) ?? this.lastAgentNetDirectorySeq)
+      : 0;
     const directoryOfflineResolvers = new Set<() => void>();
     const hasLiveNonSharedRelayPath = (): boolean => this.hasLiveNonSharedRelayPath(deviceId);
     const makeDirectoryOfflinePromise = (): Promise<void> => {
@@ -3023,6 +3035,9 @@ export class BrowserNaraController {
       directoryConfirmedOffline = Array.isArray(directory)
         ? this.isAgentNetRosterConfirmedOffline(deviceId)
         : !socket.supports?.(deviceId);
+      directoryOfflineSeq = directoryConfirmedOffline
+        ? (this.peerDirectoryOfflineSeq.get(deviceId) ?? this.lastAgentNetDirectorySeq)
+        : 0;
       notifyDirectoryOfflineIfApplicable();
     };
     this.agentNetDirectoryWaiters.add(onAttemptDirectoryUpdate);
@@ -3101,7 +3116,7 @@ export class BrowserNaraController {
           } finally {
             stopWatchingDisconnect();
             stopWatchingDisconnect = () => undefined;
-            if (inSessionRecovery && !this.sessionLinks?.available(deviceId)) {
+            if (inSessionRecovery) {
               recoveryWaitRemainingMs = Math.max(
                 0,
                 recoveryWaitRemainingMs - Math.max(0, performance.now() - routeWaitStartedAt),
@@ -3424,7 +3439,7 @@ export class BrowserNaraController {
               kind: 'invalidated' as const,
             }));
             const fallbackRacers: Promise<AttemptOutcome>[] = [];
-            if (sessionDropRetries > 0 && !willRouteToSession) {
+            if (inSessionRecovery && !willRouteToSession) {
               fallbackRacers.push(
                 new Promise<{ kind: 'channel-dropped' }>((resolve) => {
                   const checkDropped = () => {
@@ -3475,7 +3490,7 @@ export class BrowserNaraController {
                 invalidatedOutcome,
                 deadlineExceeded,
               ];
-              if (sessionDropRetries > 0) {
+              if (inSessionRecovery) {
                 racers.push(
                   makeRemoteDisabledPromise().then(() => ({ kind: 'remote-disabled' as const })),
                   makeDirectoryOfflinePromise().then(() => ({ kind: 'directory-offline' as const })),
@@ -3544,10 +3559,14 @@ export class BrowserNaraController {
             );
             const currentSession = this.agentNetSocket?.session?.(deviceId) ?? null;
             const currentConnectionId = this.peerConnectionId.get(deviceId);
+            const sessionAttachedSeq = this.peerSessionAttachedSeq.get(deviceId) ?? 0;
+            const hasLiveReplacementSession =
+              currentSession !== null &&
+              currentSession !== sessionBeforeAttempt &&
+              Boolean(this.sessionLinks?.available(deviceId)) &&
+              (!directoryConfirmedOffline || sessionAttachedSeq > directoryOfflineSeq);
             const hasLiveReplacement =
-              (currentSession !== null &&
-                currentSession !== sessionBeforeAttempt &&
-                Boolean(this.sessionLinks?.available(deviceId))) ||
+              hasLiveReplacementSession ||
               (hasLiveNonSharedRelayPath() && currentConnectionId !== connectionIdBeforeAttempt);
             const waitBudgetMs = Math.min(recoveryWaitRemainingMs, Math.max(0, remainingBudgetMs()));
             const canRetrySessionDrop =
@@ -4097,6 +4116,8 @@ export class BrowserNaraController {
   private noteAgentNetDirectoryUpdated(directory?: readonly DeviceView[]): void {
     const prevOnline = this.agentNetRosterOnline;
     const newlyOnline: string[] = [];
+    const snapshotSeq = ++this.agentNetTopologySeq;
+    this.lastAgentNetDirectorySeq = snapshotSeq;
     if (Array.isArray(directory)) {
       const next = new Map<string, boolean>();
       for (const view of directory) {
@@ -4104,8 +4125,13 @@ export class BrowserNaraController {
         if (typeof id === 'string') {
           const isOnline = view.online === true;
           next.set(id, isOnline);
-          if (isOnline && prevOnline !== null && prevOnline.get(id) !== true) {
-            newlyOnline.push(id);
+          if (isOnline) {
+            this.peerDirectoryOfflineSeq.delete(id);
+            if (prevOnline !== null && prevOnline.get(id) !== true) {
+              newlyOnline.push(id);
+            }
+          } else {
+            this.peerDirectoryOfflineSeq.set(id, snapshotSeq);
           }
         }
       }
