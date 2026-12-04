@@ -189,6 +189,7 @@ describe('versionUpdate', () => {
       // Legacy cooldown key and recent reload timestamp must never suppress the visible update notice.
       nara_update_notice_last_shown_at_v1: String(nowMs - 60_000),
       [UPDATE_LAST_RELOAD_KEY]: String(nowMs - 60_000),
+      [AUTO_RELOAD_ON_UPDATE_KEY]: '0',
     });
 
     let remoteVersion = 'build-v2';
@@ -278,13 +279,16 @@ describe('versionUpdate', () => {
     expect(await prewarmLatestAssets(fetchMock)).toBe(false);
   });
 
-  // Basis: Opt-in auto-reload setting must default to OFF so Nara never reloads unexpectedly without user consent.
-  // Coverage gap: Previously unattended auto-reload was always enabled without an opt-in preference gate.
-  // Minimal failing input: Fresh storage + new version + prolonged idle/long-absence return while not busy.
+  // Basis: Auto-reload defaults to ON now that reloads are seamless, but turning it off in Settings must stop
+  // every unattended page reload.
+  // Coverage gap: A fresh profile must read as enabled while an explicit opt-out ('0') must keep Nara from
+  // reloading on idle or long-absence return.
+  // Minimal failing input: Fresh storage reads false, or opted-out storage + new version + prolonged idle reloads.
   // Tier: unit (pure in-memory scheduler & controller logic, zero DOM/network).
-  it('defaults auto-reload to opt-out and never auto-reloads on idle or long-absence return until enabled', async () => {
+  it('defaults auto-reload to on and never auto-reloads on idle or long-absence return once opted out', async () => {
     let nowMs = 150_000_000;
-    const storage = createMemoryStorage();
+    expect(readAutoReloadOnUpdate(createMemoryStorage())).toBe(true);
+    const storage = createMemoryStorage({ [AUTO_RELOAD_ON_UPDATE_KEY]: '0' });
     expect(readAutoReloadOnUpdate(storage)).toBe(false);
 
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -357,7 +361,7 @@ describe('versionUpdate', () => {
   it('persists opt-in toggle, waits until Settings/busy clears when enabled on a pending update, and aborts if disabled mid-prewarm', async () => {
     let nowMs = 180_000_000;
     let busy = true; // e.g., Settings modal is open
-    const storage = createMemoryStorage();
+    const storage = createMemoryStorage({ [AUTO_RELOAD_ON_UPDATE_KEY]: '0' });
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url === '/version.json') {
@@ -435,14 +439,14 @@ describe('versionUpdate', () => {
 
     // User toggles OFF before prewarm finishes, then prewarm completes cleanly
     controller2.setAutoReloadEnabled(false);
-    expect(storage2.getItem(AUTO_RELOAD_ON_UPDATE_KEY)).toBeNull();
+    expect(storage2.getItem(AUTO_RELOAD_ON_UPDATE_KEY)).toBe('0');
     resolveIndex(new Response('<script type="module" src="/assets/v3.js"></script>', { status: 200 }));
     await vi.advanceTimersByTimeAsync(0);
     expect(controller2.getState().prewarmed).toBe(true);
     expect(reloadFn2).not.toHaveBeenCalled();
     expect(controller2.getState().updating).toBe(false);
 
-    // writeAutoReloadOnUpdate fallback works even without removeItem
+    // writeAutoReloadOnUpdate round-trips through setItem-only storage
     const minimalStore = new Map<string, string>();
     const minimalStorage = {
       getItem: (k: string) => minimalStore.get(k) ?? null,
@@ -1721,7 +1725,7 @@ describe('versionUpdate silent UI hot swap policy', () => {
       manifest: initial.manifest ?? UI_ONLY_MANIFEST,
       fetchedUrls: [] as string[],
       onNavFetch: null as (() => void) | null,
-      storage: createMemoryStorage(initial.optIn ? { [AUTO_RELOAD_ON_UPDATE_KEY]: '1' } : {}),
+      storage: createMemoryStorage({ [AUTO_RELOAD_ON_UPDATE_KEY]: initial.optIn ? '1' : '0' }),
       tabStorage: createMemoryStorage(),
       reloadFn: vi.fn(),
       contentOnlyDeploys: 0,

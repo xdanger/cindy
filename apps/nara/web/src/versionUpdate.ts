@@ -1,5 +1,5 @@
 /**
- * Client-side version update detector, asset pre-warmer, and opt-in guarded auto-reloader for Nara.
+ * Client-side version update detector, asset pre-warmer, and guarded auto-reloader for Nara.
  *
  * Design notes (modeled after Amp's update flow, adapted for Nara's pure SPA + Cloudflare Assets):
  * - Polls `/version.json` (`cache: 'no-cache'`) every 5 minutes and on tab return.
@@ -14,8 +14,8 @@
  *     the update prompt appears instead (immediately on failure, otherwise after a grace period),
  *     and the failed build is not retried automatically in that tab.
  *   - Builds that need a full page reload show the rail/sidebar update prompt immediately and
- *     reload automatically only when the user opted in (`AUTO_RELOAD_ON_UPDATE_KEY`), the tab is
- *     visible, and the idle / long-absence conditions hold.
+ *     reload automatically when auto-reload is on (the default; `AUTO_RELOAD_ON_UPDATE_KEY` = '0'
+ *     opts out), the tab is visible, and the idle / long-absence conditions hold.
  * - Every automatic path requires being online, pre-warmed assets, a non-busy app (no running
  *   threads, no unsent draft, no open modal), and clear loop-protection / backoff cooldowns.
  */
@@ -211,11 +211,11 @@ export function getCurrentRuntimeVersion(): string {
 export function readAutoReloadOnUpdate(
   storage: Pick<Storage, 'getItem'> | null | undefined,
 ): boolean {
-  if (!storage) return false;
+  if (!storage) return true;
   try {
-    return storage.getItem(AUTO_RELOAD_ON_UPDATE_KEY) === '1';
+    return storage.getItem(AUTO_RELOAD_ON_UPDATE_KEY) !== '0';
   } catch {
-    return false;
+    return true;
   }
 }
 
@@ -225,13 +225,7 @@ export function writeAutoReloadOnUpdate(
 ): void {
   if (!storage) return;
   try {
-    if (enabled) {
-      storage.setItem(AUTO_RELOAD_ON_UPDATE_KEY, '1');
-    } else if (typeof storage.removeItem === 'function') {
-      storage.removeItem(AUTO_RELOAD_ON_UPDATE_KEY);
-    } else {
-      storage.setItem(AUTO_RELOAD_ON_UPDATE_KEY, '0');
-    }
+    storage.setItem(AUTO_RELOAD_ON_UPDATE_KEY, enabled ? '1' : '0');
   } catch {
     // Ignore storage quota errors
   }
