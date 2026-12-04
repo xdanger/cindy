@@ -5159,8 +5159,23 @@ export function App() {
       return Boolean(s.text || s.thinking || s.tools.length > 0);
     };
 
+    // Search text and opened work folds do not hold back a reload the user asked for, but an
+    // update nobody asked for must not wipe them.
+    const hasViewStateToLose = () => {
+      if (typeof document === 'undefined') return false;
+      if (document.querySelector('.nara-fold-header[aria-expanded="true"]')) return true;
+      const fields = document.querySelectorAll<HTMLInputElement>(
+        'input[type="search"], .nara-search-input, .nara-mobile-search-input, .nara-diag-filter-input',
+      );
+      for (const el of fields) {
+        if (el.value.trim().length > 0) return true;
+      }
+      return false;
+    };
+
     const controller = createVersionUpdateController({
       previewUpdate,
+      wouldLoseUiState: hasViewStateToLose,
       isBusy: () =>
         !authRef.current?.authenticated ||
         !syncStatusKnownRef.current ||

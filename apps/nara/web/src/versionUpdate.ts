@@ -6,12 +6,18 @@
  * - Pre-warms newly deployed `/assets/*` JS/CSS bundles into browser HTTP cache BEFORE calling
  *   `window.location.reload()`, pairing with `index.html`'s inline theme + static app shell
  *   and IndexedDB SWR hydration so reloads feel instantaneous with zero white flash.
- * - Shows the rail/sidebar update prompt immediately whenever a newer build is detected (no notice
- *   cooldown).
- * - Automatic reload is strictly opt-in (off by default via `AUTO_RELOAD_ON_UPDATE_KEY`). When
- *   enabled, reloads cleanly after a short idle pause (or long background return) ONLY when online,
- *   assets are pre-warmed, the app is not busy (no running threads, no unsent draft, no open modal),
- *   and loop-protection / backoff cooldowns allow it.
+ * - Updates are applied by risk tier:
+ *   - A redeploy that changed neither bundle is not an update for this tab and is ignored.
+ *   - UI-only builds (same runtime, hot-swappable through the Thin Shell with zero disconnect) are
+ *     applied silently by default: in a background tab, or in the foreground after a longer idle
+ *     pause with no focused input. A silent swap that fails or aborts never becomes a page reload;
+ *     the update prompt appears instead (immediately on failure, otherwise after a grace period),
+ *     and the failed build is not retried automatically in that tab.
+ *   - Builds that need a full page reload show the rail/sidebar update prompt immediately and
+ *     reload automatically only when the user opted in (`AUTO_RELOAD_ON_UPDATE_KEY`), the tab is
+ *     visible, and the idle / long-absence conditions hold.
+ * - Every automatic path requires being online, pre-warmed assets, a non-busy app (no running
+ *   threads, no unsent draft, no open modal), and clear loop-protection / backoff cooldowns.
  */
 
 import {
@@ -32,10 +38,19 @@ export const AUTO_RELOAD_PREWARM_RETRY_BASE_MS = 60 * 1000;
 export const RELOAD_VISUAL_DELAY_MS = 320;
 export const PREWARM_TIMEOUT_MS = 1_500;
 export const PREWARM_STALL_TIMEOUT_MS = 10_000;
+/** How long a UI-only update may stay pending before the update prompt is shown anyway. */
+export const SILENT_SWAP_NOTICE_GRACE_MS = 2 * 60 * 1000;
+/**
+ * Idle time before a visible tab is swapped without the opt-in. Longer than the opt-in threshold:
+ * the user never asked for this, so a short pause while reading must not remount the UI.
+ */
+export const SILENT_SWAP_FOREGROUND_IDLE_MS = 60 * 1000;
 
 export const UPDATE_LAST_RELOAD_KEY = 'nara_update_last_reload_at_v1';
 export const UPDATE_LAST_AUTO_RELOAD_KEY = 'nara_update_last_auto_reload_v1';
 export const AUTO_RELOAD_ON_UPDATE_KEY = 'nara_auto_reload_on_update_v1';
+/** Per-tab (`sessionStorage`) record of the last automatic hot swap, so sibling tabs each swap on their own. */
+export const UPDATE_LAST_AUTO_SWAP_KEY = 'nara_update_last_auto_swap_v1';
 export const NARA_VERSION_HEADER = 'x-nara-version';
 const UPDATE_SYNC_CHANNEL = 'nara_version_update_v1';
 
@@ -250,10 +265,11 @@ export function markLastReloadAt(
 
 export function readLastAutoReload(
   storage: Pick<Storage, 'getItem'> | null | undefined,
+  key: string = UPDATE_LAST_AUTO_RELOAD_KEY,
 ): LastAutoReloadRecord | null {
   if (!storage) return null;
   try {
-    const raw = storage.getItem(UPDATE_LAST_AUTO_RELOAD_KEY);
+    const raw = storage.getItem(key);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== 'object') return null;
@@ -271,13 +287,11 @@ export function markLastAutoReload(
   storage: Pick<Storage, 'setItem'> | null | undefined,
   version: string,
   now = Date.now(),
+  key: string = UPDATE_LAST_AUTO_RELOAD_KEY,
 ): void {
   if (!storage || !version.trim()) return;
   try {
-    storage.setItem(
-      UPDATE_LAST_AUTO_RELOAD_KEY,
-      JSON.stringify({ version: version.trim(), at: now }),
-    );
+    storage.setItem(key, JSON.stringify({ version: version.trim(), at: now }));
   } catch {
     // Ignore storage quota errors
   }
@@ -516,7 +530,7 @@ export interface IdleReloadScheduler {
 }
 
 /**
- * Schedules unattended reloads when opted in, a new version is pending, and the user is idle or
+ * Schedules unattended updates while enabled, a new version is pending, and the user is idle or
  * returns after a long absence, while strictly respecting `isBusy()` and cooldown guards.
  */
 export function createIdleReloadScheduler(
@@ -695,9 +709,16 @@ export interface VersionUpdateControllerOptions {
   autoReloadEnabled?: boolean;
   previewUpdate?: boolean;
   isBusy: () => boolean;
+  /**
+   * View state a remount would discard and that `isBusy` tolerates for a requested reload (e.g. an
+   * active search or an opened fold). Holds back silent swaps only.
+   */
+  wouldLoseUiState?: () => boolean;
   isOnline?: () => boolean;
   fetchImpl?: typeof fetch;
   storage?: VersionUpdateStorage | null;
+  /** Per-tab storage for hot-swap loop protection (defaults to `sessionStorage`). */
+  tabStorage?: VersionUpdateStorage | null;
   reloadFn?: () => void;
   now?: () => number;
   onStateChange: (state: VersionUpdateState) => void;
@@ -716,6 +737,23 @@ export interface VersionUpdateController {
 
 const ACTIVITY_EVENTS = ['pointerdown', 'keydown', 'touchstart', 'wheel', 'input'] as const;
 
+function readDefaultTabStorage(): VersionUpdateStorage | null {
+  try {
+    return typeof window !== 'undefined' ? (window.sessionStorage ?? null) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A swap remounts the UI, which would drop the focus (and caret) of whatever the user is in. */
+function isEditableElementFocused(): boolean {
+  if (typeof document === 'undefined') return false;
+  const el = document.activeElement as HTMLElement | null;
+  if (!el || typeof el.tagName !== 'string') return false;
+  const tag = el.tagName.toLowerCase();
+  return tag === 'input' || tag === 'textarea' || tag === 'select' || el.isContentEditable === true;
+}
+
 export function createVersionUpdateController(
   options: VersionUpdateControllerOptions,
 ): VersionUpdateController {
@@ -729,6 +767,8 @@ export function createVersionUpdateController(
   const autoReloadSameVersionCooldownMs =
     options.autoReloadSameVersionCooldownMs ?? AUTO_RELOAD_SAME_VERSION_COOLDOWN_MS;
   const prewarmStallTimeoutMs = options.prewarmStallTimeoutMs ?? PREWARM_STALL_TIMEOUT_MS;
+  const tabStorage =
+    options.tabStorage !== undefined ? options.tabStorage : readDefaultTabStorage();
   const fetchImpl = options.fetchImpl ?? ((...args) => fetch(...args));
   const storage =
     options.storage !== undefined
@@ -780,6 +820,9 @@ export function createVersionUpdateController(
   let channel: BroadcastChannel | null = null;
   let activitySeq = 0;
   let latestManifest: VersionManifest | null = null;
+  let noticeGraceTimer: ReturnType<typeof setTimeout> | null = null;
+  let backgroundSwapTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastUserActivityAt = now();
 
   const fetchManifestCoalesced = (): Promise<VersionManifest | null> => {
     if (!inFlightManifestFetch) {
@@ -805,16 +848,61 @@ export function createVersionUpdateController(
       isSafeUiBundleManifest(latestManifest.ui),
     );
 
+  /** A redeploy that changed neither bundle has nothing to apply in this tab. */
+  const isRunningBundles = (manifest: VersionManifest): boolean =>
+    Boolean(
+      shellHost &&
+      currentRuntimeVersion &&
+      currentRuntimeVersion !== 'dev' &&
+      manifest.runtimeVersion === currentRuntimeVersion &&
+      manifest.uiVersion &&
+      manifest.uiVersion === shellHost.currentUiHash,
+    );
+
+  const isDocumentVisible = () =>
+    typeof document === 'undefined' ? true : document.visibilityState === 'visible';
+
+  let hiddenSince: number | null = isDocumentVisible() ? null : now();
+
+  /** A full page reload drops live connections, so only the opt-in may trigger one, and only in view. */
+  const mayAutoReloadPage = (): boolean => state.autoReloadEnabled && isDocumentVisible();
+
+  /** UI-only hot swaps apply by default; anything that needs a reload requires the opt-in. */
+  const isAutoApplyAllowed = (): boolean => canHotSwapLatest() || state.autoReloadEnabled;
+
+  /**
+   * Without the opt-in a swap has to go unnoticed: never while UI state would be lost, and in a
+   * visible tab only after a long quiet spell with no input focused.
+   */
+  const isAutoApplyBlocked = (): boolean => {
+    if (options.isBusy()) return true;
+    if (state.autoReloadEnabled) return false;
+    if (options.wouldLoseUiState?.()) return true;
+    return (
+      isDocumentVisible() &&
+      (isEditableElementFocused() || now() - lastUserActivityAt < SILENT_SWAP_FOREGROUND_IDLE_MS)
+    );
+  };
+
   const commitUpdate = async (
     isAuto: boolean,
     optionsCommit?: {
       shouldCommit?: () => boolean;
+      mayReloadPage?: () => boolean;
+      onSwapped?: () => void;
+      onSwapFailed?: () => void;
       onBeforeReload?: () => void;
     },
   ): Promise<'committed' | 'aborted' | 'failed'> => {
-    let attemptedHotSwap = false;
+    const mayReloadPage = optionsCommit?.mayReloadPage ?? (() => true);
+    let swapFailed = false;
+    // Every exit that leaves a failed swap without a reload reports it, so the caller can stop
+    // retrying that build.
+    const giveUp = <T extends 'aborted' | 'failed'>(result: T): T => {
+      if (swapFailed) optionsCommit?.onSwapFailed?.();
+      return result;
+    };
     if (canHotSwapLatest() && shellHost && latestManifest?.ui) {
-      attemptedHotSwap = true;
       const outcome = await shellHost.swapUi({
         version: latestManifest.version,
         uiVersion: latestManifest.uiVersion,
@@ -823,36 +911,41 @@ export function createVersionUpdateController(
         shouldCommit: optionsCommit?.shouldCommit,
       });
       if (outcome === 'swapped') {
-        optionsCommit?.onBeforeReload?.();
+        optionsCommit?.onSwapped?.();
         return 'committed';
       }
       if (outcome === 'aborted') {
         return 'aborted';
       }
-      if (disposed) return 'aborted';
+      swapFailed = true;
+      if (disposed) return giveUp('aborted');
     }
-    if (isAuto && attemptedHotSwap) {
+    if (!mayReloadPage()) {
+      return giveUp(swapFailed ? 'failed' : 'aborted');
+    }
+    if (isAuto && swapFailed) {
       // Auto-update only prewarmed UI bundle assets; before falling back to a full navigation
       // reload (which drops leader connections), verify navigation HTML + shell assets are reachable.
       const navPrewarmOk = await Promise.race([
         prewarmLatestAssets(fetchImpl, '/'),
         new Promise<boolean>((resolve) => setTimeout(() => resolve(false), PREWARM_TIMEOUT_MS)),
       ]);
-      if (disposed) return 'aborted';
+      if (disposed) return giveUp('aborted');
       if (!navPrewarmOk) {
-        return 'failed';
+        return giveUp('failed');
       }
     }
     if (optionsCommit?.shouldCommit && !optionsCommit.shouldCommit()) {
-      return 'aborted';
+      return giveUp('aborted');
+    }
+    // The opt-in may have been switched off while the fallback was being verified.
+    if (!mayReloadPage()) {
+      return giveUp('failed');
     }
     optionsCommit?.onBeforeReload?.();
     reloadFn();
     return 'committed';
   };
-
-  const isDocumentVisible = () =>
-    typeof document === 'undefined' ? true : document.visibilityState === 'visible';
 
   const emit = () => {
     if (!disposed) {
@@ -874,6 +967,28 @@ export function createVersionUpdateController(
     }
   };
 
+  const clearNoticeGraceTimer = () => {
+    if (noticeGraceTimer !== null) {
+      clearTimeout(noticeGraceTimer);
+      noticeGraceTimer = null;
+    }
+  };
+
+  const clearBackgroundSwapTimer = () => {
+    if (backgroundSwapTimer !== null) {
+      clearTimeout(backgroundSwapTimer);
+      backgroundSwapTimer = null;
+    }
+  };
+
+  /** Surfaces the update prompt for a pending update that was being held back for a silent swap. */
+  const revealNotice = () => {
+    clearNoticeGraceTimer();
+    if (disposed || !state.updateAvailable || state.noticeVisible) return;
+    state = { ...state, noticeVisible: true };
+    emit();
+  };
+
   const abortInFlightPrewarm = () => {
     clearPrewarmStallTimer();
     if (prewarmAbortController) {
@@ -888,9 +1003,36 @@ export function createVersionUpdateController(
     prewarmGen += 1;
   };
 
+  // A full reload wipes memory and can loop on stale HTML across every tab, so its record is shared
+  // (`localStorage`). A hot swap keeps the tab alive, so its record stays per tab and sibling tabs
+  // are free to apply the same build.
+  const readReloadRecord = () => readLastAutoReload(storage);
+  const readApplicableAutoRecord = () =>
+    canHotSwapLatest()
+      ? readLastAutoReload(tabStorage, UPDATE_LAST_AUTO_SWAP_KEY)
+      : readReloadRecord();
+
+  const getRecordCooldownRemainingMs = (record: LastAutoReloadRecord | null): number => {
+    if (!record) return 0;
+    const elapsed = now() - record.at;
+    if (elapsed < 0) return 0;
+    let remaining = 0;
+    if (
+      state.latestVersion &&
+      record.version === state.latestVersion &&
+      elapsed < autoReloadSameVersionCooldownMs
+    ) {
+      remaining = Math.max(remaining, autoReloadSameVersionCooldownMs - elapsed);
+    }
+    if (elapsed < autoReloadMinIntervalMs) {
+      remaining = Math.max(remaining, autoReloadMinIntervalMs - elapsed);
+    }
+    return remaining;
+  };
+
   const isSameVersionCooldownActive = (): boolean => {
-    if (!state.autoReloadEnabled || !state.updateAvailable || !state.latestVersion) return false;
-    const lastAuto = readLastAutoReload(storage);
+    if (!isAutoApplyAllowed() || !state.updateAvailable || !state.latestVersion) return false;
+    const lastAuto = readApplicableAutoRecord();
     if (!lastAuto || lastAuto.version !== state.latestVersion) return false;
     const elapsed = now() - lastAuto.at;
     return elapsed >= 0 && elapsed < autoReloadSameVersionCooldownMs;
@@ -901,31 +1043,15 @@ export function createVersionUpdateController(
 
   const getAutoReloadCooldownRemainingMs = (): number | null => {
     let remaining = 0;
-    const nowMs = now();
     if (nextPrewarmRetryAt !== null) {
-      const retryRemaining = nextPrewarmRetryAt - nowMs;
+      const retryRemaining = nextPrewarmRetryAt - now();
       if (retryRemaining > 0) {
         remaining = Math.max(remaining, retryRemaining);
       } else {
         nextPrewarmRetryAt = null;
       }
     }
-    const lastAuto = readLastAutoReload(storage);
-    if (lastAuto) {
-      const elapsed = nowMs - lastAuto.at;
-      if (elapsed >= 0) {
-        if (
-          state.latestVersion &&
-          lastAuto.version === state.latestVersion &&
-          elapsed < autoReloadSameVersionCooldownMs
-        ) {
-          remaining = Math.max(remaining, autoReloadSameVersionCooldownMs - elapsed);
-        }
-        if (elapsed < autoReloadMinIntervalMs) {
-          remaining = Math.max(remaining, autoReloadMinIntervalMs - elapsed);
-        }
-      }
-    }
+    remaining = Math.max(remaining, getRecordCooldownRemainingMs(readApplicableAutoRecord()));
     return remaining > 0 ? remaining : null;
   };
 
@@ -967,9 +1093,12 @@ export function createVersionUpdateController(
             nextPrewarmRetryAt = null;
             state = { ...state, prewarmed: true };
             emit();
-            if (state.autoReloadEnabled && state.updateAvailable && !options.previewUpdate) {
+            if (state.updateAvailable && !options.previewUpdate) {
               idleScheduler?.notifyUpdateAvailable({ forceReschedule: true });
             }
+          }
+          if (!disposed && prewarmGen === gen) {
+            scheduleBackgroundSwap();
           }
           return ok && prewarmGen === gen;
         })
@@ -990,8 +1119,7 @@ export function createVersionUpdateController(
 
   const markUpdateDetected = (remoteVersion: string, broadcast = true) => {
     const versionChanged = state.latestVersion !== remoteVersion;
-    const alreadyDetected =
-      state.updateAvailable && state.noticeVisible && !versionChanged;
+    const previous = state;
     if (versionChanged) {
       abortInFlightPrewarm();
       prewarmFailureCount = 0;
@@ -1001,10 +1129,23 @@ export function createVersionUpdateController(
       ...state,
       latestVersion: remoteVersion,
       updateAvailable: true,
-      noticeVisible: true,
       ...(versionChanged ? { prewarmed: false } : {}),
     };
-    if (!alreadyDetected) {
+    // A UI-only build is expected to apply silently, so its prompt is held back for a grace period,
+    // unless this tab is barred from applying it on its own. A prompt that is already showing
+    // stays until the update lands.
+    const noticeVisible =
+      previous.noticeVisible || !canHotSwapLatest() || isSameVersionCooldownActive();
+    state = { ...state, noticeVisible };
+    if (noticeVisible) {
+      clearNoticeGraceTimer();
+    } else if (noticeGraceTimer === null) {
+      noticeGraceTimer = setTimeout(() => {
+        noticeGraceTimer = null;
+        revealNotice();
+      }, SILENT_SWAP_NOTICE_GRACE_MS);
+    }
+    if (!previous.updateAvailable || versionChanged || previous.noticeVisible !== noticeVisible) {
       emit();
     }
     const inBackoff = nextPrewarmRetryAt !== null && now() < nextPrewarmRetryAt;
@@ -1012,6 +1153,7 @@ export function createVersionUpdateController(
       void ensurePrewarm();
     }
     idleScheduler?.notifyUpdateAvailable({ forceReschedule: versionChanged });
+    scheduleBackgroundSwap();
     if (broadcast && channel) {
       try {
         channel.postMessage({ type: 'update-available', version: remoteVersion });
@@ -1019,6 +1161,60 @@ export function createVersionUpdateController(
         // Ignore channel errors
       }
     }
+  };
+
+  const clearPendingUpdate = () => {
+    abortInFlightPrewarm();
+    clearNoticeGraceTimer();
+    clearBackgroundSwapTimer();
+    prewarmFailureCount = 0;
+    nextPrewarmRetryAt = null;
+    latestManifest = null;
+    state = {
+      ...state,
+      latestVersion: null,
+      updateAvailable: false,
+      noticeVisible: false,
+      prewarmed: false,
+    };
+  };
+
+  /**
+   * Applies a pending UI-only build while the tab is in the background, so the user returns to the
+   * new UI. Only local state is rechecked here: after a failed attempt nothing is retried until the
+   * tab is visible again or the network comes back.
+   */
+  const scheduleBackgroundSwap = (delayMs?: number) => {
+    clearBackgroundSwapTimer();
+    if (
+      disposed ||
+      isDev ||
+      options.previewUpdate ||
+      isDocumentVisible() ||
+      !state.updateAvailable ||
+      !canHotSwapLatest()
+    ) {
+      return;
+    }
+    // Let a quick flip to another tab and back pass before touching the UI.
+    const settleMs = Math.max(0, idleAutoReloadMs - (hiddenSince === null ? 0 : now() - hiddenSince));
+    backgroundSwapTimer = setTimeout(() => {
+      backgroundSwapTimer = null;
+      if (disposed || isDocumentVisible() || !state.updateAvailable || !canHotSwapLatest()) return;
+      // Prewarm completion re-arms this check.
+      if (!state.prewarmed && prewarmPromise) return;
+      if (prewarmFailureCount > 0 || !isOnline()) return;
+      const cooldown = getAutoReloadCooldownRemainingMs();
+      if (cooldown !== null) {
+        scheduleBackgroundSwap(cooldown);
+        return;
+      }
+      if (isAutoApplyBlocked()) {
+        scheduleBackgroundSwap(idleAutoReloadMs);
+        return;
+      }
+      void triggerReload({ visualDelayMs: 0, auto: true });
+    }, Math.max(0, delayMs ?? settleMs));
   };
 
   const scheduleNextPoll = (delayMs = pollIntervalMs) => {
@@ -1040,10 +1236,14 @@ export function createVersionUpdateController(
       const manifest = await fetchManifestCoalesced();
       if (disposed) return false;
       state = { ...state, lastCheckedAt: now() };
-      if (manifest && manifest.version !== currentVersion) {
+      if (manifest && manifest.version !== currentVersion && !isRunningBundles(manifest)) {
         latestManifest = manifest;
         markUpdateDetected(manifest.version, true);
         return true;
+      }
+      if (manifest && state.updateAvailable) {
+        // The server is back on what this tab already runs: the pending build was withdrawn.
+        clearPendingUpdate();
       }
       emit();
       return false;
@@ -1076,10 +1276,10 @@ export function createVersionUpdateController(
     if (isAuto) {
       if (
         autoReloadInFlight ||
-        !state.autoReloadEnabled ||
         !state.updateAvailable ||
         options.previewUpdate ||
-        !isOnline()
+        !isOnline() ||
+        !(canHotSwapLatest() || mayAutoReloadPage())
       ) {
         return;
       }
@@ -1089,15 +1289,31 @@ export function createVersionUpdateController(
       }
       autoReloadInFlight = true;
       const startActivitySeq = activitySeq;
+      const backOffAfterFailure = (revealPrompt: boolean) => {
+        prewarmFailureCount += 1;
+        const backoffMs = Math.min(
+          pollIntervalMs,
+          AUTO_RELOAD_PREWARM_RETRY_BASE_MS * 2 ** (prewarmFailureCount - 1),
+        );
+        nextPrewarmRetryAt = now() + backoffMs;
+        idleScheduler?.scheduleRetry(backoffMs);
+        // The silent path could not deliver: let the user apply the update by hand.
+        if (revealPrompt) revealNotice();
+      };
       try {
         // If a previous prewarm attempt failed (e.g. build B's hashed assets were replaced by
         // build C), revalidate `/version.json` first so the tab stops retrying vanished URLs.
         if (prewarmFailureCount > 0) {
           await checkNow(true);
           if (disposed || !state.updateAvailable) return;
+          if (!(canHotSwapLatest() || mayAutoReloadPage())) return;
         }
         const targetVersion = state.latestVersion;
-        const prewarmAttempt = ensurePrewarm();
+        let prewarmSettled = false;
+        const prewarmAttempt = ensurePrewarm().then((ok) => {
+          prewarmSettled = true;
+          return ok;
+        });
         const attemptGen = prewarmGen;
         const prewarmOk = await Promise.race([
           prewarmAttempt,
@@ -1117,40 +1333,51 @@ export function createVersionUpdateController(
 
         // Require confirmed asset prewarm so offline/failing reloads never break a working session.
         if (!prewarmOk) {
-          prewarmFailureCount += 1;
-          const backoffMs = Math.min(
-            pollIntervalMs,
-            AUTO_RELOAD_PREWARM_RETRY_BASE_MS * 2 ** (prewarmFailureCount - 1),
-          );
-          nextPrewarmRetryAt = now() + backoffMs;
-          idleScheduler?.scheduleRetry(backoffMs);
+          // A download that is merely slow re-arms the attempt when it lands; only a real failure
+          // is worth showing the prompt for.
+          backOffAfterFailure(prewarmSettled);
           return;
         }
         prewarmFailureCount = 0;
         nextPrewarmRetryAt = null;
 
-        // Recheck opt-in, connectivity, busy state, intervening user activity, visibility, and cooldown
-        // right before committing navigation (and again inside `swapUi` after CSS/ESM finish loading)
+        // Recheck the target build, policy, connectivity, busy state, intervening user activity or
+        // tab switches, and cooldown right before committing (and again inside `swapUi` after CSS/ESM finish loading)
         // so typing/attachments or disabling the toggle are respected without interrupting work.
         const canStillCommitAuto = () =>
           !disposed &&
-          state.autoReloadEnabled &&
+          state.latestVersion === targetVersion &&
+          (canHotSwapLatest() || mayAutoReloadPage()) &&
           isOnline() &&
-          !options.isBusy() &&
+          !isAutoApplyBlocked() &&
           activitySeq === startActivitySeq &&
-          isDocumentVisible() &&
           getAutoReloadCooldownRemainingMs() === null;
 
         if (state.updating || !canStillCommitAuto()) {
           syncManifestPolling();
           idleScheduler?.activity();
+          scheduleBackgroundSwap(idleAutoReloadMs);
           return;
         }
 
+        const recordAutoSwap = () => {
+          if (targetVersion) {
+            markLastAutoReload(tabStorage, targetVersion, now(), UPDATE_LAST_AUTO_SWAP_KEY);
+          }
+        };
         state = { ...state, updating: true };
         emit();
         const outcome = await commitUpdate(true, {
           shouldCommit: canStillCommitAuto,
+          mayReloadPage: () =>
+            mayAutoReloadPage() && getRecordCooldownRemainingMs(readReloadRecord()) === 0,
+          onSwapped: recordAutoSwap,
+          // A build that failed to swap is not staged again in this tab until the cooldown passes
+          // or a newer build ships; the prompt stays available for a manual update.
+          onSwapFailed: () => {
+            recordAutoSwap();
+            revealNotice();
+          },
           onBeforeReload: () => {
             const reloadAt = now();
             markLastReloadAt(storage, reloadAt);
@@ -1162,18 +1389,15 @@ export function createVersionUpdateController(
         if (outcome === 'failed' && !disposed) {
           state = { ...state, updating: false };
           emit();
-          prewarmFailureCount += 1;
-          const backoffMs = Math.min(
-            pollIntervalMs,
-            AUTO_RELOAD_PREWARM_RETRY_BASE_MS * 2 ** (prewarmFailureCount - 1),
-          );
-          nextPrewarmRetryAt = now() + backoffMs;
-          idleScheduler?.scheduleRetry(backoffMs);
+          backOffAfterFailure(true);
+          // The failed build stays barred here, so keep looking for the one that replaces it.
+          syncManifestPolling();
         } else if (outcome === 'aborted' && !disposed) {
           state = { ...state, updating: false };
           emit();
           syncManifestPolling();
           idleScheduler?.activity();
+          scheduleBackgroundSwap(idleAutoReloadMs);
         }
       } finally {
         autoReloadInFlight = false;
@@ -1197,11 +1421,10 @@ export function createVersionUpdateController(
     await Promise.all([prewarmWithCap, visualDelay]);
     if (disposed) return;
 
-    await commitUpdate(false, {
-      onBeforeReload: () => {
-        markLastReloadAt(storage, now());
-      },
-    });
+    const markManualReload = () => {
+      markLastReloadAt(storage, now());
+    };
+    await commitUpdate(false, { onSwapped: markManualReload, onBeforeReload: markManualReload });
   };
 
   const applyAutoReloadEnabled = (enabled: boolean, persist: boolean) => {
@@ -1217,7 +1440,7 @@ export function createVersionUpdateController(
     }
     state = { ...state, autoReloadEnabled: next };
     emit();
-    idleScheduler?.setEnabled(next);
+    idleScheduler?.setEnabled(isAutoApplyAllowed());
     syncManifestPolling();
   };
 
@@ -1259,6 +1482,7 @@ export function createVersionUpdateController(
     }
     checkedObservedVersions.add(observed);
     if (manifest && manifest.version === observed) {
+      if (isRunningBundles(manifest)) return;
       latestManifest = manifest;
       markUpdateDetected(manifest.version, true);
       return;
@@ -1277,40 +1501,61 @@ export function createVersionUpdateController(
       channel.onmessage = (event: MessageEvent) => {
         const data = event.data as { type?: unknown; version?: unknown } | null;
         if (
-          data?.type === 'update-available' &&
-          typeof data.version === 'string' &&
-          data.version !== currentVersion
+          data?.type !== 'update-available' ||
+          typeof data.version !== 'string' ||
+          data.version === currentVersion
         ) {
-          markUpdateDetected(data.version, false);
-          if (shellHost && latestManifest?.version !== data.version) {
-            void fetchManifestCoalesced().then((manifest) => {
-              if (!disposed && manifest && manifest.version === state.latestVersion) {
-                latestManifest = manifest;
-              }
-            });
-          }
+          return;
         }
+        const announced = data.version;
+        if (!shellHost || latestManifest?.version === announced) {
+          markUpdateDetected(announced, false);
+          return;
+        }
+        // Learn whether the announced build can hot swap before surfacing it, so a UI-only build
+        // stays silent in this tab too.
+        const pendingAtRequest = state.latestVersion;
+        void fetchManifestCoalesced().then((manifest) => {
+          // Another route may have detected a build while this lookup was in flight; a late answer
+          // must not replace it.
+          if (disposed || state.latestVersion !== pendingAtRequest) return;
+          if (manifest && manifest.version !== currentVersion) {
+            // The server's answer outranks the announcement: overlapping announcements share one
+            // lookup, and it names the build that is live now.
+            if (isRunningBundles(manifest)) return;
+            latestManifest = manifest;
+            markUpdateDetected(manifest.version, false);
+            return;
+          }
+          markUpdateDetected(announced, false);
+        });
       };
     } catch {
       channel = null;
     }
   }
 
-  // Opt-in idle & background-return auto-reload scheduler
+  // Foreground idle & background-return scheduler: silent UI hot swaps by default, page reloads
+  // only with the opt-in.
   const idleScheduler: IdleReloadScheduler | null = !isDev
     ? createIdleReloadScheduler({
         idleMs: idleAutoReloadMs,
         longAbsenceMs: longAbsenceReloadMs,
         minIntervalMs: null,
         now,
-        isEnabled: () => state.autoReloadEnabled,
+        isEnabled: isAutoApplyAllowed,
         isVisible: isDocumentVisible,
-        isBusy: options.isBusy,
+        isBusy: isAutoApplyBlocked,
         isUpdatePending: () => state.updateAvailable && !options.previewUpdate,
         lastReloadAt: () => readLastReloadAt(storage),
         getCooldownRemainingMs: getAutoReloadCooldownRemainingMs,
         checkForUpdate: checkNow,
-        onReload: () => {
+        onReload: (reason) => {
+          if (reason === 'return' && !state.autoReloadEnabled) {
+            // Without the opt-in, never swap the instant the user comes back; wait for a quiet moment.
+            idleScheduler?.activity();
+            return;
+          }
           void triggerReload({ visualDelayMs: 0, auto: true });
         },
       })
@@ -1328,9 +1573,14 @@ export function createVersionUpdateController(
 
   const onActivity = () => {
     activitySeq += 1;
+    lastUserActivityAt = now();
     idleScheduler?.activity();
   };
   const onVisibilityChange = () => {
+    // A tab switch invalidates any automatic attempt that started on the other side of it.
+    activitySeq += 1;
+    hiddenSince = isDocumentVisible() ? null : now();
+    if (isDocumentVisible()) lastUserActivityAt = now();
     if (!isDocumentVisible()) {
       clearPollTimer();
     } else if (!isDev && !options.previewUpdate && shouldPollManifest()) {
@@ -1342,15 +1592,17 @@ export function createVersionUpdateController(
       }
     }
     idleScheduler?.visibilityChanged();
+    scheduleBackgroundSwap();
   };
   const onOnline = () => {
-    if (disposed || !state.updateAvailable || !state.autoReloadEnabled) return;
+    if (disposed || !state.updateAvailable || !isAutoApplyAllowed()) return;
     if (!state.prewarmed) {
       abortInFlightPrewarm();
     }
     prewarmFailureCount = 0;
     nextPrewarmRetryAt = null;
     idleScheduler?.scheduleRetry(0);
+    scheduleBackgroundSwap();
   };
   const onStorage = (event: StorageEvent) => {
     if (event.storageArea && typeof window !== 'undefined' && event.storageArea !== window.localStorage) {
@@ -1392,6 +1644,8 @@ export function createVersionUpdateController(
       disposed = true;
       unsubscribeObservedVersion?.();
       clearPollTimer();
+      clearNoticeGraceTimer();
+      clearBackgroundSwapTimer();
       abortInFlightPrewarm();
       if (shortcutResetTimer !== null) {
         clearTimeout(shortcutResetTimer);
