@@ -120,7 +120,10 @@ function StateGlyph({ status, pending, animate }: { status: OkPrStatus | null; p
   );
 }
 
-/** Check results as proportions of one bar; the part still running carries a moving light. */
+/**
+ * Check results as one bar, a segment in its own colour for each kind that has any: passed,
+ * skipped, failed, then the ones still running, which carry a moving light.
+ */
 function ChecksMeter({ status, label }: { status: OkPrStatus; label: string }) {
   const checks = status.checks;
   if (!checks || checks.total <= 0) return null;
@@ -132,14 +135,14 @@ function ChecksMeter({ status, label }: { status: OkPrStatus; label: string }) {
   ];
   return (
     <span className="nara-pr-meter" role="img" aria-label={label} title={label}>
-      {parts.map(([kind, count]) => (
+      {parts.filter(([, count]) => count > 0).map(([kind, count]) => (
         <span
           key={kind}
           className="nara-pr-meter-part"
           data-kind={kind}
           style={{ flexGrow: Math.max(0, count) }}
         >
-          {kind === 'pending' && count > 0 && <span className="nara-pr-meter-sheen" />}
+          {kind === 'pending' && <span className="nara-pr-meter-sheen" />}
         </span>
       ))}
     </span>
@@ -256,6 +259,7 @@ function PrCard({
         <span className="nara-pr-card-title">{prCardTitle(title)}</span>
         <span className="nara-pr-card-meta">
           <span className="nara-pr-card-id">{`${idPrefix}${number}`}</span>
+          {status && live && <ChecksMeter status={status} label={checksLabel} />}
           <span className="nara-pr-card-marks">
             {HeadlineIcon && (
               <Swap
@@ -280,7 +284,6 @@ function PrCard({
           </span>
         </span>
       </span>
-      {status && live && <ChecksMeter status={status} label={checksLabel} />}
       <span ref={flashRef} className="nara-pr-card-flash" aria-hidden="true" />
     </>
   );

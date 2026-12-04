@@ -3428,7 +3428,7 @@ button.nara-activity-file:disabled .nara-activity-file-name {
 }
 
 /* Pull request cards. One row under the conversation, a fixed height however many requests the
-   task has gathered. A card's border and glyph carry its state, its bottom edge its checks. */
+   task has gathered. A card's border and glyph carry its state, a coloured bar its checks. */
 .nara-pr-panel {
   --pr-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --pr-good: var(--nara-green);
@@ -3599,6 +3599,11 @@ a.nara-pr-card:focus-visible {
   margin-left: auto;
 }
 
+.nara-pr-card-id {
+  flex-shrink: 0;
+  max-width: 60%;
+}
+
 .nara-pr-card-mark,
 .nara-pr-card-mark > span {
   display: inline-flex;
@@ -3664,24 +3669,21 @@ a.nara-pr-card:focus-visible {
   pointer-events: none;
 }
 
-/* The checks, as proportions of a line along the card's bottom edge. */
+/* The checks, between the number and the marks: one bar, a coloured segment per kind. */
 .nara-pr-meter {
-  position: absolute;
-  right: 13px;
-  bottom: -1px;
-  left: 13px;
   display: flex;
-  height: 2px;
-  overflow: hidden;
-  border-radius: 1px;
-  background: color-mix(in srgb, var(--nara-fg-muted) 22%, var(--nara-surface));
+  flex: 1 1 auto;
+  gap: 2px;
+  min-width: 28px;
+  height: 4px;
 }
 
 .nara-pr-meter-part {
   position: relative;
   flex-basis: 0;
-  min-width: 0;
+  min-width: 3px;
   overflow: hidden;
+  border-radius: 2px;
   transition: flex-grow 0.6s var(--pr-ease);
 }
 
@@ -3690,7 +3692,7 @@ a.nara-pr-card:focus-visible {
 }
 
 .nara-pr-meter-part[data-kind='pending'] {
-  background: color-mix(in srgb, var(--pr-wait) 42%, var(--nara-surface));
+  background: color-mix(in srgb, var(--pr-wait) 45%, transparent);
 }
 
 .nara-pr-meter-part[data-kind='passed'] {
@@ -3698,7 +3700,7 @@ a.nara-pr-card:focus-visible {
 }
 
 .nara-pr-meter-part[data-kind='skipped'] {
-  background: color-mix(in srgb, var(--nara-fg-muted) 50%, var(--nara-surface));
+  background: color-mix(in srgb, var(--nara-fg-muted) 45%, transparent);
 }
 
 .nara-pr-meter-sheen {

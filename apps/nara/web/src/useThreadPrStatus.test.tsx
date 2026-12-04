@@ -330,7 +330,14 @@ describe('PrStatusPanel', () => {
     expect(card.querySelector('.nara-pr-card-title')!.textContent).toBe('add the thing');
     expect(card.querySelector('.nara-pr-card-id')!.textContent).toBe('#7');
     expect([...card.querySelectorAll('.nara-pr-card-mark')].map((mark) => mark.textContent)).toEqual(['2', '3']);
-    expect(card.querySelector('.nara-pr-meter')).not.toBeNull();
+    // The checks bar has a segment, in its own colour, for each kind that has any.
+    expect(
+      [...card.querySelectorAll<HTMLElement>('.nara-pr-meter-part')].map((part) => [part.dataset.kind, part.style.flexGrow]),
+    ).toEqual([
+      ['passed', '3'],
+      ['failed', '2'],
+      ['pending', '1'],
+    ]);
     expect(card.getAttribute('aria-label')).toBe(
       'acme/app#7 · feat(app): add the thing · 2 checks failed · Failed 2 · Running 1 · Passed 3 · Unresolved review comments 3',
     );
