@@ -3,8 +3,10 @@ import {
   CoalescedSyncScheduler,
   INITIAL_SYNC_DIAGNOSTICS,
   getActiveSyncErrorCount,
+  isBackgroundPushSyncReason,
   isCleanThreadsSyncResult,
   pushSyncRun,
+  shouldSkipScheduledThreadsSync,
   shouldSyncOnAuthEvent,
 } from './syncDiagnostics';
 
@@ -423,6 +425,259 @@ describe('CoalescedSyncScheduler & SyncDiagnostics', () => {
       expect(scheduler.absorbPendingTargeted()).toBe(false);
       await vi.advanceTimersByTimeAsync(100);
       expect(calls[3]).toEqual({ reason: 'presence', runnerIds: null });
+
+      scheduler.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Basis: Production 2026-12-04T05:09:42.496Z (`5acbed3f6c`, iPhone Safari SG->CN): a single
+  //   `push:local-db:sessions:patched` triggered a global 5-runner fan-out sync (including when
+  //   hidden/suspending) and timed out all 5 runners at 12,588ms.
+  // Coverage gap: prior tests did not cover visibility gating for background push syncs or
+  //   preserving higher-priority pending reasons when background pushes coalesce into a queue.
+  // Minimal failing input: (1) `push:local-db:sessions:patched` with `visibilityState: 'hidden'`,
+  //   (2) queued `status:online` / `archive-toggle` followed by `push:local-db:sessions:patched`.
+  // Tier: unit
+  it('skips hidden background push syncs without dropping user actions and preserves non-push reasons when coalescing', async () => {
+    expect(isBackgroundPushSyncReason('push:local-db:sessions:patched')).toBe(true);
+    expect(isBackgroundPushSyncReason('pending-reconciled-push')).toBe(true);
+    expect(isBackgroundPushSyncReason('event:link-closed')).toBe(true);
+    expect(isBackgroundPushSyncReason('archive-toggle')).toBe(false);
+
+    // Background push triggers skip while hidden, run while visible (even when primary is
+    // reconnecting so compatibility-relay runners stay responsive).
+    expect(
+      shouldSkipScheduledThreadsSync({
+        reason: 'push:local-db:sessions:patched',
+        runnerIds: ['dev-a'],
+        visibilityState: 'hidden',
+        controllerOnline: true,
+      }),
+    ).toBe(true);
+    expect(
+      shouldSkipScheduledThreadsSync({
+        reason: 'push:local-db:sessions:patched',
+        runnerIds: ['dev-a'],
+        visibilityState: 'visible',
+        controllerOnline: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldSkipScheduledThreadsSync({
+        reason: 'event:link-closed',
+        runnerIds: ['dev-a'],
+        visibilityState: 'hidden',
+        controllerOnline: true,
+      }),
+    ).toBe(true);
+
+    // Targeted suspend-wake retries skip when hidden or primary offline, but widened global passes run.
+    expect(
+      shouldSkipScheduledThreadsSync({
+        reason: 'suspend-wake',
+        runnerIds: ['dev-a'],
+        visibilityState: 'visible',
+        controllerOnline: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldSkipScheduledThreadsSync({
+        reason: 'suspend-wake',
+        runnerIds: null,
+        visibilityState: 'visible',
+        controllerOnline: false,
+      }),
+    ).toBe(false);
+
+    // Explicit user mutations and global recovery syncs are never skipped by background guards.
+    expect(
+      shouldSkipScheduledThreadsSync({
+        reason: 'archive-toggle',
+        runnerIds: ['dev-a'],
+        visibilityState: 'hidden',
+        controllerOnline: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldSkipScheduledThreadsSync({
+        reason: 'status:online',
+        runnerIds: null,
+        visibilityState: 'hidden',
+        controllerOnline: true,
+      }),
+    ).toBe(false);
+
+    vi.useFakeTimers();
+    try {
+      const calls: Array<{
+        reason: string;
+        runnerIds: string[] | null | undefined;
+        visibleOnly: boolean | undefined;
+        requirePrimaryOnline: boolean | undefined;
+      }> = [];
+      let releaseFirst: (() => void) | null = null;
+      const scheduler = new CoalescedSyncScheduler({
+        debounceMs: 100,
+        run: async (reason, runnerIds, meta) => {
+          calls.push({
+            reason,
+            runnerIds,
+            visibleOnly: meta?.visibleOnly,
+            requirePrimaryOnline: meta?.requirePrimaryOnline,
+          });
+          if (calls.length === 1) {
+            await new Promise<void>((resolve) => {
+              releaseFirst = resolve;
+            });
+          }
+        },
+      });
+
+      // Two distinct targeted pushes coalesce into their union without fanning out globally.
+      scheduler.request('push:local-db:sessions:patched', false, ['dev-a']);
+      scheduler.request('push:local-db:sessions:created', false, ['dev-b']);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(calls[0]).toEqual({
+        reason: 'push:local-db:sessions:created',
+        runnerIds: ['dev-a', 'dev-b'],
+        visibleOnly: true,
+        requirePrimaryOnline: false,
+      });
+
+      // While in flight, a global `status:online` followed by a targeted background push clears
+      // `visibleOnly` (so hiding the tab cannot skip the coalesced global sync).
+      scheduler.request('status:online', false);
+      scheduler.request('push:local-db:sessions:patched', false, ['dev-a']);
+      releaseFirst!();
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(calls[1]).toEqual({
+        reason: 'push:local-db:sessions:patched',
+        runnerIds: null,
+        visibleOnly: false,
+        requirePrimaryOnline: false,
+      });
+      expect(
+        shouldSkipScheduledThreadsSync({
+          reason: calls[1]!.reason,
+          runnerIds: calls[1]!.runnerIds,
+          visibleOnly: calls[1]!.visibleOnly,
+          requirePrimaryOnline: calls[1]!.requirePrimaryOnline,
+          visibilityState: 'hidden',
+          controllerOnline: true,
+        }),
+      ).toBe(false);
+
+      // During debounce, a targeted user mutation (`archive-toggle`) followed by a background push
+      // on another runner clears `visibleOnly` while unioning both runner IDs.
+      scheduler.request('archive-toggle', false, ['dev-a']);
+      scheduler.request('push:local-db:sessions:patched', false, ['dev-c']);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(calls[2]).toEqual({
+        reason: 'push:local-db:sessions:patched',
+        runnerIds: ['dev-a', 'dev-c'],
+        visibleOnly: false,
+        requirePrimaryOnline: false,
+      });
+      expect(
+        shouldSkipScheduledThreadsSync({
+          reason: calls[2]!.reason,
+          runnerIds: calls[2]!.runnerIds,
+          visibleOnly: calls[2]!.visibleOnly,
+          requirePrimaryOnline: calls[2]!.requirePrimaryOnline,
+          visibilityState: 'hidden',
+          controllerOnline: false,
+        }),
+      ).toBe(false);
+
+      // Merging an explicit targeted refresh (`interaction-resolved`) with `suspend-wake` clears
+      // `requirePrimaryOnline` so primary disconnect cannot drop the explicit refresh.
+      scheduler.request('interaction-resolved', false, ['dev-a']);
+      scheduler.request('suspend-wake', false, ['dev-b']);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(calls[3]).toEqual({
+        reason: 'suspend-wake',
+        runnerIds: ['dev-a', 'dev-b'],
+        visibleOnly: false,
+        requirePrimaryOnline: false,
+      });
+      expect(
+        shouldSkipScheduledThreadsSync({
+          reason: calls[3]!.reason,
+          runnerIds: calls[3]!.runnerIds,
+          visibleOnly: calls[3]!.visibleOnly,
+          requirePrimaryOnline: calls[3]!.requirePrimaryOnline,
+          visibilityState: 'visible',
+          controllerOnline: false,
+        }),
+      ).toBe(false);
+
+      // Mixed background batch (`suspend-wake` + `push:*`) keeps `visibleOnly: true` so hiding the
+      // tab before debounce fires still skips the entire background batch.
+      scheduler.request('suspend-wake', false, ['dev-a']);
+      scheduler.request('push:local-db:sessions:patched', false, ['dev-b']);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(calls[4]).toEqual({
+        reason: 'push:local-db:sessions:patched',
+        runnerIds: ['dev-a', 'dev-b'],
+        visibleOnly: true,
+        requirePrimaryOnline: false,
+      });
+      expect(
+        shouldSkipScheduledThreadsSync({
+          reason: calls[4]!.reason,
+          runnerIds: calls[4]!.runnerIds,
+          visibleOnly: calls[4]!.visibleOnly,
+          requirePrimaryOnline: calls[4]!.requirePrimaryOnline,
+          visibilityState: 'hidden',
+          controllerOnline: true,
+        }),
+      ).toBe(true);
+
+      // Direct external runs (e.g. Show Older) tracked via `trackExternal()` defer both incoming
+      // pushes AND same-mode targeted mutations (`archive-toggle`) until the wider read finishes,
+      // while a mode switch (`status-mode:archived`) supersedes the obsolete external read right
+      // away and retires it so subsequent Archived refreshes are never blocked behind it.
+      let releaseExternal!: () => void;
+      const externalRun = scheduler.trackExternal(
+        () =>
+          new Promise<void>((resolve) => {
+            releaseExternal = resolve;
+          }),
+      );
+      scheduler.request('push:local-db:sessions:patched', false, ['dev-a']);
+      scheduler.request('archive-toggle', true, ['dev-a']);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(calls).toHaveLength(5);
+
+      scheduler.request('status-mode:archived', true);
+      expect(calls).toHaveLength(6);
+      expect(calls[5]).toEqual({
+        reason: 'status-mode:archived',
+        runnerIds: null,
+        visibleOnly: false,
+        requirePrimaryOnline: false,
+      });
+
+      // Because `status-mode:archived` retired the obsolete Active external read, a subsequent
+      // Archived push runs after normal debounce without waiting for `releaseExternal()`.
+      await Promise.resolve();
+      scheduler.request('push:local-db:sessions:patched', false, ['dev-b']);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(calls).toHaveLength(7);
+      expect(calls[6]).toEqual({
+        reason: 'push:local-db:sessions:patched',
+        runnerIds: ['dev-b'],
+        visibleOnly: true,
+        requirePrimaryOnline: false,
+      });
+
+      releaseExternal();
+      await externalRun;
+      await vi.advanceTimersByTimeAsync(200);
+      expect(calls).toHaveLength(7);
 
       scheduler.dispose();
     } finally {
