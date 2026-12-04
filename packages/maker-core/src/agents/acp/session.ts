@@ -551,6 +551,36 @@ function userExtraDirsForHandshake(
   return [...new Set(trimmed)];
 }
 
+/**
+ * One canonical spelling for the `cwd` every ACP handshake carries.
+ *
+ * Agents are free to compare `cwd` as an opaque string (Doubao CLI answers
+ * `session/load` with "The session belongs to a different working directory" when the
+ * spelling differs), while Cindy hands the same task in as `D:\…` on the first start and
+ * as the stored `D:/…` on every later resume. Sending one form makes the two match.
+ *
+ * The rules mirror the storage normalization of the task's own workingDir
+ * (apps/desktop/src/shared/workingDir.ts `normalizeWorkingDirForStorage`, duplicated here
+ * because maker-core does not depend on the desktop app): drop the Windows long-path
+ * prefix, use `/` for Windows-shaped paths, and trim trailing slashes except a drive root.
+ * Pure string work, so the same input normalizes the same way on every platform.
+ *
+ * Whitespace is part of the name: only a blank value short-circuits, and the rest of the
+ * conversion keeps the original string (`/repo ` stays `/repo `).
+ */
+export function canonicalAcpCwd(cwd: string): string {
+  if (!cwd.trim()) return cwd;
+  const withoutLongPathPrefix = cwd.startsWith('\\\\?\\UNC\\')
+    ? `\\\\${cwd.slice(8)}`
+    : cwd.startsWith('\\\\?\\') ? cwd.slice(4) : cwd;
+  const windowsShaped = /^[A-Za-z]:[\\/]/.test(withoutLongPathPrefix)
+    || withoutLongPathPrefix.startsWith('\\\\')
+    || withoutLongPathPrefix.startsWith('//');
+  let out = windowsShaped ? withoutLongPathPrefix.replace(/\\/g, '/') : withoutLongPathPrefix;
+  while (out.length > 1 && out.endsWith('/') && !/^[A-Za-z]:\/$/.test(out)) out = out.slice(0, -1);
+  return out;
+}
+
 export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSession> {
   const router = new AcpRouter();
   const connection = new AcpConnection(opts.transport, {
@@ -597,7 +627,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
       ? userExtraDirsForHandshake(opts.extraDirs, opts.libraryRoot)
       : [];
     const additionalDirsField = additionalDirs.length > 0 ? { additionalDirectories: additionalDirs } : {};
-    const sessionParams: AcpRecord = { cwd: opts.cwd, mcpServers: accepted, ...additionalDirsField };
+    const sessionParams: AcpRecord = { cwd: canonicalAcpCwd(opts.cwd), mcpServers: accepted, ...additionalDirsField };
     if (init.agentCapabilities.sessionCapabilities.systemPrompt && opts.personalSystemPrompt) {
       sessionParams.systemPrompt = { mode: 'append', content: [{ type: 'text', text: opts.personalSystemPrompt }] };
     }
@@ -1470,6 +1500,9 @@ export class AcpSession {
 
   async setPermissionMode(mode: PermissionMode): Promise<void> {
     if (this.reviewMode) return;
+    if (mode === 'auto' && !this.capabilities.permissionModes.some((entry) => entry.id === 'auto')) {
+      throw new NotSupportedError("permissionMode='auto'", { supported: false, reason: 'sdk-missing' });
+    }
     const previousEffective = this.permissionMode;
     this.applyPermissionMode(mode);
     if (!this.initialDirectoryBriefingPending && previousEffective !== this.permissionMode) {
@@ -1825,13 +1858,20 @@ export class AcpSession {
     this.lastNonPlanModeValue = option.currentValue;
   }
 
-  /** Switches the agent's own mode when it offers one standing for this Cindy mode (`ask` <-> `default`). */
+  /**
+   * Switches the agent's own mode when it offers one standing for this Cindy mode (`ask` <-> `default`).
+   * For Cindy's `auto` mode, an agent that does not declare its own `auto` mode falls back to its
+   * `default`/`ask` mode so it leaves `plan`/`acceptEdits` and delegates permission checks to Cindy Auto-Review.
+   */
   private async applyAgentMode(mode: PermissionMode): Promise<void> {
     const option = findModeOption(this.configOptions);
     const mappedModes = mapModeValues(option);
     const mapped = mappedModes.find((entry) => entry.mode === mode)
       ?? (mode === 'ask' ? mappedModes.find((entry) => entry.mode === 'default') : undefined)
-      ?? (mode === 'default' ? mappedModes.find((entry) => entry.mode === 'ask') : undefined);
+      ?? (mode === 'default' ? mappedModes.find((entry) => entry.mode === 'ask') : undefined)
+      ?? (mode === 'auto'
+        ? mappedModes.find((entry) => entry.mode === 'default') ?? mappedModes.find((entry) => entry.mode === 'ask')
+        : undefined);
     if (!option || !mapped || option.currentValue === mapped.value) return;
     if (mode === 'plan') this.rememberNonPlanMode();
     await this.setConfigValue(option.id, mapped.value);
@@ -1875,7 +1915,9 @@ export class AcpSession {
         this.logger?.debug('acp: stored effort not applied', { error: String(error) });
       }
     }
-    if (permissionMode) {
+    if (permissionMode === 'auto') {
+      await this.setPermissionMode(permissionMode);
+    } else if (permissionMode) {
       try {
         await this.applyAgentMode(permissionMode);
       } catch (error) {
