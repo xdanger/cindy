@@ -625,7 +625,7 @@ const de: MessageCatalog = {
   'settings.general.notificationsTestTitle': 'Cindy',
   'settings.general.notificationsTestBody': 'Benachrichtigungen sind aktiv.',
   'settings.general.autoReloadTitle': 'Updates automatisch neu laden',
-  'settings.general.autoReloadDesc': 'Lädt automatisch neu, wenn eine neue Version verfügbar ist und du inaktiv bist.',
+  'settings.general.autoReloadDesc': 'Lädt automatisch neu, wenn ein Update es erfordert und du inaktiv bist.',
   'settings.general.diagnosticsTitle': 'Diagnose',
   'settings.general.diagnosticsDesc': 'Geschwärzte Web-Fehler und Verbindungsdiagnosen senden, um bei der Fehlerbehebung zu helfen.',
   'settings.general.installTitle': 'App',

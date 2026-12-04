@@ -570,7 +570,7 @@ export const en = {
   'settings.general.notificationsTestTitle': 'Cindy',
   'settings.general.notificationsTestBody': 'Notifications are active.',
   'settings.general.autoReloadTitle': 'Auto-reload updates',
-  'settings.general.autoReloadDesc': 'Automatically reload when a new version is available and you are idle.',
+  'settings.general.autoReloadDesc': 'Reload automatically when an update needs it and you are idle.',
   'settings.general.diagnosticsTitle': 'Diagnostics',
   'settings.general.diagnosticsDesc': 'Send redacted web errors and connection diagnostics to help troubleshoot issues.',
   'settings.general.installTitle': 'App',

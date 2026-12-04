@@ -625,7 +625,7 @@ const ptBR: MessageCatalog = {
   'settings.general.notificationsTestTitle': 'Cindy',
   'settings.general.notificationsTestBody': 'As notificações estão ativas.',
   'settings.general.autoReloadTitle': 'Recarregar atualizações automaticamente',
-  'settings.general.autoReloadDesc': 'Recarrega automaticamente quando uma nova versão estiver disponível e você estiver inativo.',
+  'settings.general.autoReloadDesc': 'Recarrega automaticamente quando uma atualização exigir e você estiver inativo.',
   'settings.general.diagnosticsTitle': 'Diagnóstico',
   'settings.general.diagnosticsDesc': 'Enviar erros da web ocultando dados sensíveis e diagnósticos de conexão para ajudar a resolver problemas.',
   'settings.general.installTitle': 'Aplicativo',
