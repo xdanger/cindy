@@ -347,7 +347,8 @@ export function PrStatusPanel({ threadId, entries }: { threadId: string; entries
     const observer = new ResizeObserver(syncEdges);
     observer.observe(strip);
     return () => observer.disconnect();
-  }, [count, syncEdges]);
+    // The strip is a new element for each task, so the observer follows it.
+  }, [count, syncEdges, threadId]);
 
   // Reorder: note where each card sits, and after the new order is laid out move it back to its
   // old place and let it slide home. `offsetLeft` ignores transforms, so a slide in flight does

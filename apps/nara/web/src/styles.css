@@ -3583,7 +3583,9 @@ a.nara-pr-card:focus-visible {
   line-height: 1.3;
 }
 
+/* A long `owner/repo#12` gives way first: it shortens to an ellipsis so the bar and marks stay. */
 .nara-pr-card-id {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   font-variant-numeric: tabular-nums;
@@ -3599,10 +3601,6 @@ a.nara-pr-card:focus-visible {
   margin-left: auto;
 }
 
-.nara-pr-card-id {
-  flex-shrink: 0;
-  max-width: 60%;
-}
 
 .nara-pr-card-mark,
 .nara-pr-card-mark > span {
