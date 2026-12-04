@@ -31,9 +31,7 @@
   --nara-user-bubble-glow-1: 98 70 180;
   --nara-user-bubble-glow-2: 80 70 160;
   --nara-user-bubble-glow-3: 160 70 150;
-  --nara-user-bubble-glow-a1: 0.085;
-  --nara-user-bubble-glow-a2: 0.075;
-  --nara-user-bubble-glow-a3: 0.085;
+  --nara-user-bubble-glow-peak: 0.108;
   --nara-user-bubble-pos-2: 150% 35%;
   --nara-user-bubble-pos-3: 150% 90%;
 
@@ -184,9 +182,7 @@ html[data-nara-mobile-keyboard="open"] {
   --nara-user-bubble-glow-1: 162 143 225;
   --nara-user-bubble-glow-2: 110 95 175;
   --nara-user-bubble-glow-3: 190 110 180;
-  --nara-user-bubble-glow-a1: 0.065;
-  --nara-user-bubble-glow-a2: 0.055;
-  --nara-user-bubble-glow-a3: 0.065;
+  --nara-user-bubble-glow-peak: 0.07;
   --nara-user-bubble-pos-2: 75% 35%;
   --nara-user-bubble-pos-3: 55% 90%;
 
@@ -279,9 +275,7 @@ html[data-nara-mobile-keyboard="open"] {
     --nara-user-bubble-glow-1: 162 143 225;
     --nara-user-bubble-glow-2: 110 95 175;
     --nara-user-bubble-glow-3: 190 110 180;
-    --nara-user-bubble-glow-a1: 0.065;
-    --nara-user-bubble-glow-a2: 0.055;
-    --nara-user-bubble-glow-a3: 0.065;
+    --nara-user-bubble-glow-peak: 0.07;
     --nara-user-bubble-pos-2: 75% 35%;
     --nara-user-bubble-pos-3: 55% 90%;
 
@@ -2680,28 +2674,77 @@ button:disabled {
   padding: 10px 14px;
   border-radius: 12px;
   background-color: var(--nara-user-bubble-bg);
+  /* Amp's `.alchemy-glow`: three glows on one falloff curve; the second peaks slightly lower. */
+  --nara-user-bubble-glow-alpha: calc(var(--nara-user-bubble-glow-peak) * var(--nara-user-bubble-glow-strength));
+  --nara-user-bubble-glow-alpha-2: calc(var(--nara-user-bubble-glow-alpha) * 0.89);
   background-image:
+    var(--nara-user-bubble-grain),
     radial-gradient(
-      ellipse 70% 400px at 25% 20%,
-      rgb(var(--nara-user-bubble-glow-1) / var(--nara-user-bubble-glow-a1)) 0%,
-      transparent 100%
+      ellipse 70% 400px at 25% 20% var(--nara-user-bubble-glow-interp,),
+      rgb(var(--nara-user-bubble-glow-1) / var(--nara-user-bubble-glow-alpha)) 0%,
+      rgb(var(--nara-user-bubble-glow-1) / calc(var(--nara-user-bubble-glow-alpha) * 0.87)) 25%,
+      rgb(var(--nara-user-bubble-glow-1) / calc(var(--nara-user-bubble-glow-alpha) * 0.6)) 50%,
+      rgb(var(--nara-user-bubble-glow-1) / calc(var(--nara-user-bubble-glow-alpha) * 0.3)) 70%,
+      rgb(var(--nara-user-bubble-glow-1) / calc(var(--nara-user-bubble-glow-alpha) * 0.1)) 85%,
+      rgb(var(--nara-user-bubble-glow-1) / 0) 100%
     ),
     radial-gradient(
-      ellipse 70% 400px at var(--nara-user-bubble-pos-2),
-      rgb(var(--nara-user-bubble-glow-2) / var(--nara-user-bubble-glow-a2)) 0%,
-      transparent 100%
+      ellipse 70% 400px at var(--nara-user-bubble-pos-2) var(--nara-user-bubble-glow-interp,),
+      rgb(var(--nara-user-bubble-glow-2) / var(--nara-user-bubble-glow-alpha-2)) 0%,
+      rgb(var(--nara-user-bubble-glow-2) / calc(var(--nara-user-bubble-glow-alpha-2) * 0.87)) 25%,
+      rgb(var(--nara-user-bubble-glow-2) / calc(var(--nara-user-bubble-glow-alpha-2) * 0.6)) 50%,
+      rgb(var(--nara-user-bubble-glow-2) / calc(var(--nara-user-bubble-glow-alpha-2) * 0.3)) 70%,
+      rgb(var(--nara-user-bubble-glow-2) / calc(var(--nara-user-bubble-glow-alpha-2) * 0.1)) 85%,
+      rgb(var(--nara-user-bubble-glow-2) / 0) 100%
     ),
     radial-gradient(
-      ellipse 70% 400px at var(--nara-user-bubble-pos-3),
-      rgb(var(--nara-user-bubble-glow-3) / var(--nara-user-bubble-glow-a3)) 0%,
-      transparent 100%
+      ellipse 70% 400px at var(--nara-user-bubble-pos-3) var(--nara-user-bubble-glow-interp,),
+      rgb(var(--nara-user-bubble-glow-3) / var(--nara-user-bubble-glow-alpha)) 0%,
+      rgb(var(--nara-user-bubble-glow-3) / calc(var(--nara-user-bubble-glow-alpha) * 0.87)) 25%,
+      rgb(var(--nara-user-bubble-glow-3) / calc(var(--nara-user-bubble-glow-alpha) * 0.6)) 50%,
+      rgb(var(--nara-user-bubble-glow-3) / calc(var(--nara-user-bubble-glow-alpha) * 0.3)) 70%,
+      rgb(var(--nara-user-bubble-glow-3) / calc(var(--nara-user-bubble-glow-alpha) * 0.1)) 85%,
+      rgb(var(--nara-user-bubble-glow-3) / 0) 100%
     );
+  background-blend-mode: soft-light, normal, normal, normal;
+  background-size: 120px 120px, auto, auto, auto;
   box-shadow: inset 0 0 0 1px var(--nara-user-bubble-border);
   color: var(--nara-user-bubble-fg);
   font-size: 0.875rem;
   line-height: 1.55;
   word-break: break-word;
   overflow-wrap: anywhere;
+}
+
+/* Amp renders the glow at 30% strength and without grain, except on Apple devices with
+ * high-density screens, where it runs at full strength under a soft-light grain texture.
+ * `data-apple-device` is set by the boot script in index.html. */
+:root {
+  --nara-user-bubble-glow-strength: 0.3;
+  --nara-user-bubble-grain: none;
+}
+
+@supports (background-image: radial-gradient(in oklab, red, blue)) {
+  :root {
+    --nara-user-bubble-glow-interp: in oklab;
+  }
+}
+
+@media (min-resolution: 2x) {
+  :root[data-apple-device] {
+    --nara-user-bubble-glow-strength: 1;
+    --nara-user-bubble-grain: url('./assets/bubble-grain-light.png');
+  }
+
+  :root[data-apple-device][data-theme='dark'] {
+    --nara-user-bubble-grain: url('./assets/bubble-grain-dark.png');
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root[data-apple-device]:not([data-theme='light']) {
+      --nara-user-bubble-grain: url('./assets/bubble-grain-dark.png');
+    }
+  }
 }
 
 .nara-msg-user-bubble a,
