@@ -903,6 +903,7 @@ export function createVersionUpdateController(
       return result;
     };
     if (canHotSwapLatest() && shellHost && latestManifest?.ui) {
+      const target = latestManifest;
       const outcome = await shellHost.swapUi({
         version: latestManifest.version,
         uiVersion: latestManifest.uiVersion,
@@ -918,7 +919,13 @@ export function createVersionUpdateController(
         return 'aborted';
       }
       swapFailed = true;
-      if (disposed) return giveUp('aborted');
+      if (disposed) {
+        giveUp('aborted');
+        // The shell put the previous UI back, and with it a fresh controller that knows nothing
+        // about this build: hand it over so the prompt is offered without waiting for a new signal.
+        if (isAuto) notifyObservedServerVersion(target.version, target);
+        return 'aborted';
+      }
     }
     if (!mayReloadPage()) {
       return giveUp(swapFailed ? 'failed' : 'aborted');
@@ -1163,7 +1170,9 @@ export function createVersionUpdateController(
     }
   };
 
-  const clearPendingUpdate = () => {
+  /** The server is back on what this tab already runs: drop the build that was waiting to be applied. */
+  const withdrawPendingUpdate = () => {
+    if (!state.updateAvailable) return;
     abortInFlightPrewarm();
     clearNoticeGraceTimer();
     clearBackgroundSwapTimer();
@@ -1177,6 +1186,8 @@ export function createVersionUpdateController(
       noticeVisible: false,
       prewarmed: false,
     };
+    emit();
+    syncManifestPolling();
   };
 
   /**
@@ -1241,9 +1252,8 @@ export function createVersionUpdateController(
         markUpdateDetected(manifest.version, true);
         return true;
       }
-      if (manifest && state.updateAvailable) {
-        // The server is back on what this tab already runs: the pending build was withdrawn.
-        clearPendingUpdate();
+      if (manifest) {
+        withdrawPendingUpdate();
       }
       emit();
       return false;
@@ -1482,7 +1492,10 @@ export function createVersionUpdateController(
     }
     checkedObservedVersions.add(observed);
     if (manifest && manifest.version === observed) {
-      if (isRunningBundles(manifest)) return;
+      if (isRunningBundles(manifest)) {
+        withdrawPendingUpdate();
+        return;
+      }
       latestManifest = manifest;
       markUpdateDetected(manifest.version, true);
       return;
@@ -1522,7 +1535,10 @@ export function createVersionUpdateController(
           if (manifest && manifest.version !== currentVersion) {
             // The server's answer outranks the announcement: overlapping announcements share one
             // lookup, and it names the build that is live now.
-            if (isRunningBundles(manifest)) return;
+            if (isRunningBundles(manifest)) {
+              withdrawPendingUpdate();
+              return;
+            }
             latestManifest = manifest;
             markUpdateDetected(manifest.version, false);
             return;

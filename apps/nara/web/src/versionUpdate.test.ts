@@ -2199,12 +2199,9 @@ describe('versionUpdate silent UI hot swap policy', () => {
         return { unmount: () => controller.dispose() };
       },
     });
-    const announce = () =>
-      env.channels.at(-1)?.onmessage?.({
-        data: { type: 'update-available', version: 'build-ui-v2' },
-      } as MessageEvent);
-
-    announce();
+    env.channels.at(-1)?.onmessage?.({
+      data: { type: 'update-available', version: 'build-ui-v2' },
+    } as MessageEvent);
     await env.advance(IDLE_AUTO_RELOAD_MS);
     expect(env.reloadFn).not.toHaveBeenCalled();
     expect(v1Mounts).toBe(2);
@@ -2212,12 +2209,13 @@ describe('versionUpdate silent UI hot swap policy', () => {
     expect(shell.host.currentUiVersion).toBe('build-ui-v1');
     expect(stagedLinks.every((link) => link.removed)).toBe(true);
 
-    // The restored UI learns about the same build again: it offers the prompt at once and does not
-    // stage the broken bundle a second time.
-    announce();
-    await env.advance(0);
+    // The restored UI is told about the build without any new signal: it offers the prompt at once
+    // and does not stage the broken bundle a second time.
     expect(controllers).toHaveLength(2);
-    expect(controllers[1]!.getState().noticeVisible).toBe(true);
+    expect(controllers[1]!.getState()).toMatchObject({
+      latestVersion: 'build-ui-v2',
+      noticeVisible: true,
+    });
     await env.advance(60 * 60 * 1000);
     expect(v1Mounts).toBe(2);
     expect(env.reloadFn).not.toHaveBeenCalled();
@@ -2329,8 +2327,29 @@ describe('versionUpdate silent UI hot swap policy', () => {
   });
 
   // Minimal failing input: build v2 is pending (the app is busy), then the deploy is rolled back to
-  // bundles identical to the running ones under a new build id.
-  it('forgets a pending build once the server is back on the running bundles', async () => {
+  // bundles identical to the running ones under a new build id. Each row is one way the tab learns of it.
+  it.each([
+    {
+      route: 'version header',
+      learn: () => notifyObservedServerVersion('build-ui-v1-redeploy'),
+    },
+    {
+      route: 'verified manifest from chunk recovery',
+      learn: () =>
+        notifyObservedServerVersion('build-ui-v1-redeploy', {
+          ...UI_ONLY_MANIFEST,
+          version: 'build-ui-v1-redeploy',
+          uiVersion: 'ui-hash-1',
+        }),
+    },
+    {
+      route: 'sibling tab announcement',
+      learn: (env: ReturnType<typeof createEnv>['env']) =>
+        env.channels[0]?.onmessage?.({
+          data: { type: 'update-available', version: 'build-ui-v1-redeploy' },
+        } as MessageEvent),
+    },
+  ])('forgets a pending build once the server is back on the running bundles: $route', async ({ learn }) => {
     const { env } = createEnv({ visible: false });
     env.busy = true;
     const controller = env.createController();
@@ -2338,7 +2357,7 @@ describe('versionUpdate silent UI hot swap policy', () => {
     expect(controller.getState().updateAvailable).toBe(true);
 
     env.manifest = { ...UI_ONLY_MANIFEST, version: 'build-ui-v1-redeploy', uiVersion: 'ui-hash-1' };
-    notifyObservedServerVersion('build-ui-v1-redeploy');
+    learn(env);
     await env.advance(0);
     expect(controller.getState()).toMatchObject({ updateAvailable: false, noticeVisible: false });
 
