@@ -4213,10 +4213,19 @@ export function App() {
               );
             }
             if (patch && (patch.status === 'archived' || patch.status === 'deleted')) {
-              // Apply terminal status locally to the PWA attention badge (including Buddy member
-              // attention keys) so hidden tabs that skip background refresh RPCs never keep
-              // counting an archived or deleted task, while Archived view still preserves
-              // remaining active Buddy members via the mode-independent active threads cache.
+              // Apply terminal status locally to UI rows and the PWA attention badge (including
+              // Buddy member attention keys) so hidden tabs that skip background refresh RPCs
+              // neither keep stale rows nor resurrect previously deleted Buddy members.
+              if (
+                patch.status === 'deleted' ||
+                (patch.status === 'archived' && statusModeRef.current === 'active')
+              ) {
+                const filtered = threadsRef.current.filter((t) => t.id !== threadKey);
+                if (filtered.length !== threadsRef.current.length) {
+                  threadsRef.current = filtered;
+                  setThreads(filtered);
+                }
+              }
               setThreadActiveAttention(threadKey, false);
               void closeThreadNotifications(threadKey);
               const cachedActiveThreads = api.getCachedThreads('active')?.threads ?? [];
