@@ -4900,6 +4900,441 @@ describe('BrowserNaraRuntime & review regressions', () => {
         rt.dispose();
       }
     });
+
+    // Basis: opening a thread whose transcript is only in IndexedDB shows an empty conversation and
+    // the loading state until the read lands. `prefetchThreadMessages` (sidebar hover/focus/press and
+    // the post-startup warm-up) fills the memory cache ahead of the click so `peekCachedThreadMessages`
+    // answers synchronously. docs/dev-rules/server-channel-review.md requires that this adds no relay
+    // or device traffic; docs/dev-rules/engineering-conventions.md §8.4 requires bounded concurrency
+    // and caches that never cross accounts.
+    // Coverage gap: the existing IndexedDB tests only cover a read started by actually opening a thread.
+    // Minimal failing input: a transcript present in IndexedDB but not in memory, prefetched and then
+    // peeked; plus the races named in each case below.
+    // Tier: unit
+    describe('thread transcript prefetch', () => {
+      const SCOPE = 'cn:user-a';
+
+      function transcript(threadKey: string, content = `cached ${threadKey}`) {
+        const sessionId = threadKey.split('::')[1]!;
+        return {
+          threadId: threadKey,
+          executorId: 'dev-1',
+          sessionId,
+          session: { id: sessionId },
+          messages: [{ id: `m-${sessionId}`, role: 'assistant', content, createdAt: 1_000 }],
+          pendingInteractions: [],
+          inTurn: false,
+        };
+      }
+
+      function cachedEntry(threadKey: string, content?: string): CachedThreadMessagesEntry {
+        return {
+          key: `${SCOPE}::${threadKey}`,
+          scope: SCOPE,
+          threadKey,
+          data: transcript(threadKey, content),
+          savedAt: 1_000,
+          lastAccessedAt: 1_000,
+        };
+      }
+
+      function firstContent(rt: BrowserNaraRuntime, threadKey: string): string | undefined {
+        return (rt.peekCachedThreadMessages(threadKey)?.messages as Array<{ content: string }> | undefined)?.[0]
+          ?.content;
+      }
+
+      async function bootRuntime(seedThreadKeys: string[] = []) {
+        const sharedIdb = createSharedInMemoryIdb();
+        const rt = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
+        await rt.bootstrap();
+        for (const threadKey of seedThreadKeys) {
+          await rt.localCache.putThreadMessages(SCOPE, threadKey, transcript(threadKey));
+        }
+        const invoke = vi.spyOn(rt.controller, 'invoke').mockResolvedValue(null);
+        const subscribe = vi.spyOn(rt.controller, 'subscribe').mockResolvedValue(undefined);
+        const hubRpc = vi.spyOn(rt.tabHub, 'callRpc');
+        return { rt, sharedIdb, invoke, subscribe, hubRpc };
+      }
+
+      /** Holds every IndexedDB transcript read open until the test releases it. */
+      function gateLocalReads(rt: BrowserNaraRuntime) {
+        const started: string[] = [];
+        const pending: Array<{ threadKey: string; resolve: (e: CachedThreadMessagesEntry | null) => void }> = [];
+        vi.spyOn(rt.localCache, 'getThreadMessages').mockImplementation(
+          (_scope, threadKey) =>
+            new Promise<CachedThreadMessagesEntry | null>((resolve) => {
+              started.push(threadKey);
+              pending.push({ threadKey, resolve });
+            }),
+        );
+        const release = (threadKey: string, entry: CachedThreadMessagesEntry | null = cachedEntry(threadKey)) => {
+          const idx = pending.findIndex((p) => p.threadKey === threadKey);
+          if (idx < 0) throw new Error(`no pending read for ${threadKey}`);
+          pending.splice(idx, 1)[0]!.resolve(entry);
+        };
+        return { started, pending, release };
+      }
+
+      it('warms a transcript from IndexedDB without any network call, so opening it hits memory synchronously', async () => {
+        const { rt, invoke, subscribe, hubRpc } = await bootRuntime(['dev-1::s1']);
+        const localRead = vi.spyOn(rt.localCache, 'getThreadMessages');
+
+        expect(await rt.prefetchThreadMessages('dev-1::s1')).toBe(true);
+        expect(localRead).toHaveBeenCalledTimes(1);
+        // `openThread` asks this first so the first open still restores cached session fields.
+        expect(rt.hasUnopenedThreadPrefetch('dev-1::s1')).toBe(true);
+        // The synchronous peek is what `openThread` uses to skip the loading state.
+        expect(firstContent(rt, 'dev-1::s1')).toBe('cached dev-1::s1');
+        expect(rt.hasUnopenedThreadPrefetch('dev-1::s1')).toBe(false);
+
+        // Already in memory: no further read of any kind.
+        expect(await rt.prefetchThreadMessages('dev-1::s1')).toBe(true);
+        expect(localRead).toHaveBeenCalledTimes(1);
+
+        // Nothing cached locally: stays a miss instead of falling back to the device.
+        expect(await rt.prefetchThreadMessages('dev-1::never-cached')).toBe(false);
+        expect(rt.peekCachedThreadMessages('dev-1::never-cached')).toBeNull();
+
+        expect(invoke).not.toHaveBeenCalled();
+        expect(subscribe).not.toHaveBeenCalled();
+        expect(hubRpc).not.toHaveBeenCalled();
+        rt.dispose();
+      });
+
+      it('merges concurrent prefetches of one thread, reads at most two transcripts at a time, and drops the oldest waiting intent on overflow', async () => {
+        const { rt } = await bootRuntime();
+        const gate = gateLocalReads(rt);
+        const keys = Array.from({ length: 9 }, (_, i) => `dev-1::t${i + 1}`);
+
+        const sameThread = [0, 1, 2].map(() => rt.prefetchThreadMessages(keys[0]!));
+        const others = keys.slice(1).map((key) => rt.prefetchThreadMessages(key));
+
+        expect(gate.started).toEqual(['dev-1::t1', 'dev-1::t2']);
+        // Two reading, seven waiting against a queue of six: the oldest waiting intent (t3) is dropped.
+        expect(await others[1]).toBe(false);
+
+        let released = 0;
+        while (gate.pending.length > 0) {
+          expect(gate.pending.length).toBeLessThanOrEqual(2);
+          const next = gate.pending[0]!.threadKey;
+          gate.release(next);
+          released += 1;
+          expect(await rt.prefetchThreadMessages(next)).toBe(true);
+          expect(gate.started.length - released).toBeLessThanOrEqual(2);
+        }
+
+        expect(await Promise.all(sameThread)).toEqual([true, true, true]);
+        expect(gate.started).toEqual(keys.filter((key) => key !== 'dev-1::t3'));
+        expect(rt.peekCachedThreadMessages('dev-1::t3')).toBeNull();
+        rt.dispose();
+      });
+
+      it('lets an open join the prefetch read already in flight, and reads again when that read was discarded', async () => {
+        const { rt } = await bootRuntime();
+        const touch = vi.spyOn(rt.localCache, 'touchThreadAccess').mockResolvedValue(true);
+        const gate = gateLocalReads(rt);
+
+        const prefetch = rt.prefetchThreadMessages('dev-1::s1');
+        const open = rt.getCachedThreadMessages('dev-1::s1');
+        expect(gate.started).toEqual(['dev-1::s1']);
+        gate.release('dev-1::s1');
+        expect(((await open)?.messages as Array<{ content: string }>)[0]?.content).toBe('cached dev-1::s1');
+        expect(await prefetch).toBe(true);
+        // Opening is real use even though the read itself was speculative.
+        expect(touch).toHaveBeenCalledWith(SCOPE, 'dev-1::s1');
+
+        // A push for the thread lands while the prefetch read is in flight: that read is discarded,
+        // but the open that joined it still gets its own read instead of an empty conversation.
+        const emitCtrlEvent = (rt.controller as unknown as { emit: (ev: unknown) => void }).emit.bind(
+          rt.controller,
+        );
+        const prefetchBusy = rt.prefetchThreadMessages('dev-1::s2');
+        const openBusy = rt.getCachedThreadMessages('dev-1::s2');
+        emitCtrlEvent({
+          type: 'remote-push',
+          data: {
+            deviceId: 'dev-1',
+            channel: 'local-db:sessions:activity',
+            payload: { sessionId: 's2', phase: 'running' },
+          },
+        });
+        gate.release('dev-1::s2');
+        expect(await prefetchBusy).toBe(false);
+        expect(gate.started).toEqual(['dev-1::s1', 'dev-1::s2', 'dev-1::s2']);
+        gate.release('dev-1::s2');
+        expect(((await openBusy)?.messages as Array<{ content: string }>)[0]?.content).toBe('cached dev-1::s2');
+
+        // The other direction: a thread opened while its prefetch still waits for a slot is read once.
+        const slotA = rt.prefetchThreadMessages('dev-1::a');
+        void rt.prefetchThreadMessages('dev-1::b');
+        const waiting = rt.prefetchThreadMessages('dev-1::c');
+        const openWaiting = rt.getCachedThreadMessages('dev-1::c');
+        gate.release('dev-1::a');
+        await slotA;
+        expect(gate.started.filter((key) => key === 'dev-1::c')).toHaveLength(1);
+        gate.release('dev-1::c');
+        expect(await openWaiting).not.toBeNull();
+        expect(await waiting).toBe(true);
+
+        // Nothing cached for the thread: the open that joined the prefetch read does not read again.
+        const prefetchMiss = rt.prefetchThreadMessages('dev-1::uncached');
+        const openMiss = rt.getCachedThreadMessages('dev-1::uncached');
+        gate.release('dev-1::uncached', null);
+        expect(await openMiss).toBeNull();
+        expect(await prefetchMiss).toBe(false);
+        expect(gate.started.filter((key) => key === 'dev-1::uncached')).toHaveLength(1);
+
+        // Same when the open has already finished by the time a slot frees up.
+        const slotD = rt.prefetchThreadMessages('dev-1::d');
+        const waitingDone = rt.prefetchThreadMessages('dev-1::e');
+        const openDone = rt.getCachedThreadMessages('dev-1::e');
+        gate.release('dev-1::e');
+        expect(await openDone).not.toBeNull();
+        gate.release('dev-1::d');
+        await slotD;
+        expect(await waitingDone).toBe(true);
+        expect(gate.started.filter((key) => key === 'dev-1::e')).toHaveLength(1);
+        rt.dispose();
+      });
+
+      it('keeps never-opened prefetches within their slots and never spends one on a transcript that was opened', async () => {
+        const keys = Array.from({ length: 11 }, (_, i) => `dev-1::t${i + 1}`);
+        const { rt } = await bootRuntime(keys);
+
+        for (const key of keys.slice(0, 10)) {
+          expect(await rt.prefetchThreadMessages(key)).toBe(true);
+        }
+        // Eight slots for guesses: the two oldest of the ten were evicted.
+        expect(rt.peekCachedThreadMessages('dev-1::t1')).toBeNull();
+        expect(rt.peekCachedThreadMessages('dev-1::t2')).toBeNull();
+        // Opening t3 makes it a real entry, which later prefetches must not push out.
+        expect(rt.peekCachedThreadMessages('dev-1::t3')).not.toBeNull();
+
+        expect(await rt.prefetchThreadMessages('dev-1::t11')).toBe(true);
+        expect(await rt.prefetchThreadMessages('dev-1::t1')).toBe(true);
+        expect(rt.peekCachedThreadMessages('dev-1::t3')).not.toBeNull();
+        expect(rt.peekCachedThreadMessages('dev-1::t4')).toBeNull();
+        expect(rt.peekCachedThreadMessages('dev-1::t5')).not.toBeNull();
+        rt.dispose();
+      });
+
+      it('never evicts a transcript the user opened to make room for a prefetch', async () => {
+        const { rt } = await bootRuntime();
+        // Every thread has a local transcript; the persistent cache holds fewer than this test opens.
+        vi.spyOn(rt.localCache, 'getThreadMessages').mockImplementation(async (_scope, threadKey) =>
+          cachedEntry(threadKey),
+        );
+        vi.spyOn(rt.localCache, 'touchThreadAccess').mockResolvedValue(true);
+        for (let i = 1; i <= 39; i += 1) {
+          expect(await rt.getCachedThreadMessages(`dev-1::o${i}`)).not.toBeNull();
+        }
+
+        // 39 opened + 1 guess fills the 40 slots; the next guess replaces the guess, not o1.
+        expect(await rt.prefetchThreadMessages('dev-1::g1')).toBe(true);
+        expect(await rt.prefetchThreadMessages('dev-1::g2')).toBe(true);
+        expect(rt.hasUnopenedThreadPrefetch('dev-1::g1')).toBe(false);
+        expect(rt.peekCachedThreadMessages('dev-1::o1')).not.toBeNull();
+
+        // All 40 slots hold opened transcripts: a prefetch is skipped rather than evicting one.
+        expect(rt.peekCachedThreadMessages('dev-1::g2')).not.toBeNull();
+        expect(await rt.prefetchThreadMessages('dev-1::g3')).toBe(false);
+        expect(rt.peekCachedThreadMessages('dev-1::g3')).toBeNull();
+        expect(rt.peekCachedThreadMessages('dev-1::o2')).not.toBeNull();
+        rt.dispose();
+      });
+
+      it('discards reads and waiting intents across sign-out and never serves another account', async () => {
+        const keys = Array.from({ length: 5 }, (_, i) => `dev-1::t${i + 1}`);
+        const seeded = await bootRuntime(keys);
+        seeded.rt.dispose();
+
+        // The next account to sign in on this browser profile finds nothing to warm.
+        const rtOther = stubAuthedRuntime(seeded.sharedIdb, { userId: 'user-b', region: 'cn' });
+        await rtOther.bootstrap();
+        expect(await rtOther.prefetchThreadMessages('dev-1::t1')).toBe(false);
+        expect(rtOther.peekCachedThreadMessages('dev-1::t1')).toBeNull();
+        rtOther.dispose();
+
+        const rt = stubAuthedRuntime(seeded.sharedIdb, { userId: 'user-a', region: 'cn' });
+        await rt.bootstrap();
+        const gate = gateLocalReads(rt);
+        const prefetches = keys.map((key) => rt.prefetchThreadMessages(key));
+        expect(gate.started).toEqual(['dev-1::t1', 'dev-1::t2']);
+        const openBeforeSignOut = rt.getCachedThreadMessages('dev-1::t1');
+
+        await rt.logout();
+        // Waiting intents end at once and are never read.
+        expect(await Promise.all(prefetches.slice(2))).toEqual([false, false, false]);
+
+        // The reads that were already running return the signed-out account's data: drop it.
+        gate.release('dev-1::t1');
+        gate.release('dev-1::t2');
+        expect(await Promise.all(prefetches.slice(0, 2))).toEqual([false, false]);
+        // An open that was waiting on one of those reads ends empty instead of reading again
+        // under whichever account is active by then.
+        expect(await openBeforeSignOut).toBeNull();
+        expect(gate.started).toEqual(['dev-1::t1', 'dev-1::t2']);
+        for (const key of keys) {
+          expect(rt.peekCachedThreadMessages(key)).toBeNull();
+        }
+        rt.dispose();
+      });
+
+      it('never replaces fresher live messages with a prefetch read that resolves late', async () => {
+        const { rt, invoke } = await bootRuntime();
+        invoke.mockImplementation(async (_deviceId, channel) => {
+          if (channel === 'local-db:messages:list') {
+            return [{ id: 'm-fresh', role: 'assistant', content: 'Fresh live answer', createdAt: 9_000 }];
+          }
+          if (channel === 'maker:get-pending-interactions') return [];
+          if (channel === 'maker:session-in-turn') return false;
+          return null;
+        });
+        const gate = gateLocalReads(rt);
+
+        const prefetch = rt.prefetchThreadMessages('dev-1::s1');
+        await rt.getThreadMessages('dev-1::s1');
+        gate.release('dev-1::s1', cachedEntry('dev-1::s1', 'Stale IndexedDB answer'));
+
+        // The thread is warm, from the live fetch rather than from the late local read.
+        expect(await prefetch).toBe(true);
+        expect(firstContent(rt, 'dev-1::s1')).toBe('Fresh live answer');
+
+        // A full live read of a prefetched thread makes it a real entry, not a guess.
+        const guess = rt.prefetchThreadMessages('dev-1::s2');
+        gate.release('dev-1::s2');
+        expect(await guess).toBe(true);
+        expect(rt.hasUnopenedThreadPrefetch('dev-1::s2')).toBe(true);
+        await rt.getThreadMessages('dev-1::s2');
+        expect(rt.hasUnopenedThreadPrefetch('dev-1::s2')).toBe(false);
+        rt.dispose();
+      });
+
+      it('warms the most recently active threads at idle after the cached list hydrates, only in a visible tab and only for the current account', async () => {
+        const sharedIdb = createSharedInMemoryIdb();
+        const sessions = Array.from({ length: 6 }, (_, i) => ({
+          id: `s${i + 1}`,
+          title: `Thread ${i + 1}`,
+          updatedAt: (i + 1) * 1_000,
+          createdAt: 500,
+        }));
+        const rtSeed = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
+        vi.spyOn(rtSeed.controller, 'listDevices').mockResolvedValue([runner]);
+        vi.spyOn(rtSeed.controller, 'ensureLink').mockResolvedValue({} as never);
+        vi.spyOn(rtSeed.controller, 'subscribe').mockResolvedValue(undefined);
+        vi.spyOn(rtSeed.controller, 'invoke').mockImplementation(async (_deviceId, channel) =>
+          channel === 'local-db:sessions:list' ? sessions : [],
+        );
+        await rtSeed.bootstrap();
+        await rtSeed.listThreads('active');
+        for (const session of sessions) {
+          await rtSeed.localCache.putThreadMessages(SCOPE, `dev-1::${session.id}`, transcript(`dev-1::${session.id}`));
+        }
+        await rtSeed.flushCache();
+        rtSeed.dispose();
+
+        const idleCallbacks: Array<() => void> = [];
+        vi.stubGlobal('requestIdleCallback', (cb: () => void) => idleCallbacks.push(cb));
+        vi.stubGlobal('cancelIdleCallback', vi.fn());
+
+        // A tab restored in the background has nobody about to switch threads.
+        const rtHidden = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
+        const hiddenRead = vi.spyOn(rtHidden.localCache, 'getThreadMessages');
+        await rtHidden.bootstrap();
+        expect(idleCallbacks).toHaveLength(1);
+        vi.stubGlobal('document', { visibilityState: 'hidden' });
+        idleCallbacks.shift()!();
+        vi.stubGlobal('document', undefined);
+        expect(hiddenRead).not.toHaveBeenCalled();
+        rtHidden.dispose();
+
+        const rt = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
+        const invoke = vi.spyOn(rt.controller, 'invoke').mockResolvedValue(null);
+        const localRead = vi.spyOn(rt.localCache, 'getThreadMessages');
+        await rt.bootstrap();
+        // Nothing is read until the browser is idle.
+        expect(idleCallbacks).toHaveLength(1);
+        expect(localRead).not.toHaveBeenCalled();
+
+        idleCallbacks[0]!();
+        const recent = ['dev-1::s6', 'dev-1::s5', 'dev-1::s4', 'dev-1::s3'];
+        expect(await Promise.all(recent.map((key) => rt.prefetchThreadMessages(key)))).toEqual([
+          true,
+          true,
+          true,
+          true,
+        ]);
+        expect(localRead.mock.calls.map((call) => call[1])).toEqual(recent);
+        expect(invoke).not.toHaveBeenCalled();
+        expect(rt.peekCachedThreadMessages('dev-1::s6')).not.toBeNull();
+        expect(rt.peekCachedThreadMessages('dev-1::s2')).toBeNull();
+
+        // A warm-up scheduled before sign-out must not read for the account that left.
+        await rt.logout();
+        localRead.mockClear();
+        idleCallbacks[0]!();
+        expect(localRead).not.toHaveBeenCalled();
+        rt.dispose();
+      });
+
+      it('drops never-opened prefetches and reads still in flight when the tab becomes leader, keeping what the user opened', async () => {
+        const { rt } = await bootRuntime(['dev-1::guessed', 'dev-1::opened']);
+        expect(await rt.prefetchThreadMessages('dev-1::guessed')).toBe(true);
+        expect(await rt.prefetchThreadMessages('dev-1::opened')).toBe(true);
+        expect(rt.peekCachedThreadMessages('dev-1::opened')).not.toBeNull();
+        const gate = gateLocalReads(rt);
+        const late = rt.prefetchThreadMessages('dev-1::late');
+
+        // As a follower this tab could not see what the previous leader persisted after these
+        // reads, and a leader writes what it holds back to IndexedDB.
+        await (rt as unknown as { handlePromotedToLeader: () => Promise<void> }).handlePromotedToLeader();
+
+        expect(rt.peekCachedThreadMessages('dev-1::guessed')).toBeNull();
+        expect(rt.peekCachedThreadMessages('dev-1::opened')).not.toBeNull();
+        gate.release('dev-1::late');
+        expect(await late).toBe(false);
+        expect(rt.peekCachedThreadMessages('dev-1::late')).toBeNull();
+        rt.dispose();
+      });
+
+      it.each([
+        ['local-db:messages:deleted', { sessionId: 's1', messageIds: ['m-s1'] }],
+        ['local-db:sessions:patched', { sessionId: 's1', patch: { clearedAt: 5_000 } }],
+      ])(
+        'drops a prefetched or still-loading transcript when a follower hears %s for it',
+        async (channel, payload) => {
+          const { rt } = await bootRuntime(['dev-1::s1']);
+          const hearFromLeader = () =>
+            (rt as unknown as { handleRemoteHubEvent: (ev: unknown) => void }).handleRemoteHubEvent({
+              type: 'remote-push',
+              data: { deviceId: 'dev-1', channel, payload },
+            });
+
+          // Only the leader applies the removal (to IndexedDB); the follower's copy predates it.
+          // A new message arriving first patches that copy in the background, which is not an open.
+          expect(await rt.prefetchThreadMessages('dev-1::s1')).toBe(true);
+          (rt as unknown as { handleRemoteHubEvent: (ev: unknown) => void }).handleRemoteHubEvent({
+            type: 'remote-push',
+            data: {
+              deviceId: 'dev-1',
+              channel: 'local-db:messages:created',
+              payload: { sessionId: 's1', message: { id: 'm-new', role: 'user', content: 'new', createdAt: 2_000 } },
+            },
+          });
+          expect(rt.hasUnopenedThreadPrefetch('dev-1::s1')).toBe(true);
+          hearFromLeader();
+          expect(rt.peekCachedThreadMessages('dev-1::s1')).toBeNull();
+
+          const gate = gateLocalReads(rt);
+          const loading = rt.prefetchThreadMessages('dev-1::s1');
+          hearFromLeader();
+          gate.release('dev-1::s1');
+          expect(await loading).toBe(false);
+          expect(rt.peekCachedThreadMessages('dev-1::s1')).toBeNull();
+          rt.dispose();
+        },
+      );
+    });
   });
 
   // Basis: Nara `/` slash command suggest must align with Desktop's remote device-link routing

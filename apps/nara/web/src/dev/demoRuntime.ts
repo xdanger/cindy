@@ -3478,6 +3478,15 @@ export class DemoNaraRuntime {
     return this.buildThreadMessagesSnapshot(threadId);
   }
 
+  /** Demo transcripts are always in memory, so there is nothing to warm. */
+  async prefetchThreadMessages(_threadId: string): Promise<boolean> {
+    return true;
+  }
+
+  hasUnopenedThreadPrefetch(_threadId: string): boolean {
+    return false;
+  }
+
   peekCachedRunnerMeta(_deviceId: string): RunnerMetaResponse | null {
     return null;
   }

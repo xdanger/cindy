@@ -1270,12 +1270,17 @@ export class NaraLocalCache {
    * Reads a cached transcript using a `readonly` transaction (never rewrites the
    * transcript payload on read). Updates the lightweight `threadAccess` LRU index
    * asynchronously in the background.
+   *
+   * Pass `touchAccess: false` for speculative reads (prefetch): a transcript nobody opened
+   * must not move up the eviction order, and the read then writes nothing at all.
    */
   async getThreadMessages(
     scope: string,
     threadKey: string,
+    opts: { touchAccess?: boolean } = {},
   ): Promise<CachedThreadMessagesEntry | null> {
     if (!scope || !threadKey) return null;
+    const touchAccess = opts.touchAccess !== false;
     const key = makeScopedKey(scope, threadKey);
     const pending = this.pendingThreadWrites.get(key);
     if (pending) {
@@ -1283,7 +1288,7 @@ export class NaraLocalCache {
         if (pending.timer !== null) clearTimeout(pending.timer);
         this.pendingThreadWrites.delete(key);
       } else {
-        pending.lastAccessedAt = this.nowFn();
+        if (touchAccess) pending.lastAccessedAt = this.nowFn();
         return {
           key,
           scope,
@@ -1304,8 +1309,9 @@ export class NaraLocalCache {
       const store = tx.objectStore(STORE_THREAD_MESSAGES);
       const entry = await requestToPromise<CachedThreadMessagesEntry | undefined>(store.get(key));
       if (!entry || entry.scope !== scope) return null;
-      const now = this.nowFn();
-      const effectiveAccessedAt = Math.max(now, entry.lastAccessedAt);
+      const effectiveAccessedAt = touchAccess
+        ? Math.max(this.nowFn(), entry.lastAccessedAt)
+        : entry.lastAccessedAt;
       if (effectiveAccessedAt > entry.lastAccessedAt && this.isEpochCurrent(scope, token)) {
         this.scheduleAccessTouch(scope, threadKey, effectiveAccessedAt, token);
       }

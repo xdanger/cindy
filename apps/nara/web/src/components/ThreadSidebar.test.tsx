@@ -574,6 +574,98 @@ describe('Thread list keyboard navigation', () => {
     }
   });
 
+  // Basis: the sidebar tells the host which thread is about to be opened so its conversation is ready before the click; a pointer sweeping across the list must not turn every row it crosses into a read, and touch pointers have no hover.
+  // Coverage gap: no ThreadSidebar test covered the prefetch intent callback.
+  // Minimal failing input: a mouse crossing three rows faster than the dwell and resting on the last one; a row left before the dwell; a touch hover; the already selected row; keyboard focus that stays or moves on; a primary and a secondary button press.
+  // Tier: unit
+  it('reports prefetch intent after a dwell on hover or focus and at once on press, skipping swept, touched and selected rows', () => {
+    vi.useFakeTimers();
+    try {
+      const onPrefetchThread = vi.fn();
+      const threads = [
+        makeThread({ id: 't-1', title: 'One', updatedAt: 4_000 }),
+        makeThread({ id: 't-2', title: 'Two', updatedAt: 3_000 }),
+        makeThread({ id: 't-3', title: 'Three', updatedAt: 2_000 }),
+        makeThread({ id: 't-open', title: 'Open', updatedAt: 1_000 }),
+      ];
+      renderThreadSidebar({ threads, onPrefetchThread, selectedThreadId: 't-open' });
+      const wraps = [...container.querySelectorAll<HTMLElement>('.nara-thread-row-wrap')];
+      const rows = threadRows();
+      const enter = (el: HTMLElement, pointerType = 'mouse') => {
+        act(() => {
+          el.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType }));
+        });
+      };
+      const leave = (el: HTMLElement) => {
+        act(() => {
+          el.dispatchEvent(
+            new PointerEvent('pointerout', { bubbles: true, pointerType: 'mouse', relatedTarget: document.body }),
+          );
+        });
+      };
+      const wait = (ms: number) => {
+        act(() => {
+          vi.advanceTimersByTime(ms);
+        });
+      };
+      const intents = () => onPrefetchThread.mock.calls.map((call) => (call[0] as UnifiedThread).id);
+
+      // A sweep across rows faster than the dwell reports only the row the pointer rests on.
+      enter(wraps[0]!);
+      wait(40);
+      leave(wraps[0]!);
+      enter(wraps[1]!);
+      wait(40);
+      leave(wraps[1]!);
+      enter(wraps[2]!);
+      wait(99);
+      expect(intents()).toEqual([]);
+      wait(1);
+      expect(intents()).toEqual(['t-3']);
+      leave(wraps[2]!);
+
+      // Leaving before the dwell, touch pointers, and the thread already open report nothing.
+      enter(wraps[0]!);
+      wait(60);
+      leave(wraps[0]!);
+      wait(500);
+      enter(wraps[1]!, 'touch');
+      wait(500);
+      enter(wraps[3]!);
+      wait(500);
+      expect(intents()).toEqual(['t-3']);
+      leave(wraps[3]!);
+
+      // Keyboard focus counts once it stays, and replaces a hover that was still dwelling.
+      enter(wraps[0]!);
+      wait(50);
+      act(() => rows[2]!.focus());
+      wait(50);
+      act(() => rows[1]!.focus());
+      wait(100);
+      expect(intents()).toEqual(['t-3', 't-2']);
+      act(() => rows[1]!.blur());
+      leave(wraps[0]!);
+      act(() => rows[0]!.focus());
+      wait(50);
+      act(() => rows[0]!.blur());
+      wait(500);
+      expect(intents()).toEqual(['t-3', 't-2']);
+
+      // A primary-button press is about to become a click: report it without waiting.
+      act(() => {
+        rows[0]!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 2 }));
+      });
+      expect(intents()).toEqual(['t-3', 't-2']);
+      act(() => {
+        rows[0]!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }));
+      });
+      expect(intents()).toEqual(['t-3', 't-2', 't-1']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   // Basis: Narrow sidebars must scroll the status pills strip horizontally (Amp-style) instead of wrapping pills or pushing the filter button off-screen.
   // Coverage gap: prior ThreadSidebar tests did not cover status strip horizontal overflow edge tracking, child resize updates, or pixel/line-mode wheel-to-horizontal scroll.
   // Minimal failing input: status pills container narrower than its content width (clientWidth=120 < scrollWidth=200) receiving resize, pixel wheel, and DOM_DELTA_LINE wheel events.
