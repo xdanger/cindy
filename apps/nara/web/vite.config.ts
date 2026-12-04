@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin, type Rollup } from 'vite';
@@ -8,9 +9,8 @@ import { naraReleaseArtifactsPlugin, resolveNaraBuildVersion } from './buildPlug
 import { SHELL_RUNTIME_MODULE_EXPORTS } from './shellRuntimeExports';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const repoRoot = path.resolve(__dirname, '..', '..', '..');
-const prebuiltCoreWasm = path.join(repoRoot, 'packages', 'agent-net-core', 'prebuilt', 'core.wasm');
-const distCoreWasm = path.join(repoRoot, 'packages', 'agent-net-core', 'dist', 'core.wasm');
+const require = createRequire(import.meta.url);
+const naraDir = path.resolve(__dirname, '..');
 const outDir = path.resolve(__dirname, '..', 'dist', 'web');
 const announcementsDir = path.resolve(__dirname, '..', 'announcements');
 const workerOrigin = process.env.NARA_WORKER_ORIGIN || 'http://127.0.0.1:8787';
@@ -31,9 +31,19 @@ function isLoopbackOrigin(origin: string): boolean {
 }
 
 function resolveCoreWasmPath(): string {
-  if (fs.existsSync(prebuiltCoreWasm)) return prebuiltCoreWasm;
-  if (fs.existsSync(distCoreWasm)) return distCoreWasm;
-  throw new Error(`Missing agent-net core.wasm at ${prebuiltCoreWasm}`);
+  try {
+    const prebuilt = require.resolve('@cindy/agent-net-core/prebuilt/core.wasm');
+    if (fs.existsSync(prebuilt)) return prebuilt;
+  } catch {
+    // Fall back to resolving alongside @cindy/agent-net-core/node if prebuilt export is absent.
+  }
+  const nodeEntry = require.resolve('@cindy/agent-net-core/node');
+  const pkgRoot = path.resolve(path.dirname(nodeEntry), '..');
+  const prebuilt = path.join(pkgRoot, 'prebuilt', 'core.wasm');
+  if (fs.existsSync(prebuilt)) return prebuilt;
+  const dist = path.join(pkgRoot, 'dist', 'core.wasm');
+  if (fs.existsSync(dist)) return dist;
+  throw new Error(`Missing agent-net core.wasm in ${pkgRoot}`);
 }
 
 function resolveCoreWasmAssetInfo(mode: string): { sourcePath: string; hash: string; url: string; fileName: string } {
@@ -133,13 +143,25 @@ function naraUiShellRuntimeProxyPlugin(): Plugin {
   };
 }
 
+function resolveModelProvidersDirs(): { catalogDirs: string[]; pkgRoots: string[] } {
+  const catalogResolved = path.dirname(require.resolve('@cindy/model-providers/catalog'));
+  const catalogReal = fs.realpathSync(catalogResolved);
+  const catalogDirs = [...new Set([catalogResolved, catalogReal])].map((dir) => dir + path.sep);
+  const pkgRoots = [...new Set([path.resolve(catalogResolved, '..'), path.resolve(catalogReal, '..')])].map(
+    (dir) => dir.replace(/\\/g, '/') + '/',
+  );
+  return { catalogDirs, pkgRoots };
+}
+
+const MODEL_PROVIDERS_DIRS = resolveModelProvidersDirs();
+
 /**
  * Fails the Thin Shell build when the model catalog JSON is bundled into it. Any runtime import
  * from the `@cindy/model-providers` package index does that (the package is not tree-shakeable),
  * which would add ~1.6 MB to `index-*.js` and make every catalog update change `runtimeVersion`.
  */
 function naraShellCatalogGuardPlugin(): Plugin {
-  const catalogDir = path.join(repoRoot, 'packages', 'model-providers', 'catalog') + path.sep;
+  const { catalogDirs } = MODEL_PROVIDERS_DIRS;
   return {
     name: 'nara-shell-catalog-guard',
     generateBundle(_options, bundle) {
@@ -148,9 +170,10 @@ function naraShellCatalogGuardPlugin(): Plugin {
         for (const [id, info] of Object.entries(chunk.modules)) {
           if (info.renderedLength === 0) continue;
           const file = path.resolve(id.replace(/^\0/, '').split('?')[0] ?? id);
-          if (!file.startsWith(catalogDir)) continue;
+          const matchedDir = catalogDirs.find((dir) => file.startsWith(dir));
+          if (!matchedDir) continue;
           this.error(
-            `Thin Shell chunk ${chunk.fileName} bundles the model catalog (${path.relative(repoRoot, file)}). ` +
+            `Thin Shell chunk ${chunk.fileName} bundles the model catalog (${path.relative(matchedDir, file)}). ` +
               'Shell modules must not import from the "@cindy/model-providers" package index at runtime: ' +
               'use type imports, a catalog-free subpath, or helpers the UI bundle installs (see web/src/modelPickerPure.ts).',
           );
@@ -182,7 +205,10 @@ const UI_VENDOR_GROUPS: readonly { name: string; isRoot: (id: string, npmPackage
   },
   {
     name: 'vendor-models',
-    isRoot: (id) => id.includes('/packages/model-providers/'),
+    isRoot: (id, pkg) =>
+      pkg === '@cindy/model-providers' ||
+      MODEL_PROVIDERS_DIRS.pkgRoots.some((root) => id.startsWith(root)) ||
+      id.includes('/packages/model-providers/'),
   },
 ];
 
@@ -228,7 +254,7 @@ function createUiVendorChunks(): Rollup.GetManualChunk {
 
 export default defineConfig(({ mode }) => {
   const buildTarget = process.env.NARA_BUILD_TARGET?.trim() || 'default';
-  const buildVersion = resolveNaraBuildVersion(mode, repoRoot);
+  const buildVersion = resolveNaraBuildVersion(mode, naraDir);
   const coreWasm = resolveCoreWasmAssetInfo(mode);
 
   if (buildTarget === 'ui') {

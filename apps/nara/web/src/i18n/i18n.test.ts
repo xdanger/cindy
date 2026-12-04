@@ -1,6 +1,7 @@
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { en, type MessageCatalog, type MessageKey } from './en';
 import {
@@ -25,8 +26,14 @@ import {
   type SupportedLocale,
 } from './index';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const repoRoot = path.resolve(__dirname, '../../../../..');
+const require = createRequire(import.meta.url);
+// Resolve the Cindy repository root (works in both the monorepo and a Plan A submodule checkout).
+const cindyRepoRoot = path.resolve(
+  fs.realpathSync(path.dirname(require.resolve('@cindy/model-providers/catalog'))),
+  '..',
+  '..',
+  '..',
+);
 
 interface GlossaryTerm {
   id: string;
@@ -229,8 +236,8 @@ describe('Nara i18n', () => {
   // - Minimal failing input: Any catalog entry containing a decided forbidden term, half-width CJK punctuation, `...`, or straight prose quotes.
   // - Tier: unit
   it('passes Cindy glossary, punctuation, English copy, and European quote rules across all 12 locales', async () => {
-    const glossaryPath = path.join(repoRoot, 'i18n', 'glossary.json');
-    const rulesUrl = new URL('../../../../../scripts/shared/glossary-rules.mjs', import.meta.url);
+    const glossaryPath = path.join(cindyRepoRoot, 'i18n', 'glossary.json');
+    const rulesUrl = pathToFileURL(path.join(cindyRepoRoot, 'scripts', 'shared', 'glossary-rules.mjs'));
     const glossary = JSON.parse(fs.readFileSync(glossaryPath, 'utf8')) as GlossaryFile;
     const rules = (await import(rulesUrl.href)) as {
       ELLIPSIS_LOCALES: Set<string>;
