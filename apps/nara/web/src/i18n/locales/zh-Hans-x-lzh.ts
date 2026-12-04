@@ -630,7 +630,7 @@ const zhHansLzh: MessageCatalog = {
   'settings.general.notificationsTestTitle': 'Cindy',
   'settings.general.notificationsTestBody': '告示已启，有事必报。',
   'settings.general.autoReloadTitle': '新版自新',
-  'settings.general.autoReloadDesc': '察有新版且页面闲时，自动重载。',
+  'settings.general.autoReloadDesc': '新版须重载且页面闲时，自动重载。',
   'settings.general.diagnosticsTitle': '诊断上呈',
   'settings.general.diagnosticsDesc': '发送脱敏后之网页谬误与连接诊断，以助排查。',
   'settings.general.installTitle': '应用',

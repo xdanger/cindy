@@ -347,6 +347,8 @@ export function createNaraShellHost(options: CreateShellHostOptions): {
   const now = options.now ?? (() => Date.now());
 
   let activeMount: NaraUiMountHandle | null = null;
+  let activeModule: Pick<NaraUiModule, 'mount'> | null = null;
+  let heldHandover: UiHandoverSnapshot | null = null;
   let swapInFlight: Promise<UiSwapOutcome> | null = null;
   const unattendedListeners = new Set<() => void>();
   let wakeCleanup: (() => void) | null = null;
@@ -381,6 +383,23 @@ export function createNaraShellHost(options: CreateShellHostOptions): {
         win.removeEventListener(evt, onWake, { capture: true });
       }
     };
+  };
+
+  // Frames do not run in a background tab, so the new UI cannot restore scroll until the user is
+  // back. Start the snapshot's freshness window at that moment instead of at the swap.
+  const holdHandoverUntilVisible = (handover: UiHandoverSnapshot) => {
+    if (doc.visibilityState !== 'hidden' || typeof doc.addEventListener !== 'function') return;
+    heldHandover = handover;
+    const onVisible = () => {
+      if (doc.visibilityState === 'hidden') return;
+      doc.removeEventListener('visibilitychange', onVisible);
+      if (heldHandover !== handover) return;
+      heldHandover = null;
+      if (host.pendingHandover === handover) {
+        handover.capturedAt = now();
+      }
+    };
+    doc.addEventListener('visibilitychange', onVisible);
   };
 
   const swapUi = async (target: {
@@ -474,7 +493,13 @@ export function createNaraShellHost(options: CreateShellHostOptions): {
 
         // 2. Capture scroll positions and commit atomic DOM + CSS swap.
         const handover = captureUiHandover(doc, Boolean(target.auto), now());
+        if (heldHandover && heldHandover === host.pendingHandover) {
+          // The UI being replaced was itself swapped in while hidden and never got to restore;
+          // what it still holds is where the user actually was.
+          Object.assign(handover.scrollPositions, heldHandover.scrollPositions);
+        }
         host.pendingHandover = handover;
+        holdHandoverUntilVisible(handover);
         if (target.auto) {
           armUnattendedGuard();
         } else {
@@ -482,15 +507,17 @@ export function createNaraShellHost(options: CreateShellHostOptions): {
         }
 
         const oldCssLinks = Array.from(doc.querySelectorAll('link[data-nara-ui-css="active"]'));
+        const previousModule = activeModule;
+        const previousVersion = host.currentUiVersion;
+        const previousUiHash = host.currentUiHash;
+        let previousUnmounted = false;
         try {
           activeMount?.unmount();
           activeMount = null;
+          previousUnmounted = true;
           for (const link of stagedLinks) {
             link.media = 'all';
             link.dataset.naraUiCss = 'active';
-          }
-          for (const oldLink of oldCssLinks) {
-            oldLink.remove();
           }
           host.currentUiVersion = target.version;
           host.currentUiHash = target.uiVersion ?? null;
@@ -499,10 +526,28 @@ export function createNaraShellHost(options: CreateShellHostOptions): {
           host.observedVersionBus.lastObserved = null;
           host.observedVersionBus.lastManifest = undefined;
           activeMount = nextUi.mount(options.rootEl, { handover });
+          activeModule = nextUi as Pick<NaraUiModule, 'mount'>;
+          for (const oldLink of oldCssLinks) {
+            oldLink.remove();
+          }
           host.uiMounted = true;
           return 'swapped';
         } catch {
-          // Post-unmount failure: fall back immediately to full reload so UI never stays blank.
+          // Nobody asked for an unattended swap, so its failure must not cost the user their
+          // connections: put the previous UI back. A swap the user clicked, or a previous UI that
+          // cannot be restored, still reloads so the page never stays blank.
+          if (target.auto && previousUnmounted && previousModule) {
+            try {
+              cleanupStaged();
+              host.currentUiVersion = previousVersion;
+              host.currentUiHash = previousUiHash;
+              activeMount = previousModule.mount(options.rootEl, { handover });
+              host.uiMounted = true;
+              return 'failed';
+            } catch {
+              // Fall through to the reload below.
+            }
+          }
           reloadFn();
           return 'failed';
         }
@@ -547,6 +592,7 @@ export function createNaraShellHost(options: CreateShellHostOptions): {
     host,
     mountInitial(mod: NaraUiModule) {
       activeMount = mod.mount(options.rootEl, { handover: null });
+      activeModule = mod;
       host.uiMounted = true;
     },
     dispose() {

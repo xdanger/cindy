@@ -757,9 +757,12 @@ export function App() {
     }
   }, []);
 
+  // Older pages live only in this component's message window; a remount reopens the recent one.
+  const olderPagesLoadedRef = useRef(false);
   const resetOlderMessagesState = useCallback(
     (nextHasMore = false, nextClearedAt: number | null = null) => {
       clearOlderSpinnerTimer();
+      olderPagesLoadedRef.current = false;
       olderLoadSeqRef.current += 1;
       loadingOlderThreadRef.current = null;
       hasMoreOlderRef.current = nextHasMore;
@@ -1034,6 +1037,8 @@ export function App() {
     ),
   }));
   const versionControllerRef = useRef<VersionUpdateController | null>(null);
+  // Bumped when a deploy shipped new content without new bundles, so announcements are re-read.
+  const [announcementsReloadTick, setAnnouncementsReloadTick] = useState(0);
 
   // Unread release announcements stack & lightweight reader modal (keyed by locale so stale copy never mixes on switch)
   const [announcementsByLocale, setAnnouncementsByLocale] = useState<
@@ -2849,6 +2854,7 @@ export function App() {
         setHasMoreOlderMessages(nextHasMore);
         if (addedCount > 0) {
           opts?.beforeApply?.();
+          olderPagesLoadedRef.current = true;
           messagesRef.current = merged;
           setMessages(merged);
         }
@@ -5427,8 +5433,25 @@ export function App() {
       return Boolean(s.text || s.thinking || s.tools.length > 0);
     };
 
+    // Search text, opened work folds and older history pages do not hold back a reload the user
+    // asked for, but an update nobody asked for must not wipe them.
+    const hasViewStateToLose = () => {
+      if (olderPagesLoadedRef.current) return true;
+      if (typeof document === 'undefined') return false;
+      if (document.querySelector('.nara-fold-header[aria-expanded="true"]')) return true;
+      const fields = document.querySelectorAll<HTMLInputElement>(
+        'input[type="search"], .nara-search-input, .nara-mobile-search-input, .nara-diag-filter-input',
+      );
+      for (const el of fields) {
+        if (el.value.trim().length > 0) return true;
+      }
+      return false;
+    };
+
     const controller = createVersionUpdateController({
       previewUpdate,
+      wouldLoseUiState: hasViewStateToLose,
+      onContentOnlyDeploy: () => setAnnouncementsReloadTick((n) => n + 1),
       isBusy: () =>
         !authRef.current?.authenticated ||
         !syncStatusKnownRef.current ||
@@ -5468,7 +5491,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [auth?.authenticated, locale]);
+  }, [auth?.authenticated, locale, announcementsReloadTick]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;

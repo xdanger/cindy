@@ -630,7 +630,7 @@ const ko: MessageCatalog = {
   'settings.general.notificationsTestTitle': 'Cindy',
   'settings.general.notificationsTestBody': '알림이 활성화되었습니다.',
   'settings.general.autoReloadTitle': '업데이트 자동 새로고침',
-  'settings.general.autoReloadDesc': '새 버전이 있고 유휴 상태일 때 자동으로 새로고침합니다.',
+  'settings.general.autoReloadDesc': '업데이트에 새로고침이 필요하고 유휴 상태일 때 자동으로 새로고침합니다.',
   'settings.general.diagnosticsTitle': '진단',
   'settings.general.diagnosticsDesc': '문제 해결을 돕기 위해 민감 정보가 가려진 웹 오류 및 연결 진단 데이터를 전송합니다.',
   'settings.general.installTitle': '앱',

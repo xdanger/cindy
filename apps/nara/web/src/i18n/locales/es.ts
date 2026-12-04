@@ -630,7 +630,7 @@ const es: MessageCatalog = {
   'settings.general.notificationsTestTitle': 'Cindy',
   'settings.general.notificationsTestBody': 'Las notificaciones están activas.',
   'settings.general.autoReloadTitle': 'Recarga automática al actualizar',
-  'settings.general.autoReloadDesc': 'Recarga automáticamente cuando hay una nueva versión disponible y estás inactivo.',
+  'settings.general.autoReloadDesc': 'Recarga automáticamente cuando una actualización lo requiere y estás inactivo.',
   'settings.general.diagnosticsTitle': 'Diagnósticos',
   'settings.general.diagnosticsDesc': 'Envía errores web anonimizados y diagnósticos de conexión para ayudar a resolver problemas.',
   'settings.general.installTitle': 'Aplicación',

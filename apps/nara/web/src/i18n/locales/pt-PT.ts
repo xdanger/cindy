@@ -630,7 +630,7 @@ const ptPT: MessageCatalog = {
   'settings.general.notificationsTestTitle': 'Cindy',
   'settings.general.notificationsTestBody': 'As notificações estão ativas.',
   'settings.general.autoReloadTitle': 'Recarregar atualizações automaticamente',
-  'settings.general.autoReloadDesc': 'Recarrega automaticamente quando houver uma nova versão disponível e estiver inativo.',
+  'settings.general.autoReloadDesc': 'Recarrega automaticamente quando uma atualização o exigir e estiver inativo.',
   'settings.general.diagnosticsTitle': 'Diagnóstico',
   'settings.general.diagnosticsDesc': 'Enviar erros web anonimizados e diagnósticos de ligação para ajudar a resolver problemas.',
   'settings.general.installTitle': 'Aplicação',

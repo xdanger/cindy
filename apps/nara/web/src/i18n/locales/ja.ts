@@ -630,7 +630,7 @@ const ja: MessageCatalog = {
   'settings.general.notificationsTestTitle': 'Cindy',
   'settings.general.notificationsTestBody': '通知は有効です。',
   'settings.general.autoReloadTitle': '更新時に自動再読み込み',
-  'settings.general.autoReloadDesc': '新しいバージョンが利用可能で待機中のとき、自動的に再読み込みします。',
+  'settings.general.autoReloadDesc': '更新に再読み込みが必要で待機中のとき、自動的に再読み込みします。',
   'settings.general.diagnosticsTitle': '診断データ',
   'settings.general.diagnosticsDesc': '問題解決のため、マスキング済みの Web エラーと接続診断データを送信します。',
   'settings.general.installTitle': 'アプリ',

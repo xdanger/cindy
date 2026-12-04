@@ -7,13 +7,18 @@ import {
   NARA_VERSION_HEADER,
   PREWARM_STALL_TIMEOUT_MS,
   PREWARM_TIMEOUT_MS,
+  SILENT_SWAP_FOREGROUND_IDLE_MS,
+  SILENT_SWAP_NOTICE_GRACE_MS,
   UPDATE_LAST_AUTO_RELOAD_KEY,
+  UPDATE_LAST_AUTO_SWAP_KEY,
   UPDATE_LAST_RELOAD_KEY,
   VERSION_POLL_INTERVAL_MS,
   createIdleReloadScheduler,
   createVersionUpdateController,
   extractAssetUrlsFromHtml,
+  type VersionUpdateState,
   installVersionHeaderObserver,
+  notifyObservedServerVersion,
   prewarmLatestAssets,
   readAutoReloadOnUpdate,
   resetObservedServerVersion,
@@ -22,9 +27,12 @@ import {
 import {
   createNaraShellHost,
   isSafeUiBundleManifest,
+  isUnattendedSwapPending,
   restoreUiHandover,
   setNaraShellHost,
+  type NaraShellHost,
   type UiHandoverSnapshot,
+  type UiSwapOutcome,
 } from './shellHost';
 import {
   installModuleLoadRecovery,
@@ -1673,5 +1681,699 @@ describe('versionUpdate', () => {
       recovery.dispose();
       setNaraShellHost(null);
     }
+  });
+});
+
+// Production entry: createVersionUpdateController() driven through the real window/document events
+// (`visibilitychange`, BroadcastChannel) and, for the read-receipt guard, the real createNaraShellHost().
+// Observable results: whether `shellHost.swapUi` / `window.location.reload` run, and whether the
+// update prompt (`noticeVisible`) is shown.
+// Basis: update policy split by risk — UI-only builds hot swap silently by default, while a full page
+// reload (5-10 s of dropped connections) stays behind the click or the opt-in toggle.
+// Coverage gap: every earlier case either opts in first or asserts that nothing automatic happens
+// without the opt-in; none covers a hidden tab, a focused input, or the swap-failed-without-opt-in branch.
+// Tier: unit (in-memory storage, fake window/document, fake timers).
+describe('versionUpdate silent UI hot swap policy', () => {
+  type Listener = (ev?: unknown) => void;
+  type SwapTarget = Parameters<NaraShellHost['swapUi']>[0];
+
+  const UI_ONLY_MANIFEST = {
+    version: 'build-ui-v2',
+    runtimeVersion: 'rt-hash-1',
+    uiVersion: 'ui-hash-2',
+    ui: { entry: '/assets/ui-v2.js', css: ['/assets/ui-v2.css'] },
+  };
+  const TEXTAREA = { tagName: 'TEXTAREA' };
+
+  function createEnv(initial: {
+    optIn?: boolean;
+    visible?: boolean;
+    manifest?: Record<string, unknown>;
+    failingAsset?: string;
+  } = {}) {
+    const env = {
+      nowMs: 900_000_000,
+      busy: false,
+      searchText: '',
+      scrollers: {} as Record<string, { scrollTop: number; scrollHeight: number; clientHeight: number }>,
+      versionGate: null as Promise<void> | null,
+      assetGate: null as Promise<void> | null,
+      manifest: initial.manifest ?? UI_ONLY_MANIFEST,
+      fetchedUrls: [] as string[],
+      onNavFetch: null as (() => void) | null,
+      storage: createMemoryStorage(initial.optIn ? { [AUTO_RELOAD_ON_UPDATE_KEY]: '1' } : {}),
+      tabStorage: createMemoryStorage(),
+      reloadFn: vi.fn(),
+      contentOnlyDeploys: 0,
+      states: [] as VersionUpdateState[],
+      winListeners: new Map<string, Set<Listener>>(),
+      docListeners: new Map<string, Set<Listener>>(),
+      channels: [] as Array<{ onmessage: ((ev: MessageEvent) => void) | null }>,
+      doc: {
+        visibilityState: initial.visible === false ? 'hidden' : 'visible',
+        activeElement: null as { tagName: string } | null,
+        addEventListener: (type: string, fn: Listener) => add(env.docListeners, type, fn),
+        removeEventListener: (type: string, fn: Listener) => env.docListeners.get(type)?.delete(fn),
+        querySelector: (selector: string) => env.scrollers[selector] ?? null,
+        querySelectorAll: () => [],
+      },
+      swapUi: vi.fn(async (_target: SwapTarget): Promise<UiSwapOutcome> => 'swapped'),
+      setVisible(visible: boolean) {
+        env.doc.visibilityState = visible ? 'visible' : 'hidden';
+        for (const fn of [...(env.docListeners.get('visibilitychange') ?? [])]) fn();
+      },
+      emitWindow(type: string) {
+        for (const fn of [...(env.winListeners.get(type) ?? [])]) fn();
+      },
+      async advance(ms: number) {
+        env.nowMs += ms;
+        await vi.advanceTimersByTimeAsync(ms);
+      },
+      createController(options: { currentVersion?: string } = {}) {
+        return createVersionUpdateController({
+          ...(options.currentVersion ? { currentVersion: options.currentVersion } : {}),
+          fetchImpl: env.fetchImpl,
+          storage: env.storage,
+          tabStorage: env.tabStorage,
+          reloadFn: env.reloadFn,
+          now: () => env.nowMs,
+          isBusy: () => env.busy,
+          wouldLoseUiState: () => env.searchText.length > 0,
+          onContentOnlyDeploy: () => {
+            env.contentOnlyDeploys += 1;
+          },
+          isOnline: () => true,
+          onStateChange: (next) => env.states.push(next),
+        });
+      },
+      fetchImpl: (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        env.fetchedUrls.push(url);
+        if (url === '/version.json') {
+          const body = JSON.stringify(env.manifest);
+          await env.versionGate;
+          return new Response(body, { status: 200 });
+        }
+        if (url === '/') {
+          env.onNavFetch?.();
+          return new Response('<script type="module" src="/assets/shell.js"></script>', { status: 200 });
+        }
+        if (url === initial.failingAsset) return new Response('Not Found', { status: 404 });
+        await env.assetGate;
+        return new Response('ok', { status: 200 });
+      }) as unknown as typeof fetch,
+    };
+    function add(map: Map<string, Set<Listener>>, type: string, fn: Listener) {
+      if (!map.has(type)) map.set(type, new Set());
+      map.get(type)!.add(fn);
+    }
+    const win = {
+      addEventListener: (type: string, fn: Listener) => add(env.winListeners, type, fn),
+      removeEventListener: (type: string, fn: Listener) => env.winListeners.get(type)?.delete(fn),
+      location: { reload: env.reloadFn },
+    };
+    class FakeBroadcastChannel {
+      onmessage: ((ev: MessageEvent) => void) | null = null;
+      constructor() {
+        env.channels.push(this);
+      }
+      postMessage() {}
+      close() {}
+    }
+    vi.stubGlobal('window', win);
+    vi.stubGlobal('document', env.doc);
+    vi.stubGlobal('BroadcastChannel', FakeBroadcastChannel);
+    setNaraShellHost({
+      contractVersion: 1,
+      runtimeVersion: 'rt-hash-1',
+      currentUiVersion: 'build-ui-v1',
+      currentUiHash: 'ui-hash-1',
+      uiMounted: true,
+      singletons: {},
+      observedVersionBus: { listeners: new Set(), lastObserved: null },
+      pendingHandover: null,
+      unattendedSwapPending: false,
+      swapUi: env.swapUi,
+      onUserInteractionAfterUnattendedSwap: () => () => undefined,
+    });
+    return { ...env, env, win };
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    setNaraShellHost(null);
+    resetObservedServerVersion();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  // Minimal failing input: no opt-in, UI-only build detected while the composer holds focus, then the
+  // tab goes to the background with a thread still running.
+  it('swaps a UI-only build in a background tab without the opt-in, once the app is no longer busy', async () => {
+    const { env } = createEnv();
+    env.doc.activeElement = TEXTAREA;
+    const controller = env.createController();
+
+    await controller.checkNow();
+    await env.advance(IDLE_AUTO_RELOAD_MS * 2);
+    // Visible with a focused input: nothing happens, and no prompt nags the user either.
+    expect(env.swapUi).not.toHaveBeenCalled();
+
+    env.busy = true;
+    env.setVisible(false);
+    await env.advance(IDLE_AUTO_RELOAD_MS * 2);
+    expect(env.swapUi).not.toHaveBeenCalled();
+
+    // The thread finished, but a remount would still wipe the search the user left open.
+    env.busy = false;
+    env.searchText = 'release notes';
+    await env.advance(IDLE_AUTO_RELOAD_MS * 2);
+    expect(env.swapUi).not.toHaveBeenCalled();
+
+    env.searchText = '';
+    await env.advance(IDLE_AUTO_RELOAD_MS);
+    expect(env.swapUi).toHaveBeenCalledTimes(1);
+    // `auto: true` is what makes the shell mark the swap unattended (read receipts stay held back).
+    expect(env.swapUi).toHaveBeenCalledWith(
+      expect.objectContaining({ version: 'build-ui-v2', ui: UI_ONLY_MANIFEST.ui, auto: true }),
+    );
+    expect(env.reloadFn).not.toHaveBeenCalled();
+    expect(env.states.some((s) => s.noticeVisible)).toBe(false);
+    // The swap is recorded for this tab only, so sibling tabs can still apply the same build.
+    expect(env.tabStorage.getItem(UPDATE_LAST_AUTO_SWAP_KEY)).toContain('build-ui-v2');
+    expect(env.storage.getItem(UPDATE_LAST_AUTO_RELOAD_KEY)).toBeNull();
+    controller.dispose();
+  });
+
+  // Minimal failing input: no opt-in, visible tab, UI-only build pending; (a) focus sits in a textarea
+  // past the idle threshold and then leaves it, (b) the user was active a moment ago.
+  it('swaps a UI-only build in a foreground tab without the opt-in only after a long idle spell with no focused input', async () => {
+    const { env } = createEnv();
+    env.doc.activeElement = TEXTAREA;
+    const controller = env.createController();
+
+    await controller.checkNow();
+    await env.advance(SILENT_SWAP_FOREGROUND_IDLE_MS + IDLE_AUTO_RELOAD_MS);
+    expect(env.swapUi).not.toHaveBeenCalled();
+
+    env.doc.activeElement = null;
+    await env.advance(IDLE_AUTO_RELOAD_MS);
+    expect(env.swapUi).toHaveBeenCalledTimes(1);
+    expect(env.swapUi).toHaveBeenCalledWith(expect.objectContaining({ auto: true }));
+    expect(env.reloadFn).not.toHaveBeenCalled();
+    expect(env.states.some((s) => s.noticeVisible)).toBe(false);
+    controller.dispose();
+
+    // (b) A pause that would do for the opt-in is far too short for an update nobody asked for.
+    const active = createEnv();
+    const activeController = active.env.createController();
+    await activeController.checkNow();
+    await active.env.advance(IDLE_AUTO_RELOAD_MS * 2);
+    active.env.emitWindow('keydown');
+    await active.env.advance(SILENT_SWAP_FOREGROUND_IDLE_MS - IDLE_AUTO_RELOAD_MS);
+    expect(active.env.swapUi).not.toHaveBeenCalled();
+    await active.env.advance(IDLE_AUTO_RELOAD_MS * 2);
+    expect(active.env.swapUi).toHaveBeenCalledTimes(1);
+    activeController.dispose();
+
+    // The opt-in keeps its previous meaning: neither focus nor the longer threshold holds it up.
+    const optedIn = createEnv({ optIn: true });
+    optedIn.env.doc.activeElement = TEXTAREA;
+    const optedInController = optedIn.env.createController();
+    await optedInController.checkNow();
+    await optedIn.env.advance(IDLE_AUTO_RELOAD_MS);
+    expect(optedIn.env.swapUi).toHaveBeenCalledTimes(1);
+    optedInController.dispose();
+  });
+
+  // Minimal failing input: a tab that has been idle for a while detects a UI-only build whose bundle
+  // takes longer to download than the attempt is willing to wait.
+  it('does not flash the prompt while the new bundle is still downloading', async () => {
+    const { env } = createEnv();
+    let releaseAssets: () => void = () => undefined;
+    env.assetGate = new Promise<void>((resolve) => {
+      releaseAssets = resolve;
+    });
+    const controller = env.createController();
+    await env.advance(SILENT_SWAP_FOREGROUND_IDLE_MS);
+
+    await controller.checkNow();
+    await env.advance(PREWARM_TIMEOUT_MS);
+    expect(env.swapUi).not.toHaveBeenCalled();
+    expect(controller.getState().noticeVisible).toBe(false);
+
+    releaseAssets();
+    await env.advance(0);
+    expect(env.swapUi).toHaveBeenCalledTimes(1);
+    expect(env.states.some((s) => s.noticeVisible)).toBe(false);
+    controller.dispose();
+  });
+
+  // Minimal failing input: each row is one way a silent swap can fall through. Before this policy the
+  // only automatic path was opted in, where a failed swap legitimately falls back to a page reload;
+  // the same fallback without the opt-in (or in a hidden tab) would drop the user's connections unasked.
+  it.each([
+    { name: 'swap fails, visible, no opt-in', optIn: false, visible: true, swap: 'failed', reloads: 0, notice: true },
+    { name: 'swap fails, hidden, no opt-in', optIn: false, visible: false, swap: 'failed', reloads: 0, notice: true },
+    { name: 'swap fails, hidden, opted in', optIn: true, visible: false, swap: 'failed', reloads: 0, notice: true },
+    // The opt-in still gets its reload fallback; the page is leaving, so no prompt is needed.
+    { name: 'swap fails, visible, opted in', optIn: true, visible: true, swap: 'failed', reloads: 1, notice: false },
+    {
+      name: 'opt-in switched off while the reload fallback is being verified',
+      optIn: true,
+      visible: true,
+      swap: 'failed',
+      toggleOffDuringFallback: true,
+      reloads: 0,
+      notice: true,
+    },
+    {
+      name: 'UI bundle asset is gone, no opt-in',
+      optIn: false,
+      visible: true,
+      failingAsset: '/assets/ui-v2.js',
+      swaps: 0,
+      reloads: 0,
+      notice: true,
+    },
+    { name: 'swap aborted by activity, no opt-in', optIn: false, visible: true, swap: 'aborted', reloads: 0, notice: false },
+  ] as Array<{
+    name: string;
+    optIn: boolean;
+    visible: boolean;
+    swap?: UiSwapOutcome;
+    failingAsset?: string;
+    toggleOffDuringFallback?: boolean;
+    swaps?: number;
+    reloads: number;
+    notice: boolean;
+  }>)('never turns a silent swap into an unrequested page reload: $name', async (row) => {
+    const { env } = createEnv({
+      optIn: row.optIn,
+      visible: row.visible,
+      failingAsset: row.failingAsset,
+    });
+    env.swapUi.mockImplementation(async (target) => {
+      if (row.swap === 'aborted') {
+        // The user started a turn while the new bundle was loading.
+        env.busy = true;
+        return target.shouldCommit?.() ? 'swapped' : 'aborted';
+      }
+      return row.swap ?? 'swapped';
+    });
+    const controller = env.createController();
+    if (row.toggleOffDuringFallback) {
+      env.onNavFetch = () => controller.setAutoReloadEnabled(false);
+    }
+
+    await controller.checkNow();
+    await env.advance(row.visible && !row.optIn ? SILENT_SWAP_FOREGROUND_IDLE_MS : IDLE_AUTO_RELOAD_MS);
+    await env.advance(PREWARM_TIMEOUT_MS);
+
+    expect(env.swapUi).toHaveBeenCalledTimes(row.swaps ?? 1);
+    expect(env.reloadFn).toHaveBeenCalledTimes(row.reloads);
+    expect(controller.getState().noticeVisible).toBe(row.notice);
+    expect(controller.getState().updating).toBe(row.reloads > 0);
+    if (!row.optIn) {
+      // Without the opt-in the reload fallback is not even prepared.
+      expect(env.fetchedUrls).not.toContain('/');
+    }
+    if (row.swap === 'failed' && row.reloads === 0) {
+      // A build that failed to swap is not staged again on its own, in view or not; the tab only
+      // keeps looking for a newer build at the normal polling pace while visible.
+      const versionChecks = () => env.fetchedUrls.filter((url) => url === '/version.json').length;
+      const checksBefore = versionChecks();
+      await env.advance(VERSION_POLL_INTERVAL_MS * 2);
+      expect(env.swapUi).toHaveBeenCalledTimes(1);
+      expect(versionChecks() - checksBefore).toBe(row.visible ? 2 : 0);
+    }
+    if (row.swap === 'aborted') {
+      // Still pending after the grace period: hand the user the prompt.
+      await env.advance(SILENT_SWAP_NOTICE_GRACE_MS);
+      expect(controller.getState().noticeVisible).toBe(true);
+      expect(env.reloadFn).not.toHaveBeenCalled();
+    }
+    controller.dispose();
+  });
+
+  // Minimal failing input: a build whose runtimeVersion differs from the running shell.
+  it('keeps runtime updates behind the prompt: no automatic swap or reload without the opt-in, and never in a hidden tab', async () => {
+    const runtimeManifest = { ...UI_ONLY_MANIFEST, version: 'build-rt-v2', runtimeVersion: 'rt-hash-2' };
+    const { env } = createEnv({ manifest: runtimeManifest });
+    const controller = env.createController();
+
+    await controller.checkNow();
+    expect(controller.getState().noticeVisible).toBe(true);
+    await env.advance(60 * 60 * 1000);
+    env.setVisible(false);
+    await env.advance(60 * 60 * 1000);
+    env.setVisible(true);
+    await env.advance(60 * 60 * 1000);
+    expect(env.swapUi).not.toHaveBeenCalled();
+    expect(env.reloadFn).not.toHaveBeenCalled();
+    controller.dispose();
+
+    // With the opt-in the reload still waits for the tab to be in view.
+    const optedIn = createEnv({ optIn: true, visible: false, manifest: runtimeManifest });
+    const optedInController = optedIn.env.createController();
+    await optedInController.checkNow();
+    await optedIn.env.advance(60 * 60 * 1000);
+    expect(optedIn.env.reloadFn).not.toHaveBeenCalled();
+    optedIn.env.setVisible(true);
+    await optedIn.env.advance(0);
+    expect(optedIn.env.reloadFn).toHaveBeenCalledTimes(1);
+    expect(optedIn.env.swapUi).not.toHaveBeenCalled();
+    optedInController.dispose();
+  });
+
+  // Minimal failing input: (a) the build this tab just swapped to is offered again (edge skew);
+  // (b) a second build lands seconds after a swap; (c) a sibling tab already applied the build.
+  it('bounds repeated silent swaps per tab without letting a sibling tab block this one', async () => {
+    const { env } = createEnv({ visible: false });
+    const first = env.createController();
+    await first.checkNow();
+    await env.advance(IDLE_AUTO_RELOAD_MS);
+    expect(env.swapUi).toHaveBeenCalledTimes(1);
+    first.dispose();
+
+    // (a) Same build offered again to this tab: no second swap inside the same-version cooldown.
+    await env.advance(AUTO_RELOAD_MIN_INTERVAL_MS * 2);
+    const again = env.createController();
+    await again.checkNow();
+    await env.advance(60 * 60 * 1000);
+    expect(env.swapUi).toHaveBeenCalledTimes(1);
+    expect(again.getState().noticeVisible).toBe(true);
+    again.dispose();
+
+    // (b) A different build right after a swap waits out the minimum interval, then applies.
+    env.tabStorage.setItem(
+      UPDATE_LAST_AUTO_SWAP_KEY,
+      JSON.stringify({ version: 'build-ui-v2', at: env.nowMs }),
+    );
+    env.manifest = { ...UI_ONLY_MANIFEST, version: 'build-ui-v3' };
+    const next = env.createController({ currentVersion: 'build-ui-v2' });
+    await next.checkNow();
+    await env.advance(AUTO_RELOAD_MIN_INTERVAL_MS - 1_000);
+    expect(env.swapUi).toHaveBeenCalledTimes(1);
+    await env.advance(1_000);
+    expect(env.swapUi).toHaveBeenCalledTimes(2);
+    expect(env.swapUi).toHaveBeenLastCalledWith(expect.objectContaining({ version: 'build-ui-v3' }));
+    next.dispose();
+
+    // (c) A sibling tab's shared record for the same build must not hold this tab back.
+    const sibling = createEnv({ visible: false });
+    sibling.env.storage.setItem(
+      UPDATE_LAST_AUTO_RELOAD_KEY,
+      JSON.stringify({ version: 'build-ui-v2', at: sibling.env.nowMs }),
+    );
+    const siblingController = sibling.env.createController();
+    await siblingController.checkNow();
+    await sibling.env.advance(IDLE_AUTO_RELOAD_MS);
+    expect(sibling.env.swapUi).toHaveBeenCalledTimes(1);
+    expect(env.reloadFn).not.toHaveBeenCalled();
+    siblingController.dispose();
+  });
+
+  // Minimal failing input: a hidden tab hears about a UI-only build from a sibling tab and swaps through
+  // the real shell host, twice in a row, while the user was reading mid-conversation. If the swap were
+  // not flagged `auto`, returning to the tab would mark the open conversation read before the user
+  // looked at it; if the scroll snapshot expired while hidden, they would come back to a jumped page.
+  it('leaves a background swap unnoticeable on return: reading position kept, read receipts held until the user interacts', async () => {
+    const { env, win } = createEnv({ visible: false });
+    const THREAD_SCROLL = '.nara-thread-primary-pane .nara-thread-scroll, .nara-thread-scroll';
+    env.scrollers[THREAD_SCROLL] = { scrollTop: 420, scrollHeight: 2000, clientHeight: 600 };
+    let mountedHandover: UiHandoverSnapshot | null | undefined;
+    // Each mounted UI owns a controller and disposes it on unmount, exactly as App's effect does.
+    const uiModule = (onMount?: (handover?: UiHandoverSnapshot | null) => void) => ({
+      mount: (_root: HTMLElement, opts?: { handover?: UiHandoverSnapshot | null }) => {
+        onMount?.(opts?.handover);
+        const controller = env.createController();
+        return { unmount: () => controller.dispose() };
+      },
+    });
+    const shell = createNaraShellHost({
+      runtimeVersion: 'rt-hash-1',
+      initialVersion: 'build-ui-v1',
+      initialUiHash: 'ui-hash-1',
+      rootEl: {} as HTMLElement,
+      doc: env.doc as unknown as Document,
+      win,
+      reloadFn: env.reloadFn,
+      now: () => env.nowMs,
+      loadStylesheet: async () =>
+        ({ media: 'not all', dataset: {}, remove: () => undefined }) as unknown as HTMLLinkElement,
+      importModule: async () =>
+        uiModule((handover) => {
+          mountedHandover = handover;
+          // A freshly mounted transcript starts at its default position.
+          env.scrollers[THREAD_SCROLL]!.scrollTop = 0;
+        }),
+    });
+    setNaraShellHost(shell.host);
+    shell.mountInitial(uiModule());
+
+    env.channels.at(-1)?.onmessage?.({
+      data: { type: 'update-available', version: 'build-ui-v2' },
+    } as MessageEvent);
+    await env.advance(IDLE_AUTO_RELOAD_MS);
+
+    expect(shell.host.currentUiVersion).toBe('build-ui-v2');
+    expect(mountedHandover?.unattended).toBe(true);
+    expect(isUnattendedSwapPending()).toBe(true);
+    expect(env.states.some((s) => s.noticeVisible)).toBe(false);
+
+    // A second build ships before the user is back; the position it must keep is the original one,
+    // not the default the never-seen v2 transcript was sitting at.
+    env.manifest = { ...UI_ONLY_MANIFEST, version: 'build-ui-v3', uiVersion: 'ui-hash-3' };
+    env.channels.at(-1)?.onmessage?.({
+      data: { type: 'update-available', version: 'build-ui-v3' },
+    } as MessageEvent);
+    await env.advance(AUTO_RELOAD_MIN_INTERVAL_MS + IDLE_AUTO_RELOAD_MS);
+    expect(shell.host.currentUiVersion).toBe('build-ui-v3');
+    expect(env.reloadFn).not.toHaveBeenCalled();
+
+    await env.advance(60 * 60 * 1000);
+    env.setVisible(true);
+    expect(restoreUiHandover(env.doc as unknown as Document, shell.host.pendingHandover, env.nowMs)).toBe(true);
+    expect(env.scrollers[THREAD_SCROLL]!.scrollTop).toBe(420);
+
+    expect(isUnattendedSwapPending()).toBe(true);
+    env.emitWindow('pointerdown');
+    expect(isUnattendedSwapPending()).toBe(false);
+    shell.dispose();
+  });
+
+  // Minimal failing input: the new UI bundle throws from mount() after the old UI was unmounted, during
+  // an unattended swap. The shell used to reload the page right there, bypassing the opt-in.
+  it('puts the previous UI back when an unattended swap cannot mount, and only reloads when the user asks', async () => {
+    const { env, win } = createEnv({ visible: false });
+    let v1Mounts = 0;
+    const controllers: Array<ReturnType<typeof env.createController>> = [];
+    const stagedLinks: Array<{ removed: boolean }> = [];
+    const shell = createNaraShellHost({
+      runtimeVersion: 'rt-hash-1',
+      initialVersion: 'build-ui-v1',
+      initialUiHash: 'ui-hash-1',
+      rootEl: {} as HTMLElement,
+      doc: env.doc as unknown as Document,
+      win,
+      reloadFn: env.reloadFn,
+      now: () => env.nowMs,
+      loadStylesheet: async () => {
+        const link = { media: 'not all', dataset: {}, removed: false, remove: () => void (link.removed = true) };
+        stagedLinks.push(link);
+        return link as unknown as HTMLLinkElement;
+      },
+      importModule: async () => ({
+        mount: () => {
+          throw new Error('render crash');
+        },
+      }),
+    });
+    setNaraShellHost(shell.host);
+    shell.mountInitial({
+      mount: () => {
+        v1Mounts += 1;
+        const controller = env.createController();
+        controllers.push(controller);
+        return { unmount: () => controller.dispose() };
+      },
+    });
+    env.channels.at(-1)?.onmessage?.({
+      data: { type: 'update-available', version: 'build-ui-v2' },
+    } as MessageEvent);
+    await env.advance(IDLE_AUTO_RELOAD_MS);
+    expect(env.reloadFn).not.toHaveBeenCalled();
+    expect(v1Mounts).toBe(2);
+    expect(shell.host.uiMounted).toBe(true);
+    expect(shell.host.currentUiVersion).toBe('build-ui-v1');
+    expect(stagedLinks.every((link) => link.removed)).toBe(true);
+
+    // The restored UI is told about the build without any new signal: it offers the prompt at once
+    // and does not stage the broken bundle a second time.
+    expect(controllers).toHaveLength(2);
+    expect(controllers[1]!.getState()).toMatchObject({
+      latestVersion: 'build-ui-v2',
+      noticeVisible: true,
+    });
+    await env.advance(60 * 60 * 1000);
+    expect(v1Mounts).toBe(2);
+    expect(env.reloadFn).not.toHaveBeenCalled();
+
+    // Clicking the prompt is a request: a swap that fails now does reload.
+    await controllers[1]!.triggerReload({ visualDelayMs: 0 });
+    expect(env.reloadFn).toHaveBeenCalledTimes(1);
+    shell.dispose();
+  });
+
+  // Minimal failing input: /version.json reports a new build id whose runtime and UI hashes equal the
+  // running ones (a docs-, announcement- or worker-only deploy).
+  it('treats a redeploy that changed neither bundle as new content only, then picks up the next real UI change', async () => {
+    const { env } = createEnv({ manifest: { ...UI_ONLY_MANIFEST, uiVersion: 'ui-hash-1' } });
+    const controller = env.createController();
+
+    expect(await controller.checkNow()).toBe(false);
+    env.channels[0]?.onmessage?.({
+      data: { type: 'update-available', version: 'build-ui-v2' },
+    } as MessageEvent);
+    await env.advance(SILENT_SWAP_FOREGROUND_IDLE_MS);
+    env.setVisible(false);
+    await env.advance(IDLE_AUTO_RELOAD_MS * 2);
+    expect(controller.getState().updateAvailable).toBe(false);
+    expect(env.swapUi).not.toHaveBeenCalled();
+    expect(env.fetchedUrls).not.toContain('/assets/ui-v2.js');
+
+    // Announcements ship beside the bundles: the app is told once per such deploy, however many
+    // times the same build is reported, so it can re-read them without a remount.
+    env.setVisible(true);
+    await env.advance(VERSION_POLL_INTERVAL_MS);
+    expect(env.contentOnlyDeploys).toBe(1);
+
+    env.manifest = { ...UI_ONLY_MANIFEST, version: 'build-ui-v3' };
+    await env.advance(VERSION_POLL_INTERVAL_MS);
+    expect(controller.getState().latestVersion).toBe('build-ui-v3');
+    controller.dispose();
+  });
+
+  // Minimal failing input: a sibling announces build v2; while this tab is still looking v2 up, the
+  // server version header reports v3.
+  it('does not let a late answer about an older announcement replace a newer pending build', async () => {
+    const { env } = createEnv({ visible: false });
+    let releaseLookup: () => void = () => undefined;
+    env.versionGate = new Promise<void>((resolve) => {
+      releaseLookup = resolve;
+    });
+    const controller = env.createController();
+
+    env.channels[0]?.onmessage?.({
+      data: { type: 'update-available', version: 'build-ui-v2' },
+    } as MessageEvent);
+    notifyObservedServerVersion('build-ui-v3', {
+      ...UI_ONLY_MANIFEST,
+      version: 'build-ui-v3',
+      uiVersion: 'ui-hash-3',
+      ui: { entry: '/assets/ui-v3.js', css: [] },
+    });
+    expect(controller.getState().latestVersion).toBe('build-ui-v3');
+
+    releaseLookup();
+    await env.advance(IDLE_AUTO_RELOAD_MS);
+    expect(controller.getState().latestVersion).toBe('build-ui-v3');
+    expect(env.swapUi).toHaveBeenCalledTimes(1);
+    expect(env.swapUi).toHaveBeenCalledWith(expect.objectContaining({ version: 'build-ui-v3' }));
+    controller.dispose();
+  });
+  // Minimal failing input: two sibling announcements (v2, then v3) arrive before the one shared
+  // /version.json lookup answers with v3.
+  it('follows the server answer when overlapping announcements share one lookup', async () => {
+    const { env } = createEnv({ visible: false });
+    let releaseLookup: () => void = () => undefined;
+    env.versionGate = new Promise<void>((resolve) => {
+      releaseLookup = resolve;
+    });
+    env.manifest = { ...UI_ONLY_MANIFEST, version: 'build-ui-v3', uiVersion: 'ui-hash-3' };
+    const controller = env.createController();
+
+    for (const version of ['build-ui-v2', 'build-ui-v3']) {
+      env.channels[0]?.onmessage?.({ data: { type: 'update-available', version } } as MessageEvent);
+    }
+    releaseLookup();
+    await env.advance(IDLE_AUTO_RELOAD_MS);
+
+    expect(controller.getState().latestVersion).toBe('build-ui-v3');
+    expect(env.states.some((s) => s.noticeVisible)).toBe(false);
+    expect(env.swapUi).toHaveBeenCalledTimes(1);
+    expect(env.swapUi).toHaveBeenCalledWith(expect.objectContaining({ version: 'build-ui-v3' }));
+    controller.dispose();
+  });
+
+  // Minimal failing input: build v3 is detected while v2's bundle is still being staged by the shell.
+  it('drops a swap whose build was superseded while it was staging, then applies the newer one', async () => {
+    const { env } = createEnv({ visible: false });
+    const v3 = {
+      ...UI_ONLY_MANIFEST,
+      version: 'build-ui-v3',
+      uiVersion: 'ui-hash-3',
+      ui: { entry: '/assets/ui-v3.js', css: [] },
+    };
+    const committed: string[] = [];
+    env.swapUi.mockImplementation(async (target) => {
+      if (target.version === 'build-ui-v2') notifyObservedServerVersion(v3.version, v3);
+      if (target.shouldCommit && !target.shouldCommit()) return 'aborted';
+      committed.push(target.version);
+      return 'swapped';
+    });
+    const controller = env.createController();
+
+    await controller.checkNow();
+    await env.advance(IDLE_AUTO_RELOAD_MS * 2);
+    expect(committed).toEqual(['build-ui-v3']);
+    controller.dispose();
+  });
+
+  // Minimal failing input: build v2 is pending (the app is busy), then the deploy is rolled back to
+  // bundles identical to the running ones under a new build id. Each row is one way the tab learns of it.
+  it.each([
+    {
+      route: 'version header',
+      learn: () => notifyObservedServerVersion('build-ui-v1-redeploy'),
+    },
+    {
+      route: 'verified manifest from chunk recovery',
+      learn: () =>
+        notifyObservedServerVersion('build-ui-v1-redeploy', {
+          ...UI_ONLY_MANIFEST,
+          version: 'build-ui-v1-redeploy',
+          uiVersion: 'ui-hash-1',
+        }),
+    },
+    {
+      route: 'sibling tab announcement',
+      learn: (env: ReturnType<typeof createEnv>['env']) =>
+        env.channels[0]?.onmessage?.({
+          data: { type: 'update-available', version: 'build-ui-v1-redeploy' },
+        } as MessageEvent),
+    },
+  ])('forgets a pending build once the server is back on the running bundles: $route', async ({ learn }) => {
+    const { env } = createEnv({ visible: false });
+    env.busy = true;
+    const controller = env.createController();
+    await controller.checkNow();
+    expect(controller.getState().updateAvailable).toBe(true);
+
+    env.manifest = { ...UI_ONLY_MANIFEST, version: 'build-ui-v1-redeploy', uiVersion: 'ui-hash-1' };
+    learn(env);
+    await env.advance(0);
+    expect(controller.getState()).toMatchObject({ updateAvailable: false, noticeVisible: false });
+
+    env.busy = false;
+    await env.advance(SILENT_SWAP_NOTICE_GRACE_MS);
+    expect(env.swapUi).not.toHaveBeenCalled();
+    expect(controller.getState().noticeVisible).toBe(false);
+    controller.dispose();
   });
 });

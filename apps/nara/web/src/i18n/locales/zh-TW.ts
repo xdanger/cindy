@@ -630,7 +630,7 @@ const zhTW: MessageCatalog = {
   'settings.general.notificationsTestTitle': 'Cindy',
   'settings.general.notificationsTestBody': '通知已啟用。',
   'settings.general.autoReloadTitle': '新版本自動重新整理',
-  'settings.general.autoReloadDesc': '偵測到新版本且頁面閒置時自動重新整理。',
+  'settings.general.autoReloadDesc': '新版本需要重新整理頁面且頁面閒置時自動重新整理。',
   'settings.general.diagnosticsTitle': '診斷回報',
   'settings.general.diagnosticsDesc': '傳送去識別化後的網頁錯誤與連線診斷，協助排查問題。',
   'settings.general.installTitle': '應用程式',
