@@ -46,7 +46,7 @@ export function AssistantBody({ text, streaming, messageKey, mediaContext }: {
 }) {
   const parts = useMemo<RichPart[]>(() => (mayHoldComponents(text) ? splitRichAnswer(text) : []), [text]);
   if (!parts.some((part) => part.kind === 'rich')) {
-    return <MarkdownProse text={text} mediaContext={mediaContext} />;
+    return <MarkdownProse text={text} streaming={streaming} mediaContext={mediaContext} />;
   }
   // The readable text also stands in while the renderer chunk is on its way.
   const readable = <MarkdownProse text={richAnswerText(text)} mediaContext={mediaContext} />;
@@ -64,7 +64,7 @@ export function AssistantBody({ text, streaming, messageKey, mediaContext }: {
                 mediaContext={mediaContext}
               />
             ) : part.source.trim() ? (
-              <MarkdownProse key={part.key} text={part.source} mediaContext={mediaContext} />
+              <MarkdownProse key={part.key} text={part.source} streaming={streaming} mediaContext={mediaContext} />
             ) : null,
           )}
         </div>

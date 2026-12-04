@@ -1,7 +1,5 @@
-import { Fragment, createContext, useContext, useMemo, useState, type ReactNode } from 'react';
+import { Fragment, createContext, memo, useContext, useMemo, useRef, useState, type ReactNode } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
-import remarkGfm from 'remark-gfm';
-import remarkCjkFriendly from 'remark-cjk-friendly';
 import { getSchema } from '@tiptap/core';
 import type { Node as PMNode, Schema } from '@tiptap/pm/model';
 import { Check, Copy, Image as ImageIcon } from 'lucide-react';
@@ -19,6 +17,13 @@ import {
   parseMarkdownToDoc,
   trimBareUrl,
 } from '../markdownComposerSchema';
+import {
+  MARKDOWN_SYNTAX_PLUGINS,
+  advanceMarkdownStreamSplit,
+  markdownStreamBlocks,
+  settleMarkdownStreamSplit,
+  type MarkdownStreamSplit,
+} from '../markdownStreamBlocks';
 import {
   DesktopFileDownloadButton,
   DesktopMarkdownImage,
@@ -126,8 +131,8 @@ export const USER_MARKDOWN_MAX_CHARS = 24_000;
 export const USER_MARKDOWN_MAX_LINES = 400;
 export const USER_MARKDOWN_MAX_QUOTE_DEPTH = 16;
 
-const BASE_REMARK_PLUGINS = [remarkGfm, remarkCjkFriendly];
-const DESKTOP_REMARK_PLUGINS = [remarkGfm, remarkCjkFriendly, remarkPreserveDesktopDestinations];
+const BASE_REMARK_PLUGINS = MARKDOWN_SYNTAX_PLUGINS;
+const DESKTOP_REMARK_PLUGINS = [...MARKDOWN_SYNTAX_PLUGINS, remarkPreserveDesktopDestinations];
 
 function CodeBlock({ className, children }: { className?: string; children: string }) {
   const { t } = useI18n();
@@ -203,11 +208,39 @@ const BASE_MARKDOWN_COMPONENTS: Components = {
   },
 };
 
+/** One stretch of Markdown, read again only when its own text or surroundings change. */
+const MarkdownBlockView = memo(function MarkdownBlockView({
+  text,
+  desktop,
+  components,
+}: {
+  text: string;
+  desktop: boolean;
+  components: Components;
+}) {
+  return (
+    <ReactMarkdown
+      remarkPlugins={desktop ? DESKTOP_REMARK_PLUGINS : BASE_REMARK_PLUGINS}
+      components={components}
+      urlTransform={desktop ? desktopMediaUrlTransform : undefined}
+    >
+      {text}
+    </ReactMarkdown>
+  );
+});
+
 export function MarkdownProse({
   text,
+  streaming = false,
   mediaContext,
 }: {
   text: string;
+  /**
+   * The text is still growing. A long one is then read as finished blocks plus the block being
+   * written, so each update reads only that last block. Once it stops growing, the blocks stay
+   * if they read exactly as the whole text does; otherwise the text is read whole.
+   */
+  streaming?: boolean;
   mediaContext?: MarkdownMediaContext;
 }) {
   const executorId = mediaContext?.executorId ?? '';
@@ -344,15 +377,23 @@ export function MarkdownProse({
     onPreviewImage,
   ]);
 
+  // Carried between updates of one growing text; any earlier state gives correct blocks, so a
+  // render React throws away does no harm.
+  const splitRef = useRef<MarkdownStreamSplit | null>(null);
+  splitRef.current = streaming
+    ? advanceMarkdownStreamSplit(splitRef.current, text)
+    : settleMarkdownStreamSplit(splitRef.current, text);
+  const blocks = splitRef.current ? markdownStreamBlocks(splitRef.current) : [{ start: 0, text }];
+
   return (
     <div className="nara-prose">
-      <ReactMarkdown
-        remarkPlugins={executorId ? DESKTOP_REMARK_PLUGINS : BASE_REMARK_PLUGINS}
-        components={components}
-        urlTransform={executorId ? desktopMediaUrlTransform : undefined}
-      >
-        {text}
-      </ReactMarkdown>
+      {blocks.map((block, index) => (
+        <Fragment key={block.start}>
+          {/* The line break the reader puts between two blocks of one text. */}
+          {index > 0 ? '\n' : null}
+          <MarkdownBlockView text={block.text} desktop={Boolean(executorId)} components={components} />
+        </Fragment>
+      ))}
     </div>
   );
 }
