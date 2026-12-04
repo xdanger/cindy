@@ -451,6 +451,20 @@ describe('iOS Shortcuts & Action Button', () => {
       expect(deps.makerFor).not.toHaveBeenCalled();
     });
 
+    it.each(['get_task_status', 'get_quota_summary'] as const)(
+      'rejects %s when its owner changes during the refresh', async (kind) => {
+        let current = true;
+        const deps = makeDeps({
+          isAuthenticated: () => current,
+          fetchTaskActivityCounts: async () => { current = false; return null; },
+          refreshUsageWidgets: async () => { current = false; return false; },
+        });
+        expect(await executeShortcutBackgroundRequest(
+          { id: 'query', kind, refreshLive: true }, deps, { untilMs: 1_700_000_020_000 },
+        )).toEqual({ ok: false, errorCode: 'not_signed_in' });
+      },
+    );
+
     it('combines live server task counts with local top task and formats quota summary', async () => {
       const topSession = makeSession({ id: 's-top', title: 'Fix CI', deviceLinkDeviceId: 'mac-1' });
       const statusResult = await executeShortcutBackgroundRequest(

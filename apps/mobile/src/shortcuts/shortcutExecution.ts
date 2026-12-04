@@ -414,6 +414,7 @@ export async function executeShortcutBackgroundRequest(
           : Promise.resolve(null),
         deps.readDeviceList().catch(() => [] as readonly DeviceView[]),
       ]);
+      checkDeadline();
       const deviceNames = new Map(devices.map((d) => [d.deviceId, deviceLabel(d)]));
       const local = selectTopPriorityTask(
         deps.readHomeSessions(),
@@ -443,6 +444,7 @@ export async function executeShortcutBackgroundRequest(
       if (request.refreshLive && deps.refreshUsageWidgets) {
         await deps.refreshUsageWidgets().catch(() => false);
       }
+      checkDeadline();
       const store = deps.readUsageWidgetStore();
       if (!store) {
         return { ok: false, errorCode: 'failed' };

@@ -306,7 +306,7 @@ export function ShortcutsRuntimeBridge() {
             request,
             {
               isAuthenticated: () => mounted && isMobileAuthOwnerCurrent(owner)
-                && cur.auth.isAuthenticated && !!cur.accountId,
+                && cur.auth.isAuthenticated && !!cur.accountId && owner.accountId === cur.accountId,
               readDeviceList: async () => {
                 const res = await cur.deviceLink.readDeviceList?.();
                 return res?.devices ?? [];
@@ -382,11 +382,19 @@ export function ShortcutsRuntimeBridge() {
                   isCurrent,
                 );
               },
-              readUsageWidgetStore,
+              readUsageWidgetStore: () => {
+                const store = readUsageWidgetStore();
+                return store?.accountId === cur.accountId ? store : null;
+              },
               createSessionId: createNewSessionId,
             },
             { untilMs, signal: abort.signal, isRequestPending },
           );
+          if ((request.kind === 'get_task_status' || request.kind === 'get_quota_summary')
+            && (!isCurrent() || Date.now() >= untilMs)) {
+            await native.resolveRequest(request.id, JSON.stringify({ ok: false, errorCode: 'failed' })).catch(() => undefined);
+            return;
+          }
           await native.resolveRequest(request.id, JSON.stringify(response)).catch(() => undefined);
         } catch {
           await native
