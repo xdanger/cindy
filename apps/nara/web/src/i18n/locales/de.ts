@@ -111,6 +111,7 @@ const de: MessageCatalog = {
   'thread.tab.files': 'Dateien',
   'thread.tab.remoteDesktop': 'Remote-Desktop',
   'thread.tab.artifacts': 'Artefakte',
+  'thread.tab.file': 'Datei',
   'thread.tab.unavailable': 'Dieser Tab ist noch nicht verfügbar.',
   'thread.deviceMeta': 'Gerät: {device}',
   'thread.archive': 'Thread archivieren',
@@ -168,6 +169,12 @@ const de: MessageCatalog = {
   'filePreview.notText': 'Keine Vorschau für diesen Dateityp',
   'filePreview.viewSource': 'Quelltext anzeigen',
   'filePreview.viewRendered': 'Vorschau anzeigen',
+  'filePreview.lineCountOne': '1 Zeile',
+  'filePreview.lineCount': '{count} Zeilen',
+  'filePreview.wrapLines': 'Zeilen umbrechen',
+  'filePreview.outline': 'Gliederung',
+  'filePreview.rowsShown': 'Erste {shown} von {total} Zeilen',
+  'filePreview.columnsShown': 'Erste {shown} von {total} Spalten',
 
   // Answer Components
   'richAnswer.invalidImageReference': 'Dieser Bildverweis ist ungültig.',

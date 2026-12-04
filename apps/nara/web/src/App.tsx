@@ -285,6 +285,7 @@ import {
   persistThreadTabsEntry,
   resolveActiveThreadTabId,
   selectThreadTab,
+  type ThreadFeatureTab,
   type ThreadTabsMap,
 } from './threadTabs';
 import {
@@ -5594,6 +5595,16 @@ export function App() {
     [syncActiveThreadTabInUrl, updateThreadTabs],
   );
 
+  const handleOpenFeatureTab = useCallback(
+    (tab: ThreadFeatureTab) => {
+      const threadId = activeThreadIdRef.current;
+      if (!threadId) return;
+      updateThreadTabs(threadId, (prev) => openThreadFeatureTab(prev, threadId, tab));
+      syncActiveThreadTabInUrl(threadId, tab.id);
+    },
+    [syncActiveThreadTabInUrl, updateThreadTabs],
+  );
+
   const handleCloseFeatureTab = useCallback(
     (tabId: string) => {
       const threadId = activeThreadIdRef.current;
@@ -8050,6 +8061,7 @@ export function App() {
               }}
               onSelectTab={handleSelectThreadTab}
               onCloseTab={handleCloseFeatureTab}
+              onOpenFeatureTab={handleOpenFeatureTab}
               onEditPendingCreation={
                 pendingCreationsById[activeThread.id]
                   ? () => handleEditPendingCreation(activeThread.id)

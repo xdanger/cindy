@@ -125,12 +125,13 @@ import {
 import { buildTranscriptRows, findWorkFoldKeyForClientId, type WorkFoldChild } from '../turnFold';
 import { derivePrSignal } from '../prStatus';
 import { useThreadPrStatus } from '../useThreadPrStatus';
-import { resolveFilePreviewTarget, type FilePreviewTarget } from '../filePreview';
+import { fileTabForTarget, resolveFilePreviewTarget, type FilePreviewTarget } from '../filePreview';
 import { deriveThreadPlan } from '../agentPlan';
 import type { HistoryWorkReference } from '../historyView';
 import { ActivityGroup, type ActivityFileLinks } from './ActivityGroup';
 import { PlanDock } from './PlanDock';
 import { FilePreviewModal } from './FilePreviewModal';
+import { FileGlyph, FileTabPreview } from './FilePreviewPane';
 import { TurnFold } from './TurnFold';
 import { PrStatusPanel } from './PrStatusPanel';
 import {
@@ -184,7 +185,7 @@ import {
   type RichAnswerHost,
 } from '../richAnswerHost';
 import { AssistantBody, assistantPlainText } from './AssistantBody';
-import { UserMessageMarkdown } from './MarkdownProse';
+import { UserMessageMarkdown, type MarkdownMediaContext } from './MarkdownProse';
 import { ToolMediaStrip } from './DesktopMediaViews';
 import { MessageActionBar } from './MessageActionBar';
 import { AgentMessage } from './AgentMessage';
@@ -204,6 +205,7 @@ import { buildMessageShareUrl } from '../threadContextMenuModel';
 import { SlashCommandPalette } from './SlashCommandPalette';
 import type { SlashCommandRange } from '../slashCommands';
 import { useSlashCommands } from '../useSlashCommands';
+import { useHorizontalScrollStrip } from '../useHorizontalScrollStrip';
 
 const FEATURE_TAB_LABEL_KEYS: Record<ThreadFeatureTabKind, MessageKey> = {
   portal: 'thread.tab.portal',
@@ -211,7 +213,16 @@ const FEATURE_TAB_LABEL_KEYS: Record<ThreadFeatureTabKind, MessageKey> = {
   files: 'thread.tab.files',
   'remote-desktop': 'thread.tab.remoteDesktop',
   artifacts: 'thread.tab.artifacts',
+  file: 'thread.tab.file',
 };
+
+/** File tabs kept drawn behind the one in front, each holding the text of its file. */
+const MAX_KEPT_FILE_TABS = 6;
+
+/** A file tab is known by its file; the other tabs by what they are. */
+function featureTabLabel(tab: ThreadFeatureTab, t: (key: MessageKey) => string): string {
+  return tab.title?.trim() || t(FEATURE_TAB_LABEL_KEYS[tab.kind]);
+}
 
 const PENDING_WITHDRAWAL_STORAGE_PREFIX = 'nara_pending_queue_withdrawals_v1:';
 const consumedWithdrawalIds = new Set<string>();
@@ -337,6 +348,8 @@ function FeatureTabIcon({ kind, size = 12 }: { kind: ThreadFeatureTabKind; size?
       return <Monitor size={size} style={style} />;
     case 'artifacts':
       return <Layers size={size} style={style} />;
+    case 'file':
+      return <FileText size={size} style={style} />;
   }
 }
 
@@ -902,6 +915,7 @@ export function ThreadView({
   onOpenDeviceStatus,
   onSelectTab,
   onCloseTab,
+  onOpenFeatureTab,
   onNewThread,
   onSwitchModel,
   onSetPermissionMode,
@@ -986,6 +1000,11 @@ export function ThreadView({
   onOpenDeviceStatus?: (tab: StatusTab) => void;
   onSelectTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
+  /**
+   * Opens a tab beside the conversation, or shows the one already open. Without it this thread has
+   * no tab bar of its own and a file opens over the conversation instead.
+   */
+  onOpenFeatureTab?: (tab: ThreadFeatureTab) => void;
   onNewThread?: () => void;
   onSwitchModel?: (
     threadId: string,
@@ -1159,6 +1178,10 @@ export function ThreadView({
   const hasScrolledThreadRef = useRef<string | null>(null);
   const prevThreadIdRef = useRef<string>(activeThread.id);
   const prevFeatureTabIdsRef = useRef<readonly string[]>(featureTabs.map((t) => t.id));
+  const shownFileTabsRef = useRef<{ threadId: string; ids: Set<string> }>({
+    threadId: activeThread.id,
+    ids: new Set(),
+  });
   const tablistHadFocusRef = useRef(false);
   const hasInitialMsgHash =
     typeof window !== 'undefined' && window.location.hash.startsWith('#msg=');
@@ -2006,7 +2029,34 @@ export function ThreadView({
     tabButtonRefs.current.get(targetId)?.focus();
   }, [activeThread.id, featureTabs, activeFeatureTab?.id]);
 
+  // The tab being shown is brought into view in a strip too long for the bar. Only the strip moves:
+  // the transcript's own scroll position is not this effect's to touch.
+  useEffect(() => {
+    const strip = tablistRef.current;
+    // The whole tab, with its close control.
+    const tab = tabButtonRefs.current.get(activeFeatureTab?.id ?? THREAD_CHAT_TAB_ID)?.parentElement;
+    if (!strip || !tab) return;
+    const reveal = () => {
+      const stripBox = strip.getBoundingClientRect();
+      const tabBox = tab.getBoundingClientRect();
+      // Clear of the fade at either edge.
+      const margin = 28;
+      if (tabBox.left < stripBox.left + margin) strip.scrollLeft -= stripBox.left + margin - tabBox.left;
+      else if (tabBox.right > stripBox.right - margin) strip.scrollLeft += tabBox.right - (stripBox.right - margin);
+    };
+    reveal();
+    // The bar's other controls arrive after the tabs and narrow the strip, and a tab widens when
+    // its name does: either can leave the tab shown under the edge.
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(reveal);
+    observer.observe(strip);
+    observer.observe(tab);
+    return () => observer.disconnect();
+  }, [activeThread.id, activeFeatureTab?.id]);
+
   const tabOrderIds = [THREAD_CHAT_TAB_ID, ...featureTabs.map((tab) => tab.id)];
+  // With more tabs than fit, the strip scrolls sideways and fades at the edge it continues past.
+  const tabStrip = useHorizontalScrollStrip<HTMLDivElement>(tabOrderIds.join('\n'));
   const handleTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, currentId: string) => {
     if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     const idx = tabOrderIds.indexOf(currentId);
@@ -3754,10 +3804,14 @@ export function ThreadView({
     );
   }, []);
 
-  // A step's file opens here: images in the image viewer, everything else in the file viewer.
+  // A step's or a reply's file opens here: images in the image viewer, everything else in a tab
+  // of its own beside the conversation.
+  const onOpenFeatureTabRef = useRef(onOpenFeatureTab);
+  onOpenFeatureTabRef.current = onOpenFeatureTab;
   const handleOpenFile = useCallback((target: FilePreviewTarget) => {
     if (target.kind !== 'image') {
-      setFilePreview(target);
+      if (onOpenFeatureTabRef.current) onOpenFeatureTabRef.current(fileTabForTarget(target));
+      else setFilePreview(target);
       return;
     }
     const thread = activeThreadRef.current;
@@ -4223,17 +4277,61 @@ export function ThreadView({
     />
   );
 
-  const activeFeatureLabel = activeFeatureTab
-    ? activeFeatureTab.title?.trim() || t(FEATURE_TAB_LABEL_KEYS[activeFeatureTab.kind])
-    : null;
-  const renderedFeaturePanel = activeFeatureTab
-    ? renderFeatureTab?.(activeFeatureTab, activeThread)
-    : null;
+  const activeFeatureLabel = activeFeatureTab ? featureTabLabel(activeFeatureTab, t) : null;
+  const renderedFeaturePanel =
+    activeFeatureTab && activeFeatureTab.kind !== 'file'
+      ? renderFeatureTab?.(activeFeatureTab, activeThread)
+      : null;
+
+  // A file tab stays as it was left (scroll, source or preview) once it has been shown; one that
+  // was only restored with the thread reads nothing until it is. Only the last few shown are kept
+  // that way: an older one is read again when it is next opened.
+  if (shownFileTabsRef.current.threadId !== activeThread.id) {
+    shownFileTabsRef.current = { threadId: activeThread.id, ids: new Set() };
+  }
+  if (activeFeatureTab?.kind === 'file') {
+    const shown = shownFileTabsRef.current.ids;
+    // A tab that has been closed no longer takes the place of one still open.
+    for (const id of shown) {
+      if (!featureTabs.some((tab) => tab.id === id)) shown.delete(id);
+    }
+    shown.delete(activeFeatureTab.id);
+    shown.add(activeFeatureTab.id);
+    for (const id of shown) {
+      if (shown.size <= MAX_KEPT_FILE_TABS) break;
+      shown.delete(id);
+    }
+  }
+  const fileTabContext = useMemo<MarkdownMediaContext>(
+    () => ({
+      executorId: activeThread.executorId,
+      executorOnline: activeThread.executorOnline,
+      workingDir: activeThread.workingDir,
+      projectDir: activeThread.projectDir,
+      sessionId: activeThread.sessionId,
+      remoteHostId: activeThread.remoteHostId,
+      onPreviewImage: setLightboxImage,
+      onPreviewFile: handleOpenFile,
+    }),
+    [
+      activeThread.executorId,
+      activeThread.executorOnline,
+      activeThread.workingDir,
+      activeThread.projectDir,
+      activeThread.sessionId,
+      activeThread.remoteHostId,
+      handleOpenFile,
+    ],
+  );
 
   const renderTablist = () => (
     <div
-      ref={tablistRef}
-      className="nara-tabs"
+      ref={(el) => {
+        tablistRef.current = el;
+        tabStrip.ref.current = el;
+      }}
+      className={`nara-tabs ${tabStrip.edgeClassName}`.trim()}
+      onScroll={tabStrip.onScroll}
       role="tablist"
       onFocus={() => {
         tablistHadFocusRef.current = true;
@@ -4271,7 +4369,7 @@ export function ThreadView({
       </div>
       {featureTabs.map((tab) => {
         const isCurrent = activeFeatureTab?.id === tab.id;
-        const label = tab.title?.trim() || t(FEATURE_TAB_LABEL_KEYS[tab.kind]);
+        const label = featureTabLabel(tab, t);
         return (
           <div key={tab.id} className={`nara-tab ${isCurrent ? 'active' : ''}`}>
             <button
@@ -4288,7 +4386,13 @@ export function ThreadView({
               onKeyDown={(e) => handleTabKeyDown(e, tab.id)}
               title={label}
             >
-              <FeatureTabIcon kind={tab.kind} size={12} />
+              {tab.kind === 'file' ? (
+                <span className="nara-tab-file-glyph" aria-hidden="true">
+                  <FileGlyph fileName={label} size={12} />
+                </span>
+              ) : (
+                <FeatureTabIcon kind={tab.kind} size={12} />
+              )}
               <span className="nara-tab-title">{label}</span>
             </button>
             <button
@@ -4607,7 +4711,29 @@ export function ThreadView({
         </header>
       )}
 
-      {activeFeatureTab && (
+      {featureTabs.map((tab) => {
+        if (tab.kind !== 'file' || !shownFileTabsRef.current.ids.has(tab.id)) return null;
+        const isCurrent = activeFeatureTab?.id === tab.id;
+        return (
+          <div
+            key={`${activeThread.id}:${tab.id}`}
+            className="nara-feature-tab-panel"
+            role="tabpanel"
+            aria-label={featureTabLabel(tab, t)}
+            hidden={!isCurrent}
+          >
+            <FileTabPreview
+              tab={tab}
+              mediaContext={fileTabContext}
+              // In front and not behind another pane: a file out of sight reads and runs nothing.
+              active={isCurrent && !covered}
+              agentRunning={inTurn}
+            />
+          </div>
+        );
+      })}
+
+      {activeFeatureTab && activeFeatureTab.kind !== 'file' && (
         <div className="nara-feature-tab-panel" role="tabpanel" aria-label={activeFeatureLabel ?? undefined}>
           {renderedFeaturePanel ?? (
             <div className="nara-feature-tab-empty">
@@ -5479,6 +5605,7 @@ export function ThreadView({
             >
               <FilePreviewModal
                 key={filePreview.fetchUrl}
+                agentRunning={inTurn}
                 target={filePreview}
                 mediaContext={{
                   executorId: activeThread.executorId,
@@ -5494,6 +5621,7 @@ export function ThreadView({
           ) : (
             <FilePreviewModal
               key={filePreview.fetchUrl}
+              agentRunning={inTurn}
               target={filePreview}
               mediaContext={{
                 executorId: activeThread.executorId,

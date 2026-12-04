@@ -111,6 +111,7 @@ const zhHansLzh: MessageCatalog = {
   'thread.tab.files': '卷帙',
   'thread.tab.remoteDesktop': '远程案面',
   'thread.tab.artifacts': '所成之物',
+  'thread.tab.file': '卷',
   'thread.tab.unavailable': '此标签页今尚不可用。',
   'thread.deviceMeta': '机：{device}',
   'thread.archive': '封存此差事',
@@ -168,6 +169,12 @@ const zhHansLzh: MessageCatalog = {
   'filePreview.notText': '此类之卷不可先览',
   'filePreview.viewSource': '观其原文',
   'filePreview.viewRendered': '观其成文',
+  'filePreview.lineCountOne': '一行',
+  'filePreview.lineCount': '凡 {count} 行',
+  'filePreview.wrapLines': '长句折行',
+  'filePreview.outline': '纲目',
+  'filePreview.rowsShown': '示其前 {shown} 行，凡 {total} 行',
+  'filePreview.columnsShown': '示其前 {shown} 列，凡 {total} 列',
 
   // Answer Components
   'richAnswer.invalidImageReference': '图之引用无效，未能示之。',

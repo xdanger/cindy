@@ -111,6 +111,7 @@ const zhTW: MessageCatalog = {
   'thread.tab.files': '檔案',
   'thread.tab.remoteDesktop': '遠端桌面',
   'thread.tab.artifacts': '產物',
+  'thread.tab.file': '檔案',
   'thread.tab.unavailable': '此分頁暫時無法使用。',
   'thread.deviceMeta': '裝置：{device}',
   'thread.archive': '歸檔此任務',
@@ -168,6 +169,12 @@ const zhTW: MessageCatalog = {
   'filePreview.notText': '此類型檔案無法預覽',
   'filePreview.viewSource': '檢視原始碼',
   'filePreview.viewRendered': '檢視預覽',
+  'filePreview.lineCountOne': '1 行',
+  'filePreview.lineCount': '{count} 行',
+  'filePreview.wrapLines': '自動換行',
+  'filePreview.outline': '大綱',
+  'filePreview.rowsShown': '顯示前 {shown} 列，共 {total} 列',
+  'filePreview.columnsShown': '顯示前 {shown} 欄，共 {total} 欄',
 
   // Answer Components
   'richAnswer.invalidImageReference': '圖片引用無效，無法顯示。',

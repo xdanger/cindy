@@ -111,6 +111,7 @@ const fr: MessageCatalog = {
   'thread.tab.files': 'Fichiers',
   'thread.tab.remoteDesktop': 'Bureau à distance',
   'thread.tab.artifacts': 'Artefacts',
+  'thread.tab.file': 'Fichier',
   'thread.tab.unavailable': 'Cet onglet n’est pas encore disponible.',
   'thread.deviceMeta': 'Appareil : {device}',
   'thread.archive': 'Archiver le fil',
@@ -168,6 +169,12 @@ const fr: MessageCatalog = {
   'filePreview.notText': 'Aucun aperçu pour ce type de fichier',
   'filePreview.viewSource': 'Afficher la source',
   'filePreview.viewRendered': 'Afficher le rendu',
+  'filePreview.lineCountOne': '1 ligne',
+  'filePreview.lineCount': '{count} lignes',
+  'filePreview.wrapLines': 'Retour à la ligne',
+  'filePreview.outline': 'Plan',
+  'filePreview.rowsShown': '{shown} premières lignes sur {total}',
+  'filePreview.columnsShown': '{shown} premières colonnes sur {total}',
 
   // Answer Components
   'richAnswer.invalidImageReference': 'La référence de cette image est invalide.',

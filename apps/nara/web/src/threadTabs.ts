@@ -20,13 +20,17 @@ export const THREAD_FEATURE_TAB_KINDS = [
   'files',
   'remote-desktop',
   'artifacts',
+  'file',
 ] as const;
 
 export type ThreadFeatureTabKind = (typeof THREAD_FEATURE_TAB_KINDS)[number];
 export type ThreadTabKind = 'chat' | ThreadFeatureTabKind;
 
 export interface ThreadFeatureTab {
-  /** Stable per-thread unique tab ID (e.g. 'terminal', 'terminal:2', 'files', 'portal:3000'). */
+  /**
+   * Stable per-thread unique tab ID (e.g. 'terminal', 'terminal:2', 'files', 'portal:3000').
+   * A `file` tab is `file:<hash>`; where its file is on the device is kept in `params`, out of the URL.
+   */
   id: string;
   kind: ThreadFeatureTabKind;
   /** Optional custom label; falls back to the localized label for `kind`. */
@@ -68,13 +72,15 @@ export function parseFeatureTabFromId(rawTabId: string): ThreadFeatureTab | null
   const id = rawTabId.trim();
   if (!id || id === THREAD_CHAT_TAB_ID) return null;
   if (isThreadFeatureTabKind(id)) {
-    return { id, kind: id };
+    return id === 'file' ? null : { id, kind: id };
   }
   const sep = id.indexOf(':');
   if (sep > 0 && sep < id.length - 1) {
     const kind = id.slice(0, sep);
     const suffix = id.slice(sep + 1).trim();
-    if (suffix && isThreadFeatureTabKind(kind)) {
+    // A file tab's id does not say where its file is (see `fileTabForTarget`), so it cannot be
+    // opened from the id alone: only a browser that already has the tab can show it.
+    if (suffix && isThreadFeatureTabKind(kind) && kind !== 'file') {
       return { id, kind };
     }
   }

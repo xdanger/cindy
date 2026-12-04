@@ -13,6 +13,7 @@ import {
   type DesktopMediaContext,
 } from './desktopMedia';
 import { parseMediaExceedsMaxBytesError } from './net/browserMedia';
+import type { ThreadFeatureTab } from './threadTabs';
 
 /** Larger files are offered as a download instead of being drawn in the page. */
 export const FILE_PREVIEW_MAX_BYTES = 2 * 1024 * 1024;
@@ -25,10 +26,6 @@ const BINARY_SNIFF_BYTES = 8_000;
 
 const MARKDOWN_EXTS: ReadonlySet<string> = new Set(['.md', '.markdown', '.mdx']);
 const HTML_EXTS: ReadonlySet<string> = new Set(['.html', '.htm']);
-
-export function isHtmlFileName(fileName: string): boolean {
-  return HTML_EXTS.has(extractFileExt(fileName).toLowerCase());
-}
 
 /** Formats that are never text, so they skip the fetch and go straight to a download. */
 const BINARY_EXTS: ReadonlySet<string> = new Set([
@@ -78,6 +75,31 @@ function toDevicePath(filePath: string, ctx: DesktopMediaContext): string {
   return msys ? `${msys[1]!.toUpperCase()}:\\${msys[2]!.replace(/\//g, '\\')}` : filePath;
 }
 
+function targetFor(
+  fetchUrl: string,
+  fileName: string,
+  kind: FilePreviewTarget['kind'],
+  ctx: DesktopMediaContext,
+): FilePreviewTarget {
+  let absPath = '';
+  try {
+    absPath = new URL(fetchUrl).searchParams.get('path') ?? '';
+  } catch {
+    // A file with no device path still opens from its URL, without a folder beside its name.
+  }
+  const ext = extractFileExt(fileName);
+  const absDir = absPath ? parentDir(absPath) : '';
+  return {
+    kind,
+    fetchUrl,
+    fileName,
+    dir: absDir ? displayDir(absDir, ctx.workingDir) : '',
+    absDir,
+    markdown: kind === 'text' && MARKDOWN_EXTS.has(ext),
+    html: kind === 'text' && HTML_EXTS.has(ext),
+  };
+}
+
 /**
  * Resolves a tool's file path (absolute, `~/…`, or relative to the task folder) to what opening it
  * shows. Returns null when the device cannot be asked for that path, so the row offers no link.
@@ -86,62 +108,76 @@ export function resolveFilePreviewTarget(
   filePath: string,
   ctx: DesktopMediaContext,
 ): FilePreviewTarget | null {
-  const devicePath = toDevicePath(filePath, ctx);
-  const resolved = resolveDesktopMediaTarget(devicePath, ctx, { kindHint: 'auto' });
+  const resolved = resolveDesktopMediaTarget(toDevicePath(filePath, ctx), ctx, { kindHint: 'auto' });
   if (resolved.kind !== 'desktop-image' && resolved.kind !== 'desktop-file') return null;
   // An SSH task's files come through a route that serves media only, so only images can open.
   if (ctx.remoteHostId?.trim() && resolved.kind !== 'desktop-image') return null;
-
-  let absPath = devicePath;
-  try {
-    absPath = new URL(resolved.fetchUrl).searchParams.get('path') ?? devicePath;
-  } catch {
-    // Keep the path as the tool gave it.
-  }
-  const ext = extractFileExt(resolved.fileName);
-  const kind =
-    resolved.kind === 'desktop-image'
-      ? 'image'
-      : resolved.mediaKind !== 'file' || BINARY_EXTS.has(ext)
-        ? 'binary'
-        : 'text';
-  const absDir = parentDir(absPath);
-  return {
-    kind,
-    fetchUrl: resolved.fetchUrl,
-    fileName: resolved.fileName,
-    dir: displayDir(absDir, ctx.workingDir),
-    absDir,
-    markdown: kind === 'text' && MARKDOWN_EXTS.has(ext),
-    html: kind === 'text' && HTML_EXTS.has(ext),
-  };
+  if (resolved.kind === 'desktop-image') return targetFor(resolved.fetchUrl, resolved.fileName, 'image', ctx);
+  return resolveLinkedFilePreviewTarget(resolved, ctx);
 }
 
 /**
- * Builds an HTML preview target from an already-resolved Desktop file URL (used by Markdown links).
+ * The same for a file a Markdown link already resolved to. Every such file opens in the viewer:
+ * text is drawn, anything else is offered there as a download.
  */
-export function resolveHtmlPreviewTarget(
-  fetchUrl: string,
-  fileName: string,
+export function resolveLinkedFilePreviewTarget(
+  resolved: { fetchUrl: string; fileName: string; mediaKind?: 'video' | 'audio' | 'file' },
   ctx: DesktopMediaContext,
 ): FilePreviewTarget | null {
-  if (!isHtmlFileName(fileName) || ctx.remoteHostId?.trim()) return null;
-  let absPath = '';
-  try {
-    absPath = new URL(fetchUrl).searchParams.get('path') ?? '';
-  } catch {
-    // Non-path URL still previews via fetchUrl without a directory subtitle.
+  if (ctx.remoteHostId?.trim()) return null;
+  const binary =
+    (resolved.mediaKind ?? 'file') !== 'file' || BINARY_EXTS.has(extractFileExt(resolved.fileName));
+  return targetFor(resolved.fetchUrl, resolved.fileName, binary ? 'binary' : 'text', ctx);
+}
+
+const FILE_TAB_PREFIX = 'file:';
+
+/** A short stable name for a string (cyrb53), so the same file always gets the same tab. */
+function shortHash(text: string): string {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
   }
-  const absDir = absPath ? parentDir(absPath) : '';
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+}
+
+/**
+ * The thread tab that shows this file. Opening the same file again finds the same tab.
+ *
+ * The tab's id goes into the page URL, which the server that hosts Nara sees, so it only names the
+ * file by a hash. Where the file is stays with the tab in this browser.
+ */
+export function fileTabForTarget(target: FilePreviewTarget): ThreadFeatureTab {
   return {
-    kind: 'text',
-    fetchUrl,
-    fileName,
-    dir: absDir ? displayDir(absDir, ctx.workingDir) : '',
-    absDir,
-    markdown: false,
-    html: true,
+    id: `${FILE_TAB_PREFIX}${shortHash(target.fetchUrl)}`,
+    kind: 'file',
+    title: target.fileName,
+    params: { url: target.fetchUrl, name: target.fileName, kind: target.kind },
   };
+}
+
+/** The file a `file` tab shows, or null for a tab that does not say where its file is. */
+export function resolveFileTabTarget(tab: ThreadFeatureTab, ctx: DesktopMediaContext): FilePreviewTarget | null {
+  const { url, name, kind } = tab.params ?? {};
+  if (tab.kind !== 'file' || !url || !name || (kind !== 'text' && kind !== 'binary')) return null;
+  // An SSH task's text files cannot be read, wherever the tab came from.
+  if (ctx.remoteHostId?.trim()) return null;
+  return targetFor(url, name, kind, ctx);
+}
+
+/** How a text file is drawn when it is not shown as plain source. */
+export type FilePreviewRendering = 'markdown' | 'html' | 'table' | null;
+
+const TABLE_DELIMITERS: Readonly<Record<string, string>> = { '.csv': ',', '.tsv': '\t', '.tab': '\t' };
+
+/** The cell separator of a delimited-text file, or null for any other file. */
+export function tableDelimiterFor(fileName: string): string | null {
+  return TABLE_DELIMITERS[extractFileExt(fileName)] ?? null;
 }
 
 export type FilePreviewContent = { kind: 'text'; text: string } | { kind: 'binary' };
@@ -207,6 +243,23 @@ export class FilePreviewOversizeError extends Error {
   }
 }
 
+/** The device says the file is not there, or not to be had: nothing a later try would change. */
+export class FilePreviewGoneError extends Error {
+  constructor() {
+    super('FILE_PREVIEW_GONE');
+    this.name = 'FilePreviewGoneError';
+  }
+}
+
+/**
+ * The device's own words for a file that is missing or that it will not hand over. Anything else
+ * (a dropped connection, a timeout) may pass, and is not taken for this.
+ */
+function isGoneRefusal(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  return /\[MEDIA_SOURCE_MISSING\]|\[PERMISSION_DENIED\]|不存在或不可读|已阻止远程取件/.test(message);
+}
+
 /** The device words its size refusal differently by route; all of them mention the limit. */
 function isOversizeRefusal(error: unknown): boolean {
   if (parseMediaExceedsMaxBytesError(error)) return true;
@@ -216,7 +269,8 @@ function isOversizeRefusal(error: unknown): boolean {
 
 /**
  * Reads the file once from the device, capped at the preview limit. Throws
- * `FilePreviewOversizeError` for a file over the limit and passes other failures through.
+ * `FilePreviewOversizeError` for a file over the limit, `FilePreviewGoneError` for one the device
+ * says is missing or withheld, and passes other failures through.
  */
 export async function loadFilePreviewContent(
   executorId: string,
@@ -233,6 +287,7 @@ export async function loadFilePreviewContent(
     );
   } catch (error) {
     if (isOversizeRefusal(error)) throw new FilePreviewOversizeError();
+    if (isGoneRefusal(error)) throw new FilePreviewGoneError();
     throw error;
   }
   try {

@@ -111,6 +111,7 @@ const ptBR: MessageCatalog = {
   'thread.tab.files': 'Arquivos',
   'thread.tab.remoteDesktop': 'Área de trabalho remota',
   'thread.tab.artifacts': 'Artefatos',
+  'thread.tab.file': 'Arquivo',
   'thread.tab.unavailable': 'Esta aba ainda não está disponível.',
   'thread.deviceMeta': 'Dispositivo: {device}',
   'thread.archive': 'Arquivar tópico',
@@ -168,6 +169,12 @@ const ptBR: MessageCatalog = {
   'filePreview.notText': 'Sem visualização para este tipo de arquivo',
   'filePreview.viewSource': 'Ver código-fonte',
   'filePreview.viewRendered': 'Ver visualização',
+  'filePreview.lineCountOne': '1 linha',
+  'filePreview.lineCount': '{count} linhas',
+  'filePreview.wrapLines': 'Quebrar linhas',
+  'filePreview.outline': 'Sumário',
+  'filePreview.rowsShown': 'Primeiras {shown} de {total} linhas',
+  'filePreview.columnsShown': 'Primeiras {shown} de {total} colunas',
 
   // Answer Components
   'richAnswer.invalidImageReference': 'A referência desta imagem é inválida.',
