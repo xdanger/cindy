@@ -21,6 +21,11 @@ import {
   type SupportedLocale,
 } from './i18n';
 import { parseMessageTimestamp } from './messageOrder';
+import {
+  historyWorkLinesToActivitySteps,
+  parseHistoryWorkMessage,
+  type HistoryWorkSummary,
+} from './historyView';
 import { projectSlashCommandsInText } from '@cindy/maker-shared/composer-palette';
 import {
   classifyAskUserCard,
@@ -91,6 +96,8 @@ export interface ActivityStep {
   verb: string;
   verbKey?: ActivityVerbKey;
   target: string;
+  /** Localized multi-file target count (e.g. Host `fileChange` workLine with >1 files). */
+  targetFileCount?: number;
   monoTarget: boolean;
   toolUseId?: string;
   inputText?: string;
@@ -107,6 +114,21 @@ export function formatActivityVerb(
     return translate(locale, VERB_MESSAGE_KEYS[step.verbKey]);
   }
   return step.verb;
+}
+
+export function formatActivityTarget(
+  step: Pick<ActivityStep, 'target' | 'targetFileCount'>,
+  locale: SupportedLocale = 'en',
+): string {
+  if (typeof step.targetFileCount === 'number' && step.targetFileCount > 0) {
+    const key: MessageKey =
+      selectPluralCategory(step.targetFileCount, locale) === 'one'
+        ? 'thread.activity.fileCountOne'
+        : 'thread.activity.fileCountMany';
+    const base = translate(locale, key, { count: step.targetFileCount });
+    return step.target ? `${base} ${step.target}` : base;
+  }
+  return step.target;
 }
 
 export interface TranscriptUserImage {
@@ -193,6 +215,10 @@ export type TranscriptItem =
       running: boolean;
       startedAtMs?: number;
       durationMs?: number;
+      deferredWork?: {
+        key: string;
+        summary: HistoryWorkSummary;
+      };
     };
 
 export interface LiveStreamingTool {
@@ -261,9 +287,10 @@ export function resolveActivityGroupView(opts: {
   running: boolean;
   expanded: boolean;
   maxLiveSteps?: number;
+  hasDeferredWork?: boolean;
 }): ActivityGroupView {
   const maxLive = Math.max(1, opts.maxLiveSteps ?? MAX_LIVE_ACTIVITY_STEPS);
-  const canToggle = !opts.running || opts.steps.length > maxLive;
+  const canToggle = Boolean(opts.hasDeferredWork) || !opts.running || opts.steps.length > maxLive;
   const effectiveExpanded = opts.expanded && canToggle;
   const isLivePreview = opts.running && !effectiveExpanded;
   const visibleSteps = effectiveExpanded
@@ -754,8 +781,22 @@ export function buildActivityHeaderLabel(
   steps: readonly ActivityStep[],
   running: boolean,
   locale: SupportedLocale = 'en',
+  deferredSummary?: Pick<HistoryWorkSummary, 'toolCount' | 'messageCount'> | null,
 ): string {
   if (!running) {
+    if (steps.length === 0 && deferredSummary) {
+      if (deferredSummary.toolCount > 0) {
+        const key =
+          selectPluralCategory(deferredSummary.toolCount, locale) === 'one'
+            ? 'thread.activity.summary.otherOne'
+            : 'thread.activity.summary.otherMany';
+        return capitalizeFirstLocalized(
+          translate(locale, key, { count: deferredSummary.toolCount }),
+          locale,
+        );
+      }
+      return translate(locale, 'thread.activity.summary.thinkingDone');
+    }
     return buildActivitySummary(steps, false, locale);
   }
   const thinkingOnly = steps.length > 0 && steps.every((step) => step.category === 'thinking');
@@ -768,6 +809,15 @@ export function buildActivityHeaderLabel(
 type TimestampClock = 'host' | 'local';
 
 type FlatEvent =
+  | {
+      kind: 'history_work';
+      key: string;
+      workKey: string;
+      summary: HistoryWorkSummary;
+      timestampMs?: number;
+      clock?: TimestampClock;
+      localAtMs?: number;
+    }
   | {
       kind: 'user';
       key: string;
@@ -1348,6 +1398,17 @@ function flattenMessage(
   idx: number,
   pendingInteractionIds?: ReadonlySet<string>,
 ): FlatEvent[] {
+  const deferredWork = parseHistoryWorkMessage(msg);
+  if (deferredWork) {
+    return [
+      {
+        kind: 'history_work',
+        key: deferredWork.key,
+        workKey: deferredWork.key,
+        summary: deferredWork.summary,
+      },
+    ];
+  }
   const key = msg.id || msg.clientId || `msg-${idx}`;
   const role = msg.role;
   const parsed = parseContent(msg.content);
@@ -1867,6 +1928,16 @@ export function buildTranscriptItems(
     return matched;
   };
 
+  const lastFlatEvent = flat[flat.length - 1];
+  const trailingFoldedLiveWork =
+    inTurn &&
+    lastFlatEvent?.kind === 'history_work' &&
+    lastFlatEvent.summary.isStreaming &&
+    Array.isArray(lastFlatEvent.summary.lines) &&
+    lastFlatEvent.summary.lines.length > 0
+      ? lastFlatEvent
+      : null;
+
   if (streaming) {
     if (streaming.timeline && streaming.timeline.length > 0) {
       type ResolvedTimelineSlot =
@@ -1875,6 +1946,7 @@ export function buildTranscriptItems(
         | { kind: 'insert'; event: FlatEvent };
 
       const resolvedSlots: ResolvedTimelineSlot[] = [];
+      let suppressLiveActivityForFoldedWork = Boolean(trailingFoldedLiveWork);
       for (const entry of streaming.timeline) {
         const atMs =
           typeof entry.atMs === 'number' && Number.isFinite(entry.atMs) ? entry.atMs : undefined;
@@ -1886,6 +1958,15 @@ export function buildTranscriptItems(
           if (matchedThinking) {
             attachLocalAtMs(matchedThinking, atMs);
             resolvedSlots.push({ kind: 'matched_activity', anchor: matchedThinking });
+            continue;
+          }
+          if (suppressLiveActivityForFoldedWork && trailingFoldedLiveWork) {
+            if (atMs !== undefined) {
+              trailingFoldedLiveWork.localAtMs =
+                trailingFoldedLiveWork.localAtMs === undefined
+                  ? atMs
+                  : Math.min(trailingFoldedLiveWork.localAtMs, atMs);
+            }
             continue;
           }
           resolvedSlots.push({
@@ -1913,6 +1994,15 @@ export function buildTranscriptItems(
           if (matchedTool) {
             attachLocalAtMs(matchedTool, atMs);
             resolvedSlots.push({ kind: 'matched_activity', anchor: matchedTool });
+            continue;
+          }
+          if (suppressLiveActivityForFoldedWork && trailingFoldedLiveWork) {
+            if (atMs !== undefined) {
+              trailingFoldedLiveWork.localAtMs =
+                trailingFoldedLiveWork.localAtMs === undefined
+                  ? atMs
+                  : Math.min(trailingFoldedLiveWork.localAtMs, atMs);
+            }
             continue;
           }
           resolvedSlots.push({
@@ -1943,6 +2033,7 @@ export function buildTranscriptItems(
             resolvedSlots.push({ kind: 'matched_text', anchor: matchedAssistant });
             continue;
           }
+          suppressLiveActivityForFoldedWork = false;
           resolvedSlots.push({
             kind: 'insert',
             event: {
@@ -2041,6 +2132,16 @@ export function buildTranscriptItems(
 
       const pushLiveThinking = () => {
         if (!streaming.thinking.trim()) return;
+        if (trailingFoldedLiveWork && !textPrecedesActivity) {
+          const ts = nextLiveTs();
+          if (ts !== undefined) {
+            trailingFoldedLiveWork.localAtMs =
+              trailingFoldedLiveWork.localAtMs === undefined
+                ? ts
+                : Math.min(trailingFoldedLiveWork.localAtMs, ts);
+          }
+          return;
+        }
         const ts = nextLiveTs();
         flat.push({
           kind: 'thinking',
@@ -2052,6 +2153,16 @@ export function buildTranscriptItems(
       };
 
       const pushLiveTools = () => {
+        if (trailingFoldedLiveWork && !textPrecedesActivity) {
+          const ts = nextLiveTs();
+          if (ts !== undefined) {
+            trailingFoldedLiveWork.localAtMs =
+              trailingFoldedLiveWork.localAtMs === undefined
+                ? ts
+                : Math.min(trailingFoldedLiveWork.localAtMs, ts);
+          }
+          return;
+        }
         streaming.tools.forEach((tool, idx) => {
           const parsedInput = tool.input !== undefined ? tool.input : parseContent(tool.detail ?? null);
           const step = describeToolCall({
@@ -2111,6 +2222,10 @@ export function buildTranscriptItems(
     host: ClockRange;
     local: ClockRange;
     fallbackDurationMs?: number;
+    deferredWork?: {
+      key: string;
+      summary: HistoryWorkSummary;
+    };
   }
 
   const items: TranscriptItem[] = [];
@@ -2143,7 +2258,7 @@ export function buildTranscriptItems(
     closingTimestampMs?: number;
     closingClock?: TimestampClock;
   }) => {
-    if (currentGroup && currentGroup.steps.length > 0) {
+    if (currentGroup && (currentGroup.steps.length > 0 || currentGroup.deferredWork)) {
       if (opts?.settle) {
         currentGroup.running = false;
         for (const step of currentGroup.steps) {
@@ -2201,6 +2316,7 @@ export function buildTranscriptItems(
         running: currentGroup.running,
         ...(startedAtMs !== undefined ? { startedAtMs } : {}),
         ...(durationMs !== undefined ? { durationMs } : {}),
+        ...(currentGroup.deferredWork ? { deferredWork: currentGroup.deferredWork } : {}),
       };
       currentGroup.emittedItem = activityItem;
       items.push(activityItem);
@@ -2239,6 +2355,30 @@ export function buildTranscriptItems(
   };
 
   for (const ev of flat) {
+    if (ev.kind === 'history_work') {
+      const existingGroup = currentGroup as PendingActivityGroup | null;
+      if (existingGroup && (existingGroup.deferredWork || existingGroup.steps.length > 0)) {
+        flushGroup({ settle: true });
+        lastToolStep = null;
+      }
+      const isRunningWork = Boolean(ev.summary.isStreaming && inTurn);
+      const group = ensureGroup(ev.workKey, isRunningWork);
+      group.deferredWork = { key: ev.workKey, summary: ev.summary };
+      if (Number.isFinite(ev.summary.startedAtMs)) {
+        recordGroupTimestamp(group, ev.summary.startedAtMs, 'host');
+      }
+      if (Number.isFinite(ev.summary.endedAtMs)) {
+        recordGroupTimestamp(group, ev.summary.endedAtMs, 'host', true);
+      }
+      if (ev.localAtMs !== undefined) {
+        recordGroupTimestamp(group, ev.localAtMs, 'local');
+      }
+      if (isRunningWork && ev.summary.lines && ev.summary.lines.length > 0) {
+        const lineSteps = historyWorkLinesToActivitySteps(ev.summary.lines, ev.workKey);
+        group.steps.push(...lineSteps);
+      }
+      continue;
+    }
     if (ev.kind === 'user') {
       flushGroup({ settle: true });
       lastToolStep = null;
@@ -2422,6 +2562,47 @@ export function buildTranscriptItems(
   }
 
   return items;
+}
+
+/**
+ * Converts hydrated raw work-group messages (returned by `local-db:messages:work-details`)
+ * into flat `ActivityStep[]` + `TranscriptToolMedia[]` for on-demand expansion.
+ */
+export function buildActivityStepsFromWorkMessages(
+  messages: readonly RawMessage[],
+): { steps: ActivityStep[]; media: TranscriptToolMedia[] } {
+  if (messages.length === 0) return { steps: [], media: [] };
+  const built = buildTranscriptItems(messages, null, false);
+  const steps: ActivityStep[] = [];
+  const media: TranscriptToolMedia[] = [];
+  const mediaKeys = new Set<string>();
+  for (const item of built) {
+    if (item.kind === 'activity') {
+      steps.push(...item.steps);
+      if (item.media) {
+        for (const m of item.media) {
+          const key = `${m.kind}:${m.url}`;
+          if (!mediaKeys.has(key)) {
+            mediaKeys.add(key);
+            media.push(m);
+          }
+        }
+      }
+    } else if (item.kind === 'assistant' && item.text.trim()) {
+      // Progress prose interleaved inside a folded work group appears as a concise thought step.
+      const trimmed = item.text.trim();
+      steps.push({
+        id: `work-prose-${item.key}`,
+        category: 'thinking',
+        verb: 'Thought',
+        verbKey: 'thought',
+        target: collapseSingleLine(trimmed).slice(0, 160),
+        monoTarget: false,
+        outputText: trimmed,
+      });
+    }
+  }
+  return { steps, media };
 }
 
 /**

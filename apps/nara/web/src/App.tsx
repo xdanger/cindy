@@ -102,6 +102,14 @@ import {
 } from './components/ThreadActionModals';
 import { threadDraftSync } from './draftSync';
 import {
+  applyHistoryWorkPatchToMessages,
+  HISTORY_VIEW_CHANGED_CHANNEL,
+  HISTORY_WORK_PATCH_CHANNEL,
+  isHistoryWorkPatch,
+  isMessageCoveredByHistoryWork,
+  type HistoryWorkReference,
+} from './historyView';
+import {
   applyTurnCostPatchToMessages,
   buildTurnCostAgentMetaPatch,
 } from './transcriptModel';
@@ -1675,6 +1683,23 @@ export function App() {
   const [freshHistoryThreadId, setFreshHistoryThreadId] = useState<string | null>(null);
   const [freshHistoryRev, setFreshHistoryRev] = useState(0);
   const historyLoadsInFlightRef = useRef(new Map<string, number>());
+  const pendingHistoryRefreshRef = useRef<{ threadId: string; reason: string } | null>(null);
+  useEffect(() => {
+    if (
+      pendingHistoryRefreshRef.current &&
+      pendingHistoryRefreshRef.current.threadId !== activeThreadId
+    ) {
+      pendingHistoryRefreshRef.current = null;
+    }
+  }, [activeThreadId]);
+  const loadMessagesForThreadRef = useRef<
+    | ((
+        threadId: string,
+        reason?: string,
+        opts?: { silent?: boolean; forceReplace?: boolean },
+      ) => Promise<void>)
+    | null
+  >(null);
   const [historyLoadsRev, setHistoryLoadsRev] = useState(0);
   useEffect(() => {
     const onFocusOrVisible = () => {
@@ -2537,6 +2562,15 @@ export function App() {
         if (activeThreadIdRef.current === threadId && loadSeq === messageLoadSeqRef.current) {
           setLoadingMessages(false);
         }
+        if (loadsLeft <= 0) {
+          const pending = pendingHistoryRefreshRef.current;
+          if (pending && pending.threadId === threadId) {
+            pendingHistoryRefreshRef.current = null;
+            if (activeThreadIdRef.current === threadId) {
+              void loadMessagesForThreadRef.current?.(threadId, pending.reason, { silent: true });
+            }
+          }
+        }
       }
     },
     [
@@ -2548,6 +2582,19 @@ export function App() {
       navigate,
       updatePendingCreations,
     ],
+  );
+  loadMessagesForThreadRef.current = loadMessagesForThread;
+
+  const scheduleCoalescedHistoryRefresh = useCallback(
+    (threadId: string, reason: string) => {
+      if (activeThreadIdRef.current !== threadId) return;
+      if ((historyLoadsInFlightRef.current.get(threadId) ?? 0) > 0) {
+        pendingHistoryRefreshRef.current = { threadId, reason };
+        return;
+      }
+      void loadMessagesForThread(threadId, reason, { silent: true });
+    },
+    [loadMessagesForThread],
   );
 
   const handleLoadOlderMessages = useCallback(
@@ -2647,6 +2694,18 @@ export function App() {
       }
     },
     [appendLog, clearOlderSpinnerTimer],
+  );
+
+  const handleLoadWorkDetails = useCallback(
+    async (
+      ref: HistoryWorkReference & { revision?: string },
+      opts?: { signal?: AbortSignal; after?: string },
+    ): Promise<{ messages: RawMessage[]; complete: boolean; nextCursor?: string | null }> => {
+      const targetThreadId = activeThreadIdRef.current;
+      if (!targetThreadId) return { messages: [], complete: true, nextCursor: null };
+      return api.loadThreadWorkDetails(targetThreadId, ref, opts);
+    },
+    [],
   );
 
   // Bound mounted transcript DOM after the user pages far back and returns to the latest turn.
@@ -4207,6 +4266,28 @@ export function App() {
           return;
         }
 
+        if (channel === HISTORY_WORK_PATCH_CHANNEL && threadKey) {
+          if (threadKey === activeThreadIdRef.current && isHistoryWorkPatch(payload)) {
+            threadFreshRevisionRef.current += 1;
+            const applied = applyHistoryWorkPatchToMessages(messagesRef.current, payload);
+            if (applied.matched) {
+              messagesRef.current = applied.messages;
+              setMessages(applied.messages);
+            } else {
+              scheduleCoalescedHistoryRefresh(threadKey, 'history-work-patch-resync');
+            }
+          }
+          return;
+        }
+
+        if (channel === HISTORY_VIEW_CHANGED_CHANNEL && threadKey) {
+          if (threadKey === activeThreadIdRef.current) {
+            threadFreshRevisionRef.current += 1;
+            scheduleCoalescedHistoryRefresh(threadKey, 'history-view-changed');
+          }
+          return;
+        }
+
         if (channel === 'local-db:messages:created' && threadKey && payload.message) {
           const msg = payload.message as RawMessage;
           const pendingForKey = pendingCreationsRef.current[threadKey];
@@ -4238,7 +4319,12 @@ export function App() {
           }
           if (threadKey === activeThreadIdRef.current) {
             threadFreshRevisionRef.current += 1;
-            setMessages((prev) => upsertPushedMessage(prev, msg));
+            setMessages((prev) => {
+              if (isMessageCoveredByHistoryWork(msg, prev)) return prev;
+              const next = upsertPushedMessage(prev, msg);
+              messagesRef.current = next;
+              return next;
+            });
             if (msg.role === 'assistant') {
               setStreaming((prev) => reconcileStreamingOnAssistantMessage(prev, msg));
             }
@@ -4275,6 +4361,7 @@ export function App() {
     loadMessagesForThread,
     markInputProjectionTurnIdle,
     resolveThreadNotificationMeta,
+    scheduleCoalescedHistoryRefresh,
     scheduleThreadsSync,
     setThreadActiveAttention,
     subscribeActiveThread,
@@ -7311,6 +7398,7 @@ export function App() {
                     controller?.status === 'online' && activeThread.executorOnline
                   }
                   onLoadOlder={handleLoadOlderMessages}
+                  onLoadWorkDetails={handleLoadWorkDetails}
                   onTrimToRecentWindow={handleTrimToRecentWindow}
                   onRegisterScrollAnchorCapture={registerScrollAnchorCapture}
                   isMobile={isMobile}

@@ -18,6 +18,7 @@ import {
   CONTROLLER_CAPABILITY_TOOL_RESULT_EVENT_TEXT_OPTIONAL_V1,
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
   DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+  DeviceLinkError,
   DL_MEDIA_FETCH_CHANNEL,
   DL_SUBSCRIBE_CHANNEL,
   DL_UNSUBSCRIBE_CHANNEL,
@@ -189,6 +190,12 @@ function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
     signal?.addEventListener('abort', onAbort, { once: true });
   });
 }
+
+const HISTORY_VIEW_CHANNELS = new Set([
+  'local-db:messages:view',
+  'local-db:messages:work-details',
+  'local-db:messages:view-intent',
+]);
 
 const CONTROLLER_CAPABILITIES = [
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
@@ -3038,6 +3045,15 @@ export class BrowserNaraController {
     }
   }
 
+  peerSupportsCapability(deviceId: string, capability: string): boolean | undefined {
+    const link = this.linkedDevices.get(deviceId);
+    if (!link) return undefined;
+    return (
+      Array.isArray(link.accepted.capabilities) &&
+      link.accepted.capabilities.includes(capability)
+    );
+  }
+
   async invoke<T = unknown>(
     deviceId: string,
     channel: string,
@@ -3052,7 +3068,17 @@ export class BrowserNaraController {
     },
   ): Promise<T> {
     const client = this.requireClient();
-    await this.ensureLink(deviceId);
+    const accepted = await this.ensureLink(deviceId);
+    if (
+      HISTORY_VIEW_CHANNELS.has(channel) &&
+      (!Array.isArray(accepted.capabilities) ||
+        !accepted.capabilities.includes(DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1))
+    ) {
+      throw new DeviceLinkError(
+        'CHANNEL_NOT_ALLOWED',
+        '[CHANNEL_NOT_ALLOWED] History view is unavailable',
+      );
+    }
     opts?.beforeDispatch?.();
     const defaultTimeoutMs = resolveRemoteInvokeTimeoutMs(channel, args, 'desktop');
     const timeoutMs =

@@ -936,6 +936,9 @@ describe('BrowserNaraRuntime & review regressions', () => {
         });
       }
 
+      await vi.waitFor(() => {
+        expect(typeof resolveColdFetch).toBe('function');
+      });
       resolveColdFetch([{ id: 'base-0', role: 'user', content: 'Initial prompt', createdAt: 1000 }]);
       const coldResult = await coldFetchPromise;
       // Caller of getThreadMessages MUST also receive merged mid-flight pushes while keeping live inTurn (#3)
@@ -4891,6 +4894,438 @@ describe('BrowserNaraRuntime & review regressions', () => {
         await vi.waitFor(() => {
           expect(stopSpy).toHaveBeenCalled();
         });
+      } finally {
+        rt.dispose();
+      }
+    });
+
+    // Basis: Nara Web now uses Desktop/Host `local-db:messages:view` for turn-based pagination
+    // and `local-db:messages:work-details` for lazy work-group expansion, with automatic fallback
+    // to `local-db:messages:list` on legacy hosts.
+    // Gap: End-to-end BrowserNaraRuntime routing for messages:view, older cursor pagination,
+    // history-work-patch cache updates, multi-page work-details hydration, and CHANNEL_NOT_ALLOWED fallback.
+    // Minimal failing input: A thread with a folded work group on a supporting host vs CHANNEL_NOT_ALLOWED on a legacy host.
+    // Tier: fast unit
+    it('routes thread history through local-db:messages:view, patches live work, hydrates work-details, and falls back on legacy hosts', async () => {
+      const idb = createSharedInMemoryIdb();
+      const rt = new BrowserNaraRuntime({
+        localCache: new NaraLocalCache({ indexedDBFactory: idb, writeDebounceMs: 0 }),
+      });
+      const intern = rt as unknown as {
+        activeScope: string | null;
+        controller: {
+          invoke: (...args: unknown[]) => Promise<unknown>;
+          emit: (ev: unknown) => void;
+        };
+      };
+      intern.activeScope = 'cn:u-hv';
+
+      const detailCalls: unknown[][] = [];
+      const invokeSpy = vi.spyOn(intern.controller, 'invoke').mockImplementation(async (deviceId, channel, args) => {
+        if (deviceId === 'dev-legacy') {
+          if (channel === 'local-db:messages:view') {
+            throw new Error('[CHANNEL_NOT_ALLOWED] History view is unavailable');
+          }
+          if (channel === 'local-db:messages:list') {
+            return [{ id: 'leg-1', clientId: 'c-leg-1', role: 'user', content: 'legacy', createdAt: new Date(1_700_000_001_000).toISOString() }];
+          }
+          if (channel === 'maker:get-pending-interactions') return [];
+          if (channel === 'maker:session-in-turn') return false;
+          return null;
+        }
+        if (channel === 'local-db:messages:view') {
+          const opts = (args as [string, { before?: string; lazyDetails?: boolean; workLines?: boolean }])[1];
+          if (!opts?.before) {
+            return {
+              version: 1,
+              hasMore: true,
+              nextCursor: 'm-10',
+              items: [
+                {
+                  type: 'work',
+                  key: 'work-live',
+                  summary: {
+                    key: 'work-live',
+                    firstMessageId: 'm-10',
+                    lastMessageId: 'm-200',
+                    startedAtMs: 1_700_000_010_000,
+                    endedAtMs: 1_700_000_020_000,
+                    isStreaming: true,
+                    messageCount: 191,
+                    toolCount: 80,
+                    revision: 'rev-1',
+                  },
+                },
+              ],
+            };
+          }
+          return {
+            version: 1,
+            hasMore: false,
+            nextCursor: null,
+            items: [
+              {
+                type: 'messages',
+                key: 'msg-1',
+                messages: [
+                  {
+                    id: 'm-1',
+                    clientId: 'c-1',
+                    role: 'user',
+                    content: 'Earlier user prompt',
+                    createdAt: new Date(1_700_000_005_000).toISOString(),
+                  },
+                ],
+              },
+            ],
+          };
+        }
+        if (channel === 'local-db:messages:work-details') {
+          detailCalls.push(args as unknown[]);
+          const opts = (args as [string, unknown, { after?: string }])[2];
+          if (!opts?.after) {
+            return {
+              version: 1,
+              hasMore: true,
+              nextCursor: 'm-10',
+              messages: [
+                { id: 'm-10', clientId: 'c-10', role: 'tool_use', content: { toolName: 'Read', input: { file_path: 'a.ts' } }, createdAt: new Date(1_700_000_010_000).toISOString() },
+              ],
+            };
+          }
+          return {
+            version: 1,
+            hasMore: false,
+            nextCursor: null,
+            messages: [
+              { id: 'm-11', clientId: 'c-11', role: 'tool_result', content: 'ok', createdAt: new Date(1_700_000_011_000).toISOString() },
+            ],
+          };
+        }
+        if (channel === 'maker:get-pending-interactions') return [];
+        if (channel === 'maker:session-in-turn') return true;
+        return null;
+      });
+
+      try {
+        const latest = await rt.getThreadMessages('dev-modern::s-1', 80);
+        expect(latest.hasMoreOlder).toBe(true);
+        const latestMsgs = latest.messages as Array<{ id?: string; role: string }>;
+        expect(latestMsgs).toHaveLength(1);
+        expect(latestMsgs[0]?.role).toBe('nara_history_work');
+        expect(latestMsgs[0]?.id).toBe('m-10');
+        // Projected first-page reads trigger lightweight generated-image recovery (`limit: 1`).
+        expect(
+          invokeSpy.mock.calls.some(
+            ([dev, ch, args]) =>
+              dev === 'dev-modern' &&
+              ch === 'local-db:messages:list' &&
+              Array.isArray(args) &&
+              args[0] === 's-1' &&
+              (args[1] as { limit?: number })?.limit === 1,
+          ),
+        ).toBe(true);
+
+        // Even if the older projected page's timestamp exceeds `beforeTs` (e.g. clamped subagent work),
+        // projected pages trust the host cursor and never drop valid older items.
+        const older = await rt.loadOlderThreadMessages('dev-modern::s-1', {
+          beforeId: 'm-10',
+          beforeTs: 1_700_000_001_000,
+          limit: 80,
+        });
+        expect(older.hasMoreOlder).toBe(false);
+        expect(older.messages.map((m) => m.id)).toEqual(['m-1']);
+
+        // Applying a matching `maker:history-work-patch` updates the cached work item in place.
+        intern.controller.emit({
+          type: 'remote-push',
+          data: {
+            deviceId: 'dev-modern',
+            channel: 'maker:history-work-patch',
+            payload: {
+              version: 1,
+              sessionId: 's-1',
+              baseRevision: 'rev-1',
+              item: {
+                type: 'work',
+                key: 'work-live',
+                summary: {
+                  key: 'work-live',
+                  firstMessageId: 'm-10',
+                  lastMessageId: 'm-210',
+                  startedAtMs: 1_700_000_010_000,
+                  endedAtMs: 1_700_000_025_000,
+                  isStreaming: true,
+                  messageCount: 201,
+                  toolCount: 85,
+                  revision: 'rev-2',
+                },
+              },
+            },
+          },
+        });
+        const patchedCached = rt.peekCachedThreadMessages('dev-modern::s-1')?.messages as Array<{
+          content?: { summary?: { revision?: string; toolCount?: number } };
+        }>;
+        expect(patchedCached[0]?.content?.summary?.revision).toBe('rev-2');
+        expect(patchedCached[0]?.content?.summary?.toolCount).toBe(85);
+
+        // Multi-page `loadThreadWorkDetails` collects all chunks and caches complete revisions.
+        const details1 = await rt.loadThreadWorkDetails('dev-modern::s-1', {
+          key: 'work-live',
+          firstMessageId: 'm-10',
+          lastMessageId: 'm-210',
+          revision: 'rev-2',
+        });
+        expect(details1.complete).toBe(true);
+        expect(details1.messages.map((m) => m.id)).toEqual(['m-10', 'm-11']);
+        expect(detailCalls).toHaveLength(2);
+        const details2 = await rt.loadThreadWorkDetails('dev-modern::s-1', {
+          key: 'work-live',
+          firstMessageId: 'm-10',
+          lastMessageId: 'm-210',
+          revision: 'rev-2',
+        });
+        expect(details2).toEqual(details1);
+        expect(detailCalls).toHaveLength(2);
+
+        // Legacy host returning CHANNEL_NOT_ALLOWED falls back to `local-db:messages:list` and caches unsupported.
+        const legacy1 = await rt.getThreadMessages('dev-legacy::s-leg', 80);
+        expect((legacy1.messages as Array<{ id?: string }>)[0]?.id).toBe('leg-1');
+        const viewCallsBefore = invokeSpy.mock.calls.filter(
+          ([dev, ch]) => dev === 'dev-legacy' && ch === 'local-db:messages:view',
+        ).length;
+        expect(viewCallsBefore).toBe(1);
+        await rt.getThreadMessages('dev-legacy::s-leg', 80);
+        const viewCallsAfter = invokeSpy.mock.calls.filter(
+          ([dev, ch]) => dev === 'dev-legacy' && ch === 'local-db:messages:view',
+        ).length;
+        expect(viewCallsAfter).toBe(1);
+      } finally {
+        rt.dispose();
+      }
+    });
+
+    // Basis: In-flight `maker:history-work-patch` pushes must survive concurrent `getThreadMessages` reads,
+    // and `loadThreadWorkDetails` must honor AbortSignal, reject invalidated fetches, and never cache truncated prefixes.
+    // Gap: Race between in-flight snapshot and live patch plus abort/invalidation/truncation guards in work-details.
+    // Minimal failing input: (1) patch emitted before `local-db:messages:view` resolves; (2) AbortSignal aborted between pages;
+    // (3) repeated cursor / incomplete detail page not cached; (4) scope change mid-fetch rejected without caching.
+    // Tier: fast unit
+    it('buffers in-flight history-work-patch and guards work-details against abort, truncation, and invalidation', async () => {
+      const idb = createSharedInMemoryIdb();
+      const rt = new BrowserNaraRuntime({
+        localCache: new NaraLocalCache({ indexedDBFactory: idb, writeDebounceMs: 0 }),
+      });
+      const intern = rt as unknown as {
+        activeScope: string | null;
+        scopeGeneration: number;
+        controller: {
+          invoke: (...args: unknown[]) => Promise<unknown>;
+          emit: (ev: unknown) => void;
+        };
+      };
+      intern.activeScope = 'cn:u-hv-guard';
+
+      let resolveView!: (value: unknown) => void;
+      let abortPageCalls = 0;
+      let truncatedPageCalls = 0;
+      let resolveInvalidatedPage!: (value: unknown) => void;
+
+      vi.spyOn(intern.controller, 'invoke').mockImplementation(async (_deviceId, channel, args) => {
+        if (channel === 'local-db:messages:view') {
+          return new Promise((resolve) => {
+            resolveView = resolve;
+          });
+        }
+        if (channel === 'local-db:messages:work-details') {
+          const ref = (args as [string, { key: string }, { after?: string }])[1];
+          const opts = (args as [string, { key: string }, { after?: string }])[2];
+          if (ref.key === 'work-abort') {
+            abortPageCalls += 1;
+            return {
+              version: 1,
+              hasMore: true,
+              nextCursor: `cur-${abortPageCalls}`,
+              messages: [
+                { id: `ab-${abortPageCalls}`, role: 'tool_use', content: {}, createdAt: 1_700_000_001_000 + abortPageCalls },
+              ],
+            };
+          }
+          if (ref.key === 'work-truncated') {
+            truncatedPageCalls += 1;
+            return {
+              version: 1,
+              hasMore: true,
+              // Repeating the same cursor simulates truncation/stalled paging.
+              nextCursor: opts?.after ?? 'loop-cursor',
+              messages: [
+                { id: 'tr-1', role: 'tool_use', content: {}, createdAt: 1_700_000_002_000 },
+              ],
+            };
+          }
+          if (ref.key === 'work-long') {
+            const pageNum = opts?.after ? Number(opts.after.replace('long-', '')) + 1 : 1;
+            const hasMore = pageNum < 52;
+            return {
+              version: 1,
+              hasMore,
+              nextCursor: hasMore ? `long-${pageNum}` : null,
+              messages: [
+                {
+                  id: `lg-${pageNum}`,
+                  role: 'tool_use',
+                  content: {},
+                  createdAt: 1_700_000_004_000 + pageNum,
+                },
+              ],
+            };
+          }
+          if (ref.key === 'work-invalidate') {
+            return new Promise((resolve) => {
+              resolveInvalidatedPage = resolve;
+            });
+          }
+        }
+        if (channel === 'maker:get-pending-interactions') return [];
+        if (channel === 'maker:session-in-turn') return true;
+        return null;
+      });
+
+      try {
+        // 1. In-flight history-work-patch must be replayed onto the returned snapshot (not overwritten).
+        const fetchPromise = rt.getThreadMessages('dev-g::s-1', 80);
+        await vi.waitFor(() => {
+          expect(typeof resolveView).toBe('function');
+        });
+        intern.controller.emit({
+          type: 'remote-push',
+          data: {
+            deviceId: 'dev-g',
+            channel: 'maker:history-work-patch',
+            payload: {
+              version: 1,
+              sessionId: 's-1',
+              baseRevision: 'rev-1',
+              item: {
+                type: 'work',
+                key: 'work-live',
+                summary: {
+                  key: 'work-live',
+                  firstMessageId: 'm-1',
+                  lastMessageId: 'm-50',
+                  startedAtMs: 1_700_000_010_000,
+                  endedAtMs: 1_700_000_020_000,
+                  isStreaming: true,
+                  messageCount: 50,
+                  toolCount: 25,
+                  revision: 'rev-2',
+                },
+              },
+            },
+          },
+        });
+        resolveView({
+          version: 1,
+          hasMore: false,
+          nextCursor: null,
+          items: [
+            {
+              type: 'work',
+              key: 'work-live',
+              summary: {
+                key: 'work-live',
+                firstMessageId: 'm-1',
+                lastMessageId: 'm-20',
+                startedAtMs: 1_700_000_010_000,
+                endedAtMs: 1_700_000_015_000,
+                isStreaming: true,
+                messageCount: 20,
+                toolCount: 10,
+                revision: 'rev-1',
+              },
+            },
+          ],
+        });
+        const fetched = await fetchPromise;
+        const firstSummary = (
+          fetched.messages as Array<{ content?: { summary?: { revision?: string; toolCount?: number } } }>
+        )[0]?.content?.summary;
+        expect(firstSummary?.revision).toBe('rev-2');
+        expect(firstSummary?.toolCount).toBe(25);
+
+        // 2. AbortSignal aborts before paging continues.
+        const ac = new AbortController();
+        ac.abort();
+        await expect(
+          rt.loadThreadWorkDetails(
+            'dev-g::s-1',
+            { key: 'work-abort', firstMessageId: 'ab-1', lastMessageId: 'ab-9', revision: 'rev-a' },
+            { signal: ac.signal },
+          ),
+        ).rejects.toMatchObject({ name: 'AbortError' });
+        expect(abortPageCalls).toBe(0);
+
+        // 3. Truncated result returns complete: false and is NOT cached as complete.
+        const trunc1 = await rt.loadThreadWorkDetails('dev-g::s-1', {
+          key: 'work-truncated',
+          firstMessageId: 'tr-1',
+          lastMessageId: 'tr-99',
+          revision: 'rev-t',
+        });
+        expect(trunc1.complete).toBe(false);
+        expect(trunc1.messages.map((m) => m.id)).toEqual(['tr-1']);
+        const callsAfterFirstTrunc = truncatedPageCalls;
+        await rt.loadThreadWorkDetails('dev-g::s-1', {
+          key: 'work-truncated',
+          firstMessageId: 'tr-1',
+          lastMessageId: 'tr-99',
+          revision: 'rev-t',
+        });
+        expect(truncatedPageCalls).toBeGreaterThan(callsAfterFirstTrunc);
+
+        // 3b. A >50-page work group returns nextCursor so retry resumes from page 51 without repeating 1..50.
+        const longPart1 = await rt.loadThreadWorkDetails('dev-g::s-1', {
+          key: 'work-long',
+          firstMessageId: 'lg-1',
+          lastMessageId: 'lg-52',
+          revision: 'rev-long',
+        });
+        expect(longPart1.complete).toBe(false);
+        expect(longPart1.nextCursor).toBe('long-50');
+        expect(longPart1.messages).toHaveLength(50);
+        const longPart2 = await rt.loadThreadWorkDetails(
+          'dev-g::s-1',
+          {
+            key: 'work-long',
+            firstMessageId: 'lg-1',
+            lastMessageId: 'lg-52',
+            revision: 'rev-long',
+          },
+          { after: longPart1.nextCursor! },
+        );
+        expect(longPart2.complete).toBe(true);
+        expect(longPart2.nextCursor).toBeNull();
+        expect(longPart2.messages.map((m) => m.id)).toEqual(['lg-51', 'lg-52']);
+
+        // 4. Scope invalidation mid-fetch rejects and does not populate the cache.
+        const invPromise = rt.loadThreadWorkDetails('dev-g::s-1', {
+          key: 'work-invalidate',
+          firstMessageId: 'inv-1',
+          lastMessageId: 'inv-2',
+          revision: 'rev-inv',
+        });
+        await vi.waitFor(() => {
+          expect(typeof resolveInvalidatedPage).toBe('function');
+        });
+        intern.scopeGeneration += 1;
+        resolveInvalidatedPage({
+          version: 1,
+          hasMore: false,
+          nextCursor: null,
+          messages: [{ id: 'inv-1', role: 'tool_use', content: {}, createdAt: 1_700_000_003_000 }],
+        });
+        await expect(invPromise).rejects.toThrow(/invalidated/i);
       } finally {
         rt.dispose();
       }

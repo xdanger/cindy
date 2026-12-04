@@ -15,6 +15,14 @@ import {
 } from './net/browserRuntime';
 import type { NaraSerializedAttachment } from './attachments';
 import {
+  applyHistoryWorkPatchToMessages,
+  HISTORY_VIEW_CHANGED_CHANNEL,
+  HISTORY_WORK_PATCH_CHANNEL,
+  isHistoryWorkPatch,
+  isMessageCoveredByHistoryWork,
+  type HistoryWorkReference,
+} from './historyView';
+import {
   applyRevalidatedOlderPage,
   extractDeletedMessageIds,
   extractSessionClearedAt,
@@ -86,6 +94,10 @@ export interface UseWorkerThreadSessionResult {
     cacheExhaustedOffline?: boolean;
     failed?: boolean;
   }>;
+  onLoadWorkDetails: (
+    ref: HistoryWorkReference & { revision?: string },
+    opts?: { signal?: AbortSignal; after?: string },
+  ) => Promise<{ messages: RawMessage[]; complete: boolean; nextCursor?: string | null }>;
   onTrimToRecentWindow: () => void;
   onRegisterScrollAnchorCapture: (capture: (() => void) | null) => void;
   onSend: (
@@ -187,6 +199,10 @@ export function useWorkerThreadSession({
   const [freshHistoryThreadId, setFreshHistoryThreadId] = useState<string | null>(null);
   const [freshHistoryRev, setFreshHistoryRev] = useState(0);
   const historyLoadsInFlightRef = useRef(new Map<string, number>());
+  const pendingHistoryRefreshRef = useRef<string | null>(null);
+  const loadMessagesRef = useRef<
+    ((targetId: string, opts?: { silent?: boolean; forceReplace?: boolean }) => Promise<void>) | null
+  >(null);
   const [historyLoadsRev, setHistoryLoadsRev] = useState(0);
 
   const clearAwaitingTurnStart = useCallback(() => {
@@ -284,15 +300,35 @@ export function useWorkerThreadSession({
         if (threadIdRef.current === targetId && loadSeqRef.current === seq) {
           setLoadingMessages(false);
         }
+        if (remaining <= 0 && pendingHistoryRefreshRef.current === targetId) {
+          pendingHistoryRefreshRef.current = null;
+          if (threadIdRef.current === targetId) {
+            void loadMessagesRef.current?.(targetId, { silent: true });
+          }
+        }
       }
     },
     [clearAwaitingTurnStart],
+  );
+  loadMessagesRef.current = loadMessages;
+
+  const scheduleCoalescedHistoryRefresh = useCallback(
+    (targetId: string) => {
+      if (threadIdRef.current !== targetId) return;
+      if ((historyLoadsInFlightRef.current.get(targetId) ?? 0) > 0) {
+        pendingHistoryRefreshRef.current = targetId;
+        return;
+      }
+      void loadMessages(targetId, { silent: true });
+    },
+    [loadMessages],
   );
 
   const workerAvailable = Boolean(controllerOnline && workerThread?.executorOnline);
 
   // Hydrate cached / live snapshot immediately whenever the active worker thread changes
   useEffect(() => {
+    pendingHistoryRefreshRef.current = null;
     setFreshHistoryThreadId(null);
     if (!threadId) {
       setMessages([]);
@@ -703,9 +739,26 @@ export function useWorkerThreadSession({
         return;
       }
 
+      if (channel === HISTORY_WORK_PATCH_CHANNEL && isHistoryWorkPatch(payload)) {
+        const applied = applyHistoryWorkPatchToMessages(messagesRef.current, payload);
+        if (applied.matched) {
+          messagesRef.current = applied.messages;
+          setMessages(applied.messages);
+        } else {
+          scheduleCoalescedHistoryRefresh(activeId);
+        }
+        return;
+      }
+
+      if (channel === HISTORY_VIEW_CHANGED_CHANNEL) {
+        scheduleCoalescedHistoryRefresh(activeId);
+        return;
+      }
+
       if (channel === 'local-db:messages:created' && payload.message) {
         const msg = payload.message as RawMessage;
         setMessages((prev) => {
+          if (isMessageCoveredByHistoryWork(msg, prev)) return prev;
           const next = upsertPushedMessage(prev, msg);
           messagesRef.current = next;
           return next;
@@ -729,7 +782,7 @@ export function useWorkerThreadSession({
         }
       }
     });
-  }, [loadMessages, clearAwaitingTurnStart]);
+  }, [loadMessages, scheduleCoalescedHistoryRefresh, clearAwaitingTurnStart]);
 
   const onLoadOlder = useCallback(
     async (opts?: { beforeApply?: () => void }) => {
@@ -917,6 +970,18 @@ export function useWorkerThreadSession({
     [],
   );
 
+  const onLoadWorkDetails = useCallback(
+    async (
+      ref: HistoryWorkReference & { revision?: string },
+      opts?: { signal?: AbortSignal; after?: string },
+    ): Promise<{ messages: RawMessage[]; complete: boolean; nextCursor?: string | null }> => {
+      const activeId = threadIdRef.current;
+      if (!activeId) return { messages: [], complete: true, nextCursor: null };
+      return api.loadThreadWorkDetails(activeId, ref, opts);
+    },
+    [],
+  );
+
   const onSwitchModel = useCallback(
     async (targetThreadId: string, payload: SwitchThreadModelPayload) => {
       const res = await api.switchThreadModel(targetThreadId, payload, {
@@ -943,6 +1008,7 @@ export function useWorkerThreadSession({
     hasMoreOlder,
     loadingOlder,
     onLoadOlder,
+    onLoadWorkDetails,
     onTrimToRecentWindow,
     onRegisterScrollAnchorCapture,
     onSend,

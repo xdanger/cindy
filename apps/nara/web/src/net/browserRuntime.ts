@@ -6,6 +6,7 @@ import { getActiveLocale, translate } from '../i18n';
 import {
   buildSharedTaskInvitationLink,
   confirmRemoteSessionDeletion,
+  DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
   ORCA_EXECUTION_DEVICES_CHANNEL,
   projectionContainsInput,
   resolveRemoteInvokeTimeoutMs,
@@ -119,6 +120,20 @@ import {
   applyTurnCostPatchToMessages,
   buildTurnCostAgentMetaPatch,
 } from '../transcriptModel';
+import {
+  applyHistoryWorkPatchToMessages,
+  flattenHistoryViewPage,
+  HISTORY_VIEW_CHANGED_CHANNEL,
+  HISTORY_WORK_PATCH_CHANNEL,
+  isHistoryDetailPage,
+  isHistoryViewPage,
+  isHistoryViewPermanentlyUnsupported,
+  isHistoryViewUnavailable,
+  isHistoryWorkPatch,
+  isMessageCoveredByHistoryWork,
+  type HistoryWorkPatch,
+  type HistoryWorkReference,
+} from '../historyView';
 import {
   applyRevalidatedOlderPage,
   extractDeletedMessageIds,
@@ -834,6 +849,10 @@ export class BrowserNaraRuntime {
   private readonly threadMessagesLiveVersion = new Map<string, number>();
   private readonly threadMessagesFetchSeq = new Map<string, number>();
   private readonly threadHistoryGeneration = new Map<string, number>();
+  private readonly historyViewUnsupportedExecutors = new Set<string>();
+  private readonly workDetailsCache = new Map<string, RawMessage[]>();
+  /** Per-thread timestamp of the last lightweight generated-image recovery poke. */
+  private readonly generatedImageRecoveryAt = new Map<string, number>();
   private readonly validatedOlderAnchors = new Map<
     string,
     Map<string, OlderAnchorRevalidationEntry>
@@ -876,6 +895,7 @@ export class BrowserNaraRuntime {
   private readonly inFlightFetchCount = new Map<string, number>();
   private readonly inFlightPushedMessages = new Map<string, RawMessage[]>();
   private readonly inFlightTurnCostPatches = new Map<string, Map<string, Record<string, unknown>>>();
+  private readonly inFlightHistoryWorkPatches = new Map<string, HistoryWorkPatch[]>();
   private readonly lastPersistedSnapshotFp = new Map<string, string>();
   private readonly lastPersistedRunnerMetaFp = new Map<string, string>();
   private readonly lastPersistedThreadMessagesFp = new Map<string, string>();
@@ -1257,6 +1277,7 @@ export class BrowserNaraRuntime {
   }
 
   private clearValidatedAnchorsForDevice(deviceId: string): void {
+    this.historyViewUnsupportedExecutors.delete(deviceId);
     const prefix = `${deviceId}::`;
     for (const [threadId, anchors] of [...this.validatedOlderAnchors.entries()]) {
       if (threadId.startsWith(prefix)) {
@@ -1952,6 +1973,13 @@ export class BrowserNaraRuntime {
           args[0] as string,
           (args[1] ?? {}) as Parameters<BrowserNaraRuntime['loadOlderThreadMessages']>[1],
         );
+      case 'loadThreadWorkDetails': {
+        const rpcOpts = args[2] as { after?: string } | undefined;
+        return this.loadThreadWorkDetails(args[0] as string, args[1] as HistoryWorkReference, {
+          signal: ctx.signal,
+          ...(rpcOpts?.after ? { after: rpcOpts.after } : {}),
+        });
+      }
       case 'getThreadInputProjection':
         return this.getThreadInputProjection(args[0] as string);
       case 'getThreadModelSwitchIntent':
@@ -2231,6 +2259,9 @@ export class BrowserNaraRuntime {
     this.threadMessagesLiveVersion.clear();
     this.threadMessagesFetchSeq.clear();
     this.threadHistoryGeneration.clear();
+    this.historyViewUnsupportedExecutors.clear();
+    this.workDetailsCache.clear();
+    this.generatedImageRecoveryAt.clear();
     this.validatedOlderAnchors.clear();
     this.inFlightOlderRevalidations.clear();
     this.pendingOfflineRevalidations.clear();
@@ -2241,6 +2272,7 @@ export class BrowserNaraRuntime {
     this.inFlightFetchCount.clear();
     this.inFlightPushedMessages.clear();
     this.inFlightTurnCostPatches.clear();
+    this.inFlightHistoryWorkPatches.clear();
     this.lastPersistedSnapshotFp.clear();
     this.lastPersistedRunnerMetaFp.clear();
     this.lastPersistedThreadMessagesFp.clear();
@@ -2595,6 +2627,8 @@ export class BrowserNaraRuntime {
       (channel === 'local-db:messages:created' ||
         channel === 'local-db:messages:deleted' ||
         channel === 'local-db:sessions:activity' ||
+        channel === HISTORY_WORK_PATCH_CHANNEL ||
+        channel === HISTORY_VIEW_CHANGED_CHANNEL ||
         channel === 'maker:interaction-request' ||
         channel === 'maker:interaction-dismissed')
     ) {
@@ -2604,7 +2638,36 @@ export class BrowserNaraRuntime {
       );
     }
 
+    if (channel === HISTORY_WORK_PATCH_CHANNEL && threadKey && isHistoryWorkPatch(payload)) {
+      const inFlightPatches = this.inFlightHistoryWorkPatches.get(threadKey);
+      if (inFlightPatches) {
+        inFlightPatches.push(payload);
+        if (inFlightPatches.length > 32) {
+          inFlightPatches.splice(0, inFlightPatches.length - 32);
+        }
+        return;
+      }
+      const existing = this.threadMessagesMemCache.get(threadKey);
+      if (existing) {
+        const prevList = unwrapMessages(existing.messages);
+        const applied = applyHistoryWorkPatchToMessages(prevList, payload);
+        if (applied.matched) {
+          const updated = boundThreadMessagesResponse(
+            {
+              ...existing,
+              messages: applied.messages,
+            },
+            DEFAULT_MAX_MESSAGES_PER_THREAD,
+          );
+          this.setMemThreadMessages(threadKey, updated);
+          this.persistThreadMessagesIfChanged(scope, this.scopeGeneration, threadKey, updated);
+        }
+      }
+      return;
+    }
+
     if (channel === 'local-db:messages:deleted' && threadKey) {
+      this.clearWorkDetailsCacheForThread(threadKey);
       if (this.activeThreadOps.has(threadKey) || this.threadMessagesMemCache.has(threadKey)) {
         this.threadHistoryGeneration.set(
           threadKey,
@@ -2728,9 +2791,10 @@ export class BrowserNaraRuntime {
       const existing = this.threadMessagesMemCache.get(threadKey);
       if (existing) {
         const prevList = unwrapMessages(existing.messages);
-        const dup = prevList.some(
-          (m) => (m.id && m.id === msg.id) || (m.clientId && m.clientId === msg.clientId),
-        );
+        const dup =
+          prevList.some(
+            (m) => (m.id && m.id === msg.id) || (m.clientId && m.clientId === msg.clientId),
+          ) || isMessageCoveredByHistoryWork(msg, prevList);
         if (!dup) {
           const prevOldestId = prevList[0]?.id?.trim() || null;
           // Sort before truncating so we can distinguish normal tail growth from a delayed
@@ -4304,17 +4368,19 @@ export class BrowserNaraRuntime {
     if (!this.inFlightTurnCostPatches.has(threadId)) {
       this.inFlightTurnCostPatches.set(threadId, new Map());
     }
+    if (!this.inFlightHistoryWorkPatches.has(threadId)) {
+      this.inFlightHistoryWorkPatches.set(threadId, []);
+    }
     const pageSize = boundedLimit;
     const fetchLimit = pageSize < 100 ? pageSize + 1 : 100;
-    const opts = { limit: fetchLimit };
 
     let work: Promise<ThreadMessagesResponse> | null = null;
     work = (async () => {
       try {
         let sessionFetchFailed = false;
         let pendingFetchFailed = false;
-        const [messages, rawSession, pendingInteractions, inTurn] = await Promise.all([
-          this.controller.invoke(executorId, 'local-db:messages:list', [sessionId, opts]),
+        const [pageResult, rawSession, pendingInteractions, inTurn] = await Promise.all([
+          this.fetchLatestHistoryPage(executorId, sessionId, pageSize, fetchLimit),
           this.controller
             .invoke<Record<string, unknown> | null>(executorId, 'local-db:sessions:get', [sessionId])
             .catch(() => {
@@ -4340,13 +4406,14 @@ export class BrowserNaraRuntime {
           effectiveRawSession,
           startModelMutationSeq,
         );
-        const { messages: baseList, hasMoreOlder } = resolvePagedMessages(messages, pageSize, fetchLimit);
+        const { messages: baseList, hasMoreOlder } = pageResult;
         const midFlightPushes = this.inFlightPushedMessages.get(threadId) ?? [];
         let mergedList = [...baseList];
         for (const pushed of midFlightPushes) {
-          const dup = mergedList.some(
-            (m) => (m.id && m.id === pushed.id) || (m.clientId && m.clientId === pushed.clientId),
-          );
+          const dup =
+            mergedList.some(
+              (m) => (m.id && m.id === pushed.id) || (m.clientId && m.clientId === pushed.clientId),
+            ) || isMessageCoveredByHistoryWork(pushed, mergedList);
           if (!dup) mergedList.push(pushed);
         }
         const midFlightTurnCosts = this.inFlightTurnCostPatches.get(threadId);
@@ -4354,6 +4421,15 @@ export class BrowserNaraRuntime {
           for (const [clientId, patch] of midFlightTurnCosts) {
             const patched = applyTurnCostPatchToMessages(mergedList, clientId, patch);
             if (patched) mergedList = patched;
+          }
+        }
+        const midFlightWorkPatches = this.inFlightHistoryWorkPatches.get(threadId);
+        if (midFlightWorkPatches && midFlightWorkPatches.length > 0) {
+          for (const workPatch of midFlightWorkPatches) {
+            const applied = applyHistoryWorkPatchToMessages(mergedList, workPatch);
+            if (applied.matched) {
+              mergedList = applied.messages;
+            }
           }
         }
         const liveResult: ThreadMessagesResponse = {
@@ -4384,6 +4460,9 @@ export class BrowserNaraRuntime {
             this.activeScope === startScope &&
             (!hasMoreOlder || clearedBoundaryChanged)
           ) {
+            if (clearedBoundaryChanged) {
+              this.clearWorkDetailsCacheForThread(threadId);
+            }
             this.validatedOlderAnchors.delete(threadId);
             this.pendingOfflineRevalidations.delete(threadId);
             void this.localCache.clearThreadHistoryPages(startScope, threadId);
@@ -4505,6 +4584,7 @@ export class BrowserNaraRuntime {
             this.inFlightFetchCount.delete(threadId);
             this.inFlightPushedMessages.delete(threadId);
             this.inFlightTurnCostPatches.delete(threadId);
+            this.inFlightHistoryWorkPatches.delete(threadId);
           } else {
             this.inFlightFetchCount.set(threadId, rem);
           }
@@ -4694,6 +4774,192 @@ export class BrowserNaraRuntime {
     }
   }
 
+  private clearWorkDetailsCacheForThread(threadId: string): void {
+    const prefix = `${threadId}\0`;
+    for (const key of this.workDetailsCache.keys()) {
+      if (key.startsWith(prefix)) {
+        this.workDetailsCache.delete(key);
+      }
+    }
+  }
+
+  private shouldTryHistoryView(executorId: string): boolean {
+    if (this.historyViewUnsupportedExecutors.has(executorId)) return false;
+    const cap = this.controller.peerSupportsCapability?.(
+      executorId,
+      DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+    );
+    if (cap === false) return false;
+    return true;
+  }
+
+  private triggerGeneratedImageRecovery(executorId: string, sessionId: string): void {
+    const key = `${executorId}::${sessionId}`;
+    const now = Date.now();
+    const last = this.generatedImageRecoveryAt.get(key) ?? 0;
+    if (now - last < 15_000) return;
+    if (this.generatedImageRecoveryAt.size >= 256) {
+      const oldest = this.generatedImageRecoveryAt.keys().next().value;
+      if (oldest) this.generatedImageRecoveryAt.delete(oldest);
+    }
+    this.generatedImageRecoveryAt.set(key, now);
+    // Desktop/Host `local-db:messages:view` reads outlines and intentionally skips
+    // `recoverGeneratedImagesForHistory`; a 1-row first-page `local-db:messages:list`
+    // triggers background image recovery without transferring raw history or clearing
+    // the active `historyView` folded-push record.
+    void this.controller
+      .invoke(executorId, 'local-db:messages:list', [sessionId, { limit: 1 }])
+      .catch(() => undefined);
+  }
+
+  private async fetchLatestHistoryPage(
+    executorId: string,
+    sessionId: string,
+    pageSize: number,
+    fetchLimit: number,
+  ): Promise<{ messages: RawMessage[]; hasMoreOlder: boolean }> {
+    if (this.shouldTryHistoryView(executorId)) {
+      try {
+        const raw = await this.controller.invoke(executorId, 'local-db:messages:view', [
+          sessionId,
+          { lazyDetails: true, workLines: true },
+        ]);
+        if (isHistoryViewPage(raw)) {
+          this.triggerGeneratedImageRecovery(executorId, sessionId);
+          const flat = flattenHistoryViewPage(raw);
+          return { messages: flat.messages, hasMoreOlder: flat.hasMoreOlder };
+        }
+      } catch (err) {
+        if (isHistoryViewPermanentlyUnsupported(err)) {
+          this.historyViewUnsupportedExecutors.add(executorId);
+        }
+        if (!isHistoryViewUnavailable(err)) {
+          throw err;
+        }
+      }
+    }
+    const messages = await this.controller.invoke(executorId, 'local-db:messages:list', [
+      sessionId,
+      { limit: fetchLimit },
+    ]);
+    return resolvePagedMessages(messages, pageSize, fetchLimit);
+  }
+
+  /**
+   * Loads raw messages for a deferred collapsed work group on demand via
+   * `local-db:messages:work-details`, paginating boundedly per attempt and returning
+   * `nextCursor` when the per-attempt cap is hit so callers can resume without re-reading.
+   * Stops immediately when `opts.signal` aborts or scope/history invalidates,
+   * and never caches an incomplete (truncated) prefix as complete.
+   */
+  async loadThreadWorkDetails(
+    threadId: string,
+    ref: HistoryWorkReference & { revision?: string },
+    opts?: { signal?: AbortSignal; after?: string },
+  ): Promise<{ messages: RawMessage[]; complete: boolean; nextCursor: string | null }> {
+    if (this.isFollowerProxy()) {
+      return this.runOrProxy<{ messages: RawMessage[]; complete: boolean; nextCursor: string | null }>(
+        'loadThreadWorkDetails',
+        [threadId, ref, opts?.after ? { after: opts.after } : undefined],
+        () => this.loadThreadWorkDetails(threadId, ref, opts),
+        { retryOnFailover: true, signal: opts?.signal },
+      );
+    }
+    const parsed = parseThreadKey(threadId);
+    if (!parsed) throw new Error('Invalid thread id');
+    const { executorId, sessionId } = parsed;
+    const startGen = this.scopeGeneration;
+    const startScope = this.activeScope;
+    const startHistoryGen = this.threadHistoryGeneration.get(threadId) ?? 0;
+    const isInvalidated = () =>
+      this.scopeGeneration !== startGen ||
+      this.activeScope !== startScope ||
+      (this.threadHistoryGeneration.get(threadId) ?? 0) !== startHistoryGen;
+    const assertActive = () => {
+      if (opts?.signal?.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      if (isInvalidated()) {
+        throw new Error('History work details invalidated');
+      }
+    };
+
+    assertActive();
+    const resumeAfter = opts?.after?.trim() || undefined;
+    const cacheKey = `${threadId}\0${ref.key}\0${ref.firstMessageId}\0${ref.lastMessageId}\0${ref.revision ?? ''}`;
+    if (!resumeAfter) {
+      const cached = this.workDetailsCache.get(cacheKey);
+      if (cached) {
+        this.workDetailsCache.delete(cacheKey);
+        this.workDetailsCache.set(cacheKey, cached);
+        return { messages: cached, complete: true, nextCursor: null };
+      }
+    }
+
+    const requestRef: HistoryWorkReference = {
+      key: ref.key,
+      firstMessageId: ref.firstMessageId,
+      lastMessageId: ref.lastMessageId,
+      ...(ref.firstStoredMessageId ? { firstStoredMessageId: ref.firstStoredMessageId } : {}),
+      ...(ref.lastStoredMessageId ? { lastStoredMessageId: ref.lastStoredMessageId } : {}),
+      ...(Array.isArray(ref.liveMessageIds) ? { liveMessageIds: ref.liveMessageIds } : {}),
+      ...(ref.parentToolUseId ? { parentToolUseId: ref.parentToolUseId } : {}),
+    };
+
+    const result = await this.runTrackedLeaderOp(async () => {
+      const rows: RawMessage[] = [];
+      const seenIds = new Set<string>();
+      const seenCursors = new Set<string>();
+      let after: string | undefined = resumeAfter;
+      let complete = false;
+      let nextCursor: string | null = null;
+      if (after) seenCursors.add(after);
+      for (let pageIndex = 0; pageIndex < 50; pageIndex += 1) {
+        assertActive();
+        const raw = await this.controller.invoke(executorId, 'local-db:messages:work-details', [
+          sessionId,
+          requestRef,
+          after ? { after } : {},
+        ]);
+        assertActive();
+        if (!isHistoryDetailPage(raw)) {
+          throw new Error('History work details are unavailable');
+        }
+        for (const msg of raw.messages as RawMessage[]) {
+          if (!msg || typeof msg !== 'object') continue;
+          const identity = msg.id || msg.clientId;
+          if (identity && seenIds.has(identity)) continue;
+          if (identity) seenIds.add(identity);
+          rows.push(msg);
+        }
+        if (!raw.hasMore || !raw.nextCursor) {
+          complete = true;
+          nextCursor = null;
+          break;
+        }
+        if (seenCursors.has(raw.nextCursor)) {
+          complete = false;
+          nextCursor = null;
+          break;
+        }
+        seenCursors.add(raw.nextCursor);
+        after = raw.nextCursor;
+        nextCursor = raw.nextCursor;
+      }
+      return { messages: unwrapMessages(rows), complete, nextCursor: complete ? null : nextCursor };
+    });
+
+    assertActive();
+    if (!resumeAfter && result.complete && ref.revision) {
+      if (this.workDetailsCache.size >= 40) {
+        const oldestKey = this.workDetailsCache.keys().next().value;
+        if (oldestKey) this.workDetailsCache.delete(oldestKey);
+      }
+      this.workDetailsCache.set(cacheKey, result.messages);
+    }
+    return result;
+  }
+
   private async fetchOlderRemotePage(params: {
     executorId: string;
     sessionId: string;
@@ -4707,6 +4973,43 @@ export class BrowserNaraRuntime {
     rejectedNewerThanCursor: boolean;
   }> {
     const { executorId, sessionId, beforeId, beforeTs, beforeRowid, pageSize } = params;
+
+    if (beforeId && this.shouldTryHistoryView(executorId)) {
+      try {
+        const rawView = await this.controller.invoke(executorId, 'local-db:messages:view', [
+          sessionId,
+          { before: beforeId, lazyDetails: true },
+        ]);
+        if (isHistoryViewPage(rawView)) {
+          const flat = flattenHistoryViewPage(rawView);
+          // Projected history-view pages are cursor-sliced by the host (`before: beforeId`).
+          // Folded work/subagent placeholders carry clamped display timestamps that can exceed
+          // `beforeTs`, so rely on the host cursor rather than raw timestamp filtering.
+          const seen = new Set<string>([beforeId]);
+          const projected: RawMessage[] = [];
+          for (const msg of flat.messages) {
+            if (msg.id && seen.has(msg.id)) continue;
+            if (msg.id) seen.add(msg.id);
+            projected.push(msg);
+          }
+          return {
+            messages: projected,
+            hasMoreOlder: projected.length > 0 && flat.hasMoreOlder,
+            rejectedNewerThanCursor: false,
+          };
+        }
+      } catch (err) {
+        if (isHistoryViewPermanentlyUnsupported(err)) {
+          this.historyViewUnsupportedExecutors.add(executorId);
+        }
+        const recoverable =
+          isHistoryViewUnavailable(err) || /History range changed|NOT_FOUND/i.test(String(err));
+        if (!recoverable) {
+          throw err;
+        }
+      }
+    }
+
     const fetchLimit = pageSize < 100 ? pageSize + 1 : 100;
     const invokeRawList = async (query: { before?: string; beforeTs?: number }) => {
       const listOpts: Record<string, unknown> = { limit: fetchLimit, ...query };
