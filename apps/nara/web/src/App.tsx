@@ -7640,12 +7640,10 @@ export function App() {
                   executorDevice={
                     runners.find((r) => r.deviceId === activeThread.executorId) ?? null
                   }
-                  executorSyncError={
-                    syncDiag.lastRunnerErrors.find(
-                      (e) => e.executorId === activeThread.executorId,
-                    ) ?? null
-                  }
-                  onOpenDeviceStatus={() => navigate({ kind: 'status', tab: 'devices' })}
+                  executorHasSyncError={syncDiag.lastRunnerErrors.some(
+                    (e) => e.executorId === activeThread.executorId,
+                  )}
+                  onOpenDeviceStatus={(tab) => navigate({ kind: 'status', tab })}
               shortcuts={{
                 newThread: displayShortcuts.newThread,
                 sendMessage: displayShortcuts.sendMessage,

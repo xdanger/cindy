@@ -83,6 +83,7 @@ import { CONTEXT_WINDOW_CONFIRMATION_ERROR_CODE } from '../net/browserRuntime';
 import { isUncertainDeliveryError } from '../net/tabSyncHub';
 import type { PendingThreadCreation } from '../pendingThreadCreation';
 import type { StreamingState } from '../streamingReconcile';
+import type { StatusTab } from '../router';
 
 export type { StreamingState };
 import type {
@@ -91,7 +92,6 @@ import type {
   RawMessage,
   RunScheduleNowResult,
   RunnerDevice,
-  RunnerSyncError,
   SwitchThreadModelPayload,
   SwitchThreadModelResult,
   ThreadInputProjection,
@@ -820,7 +820,7 @@ export function ThreadView({
   leadingControl,
   headerExtraAction,
   executorDevice = null,
-  executorSyncError = null,
+  executorHasSyncError = false,
   onOpenDeviceStatus,
   onSelectTab,
   onCloseTab,
@@ -901,8 +901,8 @@ export function ThreadView({
   headerExtraAction?: ReactNode;
   /** Live record of the device running this thread, for the header device card. */
   executorDevice?: RunnerDevice | null;
-  executorSyncError?: RunnerSyncError | null;
-  onOpenDeviceStatus?: () => void;
+  executorHasSyncError?: boolean;
+  onOpenDeviceStatus?: (tab: StatusTab) => void;
   onSelectTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
   onNewThread?: () => void;
@@ -4234,7 +4234,8 @@ export function ThreadView({
                 name={activeThread.executorName}
                 online={activeThread.executorOnline}
                 device={executorDevice ?? null}
-                syncError={executorSyncError}
+                hasSyncError={executorHasSyncError}
+                covered={covered}
                 onOpenStatus={onOpenDeviceStatus}
               />
               <button
@@ -4312,7 +4313,8 @@ export function ThreadView({
               name={activeThread.executorName}
               online={activeThread.executorOnline}
               device={executorDevice ?? null}
-              syncError={executorSyncError}
+              hasSyncError={executorHasSyncError}
+              covered={covered}
               onOpenStatus={onOpenDeviceStatus}
             />
             {headerExtraAction}
