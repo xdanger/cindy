@@ -645,9 +645,12 @@ export function App() {
     }
   }, []);
 
+  // Older pages live only in this component's message window; a remount reopens the recent one.
+  const olderPagesLoadedRef = useRef(false);
   const resetOlderMessagesState = useCallback(
     (nextHasMore = false, nextClearedAt: number | null = null) => {
       clearOlderSpinnerTimer();
+      olderPagesLoadedRef.current = false;
       olderLoadSeqRef.current += 1;
       loadingOlderThreadRef.current = null;
       hasMoreOlderRef.current = nextHasMore;
@@ -2651,6 +2654,7 @@ export function App() {
         setHasMoreOlderMessages(nextHasMore);
         if (addedCount > 0) {
           opts?.beforeApply?.();
+          olderPagesLoadedRef.current = true;
           messagesRef.current = merged;
           setMessages(merged);
         }
@@ -5171,9 +5175,10 @@ export function App() {
       return Boolean(s.text || s.thinking || s.tools.length > 0);
     };
 
-    // Search text and opened work folds do not hold back a reload the user asked for, but an
-    // update nobody asked for must not wipe them.
+    // Search text, opened work folds and older history pages do not hold back a reload the user
+    // asked for, but an update nobody asked for must not wipe them.
     const hasViewStateToLose = () => {
+      if (olderPagesLoadedRef.current) return true;
       if (typeof document === 'undefined') return false;
       if (document.querySelector('.nara-fold-header[aria-expanded="true"]')) return true;
       const fields = document.querySelectorAll<HTMLInputElement>(
