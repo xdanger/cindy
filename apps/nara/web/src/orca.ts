@@ -2,8 +2,9 @@
  * Orca collaboration (Lead + Workers) projection, routing, and panel state helpers for Nara.
  */
 import type { OrcaTeamWorker } from '@cindy/maker-shared/orca-team';
-import { makeThreadKey, parseOrcaRemoteLead } from './net/threads';
+import { makeThreadKey, parseOrcaRemoteLead, parseThreadKey } from './net/threads';
 import type { RunnerDevice, UnifiedThread } from './types';
+import type { TranscriptMessageSender } from './messageSender';
 
 export { parseOrcaRemoteLead };
 
@@ -350,4 +351,60 @@ export function saveOrcaPanelCollapsed(collapsed: boolean): void {
   } catch {
     // Ignore storage write failures
   }
+}
+
+/**
+ * The thread of the agent that sent a message into `thread`, and the Worker it is when it
+ * belongs to this Lead's roster (it then opens in the collaboration panel, and a Worker on
+ * another device is addressed there). Null when the host named no sending task.
+ *
+ * @param workers the roster of `thread` when it is the Lead on screen
+ */
+export function resolveMessageSenderTarget(
+  thread: Pick<UnifiedThread, 'executorId'>,
+  sender: TranscriptMessageSender,
+  workers: readonly OrcaTeamWorker[],
+): { threadId: string; worker?: OrcaTeamWorker } | null {
+  if (sender.kind === 'workers' || !sender.sessionId) return null;
+  const { sessionId, deviceId } = sender;
+  const worker =
+    sender.kind === 'worker'
+      ? workers.find((w) =>
+          deviceId
+            ? w.executionDevice?.deviceId === deviceId && w.executionDevice.remoteSessionId === sessionId
+            : w.sessionId === sessionId,
+        )
+      : undefined;
+  if (worker) return { threadId: resolveWorkerThreadKey(thread.executorId, worker), worker };
+  return { threadId: makeThreadKey(deviceId ?? thread.executorId, sessionId) };
+}
+
+/** Where the files and images a thread's messages name are read. */
+export type MessageSenderHome = Pick<
+  UnifiedThread,
+  'executorId' | 'executorOnline' | 'workingDir' | 'projectDir' | 'sessionId' | 'remoteHostId'
+>;
+
+/**
+ * Where the files and images named in a message another agent sent are read: the sender's own
+ * thread. Until this browser has synced that thread, its folder is unknown, so only full paths
+ * resolve; and on another device it is unreachable, rather than read off the receiving device
+ * under the same path. Undefined when the host named no sending task.
+ */
+export function resolveMessageSenderHome(
+  thread: Pick<UnifiedThread, 'executorId' | 'executorOnline'>,
+  target: { threadId: string } | null,
+  getThread: (threadId: string) => MessageSenderHome | undefined,
+): MessageSenderHome | undefined {
+  if (!target) return undefined;
+  const known = getThread(target.threadId);
+  if (known) return known;
+  const key = parseThreadKey(target.threadId);
+  if (!key) return undefined;
+  return {
+    ...key,
+    executorOnline: key.executorId === thread.executorId && thread.executorOnline,
+    workingDir: null,
+    projectDir: null,
+  };
 }

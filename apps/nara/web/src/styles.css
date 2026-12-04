@@ -3868,6 +3868,8 @@ a.nara-pr-card:focus-visible {
 
 .nara-msg-user-row:hover > .nara-msg-action-bar,
 .nara-msg-user-row:focus-within > .nara-msg-action-bar,
+.nara-msg-agent:hover > .nara-msg-action-bar,
+.nara-msg-agent:focus-within > .nara-msg-action-bar,
 .nara-msg-assistant:hover > .nara-msg-action-bar,
 .nara-msg-assistant:focus-within > .nara-msg-action-bar,
 .nara-msg-action-bar:hover,
@@ -3969,6 +3971,7 @@ a.nara-pr-card:focus-visible {
 }
 
 .nara-msg-user-row.is-hash-target,
+.nara-msg-agent.is-hash-target,
 .nara-msg-assistant.is-hash-target {
   border-radius: 12px;
   animation: nara-hash-target-flash 1.6s ease-out;
@@ -13875,9 +13878,11 @@ a.nara-pr-card:focus-visible {
   .nara-ctx-menu,
   .nara-toast,
   .nara-msg-user-row.is-hash-target,
+  .nara-msg-agent.is-hash-target,
   .nara-msg-assistant.is-hash-target {
     animation: none;
   }
+
   .nara-msg-action-bar,
   .nara-msg-action-btn,
   .nara-msg-action-btn[data-tooltip]::after,
@@ -14472,6 +14477,205 @@ a.nara-pr-card:focus-visible {
   color: var(--nara-fg);
   border-color: var(--nara-border-strong);
   background: var(--nara-hover);
+}
+
+/* A message another agent sent into the thread. It sits on the reply side under the sender's
+   name; a hairline rail runs from the sender's glyph down the message, as it does for a work
+   group's steps. Only what the person wrote gets the bubble on the right. */
+.nara-msg-agent {
+  --agent-glyph: 20px;
+  --agent-fold: 8.5rem;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.nara-msg-agent-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  height: 24px;
+  color: var(--nara-fg-muted);
+}
+
+.nara-msg-agent-who {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--nara-fg-secondary);
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.nara-msg-agent-who.is-foldable {
+  cursor: pointer;
+}
+
+.nara-msg-agent-who.is-foldable:hover,
+.nara-msg-agent-who.is-foldable:hover .nara-msg-agent-chevron {
+  color: var(--nara-fg);
+}
+
+.nara-msg-agent-who:focus-visible,
+.nara-msg-agent-open:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--nara-blue) 60%, transparent);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+.nara-msg-agent-glyph {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: var(--agent-glyph);
+  height: var(--agent-glyph);
+  border-radius: 999px;
+  background: var(--nara-subtle);
+  box-shadow: inset 0 0 0 1px var(--nara-border);
+  color: var(--nara-fg-muted);
+}
+
+.nara-msg-agent-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-msg-agent-chevron {
+  flex: none;
+  margin-left: -3px;
+  color: var(--nara-fg-muted);
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nara-msg-agent-chevron.is-open {
+  transform: rotate(180deg);
+}
+
+.nara-msg-agent-auto {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+}
+
+.nara-msg-agent.is-failed .nara-msg-agent-auto {
+  color: var(--nara-red);
+}
+
+.nara-msg-agent-open {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  margin-left: 2px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--nara-fg-muted);
+  cursor: pointer;
+  transition: color 0.12s ease;
+}
+
+.nara-msg-agent-open:hover {
+  color: var(--nara-fg);
+}
+
+.nara-msg-agent-rail {
+  position: relative;
+  min-width: 0;
+  margin-top: 4px;
+  margin-left: calc(var(--agent-glyph) / 2 - 0.5px);
+  padding-left: calc(var(--agent-glyph) / 2 + 7px);
+  border-left: 1px solid var(--nara-border);
+}
+
+.nara-msg-agent.is-failed .nara-msg-agent-rail {
+  border-left-color: color-mix(in srgb, var(--nara-red) 45%, var(--nara-border));
+}
+
+.nara-msg-agent-body {
+  min-width: 0;
+}
+
+.nara-msg-agent-body.is-folded {
+  max-height: var(--agent-fold);
+  overflow: hidden;
+}
+
+.nara-msg-agent-body.is-cut {
+  --agent-fade: linear-gradient(to bottom, #000 calc(100% - 4rem), transparent calc(100% - 1rem));
+  -webkit-mask-image: var(--agent-fade);
+  mask-image: var(--agent-fade);
+}
+
+.nara-msg-agent-content {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  color: var(--nara-fg-secondary);
+  font-size: 0.875rem;
+  line-height: 1.55;
+}
+
+.nara-msg-agent-more {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  height: 2.5rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--nara-fg-muted);
+  cursor: pointer;
+  transition: color 0.12s ease;
+}
+
+.nara-msg-agent-more:hover {
+  color: var(--nara-fg);
+}
+
+.nara-msg-agent > .nara-msg-action-bar {
+  margin-left: calc(var(--agent-glyph) + 7px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-msg-agent-chevron {
+    transition: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .nara-msg-agent-who.is-foldable {
+    position: relative;
+  }
+
+  /* Finger-sized targets without making the header row taller. */
+  .nara-msg-agent-who.is-foldable::after,
+  .nara-msg-agent-open::after {
+    content: '';
+    position: absolute;
+    inset: -8px -4px;
+  }
 }
 
 /* Automations Sidebar Rows */

@@ -7,6 +7,8 @@ import {
   projectSidebarThreadsWithOrca,
   resolveOrcaLeadThreadKeyForWorker,
   resolveSelectedWorker,
+  resolveMessageSenderHome,
+  resolveMessageSenderTarget,
   resolveWorkerThreadKey,
 } from './orca';
 import type { RunnerDevice, UnifiedThread } from './types';
@@ -249,5 +251,63 @@ describe('Orca collaboration projection and routing helpers', () => {
         orcaRemoteLead: parsedRemote,
       }),
     ).toBe('dev-a::lead-1');
+  });
+  // Test value:
+  // - Production entry & observable result: `resolveMessageSenderTarget`, which decides whether the link on a message another agent sent selects a Worker in the Lead's panel, opens a thread, or is not shown.
+  // - Rule basis: a cross-device Worker is addressed by `executionDevice.deviceId::remoteSessionId` (same rule as `resolveWorkerThreadKey`), which is also where the files its report names are read; a sender the host did not name gets no link.
+  // - Coverage gap: sender links are new; nothing covered matching a stamped sender against the roster.
+  // - Minimal failing input: a Worker sender `{ sessionId: 's-proxy' }` whose roster entry runs on `dev-b`; resolving it to `dev-a::s-proxy` would read its files off the Lead's device.
+  // - Tier: unit
+  it('resolves a message sender to its Worker and its real thread, or to nothing', () => {
+    const local = makeWorker({ workerId: 'w1', sessionId: 's-w1' });
+    const remote = makeWorker({
+      workerId: 'w2',
+      sessionId: 's-proxy',
+      executionDevice: { deviceId: 'dev-b', remoteSessionId: 's-real-b', deviceName: 'Linux Box', reachable: true },
+    });
+    const lead = { executorId: 'dev-a', executorOnline: true };
+
+    expect(resolveMessageSenderTarget(lead, { kind: 'worker', sessionId: 's-w1' }, [local, remote])).toEqual({
+      threadId: 'dev-a::s-w1',
+      worker: local,
+    });
+    // The Lead's device only holds a stand-in for a Worker that runs elsewhere.
+    expect(resolveMessageSenderTarget(lead, { kind: 'worker', sessionId: 's-proxy' }, [local, remote])).toEqual({
+      threadId: 'dev-b::s-real-b',
+      worker: remote,
+    });
+    expect(
+      resolveMessageSenderTarget(lead, { kind: 'worker', sessionId: 's-real-b', deviceId: 'dev-b' }, [local, remote]),
+    ).toEqual({ threadId: 'dev-b::s-real-b', worker: remote });
+    // A Worker that left the roster, and any other task, open as a thread.
+    expect(resolveMessageSenderTarget(lead, { kind: 'worker', sessionId: 's-gone' }, [local])).toEqual({
+      threadId: 'dev-a::s-gone',
+    });
+    expect(resolveMessageSenderTarget(lead, { kind: 'task', sessionId: 's-9', deviceId: 'dev-c' }, [])).toEqual({
+      threadId: 'dev-c::s-9',
+    });
+    expect(resolveMessageSenderTarget(lead, { kind: 'task', title: 'Notes' }, [])).toBeNull();
+    expect(resolveMessageSenderTarget(lead, { kind: 'workers', count: 3 }, [local])).toBeNull();
+
+    // The stand-in id carries no device, yet the Worker's files are on `dev-b`: before its real
+    // thread is synced they are unreachable there, not read off the Lead's device.
+    const proxied = resolveMessageSenderTarget(lead, { kind: 'worker', sessionId: 's-proxy' }, [remote]);
+    expect(resolveMessageSenderHome(lead, proxied, () => undefined)).toEqual({
+      executorId: 'dev-b',
+      sessionId: 's-real-b',
+      executorOnline: false,
+      workingDir: null,
+      projectDir: null,
+    });
+    // On the Lead's own device the Worker is reachable, but its folder is not known yet.
+    const sameDevice = resolveMessageSenderTarget(lead, { kind: 'worker', sessionId: 's-w1' }, [local]);
+    expect(resolveMessageSenderHome(lead, sameDevice, () => undefined)).toEqual({
+      executorId: 'dev-a',
+      sessionId: 's-w1',
+      executorOnline: true,
+      workingDir: null,
+      projectDir: null,
+    });
+    expect(resolveMessageSenderHome(lead, null, () => undefined)).toBeUndefined();
   });
 });

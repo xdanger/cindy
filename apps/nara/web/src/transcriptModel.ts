@@ -13,6 +13,7 @@ import {
 } from '@cindy/maker-shared/usage-cost-details';
 import type { MessageAutomationOriginInfo, RawMessage } from './types';
 import { extractMessageAutomationOrigin } from './schedules';
+import { readMessageSender, type TranscriptMessageSender } from './messageSender';
 import {
   capitalizeFirstLocalized,
   selectPluralCategory,
@@ -179,6 +180,8 @@ export type TranscriptItem =
       images?: TranscriptUserImage[];
       files?: TranscriptUserFile[];
       automationOrigin?: MessageAutomationOriginInfo;
+      /** Set when an agent sent this row, not the person. */
+      sender?: TranscriptMessageSender;
     }
   | {
       kind: 'assistant';
@@ -848,6 +851,8 @@ type FlatEvent =
       images?: TranscriptUserImage[];
       files?: TranscriptUserFile[];
       automationOrigin?: MessageAutomationOriginInfo;
+      /** Set when an agent sent this row, not the person. */
+      sender?: TranscriptMessageSender;
       timestampMs?: number;
       clock?: TimestampClock;
     }
@@ -1437,7 +1442,11 @@ function flattenMessage(
 
   if (role === 'user') {
     const automationOrigin = extractMessageAutomationOrigin(msg.agentMeta);
-    const originField = automationOrigin ? { automationOrigin } : {};
+    const sender = readMessageSender(parsed, msg.agentMeta);
+    const originField = {
+      ...(automationOrigin ? { automationOrigin } : {}),
+      ...(sender ? { sender } : {}),
+    };
     if (typeof parsed === 'string') {
       return parsed.trim() ? [{ kind: 'user', key, text: parsed, ...originField }] : [];
     }
@@ -2423,6 +2432,7 @@ export function buildTranscriptItems(
         ...(ev.images ? { images: ev.images } : {}),
         ...(ev.files ? { files: ev.files } : {}),
         ...(ev.automationOrigin ? { automationOrigin: ev.automationOrigin } : {}),
+        ...(ev.sender ? { sender: ev.sender } : {}),
       });
       continue;
     }
