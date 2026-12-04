@@ -20,6 +20,7 @@ import type { PendingThreadCreation } from './pendingThreadCreation';
 import type { ThreadPrEntry } from './prStatus';
 import type { ProviderUsageDeviceRead } from './net/providerUsageRead';
 import type { UsageOverview } from './providerUsage';
+import type { HistoryWorkReference } from './historyView';
 import type {
   AppStateResponse,
   CreateThreadPayload,
@@ -160,6 +161,13 @@ export const api = {
       cacheOnly?: boolean;
     },
   ): Promise<OlderThreadMessagesResponse> => runtime.loadOlderThreadMessages(threadId, opts),
+
+  loadThreadWorkDetails: (
+    threadId: string,
+    ref: HistoryWorkReference & { revision?: string },
+    opts?: { signal?: AbortSignal; after?: string },
+  ): Promise<{ messages: RawMessage[]; complete: boolean; nextCursor?: string | null }> =>
+    runtime.loadThreadWorkDetails(threadId, ref, opts),
 
   getThreadInputProjection: (threadId: string): Promise<ThreadInputProjection | null> =>
     runtime.getThreadInputProjection(threadId),
