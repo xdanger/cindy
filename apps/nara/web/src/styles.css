@@ -8203,6 +8203,13 @@ a.nara-pr-card:focus-visible {
   }
 }
 
+@keyframes nara-model-pill-cue-text-fade {
+  35%,
+  65% {
+    color: var(--model-cue-beam);
+  }
+}
+
 .nara-model-pill-speed.is-cued {
   animation: nara-model-pill-cue-speed 1.15s ease-in-out both;
 }
@@ -8218,48 +8225,59 @@ a.nara-pr-card:focus-visible {
   }
 }
 
-/* Without motion, a soft rounded spotlight glow fades in and out behind only the changed text
-   with full `--nara-fg` contrast — distinct across every palette (including grayscale/monochrome)
-   and hover state, with no spatial sweep and no underline. */
+/* Without motion, the changed text itself illuminates in `--model-cue-beam` and fades back —
+   pure typography light with no extra box, border, background fill, or underline. */
 @media (prefers-reduced-motion: reduce) {
   .nara-model-pill-name-segment.is-cued > .nara-composer-pill-label,
   .nara-model-pill-effort-segment.is-cued > .nara-model-pill-effort,
   .nara-model-pill-text-group.is-cued > .nara-model-pill-name-segment > .nara-composer-pill-label,
   .nara-model-pill-text-group.is-cued > .nara-model-pill-effort-segment > .nara-model-pill-effort {
-    animation: none;
+    animation: nara-model-pill-cue-text-fade var(--cue-dur) ease-in-out both;
   }
 
   .nara-model-pill-cue-beam {
-    inset: -2px -5px;
-    width: auto;
-    height: auto;
-    border-radius: 9999px;
-    background: var(--nara-secondary-bg);
-    box-shadow: inset 0 0 0 1px var(--model-cue-beam);
+    width: 100%;
     transform: none;
     -webkit-mask-image: none;
     mask-image: none;
     animation: nara-model-pill-cue-fade var(--cue-dur) ease-in-out both;
   }
 
-  @supports (color: color-mix(in srgb, red 50%, white)) {
-    .nara-model-pill-cue-beam {
-      background: color-mix(in srgb, var(--model-cue-beam) 18%, var(--nara-elevated));
+  .nara-model-pill-cue-beam-inner {
+    display: none;
+  }
+
+  /* On monochrome light palettes (or browsers without relative oklch() where `--model-cue-beam`
+     falls back to `--nara-shimmer-mid` == `--nara-fg`), breathe the dark model name toward
+     `--nara-shimmer-base` (>=6:1) while muted effort steps up to `--model-cue-beam`. */
+  @supports not (color: oklch(from red l c h)) {
+    :root[data-theme='light'] .nara-model-pill-name-segment.is-cued > .nara-composer-pill-label,
+    :root[data-theme='light'] .nara-model-pill-text-group.is-cued > .nara-model-pill-name-segment > .nara-composer-pill-label {
+      --model-cue-beam: var(--nara-shimmer-base);
+    }
+
+    @media (prefers-color-scheme: light) {
+      :root:not([data-theme='dark']) .nara-model-pill-name-segment.is-cued > .nara-composer-pill-label,
+      :root:not([data-theme='dark']) .nara-model-pill-text-group.is-cued > .nara-model-pill-name-segment > .nara-composer-pill-label {
+        --model-cue-beam: var(--nara-shimmer-base);
+      }
     }
   }
 
-  .nara-model-pill-cue-beam-inner {
-    top: 2px;
-    left: 5px;
-    width: calc(100% - 10px);
-    height: calc(100% - 4px);
-    transform: none;
-    animation: none;
+  :root[data-theme='light'][data-palette='theme-1'] .nara-model-pill-name-segment.is-cued > .nara-composer-pill-label,
+  :root[data-theme='light'][data-palette='theme-6'] .nara-model-pill-name-segment.is-cued > .nara-composer-pill-label,
+  :root[data-theme='light'][data-palette='theme-1'] .nara-model-pill-text-group.is-cued > .nara-model-pill-name-segment > .nara-composer-pill-label,
+  :root[data-theme='light'][data-palette='theme-6'] .nara-model-pill-text-group.is-cued > .nara-model-pill-name-segment > .nara-composer-pill-label {
+    --model-cue-beam: var(--nara-shimmer-base);
   }
 
-  .nara-model-pill-cue-beam-inner > .nara-composer-pill-label,
-  .nara-model-pill-cue-beam-inner > .nara-model-pill-effort {
-    color: var(--nara-fg);
+  @media (prefers-color-scheme: light) {
+    :root:not([data-theme='dark'])[data-palette='theme-1'] .nara-model-pill-name-segment.is-cued > .nara-composer-pill-label,
+    :root:not([data-theme='dark'])[data-palette='theme-6'] .nara-model-pill-name-segment.is-cued > .nara-composer-pill-label,
+    :root:not([data-theme='dark'])[data-palette='theme-1'] .nara-model-pill-text-group.is-cued > .nara-model-pill-name-segment > .nara-composer-pill-label,
+    :root:not([data-theme='dark'])[data-palette='theme-6'] .nara-model-pill-text-group.is-cued > .nara-model-pill-name-segment > .nara-composer-pill-label {
+      --model-cue-beam: var(--nara-shimmer-base);
+    }
   }
 }
 
@@ -8274,12 +8292,7 @@ a.nara-pr-card:focus-visible {
   }
 
   .nara-model-pill-cue-beam {
-    inset: 0;
     width: 100%;
-    height: 100%;
-    border-radius: 0;
-    background: transparent;
-    box-shadow: none;
     transform: none;
     -webkit-mask-image: none;
     mask-image: none;
@@ -8288,10 +8301,8 @@ a.nara-pr-card:focus-visible {
   }
 
   .nara-model-pill-cue-beam-inner {
-    top: 0;
-    left: 0;
+    display: inline-flex;
     width: 100%;
-    height: 100%;
     transform: none;
     animation: none;
   }
