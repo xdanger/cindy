@@ -2718,9 +2718,10 @@ button:disabled {
 
 /* Amp renders the glow at 30% strength and without grain, except on Apple devices with
  * high-density screens, where it runs at full strength under a soft-light grain texture.
- * `data-apple-device` is set by the boot script in index.html. */
+ * The brighter bubble needs links closer to the text color to stay readable. */
 :root {
   --nara-user-bubble-glow-strength: 0.3;
+  --nara-user-bubble-link-tint: 72%;
   --nara-user-bubble-grain: none;
 }
 
@@ -2733,6 +2734,7 @@ button:disabled {
 @media (min-resolution: 2x) {
   :root[data-apple-device] {
     --nara-user-bubble-glow-strength: 1;
+    --nara-user-bubble-link-tint: 50%;
     --nara-user-bubble-grain: url('./assets/bubble-grain-light.png');
   }
 
@@ -2749,7 +2751,7 @@ button:disabled {
 
 .nara-msg-user-bubble a,
 .nara-msg-user-bubble .nara-prose a {
-  color: color-mix(in srgb, var(--nara-blue) 72%, var(--nara-user-bubble-fg));
+  color: color-mix(in srgb, var(--nara-blue) var(--nara-user-bubble-link-tint), var(--nara-user-bubble-fg));
 }
 
 /* Work-activity group. A hairline rail threads the header glyph through one node per step.

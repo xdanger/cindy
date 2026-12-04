@@ -18,9 +18,6 @@
       (function () {
         try {
           var root = document.documentElement;
-          if (/Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent)) {
-            root.setAttribute('data-apple-device', '');
-          }
           var supportedLocales = {
             en: 1,
             'zh-CN': 1,

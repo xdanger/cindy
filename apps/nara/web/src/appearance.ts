@@ -205,6 +205,15 @@ export function applyPaletteToRoot(root: HTMLElement, palette: ColorPaletteId): 
   root.setAttribute('data-palette', palette);
 }
 
+/** Marks Apple devices so CSS can match Amp's full-strength bubble glow on their high-density screens. */
+export function applyAppleDeviceToRoot(root: HTMLElement, isApple: boolean): void {
+  if (isApple) {
+    root.setAttribute('data-apple-device', '');
+  } else {
+    root.removeAttribute('data-apple-device');
+  }
+}
+
 export function applyTextSizeToRoot(root: HTMLElement, textSize: TextSize): void {
   if (textSize === 'default') {
     root.removeAttribute('data-text-size');
