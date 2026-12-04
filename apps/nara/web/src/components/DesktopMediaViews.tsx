@@ -808,6 +808,20 @@ export function DesktopVideoPreview({
     return () => document.removeEventListener('visibilitychange', onVisibility);
   }, []);
 
+  // Cancel an in-flight click-to-play preview load when the viewer leaves the panel, browser tab,
+  // or viewport so it does not occupy the per-device transfer queue in the background. Any
+  // independent Download consumer that joined the same in-flight transfer continues via refcounting.
+  useEffect(() => {
+    if (effectivelyVisible && inView) return;
+    if (!explicitAbortRef.current) return;
+    explicitAbortRef.current.abort();
+    explicitAbortRef.current = null;
+    setAutoPlay(false);
+    setPhase((prev) =>
+      prev === 'loading' ? (manualForKeyRef.current === cacheKey ? 'oversize' : 'idle') : prev,
+    );
+  }, [effectivelyVisible, inView, cacheKey]);
+
   // Auto-load bounded managed video previews when scrolled into view; abort when leaving view/tab/unmounting.
   useEffect(() => {
     if (!shouldAutoPreview || !effectivelyVisible || !inView || !executorOnline) return;
@@ -960,6 +974,11 @@ export function DesktopVideoPreview({
         }
         setAutoPlay(false);
         setPhase('error');
+      })
+      .finally(() => {
+        if (explicitAbortRef.current === controller) {
+          explicitAbortRef.current = null;
+        }
       });
   }, [phase, executorOnline, acquireCached, releaseLease, fetchUrl, cacheKey, executorId]);
 

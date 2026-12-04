@@ -307,9 +307,12 @@ describe('opening a step file', () => {
     const iframe = container.querySelector<HTMLIFrameElement>('iframe.nara-file-preview-html');
     expect(iframe).not.toBeNull();
     const srcdoc = iframe?.getAttribute('srcdoc') ?? '';
+    // Outer navigation-fence frame carries frame-src 'none' so inner script cannot exfiltrate via location.href
     expect(srcdoc).toContain('http-equiv="Content-Security-Policy"');
+    expect(srcdoc).toContain("frame-src 'none'");
     expect(srcdoc).toContain("connect-src 'none'");
     expect(srcdoc).toContain("form-action 'none'");
+    expect(srcdoc).toContain('<iframe sandbox="allow-scripts allow-pointer-lock allow-downloads"');
     expect(srcdoc).toContain('<h1>Playable</h1>');
     const sandbox = iframe?.getAttribute('sandbox') ?? '';
     expect(sandbox).toContain('allow-scripts');
@@ -318,9 +321,9 @@ describe('opening a step file', () => {
     expect(sandbox).not.toContain('allow-popups');
 
     // Escape posted from the opaque-origin iframe closes the modal only when source & token match
-    const tokenMatch = /var T=("[^"]+")/.exec(srcdoc);
+    const tokenMatch = /var T=&quot;([^&]+)&quot;/.exec(srcdoc);
     expect(tokenMatch).not.toBeNull();
-    const bridgeToken = JSON.parse(tokenMatch![1]!) as string;
+    const bridgeToken = tokenMatch![1]!;
     act(() => {
       window.dispatchEvent(
         new MessageEvent('message', {
@@ -360,13 +363,14 @@ describe('opening a step file', () => {
   // Coverage gap: prior tests did not test comment-safe HTML head injection or raw-byte download fidelity.
   // Minimal failing input: HTML with commented-out <head>/<base>, and a UTF-16LE HTML file downloaded from modal.
   // Tier: unit (jsdom)
-  it('prepends shared HTML_PREVIEW_CSP before author content (preserving BOM), intercepts #fragment clicks, and downloads original raw bytes', async () => {
+  it('wraps HTML in a frame-src none navigation fence with shared CSP, updates location.hash on #fragment clicks, and downloads raw bytes', async () => {
     const prepared = prepareHtmlPreviewSrcDoc(
       '\uFEFF<!-- <head> --><html><head><title>R</title></head><body><a href="#s1">s1</a></body></html>',
     );
-    expect(prepared.startsWith('\uFEFF<!doctype html><meta http-equiv="Content-Security-Policy"')).toBe(true);
-    expect(prepared.indexOf("connect-src 'none'")).toBeLessThan(prepared.indexOf('<!-- <head> -->'));
-    expect(prepared).toContain('a[href^="#"]');
+    expect(prepared.startsWith('<!doctype html><meta http-equiv="Content-Security-Policy"')).toBe(true);
+    expect(prepared).toContain("frame-src 'none'");
+    expect(prepared).toContain('srcdoc="\uFEFF<!doctype html><meta http-equiv=&quot;Content-Security-Policy&quot;');
+    expect(prepared).toContain('location.hash=href');
 
     // UTF-16LE BOM + "<p>ok</p>"
     const utf16Html = new Uint8Array([

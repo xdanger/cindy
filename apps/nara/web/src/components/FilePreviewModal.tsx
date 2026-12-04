@@ -209,11 +209,18 @@ export function FilePreviewModal({
   );
   const gutter = useMemo(() => (showingSource && text !== null ? lineNumbers(text) : ''), [showingSource, text]);
 
-  // Receive Escape / boundary Tab notifications posted from the opaque-origin HTML preview iframe.
+  // Receive Escape / boundary Tab notifications posted from the nested opaque-origin HTML preview iframe.
   useEffect(() => {
     if (!renderedHtml) return;
     const onMessage = (e: MessageEvent) => {
-      if (e.source !== iframeRef.current?.contentWindow) return;
+      const outerWin = iframeRef.current?.contentWindow;
+      let innerWin: Window | null = null;
+      try {
+        innerWin = outerWin?.[0] ?? null;
+      } catch {
+        innerWin = null;
+      }
+      if (!e.source || (e.source !== innerWin && e.source !== outerWin)) return;
       const data = e.data as { __naraHtmlPreview?: unknown; key?: unknown; shiftKey?: unknown } | null;
       if (!data || typeof data !== 'object' || data.__naraHtmlPreview !== previewBridgeToken) return;
       if (data.key === 'Escape') {

@@ -870,6 +870,47 @@ describe('Desktop media preview & attachment download UI', () => {
     });
     await flushMicrotasks();
     expect(host.querySelectorAll('video.nara-video-el')).toHaveLength(2);
+
+    // Click-to-play load also aborts when the panel hides so it does not hold the per-device queue
+    remoteVideoCache.clear();
+    let manualSignal: AbortSignal | undefined;
+    vi.spyOn(api, 'fetchRemoteMedia').mockImplementation(async (_dev, url, opts) => {
+      if (url === 'cindy-media://blobs/manual-big.mp4' && opts?.maxBytes === VIDEO_AUTO_PREVIEW_MAX_BYTES) {
+        throw createMediaExceedsMaxBytesError(40 * 1024 * 1024, VIDEO_AUTO_PREVIEW_MAX_BYTES);
+      }
+      if (url === 'cindy-media://blobs/manual-big.mp4') {
+        manualSignal = opts?.signal;
+        return new Promise((_resolve, reject) => {
+          opts?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), {
+            once: true,
+          });
+        });
+      }
+      throw new Error(`unexpected url ${url}`);
+    });
+    const renderManual = async (visible: boolean) => {
+      await act(async () => {
+        root.render(
+          <I18nProvider>
+            <ToolMediaStrip
+              media={[{ kind: 'video', url: 'cindy-media://blobs/manual-big.mp4', name: 'manual-big.mp4' }]}
+              mediaContext={BASE_CTX}
+              visible={visible}
+              cacheScope="msg-manual"
+              onPreviewImage={() => {}}
+            />
+          </I18nProvider>,
+        );
+      });
+      await flushMicrotasks();
+    };
+    await renderManual(true);
+    const manualBtn = host.querySelector<HTMLButtonElement>('button.nara-video-play-btn')!;
+    act(() => manualBtn.click());
+    await flushMicrotasks();
+    expect(manualSignal?.aborted).toBe(false);
+    await renderManual(false);
+    expect(manualSignal?.aborted).toBe(true);
     remoteVideoCache.clear();
   });
 

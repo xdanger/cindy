@@ -4,7 +4,7 @@
  * Bytes travel over the same `device-link:media:fetch` path as attachments and images, so the
  * device applies its own path policy and refuses anything over the preview limit before sending.
  */
-import { withHtmlPreviewCsp } from '@cindy/maker-shared/file-preview';
+import { HTML_PREVIEW_CSP, withHtmlPreviewCsp } from '@cindy/maker-shared/file-preview';
 import { api } from './api';
 import { extractFileExt } from './attachments';
 import {
@@ -149,14 +149,20 @@ export type LoadedFilePreviewContent =
   | { kind: 'text'; text: string; bytes: Uint8Array; mimeType: string }
   | { kind: 'binary' };
 
+function escapeHtmlAttr(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+}
+
 function buildHtmlPreviewBridgeScript(bridgeToken?: string): string {
+  // Post to `parent.parent` (the Nara host window above the outer CSP navigation-fence frame).
   const keyBridge = bridgeToken
-    ? `var T=${JSON.stringify(bridgeToken)},S='a[href],button:not([disabled]),input:not([disabled]):not([type="hidden"]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';window.addEventListener('keydown',function(e){if(e.key==='Escape'&&!e.defaultPrevented){parent.postMessage({__naraHtmlPreview:T,key:'Escape'},'*');return;}if(e.key!=='Tab'||e.defaultPrevented)return;var list=Array.prototype.slice.call(document.querySelectorAll(S)).filter(function(el){return el.offsetParent!==null||el===document.activeElement;});var active=document.activeElement;if(list.length===0){e.preventDefault();parent.postMessage({__naraHtmlPreview:T,key:'Tab',shiftKey:e.shiftKey},'*');return;}if(e.shiftKey&&(active===list[0]||active===document.body||active===document.documentElement)){e.preventDefault();parent.postMessage({__naraHtmlPreview:T,key:'Tab',shiftKey:true},'*');}else if(!e.shiftKey&&active===list[list.length-1]){e.preventDefault();parent.postMessage({__naraHtmlPreview:T,key:'Tab',shiftKey:false},'*');}});`
+    ? `var T=${JSON.stringify(bridgeToken)},H=(window.parent&&window.parent.parent)||window.parent,S='a[href],button:not([disabled]),input:not([disabled]):not([type="hidden"]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';window.addEventListener('keydown',function(e){if(e.key==='Escape'&&!e.defaultPrevented){H.postMessage({__naraHtmlPreview:T,key:'Escape'},'*');return;}if(e.key!=='Tab'||e.defaultPrevented)return;var list=Array.prototype.slice.call(document.querySelectorAll(S)).filter(function(el){return el.offsetParent!==null||el===document.activeElement;});var active=document.activeElement;if(list.length===0){e.preventDefault();H.postMessage({__naraHtmlPreview:T,key:'Tab',shiftKey:e.shiftKey},'*');return;}if(e.shiftKey&&(active===list[0]||active===document.body||active===document.documentElement)){e.preventDefault();H.postMessage({__naraHtmlPreview:T,key:'Tab',shiftKey:true},'*');}else if(!e.shiftKey&&active===list[list.length-1]){e.preventDefault();H.postMessage({__naraHtmlPreview:T,key:'Tab',shiftKey:false},'*');}});`
     : '';
-  // Intercept `#fragment` link clicks inside srcdoc so they scroll in-document instead of
-  // resolving against the parent Nara page URL when `base-uri 'none'` forbids `<base>`.
+  // Intercept `#fragment` link clicks inside srcdoc and update `location.hash` directly so
+  // CSS `:target`, `hashchange` listeners, and scrolling all work on `about:srcdoc#...` without
+  // resolving relative links against the parent Nara page URL when `base-uri 'none'` forbids `<base>`.
   const hashBridge =
-    `document.addEventListener('click',function(e){if(e.defaultPrevented)return;var a=e.target&&e.target.closest?e.target.closest('a[href^="#"]'):null;if(!a)return;var href=a.getAttribute('href');if(!href||href[0]!=='#')return;e.preventDefault();var raw=href.slice(1);if(!raw){window.scrollTo(0,0);return;}var id=raw;try{id=decodeURIComponent(raw);}catch(_){}var target=document.getElementById(id)||document.getElementsByName(id)[0];if(target&&target.scrollIntoView)target.scrollIntoView({block:'start'});});`;
+    `document.addEventListener('click',function(e){if(e.defaultPrevented)return;var a=e.target&&e.target.closest?e.target.closest('a[href^="#"]'):null;if(!a)return;var href=a.getAttribute('href');if(!href||href[0]!=='#')return;e.preventDefault();var raw=href.slice(1);if(!raw){if(location.hash)location.hash='';window.scrollTo(0,0);return;}if(location.hash!==href){location.hash=href;return;}var id=raw;try{id=decodeURIComponent(raw);}catch(_){}var target=document.getElementById(id)||document.getElementsByName(id)[0];if(target&&target.scrollIntoView)target.scrollIntoView({block:'start'});});`;
   return `<script>(function(){${hashBridge}${keyBridge}})();</script>`;
 }
 
@@ -166,15 +172,19 @@ function buildHtmlPreviewBridgeScript(bridgeToken?: string): string {
  *    `@cindy/maker-shared/file-preview` before any author content (preserving a leading BOM),
  *    blocking external subresources, fetch/XHR, forms, workers, iframes, and base-uri hijacking
  *    while preserving inline interactivity.
- * 2. Injects a minimal script immediately after the guard to keep `#fragment` links scrolling
- *    in-document and (when `bridgeToken` is provided) forward `Escape` and boundary `Tab` keys
- *    to the parent modal without relaxing the opaque-origin sandbox.
+ * 2. Injects a minimal script immediately after the guard to keep `#fragment` links updating
+ *    `location.hash` in-document (`:target` + `hashchange`) and (when `bridgeToken` is provided)
+ *    forward `Escape` and boundary `Tab` keys to the parent modal.
+ * 3. Wraps the inner preview inside an outer `srcdoc` navigation fence carrying `frame-src 'none'`
+ *    (`HTML_PREVIEW_CSP`), so browser CSP blocks any attempt by author script to exfiltrate file
+ *    contents via `location.href = 'https://...'` before any network request leaves the browser.
  */
 export function prepareHtmlPreviewSrcDoc(html: string, bridgeToken?: string): string {
   const hasBom = html.charCodeAt(0) === 0xfeff;
   const body = hasBom ? html.slice(1) : html;
   const bridge = buildHtmlPreviewBridgeScript(bridgeToken);
-  return withHtmlPreviewCsp(`${hasBom ? '\uFEFF' : ''}${bridge}${body}`);
+  const innerDoc = withHtmlPreviewCsp(`${hasBom ? '\uFEFF' : ''}${bridge}${body}`);
+  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${HTML_PREVIEW_CSP}"><style>html,body,iframe{margin:0;padding:0;width:100%;height:100%;border:0;display:block;overflow:hidden}</style><iframe sandbox="allow-scripts allow-pointer-lock allow-downloads" referrerpolicy="no-referrer" srcdoc="${escapeHtmlAttr(innerDoc)}"></iframe>`;
 }
 
 /** Turns fetched bytes into text, or reports that they are not text. */
