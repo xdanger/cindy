@@ -73,6 +73,7 @@ export interface ThreadControllerPort {
   } | null;
   getSuspendWakeEpoch?(): number;
   checkSuspendWake?(): number;
+  getStatusSnapshot?(): { status: string };
   ensureLink(deviceId: string): Promise<unknown>;
   subscribe(deviceId: string, topics: Topic[]): Promise<void>;
   invoke<T = unknown>(deviceId: string, channel: string, args?: unknown[]): Promise<T>;
@@ -1078,6 +1079,38 @@ export class BrowserThreadAggregator {
     }
 
     return false;
+  }
+
+  /**
+   * Expires backoff cooldowns for runners whose last failure matches the given error code (e.g.
+   * `NOT_CONNECTED` when the compatibility relay recovers) while preserving the failure record
+   * until a subsequent sync confirms recovery.
+   */
+  expireBackoffCooldownForErrorCode(
+    errorCode: string,
+    predicate?: (deviceId: string) => boolean,
+  ): string[] {
+    const normalized = errorCode.trim().toUpperCase();
+    if (!normalized) return [];
+    const now = this.nowFn();
+    const expired: string[] = [];
+    for (const [deviceId, entry] of this.runnerBackoff.entries()) {
+      if (entry.nextRetryAt <= now) continue;
+      if (predicate && !predicate(deviceId)) continue;
+      const entryCode = entry.lastErrorCode?.trim().toUpperCase();
+      const matchesNotConnectedFallback =
+        normalized === 'NOT_CONNECTED' &&
+        !entryCode &&
+        isLocalControllerNotReadyError(new Error(entry.lastError));
+      if (entryCode === normalized || matchesNotConnectedFallback) {
+        entry.nextRetryAt = 0;
+        expired.push(deviceId);
+      }
+    }
+    if (expired.length > 0) {
+      this.runnerCooldownOverrideEpoch += 1;
+    }
+    return expired;
   }
 
   markExecutorOnline(deviceId: string, online: boolean, opts?: { becameConnectable?: boolean }): void {
@@ -2142,9 +2175,15 @@ export class BrowserThreadAggregator {
           if (effectiveForce && (this.pendingForceRefreshKeys.get(syncKey) ?? 0) <= myRunnerSyncSeq) {
             this.pendingForceRefreshKeys.delete(syncKey);
           }
-          if (isLocalControllerNotReadyError(error)) {
-            // Local relay socket is still connecting/reconnecting — do not lock out remote
+          const isLocalPrimaryNotOnline =
+            errorCode === 'CONTROLLER_NOT_STARTED' ||
+            this.controller.getStatusSnapshot?.().status !== 'online';
+          if (isLocalControllerNotReadyError(error) && isLocalPrimaryNotOnline) {
+            // Local primary relay socket is still connecting/reconnecting — do not lock out remote
             // runners for 15s; let the upcoming `status:online` event sync them immediately.
+            // When the primary controller is already online (e.g. Agent-Net online while the
+            // compatibility legacy relay is stopped or unreachable), apply normal per-runner
+            // backoff so `heartbeat:30s` does not emit an unbounded SYNC_NOT_CONNECTED loop.
             errors.push({
               executorId: runner.deviceId,
               executorName: runner.name,

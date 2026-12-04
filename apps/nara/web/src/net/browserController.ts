@@ -102,7 +102,15 @@ import { createProxiedBinarySocket, openProxiedDeviceLinkWebSocket } from './wsT
 import type { ControllerStatus, LogEntry, RunnerDevice } from '../types';
 
 export interface BrowserControllerEvent {
-  type: 'status' | 'issue' | 'presence' | 'devices' | 'remote-push' | 'link-closed' | 'log';
+  type:
+    | 'status'
+    | 'issue'
+    | 'presence'
+    | 'devices'
+    | 'remote-push'
+    | 'link-closed'
+    | 'log'
+    | 'compat-legacy-online';
   data: unknown;
 }
 
@@ -459,6 +467,7 @@ export class BrowserNaraController {
   private readonly previousAgentNetOnlinePeers = new Set<string>();
   private readonly authenticatedPeerAgentNetMode = new Map<string, boolean>();
   private handingOffCompatLegacyToFallback = false;
+  private stoppedLegacyForFallback: ReturnType<RoutedDeviceLinkClient['legacyConnection']> = null;
   private directoryDiscoveryInFlight: { work: Promise<boolean>; waiters: number } | null = null;
   private lastDirectorySuccessAt = 0;
   private directorySnapshotSeq = 0;
@@ -710,6 +719,15 @@ export class BrowserNaraController {
       linkedDeviceIds: [...this.linkedDevices.keys()],
       recentLogs: this.recentLogs.slice(-40),
     };
+  }
+
+  /** True when the peer currently routes through or probes the compatibility Device-Link relay. */
+  isPeerUsingCompatibilityRelay(deviceId: string): boolean {
+    const legacy = this.routedClient?.legacyConnection?.() ?? null;
+    if (!legacy) return false;
+    if (this.routedClient?.connectionFor(deviceId) === legacy) return true;
+    const socket = this.agentNetSocket && !this.agentNetRefused ? this.agentNetSocket : null;
+    return Boolean(socket?.knowsPeer(deviceId) && !socket.supports(deviceId));
   }
 
   /** Monotonic counter incremented whenever this controller observes an OS sleep or page freeze. */
@@ -1051,7 +1069,32 @@ export class BrowserNaraController {
     let previousAgentNetSocket: AgentNetSocket | null = null;
     let savedCompatFallbackContext: { socket: AgentNetSocket; onlinePeers: string[] } | null = null;
     let stoppedLegacyForFallback: ReturnType<RoutedDeviceLinkClient['legacyConnection']> = null;
+    const setStoppedLegacyForFallback = (
+      value: ReturnType<RoutedDeviceLinkClient['legacyConnection']>,
+    ) => {
+      stoppedLegacyForFallback = value;
+      if (isCurrent()) {
+        this.stoppedLegacyForFallback = value;
+      }
+    };
     let guardedCompatLegacy: ReturnType<RoutedDeviceLinkClient['legacyConnection']> = null;
+    const ensureCompatLegacyWatched = (
+      compatLegacy: ReturnType<RoutedDeviceLinkClient['legacyConnection']>,
+    ) => {
+      if (!compatLegacy || guardedCompatLegacy === compatLegacy) return;
+      guardedCompatLegacy = compatLegacy;
+      const origConnectNow = compatLegacy.connectNow.bind(compatLegacy);
+      compatLegacy.connectNow = (...args) => {
+        if (stoppedLegacyForFallback === compatLegacy) return;
+        return origConnectNow(...args);
+      };
+      compatLegacy.onStatusChange((legacyStatus) => {
+        if (isCurrent() && legacyStatus === 'online') {
+          this.noteCompatLegacyOnline();
+          this.emit({ type: 'compat-legacy-online', data: null });
+        }
+      });
+    };
     let activeFallbackAttempt: { attempt: number; reachedOnline: boolean } | null = null;
     let facade: PeerLinks | null = null;
     let sessionLinks!: AgentNetSessionLinks;
@@ -1354,7 +1397,7 @@ export class BrowserNaraController {
             // restart that stopped compatibility socket now that Agent-Net has recovered.
             if (stoppedLegacyForFallback) {
               const strandedLegacy = stoppedLegacyForFallback;
-              stoppedLegacyForFallback = null;
+              setStoppedLegacyForFallback(null);
               if (routed.legacyConnection() === strandedLegacy) {
                 strandedLegacy.start();
               }
@@ -1416,7 +1459,7 @@ export class BrowserNaraController {
             }
             const stranded = stoppedLegacyForFallback;
             if (!stranded || routed.legacyConnection() !== stranded) return;
-            stoppedLegacyForFallback = null;
+            setStoppedLegacyForFallback(null);
             legacyCompatActive = true;
             if (!this.agentNetSocket && savedCompatFallbackContext) {
               previousAgentNetSocket = savedCompatFallbackContext.socket;
@@ -1437,26 +1480,14 @@ export class BrowserNaraController {
                 legacyCompatActive = false;
                 const compatLegacy = routed.legacyConnection();
                 if (compatLegacy) {
-                  if (guardedCompatLegacy !== compatLegacy) {
-                    guardedCompatLegacy = compatLegacy;
-                    const origConnectNow = compatLegacy.connectNow.bind(compatLegacy);
-                    compatLegacy.connectNow = (...args) => {
-                      if (stoppedLegacyForFallback === compatLegacy) return;
-                      return origConnectNow(...args);
-                    };
-                    compatLegacy.onStatusChange((legacyStatus) => {
-                      if (isCurrent() && legacyStatus === 'online') {
-                        this.noteCompatLegacyOnline();
-                      }
-                    });
-                  }
+                  ensureCompatLegacyWatched(compatLegacy);
                   this.handingOffCompatLegacyToFallback = true;
                   try {
                     compatLegacy.stop();
                   } finally {
                     this.handingOffCompatLegacyToFallback = false;
                   }
-                  stoppedLegacyForFallback = compatLegacy;
+                  setStoppedLegacyForFallback(compatLegacy);
                 }
               },
             });
@@ -1468,7 +1499,7 @@ export class BrowserNaraController {
             fallbackWs.on('close', (code?: unknown) => {
               if (code === 4410) {
                 if (isCurrent() && agentNetOpenAttempt === attempt && !fallbackAttemptState.reachedOnline) {
-                  stoppedLegacyForFallback = null;
+                  setStoppedLegacyForFallback(null);
                   savedCompatFallbackContext = null;
                 }
                 return;
@@ -1614,8 +1645,9 @@ export class BrowserNaraController {
       this.status = status;
       if (status === 'online') {
         if (activeFallbackAttempt) activeFallbackAttempt.reachedOnline = true;
-        stoppedLegacyForFallback = null;
+        setStoppedLegacyForFallback(null);
         savedCompatFallbackContext = null;
+        ensureCompatLegacyWatched(routed.legacyConnection());
       }
       this.log('info', `连接状态变更：${status}${this.primaryEncrypted ? ' (Agent-Net E2EE)' : ''}`);
       if (status !== 'online') {
@@ -1740,9 +1772,21 @@ export class BrowserNaraController {
           }
         } else {
           this.disconnectedAgentNetPeers.delete(normalizedSnap.deviceId);
+          // `AgentNetSocket.dialOnline()` emits synthetic offline presence after an initial dial
+          // timeout even while the peer remains online in the Agent-Net directory. Only tag the
+          // invalidation as `device-offline` when the peer is confirmed offline (or not routed on
+          // an online Agent-Net directory entry), so an initial dial failure is not misreported as
+          // an offline runner.
+          const isConfirmedOffline =
+            !this.agentNetSocket ||
+            this.agentNetRefused ||
+            !this.agentNetSocket.knowsPeer(normalizedSnap.deviceId) ||
+            routedOnLegacy ||
+            this.isAgentNetRosterConfirmedOffline(normalizedSnap.deviceId) ||
+            !this.agentNetSocket.supports?.(normalizedSnap.deviceId);
           this.invalidatePeerLink(normalizedSnap.deviceId, {
             preserveTopics: false,
-            closeReason: 'device-offline',
+            ...(isConfirmedOffline ? { closeReason: 'device-offline' } : {}),
           });
         }
       } else if (!normalizedSnap.remoteControlEnabled) {
@@ -2470,6 +2514,7 @@ export class BrowserNaraController {
     this.previousAgentNetOnlinePeers.clear();
     this.authenticatedPeerAgentNetMode.clear();
     this.handingOffCompatLegacyToFallback = false;
+    this.stoppedLegacyForFallback = null;
     this.directoryDiscoveryInFlight = null;
     this.lastDirectorySuccessAt = 0;
     this.directorySnapshotSeq = 0;
@@ -3004,23 +3049,36 @@ export class BrowserNaraController {
 
     let work!: Promise<LinkAcceptPayload>;
     work = (async () => {
-      if (this.agentNetSocket && !this.agentNetRefused) {
-        await this.agentNetSocket.connectSession?.(deviceId)?.catch(() => false);
-      }
-      if (!isCurrentAttempt()) {
-        throw Object.assign(new Error('Control link attempt superseded or closed'), {
-          code: 'LINK_NOT_OPEN',
-        });
-      }
-      let postCommitInvalidatedReason: string | undefined;
-      const onPostCommitInvalidated = (reason?: string) => {
-        if (!isCurrentAttempt() && reason !== undefined && postCommitInvalidatedReason === undefined) {
-          postCommitInvalidatedReason = reason;
+      let invalidatedReason: string | undefined;
+      const onInvalidated = (reason?: string) => {
+        if (!isCurrentAttempt() && reason !== undefined && invalidatedReason === undefined) {
+          invalidatedReason = reason;
         }
       };
-      this.watchPeerLinkInvalidated(deviceId, onPostCommitInvalidated, true);
+      const makeInvalidatedError = () => {
+        if (invalidatedReason === 'revoked') {
+          return Object.assign(new Error('Access revoked by target device'), {
+            code: 'ACCESS_REVOKED',
+          });
+        }
+        if (invalidatedReason === 'device-offline') {
+          return Object.assign(new Error('Target device is offline'), {
+            code: 'DEVICE_OFFLINE',
+          });
+        }
+        return Object.assign(new Error('Control link attempt superseded or closed'), {
+          code: 'LINK_NOT_OPEN',
+        });
+      };
+      this.watchPeerLinkInvalidated(deviceId, onInvalidated, true);
       let accepted: LinkAcceptPayload;
       try {
+        if (this.agentNetSocket && !this.agentNetRefused) {
+          await this.agentNetSocket.connectSession?.(deviceId)?.catch(() => false);
+        }
+        if (!isCurrentAttempt()) {
+          throw makeInvalidatedError();
+        }
         accepted = await this.openLinkWaitingForReconnect(
           client,
           deviceId,
@@ -3030,7 +3088,7 @@ export class BrowserNaraController {
           commitAccepted,
         );
       } finally {
-        this.watchPeerLinkInvalidated(deviceId, onPostCommitInvalidated, false);
+        this.watchPeerLinkInvalidated(deviceId, onInvalidated, false);
       }
       if (!isCurrentAttempt()) {
         // If this attempt ran through routeSessionPeers.sessionWait or committed just before
@@ -3039,19 +3097,7 @@ export class BrowserNaraController {
         if (!committed) {
           undoStrayOpen();
         }
-        if (postCommitInvalidatedReason === 'revoked') {
-          throw Object.assign(new Error('Access revoked by target device'), {
-            code: 'ACCESS_REVOKED',
-          });
-        }
-        if (postCommitInvalidatedReason === 'device-offline') {
-          throw Object.assign(new Error('Target device is offline'), {
-            code: 'DEVICE_OFFLINE',
-          });
-        }
-        throw Object.assign(new Error('Control link attempt superseded or closed'), {
-          code: 'LINK_NOT_OPEN',
-        });
+        throw makeInvalidatedError();
       }
       if (!committed) {
         commitAccepted(accepted);
@@ -4236,14 +4282,22 @@ export class BrowserNaraController {
           : null;
     const rawLegacy = this.routedClient?.legacyConnection?.() ?? null;
     const legacy = rawLegacy && rawLegacy.getStatus() !== 'stopped' ? rawLegacy : null;
-    const willProbeLegacy = Boolean(
-      legacy &&
-        (anSocket
-          ? anSocket.knowsPeer?.(deviceId) && !anSocket.supports?.(deviceId)
-          : this.isKnownAgentNetPeer(deviceId) && !this.previousAgentNetOnlinePeers.has(deviceId)),
+    const legacyStoppedForFallback = Boolean(
+      rawLegacy && !legacy && this.stoppedLegacyForFallback === rawLegacy,
     );
+    const matchesLegacyProbe = Boolean(
+      anSocket
+        ? anSocket.knowsPeer?.(deviceId) && !anSocket.supports?.(deviceId)
+        : this.isKnownAgentNetPeer(deviceId) && !this.previousAgentNetOnlinePeers.has(deviceId),
+    );
+    if (rawLegacy && !legacy && !legacyStoppedForFallback && matchesLegacyProbe) {
+      return { kind: 'unavailable' };
+    }
+    const willProbeLegacy = Boolean(legacy && matchesLegacyProbe);
     const effectiveRoutedConnection =
-      rawLegacy && routedConnection === rawLegacy && !legacy ? this.routedClient : routedConnection;
+      legacyStoppedForFallback && routedConnection === rawLegacy
+        ? this.routedClient
+        : routedConnection;
     const target =
       legacy && (effectiveRoutedConnection === legacy || willProbeLegacy)
         ? legacy
@@ -4258,7 +4312,7 @@ export class BrowserNaraController {
       target,
       canWakeViaAgentNet: Boolean(!this.agentNetRefused && target === legacy),
       canWakeViaCompatLegacy: Boolean(
-        !this.agentNetRefused && target === this.routedClient && rawLegacy && !legacy,
+        !this.agentNetRefused && target === this.routedClient && legacyStoppedForFallback,
       ),
     };
   }
