@@ -10,7 +10,7 @@ import {
   getDeviceListSnapshotMeta,
   overlayPresenceOnDirectory,
 } from './browserController';
-import { deriveIdentityFromSeed, signText } from './browserCrypto';
+import { createBrowserTransportModeProof, deriveIdentityFromSeed, signText } from './browserCrypto';
 import { createBrowserCoreTransport } from './browserTransport';
 
 // Pass-through by default; a test swaps in an in-memory transport to hand over Agent-Net connections.
@@ -1427,6 +1427,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
     const hostLinkOpenCounts = new Map<string, number>();
     const hostSubscribedTopics = new Map<string, Set<string>>();
     const hostExtraAcceptCapabilities = new Map<string, string[]>();
+    const hostLinkAcceptAttestation = new Map<string, (requestId: string) => unknown>();
     const hostLinkAcceptDelayMs = new Map<string, number>();
     const hostOutSeq = new Map<string, number>();
     const hostDeliveredSeq = new Map<string, number>();
@@ -1559,6 +1560,10 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
           if (reliableTransport) {
             acceptPayload.transportStreamId = `host-stream-${env.dst}`;
             acceptPayload.transportBaseSeq = (hostOutSeq.get(env.dst) ?? 0) + 1;
+          }
+          const attestationProvider = hostLinkAcceptAttestation.get(env.dst);
+          if (attestationProvider) {
+            acceptPayload.transportAttestation = attestationProvider(env.id);
           }
           const acceptEnvelope = {
             v: PROTOCOL_VERSION,
@@ -1740,6 +1745,13 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
           hostLinkAcceptDelayMs.delete(deviceId);
         } else {
           hostLinkAcceptDelayMs.set(deviceId, delayMs);
+        }
+      },
+      setHostLinkAcceptAttestation(deviceId: string, provider: ((requestId: string) => unknown) | null) {
+        if (!provider) {
+          hostLinkAcceptAttestation.delete(deviceId);
+        } else {
+          hostLinkAcceptAttestation.set(deviceId, provider);
         }
       },
       setHoldSocketOpens(hold: boolean) {
@@ -6623,6 +6635,901 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
         expect(sessionReplacement.open).not.toHaveBeenCalled();
       } finally {
         await fx3.cleanup();
+      }
+    });
+
+    // Basis: Production 2026-12-04T03:09:31.699Z (`4e68e218ff`, iPhone Safari `status:online`)
+    //   investigation revealed that reconnecting `createWebSocket` replaced `AgentNetSocket`
+    //   without clearing per-socket peer state (`peerConnectionId`, `connectedAt`,
+    //   `disconnectedAgentNetPeers`, `peerSessionAttachedSeq`, `peerDirectoryOfflineSeq`) and
+    //   without retiring the prior `agentNetSocket` / compatibility legacy socket on fallback.
+    // Coverage gap: prior Agent-Net tests only verified a single `AgentNetSocket` lifetime and
+    //   never exercised a primary reconnect replacing `AgentNetSocket` or falling back to legacy
+    //   relay after an earlier Agent-Net primary session.
+    // Minimal failing input:
+    //   (1) connect peer on Agent-Net socket #1, advance 30s past session grace, restart primary
+    //       into Agent-Net socket #2, adopt outbound channel, and call `ensureLink` before the new
+    //       session arrives (+500ms);
+    //   (2) restart primary from an active Agent-Net session into a failing `openWithBindings`
+    //       (which emits `onDirectory` before throwing), verify clean legacy fallback, then fail
+    //       fallback before `hello-ack` and verify a subsequent Agent-Net recovery restarts legacy
+    //       compatibility cleanly;
+    //   (3) call `connectAllNow` while `openWithBindings` is pending during reconnect and verify
+    //       the compatibility legacy socket stays online and keeps routing legacy-only peers;
+    //   (4) supersede an in-flight `createWebSocket` attempt before it falls back to legacy.
+    // Tier: unit
+    it('resets per-socket Agent-Net peer state on reconnect, reconciles compatibility legacy across fallback/recovery, and ignores superseded opens', async () => {
+      vi.useFakeTimers();
+      const compileSpy = vi
+        .spyOn(WebAssembly, 'compile')
+        .mockResolvedValue({} as unknown as WebAssembly.Module);
+      const compileStreamingSpy =
+        typeof WebAssembly.compileStreaming === 'function'
+          ? vi
+              .spyOn(WebAssembly, 'compileStreaming')
+              .mockResolvedValue({} as unknown as WebAssembly.Module)
+          : null;
+      const createBarrier = () => {
+        let release!: () => void;
+        const promise = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return { promise, release };
+      };
+      try {
+
+      const makeFakeSocket = (env: ReturnType<typeof installInMemoryRelayEnv>) => {
+        const ws = env.createSocket('wss://agent-net.local/primary');
+        const wsListeners = new Map<string, Set<(...args: unknown[]) => void>>();
+        const emitWs = (event: string, ...args: unknown[]) => {
+          for (const fn of [...(wsListeners.get(event) ?? [])]) fn(...args);
+        };
+        ws.onopen = () => emitWs('open');
+        ws.onmessage = (ev) => emitWs('message', ev.data);
+        ws.onerror = (err) => emitWs('error', err);
+        ws.onclose = (ev) => emitWs('close', ev.code, ev.reason);
+        const rawSentEnvelopes: Array<{ kind?: string; dst?: string }> = [];
+        const rawSend = ws.send.bind(ws);
+        ws.send = (data: string) => {
+          try {
+            rawSentEnvelopes.push(JSON.parse(data) as { kind?: string; dst?: string });
+          } catch {
+            // ignore non-JSON
+          }
+          rawSend(data);
+        };
+        const closeSpy = vi.spyOn(ws, 'close');
+        const socket = Object.assign(ws, {
+          on(event: string, fn: (...args: unknown[]) => void) {
+            let set = wsListeners.get(event);
+            if (!set) {
+              set = new Set();
+              wsListeners.set(event, set);
+            }
+            set.add(fn);
+            return socket;
+          },
+          off(event: string, fn: (...args: unknown[]) => void) {
+            wsListeners.get(event)?.delete(fn);
+            return socket;
+          },
+          removeAllListeners() {
+            wsListeners.clear();
+            return socket;
+          },
+          terminate() {
+            ws.close(1006, 'terminated');
+          },
+          useSessions: vi.fn(),
+          relayConnected: vi.fn(() => true),
+          networkChanged: vi.fn(),
+          relayStalled: vi.fn(),
+          replaceRelayConnection: vi.fn(),
+          setDuplicateIdentityCooldown: vi.fn(),
+          connectSession: vi.fn(async () => true),
+          pathTo: vi.fn(() => 'relay' as const),
+          session: vi.fn(() => null as unknown),
+          knowsPeer: vi.fn(() => true),
+          knownPeers: vi.fn(() => [] as string[]),
+          supports: vi.fn(() => true),
+          canConnectSession: vi.fn(() => true),
+          peerSnapshot: vi.fn(() => null),
+          certificateFor: vi.fn(() => undefined),
+        });
+        return { socket, rawSentEnvelopes, closeSpy };
+      };
+
+      const makeSession = (version: string) => ({
+        closedReason: null as string | null,
+        open: vi.fn(async () => ({ appVersion: version, allowlistHash: `hash-${version}` })),
+        request: vi.fn(async (channel: string) => ({
+          ok: true,
+          result: { ok: true, result: { channel, via: version } },
+        })),
+        close: vi.fn(),
+        cancelRequest: vi.fn(),
+        bufferedAmount: 0,
+      });
+
+      // 1. Primary reconnect into Agent-Net socket #2 clears stale peerConnectionId & connectedAt
+      //    so outbound adoption records a fresh connectedAt and waits for the new Agent-Net session.
+      const env1 = installInMemoryRelayEnv('visible', {
+        requireLinkReadyForInvoke: true,
+        enableCoreWasm: true,
+      });
+      const controller1 = makeLiveController();
+      (controller1 as unknown as { ensureAgentNetMember: unknown }).ensureAgentNetMember = vi.fn(async () => ({
+        api: { certificate: { expiresAt: Date.now() + 72 * 60 * 60_000 } },
+        identity: { deviceId: 'web-self', transportPrivateKey: new Uint8Array(32) },
+      }));
+      let sock1!: ReturnType<typeof makeFakeSocket>;
+      let sock2!: ReturnType<typeof makeFakeSocket>;
+      let opts1: Parameters<typeof AgentNetSocket.openWithBindings>[0] | undefined;
+      let opts2: Parameters<typeof AgentNetSocket.openWithBindings>[0] | undefined;
+      const opened1 = createBarrier();
+      const opened2 = createBarrier();
+      const openSpy1 = vi
+        .spyOn(AgentNetSocket, 'openWithBindings')
+        .mockImplementationOnce(async (options) => {
+          opts1 = options;
+          sock1 = makeFakeSocket(env1);
+          opened1.release();
+          return sock1.socket as unknown as AgentNetSocket;
+        })
+        .mockImplementationOnce(async (options) => {
+          opts2 = options;
+          sock2 = makeFakeSocket(env1);
+          opened2.release();
+          return sock2.socket as unknown as AgentNetSocket;
+        });
+      try {
+        vi.setSystemTime(new Date('2026-12-04T03:09:00.000Z'));
+        await controller1.start();
+        await opened1.promise;
+        await env1.flushMicrotasks();
+        expect(controller1.getStatusSnapshot().primaryEncrypted).toBe(true);
+
+        // Connect peer on socket #1, establish session #1, then advance 30s past RELAY_SESSION_GRACE_MAX_MS.
+        const session1 = makeSession('0.1.200-s1');
+        opts1!.onPathChanged?.('sess-peer', 'relay');
+        sock1.socket.session.mockImplementation((peer: string) => (peer === 'sess-peer' ? session1 : null));
+        const useSess1 = sock1.socket.useSessions.mock.calls[0]?.[0] as {
+          handlers: (peer: string) => { onBroken?: (code: string) => void };
+        };
+        useSess1.handlers('sess-peer');
+        await controller1.ensureLink('sess-peer');
+        expect(session1.open).toHaveBeenCalledTimes(1);
+
+        await vi.advanceTimersByTimeAsync(30_000);
+
+        // Trigger primary reconnect into socket #2 without emitting socket #1's onPathChanged(null).
+        const routed1 = (controller1 as unknown as {
+          routedClient: { restartConnection: (reason?: string) => void };
+        }).routedClient;
+        routed1.restartConnection('foreground-resume');
+        await opened2.promise;
+        await env1.flushMicrotasks();
+        expect(openSpy1).toHaveBeenCalledTimes(2);
+        expect(sock1.closeSpy).toHaveBeenCalled();
+
+        // Outbound channel adoption on socket #2 (isIncomingAdopt === false): without clearing stale
+        // peerConnectionId/connectedAt, connectedAt would stay 30s old and ensureLink would bypass
+        // sessionWait and send a raw Device-Link link-open immediately.
+        opts2!.onPathChanged?.('sess-peer', 'relay');
+        const ensurePromise = controller1.ensureLink('sess-peer');
+        await vi.advanceTimersByTimeAsync(500);
+        expect(
+          sock2.rawSentEnvelopes.filter((env) => env.kind === 'link-open' && env.dst === 'sess-peer'),
+        ).toHaveLength(0);
+
+        // Agent-Net session #2 attaches 500ms after outbound adoption -> completes on session #2.
+        const session2 = makeSession('0.1.200-s2');
+        sock2.socket.session.mockImplementation((peer: string) => (peer === 'sess-peer' ? session2 : null));
+        const useSess2 = sock2.socket.useSessions.mock.calls[0]?.[0] as {
+          handlers: (peer: string) => { onBroken?: (code: string) => void };
+        };
+        useSess2.handlers('sess-peer');
+        const accepted2 = await ensurePromise;
+        expect(accepted2.appVersion).toBe('0.1.200-s2');
+        expect(session2.open).toHaveBeenCalledTimes(1);
+        expect(
+          sock2.rawSentEnvelopes.filter((env) => env.kind === 'link-open' && env.dst === 'sess-peer'),
+        ).toHaveLength(0);
+      } finally {
+        openSpy1.mockRestore();
+        await controller1.stop();
+        env1.restore();
+      }
+
+      // 2. Reconnect fallback from Agent-Net to legacy relay retires old AgentNetSocket, preserves
+      //    known peer identities from the retired socket (fail-closed against silent downgrade),
+      //    stops compatibility legacy BEFORE opening fallback primary WS WITHOUT restarting the
+      //    primary attempt even past its wall-clock deadline, and restarts compatibility legacy
+      //    if fallback fails before `hello-ack` and the next retry recovers Agent-Net.
+      const env2 = installInMemoryRelayEnv('visible', {
+        requireLinkReadyForInvoke: true,
+        enableCoreWasm: true,
+      });
+      const controller2 = makeLiveController();
+      (controller2 as unknown as { ensureAgentNetMember: unknown }).ensureAgentNetMember = vi.fn(async () => ({
+        api: { certificate: { expiresAt: Date.now() + 72 * 60 * 60_000 } },
+        identity: { deviceId: 'web-self', transportPrivateKey: new Uint8Array(32) },
+      }));
+      let sockA!: ReturnType<typeof makeFakeSocket>;
+      let sockB!: ReturnType<typeof makeFakeSocket>;
+      const openedA = createBarrier();
+      const failedToFallback = createBarrier();
+      const recoveredB = createBarrier();
+      const failedToHeldFallback = createBarrier();
+      const openSpy2 = vi
+        .spyOn(AgentNetSocket, 'openWithBindings')
+        .mockImplementationOnce(async () => {
+          sockA = makeFakeSocket(env2);
+          sockA.socket.knowsPeer.mockImplementation((peer: string) => peer !== 'legacy-route-peer');
+          sockA.socket.knownPeers.mockReturnValue(['v2-only-peer']);
+          openedA.release();
+          return sockA.socket as unknown as AgentNetSocket;
+        })
+        .mockImplementationOnce(async (options) => {
+          // Simulate browser sleeping past primary connectAttemptDeadlineWallAt before Agent-Net fails.
+          vi.setSystemTime(Date.now() + 60_000);
+          options.onDirectory?.([{ certificate: { deviceId: 'v2-dir-peer' }, online: false } as never]);
+          failedToFallback.release();
+          throw new Error('AGENT_NET_UPGRADE_503');
+        })
+        .mockImplementationOnce(async () => {
+          sockB = makeFakeSocket(env2);
+          sockB.socket.knowsPeer.mockImplementation(
+            (peer: string) =>
+              peer !== 'legacy-route-peer' &&
+              peer !== 'legacy-handoff-peer' &&
+              peer !== 'legacy-wake-on-restore',
+          );
+          recoveredB.release();
+          return sockB.socket as unknown as AgentNetSocket;
+        })
+        .mockImplementationOnce(async () => {
+          failedToHeldFallback.release();
+          throw new Error('AGENT_NET_UPGRADE_503_HELD');
+        })
+        .mockImplementationOnce(async () => {
+          throw new Error('AGENT_NET_UPGRADE_503_TIMEOUT');
+        })
+        .mockImplementationOnce(async () => {
+          throw new Error('AGENT_NET_UPGRADE_503_HANDOFF');
+        });
+      try {
+        await controller2.start();
+        await openedA.promise;
+        await env2.flushMicrotasks();
+        expect(controller2.getStatusSnapshot().primaryEncrypted).toBe(true);
+        expect(controller2.getStatusSnapshot().agentNetActive).toBe(true);
+
+        // Pin `legacy-route-peer` onto RoutedDeviceLinkClient's compatibility legacy route before fallback.
+        await expect(
+          controller2.invoke<{ channel: string }>('legacy-route-peer', 'local-db:sessions:list', []),
+        ).resolves.toMatchObject({ channel: 'local-db:sessions:list' });
+
+        const routed2 = (controller2 as unknown as {
+          routedClient: {
+            restartConnection: (reason?: string) => void;
+            connectAllNow: (reason?: string, opts?: { keepInFlightAttempt?: boolean }) => void;
+            legacyConnection: () => { stop: () => void; getStatus: () => string } | null;
+          };
+        }).routedClient;
+        const legacyCompat = routed2.legacyConnection()!;
+        expect(legacyCompat.getStatus()).toBe('online');
+
+        const eventsOrder: string[] = [];
+        const origLegacyStop = legacyCompat.stop.bind(legacyCompat);
+        const legacyStopSpy = vi.spyOn(legacyCompat, 'stop').mockImplementation(() => {
+          eventsOrder.push('legacy-compat-stop');
+          origLegacyStop();
+        });
+        const OrigWs = globalThis.WebSocket;
+        let failNextFallbackWs = true;
+        const TrackedWs = function (this: unknown, url: string | URL, protocols?: string | string[]) {
+          eventsOrder.push('fallback-primary-open');
+          if (failNextFallbackWs) {
+            failNextFallbackWs = false;
+            throw new Error('FALLBACK_WS_DOWN_BEFORE_HELLO_ACK');
+          }
+          return new OrigWs(url, protocols);
+        } as unknown as typeof WebSocket;
+        Object.assign(TrackedWs, {
+          CONNECTING: OrigWs.CONNECTING,
+          OPEN: OrigWs.OPEN,
+          CLOSING: OrigWs.CLOSING,
+          CLOSED: OrigWs.CLOSED,
+        });
+        globalThis.WebSocket = TrackedWs;
+        sockA.socket.connectSession.mockClear();
+
+        try {
+          routed2.restartConnection('foreground-resume');
+          await failedToFallback.promise;
+          await env2.flushMicrotasks();
+        } finally {
+          globalThis.WebSocket = OrigWs;
+        }
+
+        // Known peer identities from the retired socket stay pinned fail-closed across reconnects.
+        const isKnownPeer = (controller2 as unknown as { isKnownAgentNetPeer: (id: string) => boolean });
+        expect(isKnownPeer.isKnownAgentNetPeer('v2-only-peer')).toBe(true);
+        expect(isKnownPeer.isKnownAgentNetPeer('v2-dir-peer')).toBe(true);
+        // Stopped compatibility legacy BEFORE opening fallback primary WS, without discarding the
+        // ready fallback attempt even though wall time passed connectAttemptDeadlineWallAt.
+        expect(sockA.closeSpy).toHaveBeenCalled();
+        expect(legacyStopSpy).toHaveBeenCalled();
+        expect(eventsOrder.indexOf('legacy-compat-stop')).toBeGreaterThanOrEqual(0);
+        expect(eventsOrder.indexOf('fallback-primary-open')).toBeGreaterThan(
+          eventsOrder.indexOf('legacy-compat-stop'),
+        );
+        // Because the fallback WebSocket threw before hello-ack, compatibility legacy must be
+        // restored immediately so legacy-only runners stay reachable during primary backoff!
+        expect(legacyCompat.getStatus()).toBe('online');
+        expect(controller2.getStatusSnapshot().agentNetActive).toBe(false);
+        await expect(
+          controller2.invoke<{ channel: string }>('legacy-route-peer', 'local-db:sessions:list', []),
+        ).resolves.toMatchObject({ channel: 'local-db:sessions:list' });
+
+        // Next retry recovers Agent-Net and keeps legacy compat online.
+        await vi.advanceTimersByTimeAsync(2_000);
+        await recoveredB.promise;
+        await env2.flushMicrotasks();
+        expect(controller2.getStatusSnapshot().status).toBe('online');
+        expect(controller2.getStatusSnapshot().primaryEncrypted).toBe(true);
+        expect(controller2.getStatusSnapshot().agentNetActive).toBe(true);
+        expect(routed2.legacyConnection()?.getStatus()).toBe('online');
+
+        // Re-pin `legacy-route-peer` on compatibility legacy, then verify fallback handshake
+        // timeout (where DeviceLinkClient increments connEpoch BEFORE closing the timed-out WS)
+        // still restores compatibility legacy so legacy-only runners stay reachable across backoff.
+        await expect(
+          controller2.invoke<{ channel: string }>('legacy-route-peer', 'local-db:sessions:list', []),
+        ).resolves.toMatchObject({ channel: 'local-db:sessions:list' });
+
+        let releaseForegroundFailTicket!: (res: Response) => void;
+        const foregroundFailTicketRequested = createBarrier();
+        let releaseTimeoutTicket!: (res: Response) => void;
+        const timeoutTicketRequested = createBarrier();
+        let releaseFallbackTicket!: (res: Response) => void;
+        const ticketRequested = createBarrier();
+        const origFetch2 = globalThis.fetch;
+        let ticketHoldStage: 'foreground-fail' | 'timeout' | 'handoff' | 'none' = 'foreground-fail';
+        globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+          if (ticketHoldStage === 'foreground-fail' && url.includes('/proxy/ws-ticket')) {
+            ticketHoldStage = 'none';
+            foregroundFailTicketRequested.release();
+            return new Promise<Response>((resolve) => {
+              releaseForegroundFailTicket = resolve;
+            });
+          }
+          if (ticketHoldStage === 'timeout' && url.includes('/proxy/ws-ticket')) {
+            ticketHoldStage = 'none';
+            timeoutTicketRequested.release();
+            return new Promise<Response>((resolve) => {
+              releaseTimeoutTicket = resolve;
+            });
+          }
+          if (ticketHoldStage === 'handoff' && url.includes('/proxy/ws-ticket')) {
+            ticketHoldStage = 'none';
+            ticketRequested.release();
+            return new Promise<Response>((resolve) => {
+              releaseFallbackTicket = resolve;
+            });
+          }
+          return origFetch2(input, init);
+        }) as unknown as typeof fetch;
+
+        try {
+          routed2.restartConnection('foreground-resume');
+          await failedToHeldFallback.promise;
+          await foregroundFailTicketRequested.promise;
+          expect(legacyCompat.getStatus()).toBe('online');
+
+          // Hold only the opening fallback primary WS; allow subsequent sockets (restored compat)
+          // to connect immediately.
+          env2.setHoldSocketOpens(true);
+          releaseForegroundFailTicket(
+            new Response(JSON.stringify({ ticketId: 'ticket-fg-fail-fallback' }), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            }),
+          );
+          await env2.flushMicrotasks();
+          env2.setHoldSocketOpens(false);
+          expect(legacyCompat.getStatus()).toBe('stopped');
+
+          // Foreground wake while fallback awaits hello-ack must keep the handoff reversible
+          // (without prematurely restarting compatibility legacy and colliding 4409). Meanwhile, a
+          // pending ensureLink() waiting on the connecting primary fallback must wake immediately
+          // when the fallback fails before hello-ack and compatibility legacy returns online!
+          const wakeOnRestoreOpen = controller2.ensureLink('legacy-wake-on-restore');
+          let wakeOnRestoreSettled: unknown;
+          void wakeOnRestoreOpen.then(
+            (v) => (wakeOnRestoreSettled = v),
+            (e) => (wakeOnRestoreSettled = e),
+          );
+          await vi.advanceTimersByTimeAsync(100);
+          expect(wakeOnRestoreSettled).toBeUndefined();
+
+          routed2.connectAllNow('foreground', { keepInFlightAttempt: true });
+          expect(legacyCompat.getStatus()).toBe('stopped');
+          expect(routed2.legacyConnection()).toBe(legacyCompat);
+
+          const heldFallbackWs = env2.sockets[env2.sockets.length - 1]!;
+          heldFallbackWs.close(1006, 'fallback-failed-before-hello-ack');
+          await env2.flushMicrotasks();
+          expect(legacyCompat.getStatus()).toBe('online');
+          await expect(wakeOnRestoreOpen).resolves.toMatchObject({ appVersion: '0.1.151' });
+
+          // Next test fallback handshake timeout: hold ONLY the primary fallback WS so it hits
+          // DeviceLinkClient's 15s handshake timeout (which increments connEpoch before closing WS).
+          ticketHoldStage = 'timeout';
+          routed2.restartConnection('timeout-test');
+          await timeoutTicketRequested.promise;
+          expect(legacyCompat.getStatus()).toBe('online');
+
+          env2.setHoldSocketOpens(true);
+          releaseTimeoutTicket(
+            new Response(JSON.stringify({ ticketId: 'ticket-timeout-fallback' }), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            }),
+          );
+          await env2.flushMicrotasks();
+          env2.setHoldSocketOpens(false);
+          expect(legacyCompat.getStatus()).toBe('stopped');
+
+          // Advance past DeviceLinkClient's 15s handshake timeout (connEpoch++ before ws.close):
+          // compatibility legacy MUST be restored immediately even though connEpoch advanced!
+          await vi.advanceTimersByTimeAsync(15_100);
+          await env2.flushMicrotasks();
+          expect(legacyCompat.getStatus()).toBe('online');
+          await expect(
+            controller2.invoke<{ channel: string }>('legacy-route-peer', 'local-db:sessions:list', []),
+          ).resolves.toMatchObject({ channel: 'local-db:sessions:list' });
+
+          // Next reconnect awaits `/proxy/ws-ticket` while compatibility legacy is ONLINE with
+          // published presence for `legacy-handoff-peer` and an in-flight ensureLink(): stopping
+          // compatibility legacy during the handoff emits synthetic offline presence, which MUST
+          // NOT invalidate the pending open so it moves onto the replacement primary fallback.
+          ticketHoldStage = 'handoff';
+          routed2.restartConnection('handoff-test');
+          await ticketRequested.promise;
+          expect(legacyCompat.getStatus()).toBe('online');
+          const compatSockIdx = env2.sockets.length - 1;
+          env2.deliverServerFrame(compatSockIdx, {
+            v: PROTOCOL_VERSION,
+            kind: 'presence-changed',
+            payload: {
+              deviceId: 'legacy-handoff-peer',
+              online: true,
+              remoteControlEnabled: true,
+            },
+          });
+          await env2.flushMicrotasks();
+
+          env2.setHostLinkAcceptDelay('legacy-handoff-peer', 500);
+          const handoffLinkPromise = controller2.ensureLink('legacy-handoff-peer');
+          let handoffLinkSettled: unknown;
+          void handoffLinkPromise.then(
+            (v) => (handoffLinkSettled = v),
+            (e) => (handoffLinkSettled = e),
+          );
+          await env2.flushMicrotasks();
+          expect(handoffLinkSettled).toBeUndefined();
+
+          env2.setHoldSocketOpens(true);
+          releaseFallbackTicket(
+            new Response(JSON.stringify({ ticketId: 'ticket-held-fallback' }), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            }),
+          );
+          await env2.flushMicrotasks();
+          expect(legacyCompat.getStatus()).toBe('stopped');
+          expect(controller2.getStatusSnapshot().status).not.toBe('online');
+          // Synthetic offline presence from compatLegacy.stop() must NOT have killed the open.
+          expect(handoffLinkSettled).toBeUndefined();
+
+          env2.setHostLinkAcceptDelay('legacy-handoff-peer', 0);
+          env2.releaseHeldSocketOpens();
+          await env2.flushMicrotasks();
+          await expect(handoffLinkPromise).resolves.toMatchObject({ appVersion: '0.1.151' });
+          expect(controller2.getStatusSnapshot().status).toBe('online');
+          expect(controller2.getStatusSnapshot().primaryEncrypted).toBe(false);
+          expect(routed2.legacyConnection()).toBeNull();
+          expect(sockA.socket.connectSession).not.toHaveBeenCalled();
+
+          // Once the fallback handoff reached `online`, a later close of that fallback socket must
+          // NOT falsely restart the retired compatibility legacy client.
+          const activePrimaryWs = env2.sockets[env2.sockets.length - 1]!;
+          env2.setHoldSocketOpens(true);
+          activePrimaryWs.close(1006, 'post-handoff-drop');
+          await env2.flushMicrotasks();
+          expect(routed2.legacyConnection()).toBeNull();
+          expect(legacyCompat.getStatus()).toBe('stopped');
+          env2.setHoldSocketOpens(false);
+        } finally {
+          globalThis.fetch = origFetch2;
+        }
+      } finally {
+        openSpy2.mockRestore();
+        await controller2.stop();
+        env2.restore();
+      }
+
+      // 3. While Agent-Net reconnect (`openWithBindings`) is pending, `connectAllNow()` keeps the
+      //    compatibility legacy relay alive, legacy-only peers stay reachable via previousSocket,
+      //    and known V2 peers (registered with real Ed25519 certificates) succeed on signed-off
+      //    legacy probe while rejecting unsigned legacy replies.
+      const env3 = installInMemoryRelayEnv('visible', {
+        requireLinkReadyForInvoke: true,
+        enableCoreWasm: true,
+      });
+      const rootPriv3 = new Uint8Array(32).fill(0x51);
+      const rootPub3 = toBase64Url(ed25519.getPublicKey(rootPriv3));
+      const makeSignedPeerCert = (deviceId: string, seedByte: number) => {
+        const peerId = deriveIdentityFromSeed(
+          `ctx-${deviceId}`,
+          toBase64Url(new Uint8Array(32).fill(seedByte)),
+          deviceId,
+        );
+        const now = Date.now();
+        const plain = {
+          v: 2 as const,
+          serial: `00000000-0000-4000-8000-0000000000${seedByte.toString(16).padStart(2, '0')}`,
+          networkId: '00000000-0000-4000-8000-000000000009',
+          subject: 'user-a',
+          deviceId,
+          role: 'member' as const,
+          signingKey: peerId.signingKey,
+          transportKey: peerId.transportKey,
+          issuedAt: now - 10_000,
+          expiresAt: now + 60 * 60_000,
+        };
+        return {
+          identity: peerId,
+          cert: { ...plain, signature: signText(rootPriv3, certificatePayload(plain)) },
+        };
+      };
+      const signedDisabledPeer = makeSignedPeerCert('v2-disabled', 0x61);
+      const unsignedPeer = makeSignedPeerCert('v2-unsigned', 0x62);
+      const removedPeer = makeSignedPeerCert('v2-removed', 0x64);
+      const reenabledPeer = makeSignedPeerCert('v2-reenabled', 0x65);
+      env3.setHostLinkAcceptAttestation('v2-disabled', (requestId) =>
+        createBrowserTransportModeProof(signedDisabledPeer.identity, 'web-self', requestId, false),
+      );
+      env3.setHostLinkAcceptAttestation('v2-removed', (requestId) =>
+        createBrowserTransportModeProof(removedPeer.identity, 'web-self', requestId, true),
+      );
+      env3.setHostLinkAcceptAttestation('v2-reenabled', (requestId) =>
+        createBrowserTransportModeProof(reenabledPeer.identity, 'web-self', requestId, false),
+      );
+      const controller3 = makeLiveController();
+      const webSelfId3 = deriveIdentityFromSeed(
+        'ctx-web-self',
+        toBase64Url(new Uint8Array(32).fill(0x63)),
+        'web-self',
+      );
+      const api3 = { rootPublicKey: rootPub3, certificate: { expiresAt: Date.now() + 72 * 60 * 60_000 } };
+      (controller3 as unknown as { ensureAgentNetMember: unknown }).ensureAgentNetMember = vi.fn(async () => {
+        (controller3 as unknown as { agentNetApi: unknown; agentNetIdentity: unknown }).agentNetApi = api3;
+        (controller3 as unknown as { agentNetApi: unknown; agentNetIdentity: unknown }).agentNetIdentity = webSelfId3;
+        return { api: api3, identity: webSelfId3 };
+      });
+      const openedFirst3 = createBarrier();
+      const pendingReconnectEntered = createBarrier();
+      const fallbackAfterRemoval3 = createBarrier();
+      let resolveReconnect3!: (socket: AgentNetSocket) => void;
+      let optsFirst3: Parameters<typeof AgentNetSocket.openWithBindings>[0] | undefined;
+      let optsSecond3: Parameters<typeof AgentNetSocket.openWithBindings>[0] | undefined;
+      const openSpy3 = vi
+        .spyOn(AgentNetSocket, 'openWithBindings')
+        .mockImplementationOnce(async (options) => {
+          optsFirst3 = options;
+          const s = makeFakeSocket(env3);
+          s.socket.knowsPeer.mockImplementation((peer: string) => peer !== 'legacy-only');
+          s.socket.knownPeers.mockReturnValue(['v2-disabled', 'v2-unsigned', 'v2-online-only', 'v2-removed', 'v2-reenabled']);
+          s.socket.certificateFor.mockImplementation((peer: string) => {
+            if (peer === 'v2-disabled') return signedDisabledPeer.cert as never;
+            if (peer === 'v2-unsigned') return unsignedPeer.cert as never;
+            if (peer === 'v2-removed') return removedPeer.cert as never;
+            if (peer === 'v2-reenabled') return reenabledPeer.cert as never;
+            return undefined;
+          });
+          s.socket.supports.mockImplementation(
+            (peer: string) =>
+              peer !== 'legacy-only' &&
+              peer !== 'v2-disabled' &&
+              peer !== 'v2-unsigned' &&
+              peer !== 'v2-removed' &&
+              peer !== 'v2-reenabled',
+          );
+          openedFirst3.release();
+          return s.socket as unknown as AgentNetSocket;
+        })
+        .mockImplementationOnce(
+          (options) => {
+            optsSecond3 = options;
+            return new Promise<AgentNetSocket>((resolve) => {
+              resolveReconnect3 = resolve;
+              pendingReconnectEntered.release();
+            });
+          },
+        )
+        .mockImplementationOnce(async () => {
+          fallbackAfterRemoval3.release();
+          throw new Error('AGENT_NET_FALLBACK_AFTER_REMOVAL');
+        });
+      try {
+        await controller3.start();
+        await openedFirst3.promise;
+        await env3.flushMicrotasks();
+        // Record `v2-removed` in initial live directory so its historical cert is cached.
+        optsFirst3!.onDirectory?.([{ certificate: removedPeer.cert, online: false } as never]);
+
+        const routed3 = (controller3 as unknown as {
+          routedClient: {
+            restartConnection: (reason?: string) => void;
+            connectAllNow: (reason?: string, opts?: { keepInFlightAttempt?: boolean }) => void;
+            legacyConnection: () => { stop: () => void; getStatus: () => string } | null;
+          };
+        }).routedClient;
+        const legacy3 = routed3.legacyConnection()!;
+        expect(legacy3.getStatus()).toBe('online');
+        const legacyStopSpy3 = vi.spyOn(legacy3, 'stop');
+
+        // Start primary reconnect into pending openWithBindings; trigger connectAllNow while pending.
+        routed3.restartConnection('foreground-resume');
+        await pendingReconnectEntered.promise;
+        routed3.connectAllNow('network-online', { keepInFlightAttempt: true });
+
+        expect(legacyStopSpy3).not.toHaveBeenCalled();
+        expect(routed3.legacyConnection()?.getStatus()).toBe('online');
+        // Legacy-only peer remains reachable over the compatibility legacy relay during reconnect.
+        await expect(
+          controller3.invoke<{ channel: string }>('legacy-only', 'local-db:sessions:list', []),
+        ).resolves.toMatchObject({ channel: 'local-db:sessions:list' });
+        // Known V2 peer with signed disabled attestation succeeds via legacy probe during reconnect.
+        const probeLegacyOpenSpy = vi.spyOn(
+          legacy3 as unknown as { openLink: (...args: unknown[]) => Promise<unknown> },
+          'openLink',
+        );
+        await expect(controller3.ensureLink('v2-disabled')).resolves.toMatchObject({
+          appVersion: '0.1.151',
+        });
+        expect(probeLegacyOpenSpy).toHaveBeenCalledWith(
+          'v2-disabled',
+          expect.anything(),
+          expect.any(Number),
+        );
+        // Known V2 peer returning an UNSIGNED legacy link-accept is rejected fail-closed.
+        await expect(controller3.ensureLink('v2-unsigned')).rejects.toMatchObject({
+          code: 'CHANNEL_NOT_ALLOWED',
+        });
+        // Peer that was ONLINE on Agent-Net prior to reconnect must wait for primary Agent-Net
+        // instead of probing the online compatibility legacy relay.
+        probeLegacyOpenSpy.mockClear();
+        const onlineOnlyOpen = controller3.ensureLink('v2-online-only');
+        let onlineOnlySettled: unknown;
+        void onlineOnlyOpen.then(
+          (v) => (onlineOnlySettled = v),
+          (e) => (onlineOnlySettled = e),
+        );
+        await vi.advanceTimersByTimeAsync(100);
+        expect(onlineOnlySettled).toBeUndefined();
+        expect(probeLegacyOpenSpy).not.toHaveBeenCalled();
+
+        // Complete Agent-Net reconnect cleanly while compatibility legacy is ALSO stuck reconnecting:
+        // a known Agent-Net peer waiting during dual reconnect must wake as soon as the replacement
+        // Agent-Net session attaches instead of timing out 5s on the stalled legacy relay.
+        env3.setHoldSocketOpens(true);
+        (legacy3 as unknown as { restartConnection: (reason?: string) => void }).restartConnection('dual-reconnect');
+        expect(legacy3.getStatus()).not.toBe('online');
+
+        const dualReconnectOpen = controller3.ensureLink('v2-wake-peer');
+        let dualReconnectSettled: unknown;
+        void dualReconnectOpen.then(
+          (v) => (dualReconnectSettled = v),
+          (e) => (dualReconnectSettled = e),
+        );
+        await vi.advanceTimersByTimeAsync(200);
+        expect(dualReconnectSettled).toBeUndefined();
+
+        env3.setHoldSocketOpens(false);
+        const fresh3 = makeFakeSocket(env3);
+        const wakeSession = makeSession('0.1.200-wake');
+        const onlineOnlySession = makeSession('0.1.200-online-only');
+        fresh3.socket.knowsPeer.mockImplementation((peer: string) => peer !== 'legacy-only');
+        fresh3.socket.supports.mockImplementation(
+          (peer: string) =>
+            peer !== 'legacy-only' &&
+            peer !== 'v2-disabled' &&
+            peer !== 'v2-removed' &&
+            peer !== 'v2-reenabled',
+        );
+        fresh3.socket.session.mockImplementation((peer: string) => {
+          if (peer === 'v2-wake-peer') return wakeSession;
+          if (peer === 'v2-online-only') return onlineOnlySession;
+          return null;
+        });
+        resolveReconnect3(fresh3.socket as unknown as AgentNetSocket);
+        await env3.flushMicrotasks();
+        const useSessFresh3 = fresh3.socket.useSessions.mock.calls[0]?.[0] as {
+          handlers: (peer: string) => { onBroken?: (code: string) => void };
+        };
+        useSessFresh3.handlers('v2-wake-peer');
+        useSessFresh3.handlers('v2-online-only');
+        await env3.flushMicrotasks();
+        await expect(dualReconnectOpen).resolves.toMatchObject({ appVersion: '0.1.200-wake' });
+        await expect(onlineOnlyOpen).resolves.toMatchObject({ appVersion: '0.1.200-online-only' });
+        expect(controller3.getStatusSnapshot().primaryEncrypted).toBe(true);
+        expect(legacyStopSpy3).not.toHaveBeenCalled();
+
+        // A live signed roster update that removes `v2-removed` must reject an `enabled: true`
+        // legacy attestation signed with its historical certificate, AND if `v2-reenabled` first
+        // signed `enabled: false` and later came online on Agent-Net, clearing `agentNetSocket` on
+        // reconnect must NOT let that stale `enabled: false` attestation bypass media encryption.
+        env3.releaseHeldSocketOpens();
+        await env3.flushMicrotasks();
+        const isFallbackAuth = (controller3 as unknown as {
+          isPeerAgentNetFallbackAuthenticated: (id: string) => boolean;
+        });
+        await expect(controller3.ensureLink('v2-reenabled')).resolves.toMatchObject({
+          appVersion: '0.1.151',
+        });
+        expect(isFallbackAuth.isPeerAgentNetFallbackAuthenticated('v2-reenabled')).toBe(true);
+
+        // `v2-reenabled` comes online over Agent-Net while `v2-removed` is omitted from the roster.
+        fresh3.socket.supports.mockImplementation(
+          (peer: string) => peer !== 'legacy-only' && peer !== 'v2-disabled' && peer !== 'v2-removed',
+        );
+        optsSecond3!.onDirectory?.([
+          { certificate: signedDisabledPeer.cert, online: false } as never,
+          { certificate: reenabledPeer.cert, online: true } as never,
+        ]);
+        expect(isFallbackAuth.isPeerAgentNetFallbackAuthenticated('v2-reenabled')).toBe(false);
+        await expect(controller3.ensureLink('v2-removed')).rejects.toMatchObject({
+          code: 'CHANNEL_NOT_ALLOWED',
+        });
+
+        // Fall back to primary Device-Link (so `agentNetSocket` and `agentNetRosterOnline` are
+        // both null): `v2-reenabled` must stay fail-closed for media encryption, and `v2-removed`
+        // must STILL reject `enabled: true` backed only by its cached historical certificate while
+        // still accepting a signed `enabled: false` statement.
+        routed3.restartConnection('fallback-after-removal');
+        await fallbackAfterRemoval3.promise;
+        await env3.flushMicrotasks();
+        expect(controller3.getStatusSnapshot().status).toBe('online');
+        expect(controller3.getStatusSnapshot().primaryEncrypted).toBe(false);
+        expect(isFallbackAuth.isPeerAgentNetFallbackAuthenticated('v2-reenabled')).toBe(false);
+        await expect(controller3.ensureLink('v2-removed')).rejects.toMatchObject({
+          code: 'CHANNEL_NOT_ALLOWED',
+        });
+        env3.setHostLinkAcceptAttestation('v2-removed', (requestId) =>
+          createBrowserTransportModeProof(removedPeer.identity, 'web-self', requestId, false),
+        );
+        await expect(controller3.ensureLink('v2-removed')).resolves.toMatchObject({
+          appVersion: '0.1.151',
+        });
+      } finally {
+        openSpy3.mockRestore();
+        await controller3.stop();
+        env3.restore();
+      }
+
+      // 4. A superseded createWebSocket attempt (even when the newer restart is still awaiting its
+      //    token so only the primary connection epoch advanced) must not stop the healthy
+      //    compatibility legacy socket or open a stray fallback WebSocket.
+      const env4 = installInMemoryRelayEnv('visible', {
+        requireLinkReadyForInvoke: true,
+        enableCoreWasm: true,
+      });
+      const controller4 = makeLiveController();
+      (controller4 as unknown as { ensureAgentNetMember: unknown }).ensureAgentNetMember = vi.fn(async () => ({
+        api: { certificate: { expiresAt: Date.now() + 72 * 60 * 60_000 } },
+        identity: { deviceId: 'web-self', transportPrivateKey: new Uint8Array(32) },
+      }));
+      const firstAttemptEntered4 = createBarrier();
+      const secondAttemptOpened4 = createBarrier();
+      let rejectSuperseded!: (err: Error) => void;
+      const openSpy4 = vi
+        .spyOn(AgentNetSocket, 'openWithBindings')
+        .mockImplementationOnce(async () => {
+          const s = makeFakeSocket(env4);
+          return s.socket as unknown as AgentNetSocket;
+        })
+        .mockImplementationOnce(
+          () =>
+            new Promise<AgentNetSocket>((_resolve, reject) => {
+              rejectSuperseded = reject;
+              firstAttemptEntered4.release();
+            }),
+        )
+        .mockImplementationOnce(async () => {
+          const s = makeFakeSocket(env4);
+          secondAttemptOpened4.release();
+          return s.socket as unknown as AgentNetSocket;
+        })
+        .mockImplementationOnce(async () => {
+          throw new Error('AGENT_NET_4410_FALLBACK');
+        });
+      try {
+        await controller4.start();
+        await env4.flushMicrotasks();
+        expect(controller4.getStatusSnapshot().primaryEncrypted).toBe(true);
+        const routed4 = (controller4 as unknown as {
+          routedClient: {
+            restartConnection: (reason?: string) => void;
+            legacyConnection: () => { stop: () => void; getStatus: () => string } | null;
+          };
+        }).routedClient;
+        const liveLegacy = routed4.legacyConnection()!;
+        expect(liveLegacy.getStatus()).toBe('online');
+        const liveLegacyStopSpy = vi.spyOn(liveLegacy, 'stop');
+
+        // Start reconnect attempt #2 (blocked in openWithBindings).
+        routed4.restartConnection('foreground-resume');
+        await firstAttemptEntered4.promise;
+        expect(openSpy4).toHaveBeenCalledTimes(2);
+
+        // Supersede attempt #2 with restart #3 while holding getAccessToken so connEpoch advances
+        // BEFORE attempt #3 enters createWebSocket (agentNetOpenAttempt has not bumped yet).
+        const auth4 = (controller4 as unknown as {
+          auth: { getAccessToken: ReturnType<typeof vi.fn> };
+        }).auth;
+        let releaseNewToken!: (token: string) => void;
+        auth4.getAccessToken.mockImplementationOnce(
+          () =>
+            new Promise<string>((resolve) => {
+              releaseNewToken = resolve;
+            }),
+        );
+        const socketsBeforeRestart = env4.sockets.length;
+        routed4.restartConnection('network-online');
+
+        // Reject superseded attempt #2 while attempt #3 is still awaiting getToken: connEpoch guard
+        // must abort attempt #2 without stopping the live compatibility socket or opening fallback WS.
+        rejectSuperseded(new Error('late-503'));
+        await env4.flushMicrotasks();
+        expect(liveLegacyStopSpy).not.toHaveBeenCalled();
+        expect(env4.sockets.length).toBe(socketsBeforeRestart);
+
+        // Release token for attempt #3: completes cleanly on Agent-Net with compatibility legacy intact.
+        releaseNewToken('tok-fresh');
+        await secondAttemptOpened4.promise;
+        await env4.flushMicrotasks();
+        expect(openSpy4).toHaveBeenCalledTimes(3);
+        expect(liveLegacyStopSpy).not.toHaveBeenCalled();
+        expect(controller4.getStatusSnapshot().primaryEncrypted).toBe(true);
+        expect(controller4.getStatusSnapshot().agentNetActive).toBe(true);
+
+        // If a primary fallback closes with 4410 (device removed) before hello-ack, compatibility
+        // legacy MUST NOT be reopened for the removed device registration.
+        env4.setHoldSocketOpens(true);
+        routed4.restartConnection('device-removed-4410');
+        await env4.flushMicrotasks();
+        env4.setHoldSocketOpens(false);
+        expect(liveLegacy.getStatus()).toBe('stopped');
+        const removedFallbackWs = env4.sockets[env4.sockets.length - 1]!;
+        const socketsBefore4410 = env4.sockets.length;
+        removedFallbackWs.close(4410, 'device removed');
+        await env4.flushMicrotasks();
+        expect(liveLegacy.getStatus()).toBe('stopped');
+        expect(env4.sockets.length).toBe(socketsBefore4410);
+        expect(controller4.getStatusSnapshot().issue?.kind).toBe('device-removed');
+      } finally {
+        openSpy4.mockRestore();
+        await controller4.stop();
+        env4.restore();
+      }
+      } finally {
+        compileSpy.mockRestore();
+        compileStreamingSpy?.mockRestore();
       }
     });
   });

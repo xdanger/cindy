@@ -130,12 +130,14 @@ export function createProxiedBinarySocket(wsUrl: string, headers: Record<string,
 export async function openProxiedDeviceLinkWebSocket(
   wsUrl: string,
   headers?: Record<string, string>,
+  opts?: { beforeOpen?: () => void },
 ): Promise<WsLike> {
   const authHeader = headers?.authorization ?? headers?.Authorization ?? '';
   let ticketId: string | null = null;
   if (authHeader) {
     ticketId = await plantWsTicket(authHeader, 'device-link');
   }
+  opts?.beforeOpen?.();
   const ws = new WebSocket(appendWsTicketQuery(wsUrl, ticketId));
   const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
 
