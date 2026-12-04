@@ -1,0 +1,505 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createRoot, type Root } from 'react-dom/client';
+import { act } from 'react';
+
+vi.hoisted(() => {
+  const store = new Map<string, string>();
+  const storage: Storage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, String(v)),
+    removeItem: (k: string) => void store.delete(k),
+    clear: () => store.clear(),
+    key: (i: number) => [...store.keys()][i] ?? null,
+    get length() {
+      return store.size;
+    },
+  };
+  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
+});
+
+import { I18nProvider } from '../i18n';
+import { ThreadView } from './ThreadView';
+import { EMPTY_STREAMING } from '../streamingReconcile';
+import { HISTORY_WORK_ROLE } from '../historyView';
+import type { RawMessage, UnifiedThread } from '../types';
+
+const THREAD: UnifiedThread = {
+  id: 'dev-1::sess-1',
+  sessionId: 'sess-1',
+  executorId: 'dev-1',
+  executorName: 'siena',
+  executorOnline: true,
+  title: 'Long tool-heavy thread',
+  preview: null,
+  workingDir: '/work/cindy',
+  projectDir: '/work/cindy',
+  projectName: 'cindy',
+  agentKind: 'acp',
+  model: 'gemini-4-neon',
+  status: 'active',
+  pinned: false,
+  running: false,
+  needsYou: false,
+  waitingOn: 'none',
+  pendingInteractionCount: 0,
+  createdAt: 1_000,
+  updatedAt: 2_000,
+};
+
+function makeAssistant(id: string, text: string, createdAt: number): RawMessage {
+  return { id, clientId: `c-${id}`, role: 'assistant', content: text, createdAt };
+}
+
+function makeDeferredWork(
+  id: string,
+  toolCount: number,
+  opts?: { revision?: string; running?: boolean },
+): RawMessage {
+  return {
+    id,
+    clientId: `nara-history-work:work-${id}`,
+    role: HISTORY_WORK_ROLE,
+    createdAt: new Date(1_000_000).toISOString(),
+    content: {
+      kind: 'history_work',
+      key: `work-${id}`,
+      summary: {
+        key: `work-${id}`,
+        firstMessageId: id,
+        lastMessageId: `${id}-end`,
+        startedAtMs: 1_000_000,
+        endedAtMs: 1_125_000,
+        isStreaming: opts?.running ?? false,
+        messageCount: toolCount * 2,
+        toolCount,
+        revision: opts?.revision ?? `rev-${id}`,
+      },
+    },
+  };
+}
+
+let activeRoot: Root | null = null;
+let activeContainer: HTMLDivElement | null = null;
+
+afterEach(() => {
+  if (activeRoot) {
+    act(() => {
+      activeRoot?.unmount();
+    });
+    activeRoot = null;
+  }
+  activeContainer?.remove();
+  activeContainer = null;
+  vi.restoreAllMocks();
+});
+
+function mountThreadView(props: {
+  messages: RawMessage[];
+  activeTabId?: string;
+  inTurn?: boolean;
+  hasMoreOlder?: boolean;
+  onLoadOlder?: () => Promise<{ loadedCount: number; hasMoreOlder: boolean; failed?: boolean }>;
+  onLoadWorkDetails?: (
+    ref: { key: string; revision?: string },
+    opts?: { signal?: AbortSignal; after?: string },
+  ) => Promise<{ messages: RawMessage[]; complete: boolean; nextCursor?: string | null }>;
+}) {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  activeContainer = container;
+  const root = createRoot(container);
+  activeRoot = root;
+
+  const renderWith = (override = props) => {
+    act(() => {
+      root.render(
+        <I18nProvider initialLocale="en">
+          <ThreadView
+            activeThread={THREAD}
+            featureTabs={
+              override.activeTabId && override.activeTabId !== 'chat'
+                ? [{ id: override.activeTabId, kind: 'files', title: 'Files' }]
+                : []
+            }
+            activeTabId={override.activeTabId ?? 'chat'}
+            messages={override.messages}
+            streaming={EMPTY_STREAMING}
+            pendingInteractions={[]}
+            inTurn={override.inTurn ?? false}
+            loadingMessages={false}
+            hasMoreOlder={override.hasMoreOlder ?? false}
+            loadingOlder={false}
+            canLoadOlderRemote={true}
+            onLoadOlder={override.onLoadOlder}
+            onLoadWorkDetails={override.onLoadWorkDetails}
+            shortcuts={{ sendMessage: 'Enter', closeTab: 'Mod+W' }}
+            onSelectTab={() => undefined}
+            onCloseTab={() => undefined}
+            onSend={async () => undefined}
+            onAbort={async () => undefined}
+          />
+        </I18nProvider>,
+      );
+    });
+  };
+
+  renderWith(props);
+  return { container, rerender: renderWith };
+}
+
+describe('ThreadView older history recovery and lazy work-details expansion', () => {
+  // Basis: When collapsed activity blocks leave the transcript shorter than the viewport,
+  // no `scroll` event can fire after auto-backfill pauses, previously deadlocking older history.
+  // Gap: ThreadView must expose a manual load-older button after auto-backfill pauses AND
+  // respond to upward wheel gestures at scrollTop=0 even without scrollable overflow.
+  // Minimal failing input: Short viewport-fitting transcript with hasMoreOlder=true after auto-backfill hits its cap.
+  // Tier: fast jsdom component
+  it('recovers older-message loading via manual button and upward wheel when viewport has no scrollbar', async () => {
+    let calls = 0;
+    const onLoadOlder = vi.fn(async () => {
+      calls += 1;
+      return { loadedCount: 1, hasMoreOlder: true };
+    });
+
+    // Run rAF callbacks synchronously within controlled ticks so auto-backfill settles predictably.
+    const rafQueue: FrameRequestCallback[] = [];
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => undefined);
+
+    const { container } = mountThreadView({
+      messages: [makeAssistant('m-1', 'Latest reply', 2_000)],
+      hasMoreOlder: true,
+      onLoadOlder,
+    });
+
+    const scrollEl = container.querySelector('.nara-thread-scroll') as HTMLDivElement;
+    expect(scrollEl).not.toBeNull();
+    Object.defineProperty(scrollEl, 'clientHeight', { value: 800, configurable: true });
+    Object.defineProperty(scrollEl, 'scrollHeight', { value: 240, configurable: true });
+    Object.defineProperty(scrollEl, 'scrollTop', { value: 0, writable: true, configurable: true });
+
+    // Drain auto-backfill frames until the unfilled-viewport cap pauses auto-backfill.
+    for (let i = 0; i < 20 && rafQueue.length > 0; i += 1) {
+      const cb = rafQueue.shift()!;
+      await act(async () => {
+        cb(i * 16);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+    }
+
+    expect(calls).toBe(15);
+    const loadOlderBtn = container.querySelector('.nara-load-older-btn') as HTMLButtonElement | null;
+    expect(loadOlderBtn).not.toBeNull();
+    expect(loadOlderBtn?.textContent).toBe('Load earlier messages');
+
+    // Clicking the manual button resets the auto-backfill counter and loads another page.
+    await act(async () => {
+      loadOlderBtn?.click();
+      await Promise.resolve();
+    });
+    expect(calls).toBe(16);
+
+    // Upward wheel gesture at scrollTop=0 also triggers older loading without a scroll event.
+    await act(async () => {
+      scrollEl.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, bubbles: true }));
+      await Promise.resolve();
+    });
+    expect(calls).toBe(17);
+  });
+
+  // Basis: Deferred work groups from `local-db:messages:view` load their full steps on demand when expanded.
+  // Gap: Clicking a collapsed deferred ActivityGroup must invoke onLoadWorkDetails, retry on failure,
+  // and render hydrated steps plus the detailed summary once loaded.
+  // Minimal failing input: One deferred work message where first expand fails and retry succeeds with Read tool rows.
+  // Tier: fast jsdom component
+  it('expands a deferred ActivityGroup on demand via onLoadWorkDetails with retry on failure', async () => {
+    let attempt = 0;
+    const onLoadWorkDetails = vi.fn(async () => {
+      attempt += 1;
+      if (attempt === 1) throw new Error('temporary timeout');
+      return {
+        messages: [
+          {
+            id: 'raw-1',
+            role: 'tool_use',
+            toolUseId: 'call-read-1',
+            content: { toolName: 'Read', input: { file_path: '/work/shell.ts' } },
+            createdAt: 1_000_000,
+          },
+          {
+            id: 'raw-2',
+            role: 'tool_result',
+            toolUseId: 'call-read-1',
+            content: 'file body',
+            createdAt: 1_000_500,
+          },
+        ],
+        complete: true,
+      };
+    });
+
+    const { container } = mountThreadView({
+      messages: [makeDeferredWork('m-work', 12), makeAssistant('m-end', 'Done', 1_200_000)],
+      hasMoreOlder: false,
+      onLoadWorkDetails,
+    });
+
+    const headerBtn = container.querySelector('.nara-activity-header') as HTMLButtonElement | null;
+    expect(headerBtn).not.toBeNull();
+    expect(headerBtn?.textContent).toContain('Used 12 tools');
+
+    // First click triggers load and shows inline retry on error.
+    await act(async () => {
+      headerBtn?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onLoadWorkDetails).toHaveBeenCalledTimes(1);
+    const retryBtn = container.querySelector('.nara-activity-retry-btn') as HTMLButtonElement | null;
+    expect(retryBtn).not.toBeNull();
+
+    // Clicking retry hydrates the steps and updates the summary label.
+    await act(async () => {
+      retryBtn?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onLoadWorkDetails).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain('shell.ts');
+    expect(headerBtn?.textContent).toContain('Read 1 file');
+  });
+
+  // Basis: Collapsing an expanding ActivityGroup or hiding the chat tab must abort in-flight work-details paging,
+  // truncated detail responses must resume from `nextCursor` on retry, and live revision bumps must not abort an in-flight read.
+  // Gap: Verify abort on collapse + tab hide, continuation cursor resume, and single-in-flight revision coalescing.
+  // Minimal failing input: Expand -> collapse (aborts), re-expand with nextCursor -> retry passes after=nextCursor,
+  // live revision bump while loading finishes first then fetches latest revision, hiding tab aborts in-flight read.
+  // Tier: fast jsdom component
+  it('aborts on collapse/tab-hide, resumes truncated work-details via nextCursor, and lets live reads finish before refreshing', async () => {
+    let capturedSignal: AbortSignal | undefined;
+    let rejectFirst: ((err: unknown) => void) | undefined;
+    const seenAfters: Array<string | undefined> = [];
+    let callCount = 0;
+    const onLoadWorkDetails = vi.fn(
+      (_ref: { key: string; revision?: string }, opts?: { signal?: AbortSignal; after?: string }) => {
+        callCount += 1;
+        capturedSignal = opts?.signal;
+        seenAfters.push(opts?.after);
+        if (callCount === 1) {
+          return new Promise<{ messages: RawMessage[]; complete: boolean; nextCursor?: string | null }>(
+            (_resolve, reject) => {
+              rejectFirst = reject;
+            },
+          );
+        }
+        if (callCount === 2) {
+          return Promise.resolve({
+            messages: [
+              {
+                id: 'raw-p1',
+                role: 'tool_use',
+                toolUseId: 'call-partial',
+                content: { toolName: 'Read', input: { file_path: '/work/partial.ts' } },
+                createdAt: 1_000_000,
+              },
+            ],
+            complete: false,
+            nextCursor: 'cur-50',
+          });
+        }
+        return Promise.resolve({
+          messages: [
+            {
+              id: 'raw-p2',
+              role: 'tool_result',
+              toolUseId: 'call-partial',
+              content: 'resumed body',
+              createdAt: 1_000_500,
+            },
+          ],
+          complete: true,
+          nextCursor: null,
+        });
+      },
+    );
+
+    const { container } = mountThreadView({
+      messages: [makeDeferredWork('m-work-abort', 50), makeAssistant('m-end', 'Done', 1_200_000)],
+      hasMoreOlder: false,
+      onLoadWorkDetails,
+    });
+
+    const headerBtn = container.querySelector('.nara-activity-header') as HTMLButtonElement;
+    await act(async () => {
+      headerBtn.click();
+      await Promise.resolve();
+    });
+    expect(onLoadWorkDetails).toHaveBeenCalledTimes(1);
+    expect(capturedSignal?.aborted).toBe(false);
+
+    // Collapsing while loading aborts the signal immediately.
+    await act(async () => {
+      headerBtn.click();
+      await Promise.resolve();
+    });
+    expect(capturedSignal?.aborted).toBe(true);
+    await act(async () => {
+      rejectFirst?.(new DOMException('Aborted', 'AbortError'));
+      await Promise.resolve();
+    });
+
+    // Re-expanding with an incomplete prefix renders hydrated rows AND exposes retry.
+    await act(async () => {
+      headerBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onLoadWorkDetails).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain('partial.ts');
+    const retryBtn = container.querySelector('.nara-activity-retry-btn') as HTMLButtonElement | null;
+    expect(retryBtn).not.toBeNull();
+
+    // Clicking Retry resumes from `cur-50` instead of restarting from page 1.
+    await act(async () => {
+      retryBtn?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onLoadWorkDetails).toHaveBeenCalledTimes(3);
+    expect(seenAfters).toEqual([undefined, undefined, 'cur-50']);
+    expect(container.querySelector('.nara-activity-retry-btn')).toBeNull();
+
+    // Now verify live revision coalescing and tab-visibility abort on a running group.
+    let resolveLive1!: (v: { messages: RawMessage[]; complete: boolean; nextCursor: null }) => void;
+    let liveSignal1: AbortSignal | undefined;
+    let liveSignal2: AbortSignal | undefined;
+    const seenRevs: Array<string | undefined> = [];
+    const onLoadLive = vi.fn(
+      (ref: { key: string; revision?: string }, opts?: { signal?: AbortSignal }) => {
+        seenRevs.push(ref.revision);
+        if (seenRevs.length === 1) {
+          liveSignal1 = opts?.signal;
+          return new Promise<{ messages: RawMessage[]; complete: boolean; nextCursor: null }>((resolve) => {
+            resolveLive1 = resolve;
+          });
+        }
+        liveSignal2 = opts?.signal;
+        return new Promise<{ messages: RawMessage[]; complete: boolean; nextCursor: null }>(() => undefined);
+      },
+    );
+
+    const liveMounted = mountThreadView({
+      messages: [makeDeferredWork('m-live', 5, { revision: 'rev-1', running: true })],
+      activeTabId: 'chat',
+      inTurn: true,
+      onLoadWorkDetails: onLoadLive,
+    });
+    const liveHeader = liveMounted.container.querySelector('.nara-activity-header') as HTMLButtonElement;
+    await act(async () => {
+      liveHeader.click();
+      await Promise.resolve();
+    });
+    expect(seenRevs).toEqual(['rev-1']);
+    expect(liveSignal1?.aborted).toBe(false);
+
+    // Live patches arrive while rev-1 is in flight: must NOT abort rev-1.
+    liveMounted.rerender({
+      messages: [makeDeferredWork('m-live', 7, { revision: 'rev-3', running: true })],
+      activeTabId: 'chat',
+      inTurn: true,
+      onLoadWorkDetails: onLoadLive,
+    });
+    expect(liveSignal1?.aborted).toBe(false);
+    expect(seenRevs).toEqual(['rev-1']);
+
+    // Once rev-1 finishes, one follow-up fetch runs for rev-3.
+    await act(async () => {
+      resolveLive1({ messages: [], complete: true, nextCursor: null });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(seenRevs).toEqual(['rev-1', 'rev-3']);
+    expect(liveSignal2?.aborted).toBe(false);
+
+    // Switching away from the chat tab (`visible=false`) aborts the in-flight read immediately.
+    liveMounted.rerender({
+      messages: [makeDeferredWork('m-live', 7, { revision: 'rev-3', running: true })],
+      activeTabId: 'files',
+      inTurn: true,
+      onLoadWorkDetails: onLoadLive,
+    });
+    expect(liveSignal2?.aborted).toBe(true);
+
+    // Initial mount on a legacy `history-view-v1` host (no `lines`, only `summary.preview`)
+    // must NOT cancel its preview fetch in the reset effect and must render the preview rows.
+    let previewSignal: AbortSignal | undefined;
+    const onLoadPreview = vi.fn(
+      async (_ref: { key: string }, opts?: { signal?: AbortSignal }) => {
+        previewSignal = opts?.signal;
+        return {
+          messages: [
+            {
+              id: 'prev-1',
+              role: 'tool_use',
+              toolUseId: 'call-prev',
+              content: { toolName: 'Read', input: { file_path: '/repo/preview.ts' } },
+              createdAt: 1_000_000,
+            },
+          ],
+          complete: true,
+          nextCursor: null,
+        };
+      },
+    );
+    const previewWorkMsg: RawMessage = {
+      id: 'm-prev',
+      clientId: 'nara-history-work:work-m-prev',
+      role: HISTORY_WORK_ROLE,
+      createdAt: new Date(1_000_000).toISOString(),
+      content: {
+        kind: 'history_work',
+        key: 'work-m-prev',
+        summary: {
+          key: 'work-m-prev',
+          firstMessageId: 'm-prev',
+          lastMessageId: 'm-prev-end',
+          startedAtMs: 1_000_000,
+          endedAtMs: 1_005_000,
+          isStreaming: true,
+          messageCount: 6,
+          toolCount: 3,
+          revision: 'rev-prev-1',
+          preview: {
+            key: 'work-m-prev:preview',
+            firstMessageId: 'prev-1',
+            lastMessageId: 'prev-2',
+            startedAtMs: 1_000_000,
+            endedAtMs: 1_005_000,
+            isStreaming: true,
+            messageCount: 2,
+            toolCount: 1,
+            revision: 'rev-prev-tail',
+          },
+        },
+      },
+    };
+    const previewMounted = mountThreadView({
+      messages: [previewWorkMsg],
+      activeTabId: 'chat',
+      inTurn: true,
+      onLoadWorkDetails: onLoadPreview,
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onLoadPreview).toHaveBeenCalledTimes(1);
+    expect(previewSignal?.aborted).toBe(false);
+    expect(previewMounted.container.textContent).toContain('preview.ts');
+  });
+});
