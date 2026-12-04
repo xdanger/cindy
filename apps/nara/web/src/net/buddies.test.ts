@@ -7,6 +7,7 @@ import {
   parseRemoteBots,
   pickDefaultBuddy,
   pickPrimaryThreadForBuddy,
+  reconcileBuddyAttentionAfterTerminalThreadPatch,
 } from './buddies';
 
 function makeBuddy(overrides: Partial<BuddyProfile> & { id: string; botId: string; name: string }): BuddyProfile {
@@ -172,5 +173,80 @@ describe('buddies', () => {
       makeThread({ id: 'dev-b::s-b', sessionId: 's-b', executorId: 'dev-b', companionId: 'cindy-default', updatedAt: 3000 }),
     ];
     expect(listThreadsForBuddy(threads, merged[0]!).map((t) => t.id)).toEqual(['dev-a::s-a', 'dev-b::s-b']);
+  });
+
+  // Basis: PR #167 review — in Archived display mode, hidden tabs skip background push syncs and
+  //   must recompute Buddy attention against the mode-independent active threads cache using full
+  //   Buddy member matching (`listThreadsForBuddy`), so archiving/deleting member A never clears
+  //   attention while active member B still needs user input.
+  // Coverage gap: prior tests did not cover terminal-patch Buddy attention reconciliation across
+  //   multi-member / cross-runner Buddies or canonical thread removal.
+  // Minimal failing input: cross-runner Buddy with member A (`dev-a::s-a`, canonical) and member B
+  //   (`dev-b::s-b`, active + `needsYou: true` matched via `memberKeys`/`companionId`), then delete
+  //   member A followed by archiving member B.
+  // Tier: unit
+  it('preserves Buddy attention for remaining active members when another member is archived or deleted', () => {
+    const merged = mergeBuddiesAcrossRunners([
+      makeBuddy({
+        id: 'dev-a::bot-cindy',
+        botId: 'cindy-default',
+        name: 'Cindy',
+        executorId: 'dev-a',
+        canonicalSessionId: 's-a',
+        canonicalThreadId: 'dev-a::s-a',
+        sessionIds: ['s-a'],
+        needsYou: true,
+        lastActivityAt: 9000,
+      }),
+      makeBuddy({
+        id: 'dev-b::bot-cindy',
+        botId: 'cindy-default',
+        name: 'Cindy',
+        executorId: 'dev-b',
+        canonicalSessionId: 's-b',
+        canonicalThreadId: 'dev-b::s-b',
+        sessionIds: ['s-b'],
+        needsYou: true,
+        lastActivityAt: 5000,
+      }),
+    ]);
+
+    // Active threads cache (independent of Archived UI view): member A removed/patched, member B
+    // on another runner is still active and needs user input (matched via memberKeys/companionId).
+    const activeThreads = [
+      makeThread({
+        id: 'dev-b::s-b',
+        sessionId: 's-b',
+        executorId: 'dev-b',
+        companionId: 'cindy-default',
+        needsYou: true,
+        updatedAt: 5000,
+      }),
+    ];
+
+    const afterDeleteA = reconcileBuddyAttentionAfterTerminalThreadPatch(
+      merged,
+      activeThreads,
+      'dev-a::s-a',
+    );
+    expect(afterDeleteA.changed).toBe(true);
+    expect(afterDeleteA.buddies[0]!.needsYou).toBe(true);
+    expect(afterDeleteA.buddies[0]!.canonicalThreadId).toBeNull();
+    expect(afterDeleteA.badgeUpdates).toEqual([
+      { key: 'dev-a::s-a', needsAttention: false },
+      { key: `buddy:${merged[0]!.id}`, needsAttention: true },
+    ]);
+
+    // Once remaining active member B is also archived, Buddy attention and badge clear cleanly.
+    const afterArchiveB = reconcileBuddyAttentionAfterTerminalThreadPatch(
+      afterDeleteA.buddies,
+      activeThreads,
+      'dev-b::s-b',
+    );
+    expect(afterArchiveB.changed).toBe(true);
+    expect(afterArchiveB.buddies[0]!.needsYou).toBe(false);
+    expect(afterArchiveB.badgeUpdates).toEqual([
+      { key: `buddy:${merged[0]!.id}`, needsAttention: false },
+    ]);
   });
 });

@@ -220,6 +220,7 @@ import {
   listThreadsForBuddy,
   pickDefaultBuddy,
   pickPrimaryThreadForBuddy,
+  reconcileBuddyAttentionAfterTerminalThreadPatch,
 } from './net/buddies';
 import { makeThreadKey, parseThreadKey } from './net/threads';
 import {
@@ -4214,41 +4215,30 @@ export function App() {
             if (patch && (patch.status === 'archived' || patch.status === 'deleted')) {
               // Apply terminal status locally to the PWA attention badge (including Buddy member
               // attention keys) so hidden tabs that skip background refresh RPCs never keep
-              // counting an archived or deleted task.
+              // counting an archived or deleted task, while Archived view still preserves
+              // remaining active Buddy members via the mode-independent active threads cache.
               setThreadActiveAttention(threadKey, false);
               void closeThreadNotifications(threadKey);
-              const affectedBuddies = buddiesRef.current.filter(
-                (b) => b.canonicalThreadId === threadKey || b.memberThreadIds?.includes(threadKey),
+              const cachedActiveThreads = api.getCachedThreads('active')?.threads ?? [];
+              const activeThreadsById = new Map<string, UnifiedThread>(
+                cachedActiveThreads.map((t) => [t.id, t]),
               );
-              if (affectedBuddies.length > 0) {
-                const updatedBuddies = buddiesRef.current.map((b) => {
-                  const touchesCanonical = b.canonicalThreadId === threadKey;
-                  const touchesMember = b.memberThreadIds?.includes(threadKey) ?? false;
-                  if (!touchesCanonical && !touchesMember) return b;
-                  const remainingMembers = (b.memberThreadIds ?? []).filter((id) => id !== threadKey);
-                  const remainingNeedsYou = threadsRef.current.some(
-                    (t) =>
-                      t.id !== threadKey &&
-                      t.needsYou &&
-                      (remainingMembers.includes(t.id) ||
-                        (!touchesCanonical && b.canonicalThreadId === t.id)),
-                  );
-                  const oldBadgeKey = b.canonicalThreadId ?? `buddy:${b.id}`;
-                  const nextCanonical = touchesCanonical ? null : b.canonicalThreadId;
-                  const newBadgeKey = nextCanonical ?? `buddy:${b.id}`;
-                  if (oldBadgeKey !== newBadgeKey) {
-                    setThreadActiveAttention(oldBadgeKey, false);
-                  }
-                  setThreadActiveAttention(newBadgeKey, remainingNeedsYou);
-                  return {
-                    ...b,
-                    ...(touchesCanonical ? { canonicalThreadId: null, canonicalSessionId: null } : {}),
-                    ...(touchesMember ? { memberThreadIds: remainingMembers } : {}),
-                    needsYou: remainingNeedsYou,
-                  };
-                });
-                buddiesRef.current = updatedBuddies;
-                setBuddies(updatedBuddies);
+              if (statusModeRef.current === 'active') {
+                for (const t of threadsRef.current) {
+                  activeThreadsById.set(t.id, t);
+                }
+              }
+              const reconciled = reconcileBuddyAttentionAfterTerminalThreadPatch(
+                buddiesRef.current,
+                [...activeThreadsById.values()],
+                threadKey,
+              );
+              if (reconciled.changed) {
+                for (const upd of reconciled.badgeUpdates) {
+                  setThreadActiveAttention(upd.key, upd.needsAttention);
+                }
+                buddiesRef.current = reconciled.buddies;
+                setBuddies(reconciled.buddies);
               }
             }
             if (patch && 'clearedAt' in patch && threadKey === activeThreadIdRef.current) {
