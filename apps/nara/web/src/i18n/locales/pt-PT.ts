@@ -110,6 +110,7 @@ const ptPT: MessageCatalog = {
   'thread.tab.files': 'Ficheiros',
   'thread.tab.remoteDesktop': 'Ambiente remoto',
   'thread.tab.artifacts': 'Artefactos',
+  'thread.tab.file': 'Ficheiro',
   'thread.tab.unavailable': 'Este separador ainda não está disponível.',
   'thread.deviceMeta': 'Dispositivo: {device}',
   'thread.archive': 'Arquivar tópico',
@@ -167,6 +168,11 @@ const ptPT: MessageCatalog = {
   'filePreview.notText': 'Sem pré-visualização para este tipo de ficheiro',
   'filePreview.viewSource': 'Ver código-fonte',
   'filePreview.viewRendered': 'Ver pré-visualização',
+  'filePreview.lineCountOne': '1 linha',
+  'filePreview.lineCount': '{count} linhas',
+  'filePreview.wrapLines': 'Moldar linhas',
+  'filePreview.outline': 'Sumário',
+  'filePreview.rowsShown': 'Primeiras {shown} de {total} linhas',
 
   // Answer Components
   'richAnswer.invalidImageReference': 'A referência desta imagem é inválida.',

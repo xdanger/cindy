@@ -2,7 +2,7 @@ import { Fragment, createContext, memo, useContext, useMemo, useRef, useState, t
 import ReactMarkdown, { type Components } from 'react-markdown';
 import { getSchema } from '@tiptap/core';
 import type { Node as PMNode, Schema } from '@tiptap/pm/model';
-import { Check, Copy, FileCode, Image as ImageIcon } from 'lucide-react';
+import { Check, Copy, Image as ImageIcon } from 'lucide-react';
 import {
   RAW_NARA_IMAGE_SRC_PROP,
   RAW_NARA_LINK_HREF_PROP,
@@ -11,7 +11,8 @@ import {
   resolveDesktopMediaTarget,
   type DesktopMediaContext,
 } from '../desktopMedia';
-import { resolveHtmlPreviewTarget, type FilePreviewTarget } from '../filePreview';
+import { categorizeAttachment } from '../attachments';
+import { resolveLinkedFilePreviewTarget, type FilePreviewTarget } from '../filePreview';
 import { useI18n } from '../i18n';
 import { resolveInternalNaraLink } from '../router';
 import {
@@ -30,6 +31,7 @@ import {
   DesktopFileDownloadButton,
   DesktopMarkdownImage,
   DesktopVideoPreview,
+  MediaCategoryIcon,
   type LightboxImageTarget,
 } from './DesktopMediaViews';
 import { NaraLink } from './NaraLink';
@@ -50,6 +52,7 @@ function MarkdownDesktopImageNode({
   visible,
   cacheScope,
   onPreviewImage,
+  onPreviewFile,
 }: {
   rawSrc: string | undefined;
   altText: string;
@@ -57,6 +60,7 @@ function MarkdownDesktopImageNode({
   visible: boolean;
   cacheScope?: string;
   onPreviewImage?: (target: LightboxImageTarget) => void;
+  onPreviewFile?: (target: FilePreviewTarget) => void;
 }) {
   const insideLink = useContext(InsideMarkdownLinkContext);
   const resolved = resolveDesktopMediaTarget(rawSrc, ctx, { kindHint: 'image', fromMarkdown: true });
@@ -117,6 +121,28 @@ function MarkdownDesktopImageNode({
             visible={visible}
             cacheVersion={cacheScope}
           />
+        </span>
+      );
+    }
+    const previewTarget = onPreviewFile ? resolveLinkedFilePreviewTarget(resolved, ctx) : null;
+    if (previewTarget && onPreviewFile) {
+      return (
+        <span className="nara-md-image-slot">
+          <button
+            type="button"
+            className="nara-msg-attach-chip is-downloadable"
+            onClick={() => onPreviewFile(previewTarget)}
+            title={resolved.fileName}
+          >
+            <span className="nara-msg-attach-chip-icon" aria-hidden="true">
+              <MediaCategoryIcon
+                category={categorizeAttachment(resolved.fileName)}
+                mediaKind={resolved.mediaKind}
+                size={12.5}
+              />
+            </span>
+            <span className="nara-msg-attach-chip-name">{altText.trim() || resolved.fileName}</span>
+          </button>
         </span>
       );
     }
@@ -297,6 +323,7 @@ export function MarkdownProse({
             visible={visible}
             cacheScope={cacheScope}
             onPreviewImage={onPreviewImage}
+            onPreviewFile={onPreviewFile}
           />
         );
       },
@@ -374,20 +401,22 @@ export function MarkdownProse({
         }
 
         if (resolved.kind === 'desktop-file') {
-          const htmlPreviewTarget = onPreviewFile
-            ? resolveHtmlPreviewTarget(resolved.fetchUrl, resolved.fileName, ctx)
-            : null;
-          if (htmlPreviewTarget && onPreviewFile) {
+          // A file opens in the viewer, which draws it or says it cannot and offers the download.
+          const previewTarget = onPreviewFile ? resolveLinkedFilePreviewTarget(resolved, ctx) : null;
+          if (previewTarget && onPreviewFile) {
             return (
               <button
                 type="button"
                 className="nara-md-file-link"
-                disabled={!executorOnline}
-                onClick={() => onPreviewFile(htmlPreviewTarget)}
+                onClick={() => onPreviewFile(previewTarget)}
                 title={resolved.fileName}
               >
                 <span className="nara-md-file-link-icon" aria-hidden="true">
-                  <FileCode size={12.5} />
+                  <MediaCategoryIcon
+                    category={categorizeAttachment(resolved.fileName)}
+                    mediaKind={resolved.mediaKind}
+                    size={12.5}
+                  />
                 </span>
                 <span className="nara-md-file-link-text">{linkChildren}</span>
               </button>

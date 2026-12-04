@@ -110,6 +110,7 @@ const zhCN: MessageCatalog = {
   'thread.tab.files': '文件',
   'thread.tab.remoteDesktop': '远程桌面',
   'thread.tab.artifacts': '产物',
+  'thread.tab.file': '文件',
   'thread.tab.unavailable': '该标签页暂不可用。',
   'thread.deviceMeta': '设备：{device}',
   'thread.archive': '归档此任务',
@@ -857,6 +858,11 @@ const zhCN: MessageCatalog = {
   'filePreview.notText': '此类型文件无法预览',
   'filePreview.viewSource': '查看源码',
   'filePreview.viewRendered': '查看预览',
+  'filePreview.lineCountOne': '1 行',
+  'filePreview.lineCount': '{count} 行',
+  'filePreview.wrapLines': '自动换行',
+  'filePreview.outline': '大纲',
+  'filePreview.rowsShown': '显示前 {shown} 行，共 {total} 行',
 
   // Answer Components
   'richAnswer.invalidImageReference': '图片引用无效，无法显示。',

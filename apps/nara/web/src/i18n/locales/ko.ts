@@ -110,6 +110,7 @@ const ko: MessageCatalog = {
   'thread.tab.files': '파일',
   'thread.tab.remoteDesktop': '원격 데스크톱',
   'thread.tab.artifacts': '산출물',
+  'thread.tab.file': '파일',
   'thread.tab.unavailable': '이 탭은 아직 사용할 수 없습니다.',
   'thread.deviceMeta': '기기: {device}',
   'thread.archive': '스레드 보관',
@@ -167,6 +168,11 @@ const ko: MessageCatalog = {
   'filePreview.notText': '이 형식은 미리 볼 수 없습니다',
   'filePreview.viewSource': '소스 보기',
   'filePreview.viewRendered': '미리보기로 보기',
+  'filePreview.lineCountOne': '1줄',
+  'filePreview.lineCount': '{count}줄',
+  'filePreview.wrapLines': '줄 바꿈',
+  'filePreview.outline': '개요',
+  'filePreview.rowsShown': '전체 {total}행 중 처음 {shown}행',
 
   // Answer Components
   'richAnswer.invalidImageReference': '이미지 참조가 올바르지 않아 표시할 수 없습니다.',

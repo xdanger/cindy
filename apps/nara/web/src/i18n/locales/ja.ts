@@ -110,6 +110,7 @@ const ja: MessageCatalog = {
   'thread.tab.files': 'ファイル',
   'thread.tab.remoteDesktop': 'リモートデスクトップ',
   'thread.tab.artifacts': '成果物',
+  'thread.tab.file': 'ファイル',
   'thread.tab.unavailable': 'このタブはまだ利用できません。',
   'thread.deviceMeta': 'デバイス：{device}',
   'thread.archive': 'スレッドをアーカイブ',
@@ -167,6 +168,11 @@ const ja: MessageCatalog = {
   'filePreview.notText': 'この形式はプレビューできません',
   'filePreview.viewSource': 'ソースを表示',
   'filePreview.viewRendered': 'プレビューを表示',
+  'filePreview.lineCountOne': '1 行',
+  'filePreview.lineCount': '{count} 行',
+  'filePreview.wrapLines': '行を折り返す',
+  'filePreview.outline': 'アウトライン',
+  'filePreview.rowsShown': '{total} 行中、最初の {shown} 行',
 
   // Answer Components
   'richAnswer.invalidImageReference': '画像の参照先が無効なため、表示できません。',

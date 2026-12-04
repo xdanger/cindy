@@ -108,6 +108,7 @@ export const en = {
   'thread.tab.files': 'Files',
   'thread.tab.remoteDesktop': 'Remote desktop',
   'thread.tab.artifacts': 'Artifacts',
+  'thread.tab.file': 'File',
   'thread.tab.unavailable': 'This tab is not available yet.',
   'thread.deviceMeta': 'Device: {device}',
   'thread.archive': 'Archive thread',
@@ -855,6 +856,11 @@ export const en = {
   'filePreview.notText': 'No preview for this file type',
   'filePreview.viewSource': 'View source',
   'filePreview.viewRendered': 'View rendered',
+  'filePreview.lineCountOne': '1 line',
+  'filePreview.lineCount': '{count} lines',
+  'filePreview.wrapLines': 'Wrap lines',
+  'filePreview.outline': 'Outline',
+  'filePreview.rowsShown': 'First {shown} of {total} rows',
 
   // Answer Components
   'richAnswer.invalidImageReference': 'This image reference is invalid.',

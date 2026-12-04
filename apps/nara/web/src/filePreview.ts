@@ -13,6 +13,7 @@ import {
   type DesktopMediaContext,
 } from './desktopMedia';
 import { parseMediaExceedsMaxBytesError } from './net/browserMedia';
+import type { ThreadFeatureTab } from './threadTabs';
 
 /** Larger files are offered as a download instead of being drawn in the page. */
 export const FILE_PREVIEW_MAX_BYTES = 2 * 1024 * 1024;
@@ -25,10 +26,6 @@ const BINARY_SNIFF_BYTES = 8_000;
 
 const MARKDOWN_EXTS: ReadonlySet<string> = new Set(['.md', '.markdown', '.mdx']);
 const HTML_EXTS: ReadonlySet<string> = new Set(['.html', '.htm']);
-
-export function isHtmlFileName(fileName: string): boolean {
-  return HTML_EXTS.has(extractFileExt(fileName).toLowerCase());
-}
 
 /** Formats that are never text, so they skip the fetch and go straight to a download. */
 const BINARY_EXTS: ReadonlySet<string> = new Set([
@@ -78,6 +75,31 @@ function toDevicePath(filePath: string, ctx: DesktopMediaContext): string {
   return msys ? `${msys[1]!.toUpperCase()}:\\${msys[2]!.replace(/\//g, '\\')}` : filePath;
 }
 
+function targetFor(
+  fetchUrl: string,
+  fileName: string,
+  kind: FilePreviewTarget['kind'],
+  ctx: DesktopMediaContext,
+): FilePreviewTarget {
+  let absPath = '';
+  try {
+    absPath = new URL(fetchUrl).searchParams.get('path') ?? '';
+  } catch {
+    // A file with no device path still opens from its URL, without a folder beside its name.
+  }
+  const ext = extractFileExt(fileName);
+  const absDir = absPath ? parentDir(absPath) : '';
+  return {
+    kind,
+    fetchUrl,
+    fileName,
+    dir: absDir ? displayDir(absDir, ctx.workingDir) : '',
+    absDir,
+    markdown: kind === 'text' && MARKDOWN_EXTS.has(ext),
+    html: kind === 'text' && HTML_EXTS.has(ext),
+  };
+}
+
 /**
  * Resolves a tool's file path (absolute, `~/…`, or relative to the task folder) to what opening it
  * shows. Returns null when the device cannot be asked for that path, so the row offers no link.
@@ -86,62 +108,81 @@ export function resolveFilePreviewTarget(
   filePath: string,
   ctx: DesktopMediaContext,
 ): FilePreviewTarget | null {
-  const devicePath = toDevicePath(filePath, ctx);
-  const resolved = resolveDesktopMediaTarget(devicePath, ctx, { kindHint: 'auto' });
+  const resolved = resolveDesktopMediaTarget(toDevicePath(filePath, ctx), ctx, { kindHint: 'auto' });
   if (resolved.kind !== 'desktop-image' && resolved.kind !== 'desktop-file') return null;
   // An SSH task's files come through a route that serves media only, so only images can open.
   if (ctx.remoteHostId?.trim() && resolved.kind !== 'desktop-image') return null;
-
-  let absPath = devicePath;
-  try {
-    absPath = new URL(resolved.fetchUrl).searchParams.get('path') ?? devicePath;
-  } catch {
-    // Keep the path as the tool gave it.
-  }
-  const ext = extractFileExt(resolved.fileName);
-  const kind =
-    resolved.kind === 'desktop-image'
-      ? 'image'
-      : resolved.mediaKind !== 'file' || BINARY_EXTS.has(ext)
-        ? 'binary'
-        : 'text';
-  const absDir = parentDir(absPath);
-  return {
-    kind,
-    fetchUrl: resolved.fetchUrl,
-    fileName: resolved.fileName,
-    dir: displayDir(absDir, ctx.workingDir),
-    absDir,
-    markdown: kind === 'text' && MARKDOWN_EXTS.has(ext),
-    html: kind === 'text' && HTML_EXTS.has(ext),
-  };
+  if (resolved.kind === 'desktop-image') return targetFor(resolved.fetchUrl, resolved.fileName, 'image', ctx);
+  return resolveLinkedFilePreviewTarget(resolved, ctx);
 }
 
 /**
- * Builds an HTML preview target from an already-resolved Desktop file URL (used by Markdown links).
+ * The same for a file a Markdown link already resolved to. Every such file opens in the viewer:
+ * text is drawn, anything else is offered there as a download.
  */
-export function resolveHtmlPreviewTarget(
-  fetchUrl: string,
-  fileName: string,
+export function resolveLinkedFilePreviewTarget(
+  resolved: { fetchUrl: string; fileName: string; mediaKind?: 'video' | 'audio' | 'file' },
   ctx: DesktopMediaContext,
 ): FilePreviewTarget | null {
-  if (!isHtmlFileName(fileName) || ctx.remoteHostId?.trim()) return null;
-  let absPath = '';
+  if (ctx.remoteHostId?.trim()) return null;
+  const binary =
+    (resolved.mediaKind ?? 'file') !== 'file' || BINARY_EXTS.has(extractFileExt(resolved.fileName));
+  return targetFor(resolved.fetchUrl, resolved.fileName, binary ? 'binary' : 'text', ctx);
+}
+
+const FILE_TAB_PREFIX = 'file:';
+
+/**
+ * Where the file is, as the thread tab that shows it is named: its path on the device when the
+ * path alone finds it again, otherwise the URL it was opened from.
+ */
+function filePreviewLocator(target: FilePreviewTarget): string {
   try {
-    absPath = new URL(fetchUrl).searchParams.get('path') ?? '';
+    const url = new URL(target.fetchUrl);
+    const path = url.searchParams.get('path');
+    if (url.protocol === 'xdt-file:' && path && Array.from(url.searchParams.keys()).length === 1) return path;
   } catch {
-    // Non-path URL still previews via fetchUrl without a directory subtitle.
+    // Not a path URL.
   }
-  const absDir = absPath ? parentDir(absPath) : '';
-  return {
-    kind: 'text',
-    fetchUrl,
-    fileName,
-    dir: absDir ? displayDir(absDir, ctx.workingDir) : '',
-    absDir,
-    markdown: false,
-    html: true,
-  };
+  return target.fetchUrl;
+}
+
+/** The thread tab that shows this file. Opening the same file again finds the same tab. */
+export function fileTabForTarget(target: FilePreviewTarget): ThreadFeatureTab {
+  return { id: `${FILE_TAB_PREFIX}${filePreviewLocator(target)}`, kind: 'file', title: target.fileName };
+}
+
+/** The file a `file:` tab shows, read back from its id so a shared link opens it in a fresh browser. */
+export function resolveFileTabTarget(tabId: string, ctx: DesktopMediaContext): FilePreviewTarget | null {
+  if (!tabId.startsWith(FILE_TAB_PREFIX)) return null;
+  const locator = tabId.slice(FILE_TAB_PREFIX.length);
+  return locator ? resolveFilePreviewTarget(locator, ctx) : null;
+}
+
+/** A name for a `file:` tab that was opened from its id alone. */
+export function fileTabDisplayName(tabId: string): string {
+  const locator = tabId.slice(FILE_TAB_PREFIX.length);
+  let path = locator;
+  if (locator.includes('://')) {
+    try {
+      const url = new URL(locator);
+      path = url.searchParams.get('path') ?? decodeURIComponent(url.pathname);
+    } catch {
+      // Keep the locator as written.
+    }
+  }
+  const trimmed = path.replace(/[\\/]+$/, '');
+  return trimmed.slice(Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\')) + 1) || locator;
+}
+
+/** How a text file is drawn when it is not shown as plain source. */
+export type FilePreviewRendering = 'markdown' | 'html' | 'table' | null;
+
+const TABLE_DELIMITERS: Readonly<Record<string, string>> = { '.csv': ',', '.tsv': '\t', '.tab': '\t' };
+
+/** The cell separator of a delimited-text file, or null for any other file. */
+export function tableDelimiterFor(fileName: string): string | null {
+  return TABLE_DELIMITERS[extractFileExt(fileName)] ?? null;
 }
 
 export type FilePreviewContent = { kind: 'text'; text: string } | { kind: 'binary' };

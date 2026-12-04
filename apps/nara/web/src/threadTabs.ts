@@ -20,13 +20,17 @@ export const THREAD_FEATURE_TAB_KINDS = [
   'files',
   'remote-desktop',
   'artifacts',
+  'file',
 ] as const;
 
 export type ThreadFeatureTabKind = (typeof THREAD_FEATURE_TAB_KINDS)[number];
 export type ThreadTabKind = 'chat' | ThreadFeatureTabKind;
 
 export interface ThreadFeatureTab {
-  /** Stable per-thread unique tab ID (e.g. 'terminal', 'terminal:2', 'files', 'portal:3000'). */
+  /**
+   * Stable per-thread unique tab ID (e.g. 'terminal', 'terminal:2', 'files', 'portal:3000').
+   * A `file` tab is `file:<where the file is on the device>`, so its id alone can reopen it.
+   */
   id: string;
   kind: ThreadFeatureTabKind;
   /** Optional custom label; falls back to the localized label for `kind`. */
@@ -68,7 +72,8 @@ export function parseFeatureTabFromId(rawTabId: string): ThreadFeatureTab | null
   const id = rawTabId.trim();
   if (!id || id === THREAD_CHAT_TAB_ID) return null;
   if (isThreadFeatureTabKind(id)) {
-    return { id, kind: id };
+    // A file tab without a file has nothing to show.
+    return id === 'file' ? null : { id, kind: id };
   }
   const sep = id.indexOf(':');
   if (sep > 0 && sep < id.length - 1) {

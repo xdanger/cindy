@@ -110,6 +110,7 @@ const es: MessageCatalog = {
   'thread.tab.files': 'Archivos',
   'thread.tab.remoteDesktop': 'Escritorio remoto',
   'thread.tab.artifacts': 'Artefactos',
+  'thread.tab.file': 'Archivo',
   'thread.tab.unavailable': 'Esta pestaña aún no está disponible.',
   'thread.deviceMeta': 'Dispositivo: {device}',
   'thread.archive': 'Archivar hilo',
@@ -167,6 +168,11 @@ const es: MessageCatalog = {
   'filePreview.notText': 'Sin vista previa para este tipo de archivo',
   'filePreview.viewSource': 'Ver código fuente',
   'filePreview.viewRendered': 'Ver vista previa',
+  'filePreview.lineCountOne': '1 línea',
+  'filePreview.lineCount': '{count} líneas',
+  'filePreview.wrapLines': 'Ajustar líneas',
+  'filePreview.outline': 'Esquema',
+  'filePreview.rowsShown': 'Primeras {shown} de {total} filas',
 
   // Answer Components
   'richAnswer.invalidImageReference': 'La referencia de esta imagen no es válida.',
