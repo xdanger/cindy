@@ -6,6 +6,15 @@
 // Minimal failing input: a `Read` step for `/…/notes.md`; a device that refuses the file as over the
 // size limit; a `.pdf` path, which must not be fetched at all.
 // Tier: unit (jsdom)
+//
+// Basis: a file the assistant links opens as a tab of the thread and is drawn by its kind; a file
+// that is not text says so there, and every file keeps a download above it (apps/nara file viewer).
+// Coverage gap: only `.html` links opened the viewer, and nothing covered the tab a file is named
+// by, the table and coloured-source drawings, or reading a file again on returning to its tab.
+// Minimal failing input: a link to `dist/app.zip`; `?tab=file:/…/notes.md` in a fresh browser; a
+// `.csv` with a quoted comma; a comment left open across the 200-line chunk boundary; a tab shown
+// again after the file changed on the device.
+// Tier: unit (jsdom). The pure cases share this file because they are the same viewer's inputs.
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -28,16 +37,23 @@ vi.hoisted(() => {
 import { api } from './api';
 import { ActivityGroup } from './components/ActivityGroup';
 import { FilePreviewModal } from './components/FilePreviewModal';
+import { FileTabPreview } from './components/FilePreviewPane';
 import { MarkdownProse } from './components/MarkdownProse';
 import { resolveDesktopMediaTarget, type DesktopMediaContext } from './desktopMedia';
+import { SOURCE_CHUNK_LINES, highlightSource, languageForFile, type SourceLine } from './fileHighlight';
 import {
   FILE_PREVIEW_MAX_BYTES,
   HTML_PREVIEW_MAX_BYTES,
+  fileTabDisplayName,
+  fileTabForTarget,
   prepareHtmlPreviewSrcDoc,
   resolveFilePreviewTarget,
+  resolveFileTabTarget,
   type FilePreviewTarget,
 } from './filePreview';
+import { parseDelimitedText } from './fileTable';
 import { I18nProvider } from './i18n';
+import { parseFeatureTabFromId } from './threadTabs';
 import { describeToolCall } from './transcriptModel';
 
 const CTX: DesktopMediaContext = {
@@ -83,6 +99,115 @@ describe('resolveFilePreviewTarget', () => {
     expect(target).toMatchObject({ fileName: 'notes.md', dir: 'docs' });
     // The same text on a POSIX device is an ordinary absolute path.
     expect(new URL(resolveFilePreviewTarget('/e/a.md', CTX)!.fetchUrl).searchParams.get('path')).toBe('/e/a.md');
+  });
+});
+
+describe('a file as a thread tab', () => {
+  it.each([
+    ['docs/notes.md', 'file:/Users/alice/demo/docs/notes.md', 'notes.md'],
+    ['dist/app.zip', 'file:/Users/alice/demo/dist/app.zip', 'app.zip'],
+    ['/etc/hosts', 'file:/etc/hosts', 'hosts'],
+  ])('names the tab for %s by where the file is, and finds the file again from the name alone', (filePath, id, name) => {
+    const target = resolveFilePreviewTarget(filePath, CTX)!;
+    const tab = fileTabForTarget(target);
+    expect(tab).toEqual({ id, kind: 'file', title: name });
+    // What a shared `?tab=` link carries is enough to open the same file in a fresh browser.
+    expect(parseFeatureTabFromId(tab.id)).toEqual({ id, kind: 'file' });
+    expect(resolveFileTabTarget(tab.id, CTX)).toEqual(target);
+    expect(fileTabDisplayName(tab.id)).toBe(name);
+  });
+
+  it('opens nothing for a file tab that names no file', () => {
+    expect(parseFeatureTabFromId('file')).toBeNull();
+    expect(parseFeatureTabFromId('file:')).toBeNull();
+    expect(resolveFileTabTarget('file:', CTX)).toBeNull();
+    // An SSH task's text files cannot be read, so its tab has nothing to show either.
+    expect(resolveFileTabTarget('file:/srv/app/notes.md', { ...CTX, remoteHostId: 'host-1' })).toBeNull();
+  });
+
+  it('names a tab on a Windows device by the file, not the whole path', () => {
+    expect(fileTabDisplayName('file:E:\\AIWork\\docs\\notes.md')).toBe('notes.md');
+  });
+});
+
+describe('reading a file for its drawing', () => {
+  it.each([
+    ['verify.ts', '', 'typescript'],
+    ['Dockerfile', '', 'docker'],
+    ['Dockerfile.prod', '', 'docker'],
+    ['notes.md', '', 'markdown'],
+    ['deploy', '#!/usr/bin/env -S node --no-warnings\nmain()\n', 'javascript'],
+    ['run', '#!/bin/zsh\necho hi\n', 'bash'],
+    ['LICENSE', 'MIT License\n', null],
+    ['data.unknownext', '#! not an interpreter', null],
+  ])('colours %s as the language its name or first line gives', (fileName, text, language) => {
+    expect(languageForFile(fileName, text)).toBe(language);
+  });
+
+  it('keeps a comment coloured as a comment past the end of the chunk it opens in', async () => {
+    // The file is coloured a chunk at a time: line 201 only reads as a comment if the grammar
+    // carries over what line 200 left open.
+    const lines = Array.from({ length: SOURCE_CHUNK_LINES + 2 }, (_, index) => `const v${index} = ${index};`);
+    lines[SOURCE_CHUNK_LINES - 1] = '/* opened here';
+    lines[SOURCE_CHUNK_LINES] = 'const stillComment = 1;';
+    lines[SOURCE_CHUNK_LINES + 1] = '*/ const code = 2;';
+    const chunks: SourceLine[][] = [];
+    await highlightSource({
+      lang: 'typescript',
+      lines,
+      signal: new AbortController().signal,
+      onChunk: (index, chunk) => {
+        chunks[index] = chunk;
+      },
+    });
+    expect(chunks.map((chunk) => chunk.length)).toEqual([SOURCE_CHUNK_LINES, 2]);
+    const commentColor = chunks[0]![SOURCE_CHUNK_LINES - 1]![0]!.color;
+    expect(commentColor).toMatch(/^var\(--nara-syn-/);
+    expect(chunks[1]![0]).toEqual([{ content: 'const stillComment = 1;', color: commentColor }]);
+    // Text is never lost or reordered by colouring it.
+    expect(chunks.flat().map((line) => line.map((token) => token.content).join(''))).toEqual(lines);
+    const keyword = chunks[1]![1]!.find((token) => token.content.trim() === 'const')!;
+    expect(keyword.color).not.toBe(commentColor);
+  });
+
+  it('stops colouring a file whose viewer has gone', async () => {
+    const controller = new AbortController();
+    const onChunk = vi.fn(() => controller.abort());
+    const lines = Array.from({ length: SOURCE_CHUNK_LINES * 3 }, () => 'x = 1');
+    await highlightSource({ lang: 'python', lines, signal: controller.signal, onChunk });
+    expect(onChunk).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [
+      'a quoted cell holding the separator, a line break and a quote',
+      'name,note\r\n"Doe, Jane","said ""hi""\nthen left"\r\n',
+      ',',
+      { header: ['name', 'note'], rows: [['Doe, Jane', 'said "hi"\nthen left']], totalRows: 1, numeric: [false, false] },
+    ],
+    [
+      'ragged rows, blank lines and a byte order mark',
+      '\uFEFFregion\tp50\tp99\n\neu\t12.5\t1,204\nus\t9\n',
+      '\t',
+      { header: ['region', 'p50', 'p99'], rows: [['eu', '12.5', '1,204'], ['us', '9', '']], totalRows: 2, numeric: [false, true, true] },
+    ],
+    [
+      'a column that only looks numeric in places',
+      'id,code\n1,007\n2,A7\n3,\n',
+      ',',
+      { header: ['id', 'code'], rows: [['1', '007'], ['2', 'A7'], ['3', '']], totalRows: 3, numeric: [true, false] },
+    ],
+    ['an empty file', '', ',', { header: [], rows: [], totalRows: 0, numeric: [] }],
+  ])('reads %s into table rows', (_label, text, delimiter, expected) => {
+    expect(parseDelimitedText(text, delimiter)).toEqual(expected);
+  });
+
+  it('draws the first rows of a long table and still counts the rest', () => {
+    const text = `n\n${Array.from({ length: 2_500 }, (_, index) => index).join('\n')}\n`;
+    const table = parseDelimitedText(text, ',');
+    expect(table.rows).toHaveLength(2_000);
+    expect(table.rows[1_999]).toEqual(['1999']);
+    expect(table.totalRows).toBe(2_500);
   });
 });
 
@@ -188,8 +313,114 @@ describe('opening a step file', () => {
     expect(container.querySelector<HTMLElement>('.nara-file-preview-body')!.tabIndex).toBe(0);
 
     act(() => container.querySelector<HTMLButtonElement>('[aria-label="View source"]')!.click());
-    expect(container.querySelector('.nara-file-preview-source')?.textContent).toBe('# Notes\n\nfirst\nsecond\n');
-    expect(container.querySelector('.nara-file-preview-gutter')?.textContent).toBe('1\n2\n3\n4');
+    // One row per line of the file; the final newline ends the last line instead of adding one.
+    const sourceLines = Array.from(container.querySelectorAll('.nara-file-preview-source .nara-src-line'));
+    expect(sourceLines.map((line) => line.textContent)).toEqual(['# Notes', '', 'first', 'second']);
+  });
+
+  it('draws a CSV file as a table and keeps its text one click away', async () => {
+    serveFile('region,p99\n"eu, west",1204\nus,987\n');
+    await openViewer('data/latency.csv');
+    const cells = (selector: string) =>
+      Array.from(container.querySelectorAll(`.nara-file-preview-body ${selector}`)).map((cell) => cell.textContent);
+    expect(cells('thead th[scope="col"]')).toEqual(['region', 'p99']);
+    expect(cells('tbody td:not([aria-hidden])')).toEqual(['eu, west', '1204', 'us', '987']);
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label="View source"]')!.click());
+    expect(container.querySelector('.nara-file-preview-body table')).toBeNull();
+    expect(container.querySelector('.nara-file-preview-source .nara-src-line')?.textContent).toBe('region,p99');
+  });
+
+  it('opens every linked file in the viewer, drawn or not, even while the device is offline', async () => {
+    const onPreviewFile = vi.fn();
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <MarkdownProse
+            text="[notes](docs/notes.md) [bundle](dist/app.zip) [clip](out/clip.mp4)"
+            mediaContext={{ ...CTX, executorOnline: false, onPreviewFile }}
+          />
+        </I18nProvider>,
+      );
+    });
+    const links = Array.from(container.querySelectorAll<HTMLButtonElement>('button.nara-md-file-link'));
+    expect(links.map((link) => link.disabled)).toEqual([false, false, false]);
+    for (const link of links) act(() => link.click());
+    expect(onPreviewFile.mock.calls.map(([target]) => [target.fileName, target.kind])).toEqual([
+      ['notes.md', 'text'],
+      ['app.zip', 'binary'],
+      ['clip.mp4', 'binary'],
+    ]);
+  });
+
+  function renderFileTab(tabId: string, props: { active: boolean; agentRunning?: boolean; online?: boolean }) {
+    return act(async () => {
+      root.render(
+        <I18nProvider>
+          <FileTabPreview
+            tabId={tabId}
+            mediaContext={{ ...CTX, executorOnline: props.online ?? true }}
+            active={props.active}
+            agentRunning={props.agentRunning ?? false}
+          />
+        </I18nProvider>,
+      );
+    });
+  }
+
+  it('reads a file tab only while it is shown, and again without a spinner on return or when the turn ends', async () => {
+    vi.useFakeTimers();
+    try {
+      const tabId = 'file:/Users/alice/demo/release-notes.txt';
+      const { fetchMedia } = serveFile('v1\n');
+      const source = () =>
+        Array.from(container.querySelectorAll('.nara-file-preview-source .nara-src-line')).map((line) => line.textContent);
+
+      // Kept in a background tab, it asks the device for nothing.
+      await renderFileTab(tabId, { active: false });
+      expect(fetchMedia).not.toHaveBeenCalled();
+
+      await renderFileTab(tabId, { active: true });
+      expect(fetchMedia).toHaveBeenCalledTimes(1);
+      expect(new URL(fetchMedia.mock.calls[0]![1]).searchParams.get('path')).toBe('/Users/alice/demo/release-notes.txt');
+      expect(source()).toEqual(['v1']);
+
+      // Flicking away and straight back is not worth a second read.
+      await renderFileTab(tabId, { active: false });
+      await renderFileTab(tabId, { active: true });
+      expect(fetchMedia).toHaveBeenCalledTimes(1);
+
+      // The file changes on the device while another tab is in front.
+      await renderFileTab(tabId, { active: false });
+      vi.advanceTimersByTime(3_000);
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('v2\nmore\n'));
+      expect(fetchMedia).toHaveBeenCalledTimes(1);
+      let release!: () => void;
+      fetchMedia.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            release = () => resolve({ url: 'blob:demo', mimeType: 'text/plain', size: 8, revoke: () => undefined });
+          }),
+      );
+      await renderFileTab(tabId, { active: true });
+      expect(fetchMedia).toHaveBeenCalledTimes(2);
+      // While the new copy is on its way the old one stays on screen.
+      expect(container.querySelector('.nara-file-preview-status')).toBeNull();
+      expect(source()).toEqual(['v1']);
+      await act(async () => release());
+      expect(source()).toEqual(['v2', 'more']);
+
+      // The agent finishing its turn is when the file is most likely to have changed.
+      vi.advanceTimersByTime(3_000);
+      await renderFileTab(tabId, { active: true, agentRunning: true });
+      expect(fetchMedia).toHaveBeenCalledTimes(2);
+      fetchMedia.mockRejectedValueOnce(new Error('媒体文件不存在或不可读'));
+      await renderFileTab(tabId, { active: true, agentRunning: false });
+      expect(fetchMedia).toHaveBeenCalledTimes(3);
+      // A quiet read that fails leaves the reader the text they have.
+      expect(source()).toEqual(['v2', 'more']);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each([
@@ -252,6 +483,14 @@ describe('opening a step file', () => {
     await openViewer('out/report.pdf');
     expect(container.querySelector('.nara-file-preview-status')?.textContent).toContain('No preview for this file type');
     expect(fetchMedia).not.toHaveBeenCalled();
+    // The download above the file is there for a file that cannot be drawn, too.
+    const download = container.querySelector<HTMLButtonElement>(
+      '.nara-file-preview-actions button[aria-label="Download report.pdf"]',
+    )!;
+    expect(download.disabled).toBe(false);
+    fetchMedia.mockRejectedValue(new Error('stop'));
+    await act(async () => download.click());
+    expect(new URL(fetchMedia.mock.calls[0]![1]).searchParams.get('path')).toBe('/Users/alice/demo/out/report.pdf');
   });
 
   // Basis: Clicking an `.html` link in assistant Markdown or opening an `.html` file must render it
