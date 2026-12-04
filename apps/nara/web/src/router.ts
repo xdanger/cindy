@@ -16,6 +16,288 @@ export type SettingsSection = 'general' | 'appearance' | 'shortcuts' | 'usage';
 export const STATUS_TABS: readonly StatusTab[] = ['devices', 'sync', 'push', 'logs'];
 export const SETTINGS_SECTIONS: readonly SettingsSection[] = ['general', 'appearance', 'shortcuts', 'usage'];
 
+export const NARA_HASH_ANCHOR_JUMP_EVENT = 'nara:hash-anchor-jump';
+
+export interface InternalNaraLink {
+  route: NaraRoute;
+  /** URL hash including leading `#`, or empty string. */
+  hash: string;
+  /** Canonical same-origin relative path (`pathname + search + hash`). */
+  href: string;
+  /**
+   * True when the link activates or changes a startup-only query mode
+   * (`?preview-update=`, `?demo=`), so same-tab native navigation should run.
+   */
+  requiresReload?: boolean;
+}
+
+export interface ThreadUrlAnchorContext {
+  /** For embedded Orca worker ThreadViews: the owning Lead thread ID (`executorId::sessionId`). */
+  leadThreadId?: string;
+  /** For embedded Orca worker ThreadViews: accepted `?worker=` session IDs (roster + remote). */
+  workerRouteIds?: readonly string[];
+  /** For primary ThreadViews on Buddy home routes (`/buddies/cindy` or `/buddies/:exec/:bot`): matching route buddy IDs. */
+  buddyRouteIds?: readonly string[];
+}
+
+export function isHashOnlyHref(rawHref: string | undefined | null): boolean {
+  return (rawHref?.trim() ?? '').startsWith('#');
+}
+
+/**
+ * Scrolls to an ordinary DOM fragment (`#element-id`, excluding `#msg=` thread
+ * anchors handled by `ThreadView`) after an in-app SPA route transition.
+ * Watches briefly for lazy-loaded views (e.g. `/status/devices#...`) to mount.
+ */
+export function scrollToDomFragment(rawHash: string | undefined | null): () => void {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return () => {};
+  const trimmed = rawHash?.trim() ?? '';
+  if (!trimmed.startsWith('#') || trimmed.length <= 1 || trimmed.startsWith('#msg=')) {
+    return () => {};
+  }
+  const targetId = safeDecode(trimmed.slice(1));
+  if (!targetId) return () => {};
+
+  const findTarget = (): { scrollIntoView: (arg?: ScrollIntoViewOptions) => void } | null => {
+    const byId = document.getElementById(targetId);
+    if (byId) return byId;
+    const byName = document.getElementsByName(targetId)[0];
+    return byName && typeof byName.scrollIntoView === 'function' ? byName : null;
+  };
+
+  const expectedPath = `${window.location?.pathname ?? ''}${window.location?.search ?? ''}`;
+  const expectedHash = trimmed;
+
+  let cancelled = false;
+  let rafId: number | null = null;
+  let timeoutId: number | null = null;
+  let observer: MutationObserver | null = null;
+  let listeningUrlChange = false;
+
+  const cleanup = () => {
+    cancelled = true;
+    if (rafId !== null) {
+      window.cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    if (timeoutId !== null) {
+      window.clearTimeout(timeoutId);
+      timeoutId = null;
+    }
+    if (observer) {
+      observer.disconnect();
+      observer = null;
+    }
+    if (listeningUrlChange && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('popstate', onUrlChanged);
+      window.removeEventListener('hashchange', onUrlChanged);
+      listeningUrlChange = false;
+    }
+  };
+
+  const isStillAtTargetUrl = (): boolean => {
+    if (!window.location) return true;
+    return (
+      `${window.location.pathname ?? ''}${window.location.search ?? ''}` === expectedPath &&
+      (window.location.hash ?? expectedHash) === expectedHash
+    );
+  };
+
+  const onUrlChanged = () => {
+    if (!isStillAtTargetUrl()) {
+      cleanup();
+    }
+  };
+
+  const tryScroll = (): boolean => {
+    if (cancelled) return true;
+    if (!isStillAtTargetUrl()) {
+      cleanup();
+      return true;
+    }
+    const el = findTarget();
+    if (!el) return false;
+    el.scrollIntoView({ behavior: 'auto', block: 'start' });
+    cleanup();
+    return true;
+  };
+
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('popstate', onUrlChanged);
+    window.addEventListener('hashchange', onUrlChanged);
+    listeningUrlChange = true;
+  }
+
+  rafId = window.requestAnimationFrame(() => {
+    rafId = null;
+    if (tryScroll()) return;
+    if (typeof MutationObserver !== 'undefined' && document.body) {
+      observer = new MutationObserver(() => {
+        tryScroll();
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+      timeoutId = window.setTimeout(cleanup, 2000);
+    }
+  });
+
+  return cleanup;
+}
+
+function isValidInternalNaraPathSegments(segments: readonly string[]): boolean {
+  if (segments.length === 0) return true;
+  const head = segments[0]!.toLowerCase();
+  if (head === 'status') {
+    return (
+      segments.length === 1 || (segments.length === 2 && isStatusTab(segments[1]!.toLowerCase()))
+    );
+  }
+  if (head === 'settings') {
+    return (
+      segments.length === 1 ||
+      (segments.length === 2 && isSettingsSection(segments[1]!.toLowerCase()))
+    );
+  }
+  if (head === 'threads' || head === 'thread') {
+    return (
+      segments.length === 1 ||
+      (segments.length === 2 && segments[1]!.toLowerCase() === 'archived') ||
+      segments.length === 3
+    );
+  }
+  if (head === 'automations' || head === 'automation') {
+    return segments.length === 1 || segments.length === 3;
+  }
+  if (head === 'buddies' || head === 'buddy') {
+    if (segments.length === 1) return true;
+    if (segments[1] === 'cindy' || segments[1] === BUILTIN_CINDY_BUDDY_ID) {
+      return segments.length === 2 || (segments.length === 5 && segments[2] === 'threads');
+    }
+    return segments.length === 3 || (segments.length === 6 && segments[3] === 'threads');
+  }
+  return false;
+}
+
+/**
+ * Returns whether the given URL (`pathname` + `search`) targets `thread` in the
+ * primary (`embedded = false`) or Orca worker (`embedded = true`) `ThreadView`.
+ *
+ * Used to bind `#msg=` fragment lookups strictly to the destination thread so
+ * navigating from thread A to `threadB#msg=...` never triggers anchor pagination
+ * on thread A before React swaps the active thread.
+ */
+export function doesUrlTargetThread(
+  pathname: string,
+  search: string,
+  thread: {
+    id: string;
+    executorId: string;
+    sessionId: string;
+    orcaLeadSessionId?: string | null;
+    orcaRemoteLead?: { leadDeviceId: string; leadSessionId: string } | null;
+  },
+  embedded = false,
+  context?: ThreadUrlAnchorContext,
+): boolean {
+  const route = parseNaraUrl(pathname, search);
+  if (route.kind === 'root') {
+    return !embedded;
+  }
+  if (route.kind !== 'threads' && route.kind !== 'buddy') {
+    return false;
+  }
+  if (!route.threadId) {
+    if (embedded || route.kind !== 'buddy') return false;
+    return Boolean(context?.buddyRouteIds?.includes(route.buddyId));
+  }
+  if (embedded) {
+    if (!route.workerId) return false;
+    if (context?.leadThreadId) {
+      if (route.threadId !== context.leadThreadId) return false;
+      const acceptedWorkerIds = context.workerRouteIds?.length
+        ? context.workerRouteIds
+        : [thread.sessionId];
+      return acceptedWorkerIds.includes(route.workerId);
+    }
+    if (route.workerId !== thread.sessionId) return false;
+    if (thread.orcaRemoteLead) {
+      return (
+        route.threadId ===
+        makeThreadKey(thread.orcaRemoteLead.leadDeviceId, thread.orcaRemoteLead.leadSessionId)
+      );
+    }
+    if (thread.orcaLeadSessionId) {
+      return route.threadId === makeThreadKey(thread.executorId, thread.orcaLeadSessionId);
+    }
+    const parsedLead = parseThreadKey(route.threadId);
+    return parsedLead?.executorId === thread.executorId;
+  }
+  if (route.workerId) {
+    return false;
+  }
+  return route.threadId === thread.id;
+}
+
+/**
+ * Resolves `rawHref` as an internal Nara SPA route when it points to the current
+ * web app origin and matches a known SPA route shape (`/` or `/threads`, `/buddies`,
+ * `/automations`, `/status`, `/settings`).
+ *
+ * Returns `null` for cross-origin URLs, non-HTTP(S) schemes, hash-only fragments,
+ * bare relative paths, invalid route suffixes (e.g. `/settings/config.json`), and
+ * same-origin non-SPA endpoints (e.g. `/proxy/*`, `/api/*`, `/assets/*`).
+ */
+export function resolveInternalNaraLink(
+  rawHref: string | undefined | null,
+  currentLocationHref?: string,
+): InternalNaraLink | null {
+  const trimmed = rawHref?.trim() ?? '';
+  if (!trimmed) return null;
+  if (!/^https?:\/\//i.test(trimmed) && !trimmed.startsWith('//') && !trimmed.startsWith('/')) {
+    return null;
+  }
+
+  const baseHref =
+    currentLocationHref ?? (typeof window !== 'undefined' ? window.location.href : '');
+  if (!baseHref) return null;
+
+  let baseUrl: URL;
+  let parsed: URL;
+  try {
+    baseUrl = new URL(baseHref);
+    if (baseUrl.protocol !== 'http:' && baseUrl.protocol !== 'https:') return null;
+    if (!baseUrl.origin || baseUrl.origin === 'null') return null;
+    parsed = new URL(trimmed, baseUrl);
+  } catch {
+    return null;
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  if (parsed.origin !== baseUrl.origin) return null;
+
+  const segments = parsed.pathname
+    .split('/')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map(safeDecode);
+
+  if (!isValidInternalNaraPathSegments(segments)) {
+    return null;
+  }
+
+  const route = parseNaraUrl(parsed.pathname, parsed.search);
+  const normalizedPathname = parsed.pathname.replace(/^\/+/, '/');
+  const changesDemoMode =
+    (parsed.searchParams.get('demo') ?? '') !== (baseUrl.searchParams.get('demo') ?? '');
+  const hasPreviewUpdate = parsed.searchParams.has('preview-update');
+  const hasTextFragment = parsed.hash.includes(':~:');
+  return {
+    route,
+    hash: parsed.hash,
+    href: `${normalizedPathname}${parsed.search}${parsed.hash}`,
+    ...(changesDemoMode || hasPreviewUpdate || hasTextFragment ? { requiresReload: true } : {}),
+  };
+}
+
 export type NaraRoute =
   | { kind: 'root' }
   | { kind: 'buddy'; buddyId: string; threadId?: string; tabId?: string; workerId?: string }
@@ -118,7 +400,7 @@ export function parseNaraUrl(pathname: string, search = ''): NaraRoute {
     if (rest.length === 0) {
       return { kind: 'buddy', buddyId: BUILTIN_CINDY_BUDDY_ID };
     }
-    if (rest[0] === 'cindy') {
+    if (rest[0] === 'cindy' || rest[0] === BUILTIN_CINDY_BUDDY_ID) {
       if (rest[1] === 'threads' && rest[2] && rest[3]) {
         return {
           kind: 'buddy',
@@ -374,17 +656,28 @@ export function writeRouteToHistory(
   route: NaraRoute,
   replace = false,
   state?: NaraHistoryState | null,
-  opts?: { preserveHash?: boolean },
+  opts?: { preserveHash?: boolean; hash?: string },
 ): void {
   if (typeof window === 'undefined') return;
   const baseTarget = formatNaraUrl(route, window.location.search);
-  const hash = opts?.preserveHash ? window.location.hash : '';
+  const prevHash = window.location.hash;
+  const hasExplicitHash = opts?.hash !== undefined;
+  const normalizedExplicitHash =
+    opts?.hash && !opts.hash.startsWith('#') ? `#${opts.hash}` : (opts?.hash ?? '');
+  const hash = hasExplicitHash
+    ? normalizedExplicitHash
+    : opts?.preserveHash
+      ? prevHash
+      : '';
   const target = hash ? `${baseTarget}${hash}` : baseTarget;
-  const current = `${window.location.pathname}${window.location.search}${opts?.preserveHash ? window.location.hash : ''}`;
+  const current = `${window.location.pathname}${window.location.search}${hasExplicitHash || opts?.preserveHash ? prevHash : ''}`;
   const nextState = state ?? null;
   if (target === current) {
     if (state !== undefined) {
       window.history.replaceState(nextState, '', target);
+    }
+    if (hasExplicitHash && hash !== '') {
+      window.dispatchEvent(new Event(NARA_HASH_ANCHOR_JUMP_EVENT));
     }
     return;
   }
@@ -392,6 +685,13 @@ export function writeRouteToHistory(
     window.history.replaceState(nextState, '', target);
   } else {
     window.history.pushState(nextState, '', target);
+  }
+  if (hasExplicitHash) {
+    if (prevHash !== hash) {
+      window.dispatchEvent(new Event('hashchange'));
+    } else if (hash !== '') {
+      window.dispatchEvent(new Event(NARA_HASH_ANCHOR_JUMP_EVENT));
+    }
   }
 }
 

@@ -50,6 +50,7 @@ import {
   richChart,
   richColor,
   richDisplay,
+  richEvaluate,
   richHidden,
   richLabel,
   richLaidOut,
@@ -88,6 +89,12 @@ import {
 } from '@cindy/maker-shared/rich-answer';
 import { resolveDesktopMediaTarget } from '../desktopMedia';
 import { useI18n, type MessageKey } from '../i18n';
+import {
+  NARA_HASH_ANCHOR_JUMP_EVENT,
+  isHashOnlyHref,
+  resolveInternalNaraLink,
+} from '../router';
+import { NaraLink, useHashLinkNavigator, useInternalLinkNavigator } from './NaraLink';
 import {
   adoptRichAnswerReceipt,
   richAnswerCallReceipts,
@@ -435,6 +442,16 @@ export function RichAnswer({ source, complete, stateKey, mediaContext }: {
   return <RichAnswerDocument key={key} source={source} complete={complete} stateKey={key} mediaContext={mediaContext} />;
 }
 
+function resolveSafeNaraRichHref(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const safe = richSafeUrl(value);
+  if (safe) return safe;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  if (isHashOnlyHref(trimmed)) return trimmed;
+  return resolveInternalNaraLink(trimmed) ? trimmed : undefined;
+}
+
 function RichAnswerDocument({ source, complete, stateKey, mediaContext }: {
   source: string;
   complete: boolean;
@@ -442,6 +459,35 @@ function RichAnswerDocument({ source, complete, stateKey, mediaContext }: {
   mediaContext?: MarkdownMediaContext;
 }) {
   const { t } = useI18n();
+  const navigateInternal = useInternalLinkNavigator();
+  const navigateHash = useHashLinkNavigator();
+  const openUrl = (url: string) => {
+    const internalTarget = resolveInternalNaraLink(url);
+    if (internalTarget) {
+      if (!internalTarget.requiresReload && navigateInternal) {
+        navigateInternal(internalTarget);
+      } else if (typeof window !== 'undefined') {
+        window.location.assign(internalTarget.href);
+      }
+      return;
+    }
+    if (isHashOnlyHref(url) && typeof window !== 'undefined') {
+      const trimmedHash = url.trim();
+      if (trimmedHash.startsWith('#msg=')) {
+        if (navigateHash) {
+          navigateHash(trimmedHash);
+        } else if (window.location.hash === trimmedHash) {
+          window.dispatchEvent(new Event(NARA_HASH_ANCHOR_JUMP_EVENT));
+        } else {
+          window.location.hash = trimmedHash;
+        }
+      } else {
+        window.location.hash = trimmedHash;
+      }
+      return;
+    }
+    openExternal(url);
+  };
   const parser = useRef<RichAnswerStream | null>(null);
   parser.current ??= new RichAnswerStream();
   const stream = parser.current;
@@ -720,11 +766,16 @@ function RichAnswerDocument({ source, complete, stateKey, mediaContext }: {
         );
       case 'button':
         if (Object.prototype.hasOwnProperty.call(node.props, 'open')) {
-          const url = richOpenTarget(node, values);
+          const url =
+            richOpenTarget(node, values) ??
+            (node.props.open !== undefined
+              ? resolveSafeNaraRichHref(richEvaluate(node.props.open, values))
+              : undefined);
+          const isInternal = url ? isHashOnlyHref(url) || resolveInternalNaraLink(url) !== null : false;
           return (
-            <RichButton quiet disabled={!url} title={url} onClick={() => { if (url) openExternal(url); }}>
+            <RichButton quiet disabled={!url} title={url} onClick={() => { if (url) openUrl(url); }}>
               {label || richString(node, 'text')}
-              <ExternalLink size={14} aria-hidden="true" />
+              {!isInternal && <ExternalLink size={14} aria-hidden="true" />}
             </RichButton>
           );
         }
@@ -862,11 +913,11 @@ function RichAnswerDocument({ source, complete, stateKey, mediaContext }: {
                     {columns.map((column) => {
                       const cell = cellOf(row, column.key);
                       const input = editable && column.input && !computed.has(column.key);
-                      const href = !input && column.link ? richSafeUrl(cellOf(row, column.link)) : undefined;
+                      const href = !input && column.link ? resolveSafeNaraRichHref(cellOf(row, column.link)) : undefined;
                       return (
                         <td key={column.key} data-label={column.label} data-numeric={numeric.has(column.key) || undefined}>
                           {!input ? (href
-                            ? <a href={href} target="_blank" rel="noreferrer noopener" className="rich-answer-link">{richDisplay(cell) || href}</a>
+                            ? <NaraLink href={href} className="rich-answer-link">{richDisplay(cell) || href}</NaraLink>
                             : richDisplay(cell)) : column.input === 'select' ? (
                             <select className="rich-answer-select" aria-label={column.label} value={richDisplayValue(cell)}
                               onChange={(event) => setCell(index, column.key, event.target.value)}>

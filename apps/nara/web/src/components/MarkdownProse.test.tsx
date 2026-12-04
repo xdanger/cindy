@@ -47,6 +47,7 @@ vi.hoisted(() => {
 import { I18nProvider, loadLocaleCatalog } from '../i18n';
 import type { TranscriptItem } from '../transcriptModel';
 import { MarkdownProse } from './MarkdownProse';
+import { NaraLinkNavigationProvider } from './NaraLink';
 import { TranscriptItemRow } from './ThreadView';
 
 function parseHtml(html: string): HTMLDivElement {
@@ -308,6 +309,150 @@ describe('User message Markdown rendering', () => {
     expect(code?.textContent).toBe('nara');
     expect(code?.hasAttribute('node')).toBe(false);
     expect(root.querySelectorAll('br').length).toBe(0);
+  });
+
+  // Test value:
+  // - Production entry & observable result: `TranscriptItemRow` (user bare + explicit Markdown links) and `MarkdownProse` (with and without `mediaContext`) omit `target="_blank"` on same-origin Nara SPA links and `#hash` anchors and route plain left-clicks via `NaraLinkNavigationProvider`, while keeping `target="_blank"` for external URLs and same-origin non-SPA endpoints.
+  // - Bug basis: Clicking a RunCindy thread link inside a web message popped open a new browser window/tab.
+  // - Coverage gap: Prior tests only asserted `target="_blank"` on cross-origin `example.com` links.
+  // - Minimal failing input: A user message containing `${window.location.origin}/threads/exec-1/sess-2#msg=m-1`.
+  // - Tier: unit
+  it('opens same-origin Nara links in-app instead of target=_blank while preserving modifier clicks and external links', async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const origin = window.location.origin;
+    const bareThreadUrl = `${origin}/threads/exec-1/sess-2#msg=m-1`;
+    const explicitSettingsUrl = `${origin}/settings/general`;
+    const proxyUrl = `${origin}/proxy/health`;
+    const externalUrl = 'https://example.com/docs';
+    const onNavigate = vi.fn();
+
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+
+    try {
+      await act(async () => {
+        root.render(
+          <I18nProvider>
+            <NaraLinkNavigationProvider onNavigate={onNavigate}>
+              <TranscriptItemRow
+                item={{
+                  kind: 'user',
+                  key: 'u-internal',
+                  text: `看下 ${bareThreadUrl} 和 [设置](${explicitSettingsUrl})，以及 ${proxyUrl} 和 ${externalUrl}`,
+                }}
+                executorId="exec-1"
+                executorOnline
+                visible
+                onPreviewImage={() => {}}
+              />
+              <MarkdownProse
+                text={`[同源会话](${bareThreadUrl}) [桌面上下文设置](/settings/shortcuts) [配置](/settings/config.json) [报告](/threads/project/report.html) [编码报告](/threads/project/report%2Ehtml) [本地文件](/etc/hosts) [页内锚点](#sec-1) [外链](${externalUrl})`}
+                mediaContext={{ executorId: 'exec-1', executorOnline: true }}
+              />
+              <MarkdownProse text={`[无上下文设置](/settings/shortcuts)`} />
+            </NaraLinkNavigationProvider>
+          </I18nProvider>,
+        );
+      });
+
+      const anchors = Array.from(host.querySelectorAll<HTMLAnchorElement>('a'));
+      const byHref = (href: string) => anchors.filter((a) => a.getAttribute('href') === href);
+
+      const bareLink = byHref(bareThreadUrl)[0]!;
+      const settingsLink = byHref(explicitSettingsUrl)[0]!;
+      const assistantInternalLink = byHref(bareThreadUrl)[1]!;
+      const desktopContextRouteLink = byHref('/settings/shortcuts')[0]!;
+      const hashLink = byHref('#sec-1')[0]!;
+      const baseInternalLink = byHref('/settings/shortcuts')[1]!;
+      const proxyLink = byHref(proxyUrl)[0]!;
+      const externalLink = byHref(externalUrl)[0]!;
+      const desktopFileButtons = Array.from(
+        host.querySelectorAll<HTMLButtonElement>('button.nara-md-file-link'),
+      );
+      expect(desktopFileButtons.map((b) => b.textContent)).toEqual(['配置', '报告', '编码报告', '本地文件']);
+
+      for (const internal of [
+        bareLink,
+        settingsLink,
+        assistantInternalLink,
+        desktopContextRouteLink,
+        hashLink,
+        baseInternalLink,
+      ]) {
+        expect(internal.getAttribute('target')).toBeNull();
+        expect(internal.getAttribute('rel')).toBeNull();
+      }
+      for (const external of [proxyLink, externalLink]) {
+        expect(external.getAttribute('target')).toBe('_blank');
+        expect(external.getAttribute('rel')).toBe('noreferrer noopener');
+      }
+
+      // Plain left-click triggers SPA navigation and cancels full page reload
+      const plainClick = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 });
+      await act(async () => {
+        bareLink.dispatchEvent(plainClick);
+      });
+      expect(plainClick.defaultPrevented).toBe(true);
+      expect(onNavigate).toHaveBeenCalledTimes(1);
+      expect(onNavigate).toHaveBeenLastCalledWith({
+        route: { kind: 'threads', statusMode: 'active', threadId: 'exec-1::sess-2' },
+        hash: '#msg=m-1',
+        href: '/threads/exec-1/sess-2#msg=m-1',
+      });
+
+      // Cmd/Ctrl+click and middle-click keep native browser new-tab behavior.
+      // Capture `defaultPrevented` after React's root handler, then cancel jsdom's unimplemented navigation.
+      const preventedBeforeDoc: boolean[] = [];
+      const captureAfterReact = (e: Event) => {
+        preventedBeforeDoc.push(e.defaultPrevented);
+        e.preventDefault();
+      };
+      document.addEventListener('click', captureAfterReact);
+      try {
+        await act(async () => {
+          bareLink.dispatchEvent(
+            new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, metaKey: true }),
+          );
+          bareLink.dispatchEvent(
+            new MouseEvent('click', { bubbles: true, cancelable: true, button: 1 }),
+          );
+        });
+      } finally {
+        document.removeEventListener('click', captureAfterReact);
+      }
+      expect(preventedBeforeDoc).toEqual([false, false]);
+      expect(onNavigate).toHaveBeenCalledTimes(1);
+
+      // Assistant MarkdownProse link (with and without mediaContext, including root-relative Nara routes) also routes in-app
+      await act(async () => {
+        assistantInternalLink.dispatchEvent(
+          new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }),
+        );
+        desktopContextRouteLink.dispatchEvent(
+          new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }),
+        );
+        baseInternalLink.dispatchEvent(
+          new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }),
+        );
+      });
+      expect(onNavigate).toHaveBeenCalledTimes(4);
+      expect(onNavigate).toHaveBeenNthCalledWith(3, {
+        route: { kind: 'settings', section: 'shortcuts' },
+        hash: '',
+        href: '/settings/shortcuts',
+      });
+      expect(onNavigate).toHaveBeenLastCalledWith({
+        route: { kind: 'settings', section: 'shortcuts' },
+        hash: '',
+        href: '/settings/shortcuts',
+      });
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      host.remove();
+    }
   });
 });
 

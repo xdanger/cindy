@@ -29,6 +29,7 @@ import { clearRichAnswerViewState, mergeRichAnswerViewState } from '../richAnswe
 import { buildTranscriptItems, type TranscriptItem } from '../transcriptModel';
 import type { RawMessage, StreamingState, UnifiedThread } from '../types';
 import { preloadRichAnswer } from './AssistantBody';
+import { NaraLinkNavigationProvider } from './NaraLink';
 import { ThreadView, TranscriptItemRow } from './ThreadView';
 
 type Op = { id: string; kind: string; parent?: string; props?: Record<string, unknown> };
@@ -688,5 +689,96 @@ describe('Answer components in assistant replies', () => {
     expect(sendButton().disabled).toBe(true);
     await act(async () => sendButton().click());
     expect(onSend).not.toHaveBeenCalled();
+  });
+
+  // Test value:
+  // - Production entry & observable result: `RichAnswer` table links and `open` action buttons navigate same-origin Nara URLs in-app via `NaraLinkNavigationProvider` instead of calling `window.open(..., '_blank')` or rendering `target="_blank"`.
+  // - Bug basis: Clicking a same-origin Nara link inside a rich answer popped open a new window/tab.
+  // - Coverage gap: No existing `AssistantBody.test.tsx` test exercised internal vs external URLs in rich answer tables or `open` buttons.
+  // - Minimal failing input: A `cindy-ui` button with `open: "${window.location.origin}/threads/dev-1/s-2"` and a table link pointing to the same URL.
+  // - Tier: unit
+  it('routes same-origin Nara links in rich answer tables and open buttons in-app without window.open', async () => {
+    const origin = window.location.origin;
+    const internalUrl = `${origin}/threads/dev-1/s-2`;
+    const externalUrl = 'https://example.com/report';
+    const onNavigate = vi.fn();
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
+
+    const ops: Op[] = [
+      { id: 'btn-in', kind: 'button', props: { label: 'Open thread', open: internalUrl } },
+      { id: 'btn-rel', kind: 'button', props: { label: 'Open settings', open: '/settings/general' } },
+      { id: 'btn-unsafe', kind: 'button', props: { label: 'Blocked file', open: '/etc/hosts' } },
+      { id: 'btn-out', kind: 'button', props: { label: 'Open docs', open: externalUrl } },
+      {
+        id: 'tbl',
+        kind: 'table',
+        props: {
+          columns: [{ key: 'title', label: 'Title', link: 'url' }],
+          rows: [
+            { title: 'Internal', url: internalUrl },
+            { title: 'Relative', url: '/settings/shortcuts' },
+            { title: 'External', url: externalUrl },
+          ],
+        },
+      },
+    ];
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <NaraLinkNavigationProvider onNavigate={onNavigate}>
+            <TranscriptItemRow
+              item={{ kind: 'assistant', key: 'm-rich-links', text: fence(ops) }}
+              executorId="dev-1"
+              executorOnline
+              visible
+              onPreviewImage={() => {}}
+            />
+          </NaraLinkNavigationProvider>
+        </I18nProvider>,
+      );
+    });
+    await settle();
+
+    const links = Array.from(container.querySelectorAll<HTMLAnchorElement>('a.rich-answer-link'));
+    expect(links).toHaveLength(3);
+    expect(links[0]!.getAttribute('target')).toBeNull();
+    expect(links[1]!.getAttribute('target')).toBeNull();
+    expect(links[2]!.getAttribute('target')).toBe('_blank');
+
+    await act(async () => {
+      links[0]!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+    });
+    expect(onNavigate).toHaveBeenCalledTimes(1);
+    expect(openSpy).not.toHaveBeenCalled();
+
+    const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>('button'));
+    const internalBtn = buttons.find((b) => b.textContent?.includes('Open thread'))!;
+    const relBtn = buttons.find((b) => b.textContent?.includes('Open settings'))!;
+    const unsafeBtn = buttons.find((b) => b.textContent?.includes('Blocked file'))!;
+    const externalBtn = buttons.find((b) => b.textContent?.includes('Open docs'))!;
+    expect(internalBtn).toBeDefined();
+    expect(relBtn.disabled).toBe(false);
+    expect(unsafeBtn.disabled).toBe(true);
+    expect(externalBtn).toBeDefined();
+
+    await act(async () => internalBtn.click());
+    expect(onNavigate).toHaveBeenCalledTimes(2);
+    expect(onNavigate).toHaveBeenLastCalledWith({
+      route: { kind: 'threads', statusMode: 'active', threadId: 'dev-1::s-2' },
+      hash: '',
+      href: '/threads/dev-1/s-2',
+    });
+    await act(async () => relBtn.click());
+    expect(onNavigate).toHaveBeenCalledTimes(3);
+    expect(onNavigate).toHaveBeenLastCalledWith({
+      route: { kind: 'settings', section: 'general' },
+      hash: '',
+      href: '/settings/general',
+    });
+    expect(openSpy).not.toHaveBeenCalled();
+
+    await act(async () => externalBtn.click());
+    expect(openSpy).toHaveBeenCalledWith(externalUrl, '_blank', 'noopener,noreferrer');
   });
 });

@@ -186,6 +186,23 @@ export function resolveWorkerThreadKey(
 }
 
 /**
+ * Returns every `?worker=` query alias that resolves to `worker` (session ID,
+ * worker ID, label, and optional cross-device remote session ID).
+ */
+export function getOrcaWorkerRouteIds(worker: OrcaTeamWorker): string[] {
+  return Array.from(
+    new Set(
+      [
+        worker.sessionId,
+        worker.workerId,
+        worker.label,
+        worker.executionDevice?.remoteSessionId,
+      ].filter((id): id is string => typeof id === 'string' && id.trim().length > 0),
+    ),
+  );
+}
+
+/**
  * Resolves which Worker should be selected given an explicit `?worker=` route hint.
  */
 export function resolveSelectedWorker(
@@ -195,13 +212,7 @@ export function resolveSelectedWorker(
   if (workers.length === 0) return null;
   const req = requestedWorkerId?.trim();
   if (req) {
-    const matched = workers.find(
-      (w) =>
-        w.sessionId === req ||
-        w.workerId === req ||
-        w.label === req ||
-        w.executionDevice?.remoteSessionId === req,
-    );
+    const matched = workers.find((w) => getOrcaWorkerRouteIds(w).includes(req));
     if (matched) return matched;
   }
   return workers.find((w) => w.focused) ?? workers[0] ?? null;
