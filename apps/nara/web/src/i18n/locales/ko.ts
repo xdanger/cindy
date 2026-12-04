@@ -54,6 +54,7 @@ const ko: MessageCatalog = {
   'threads.clearSearch': '검색 지우기',
   'threads.closeSearch': '검색 닫기',
   'threads.newThread': '새 스레드 ({shortcut})',
+  'threads.newThreadInProject': '{project}에서 새 스레드',
   'threads.noOnlineDevices': '온라인 기기가 없습니다',
   'threads.needYou': '확인 필요',
   'threads.needYouTooltip': '승인 또는 입력을 기다리는 스레드 필터링',

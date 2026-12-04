@@ -54,6 +54,7 @@ const fr: MessageCatalog = {
   'threads.clearSearch': 'Effacer la recherche',
   'threads.closeSearch': 'Fermer la recherche',
   'threads.newThread': 'Nouveau fil ({shortcut})',
+  'threads.newThreadInProject': 'Nouveau fil dans {project}',
   'threads.noOnlineDevices': 'Aucun appareil en ligne disponible',
   'threads.needYou': 'Action requise',
   'threads.needYouTooltip': 'Filtrer les fils en attente de votre approbation ou réponse',

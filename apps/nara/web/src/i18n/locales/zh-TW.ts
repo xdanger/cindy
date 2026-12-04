@@ -54,6 +54,7 @@ const zhTW: MessageCatalog = {
   'threads.clearSearch': '清除搜尋',
   'threads.closeSearch': '關閉搜尋',
   'threads.newThread': '新增任務（{shortcut}）',
+  'threads.newThreadInProject': '在 {project} 中新增任務',
   'threads.noOnlineDevices': '目前沒有在線裝置',
   'threads.needYou': '待處理',
   'threads.needYouTooltip': '篩選等待你核准或回覆的任務',

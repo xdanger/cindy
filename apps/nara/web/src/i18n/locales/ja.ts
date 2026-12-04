@@ -54,6 +54,7 @@ const ja: MessageCatalog = {
   'threads.clearSearch': '検索をクリア',
   'threads.closeSearch': '検索を閉じる',
   'threads.newThread': '新しいスレッド（{shortcut}）',
+  'threads.newThreadInProject': '{project} で新しいスレッド',
   'threads.noOnlineDevices': 'オンラインのデバイスがありません',
   'threads.needYou': '要対応',
   'threads.needYouTooltip': '承認または入力待ちのスレッドを絞り込み',

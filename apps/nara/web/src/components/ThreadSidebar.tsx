@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Archive,
   ArchiveRestore,
@@ -43,6 +44,7 @@ import {
   hasActiveFilters,
   listProjectFacets,
   NO_PROJECT_KEY,
+  resolveProjectGroupNewThreadTarget,
   TIME_RANGE_OPTIONS,
   type SidebarStatusFilter,
   type ThreadFiltersState,
@@ -141,6 +143,7 @@ export function ThreadSidebar({
   searchQuery,
   initialLoading,
   canCreateThread,
+  onlineRunnerIds,
   hasMoreOlder,
   shortcuts,
   isMobile = false,
@@ -157,6 +160,7 @@ export function ThreadSidebar({
   onSelectThread,
   onPrefetchThread,
   onNewThread,
+  onNewThreadForProject,
   contextMenuThreadId = null,
   renamingThreadId = null,
   onThreadContextMenu,
@@ -177,6 +181,7 @@ export function ThreadSidebar({
   searchQuery: string;
   initialLoading: boolean;
   canCreateThread: boolean;
+  onlineRunnerIds?: ReadonlySet<string>;
   hasMoreOlder: boolean;
   shortcuts: {
     toggleSidebar: string;
@@ -198,6 +203,7 @@ export function ThreadSidebar({
   /** The user is likely to open this thread next (hover dwell, keyboard focus, or press). */
   onPrefetchThread?: (thread: UnifiedThread) => void;
   onNewThread: () => void;
+  onNewThreadForProject?: (target: { executorId: string; workingDir: string }) => void;
   contextMenuThreadId?: string | null;
   renamingThreadId?: string | null;
   onThreadContextMenu?: (thread: UnifiedThread, position: { x: number; y: number }) => void;
@@ -213,6 +219,45 @@ export function ThreadSidebar({
   const hoverEnabled = !isMobile && !contextMenuThreadId && !renamingThreadId;
   const { hover, onRowPointerEnter, dismiss: dismissHover } = useThreadHoverCard(hoverEnabled);
   const prefetchIntent = useThreadPrefetchIntent(onPrefetchThread, selectedThreadId);
+  const projectActionTooltipId = useId();
+  const [projectActionTooltip, setProjectActionTooltip] = useState<{
+    key: string;
+    label: string;
+    top: number;
+    left: number;
+    below: boolean;
+  } | null>(null);
+  const showProjectActionTooltip = useCallback(
+    (key: string, label: string, el: HTMLElement) => {
+      const rect = el.getBoundingClientRect();
+      const below = rect.top < 40;
+      const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1024;
+      setProjectActionTooltip({
+        key,
+        label,
+        top: below ? rect.bottom + 6 : rect.top - 6,
+        left: Math.max(12, Math.min(rect.left + rect.width / 2, viewportWidth - 12)),
+        below,
+      });
+    },
+    [],
+  );
+  const dismissProjectActionTooltip = useCallback((key?: string) => {
+    setProjectActionTooltip((cur) => {
+      if (!cur) return null;
+      if (key !== undefined && cur.key !== key) return cur;
+      return null;
+    });
+  }, []);
+  useEffect(() => {
+    if (!projectActionTooltip) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.target instanceof Element && e.target.closest('.nara-group-new-thread-wrap')) return;
+      setProjectActionTooltip(null);
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    return () => window.removeEventListener('pointerdown', onPointerDown, true);
+  }, [projectActionTooltip]);
   let hoverCard: ReactNode = null;
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const filterWrapRef = useRef<HTMLDivElement | null>(null);
@@ -981,7 +1026,10 @@ export function ThreadSidebar({
         ref={threadListRef}
         className="nara-thread-list"
         role="list"
-        onScroll={dismissHover}
+        onScroll={() => {
+          dismissHover();
+          dismissProjectActionTooltip();
+        }}
         onContextMenu={(e) => {
           e.preventDefault();
         }}
@@ -1077,49 +1125,158 @@ export function ThreadSidebar({
                 const groupNeedsYou = group.threads.filter((th) => th.needsYou).length;
                 const groupRunning = group.threads.filter((th) => th.running).length;
                 const groupLabel = group.hasProject ? group.label : t('threads.filter.noProject');
+                const projectTarget =
+                  onNewThreadForProject && group.hasProject
+                    ? resolveProjectGroupNewThreadTarget(group, {
+                        allThreads: threads,
+                        onlineRunnerIds,
+                      })
+                    : null;
+                const canStartInProject = Boolean(canCreateThread && projectTarget?.online);
+                const targetDiffersFromHeaderPath = Boolean(
+                  projectTarget?.online &&
+                    group.fullPath &&
+                    projectTarget.workingDir !== group.fullPath,
+                );
+                const baseProjectNewThreadLabel = t('threads.newThreadInProject', {
+                  project: targetDiffersFromHeaderPath && projectTarget
+                    ? `${projectTarget.executorName} · ${projectTarget.workingDir}`
+                    : groupLabel,
+                });
+                const projectNewThreadLabel = !canCreateThread
+                  ? t('threads.noOnlineDevices')
+                  : projectTarget && !projectTarget.online
+                    ? t('threads.offlineTooltip', {
+                        title: baseProjectNewThreadLabel,
+                        device: projectTarget.executorName,
+                      })
+                    : baseProjectNewThreadLabel;
+                const projectTipActive = projectActionTooltip?.key === group.key;
+                const groupTitleAndRule = (
+                  <>
+                    <span className="nara-group-title-wrap">
+                      {group.hasProject && <FolderClosed size={13} className="nara-group-folder-icon" />}
+                      <span className="nara-group-label">{groupLabel}</span>
+                    </span>
+
+                    {collapsed && (groupNeedsYou > 0 || groupRunning > 0) && (
+                      <span className="nara-group-status-dots">
+                        {groupNeedsYou > 0 && (
+                          <span
+                            className="nara-needs-dot"
+                            title={t('threads.groupNeedYou', { count: groupNeedsYou })}
+                          />
+                        )}
+                        {groupRunning > 0 && (
+                          <span
+                            className="nara-running-dot"
+                            title={t('threads.groupRunning', { count: groupRunning })}
+                          />
+                        )}
+                      </span>
+                    )}
+
+                    <span className="nara-group-rule" aria-hidden="true" />
+                  </>
+                );
                 return (
                   <div
                     key={group.key}
                     className={`nara-project-group ${collapsed ? 'collapsed' : 'expanded'}`}
                   >
-                    <button
-                      type="button"
-                      className={`nara-group-header ${collapsed ? 'collapsed' : ''}`}
-                      aria-expanded={!collapsed}
-                      onClick={() => toggleGroupCollapsed(storageKey)}
-                      title={group.fullPath ?? groupLabel}
-                    >
-                      <span className="nara-group-title-wrap">
-                        {group.hasProject && <FolderClosed size={13} className="nara-group-folder-icon" />}
-                        <span className="nara-group-label">{groupLabel}</span>
-                      </span>
-
-                      {collapsed && (groupNeedsYou > 0 || groupRunning > 0) && (
-                        <span className="nara-group-status-dots">
-                          {groupNeedsYou > 0 && (
-                            <span
-                              className="nara-needs-dot"
-                              title={t('threads.groupNeedYou', { count: groupNeedsYou })}
-                            />
-                          )}
-                          {groupRunning > 0 && (
-                            <span
-                              className="nara-running-dot"
-                              title={t('threads.groupRunning', { count: groupRunning })}
-                            />
-                          )}
+                    {projectTarget ? (
+                      <div className={`nara-group-header-row ${collapsed ? 'collapsed' : ''}`}>
+                        <button
+                          type="button"
+                          className={`nara-group-header ${collapsed ? 'collapsed' : ''}`}
+                          aria-expanded={!collapsed}
+                          onClick={() => toggleGroupCollapsed(storageKey)}
+                          title={group.fullPath ?? groupLabel}
+                        >
+                          {groupTitleAndRule}
+                        </button>
+                        <span
+                          className="nara-group-new-thread-wrap"
+                          onPointerEnter={(e) => {
+                            if (e.pointerType !== 'mouse') return;
+                            showProjectActionTooltip(
+                              group.key,
+                              projectNewThreadLabel,
+                              e.currentTarget,
+                            );
+                          }}
+                          onPointerLeave={() => dismissProjectActionTooltip(group.key)}
+                          onClick={(e) => {
+                            if (canStartInProject) return;
+                            e.stopPropagation();
+                            if (projectTipActive) {
+                              dismissProjectActionTooltip(group.key);
+                            } else {
+                              showProjectActionTooltip(
+                                group.key,
+                                projectNewThreadLabel,
+                                e.currentTarget,
+                              );
+                            }
+                          }}
+                        >
+                          <button
+                            type="button"
+                            className="nara-group-new-thread-btn"
+                            disabled={!canStartInProject}
+                            aria-label={projectNewThreadLabel}
+                            aria-describedby={projectTipActive ? projectActionTooltipId : undefined}
+                            onFocus={(e) => {
+                              if (isMobile) return;
+                              showProjectActionTooltip(
+                                group.key,
+                                projectNewThreadLabel,
+                                e.currentTarget,
+                              );
+                            }}
+                            onBlur={() => dismissProjectActionTooltip(group.key)}
+                            onClick={() => {
+                              if (!canStartInProject) return;
+                              dismissHover();
+                              dismissProjectActionTooltip();
+                              onNewThreadForProject?.({
+                                executorId: projectTarget.executorId,
+                                workingDir: projectTarget.workingDir,
+                              });
+                            }}
+                          >
+                            <SquarePen size={13} strokeWidth={1.85} />
+                          </button>
                         </span>
-                      )}
-
-                      <span className="nara-group-rule" aria-hidden="true" />
-
-                      <span className="nara-group-meta">
-                        <span className="nara-group-count">{group.threads.length}</span>
-                        <span className="nara-group-chevron" aria-hidden="true">
-                          <ChevronDown size={12} strokeWidth={1.9} />
+                        <span
+                          className="nara-group-meta"
+                          aria-hidden="true"
+                          onClick={() => toggleGroupCollapsed(storageKey)}
+                        >
+                          <span className="nara-group-count">{group.threads.length}</span>
+                          <span className="nara-group-chevron">
+                            <ChevronDown size={12} strokeWidth={1.9} />
+                          </span>
                         </span>
-                      </span>
-                    </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        className={`nara-group-header ${collapsed ? 'collapsed' : ''}`}
+                        aria-expanded={!collapsed}
+                        onClick={() => toggleGroupCollapsed(storageKey)}
+                        title={group.fullPath ?? groupLabel}
+                      >
+                        {groupTitleAndRule}
+
+                        <span className="nara-group-meta">
+                          <span className="nara-group-count">{group.threads.length}</span>
+                          <span className="nara-group-chevron" aria-hidden="true">
+                            <ChevronDown size={12} strokeWidth={1.9} />
+                          </span>
+                        </span>
+                      </button>
+                    )}
                     {!collapsed && group.threads.map(renderThreadRow)}
                   </div>
                 );
@@ -1180,6 +1337,22 @@ export function ThreadSidebar({
       </div>
 
       {hoverCard}
+      {projectActionTooltip &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            id={projectActionTooltipId}
+            role="tooltip"
+            className={`nara-group-action-tooltip ${projectActionTooltip.below ? 'is-below' : ''}`}
+            style={{
+              top: projectActionTooltip.top,
+              left: projectActionTooltip.left,
+            }}
+          >
+            {projectActionTooltip.label}
+          </div>,
+          document.body,
+        )}
 
       <div className="nara-sidebar-footer">
         {hasMoreOlder && (

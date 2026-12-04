@@ -54,6 +54,7 @@ const zhHansLzh: MessageCatalog = {
   'threads.clearSearch': '清检索',
   'threads.closeSearch': '阖检索',
   'threads.newThread': '新开差事（{shortcut}）',
+  'threads.newThreadInProject': '于 {project} 新开差事',
   'threads.noOnlineDevices': '今无在线之机',
   'threads.needYou': '待示',
   'threads.needYouTooltip': '筛候君准许或覆音之差事',

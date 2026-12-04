@@ -54,6 +54,7 @@ const ptBR: MessageCatalog = {
   'threads.clearSearch': 'Limpar pesquisa',
   'threads.closeSearch': 'Fechar pesquisa',
   'threads.newThread': 'Novo tópico ({shortcut})',
+  'threads.newThreadInProject': 'Novo tópico em {project}',
   'threads.noOnlineDevices': 'Nenhum dispositivo online disponível',
   'threads.needYou': 'Aguardam você',
   'threads.needYouTooltip': 'Filtrar tópicos aguardando sua aprovação ou resposta',

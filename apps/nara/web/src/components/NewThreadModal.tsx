@@ -263,6 +263,7 @@ export function NewThreadModal({
   runners,
   threads = [],
   preferredExecutorId,
+  preferredWorkingDir,
   restoreDraft,
   sendShortcut,
   sendMode = DEFAULT_COMPOSER_SEND_MODE,
@@ -279,6 +280,7 @@ export function NewThreadModal({
   runners: RunnerDevice[];
   threads?: readonly UnifiedThread[];
   preferredExecutorId?: string | null;
+  preferredWorkingDir?: string | null;
   restoreDraft?: NewThreadDraftRestore | null;
   sendShortcut: string;
   sendMode?: ComposerSendMode;
@@ -292,7 +294,16 @@ export function NewThreadModal({
 }) {
   const { t } = useI18n();
   const onlineRunners = runners.filter((r) => r.online && r.remoteControlEnabled);
+  const onlineRunnerIdsKey = onlineRunners.map((r) => r.deviceId).join(',');
   const [executorId, setExecutorId] = useState<string>(() => {
+    if (preferredWorkingDir != null && preferredExecutorId) {
+      return onlineRunners.some((r) => r.deviceId === preferredExecutorId)
+        ? preferredExecutorId
+        : '';
+    }
+    if (preferredExecutorId && onlineRunners.some((r) => r.deviceId === preferredExecutorId)) {
+      return preferredExecutorId;
+    }
     const saved = readSavedExecutorId();
     if (saved && onlineRunners.some((r) => r.deviceId === saved)) return saved;
     return onlineRunners[0]?.deviceId ?? '';
@@ -350,13 +361,102 @@ export function NewThreadModal({
   const promptRef = useRef<string>(prompt);
   promptRef.current = prompt;
   const appliedSavedWorkdirKeyRef = useRef<string>('');
+  const appliedPreferredWorkdirRef = useRef<boolean>(false);
+  const activePreferredTargetRef = useRef<{ executorId: string; workingDir: string } | null>(null);
+  const launchedAsProjectRef = useRef<boolean>(false);
+  const activeProjectDraftKeyRef = useRef<string | null>(null);
+  const manualProjectRunnerIdRef = useRef<string | null>(null);
+  const projectExplicitModelRef = useRef<ModelSelectionState | null>(null);
+  const projectExplicitPermRef = useRef<SharedPermissionMode | null>(null);
+  const rehydrateGlobalOnNextOpenRef = useRef<boolean>(false);
+  const preserveGlobalDraftDuringRestoreRef = useRef<boolean>(false);
+  const [parkedProjectDraftCount, setParkedProjectDraftCount] = useState(0);
+  const projectAttachmentUploadMetaRef = useRef<
+    Map<string, { uploadedAt: number; uploadedTargetDeviceId: string }>
+  >(new Map());
+  const projectLaunchDraftsRef = useRef<
+    Map<
+      string,
+      {
+        prompt: string;
+        executorId: string;
+        manualRunnerId: string | null;
+        workingDir: string;
+        modelSelection: ModelSelectionState | null;
+        explicitModel: boolean;
+        permissionMode: SharedPermissionMode | null;
+        explicitPermission: boolean;
+        readyAttachments: Array<
+          PreservedDraftAttachment & {
+            uploadedAt?: number;
+            uploadedTargetDeviceId?: string;
+          }
+        >;
+        pendingFiles: File[];
+      }
+    >
+  >(new Map());
+  const restoreDraftRef = useRef<NewThreadDraftRestore | null>(restoreDraft ?? null);
+  restoreDraftRef.current = restoreDraft ?? null;
+  const preferredTargetPropRef = useRef<{
+    executorId: string | null;
+    workingDir: string | null;
+  }>({
+    executorId: preferredExecutorId ?? null,
+    workingDir: preferredWorkingDir ?? null,
+  });
+  preferredTargetPropRef.current = {
+    executorId: preferredExecutorId ?? null,
+    workingDir: preferredWorkingDir ?? null,
+  };
+  const appliedRestoreNonceRef = useRef<number | null>(null);
+  const hasPendingRestore = Boolean(
+    restoreDraft && appliedRestoreNonceRef.current !== restoreDraft.nonce,
+  );
+  const isProjectLaunch = Boolean(open && preferredWorkingDir != null && !hasPendingRestore);
+  const isProjectLaunchRef = useRef(isProjectLaunch);
+  isProjectLaunchRef.current = isProjectLaunch;
+  const projectLaunchKey =
+    preferredWorkingDir != null
+      ? `${accountScope || 'anonymous'}::project::${preferredExecutorId ?? ''}::${preferredWorkingDir}`
+      : null;
+  const awaitingTargetExecutor =
+    (isProjectLaunch &&
+      !appliedPreferredWorkdirRef.current &&
+      manualProjectRunnerIdRef.current === null &&
+      Boolean(preferredExecutorId) &&
+      executorId !== preferredExecutorId) ||
+    (hasPendingRestore &&
+      Boolean(restoreDraft?.executorId) &&
+      onlineRunners.some((r) => r.deviceId === restoreDraft!.executorId) &&
+      executorId !== restoreDraft!.executorId);
+  const awaitingTargetWorkingDir =
+    isProjectLaunch &&
+    !appliedPreferredWorkdirRef.current &&
+    preferredWorkingDir != null &&
+    normalizeWorkingDirPrefKey(workingDir) !== normalizeWorkingDirPrefKey(preferredWorkingDir);
 
-  // Keep scopeKey bound to accountScope (not `open`) so closing/reopening the modal
-  // preserves all attached files and in-flight uploads without discarding remote objects.
+  // Isolate project-header launches from the global draft attachment scope so opening or
+  // dismissing a project on Runner B never discards, re-uploads, or overwrites an unsent global
+  // draft's attachments from Runner A. Keep the last scope while closed so dismissing a project
+  // modal does not prematurely switch attachments back to the global scope before rehydration.
+  const lastAttachmentScopeKeyRef = useRef<string>(
+    isProjectLaunch && projectLaunchKey ? projectLaunchKey : accountScope || 'anonymous',
+  );
+  const prevAccountScopeForAttachRef = useRef(accountScope);
+  if (prevAccountScopeForAttachRef.current !== accountScope) {
+    prevAccountScopeForAttachRef.current = accountScope;
+    lastAttachmentScopeKeyRef.current =
+      isProjectLaunch && projectLaunchKey ? projectLaunchKey : accountScope || 'anonymous';
+  } else if (open) {
+    lastAttachmentScopeKeyRef.current =
+      isProjectLaunch && projectLaunchKey ? projectLaunchKey : accountScope || 'anonymous';
+  }
+  const attachmentScopeKey = lastAttachmentScopeKeyRef.current;
   const attachments = useComposerAttachments({
-    executorId,
-    scopeKey: accountScope || 'anonymous',
-    enabled: Boolean(executorId),
+    executorId: awaitingTargetExecutor ? '' : executorId,
+    scopeKey: attachmentScopeKey,
+    enabled: Boolean(executorId) && !awaitingTargetExecutor,
     discardOnScopeChange: false,
   });
   const openPickerRef = useRef<OpenComposerPicker>(openPicker);
@@ -399,7 +499,6 @@ export function NewThreadModal({
   >(new Map());
   const lastPersistedAttachmentsSigRef = useRef<string>('');
   const wasOpenRef = useRef(open);
-  const appliedRestoreNonceRef = useRef<number | null>(null);
   const stashedDraftRef = useRef<{
     executorId: string;
     prompt: string;
@@ -424,7 +523,11 @@ export function NewThreadModal({
   const revalidateExpiredAttachmentsRef = useRef(attachments.revalidateExpiredAttachments);
   revalidateExpiredAttachmentsRef.current = attachments.revalidateExpiredAttachments;
 
-  const hasPreservedDraft = submitting || prompt.trim().length > 0 || attachments.items.length > 0;
+  const hasPreservedDraft =
+    submitting ||
+    prompt.trim().length > 0 ||
+    attachments.items.length > 0 ||
+    parkedProjectDraftCount > 0;
   useEffect(() => {
     onDraftBusyChangeRef.current?.(hasPreservedDraft);
   }, [hasPreservedDraft]);
@@ -439,6 +542,13 @@ export function NewThreadModal({
           void api.discardUploadedAttachment(item.uploaded);
         }
       }
+      for (const savedProject of projectLaunchDraftsRef.current.values()) {
+        for (const item of savedProject.readyAttachments) {
+          void api.discardUploadedAttachment(item.uploaded);
+        }
+      }
+      projectLaunchDraftsRef.current.clear();
+      projectAttachmentUploadMetaRef.current.clear();
     };
   }, []);
 
@@ -607,7 +717,11 @@ export function NewThreadModal({
       shouldShowPermissionMenu(defaultPermissionMode, effectivePermissionMode));
 
   const slash = useSlashCommands({
-    enabled: open && Boolean(executorId),
+    enabled:
+      open &&
+      Boolean(executorId) &&
+      !awaitingTargetExecutor &&
+      !awaitingTargetWorkingDir,
     accountScope,
     executorId,
     agentKind: resolvedModel?.harness.id ?? 'claude-code',
@@ -795,7 +909,9 @@ export function NewThreadModal({
 
   const isRetainedAttachmentExpired = useCallback(
     (localId: string, uploaded: import('../attachments').NaraSerializedAttachment): boolean => {
-      const meta = draftAttachmentMetaRef.current.get(localId);
+      const meta =
+        draftAttachmentMetaRef.current.get(localId) ??
+        projectAttachmentUploadMetaRef.current.get(uploaded.path);
       if (!meta) return false;
       return !isUploadedRefReusable(
         {
@@ -812,6 +928,15 @@ export function NewThreadModal({
 
   const applySyncedDraft = useCallback(
     (synced: NewThreadDraft, targetScope: string) => {
+      // Keep explicit project launches and retries preserving a stashed global draft isolated
+      // from global draft sync; the global draft is rehydrated on the next global modal open.
+      if (
+        isProjectLaunchRef.current ||
+        launchedAsProjectRef.current ||
+        preserveGlobalDraftDuringRestoreRef.current
+      ) {
+        return;
+      }
       const gen = (hydrationGenRef.current += 1);
       suppressDraftSyncRef.current = true;
       // A draft synced from another tab carries choices made there, not this tab's directory pick.
@@ -1041,8 +1166,33 @@ export function NewThreadModal({
         .join('|'),
     [attachments.items],
   );
+  // Record upload timestamps for project-launch attachments so relay TTL expiry is enforced
+  // when reopening or submitting a parked project draft.
   useEffect(() => {
-    if (!accountScope || suppressDraftSyncRef.current || submitting) return;
+    if (!isProjectLaunch) return;
+    const nowMs = Date.now();
+    for (const item of attachments.items) {
+      if (item.uploaded?.path && !projectAttachmentUploadMetaRef.current.has(item.uploaded.path)) {
+        projectAttachmentUploadMetaRef.current.set(item.uploaded.path, {
+          uploadedAt: nowMs,
+          uploadedTargetDeviceId: item.targetDeviceId || activeExecutorIdRef.current,
+        });
+      }
+    }
+  }, [isProjectLaunch, attachments.items]);
+
+  useEffect(() => {
+    if (
+      !accountScope ||
+      suppressDraftSyncRef.current ||
+      submitting ||
+      isProjectLaunchRef.current ||
+      launchedAsProjectRef.current ||
+      rehydrateGlobalOnNextOpenRef.current ||
+      preserveGlobalDraftDuringRestoreRef.current
+    ) {
+      return;
+    }
     if (attachmentsPersistSig === lastPersistedAttachmentsSigRef.current) return;
     lastPersistedAttachmentsSigRef.current = attachmentsPersistSig;
 
@@ -1130,7 +1280,7 @@ export function NewThreadModal({
   useEffect(() => {
     if (open) {
       onRefreshRunnersRef.current?.();
-      if (accountScope) {
+      if (accountScope && !isProjectLaunch) {
         // Revalidate retained attachment references in case the tab sat open past Agent-Net media TTL.
         revalidateExpiredAttachmentsRef.current(isRetainedAttachmentExpired);
         // Download any cloud-backed attachment blobs that were deferred while the modal was closed.
@@ -1142,7 +1292,7 @@ export function NewThreadModal({
               void newThreadDraftStore
                 .ensureAttachmentFile(accountScope, att, { allowCloudDownload: true })
                 .then((file) => {
-                  if (hydrationGenRef.current !== gen) return;
+                  if (hydrationGenRef.current !== gen || isProjectLaunchRef.current) return;
                   if (file) savedLocalBlobsRef.current.add(att.blobId);
                   attachResolvedFileRef.current(att.blobId, file, activeExecutorIdRef.current);
                 });
@@ -1157,7 +1307,7 @@ export function NewThreadModal({
       void newThreadDraftStore.flushCloudSync(accountScope);
     }
     wasOpenRef.current = open;
-  }, [open, accountScope, isRetainedAttachmentExpired]);
+  }, [open, accountScope, isProjectLaunch, isRetainedAttachmentExpired]);
 
   useEffect(() => {
     if (!open) {
@@ -1167,6 +1317,62 @@ export function NewThreadModal({
       pendingSendClientIdRef.current = null;
       pendingCreatedThreadRef.current = null;
       appliedSavedWorkdirKeyRef.current = '';
+      appliedPreferredWorkdirRef.current = false;
+      activePreferredTargetRef.current = null;
+      const prevManualRunnerId = manualProjectRunnerIdRef.current;
+      manualProjectRunnerIdRef.current = null;
+      projectExplicitModelRef.current = null;
+      projectExplicitPermRef.current = null;
+      if (launchedAsProjectRef.current) {
+        const key = activeProjectDraftKeyRef.current;
+        if (key) {
+          const readyAttachments = attachments.items
+            .filter((item): item is typeof item & { uploaded: NonNullable<typeof item.uploaded> } =>
+              Boolean(item.uploaded),
+            )
+            .map((item) => {
+              const meta = projectAttachmentUploadMetaRef.current.get(item.uploaded.path);
+              return {
+                file: item.file,
+                uploaded: item.uploaded,
+                uploadedAt: meta?.uploadedAt,
+                uploadedTargetDeviceId:
+                  meta?.uploadedTargetDeviceId || item.targetDeviceId || activeExecutorIdRef.current,
+              };
+            });
+          const pendingFiles = attachments.items
+            .filter((item): item is typeof item & { file: File } => !item.uploaded && Boolean(item.file))
+            .map((item) => item.file);
+          if (
+            promptRef.current.trim().length > 0 ||
+            readyAttachments.length > 0 ||
+            pendingFiles.length > 0
+          ) {
+            projectLaunchDraftsRef.current.set(key, {
+              prompt: promptRef.current,
+              executorId: activeExecutorIdRef.current,
+              manualRunnerId: prevManualRunnerId,
+              workingDir: workingDirRef.current,
+              modelSelection: modelSelectionRef.current,
+              explicitModel: selectionSourceRef.current === 'explicit',
+              permissionMode: permissionModeRef.current,
+              explicitPermission: permissionSourceRef.current === 'explicit',
+              readyAttachments,
+              pendingFiles,
+            });
+          } else {
+            projectLaunchDraftsRef.current.delete(key);
+          }
+          setParkedProjectDraftCount(projectLaunchDraftsRef.current.size);
+        }
+        activeProjectDraftKeyRef.current = null;
+        launchedAsProjectRef.current = false;
+        rehydrateGlobalOnNextOpenRef.current = true;
+      }
+      if (preserveGlobalDraftDuringRestoreRef.current) {
+        preserveGlobalDraftDuringRestoreRef.current = false;
+        rehydrateGlobalOnNextOpenRef.current = true;
+      }
       dirPickShownModelRef.current = null;
       setLightboxImage(null);
       return;
@@ -1182,16 +1388,128 @@ export function NewThreadModal({
     const preferred = preferredExecutorId
       ? onlineRunners.find((r) => r.deviceId === preferredExecutorId)
       : undefined;
+
+    if (isProjectLaunch) {
+      if (!launchedAsProjectRef.current) {
+        launchedAsProjectRef.current = true;
+        activeProjectDraftKeyRef.current = projectLaunchKey;
+        const savedProjectDraft = projectLaunchKey
+          ? projectLaunchDraftsRef.current.get(projectLaunchKey) ?? null
+          : null;
+        if (savedProjectDraft) {
+          setPrompt(savedProjectDraft.prompt);
+          manualProjectRunnerIdRef.current = savedProjectDraft.manualRunnerId;
+          projectExplicitModelRef.current = savedProjectDraft.explicitModel
+            ? savedProjectDraft.modelSelection
+            : null;
+          projectExplicitPermRef.current = savedProjectDraft.explicitPermission
+            ? savedProjectDraft.permissionMode
+            : null;
+          const desiredRunnerId = savedProjectDraft.manualRunnerId ?? preferredExecutorId ?? savedProjectDraft.executorId;
+          const targetOnlineRunner = desiredRunnerId
+            ? onlineRunners.find((r) => r.deviceId === desiredRunnerId)
+            : undefined;
+          const targetExecForRestore = targetOnlineRunner?.deviceId ?? '';
+          if (targetExecForRestore) {
+            activePreferredTargetRef.current = {
+              executorId: targetExecForRestore,
+              workingDir: savedProjectDraft.workingDir,
+            };
+            appliedPreferredWorkdirRef.current = true;
+            workingDirRef.current = savedProjectDraft.workingDir;
+            setWorkingDir(savedProjectDraft.workingDir);
+            if (savedProjectDraft.readyAttachments.length > 0) {
+              const nowMs = Date.now();
+              const reusableItems: PreservedDraftAttachment[] = [];
+              const expiredItems: PreservedDraftAttachment[] = [];
+              for (const att of savedProjectDraft.readyAttachments) {
+                const stillReusable = isUploadedRefReusable(
+                  {
+                    uploaded: att.uploaded,
+                    uploadedTargetDeviceId: att.uploadedTargetDeviceId,
+                    uploadedAt: att.uploadedAt,
+                  },
+                  targetExecForRestore,
+                  nowMs,
+                );
+                if (stillReusable) {
+                  reusableItems.push({ file: att.file, uploaded: att.uploaded });
+                } else {
+                  expiredItems.push({ file: att.file, uploaded: att.uploaded });
+                }
+              }
+              if (reusableItems.length > 0 && expiredItems.length === 0) {
+                attachments.restoreReadyAttachments(reusableItems, targetExecForRestore, {
+                  reupload: false,
+                });
+              } else {
+                attachments.restoreReadyAttachments(
+                  savedProjectDraft.readyAttachments.map((att) => ({
+                    file: att.file,
+                    uploaded: att.uploaded,
+                  })),
+                  targetExecForRestore,
+                  { reupload: true },
+                );
+              }
+            }
+            if (savedProjectDraft.pendingFiles.length > 0) {
+              attachments.addFiles(savedProjectDraft.pendingFiles);
+            }
+          }
+        } else {
+          projectExplicitModelRef.current = null;
+          projectExplicitPermRef.current = null;
+          setPrompt('');
+          composerRef.current?.clear();
+        }
+      }
+      if (manualProjectRunnerIdRef.current !== null) {
+        // Keep the user's manually chosen Runner bound through disconnects and reconnects;
+        // disable sending while offline instead of silently moving prompt/attachments elsewhere.
+        const chosenRunner = onlineRunners.find(
+          (r) => r.deviceId === manualProjectRunnerIdRef.current,
+        );
+        const nextExec = chosenRunner ? chosenRunner.deviceId : '';
+        if (nextExec !== executorId) {
+          setExecutorId(nextExec);
+        }
+      } else if (preferredExecutorId) {
+        // Explicit project launches stay bound to their Runner and never silently fall back
+        // to another online machine if that Runner just went offline.
+        const nextExec = preferred ? preferred.deviceId : '';
+        if (nextExec !== executorId) {
+          setExecutorId(nextExec);
+        }
+      } else {
+        const fallback =
+          onlineRunners.find((r) => r.deviceId === executorId) ??
+          onlineRunners.find((r) => r.deviceId === saved) ??
+          onlineRunners[0];
+        if (fallback && fallback.deviceId !== executorId) {
+          setExecutorId(fallback.deviceId);
+        }
+      }
+      setTimeout(() => composerRef.current?.focus('end'), 20);
+      return;
+    }
+
+    const returningFromProjectLaunch = rehydrateGlobalOnNextOpenRef.current;
+    if (returningFromProjectLaunch && !restoreTarget) {
+      rehydrateGlobalOnNextOpenRef.current = false;
+      if (accountScope) {
+        applySyncedDraft(newThreadDraftStore.getDraft(accountScope), accountScope);
+      }
+    }
+
     const draftTarget = draftExecutorIdRef.current
       ? onlineRunners.find((r) => r.deviceId === draftExecutorIdRef.current)
       : undefined;
-    const valid =
-      restoreTarget ??
-      preferred ??
-      draftTarget ??
-      onlineRunners.find((r) => r.deviceId === executorId) ??
-      onlineRunners.find((r) => r.deviceId === saved) ??
-      onlineRunners[0];
+    const savedRunner = saved ? onlineRunners.find((r) => r.deviceId === saved) : undefined;
+    const currentRunner = onlineRunners.find((r) => r.deviceId === executorId);
+    const valid = returningFromProjectLaunch
+      ? (restoreTarget ?? preferred ?? draftTarget ?? savedRunner ?? currentRunner ?? onlineRunners[0])
+      : (restoreTarget ?? preferred ?? draftTarget ?? currentRunner ?? savedRunner ?? onlineRunners[0]);
     if (valid && valid.deviceId !== executorId) {
       if (draftTarget && valid.deviceId === draftTarget.deviceId) {
         prevExecutorIdRef.current = valid.deviceId;
@@ -1199,20 +1517,70 @@ export function NewThreadModal({
       setExecutorId(valid.deviceId);
     }
     setTimeout(() => composerRef.current?.focus('end'), 20);
-  }, [open, preferredExecutorId, restoreDraft, runners.length]);
+  }, [
+    open,
+    accountScope,
+    isProjectLaunch,
+    projectLaunchKey,
+    preferredExecutorId,
+    restoreDraft,
+    onlineRunnerIdsKey,
+    applySyncedDraft,
+  ]);
 
   useEffect(() => {
-    if (!open || !executorId) return;
+    if (!open || !executorId || awaitingTargetExecutor) return;
     let active = true;
     let liveSettled = false;
     const releaseDevice = api.retainDeviceConfig(executorId);
 
     prevExecutorIdRef.current = executorId;
-    // Apply the draft's Runner-bound working directory if it belongs to this Runner;
-    // otherwise apply the Runner's own saved working directory when switching executors/accounts.
+    // Apply an explicit project target from the caller (e.g. sidebar project new-thread action)
+    // once per modal open and preserve it across roster retries; otherwise apply the draft's
+    // Runner-bound working directory if it belongs to this Runner, or fall back to saved workdir.
     const workdirKey = `${accountScope}::${executorId}`;
+    const currentRestoreDraft = restoreDraftRef.current;
+    const hasPendingRestoreDraft = Boolean(
+      currentRestoreDraft && appliedRestoreNonceRef.current !== currentRestoreDraft.nonce,
+    );
+    const {
+      executorId: propPreferredExec,
+      workingDir: propPreferredDir,
+    } = preferredTargetPropRef.current;
+    const preferredDirForExecutor =
+      !hasPendingRestoreDraft &&
+      !appliedPreferredWorkdirRef.current &&
+      propPreferredDir != null &&
+      (!propPreferredExec || executorId === propPreferredExec)
+        ? propPreferredDir
+        : null;
+    const activeProjectDir =
+      activePreferredTargetRef.current &&
+      activePreferredTargetRef.current.executorId === executorId
+        ? activePreferredTargetRef.current.workingDir
+        : null;
     let resolvedWorkingDir = workingDirRef.current;
-    if (
+    if (preferredDirForExecutor !== null) {
+      appliedPreferredWorkdirRef.current = true;
+      activePreferredTargetRef.current = {
+        executorId,
+        workingDir: preferredDirForExecutor,
+      };
+      appliedSavedWorkdirKeyRef.current = workdirKey;
+      resolvedWorkingDir = preferredDirForExecutor;
+      if (workingDirRef.current !== resolvedWorkingDir) {
+        workingDirRef.current = resolvedWorkingDir;
+        setWorkingDir(resolvedWorkingDir);
+      }
+    } else if (activeProjectDir !== null) {
+      appliedSavedWorkdirKeyRef.current = workdirKey;
+      resolvedWorkingDir = activeProjectDir;
+      if (workingDirRef.current !== resolvedWorkingDir) {
+        workingDirRef.current = resolvedWorkingDir;
+        setWorkingDir(resolvedWorkingDir);
+      }
+    } else if (
+      !isProjectLaunchRef.current &&
       draftExecutorIdRef.current &&
       executorId === draftExecutorIdRef.current &&
       draftWorkingDirRef.current !== null
@@ -1230,11 +1598,17 @@ export function NewThreadModal({
       setWorkingDir(resolvedWorkingDir);
     }
 
+    const draftMatchesTarget =
+      !isProjectLaunchRef.current &&
+      (!draftExecutorIdRef.current || draftExecutorIdRef.current === executorId);
+    const projectExplicitModel = isProjectLaunchRef.current
+      ? projectExplicitModelRef.current
+      : null;
     const draftModel =
-      draftModelSelectionRef.current &&
-      (!draftExecutorIdRef.current || draftExecutorIdRef.current === executorId)
+      projectExplicitModel ??
+      (draftModelSelectionRef.current && draftMatchesTarget
         ? draftModelSelectionRef.current
-        : null;
+        : null);
     const dirSaved = draftModel
       ? null
       : readSavedDirModelSelection(executorId, resolvedWorkingDir);
@@ -1259,11 +1633,14 @@ export function NewThreadModal({
     modelSelectionRef.current = initialSelection;
     setModelSelection(initialSelection);
 
+    const projectExplicitPerm = isProjectLaunchRef.current
+      ? projectExplicitPermRef.current
+      : null;
     const draftPerm =
-      draftPermissionModeRef.current &&
-      (!draftExecutorIdRef.current || draftExecutorIdRef.current === executorId)
+      projectExplicitPerm ??
+      (draftPermissionModeRef.current && draftMatchesTarget
         ? draftPermissionModeRef.current
-        : null;
+        : null);
     if (draftPerm) {
       permissionSourceRef.current = 'explicit';
       setHasExplicitDraftPermission(true);
@@ -1388,7 +1765,7 @@ export function NewThreadModal({
       active = false;
       releaseDevice();
     };
-  }, [open, accountScope, executorId, rosterReloadNonce, applyMetaState, t]);
+  }, [open, accountScope, executorId, awaitingTargetExecutor, rosterReloadNonce, applyMetaState, t]);
 
   // Restore a failed new-task draft into the modal once the target executor is active,
   // or restore any previously stashed modal draft the next time the modal opens normally.
@@ -1398,6 +1775,7 @@ export function NewThreadModal({
       const targetOnline = onlineRunners.some((r) => r.deviceId === restoreDraft.executorId);
       if (targetOnline && executorId !== restoreDraft.executorId) return;
       appliedRestoreNonceRef.current = restoreDraft.nonce;
+      activePreferredTargetRef.current = null;
       restoreStashedOnNextOpenRef.current = false;
       prevExecutorIdRef.current = executorId;
       // Preserve any existing unsent modal draft (including attachments) before replacing it.
@@ -1410,7 +1788,19 @@ export function NewThreadModal({
       const hasExistingDraft = prompt.trim().length > 0 || existingUploadedFiles.length > 0;
       const differsFromRestore =
         prompt.trim() !== nextPrompt.trim() || existingUploadedFiles.length > 0;
-      if (hasExistingDraft && differsFromRestore && !stashedDraftRef.current) {
+      const persistedGlobalDraft =
+        accountScope && rehydrateGlobalOnNextOpenRef.current
+          ? newThreadDraftStore.getDraft(accountScope)
+          : null;
+      const hasUntouchedGlobalDraft = Boolean(
+        persistedGlobalDraft && hasMeaningfulNewThreadDraft(persistedGlobalDraft),
+      );
+      if (hasUntouchedGlobalDraft) {
+        // Failed project send opened for Edit while an unrelated global draft still lives in
+        // newThreadDraftStore: keep the retry isolated so editing/resubmitting never overwrites
+        // or clears that global draft, and rehydrate it on the next global open.
+        preserveGlobalDraftDuringRestoreRef.current = true;
+      } else if (hasExistingDraft && differsFromRestore && !stashedDraftRef.current) {
         stashedDraftRef.current = {
           executorId,
           prompt,
@@ -1423,17 +1813,22 @@ export function NewThreadModal({
           attachments: existingUploadedFiles,
         };
       }
+      rehydrateGlobalOnNextOpenRef.current = false;
       setPrompt(nextPrompt);
       const restoredDir = restoreDraft.workingDir ?? '';
       workingDirRef.current = restoredDir;
       setWorkingDir(restoredDir);
       setError(restoreDraft.error ?? null);
-      draftExecutorIdRef.current = executorId;
-      draftWorkingDirRef.current = restoredDir;
+      if (!preserveGlobalDraftDuringRestoreRef.current) {
+        draftExecutorIdRef.current = executorId;
+        draftWorkingDirRef.current = restoredDir;
+      }
       if (restoreDraft.modelSelection) {
         desiredSelectionRef.current = restoreDraft.modelSelection;
         selectionSourceRef.current = 'explicit';
-        draftModelSelectionRef.current = restoreDraft.modelSelection;
+        if (!preserveGlobalDraftDuringRestoreRef.current) {
+          draftModelSelectionRef.current = restoreDraft.modelSelection;
+        }
         modelSelectionRef.current = restoreDraft.modelSelection;
         setModelSelection(restoreDraft.modelSelection);
       }
@@ -1443,12 +1838,16 @@ export function NewThreadModal({
       if (appliedRestoredPerm) {
         permissionSourceRef.current = 'explicit';
         setHasExplicitDraftPermission(true);
-        draftPermissionModeRef.current = appliedRestoredPerm;
+        if (!preserveGlobalDraftDuringRestoreRef.current) {
+          draftPermissionModeRef.current = appliedRestoredPerm;
+        }
         permissionModeRef.current = appliedRestoredPerm;
         setPermissionMode(appliedRestoredPerm);
       } else {
         setHasExplicitDraftPermission(false);
-        draftPermissionModeRef.current = null;
+        if (!preserveGlobalDraftDuringRestoreRef.current) {
+          draftPermissionModeRef.current = null;
+        }
         const dirSavedPerm = executorId
           ? readSavedDirPermissionMode(executorId, restoredDir)
           : null;
@@ -1459,7 +1858,7 @@ export function NewThreadModal({
       attachments.restoreReadyAttachments(restoreDraft.attachments ?? [], executorId, {
         reupload: Boolean(restoreDraft.keepProtected) || !sameDevice,
       });
-      if (accountScope) {
+      if (accountScope && !preserveGlobalDraftDuringRestoreRef.current) {
         newThreadDraftStore.updateDraft(
           accountScope,
           {
@@ -1476,7 +1875,7 @@ export function NewThreadModal({
       return;
     }
 
-    if (!restoreDraft && restoreStashedOnNextOpenRef.current && stashedDraftRef.current) {
+    if (!restoreDraft && !isProjectLaunch && restoreStashedOnNextOpenRef.current && stashedDraftRef.current) {
       const stashed = stashedDraftRef.current;
       stashedDraftRef.current = null;
       restoreStashedOnNextOpenRef.current = false;
@@ -1627,7 +2026,7 @@ export function NewThreadModal({
   // Subscribe to real-time DeviceConfigSyncStore updates (driven by persistent `sessions`
   // push channels: provider, agents, favorites, model-catalog, plugins, draft, workdirs).
   useEffect(() => {
-    if (!open || !executorId) return;
+    if (!open || !executorId || awaitingTargetExecutor) return;
     return api.subscribeEvents((event) => {
       if (event.type !== 'device-config' || event.data.deviceId !== executorId) return;
       const snap = api.getDeviceConfigSnapshot(executorId);
@@ -1640,7 +2039,7 @@ export function NewThreadModal({
         setLoadingRoster(false);
       }
     });
-  }, [open, executorId, applyMetaState]);
+  }, [open, executorId, awaitingTargetExecutor, applyMetaState]);
 
   // Re-evaluate directory thread history when `threads` finishes syncing after the model
   // catalog is already loaded (e.g. cold boot with cached runner meta), without overriding
@@ -1724,7 +2123,11 @@ export function NewThreadModal({
     dirPickShownModelRef.current = null;
     desiredSelectionRef.current = next;
     selectionSourceRef.current = 'explicit';
-    draftModelSelectionRef.current = next;
+    if (isProjectLaunchRef.current) {
+      projectExplicitModelRef.current = next;
+    } else if (!preserveGlobalDraftDuringRestoreRef.current) {
+      draftModelSelectionRef.current = next;
+    }
     pendingCreatedThreadRef.current = null;
     modelSelectionRef.current = next;
     setModelSelection(next);
@@ -1732,6 +2135,8 @@ export function NewThreadModal({
     if (
       accountScope &&
       !suppressDraftSyncRef.current &&
+      !isProjectLaunchRef.current &&
+      !preserveGlobalDraftDuringRestoreRef.current &&
       (promptRef.current.trim().length > 0 ||
         workingDirRef.current.trim().length > 0 ||
         attachments.items.length > 0)
@@ -1740,6 +2145,7 @@ export function NewThreadModal({
         accountScope,
         {
           executorId,
+          workingDir: workingDirRef.current,
           modelSelection: next,
         },
         { immediatePersist: true },
@@ -1750,7 +2156,11 @@ export function NewThreadModal({
   const handleSelectPermissionMode = (next: SharedPermissionMode) => {
     permissionSourceRef.current = 'explicit';
     setHasExplicitDraftPermission(true);
-    draftPermissionModeRef.current = next;
+    if (isProjectLaunchRef.current) {
+      projectExplicitPermRef.current = next;
+    } else if (!preserveGlobalDraftDuringRestoreRef.current) {
+      draftPermissionModeRef.current = next;
+    }
     pendingCreatedThreadRef.current = null;
     permissionModeRef.current = next;
     setPermissionMode(next);
@@ -1758,6 +2168,8 @@ export function NewThreadModal({
     if (
       accountScope &&
       !suppressDraftSyncRef.current &&
+      !isProjectLaunchRef.current &&
+      !preserveGlobalDraftDuringRestoreRef.current &&
       (promptRef.current.trim().length > 0 ||
         workingDirRef.current.trim().length > 0 ||
         attachments.items.length > 0)
@@ -1766,6 +2178,7 @@ export function NewThreadModal({
         accountScope,
         {
           executorId,
+          workingDir: workingDirRef.current,
           permissionMode: next,
         },
         { immediatePersist: true },
@@ -1871,23 +2284,33 @@ export function NewThreadModal({
         .map((item) => ({ file: item.file, uploaded: item.uploaded }));
       attachments.beginSubmission(readyAttachments);
       attachments.endSubmission(readyAttachments, { accepted: true });
+      const submittingProjectLaunch = isProjectLaunchRef.current;
+      const keepGlobalDraft = submittingProjectLaunch || preserveGlobalDraftDuringRestoreRef.current;
+      if (submittingProjectLaunch && activeProjectDraftKeyRef.current) {
+        projectLaunchDraftsRef.current.delete(activeProjectDraftKeyRef.current);
+        setParkedProjectDraftCount(projectLaunchDraftsRef.current.size);
+      }
       pendingSendClientIdRef.current = null;
       pendingCreatedThreadRef.current = null;
-      restoreStashedOnNextOpenRef.current = Boolean(stashedDraftRef.current);
+      if (!keepGlobalDraft) {
+        restoreStashedOnNextOpenRef.current = Boolean(stashedDraftRef.current);
+      }
       suppressDraftSyncRef.current = true;
-      draftExecutorIdRef.current = '';
-      draftWorkingDirRef.current = null;
-      draftModelSelectionRef.current = null;
-      draftPermissionModeRef.current = null;
+      if (!keepGlobalDraft) {
+        draftExecutorIdRef.current = '';
+        draftWorkingDirRef.current = null;
+        draftModelSelectionRef.current = null;
+        draftPermissionModeRef.current = null;
+        savedLocalBlobsRef.current.clear();
+        draftAttachmentMetaRef.current.clear();
+        lastPersistedAttachmentsSigRef.current = '';
+      }
       setHasExplicitDraftPermission(false);
-      savedLocalBlobsRef.current.clear();
-      draftAttachmentMetaRef.current.clear();
-      lastPersistedAttachmentsSigRef.current = '';
       setPrompt('');
       composerRef.current?.clear();
       setSubmitting(false);
       attachments.clearAll({ discardRemote: false });
-      if (accountScope) {
+      if (accountScope && !keepGlobalDraft) {
         newThreadDraftStore.clearDraft(accountScope, { keepExecutorAndModel: true });
       }
       queueMicrotask(() => {
@@ -1931,21 +2354,29 @@ export function NewThreadModal({
         });
       }
       attachments.endSubmission(readyAttachments, { accepted: true });
+      const submittingProjectLaunch = isProjectLaunchRef.current;
+      const keepGlobalDraft = submittingProjectLaunch || preserveGlobalDraftDuringRestoreRef.current;
+      if (submittingProjectLaunch && activeProjectDraftKeyRef.current) {
+        projectLaunchDraftsRef.current.delete(activeProjectDraftKeyRef.current);
+        setParkedProjectDraftCount(projectLaunchDraftsRef.current.size);
+      }
       pendingSendClientIdRef.current = null;
       pendingCreatedThreadRef.current = null;
       suppressDraftSyncRef.current = true;
-      draftExecutorIdRef.current = '';
-      draftWorkingDirRef.current = null;
-      draftModelSelectionRef.current = null;
-      draftPermissionModeRef.current = null;
+      if (!keepGlobalDraft) {
+        draftExecutorIdRef.current = '';
+        draftWorkingDirRef.current = null;
+        draftModelSelectionRef.current = null;
+        draftPermissionModeRef.current = null;
+        savedLocalBlobsRef.current.clear();
+        draftAttachmentMetaRef.current.clear();
+        lastPersistedAttachmentsSigRef.current = '';
+      }
       setHasExplicitDraftPermission(false);
-      savedLocalBlobsRef.current.clear();
-      draftAttachmentMetaRef.current.clear();
-      lastPersistedAttachmentsSigRef.current = '';
       setPrompt('');
       composerRef.current?.clear();
       attachments.clearAll({ discardRemote: false });
-      if (accountScope) {
+      if (accountScope && !keepGlobalDraft) {
         newThreadDraftStore.clearDraft(accountScope, { keepExecutorAndModel: true });
       }
       queueMicrotask(() => {
@@ -2168,7 +2599,12 @@ export function NewThreadModal({
               if (submitting) return;
               invalidatePendingSend();
               setPrompt(nextValue);
-              if (accountScope && !suppressDraftSyncRef.current) {
+              if (
+                accountScope &&
+                !suppressDraftSyncRef.current &&
+                !isProjectLaunchRef.current &&
+                !preserveGlobalDraftDuringRestoreRef.current
+              ) {
                 const retainOfflineTarget =
                   Boolean(draftExecutorIdRef.current) &&
                   draftExecutorIdRef.current !== activeExecutorIdRef.current;
@@ -2276,20 +2712,32 @@ export function NewThreadModal({
               onSelect={(nextId) => {
                 const changed = nextId !== executorId;
                 if (changed) {
+                  activePreferredTargetRef.current = null;
+                  if (isProjectLaunchRef.current) {
+                    manualProjectRunnerIdRef.current = nextId;
+                    projectExplicitModelRef.current = null;
+                    projectExplicitPermRef.current = null;
+                  }
                   pendingSendClientIdRef.current = null;
                   pendingCreatedThreadRef.current = null;
-                  draftExecutorIdRef.current = nextId;
-                  draftWorkingDirRef.current = null;
-                  draftModelSelectionRef.current = null;
-                  draftPermissionModeRef.current = null;
+                  if (!isProjectLaunchRef.current && !preserveGlobalDraftDuringRestoreRef.current) {
+                    draftExecutorIdRef.current = nextId;
+                    draftWorkingDirRef.current = null;
+                    draftModelSelectionRef.current = null;
+                    draftPermissionModeRef.current = null;
+                  }
                   setWorkingDir('');
                 }
                 setExecutorId(nextId);
-                writeSavedExecutorId(nextId);
+                if (!isProjectLaunchRef.current && !preserveGlobalDraftDuringRestoreRef.current) {
+                  writeSavedExecutorId(nextId);
+                }
                 if (
                   changed &&
                   accountScope &&
                   !suppressDraftSyncRef.current &&
+                  !isProjectLaunchRef.current &&
+                  !preserveGlobalDraftDuringRestoreRef.current &&
                   (promptRef.current.trim().length > 0 ||
                     workingDirRef.current.trim().length > 0 ||
                     attachments.items.length > 0)
@@ -2333,6 +2781,7 @@ export function NewThreadModal({
               open={openPicker === 'workdir'}
               onOpenChange={(next) => setOpenPicker(next ? 'workdir' : null)}
               onSelect={(nextDir) => {
+                activePreferredTargetRef.current = null;
                 const prevDir = workingDirRef.current;
                 const dirChanged =
                   normalizeWorkingDirPrefKey(nextDir) !== normalizeWorkingDirPrefKey(prevDir);
@@ -2344,6 +2793,10 @@ export function NewThreadModal({
                 writeSavedWorkingDir(executorId, nextDir);
 
                 if (dirChanged) {
+                  if (isProjectLaunchRef.current) {
+                    projectExplicitModelRef.current = null;
+                    projectExplicitPermRef.current = null;
+                  }
                   const currentShown: ShownModelSnapshot | null =
                     shownModelRouteKey !== null
                       ? {
@@ -2415,7 +2868,12 @@ export function NewThreadModal({
                   }
                 }
 
-                if (accountScope && !suppressDraftSyncRef.current) {
+                if (
+                  accountScope &&
+                  !suppressDraftSyncRef.current &&
+                  !isProjectLaunchRef.current &&
+                  !preserveGlobalDraftDuringRestoreRef.current
+                ) {
                   draftExecutorIdRef.current = activeExecutorIdRef.current;
                   draftWorkingDirRef.current = nextDir;
                   newThreadDraftStore.updateDraft(

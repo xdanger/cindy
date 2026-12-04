@@ -54,6 +54,7 @@ const de: MessageCatalog = {
   'threads.clearSearch': 'Suche leeren',
   'threads.closeSearch': 'Suche schließen',
   'threads.newThread': 'Neuer Thread ({shortcut})',
+  'threads.newThreadInProject': 'Neuer Thread in {project}',
   'threads.noOnlineDevices': 'Keine Online-Geräte verfügbar',
   'threads.needYou': 'Braucht dich',
   'threads.needYouTooltip': 'Threads filtern, die auf deine Genehmigung oder Eingabe warten',
