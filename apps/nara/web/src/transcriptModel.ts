@@ -239,6 +239,8 @@ export interface LiveStreamingTool {
   acpKind?: string;
   detail?: string;
   toolUseId?: string;
+  /** Host metadata of the event; marks calls made inside a subagent. */
+  agentMeta?: Record<string, unknown> | null;
 }
 
 export type LiveStreamingEntry =
@@ -338,7 +340,7 @@ export function formatActivityDuration(ms: number, locale: SupportedLocale = 'en
     : translate(locale, 'thread.activity.duration.minutesSeconds', { minutes, seconds });
 }
 
-function parseContent(raw: unknown): unknown {
+export function parseContent(raw: unknown): unknown {
   if (raw == null) return '';
   if (typeof raw === 'string') {
     const trimmed = raw.trim();

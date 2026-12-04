@@ -169,4 +169,34 @@ describe('pendingThreadCreation helpers', () => {
       isPendingCreationConfirmedByMessage(pending, { ...authoritative, clientId: 'other-cid' }),
     ).toBe(false);
   });
+
+  // Basis: the host re-sends a Codex plan row under its existing id when the turn ends. Dropping
+  //   it as a duplicate left the finished plan pinned above the composer as if still running.
+  // Minimal failing input: a held `update_plan` row, then the same id with `terminalPlanSnapshot`.
+  it('applies the closing version of a held plan row, and still ignores other repeats', () => {
+    const plan = (extra?: Record<string, unknown>): RawMessage => ({
+      id: 'row-1',
+      clientId: 'row-1',
+      rowid: 7,
+      toolUseId: 'plan:turn-1',
+      role: 'tool_use',
+      content: { toolName: 'update_plan', input: { plan: [{ step: 'a', status: 'in_progress' }] }, ...extra },
+    });
+    const held = [plan()];
+
+    const { rowid: _rowid, ...pushedSealed } = plan({ terminalPlanSnapshot: true });
+    const sealed = upsertPushedMessage(held, pushedSealed);
+    expect(sealed).toHaveLength(1);
+    expect((sealed[0]!.content as Record<string, unknown>).terminalPlanSnapshot).toBe(true);
+    expect(sealed[0]!.rowid).toBe(7);
+
+    const failed = upsertPushedMessage(held, {
+      ...plan(),
+      content: JSON.stringify({ toolName: 'update_plan', input: { plan: [] }, turnCompleted: false }),
+    });
+    expect(failed[0]!.content).toContain('"turnCompleted":false');
+
+    // An ordinary repeat may be older than the row a history read already brought in.
+    expect(upsertPushedMessage(sealed, plan())).toBe(sealed);
+  });
 });

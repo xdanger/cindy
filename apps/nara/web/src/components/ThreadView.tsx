@@ -126,8 +126,10 @@ import { buildTranscriptRows, findWorkFoldKeyForClientId, type WorkFoldChild } f
 import { derivePrSignal } from '../prStatus';
 import { useThreadPrStatus } from '../useThreadPrStatus';
 import { resolveFilePreviewTarget, type FilePreviewTarget } from '../filePreview';
+import { deriveThreadPlan } from '../agentPlan';
 import type { HistoryWorkReference } from '../historyView';
 import { ActivityGroup, type ActivityFileLinks } from './ActivityGroup';
+import { PlanDock } from './PlanDock';
 import { FilePreviewModal } from './FilePreviewModal';
 import { TurnFold } from './TurnFold';
 import { PrStatusPanel } from './PrStatusPanel';
@@ -3660,6 +3662,14 @@ export function ThreadView({
       }),
     [visibleMessages, hasStreaming, streaming, inTurn, pendingInteractionIds],
   );
+  const threadPlan = useMemo(
+    () =>
+      deriveThreadPlan(visibleMessages, hasStreaming ? streaming : null, {
+        inTurn,
+        taskHistoryMayBeIncomplete: hasMoreOlder,
+      }),
+    [visibleMessages, hasStreaming, streaming, inTurn, hasMoreOlder],
+  );
   const trailingTranscriptItem = transcriptItems[transcriptItems.length - 1];
   const hasTrailingRunningActivity =
     trailingTranscriptItem?.kind === 'activity' && trailingTranscriptItem.running;
@@ -4770,6 +4780,12 @@ export function ThreadView({
           aria-hidden={hideComposerForInteraction && !hasComposerAuxStrip ? true : undefined}
           onPointerMove={handleComposerPointerMove}
         >
+          <PlanDock
+            key={activeThread.id}
+            plan={threadPlan}
+            running={inTurn}
+            hidden={hideComposerForInteraction}
+          />
           {pendingCreation?.status === 'error' && pendingCreation.error && (
             <div className="nara-msg-error nara-input-error-bar" role="alert">
               <span className="nara-input-error-text">

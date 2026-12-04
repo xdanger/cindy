@@ -5875,6 +5875,199 @@ a.nara-pr-card:focus-visible {
   color: var(--nara-fg);
 }
 
+/* ─── Plan Dock ────────────────────────────────────────────────────────────
+   The agent's task list above the composer. One quiet row at rest; it opens
+   into the full list. */
+.nara-plan-dock {
+  margin-bottom: 6px;
+  border-radius: 12px;
+  border: 1px solid var(--nara-border);
+  background: var(--nara-subtle);
+  font-size: 0.78125rem;
+  overflow: hidden;
+}
+
+.nara-plan-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  padding: 0 10px;
+  border: none;
+  background: transparent;
+  color: var(--nara-fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.nara-plan-head:hover {
+  background: var(--nara-hover);
+}
+
+.nara-plan-head:focus-visible {
+  outline: 2px solid var(--nara-ring);
+  outline-offset: -2px;
+  border-radius: 12px;
+}
+
+.nara-plan-ring {
+  position: relative;
+  display: inline-flex;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+.nara-plan-ring-track,
+.nara-plan-step-track {
+  stroke: var(--nara-border-strong);
+}
+
+.nara-plan-ring-fill {
+  stroke: var(--nara-accent);
+  transition: stroke-dashoffset 0.4s ease, stroke 0.2s ease;
+}
+
+.nara-plan-ring.is-done .nara-plan-ring-fill {
+  stroke: var(--nara-green);
+}
+
+.nara-plan-ring-check {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  color: var(--nara-green);
+}
+
+.nara-plan-count {
+  flex-shrink: 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--nara-fg-secondary);
+}
+
+.nara-plan-summary {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-plan-dock.is-expanded .nara-plan-summary {
+  color: var(--nara-fg-muted);
+}
+
+.nara-plan-chevron {
+  flex-shrink: 0;
+  color: var(--nara-fg-muted);
+  transition: transform 0.18s ease;
+}
+
+.nara-plan-dock.is-expanded .nara-plan-chevron {
+  transform: rotate(180deg);
+}
+
+.nara-plan-list {
+  display: flex;
+  flex-direction: column;
+  max-height: min(40vh, 264px);
+  margin: 0;
+  padding: 0 10px 8px;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.nara-plan-list:focus-visible {
+  outline: 2px solid var(--nara-ring);
+  outline-offset: -2px;
+  border-radius: 0 0 12px 12px;
+}
+
+.nara-plan-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 3px 0;
+  line-height: 1.45;
+  color: var(--nara-fg-secondary);
+}
+
+.nara-plan-step.is-in_progress {
+  color: var(--nara-fg);
+  font-weight: 500;
+}
+
+.nara-plan-step.is-completed {
+  color: var(--nara-fg-muted);
+}
+
+.nara-plan-step-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.nara-plan-step-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 1.45em;
+  flex-shrink: 0;
+}
+
+.nara-plan-step-icon.is-completed {
+  color: var(--nara-green);
+}
+
+.nara-plan-step-icon.is-pending::before {
+  content: "";
+  width: 10.5px;
+  height: 10.5px;
+  border: 1.5px solid var(--nara-border-strong);
+  border-radius: 50%;
+  box-sizing: content-box;
+}
+
+.nara-plan-step-arc {
+  stroke: var(--nara-accent);
+}
+
+.nara-plan-step-spin {
+  display: inline-flex;
+  width: 14px;
+  height: 14px;
+}
+
+.nara-plan-step-icon.is-running .nara-plan-step-spin {
+  animation: nara-spin 1.1s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-plan-step-icon.is-running .nara-plan-step-spin {
+    animation: none;
+  }
+  .nara-plan-ring-fill,
+  .nara-plan-chevron {
+    transition: none;
+  }
+}
+
+.nara-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
 /* ─── Thread Dock Composer ─────────────────────────────────────────────────
    Always on the page, so it rests quietly: a faint border, no shadow, dimmed
    tools. It comes forward when the pointer nears, when it takes focus, or while
@@ -11617,6 +11810,9 @@ a.nara-pr-card:focus-visible {
   }
   .nara-input-queue-items {
     max-height: 72px;
+  }
+  .nara-plan-list {
+    max-height: min(32vh, 200px);
   }
   .nara-composer-outer > .nara-dock:not(.is-drag-over) {
     border-color: var(--nara-composer-outline);

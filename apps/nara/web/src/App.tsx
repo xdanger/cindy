@@ -104,6 +104,7 @@ import {
   isMessageCoveredByHistoryWork,
   type HistoryWorkReference,
 } from './historyView';
+import { applyLivePlanRewrite, replayLivePlanRewrites, type LivePlanRewrite } from './agentPlan';
 import {
   applyTurnCostPatchToMessages,
   buildTurnCostAgentMetaPatch,
@@ -1323,6 +1324,9 @@ export function App() {
   const authRef = useRef<AuthState | null>(auth);
   authRef.current = auth;
   const liveStreamRevisionRef = useRef<number>(0);
+  // Plan rewrites of the running turn, kept so a history read that started before one of them
+  // cannot put the older plan back.
+  const livePlanRewritesRef = useRef<LivePlanRewrite[]>([]);
   const statusModeRef = useRef<'active' | 'archived'>(statusMode);
   statusModeRef.current = statusMode;
   const limitPerRunnerRef = useRef<number>(limitPerRunner);
@@ -2691,7 +2695,12 @@ export function App() {
               freshHasMoreOlder: freshHasMore,
               freshClearedAt,
             });
-        const nextMessages = mergeMessagesWithPendingCreation(reconciled.messages, pendingNow);
+        const nextMessages = replayLivePlanRewrites(
+          mergeMessagesWithPendingCreation(reconciled.messages, pendingNow),
+          livePlanRewritesRef.current,
+          threadId,
+          startRev,
+        );
         const nextCursorId = findOldestMessageCursor(nextMessages)?.beforeId ?? null;
         const nextInTurn =
           Boolean(data.inTurn) ||
@@ -4675,11 +4684,31 @@ export function App() {
           // Live streaming text / thinking / tools / inTurn are applied authoritatively via
           // `thread-live-state` snapshots from `ThreadLiveStateStore` so Leader & Follower windows
           // never double-append deltas. Here we only trigger history reconciliation on turn end.
-          if (ev.type === 'status' && ev.data?.isRunning === false) {
+          if (ev.type === 'tool_use') {
+            const data = ev.data;
+            if (data && (data.name ?? data.toolName) === 'update_plan') {
+              const toolUseId = data.toolUseId ?? data.id ?? data.callId;
+              livePlanRewritesRef.current = [
+                ...livePlanRewritesRef.current.filter(
+                  (held) =>
+                    held.threadId === threadKey &&
+                    (held.event.toolUseId ?? held.event.id ?? held.event.callId) !== toolUseId,
+                ),
+                { threadId: threadKey, rev: liveStreamRevisionRef.current, event: data },
+              ];
+            }
+            setMessages((prev) => {
+              const next = applyLivePlanRewrite(prev, data) as RawMessage[];
+              messagesRef.current = next;
+              return next;
+            });
+          } else if (ev.type === 'status' && ev.data?.isRunning === false) {
+            livePlanRewritesRef.current = [];
             clearAwaitingTurnStart();
             markInputProjectionTurnIdle(threadKey);
             void loadMessagesForThread(threadKey, 'maker:status-idle', { silent: true });
           } else if (ev.type === 'done' || ev.type === 'error') {
+            livePlanRewritesRef.current = [];
             clearAwaitingTurnStart();
             markInputProjectionTurnIdle(threadKey);
             void loadMessagesForThread(threadKey, `maker:${ev.type}`, { silent: true });

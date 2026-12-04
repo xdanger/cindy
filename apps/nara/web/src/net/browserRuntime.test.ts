@@ -1007,6 +1007,61 @@ describe('BrowserNaraRuntime & review regressions', () => {
       rt.dispose();
     });
 
+    // Basis: the host re-sends a Codex plan row under its existing id when the turn ends. The
+    //   caches dropped it as a duplicate, so a thread reopened from cache pinned a finished plan.
+    // Minimal failing input: a cached `update_plan` row, then a push of the same id carrying
+    //   `terminalPlanSnapshot`; and the same push arriving while a history read is in flight.
+    it("applies a plan row's closing update to the cached transcript and to a read in flight", async () => {
+      const rt = stubAuthedRuntime(createSharedInMemoryIdb(), { userId: 'user-a', region: 'cn' });
+      await rt.bootstrap();
+      const planRow = (extra?: Record<string, unknown>) => ({
+        id: 'plan-row',
+        toolUseId: 'plan:turn-1',
+        role: 'tool_use',
+        content: { toolName: 'update_plan', input: { plan: [{ step: 'a', status: 'in_progress' }] }, ...extra },
+        createdAt: 1000,
+      });
+      const emitCtrlEvent = (rt.controller as unknown as { emit: (ev: unknown) => void }).emit.bind(rt.controller);
+      const pushClosing = (sessionId: string) =>
+        emitCtrlEvent({
+          type: 'remote-push',
+          data: {
+            deviceId: 'dev-1',
+            channel: 'local-db:messages:created',
+            payload: { sessionId, message: planRow({ terminalPlanSnapshot: true }) },
+          },
+        });
+      const sealedOf = (messages: unknown) =>
+        (messages as Array<{ id: string; content: Record<string, unknown> }>).map(
+          (m) => `${m.id}:${m.content.terminalPlanSnapshot === true}`,
+        );
+
+      let resolveRead: ((val: unknown) => void) | null = null;
+      let holdRead = false;
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+        if (channel === 'local-db:messages:list') {
+          if (holdRead) return new Promise((resolve) => (resolveRead = resolve));
+          return [planRow()];
+        }
+        if (channel === 'maker:get-pending-interactions') return [];
+        if (channel === 'maker:session-in-turn') return false;
+        return null;
+      });
+
+      await rt.getThreadMessages('dev-1::s-cached');
+      pushClosing('s-cached');
+      expect(sealedOf(rt.peekCachedThreadMessages('dev-1::s-cached')?.messages)).toEqual(['plan-row:true']);
+
+      holdRead = true;
+      const inFlight = rt.getThreadMessages('dev-1::s-flight');
+      await vi.waitFor(() => expect(resolveRead).not.toBeNull());
+      pushClosing('s-flight');
+      // The read answers with the row as it was before the turn closed.
+      resolveRead!([planRow()]);
+      expect(sealedOf((await inFlight).messages)).toEqual(['plan-row:true']);
+      rt.dispose();
+    });
+
     it('never clobbers fresher live messages when a slow IndexedDB read resolves late', async () => {
       const sharedIdb = createSharedInMemoryIdb();
       const rt = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
