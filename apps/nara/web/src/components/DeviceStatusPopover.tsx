@@ -5,6 +5,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
@@ -39,6 +40,7 @@ const HOVER_CLOSE_DELAY_MS = 160;
 const CARD_WIDTH = 264;
 const VIEWPORT_MARGIN = 8;
 const ANCHOR_GAP = 8;
+const FIRST_ACTION = 'button:not(:disabled)';
 
 export interface DeviceStatusPopoverProps {
   /** Shown even when the device record is missing, e.g. before the device list has loaded. */
@@ -78,6 +80,8 @@ export function DeviceStatusPopover({
     width: number;
   } | null>(null);
   const timerRef = useRef<number | null>(null);
+  /** Set when the keyboard opened the card, so focus follows into its actions once it mounts. */
+  const focusCardOnOpenRef = useRef(false);
   const [open, setOpen] = useState(false);
   const [pinned, setPinned] = useState(false);
 
@@ -119,6 +123,12 @@ export function DeviceStatusPopover({
       width,
     });
   }, [open]);
+
+  useEffect(() => {
+    if (!position || !focusCardOnOpenRef.current) return;
+    focusCardOnOpenRef.current = false;
+    cardRef.current?.querySelector<HTMLButtonElement>(FIRST_ACTION)?.focus();
+  }, [position]);
 
   useEffect(() => {
     if (!open) return;
@@ -178,11 +188,18 @@ export function DeviceStatusPopover({
     }
   };
 
-  const handleTriggerClick = () => {
+  const handleTriggerClick = (e: ReactMouseEvent<HTMLButtonElement>) => {
     clearTimer();
     if (open && pinned) {
       close();
     } else {
+      // `detail` is 0 for Enter/Space. The card is portaled to the end of the body, so without
+      // this the next Tab would leave the header instead of reaching the card's actions.
+      if (e.detail === 0) {
+        const firstAction = cardRef.current?.querySelector<HTMLButtonElement>(FIRST_ACTION);
+        if (firstAction) firstAction.focus();
+        else focusCardOnOpenRef.current = true;
+      }
       setOpen(true);
       setPinned(true);
     }
