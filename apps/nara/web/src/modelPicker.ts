@@ -20,7 +20,7 @@ import {
   type UnifiedModelEntry,
 } from '@cindy/model-providers';
 import { isModelVisible } from '@cindy/model-providers/sections';
-import { getActiveLocale, translate } from './i18n';
+import { translateRuntime } from './i18n/runtimeBridge';
 import { normalizeWorkingDirPrefKey } from './net/localCache';
 import type {
   ModelSpeed,
@@ -133,7 +133,7 @@ const HARNESS_LABELS: Record<string, string> = {
 };
 
 function getHarnessLabel(id: string): string {
-  if (id === 'acp') return translate(getActiveLocale(), 'modelPicker.harness.plugin');
+  if (id === 'acp') return translateRuntime('modelPicker.harness.plugin');
   return HARNESS_LABELS[id] ?? id;
 }
 
@@ -229,8 +229,8 @@ export function normalizePluginEngines(raw: unknown): NaraPluginEngine[] {
       parsedModes.length > 0
         ? parsedModes
         : [
-            { id: 'ask', displayName: translate(getActiveLocale(), 'modelPicker.permission.default') },
-            { id: 'bypassPermissions', displayName: translate(getActiveLocale(), 'modelPicker.permission.fullAccess') },
+            { id: 'ask', displayName: translateRuntime('modelPicker.permission.default') },
+            { id: 'bypassPermissions', displayName: translateRuntime('modelPicker.permission.fullAccess') },
           ];
     const requestedDefault = trimmedText(item.defaultPermissionMode, 64);
     const defaultPermissionMode =
@@ -424,7 +424,7 @@ export function inferModelIconKind(
   return 'other';
 }
 
-function isGeminiModel(model: Pick<NaraPluginEngineModel, 'id' | 'displayName'>): boolean {
+export function isGeminiModel(model: Pick<NaraPluginEngineModel, 'id' | 'displayName'>): boolean {
   return /gemini/i.test(model.id) || /gemini/i.test(model.displayName);
 }
 
@@ -498,7 +498,7 @@ function reconcileEffortForHarness(
   return harness.defaultEffort;
 }
 
-function pluginEngineModelsOrDefault(engine: NaraPluginEngine): NaraPluginEngineModel[] {
+export function pluginEngineModelsOrDefault(engine: NaraPluginEngine): NaraPluginEngineModel[] {
   if (engine.models.length > 0) return engine.models;
   if (engine.defaultModelAllowed === false) return [];
   return [
@@ -1572,6 +1572,7 @@ export function planThreadModelSwitch(opts: {
 
 export function formatFallbackModelDisplay(
   route: ThreadModelRoute | null | undefined,
+  cachedDisplay?: { displayName: string; iconKind?: ModelIconKind } | null,
 ): FallbackModelDisplay | null {
   if (!route) return null;
   const model = typeof route.model === 'string' ? route.model.trim() : '';
@@ -1579,13 +1580,20 @@ export function formatFallbackModelDisplay(
   const providerId = typeof route.providerId === 'string' ? route.providerId.trim() : '';
   if (!model && !harness) return null;
 
-  const displayName = model || (harness ? getHarnessLabel(harness) : '');
+  const cachedName =
+    model && typeof cachedDisplay?.displayName === 'string' && cachedDisplay.displayName.trim()
+      ? cachedDisplay.displayName.trim()
+      : '';
+  const displayName = cachedName || model || (harness ? getHarnessLabel(harness) : '');
   const isAg = isAntigravityEngine({ providerId, name: providerId });
-  const iconKind: ModelIconKind = isGeminiModel({ id: model, displayName })
-    ? 'gemini'
-    : isAg
-      ? 'antigravity'
-      : inferModelIconKind(model, displayName, providerId);
+  const iconKind: ModelIconKind =
+    model && cachedDisplay?.iconKind
+      ? cachedDisplay.iconKind
+      : isGeminiModel({ id: model, displayName })
+        ? 'gemini'
+        : isAg
+          ? 'antigravity'
+          : inferModelIconKind(model, displayName, providerId);
 
   const effort = typeof route.effort === 'string' && route.effort.trim() ? route.effort.trim() : undefined;
   const speed = normalizeModelSpeed(route.fastMode);

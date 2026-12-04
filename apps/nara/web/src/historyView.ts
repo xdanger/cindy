@@ -284,6 +284,7 @@ function summarizeLineDescriptor(
   verbKey?: ActivityVerbKey;
   target: string;
   targetFileCount?: number;
+  filePath?: string;
   monoTarget: boolean;
 } {
   switch (descriptor.kind) {
@@ -299,25 +300,28 @@ function summarizeLineDescriptor(
     }
     case 'file': {
       const target = (descriptor.fileName || descriptor.filePath || '').slice(0, 140);
+      const filePath = descriptor.filePath?.trim() || undefined;
       if (descriptor.action === 'read') {
-        return { category: 'read', verb: 'Read', verbKey: 'read', target, monoTarget: true };
+        return { category: 'read', verb: 'Read', verbKey: 'read', target, filePath, monoTarget: true };
       }
       if (descriptor.action === 'create') {
-        return { category: 'edit', verb: 'Wrote', verbKey: 'wrote', target, monoTarget: true };
+        return { category: 'edit', verb: 'Wrote', verbKey: 'wrote', target, filePath, monoTarget: true };
       }
-      return { category: 'edit', verb: 'Edited', verbKey: 'edited', target, monoTarget: true };
+      return { category: 'edit', verb: 'Edited', verbKey: 'edited', target, filePath, monoTarget: true };
     }
     case 'fileChange': {
       const count = descriptor.changes.length;
       const first = descriptor.changes[0];
       const target =
         count === 1 && first ? (first.fileName || first.path || '').slice(0, 140) : '';
+      const filePath = count === 1 && first ? first.path?.trim() || undefined : undefined;
       return {
         category: 'edit',
         verb: 'Edited',
         verbKey: 'edited',
         target,
         ...(count > 1 ? { targetFileCount: count } : {}),
+        ...(filePath ? { filePath } : {}),
         monoTarget: count === 1 && Boolean(target),
       };
     }
@@ -410,6 +414,7 @@ export function historyWorkLinesToActivitySteps(
         ...(summary.verbKey ? { verbKey: summary.verbKey } : {}),
         target: `${summary.target}${repeatSuffix}`.trim(),
         ...(summary.targetFileCount !== undefined ? { targetFileCount: summary.targetFileCount } : {}),
+        ...(summary.filePath ? { filePath: summary.filePath } : {}),
         monoTarget: summary.monoTarget,
         running: line.status === 'running',
         ...(line.hasError ? { isError: true } : {}),

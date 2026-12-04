@@ -17,7 +17,8 @@ import {
 } from '@cindy/auth-client';
 import { toBase64Url } from '@cindy/agent-net/portable';
 import { randomBytes, randomUuid, sha256Base64Url } from './browserCrypto';
-import { getActiveLocale, translate } from '../i18n';
+import { translateRuntime } from '../i18n/runtimeBridge';
+import { clearScopedModelNameCache } from '../modelNameCache';
 import { clearScopedThreadProjectFilters } from '../threadFilters';
 import type { AuthState, PendingSsoLogin, SsoDiscovery } from '../types';
 
@@ -536,7 +537,9 @@ export class BrowserAuth {
             const rejectedSession = readStoredSession(targetRegion, this.deviceId);
             const rejectedUserId = rejectedSession?.membership?.id?.trim();
             if (rejectedUserId) {
-              clearScopedThreadProjectFilters(`${targetRegion}:${rejectedUserId}`);
+              const rejectedScope = `${targetRegion}:${rejectedUserId}`;
+              clearScopedThreadProjectFilters(rejectedScope);
+              clearScopedModelNameCache(rejectedScope);
             }
             this.clearPersistedSession();
           }
@@ -557,7 +560,7 @@ export class BrowserAuth {
   async requestVerificationCode(kind: 'email' | 'phone', identifier: string, captchaToken?: string): Promise<void> {
     const trimmed = identifier.trim();
     if (!trimmed) {
-      throw new Error(translate(getActiveLocale(), kind === 'email' ? 'login.errEnterEmail' : 'login.errEnterPhone'));
+      throw new Error(translateRuntime(kind === 'email' ? 'login.errEnterEmail' : 'login.errEnterPhone'));
     }
     await this.client.requestCode(kind, trimmed, captchaToken ? { captchaToken } : {});
   }
@@ -571,7 +574,7 @@ export class BrowserAuth {
       view: {
         loginId,
         org: identifier.trim(),
-        orgName: translate(getActiveLocale(), kind === 'email' ? 'login.provider.email' : 'login.provider.phone'),
+        orgName: translateRuntime(kind === 'email' ? 'login.provider.email' : 'login.provider.phone'),
         connectionId: kind,
         connectionName: kind,
         authorizeUrl: '',
@@ -614,7 +617,7 @@ export class BrowserAuth {
     const providerLabel: Record<SocialProvider, string> = {
       google: 'Google',
       apple: 'Apple',
-      wechat: translate(getActiveLocale(), 'login.provider.wechat'),
+      wechat: translateRuntime('login.provider.wechat'),
     };
 
     const loginId = randomUuid();
@@ -640,7 +643,7 @@ export class BrowserAuth {
 
   async discoverSso(org: string): Promise<SsoOrgDiscovery> {
     const trimmed = org.trim();
-    if (!trimmed) throw new Error(translate(getActiveLocale(), 'login.errEnterOrg'));
+    if (!trimmed) throw new Error(translateRuntime('login.errEnterOrg'));
     const currentRegion = this.region;
     const primaryClient = this.client;
     try {
@@ -668,7 +671,7 @@ export class BrowserAuth {
     discovery?: SsoDiscovery;
   }): Promise<PendingSsoLogin> {
     const trimmed = input.org.trim();
-    if (!trimmed) throw new Error(translate(getActiveLocale(), 'login.errEnterOrg'));
+    if (!trimmed) throw new Error(translateRuntime('login.errEnterOrg'));
     const discovery =
       input.discovery &&
       input.discovery.region === this.region &&
@@ -680,7 +683,7 @@ export class BrowserAuth {
       : discovery.connections[0];
     if (!connection) {
       throw new Error(
-        translate(getActiveLocale(), 'login.errSsoNotFound', {
+        translateRuntime('login.errSsoNotFound', {
           options: discovery.connections.map((c) => c.connectionId).join(', '),
         }),
       );
@@ -746,7 +749,7 @@ export class BrowserAuth {
     while (!signal.aborted) {
       if (Date.now() - startedAt >= BROWSER_AUTH_TIMEOUT_MS) {
         entry.view.status = 'error';
-        entry.view.error = translate(getActiveLocale(), 'login.errSsoTimeout');
+        entry.view.error = translateRuntime('login.errSsoTimeout');
         return;
       }
       try {
@@ -760,12 +763,12 @@ export class BrowserAuth {
         }
         if (poll.status === 'error') {
           entry.view.status = 'error';
-          entry.view.error = translate(getActiveLocale(), 'login.errSsoFailed', { error: poll.error });
+          entry.view.error = translateRuntime('login.errSsoFailed', { error: poll.error });
           return;
         }
         if (poll.status === 'expired') {
           entry.view.status = 'error';
-          entry.view.error = translate(getActiveLocale(), 'login.errAuthExpired');
+          entry.view.error = translateRuntime('login.errAuthExpired');
           return;
         }
       } catch (error) {
@@ -841,7 +844,7 @@ export class BrowserAuth {
   async selectAccount(loginId: string, accountId: string): Promise<PendingSsoLogin> {
     const entry = this.pendingLogins.get(loginId);
     if (!entry || !entry.loginTicket) {
-      throw new Error(translate(getActiveLocale(), 'login.errSessionExpired'));
+      throw new Error(translateRuntime('login.errSessionExpired'));
     }
     const outcome = await this.client.selectAccount(entry.loginTicket, accountId);
     this.applyLoginOutcome(entry, outcome);
@@ -851,7 +854,7 @@ export class BrowserAuth {
   async requestSsoVerificationCode(loginId: string): Promise<void> {
     const entry = this.pendingLogins.get(loginId);
     if (!entry || !entry.verificationTicket) {
-      throw new Error(translate(getActiveLocale(), 'login.errVerifyExpired'));
+      throw new Error(translateRuntime('login.errVerifyExpired'));
     }
     entry.updatedAt = Date.now();
     await this.client.requestSsoVerificationCode(entry.verificationTicket);
@@ -860,7 +863,7 @@ export class BrowserAuth {
   async verifySsoCode(loginId: string, code: string): Promise<PendingSsoLogin> {
     const entry = this.pendingLogins.get(loginId);
     if (!entry || !entry.verificationTicket) {
-      throw new Error(translate(getActiveLocale(), 'login.errVerifyExpired'));
+      throw new Error(translateRuntime('login.errVerifyExpired'));
     }
     const outcome = await this.client.verifySsoVerification(entry.verificationTicket, code.trim());
     this.applyLoginOutcome(entry, outcome);
@@ -910,13 +913,13 @@ export class BrowserAuth {
     if (outcome.status === 'binding_required') {
       entry.view.status = 'binding_required';
       entry.view.bindType = outcome.bindType;
-      entry.view.error = translate(getActiveLocale(), 'login.errBindTypeRequired', {
+      entry.view.error = translateRuntime('login.errBindTypeRequired', {
         bindType: outcome.bindType,
       });
       return;
     }
     entry.view.status = 'error';
-    entry.view.error = translate(getActiveLocale(), 'login.errUnsupportedOutcome', {
+    entry.view.error = translateRuntime('login.errUnsupportedOutcome', {
       status: String((outcome as { status?: unknown }).status),
     });
   }

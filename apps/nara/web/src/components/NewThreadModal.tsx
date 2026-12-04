@@ -4,6 +4,12 @@ import { api } from '../api';
 import { isUncertainDeliveryError } from '../net/tabSyncHub';
 import { useI18n } from '../i18n';
 import {
+  readModelNameInvalidationGenerations,
+  recordResolvedModelDisplay,
+  recordRunnerMetaModelNames,
+  type ModelNameInvalidationGenerations,
+} from '../modelNameCache';
+import {
   buildModelPickerCatalog,
   findLastThreadModelSelectionForDir,
   reconcileModelSelection,
@@ -432,6 +438,31 @@ export function NewThreadModal({
     () => (runnerMeta ? buildModelPickerCatalog(runnerMeta) : EMPTY_CATALOG),
     [runnerMeta],
   );
+  const modelNameGenRef = useRef<{
+    scope: string;
+    gens: ModelNameInvalidationGenerations;
+  } | null>(null);
+  if (!modelNameGenRef.current || modelNameGenRef.current.scope !== accountScope) {
+    modelNameGenRef.current = {
+      scope: accountScope,
+      gens: readModelNameInvalidationGenerations(accountScope),
+    };
+  }
+  useEffect(() => {
+    if (
+      accountScope &&
+      executorId &&
+      runnerMeta &&
+      runnerMeta.deviceId === executorId &&
+      !runnerMeta.agentsLoadError
+    ) {
+      recordRunnerMetaModelNames(accountScope, runnerMeta, {
+        deviceId: executorId,
+        expectedGenerations: modelNameGenRef.current?.gens,
+        replaceRemoteCatalogs: false,
+      });
+    }
+  }, [accountScope, executorId, runnerMeta]);
   const resolvedModel = useMemo(
     () => resolveSelectedModel(modelSelection, catalog),
     [modelSelection, catalog],
@@ -1740,6 +1771,10 @@ export function NewThreadModal({
       lastWorkingDir: trimmedWorkingDir,
     });
     if (accountScope) {
+      recordResolvedModelDisplay(accountScope, resolvedModel, {
+        executorId,
+        expectedGenerations: modelNameGenRef.current?.gens,
+      });
       try {
         localStorage.setItem(
           modelStorageKey(accountScope, executorId),

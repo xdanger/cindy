@@ -1412,4 +1412,79 @@ describe('TabConnectionLeader', () => {
       Object.defineProperty(navigator, 'locks', { configurable: true, value: origLocks });
     }
   });
+
+  // Basis: Under Nara's Thin Shell architecture, a UI-only deploy produces a newer timestamped
+  // `buildVersion` with the exact same `runtimeVersion`. Yielding leadership in that case would
+  // needlessly disconnect Agent-Net/WebSocket; leadership should only hand off when `runtimeVersion`
+  // actually changes.
+  // Coverage gap: Prior tests only compared `buildVersion` timestamps without `runtimeVersion`.
+  // Minimal failing input: Leader on `(t1, rt-v1)` + newer tab on `(t2, rt-v1)` must stay sticky,
+  // while a third tab on `(t3, rt-v2)` triggers cooperative upgrade.
+  // Tier: unit
+  it('skips leader handoff on UI-only deploys with identical runtimeVersion and yields when runtimeVersion changes', async () => {
+    const now = 60_000;
+    const fakeLocks = createFakeLockManager();
+    const origLocks = (navigator as Navigator & { locks?: LockManager }).locks;
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: fakeLocks });
+
+    try {
+      const storageKey = 'test_runtime_version_sticky_v1';
+      const lockName = 'test-lock-runtime-version-sticky';
+      const channelName = 'test_runtime_version_sticky_ch_v1';
+
+      const tabLeader = new TabConnectionLeader({
+        tabId: 'rt-leader',
+        buildVersion: 'aaaaaaaaaa-1796200000000',
+        runtimeVersion: 'rt-hash-same',
+        lockName,
+        storageKey,
+        channelName,
+        useWebLocks: true,
+        now: () => now,
+      });
+      const tabUiOnlyNewer = new TabConnectionLeader({
+        tabId: 'rt-ui-only',
+        buildVersion: 'bbbbbbbbbb-1796200050000',
+        runtimeVersion: 'rt-hash-same',
+        lockName,
+        storageKey,
+        channelName,
+        useWebLocks: true,
+        now: () => now,
+      });
+      const tabRuntimeNewer = new TabConnectionLeader({
+        tabId: 'rt-runtime-new',
+        buildVersion: 'cccccccccc-1796200100000',
+        runtimeVersion: 'rt-hash-next',
+        lockName,
+        storageKey,
+        channelName,
+        useWebLocks: true,
+        now: () => now,
+      });
+
+      tabLeader.start();
+      expect(await tabLeader.waitForInitialElection()).toBe('leader');
+
+      // UI-only newer tab has identical runtimeVersion -> leader stays sticky with zero disconnect
+      tabUiOnlyNewer.start();
+      expect(await tabUiOnlyNewer.waitForInitialElection()).toBe('standby');
+      for (let i = 0; i < 4; i += 1) await Promise.resolve();
+      expect(tabLeader.getState()).toBe('leader');
+      expect(tabUiOnlyNewer.getState()).toBe('standby');
+
+      // Runtime-changed newer tab joins -> leader yields cleanly and tabRuntimeNewer takes over
+      tabRuntimeNewer.start();
+      await tabRuntimeNewer.waitForInitialElection();
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      expect(tabRuntimeNewer.getState()).toBe('leader');
+      expect(tabLeader.getState()).toBe('standby');
+
+      tabUiOnlyNewer.dispose();
+      tabRuntimeNewer.dispose();
+      tabLeader.dispose();
+    } finally {
+      Object.defineProperty(navigator, 'locks', { configurable: true, value: origLocks });
+    }
+  });
 });

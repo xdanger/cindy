@@ -59,6 +59,14 @@ import {
   threadDraftSync,
 } from '../draftSync';
 import {
+  isModelNameCacheStorageEvent,
+  readModelNameInvalidationGenerations,
+  recordRunnerMetaModelNames,
+  resolveCachedModelDisplay,
+  subscribeModelNameCache,
+  type ModelNameInvalidationGenerations,
+} from '../modelNameCache';
+import {
   filterCatalogForThread,
   formatFallbackModelDisplay,
   isPluginEngineProviderId,
@@ -96,9 +104,17 @@ import {
   type LiveStreamingEntry,
   type LiveStreamingTool,
   type TranscriptItem,
+  type TranscriptToolMedia,
 } from '../transcriptModel';
-import { ActivityGroup } from './ActivityGroup';
+import { buildTranscriptRows, findWorkFoldKeyForClientId, type WorkFoldChild } from '../turnFold';
+import { derivePrSignal } from '../prStatus';
+import { useThreadPrStatus } from '../useThreadPrStatus';
+import { resolveFilePreviewTarget, type FilePreviewTarget } from '../filePreview';
 import type { HistoryWorkReference } from '../historyView';
+import { ActivityGroup, type ActivityFileLinks } from './ActivityGroup';
+import { FilePreviewModal } from './FilePreviewModal';
+import { TurnFold } from './TurnFold';
+import { PrStatusPanel } from './PrStatusPanel';
 import {
   CollapsedInteractionBar,
   InteractionCard,
@@ -322,6 +338,8 @@ export const TranscriptItemRow = memo(
     sessionId,
     remoteHostId,
     visible,
+    inFold = false,
+    headless = false,
     streaming = false,
     showActionBar = false,
     alwaysShowActionBar = false,
@@ -334,6 +352,7 @@ export const TranscriptItemRow = memo(
     onDelete,
     onCopiedLink,
     onPreviewImage,
+    onOpenFile,
     onOpenAutomationById,
     onLoadWorkDetails,
   }: {
@@ -345,6 +364,10 @@ export const TranscriptItemRow = memo(
     sessionId?: string | null;
     remoteHostId?: string | null;
     visible: boolean;
+    /** Inside a work fold, which shows what its steps produced once for all of them. */
+    inFold?: boolean;
+    /** Live steps under a running work fold, which already heads them. */
+    headless?: boolean;
     /** This assistant reply may still receive text. */
     streaming?: boolean;
     showActionBar?: boolean;
@@ -358,6 +381,7 @@ export const TranscriptItemRow = memo(
     onDelete?: (messageClientId: string) => void;
     onCopiedLink?: (ok: boolean) => void;
     onPreviewImage: (target: LightboxImageTarget) => void;
+    onOpenFile?: (target: FilePreviewTarget) => void;
     onOpenAutomationById?: (executorId: string, scheduleId: string) => void;
     onLoadWorkDetails?: (
       ref: HistoryWorkReference & { revision?: string },
@@ -365,6 +389,25 @@ export const TranscriptItemRow = memo(
     ) => Promise<{ messages: RawMessage[]; complete: boolean; nextCursor?: string | null }>;
   }) {
     const { t } = useI18n();
+    const fileLinks = useMemo<ActivityFileLinks | undefined>(
+      () =>
+        onOpenFile && executorId
+          ? {
+              resolve: (filePath) =>
+                resolveFilePreviewTarget(filePath, {
+                  executorId,
+                  executorOnline,
+                  workingDir,
+                  projectDir,
+                  sessionId,
+                  remoteHostId,
+                }),
+              online: executorOnline,
+              open: onOpenFile,
+            }
+          : undefined,
+      [onOpenFile, executorId, executorOnline, workingDir, projectDir, sessionId, remoteHostId],
+    );
     if (item.kind === 'user') {
       const hasAttachments = Boolean(item.images?.length || item.files?.length);
       const origin = item.automationOrigin;
@@ -442,6 +485,14 @@ export const TranscriptItemRow = memo(
       );
     }
     if (item.kind === 'activity') {
+      const mediaContext = {
+        executorId,
+        executorOnline,
+        workingDir,
+        projectDir,
+        sessionId,
+        remoteHostId,
+      };
       return (
         <div data-transcript-key={item.key}>
           <ActivityGroup
@@ -452,18 +503,13 @@ export const TranscriptItemRow = memo(
             visible={visible}
             deferredWork={item.deferredWork}
             onLoadWorkDetails={onLoadWorkDetails}
+            headless={headless}
+            fileLinks={fileLinks}
           />
-          {item.media && item.media.length > 0 && (
+          {!inFold && item.media && item.media.length > 0 && (
             <ToolMediaStrip
               media={item.media}
-              mediaContext={{
-                executorId,
-                executorOnline,
-                workingDir,
-                projectDir,
-                sessionId,
-                remoteHostId,
-              }}
+              mediaContext={mediaContext}
               visible={visible}
               cacheScope={item.key}
               onPreviewImage={onPreviewImage}
@@ -549,6 +595,8 @@ export const TranscriptItemRow = memo(
       prev.sessionId !== next.sessionId ||
       prev.remoteHostId !== next.remoteHostId ||
       prev.visible !== next.visible ||
+      prev.inFold !== next.inFold ||
+      prev.headless !== next.headless ||
       prev.streaming !== next.streaming ||
       prev.showActionBar !== next.showActionBar ||
       prev.alwaysShowActionBar !== next.alwaysShowActionBar ||
@@ -561,6 +609,7 @@ export const TranscriptItemRow = memo(
       prev.onDelete !== next.onDelete ||
       prev.onCopiedLink !== next.onCopiedLink ||
       prev.onPreviewImage !== next.onPreviewImage ||
+      prev.onOpenFile !== next.onOpenFile ||
       prev.onOpenAutomationById !== next.onOpenAutomationById ||
       prev.onLoadWorkDetails !== next.onLoadWorkDetails
     ) {
@@ -689,6 +738,7 @@ export const TranscriptItemRow = memo(
           sa.verbKey !== sb.verbKey ||
           sa.target !== sb.target ||
           sa.monoTarget !== sb.monoTarget ||
+          sa.filePath !== sb.filePath ||
           sa.toolUseId !== sb.toolUseId ||
           sa.running !== sb.running ||
           sa.inputText !== sb.inputText ||
@@ -979,6 +1029,7 @@ export function ThreadView({
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<LightboxImageTarget | null>(null);
+  const [filePreview, setFilePreview] = useState<FilePreviewTarget | null>(null);
   const [activeInteractionId, setActiveInteractionId] = useState<string | null>(null);
   const [interactionsCollapsed, setInteractionsCollapsed] = useState(false);
   const seenBlockingInteractionIdsRef = useRef<Set<string>>(new Set());
@@ -1623,6 +1674,7 @@ export function ThreadView({
     dragDepthRef.current = 0;
     pendingSendClientIdRef.current = null;
     setLightboxImage(null);
+    setFilePreview(null);
     setActiveInteractionId(null);
     setInteractionsCollapsed(false);
     seenBlockingInteractionIdsRef.current = new Set();
@@ -1961,6 +2013,49 @@ export function ThreadView({
     composerRef,
   });
 
+  const [modelNameCacheVersion, setModelNameCacheVersion] = useState(0);
+  const modelNameGenRef = useRef<{
+    scope: string;
+    gens: ModelNameInvalidationGenerations;
+  } | null>(null);
+  if (!modelNameGenRef.current || modelNameGenRef.current.scope !== accountScope) {
+    modelNameGenRef.current = {
+      scope: accountScope,
+      gens: readModelNameInvalidationGenerations(accountScope),
+    };
+  }
+  useEffect(() => {
+    if (!accountScope) return;
+    const bump = () => setModelNameCacheVersion((v) => v + 1);
+    const unsubscribe = subscribeModelNameCache(accountScope, bump);
+    const onStorage = (event: StorageEvent) => {
+      if (isModelNameCacheStorageEvent(accountScope, event.key)) {
+        bump();
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => {
+      unsubscribe();
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [accountScope]);
+
+  useEffect(() => {
+    if (
+      accountScope &&
+      activeThread.executorId &&
+      threadRunnerMeta &&
+      threadRunnerMeta.deviceId === activeThread.executorId &&
+      !threadRunnerMeta.agentsLoadError
+    ) {
+      recordRunnerMetaModelNames(accountScope, threadRunnerMeta, {
+        deviceId: activeThread.executorId,
+        expectedGenerations: modelNameGenRef.current?.gens,
+        replaceRemoteCatalogs: false,
+      });
+    }
+  }, [accountScope, activeThread.executorId, threadRunnerMeta]);
+
   const optimisticModelSelection = optimisticModelByThread[activeThread.id] ?? null;
   const matchedModelSelection = useMemo(
     () =>
@@ -1970,9 +2065,32 @@ export function ThreadView({
     [effectiveModelRoute, modelCatalog, activeThread.executorId],
   );
   const displayedModelSelection = optimisticModelSelection ?? matchedModelSelection;
+  const cachedEffectiveModelDisplay = useMemo(
+    () =>
+      resolveCachedModelDisplay(accountScope, effectiveModelRoute, {
+        executorId: activeThread.executorId,
+      }),
+    [accountScope, effectiveModelRoute, activeThread.executorId, modelNameCacheVersion],
+  );
   const fallbackModelDisplay = useMemo(
-    () => formatFallbackModelDisplay(effectiveModelRoute),
-    [effectiveModelRoute],
+    () => formatFallbackModelDisplay(effectiveModelRoute, cachedEffectiveModelDisplay),
+    [effectiveModelRoute, cachedEffectiveModelDisplay],
+  );
+  const cachedCommittedModelDisplay = useMemo(
+    () =>
+      modelSwitchIntent && !optimisticModelSelection
+        ? resolveCachedModelDisplay(accountScope, committedModelRoute, {
+            executorId: activeThread.executorId,
+          })
+        : null,
+    [
+      accountScope,
+      modelSwitchIntent,
+      optimisticModelSelection,
+      committedModelRoute,
+      activeThread.executorId,
+      modelNameCacheVersion,
+    ],
   );
   const committedModelDisplay = useMemo<FallbackModelDisplay | null>(() => {
     if (!modelSwitchIntent || optimisticModelSelection) return null;
@@ -1989,14 +2107,32 @@ export function ThreadView({
         speed: resolvedCommitted.speed,
       };
     }
-    return formatFallbackModelDisplay(committedModelRoute);
+    return formatFallbackModelDisplay(committedModelRoute, cachedCommittedModelDisplay);
   }, [
     modelSwitchIntent,
     optimisticModelSelection,
     committedModelRoute,
     modelCatalog,
     activeThread.executorId,
+    cachedCommittedModelDisplay,
   ]);
+
+  // Schedule a one-shot local expiry invalidation when either fallback display comes from a
+  // time-bounded remote/shared catalog so open offline threads drop stale labels on time.
+  const earliestCachedModelExpiry = useMemo(() => {
+    const a = cachedEffectiveModelDisplay?.expiresAt;
+    const b = cachedCommittedModelDisplay?.expiresAt;
+    if (typeof a === 'number' && typeof b === 'number') return Math.min(a, b);
+    return typeof a === 'number' ? a : typeof b === 'number' ? b : null;
+  }, [cachedEffectiveModelDisplay?.expiresAt, cachedCommittedModelDisplay?.expiresAt]);
+  useEffect(() => {
+    if (earliestCachedModelExpiry === null) return;
+    const delayMs = Math.max(0, earliestCachedModelExpiry - Date.now()) + 20;
+    const timer = window.setTimeout(() => {
+      setModelNameCacheVersion((v) => v + 1);
+    }, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [earliestCachedModelExpiry]);
 
   const clearThreadModelSwitchUi = useCallback((targetThreadId: string) => {
     setOptimisticModelByThread((prev) => {
@@ -2494,6 +2630,7 @@ export function ThreadView({
   useEffect(() => {
     if (!covered) return;
     setLightboxImage(null);
+    setFilePreview(null);
     setModelPickerOpen(false);
     setPermissionPickerOpen(false);
     setOpenQueueMenu(null);
@@ -3394,6 +3531,50 @@ export function ThreadView({
   const trailingTranscriptItem = transcriptItems[transcriptItems.length - 1];
   const hasTrailingRunningActivity =
     trailingTranscriptItem?.kind === 'activity' && trailingTranscriptItem.running;
+  const transcriptRows = useMemo(
+    () => buildTranscriptRows(transcriptItems, inTurn),
+    [transcriptItems, inTurn],
+  );
+  const transcriptRowsRef = useRef(transcriptRows);
+  transcriptRowsRef.current = transcriptRows;
+  const hashOpenedFoldRef = useRef<string | null>(null);
+
+  // Requests linked to this task. The computer links them from what the transcript shows and
+  // announces nothing, so the cue to read again is a new request link, a step that manages one,
+  // or the end of a turn.
+  const [turnsEnded, setTurnsEnded] = useState(0);
+  const [prevInTurn, setPrevInTurn] = useState(inTurn);
+  if (inTurn !== prevInTurn) {
+    setPrevInTurn(inTurn);
+    if (prevInTurn) setTurnsEnded((n) => n + 1);
+  }
+  const prSignal = useMemo(() => derivePrSignal(transcriptItems), [transcriptItems]);
+  const prEntries = useThreadPrStatus({
+    threadId: activeThread.id,
+    enabled:
+      isChatTabActive &&
+      !covered &&
+      activeThread.executorOnline &&
+      Boolean(activeThread.sessionId) &&
+      !loadingMessages,
+    signal: `${prSignal}|${turnsEnded}`,
+  });
+  // A request that turns up while the viewer follows the reply must not land below the fold.
+  const prRowCount = prEntries.length;
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || prRowCount === 0 || !isChatTabActiveRef.current || locatingHashTargetRef.current) return;
+    if (nearBottomRef.current) setScrollTopProgrammatically(el, el.scrollHeight);
+  }, [prRowCount, setScrollTopProgrammatically]);
+  // Which work folds the viewer has opened. Fold keys are unique across threads.
+  const [expandedWorkKeys, setExpandedWorkKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const toggleWorkFold = useCallback((key: string) => {
+    setExpandedWorkKeys((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
+  }, []);
 
   const threadCanFork = !activeThread.isBuddyThread && !activeThread.remoteHostId;
   const threadCanDeleteMessage = !activeThread.remoteHostId;
@@ -3423,6 +3604,22 @@ export function ThreadView({
       tRef.current(ok ? 'messageActionBar.linkCopied' : 'messageActionBar.copyLinkFailed'),
       ok ? 'info' : 'error',
     );
+  }, []);
+
+  // A step's file opens here: images in the image viewer, everything else in the file viewer.
+  const handleOpenFile = useCallback((target: FilePreviewTarget) => {
+    if (target.kind !== 'image') {
+      setFilePreview(target);
+      return;
+    }
+    const thread = activeThreadRef.current;
+    setLightboxImage({
+      url: target.fetchUrl,
+      name: target.fileName,
+      executorId: thread.executorId,
+      executorOnline: thread.executorOnline,
+      isLocalPreview: false,
+    });
   }, []);
 
   // Compute per-row action bar visibility matching Desktop rules:
@@ -3660,11 +3857,28 @@ export function ThreadView({
           window.clearTimeout(anchorContinuationTimerRef.current);
           anchorContinuationTimerRef.current = null;
         }
-        node.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        node.classList.add('is-hash-target');
-        window.setTimeout(() => node.classList.remove('is-hash-target'), 1800);
+        const reveal = () => {
+          if (!node.isConnected || activeAnchorKeyRef.current !== anchorKey) return;
+          node.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          node.classList.add('is-hash-target');
+          window.setTimeout(() => node.classList.remove('is-hash-target'), 1800);
+        };
+        // A fold opened for this link is still unfolding; aim once the message has its place.
+        if (hashOpenedFoldRef.current === anchorKey) {
+          hashOpenedFoldRef.current = null;
+          window.setTimeout(reveal, 340);
+        } else {
+          reveal();
+        }
         return;
       }
+    }
+    // The message is loaded but folded away with its turn's work: open that fold, then locate again.
+    const holdingFoldKey = findWorkFoldKeyForClientId(transcriptRowsRef.current, targetClientId);
+    if (holdingFoldKey && !expandedWorkKeys.has(holdingFoldKey)) {
+      hashOpenedFoldRef.current = anchorKey;
+      setExpandedWorkKeys((prev) => new Set(prev).add(holdingFoldKey));
+      return;
     }
     if (
       activeThread.executorOnline &&
@@ -3722,7 +3936,65 @@ export function ThreadView({
     loadingMessages,
     transcriptItems.length,
     urlHash,
+    expandedWorkKeys,
   ]);
+
+  const renderTranscriptItem = (item: TranscriptItem, idx: number, inFold: boolean, headless = false) => {
+    const clientId = item.kind === 'user' || item.kind === 'assistant' ? item.clientId : undefined;
+    const copyLinkText =
+      clientId && messageOrigin
+        ? buildMessageShareUrl(activeThread, clientId, messageOrigin, buddyId)
+        : undefined;
+    return (
+      <TranscriptItemRow
+        key={item.key}
+        item={item}
+        executorId={activeThread.executorId}
+        executorOnline={activeThread.executorOnline}
+        workingDir={activeThread.workingDir}
+        projectDir={activeThread.projectDir}
+        sessionId={activeThread.sessionId}
+        remoteHostId={activeThread.remoteHostId}
+        visible={isChatTabActive}
+        inFold={inFold}
+        headless={headless}
+        streaming={idx === transcriptActionMeta.growingAssistantIndex}
+        showActionBar={transcriptActionMeta.showBar[idx]}
+        alwaysShowActionBar={idx === transcriptActionMeta.lastCompletedAssistantIndex}
+        canFork={transcriptActionMeta.canForkRow[idx] && Boolean(onForkMessage)}
+        canDelete={threadCanDeleteMessage && Boolean(clientId) && Boolean(onDeleteMessage)}
+        deleteBlocked={inTurn}
+        forking={Boolean(clientId && forkingMessageClientId === clientId)}
+        copyLinkText={copyLinkText}
+        onFork={onForkMessage ? handleForkAtMessage : undefined}
+        onDelete={onDeleteMessage ? handleDeleteAtMessage : undefined}
+        onCopiedLink={handleMessageLinkCopied}
+        onPreviewImage={setLightboxImage}
+        onOpenFile={handleOpenFile}
+        onOpenAutomationById={onOpenAutomationById}
+        onLoadWorkDetails={onLoadWorkDetails}
+      />
+    );
+  };
+  const renderWorkChild = (child: WorkFoldChild, liveTail: boolean) =>
+    renderTranscriptItem(child.item, child.index, true, liveTail);
+  const renderWorkMedia = (media: readonly TranscriptToolMedia[], cacheScope: string) => (
+    <ToolMediaStrip
+      key={cacheScope}
+      media={media}
+      mediaContext={{
+        executorId: activeThread.executorId,
+        executorOnline: activeThread.executorOnline,
+        workingDir: activeThread.workingDir,
+        projectDir: activeThread.projectDir,
+        sessionId: activeThread.sessionId,
+        remoteHostId: activeThread.remoteHostId,
+      }}
+      visible={isChatTabActive}
+      cacheScope={cacheScope}
+      onPreviewImage={setLightboxImage}
+    />
+  );
 
   const activeFeatureLabel = activeFeatureTab
     ? activeFeatureTab.title?.trim() || t(FEATURE_TAB_LABEL_KEYS[activeFeatureTab.kind])
@@ -4084,41 +4356,21 @@ export function ThreadView({
               ) : transcriptItems.length === 0 && !inTurn ? (
                 <div className="nara-empty-muted">{t('thread.emptyMessages')}</div>
               ) : (
-                transcriptItems.map((item, idx) => {
-                  const clientId =
-                    item.kind === 'user' || item.kind === 'assistant' ? item.clientId : undefined;
-                  const copyLinkText =
-                    clientId && messageOrigin
-                      ? buildMessageShareUrl(activeThread, clientId, messageOrigin, buddyId)
-                      : undefined;
-                  return (
-                    <TranscriptItemRow
-                      key={item.key}
-                      item={item}
-                      executorId={activeThread.executorId}
-                      executorOnline={activeThread.executorOnline}
-                      workingDir={activeThread.workingDir}
-                      projectDir={activeThread.projectDir}
-                      sessionId={activeThread.sessionId}
-                      remoteHostId={activeThread.remoteHostId}
+                transcriptRows.map((row) =>
+                  row.kind === 'work' ? (
+                    <TurnFold
+                      key={row.key}
+                      row={row}
+                      expanded={expandedWorkKeys.has(row.key)}
+                      onToggle={toggleWorkFold}
                       visible={isChatTabActive}
-                      streaming={idx === transcriptActionMeta.growingAssistantIndex}
-                      showActionBar={transcriptActionMeta.showBar[idx]}
-                      alwaysShowActionBar={idx === transcriptActionMeta.lastCompletedAssistantIndex}
-                      canFork={transcriptActionMeta.canForkRow[idx] && Boolean(onForkMessage)}
-                      canDelete={threadCanDeleteMessage && Boolean(clientId) && Boolean(onDeleteMessage)}
-                      deleteBlocked={inTurn}
-                      forking={Boolean(clientId && forkingMessageClientId === clientId)}
-                      copyLinkText={copyLinkText}
-                      onFork={onForkMessage ? handleForkAtMessage : undefined}
-                      onDelete={onDeleteMessage ? handleDeleteAtMessage : undefined}
-                      onCopiedLink={handleMessageLinkCopied}
-                      onPreviewImage={setLightboxImage}
-                      onOpenAutomationById={onOpenAutomationById}
-                      onLoadWorkDetails={onLoadWorkDetails}
+                      renderChild={renderWorkChild}
+                      renderMedia={renderWorkMedia}
                     />
-                  );
-                })
+                  ) : (
+                    renderTranscriptItem(row.item, row.index, false)
+                  ),
+                )
               )}
 
               {inTurn && !hasTrailingRunningActivity && (
@@ -4126,6 +4378,10 @@ export function ThreadView({
                   <span className="nara-turn-pulse-dot" />
                 </div>
               )}
+
+              {/* Not tied to the transcript: a task keeps the requests linked by hand after its
+                  messages are cleared. */}
+              <PrStatusPanel threadId={activeThread.id} entries={prEntries} />
             </div>
             </RichAnswerHostProvider>
           </div>
@@ -4886,6 +5142,21 @@ export function ThreadView({
       })()}
 
       <ImageLightbox target={lightboxImage} onClose={() => setLightboxImage(null)} />
+      {filePreview && (
+        <FilePreviewModal
+          key={filePreview.fetchUrl}
+          target={filePreview}
+          mediaContext={{
+            executorId: activeThread.executorId,
+            executorOnline: activeThread.executorOnline,
+            workingDir: activeThread.workingDir,
+            projectDir: activeThread.projectDir,
+            sessionId: activeThread.sessionId,
+            remoteHostId: activeThread.remoteHostId,
+          }}
+          onClose={() => setFilePreview(null)}
+        />
+      )}
     </>
   );
 }

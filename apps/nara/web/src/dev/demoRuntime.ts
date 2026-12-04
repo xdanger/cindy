@@ -95,6 +95,13 @@ import { sortUnifiedSchedules } from '../schedules';
 import { readDemoProviderUsage, readDemoUsageOverview } from './demoProviderUsage';
 import type { RichCallRequest, RichPluginCallResult } from '@cindy/maker-shared/rich-answer';
 import { DEMO_RICH_ANSWER } from './demoRichAnswer';
+import {
+  DEMO_WORK_FOLD_SESSION_ID,
+  buildDemoWorkFoldMessages,
+  buildDemoWorkScript,
+  demoThreadPrEntries,
+} from './demoWorkFold';
+import type { ThreadPrEntry } from '../prStatus';
 import type { ProviderUsageDeviceRead } from '../net/providerUsageRead';
 import type { UsageOverview } from '../providerUsage';
 
@@ -108,6 +115,50 @@ export function parseDemoScenario(search: string): DemoScenario | null {
   if (raw === 'offline') return 'offline';
   if (raw === 'login') return 'login';
   return 'default';
+}
+
+/** Files the demo device can serve, by name, so a step's file link opens something. */
+const DEMO_FILE_TEXT: Readonly<Record<string, string>> = {
+  'AGENTS.md': [
+    '# Nara',
+    '',
+    'Nara is the web client for Cindy. It follows two design principles.',
+    '',
+    '## Simple',
+    '',
+    '1. **Remove and merge**: leave out what is not needed.',
+    '2. **Icons first**: a control that an icon explains carries no label.',
+    '',
+    '## Refined',
+    '',
+    '- Anything in progress gets a small, restrained animation.',
+    '- Complex state is drawn, not listed.',
+    '',
+    '```ts',
+    'export const ROUTES = [\'/thread\', \'/status\', \'/settings\'] as const;',
+    '```',
+    '',
+  ].join('\n'),
+  'ThreadView.tsx': Array.from(
+    { length: 120 },
+    (_, i) =>
+      i % 12 === 0
+        ? `export function Section${i / 12}({ title }: { title: string }) {`
+        : i % 12 === 11
+          ? '}'
+          : `  const value${i} = useMemo(() => computeLayout(title, ${i}), [title]); // demo line ${i + 1}`,
+  ).join('\n'),
+  'styles.css': '.nara-activity-file {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n}\n',
+};
+
+function demoFileText(url: string): string | null {
+  if (!url.startsWith('xdt-file://')) return null;
+  try {
+    const path = new URL(url).searchParams.get('path') ?? '';
+    return DEMO_FILE_TEXT[path.split('/').pop() ?? ''] ?? null;
+  } catch {
+    return null;
+  }
 }
 
 interface DemoThreadRecord {
@@ -601,6 +652,44 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
         createdAt: now - 68_000,
       },
       {
+        id: 'm-stream-9a',
+        toolUseId: 'demo-call-5',
+        role: 'tool_use',
+        content: {
+          toolName: 'Read',
+          input: { file_path: '/workspace/cindy/apps/nara/AGENTS.md' },
+        },
+        createdAt: now - 60_000,
+      },
+      {
+        id: 'm-stream-9b',
+        toolUseId: 'demo-call-5',
+        role: 'tool_result',
+        content: 'Read 34 lines from AGENTS.md.',
+        createdAt: now - 58_000,
+      },
+      {
+        id: 'm-stream-9c',
+        toolUseId: 'demo-call-6',
+        role: 'tool_use',
+        content: {
+          toolName: 'Edit',
+          input: {
+            file_path: 'apps/nara/web/src/styles.css',
+            old_string: 'gap: 4px;',
+            new_string: 'gap: 6px;',
+          },
+        },
+        createdAt: now - 40_000,
+      },
+      {
+        id: 'm-stream-9d',
+        toolUseId: 'demo-call-6',
+        role: 'tool_result',
+        content: 'The file apps/nara/web/src/styles.css has been updated.',
+        createdAt: now - 38_000,
+      },
+      {
         id: 'm-stream-10',
         toolUseId: 'demo-call-4',
         role: 'tool_use',
@@ -612,6 +701,37 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
       },
     ],
     liveStream: undefined,
+  });
+
+  // 1b. A long finished turn with a pull request; sending a message plays a scripted multi-phase run.
+  addRecord({
+    thread: {
+      id: `runner-studio::${DEMO_WORK_FOLD_SESSION_ID}`,
+      sessionId: DEMO_WORK_FOLD_SESSION_ID,
+      executorId: 'runner-studio',
+      executorName: 'MacBook Pro · Studio',
+      executorOnline: !allOffline,
+      title: 'Provider usage dashboard design',
+      preview: 'PR #129 已创建，等检查结束后处理审查意见。',
+      workingDir: '/workspace/cindy',
+      projectDir: '/workspace/cindy',
+      projectName: 'cindy',
+      agentKind: 'cc',
+      model: 'claude-fable-5-2',
+      providerId: 'anthropic',
+      effort: 'high',
+      status: 'active',
+      pinned: true,
+      running: false,
+      needsYou: false,
+      waitingOn: 'none',
+      pendingInteractionCount: 0,
+      createdAt: now - 40 * 60 * 1000,
+      updatedAt: now - 5 * 60 * 1000,
+    },
+    inTurn: false,
+    pendingInteractions: [],
+    messages: buildDemoWorkFoldMessages(now),
   });
 
   // 2. Pinned + Needs You (Permission + Plan Review cards)
@@ -2489,6 +2609,10 @@ export class DemoNaraRuntime {
     });
 
     this.clearThreadTimers(threadId);
+    if (sessionId === DEMO_WORK_FOLD_SESSION_ID) {
+      this.playDemoWorkScript(threadId, rec);
+      return null;
+    }
     const persistId = `demo-reply-${this.nextSeq++}`;
     const replyChunks = [
       `已收到你的消息（mode: \`${mode}\`）：\n\n> ${text}\n\n`,
@@ -2584,6 +2708,60 @@ export class DemoNaraRuntime {
 
     this.activeTimers.set(threadId, timers);
     return null;
+  }
+
+  /** Plays a multi-phase run as saved messages arriving one by one, then ends the turn. */
+  private playDemoWorkScript(threadId: string, rec: DemoThreadRecord): void {
+    const { executorId, sessionId } = rec.thread;
+    const { steps, totalMs } = buildDemoWorkScript(String(this.nextSeq++));
+    const timers = steps.map((step) =>
+      window.setTimeout(() => {
+        const message: RawMessage = { ...step.message, createdAt: Date.now() };
+        rec.messages.push(message);
+        this.emit({
+          type: 'remote-push',
+          data: {
+            deviceId: executorId,
+            channel: 'local-db:messages:created',
+            payload: { sessionId, message },
+          },
+        });
+      }, step.afterMs),
+    );
+    timers.push(
+      window.setTimeout(() => {
+        rec.thread.running = false;
+        rec.thread.updatedAt = Date.now();
+        rec.inTurn = false;
+        this.emit({
+          type: 'remote-push',
+          data: {
+            deviceId: executorId,
+            channel: 'local-db:sessions:activity',
+            payload: { sessionId, phase: 'completed' },
+          },
+        });
+        this.emit({
+          type: 'remote-push',
+          data: {
+            deviceId: executorId,
+            channel: 'maker:event',
+            payload: { sessionId, event: { type: 'done', data: {} } },
+          },
+        });
+      }, totalMs + 200),
+    );
+    this.activeTimers.set(threadId, timers);
+  }
+
+  private readonly demoPrReads = new Map<string, number>();
+
+  async getThreadPrStatus(threadId: string, _signal?: AbortSignal): Promise<ThreadPrEntry[]> {
+    const rec = this.records.get(threadId);
+    if (!rec) return [];
+    const step = this.demoPrReads.get(threadId) ?? 0;
+    this.demoPrReads.set(threadId, step + 1);
+    return demoThreadPrEntries(rec.thread.sessionId ?? '', step, Date.now());
   }
 
   async abortThread(threadId: string): Promise<null> {
@@ -3526,6 +3704,17 @@ export class DemoNaraRuntime {
     const localHit = sentMediaPreviewCache.lookup(url, opts?.sha256);
     if (localHit) {
       return { url: localHit.url, mimeType: localHit.mimeType, size: localHit.size };
+    }
+    const demoFile = demoFileText(url);
+    if (demoFile !== null) {
+      const blob = new Blob([demoFile], { type: 'text/plain' });
+      const objectUrl = URL.createObjectURL(blob);
+      return {
+        url: objectUrl,
+        mimeType: blob.type,
+        size: blob.size,
+        revoke: () => URL.revokeObjectURL(objectUrl),
+      };
     }
     throw new Error('Demo remote media unavailable');
   }

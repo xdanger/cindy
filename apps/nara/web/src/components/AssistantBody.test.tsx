@@ -553,6 +553,125 @@ describe('Answer components in assistant replies', () => {
     else expect(alert).toBeNull();
   });
 
+  it.each([
+    { name: 'a formula is typeset once its library has loaded', text: 'a^2 + b^2 = c^2', typeset: true },
+    { name: 'a formula that cannot be typeset keeps its source', text: '\\frac{1}{', typeset: false },
+  ])('formulas: $name', async ({ text, typeset }) => {
+    renderRow({ kind: 'assistant', key: `m-math-${typeset}`, text: fence([{ id: 'f', kind: 'math', props: { text } }]) });
+    // Until the library arrives the source is what shows, never an empty block.
+    expect(container.querySelector('.rich-answer-part-source')?.textContent).toBe(text);
+    // The library is a separate chunk: once it has loaded, the component's own load settles
+    // within a few microtasks.
+    await act(async () => {
+      await Promise.all([import('katex'), import('katex/dist/katex.min.css')]);
+    });
+    await settle();
+    expect(container.querySelector('.rich-answer-math .katex') !== null).toBe(typeset);
+    expect(container.querySelector('.rich-answer-part-source') === null).toBe(typeset);
+  });
+
+  it('fetches a video on the device only when play is pressed, then plays it in place', async () => {
+    const fetchMedia = vi.spyOn(api, 'fetchRemoteMedia').mockResolvedValue({ url: 'blob:clip', mimeType: 'video/mp4', size: 10 });
+    renderRow({ kind: 'assistant', key: 'm-video', text: fence([{ id: 'v', kind: 'video', props: { src: '/work/cindy/out/clip.mp4', alt: 'Night run' } }]) });
+    const play = container.querySelector<HTMLButtonElement>('.rich-answer-device-media')!;
+    expect(play.textContent).toBe('Night run');
+    expect(fetchMedia).not.toHaveBeenCalled();
+    await act(async () => play.click());
+    await settle();
+    expect(fetchMedia).toHaveBeenCalledTimes(1);
+    expect(fetchMedia.mock.calls[0]![0]).toBe('dev-1');
+    expect(fetchMedia.mock.calls[0]![2]).toMatchObject({ thumbnail: false });
+    expect(container.querySelector('video')?.getAttribute('src')).toBe('blob:clip');
+    // Bytes the browser cannot decode still leave the viewer a download.
+    await act(async () => container.querySelector('video')!.dispatchEvent(new Event('error')));
+    expect(container.querySelector('video')).toBeNull();
+    expect(container.querySelector('.nara-msg-attach-chip')).not.toBeNull();
+  });
+
+  it('opens a part marked expand over the window and closes it with Escape', async () => {
+    const ops: Op[] = [
+      { id: 'box', kind: 'stack', props: { label: 'Report', expand: true, style: { maxWidth: 400, flexGrow: 3, padding: 12 } } },
+      { id: 't', kind: 'table', parent: 'box', props: { label: 'Scenes', expand: true, style: { flexGrow: 2 }, columns: [{ key: 'scene', label: 'Scene' }], rows: [{ scene: 'Bridge' }] } },
+    ];
+    renderRow({ kind: 'assistant', key: 'm-expand', text: fence(ops) });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    // The wrapper that carries the button is what the parent layout sees, so how the part sits
+    // in its parent moves there; how it looks inside stays on the part.
+    const wrapper = container.querySelector('.rich-answer-expandable')!;
+    expect(wrapper.getAttribute('style')).toContain('max-width: min(400px, 100%)');
+    expect(wrapper.getAttribute('style')).toContain('flex-grow: 3');
+    expect(wrapper.querySelector('.rich-answer-stack')?.getAttribute('style')).toContain('padding: 12px');
+
+    // The container's own button comes after its content, the nested table's button included.
+    const buttons = container.querySelectorAll<HTMLButtonElement>('.rich-answer-expand');
+    expect(buttons).toHaveLength(2);
+    await act(async () => buttons[1]!.click());
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog.querySelector('.rich-answer-table td')?.textContent).toBe('Bridge');
+    // One full view at a time: the table inside does not offer another one, yet keeps its
+    // place in the layout.
+    expect(dialog.querySelector('.rich-answer-expand')).toBeNull();
+    expect(dialog.querySelector('.rich-answer-expandable')?.getAttribute('style')).toContain('flex-grow: 2');
+    // A click outside the panel does not dismiss it; only Close or Escape do.
+    await act(async () => dialog.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })));
+    expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+    await act(async () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it('fetches a device image for annotation once, shared with its full view', async () => {
+    const fetchMedia = vi.spyOn(api, 'fetchRemoteMedia').mockResolvedValue({ url: 'blob:shot', mimeType: 'image/png', size: 10 });
+    const marks: Op = { id: 'marks', kind: 'annotate', props: { label: 'Shot', src: '/work/cindy/out/shot.png', expand: true, style: { maxWidth: 320, padding: 8 } } };
+    renderRow({ kind: 'assistant', key: 'm-annotate-device', text: fence([marks]) });
+    await settle();
+    expect(fetchMedia).toHaveBeenCalledTimes(1);
+    // The full image, for placing marks while zoomed in.
+    expect(fetchMedia.mock.calls[0]![2]).toMatchObject({ thumbnail: false });
+    expect(container.querySelector('.rich-annotate-image img')?.getAttribute('src')).toBe('blob:shot');
+    // The canvas takes no style itself; its shell carries the node's.
+    expect(container.querySelector('.rich-answer-content')?.getAttribute('style')).toContain('padding: 8px');
+
+    await act(async () => container.querySelector<HTMLButtonElement>('.rich-answer-expand')!.click());
+    await settle();
+    expect(document.querySelector('[role="dialog"] .rich-annotate-image img')?.getAttribute('src')).toBe('blob:shot');
+    expect(fetchMedia).toHaveBeenCalledTimes(1);
+    await act(async () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+  });
+
+  it('starts a fresh canvas when an annotation image that failed is replaced', async () => {
+    const withSrc = (src: string) => fence([{ id: 'marks', kind: 'annotate', props: { src, alt: 'Shot' } }]);
+    renderRow({ kind: 'assistant', key: 'm-annotate-src', text: withSrc('https://example.com/missing.png') });
+    await act(async () => container.querySelector('.rich-annotate-image img')!.dispatchEvent(new Event('error')));
+    expect(container.querySelector('.rich-annotate')).toBeNull();
+    expect(container.textContent).toContain("This image isn't available");
+    renderRow({ kind: 'assistant', key: 'm-annotate-src', text: withSrc('https://example.com/shot.png') });
+    expect(container.querySelector('.rich-annotate-image img')?.getAttribute('src')).toBe('https://example.com/shot.png');
+  });
+
+  it('turns a click on an annotated image into a numbered mark the answer can send', async () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 200, height: 100, right: 200, bottom: 100, x: 0, y: 0, toJSON() {} } as DOMRect);
+    renderRow({
+      kind: 'assistant',
+      key: 'm-annotate',
+      text: fence([
+        { id: 'marks', kind: 'annotate', props: { src: 'https://example.com/shot.png', alt: 'Shot', tools: ['point'] } },
+        { id: 'go', kind: 'button', props: { label: 'Apply', send: { op: 'json', args: [{ ref: 'marks' }] } } },
+      ]),
+    });
+    await act(async () => container.querySelector('.rich-annotate-image img')!.dispatchEvent(new Event('load')));
+    // A press beside the picture is not a mark on its edge.
+    await act(async () => {
+      container.querySelector('.rich-annotate-stage')!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 260, clientY: 25 }));
+    });
+    expect(container.querySelector('.rich-annotate-label')).toBeNull();
+    await act(async () => {
+      container.querySelector('.rich-annotate-stage')!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 50, clientY: 25 }));
+    });
+    expect(container.querySelector('.rich-annotate-label')?.textContent).toBe('A1');
+    // Positions are fractions of the image, so they mean the same at any zoom or screen size.
+    expect(container.querySelector('.rich-answer-send-preview')?.textContent).toBe('[{"id":"A1","type":"point","x":0.25,"y":0.25}]');
+  });
+
   it('disables the send button while the device that owns the thread is offline', async () => {
     const onSend = vi.fn(async (..._args: unknown[]) => undefined);
     renderThread({

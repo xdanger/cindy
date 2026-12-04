@@ -78,6 +78,11 @@ import { reconcileAgentSelection } from '../components/NewThreadModal';
 import { reconcileLoginTab } from '../components/LoginView';
 import { EMPTY_STREAMING, reconcileStreamingWithMessages } from '../streamingReconcile';
 import {
+  modelNameCacheStorageKey,
+  recordRunnerMetaModelNames,
+  resolveCachedModelDisplay,
+} from '../modelNameCache';
+import {
   DEFAULT_THREAD_FILTERS,
   loadThreadFilters,
   saveThreadFilters,
@@ -5554,8 +5559,27 @@ describe('BrowserNaraRuntime & review regressions', () => {
       vi.spyOn(intern.auth, 'logout').mockResolvedValue(undefined);
       vi.spyOn(intern.auth, 'hasPersistedSession').mockReturnValue(false);
 
-      // 1. Explicit logout purges Account A's project filter without erasing global prefs or Account B.
+      // 1. Explicit logout purges Account A's project filter and model name cache without erasing global prefs or Account B.
       intern.activeScope = 'cn:u1';
+      const sampleMeta = {
+        deviceId: 'dev-1',
+        workdirs: [],
+        agents: [{ id: 'claude-code', name: 'Claude Code' }],
+        providers: [
+          {
+            id: 'anthropic',
+            name: 'Anthropic',
+            kind: 'builtin',
+            connected: true,
+            agents: ['claude-code'],
+            models: {
+              'claude-code': [{ id: 'claude-opus-5-5', name: 'Claude Opus 5.5', group: 'anthropic' }],
+            },
+          },
+        ],
+      };
+      recordRunnerMetaModelNames(scopeA, sampleMeta as never);
+      recordRunnerMetaModelNames(scopeB, sampleMeta as never);
       saveThreadFilters(
         { timeRange: '24h', project: 'secret-repo', waitingOn: 'user', groupByProject: false },
         scopeA,
@@ -5567,6 +5591,18 @@ describe('BrowserNaraRuntime & review regressions', () => {
 
       await rt.logout();
       expect(localStorage.getItem(threadProjectFilterStorageKey(scopeA)!)).toBeNull();
+      expect(localStorage.getItem(modelNameCacheStorageKey(scopeA)!)).toBeNull();
+      expect(
+        resolveCachedModelDisplay(
+          scopeB,
+          {
+            agentKind: 'claude-code',
+            model: 'claude-opus-5-5',
+            providerId: 'anthropic',
+          },
+          { executorId: 'dev-1' },
+        ),
+      ).toEqual({ displayName: 'Claude Opus 5.5', iconKind: 'anthropic' });
       expect(loadThreadFilters(scopeA)).toEqual({
         timeRange: '24h',
         project: 'all',

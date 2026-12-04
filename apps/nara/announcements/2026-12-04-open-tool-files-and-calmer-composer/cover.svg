@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 240" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="640" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1A1836"/>
+      <stop offset="52%" stop-color="#2D2658"/>
+      <stop offset="100%" stop-color="#162744"/>
+    </linearGradient>
+    <radialGradient id="glowA" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(190 120) scale(220 140)">
+      <stop offset="0%" stop-color="#E8A16D" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#E8A16D" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowB" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(470 120) rotate(-14) scale(210 140)">
+      <stop offset="0%" stop-color="#8EC7E4" stop-opacity="0.3"/>
+      <stop offset="100%" stop-color="#8EC7E4" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+    </linearGradient>
+    <linearGradient id="beam" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#B9A2F5" stop-opacity="0"/>
+      <stop offset="50%" stop-color="#C9B6FF" stop-opacity="1"/>
+      <stop offset="100%" stop-color="#B9A2F5" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="240" fill="url(#bg)"/>
+  <rect width="640" height="240" fill="url(#glowA)"/>
+  <rect width="640" height="240" fill="url(#glowB)"/>
+  <g stroke="#FFFFFF" stroke-opacity="0.06" stroke-width="1">
+    <path d="M0 60H640M0 120H640M0 180H640"/>
+    <path d="M128 0V240M256 0V240M384 0V240M512 0V240"/>
+  </g>
+  <!-- Conversation pane -->
+  <rect x="56" y="28" width="260" height="184" rx="16" fill="#171521" fill-opacity="0.42" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.2"/>
+  <!-- Activity rail -->
+  <circle cx="78" cy="50" r="6" stroke="#8EC7E4" stroke-opacity="0.35" stroke-width="1.8"/>
+  <path d="M78 44A6 6 0 0 1 84 50" stroke="#8EC7E4" stroke-width="1.8" stroke-linecap="round"/>
+  <rect x="92" y="47" width="64" height="6" rx="3" fill="#F2EFF9" fill-opacity="0.75"/>
+  <path d="M78 58V118" stroke="#FFFFFF" stroke-opacity="0.2"/>
+  <circle cx="78" cy="74" r="3" fill="#DFDAEE" fill-opacity="0.55"/>
+  <rect x="90" y="71" width="30" height="6" rx="3" fill="#DFDAEE" fill-opacity="0.38"/>
+  <!-- File link -->
+  <rect x="126" y="69" width="8" height="10" rx="1.5" stroke="#F5C59A" stroke-width="1.2"/>
+  <rect x="138" y="71" width="70" height="6" rx="3" fill="#F5C59A" fill-opacity="0.9"/>
+  <path d="M138 82H208" stroke="#F5C59A" stroke-opacity="0.6"/>
+  <circle cx="78" cy="96" r="3" fill="#DFDAEE" fill-opacity="0.55"/>
+  <rect x="90" y="93" width="112" height="6" rx="3" fill="#DFDAEE" fill-opacity="0.38"/>
+  <!-- Live step with beam -->
+  <circle cx="78" cy="118" r="3.5" fill="#B9A2F5"/>
+  <rect x="90" y="115" width="132" height="6" rx="3" fill="#DFDAEE" fill-opacity="0.32"/>
+  <rect x="130" y="115" width="48" height="6" rx="3" fill="url(#beam)"/>
+  <!-- Composer -->
+  <rect x="72" y="148" width="228" height="50" rx="14" fill="#221F33" stroke="#FFFFFF" stroke-opacity="0.22"/>
+  <rect x="86" y="160" width="110" height="6" rx="3" fill="#F0EEF7" fill-opacity="0.5"/>
+  <circle cx="92" cy="184" r="5" stroke="#DFDAEE" stroke-opacity="0.45" stroke-width="1.2"/>
+  <rect x="104" y="179" width="26" height="10" rx="5" stroke="#DFDAEE" stroke-opacity="0.45" stroke-width="1.2"/>
+  <rect x="136" y="179" width="44" height="10" rx="5" stroke="#B9A2F5" stroke-opacity="0.85" stroke-width="1.2"/>
+  <circle cx="282" cy="184" r="8" fill="#E8A16D"/>
+  <path d="M282 188V180M278.5 183.5L282 180L285.5 183.5" stroke="#171521" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Arrow to preview -->
+  <path d="M214 76C260 76 300 70 344 70" stroke="#F5C59A" stroke-opacity="0.45" stroke-dasharray="3 4"/>
+  <!-- File preview -->
+  <rect x="348" y="40" width="236" height="160" rx="16" fill="url(#glass)" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="1.2"/>
+  <rect x="364" y="56" width="10" height="13" rx="2" stroke="#F5C59A" stroke-width="1.3"/>
+  <rect x="380" y="59" width="80" height="7" rx="3.5" fill="#F2EFF9" fill-opacity="0.85"/>
+  <rect x="530" y="56" width="38" height="13" rx="6.5" fill="#FFFFFF" fill-opacity="0.12"/>
+  <path d="M542 60L539 62.5L542 65M556 60L559 62.5L556 65" stroke="#F2EFF9" stroke-opacity="0.7" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M364 80H568" stroke="#FFFFFF" stroke-opacity="0.12"/>
+  <rect x="364" y="94" width="130" height="9" rx="4.5" fill="#F2EFF9" fill-opacity="0.8"/>
+  <rect x="364" y="114" width="190" height="5" rx="2.5" fill="#DFDAEE" fill-opacity="0.45"/>
+  <rect x="364" y="126" width="168" height="5" rx="2.5" fill="#DFDAEE" fill-opacity="0.45"/>
+  <rect x="364" y="138" width="120" height="5" rx="2.5" fill="#DFDAEE" fill-opacity="0.45"/>
+  <circle cx="368" cy="160" r="2" fill="#8EC7E4"/>
+  <rect x="376" y="157.5" width="140" height="5" rx="2.5" fill="#DFDAEE" fill-opacity="0.4"/>
+  <circle cx="368" cy="174" r="2" fill="#8EC7E4"/>
+  <rect x="376" y="171.5" width="108" height="5" rx="2.5" fill="#DFDAEE" fill-opacity="0.4"/>
+</svg>

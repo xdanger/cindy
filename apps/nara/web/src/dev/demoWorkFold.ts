@@ -1,0 +1,259 @@
+/**
+ * Demo fixtures for the work fold and the pull request panel: one long finished turn, a scripted
+ * run that plays when a message is sent in that thread, and request statuses that move forward a
+ * step on every read.
+ */
+import type { PrStatusResult, SessionPrRef } from '@cindy/maker-shared';
+import type { ThreadPrEntry } from '../prStatus';
+import type { RawMessage } from '../types';
+
+export const DEMO_WORK_FOLD_SESSION_ID = 'sess-work-fold';
+
+type Tool = [name: string, input: Record<string, unknown>, result: string, isError?: boolean];
+
+interface Phase {
+  say: string;
+  tools: Tool[];
+}
+
+const bash = (command: string, result = 'ok', isError = false): Tool => ['Bash', { command }, result, isError];
+const read = (file: string): Tool => ['Read', { file_path: `/workspace/cindy/${file}` }, `Read ${file}`];
+const edit = (file: string): Tool => ['Edit', { file_path: `/workspace/cindy/${file}` }, `Edited ${file}`];
+const grep = (pattern: string): Tool => ['Grep', { pattern, path: 'apps/nara/web/src' }, '12 matches'];
+
+const FINISHED_PHASES: Phase[] = [
+  {
+    say: '先看设置页现有的分区结构和用量数据从哪里来。',
+    tools: [
+      grep('settings/'),
+      read('apps/nara/web/src/components/SettingsView.tsx'),
+      read('apps/nara/web/src/router.ts'),
+      grep('usage'),
+      read('apps/nara/web/src/net/browserRuntime.ts'),
+    ],
+  },
+  {
+    say: '数据读取先落地：解析各供应商的额度窗口，并配单测。',
+    tools: [
+      edit('apps/nara/web/src/providerUsage.ts'),
+      edit('apps/nara/web/src/net/providerUsageRead.ts'),
+      edit('apps/nara/web/src/providerUsage.test.ts'),
+      bash('pnpm --filter @cindy/nara test -- providerUsage', '31 passed'),
+    ],
+  },
+  {
+    say: '全部 617 个测试通过。接下来做生产构建、查看是否需要写更新公告，然后本地代码审查。',
+    tools: [
+      bash('pnpm --filter @cindy/nara build', 'built in 9.4s'),
+      read('apps/nara/announcements/README.md'),
+      edit('apps/nara/announcements/2026-12-03-provider-usage/en.md'),
+      bash('pnpm --filter @cindy/nara typecheck'),
+    ],
+  },
+  {
+    say: '自查时发现一个误导点：电脑在线但读取失败时会显示「暂无订阅账号」。补一条准确的提示文案后再进入代码审查。',
+    tools: [
+      edit('apps/nara/web/src/components/ProviderUsageView.tsx'),
+      edit('apps/nara/web/src/i18n/en.ts'),
+      bash('pnpm --filter @cindy/nara test -- i18n', '1 failed', true),
+      edit('apps/nara/web/src/i18n/locales/zh-CN.ts'),
+      bash('pnpm --filter @cindy/nara test -- i18n', '48 passed'),
+    ],
+  },
+  {
+    say: '代码已就绪，现在分三个提交落库（数据读取、设置页界面、更新公告），随后跑本地 codex 审查。',
+    tools: [
+      bash('git add -A && git commit -s -m "✨ feat(nara): read provider quotas"'),
+      bash('git commit -s -m "✨ feat(nara): show usage in settings"'),
+      bash('git commit -s -m "📝 docs(nara): announce provider usage"'),
+      bash('codex review --base origin/nara', '9 findings'),
+    ],
+  },
+  {
+    say: '九条修复已改完并通过类型检查，现在为它们补回归测试并回浏览器复查图表交互。',
+    tools: [
+      edit('apps/nara/web/src/providerUsageStore.ts'),
+      edit('apps/nara/web/src/providerUsageStore.test.ts'),
+      bash('pnpm --filter @cindy/nara test', '624 passed'),
+      ['browser', { action: 'open', url: 'http://127.0.0.1:5173/settings/usage?demo=1' }, 'opened'],
+    ],
+  },
+  {
+    say: '本地检查全部通过（624 个测试、类型检查、构建）。现在推送分支并开 PR。',
+    tools: [
+      bash('git push -u origin feat/nara-provider-usage'),
+      bash('gh pr create --base nara --title "feat(nara): show provider quotas and usage in settings"', 'https://github.com/xdanger/cindy/pull/129'),
+      ['ghost_call', { ghost_id: 'cindy-github', tool: 'pr_card', args: { repo: 'xdanger/cindy', pr: '129' } }, '{"ok":true}'],
+    ],
+  },
+];
+
+const FINISHED_ANSWER =
+  'PR #129 已创建：https://github.com/xdanger/cindy/pull/129 。Copilot 审查已请求，`nara-ci` 和 Greptile 正在跑，等检查结束后处理审查意见。';
+
+function phaseMessages(
+  phases: readonly Phase[],
+  idPrefix: string,
+  startMs: number,
+  endMs: number,
+): { messages: RawMessage[]; endedAtMs: number } {
+  const events = phases.reduce((sum, phase) => sum + 1 + phase.tools.length * 2, 0);
+  const stepMs = (endMs - startMs) / (events + 1);
+  let cursor = startMs;
+  let seq = 0;
+  const next = () => {
+    cursor += stepMs;
+    seq += 1;
+    return { id: `${idPrefix}-${seq}`, createdAt: Math.round(cursor) };
+  };
+  const messages: RawMessage[] = [];
+  for (const phase of phases) {
+    messages.push({ ...next(), role: 'assistant', content: phase.say });
+    for (const [toolName, input, result, isError] of phase.tools) {
+      const use = next();
+      messages.push({ ...use, toolUseId: `call-${use.id}`, role: 'tool_use', content: { toolName, input } });
+      messages.push({
+        ...next(),
+        toolUseId: `call-${use.id}`,
+        role: 'tool_result',
+        content: isError ? { content: result, is_error: true } : result,
+      });
+    }
+  }
+  return { messages, endedAtMs: cursor };
+}
+
+export function buildDemoWorkFoldMessages(now: number): RawMessage[] {
+  const startedAt = now - 34 * 60 * 1000;
+  const { messages, endedAtMs } = phaseMessages(FINISHED_PHASES, 'm-wf', startedAt, startedAt + 28.5 * 60 * 1000);
+  return [
+    {
+      id: 'm-wf-user',
+      clientId: 'm-wf-user',
+      role: 'user',
+      content: '在设置里加一个供应商用量面板：订阅额度的剩余窗口，加上近 30 天的用量趋势。做完直接开 PR。',
+      createdAt: startedAt,
+    },
+    ...messages,
+    {
+      id: 'm-wf-answer',
+      clientId: 'm-wf-answer',
+      role: 'assistant',
+      content: FINISHED_ANSWER,
+      createdAt: Math.round(endedAtMs) + 4_000,
+      agentMeta: { turnCompleted: true },
+    },
+  ];
+}
+
+const SCRIPT_PHASES: Phase[] = [
+  {
+    say: '先看 CI 现在跑到哪一步。',
+    tools: [bash('gh pr checks 129', 'nara-ci  pending'), bash('gh run watch 9911', 'in_progress')],
+  },
+  {
+    say: 'Copilot 留了三条意见，其中两条是真问题：刷新计时器在页面隐藏后没有停，另一条是百分比取整。逐条修。',
+    tools: [
+      bash('gh api repos/xdanger/cindy/pulls/129/comments', '3 comments'),
+      read('apps/nara/web/src/providerUsageStore.ts'),
+      edit('apps/nara/web/src/providerUsageStore.ts'),
+      edit('apps/nara/web/src/providerUsage.ts'),
+      bash('pnpm --filter @cindy/nara test -- providerUsage', '2 failed', true),
+      edit('apps/nara/web/src/providerUsage.test.ts'),
+      bash('pnpm --filter @cindy/nara test -- providerUsage', '34 passed'),
+    ],
+  },
+  {
+    say: '修复已推送，逐条回复并关闭了审查线程。再等一轮检查。',
+    tools: [
+      bash('git commit -s -m "🐛 fix(nara): stop usage refresh while hidden" && git push'),
+      bash('gh api graphql -f query=resolveReviewThread', 'resolved 3'),
+      bash('gh pr checks 129 --watch', 'All checks were successful'),
+    ],
+  },
+];
+
+const SCRIPT_ANSWER = '检查全部通过，三条审查意见都已处理并关闭，PR 可以合并了。';
+
+export interface DemoWorkScriptStep {
+  afterMs: number;
+  message: RawMessage;
+}
+
+/** A run that plays out over about twenty seconds: three phases, then the reply. */
+export function buildDemoWorkScript(runId: string): { steps: DemoWorkScriptStep[]; totalMs: number } {
+  const { messages } = phaseMessages(SCRIPT_PHASES, `m-wf-${runId}`, 0, 1);
+  const steps: DemoWorkScriptStep[] = [];
+  let afterMs = 400;
+  for (const message of messages) {
+    steps.push({ afterMs, message });
+    afterMs += message.role === 'assistant' ? 1_100 : message.role === 'tool_use' ? 900 : 350;
+  }
+  steps.push({
+    afterMs: afterMs + 600,
+    message: {
+      id: `m-wf-${runId}-answer`,
+      clientId: `m-wf-${runId}-answer`,
+      role: 'assistant',
+      content: SCRIPT_ANSWER,
+      agentMeta: { turnCompleted: true },
+    },
+  });
+  return { steps, totalMs: afterMs + 600 };
+}
+
+function demoRef(sessionId: string, prNumber: number, now: number): SessionPrRef {
+  return {
+    id: `${sessionId}-pr-${prNumber}`,
+    sessionId,
+    owner: 'xdanger',
+    repo: 'cindy',
+    prNumber,
+    url: `https://github.com/xdanger/cindy/pull/${prNumber}`,
+    firstSeenAt: now - 6 * 60 * 1000,
+    lastSeenAt: now - prNumber,
+  } as SessionPrRef;
+}
+
+function demoStatus(prNumber: number, title: string, branch: string, patch: Partial<Extract<PrStatusResult, { ok: true }>>): PrStatusResult {
+  return {
+    ok: true,
+    owner: 'xdanger',
+    repo: 'cindy',
+    prNumber,
+    status: 'open',
+    title,
+    htmlUrl: `https://github.com/xdanger/cindy/pull/${prNumber}`,
+    branch,
+    baseBranch: 'nara',
+    unresolvedCount: 0,
+    ...patch,
+  };
+}
+
+/** Each read moves the main request one step on: checks running, a failure, the fix, ready, merged. */
+const DEMO_PR_STEPS: Array<Partial<Extract<PrStatusResult, { ok: true }>>> = [
+  { checks: { total: 14, failed: 0, passed: 5, pending: 9, skipped: 0 }, unresolvedCount: 3, mergeState: 'BLOCKED', reviewDecision: 'REVIEW_REQUIRED' },
+  { checks: { total: 14, failed: 1, passed: 9, pending: 4, skipped: 0 }, unresolvedCount: 3, mergeState: 'BLOCKED', reviewDecision: 'REVIEW_REQUIRED' },
+  { checks: { total: 14, failed: 0, passed: 8, pending: 5, skipped: 1 }, unresolvedCount: 0, mergeState: 'BLOCKED', reviewDecision: 'REVIEW_REQUIRED' },
+  { checks: { total: 14, failed: 0, passed: 13, pending: 0, skipped: 1 }, unresolvedCount: 0, mergeState: 'CLEAN', reviewDecision: 'APPROVED' },
+  { status: 'merged', checks: { total: 14, failed: 0, passed: 13, pending: 0, skipped: 1 }, unresolvedCount: 0 },
+];
+
+export function demoThreadPrEntries(sessionId: string, step: number, now: number): ThreadPrEntry[] {
+  if (sessionId !== DEMO_WORK_FOLD_SESSION_ID) return [];
+  const patch = DEMO_PR_STEPS[Math.min(step, DEMO_PR_STEPS.length - 1)]!;
+  return [
+    {
+      ref: demoRef(sessionId, 129, now),
+      status: demoStatus(129, 'feat(nara): show provider quotas and usage in settings', 'feat/nara-provider-usage', patch),
+    },
+    {
+      ref: demoRef(sessionId, 127, now),
+      status: demoStatus(127, 'fix(nara): scroll sidebar status strip horizontally when narrow', 'fix/nara-status-strip-scroll', {
+        status: 'merged',
+        checks: { total: 9, failed: 0, passed: 9, pending: 0, skipped: 0 },
+      }),
+    },
+  ];
+}

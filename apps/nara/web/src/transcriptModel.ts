@@ -19,7 +19,7 @@ import {
   translate,
   type MessageKey,
   type SupportedLocale,
-} from './i18n';
+} from './i18n/core';
 import { parseMessageTimestamp } from './messageOrder';
 import {
   historyWorkLinesToActivitySteps,
@@ -27,6 +27,7 @@ import {
   type HistoryWorkSummary,
 } from './historyView';
 import { projectSlashCommandsInText } from '@cindy/maker-shared/composer-palette';
+import { describeToolUse } from '@cindy/maker-shared/tool-use-descriptor';
 import {
   classifyAskUserCard,
   normalizeAskQuestionResponder,
@@ -99,6 +100,8 @@ export interface ActivityStep {
   /** Localized multi-file target count (e.g. Host `fileChange` workLine with >1 files). */
   targetFileCount?: number;
   monoTarget: boolean;
+  /** Path of the one file this step read or changed, as the tool received it; the row opens it. */
+  filePath?: string;
   toolUseId?: string;
   inputText?: string;
   outputText?: string;
@@ -190,6 +193,11 @@ export type TranscriptItem =
        */
       stateKey?: string;
       usage?: TranscriptTurnUsage;
+      /**
+       * This reply draws something the steps before it produced, so that output was dropped from
+       * their strip. Hiding the reply would hide the only copy.
+       */
+      carriesToolMedia?: boolean;
     }
   | { kind: 'error'; key: string; text: string }
   | {
@@ -577,6 +585,7 @@ export function describeToolCall(opts: {
       verbKey: isFetch ? 'fetched' : isList ? 'listed' : 'read',
       target: collapseSingleLine(target),
       monoTarget: false,
+      filePath: !isFetch && !isList && filePath ? filePath : undefined,
       toolUseId: opts.toolUseId,
       inputText: filePath ?? url ?? formatJsonOrText(inp),
       running: opts.running,
@@ -600,6 +609,8 @@ export function describeToolCall(opts: {
   ) {
     const isWrite = lower.includes('write');
     let target = filePath ? basenameOf(filePath) : '';
+    let changedPath = filePath;
+    let removed = acpKind === 'delete';
     if (!target && Array.isArray(inp?.changes) && inp.changes.length > 0) {
       const first = asRecord(inp.changes[0]);
       const firstPath = readString(first?.path);
@@ -607,6 +618,13 @@ export function describeToolCall(opts: {
         target = inp.changes.length > 1
           ? `${basenameOf(firstPath)} (+${inp.changes.length - 1})`
           : basenameOf(firstPath);
+        // Read the change the way Desktop does: a moved file now lives at its destination, a
+        // deleted one is gone, and several changes have no single file to open.
+        const described = describeToolUse('file_change', inp);
+        const only =
+          described.kind === 'fileChange' && described.changes.length === 1 ? described.changes[0] : undefined;
+        changedPath = only ? (only.movePath ?? only.path) : null;
+        removed ||= only?.action === 'delete';
       }
     }
     return {
@@ -616,6 +634,8 @@ export function describeToolCall(opts: {
       verbKey: isWrite ? 'wrote' : 'edited',
       target: collapseSingleLine(target || rawName),
       monoTarget: false,
+      // A deleted file has nothing left to open.
+      filePath: !removed && changedPath ? changedPath : undefined,
       toolUseId: opts.toolUseId,
       inputText: formatJsonOrText(inp),
       running: opts.running,
@@ -1891,12 +1911,18 @@ export function buildTranscriptItems(
       persisted.monoTarget = live.monoTarget;
       if (canAdoptLiveInput || persisted.inputText === live.inputText) {
         persisted.target = live.target;
+        persisted.filePath = live.filePath;
+      } else if (live.filePath && persisted.inputText?.includes(JSON.stringify(live.filePath))) {
+        // The saved row shows its input as JSON where a live read shows the bare path: the texts
+        // differ, yet the saved input still names the same file.
+        persisted.filePath = live.filePath;
       }
     }
     if (canAdoptLiveInput && live.inputText && live.inputText !== persisted.inputText) {
       persisted.inputText = live.inputText;
       if (live.target && live.category === persisted.category) {
         persisted.target = live.target;
+        persisted.filePath = live.filePath;
       }
     }
   };
@@ -2554,6 +2580,7 @@ export function buildTranscriptItems(
     if (renderedUrls.size === 0) continue;
     const filtered = cur.media.filter((entry) => !renderedUrls.has(entry.url));
     if (filtered.length === cur.media.length) continue;
+    next.carriesToolMedia = true;
     if (filtered.length > 0) {
       cur.media = filtered;
     } else {

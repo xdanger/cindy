@@ -17,6 +17,7 @@ import {
 } from './net/browserRuntime';
 import { createDemoRuntime, parseDemoScenario } from './dev/demoRuntime';
 import type { PendingThreadCreation } from './pendingThreadCreation';
+import type { ThreadPrEntry } from './prStatus';
 import type { ProviderUsageDeviceRead } from './net/providerUsageRead';
 import type { UsageOverview } from './providerUsage';
 import type { HistoryWorkReference } from './historyView';
@@ -310,6 +311,9 @@ export const api = {
 
   getWorktreeRemovalPreview: (threadId: string): Promise<WorktreeRemovalPreflight> =>
     runtime.getWorktreeRemovalPreview(threadId),
+
+  getThreadPrStatus: (threadId: string, signal?: AbortSignal): Promise<ThreadPrEntry[]> =>
+    runtime.getThreadPrStatus(threadId, signal),
 
   executeTaskTags: (executorId: string, request: TaskTagRequest): Promise<TaskTagResult> =>
     runtime.executeTaskTags(executorId, request),

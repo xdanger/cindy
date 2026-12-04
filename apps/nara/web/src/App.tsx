@@ -50,6 +50,12 @@ import {
   type PendingThreadCreation,
 } from './pendingThreadCreation';
 import { READ_RECEIPT_DWELL_MS, READ_RECEIPT_TAIL_SLACK_PX, ReadReceiptGate } from './readReceipt';
+import {
+  getNaraShellHost,
+  isUnattendedSwapPending,
+  onUserInteractionAfterUnattendedSwap,
+  restoreUiHandover,
+} from './shellHost';
 import { formatThreadDisplayTitle, useI18n, type SupportedLocale } from './i18n';
 import type {
   AuthState,
@@ -1728,6 +1734,22 @@ export function App() {
   chatCoveredRef.current = chatCovered;
   // Updated later in render once compact collaboration layout / Orca modal state are computed.
   const leadPaneHiddenByCollabRef = useRef(false);
+  // Complete deferred scroll handover after a Thin Shell UI hot-swap once the transcript
+  // finishes hydrating messages (in case hydration took longer than initial rAF frames).
+  useEffect(() => {
+    const host = getNaraShellHost();
+    const handover = host?.pendingHandover;
+    if (!host || !handover) return;
+    if (!hasRenderedMessages || loadingMessages) return;
+    const raf = requestAnimationFrame(() => {
+      if (host.pendingHandover !== handover) return;
+      if (restoreUiHandover(document, handover)) {
+        host.pendingHandover = null;
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [activeThreadId, hasRenderedMessages, loadingMessages]);
+
   useEffect(() => {
     const gate = readReceiptGateRef.current;
     const viewedId = getViewedThreadId();
@@ -1742,9 +1764,10 @@ export function App() {
       scroller.clientHeight > 0 &&
       scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= READ_RECEIPT_TAIL_SLACK_PX;
     const tailVisible = isTailVisible();
+    const unattendedSwap = isUnattendedSwapPending();
     const threadId = gate.next({
       threadId: viewedId,
-      visible: document.visibilityState === 'visible',
+      visible: document.visibilityState === 'visible' && !unattendedSwap,
       focused: document.hasFocus(),
       contentReady:
         viewedId !== null &&
@@ -1768,9 +1791,13 @@ export function App() {
         if (isTailVisible()) setReadReceiptTick((n) => n + 1);
       };
       if (watchScroll) scroller?.addEventListener('scroll', onScroll, { passive: true });
+      const unsubUnattended = unattendedSwap
+        ? onUserInteractionAfterUnattendedSwap(() => setReadReceiptTick((n) => n + 1))
+        : undefined;
       return () => {
         clearTimeout(wakeTimer);
         if (watchScroll) scroller?.removeEventListener('scroll', onScroll);
+        unsubUnattended?.();
       };
     }
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1791,6 +1818,7 @@ export function App() {
       const stillReading = () =>
         gate.isCurrent(threadId) &&
         document.visibilityState === 'visible' &&
+        !isUnattendedSwapPending() &&
         document.hasFocus() &&
         isTailVisible();
       api.clearThreadAttention(threadId, stillReading).then(
@@ -3278,7 +3306,7 @@ export function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, [updateThreadTabs]);
 
-  // Subscribe UI state to diagnostics reporter (global listeners & auth provider are initialized in main.tsx)
+  // Subscribe UI state to diagnostics reporter (global listeners & auth provider are initialized in shell.ts)
   useEffect(() => {
     const unsubStatus = diagnosticsReporter.subscribeStatus(setDiagnosticsStatus);
     setDiagnosticsStatus(diagnosticsReporter.getStatus());
