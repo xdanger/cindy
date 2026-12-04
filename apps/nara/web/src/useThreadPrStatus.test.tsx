@@ -314,6 +314,8 @@ describe('PrStatusPanel', () => {
     const link = container.querySelector<HTMLAnchorElement>('a.nara-pr-number')!;
     expect(link.getAttribute('href')).toBe('https://github.com/acme/app/pull/7');
     expect(link.textContent).toBe('#7');
+    // Read out of context, the link still says which request it is.
+    expect(link.getAttribute('aria-label')).toBe('acme/app#7 · Add the thing');
     expect(container.querySelector('.nara-pr-title')!.textContent).toBe('Add the thing');
     expect(container.querySelector('.nara-pr-headline')!.textContent).toBe('2 checks failed');
     expect(container.querySelector('.nara-pr-meter')).not.toBeNull();

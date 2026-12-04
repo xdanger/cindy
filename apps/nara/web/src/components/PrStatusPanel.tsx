@@ -222,6 +222,8 @@ function PrRow({
             target="_blank"
             rel="noreferrer"
             title={`${repo}${prNumberLabel(ref)}`}
+            // Two requests may share a number across repositories; the name tells them apart.
+            aria-label={`${repo}${prNumberLabel(ref)} · ${title}`}
             onClick={(event) => event.stopPropagation()}
           >
             {prNumberLabel(ref)}

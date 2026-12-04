@@ -3463,7 +3463,10 @@ button.nara-activity-file:disabled .nara-activity-file-name {
   font-variant-numeric: tabular-nums;
 }
 
+/* Only the number shows, but the area that takes a tap is larger than its few characters. */
 a.nara-pr-number {
+  margin: -8px -6px;
+  padding: 8px 6px;
   text-decoration: underline;
   text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
   text-underline-offset: 3px;
