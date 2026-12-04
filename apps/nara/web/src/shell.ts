@@ -77,8 +77,14 @@ import {
   richAnswerSubmissions,
 } from './richAnswerStore';
 
+// Dev-only `?demo=` scenarios run on a fake runtime and must not touch the real one.
+const demoActive =
+  import.meta.env.DEV &&
+  typeof window !== 'undefined' &&
+  Boolean(parseDemoScenario(window.location.search));
+
 // 1. Start fetching & streaming-compiling Agent-Net core.wasm at the earliest possible tick.
-if (!(import.meta.env.DEV && typeof window !== 'undefined' && parseDemoScenario(window.location.search))) {
+if (!demoActive) {
   void preloadCoreWasmModule();
 }
 
@@ -192,7 +198,15 @@ newThreadDraftStore.setAuthProvider((opts) => api.getDiagnosticsAuthContext(opts
 draftCloudSocket.setAuthProvider((opts) => api.getDiagnosticsAuthContext(opts));
 draftCloudSocket.start();
 
-// 5. Load and mount the initial UI bundle (HMR module in dev; preloaded hashed bundle in prod).
+// 5. Start the runtime now instead of after React mounts, so IndexedDB hydration, tab leader
+// election and the Agent-Net connection overlap with the UI bundle download and parse.
+// `bootstrap()` shares one in-flight promise, so the UI's own call joins this run and reports
+// its outcome; a failure here is left for that call to surface.
+if (!demoActive) {
+  void browserRuntime.bootstrap().catch(() => undefined);
+}
+
+// 6. Load and mount the initial UI bundle (HMR module in dev; preloaded hashed bundle in prod).
 async function bootInitialUi(): Promise<void> {
   if (import.meta.env.DEV) {
     // Indirection keeps Rollup from statically bundling ui-entry.tsx into the Thin Shell build,
