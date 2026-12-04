@@ -79,6 +79,58 @@ export type SidebarFilter = SidebarStatusFilter;
 
 type OpenSubmenu = 'time' | 'project' | 'waiting' | null;
 
+/** Dwell before a hovered or focused row counts as intent to open it; a sweep across the list stays under it. */
+const THREAD_PREFETCH_INTENT_DELAY_MS = 100;
+
+/**
+ * Tells the host which thread the user is about to open, so it can have that conversation
+ * ready: after a short dwell on hover or keyboard focus, and at once on press.
+ */
+function useThreadPrefetchIntent(
+  onPrefetchThread: ((thread: UnifiedThread) => void) | undefined,
+  selectedThreadId: string | null,
+) {
+  const timerRef = useRef<number | null>(null);
+  const latestRef = useRef({ onPrefetchThread, selectedThreadId });
+  latestRef.current = { onPrefetchThread, selectedThreadId };
+
+  const cancel = useCallback(() => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
+
+  const notify = useCallback((thread: UnifiedThread) => {
+    const latest = latestRef.current;
+    if (thread.id !== latest.selectedThreadId) latest.onPrefetchThread?.(thread);
+  }, []);
+
+  const schedule = useCallback(
+    (thread: UnifiedThread) => {
+      cancel();
+      if (!latestRef.current.onPrefetchThread) return;
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null;
+        notify(thread);
+      }, THREAD_PREFETCH_INTENT_DELAY_MS);
+    },
+    [cancel, notify],
+  );
+
+  const now = useCallback(
+    (thread: UnifiedThread) => {
+      cancel();
+      notify(thread);
+    },
+    [cancel, notify],
+  );
+
+  useEffect(() => cancel, [cancel]);
+
+  return { schedule, cancel, now };
+}
+
 export function ThreadSidebar({
   threads,
   scheduleIndex,
@@ -104,6 +156,7 @@ export function ThreadSidebar({
   onStatusModeChange,
   onShowOlder,
   onSelectThread,
+  onPrefetchThread,
   onNewThread,
   contextMenuThreadId = null,
   renamingThreadId = null,
@@ -143,6 +196,8 @@ export function ThreadSidebar({
   onStatusModeChange: (next: 'active' | 'archived') => void;
   onShowOlder: () => void;
   onSelectThread: (thread: UnifiedThread) => void;
+  /** The user is likely to open this thread next (hover dwell, keyboard focus, or press). */
+  onPrefetchThread?: (thread: UnifiedThread) => void;
   onNewThread: () => void;
   contextMenuThreadId?: string | null;
   renamingThreadId?: string | null;
@@ -158,6 +213,7 @@ export function ThreadSidebar({
   const { t } = useI18n();
   const hoverEnabled = !isMobile && !contextMenuThreadId && !renamingThreadId;
   const { hover, onRowPointerEnter, dismiss: dismissHover } = useThreadHoverCard(hoverEnabled);
+  const prefetchIntent = useThreadPrefetchIntent(onPrefetchThread, selectedThreadId);
   let hoverCard: ReactNode = null;
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const filterWrapRef = useRef<HTMLDivElement | null>(null);
@@ -452,8 +508,14 @@ export function ThreadSidebar({
         key={thread.id}
         role="listitem"
         className={`nara-thread-row-wrap ${archiveAction ? 'has-action' : ''}`}
-        onPointerEnter={(e) => onRowPointerEnter(e, thread.id)}
-        onPointerLeave={dismissHover}
+        onPointerEnter={(e) => {
+          onRowPointerEnter(e, thread.id);
+          if (e.pointerType === 'mouse') prefetchIntent.schedule(thread);
+        }}
+        onPointerLeave={() => {
+          dismissHover();
+          prefetchIntent.cancel();
+        }}
         onPointerDown={dismissHover}
         onContextMenu={(e) => {
           if (!onThreadContextMenu) return;
@@ -467,6 +529,11 @@ export function ThreadSidebar({
         className={`nara-thread-row ${active ? 'active' : ''} ${isContextOpen ? 'context-open' : ''}`}
         aria-describedby={hoverShown ? threadHoverCardId(thread.id) : undefined}
         onClick={() => onSelectThread(thread)}
+        onPointerDown={(e) => {
+          if (e.button === 0) prefetchIntent.now(thread);
+        }}
+        onFocus={() => prefetchIntent.schedule(thread)}
+        onBlur={prefetchIntent.cancel}
         onDoubleClick={(e) => {
           if (isMobile || !thread.executorOnline || !onStartRenameThread) return;
           e.stopPropagation();
