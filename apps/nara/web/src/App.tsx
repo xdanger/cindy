@@ -2398,6 +2398,11 @@ export function App() {
       if (!silent) {
         setLoadingMessages(true);
       }
+      // Starting a fresh read subsumes any prior queued history invalidation for this thread;
+      // only notifications arriving after this read starts need a follow-up refresh.
+      if (pendingHistoryRefreshRef.current?.threadId === threadId) {
+        pendingHistoryRefreshRef.current = null;
+      }
       historyLoadsInFlightRef.current.set(threadId, (historyLoadsInFlightRef.current.get(threadId) ?? 0) + 1);
       setHistoryLoadsRev((n) => n + 1);
       setSyncDiag((prev) =>

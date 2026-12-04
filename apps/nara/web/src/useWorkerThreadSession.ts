@@ -220,6 +220,9 @@ export function useWorkerThreadSession({
     async (targetId: string, opts?: { silent?: boolean; forceReplace?: boolean }) => {
       const seq = ++loadSeqRef.current;
       const revAtStart = liveRevisionRef.current;
+      if (pendingHistoryRefreshRef.current === targetId) {
+        pendingHistoryRefreshRef.current = null;
+      }
       historyLoadsInFlightRef.current.set(
         targetId,
         (historyLoadsInFlightRef.current.get(targetId) ?? 0) + 1,
