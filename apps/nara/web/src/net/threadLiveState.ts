@@ -372,8 +372,20 @@ export class ThreadLiveStateStore {
             ? rawToolUseId.trim()
             : undefined;
         const detail = JSON.stringify(input ?? {}, null, 2);
+        const rawAgentMeta = (payload.event as { agentMeta?: unknown }).agentMeta;
+        const agentMeta =
+          rawAgentMeta && typeof rawAgentMeta === 'object' && !Array.isArray(rawAgentMeta)
+            ? (rawAgentMeta as Record<string, unknown>)
+            : null;
         entry.streaming = applyStreamingToolUse(entry.streaming, {
-          tool: { name, input, acpKind, detail, ...(toolUseId ? { toolUseId } : {}) },
+          tool: {
+            name,
+            input,
+            acpKind,
+            detail,
+            ...(toolUseId ? { toolUseId } : {}),
+            ...(agentMeta ? { agentMeta } : {}),
+          },
         });
         entry.inTurn = true;
       } else if (ev.type === 'status' && typeof ev.data?.isRunning === 'boolean') {

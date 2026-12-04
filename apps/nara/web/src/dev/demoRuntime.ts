@@ -665,6 +665,25 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
         },
       },
       {
+        id: 'm-stream-plan',
+        toolUseId: 'demo-call-plan',
+        role: 'tool_use',
+        content: {
+          toolName: 'update_plan',
+          input: {
+            plan: [
+              { step: '扫描色彩 token 与侧边栏样式', status: 'completed' },
+              { step: '检查消息气泡的间距与圆角', status: 'completed' },
+              { step: '对齐工具折叠卡与正文左边缘', status: 'in_progress' },
+              { step: '校准输入框工具栏的基线', status: 'pending' },
+              { step: '在 Light / Dark 下截图复核', status: 'pending' },
+              { step: '提交 PR 并等待 CI', status: 'pending' },
+            ],
+          },
+        },
+        createdAt: now - 100_000,
+      },
+      {
         id: 'm-stream-4',
         toolUseId: 'demo-call-1',
         role: 'tool_use',

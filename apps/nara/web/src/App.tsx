@@ -104,6 +104,7 @@ import {
   isMessageCoveredByHistoryWork,
   type HistoryWorkReference,
 } from './historyView';
+import { applyLivePlanRewrite } from './agentPlan';
 import {
   applyTurnCostPatchToMessages,
   buildTurnCostAgentMetaPatch,
@@ -4675,7 +4676,13 @@ export function App() {
           // Live streaming text / thinking / tools / inTurn are applied authoritatively via
           // `thread-live-state` snapshots from `ThreadLiveStateStore` so Leader & Follower windows
           // never double-append deltas. Here we only trigger history reconciliation on turn end.
-          if (ev.type === 'status' && ev.data?.isRunning === false) {
+          if (ev.type === 'tool_use') {
+            setMessages((prev) => {
+              const next = applyLivePlanRewrite(prev, ev.data) as RawMessage[];
+              messagesRef.current = next;
+              return next;
+            });
+          } else if (ev.type === 'status' && ev.data?.isRunning === false) {
             clearAwaitingTurnStart();
             markInputProjectionTurnIdle(threadKey);
             void loadMessagesForThread(threadKey, 'maker:status-idle', { silent: true });
