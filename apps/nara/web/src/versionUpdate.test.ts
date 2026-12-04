@@ -1724,6 +1724,7 @@ describe('versionUpdate silent UI hot swap policy', () => {
       storage: createMemoryStorage(initial.optIn ? { [AUTO_RELOAD_ON_UPDATE_KEY]: '1' } : {}),
       tabStorage: createMemoryStorage(),
       reloadFn: vi.fn(),
+      contentOnlyDeploys: 0,
       states: [] as VersionUpdateState[],
       winListeners: new Map<string, Set<Listener>>(),
       docListeners: new Map<string, Set<Listener>>(),
@@ -1758,6 +1759,9 @@ describe('versionUpdate silent UI hot swap policy', () => {
           now: () => env.nowMs,
           isBusy: () => env.busy,
           wouldLoseUiState: () => env.searchText.length > 0,
+          onContentOnlyDeploy: () => {
+            env.contentOnlyDeploys += 1;
+          },
           isOnline: () => true,
           onStateChange: (next) => env.states.push(next),
         });
@@ -2228,7 +2232,7 @@ describe('versionUpdate silent UI hot swap policy', () => {
 
   // Minimal failing input: /version.json reports a new build id whose runtime and UI hashes equal the
   // running ones (a docs-, announcement- or worker-only deploy).
-  it('ignores a redeploy that changed neither bundle, then picks up the next real UI change', async () => {
+  it('treats a redeploy that changed neither bundle as new content only, then picks up the next real UI change', async () => {
     const { env } = createEnv({ manifest: { ...UI_ONLY_MANIFEST, uiVersion: 'ui-hash-1' } });
     const controller = env.createController();
 
@@ -2243,7 +2247,12 @@ describe('versionUpdate silent UI hot swap policy', () => {
     expect(env.swapUi).not.toHaveBeenCalled();
     expect(env.fetchedUrls).not.toContain('/assets/ui-v2.js');
 
+    // Announcements ship beside the bundles: the app is told once per such deploy, however many
+    // times the same build is reported, so it can re-read them without a remount.
     env.setVisible(true);
+    await env.advance(VERSION_POLL_INTERVAL_MS);
+    expect(env.contentOnlyDeploys).toBe(1);
+
     env.manifest = { ...UI_ONLY_MANIFEST, version: 'build-ui-v3' };
     await env.advance(VERSION_POLL_INTERVAL_MS);
     expect(controller.getState().latestVersion).toBe('build-ui-v3');

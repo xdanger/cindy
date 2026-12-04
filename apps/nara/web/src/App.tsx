@@ -913,6 +913,8 @@ export function App() {
     ),
   }));
   const versionControllerRef = useRef<VersionUpdateController | null>(null);
+  // Bumped when a deploy shipped new content without new bundles, so announcements are re-read.
+  const [announcementsReloadTick, setAnnouncementsReloadTick] = useState(0);
 
   // Unread release announcements stack & lightweight reader modal (keyed by locale so stale copy never mixes on switch)
   const [announcementsByLocale, setAnnouncementsByLocale] = useState<
@@ -5176,6 +5178,7 @@ export function App() {
     const controller = createVersionUpdateController({
       previewUpdate,
       wouldLoseUiState: hasViewStateToLose,
+      onContentOnlyDeploy: () => setAnnouncementsReloadTick((n) => n + 1),
       isBusy: () =>
         !authRef.current?.authenticated ||
         !syncStatusKnownRef.current ||
@@ -5215,7 +5218,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [auth?.authenticated, locale]);
+  }, [auth?.authenticated, locale, announcementsReloadTick]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;

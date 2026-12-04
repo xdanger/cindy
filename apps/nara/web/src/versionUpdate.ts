@@ -714,6 +714,11 @@ export interface VersionUpdateControllerOptions {
    * active search or an opened fold). Holds back silent swaps only.
    */
   wouldLoseUiState?: () => boolean;
+  /**
+   * A deploy changed neither bundle, so there is nothing to apply, but content served beside the
+   * bundles (such as announcements) may be new. Called once per such deploy.
+   */
+  onContentOnlyDeploy?: () => void;
   isOnline?: () => boolean;
   fetchImpl?: typeof fetch;
   storage?: VersionUpdateStorage | null;
@@ -823,6 +828,7 @@ export function createVersionUpdateController(
   let noticeGraceTimer: ReturnType<typeof setTimeout> | null = null;
   let backgroundSwapTimer: ReturnType<typeof setTimeout> | null = null;
   let lastUserActivityAt = now();
+  let acknowledgedContentDeploy: string | null = null;
 
   const fetchManifestCoalesced = (): Promise<VersionManifest | null> => {
     if (!inFlightManifestFetch) {
@@ -1190,6 +1196,18 @@ export function createVersionUpdateController(
     syncManifestPolling();
   };
 
+  /** Nothing to apply, but let the app quietly re-read what ships beside the bundles. */
+  const acknowledgeContentOnlyDeploy = (manifest: VersionManifest) => {
+    withdrawPendingUpdate();
+    if (acknowledgedContentDeploy === manifest.version) return;
+    acknowledgedContentDeploy = manifest.version;
+    try {
+      options.onContentOnlyDeploy?.();
+    } catch {
+      // A listener error must not disturb update detection
+    }
+  };
+
   /**
    * Applies a pending UI-only build while the tab is in the background, so the user returns to the
    * new UI. Only local state is rechecked here: after a failed attempt nothing is retried until the
@@ -1252,7 +1270,9 @@ export function createVersionUpdateController(
         markUpdateDetected(manifest.version, true);
         return true;
       }
-      if (manifest) {
+      if (manifest && manifest.version !== currentVersion) {
+        acknowledgeContentOnlyDeploy(manifest);
+      } else if (manifest) {
         withdrawPendingUpdate();
       }
       emit();
@@ -1493,7 +1513,7 @@ export function createVersionUpdateController(
     checkedObservedVersions.add(observed);
     if (manifest && manifest.version === observed) {
       if (isRunningBundles(manifest)) {
-        withdrawPendingUpdate();
+        acknowledgeContentOnlyDeploy(manifest);
         return;
       }
       latestManifest = manifest;
@@ -1536,7 +1556,7 @@ export function createVersionUpdateController(
             // The server's answer outranks the announcement: overlapping announcements share one
             // lookup, and it names the build that is live now.
             if (isRunningBundles(manifest)) {
-              withdrawPendingUpdate();
+              acknowledgeContentOnlyDeploy(manifest);
               return;
             }
             latestManifest = manifest;
