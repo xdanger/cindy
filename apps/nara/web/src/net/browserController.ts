@@ -52,6 +52,7 @@ import {
   isAgentNetMediaReference,
   parseAgentNetMediaKey,
   type DeviceCertificate,
+  type DeviceView,
 } from '@cindy/agent-net-protocol';
 import {
   buildUploadedAttachment,
@@ -144,6 +145,14 @@ const HIDDEN_RELAY_PROBE_DEDUP_MS = 15_000;
 const CONNECT_READY_TIMEOUT_MS = 5_000;
 /** The Device Link request timeout a link-open waits by default; re-sends share this one budget. */
 const LINK_OPEN_BUDGET_MS = 30_000;
+/** Max redial retries inside one `openLink` budget when a stale Agent-Net session drops mid-handshake. */
+const MAX_AGENT_NET_SESSION_DROP_RETRIES = 2;
+/**
+ * Bounded wait for Agent-Net's scheduled redial after a stale session drops mid-handshake
+ * (well above REDIAL_FIRST_MS 1s + Noise/session handshake, while preventing a silently-vanished
+ * runner from stalling `syncAllDetailed()` for the full 30s link-open budget).
+ */
+const AGENT_NET_SESSION_DROP_RECOVERY_WAIT_MS = 6_000;
 
 function raceWithAbort<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return work;
@@ -437,11 +446,21 @@ export class BrowserNaraController {
   private openingLinks = new Map<string, Promise<LinkAcceptPayload>>();
   private openLinkAttempts = new Map<
     string,
-    { remainingBudgetMs: () => number; isCurrentAttempt: () => boolean }
+    {
+      remainingBudgetMs: () => number;
+      isCurrentAttempt: () => boolean;
+      isInSessionRecovery?: () => boolean;
+      onSessionTried?: (session: unknown) => void;
+    }
   >();
   private openLinkAttemptByPayload = new WeakMap<
     object,
-    { remainingBudgetMs: () => number; isCurrentAttempt: () => boolean }
+    {
+      remainingBudgetMs: () => number;
+      isCurrentAttempt: () => boolean;
+      isInSessionRecovery?: () => boolean;
+      onSessionTried?: (session: unknown) => void;
+    }
   >();
   /**
    * In-flight link-opens waiting for a link-accept, per peer: each records the exact Agent-Net
@@ -459,10 +478,26 @@ export class BrowserNaraController {
     }>
   >();
   private agentNetPeerReadyWaiters = new Map<string, Set<() => void>>();
+  private agentNetPeerDisconnectedWaiters = new Map<string, Set<() => void>>();
+  private agentNetDirectoryWaiters = new Set<(directory?: readonly DeviceView[]) => void>();
+  private agentNetRosterOnline: Map<string, boolean> | null = null;
+  private agentNetTopologySeq = 0;
+  private lastAgentNetDirectorySeq = 0;
+  private peerSessionAttachedSeq = new Map<string, number>();
+  private peerDirectoryOfflineSeq = new Map<string, number>();
+  private peerLinkInvalidatedWaiters = new Map<string, Set<(reason?: string) => void>>();
+  private peerRemoteDisabledWaiters = new Map<string, Set<() => void>>();
   private pendingSubscribes = new Map<string, Map<Topic, Promise<void>>>();
   private rehydrateTopics = new Map<string, Set<Topic>>();
   private peerLinkEpochs = new Map<string, number>();
   private explicitlyClosedPeers = new Set<string>();
+  private remoteControlDisabledPeers = new Set<string>();
+  private remoteDisabledClosedPeers = new Set<string>();
+  private deferredSessionReopenTargets = new Map<
+    string,
+    { session: unknown; forceRetrySameSession: boolean }
+  >();
+  private deferredDirectoryReopenPeers = new Set<string>();
   private listeners = new Set<(event: BrowserControllerEvent) => void>();
   private startedScope: string | null = null;
   private startInFlight: Promise<void> | null = null;
@@ -471,6 +506,8 @@ export class BrowserNaraController {
   private connectedAt = new Map<string, number>();
   private peerConnectionId = new Map<string, number>();
   private disconnectedAgentNetPeers = new Set<string>();
+  private suppressAgentNetLinkClosePeers = new Set<string>();
+  private abandonedSessionOpenRevision = new Map<string, number>();
   private nextPeerConnectionId = 0;
   private lifecycleListenersDispose: (() => void) | null = null;
   private suspendWatchTimer: ReturnType<typeof setInterval> | null = null;
@@ -995,6 +1032,7 @@ export class BrowserNaraController {
           loadCoreWasmModule(),
         ]);
         assertCurrentAttempt();
+        this.agentNetRosterOnline = null;
         const socket = await AgentNetSocket.openWithBindings({
           client: api,
           assertCurrent: assertCurrentAttempt,
@@ -1059,7 +1097,12 @@ export class BrowserNaraController {
               }
               this.connectedAt.delete(deviceId);
               this.peerConnectionId.delete(deviceId);
+              this.noteAgentNetPeerDisconnected(deviceId);
             }
+          },
+          onDirectory: (directory) => {
+            if (!isCurrentAttempt()) return;
+            this.noteAgentNetDirectoryUpdated(directory);
           },
           onRelayReplaced: () => {
             if (!isCurrentAttempt()) return;
@@ -1082,9 +1125,20 @@ export class BrowserNaraController {
         this.agentNetSocket = socket;
         const rawSend = socket.send.bind(socket);
         socket.send = (text: string) => {
-          if (isCurrentAttempt() && typeof text === 'string' && text.includes('"link-open"')) {
+          if (
+            isCurrentAttempt() &&
+            typeof text === 'string' &&
+            (text.includes('"link-open"') || text.includes('"link-close"'))
+          ) {
             try {
               const env = JSON.parse(text) as { kind?: unknown; dst?: unknown };
+              if (
+                env.kind === 'link-close' &&
+                typeof env.dst === 'string' &&
+                this.suppressAgentNetLinkClosePeers.has(env.dst)
+              ) {
+                return;
+              }
               if (env.kind === 'link-open' && typeof env.dst === 'string') {
                 if (this.explicitlyClosedPeers.has(env.dst)) {
                   const closedDst = env.dst;
@@ -1111,6 +1165,9 @@ export class BrowserNaraController {
         socket.useSessions({
           laneFor: agentNetSessionLane,
           handlers: (peer) => {
+            if (isCurrentAttempt()) {
+              this.peerSessionAttachedSeq.set(peer, ++this.agentNetTopologySeq);
+            }
             const h = sessionLinks.handlers(peer);
             // Runs after AgentNetSocket commits the session entry so any legacy wait wakes immediately.
             queueMicrotask(() => {
@@ -1257,6 +1314,7 @@ export class BrowserNaraController {
           const waitUntil = performance.now() + graceMs;
           while (!sessionLinks.available(peer)) {
             const remaining = assertOpenEligible();
+            if (active?.isInSessionRecovery?.() && !this.peerConnectionId.has(peer)) break;
             if (this.connectedAt.has(peer) && sessionLinks.sessionPendingMs(peer) === 0) break;
             const waitLeft = Math.min(
               waitUntil - performance.now(),
@@ -1267,7 +1325,22 @@ export class BrowserNaraController {
           }
           const finalRemaining = assertOpenEligible();
           if (sessionLinks.available(peer)) {
+            const promotedSession = this.agentNetSocket?.session?.(peer) ?? null;
+            if (promotedSession !== null) active?.onSessionTried?.(promotedSession);
             return sessionLinks.openLink(peer, payload, finalRemaining);
+          }
+          if (
+            active?.isInSessionRecovery?.() &&
+            (!this.peerConnectionId.has(peer) || sessionLinks.hasPendingRequestsTo(peer))
+          ) {
+            // Do not promote to raw Agent-Net Device Link while disconnected (which would trigger
+            // an immediate AgentNetSocket.route() -> dial() bypassing scheduled per-peer redial
+            // backoff) or while a resumable session write is awaiting reopen (which would call
+            // noteDeviceLinkLink() and clear recovery state). Return DEVICE_OFFLINE so
+            // openLinkAcrossReplacedConnections returns to passive recovery.
+            throw Object.assign(new Error('Agent-Net peer channel disconnected during recovery'), {
+              code: 'DEVICE_OFFLINE',
+            });
           }
           return primary();
         },
@@ -1298,8 +1371,19 @@ export class BrowserNaraController {
       reopenLink: (deviceId) => {
         if (!isCurrent()) return;
         // Reuse an in-flight ensureLink() (e.g. a caller whose connectSession() just brought up
-        // this new session) instead of bumping peerLinkEpochs and aborting the waiting invoke.
-        if (this.openingLinks.has(deviceId)) return;
+        // this new session) instead of bumping peerLinkEpochs and aborting the waiting invoke;
+        // arm deferred reopen for this specific session so saved topics still restore if that
+        // attempt settles with failure without having already tried this session.
+        if (this.openingLinks.has(deviceId)) {
+          const liveSession = this.agentNetSocket?.session?.(deviceId) ?? null;
+          if (liveSession !== null) {
+            this.deferredSessionReopenTargets.set(deviceId, {
+              session: liveSession,
+              forceRetrySameSession: false,
+            });
+          }
+          return;
+        }
         this.recoverPeerLink(deviceId, 'session-reopen', { reopen: true });
       },
       log: {
@@ -1321,6 +1405,7 @@ export class BrowserNaraController {
         this.invalidateAllPeerLinks({ preserveTopics: false });
         // Clear cached presence and directory snapshot on disconnect so stale snapshots never survive reconnect.
         this.presenceById.clear();
+        this.remoteControlDisabledPeers.clear();
         this.lastDirectorySnapshot = null;
         this.lastDirectoryCompletedSeq = 0;
       } else if (prevStatus !== 'online') {
@@ -1339,7 +1424,7 @@ export class BrowserNaraController {
 
     facade.onReliableFrameBeforeLink((deviceId) => {
       if (!isCurrent()) return false;
-      if (facade!.isOutboundExplicitlyClosed(deviceId)) {
+      if (this.isPeerOutboundExplicitlyClosed(deviceId)) {
         return false;
       }
       if (this.openingLinks.has(deviceId)) {
@@ -1385,6 +1470,11 @@ export class BrowserNaraController {
     facade.onPresenceChanged((snap) => {
       if (snap.deviceId === this.auth.deviceId) return;
       if (snap.online === true) {
+        if (snap.remoteControlEnabled === false) {
+          this.remoteControlDisabledPeers.add(snap.deviceId);
+        } else {
+          this.remoteControlDisabledPeers.delete(snap.deviceId);
+        }
         this.noteAgentNetPeerReady(snap.deviceId);
       }
       const prev = this.presenceById.get(snap.deviceId)?.snap;
@@ -1419,21 +1509,25 @@ export class BrowserNaraController {
             this.agentNetSocket?.canConnectSession?.(normalizedSnap.deviceId) ||
               this.agentNetSocket?.supports?.(normalizedSnap.deviceId),
           ) &&
-          !this.sessionLinks?.knowsOutbound(normalizedSnap.deviceId) &&
-          !routedOnLegacy;
+          (!routedOnLegacy || Boolean(this.sessionLinks?.knowsOutbound(normalizedSnap.deviceId)));
         if (isTransientAgentNetChannelDrop) {
           // `AgentNetSocket` emits offline presence right before `onPathChanged(deviceId, null)`
           // (and may emit again if an intermediate redial fails while the peer stays online in the
-          // directory). Keep an in-flight `ensureLink` alive so `onChannelAdopted` resends
-          // `link-open` on the new channel within the original budget, and preserve topics for
-          // cached links to rehydrate.
+          // directory). Keep an in-flight `ensureLink` alive so `onChannelAdopted` / session
+          // redial resends `link-open` on the new channel within the original budget, and preserve
+          // topics for cached links (including Agent-Net session peers) to rehydrate.
           if (!this.openingLinks.has(normalizedSnap.deviceId)) {
             this.invalidatePeerLink(normalizedSnap.deviceId, { preserveTopics: true });
           }
         } else {
           this.disconnectedAgentNetPeers.delete(normalizedSnap.deviceId);
-          this.invalidatePeerLink(normalizedSnap.deviceId, { preserveTopics: false });
+          this.invalidatePeerLink(normalizedSnap.deviceId, {
+            preserveTopics: false,
+            closeReason: 'device-offline',
+          });
         }
+      } else if (!normalizedSnap.remoteControlEnabled) {
+        this.notePeerRemoteDisabled(normalizedSnap.deviceId);
       }
       if (!changed) return;
       this.emit({
@@ -1450,11 +1544,34 @@ export class BrowserNaraController {
         this.peerConnectionId.has(normalizedSnap.deviceId) &&
         !this.linkedDevices.has(normalizedSnap.deviceId)
       ) {
-        // When a transient Agent-Net channel drop emitted offline presence before `onPathChanged(null)`,
-        // `reopenCachedAgentNetLink` at path adoption waited for fresh connectable presence so we
-        // never send a stray link-open if the peer disabled remote control while disconnected.
-        // Skip when the replacement channel already established a fresh link before presence arrived.
-        this.reopenCachedAgentNetLink(normalizedSnap.deviceId, 'agent-net-reconnected');
+        if (
+          this.sessionLinks?.available(normalizedSnap.deviceId) &&
+          this.hasRecoveryIntent(normalizedSnap.deviceId)
+        ) {
+          if (this.openingLinks.has(normalizedSnap.deviceId)) {
+            const liveSession = this.agentNetSocket?.session?.(normalizedSnap.deviceId) ?? null;
+            if (liveSession !== null) {
+              // Presence just flipped from non-connectable (e.g. remote-disabled or offline) to
+              // connectable while an earlier attempt is still unwinding in `openingLinks`: allow
+              // deferred reopen on this same session even if the previous attempt already tried it.
+              this.deferredSessionReopenTargets.set(normalizedSnap.deviceId, {
+                session: liveSession,
+                forceRetrySameSession: true,
+              });
+            }
+          } else {
+            // If the replacement Agent-Net session attached while `presenceById` still held the
+            // transient offline snapshot, `sessionLinks.reopenLink` skipped reopening. Complete the
+            // deferred reopen/rehydration now that connectable presence arrived on the new session.
+            this.recoverPeerLink(normalizedSnap.deviceId, 'session-reopen', { reopen: true });
+          }
+        } else {
+          // When a transient Agent-Net channel drop emitted offline presence before `onPathChanged(null)`,
+          // `reopenCachedAgentNetLink` at path adoption waited for fresh connectable presence so we
+          // never send a stray link-open if the peer disabled remote control while disconnected.
+          // Skip when the replacement channel already established a fresh link before presence arrived.
+          this.reopenCachedAgentNetLink(normalizedSnap.deviceId, 'agent-net-reconnected');
+        }
       }
     });
 
@@ -1464,6 +1581,7 @@ export class BrowserNaraController {
       } else if (env.kind === 'link-close' && env.src) {
         const reason = (env.payload as { reason?: unknown } | undefined)?.reason;
         const isTransient = reason === 'transport-timeout';
+        const isToggleOff = reason === 'toggle-off';
         if (isTransient && this.openingLinks.has(env.src)) {
           // A fresh link-open is already in flight: if it is still awaiting routing/sessionWait,
           // coalesce silently; if it was already dispatched (and may have been lost), wake it to
@@ -1472,9 +1590,15 @@ export class BrowserNaraController {
           this.noteAgentNetTransientLinkClose(env.src);
           return;
         }
-        const hadLink = this.invalidatePeerLink(env.src, { preserveTopics: isTransient });
+        if (isToggleOff) {
+          this.deferredSessionReopenTargets.delete(env.src);
+        }
+        const hadLink = this.invalidatePeerLink(env.src, {
+          preserveTopics: isTransient || isToggleOff,
+          ...(typeof reason === 'string' ? { closeReason: reason } : {}),
+        });
         this.emit({ type: 'link-closed', data: { deviceId: env.src, payload: env.payload } });
-        if (isTransient && (hadLink || (this.rehydrateTopics.get(env.src)?.size ?? 0) > 0)) {
+        if (isTransient && (hadLink || this.hasRecoveryIntent(env.src))) {
           this.reopenPeerLinkIfEligible(env.src, 'link-close:transport-timeout');
         }
       }
@@ -1683,7 +1807,10 @@ export class BrowserNaraController {
     return next;
   }
 
-  private invalidatePeerLink(deviceId: string, opts: { preserveTopics: boolean }): boolean {
+  private invalidatePeerLink(
+    deviceId: string,
+    opts: { preserveTopics: boolean; closeReason?: string },
+  ): boolean {
     const existing = this.linkedDevices.get(deviceId);
     const pendingTopics = this.pendingSubscribes.get(deviceId);
     const hadLink = Boolean(existing || this.openingLinks.has(deviceId));
@@ -1704,11 +1831,15 @@ export class BrowserNaraController {
       }
     } else {
       this.rehydrateTopics.delete(deviceId);
+      this.remoteDisabledClosedPeers.delete(deviceId);
+      this.deferredSessionReopenTargets.delete(deviceId);
+      this.deferredDirectoryReopenPeers.delete(deviceId);
     }
     this.bumpPeerLinkEpoch(deviceId);
     this.linkedDevices.delete(deviceId);
     this.openingLinks.delete(deviceId);
     this.pendingSubscribes.delete(deviceId);
+    this.notePeerLinkInvalidated(deviceId, opts.closeReason);
     return hadLink;
   }
 
@@ -1720,6 +1851,9 @@ export class BrowserNaraController {
     ]);
     if (!opts.preserveTopics) {
       this.rehydrateTopics.clear();
+      this.remoteDisabledClosedPeers.clear();
+      this.deferredSessionReopenTargets.clear();
+    this.deferredDirectoryReopenPeers.clear();
     }
     const invalidated: string[] = [];
     for (const deviceId of deviceIds) {
@@ -1736,21 +1870,37 @@ export class BrowserNaraController {
     return invalidated;
   }
 
+  private isPeerOutboundExplicitlyClosed(deviceId: string): boolean {
+    if (this.explicitlyClosedPeers.has(deviceId)) return true;
+    if (this.remoteDisabledClosedPeers.has(deviceId)) return false;
+    return Boolean(this.client?.isOutboundExplicitlyClosed?.(deviceId));
+  }
+
+  private isAgentNetRosterConfirmedOffline(deviceId: string): boolean {
+    return this.agentNetRosterOnline !== null && this.agentNetRosterOnline.get(deviceId) !== true;
+  }
+
   private reopenPeerLinkIfEligible(deviceId: string, reason: string): void {
     const client = this.client;
     if (!client || client.getStatus() !== 'online') return;
-    if (this.explicitlyClosedPeers.has(deviceId) || client.isOutboundExplicitlyClosed?.(deviceId)) return;
+    if (this.isPeerOutboundExplicitlyClosed(deviceId)) return;
     const presence = this.presenceById.get(deviceId)?.snap;
     if (presence && (!presence.online || !presence.remoteControlEnabled)) return;
     this.log('info', `Re-opening peer link ${deviceId.slice(0, 8)}… (${reason})`);
     void this.ensureLink(deviceId, { autoRecovery: true }).catch(() => undefined);
   }
 
+  private hasRecoveryIntent(deviceId: string): boolean {
+    return (
+      (this.rehydrateTopics.get(deviceId)?.size ?? 0) > 0 ||
+      Boolean(this.sessionLinks?.hasPendingRequestsTo(deviceId))
+    );
+  }
+
   private recoverPeerLink(deviceId: string, reason: string, opts?: { reopen?: boolean }): void {
     const hadLink = this.invalidatePeerLink(deviceId, { preserveTopics: true });
     if (!opts?.reopen) return;
-    const hasTopicsToRestore = (this.rehydrateTopics.get(deviceId)?.size ?? 0) > 0;
-    if (!hadLink && !hasTopicsToRestore) return;
+    if (!hadLink && !this.hasRecoveryIntent(deviceId)) return;
     this.reopenPeerLinkIfEligible(deviceId, reason);
   }
 
@@ -2026,10 +2176,20 @@ export class BrowserNaraController {
     this.openLinkAttempts.clear();
     this.linkOpenConnectionReplaced.clear();
     this.agentNetPeerReadyWaiters.clear();
+    this.agentNetPeerDisconnectedWaiters.clear();
+    this.agentNetDirectoryWaiters.clear();
+    this.agentNetRosterOnline = null;
+    this.peerSessionAttachedSeq.clear();
+    this.peerDirectoryOfflineSeq.clear();
+    this.peerRemoteDisabledWaiters.clear();
     this.pendingSubscribes.clear();
     this.rehydrateTopics.clear();
     this.peerLinkEpochs.clear();
     this.explicitlyClosedPeers.clear();
+    this.remoteControlDisabledPeers.clear();
+    this.remoteDisabledClosedPeers.clear();
+    this.deferredSessionReopenTargets.clear();
+    this.deferredDirectoryReopenPeers.clear();
     this.presenceById.clear();
     this.latestSeenAtByDevice.clear();
     this.partialV2Renames.clear();
@@ -2037,6 +2197,8 @@ export class BrowserNaraController {
     this.connectedAt.clear();
     this.peerConnectionId.clear();
     this.disconnectedAgentNetPeers.clear();
+    this.suppressAgentNetLinkClosePeers.clear();
+    this.abandonedSessionOpenRevision.clear();
     this.knownAgentNetPeers.clear();
     this.authenticatedPeerAgentNetMode.clear();
     this.directoryDiscoveryInFlight = null;
@@ -2050,6 +2212,10 @@ export class BrowserNaraController {
     }
     this.client?.stop();
     this.client = null;
+    for (const waiters of [...this.peerLinkInvalidatedWaiters.values()]) {
+      for (const notify of [...waiters]) notify();
+    }
+    this.peerLinkInvalidatedWaiters.clear();
     this.routedClient = null;
     this.sessionLinks = null;
     this.agentNetSocket?.close();
@@ -2499,10 +2665,7 @@ export class BrowserNaraController {
     const autoRecovery = opts?.autoRecovery === true;
     if (!autoRecovery) {
       this.explicitlyClosedPeers.delete(deviceId);
-    } else if (
-      this.explicitlyClosedPeers.has(deviceId) ||
-      client.isOutboundExplicitlyClosed?.(deviceId)
-    ) {
+    } else if (this.isPeerOutboundExplicitlyClosed(deviceId)) {
       throw Object.assign(new Error('Control link attempt superseded or closed'), {
         code: 'LINK_NOT_OPEN',
       });
@@ -2516,6 +2679,56 @@ export class BrowserNaraController {
       (this.peerLinkEpochs.get(deviceId) ?? 0) === linkEpoch &&
       !this.explicitlyClosedPeers.has(deviceId);
 
+    const undoStrayOpen = () => {
+      if (
+        this.startGeneration === startGen &&
+        this.client === client &&
+        !this.linkedDevices.has(deviceId) &&
+        !this.openingLinks.has(deviceId)
+      ) {
+        if (this.explicitlyClosedPeers.has(deviceId)) {
+          this.remoteDisabledClosedPeers.delete(deviceId);
+          client.closeLink(deviceId, 'user', 'outbound');
+        } else if (!this.sessionLinks?.hasPendingRequestsTo(deviceId)) {
+          // Recovery or link-open gave up (e.g. timeout or offline roster) without a user
+          // disconnect and with no in-flight session writes awaiting reopen: use
+          // 'transport-timeout' so Desktop preserves pending invoke results and outbox state,
+          // while keeping Nara's local recovery eligibility separate.
+          this.remoteDisabledClosedPeers.add(deviceId);
+          this.closeLinkWithoutAgentNetDial(client, deviceId, 'transport-timeout');
+        } else {
+          this.abandonedSessionOpenRevision.set(
+            deviceId,
+            (this.abandonedSessionOpenRevision.get(deviceId) ?? 0) + 1,
+          );
+        }
+      }
+    };
+
+    const triedSessions = new Set<unknown>();
+    const onSessionTried = (session: unknown) => {
+      triedSessions.add(session);
+      const deferred = this.deferredSessionReopenTargets.get(deviceId);
+      if (deferred && deferred.session === session) {
+        this.deferredSessionReopenTargets.delete(deviceId);
+      }
+    };
+
+    let committed = false;
+    const commitAccepted = (accepted: LinkAcceptPayload) => {
+      if (committed) return;
+      committed = true;
+      this.remoteDisabledClosedPeers.delete(deviceId);
+      this.deferredSessionReopenTargets.delete(deviceId);
+      this.deferredDirectoryReopenPeers.delete(deviceId);
+      this.linkedDevices.set(deviceId, { accepted, topics: new Set() });
+      if (this.openingLinks.get(deviceId) === work) {
+        this.openingLinks.delete(deviceId);
+      }
+      const path = this.agentNetSocket?.pathTo?.(deviceId) ?? 'relay';
+      this.log('info', `已建链 ${deviceId.slice(0, 8)}… (appVersion=${accepted.appVersion}, path=${path})`);
+    };
+
     let work!: Promise<LinkAcceptPayload>;
     work = (async () => {
       if (this.agentNetSocket && !this.agentNetRefused) {
@@ -2526,31 +2739,53 @@ export class BrowserNaraController {
           code: 'LINK_NOT_OPEN',
         });
       }
-      const accepted = await this.openLinkWaitingForReconnect(client, deviceId, isCurrentAttempt);
+      let postCommitInvalidatedReason: string | undefined;
+      const onPostCommitInvalidated = (reason?: string) => {
+        if (!isCurrentAttempt() && reason !== undefined && postCommitInvalidatedReason === undefined) {
+          postCommitInvalidatedReason = reason;
+        }
+      };
+      this.watchPeerLinkInvalidated(deviceId, onPostCommitInvalidated, true);
+      let accepted: LinkAcceptPayload;
+      try {
+        accepted = await this.openLinkWaitingForReconnect(
+          client,
+          deviceId,
+          isCurrentAttempt,
+          undoStrayOpen,
+          onSessionTried,
+          commitAccepted,
+        );
+      } finally {
+        this.watchPeerLinkInvalidated(deviceId, onPostCommitInvalidated, false);
+      }
       if (!isCurrentAttempt()) {
-        // If this attempt ran through routeSessionPeers.sessionWait and opened the link after
-        // closeDevice() or permanent close invalidated it, undo the stray open when no newer
-        // link attempt has taken over.
-        if (
-          this.startGeneration === startGen &&
-          this.client === client &&
-          (autoRecovery || this.explicitlyClosedPeers.has(deviceId)) &&
-          !this.linkedDevices.has(deviceId) &&
-          !this.openingLinks.has(deviceId)
-        ) {
-          client.closeLink(deviceId, 'user', 'outbound');
+        // If this attempt ran through routeSessionPeers.sessionWait or committed just before
+        // revocation / closeDevice / permanent close invalidated it, reject instead of letting
+        // a waiting invoke proceed on a revoked or closed link.
+        if (!committed) {
+          undoStrayOpen();
+        }
+        if (postCommitInvalidatedReason === 'revoked') {
+          throw Object.assign(new Error('Access revoked by target device'), {
+            code: 'ACCESS_REVOKED',
+          });
+        }
+        if (postCommitInvalidatedReason === 'device-offline') {
+          throw Object.assign(new Error('Target device is offline'), {
+            code: 'DEVICE_OFFLINE',
+          });
         }
         throw Object.assign(new Error('Control link attempt superseded or closed'), {
           code: 'LINK_NOT_OPEN',
         });
       }
-      this.linkedDevices.set(deviceId, { accepted, topics: new Set() });
-      if (this.openingLinks.get(deviceId) === work) {
-        this.openingLinks.delete(deviceId);
+      if (!committed) {
+        commitAccepted(accepted);
       }
-      const path = this.agentNetSocket?.pathTo?.(deviceId) ?? 'relay';
-      this.log('info', `已建链 ${deviceId.slice(0, 8)}… (appVersion=${accepted.appVersion}, path=${path})`);
-      this.flushRehydrateTopics(deviceId);
+      if (this.linkedDevices.has(deviceId)) {
+        this.flushRehydrateTopics(deviceId);
+      }
       return accepted;
     })();
 
@@ -2560,6 +2795,36 @@ export class BrowserNaraController {
     } finally {
       if (this.openingLinks.get(deviceId) === work) {
         this.openingLinks.delete(deviceId);
+        const deferred = this.deferredSessionReopenTargets.get(deviceId);
+        this.deferredSessionReopenTargets.delete(deviceId);
+        const deferredDirectoryReopen = this.deferredDirectoryReopenPeers.delete(deviceId);
+        const liveSession = this.agentNetSocket?.session?.(deviceId) ?? null;
+        if (
+          this.startGeneration === startGen &&
+          this.client === client &&
+          !this.linkedDevices.has(deviceId) &&
+          this.hasRecoveryIntent(deviceId)
+        ) {
+          if (
+            deferred !== undefined &&
+            liveSession !== null &&
+            deferred.session === liveSession &&
+            (deferred.forceRetrySameSession || !triedSessions.has(liveSession)) &&
+            Boolean(this.sessionLinks?.available(deviceId))
+          ) {
+            this.recoverPeerLink(deviceId, 'session-reopen', { reopen: true });
+          } else if (
+            deferredDirectoryReopen &&
+            !this.isAgentNetRosterConfirmedOffline(deviceId) &&
+            this.peerConnectionId.has(deviceId)
+          ) {
+            if (this.sessionLinks?.available(deviceId)) {
+              this.recoverPeerLink(deviceId, 'session-reopen', { reopen: true });
+            } else {
+              this.reopenCachedAgentNetLink(deviceId, 'agent-net-reconnected');
+            }
+          }
+        }
       }
     }
   }
@@ -2571,35 +2836,109 @@ export class BrowserNaraController {
    * peer gets meanwhile are dropped as arriving before the link. Send it again on the new connection
    * once instead of waiting out the request timeout, within the first request's time budget.
    */
+  private buildLinkOpenPayload(deviceId: string): {
+    controllerName: string;
+    protocolVersion: number;
+    appVersion: string;
+    capabilities: readonly string[];
+  } {
+    const rev = (this.abandonedSessionOpenRevision.get(deviceId) ?? 0) % 24;
+    if (rev === 0) {
+      return {
+        controllerName: this.auth.deviceName,
+        protocolVersion: PROTOCOL_VERSION,
+        appVersion: APP_VERSION,
+        capabilities: CONTROLLER_CAPABILITIES,
+      };
+    }
+    // Deterministic permutation of the 4 standard LinkOpenPayload keys so a fresh open after
+    // abandoning a silent handshake (while preserving pending session writes without calling
+    // closeLink) yields a distinct JSON.stringify(offer) key in AgentNetSessionLinks.openLink()
+    // and supersedes only the abandoned handshake via peer.refuseOpen, with zero extra wire fields.
+    const pool: Array<
+      | ['controllerName', string]
+      | ['protocolVersion', number]
+      | ['appVersion', string]
+      | ['capabilities', readonly string[]]
+    > = [
+      ['controllerName', this.auth.deviceName],
+      ['protocolVersion', PROTOCOL_VERSION],
+      ['appVersion', APP_VERSION],
+      ['capabilities', CONTROLLER_CAPABILITIES],
+    ];
+    const ordered: typeof pool = [];
+    let rem = rev;
+    for (let k = pool.length; k >= 1; k -= 1) {
+      const fact = k === 4 ? 6 : k === 3 ? 2 : 1;
+      const idx = Math.floor(rem / fact);
+      rem %= fact;
+      ordered.push(pool.splice(idx, 1)[0]!);
+    }
+    return Object.fromEntries(ordered) as {
+      controllerName: string;
+      protocolVersion: number;
+      appVersion: string;
+      capabilities: readonly string[];
+    };
+  }
+
   private async openLinkAcrossReplacedConnections(
     client: PeerLinks,
     deviceId: string,
     isCurrentAttempt: () => boolean,
+    undoStrayOpen?: () => void,
+    onSessionTried?: (session: unknown) => void,
+    commitAccepted?: (accepted: LinkAcceptPayload) => void,
   ): Promise<LinkAcceptPayload> {
-    const payload = {
-      controllerName: this.auth.deviceName,
-      protocolVersion: PROTOCOL_VERSION,
-      appVersion: APP_VERSION,
-      capabilities: CONTROLLER_CAPABILITIES,
-    };
+    const payload = this.buildLinkOpenPayload(deviceId);
     const monotonicDeadline = performance.now() + LINK_OPEN_BUDGET_MS;
     const wallDeadline = Date.now() + LINK_OPEN_BUDGET_MS;
     const remainingBudgetMs = (): number =>
       Math.min(monotonicDeadline - performance.now(), wallDeadline - Date.now());
+    let attemptAborted = false;
+    let sessionDropRetries = 0;
+    let lastAttemptUsedAgentNetSession = false;
+    const isAttemptActive = () => isCurrentAttempt() && !attemptAborted;
     const prevAttemptMeta = this.openLinkAttempts.get(deviceId);
-    const attemptMeta = { remainingBudgetMs, isCurrentAttempt };
+    const attemptMeta = {
+      remainingBudgetMs,
+      isCurrentAttempt: isAttemptActive,
+      isInSessionRecovery: () => sessionDropRetries > 0 || lastAttemptUsedAgentNetSession,
+      onSessionTried,
+    };
     this.openLinkAttempts.set(deviceId, attemptMeta);
     this.openLinkAttemptByPayload.set(payload, attemptMeta);
-    let acceptedValue: LinkAcceptPayload | null = null;
-    let resolveAccepted!: (accepted: LinkAcceptPayload) => void;
-    const anyAccepted = new Promise<LinkAcceptPayload>((resolve) => {
-      resolveAccepted = (accepted) => {
-        if (acceptedValue === null) {
-          acceptedValue = accepted;
-          resolve(accepted);
-        }
-      };
-    });
+    let acceptedEntry: { accepted: LinkAcceptPayload; isLive: () => boolean } | null = null;
+    const takeLiveAccepted = (): LinkAcceptPayload | null => {
+      if (!acceptedEntry) return null;
+      if (acceptedEntry.isLive()) return acceptedEntry.accepted;
+      acceptedEntry = null;
+      return null;
+    };
+    const acceptedResolvers = new Set<
+      (entry: { accepted: LinkAcceptPayload; isLive: () => boolean }) => void
+    >();
+    const makeAnyAcceptedPromise = (): Promise<{
+      accepted: LinkAcceptPayload;
+      isLive: () => boolean;
+    }> => {
+      const live = takeLiveAccepted();
+      if (live !== null && acceptedEntry) return Promise.resolve(acceptedEntry);
+      return new Promise((resolve) => {
+        acceptedResolvers.add(resolve);
+      });
+    };
+    const resolveAccepted = (accepted: LinkAcceptPayload, isLive: () => boolean) => {
+      if (!isLive()) return;
+      const entry = { accepted, isLive };
+      if (!acceptedEntry || !acceptedEntry.isLive()) {
+        acceptedEntry = entry;
+      }
+      for (const resolve of [...acceptedResolvers]) {
+        acceptedResolvers.delete(resolve);
+        resolve(entry);
+      }
+    };
     let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
     const deadlineExceeded = new Promise<never>((_resolve, reject) => {
       deadlineTimer = setTimeout(() => {
@@ -2617,24 +2956,349 @@ export class BrowserNaraController {
     // remains undefined and unrelated replacements never trigger a duplicate handshake; opens that
     // write after a shorter direct session grace or after a legacy-to-Agent-Net promotion are
     // tracked as soon as the frame is written.
-    let wroteToAgentNet = false;
-    try {
-      for (;;) {
-        // Bound any Agent-Net session grace wait by the original handshake deadline and recheck
-        // attempt currency before dispatch so a canceled recovery (even after a manual reconnect)
-        // never writes a stale link-open and retries never exceed the original budget.
-        const routeWait = this.waitForSessionRouteWithinBudget(
-          deviceId,
-          remainingBudgetMs,
-          isCurrentAttempt,
-        );
-        if (routeWait) {
-          await Promise.race([routeWait, anyAccepted, deadlineExceeded]);
-          if (acceptedValue !== null) return acceptedValue;
-          if (!isCurrentAttempt()) {
-            throw Object.assign(new Error('Control link attempt superseded or closed'), {
+    let invalidatedReason: string | undefined;
+    let resolveInvalidated!: () => void;
+    const attemptInvalidated = new Promise<void>((resolve) => {
+      resolveInvalidated = resolve;
+    });
+    const onAttemptInvalidated = (reason?: string) => {
+      if (!isCurrentAttempt()) {
+        if (reason !== undefined && invalidatedReason === undefined) {
+          invalidatedReason = reason;
+        }
+        resolveInvalidated();
+      }
+    };
+    const makeInvalidatedError = () =>
+      invalidatedReason === 'revoked'
+        ? Object.assign(new Error('Access revoked by target device'), {
+            code: 'ACCESS_REVOKED',
+          })
+        : invalidatedReason === 'device-offline'
+          ? Object.assign(new Error('Target device is offline'), {
+              code: 'DEVICE_OFFLINE',
+            })
+          : Object.assign(new Error('Control link attempt superseded or closed'), {
               code: 'LINK_NOT_OPEN',
             });
+    this.watchPeerLinkInvalidated(deviceId, onAttemptInvalidated, true);
+    if (!isCurrentAttempt()) resolveInvalidated();
+
+    const isRemoteControlDisabledNow = (): boolean =>
+      this.remoteControlDisabledPeers.has(deviceId);
+    const remoteDisabledResolvers = new Set<() => void>();
+    const makeRemoteDisabledPromise = (): Promise<void> => {
+      if (isRemoteControlDisabledNow()) return Promise.resolve();
+      return new Promise<void>((resolve) => {
+        remoteDisabledResolvers.add(resolve);
+      });
+    };
+    const onRemoteDisabled = () => {
+      if (!isRemoteControlDisabledNow()) return;
+      for (const resolve of [...remoteDisabledResolvers]) {
+        remoteDisabledResolvers.delete(resolve);
+        resolve();
+      }
+    };
+    this.watchPeerRemoteDisabled(deviceId, onRemoteDisabled, true);
+    const makeRemoteDisabledError = () =>
+      Object.assign(new Error('remote control is disabled by the target'), {
+        code: 'REMOTE_DISABLED',
+      });
+
+    // Track authoritative directory offline updates across the entire openLink attempt (including
+    // across `waitForSessionRouteWithinBudget` grace periods and while a stale direct channel is
+    // still open) so a doomed in-flight redial cannot mask a confirmed offline peer into a stall.
+    let directoryConfirmedOffline = this.isAgentNetRosterConfirmedOffline(deviceId);
+    let directoryOfflineSeq = directoryConfirmedOffline
+      ? (this.peerDirectoryOfflineSeq.get(deviceId) ?? this.lastAgentNetDirectorySeq)
+      : 0;
+    const directoryOfflineResolvers = new Set<() => void>();
+    const hasLiveNonSharedRelayPath = (): boolean => this.hasLiveNonSharedRelayPath(deviceId);
+    const makeDirectoryOfflinePromise = (): Promise<void> => {
+      if (directoryConfirmedOffline && !hasLiveNonSharedRelayPath()) return Promise.resolve();
+      return new Promise<void>((resolve) => {
+        directoryOfflineResolvers.add(resolve);
+      });
+    };
+    const notifyDirectoryOfflineIfApplicable = () => {
+      if (directoryConfirmedOffline && !hasLiveNonSharedRelayPath()) {
+        for (const resolve of [...directoryOfflineResolvers]) {
+          directoryOfflineResolvers.delete(resolve);
+          resolve();
+        }
+      }
+    };
+    const onAttemptDirectoryUpdate = (directory?: readonly DeviceView[]) => {
+      const socket = this.agentNetSocket && !this.agentNetRefused ? this.agentNetSocket : null;
+      if (!socket) return;
+      directoryConfirmedOffline = Array.isArray(directory)
+        ? this.isAgentNetRosterConfirmedOffline(deviceId)
+        : !socket.supports?.(deviceId);
+      directoryOfflineSeq = directoryConfirmedOffline
+        ? (this.peerDirectoryOfflineSeq.get(deviceId) ?? this.lastAgentNetDirectorySeq)
+        : 0;
+      notifyDirectoryOfflineIfApplicable();
+    };
+    this.agentNetDirectoryWaiters.add(onAttemptDirectoryUpdate);
+    this.watchAgentNetPeerReady(deviceId, notifyDirectoryOfflineIfApplicable, true);
+    this.watchAgentNetPeerDisconnected(deviceId, notifyDirectoryOfflineIfApplicable, true);
+
+    let wroteToAgentNet = false;
+    let recoveryWaitRemainingMs = AGENT_NET_SESSION_DROP_RECOVERY_WAIT_MS;
+    let returnedAccepted = false;
+    const finishAccepted = (accepted: LinkAcceptPayload): LinkAcceptPayload => {
+      if (!isCurrentAttempt()) {
+        undoStrayOpen?.();
+        throw makeInvalidatedError();
+      }
+      commitAccepted?.(accepted);
+      returnedAccepted = true;
+      return accepted;
+    };
+    try {
+      for (;;) {
+        if ((sessionDropRetries > 0 || lastAttemptUsedAgentNetSession) && isRemoteControlDisabledNow()) {
+          throw makeRemoteDisabledError();
+        }
+        // Bound any Agent-Net session grace wait by the original handshake deadline (and by the
+        // remaining recovery wait budget during session-drop retries) and cancel immediately if a
+        // replacement channel drops before negotiating a session so dropped grace waits never stack.
+        const hasPendingSessionWrite =
+          !this.sessionLinks?.available(deviceId) &&
+          Boolean(this.sessionLinks?.hasPendingRequestsTo(deviceId));
+        if (hasPendingSessionWrite) {
+          // Latch session-recovery state so that if the last pending write expires while a
+          // replacement channel is negotiating and then drops, the next iteration still honors
+          // passive redial backoff instead of falling through to sessionWait() -> connectFirst().
+          lastAttemptUsedAgentNetSession = true;
+        }
+        const inSessionRecovery =
+          sessionDropRetries > 0 || lastAttemptUsedAgentNetSession || hasPendingSessionWrite;
+        let stopWatchingDisconnect: () => void = () => undefined;
+        const makeChannelDroppedPromise = (): Promise<void> => {
+          if (!this.peerConnectionId.has(deviceId)) return Promise.resolve();
+          return new Promise<void>((resolve) => {
+            const onDisconnect = () => {
+              if (!this.peerConnectionId.has(deviceId)) {
+                this.watchAgentNetPeerDisconnected(deviceId, onDisconnect, false);
+                stopWatchingDisconnect = () => undefined;
+                resolve();
+              }
+            };
+            this.watchAgentNetPeerDisconnected(deviceId, onDisconnect, true);
+            stopWatchingDisconnect = () =>
+              this.watchAgentNetPeerDisconnected(deviceId, onDisconnect, false);
+          });
+        };
+        const routeCancel = inSessionRecovery
+          ? Promise.race([
+              attemptInvalidated,
+              makeRemoteDisabledPromise(),
+              makeDirectoryOfflinePromise(),
+              makeChannelDroppedPromise(),
+            ])
+          : attemptInvalidated;
+        const routeWaitStartedAt = performance.now();
+        const routeWaitDeadline = routeWaitStartedAt + recoveryWaitRemainingMs;
+        const routeBudgetMs = inSessionRecovery
+          ? () => Math.min(remainingBudgetMs(), routeWaitDeadline - performance.now())
+          : remainingBudgetMs;
+        const routeWait = this.waitForSessionRouteWithinBudget(
+          deviceId,
+          routeBudgetMs,
+          isCurrentAttempt,
+          routeCancel,
+        );
+        if (routeWait) {
+          try {
+            await Promise.race([routeWait, makeAnyAcceptedPromise(), routeCancel, deadlineExceeded]);
+          } finally {
+            stopWatchingDisconnect();
+            stopWatchingDisconnect = () => undefined;
+            if (inSessionRecovery) {
+              recoveryWaitRemainingMs = Math.max(
+                0,
+                recoveryWaitRemainingMs - Math.max(0, performance.now() - routeWaitStartedAt),
+              );
+            }
+          }
+          const liveAccepted = takeLiveAccepted();
+          if (liveAccepted !== null) return finishAccepted(liveAccepted);
+          if (!isCurrentAttempt()) {
+            throw makeInvalidatedError();
+          }
+          if (inSessionRecovery && isRemoteControlDisabledNow()) {
+            throw makeRemoteDisabledError();
+          }
+          if (
+            inSessionRecovery &&
+            directoryConfirmedOffline &&
+            !this.sessionLinks?.available(deviceId) &&
+            !hasLiveNonSharedRelayPath()
+          ) {
+            throw Object.assign(new Error('Target device is offline'), {
+              code: 'DEVICE_OFFLINE',
+            });
+          }
+          if (
+            inSessionRecovery &&
+            !this.sessionLinks?.available(deviceId) &&
+            (this.sessionLinks?.sessionPendingMs(deviceId) ?? 0) > 0
+          ) {
+            if (recoveryWaitRemainingMs <= 0) {
+              throw Object.assign(new Error('Target device is offline'), {
+                code: 'DEVICE_OFFLINE',
+              });
+            }
+            if (this.peerConnectionId.has(deviceId)) {
+              continue;
+            }
+          }
+        } else {
+          stopWatchingDisconnect();
+          stopWatchingDisconnect = () => undefined;
+        }
+        if (
+          !this.sessionLinks?.available(deviceId) &&
+          this.sessionLinks?.hasPendingRequestsTo(deviceId)
+        ) {
+          // Never fall through to a raw Device-Link open while a resumable Agent-Net session
+          // write is awaiting reopen: routing to Device Link calls `noteDeviceLinkLink()`, which
+          // clears session recovery state (`outboundLost`) and fails the in-flight write with
+          // DEVICE_OFFLINE before a later session can retrieve its result.
+          if (isRemoteControlDisabledNow()) {
+            throw makeRemoteDisabledError();
+          }
+          const waitBudgetMs = Math.min(recoveryWaitRemainingMs, Math.max(0, remainingBudgetMs()));
+          if (
+            waitBudgetMs <= 0 ||
+            !this.agentNetSocket ||
+            this.agentNetRefused ||
+            (!hasLiveNonSharedRelayPath() &&
+              (directoryConfirmedOffline || !this.agentNetSocket.canConnectSession?.(deviceId)))
+          ) {
+            throw Object.assign(new Error('Target device is offline'), {
+              code: 'DEVICE_OFFLINE',
+            });
+          }
+          const waitStartedAt = performance.now();
+          const recovery = await this.waitForAgentNetSessionRecovery(
+            deviceId,
+            this.agentNetSocket.session?.(deviceId) ?? null,
+            this.peerConnectionId.get(deviceId),
+            isCurrentAttempt,
+            () => directoryConfirmedOffline,
+            isRemoteControlDisabledNow,
+            makeRemoteDisabledPromise(),
+            makeAnyAcceptedPromise(),
+            deadlineExceeded,
+            waitBudgetMs,
+          );
+          recoveryWaitRemainingMs = Math.max(
+            0,
+            recoveryWaitRemainingMs - Math.max(0, performance.now() - waitStartedAt),
+          );
+          const liveAccepted = takeLiveAccepted();
+          if (liveAccepted !== null) return finishAccepted(liveAccepted);
+          if (!isCurrentAttempt()) {
+            throw makeInvalidatedError();
+          }
+          if (recovery === 'remote-disabled') {
+            if (!isRemoteControlDisabledNow() && remainingBudgetMs() > 0) {
+              continue;
+            }
+            throw makeRemoteDisabledError();
+          }
+          if (recovery === 'offline') {
+            // If the pending session write expired during the wait while the replacement channel
+            // is still live (and not confirmed offline on shared relay), let the loop fall back
+            // to Device Link within the original handshake budget.
+            if (
+              !this.sessionLinks?.hasPendingRequestsTo(deviceId) &&
+              this.peerConnectionId.has(deviceId) &&
+              remainingBudgetMs() > 0 &&
+              (!directoryConfirmedOffline || hasLiveNonSharedRelayPath())
+            ) {
+              continue;
+            }
+            throw Object.assign(new Error('Target device is offline'), {
+              code: 'DEVICE_OFFLINE',
+            });
+          }
+          if (recovery === 'invalidated' || !isCurrentAttempt()) {
+            throw makeInvalidatedError();
+          }
+          continue;
+        }
+        if (
+          (sessionDropRetries > 0 || lastAttemptUsedAgentNetSession) &&
+          !this.sessionLinks?.available(deviceId) &&
+          !this.peerConnectionId.has(deviceId) &&
+          this.agentNetSocket &&
+          !this.agentNetRefused
+        ) {
+          // Replacement channel dropped (or first session dropped right after a transient close)
+          // before a session or link-open could dispatch: wait for AgentNetSocket's scheduled
+          // redial instead of calling client.openLink() (whose sessionWait -> connectFirst would
+          // dial immediately and bypass peer backoff).
+          const legacy = this.routedClient?.legacyConnection?.() ?? null;
+          const routedOnLegacy = Boolean(
+            legacy && this.routedClient?.connectionFor(deviceId) === legacy,
+          );
+          if (!routedOnLegacy || lastAttemptUsedAgentNetSession) {
+            if (isRemoteControlDisabledNow()) {
+              throw makeRemoteDisabledError();
+            }
+            const waitBudgetMs = Math.min(recoveryWaitRemainingMs, Math.max(0, remainingBudgetMs()));
+            if (
+              sessionDropRetries >= MAX_AGENT_NET_SESSION_DROP_RETRIES ||
+              directoryConfirmedOffline ||
+              waitBudgetMs <= 0 ||
+              !this.agentNetSocket.canConnectSession?.(deviceId)
+            ) {
+              throw Object.assign(new Error('Target device is offline'), {
+                code: 'DEVICE_OFFLINE',
+              });
+            }
+            sessionDropRetries += 1;
+            const waitStartedAt = performance.now();
+            const recovery = await this.waitForAgentNetSessionRecovery(
+              deviceId,
+              null,
+              undefined,
+              isCurrentAttempt,
+              () => directoryConfirmedOffline,
+              isRemoteControlDisabledNow,
+              makeRemoteDisabledPromise(),
+              makeAnyAcceptedPromise(),
+              deadlineExceeded,
+              waitBudgetMs,
+            );
+            recoveryWaitRemainingMs = Math.max(
+              0,
+              recoveryWaitRemainingMs - Math.max(0, performance.now() - waitStartedAt),
+            );
+            const liveAccepted = takeLiveAccepted();
+            if (liveAccepted !== null) return finishAccepted(liveAccepted);
+            if (!isCurrentAttempt()) {
+              throw makeInvalidatedError();
+            }
+            if (recovery === 'remote-disabled') {
+              if (!isRemoteControlDisabledNow() && remainingBudgetMs() > 0) {
+                continue;
+              }
+              throw makeRemoteDisabledError();
+            }
+            if (recovery === 'offline') {
+              throw Object.assign(new Error('Target device is offline'), {
+                code: 'DEVICE_OFFLINE',
+              });
+            }
+            if (recovery === 'invalidated' || !isCurrentAttempt()) {
+              throw makeInvalidatedError();
+            }
+            continue;
           }
         }
         const remainingBeforeSendMs = remainingBudgetMs();
@@ -2643,14 +3307,40 @@ export class BrowserNaraController {
             code: 'INVOKE_TIMEOUT',
           });
         }
+        let attemptWroteToAgentNet = false;
         let writtenConnectionId: number | undefined;
         let queuedForAdopt = false;
         let dispatched = false;
         let attemptReplaced = false;
-        const isAttemptCarrierStillLive = (): boolean =>
-          !attemptReplaced &&
-          (writtenConnectionId === undefined ||
-            this.peerConnectionId.get(deviceId) === writtenConnectionId);
+        const sessionBeforeAttempt = this.agentNetSocket?.session?.(deviceId) ?? null;
+        const connectionIdBeforeAttempt = this.peerConnectionId.get(deviceId);
+        const willRouteToSession = Boolean(
+          this.sessionLinks?.ownsOutbound(deviceId) ||
+            (this.sessionLinks?.available(deviceId) &&
+              (!this.routedClient ||
+                (this.routedClient.getReliableSendQueueDepth(deviceId) === 0 &&
+                  !this.routedClient.hasPendingRequestsTo(deviceId)))),
+        );
+        const isAttemptCarrierStillLive = (): boolean => {
+          if (attemptReplaced) return false;
+          if (
+            writtenConnectionId !== undefined &&
+            this.peerConnectionId.get(deviceId) !== writtenConnectionId
+          ) {
+            return false;
+          }
+          if (willRouteToSession) {
+            return (
+              sessionBeforeAttempt !== null &&
+              this.agentNetSocket?.session?.(deviceId) === sessionBeforeAttempt &&
+              Boolean(this.sessionLinks?.isLinkReady(deviceId))
+            );
+          }
+          if (this.sessionLinks?.knowsOutbound(deviceId)) {
+            return Boolean(this.sessionLinks.isLinkReady(deviceId));
+          }
+          return true;
+        };
         let resolveRetry!: (reason: 'replaced' | 'transport-timeout') => void;
         const retrySignal = new Promise<'replaced' | 'transport-timeout'>((resolve) => {
           resolveRetry = resolve;
@@ -2658,11 +3348,13 @@ export class BrowserNaraController {
         const watcher = {
           onWritten: (connectionId: number) => {
             wroteToAgentNet = true;
+            attemptWroteToAgentNet = true;
             queuedForAdopt = false;
             writtenConnectionId = connectionId;
           },
           onQueued: () => {
             wroteToAgentNet = true;
+            attemptWroteToAgentNet = true;
             queuedForAdopt = true;
           },
           onChannelAdopted: (connectionId: number) => {
@@ -2689,42 +3381,348 @@ export class BrowserNaraController {
           },
         };
         this.watchLinkOpenConnection(deviceId, watcher, true);
+        let stopWatchingFallbackDisconnect: () => void = () => undefined;
+        let stopWatchingFallbackSessionReady: () => void = () => undefined;
         let attempt!: Promise<LinkAcceptPayload>;
         try {
           dispatched = true;
+          if (willRouteToSession && sessionBeforeAttempt !== null) {
+            onSessionTried?.(sessionBeforeAttempt);
+          }
           attempt = client.openLink(deviceId, payload, remainingBeforeSendMs);
           // Keep in-flight attempts on a still-current carrier eligible if a delayed accept
-          // arrives after a transient reset, but validate `peerConnectionId` on settlement so a
-          // buffered accept from any carrier replaced later (even after this watcher was removed)
-          // can never prematurely satisfy recovery.
+          // arrives after a transient reset, but validate `peerConnectionId` (and session identity
+          // for Agent-Net session opens) on settlement so a buffered accept from a dropped/replaced
+          // carrier can never prematurely satisfy recovery.
           attempt.then(
             (accepted) => {
-              if (isAttemptCarrierStillLive()) resolveAccepted(accepted);
+              if (!isCurrentAttempt() || attemptAborted) {
+                undoStrayOpen?.();
+                return;
+              }
+              if (isAttemptCarrierStillLive()) resolveAccepted(accepted, isAttemptCarrierStillLive);
             },
             () => undefined,
           );
-          const outcome = await Promise.race([
-            anyAccepted.then((accepted) => ({ kind: 'accepted' as const, accepted })),
-            attempt.then((accepted) =>
-              isAttemptCarrierStillLive()
-                ? { kind: 'accepted' as const, accepted }
-                : new Promise<never>(() => undefined),
-            ),
-            retrySignal.then((reason) => ({ kind: 'retry' as const, reason })),
-            deadlineExceeded,
-          ]);
-          if (outcome.kind === 'accepted') return outcome.accepted;
-          if (!isCurrentAttempt()) {
-            throw Object.assign(new Error('Control link attempt superseded or closed'), {
-              code: 'LINK_NOT_OPEN',
+          type AttemptOutcome =
+            | { kind: 'accepted'; accepted: LinkAcceptPayload; isLive: () => boolean }
+            | { kind: 'retry'; reason: 'replaced' | 'transport-timeout' }
+            | { kind: 'invalidated' }
+            | { kind: 'remote-disabled' }
+            | { kind: 'directory-offline' }
+            | { kind: 'channel-dropped' }
+            | { kind: 'session-ready' };
+          let outcome: AttemptOutcome;
+          try {
+            const attemptAccepted: Promise<AttemptOutcome> = attempt.then((accepted) => {
+              if (isAttemptCarrierStillLive()) {
+                return {
+                  kind: 'accepted' as const,
+                  accepted,
+                  isLive: isAttemptCarrierStillLive,
+                };
+              }
+              if (willRouteToSession || Boolean(this.sessionLinks?.knowsOutbound(deviceId))) {
+                return Promise.reject(
+                  Object.assign(new Error('Agent-Net session dropped during link-open'), {
+                    code: 'DEVICE_OFFLINE',
+                  }),
+                );
+              }
+              return new Promise<never>(() => undefined);
             });
+            const retryOutcome: Promise<AttemptOutcome> = retrySignal.then((reason) => ({
+              kind: 'retry' as const,
+              reason,
+            }));
+            const invalidatedOutcome: Promise<AttemptOutcome> = attemptInvalidated.then(() => ({
+              kind: 'invalidated' as const,
+            }));
+            const fallbackRacers: Promise<AttemptOutcome>[] = [];
+            if (inSessionRecovery && !willRouteToSession) {
+              fallbackRacers.push(
+                new Promise<{ kind: 'channel-dropped' }>((resolve) => {
+                  const checkDropped = () => {
+                    if (
+                      attemptWroteToAgentNet &&
+                      !this.peerConnectionId.has(deviceId) &&
+                      !this.sessionLinks?.available(deviceId)
+                    ) {
+                      this.watchAgentNetPeerDisconnected(deviceId, checkDropped, false);
+                      stopWatchingFallbackDisconnect = () => undefined;
+                      resolve({ kind: 'channel-dropped' as const });
+                    }
+                  };
+                  this.watchAgentNetPeerDisconnected(deviceId, checkDropped, true);
+                  stopWatchingFallbackDisconnect = () =>
+                    this.watchAgentNetPeerDisconnected(deviceId, checkDropped, false);
+                  checkDropped();
+                }),
+                new Promise<{ kind: 'session-ready' }>((resolve) => {
+                  const checkSessionReady = () => {
+                    const canPromoteToSession =
+                      Boolean(this.sessionLinks?.available(deviceId)) &&
+                      (!this.routedClient ||
+                        (this.routedClient.getReliableSendQueueDepth(deviceId) === 0 &&
+                          !this.routedClient.hasPendingRequestsTo(deviceId)));
+                    if (canPromoteToSession) {
+                      this.watchAgentNetPeerReady(deviceId, checkSessionReady, false);
+                      stopWatchingFallbackSessionReady = () => undefined;
+                      resolve({ kind: 'session-ready' as const });
+                    }
+                  };
+                  this.watchAgentNetPeerReady(deviceId, checkSessionReady, true);
+                  stopWatchingFallbackSessionReady = () =>
+                    this.watchAgentNetPeerReady(deviceId, checkSessionReady, false);
+                  checkSessionReady();
+                }),
+              );
+            }
+            for (;;) {
+              const racers: Promise<AttemptOutcome>[] = [
+                makeAnyAcceptedPromise().then((entry) => ({
+                  kind: 'accepted' as const,
+                  accepted: entry.accepted,
+                  isLive: entry.isLive,
+                })),
+                attemptAccepted,
+                retryOutcome,
+                invalidatedOutcome,
+                deadlineExceeded,
+              ];
+              if (inSessionRecovery) {
+                racers.push(
+                  makeRemoteDisabledPromise().then(() => ({ kind: 'remote-disabled' as const })),
+                  makeDirectoryOfflinePromise().then(() => ({ kind: 'directory-offline' as const })),
+                  ...fallbackRacers,
+                );
+              }
+              outcome = await Promise.race(racers);
+              if (outcome.kind === 'remote-disabled') {
+                if (!isCurrentAttempt()) {
+                  throw makeInvalidatedError();
+                }
+                if (!isRemoteControlDisabledNow()) {
+                  // Stale disable notification (remote control already re-enabled before this
+                  // race settled): keep awaiting the still-live handshake without sending a
+                  // permanent 'toggle-off' close or issuing a duplicate link-open.
+                  continue;
+                }
+              }
+              if (outcome.kind === 'directory-offline') {
+                if (!isCurrentAttempt()) {
+                  throw makeInvalidatedError();
+                }
+                if (!directoryConfirmedOffline || hasLiveNonSharedRelayPath()) {
+                  // Stale offline roster notification (already online again or on direct/TURN):
+                  // keep awaiting the still-live handshake without duplicating it.
+                  continue;
+                }
+              }
+              break;
+            }
+            if (outcome.kind === 'accepted') {
+              if (outcome.isLive()) {
+                return finishAccepted(outcome.accepted);
+              }
+              acceptedEntry = null;
+              if (willRouteToSession || Boolean(this.sessionLinks?.knowsOutbound(deviceId))) {
+                throw Object.assign(new Error('Agent-Net session dropped during link-open'), {
+                  code: 'DEVICE_OFFLINE',
+                });
+              }
+              if (!isCurrentAttempt()) {
+                attemptAborted = true;
+                throw makeInvalidatedError();
+              }
+              if (sessionDropRetries > 0 || attemptWroteToAgentNet) {
+                // Reject a fallback accept whose Agent-Net channel already dropped or rotated:
+                // cancel locally without triggering a dial and continue recovery on the new path.
+                this.remoteDisabledClosedPeers.add(deviceId);
+                this.closeLinkWithoutAgentNetDial(client, deviceId, 'transport-timeout');
+                continue;
+              }
+              return finishAccepted(outcome.accepted);
+            }
+          } catch (attemptError) {
+            const liveAccepted = takeLiveAccepted();
+            if (liveAccepted !== null) return finishAccepted(liveAccepted);
+            const attemptCode =
+              attemptError && typeof attemptError === 'object'
+                ? (attemptError as { code?: unknown }).code
+                : undefined;
+            const usedAgentNetSession =
+              willRouteToSession || Boolean(this.sessionLinks?.knowsOutbound(deviceId));
+            const legacy = this.routedClient?.legacyConnection?.() ?? null;
+            const routedOnLegacy = Boolean(
+              legacy && this.routedClient?.connectionFor(deviceId) === legacy,
+            );
+            const currentSession = this.agentNetSocket?.session?.(deviceId) ?? null;
+            const currentConnectionId = this.peerConnectionId.get(deviceId);
+            const sessionAttachedSeq = this.peerSessionAttachedSeq.get(deviceId) ?? 0;
+            const hasLiveReplacementSession =
+              currentSession !== null &&
+              currentSession !== sessionBeforeAttempt &&
+              Boolean(this.sessionLinks?.available(deviceId)) &&
+              (!directoryConfirmedOffline || sessionAttachedSeq > directoryOfflineSeq);
+            const hasLiveReplacement =
+              hasLiveReplacementSession ||
+              (hasLiveNonSharedRelayPath() && currentConnectionId !== connectionIdBeforeAttempt);
+            const waitBudgetMs = Math.min(recoveryWaitRemainingMs, Math.max(0, remainingBudgetMs()));
+            const canRetrySessionDrop =
+              (attemptCode === 'DEVICE_OFFLINE' ||
+                (attemptCode === 'LINK_NOT_OPEN' && usedAgentNetSession)) &&
+              !attemptWroteToAgentNet &&
+              (!routedOnLegacy || usedAgentNetSession) &&
+              (!directoryConfirmedOffline || hasLiveReplacement) &&
+              sessionDropRetries < MAX_AGENT_NET_SESSION_DROP_RETRIES &&
+              isCurrentAttempt() &&
+              remainingBudgetMs() > 0 &&
+              (waitBudgetMs > 0 || hasLiveReplacement) &&
+              Boolean(
+                this.agentNetSocket &&
+                  !this.agentNetRefused &&
+                  (hasLiveReplacement || this.agentNetSocket.canConnectSession?.(deviceId)),
+              );
+            if (!canRetrySessionDrop) {
+              throw attemptError;
+            }
+            if (isRemoteControlDisabledNow()) {
+              throw makeRemoteDisabledError();
+            }
+            if (hasLiveReplacement) {
+              // A fresh authenticated replacement session/path supersedes an older offline roster
+              // snapshot; only an offline update arriving after this replacement may cancel it.
+              directoryConfirmedOffline = false;
+            }
+            lastAttemptUsedAgentNetSession = usedAgentNetSession;
+            sessionDropRetries += 1;
+            this.log(
+              'info',
+              `Waiting for Agent-Net session recovery for ${deviceId.slice(0, 8)}… after transient ${String(attemptCode)} during link-open`,
+            );
+            const waitStartedAt = performance.now();
+            const recovery = await this.waitForAgentNetSessionRecovery(
+              deviceId,
+              sessionBeforeAttempt,
+              connectionIdBeforeAttempt,
+              isCurrentAttempt,
+              () => directoryConfirmedOffline,
+              isRemoteControlDisabledNow,
+              makeRemoteDisabledPromise(),
+              makeAnyAcceptedPromise(),
+              deadlineExceeded,
+              waitBudgetMs,
+            );
+            recoveryWaitRemainingMs = Math.max(
+              0,
+              recoveryWaitRemainingMs - Math.max(0, performance.now() - waitStartedAt),
+            );
+            const liveAcceptedAfterRecovery = takeLiveAccepted();
+            if (liveAcceptedAfterRecovery !== null) {
+              return finishAccepted(liveAcceptedAfterRecovery);
+            }
+            if (!isCurrentAttempt()) {
+              throw makeInvalidatedError();
+            }
+            if (recovery === 'remote-disabled') {
+              if (!isRemoteControlDisabledNow() && remainingBudgetMs() > 0) {
+                continue;
+              }
+              throw makeRemoteDisabledError();
+            }
+            if (recovery === 'offline') {
+              throw Object.assign(new Error('Target device is offline'), {
+                code: 'DEVICE_OFFLINE',
+              });
+            }
+            if (recovery === 'invalidated' || !isCurrentAttempt()) {
+              throw makeInvalidatedError();
+            }
+            continue;
+          }
+          if (outcome.kind === 'remote-disabled') {
+            if (!isCurrentAttempt()) {
+              throw makeInvalidatedError();
+            }
+            this.remoteDisabledClosedPeers.add(deviceId);
+            this.closeLinkWithoutAgentNetDial(client, deviceId, 'toggle-off');
+            attemptAborted = true;
+            throw makeRemoteDisabledError();
+          }
+          if (outcome.kind === 'directory-offline') {
+            if (!isCurrentAttempt()) {
+              throw makeInvalidatedError();
+            }
+            if (attemptWroteToAgentNet || !this.sessionLinks?.hasPendingRequestsTo(deviceId)) {
+              this.remoteDisabledClosedPeers.add(deviceId);
+              this.closeLinkWithoutAgentNetDial(client, deviceId, 'transport-timeout');
+            } else {
+              // Preserve AgentNetSessionLinks's pending-write recovery state (skip closeLink,
+              // which sets outboundClosed=true), but bump the offer key-order revision so a
+              // subsequent open on this same session supersedes the abandoned handshake instead
+              // of joining it.
+              this.abandonedSessionOpenRevision.set(
+                deviceId,
+                (this.abandonedSessionOpenRevision.get(deviceId) ?? 0) + 1,
+              );
+            }
+            attemptAborted = true;
+            throw Object.assign(new Error('Target device is offline'), {
+              code: 'DEVICE_OFFLINE',
+            });
+          }
+          if (outcome.kind === 'channel-dropped') {
+            if (!isCurrentAttempt()) {
+              attemptAborted = true;
+              throw makeInvalidatedError();
+            }
+            // Cancel the abandoned raw Device-Link handshake locally so LINK_OPEN_LOST cannot
+            // resend it, without emitting a link-close frame over the dropped Agent-Net route
+            // (which would queue in AgentNetSocket.route() and trigger an immediate dial()).
+            this.remoteDisabledClosedPeers.add(deviceId);
+            this.closeLinkWithoutAgentNetDial(client, deviceId, 'transport-timeout');
+            continue;
+          }
+          if (outcome.kind === 'session-ready') {
+            if (!isCurrentAttempt()) {
+              attemptAborted = true;
+              throw makeInvalidatedError();
+            }
+            // A replacement Agent-Net session finished negotiating while the raw fallback open
+            // was still unanswered: cancel the raw fallback handshake and open on the session
+            // within the existing deadline.
+            this.remoteDisabledClosedPeers.add(deviceId);
+            this.closeLinkWithoutAgentNetDial(
+              this.routedClient ?? client,
+              deviceId,
+              'transport-timeout',
+            );
+            continue;
+          }
+          if (outcome.kind === 'invalidated' || !isCurrentAttempt()) {
+            attemptAborted = true;
+            throw makeInvalidatedError();
+          }
+          if (willRouteToSession || Boolean(this.sessionLinks?.knowsOutbound(deviceId))) {
+            lastAttemptUsedAgentNetSession = true;
           }
           const remainingMs = remainingBudgetMs();
           if (remainingMs <= 0) {
+            const liveAccepted = takeLiveAccepted();
+            if (liveAccepted !== null) return finishAccepted(liveAccepted);
             if (!isAttemptCarrierStillLive()) {
-              return await Promise.race([anyAccepted, deadlineExceeded]);
+              const finalAccepted = (
+                await Promise.race([makeAnyAcceptedPromise(), deadlineExceeded])
+              ).accepted;
+              return finishAccepted(finalAccepted);
             }
-            return await Promise.race([anyAccepted, attempt, deadlineExceeded]);
+            const settled = await Promise.race([
+              makeAnyAcceptedPromise().then((entry) => entry.accepted),
+              attempt,
+              deadlineExceeded,
+            ]);
+            return finishAccepted(settled);
           }
           this.log(
             'info',
@@ -2733,6 +3731,14 @@ export class BrowserNaraController {
               : `Re-sending link-open to ${deviceId.slice(0, 8)}… after transient peer reset`,
           );
         } finally {
+          stopWatchingFallbackDisconnect();
+          stopWatchingFallbackDisconnect = () => undefined;
+          stopWatchingFallbackSessionReady();
+          stopWatchingFallbackSessionReady = () => undefined;
+          if (!returnedAccepted && this.sessionLinks?.ownsOutbound(deviceId)) {
+            const activeSession = this.agentNetSocket?.session?.(deviceId) ?? null;
+            if (activeSession !== null) onSessionTried?.(activeSession);
+          }
           this.watchLinkOpenConnection(deviceId, watcher, false);
         }
       }
@@ -2744,6 +3750,15 @@ export class BrowserNaraController {
       }
       throw error;
     } finally {
+      if (!returnedAccepted) attemptAborted = true;
+      this.watchPeerLinkInvalidated(deviceId, onAttemptInvalidated, false);
+      this.watchPeerRemoteDisabled(deviceId, onRemoteDisabled, false);
+      this.agentNetDirectoryWaiters.delete(onAttemptDirectoryUpdate);
+      this.watchAgentNetPeerReady(deviceId, notifyDirectoryOfflineIfApplicable, false);
+      this.watchAgentNetPeerDisconnected(deviceId, notifyDirectoryOfflineIfApplicable, false);
+      acceptedResolvers.clear();
+      remoteDisabledResolvers.clear();
+      directoryOfflineResolvers.clear();
       if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
       if (this.openLinkAttempts.get(deviceId) === attemptMeta) {
         if (prevAttemptMeta !== undefined) {
@@ -2759,6 +3774,7 @@ export class BrowserNaraController {
     deviceId: string,
     remainingBudgetMs: () => number,
     isCurrentAttempt: () => boolean,
+    attemptInvalidated?: Promise<void>,
   ): Promise<void> | null {
     const sessionLinks = this.sessionLinks;
     const routed = this.routedClient;
@@ -2779,22 +3795,28 @@ export class BrowserNaraController {
     const firstWait = nextWait();
     if (!firstWait) return null;
     return (async () => {
+      let canceled = false;
+      void attemptInvalidated?.then(() => {
+        canceled = true;
+      });
       let wait: Promise<void> | null = firstWait;
-      while (wait) {
+      while (wait && !canceled) {
         const waitBudgetMs = remainingBudgetMs();
         if (waitBudgetMs <= 0) return;
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
-          await Promise.race([
+          const racers: Promise<void>[] = [
             wait,
             new Promise<void>((resolve) => {
               timer = setTimeout(resolve, waitBudgetMs);
             }),
-          ]);
+          ];
+          if (attemptInvalidated) racers.push(attemptInvalidated);
+          await Promise.race(racers);
         } finally {
           if (timer !== undefined) clearTimeout(timer);
         }
-        if (remainingBudgetMs() <= 0) return;
+        if (canceled || !isCurrentAttempt() || remainingBudgetMs() <= 0) return;
         wait = nextWait();
       }
     })();
@@ -2842,6 +3864,27 @@ export class BrowserNaraController {
     }
   }
 
+  private closeLinkWithoutAgentNetDial(
+    client: { closeLink: RoutedDeviceLinkClient['closeLink'] },
+    deviceId: string,
+    reason: Parameters<RoutedDeviceLinkClient['closeLink']>[1],
+  ): void {
+    // When no live Agent-Net channel exists, suppress outbound Agent-Net link-close frames so
+    // canceling local DeviceLinkClient handshake state does not queue a frame in
+    // AgentNetSocket.route() and trigger an immediate dial() bypassing per-peer redial backoff.
+    const suppressOnDroppedAgentNet = !this.peerConnectionId.has(deviceId);
+    if (suppressOnDroppedAgentNet) {
+      this.suppressAgentNetLinkClosePeers.add(deviceId);
+    }
+    try {
+      client.closeLink(deviceId, reason, 'outbound');
+    } finally {
+      if (suppressOnDroppedAgentNet) {
+        this.suppressAgentNetLinkClosePeers.delete(deviceId);
+      }
+    }
+  }
+
   private noteAgentNetTransientLinkClose(deviceId: string): void {
     for (const watcher of [...(this.linkOpenConnectionReplaced.get(deviceId) ?? [])]) {
       watcher.onTransientClose();
@@ -2861,11 +3904,13 @@ export class BrowserNaraController {
   ): void {
     const client = this.client;
     if (!client || this.openingLinks.has(deviceId)) return;
-    if (this.explicitlyClosedPeers.has(deviceId) || client.isOutboundExplicitlyClosed?.(deviceId)) {
+    if (this.isPeerOutboundExplicitlyClosed(deviceId)) {
       return;
     }
     // Agent-Net session peers recover via `SESSION_REPLACED` -> `sessionLinks.reopenLink`.
-    if (this.sessionLinks?.knowsOutbound(deviceId)) return;
+    if (this.sessionLinks?.knowsOutbound(deviceId) && !this.remoteDisabledClosedPeers.has(deviceId)) {
+      return;
+    }
     // Replacing an Agent-Net peer channel does not affect peers currently routed on the legacy relay.
     const legacy = this.routedClient?.legacyConnection?.() ?? null;
     if (legacy && this.routedClient?.connectionFor(deviceId) === legacy) {
@@ -2873,7 +3918,7 @@ export class BrowserNaraController {
     }
     const hasActiveLinkIntent =
       this.linkedDevices.has(deviceId) ||
-      (this.rehydrateTopics.get(deviceId)?.size ?? 0) > 0 ||
+      this.hasRecoveryIntent(deviceId) ||
       Boolean(this.routedClient?.hasPendingRequestsTo(deviceId));
     if (!hasActiveLinkIntent) return;
     this.invalidatePeerLink(deviceId, { preserveTopics: true });
@@ -2942,12 +3987,22 @@ export class BrowserNaraController {
     client: PeerLinks,
     deviceId: string,
     isCurrentAttempt: () => boolean,
+    undoStrayOpen?: () => void,
+    onSessionTried?: (session: unknown) => void,
+    commitAccepted?: (accepted: LinkAcceptPayload) => void,
   ): Promise<LinkAcceptPayload> {
     const deadline = Date.now() + CONNECT_READY_TIMEOUT_MS;
     let readyRetries = 0;
     for (;;) {
       try {
-        return await this.openLinkAcrossReplacedConnections(client, deviceId, isCurrentAttempt);
+        return await this.openLinkAcrossReplacedConnections(
+          client,
+          deviceId,
+          isCurrentAttempt,
+          undoStrayOpen,
+          onSessionTried,
+          commitAccepted,
+        );
       } catch (error) {
         const code =
           error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
@@ -3035,6 +4090,263 @@ export class BrowserNaraController {
   private noteAgentNetPeerReady(deviceId: string): void {
     for (const notify of [...(this.agentNetPeerReadyWaiters.get(deviceId) ?? [])]) {
       notify();
+    }
+  }
+
+  private watchAgentNetPeerDisconnected(deviceId: string, onDisconnected: () => void, watch: boolean): void {
+    let waiters = this.agentNetPeerDisconnectedWaiters.get(deviceId);
+    if (watch) {
+      if (!waiters) {
+        waiters = new Set();
+        this.agentNetPeerDisconnectedWaiters.set(deviceId, waiters);
+      }
+      waiters.add(onDisconnected);
+      return;
+    }
+    waiters?.delete(onDisconnected);
+    if (waiters?.size === 0) this.agentNetPeerDisconnectedWaiters.delete(deviceId);
+  }
+
+  private noteAgentNetPeerDisconnected(deviceId: string): void {
+    for (const notify of [...(this.agentNetPeerDisconnectedWaiters.get(deviceId) ?? [])]) {
+      notify();
+    }
+  }
+
+  private noteAgentNetDirectoryUpdated(directory?: readonly DeviceView[]): void {
+    const prevOnline = this.agentNetRosterOnline;
+    const newlyOnline: string[] = [];
+    const snapshotSeq = ++this.agentNetTopologySeq;
+    this.lastAgentNetDirectorySeq = snapshotSeq;
+    if (Array.isArray(directory)) {
+      const next = new Map<string, boolean>();
+      for (const view of directory) {
+        const id = view?.certificate?.deviceId;
+        if (typeof id === 'string') {
+          const isOnline = view.online === true;
+          next.set(id, isOnline);
+          if (isOnline) {
+            this.peerDirectoryOfflineSeq.delete(id);
+            if (prevOnline !== null && prevOnline.get(id) !== true) {
+              newlyOnline.push(id);
+            }
+          } else {
+            this.peerDirectoryOfflineSeq.set(id, snapshotSeq);
+          }
+        }
+      }
+      this.agentNetRosterOnline = next;
+    }
+    for (const notify of [...this.agentNetDirectoryWaiters]) {
+      notify(directory);
+    }
+    for (const deviceId of newlyOnline) {
+      if (
+        !this.linkedDevices.has(deviceId) &&
+        this.hasRecoveryIntent(deviceId) &&
+        this.peerConnectionId.has(deviceId)
+      ) {
+        if (this.openingLinks.has(deviceId)) {
+          // Preserve the roster-online transition until the unwinding attempt leaves openingLinks,
+          // because identical subsequent roster snapshots will no longer look like newlyOnline.
+          this.deferredDirectoryReopenPeers.add(deviceId);
+        } else if (this.sessionLinks?.available(deviceId)) {
+          this.recoverPeerLink(deviceId, 'session-reopen', { reopen: true });
+        } else {
+          this.reopenCachedAgentNetLink(deviceId, 'agent-net-reconnected');
+        }
+      }
+    }
+  }
+
+  private watchPeerLinkInvalidated(
+    deviceId: string,
+    onInvalidated: (reason?: string) => void,
+    watch: boolean,
+  ): void {
+    let waiters = this.peerLinkInvalidatedWaiters.get(deviceId);
+    if (watch) {
+      if (!waiters) {
+        waiters = new Set();
+        this.peerLinkInvalidatedWaiters.set(deviceId, waiters);
+      }
+      waiters.add(onInvalidated);
+      return;
+    }
+    waiters?.delete(onInvalidated);
+    if (waiters?.size === 0) this.peerLinkInvalidatedWaiters.delete(deviceId);
+  }
+
+  private notePeerLinkInvalidated(deviceId: string, reason?: string): void {
+    for (const notify of [...(this.peerLinkInvalidatedWaiters.get(deviceId) ?? [])]) {
+      notify(reason);
+    }
+  }
+
+  private watchPeerRemoteDisabled(deviceId: string, onDisabled: () => void, watch: boolean): void {
+    let waiters = this.peerRemoteDisabledWaiters.get(deviceId);
+    if (watch) {
+      if (!waiters) {
+        waiters = new Set();
+        this.peerRemoteDisabledWaiters.set(deviceId, waiters);
+      }
+      waiters.add(onDisabled);
+      return;
+    }
+    waiters?.delete(onDisabled);
+    if (waiters?.size === 0) this.peerRemoteDisabledWaiters.delete(deviceId);
+  }
+
+  private notePeerRemoteDisabled(deviceId: string): void {
+    for (const notify of [...(this.peerRemoteDisabledWaiters.get(deviceId) ?? [])]) {
+      notify();
+    }
+  }
+
+  private hasLiveNonSharedRelayPath(deviceId: string): boolean {
+    if (!this.peerConnectionId.has(deviceId)) return false;
+    const snap = this.agentNetSocket?.peerSnapshot?.(deviceId);
+    if (snap && typeof snap.usesSharedRelay === 'boolean') {
+      return !snap.usesSharedRelay;
+    }
+    return this.agentNetSocket?.pathTo?.(deviceId) === 'direct';
+  }
+
+  /**
+   * Waits for Agent-Net's own scheduled redial or an incoming peer redial to establish a fresh
+   * channel/session without calling `connectSession()` (which would bypass peer redial backoff).
+   * Wakes immediately on attempt invalidation (`closeDevice`, `stop`, permanent `link-close`),
+   * remote-control disablement, or confirmed directory offline so callers never hang waiting on an
+   * unrelated dial or the 30s budget.
+   */
+  private async waitForAgentNetSessionRecovery(
+    deviceId: string,
+    sessionBeforeAttempt: unknown,
+    connectionIdBeforeAttempt: number | undefined,
+    isCurrentAttempt: () => boolean,
+    isDirectoryConfirmedOffline: () => boolean,
+    isRemoteControlDisabled: () => boolean,
+    remoteDisabled: Promise<void>,
+    anyAccepted: Promise<unknown>,
+    deadlineExceeded: Promise<never>,
+    waitBudgetMs: number,
+  ): Promise<'ready' | 'offline' | 'invalidated' | 'remote-disabled'> {
+    const waitDeadline = performance.now() + Math.max(0, waitBudgetMs);
+    const evaluate = (
+      fromDirectory: boolean,
+      directory?: readonly DeviceView[],
+    ): 'ready' | 'offline' | 'invalidated' | 'remote-disabled' | null => {
+      if (!isCurrentAttempt()) {
+        return 'invalidated';
+      }
+      if (isRemoteControlDisabled()) {
+        return 'remote-disabled';
+      }
+      const socket = this.agentNetSocket && !this.agentNetRefused ? this.agentNetSocket : null;
+      if (!socket) return 'invalidated';
+      const directoryOffline = fromDirectory
+        ? Array.isArray(directory)
+          ? this.isAgentNetRosterConfirmedOffline(deviceId)
+          : !socket.supports?.(deviceId)
+        : isDirectoryConfirmedOffline();
+      // `onDirectory` reflects an authoritative roster refresh from the relay: even if a doomed
+      // scheduled redial still keeps `canConnectSession()` temporarily true via `dialing`,
+      // `supports()` (or the live roster entry) is already offline when the peer left the relay.
+      // Exempt live direct / TURN paths (`usesSharedRelay === false`), which stay usable across a
+      // shared-relay disconnect.
+      if (!this.hasLiveNonSharedRelayPath(deviceId) && directoryOffline) {
+        return 'offline';
+      }
+      const nextSession = socket.session?.(deviceId) ?? null;
+      const nextConnectionId = this.peerConnectionId.get(deviceId);
+      if (
+        (nextSession !== null &&
+          nextSession !== sessionBeforeAttempt &&
+          Boolean(this.sessionLinks?.available(deviceId))) ||
+        (nextConnectionId !== undefined && nextConnectionId !== connectionIdBeforeAttempt)
+      ) {
+        return 'ready';
+      }
+      if (!this.hasLiveNonSharedRelayPath(deviceId) && !socket.canConnectSession?.(deviceId)) {
+        return 'offline';
+      }
+      return null;
+    };
+
+    const immediate = evaluate(false);
+    if (immediate !== null) return immediate;
+    if (waitBudgetMs <= 0) return 'offline';
+
+    let resolveOutcome:
+      | ((outcome: 'ready' | 'offline' | 'timeout' | 'invalidated' | 'remote-disabled') => void)
+      | null = null;
+    let waitTimer: ReturnType<typeof setTimeout> | undefined;
+    const onStateChange = () => {
+      const next = evaluate(false);
+      if (next !== null) resolveOutcome?.(next);
+    };
+    const onDirectoryUpdate = (directory?: readonly DeviceView[]) => {
+      const next = evaluate(true, directory);
+      if (next !== null) resolveOutcome?.(next);
+    };
+    this.watchAgentNetPeerReady(deviceId, onStateChange, true);
+    this.watchAgentNetPeerDisconnected(deviceId, onStateChange, true);
+    this.watchPeerLinkInvalidated(deviceId, onStateChange, true);
+    this.agentNetDirectoryWaiters.add(onDirectoryUpdate);
+    try {
+      for (;;) {
+        const remainingMs = Math.max(0, waitDeadline - performance.now());
+        if (remainingMs <= 0) {
+          const finalState = evaluate(false);
+          return finalState === 'ready' ||
+            finalState === 'invalidated' ||
+            finalState === 'remote-disabled'
+            ? finalState
+            : 'offline';
+        }
+        const wait = new Promise<'ready' | 'offline' | 'timeout' | 'invalidated' | 'remote-disabled'>(
+          (resolve) => {
+            resolveOutcome = resolve;
+          },
+        );
+        waitTimer = setTimeout(() => resolveOutcome?.('timeout'), remainingMs);
+        let outcome: 'ready' | 'offline' | 'timeout' | 'invalidated' | 'remote-disabled' | 'accepted';
+        try {
+          outcome = await Promise.race([
+            wait,
+            remoteDisabled.then(() => 'remote-disabled' as const),
+            anyAccepted.then(() => 'accepted' as const),
+            deadlineExceeded,
+          ]);
+        } finally {
+          resolveOutcome = null;
+          if (waitTimer !== undefined) {
+            clearTimeout(waitTimer);
+            waitTimer = undefined;
+          }
+        }
+        if (outcome === 'accepted') return 'ready';
+        if (outcome === 'remote-disabled') {
+          return isCurrentAttempt() ? 'remote-disabled' : 'invalidated';
+        }
+        // Recheck latest roster and carrier state after waking so a stale state-change wake
+        // (e.g. offline -> online+session or ready -> shared-relay offline in the same turn)
+        // never rejects a live replacement or dispatches a doomed open on a confirmed offline peer.
+        const latest = evaluate(false);
+        if (outcome === 'timeout') {
+          return latest === 'ready' || latest === 'invalidated' || latest === 'remote-disabled'
+            ? latest
+            : 'offline';
+        }
+        if (latest !== null) return latest;
+      }
+    } finally {
+      resolveOutcome = null;
+      if (waitTimer !== undefined) clearTimeout(waitTimer);
+      this.watchAgentNetPeerReady(deviceId, onStateChange, false);
+      this.watchAgentNetPeerDisconnected(deviceId, onStateChange, false);
+      this.watchPeerLinkInvalidated(deviceId, onStateChange, false);
+      this.agentNetDirectoryWaiters.delete(onDirectoryUpdate);
     }
   }
 
@@ -3174,8 +4486,7 @@ export class BrowserNaraController {
             if (
               this.startGeneration !== startGen ||
               (this.peerLinkEpochs.get(deviceId) ?? 0) !== linkEpoch ||
-              this.explicitlyClosedPeers.has(deviceId) ||
-              this.client?.isOutboundExplicitlyClosed?.(deviceId) ||
+              this.isPeerOutboundExplicitlyClosed(deviceId) ||
               !stillWanted
             ) {
               throw Object.assign(new Error('Subscription canceled before dispatch'), {
