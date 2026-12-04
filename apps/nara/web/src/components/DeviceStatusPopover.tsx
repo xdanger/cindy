@@ -6,8 +6,8 @@ import {
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
-} from "react";
-import { createPortal } from "react-dom";
+} from 'react';
+import { createPortal } from 'react-dom';
 import {
   Activity,
   AlertTriangle,
@@ -18,10 +18,10 @@ import {
   Wifi,
   WifiOff,
   Zap,
-} from "lucide-react";
-import { useI18n } from "../i18n";
-import type { StatusTab } from "../router";
-import type { RunnerDevice } from "../types";
+} from 'lucide-react';
+import { useI18n } from '../i18n';
+import type { StatusTab } from '../router';
+import type { RunnerDevice } from '../types';
 import {
   DevicePlatformGlyph,
   LatencyBars,
@@ -31,7 +31,7 @@ import {
   platformLabelKey,
   runnerRouteKind,
   runnerStateKind,
-} from "./deviceVisuals";
+} from './deviceVisuals';
 
 const HOVER_OPEN_DELAY_MS = 180;
 /** Long enough to cross the gap between the pill and the card without the card closing. */
@@ -114,10 +114,7 @@ export function DeviceStatusPopover({
       top: rect.bottom + ANCHOR_GAP,
       left: Math.max(
         VIEWPORT_MARGIN,
-        Math.min(
-          rect.right - width,
-          window.innerWidth - width - VIEWPORT_MARGIN,
-        ),
+        Math.min(rect.right - width, window.innerWidth - width - VIEWPORT_MARGIN),
       ),
       width,
     });
@@ -127,36 +124,40 @@ export function DeviceStatusPopover({
     if (!open) return;
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node;
-      if (
-        wrapRef.current?.contains(target) ||
-        cardRef.current?.contains(target)
-      )
-        return;
+      if (wrapRef.current?.contains(target) || cardRef.current?.contains(target)) return;
       close();
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.isComposing) return;
+      if (e.key !== 'Escape' || e.isComposing) return;
       // A pinned card owns Escape; a hover preview closes but lets the key reach other handlers.
       if (pinned) {
         e.preventDefault();
         e.stopPropagation();
       }
-      if (cardRef.current?.contains(document.activeElement))
-        triggerRef.current?.focus();
+      if (cardRef.current?.contains(document.activeElement)) triggerRef.current?.focus();
       close();
     };
-    window.addEventListener("pointerdown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown, true);
-    window.addEventListener("resize", close);
+    // Focus landing elsewhere means another surface took over (a modal opened by shortcut, say):
+    // step aside so the card neither sits on top of it nor swallows its Escape.
+    const onFocusIn = (e: FocusEvent) => {
+      const target = e.target as Node;
+      if (wrapRef.current?.contains(target) || cardRef.current?.contains(target)) return;
+      close();
+    };
+    window.addEventListener('focusin', onFocusIn);
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('resize', close);
     return () => {
-      window.removeEventListener("pointerdown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown, true);
-      window.removeEventListener("resize", close);
+      window.removeEventListener('focusin', onFocusIn);
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('resize', close);
     };
   }, [open, pinned, close]);
 
   const handlePointerEnter = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (e.pointerType !== "mouse") return;
+    if (e.pointerType !== 'mouse') return;
     clearTimer();
     if (!open) {
       timerRef.current = window.setTimeout(() => {
@@ -167,7 +168,7 @@ export function DeviceStatusPopover({
   };
 
   const handlePointerLeave = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (e.pointerType !== "mouse") return;
+    if (e.pointerType !== 'mouse') return;
     clearTimer();
     if (open && !pinned) {
       timerRef.current = window.setTimeout(() => {
@@ -187,16 +188,11 @@ export function DeviceStatusPopover({
     }
   };
 
-  const stateKind = device
-    ? runnerStateKind(device)
-    : online
-      ? null
-      : "offline";
+  const stateKind = device ? runnerStateKind(device) : online ? null : 'offline';
   const stateLabel = stateKind
     ? t(RUNNER_STATE_LABEL_KEY[stateKind])
-    : t("status.devices.groupOnline");
-  const lastSeen =
-    device && !device.online ? formatLastSeenKey(device.lastSeenAt) : null;
+    : t('status.devices.groupOnline');
+  const lastSeen = device && !device.online ? formatLastSeenKey(device.lastSeenAt) : null;
   const lastSeenLabel = lastSeen
     ? lastSeen.n != null
       ? t(lastSeen.key, { n: lastSeen.n })
@@ -206,15 +202,13 @@ export function DeviceStatusPopover({
   const platformKey = device ? platformLabelKey(device.platform) : null;
   const subtitle = device
     ? [
-        platformKey
-          ? t(platformKey as Parameters<typeof t>[0])
-          : device.platform,
+        platformKey ? t(platformKey as Parameters<typeof t>[0]) : device.platform,
         device.appVersion ? `v${device.appVersion}` : null,
       ]
         .filter(Boolean)
-        .join(" · ")
-    : "";
-  const triggerLabel = t("thread.deviceMeta", { device: name });
+        .join(' · ')
+    : '';
+  const triggerLabel = t('thread.deviceMeta', { device: name });
 
   return (
     <div
@@ -228,15 +222,15 @@ export function DeviceStatusPopover({
         type="button"
         className={
           compact
-            ? `nara-mobile-device-pill nara-device-trigger ${open ? "is-open" : ""}`
-            : `nara-meta-chip bordered nara-meta-device nara-device-trigger ${open ? "is-open" : ""}`
+            ? `nara-mobile-device-pill nara-device-trigger ${open ? 'is-open' : ''}`
+            : `nara-meta-chip bordered nara-meta-device nara-device-trigger ${open ? 'is-open' : ''}`
         }
         onClick={handleTriggerClick}
         aria-label={triggerLabel}
         aria-expanded={open}
         aria-controls={open ? cardId : undefined}
       >
-        <span className={`nara-dot ${online ? "online" : ""}`} />
+        <span className={`nara-dot ${online ? 'online' : ''}`} />
         {!compact && <span className="nara-device-trigger-name">{name}</span>}
       </button>
 
@@ -261,9 +255,7 @@ export function DeviceStatusPopover({
               )}
               <div className="nara-device-pop-title">
                 <div className="nara-device-pop-name">{name}</div>
-                {subtitle && (
-                  <div className="nara-device-pop-sub">{subtitle}</div>
-                )}
+                {subtitle && <div className="nara-device-pop-sub">{subtitle}</div>}
               </div>
               {onOpenStatus && (
                 <button
@@ -271,10 +263,10 @@ export function DeviceStatusPopover({
                   className="nara-icon-btn nara-device-action-btn"
                   onClick={() => {
                     close();
-                    onOpenStatus("devices");
+                    onOpenStatus('devices');
                   }}
-                  title={t("nav.status")}
-                  aria-label={t("nav.status")}
+                  title={t('nav.status')}
+                  aria-label={t('nav.status')}
                 >
                   <Activity size={13} />
                 </button>
@@ -282,12 +274,10 @@ export function DeviceStatusPopover({
             </div>
 
             <div className="nara-device-pop-row">
-              <span
-                className={`nara-device-state ${stateKind ? `is-${stateKind}` : "is-ready"}`}
-              >
-                {stateKind === "offline" ? (
+              <span className={`nara-device-state ${stateKind ? `is-${stateKind}` : 'is-ready'}`}>
+                {stateKind === 'offline' ? (
                   <WifiOff size={12} aria-hidden="true" />
-                ) : stateKind === "remote-off" ? (
+                ) : stateKind === 'remote-off' ? (
                   <>
                     <span className="nara-dot warn" aria-hidden="true" />
                     <ShieldOff size={12} aria-hidden="true" />
@@ -295,10 +285,10 @@ export function DeviceStatusPopover({
                 ) : (
                   <>
                     <span
-                      className={`nara-dot ${stateKind === "busy" ? "busy pulsing" : "online"}`}
+                      className={`nara-dot ${stateKind === 'busy' ? 'busy pulsing' : 'online'}`}
                       aria-hidden="true"
                     />
-                    {stateKind === "busy" ? (
+                    {stateKind === 'busy' ? (
                       <Activity size={12} aria-hidden="true" />
                     ) : (
                       <Wifi size={12} aria-hidden="true" />
@@ -306,40 +296,30 @@ export function DeviceStatusPopover({
                   </>
                 )}
                 <span className="nara-device-state-label">
-                  {lastSeenLabel
-                    ? `${stateLabel} · ${lastSeenLabel}`
-                    : stateLabel}
+                  {lastSeenLabel ? `${stateLabel} · ${lastSeenLabel}` : stateLabel}
                 </span>
               </span>
               {device?.online && device.rttMs != null && (
                 <span className="nara-device-telemetry">
                   <LatencyBars rttMs={device.rttMs} online={true} />
-                  <span className="nara-device-rtt">
-                    {Math.round(device.rttMs)} ms
-                  </span>
+                  <span className="nara-device-rtt">{Math.round(device.rttMs)} ms</span>
                 </span>
               )}
             </div>
 
             {routeKind && (
               <div className="nara-device-pop-row">
-                <span
-                  className={`nara-device-route ${routeKind === "direct" ? "is-direct" : ""}`}
-                >
-                  {routeKind === "link" ? (
+                <span className={`nara-device-route ${routeKind === 'direct' ? 'is-direct' : ''}`}>
+                  {routeKind === 'link' ? (
                     <Link2 size={11} aria-hidden="true" />
                   ) : (
                     <ShieldCheck size={11} aria-hidden="true" />
                   )}
-                  {routeKind === "direct" && (
-                    <Zap size={11} aria-hidden="true" />
-                  )}
-                  {routeKind === "relay" && (
-                    <Cloud size={11} aria-hidden="true" />
-                  )}
+                  {routeKind === 'direct' && <Zap size={11} aria-hidden="true" />}
+                  {routeKind === 'relay' && <Cloud size={11} aria-hidden="true" />}
                   <span>
-                    {routeKind === "direct" || routeKind === "relay"
-                      ? `${t("status.devices.routeE2ee")} · ${t(RUNNER_ROUTE_LABEL_KEY[routeKind])}`
+                    {routeKind === 'direct' || routeKind === 'relay'
+                      ? `${t('status.devices.routeE2ee')} · ${t(RUNNER_ROUTE_LABEL_KEY[routeKind])}`
                       : t(RUNNER_ROUTE_LABEL_KEY[routeKind])}
                   </span>
                 </span>
@@ -353,13 +333,12 @@ export function DeviceStatusPopover({
                 disabled={!onOpenStatus}
                 onClick={() => {
                   close();
-                  onOpenStatus?.("sync");
+                  onOpenStatus?.('sync');
                 }}
               >
                 <AlertTriangle size={12} aria-hidden="true" />
                 <span>
-                  {t("status.tab.sync")} ·{" "}
-                  {t("status.tab.errCount", { count: 1 })}
+                  {t('status.tab.sync')} · {t('status.tab.errCount', { count: 1 })}
                 </span>
               </button>
             )}
