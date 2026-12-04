@@ -975,6 +975,14 @@ export class BrowserNaraRuntime {
   private cacheInvalidationUnsub: (() => void) | null = null;
   private activeLeaderOps = 0;
   private leaderOpDrainWaiters: Array<() => void> = [];
+  private remoteIssueSeq = 0;
+  private latestRemoteIssue: {
+    seq: number;
+    leaderTabId: string | null;
+    authInvalidationGen: number;
+    scope: string | null;
+    issue: AppStateResponse['controller']['issue'];
+  } | null = null;
 
   constructor(opts: BrowserNaraRuntimeOptions = {}) {
     this.tabLeader =
@@ -1090,6 +1098,7 @@ export class BrowserNaraRuntime {
         this.activeScope = null;
         this.hydrationPromise = null;
         this.mirroredAppState = null;
+        this.latestRemoteIssue = null;
         this.aggregator.clear();
         this.clearMemoryCaches();
         void this.controller.stop();
@@ -1201,6 +1210,7 @@ export class BrowserNaraRuntime {
         }
       }
       this.mirroredAppState = null;
+      this.latestRemoteIssue = null;
       this.emit({ type: 'auth', data: state });
       if (state.authenticated) {
         if (!this.auth.isSessionCachedOnly()) {
@@ -1514,6 +1524,7 @@ export class BrowserNaraRuntime {
         }
         if (this.tabLeader.getState() !== 'leader') return;
         this.mirroredAppState = null;
+        this.latestRemoteIssue = null;
         if (this.auth.getState().authenticated) {
           const scope = this.getCurrentScope();
           if (scope && scope !== this.activeScope) {
@@ -1674,6 +1685,7 @@ export class BrowserNaraRuntime {
     const startInvalidationGen = this.authInvalidationGen;
     const startLeaderId = this.tabLeader.getLeaderTabId();
     const preSyncSeqs = this.liveThreads.snapshotEventSeqs();
+    const preSyncIssueSeq = this.remoteIssueSeq;
     try {
       const full = await this.tabHub.callRpc<FullSyncStatePayload>('getFullSyncState', [], {
         timeoutMs: 12_000,
@@ -1706,19 +1718,26 @@ export class BrowserNaraRuntime {
       // if `activateScope` cleared `liveThreads` synchronously before awaiting IndexedDB, any event
       // arriving during hydration has `eventSeq > 0` (baseline `new Map()`); otherwise compare vs `preSyncSeqs`.
       const baselineSeqs = switchedScope ? new Map<string, number>() : preSyncSeqs;
-      this.applyFullSyncState(full, baselineSeqs);
-      this.emitLocal({ type: 'auth', data: full.state.auth });
-      this.emitLocal({ type: 'status', data: full.state.controller });
+      const fullScope = resolveAuthCacheScope(full.state.auth);
+      this.applyFullSyncState(full, baselineSeqs, {
+        preSyncIssueSeq,
+        startLeaderId,
+        startInvalidationGen,
+        fullScope,
+      });
+      const appliedState = this.mirroredAppState ?? full.state;
+      this.emitLocal({ type: 'auth', data: appliedState.auth });
+      this.emitLocal({ type: 'status', data: appliedState.controller });
       this.emitLocal({
         type: 'pending-creations',
         data: { senderTabId: '__leader-sync__', snapshot: { ...this.mirroredPendingCreations } },
       });
       // When `controller.status === 'online'`, emitting `status` above already schedules
       // a single directory refresh in `App.tsx`; avoid triggering a duplicate serial sync.
-      if (full.state.auth.authenticated && full.state.controller.status !== 'online') {
+      if (appliedState.auth.authenticated && appliedState.controller.status !== 'online') {
         this.emitLocal({ type: 'threads-changed', data: { reason } });
       }
-      return full.state;
+      return appliedState;
     } catch {
       return null;
     }
@@ -1727,8 +1746,32 @@ export class BrowserNaraRuntime {
   private applyFullSyncState(
     full: FullSyncStatePayload,
     baselineSeqs?: ReadonlyMap<string, number>,
+    issueSync?: {
+      preSyncIssueSeq: number;
+      startLeaderId: string | null;
+      startInvalidationGen: number;
+      fullScope: string | null;
+    },
   ): void {
-    this.mirroredAppState = full.state;
+    let nextState = full.state;
+    const pendingIssue = this.latestRemoteIssue;
+    if (
+      issueSync &&
+      pendingIssue &&
+      pendingIssue.seq > issueSync.preSyncIssueSeq &&
+      pendingIssue.leaderTabId === issueSync.startLeaderId &&
+      pendingIssue.authInvalidationGen === issueSync.startInvalidationGen &&
+      (pendingIssue.scope === null || pendingIssue.scope === issueSync.fullScope)
+    ) {
+      nextState = {
+        ...full.state,
+        controller: {
+          ...full.state.controller,
+          issue: pendingIssue.issue,
+        },
+      };
+    }
+    this.mirroredAppState = nextState;
     this.liveThreads.hydrateAll(full.liveSnapshots ?? [], { baselineSeqs });
     this.mirroredDeviceConfigs.clear();
     for (const [deviceId, snap] of full.deviceConfigs ?? []) {
@@ -1759,10 +1802,12 @@ export class BrowserNaraRuntime {
       if (ev.data.authenticated) {
         const nextScope = resolveAuthCacheScope(ev.data);
         if (nextScope && nextScope !== this.activeScope) {
+          this.latestRemoteIssue = null;
           resetSlashCommandCache();
           void this.activateScope(nextScope);
         }
       } else {
+        this.latestRemoteIssue = null;
         resetSlashCommandCache();
         this.authInvalidationGen += 1;
         this.auth.syncRegionFromStorage(
@@ -1792,25 +1837,44 @@ export class BrowserNaraRuntime {
         }
       }
     } else if (ev.type === 'status') {
-      if (this.mirroredAppState && ev.data && typeof ev.data === 'object') {
-        this.mirroredAppState = {
-          ...this.mirroredAppState,
-          controller: ev.data as AppStateResponse['controller'],
+      if (ev.data && typeof ev.data === 'object') {
+        const nextController = ev.data as AppStateResponse['controller'];
+        this.remoteIssueSeq += 1;
+        this.latestRemoteIssue = {
+          seq: this.remoteIssueSeq,
+          leaderTabId: this.tabLeader.getLeaderTabId(),
+          authInvalidationGen: this.authInvalidationGen,
+          scope: this.activeScope,
+          issue: nextController.issue ?? null,
         };
+        if (this.mirroredAppState) {
+          this.mirroredAppState = {
+            ...this.mirroredAppState,
+            controller: nextController,
+          };
+        }
       }
     } else if (ev.type === 'issue') {
+      const nextIssue =
+        ev.data &&
+        typeof ev.data === 'object' &&
+        typeof (ev.data as { kind?: unknown }).kind === 'string'
+          ? {
+              kind: (ev.data as { kind: string }).kind,
+              ...(typeof (ev.data as { detail?: unknown }).detail === 'string'
+                ? { detail: (ev.data as { detail: string }).detail }
+                : {}),
+            }
+          : null;
+      this.remoteIssueSeq += 1;
+      this.latestRemoteIssue = {
+        seq: this.remoteIssueSeq,
+        leaderTabId: this.tabLeader.getLeaderTabId(),
+        authInvalidationGen: this.authInvalidationGen,
+        scope: this.activeScope,
+        issue: nextIssue,
+      };
       if (this.mirroredAppState?.controller) {
-        const nextIssue =
-          ev.data &&
-          typeof ev.data === 'object' &&
-          typeof (ev.data as { kind?: unknown }).kind === 'string'
-            ? {
-                kind: (ev.data as { kind: string }).kind,
-                ...(typeof (ev.data as { detail?: unknown }).detail === 'string'
-                  ? { detail: (ev.data as { detail: string }).detail }
-                  : {}),
-              }
-            : null;
         this.mirroredAppState = {
           ...this.mirroredAppState,
           controller: { ...this.mirroredAppState.controller, issue: nextIssue },
@@ -7879,7 +7943,9 @@ export class BrowserNaraRuntime {
     ) {
       throw Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' });
     }
-    return this.controller.rejoinDevice(initiatingScope, opts);
+    return this.runTrackedLeaderOp(() =>
+      this.controller.rejoinDevice(initiatingScope, opts),
+    );
   }
 
   async renameRunner(deviceId: string, name: string): Promise<{ deviceId: string; name: string }> {
