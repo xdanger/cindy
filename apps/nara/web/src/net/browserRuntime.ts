@@ -313,6 +313,15 @@ function refusedBeforeRunning(err: unknown): boolean {
 export type AnswerPluginCallOutcome = RichPluginCallResult | { ok: false; message: ''; unconfirmed: true };
 const ANSWER_PLUGIN_CALL_UNCONFIRMED: AnswerPluginCallOutcome = { ok: false, message: '', unconfirmed: true };
 
+/**
+ * Outcome of one IndexedDB transcript read. `missing` means nothing is cached for the thread;
+ * `data: null` without it means a result was read but not kept (superseded, or no room).
+ */
+interface LocalTranscriptRead {
+  data: ThreadMessagesResponse | null;
+  missing?: true;
+}
+
 export interface BrowserNaraRuntimeOptions {
   localCache?: NaraLocalCache;
   tabLeader?: TabConnectionLeader;
@@ -864,10 +873,7 @@ export class BrowserNaraRuntime {
   private readonly threadMessagesMemCache = new Map<string, ThreadMessagesResponse>();
   private readonly threadMessagesLiveVersion = new Map<string, number>();
   /** IndexedDB transcript reads in flight, shared by a real open and a prefetch of the same thread. */
-  private readonly inFlightLocalTranscriptReads = new Map<
-    string,
-    Promise<ThreadMessagesResponse | null>
-  >();
+  private readonly inFlightLocalTranscriptReads = new Map<string, Promise<LocalTranscriptRead>>();
   /** Prefetches waiting for a read slot, oldest first; the key doubles as the dedupe index. */
   private readonly queuedThreadPrefetches = new Map<
     string,
@@ -876,7 +882,11 @@ export class BrowserNaraRuntime {
   private activeThreadPrefetchReads = 0;
   /** Bumped to make every IndexedDB transcript read still in flight discard its result. */
   private localTranscriptReadEpoch = 0;
-  /** Threads in `threadMessagesMemCache` that only a prefetch put there, oldest first. */
+  /**
+   * Threads in `threadMessagesMemCache` that only a prefetch put there, oldest first. A thread
+   * leaves the set when the user opens it or a full live read replaces its transcript; pushes
+   * that patch the cached copy in the background do not count.
+   */
   private readonly speculativeThreadKeys = new Set<string>();
   private cancelRecentThreadWarmup: (() => void) | null = null;
   private readonly threadMessagesFetchSeq = new Map<string, number>();
@@ -2356,8 +2366,6 @@ export class BrowserNaraRuntime {
 
   private setMemThreadMessages(threadId: string, data: ThreadMessagesResponse): void {
     const bounded = boundThreadMessagesResponse(data, DEFAULT_MAX_MESSAGES_PER_THREAD);
-    // Any write other than the prefetch itself is real use: the entry stops being speculative.
-    this.speculativeThreadKeys.delete(threadId);
     // Maintain bounded LRU order using Map insertion order.
     if (this.threadMessagesMemCache.has(threadId)) {
       this.threadMessagesMemCache.delete(threadId);
@@ -3820,6 +3828,7 @@ export class BrowserNaraRuntime {
     const cached = this.threadMessagesMemCache.get(threadId);
     if (!cached) return null;
     // Touch both in-memory and IndexedDB LRU order so offline/standby views stay fresh.
+    this.speculativeThreadKeys.delete(threadId);
     this.setMemThreadMessages(threadId, cached);
     if (this.activeScope) {
       void this.localCache.touchThreadAccess(this.activeScope, threadId);
@@ -3834,16 +3843,17 @@ export class BrowserNaraRuntime {
     const inFlight = this.inFlightLocalTranscriptReads.get(threadId);
     if (inFlight) {
       const startGen = this.scopeGeneration;
-      await inFlight.catch(() => null);
+      const joined = await inFlight.catch(() => null);
       // The account or region changed while waiting: this call belongs to the previous one.
       if (this.scopeGeneration !== startGen) return null;
       // A prefetch read leaves no trace of use; opening the thread is real use, so touch it.
       const warmed = this.peekCachedThreadMessages(threadId);
       if (warmed) return warmed;
+      if (joined?.missing) return null;
       // That read was discarded by a guard that predates this call, or found no room to keep a
       // guess: judge a fresh read on its own.
     }
-    return this.readLocalTranscript(threadId, { speculative: false });
+    return (await this.readLocalTranscript(threadId, { speculative: false })).data;
   }
 
   /**
@@ -3921,42 +3931,44 @@ export class BrowserNaraRuntime {
   private readLocalTranscript(
     threadId: string,
     opts: { speculative: boolean },
-  ): Promise<ThreadMessagesResponse | null> {
+  ): Promise<LocalTranscriptRead> {
     const inFlight = this.inFlightLocalTranscriptReads.get(threadId);
     if (inFlight) return inFlight;
 
     const scope = this.activeScope ?? this.getCurrentScope();
-    if (!scope) return Promise.resolve(null);
+    if (!scope) return Promise.resolve({ data: null });
     const startGen = this.scopeGeneration;
     const startEpoch = this.localTranscriptReadEpoch;
     this.beginThreadOp(threadId);
     const startVer = this.threadMessagesLiveVersion.get(threadId) ?? 0;
 
-    let work: Promise<ThreadMessagesResponse | null> | null = null;
+    const discarded: LocalTranscriptRead = { data: null };
+    let work: Promise<LocalTranscriptRead> | null = null;
     work = (async () => {
       try {
         const entry = await this.localCache.getThreadMessages(scope, threadId, {
           touchAccess: !opts.speculative,
         });
-        if (!entry) return null;
         // SWR non-clobbering guard: discard if account/region changed or fresher network/push data arrived.
-        if (this.scopeGeneration !== startGen || this.activeScope !== scope) return null;
-        if (this.localTranscriptReadEpoch !== startEpoch) return null;
-        if ((this.threadMessagesLiveVersion.get(threadId) ?? 0) !== startVer) return null;
+        if (this.scopeGeneration !== startGen || this.activeScope !== scope) return discarded;
+        if (!entry) return { data: null, missing: true };
+        if (this.localTranscriptReadEpoch !== startEpoch) return discarded;
+        if ((this.threadMessagesLiveVersion.get(threadId) ?? 0) !== startVer) return discarded;
         if (this.threadMessagesMemCache.has(threadId)) {
-          return this.threadMessagesMemCache.get(threadId) ?? null;
+          return { data: this.threadMessagesMemCache.get(threadId) ?? null };
         }
         const sanitized = boundThreadMessagesResponse(entry.data, DEFAULT_MAX_MESSAGES_PER_THREAD);
         if (opts.speculative) {
-          if (!this.setSpeculativeThreadMessages(threadId, sanitized)) return null;
+          if (!this.setSpeculativeThreadMessages(threadId, sanitized)) return discarded;
         } else {
+          this.speculativeThreadKeys.delete(threadId);
           this.setMemThreadMessages(threadId, sanitized);
         }
         this.lastPersistedThreadMessagesFp.set(
           threadId,
           computeThreadMessagesFingerprint(sanitized),
         );
-        return sanitized;
+        return { data: sanitized };
       } finally {
         if (this.inFlightLocalTranscriptReads.get(threadId) === work) {
           this.inFlightLocalTranscriptReads.delete(threadId);
@@ -4569,6 +4581,7 @@ export class BrowserNaraRuntime {
           this.scopeGeneration === startGen &&
           (this.threadHistoryGeneration.get(threadId) ?? 0) === startHistoryGen
         ) {
+          this.speculativeThreadKeys.delete(threadId);
           this.setMemThreadMessages(
             threadId,
             boundThreadMessagesResponse(liveResult, DEFAULT_MAX_MESSAGES_PER_THREAD),
@@ -4758,6 +4771,7 @@ export class BrowserNaraRuntime {
             }
           }
 
+          this.speculativeThreadKeys.delete(threadId);
           this.setMemThreadMessages(threadId, bounded);
           const liveSnap = this.liveThreads.applyMessagesResponse(threadId, liveResult, {
             startedAtSeq,

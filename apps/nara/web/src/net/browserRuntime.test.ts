@@ -5076,6 +5076,14 @@ describe('BrowserNaraRuntime & review regressions', () => {
         expect(await openWaiting).not.toBeNull();
         expect(await waiting).toBe(true);
 
+        // Nothing cached for the thread: the open that joined the prefetch read does not read again.
+        const prefetchMiss = rt.prefetchThreadMessages('dev-1::uncached');
+        const openMiss = rt.getCachedThreadMessages('dev-1::uncached');
+        gate.release('dev-1::uncached', null);
+        expect(await openMiss).toBeNull();
+        expect(await prefetchMiss).toBe(false);
+        expect(gate.started.filter((key) => key === 'dev-1::uncached')).toHaveLength(1);
+
         // Same when the open has already finished by the time a slot frees up.
         const slotD = rt.prefetchThreadMessages('dev-1::d');
         const waitingDone = rt.prefetchThreadMessages('dev-1::e');
@@ -5191,6 +5199,14 @@ describe('BrowserNaraRuntime & review regressions', () => {
         // The thread is warm, from the live fetch rather than from the late local read.
         expect(await prefetch).toBe(true);
         expect(firstContent(rt, 'dev-1::s1')).toBe('Fresh live answer');
+
+        // A full live read of a prefetched thread makes it a real entry, not a guess.
+        const guess = rt.prefetchThreadMessages('dev-1::s2');
+        gate.release('dev-1::s2');
+        expect(await guess).toBe(true);
+        expect(rt.hasUnopenedThreadPrefetch('dev-1::s2')).toBe(true);
+        await rt.getThreadMessages('dev-1::s2');
+        expect(rt.hasUnopenedThreadPrefetch('dev-1::s2')).toBe(false);
         rt.dispose();
       });
 
@@ -5295,7 +5311,17 @@ describe('BrowserNaraRuntime & review regressions', () => {
             });
 
           // Only the leader applies the removal (to IndexedDB); the follower's copy predates it.
+          // A new message arriving first patches that copy in the background, which is not an open.
           expect(await rt.prefetchThreadMessages('dev-1::s1')).toBe(true);
+          (rt as unknown as { handleRemoteHubEvent: (ev: unknown) => void }).handleRemoteHubEvent({
+            type: 'remote-push',
+            data: {
+              deviceId: 'dev-1',
+              channel: 'local-db:messages:created',
+              payload: { sessionId: 's1', message: { id: 'm-new', role: 'user', content: 'new', createdAt: 2_000 } },
+            },
+          });
+          expect(rt.hasUnopenedThreadPrefetch('dev-1::s1')).toBe(true);
           hearFromLeader();
           expect(rt.peekCachedThreadMessages('dev-1::s1')).toBeNull();
 

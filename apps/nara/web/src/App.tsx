@@ -2774,9 +2774,12 @@ export function App() {
           } else if (memCached) {
             hasImmediateCache = true;
             // A prefetched transcript stands in for the IndexedDB read below, which also
-            // restores the session's model and permission fields.
+            // restores the session's model and permission fields. It was read before this
+            // click, so it must not replace a field an authoritative update has set since.
             if (warmedByPrefetch && memCached.session) {
-              applySessionModelFieldsToThread(thread.id, memCached.session);
+              applySessionModelFieldsToThread(thread.id, memCached.session, {
+                readStartedAtRev: 0,
+              });
             }
             const unwrappedCached = unwrapMessages(memCached.messages);
             const cachedMsgs = mergeMessagesWithPendingCreation(unwrappedCached, pendingForThread);
