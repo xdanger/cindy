@@ -1275,4 +1275,246 @@ describe('NewThreadModal per-directory model/harness/effort memory', () => {
       permissionMode: 'bypassPermissions',
     });
   });
+
+  // Test value:
+  // - Production entry & observable result: `NewThreadModal` opened with `preferredExecutorId` + `preferredWorkingDir` (from a sidebar project header icon) preselects that project's directory and per-directory saved model, resists stale cloud draft overwrites for another directory, submits to the targeted project, and does not clobber the global default directory if dismissed without sending.
+  // - Rule basis: Project-scoped new-thread launch from `ThreadSidebar` without corrupting saved drafts or leaking paths across Runners.
+  // - Coverage gap: Existing NewThreadModal tests only exercised manual `WorkdirPicker` switches and `restoreDraft`, never `preferredWorkingDir` prefill or interaction with an existing draft from another directory.
+  // - Minimal failing input: Opening `NewThreadModal` with `preferredExecutorId="dev-mac"` and `preferredWorkingDir="/workspace/repo-b"` while a synced draft and saved default point at `/workspace/repo-a`.
+  // - Tier: unit
+  it('prefills preferredWorkingDir with its per-directory model, resists stale cloud draft overrides, and leaves default directory intact on dismiss', async () => {
+    executorPrefsStore.set('dev-mac', {
+      lastWorkingDir: '/workspace/repo-a',
+      lastModelByDir: {
+        '/workspace/repo-a': {
+          itemId: 'model:anthropic:claude-opus-5-5',
+          harness: 'pi',
+          effort: 'low',
+          speed: false,
+        },
+        '/workspace/repo-b': {
+          itemId: 'model:openai:gpt-6.2-astra',
+          harness: 'codex',
+          effort: 'xhigh',
+          speed: false,
+        },
+      },
+      updatedAt: 10,
+    });
+    const prevDraft = newThreadDraftStore.getDraft('acct-dir-mem');
+    const baseDraftTs = Math.max(Date.now(), prevDraft.updatedAt);
+    const baseServerRev = prevDraft.serverRev;
+    newThreadDraftStore.applyCloudDraft('acct-dir-mem', {
+      schemaVersion: 1,
+      prompt: 'keep global draft',
+      executorId: 'dev-mac',
+      workingDir: '/workspace/repo-a',
+      modelSelection: {
+        itemId: 'model:anthropic:claude-opus-5-5',
+        harness: 'pi',
+        effort: 'low',
+        speed: false,
+      },
+      permissionMode: null,
+      attachments: [],
+      serverRev: baseServerRev + 1,
+      updatedAt: baseDraftTs + 1000,
+      cleared: false,
+    });
+
+    const onSubmitDraft = vi.fn();
+    renderModal({
+      open: true,
+      preferredExecutorId: 'dev-mac',
+      preferredWorkingDir: '/workspace/repo-b',
+      onSubmitDraft,
+    });
+    await flushMicrotasks();
+
+    const workdirPillText = () =>
+      container.querySelector<HTMLElement>('button[aria-label="Project directory"]')?.textContent ?? '';
+
+    // Directory pill shows repo-b and model pill loads repo-b's saved model (not repo-a's draft model)
+    expect(workdirPillText()).toContain('repo-b');
+    expect(modelPillText()).toContain('GPT-6.2 Astra');
+    expect(modelPillText()).toContain('Extra high');
+
+    // A late cloud draft sync for repo-a must not hijack the explicitly chosen project target
+    act(() => {
+      newThreadDraftStore.applyCloudDraft('acct-dir-mem', {
+        schemaVersion: 1,
+        prompt: 'keep global draft v2',
+        executorId: 'dev-mac',
+        workingDir: '/workspace/repo-a',
+        modelSelection: {
+          itemId: 'model:anthropic:claude-opus-5-5',
+          harness: 'pi',
+          effort: 'low',
+          speed: false,
+        },
+        permissionMode: null,
+        attachments: [],
+        serverRev: baseServerRev + 2,
+        updatedAt: baseDraftTs + 2000,
+        cleared: false,
+      });
+    });
+    await flushMicrotasks();
+    expect(workdirPillText()).toContain('repo-b');
+    expect(modelPillText()).toContain('GPT-6.2 Astra');
+
+    // Closing without submitting and reopening globally restores the original saved/draft directory (repo-a)
+    renderModal({
+      open: false,
+      preferredExecutorId: null,
+      preferredWorkingDir: null,
+      onSubmitDraft,
+    });
+    await flushMicrotasks();
+    renderModal({
+      open: true,
+      preferredExecutorId: null,
+      preferredWorkingDir: null,
+      onSubmitDraft,
+    });
+    await flushMicrotasks();
+    expect(workdirPillText()).toContain('repo-a');
+
+    // Reopening for repo-b and submitting creates the thread in repo-b with repo-b's model
+    // while leaving the untouched global draft for repo-a intact
+    renderModal({
+      open: false,
+      preferredExecutorId: null,
+      preferredWorkingDir: null,
+      onSubmitDraft,
+    });
+    await flushMicrotasks();
+    renderModal({
+      open: true,
+      preferredExecutorId: 'dev-mac',
+      preferredWorkingDir: '/workspace/repo-b',
+      onSubmitDraft,
+    });
+    await flushMicrotasks();
+    clickButton('.nara-send-circle');
+    await flushMicrotasks();
+    await vi.waitFor(() => expect(onSubmitDraft).toHaveBeenCalledTimes(1));
+    expect(onSubmitDraft.mock.calls[0]![0]).toMatchObject({
+      executorId: 'dev-mac',
+      workingDir: '/workspace/repo-b',
+      agentKind: 'codex',
+      model: 'gpt-6.2-astra',
+      effort: 'xhigh',
+    });
+    expect(newThreadDraftStore.getDraft('acct-dir-mem').workingDir).toBe('/workspace/repo-a');
+
+    // Cross-runner project launch: opening for dev-win skips loading dev-mac, preserves the
+    // saved default Runner (dev-mac) after dismiss, and never falls back when target Runner is offline.
+    localStorage.setItem('nara_last_executor_id', 'dev-mac');
+    newThreadDraftStore.clearDraft('acct-dir-mem');
+    const retainSpy = vi.mocked(api.retainDeviceConfig);
+    renderModal({
+      open: false,
+      preferredExecutorId: null,
+      preferredWorkingDir: null,
+      onSubmitDraft,
+    });
+    await flushMicrotasks();
+    retainSpy.mockClear();
+
+    renderModal({
+      open: true,
+      preferredExecutorId: 'dev-win',
+      preferredWorkingDir: 'C:\\Work\\Game',
+      onSubmitDraft,
+    });
+    await flushMicrotasks();
+    expect(retainSpy).toHaveBeenCalledWith('dev-win');
+    expect(retainSpy).not.toHaveBeenCalledWith('dev-mac');
+    expect(workdirPillText()).toContain('Game');
+
+    // Dismissing dev-win without submitting restores saved Runner dev-mac on the next global open
+    renderModal({
+      open: false,
+      preferredExecutorId: null,
+      preferredWorkingDir: null,
+      onSubmitDraft,
+    });
+    await flushMicrotasks();
+    renderModal({
+      open: true,
+      preferredExecutorId: null,
+      preferredWorkingDir: null,
+      onSubmitDraft,
+    });
+    await flushMicrotasks();
+    expect(
+      container.querySelector<HTMLElement>('button[aria-label="Device"]')?.textContent,
+    ).toContain('MacBook');
+
+    // If the explicit project Runner is offline, the modal must stay unsendable instead of falling back
+    renderModal({
+      open: false,
+      preferredExecutorId: null,
+      preferredWorkingDir: null,
+      onSubmitDraft,
+    });
+    await flushMicrotasks();
+    renderModal({
+      open: true,
+      runners: runners.map((r) => (r.deviceId === 'dev-win' ? { ...r, online: false } : r)),
+      preferredExecutorId: 'dev-win',
+      preferredWorkingDir: 'C:\\Work\\Game',
+      onSubmitDraft,
+    });
+    await flushMicrotasks();
+    expect(
+      container.querySelector<HTMLButtonElement>('.nara-send-circle')?.disabled,
+    ).toBe(true);
+
+    // Manual Runner switch inside a project launch must survive subsequent online Runner list changes
+    renderModal({
+      open: false,
+      preferredExecutorId: null,
+      preferredWorkingDir: null,
+      onSubmitDraft,
+    });
+    await flushMicrotasks();
+    renderModal({
+      open: true,
+      preferredExecutorId: 'dev-win',
+      preferredWorkingDir: 'C:\\Work\\Game',
+      onSubmitDraft,
+    });
+    await flushMicrotasks();
+    clickButton('button[aria-label="Device"]');
+    await flushMicrotasks();
+    const macDeviceOpt = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[role="option"]'),
+    ).find((opt) => opt.textContent?.includes('MacBook'));
+    expect(macDeviceOpt).toBeTruthy();
+    clickButton(macDeviceOpt!);
+    await flushMicrotasks();
+    renderModal({
+      open: true,
+      runners: [
+        ...runners,
+        {
+          deviceId: 'dev-linux',
+          name: 'Linux Box',
+          platform: 'linux',
+          online: true,
+          remoteControlEnabled: true,
+          activeSessions: 0,
+        },
+      ],
+      preferredExecutorId: 'dev-win',
+      preferredWorkingDir: 'C:\\Work\\Game',
+      onSubmitDraft,
+    });
+    await flushMicrotasks();
+    expect(
+      container.querySelector<HTMLElement>('button[aria-label="Device"]')?.textContent,
+    ).toContain('MacBook');
+  });
 });

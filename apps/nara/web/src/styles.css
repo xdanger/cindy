@@ -1862,6 +1862,19 @@ button:disabled {
   margin-top: 2px;
 }
 
+.nara-group-header-row {
+  width: 100%;
+  min-height: 24px;
+  display: flex;
+  align-items: center;
+  padding: 0 8px;
+  border-radius: 6px;
+  color: var(--nara-fg-muted);
+  user-select: none;
+  min-width: 0;
+  transition: color 0.14s ease;
+}
+
 .nara-group-header {
   width: 100%;
   min-height: 24px;
@@ -1879,8 +1892,16 @@ button:disabled {
   transition: color 0.14s ease;
 }
 
+.nara-group-header-row > .nara-group-header {
+  flex: 1;
+  width: auto;
+  padding: 4px 0;
+}
+
 .nara-group-header:hover,
-.nara-group-header:focus-visible {
+.nara-group-header:focus-visible,
+.nara-group-header-row:hover > .nara-group-header,
+.nara-group-header-row:has(:focus-visible) > .nara-group-header {
   color: var(--nara-fg-secondary);
   outline: none;
 }
@@ -1921,8 +1942,92 @@ button:disabled {
 }
 
 .nara-group-header:hover .nara-group-rule,
-.nara-group-header:focus-visible .nara-group-rule {
+.nara-group-header:focus-visible .nara-group-rule,
+.nara-group-header-row:hover .nara-group-rule,
+.nara-group-header-row:has(:focus-visible) .nara-group-rule {
   background: var(--nara-border-strong);
+}
+
+.nara-group-new-thread-wrap {
+  width: 0;
+  height: 22px;
+  margin-left: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    width 0.15s ease-out,
+    margin-left 0.15s ease-out,
+    opacity 0.15s ease-out;
+}
+
+.nara-group-header-row:hover .nara-group-new-thread-wrap,
+.nara-group-header-row:has(:focus-visible) .nara-group-new-thread-wrap {
+  width: 22px;
+  margin-left: 6px;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.nara-group-new-thread-btn {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--nara-fg-muted);
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.nara-group-new-thread-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.nara-group-new-thread-btn svg {
+  flex-shrink: 0;
+}
+
+.nara-group-new-thread-btn:hover:not(:disabled),
+.nara-group-new-thread-btn:focus-visible:not(:disabled) {
+  background: var(--nara-hover);
+  color: var(--nara-fg);
+  outline: none;
+}
+
+.nara-group-new-thread-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--nara-blue) 45%, transparent);
+}
+
+.nara-group-action-tooltip {
+  position: fixed;
+  z-index: 120;
+  transform: translate(-50%, -100%);
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: var(--nara-cta-bg);
+  color: var(--nara-cta-fg);
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.25;
+  white-space: nowrap;
+  max-width: min(320px, calc(100vw - 16px));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: var(--nara-shadow-popover);
+  pointer-events: none;
+}
+
+.nara-group-action-tooltip.is-below {
+  transform: translate(-50%, 0);
 }
 
 .nara-group-meta {
@@ -1934,11 +2039,27 @@ button:disabled {
   color: var(--nara-fg-muted);
 }
 
+.nara-group-header-row .nara-group-meta {
+  min-height: 24px;
+  cursor: pointer;
+  margin-left: 0;
+  transition: margin-left 0.15s ease-out;
+}
+
+.nara-group-header-row.collapsed .nara-group-meta {
+  margin-left: 7px;
+}
+
+.nara-group-header-row:hover .nara-group-meta,
+.nara-group-header-row:has(:focus-visible) .nara-group-meta {
+  margin-left: 4px;
+}
+
 /* Amp micro-interaction:
-   - Expanded idle: count & chevron hidden
-   - Expanded hover: reveals `3 ⌄`
-   - Collapsed idle: persistent count `3` visible, chevron hidden
-   - Collapsed hover: reveals `3 >` (chevron slides in & rotates -90deg) */
+   - Expanded idle: action, count & chevron hidden
+   - Expanded hover: reveals `[SquarePen] 3 ⌄`
+   - Collapsed idle: persistent count `3` visible, action & chevron hidden
+   - Collapsed hover: reveals `[SquarePen] 3 >` (chevron slides in & rotates -90deg) */
 .nara-group-count {
   display: none;
   white-space: nowrap;
@@ -1947,7 +2068,10 @@ button:disabled {
 
 .nara-group-header.collapsed .nara-group-count,
 .nara-group-header:hover .nara-group-count,
-.nara-group-header:focus-visible .nara-group-count {
+.nara-group-header:focus-visible .nara-group-count,
+.nara-group-header-row.collapsed .nara-group-count,
+.nara-group-header-row:hover .nara-group-count,
+.nara-group-header-row:has(:focus-visible) .nara-group-count {
   display: inline;
 }
 
@@ -1966,24 +2090,49 @@ button:disabled {
   transition: transform 0.2s ease-out;
 }
 
-.nara-group-header.collapsed .nara-group-chevron svg {
+.nara-group-header.collapsed .nara-group-chevron svg,
+.nara-group-header-row.collapsed .nara-group-chevron svg {
   transform: rotate(-90deg);
 }
 
 .nara-group-header:hover .nara-group-count,
-.nara-group-header:focus-visible .nara-group-count {
+.nara-group-header:focus-visible .nara-group-count,
+.nara-group-header-row:hover .nara-group-count,
+.nara-group-header-row:has(:focus-visible) .nara-group-count {
   margin-right: 4px;
 }
 
 .nara-group-header:hover .nara-group-chevron,
-.nara-group-header:focus-visible .nara-group-chevron {
+.nara-group-header:focus-visible .nara-group-chevron,
+.nara-group-header-row:hover .nara-group-chevron,
+.nara-group-header-row:has(:focus-visible) .nara-group-chevron {
   width: 12px;
   opacity: 1;
 }
 
 @media (pointer: coarse) {
-  .nara-group-header {
+  .nara-group-header,
+  .nara-group-header-row,
+  .nara-group-header-row .nara-group-meta {
     min-height: 32px;
+  }
+  .nara-group-new-thread-wrap {
+    width: 26px;
+    height: 26px;
+    margin-left: 6px;
+    opacity: 0.85;
+    pointer-events: auto;
+  }
+  .nara-group-new-thread-btn {
+    width: 26px;
+    height: 26px;
+  }
+  .nara-group-new-thread-btn:disabled {
+    opacity: 0.35;
+  }
+  .nara-group-header-row .nara-group-meta,
+  .nara-group-header-row.collapsed .nara-group-meta {
+    margin-left: 4px;
   }
   .nara-group-count {
     display: inline;
@@ -1992,6 +2141,20 @@ button:disabled {
   .nara-group-chevron {
     width: 12px;
     opacity: 0.75;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-group-header-row,
+  .nara-group-header,
+  .nara-group-rule,
+  .nara-group-new-thread-wrap,
+  .nara-group-new-thread-btn,
+  .nara-group-header-row .nara-group-meta,
+  .nara-group-count,
+  .nara-group-chevron,
+  .nara-group-chevron svg {
+    transition: none;
   }
 }
 

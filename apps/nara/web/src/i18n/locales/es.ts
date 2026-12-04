@@ -54,6 +54,7 @@ const es: MessageCatalog = {
   'threads.clearSearch': 'Limpiar búsqueda',
   'threads.closeSearch': 'Cerrar búsqueda',
   'threads.newThread': 'Nuevo hilo ({shortcut})',
+  'threads.newThreadInProject': 'Nuevo hilo en {project}',
   'threads.noOnlineDevices': 'No hay dispositivos en línea disponibles',
   'threads.needYou': 'Te necesitan',
   'threads.needYouTooltip': 'Filtrar hilos que esperan tu aprobación o respuesta',

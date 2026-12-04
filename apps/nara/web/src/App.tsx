@@ -1027,6 +1027,7 @@ export function App() {
     setNewThreadModalMounted(false);
   }
   const [newThreadExecutorId, setNewThreadExecutorId] = useState<string | null>(null);
+  const [newThreadWorkingDir, setNewThreadWorkingDir] = useState<string | null>(null);
   const [newThreadRestoreDraft, setNewThreadRestoreDraft] = useState<NewThreadDraftRestore | null>(null);
   const restoreDraftNonceRef = useRef(1);
   const [accountOpen, setAccountOpen] = useState(false);
@@ -5248,10 +5249,11 @@ export function App() {
     </button>
   ) : undefined;
 
-  const onlineRunnerCount = useMemo(
-    () => runners.filter((r) => r.online && r.remoteControlEnabled).length,
+  const onlineRunnerIds = useMemo(
+    () => new Set(runners.filter((r) => r.online && r.remoteControlEnabled).map((r) => r.deviceId)),
     [runners],
   );
+  const onlineRunnerCount = onlineRunnerIds.size;
 
   const onlineRunnerSignature = useMemo(
     () =>
@@ -5844,6 +5846,8 @@ export function App() {
             if (isOverlayRoute(routeRef.current)) {
               closeOverlayPanel();
             }
+            setNewThreadExecutorId(null);
+            setNewThreadWorkingDir(null);
             setNewThreadOpen((v) => !v);
             break;
           case 'searchThreads':
@@ -5891,6 +5895,8 @@ export function App() {
               closeOverlayPanel();
             } else {
               setNewThreadOpen(false);
+              setNewThreadExecutorId(null);
+              setNewThreadWorkingDir(null);
               navigate({ kind: 'status', tab: 'devices' });
             }
             break;
@@ -5906,6 +5912,8 @@ export function App() {
               closeOverlayPanel();
             } else {
               setNewThreadOpen(false);
+              setNewThreadExecutorId(null);
+              setNewThreadWorkingDir(null);
               navigate({ kind: 'settings', section: 'general' });
             }
             break;
@@ -5916,6 +5924,8 @@ export function App() {
               closeOverlayPanel();
             } else {
               setNewThreadOpen(false);
+              setNewThreadExecutorId(null);
+              setNewThreadWorkingDir(null);
               navigate({ kind: 'settings', section: 'shortcuts' });
             }
             break;
@@ -6380,6 +6390,7 @@ export function App() {
       }
       restoreDraftNonceRef.current += 1;
       setNewThreadExecutorId(entry.executorId);
+      setNewThreadWorkingDir(null);
       setNewThreadRestoreDraft({
         nonce: restoreDraftNonceRef.current,
         executorId: entry.executorId,
@@ -6858,6 +6869,8 @@ export function App() {
       setAccountOpen(false);
       setSearchOpen(false);
       setNewThreadOpen(false);
+      setNewThreadExecutorId(null);
+      setNewThreadWorkingDir(null);
       setMobileDrawerOpen(shouldAutoOpenMobileDrawer(target.route));
       setThreadModal(null);
       if (isWorkspaceRoute(target.route)) {
@@ -7382,6 +7395,7 @@ export function App() {
       setSearchOpen(false);
       setMobileDrawerOpen(false);
       setNewThreadExecutorId(null);
+      setNewThreadWorkingDir(null);
       setNewThreadOpen(true);
     },
   };
@@ -7469,6 +7483,7 @@ export function App() {
           (syncDiag.lastThreadsSyncAt === null || loadingStatusSwitch) && syncDiag.inFlightThreads
         }
         canCreateThread={onlineRunnerCount > 0}
+        onlineRunnerIds={onlineRunnerIds}
         hasMoreOlder={limitPerRunner < 200 && nonBuddyThreads.length >= 20}
         shortcuts={{
           toggleSidebar: displayShortcuts.toggleSidebar,
@@ -7535,6 +7550,18 @@ export function App() {
         onNewThread={() => {
           if (isMobile) setMobileDrawerOpen(false);
           setNewThreadExecutorId(null);
+          setNewThreadWorkingDir(null);
+          setNewThreadOpen(true);
+        }}
+        onNewThreadForProject={({ executorId, workingDir }) => {
+          if (!onlineRunnerIds.has(executorId)) return;
+          if (isMobile) {
+            setSearchQuery('');
+            setSearchOpen(false);
+            setMobileDrawerOpen(false);
+          }
+          setNewThreadExecutorId(executorId);
+          setNewThreadWorkingDir(workingDir);
           setNewThreadOpen(true);
         }}
         onThreadContextMenu={(thread, position) => {
@@ -7626,6 +7653,8 @@ export function App() {
           onClick={() => {
             setAccountOpen(false);
             setNewThreadOpen(false);
+            setNewThreadExecutorId(null);
+            setNewThreadWorkingDir(null);
             if (isMobile) {
               setSearchQuery('');
               setSearchOpen(false);
@@ -7652,6 +7681,8 @@ export function App() {
           onClick={() => {
             setAccountOpen(false);
             setNewThreadOpen(false);
+            setNewThreadExecutorId(null);
+            setNewThreadWorkingDir(null);
             if (isMobile) setMobileDrawerOpen(false);
             navigate({ kind: 'settings', section: 'general' });
           }}
@@ -7787,6 +7818,7 @@ export function App() {
               disabled={onlineRunnerCount === 0}
               onClick={() => {
                 setNewThreadExecutorId(null);
+                setNewThreadWorkingDir(null);
                 setNewThreadOpen(true);
               }}
               title={
@@ -8037,6 +8069,7 @@ export function App() {
                 onlineRunnerCount > 0
                   ? () => {
                       setNewThreadExecutorId(null);
+                      setNewThreadWorkingDir(null);
                       setNewThreadOpen(true);
                     }
                   : undefined
@@ -8325,6 +8358,7 @@ export function App() {
               leadingControl={sidebarToggleControl}
               onNewThread={() => {
                 setNewThreadExecutorId(null);
+                setNewThreadWorkingDir(null);
                 setNewThreadOpen(true);
               }}
               onOpenRunners={() => navigate({ kind: 'status', tab: 'devices' })}
@@ -8498,6 +8532,7 @@ export function App() {
           runners={runners}
           threads={threads}
           preferredExecutorId={newThreadExecutorId}
+          preferredWorkingDir={newThreadWorkingDir}
           restoreDraft={newThreadRestoreDraft}
           sendShortcut={displayShortcuts.sendMessage}
           sendMode={sendMode}
@@ -8508,6 +8543,7 @@ export function App() {
           onClose={() => {
             setNewThreadOpen(false);
             setNewThreadExecutorId(null);
+            setNewThreadWorkingDir(null);
             setNewThreadRestoreDraft(null);
           }}
           onCreated={(res) => void handleThreadCreated(res)}

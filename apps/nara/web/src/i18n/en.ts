@@ -52,6 +52,7 @@ export const en = {
   'threads.clearSearch': 'Clear search',
   'threads.closeSearch': 'Close search',
   'threads.newThread': 'New thread ({shortcut})',
+  'threads.newThreadInProject': 'New thread in {project}',
   'threads.noOnlineDevices': 'No online devices available',
   'threads.needYou': 'Need you',
   'threads.needYouTooltip': 'Filter threads waiting for your approval or input',

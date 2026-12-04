@@ -54,6 +54,7 @@ const zhCN: MessageCatalog = {
   'threads.clearSearch': '清空搜索',
   'threads.closeSearch': '关闭搜索',
   'threads.newThread': '新建任务（{shortcut}）',
+  'threads.newThreadInProject': '在 {project} 中新建任务',
   'threads.noOnlineDevices': '暂无在线设备',
   'threads.needYou': '待处理',
   'threads.needYouTooltip': '筛选等待你授权或回复的任务',

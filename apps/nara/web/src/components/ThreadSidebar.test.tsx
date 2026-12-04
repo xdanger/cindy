@@ -824,4 +824,149 @@ describe('Thread list keyboard navigation', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  // Test value:
+  // - Production entry & observable result: `ThreadSidebar` project group header quick new-thread icon (`button.nara-group-new-thread-btn`) invokes `onNewThreadForProject` with the live online Runner's collapsed project directory without toggling group collapse, exposes a distinct localized accessible label + visible focus tooltip, disables when live Runner availability says offline, and omits the action for SSH-only (even when a pinned local project shares the same basename) or No Project groups.
+  // - Rule basis: Project-scoped quick new-thread action in Nara web sidebar, live Runner availability, SSH directory ownership, and icon-only focus tooltip contract (`DESIGN.md` §14.6).
+  // - Coverage gap: Prior ThreadSidebar tests did not verify per-project new-thread targeting, SSH-vs-pinned basename collision rejection, live `onlineRunnerIds` enforcement, or distinct accessible label/focus tooltip behavior.
+  // - Minimal failing input: Clicking a project group's compose icon when its cached thread online flag is stale, or rendering an SSH-only `api` group alongside a pinned local `api` thread.
+  // - Tier: unit
+  it('starts a new thread from project headers on the live online runner with distinct accessible tooltip, disables offline projects, and omits SSH-only or No Project groups', () => {
+    const onNewThreadForProject = vi.fn();
+    const threads = [
+      makeThread({
+        id: 't-pin-local-api',
+        title: 'Pinned local api thread',
+        pinned: true,
+        executorId: 'mac-online',
+        executorName: 'home-mac',
+        executorOnline: true,
+        projectName: 'api',
+        projectDir: '/Users/on/local-api',
+        workingDir: '/Users/on/local-api',
+        updatedAt: 6_000,
+      }),
+      makeThread({
+        id: 't-cindy-off',
+        title: 'Offline newer thread (stale cached online flag)',
+        executorId: 'mac-offline',
+        executorName: 'office-mac',
+        executorOnline: true,
+        projectName: 'xdanger/cindy',
+        projectDir: '/Users/off/cindy',
+        workingDir: '/Users/off/cindy',
+        updatedAt: 5_000,
+      }),
+      makeThread({
+        id: 't-cindy-on',
+        title: 'Online worktree thread',
+        executorId: 'mac-online',
+        executorName: 'home-mac',
+        executorOnline: true,
+        projectName: 'xdanger/cindy',
+        projectDir: null,
+        workingDir: '/Users/on/cindy/.cindy-worktrees/feat-x',
+        updatedAt: 4_000,
+      }),
+      makeThread({
+        id: 't-off-only',
+        title: 'Offline only project',
+        executorId: 'mac-offline',
+        executorName: 'office-mac',
+        executorOnline: true,
+        projectName: 'offline-proj',
+        projectDir: '/Users/off/offline-proj',
+        workingDir: '/Users/off/offline-proj',
+        updatedAt: 3_000,
+      }),
+      makeThread({
+        id: 't-ssh-api',
+        title: 'SSH remote api project',
+        executorId: 'mac-online',
+        executorName: 'home-mac',
+        executorOnline: true,
+        remoteHostId: 'ssh-prod',
+        projectName: 'api',
+        projectDir: '/srv/api',
+        workingDir: '/srv/api',
+        updatedAt: 2_000,
+      }),
+      makeThread({
+        id: 't-no-proj',
+        title: 'General chat',
+        executorId: 'mac-online',
+        executorName: 'home-mac',
+        executorOnline: true,
+        workspaceKind: 'dialogue',
+        projectName: null,
+        projectDir: null,
+        workingDir: null,
+        updatedAt: 1_000,
+      }),
+    ];
+
+    renderThreadSidebar({
+      threads,
+      onlineRunnerIds: new Set(['mac-online']),
+      onNewThreadForProject,
+    });
+
+    // Groups: Pinned + 4 project groups (xdanger/cindy, offline-proj, api [SSH-only], No Project)
+    const groups = [...container.querySelectorAll<HTMLElement>('.nara-project-group')];
+    expect(groups).toHaveLength(5);
+
+    // 1. xdanger/cindy: respects live onlineRunnerIds, collapses worktree path, disambiguates when online path differs from offline header path, and shows focus tooltip
+    const cindyGroup = groups[1]!;
+    const cindyToggle = cindyGroup.querySelector<HTMLButtonElement>('button.nara-group-header')!;
+    const cindyNewBtn = cindyGroup.querySelector<HTMLButtonElement>('button.nara-group-new-thread-btn');
+    expect(cindyNewBtn).not.toBeNull();
+    expect(cindyNewBtn!.disabled).toBe(false);
+    expect(cindyNewBtn!.getAttribute('aria-label')).toBe('New thread in home-mac · /Users/on/cindy');
+    expect(cindyToggle.getAttribute('aria-expanded')).toBe('true');
+
+    act(() => {
+      cindyNewBtn!.focus();
+    });
+    const tooltip = document.body.querySelector<HTMLElement>('[role="tooltip"].nara-group-action-tooltip');
+    expect(tooltip?.textContent).toBe('New thread in home-mac · /Users/on/cindy');
+    expect(cindyNewBtn!.getAttribute('aria-describedby')).toBe(tooltip?.id);
+
+    act(() => {
+      cindyNewBtn!.blur();
+    });
+    expect(document.body.querySelector('[role="tooltip"].nara-group-action-tooltip')).toBeNull();
+
+    act(() => {
+      cindyNewBtn!.click();
+    });
+    expect(onNewThreadForProject).toHaveBeenCalledTimes(1);
+    expect(onNewThreadForProject).toHaveBeenCalledWith({
+      executorId: 'mac-online',
+      workingDir: '/Users/on/cindy',
+    });
+    expect(cindyToggle.getAttribute('aria-expanded')).toBe('true');
+
+    // Clicking the right-hand count/chevron meta span still collapses and expands the group
+    const cindyMeta = cindyGroup.querySelector<HTMLElement>('.nara-group-meta')!;
+    act(() => {
+      cindyMeta.click();
+    });
+    expect(cindyToggle.getAttribute('aria-expanded')).toBe('false');
+
+    // 2. offline-proj: disabled via live onlineRunnerIds even when cached thread.executorOnline was true
+    const offlineGroup = groups[2]!;
+    const offlineNewBtn = offlineGroup.querySelector<HTMLButtonElement>('button.nara-group-new-thread-btn');
+    expect(offlineNewBtn).not.toBeNull();
+    expect(offlineNewBtn!.disabled).toBe(true);
+    expect(offlineNewBtn!.getAttribute('aria-label')).toContain('offline-proj');
+    expect(offlineNewBtn!.getAttribute('aria-label')).toContain('office-mac');
+    act(() => {
+      offlineNewBtn!.click();
+    });
+    expect(onNewThreadForProject).toHaveBeenCalledTimes(1);
+
+    // 3. SSH-only `api` group does NOT borrow pinned local `api`, and No Project has no compose button
+    expect(groups[3]!.querySelector('button.nara-group-new-thread-btn')).toBeNull();
+    expect(groups[4]!.querySelector('button.nara-group-new-thread-btn')).toBeNull();
+  });
 });
