@@ -159,14 +159,22 @@
               } catch (e) {}
               if (!recorded) return;
               bootRecoveryStarted = true;
+              var reloaded = false;
               var finishReload = function () {
+                if (reloaded) return;
+                reloaded = true;
                 window.location.reload();
               };
               if (typeof fetch === 'function') {
-                Promise.all([
-                  fetch(src, { cache: 'reload', credentials: 'same-origin' }).catch(function () {}),
-                  fetch('/', { cache: 'reload', credentials: 'same-origin' }).catch(function () {})
-                ]).then(finishReload, finishReload);
+                setTimeout(finishReload, 5000);
+                var drainReload = function (url) {
+                  return fetch(url, { cache: 'reload', credentials: 'same-origin' })
+                    .then(function (res) {
+                      return res && typeof res.text === 'function' ? res.text() : undefined;
+                    })
+                    .catch(function () {});
+                };
+                Promise.all([drainReload(src), drainReload('/')]).then(finishReload, finishReload);
               } else {
                 finishReload();
               }

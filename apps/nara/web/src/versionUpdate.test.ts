@@ -40,6 +40,13 @@ import {
   nextModuleLoadReloadDelayMs,
 } from './moduleLoadRecovery';
 
+function bootHtmlResponse(version: string, tags: string): Response {
+  return new Response(
+    `<script>window.__NARA_BOOT__={"version":"${version}"};</script>${tags}`,
+    { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } },
+  );
+}
+
 function assetResponse(url: string, body: BodyInit = ''): Response {
   const clean = url.split(/[?#]/, 1)[0] ?? url;
   const contentType = /\.css$/i.test(clean)
@@ -217,6 +224,16 @@ describe('versionUpdate', () => {
     ) as unknown as typeof fetch;
     expect(await prewarmLatestAssets(staleHtmlFetch, '/', { expectedVersion: 'build-v3' })).toBe(false);
     expect(staleHtmlFetch).toHaveBeenCalledTimes(1);
+
+    // HTML missing `__NARA_BOOT__.version` is also rejected whenever `expectedVersion` is specified.
+    const unversionedHtmlFetch = vi.fn(async () =>
+      new Response('<script type="module" src="/assets/index-v3.js"></script>', {
+        status: 200,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+      }),
+    ) as unknown as typeof fetch;
+    expect(await prewarmLatestAssets(unversionedHtmlFetch, '/', { expectedVersion: 'build-v3' })).toBe(false);
+    expect(unversionedHtmlFetch).toHaveBeenCalledTimes(1);
   });
 
   it('auto-reloads after continuous idle only when update is pending, app is not busy, and minInterval allows', () => {
@@ -314,7 +331,7 @@ describe('versionUpdate', () => {
         return new Response(JSON.stringify({ version: remoteVersion }), { status: 200 });
       }
       if (url === '/') {
-        return new Response(`<script type="module" src="/assets/new-${remoteVersion}.js"></script>`, { status: 200 });
+        return bootHtmlResponse(remoteVersion, `<script type="module" src="/assets/new-${remoteVersion}.js"></script>`);
       }
       return assetResponse(url, 'console.log(2)');
     }) as unknown as typeof fetch;
@@ -412,7 +429,7 @@ describe('versionUpdate', () => {
         return new Response(JSON.stringify({ version: 'build-v2' }), { status: 200 });
       }
       if (url === '/') {
-        return new Response('<script type="module" src="/assets/new-v2.js"></script>', { status: 200 });
+        return bootHtmlResponse('build-v2', '<script type="module" src="/assets/new-v2.js"></script>');
       }
       return assetResponse(url, 'console.log(2)');
     }) as unknown as typeof fetch;
@@ -483,7 +500,7 @@ describe('versionUpdate', () => {
         return new Response(JSON.stringify({ version: 'build-v2' }), { status: 200 });
       }
       if (url === '/') {
-        return new Response('<script type="module" src="/assets/v2.js"></script>', { status: 200 });
+        return bootHtmlResponse('build-v2', '<script type="module" src="/assets/v2.js"></script>');
       }
       return assetResponse(url, 'console.log(2)');
     }) as unknown as typeof fetch;
@@ -555,7 +572,7 @@ describe('versionUpdate', () => {
     // User toggles OFF before prewarm finishes, then prewarm completes cleanly
     controller2.setAutoReloadEnabled(false);
     expect(storage2.getItem(AUTO_RELOAD_ON_UPDATE_KEY)).toBe('0');
-    resolveIndex(new Response('<script type="module" src="/assets/v3.js"></script>', { status: 200 }));
+    resolveIndex(bootHtmlResponse('build-v3', '<script type="module" src="/assets/v3.js"></script>'));
     await vi.advanceTimersByTimeAsync(0);
     expect(controller2.getState().prewarmed).toBe(true);
     expect(reloadFn2).not.toHaveBeenCalled();
@@ -616,7 +633,7 @@ describe('versionUpdate', () => {
 
     // User begins typing / attaching a file while prewarm is still slow, then prewarm succeeds!
     busy = true;
-    resolveIndex(new Response('<script type="module" src="/assets/v2.js"></script>', { status: 200 }));
+    resolveIndex(bootHtmlResponse('build-v2', '<script type="module" src="/assets/v2.js"></script>'));
     await vi.advanceTimersByTimeAsync(0);
 
     // Prewarm finished, yet auto-reload MUST abort instead of discarding the new draft.
@@ -642,7 +659,7 @@ describe('versionUpdate', () => {
         return new Response(JSON.stringify({ version: remoteVersion }), { status: 200 });
       }
       if (url === '/') {
-        return new Response(`<script type="module" src="/assets/${remoteVersion}.js"></script>`, { status: 200 });
+        return bootHtmlResponse(remoteVersion, `<script type="module" src="/assets/${remoteVersion}.js"></script>`);
       }
       return assetResponse(url, 'console.log(1)');
     }) as unknown as typeof fetch;
@@ -753,7 +770,7 @@ describe('versionUpdate', () => {
         indexFetches += 1;
         if (mode === 'fail') return new Response('Service Unavailable', { status: 503 });
         if (mode === 'stall') return new Promise<Response>(() => {});
-        return new Response('<script type="module" src="/assets/v2.js"></script>', { status: 200 });
+        return bootHtmlResponse('build-v2', '<script type="module" src="/assets/v2.js"></script>');
       }
       return assetResponse(url, 'console.log(2)');
     }) as unknown as typeof fetch;
@@ -911,7 +928,7 @@ describe('versionUpdate', () => {
       const fetchOk = vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input);
         if (url === '/version.json') return new Response(JSON.stringify({ version: 'build-v2' }), { status: 200 });
-        if (url === '/') return new Response('<script type="module" src="/assets/v2.js"></script>', { status: 200 });
+        if (url === '/') return bootHtmlResponse('build-v2', '<script type="module" src="/assets/v2.js"></script>');
         return assetResponse(url, 'ok');
       }) as unknown as typeof fetch;
 
@@ -964,7 +981,7 @@ describe('versionUpdate', () => {
           indexCount += 1;
           if (mode === '503') return new Response('err', { status: 503 });
           if (mode === 'stall') return new Promise<Response>(() => {});
-          return new Response('<script type="module" src="/assets/v3.js"></script>', { status: 200 });
+          return bootHtmlResponse('build-v3', '<script type="module" src="/assets/v3.js"></script>');
         }
         return assetResponse(url, 'ok');
       }) as unknown as typeof fetch;
@@ -1018,7 +1035,7 @@ describe('versionUpdate', () => {
           return Promise.resolve(new Response(JSON.stringify({ version: 'build-v4' }), { status: 200 }));
         }
         if (url === '/') {
-          return Promise.resolve(new Response('<script type="module" src="/assets/v4.js"></script>', { status: 200 }));
+          return Promise.resolve(bootHtmlResponse('build-v4', '<script type="module" src="/assets/v4.js"></script>'));
         }
         return new Promise<Response>((resolve) => {
           resolveSlowAsset = resolve;
@@ -1061,7 +1078,7 @@ describe('versionUpdate', () => {
           return new Response(JSON.stringify({ version: sharedRemote }), { status: 200 });
         }
         if (url === '/') {
-          return new Response(`<script type="module" src="/assets/${sharedRemote}.js"></script>`, { status: 200 });
+          return bootHtmlResponse(sharedRemote, `<script type="module" src="/assets/${sharedRemote}.js"></script>`);
         }
         return assetResponse(url, 'ok');
       }) as unknown as typeof fetch;
@@ -1155,7 +1172,7 @@ describe('versionUpdate', () => {
         return new Response(JSON.stringify({ version: 'build-v2' }), { status: 200 });
       }
       if (url === '/') {
-        return new Response('<script type="module" src="/assets/v2.js"></script>', { status: 200 });
+        return bootHtmlResponse('build-v2', '<script type="module" src="/assets/v2.js"></script>');
       }
       return assetResponse(url, 'ok');
     }) as unknown as typeof fetch;
@@ -1235,7 +1252,7 @@ describe('versionUpdate', () => {
         return new Response(JSON.stringify(remoteManifest), { status: 200 });
       }
       if (url === '/') {
-        return new Response('<script type="module" src="/assets/full.js"></script>', { status: 200 });
+        return bootHtmlResponse(String(remoteManifest.version ?? 'build-v2'), '<script type="module" src="/assets/full.js"></script>');
       }
       return assetResponse(url, 'ok');
     }) as unknown as typeof fetch;
@@ -1801,6 +1818,108 @@ describe('versionUpdate', () => {
       setNaraShellHost(null);
     }
   });
+
+  // Production entry: installModuleLoadRecovery() handling a boot-time UI module import failure.
+  // Observable behavior: when `/version.json` matches the running build (so hot-swap cannot run),
+  // fetches `/` and the boot UI assets with `cache: 'reload'` and drains their bodies before
+  // scheduling the reload so poisoned HTTP cache entries on uncontrolled tabs are overwritten.
+  // Coverage gap: prior boot-recovery tests mocked only `/version.json` and did not verify
+  // `cache: 'reload'` HTTP-cache repair or body draining for `/assets/ui-*.js`.
+  // Minimal failing input: `uiMounted: false`, same version on `/version.json`, dynamic import
+  // failure for `/assets/ui-v1.js`.
+  // Tier: unit
+  it('repairs poisoned boot UI asset cache with cache: reload and full body drain before reloading', async () => {
+    let nowMs = 700_000_000;
+    const storage = createMemoryStorage();
+    const reloadFn = vi.fn();
+    const drainedUrls: string[] = [];
+    const reloadFetches: Array<{ url: string; cache?: RequestCache }> = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/version.json') {
+        return new Response(
+          JSON.stringify({
+            version: 'v1',
+            runtimeVersion: 'rt-1',
+            uiVersion: 'ui-1',
+            ui: { entry: '/assets/ui-v1.js', css: ['/assets/ui-v1.css'] },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      reloadFetches.push({ url, cache: init?.cache });
+      if (url === '/') {
+        return {
+          ok: true,
+          text: async () => {
+            drainedUrls.push('/');
+            return '<script type="module" src="/assets/index-v1.js"></script><link rel="modulepreload" href="/assets/ui-v1.js" />';
+          },
+        } as unknown as Response;
+      }
+      return {
+        ok: true,
+        arrayBuffer: async () => {
+          drainedUrls.push(url);
+          return new ArrayBuffer(8);
+        },
+      } as unknown as Response;
+    }) as unknown as typeof fetch;
+
+    const fakeHost = {
+      contractVersion: 1,
+      runtimeVersion: 'rt-1',
+      currentUiVersion: 'v1',
+      currentUiHash: 'ui-1',
+      uiMounted: false,
+      singletons: {},
+      observedVersionBus: { listeners: new Set<(v: string) => void>(), lastObserved: null },
+      pendingHandover: null,
+      unattendedSwapPending: false,
+      swapUi: vi.fn(async () => 'failed' as const),
+      onUserInteractionAfterUnattendedSwap: () => () => undefined,
+    };
+    const prevBoot = (globalThis as { __NARA_BOOT__?: unknown }).__NARA_BOOT__;
+    (globalThis as { __NARA_BOOT__?: unknown }).__NARA_BOOT__ = {
+      version: 'v1',
+      runtimeVersion: 'rt-1',
+      uiVersion: 'ui-1',
+      ui: { entry: '/assets/ui-v1.js', css: ['/assets/ui-v1.css'] },
+    };
+
+    const recovery = installModuleLoadRecovery({
+      shellHost: fakeHost,
+      fetchImpl,
+      storage,
+      isOnline: () => true,
+      reloadFn,
+      now: () => nowMs,
+      target: null,
+    });
+
+    try {
+      await recovery.handleFailure(new Error('Failed to fetch dynamically imported module: /assets/ui-v1.js'));
+      expect(reloadFetches).toEqual([
+        { url: '/', cache: 'reload' },
+        { url: '/assets/ui-v1.js', cache: 'reload' },
+        { url: '/assets/ui-v1.css', cache: 'reload' },
+        { url: '/assets/index-v1.js', cache: 'reload' },
+      ]);
+      expect(drainedUrls).toEqual(['/', '/assets/ui-v1.js', '/assets/ui-v1.css', '/assets/index-v1.js']);
+      expect(reloadFn).not.toHaveBeenCalled();
+
+      nowMs += 3_000;
+      vi.advanceTimersByTime(3_000);
+      expect(reloadFn).toHaveBeenCalledTimes(1);
+    } finally {
+      recovery.dispose();
+      if (prevBoot === undefined) {
+        delete (globalThis as { __NARA_BOOT__?: unknown }).__NARA_BOOT__;
+      } else {
+        (globalThis as { __NARA_BOOT__?: unknown }).__NARA_BOOT__ = prevBoot;
+      }
+    }
+  });
 });
 
 // Production entry: createVersionUpdateController() driven through the real window/document events
@@ -1895,7 +2014,7 @@ describe('versionUpdate silent UI hot swap policy', () => {
         }
         if (url === '/') {
           env.onNavFetch?.();
-          return new Response('<script type="module" src="/assets/shell.js"></script>', { status: 200 });
+          return bootHtmlResponse(env.manifest.version, '<script type="module" src="/assets/shell.js"></script>');
         }
         if (url === initial.failingAsset) return new Response('Not Found', { status: 404 });
         await env.assetGate;

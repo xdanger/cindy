@@ -543,11 +543,7 @@ export async function prewarmLatestAssets(
     if (!htmlRes.ok) return false;
     const html = await readTextWithProgress(htmlRes, signal, onProgress);
     const bootVersion = extractBootVersionFromHtml(html);
-    if (
-      prewarmOptions?.expectedVersion &&
-      bootVersion !== null &&
-      bootVersion !== prewarmOptions.expectedVersion
-    ) {
+    if (prewarmOptions?.expectedVersion && bootVersion !== prewarmOptions.expectedVersion) {
       return false;
     }
     const assets = extractAssetUrlsFromHtml(html);
