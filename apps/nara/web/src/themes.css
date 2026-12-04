@@ -244,9 +244,9 @@
   --nara-user-bubble-bg: #e6e6e6;
   --nara-user-bubble-fg: #1c1c1c;
   --nara-user-bubble-border: transparent;
-  --nara-user-bubble-glow-1: 180 180 180;
-  --nara-user-bubble-glow-2: 140 140 140;
-  --nara-user-bubble-glow-3: 110 110 110;
+  --nara-user-bubble-glow-1: 110 110 110;
+  --nara-user-bubble-glow-2: 130 130 130;
+  --nara-user-bubble-glow-3: 90 90 90;
 
   --nara-code-bg: rgba(12, 12, 12, 0.05);
   --nara-code-header: rgba(12, 12, 12, 0.03);
@@ -1010,9 +1010,9 @@
   --nara-user-bubble-bg: #e6e6e6;
   --nara-user-bubble-fg: #1c1c1c;
   --nara-user-bubble-border: transparent;
-  --nara-user-bubble-glow-1: 180 180 180;
-  --nara-user-bubble-glow-2: 140 140 140;
-  --nara-user-bubble-glow-3: 110 110 110;
+  --nara-user-bubble-glow-1: 110 110 110;
+  --nara-user-bubble-glow-2: 130 130 130;
+  --nara-user-bubble-glow-3: 90 90 90;
 
   --nara-code-bg: rgba(12, 12, 12, 0.05);
   --nara-code-header: rgba(12, 12, 12, 0.03);
