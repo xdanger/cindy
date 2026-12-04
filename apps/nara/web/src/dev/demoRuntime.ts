@@ -290,6 +290,64 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
         createdAt: now - 42 * 60 * 1000,
       },
       {
+        id: 'm-orca-lead-dispatch',
+        role: 'assistant',
+        content: '已拆成三项并行分派给 Unity、美术、策划，等各自回报后汇总。',
+        createdAt: now - 41 * 60 * 1000,
+      },
+      {
+        id: 'm-orca-lead-from-unity',
+        clientId: 'm-orca-lead-from-unity',
+        role: 'user',
+        content: JSON.stringify({
+          orcaSource: 'worker',
+          content: [
+            '夜战着色器与合批两项都已完成，画质零折损。',
+            '',
+            '| 指标 | 优化前 | 优化后 |',
+            '| --- | --- | --- |',
+            '| 单帧耗时 | 5.37 ms | 3.99 ms |',
+            '| Draw Calls | 281 | 172 |',
+            '| 夜灯查表纹理 | — | 6 KB |',
+            '',
+            '1. **Clustered Lighting**：44×32 空间分簇预烘焙成查表纹理，片元着色器在无光暗区 0 次循环跳过。',
+            '2. **InstancedMesh 合批**：铁火盆、篝火、灯笼全部合批，Draw Calls 降 39%。',
+            '3. 已在 `NightBattle.unity` 的三个机位复测，帧时间抖动小于 0.2 ms。',
+            '',
+            '遗留一项需要你定：水面反射仍走全分辨率，降到半分辨率可再省约 0.3 ms，但桥头倒影会略糊。',
+          ].join('\n'),
+        }),
+        agentMeta: {
+          origin: { kind: 'orca', senderLabel: 'Unity', senderSessionId: 'sess-orca-w-unity' },
+        },
+        createdAt: now - 9 * 60 * 1000,
+      },
+      {
+        id: 'm-orca-lead-ack-unity',
+        role: 'assistant',
+        content: '收到，Unity 侧达标。水面反射先保持全分辨率，等美术看过截图再定。',
+        createdAt: now - 8 * 60 * 1000,
+      },
+      {
+        id: 'm-orca-lead-from-art',
+        clientId: 'm-orca-lead-from-art',
+        role: 'user',
+        content: JSON.stringify({
+          orcaSource: 'worker',
+          content:
+            '[Auto-bridged: worker 已完成，系统自动回传结果]\n\n三张实机截图对照已输出，桥头与水面色调无损，可以合入。',
+        }),
+        agentMeta: {
+          origin: {
+            kind: 'orca',
+            senderLabel: '美术',
+            senderSessionId: 'sess-orca-w-art',
+            autoBridge: true,
+          },
+        },
+        createdAt: now - 5 * 60 * 1000,
+      },
+      {
         id: 'm-orca-lead-2',
         role: 'assistant',
         content:
@@ -379,7 +437,13 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
       {
         id: 'm-orca-w-unity-1',
         role: 'user',
-        content: '优化夜战着色器与小物件合批，确保零画质折损。',
+        content: JSON.stringify({
+          orcaSource: 'lead',
+          content: '优化夜战着色器与小物件合批，确保零画质折损。',
+        }),
+        agentMeta: {
+          origin: { kind: 'orca', senderLabel: 'Lead', senderSessionId: 'sess-orca-lead' },
+        },
         createdAt: now - 40 * 60 * 1000,
       },
       {
