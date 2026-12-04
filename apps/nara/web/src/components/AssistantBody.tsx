@@ -1,7 +1,17 @@
-import { Component, useMemo, type ReactNode } from 'react';
+import { Component, Suspense, useMemo, type ReactNode } from 'react';
 import { richAnswerText, splitRichAnswer, type RichPart } from '@cindy/maker-shared/rich-answer';
+import { lazyPart } from '../lazyView';
 import { MarkdownProse, type MarkdownMediaContext } from './MarkdownProse';
-import { RichAnswer } from './RichAnswer';
+
+// Most replies hold no component block, so the component renderer loads as its own chunk the
+// first time one does. A chunk that fails to load is handled like a block that fails to draw.
+const RichAnswer = lazyPart(
+  () => import('./RichAnswer'),
+  (mod) => mod.RichAnswer,
+);
+
+/** Fetches the component renderer ahead of the first reply that needs it. Never throws. */
+export const preloadRichAnswer = RichAnswer.preload;
 
 // A reply without the fence name cannot hold a component block, so it skips the line scan.
 const mayHoldComponents = (text: string): boolean => /cindy-ui/i.test(text);
@@ -38,23 +48,27 @@ export function AssistantBody({ text, streaming, messageKey, mediaContext }: {
   if (!parts.some((part) => part.kind === 'rich')) {
     return <MarkdownProse text={text} mediaContext={mediaContext} />;
   }
+  // The readable text also stands in while the renderer chunk is on its way.
+  const readable = <MarkdownProse text={richAnswerText(text)} mediaContext={mediaContext} />;
   return (
-    <ComponentFallback fallback={<MarkdownProse text={richAnswerText(text)} mediaContext={mediaContext} />}>
-      <div className="rich-answer-body">
-        {parts.map((part) =>
-          part.kind === 'rich' ? (
-            <RichAnswer
-              key={part.key}
-              source={part.source}
-              complete={part.complete || !streaming}
-              stateKey={`${messageKey}:${part.key}`}
-              mediaContext={mediaContext}
-            />
-          ) : part.source.trim() ? (
-            <MarkdownProse key={part.key} text={part.source} mediaContext={mediaContext} />
-          ) : null,
-        )}
-      </div>
+    <ComponentFallback fallback={readable}>
+      <Suspense fallback={readable}>
+        <div className="rich-answer-body">
+          {parts.map((part) =>
+            part.kind === 'rich' ? (
+              <RichAnswer
+                key={part.key}
+                source={part.source}
+                complete={part.complete || !streaming}
+                stateKey={`${messageKey}:${part.key}`}
+                mediaContext={mediaContext}
+              />
+            ) : part.source.trim() ? (
+              <MarkdownProse key={part.key} text={part.source} mediaContext={mediaContext} />
+            ) : null,
+          )}
+        </div>
+      </Suspense>
     </ComponentFallback>
   );
 }

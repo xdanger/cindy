@@ -32,7 +32,7 @@ import {
   isPluginEngineProviderId,
   normalizePluginEngines,
   parseProviderListPayload,
-} from '../modelPicker';
+} from '../modelPickerPure';
 import { parseHostProjectAliases } from './projectNaming';
 import type {
   NaraAgentCapabilitySnapshot,

@@ -2,10 +2,10 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { defineConfig, type Plugin } from 'vite';
+import { defineConfig, type Plugin, type Rollup } from 'vite';
 import react from '@vitejs/plugin-react';
 import { naraReleaseArtifactsPlugin, resolveNaraBuildVersion } from './buildPlugins';
-import { SHELL_PACKAGE_MODULE_EXPORTS, SHELL_RUNTIME_MODULE_EXPORTS } from './shellRuntimeExports';
+import { SHELL_RUNTIME_MODULE_EXPORTS } from './shellRuntimeExports';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..', '..', '..');
@@ -96,19 +96,13 @@ function naraUiShellRuntimeProxyPlugin(): Plugin {
   }
   const VIRTUAL_PREFIX = '\0nara-shell-runtime:';
   const VIRTUAL_DEMO_STUB = '\0nara-ui-demo-stub';
-  const allExports: Record<string, readonly string[]> = {
-    ...SHELL_RUNTIME_MODULE_EXPORTS,
-    ...SHELL_PACKAGE_MODULE_EXPORTS,
-  };
+  const allExports: Record<string, readonly string[]> = SHELL_RUNTIME_MODULE_EXPORTS;
 
   return {
     name: 'nara-ui-shell-runtime-proxy',
     enforce: 'pre',
     async resolveId(source, importer, options) {
       if (!importer || source.startsWith('\0')) return null;
-      if (Object.prototype.hasOwnProperty.call(SHELL_PACKAGE_MODULE_EXPORTS, source)) {
-        return `${VIRTUAL_PREFIX}${source}`;
-      }
       const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
       if (!resolved) return null;
       const cleanId = path.resolve(resolved.id.split('?')[0] ?? resolved.id);
@@ -139,6 +133,99 @@ function naraUiShellRuntimeProxyPlugin(): Plugin {
   };
 }
 
+/**
+ * Fails the Thin Shell build when the model catalog JSON is bundled into it. Any runtime import
+ * from the `@cindy/model-providers` package index does that (the package is not tree-shakeable),
+ * which would add ~1.6 MB to `index-*.js` and make every catalog update change `runtimeVersion`.
+ */
+function naraShellCatalogGuardPlugin(): Plugin {
+  const catalogDir = path.join(repoRoot, 'packages', 'model-providers', 'catalog') + path.sep;
+  return {
+    name: 'nara-shell-catalog-guard',
+    generateBundle(_options, bundle) {
+      for (const chunk of Object.values(bundle)) {
+        if (chunk.type !== 'chunk') continue;
+        for (const [id, info] of Object.entries(chunk.modules)) {
+          if (info.renderedLength === 0) continue;
+          const file = path.resolve(id.replace(/^\0/, '').split('?')[0] ?? id);
+          if (!file.startsWith(catalogDir)) continue;
+          this.error(
+            `Thin Shell chunk ${chunk.fileName} bundles the model catalog (${path.relative(repoRoot, file)}). ` +
+              'Shell modules must not import from the "@cindy/model-providers" package index at runtime: ' +
+              'use type imports, a catalog-free subpath, or helpers the UI bundle installs (see web/src/modelPickerPure.ts).',
+          );
+        }
+      }
+    },
+  };
+}
+
+// Vite's dynamic-import helper. Every chunk that lazy-loads another one imports it, including
+// the Mermaid diagram chunks, so it must live in a stable chunk: left in the main UI chunk it
+// makes ~2 MB of diagram code change hash on every UI deploy.
+const VITE_PRELOAD_HELPER_ID = '\0vite/preload-helper.js';
+
+/** Third-party code that changes far less often than the app, split out so it stays cached. */
+const UI_VENDOR_GROUPS: readonly { name: string; isRoot: (id: string, npmPackage: string | null) => boolean }[] = [
+  {
+    name: 'vendor-react',
+    isRoot: (id, pkg) =>
+      pkg === 'react' || pkg === 'react-dom' || pkg === 'scheduler' || id === VITE_PRELOAD_HELPER_ID,
+  },
+  {
+    name: 'vendor-tiptap',
+    isRoot: (_id, pkg) => pkg !== null && (pkg.startsWith('@tiptap/') || pkg.startsWith('prosemirror-')),
+  },
+  {
+    name: 'vendor-markdown',
+    isRoot: (_id, pkg) => pkg === 'react-markdown' || pkg === 'remark-gfm' || pkg === 'remark-cjk-friendly',
+  },
+  {
+    name: 'vendor-models',
+    isRoot: (id) => id.includes('/packages/model-providers/'),
+  },
+];
+
+function npmPackageOf(id: string): string | null {
+  const marker = '/node_modules/';
+  const at = id.lastIndexOf(marker);
+  if (at < 0) return null;
+  const [scopeOrName, name] = id.slice(at + marker.length).split('/');
+  if (!scopeOrName) return null;
+  return scopeOrName.startsWith('@') && name ? `${scopeOrName}/${name}` : scopeOrName;
+}
+
+/**
+ * Assigns each vendor group its root packages plus everything they statically import, so a
+ * vendor chunk never imports an app chunk. That closure is what keeps vendor chunk hashes
+ * identical across app-only edits: a chunk's hash covers the file names of its imports.
+ * `build-web.mjs` verifies the invariant on the emitted manifest.
+ */
+function createUiVendorChunks(): Rollup.GetManualChunk {
+  let assignment: Map<string, string> | null = null;
+  return (id, { getModuleIds, getModuleInfo }) => {
+    if (!assignment) {
+      const assigned = new Map<string, string>();
+      const allIds = [...getModuleIds()];
+      for (const group of UI_VENDOR_GROUPS) {
+        const queue = allIds.filter((moduleId) => {
+          // Rollup ids use forward slashes on every platform except for a few plugin-made ones.
+          const normalizedId = moduleId.replace(/\\/g, '/');
+          return group.isRoot(normalizedId, npmPackageOf(normalizedId));
+        });
+        while (queue.length > 0) {
+          const moduleId = queue.pop()!;
+          if (assigned.has(moduleId)) continue;
+          assigned.set(moduleId, group.name);
+          queue.push(...(getModuleInfo(moduleId)?.importedIds ?? []));
+        }
+      }
+      assignment = assigned;
+    }
+    return assignment.get(id);
+  };
+}
+
 export default defineConfig(({ mode }) => {
   const buildTarget = process.env.NARA_BUILD_TARGET?.trim() || 'default';
   const buildVersion = resolveNaraBuildVersion(mode, repoRoot);
@@ -166,6 +253,7 @@ export default defineConfig(({ mode }) => {
             ui: path.resolve(__dirname, 'src/ui-entry.tsx'),
           },
           preserveEntrySignatures: 'exports-only',
+          output: { manualChunks: createUiVendorChunks() },
         },
       },
     };
@@ -182,6 +270,7 @@ export default defineConfig(({ mode }) => {
         __NARA_CORE_WASM_URL__: JSON.stringify(coreWasm.url),
       },
       plugins: [
+        naraShellCatalogGuardPlugin(),
         agentNetCoreWasmPlugin(coreWasm),
         naraReleaseArtifactsPlugin({
           announcementsDir,

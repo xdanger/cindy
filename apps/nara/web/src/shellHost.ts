@@ -52,6 +52,8 @@ export interface NaraShellSingletons {
   remoteMediaCache?: unknown;
   richAnswerStore?: unknown;
   slashCommandCache?: unknown;
+  /** In-flight `/version.json` lookup shared by chunk-failure recovery (`moduleLoadRecovery.ts`). */
+  versionManifestLookup?: unknown;
 }
 
 export interface ObservedVersionBus {

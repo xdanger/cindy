@@ -51,6 +51,9 @@ function runViteBuild(target, buildVersion) {
     stdio: 'inherit',
     env: {
       ...process.env,
+      // A shell that exports NODE_ENV=development would otherwise ship development React and
+      // the dev-only demo runtime in this production bundle.
+      NODE_ENV: 'production',
       NARA_BUILD_TARGET: target,
       NARA_BUILD_VERSION: buildVersion,
     },
@@ -93,6 +96,45 @@ function collectTransitiveManifestAssets(manifest, rootKey) {
 
   visit(rootKey);
   return { jsFiles, cssFiles, assetFiles };
+}
+
+/** Chunks the entry needs before it can run: its static imports, transitively. */
+function collectStaticImportFiles(manifest, rootKey) {
+  const visitedKeys = new Set();
+  const files = [];
+  const visit = (key) => {
+    if (!key || visitedKeys.has(key)) return;
+    visitedKeys.add(key);
+    const chunk = manifest[key];
+    if (!chunk) return;
+    if (chunk.file) files.push(chunk.file);
+    if (Array.isArray(chunk.imports)) {
+      for (const imp of chunk.imports) visit(imp);
+    }
+  };
+  visit(rootKey);
+  return files;
+}
+
+const VENDOR_CHUNK_RE = /(^|\/)vendor-[^/]*\.js$/;
+
+/**
+ * Vendor chunks stay cached across app-only deploys because their content hash is stable, and a
+ * chunk's hash covers the file names of everything it imports. A vendor chunk that imported an
+ * app chunk would therefore get a new hash on every UI edit.
+ */
+function assertVendorChunksAreSelfContained(manifest) {
+  for (const chunk of Object.values(manifest)) {
+    if (!chunk?.file || !VENDOR_CHUNK_RE.test(chunk.file)) continue;
+    for (const impKey of chunk.imports ?? []) {
+      const impFile = manifest[impKey]?.file;
+      if (impFile && !VENDOR_CHUNK_RE.test(impFile)) {
+        throw new Error(
+          `UI vendor chunk ${chunk.file} imports app chunk ${impFile}; vendor chunks may only import other vendor chunks (see createUiVendorChunks in web/vite.config.ts).`,
+        );
+      }
+    }
+  }
 }
 
 function findEntryKey(manifest, predicate, label) {
@@ -161,6 +203,8 @@ function main() {
     }
   }
 
+  assertVendorChunksAreSelfContained(uiManifest);
+
   const uiEntryChunk = uiManifest[uiEntryKey];
   const uiAssets = collectTransitiveManifestAssets(uiManifest, uiEntryKey);
   const shellAssets = collectTransitiveManifestAssets(shellManifest, shellEntryKey);
@@ -204,15 +248,9 @@ function main() {
 
   // Inject boot config + preload hints + active UI stylesheets into dist/web/index.html.
 
-  const preloadChunks = [
-    uiBundleManifest.entry,
-    ...(Array.isArray(uiEntryChunk.imports)
-      ? uiEntryChunk.imports
-          .map((impKey) => uiManifest[impKey]?.file)
-          .filter(Boolean)
-          .map(toPublicPath)
-      : []),
-  ];
+  // Preload exactly what first paint needs: the entry and the chunks it statically imports
+  // (main UI chunk and vendor chunks). Lazily loaded views and diagram libraries are left out.
+  const preloadChunks = collectStaticImportFiles(uiManifest, uiEntryKey).map(toPublicPath);
 
   const safeBootJson = JSON.stringify(bootConfig).replace(/</g, '\\u003c');
   const injectedHeadTags = [

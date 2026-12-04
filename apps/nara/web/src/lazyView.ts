@@ -1,0 +1,207 @@
+/**
+ * Components split out of the main UI chunk, so first paint does not download or parse screens
+ * the user has not opened yet.
+ *
+ * A lazy chunk can go missing while the tab stays open: every deploy replaces the hashed asset
+ * files, and a tab still running the previous UI bundle then asks for names that no longer exist.
+ * `preloadLazyViews` fetches the chunks while the bundle is still current, which makes that rare.
+ * When it happens anyway, a `lazyView` swaps to the live UI bundle if only the UI changed (the
+ * Thin Shell and its connections stay), retries once for a transient network failure (browsers
+ * fetch a failed dynamic import again), and otherwise fails into the app's error boundary, whose
+ * reload picks up the new Thin Shell. The swap replaces the whole UI tree, so it only goes ahead
+ * while the user is still on a view that needs it.
+ */
+import {
+  Suspense,
+  createElement,
+  lazy,
+  useEffect,
+  useState,
+  type ComponentType,
+  type ReactElement,
+  type ReactNode,
+} from 'react';
+import { isModuleLoadError, swapToLiveUiBundle } from './moduleLoadRecovery';
+import { getNaraShellHost } from './shellHost';
+
+export const LAZY_VIEW_RETRY_DELAY_MS = 1_500;
+/** How long a failed import stays failed before a new mount may try it again. */
+export const LAZY_VIEW_FAILURE_COOLDOWN_MS = 3_000;
+
+export type LazyComponent<P> = ((props: P) => ReactElement) & {
+  /** Fetches the chunk ahead of use. Never throws; a later render reports or recovers a failure. */
+  preload: () => Promise<void>;
+  /** True once the chunk has arrived, after which rendering never waits or fails. */
+  isLoaded: () => boolean;
+};
+
+/** "Is the view still on screen?" checks of the views waiting on the recovery in flight. */
+const viewsAwaitingRecovery = new Set<() => boolean>();
+let recoveryInFlight: Promise<boolean> | null = null;
+
+/**
+ * One live-bundle lookup serves every view that fails at the same time. It is abandoned, and a
+ * staged swap is not committed, once none of those views is still on screen.
+ */
+function swapToLiveUiBundleWhileWanted(isWanted: () => boolean): Promise<boolean> {
+  viewsAwaitingRecovery.add(isWanted);
+  if (!recoveryInFlight) {
+    const anyWanted = () => [...viewsAwaitingRecovery].some((wanted) => wanted());
+    recoveryInFlight = swapToLiveUiBundle(getNaraShellHost(), {
+      isCancelled: () => !anyWanted(),
+      shouldCommit: anyWanted,
+    })
+      .catch(() => false)
+      .finally(() => {
+        recoveryInFlight = null;
+        viewsAwaitingRecovery.clear();
+      });
+  }
+  return recoveryInFlight;
+}
+
+async function loadWithRecovery<M>(load: () => Promise<M>, isWanted: () => boolean): Promise<M> {
+  for (let attempt = 0; ; attempt += 1) {
+    let failure: unknown;
+    try {
+      const mod = await load();
+      // Vite resolves a failed chunk import to `undefined` once the Thin Shell's
+      // `vite:preloadError` listener has taken the event (`moduleLoadRecovery.ts`).
+      if (mod) return mod;
+      failure = new Error('Failed to fetch dynamically imported module');
+    } catch (error) {
+      if (!isModuleLoadError(error)) throw error;
+      failure = error;
+    }
+    const swapped = await swapToLiveUiBundleWhileWanted(isWanted);
+    // The swap unmounted this UI tree, so nothing is left to render the view into.
+    if (swapped) return new Promise<M>(() => undefined);
+    if (attempt >= 1) throw failure;
+    await new Promise((resolve) => setTimeout(resolve, LAZY_VIEW_RETRY_DELAY_MS));
+  }
+}
+
+function createLazyComponent<M, P extends object>(
+  load: () => Promise<M>,
+  pick: (mod: M) => ComponentType<P>,
+  /** Set for views that recover from a missing chunk: tells whether one is still on screen. */
+  isWanted: (() => boolean) | null,
+): LazyComponent<P> {
+  let loaded: ComponentType<P> | null = null;
+  const remember = (mod: M): ComponentType<P> => {
+    loaded = pick(mod);
+    return loaded;
+  };
+  // React keeps a failed `lazy` failed for good, so a failed import is replaced by a fresh
+  // attempt for mounts that come later. It stays in place for a short while first: the render
+  // that failed is retried by React before the error reaches a boundary and must see the same
+  // failure, and a boundary that remounts at once must not turn into a request loop.
+  let failedAt: number | null = null;
+  const createAttempt = (): ComponentType<P> =>
+    lazy(async () => {
+      try {
+        return {
+          default: remember(await (isWanted ? loadWithRecovery(load, isWanted) : load())),
+        };
+      } catch (error) {
+        failedAt = Date.now();
+        throw error;
+      }
+    }) as unknown as ComponentType<P>;
+  let attempt = createAttempt();
+  const currentAttempt = (): ComponentType<P> => {
+    if (failedAt !== null && Date.now() - failedAt >= LAZY_VIEW_FAILURE_COOLDOWN_MS) {
+      failedAt = null;
+      attempt = createAttempt();
+    }
+    return attempt;
+  };
+  const Component = (props: P): ReactElement => {
+    // A chunk that is already loaded renders at once, with no suspended frame. The choice is
+    // made once per mount: changing the element type later would remount the view and drop
+    // its state.
+    const [Impl] = useState<ComponentType<P>>(() => loaded ?? currentAttempt());
+    return createElement(Impl, props);
+  };
+  return Object.assign(Component, {
+    preload: () =>
+      load().then(
+        (mod) => {
+          if (mod) remember(mod);
+        },
+        () => undefined,
+      ),
+    isLoaded: () => loaded !== null,
+  });
+}
+
+/**
+ * One export of a dynamically imported module as a view that waits for its own chunk: it carries
+ * its `Suspense` boundary, so callers render it like the statically imported component.
+ * `fallback` shows while the chunk loads (default: nothing) and may use the view's props.
+ * Recovers from a missing chunk as described at the top of this file.
+ */
+export function lazyView<M, P extends object>(
+  load: () => Promise<M>,
+  pick: (mod: M) => ComponentType<P>,
+  options: { fallback?: ReactNode | ((props: P) => ReactNode) } = {},
+): LazyComponent<P> {
+  let mountedCount = 0;
+  const Inner = createLazyComponent(load, pick, () => mountedCount > 0);
+  const { fallback = null } = options;
+  const View = (props: P): ReactElement => {
+    useEffect(() => {
+      mountedCount += 1;
+      return () => {
+        mountedCount -= 1;
+      };
+    }, []);
+    return createElement(
+      Suspense,
+      { fallback: typeof fallback === 'function' ? fallback(props) : fallback },
+      createElement(Inner, props),
+    );
+  };
+  return Object.assign(View, { preload: Inner.preload, isLoaded: Inner.isLoaded });
+}
+
+/**
+ * Like `lazyView`, for a piece rendered inside content rather than a screen the user opened. It
+ * has no boundary of its own and does not swap the UI when its chunk is missing: the caller's
+ * `Suspense` and error boundary decide what shows instead.
+ */
+export function lazyPart<M, P extends object>(
+  load: () => Promise<M>,
+  pick: (mod: M) => ComponentType<P>,
+): LazyComponent<P> {
+  return createLazyComponent(load, pick, null);
+}
+
+/** Fetches lazy chunks one at a time while the browser is idle. Returns a cancel function. */
+export function preloadLazyViews(views: readonly { preload: () => Promise<void> }[]): () => void {
+  let cancelled = false;
+  let cancelScheduled: (() => void) | null = null;
+  const queue = [...views];
+  const schedule = () => {
+    if (typeof requestIdleCallback === 'function') {
+      const id = requestIdleCallback(run, { timeout: 5_000 });
+      cancelScheduled = () => cancelIdleCallback(id);
+    } else {
+      const id = setTimeout(run, 1_000);
+      cancelScheduled = () => clearTimeout(id);
+    }
+  };
+  const run = () => {
+    cancelScheduled = null;
+    const next = queue.shift();
+    if (cancelled || !next) return;
+    void next.preload().then(() => {
+      if (!cancelled && queue.length > 0) schedule();
+    });
+  };
+  schedule();
+  return () => {
+    cancelled = true;
+    cancelScheduled?.();
+  };
+}

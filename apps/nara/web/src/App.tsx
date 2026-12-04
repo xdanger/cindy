@@ -81,7 +81,6 @@ import {
   buildThreadScheduleIndex,
   getSchedulesForThread,
 } from './schedules';
-import { LoginView } from './components/LoginView';
 import {
   AccountAvatarButton,
   reconcileRunnersWithNewerPresence,
@@ -89,23 +88,12 @@ import {
   type RecentPresenceSnapshot,
 } from './components/AccountAvatarButton';
 import { ThreadSidebar, type SidebarFilter } from './components/ThreadSidebar';
-import { AutomationsSidebar } from './components/AutomationsSidebar';
-import { AutomationDetailView } from './components/AutomationDetailView';
 import { BuddyAvatar, BuddySidebar } from './components/BuddySidebar';
 import {
   ThreadContextMenu,
   syncTagCatalogAuthScope,
   updateCachedTagCatalog,
 } from './components/ThreadContextMenu';
-import {
-  DeleteMessageConfirmModal,
-  ForkSessionConfirmModal,
-  ThreadArchiveConfirmModal,
-  ThreadCustomSnoozeModal,
-  ThreadDeleteConfirmModal,
-  ThreadShareModal,
-  ThreadTagManagerModal,
-} from './components/ThreadActionModals';
 import { threadDraftSync } from './draftSync';
 import {
   applyHistoryWorkPatchToMessages,
@@ -142,8 +130,7 @@ import {
 import { formatInteractionNotificationSummary } from './components/InteractionCard';
 import { clearAllInteractionDrafts } from './interactionQuestionModel';
 import { ThreadView, type StreamingState } from './components/ThreadView';
-import { OrcaCollabPanel } from './components/OrcaCollabPanel';
-import { OrcaWorkerModal, type OrcaWorkerModalMode } from './components/OrcaWorkerModal';
+import type { OrcaWorkerModalMode } from './components/OrcaWorkerModal';
 import {
   clampOrcaPanelWidth,
   DEFAULT_ORCA_PANEL_WIDTH,
@@ -179,9 +166,6 @@ import {
   unwrapMessages,
 } from './messageOrder';
 import { HomeView } from './components/HomeView';
-import { StatusView } from './components/StatusView';
-import { SettingsView } from './components/SettingsView';
-import { UsageSettings } from './components/UsageSettings';
 import {
   COLOR_BLIND_STORAGE_KEY,
   PALETTE_STORAGE_KEY,
@@ -202,7 +186,8 @@ import {
   type ColorPaletteId,
   type TextSize,
 } from './appearance';
-import { NewThreadModal } from './components/NewThreadModal';
+import { preloadRichAnswer } from './components/AssistantBody';
+import { lazyView, preloadLazyViews } from './lazyView';
 import { UpdateNoticeButton } from './components/UpdateNoticeButton';
 import { AnnouncementStack } from './components/AnnouncementStack';
 import { AnnouncementModal } from './components/AnnouncementModal';
@@ -352,7 +337,125 @@ import {
   type NaraAnnouncement,
 } from './announcements';
 
-type NavSection = 'buddy' | 'threads' | 'automations' | 'status' | 'settings';
+function AppLoadingShell() {
+  const { t } = useI18n();
+  return (
+    <div className="nara-login-shell">
+      <div className="nara-empty-muted">{t('app.loading')}</div>
+    </div>
+  );
+}
+
+/**
+ * The scrim a settings or status overlay draws, shown while the overlay's chunk loads: the
+ * workspace behind is already inert, so the click that opened it needs an answer and a way back.
+ */
+function OverlayLoadingScrim({ onClose }: { onClose: () => void }) {
+  // The overlay's own Escape handling arrives with its chunk.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing) return;
+      event.preventDefault();
+      onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+  return (
+    <div
+      className="nara-modal-backdrop nara-overlay-panel-backdrop"
+      role="presentation"
+      onClick={onClose}
+    />
+  );
+}
+
+// Screens that are not part of the first paint for a signed-in user load as separate chunks
+// (`lazyView.ts`), which keeps the main UI chunk small. Each renders nothing until its chunk
+// arrives, except the sign-in page (a whole screen, shows the loading shell) and the overlays
+// (show their scrim).
+const LoginView = lazyView(
+  () => import('./components/LoginView'),
+  (mod) => mod.LoginView,
+  { fallback: <AppLoadingShell /> },
+);
+const NewThreadModal = lazyView(
+  () => import('./components/NewThreadModal'),
+  (mod) => mod.NewThreadModal,
+);
+const SettingsView = lazyView(
+  () => import('./components/SettingsView'),
+  (mod) => mod.SettingsView,
+  { fallback: (props) => <OverlayLoadingScrim onClose={props.onClose} /> },
+);
+const UsageSettings = lazyView(
+  () => import('./components/UsageSettings'),
+  (mod) => mod.UsageSettings,
+);
+const StatusView = lazyView(
+  () => import('./components/StatusView'),
+  (mod) => mod.StatusView,
+  { fallback: (props) => <OverlayLoadingScrim onClose={props.onClose} /> },
+);
+const AutomationsSidebar = lazyView(
+  () => import('./components/AutomationsSidebar'),
+  (mod) => mod.AutomationsSidebar,
+);
+const AutomationDetailView = lazyView(
+  () => import('./components/AutomationDetailView'),
+  (mod) => mod.AutomationDetailView,
+);
+const OrcaCollabPanel = lazyView(
+  () => import('./components/OrcaCollabPanel'),
+  (mod) => mod.OrcaCollabPanel,
+);
+const OrcaWorkerModal = lazyView(
+  () => import('./components/OrcaWorkerModal'),
+  (mod) => mod.OrcaWorkerModal,
+);
+const loadThreadActionModals = () => import('./components/ThreadActionModals');
+const DeleteMessageConfirmModal = lazyView(
+  loadThreadActionModals,
+  (mod) => mod.DeleteMessageConfirmModal,
+);
+const ForkSessionConfirmModal = lazyView(
+  loadThreadActionModals,
+  (mod) => mod.ForkSessionConfirmModal,
+);
+const ThreadArchiveConfirmModal = lazyView(
+  loadThreadActionModals,
+  (mod) => mod.ThreadArchiveConfirmModal,
+);
+const ThreadCustomSnoozeModal = lazyView(
+  loadThreadActionModals,
+  (mod) => mod.ThreadCustomSnoozeModal,
+);
+const ThreadDeleteConfirmModal = lazyView(
+  loadThreadActionModals,
+  (mod) => mod.ThreadDeleteConfirmModal,
+);
+const ThreadShareModal = lazyView(loadThreadActionModals, (mod) => mod.ThreadShareModal);
+const ThreadTagManagerModal = lazyView(
+  loadThreadActionModals,
+  (mod) => mod.ThreadTagManagerModal,
+);
+
+/** Idle preload order: what a signed-in user is most likely to open first comes first. */
+const LAZY_VIEWS = [
+  { preload: preloadRichAnswer },
+  NewThreadModal,
+  ThreadShareModal,
+  OrcaCollabPanel,
+  OrcaWorkerModal,
+  SettingsView,
+  UsageSettings,
+  StatusView,
+  AutomationsSidebar,
+  AutomationDetailView,
+  LoginView,
+];
+
+type NavSection ='buddy' | 'threads' | 'automations' | 'status' | 'settings';
 
 function buildBuddyCanonicalStub(buddy: BuddyProfile): UnifiedThread | null {
   if (!buddy.canonicalThreadId || !buddy.canonicalSessionId) return null;
@@ -864,6 +967,15 @@ export function App() {
   const [loadingStatusSwitch, setLoadingStatusSwitch] = useState(false);
 
   const [newThreadOpen, setNewThreadOpen] = useState(false);
+  // The modal mounts on first open and, once its chunk has arrived, stays mounted like before.
+  // Mounting it closed at startup would fetch the chunk during first paint; keeping it mounted
+  // after it was closed mid-load would let a failed fetch interrupt whatever the user moved on to.
+  const [newThreadModalMounted, setNewThreadModalMounted] = useState(false);
+  if (newThreadOpen && !newThreadModalMounted) {
+    setNewThreadModalMounted(true);
+  } else if (!newThreadOpen && newThreadModalMounted && !NewThreadModal.isLoaded()) {
+    setNewThreadModalMounted(false);
+  }
   const [newThreadExecutorId, setNewThreadExecutorId] = useState<string | null>(null);
   const [newThreadRestoreDraft, setNewThreadRestoreDraft] = useState<NewThreadDraftRestore | null>(null);
   const restoreDraftNonceRef = useRef(1);
@@ -3250,6 +3362,13 @@ export function App() {
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
+
+  // Fetch the split-out view chunks once the first screen is up, while this UI bundle's
+  // hashed files are certain to exist, so opening one later neither waits nor hits a stale name.
+  useEffect(() => {
+    if (!bootstrapped) return;
+    return preloadLazyViews(LAZY_VIEWS);
+  }, [bootstrapped]);
 
   // Reload threads when switching Active / Archived
   const prevStatusModeRef = useRef<'active' | 'archived'>(statusMode);
@@ -6753,11 +6872,7 @@ export function App() {
   ]);
 
   if (!bootstrapped) {
-    return (
-      <div className="nara-login-shell">
-        <div className="nara-empty-muted">{t('app.loading')}</div>
-      </div>
-    );
+    return <AppLoadingShell />;
   }
 
   if (!auth?.authenticated) {
@@ -7988,27 +8103,29 @@ export function App() {
       )}
 
       {/* Floating Amp-style New Thread Modal */}
-      <NewThreadModal
-        open={newThreadOpen}
-        accountScope={authScopeKey}
-        runners={runners}
-        threads={threads}
-        preferredExecutorId={newThreadExecutorId}
-        restoreDraft={newThreadRestoreDraft}
-        sendShortcut={displayShortcuts.sendMessage}
-        sendMode={sendMode}
-        defaultPermissionMode={defaultPermissionMode}
-        onRefreshRunners={handleRefreshRunners}
-        onDraftBusyChange={handleNewThreadDraftBusyChange}
-        onConsumeRestoreDraft={() => setNewThreadRestoreDraft(null)}
-        onClose={() => {
-          setNewThreadOpen(false);
-          setNewThreadExecutorId(null);
-          setNewThreadRestoreDraft(null);
-        }}
-        onCreated={(res) => void handleThreadCreated(res)}
-        onSubmitDraft={handleSubmitNewThreadDraft}
-      />
+      {newThreadModalMounted && (
+        <NewThreadModal
+          open={newThreadOpen}
+          accountScope={authScopeKey}
+          runners={runners}
+          threads={threads}
+          preferredExecutorId={newThreadExecutorId}
+          restoreDraft={newThreadRestoreDraft}
+          sendShortcut={displayShortcuts.sendMessage}
+          sendMode={sendMode}
+          defaultPermissionMode={defaultPermissionMode}
+          onRefreshRunners={handleRefreshRunners}
+          onDraftBusyChange={handleNewThreadDraftBusyChange}
+          onConsumeRestoreDraft={() => setNewThreadRestoreDraft(null)}
+          onClose={() => {
+            setNewThreadOpen(false);
+            setNewThreadExecutorId(null);
+            setNewThreadRestoreDraft(null);
+          }}
+          onCreated={(res) => void handleThreadCreated(res)}
+          onSubmitDraft={handleSubmitNewThreadDraft}
+        />
+      )}
 
       {/* Lightweight In-App Release Announcement Reader Modal */}
       <AnnouncementModal

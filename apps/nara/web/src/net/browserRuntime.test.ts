@@ -6,6 +6,8 @@
 // Minimal failing input: calling bootstrap() before and after login, enqueuing a message during an active turn,
 // receiving a needs-interaction activity push, or switching to a Pi-only device / email-disabled provider config.
 // Tier: unit
+// The UI bundle hands the model catalog helpers to the Thin Shell's name cache on load.
+import '../modelNameCatalog';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthApiError, type ProviderConfig } from '@cindy/auth-client';
 
