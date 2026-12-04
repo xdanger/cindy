@@ -6215,5 +6215,163 @@ describe('BrowserNaraRuntime & review regressions', () => {
 
       rt.dispose();
     });
+
+    // Basis: Nara standby tabs mirror leader controller issues and forward `rejoinDevice()` to the
+    // leader tab so multi-tab users see `device-removed` immediately and can trigger rejoin from any tab.
+    // Coverage gap: prior tests did not cover `issue` event mirroring into `mirroredAppState` or
+    // `rejoinDevice()` leader/standby dispatch.
+    // Minimal failing input: deliver `{ type: 'issue', data: { kind: 'device-removed' } }` to a
+    // standby runtime and call `rejoinDevice()` on both leader and standby roles.
+    // Tier: unit
+    it('mirrors controller issue events on standby tabs and routes rejoinDevice through leader RPC with scope checks', async () => {
+      const rt = new BrowserNaraRuntime();
+      const intern = rt as unknown as {
+        mirroredAppState: ReturnType<BrowserNaraRuntime['getStateSnapshot']> | null;
+        activeLeaderOps: number;
+        tabLeader: {
+          getState: () => 'leader' | 'standby';
+          getLeaderTabId: () => string | null;
+        };
+        tabHub: {
+          hasChannel: () => boolean;
+          callRpc: (method: string, args: unknown[], opts?: unknown) => Promise<unknown>;
+        };
+        handleRemoteHubEvent: (ev: { type: string; data: unknown }) => void;
+        handleHubRpc: (
+          method: string,
+          args: unknown[],
+          ctx?: { signal?: AbortSignal },
+        ) => Promise<unknown>;
+        syncFromLeader: (reason: string) => Promise<unknown>;
+      };
+      vi.spyOn(rt.auth, 'getState').mockReturnValue({
+        authenticated: true,
+        region: 'cn',
+        deviceId: rt.auth.deviceId,
+        deviceName: rt.auth.deviceName,
+        user: {
+          id: 'user-a',
+          orgId: 'org-a',
+          kind: 'personal',
+          role: 'owner',
+          displayName: 'User A',
+        },
+        error: null,
+      });
+
+      // Leader delegates directly to controller.rejoinDevice() with verified scope (including via handleHubRpc)
+      // and tracks the operation in `activeLeaderOps` so upgrade handoff waits for completion.
+      let activeOpsDuringRejoin = 0;
+      const ctrlRejoinSpy = vi
+        .spyOn(rt.controller, 'rejoinDevice')
+        .mockImplementationOnce(async () => {
+          activeOpsDuringRejoin = intern.activeLeaderOps;
+          return { agentNet: 'rejoined' };
+        })
+        .mockResolvedValueOnce({ agentNet: 'rejoined' });
+      vi.spyOn(intern.tabLeader, 'getState').mockReturnValue('leader');
+      const rpcAbort = new AbortController();
+      await expect(rt.rejoinDevice()).resolves.toEqual({ agentNet: 'rejoined' });
+      expect(activeOpsDuringRejoin).toBeGreaterThan(0);
+      expect(intern.activeLeaderOps).toBe(0);
+      await expect(
+        intern.handleHubRpc('rejoinDevice', [{ region: 'cn', userId: 'user-a' }], {
+          signal: rpcAbort.signal,
+        }),
+      ).resolves.toEqual({
+        agentNet: 'rejoined',
+      });
+      expect(ctrlRejoinSpy).toHaveBeenCalledTimes(2);
+      expect(ctrlRejoinSpy).toHaveBeenNthCalledWith(1, { region: 'cn', userId: 'user-a' }, undefined);
+      expect(ctrlRejoinSpy).toHaveBeenNthCalledWith(
+        2,
+        { region: 'cn', userId: 'user-a' },
+        { signal: rpcAbort.signal },
+      );
+
+      // Cross-account/region standby RPC is rejected before touching the controller
+      await expect(
+        intern.handleHubRpc('rejoinDevice', [{ region: 'cn', userId: 'user-other' }]),
+      ).rejects.toMatchObject({ code: 'SESSION_CHANGED' });
+      await expect(
+        intern.handleHubRpc('rejoinDevice', [{ region: 'global', userId: 'user-a' }]),
+      ).rejects.toMatchObject({ code: 'SESSION_CHANGED' });
+      expect(ctrlRejoinSpy).toHaveBeenCalledTimes(2);
+
+      // Standby mirrors `{ type: 'issue' }` into mirroredAppState and proxies rejoinDevice with initiating scope
+      const hasChannelSpy = vi.spyOn(intern.tabHub, 'hasChannel').mockReturnValue(true);
+      const hubInvokeSpy = vi
+        .spyOn(intern.tabHub, 'callRpc')
+        .mockResolvedValueOnce({ agentNet: 'unavailable' });
+      vi.spyOn(intern.tabLeader, 'getState').mockReturnValue('standby');
+      intern.mirroredAppState = rt.getStateSnapshot();
+
+      const observed: Array<{ type: string; data: unknown }> = [];
+      const off = rt.onEvent((ev) => observed.push(ev));
+      intern.handleRemoteHubEvent({
+        type: 'issue',
+        data: { kind: 'device-removed', detail: 'missing-from-device-list' },
+      });
+      expect(rt.getStateSnapshot().controller.issue).toEqual({
+        kind: 'device-removed',
+        detail: 'missing-from-device-list',
+      });
+      expect(observed.at(-1)).toEqual({
+        type: 'issue',
+        data: { kind: 'device-removed', detail: 'missing-from-device-list' },
+      });
+
+      intern.handleRemoteHubEvent({ type: 'issue', data: null });
+      expect(rt.getStateSnapshot().controller.issue).toBeNull();
+      off();
+
+      await expect(rt.rejoinDevice()).resolves.toEqual({ agentNet: 'unavailable' });
+      expect(hubInvokeSpy).toHaveBeenCalledWith(
+        'rejoinDevice',
+        [{ region: 'cn', userId: 'user-a' }],
+        undefined,
+      );
+
+      // If `device-removed` arrives while `syncFromLeader()` is in flight (before a mirror exists),
+      // `applyFullSyncState()` reconciles the newer issue instead of overwriting it with null.
+      vi.spyOn(intern.tabLeader, 'getLeaderTabId').mockReturnValue('leader-tab-1');
+      intern.mirroredAppState = null;
+      const baseState = rt.getStateSnapshot();
+      let resolveFullSync!: (payload: unknown) => void;
+      hubInvokeSpy.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFullSync = resolve;
+          }),
+      );
+      const syncPromise = intern.syncFromLeader('test');
+      intern.handleRemoteHubEvent({
+        type: 'issue',
+        data: { kind: 'device-removed', detail: 'agent-net-revoked' },
+      });
+      resolveFullSync({
+        state: {
+          ...baseState,
+          controller: { ...baseState.controller, status: 'online', issue: null },
+        },
+        liveSnapshots: [],
+        deviceConfigs: [],
+        pendingCreations: {},
+        cachedRunners: [],
+        scopePrefs: null,
+        executorPrefs: [],
+      });
+      await syncPromise;
+      expect(rt.getStateSnapshot().controller.issue).toEqual({
+        kind: 'device-removed',
+        detail: 'agent-net-revoked',
+      });
+
+      // Without BroadcastChannel, standby rejects rejoinDevice with STANDBY_TAB
+      hasChannelSpy.mockReturnValue(false);
+      await expect(rt.rejoinDevice()).rejects.toMatchObject({ code: 'STANDBY_TAB' });
+
+      rt.dispose();
+    });
   });
 });

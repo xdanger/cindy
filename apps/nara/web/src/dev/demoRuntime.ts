@@ -1965,6 +1965,8 @@ export class DemoNaraRuntime {
         return this.listRunners();
       case 'renameRunner':
         return this.renameRunner(args[0] as string, args[1] as string);
+      case 'rejoinDevice':
+        return this.rejoinDevice();
       case 'getRunnerMeta':
         return this.getRunnerMeta(args[0] as string, args[1] as { onlyStale?: boolean } | undefined);
       case 'getRunnerProjectAliases':
@@ -3350,6 +3352,16 @@ export class DemoNaraRuntime {
       return this.tabHub.callRpc('listRunners', []);
     }
     return { runners: this.runners.map((r) => ({ ...r })) };
+  }
+
+  async rejoinDevice(expectedScope?: {
+    region: AuthRegion;
+    userId: string;
+  }): Promise<{ agentNet: 'rejoined' | 'unavailable' }> {
+    if (this.isFollowerProxy()) {
+      return this.tabHub.callRpc('rejoinDevice', expectedScope ? [expectedScope] : []);
+    }
+    return { agentNet: 'rejoined' };
   }
 
   async renameRunner(deviceId: string, name: string): Promise<{ deviceId: string; name: string }> {
