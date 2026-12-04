@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 240" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="640" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1A1836"/>
+      <stop offset="52%" stop-color="#2D2658"/>
+      <stop offset="100%" stop-color="#162744"/>
+    </linearGradient>
+    <radialGradient id="glowA" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(200 120) scale(220 140)">
+      <stop offset="0%" stop-color="#E8A16D" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#E8A16D" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowB" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(460 130) rotate(-14) scale(210 140)">
+      <stop offset="0%" stop-color="#8EC7E4" stop-opacity="0.3"/>
+      <stop offset="100%" stop-color="#8EC7E4" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="240" fill="url(#bg)"/>
+  <rect width="640" height="240" fill="url(#glowA)"/>
+  <rect width="640" height="240" fill="url(#glowB)"/>
+  <g stroke="#FFFFFF" stroke-opacity="0.06" stroke-width="1">
+    <path d="M0 60H640M0 120H640M0 180H640"/>
+    <path d="M128 0V240M256 0V240M384 0V240M512 0V240"/>
+  </g>
+
+  <!-- Task window -->
+  <rect x="60" y="30" width="360" height="180" rx="16" fill="#171521" fill-opacity="0.42" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.2"/>
+  <rect x="78" y="46" width="120" height="8" rx="4" fill="#F2EFF9" fill-opacity="0.8"/>
+  <path d="M60 68H420" stroke="#FFFFFF" stroke-opacity="0.1"/>
+  <rect x="78" y="86" width="200" height="6" rx="3" fill="#DFDAEE" fill-opacity="0.45"/>
+  <rect x="78" y="100" width="168" height="6" rx="3" fill="#DFDAEE" fill-opacity="0.38"/>
+  <rect x="78" y="114" width="140" height="6" rx="3" fill="#DFDAEE" fill-opacity="0.32"/>
+  <rect x="78" y="174" width="250" height="22" rx="11" fill="#171521" fill-opacity="0.55" stroke="#FFFFFF" stroke-opacity="0.12"/>
+  <!-- Device pill in header -->
+  <rect x="330" y="40" width="76" height="20" rx="10" fill="#FFFFFF" fill-opacity="0.14" stroke="#8EC7E4" stroke-opacity="0.6"/>
+  <circle cx="343" cy="50" r="3.5" fill="#7FCF9B"/>
+  <rect x="352" y="47" width="44" height="6" rx="3" fill="#F2EFF9" fill-opacity="0.85"/>
+  <path d="M368 60V74" stroke="#8EC7E4" stroke-opacity="0.4" stroke-dasharray="2 3"/>
+
+  <!-- Device card -->
+  <rect x="352" y="74" width="232" height="140" rx="16" fill="url(#glass)" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="1.2"/>
+  <!-- Laptop glyph -->
+  <rect x="370" y="92" width="22" height="14" rx="2.5" stroke="#F2EFF9" stroke-opacity="0.85" stroke-width="1.4"/>
+  <path d="M366 110H396" stroke="#F2EFF9" stroke-opacity="0.85" stroke-width="1.6" stroke-linecap="round"/>
+  <rect x="404" y="93" width="96" height="7" rx="3.5" fill="#F2EFF9" fill-opacity="0.85"/>
+  <rect x="404" y="105" width="64" height="5" rx="2.5" fill="#DFDAEE" fill-opacity="0.4"/>
+  <!-- Corner link -->
+  <rect x="556" y="88" width="16" height="16" rx="5" fill="#FFFFFF" fill-opacity="0.12"/>
+  <path d="M561 99L567 93M563 93H567V97" stroke="#F2EFF9" stroke-opacity="0.75" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M370 124H566" stroke="#FFFFFF" stroke-opacity="0.12"/>
+  <!-- Status + latency bars -->
+  <circle cx="374" cy="140" r="3.5" fill="#7FCF9B"/>
+  <rect x="384" y="137" width="58" height="6" rx="3" fill="#DFDAEE" fill-opacity="0.6"/>
+  <rect x="508" y="142" width="4" height="4" rx="1" fill="#8EC7E4"/>
+  <rect x="515" y="139" width="4" height="7" rx="1" fill="#8EC7E4"/>
+  <rect x="522" y="136" width="4" height="10" rx="1" fill="#8EC7E4"/>
+  <rect x="529" y="133" width="4" height="13" rx="1" fill="#8EC7E4" fill-opacity="0.3"/>
+  <rect x="540" y="138" width="26" height="6" rx="3" fill="#DFDAEE" fill-opacity="0.55"/>
+  <!-- Route -->
+  <path d="M376 157L371 164H375L373 170L379 162H375Z" fill="#F5C59A"/>
+  <rect x="386" y="161" width="88" height="6" rx="3" fill="#F5C59A" fill-opacity="0.8"/>
+  <!-- Sync warning row -->
+  <rect x="366" y="180" width="204" height="22" rx="8" fill="#E8A16D" fill-opacity="0.12" stroke="#E8A16D" stroke-opacity="0.35"/>
+  <path d="M378 196L383 187L388 196Z" stroke="#F5C59A" stroke-width="1.2" stroke-linejoin="round"/>
+  <rect x="396" y="188" width="90" height="5" rx="2.5" fill="#F5C59A" fill-opacity="0.7"/>
+</svg>
