@@ -1186,8 +1186,6 @@ export function ThreadSidebar({
 
       {hoverCard}
 
-      {sidebarBottomSlot}
-
       <div className="nara-sidebar-footer">
         {hasMoreOlder && (
           <button
@@ -1208,6 +1206,8 @@ export function ThreadSidebar({
           <span>{statusMode === 'archived' ? t('threads.backToActive') : t('threads.recentlyArchived')}</span>
         </button>
       </div>
+
+      {sidebarBottomSlot}
 
       {isMobile && mobileChrome && (
         <MobileDrawerDock
