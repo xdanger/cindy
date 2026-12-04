@@ -10,7 +10,6 @@ import {
   FolderClosed,
   History,
   ListFilter,
-  Loader2,
   PanelLeftClose,
   Pin,
   Search,
@@ -430,9 +429,7 @@ export function ThreadSidebar({
         >
           <div className={iconClass}>
             {thread.running ? (
-              <span className="nara-spin" aria-hidden="true">
-                <Loader2 size={13} />
-              </span>
+              <span className="nara-working-light" aria-hidden="true" />
             ) : (
               <Diamond size={13} strokeWidth={1.75} />
             )}
@@ -543,9 +540,7 @@ export function ThreadSidebar({
       >
         <div className={iconClass}>
           {thread.running ? (
-            <span className="nara-spin" aria-hidden="true">
-              <Loader2 size={13} />
-            </span>
+            <span className="nara-working-light" aria-hidden="true" />
           ) : isScheduledRow ? (
             <Clock size={13} strokeWidth={1.85} />
           ) : (

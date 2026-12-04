@@ -1560,6 +1560,57 @@ button:disabled {
   50% { opacity: 0.45; transform: scale(0.85); }
 }
 
+/* A working task breathes instead of spinning. The dot itself stays solid so it reads at any
+   point in the cycle; the breath is its halo swelling and fading. */
+.nara-working-light {
+  position: relative;
+  width: 7px;
+  height: 7px;
+  margin: 0 3px;
+  border-radius: 999px;
+  background: var(--nara-green);
+  flex-shrink: 0;
+  animation: nara-working-breathe 2.4s ease-in-out infinite;
+}
+
+.nara-working-light::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border-radius: inherit;
+  background: var(--nara-green);
+  opacity: 0.22;
+  animation: nara-working-halo 2.4s ease-in-out infinite;
+}
+
+@keyframes nara-working-breathe {
+  0%, 100% { transform: scale(0.86); }
+  50% { transform: scale(1); }
+}
+
+@keyframes nara-working-halo {
+  0%, 100% { opacity: 0; transform: scale(0.55); }
+  50% { opacity: 0.32; transform: scale(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-working-light,
+  .nara-working-light::after {
+    animation: none;
+  }
+}
+
+/* Forced colors repaint fills with the page background, so the dot takes the text color. */
+@media (forced-colors: active) {
+  .nara-working-light {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+  .nara-working-light::after {
+    display: none;
+  }
+}
+
 .nara-section-label {
   display: flex;
   align-items: center;
