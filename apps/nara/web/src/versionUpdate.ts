@@ -1,5 +1,5 @@
 /**
- * Client-side version update detector, asset pre-warmer, and opt-in guarded auto-reloader for Nara.
+ * Client-side version update detector, asset pre-warmer, and guarded auto-reloader for Nara.
  *
  * Design notes (modeled after Amp's update flow, adapted for Nara's pure SPA + Cloudflare Assets):
  * - Polls `/version.json` (`cache: 'no-cache'`) every 5 minutes and on tab return.
@@ -14,8 +14,8 @@
  *     the update prompt appears instead (immediately on failure, otherwise after a grace period),
  *     and the failed build is not retried automatically in that tab.
  *   - Builds that need a full page reload show the rail/sidebar update prompt immediately and
- *     reload automatically only when the user opted in (`AUTO_RELOAD_ON_UPDATE_KEY`), the tab is
- *     visible, and the idle / long-absence conditions hold.
+ *     reload automatically when auto-reload is on (the default; `AUTO_RELOAD_ON_UPDATE_KEY` = '0'
+ *     opts out), the tab is visible, and the idle / long-absence conditions hold.
  * - Every automatic path requires being online, pre-warmed assets, a non-busy app (no running
  *   threads, no unsent draft, no open modal), and clear loop-protection / backoff cooldowns.
  */
@@ -211,11 +211,11 @@ export function getCurrentRuntimeVersion(): string {
 export function readAutoReloadOnUpdate(
   storage: Pick<Storage, 'getItem'> | null | undefined,
 ): boolean {
-  if (!storage) return false;
+  if (!storage) return true;
   try {
-    return storage.getItem(AUTO_RELOAD_ON_UPDATE_KEY) === '1';
+    return storage.getItem(AUTO_RELOAD_ON_UPDATE_KEY) !== '0';
   } catch {
-    return false;
+    return true;
   }
 }
 
@@ -225,13 +225,7 @@ export function writeAutoReloadOnUpdate(
 ): void {
   if (!storage) return;
   try {
-    if (enabled) {
-      storage.setItem(AUTO_RELOAD_ON_UPDATE_KEY, '1');
-    } else if (typeof storage.removeItem === 'function') {
-      storage.removeItem(AUTO_RELOAD_ON_UPDATE_KEY);
-    } else {
-      storage.setItem(AUTO_RELOAD_ON_UPDATE_KEY, '0');
-    }
+    storage.setItem(AUTO_RELOAD_ON_UPDATE_KEY, enabled ? '1' : '0');
   } catch {
     // Ignore storage quota errors
   }
@@ -870,20 +864,20 @@ export function createVersionUpdateController(
 
   let hiddenSince: number | null = isDocumentVisible() ? null : now();
 
-  /** A full page reload drops live connections, so only the opt-in may trigger one, and only in view. */
+  /** A full page reload drops live connections, so only auto-reload may trigger one, and only in view. */
   const mayAutoReloadPage = (): boolean => state.autoReloadEnabled && isDocumentVisible();
 
-  /** UI-only hot swaps apply by default; anything that needs a reload requires the opt-in. */
+  /** UI-only hot swaps always apply on their own; anything that needs a reload requires auto-reload. */
   const isAutoApplyAllowed = (): boolean => canHotSwapLatest() || state.autoReloadEnabled;
 
   /**
-   * Without the opt-in a swap has to go unnoticed: never while UI state would be lost, and in a
-   * visible tab only after a long quiet spell with no input focused.
+   * An unattended update never wipes UI state. Without auto-reload it also has to go unnoticed: in
+   * a visible tab only after a long quiet spell with no input focused.
    */
   const isAutoApplyBlocked = (): boolean => {
     if (options.isBusy()) return true;
-    if (state.autoReloadEnabled) return false;
     if (options.wouldLoseUiState?.()) return true;
+    if (state.autoReloadEnabled) return false;
     return (
       isDocumentVisible() &&
       (isEditableElementFocused() || now() - lastUserActivityAt < SILENT_SWAP_FOREGROUND_IDLE_MS)
