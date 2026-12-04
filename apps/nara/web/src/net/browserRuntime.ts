@@ -1798,6 +1798,24 @@ export class BrowserNaraRuntime {
           controller: ev.data as AppStateResponse['controller'],
         };
       }
+    } else if (ev.type === 'issue') {
+      if (this.mirroredAppState?.controller) {
+        const nextIssue =
+          ev.data &&
+          typeof ev.data === 'object' &&
+          typeof (ev.data as { kind?: unknown }).kind === 'string'
+            ? {
+                kind: (ev.data as { kind: string }).kind,
+                ...(typeof (ev.data as { detail?: unknown }).detail === 'string'
+                  ? { detail: (ev.data as { detail: string }).detail }
+                  : {}),
+              }
+            : null;
+        this.mirroredAppState = {
+          ...this.mirroredAppState,
+          controller: { ...this.mirroredAppState.controller, issue: nextIssue },
+        };
+      }
     } else if (ev.type === 'presence' && ev.data && typeof ev.data === 'object') {
       const snap = ev.data as {
         deviceId?: string;
@@ -2294,6 +2312,21 @@ export class BrowserNaraRuntime {
         return this.listRunners();
       case 'renameRunner':
         return this.renameRunner(args[0] as string, args[1] as string);
+      case 'rejoinDevice': {
+        const scopeArg = args[0];
+        const expectedScope =
+          scopeArg &&
+          typeof scopeArg === 'object' &&
+          ((scopeArg as { region?: unknown }).region === 'cn' ||
+            (scopeArg as { region?: unknown }).region === 'global') &&
+          typeof (scopeArg as { userId?: unknown }).userId === 'string'
+            ? {
+                region: (scopeArg as { region: AuthRegion }).region,
+                userId: (scopeArg as { userId: string }).userId,
+              }
+            : undefined;
+        return this.rejoinDevice(expectedScope, { signal: ctx?.signal });
+      }
       case 'getRunnerMeta':
         return this.getRunnerMeta(args[0] as string, args[1] as { onlyStale?: boolean } | undefined);
       case 'getRunnerWorkdirs':
@@ -7807,6 +7840,46 @@ export class BrowserNaraRuntime {
       },
       { retryOnFailover: true },
     );
+  }
+
+  async rejoinDevice(
+    expectedScope?: {
+      region: AuthRegion;
+      userId: string;
+    },
+    opts?: { signal?: AbortSignal },
+  ): Promise<{ agentNet: 'rejoined' | 'unavailable' }> {
+    const authState = this.getStateSnapshot().auth;
+    const initiatingScope =
+      expectedScope ??
+      (authState.authenticated && authState.user?.id
+        ? { region: authState.region, userId: authState.user.id }
+        : undefined);
+    if (!initiatingScope) {
+      throw Object.assign(new Error(translateRuntime('runtime.errNotSignedIn')), {
+        code: 'UNAUTHORIZED',
+        status: 401,
+      });
+    }
+    if (this.getTabLeadership() !== 'leader') {
+      if (this.tabHub.hasChannel()) {
+        return this.runOrProxy('rejoinDevice', [initiatingScope], () =>
+          this.rejoinDevice(initiatingScope, opts),
+        );
+      }
+      throw Object.assign(new Error('Switch to the active tab to rejoin this device'), {
+        code: 'STANDBY_TAB',
+      });
+    }
+    const liveAuth = this.auth.getState();
+    if (
+      !liveAuth.authenticated ||
+      liveAuth.region !== initiatingScope.region ||
+      liveAuth.user?.id !== initiatingScope.userId
+    ) {
+      throw Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' });
+    }
+    return this.controller.rejoinDevice(initiatingScope, opts);
   }
 
   async renameRunner(deviceId: string, name: string): Promise<{ deviceId: string; name: string }> {

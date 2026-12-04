@@ -8162,5 +8162,472 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
         vi.useRealTimers();
       }
     });
+
+    // Basis: Production 2026-12-04 (`fd0c3d2106`, iPhone Safari SG -> CN) showed green Agent-Net
+    // E2EE while 6/6 Desktops rejected handshakes via `restrictPeers` (DEVICE_OFFLINE) and
+    // compatibility legacy returned `not connected to relay` because Nara ignored `4410`
+    // (`device-removed`) on `onLegacyConnectionIssue`, never detected self absence from
+    // `/api/device-link/devices`, and had no `POST /api/device-link/rejoin` + `rejoin: true`
+    // enrollment flow (docs/dev-rules/protocol-compatibility/agent-net-device-removal.md).
+    // Coverage gap: prior tests only checked primary 4410 and never tested compatibility 4410,
+    // missing-self detection in `listDevices()`, or `rejoinDevice()` end-to-end.
+    // Minimal failing input: close compatibility legacy WS with 4410 while primary Agent-Net stays
+    // online, check `issue.kind === 'device-removed'`, then call `rejoinDevice()`.
+    // Tier: unit
+    it('surfaces device-removed from compatibility 4410 or missing self in device list and completes official rejoin flow', async () => {
+      vi.useFakeTimers();
+      const origFetch = globalThis.fetch;
+      const origLocalStorage = globalThis.localStorage;
+      const store = new Map<string, string>();
+      Object.defineProperty(globalThis, 'localStorage', {
+        configurable: true,
+        writable: true,
+        value: {
+          getItem: (k: string) => store.get(k) ?? null,
+          setItem: (k: string, v: string) => {
+            store.set(k, v);
+          },
+          removeItem: (k: string) => {
+            store.delete(k);
+          },
+          clear: () => {
+            store.clear();
+          },
+        },
+      });
+      const env = installInMemoryRelayEnv('visible', {
+        requireLinkReadyForInvoke: true,
+        enableCoreWasm: true,
+      });
+      const envFetch = globalThis.fetch;
+      const controller = makeLiveController();
+      const openBindingsSpy = vi.spyOn(AgentNetSocket, 'openWithBindings').mockImplementation(async () => {
+        const fakeAnWs = env.createSocket('wss://agent-net.local/primary');
+        const wsListeners = new Map<string, Set<(...args: unknown[]) => void>>();
+        const emitWs = (event: string, ...args: unknown[]) => {
+          for (const fn of [...(wsListeners.get(event) ?? [])]) fn(...args);
+        };
+        fakeAnWs.onopen = () => emitWs('open');
+        fakeAnWs.onmessage = (ev) => emitWs('message', ev.data);
+        fakeAnWs.onerror = (err) => emitWs('error', err);
+        fakeAnWs.onclose = (ev) => emitWs('close', ev.code, ev.reason);
+        const fakeAnSocket = Object.assign(fakeAnWs, {
+          on(event: string, fn: (...args: unknown[]) => void) {
+            let set = wsListeners.get(event);
+            if (!set) {
+              set = new Set();
+              wsListeners.set(event, set);
+            }
+            set.add(fn);
+            return fakeAnSocket;
+          },
+          off(event: string, fn: (...args: unknown[]) => void) {
+            wsListeners.get(event)?.delete(fn);
+            return fakeAnSocket;
+          },
+          removeAllListeners() {
+            wsListeners.clear();
+            return fakeAnSocket;
+          },
+          terminate() {
+            fakeAnWs.close(1006, 'terminated');
+          },
+          useSessions: vi.fn(),
+          relayConnected: vi.fn(() => true),
+          networkChanged: vi.fn(),
+          relayStalled: vi.fn(),
+          replaceRelayConnection: vi.fn(),
+          setDuplicateIdentityCooldown: vi.fn(),
+          connectSession: vi.fn(async () => true),
+          pathTo: vi.fn(() => 'direct' as const),
+          session: vi.fn(() => null),
+          knowsPeer: vi.fn(() => true),
+          supports: vi.fn(() => true),
+          canConnectSession: vi.fn(() => false),
+          peerSnapshot: vi.fn(() => null),
+          certificateFor: vi.fn(() => undefined),
+        });
+        return fakeAnSocket as unknown as AgentNetSocket;
+      });
+      const rootPriv = ed25519.utils.randomPrivateKey();
+      const rootPub = toBase64Url(ed25519.getPublicKey(rootPriv));
+      let certSeq = 0;
+      const issueCert = (body: {
+        deviceId: string;
+        signingKey: string;
+        transportKey: string;
+      }) => {
+        certSeq += 1;
+        const now = Date.now();
+        const unsigned = {
+          v: 2 as const,
+          networkId: 'official-cn',
+          subject: 'user-a',
+          deviceId: body.deviceId,
+          serial: `serial-${certSeq}`,
+          signingKey: body.signingKey,
+          transportKey: body.transportKey,
+          role: 'owner' as const,
+          issuedAt: now,
+          expiresAt: now + 7 * 24 * 60 * 60_000,
+        };
+        const signature = signText(rootPriv, certificatePayload(unsigned));
+        return { rootPublicKey: rootPub, certificate: { ...unsigned, signature } };
+      };
+
+      let rejoinStatus = 404;
+      let enrollStatus = 200;
+      let directoryStatus = 200;
+      let directoryErrorCode = 'DEVICE_REVOKED';
+      let enrollBodyOverride: Record<string, unknown> | null = null;
+      let dlDevicesResponse: Array<{ deviceId: string; online: boolean; remoteControlEnabled: boolean }> = [
+        { deviceId: 'other-mac', online: true, remoteControlEnabled: true },
+      ];
+      const pendingDlResponses: Array<() => Promise<Response>> = [];
+      let releaseRejoin: (() => void) | null = null;
+      const enrollRequests: Array<Record<string, unknown>> = [];
+      let rejoinCalls = 0;
+
+      const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes('/api/device-link/rejoin')) {
+          rejoinCalls += 1;
+          if (releaseRejoin) {
+            await new Promise<void>((resolve) => {
+              const prev = releaseRejoin!;
+              releaseRejoin = () => {
+                prev();
+                resolve();
+              };
+            });
+          }
+          if (rejoinStatus !== 200) {
+            return new Response(JSON.stringify({ code: 'NOT_FOUND', message: 'not found' }), {
+              status: rejoinStatus,
+              headers: { 'content-type': 'application/json' },
+            });
+          }
+          return new Response(JSON.stringify({ deviceId: 'web-self', rejoined: true }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        if (url.includes('/api/agent-net/enroll')) {
+          const parsed = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+          enrollRequests.push(parsed);
+          if (enrollStatus !== 200) {
+            return new Response(
+              JSON.stringify(
+                enrollBodyOverride ?? { code: 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL', message: 'revoked' },
+              ),
+              { status: enrollStatus, headers: { 'content-type': 'application/json' } },
+            );
+          }
+          return new Response(
+            JSON.stringify(
+              issueCert({
+                deviceId: String(parsed.deviceId),
+                signingKey: String(parsed.signingKey),
+                transportKey: String(parsed.transportKey),
+              }),
+            ),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        if (url.includes('/api/device-link/devices')) {
+          if (pendingDlResponses.length > 0) {
+            return pendingDlResponses.shift()!();
+          }
+          return new Response(JSON.stringify({ devices: dlDevicesResponse }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        if (url.includes('/directory')) {
+          if (directoryStatus !== 200) {
+            return new Response(
+              JSON.stringify({ error: { code: directoryErrorCode, message: directoryErrorCode } }),
+              { status: directoryStatus, headers: { 'content-type': 'application/json' } },
+            );
+          }
+          return new Response(JSON.stringify({ rootPublicKey: rootPub, devices: [] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return envFetch(input, init);
+      });
+      globalThis.fetch = fetchMock as typeof fetch;
+
+      const emittedIssues: Array<{ kind?: string; detail?: string } | null> = [];
+      let statusOnlineEvents = 0;
+      const offEvents = controller.onEvent((ev) => {
+        if (ev.type === 'issue') {
+          emittedIssues.push((ev.data as { kind?: string; detail?: string } | null) ?? null);
+        } else if (ev.type === 'status' && (ev.data as { status?: string })?.status === 'online') {
+          statusOnlineEvents += 1;
+        }
+      });
+
+      try {
+        await controller.start();
+        await env.flushMicrotasks();
+        expect(controller.getStatusSnapshot().status).toBe('online');
+        expect(controller.getStatusSnapshot().primaryEncrypted).toBe(true);
+        expect(controller.getStatusSnapshot().issue).toBeNull();
+        expect(enrollRequests).toHaveLength(1);
+        expect(enrollRequests[0]!.rejoin).toBeUndefined();
+
+        const statusOnlineAfterStart = statusOnlineEvents;
+
+        // 0. Before compatibility legacy has reached online, `/api/device-link/devices` omitting
+        // `web-self` must NOT falsely flag device-removed (avoids cold-start registration races).
+        (controller as unknown as { compatLegacyReachedOnline: boolean }).compatLegacyReachedOnline = false;
+        await controller.listDevices();
+        expect(controller.getStatusSnapshot().issue).toBeNull();
+        (controller as unknown as { compatLegacyReachedOnline: boolean }).compatLegacyReachedOnline = true;
+
+        // 1. After compatibility legacy has reached online, `/api/device-link/devices` omitting
+        // `web-self` surfaces `device-removed` (`missing-from-device-list`) via `issue` event
+        // without triggering a spurious `status:online` resync loop.
+        await controller.listDevices();
+        expect(controller.getStatusSnapshot().issue).toMatchObject({
+          kind: 'device-removed',
+          detail: 'missing-from-device-list',
+        });
+        expect(emittedIssues.at(-1)).toMatchObject({
+          kind: 'device-removed',
+          detail: 'missing-from-device-list',
+        });
+        expect(statusOnlineEvents).toBe(statusOnlineAfterStart);
+
+        // Once `/api/device-link/devices` includes `web-self`, missing-self issue clears.
+        dlDevicesResponse = [
+          { deviceId: 'web-self', online: true, remoteControlEnabled: false },
+          { deviceId: 'other-mac', online: true, remoteControlEnabled: true },
+        ];
+        await controller.listDevices();
+        expect(controller.getStatusSnapshot().issue).toBeNull();
+
+        // 2. Compatibility legacy socket closes with 4410 (`device-removed`) while Agent-Net
+        // primary stays online -> surfaces `device-removed` on `getStatusSnapshot().issue` and
+        // emits `{ type: 'issue' }` without spurious `status:online`.
+        const legacyWs = env.sockets[env.sockets.length - 1]!;
+        legacyWs.close(4410, 'device removed');
+        await env.flushMicrotasks();
+        expect(controller.getStatusSnapshot().status).toBe('online');
+        expect(controller.getStatusSnapshot().issue).toMatchObject({ kind: 'device-removed' });
+        expect(emittedIssues.at(-1)).toMatchObject({ kind: 'device-removed' });
+        expect(statusOnlineEvents).toBe(statusOnlineAfterStart);
+
+        // 3a. `rejoinDevice()` against an older server returning 404 rejects with
+        // DEVICE_REJOIN_UNSUPPORTED without calling `/api/agent-net/enroll` or restarting.
+        const enrollsBefore404 = enrollRequests.length;
+        await expect(controller.rejoinDevice()).rejects.toMatchObject({
+          code: 'DEVICE_REJOIN_UNSUPPORTED',
+        });
+        expect(enrollRequests).toHaveLength(enrollsBefore404);
+        expect(controller.getStatusSnapshot().issue).toMatchObject({ kind: 'device-removed' });
+
+        // 3b. `rejoinDevice()` happy path: single-flight guard rejects concurrent calls with
+        // DEVICE_REJOIN_BUSY; forces `/api/agent-net/enroll` with `rejoin: true` even though the
+        // cached cert is unexpired; clears `device-removed` and rebuilds the connection cleanly.
+        rejoinStatus = 200;
+        let released = false;
+        releaseRejoin = () => {
+          released = true;
+        };
+        const firstRejoin = controller.rejoinDevice();
+        await Promise.resolve();
+        await expect(controller.rejoinDevice()).rejects.toMatchObject({
+          code: 'DEVICE_REJOIN_BUSY',
+        });
+        const triggerRelease = releaseRejoin;
+        releaseRejoin = null;
+        triggerRelease();
+        const rejoinRes = await firstRejoin;
+        expect(released).toBe(true);
+        expect(rejoinRes).toEqual({ agentNet: 'rejoined' });
+        expect(rejoinCalls).toBe(2);
+        expect(enrollRequests.at(-1)).toMatchObject({
+          deviceId: 'web-self',
+          rejoin: true,
+          reportRevocation: true,
+        });
+        await env.flushMicrotasks();
+        expect(controller.getStatusSnapshot().status).toBe('online');
+        expect(controller.getStatusSnapshot().issue).toBeNull();
+
+        // 3c. `rejoinDevice()` when Agent-Net returns 409 CERTIFICATE_NOT_NEWER (or 403
+        // DEVICE_REENROLLMENT_REQUIRES_APPROVAL) restores Device Link, skips Agent-Net on
+        // reconnect (exactly 1 enroll attempt, never falls back to revoked cert), reloads local
+        // signing identity for signed `enabled: false` transport proofs, and keeps the
+        // `device-removed` issue active so the user can retry.
+        enrollStatus = 409;
+        enrollBodyOverride = { code: 'CERTIFICATE_NOT_NEWER', message: 'clock skew' };
+        const enrollsBefore409 = enrollRequests.length;
+        const fallbackRejoin = await controller.rejoinDevice({ region: 'cn', userId: 'user-a' });
+        expect(fallbackRejoin).toEqual({ agentNet: 'unavailable' });
+        await env.flushMicrotasks();
+        expect(enrollRequests).toHaveLength(enrollsBefore409 + 1);
+        expect(controller.getStatusSnapshot().status).toBe('online');
+        expect(controller.getStatusSnapshot().primaryEncrypted).toBe(false);
+        expect(controller.getStatusSnapshot().agentNetActive).toBe(false);
+        expect(controller.getStatusSnapshot().issue).toMatchObject({
+          kind: 'device-removed',
+          detail: 'agent-net-rejoin-unavailable',
+        });
+        expect(
+          (controller as unknown as { agentNetIdentity: unknown }).agentNetIdentity,
+        ).not.toBeNull();
+
+        // 3d. Clicking Rejoin again once Agent-Net succeeds restores Agent-Net E2EE and clears issue.
+        enrollStatus = 200;
+        enrollBodyOverride = null;
+        const retryRejoin = await controller.rejoinDevice({ region: 'cn', userId: 'user-a' });
+        expect(retryRejoin).toEqual({ agentNet: 'rejoined' });
+        await env.flushMicrotasks();
+        expect(controller.getStatusSnapshot().status).toBe('online');
+        expect(controller.getStatusSnapshot().primaryEncrypted).toBe(true);
+        expect(controller.getStatusSnapshot().issue).toBeNull();
+
+        // 4. Out-of-order concurrent `listDevices()`: an older reply containing `web-self` that
+        // finishes AFTER a newer reply omitting `web-self` must NOT clear `device-removed`.
+        (controller as unknown as { compatLegacyReachedOnline: boolean }).compatLegacyReachedOnline = true;
+        let resolveStaleList!: (res: Response) => void;
+        pendingDlResponses.push(
+          () =>
+            new Promise<Response>((resolve) => {
+              resolveStaleList = resolve;
+            }),
+        );
+        dlDevicesResponse = [{ deviceId: 'other-mac', online: true, remoteControlEnabled: true }];
+        const olderListPromise = controller.listDevices();
+        const newerListPromise = controller.listDevices();
+        await newerListPromise;
+        expect(controller.getStatusSnapshot().issue).toMatchObject({
+          kind: 'device-removed',
+          detail: 'missing-from-device-list',
+        });
+        resolveStaleList(
+          new Response(
+            JSON.stringify({
+              devices: [
+                { deviceId: 'web-self', online: true, remoteControlEnabled: false },
+                { deviceId: 'other-mac', online: true, remoteControlEnabled: true },
+              ],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          ),
+        );
+        await olderListPromise;
+        expect(controller.getStatusSnapshot().issue).toMatchObject({
+          kind: 'device-removed',
+          detail: 'missing-from-device-list',
+        });
+
+        // 5. Scope guard rejects cross-account/region rejoin before any network request.
+        const rejoinCallsBeforeWrongScope = rejoinCalls;
+        await expect(
+          controller.rejoinDevice({ region: 'global', userId: 'user-a' }),
+        ).rejects.toMatchObject({ code: 'SESSION_CHANGED' });
+        expect(rejoinCalls).toBe(rejoinCallsBeforeWrongScope);
+
+        // 6. Cold startup when Agent-Net enrollment returns explicit 403 DEVICE_REVOKED falls back
+        // to Device Link while surfacing `device-removed` (`agent-net-revoked`) and keeping the
+        // local signing identity available for signed `enabled: false` transport proofs.
+        await controller.stop();
+        localStorage.removeItem(
+          (controller as unknown as { identityStorageKey: (r: string, u: string) => string }).identityStorageKey(
+            'cn',
+            'user-a',
+          ),
+        );
+        enrollStatus = 403;
+        enrollBodyOverride = { code: 'DEVICE_REVOKED', message: 'device revoked' };
+        await controller.start();
+        await env.flushMicrotasks();
+        expect(controller.getStatusSnapshot().status).toBe('online');
+        expect(controller.getStatusSnapshot().primaryEncrypted).toBe(false);
+        expect(controller.getStatusSnapshot().issue).toMatchObject({
+          kind: 'device-removed',
+          detail: 'agent-net-revoked',
+        });
+        expect(
+          (controller as unknown as { agentNetIdentity: unknown }).agentNetIdentity,
+        ).not.toBeNull();
+
+        // 7. Key mismatch (`403 DEVICE_REENROLLMENT_REQUIRES_APPROVAL` with `reportRevocation: true`)
+        // falls back to Device Link without falsely marking the browser as removed.
+        await controller.stop();
+        localStorage.removeItem(
+          (controller as unknown as { identityStorageKey: (r: string, u: string) => string }).identityStorageKey(
+            'cn',
+            'user-a',
+          ),
+        );
+        enrollStatus = 403;
+        enrollBodyOverride = {
+          code: 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL',
+          message: 'key mismatch',
+        };
+        await controller.start();
+        await env.flushMicrotasks();
+        expect(controller.getStatusSnapshot().status).toBe('online');
+        expect(controller.getStatusSnapshot().primaryEncrypted).toBe(false);
+        expect(controller.getStatusSnapshot().issue).toBeNull();
+
+        // 8. On `/directory`, non-revocation 401 (`CERTIFICATE_INVALID`) must NOT mark the
+        // browser as removed; confirmed `401 DEVICE_REVOKED` closes the live revoked Agent-Net
+        // socket, switches primary to Device Link, and surfaces `device-removed`.
+        await controller.stop();
+        enrollStatus = 200;
+        enrollBodyOverride = null;
+        await controller.start();
+        await env.flushMicrotasks();
+        expect(controller.getStatusSnapshot().primaryEncrypted).toBe(true);
+        dlDevicesResponse = [
+          { deviceId: 'web-self', online: true, remoteControlEnabled: false },
+          { deviceId: 'other-mac', online: true, remoteControlEnabled: true },
+        ];
+        directoryStatus = 401;
+        directoryErrorCode = 'CERTIFICATE_INVALID';
+        await controller.listDevices();
+        expect(controller.getStatusSnapshot().issue).toBeNull();
+        expect(controller.getStatusSnapshot().primaryEncrypted).toBe(true);
+
+        directoryErrorCode = 'DEVICE_REVOKED';
+        await controller.listDevices();
+        await vi.advanceTimersByTimeAsync(2_000);
+        await env.flushMicrotasks();
+        expect(controller.getStatusSnapshot().issue).toMatchObject({
+          kind: 'device-removed',
+          detail: 'agent-net-revoked',
+        });
+        expect(controller.getStatusSnapshot().primaryEncrypted).toBe(false);
+        expect(controller.getStatusSnapshot().status).toBe('online');
+
+        // 9. Aborted signal (e.g. standby RPC timeout) stops rejoin before dispatching any POST.
+        const abortCtrl = new AbortController();
+        abortCtrl.abort();
+        const rejoinCallsBeforeAbort = rejoinCalls;
+        await expect(
+          controller.rejoinDevice({ region: 'cn', userId: 'user-a' }, { signal: abortCtrl.signal }),
+        ).rejects.toMatchObject({ code: 'ABORTED' });
+        expect(rejoinCalls).toBe(rejoinCallsBeforeAbort);
+      } finally {
+        offEvents();
+        await controller.stop();
+        openBindingsSpy.mockRestore();
+        env.restore();
+        globalThis.fetch = origFetch;
+        Object.defineProperty(globalThis, 'localStorage', {
+          configurable: true,
+          writable: true,
+          value: origLocalStorage,
+        });
+        vi.useRealTimers();
+      }
+    });
   });
 });

@@ -442,6 +442,12 @@ export class BrowserNaraController {
   private mediaRetryDelayMs = DEFAULT_MEDIA_RETRY_DELAY_MS;
   private status: DeviceLinkStatus = 'stopped';
   private issue: DeviceLinkConnectionIssue | null = null;
+  private legacyDeviceRemovedIssue: DeviceLinkConnectionIssue | null = null;
+  private missingSelfDeviceRemovedIssue: DeviceLinkConnectionIssue | null = null;
+  private agentNetRevokedIssue: DeviceLinkConnectionIssue | null = null;
+  private compatLegacyReachedOnline = false;
+  private lastDeviceLinkSelfCheckSeq = 0;
+  private rejoinInFlight: Promise<{ agentNet: 'rejoined' | 'unavailable' }> | null = null;
   private primaryEncrypted = false;
   private presenceById = new Map<string, PresenceCacheEntry>();
   private presenceEpoch = 0;
@@ -710,12 +716,22 @@ export class BrowserNaraController {
     return changed ? next : [...devices];
   }
 
+  private effectiveIssue(): DeviceLinkConnectionIssue | null {
+    return (
+      this.issue ??
+      this.legacyDeviceRemovedIssue ??
+      this.agentNetRevokedIssue ??
+      this.missingSelfDeviceRemovedIssue
+    );
+  }
+
   getStatusSnapshot(): ControllerStatus {
+    const activeIssue = this.effectiveIssue();
     return {
       status: this.status,
       primaryEncrypted: this.status === 'online' && this.primaryEncrypted,
       agentNetActive: Boolean(this.agentNetSocket && !this.agentNetRefused),
-      issue: this.issue ? { kind: this.issue.kind, detail: this.issue.detail } : null,
+      issue: activeIssue ? { kind: activeIssue.kind, detail: activeIssue.detail } : null,
       linkedDeviceIds: [...this.linkedDevices.keys()],
       recentLogs: this.recentLogs.slice(-40),
     };
@@ -764,12 +780,20 @@ export class BrowserNaraController {
   private async officialFetch<T>(
     service: 'device-link' | 'agent-net',
     apiPath: string,
-    opts: { method?: string; body?: unknown; timeoutMs?: number; assertCurrent?: () => void } = {},
+    opts: {
+      method?: string;
+      body?: unknown;
+      timeoutMs?: number;
+      signal?: AbortSignal;
+      assertCurrent?: () => void;
+    } = {},
   ): Promise<T> {
     opts.assertCurrent?.();
     const baseUrl = this.proxyBase(service);
     const makeRequest = async (token: string) => {
       opts.assertCurrent?.();
+      const timeoutSignal = AbortSignal.timeout(opts.timeoutMs ?? 12_000);
+      const signal = opts.signal ? AbortSignal.any([timeoutSignal, opts.signal]) : timeoutSignal;
       return fetch(`${baseUrl}${apiPath}`, {
         method: opts.method ?? 'GET',
         credentials: 'same-origin',
@@ -778,7 +802,7 @@ export class BrowserNaraController {
           ...(opts.body !== undefined ? { 'content-type': 'application/json' } : {}),
         },
         body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-        signal: AbortSignal.timeout(opts.timeoutMs ?? 12_000),
+        signal,
       });
     };
 
@@ -887,10 +911,22 @@ export class BrowserNaraController {
     }
   }
 
+  private loadStoredAgentNetIdentity(region: string, userId: string): BrowserAgentNetIdentity | null {
+    try {
+      const key = this.identityStorageKey(region, userId);
+      const record = this.readStoredAgentNetIdentity(key);
+      if (!record) return null;
+      return deriveIdentityFromSeed(key, record.seed, this.auth.deviceId);
+    } catch {
+      return null;
+    }
+  }
+
   private async ensureAgentNetMember(
     region: string,
     userId: string,
     assertCurrent: () => void,
+    opts?: { rejoin?: boolean; signal?: AbortSignal },
   ): Promise<{ api: PortableAgentNetClient; identity: BrowserAgentNetIdentity }> {
     const key = this.identityStorageKey(region, userId);
     const context = key;
@@ -902,11 +938,20 @@ export class BrowserNaraController {
     }
 
     const identity = deriveIdentityFromSeed(context, record.seed, this.auth.deviceId);
+    // Publish the local signing identity before network enrollment so Device Link fallback
+    // handshakes can still sign `enabled: false` transport proofs if enrollment is refused.
+    this.agentNetIdentity = identity;
     const signer = createBrowserSigner(identity);
     const certValid = this.isAgentNetCertificateValid(record, identity, userId);
+    const forceRejoin = opts?.rejoin === true;
 
-    if (!certValid) {
-      this.log('info', '正在向官方 Agent-Net 签发本浏览器 E2EE 证书…');
+    if (forceRejoin || !certValid) {
+      this.log(
+        'info',
+        forceRejoin
+          ? '正在向官方 Agent-Net 重新加入并签发本浏览器 E2EE 证书…'
+          : '正在向官方 Agent-Net 签发本浏览器 E2EE 证书…',
+      );
       const enrollReq = {
         deviceId: identity.deviceId,
         name: this.auth.deviceName.slice(0, 64),
@@ -919,8 +964,14 @@ export class BrowserNaraController {
         '/api/agent-net/enroll',
         {
           method: 'POST',
-          body: { ...enrollReq, signature, reportRevocation: true },
+          body: {
+            ...enrollReq,
+            signature,
+            reportRevocation: true,
+            ...(forceRejoin ? { rejoin: true } : {}),
+          },
           timeoutMs: 12_000,
+          signal: opts?.signal,
           assertCurrent,
         },
       );
@@ -999,14 +1050,26 @@ export class BrowserNaraController {
     return work;
   }
 
-  async start(): Promise<void> {
+  async start(opts?: {
+    preserveAgentNetRefused?: boolean;
+    preserveMediaCache?: boolean;
+    preserveAgentNetRevokedIssue?: DeviceLinkConnectionIssue | null;
+  }): Promise<void> {
     const userId = this.auth.getUserId();
     if (!userId) return;
     const scope = `${this.auth.getRegion()}:${userId}`;
     if (this.client && this.startedScope === scope) return;
     if (this.startInFlight && this.startedScope === scope) return this.startInFlight;
     const generation = ++this.startGeneration;
-    const work = this.startInternal(this.auth.getRegion(), userId, scope, generation);
+    const work = this.startInternal(
+      this.auth.getRegion(),
+      userId,
+      scope,
+      generation,
+      opts?.preserveAgentNetRefused === true,
+      opts?.preserveMediaCache === true,
+      opts?.preserveAgentNetRevokedIssue ?? null,
+    );
     this.startInFlight = work;
     try {
       await work;
@@ -1015,16 +1078,166 @@ export class BrowserNaraController {
     }
   }
 
+  /**
+   * Rejoins this browser device after it was removed from the official account device list
+   * (4410 `device-removed` on primary/compatibility relay, explicit Agent-Net `DEVICE_REVOKED`,
+   * or absent from `/api/device-link/devices`).
+   * Follows the Desktop/Mobile contract (`docs/dev-rules/protocol-compatibility/agent-net-device-removal.md`):
+   * 1. `POST /api/device-link/rejoin` (clears removal record for this token's deviceId; 404 => unsupported).
+   * 2. Re-enrolls Agent-Net unconditionally with `rejoin: true` (falls back to Device Link if refused/unavailable
+   *    without presenting a revoked cert or issuing a second enrollment attempt on reconnect).
+   * 3. Rebuilds only this browser's controller connection with fresh state while preserving media caches.
+   * Single-flight: one click issues one round of requests with no automatic retry or polling.
+   */
+  async rejoinDevice(
+    expectedScope?: {
+      region: string;
+      userId: string;
+    },
+    opts?: { signal?: AbortSignal },
+  ): Promise<{ agentNet: 'rejoined' | 'unavailable' }> {
+    if (this.rejoinInFlight) {
+      throw Object.assign(new Error('Device rejoin already in progress'), {
+        code: 'DEVICE_REJOIN_BUSY',
+      });
+    }
+    const signal = opts?.signal;
+    if (signal?.aborted) {
+      throw Object.assign(new Error('Device rejoin aborted'), { code: 'ABORTED' });
+    }
+    const region = this.auth.getRegion();
+    const userId = this.auth.getUserId();
+    if (!userId) {
+      throw Object.assign(new Error(translateRuntime('runtime.errNotSignedIn')), {
+        code: 'UNAUTHORIZED',
+        status: 401,
+      });
+    }
+    if (
+      expectedScope &&
+      (expectedScope.region !== region || expectedScope.userId !== userId)
+    ) {
+      throw Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' });
+    }
+    const startGen = this.startGeneration;
+    const assertCurrent = () => {
+      if (signal?.aborted) {
+        throw Object.assign(new Error('Device rejoin aborted'), { code: 'ABORTED' });
+      }
+      if (
+        this.startGeneration !== startGen ||
+        this.auth.getRegion() !== region ||
+        this.auth.getUserId() !== userId
+      ) {
+        throw Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' });
+      }
+    };
+    const run = (async (): Promise<{ agentNet: 'rejoined' | 'unavailable' }> => {
+      try {
+        await this.officialFetch('device-link', '/api/device-link/rejoin', {
+          method: 'POST',
+          body: {},
+          timeoutMs: 10_000,
+          signal,
+          assertCurrent,
+        });
+      } catch (error) {
+        assertCurrent();
+        const status =
+          error && typeof error === 'object' ? (error as { status?: unknown }).status : undefined;
+        if (status === 404) {
+          throw Object.assign(new Error('DEVICE_REJOIN_UNSUPPORTED'), {
+            code: 'DEVICE_REJOIN_UNSUPPORTED',
+            status: 404,
+          });
+        }
+        throw error;
+      }
+      assertCurrent();
+
+      let agentNet: 'rejoined' | 'unavailable' = 'unavailable';
+      let keepAgentNetRefused = false;
+      let keepAgentNetRevokedIssue: DeviceLinkConnectionIssue | null = null;
+      try {
+        await this.ensureAgentNetMember(region, userId, assertCurrent, { rejoin: true, signal });
+        this.agentNetRefused = false;
+        this.agentNetRevokedIssue = null;
+        agentNet = 'rejoined';
+      } catch (error) {
+        assertCurrent();
+        const msg = error instanceof Error ? error.message : String(error);
+        // Per the rejoin contract (one enrollment attempt per click; never fall back to a
+        // locally cached revoked certificate or trigger a second enrollment during reconnect),
+        // keep Agent-Net skipped on this restart and retain the device-removed issue so the
+        // user can retry (e.g. after 409 CERTIFICATE_NOT_NEWER).
+        keepAgentNetRefused = true;
+        this.agentNetRefused = true;
+        keepAgentNetRevokedIssue = {
+          kind: 'device-removed',
+          detail: 'agent-net-rejoin-unavailable',
+          at: Date.now(),
+        };
+        this.log('warn', `Agent-Net 重新加入失败（${msg}），先恢复 Device Link 连接`);
+        agentNet = 'unavailable';
+      }
+      assertCurrent();
+
+      this.issue = null;
+      this.legacyDeviceRemovedIssue = null;
+      this.missingSelfDeviceRemovedIssue = null;
+      this.agentNetRevokedIssue = keepAgentNetRevokedIssue;
+      this.compatLegacyReachedOnline = false;
+      await this.stop({
+        preserveMediaCache: true,
+        preserveAgentNetRevokedIssue: keepAgentNetRevokedIssue,
+      });
+      if (this.auth.getRegion() !== region || this.auth.getUserId() !== userId) {
+        throw Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' });
+      }
+      if (keepAgentNetRefused) {
+        this.agentNetRefused = true;
+      }
+      await this.start({
+        preserveAgentNetRefused: keepAgentNetRefused,
+        preserveMediaCache: true,
+        preserveAgentNetRevokedIssue: keepAgentNetRevokedIssue,
+      });
+      return { agentNet };
+    })();
+
+    this.rejoinInFlight = run;
+    try {
+      return await run;
+    } finally {
+      if (this.rejoinInFlight === run) {
+        this.rejoinInFlight = null;
+      }
+    }
+  }
+
   private async startInternal(
     region: string,
     userId: string,
     scope: string,
     generation: number,
+    preserveAgentNetRefused = false,
+    preserveMediaCache = false,
+    preserveAgentNetRevokedIssue: DeviceLinkConnectionIssue | null = null,
   ): Promise<void> {
-    await this.stopInternal(false);
+    await this.stopInternal(false, {
+      preserveMediaCache,
+      preserveAgentNetRevokedIssue,
+    });
     if (this.startGeneration !== generation) return;
     this.startedScope = scope;
-    this.agentNetRefused = false;
+    if (!preserveAgentNetRefused) {
+      this.agentNetRefused = false;
+    }
+    if (this.agentNetRefused && !this.agentNetIdentity) {
+      // Reload the local Ed25519 signing identity without re-enrolling so Device Link
+      // fallback handshakes still carry signed `enabled: false` transport proofs.
+      this.agentNetIdentity = this.loadStoredAgentNetIdentity(region, userId);
+    }
     this.log('info', `Starting browser E2EE controller (region=${region.toUpperCase()}, deviceId=${this.auth.deviceId.slice(0, 8)}…)`);
 
     const isCurrent = () =>
@@ -1083,6 +1296,9 @@ export class BrowserNaraController {
     ) => {
       if (!compatLegacy || guardedCompatLegacy === compatLegacy) return;
       guardedCompatLegacy = compatLegacy;
+      if (compatLegacy.getStatus() === 'online') {
+        this.compatLegacyReachedOnline = true;
+      }
       const origConnectNow = compatLegacy.connectNow.bind(compatLegacy);
       compatLegacy.connectNow = (...args) => {
         if (stoppedLegacyForFallback === compatLegacy) return;
@@ -1090,6 +1306,15 @@ export class BrowserNaraController {
       };
       compatLegacy.onStatusChange((legacyStatus) => {
         if (isCurrent() && legacyStatus === 'online') {
+          this.compatLegacyReachedOnline = true;
+          const prevKind = this.effectiveIssue()?.kind ?? null;
+          if (this.legacyDeviceRemovedIssue !== null) {
+            this.legacyDeviceRemovedIssue = null;
+            const nextIssue = this.effectiveIssue();
+            if ((nextIssue?.kind ?? null) !== prevKind) {
+              this.emit({ type: 'issue', data: nextIssue });
+            }
+          }
           this.noteCompatLegacyOnline();
           this.emit({ type: 'compat-legacy-online', data: null });
         }
@@ -1204,6 +1429,21 @@ export class BrowserNaraController {
           onIdentityRefused: (reason) => {
             if (!isCurrentAttempt()) return false;
             this.agentNetRefused = true;
+            if (reason === 'AGENT_NET_CLOSED_4410') {
+              const prev = this.effectiveIssue();
+              this.agentNetRevokedIssue = {
+                kind: 'device-removed',
+                detail: 'agent-net-revoked',
+                at: Date.now(),
+              };
+              const next = this.effectiveIssue();
+              if (
+                (next?.kind ?? null) !== (prev?.kind ?? null) ||
+                (next?.detail ?? null) !== (prev?.detail ?? null)
+              ) {
+                this.emit({ type: 'issue', data: next });
+              }
+            }
             this.log('warn', `Agent-Net 拒绝此设备 (${reason})，回退到 Device Link Relay`);
             return true;
           },
@@ -1271,9 +1511,31 @@ export class BrowserNaraController {
       } catch (error) {
         if (!isCurrentAttempt()) return null;
         this.resetAgentNetSocketState();
+        const code =
+          error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
         const msg = error instanceof Error ? error.message : String(error);
-        if (/401|403|DEVICE_REENROLLMENT_REQUIRES_APPROVAL/.test(msg)) {
+        // With `reportRevocation: true`, `DEVICE_REVOKED` confirms removal, whereas
+        // `DEVICE_REENROLLMENT_REQUIRES_APPROVAL` can also mean an active registration has
+        // different keys; both fall back to Device Link, but only confirmed revocation sets
+        // `device-removed`.
+        const explicitlyRevoked = code === 'DEVICE_REVOKED' || /\bDEVICE_REVOKED\b/.test(msg);
+        if (explicitlyRevoked || /401|403|DEVICE_REENROLLMENT_REQUIRES_APPROVAL/.test(msg)) {
           this.agentNetRefused = true;
+        }
+        if (explicitlyRevoked) {
+          const prev = this.effectiveIssue();
+          this.agentNetRevokedIssue = {
+            kind: 'device-removed',
+            detail: 'agent-net-revoked',
+            at: Date.now(),
+          };
+          const nextIssue = this.effectiveIssue();
+          if (
+            (nextIssue?.kind ?? null) !== (prev?.kind ?? null) ||
+            (nextIssue?.detail ?? null) !== (prev?.detail ?? null)
+          ) {
+            this.emit({ type: 'issue', data: nextIssue });
+          }
         }
         this.log('warn', `Agent-Net 初始化失败（${msg}），回退到官方 Device Link Relay`);
         return null;
@@ -1451,6 +1713,7 @@ export class BrowserNaraController {
               !isCurrent() ||
               this.agentNetRefused ||
               this.issue?.kind === 'device-removed' ||
+              this.legacyDeviceRemovedIssue?.kind === 'device-removed' ||
               agentNetOpenAttempt !== attempt ||
               fallbackAttemptState.reachedOnline ||
               this.status === 'online'
@@ -1690,6 +1953,7 @@ export class BrowserNaraController {
     });
 
     facade.onConnectionIssue((issue) => {
+      if (!isCurrent()) return;
       this.issue = issue;
       if (issue) {
         this.log('warn', `Connection issue: ${issue.kind}${issue.detail ? ` (${issue.detail})` : ''}`);
@@ -1697,16 +1961,26 @@ export class BrowserNaraController {
           void this.auth.refreshAccessToken();
         }
       }
-      this.emit({ type: 'issue', data: issue });
+      this.emit({ type: 'issue', data: this.effectiveIssue() });
     });
 
     routed.onLegacyConnectionIssue((issue) => {
       if (!isCurrent()) return;
+      const prevKind = this.effectiveIssue()?.kind ?? null;
+      if (issue?.kind === 'device-removed') {
+        this.legacyDeviceRemovedIssue = issue;
+      } else if (issue === null) {
+        this.legacyDeviceRemovedIssue = null;
+      }
       if (issue) {
         this.log('warn', `Relay fallback issue: ${issue.kind}${issue.detail ? ` (${issue.detail})` : ''}`);
         if (issue.kind === 'auth-failed') {
           void this.auth.refreshAccessToken();
         }
+      }
+      const nextIssue = this.effectiveIssue();
+      if ((nextIssue?.kind ?? null) !== prevKind) {
+        this.emit({ type: 'issue', data: nextIssue });
       }
     });
 
@@ -2467,14 +2741,20 @@ export class BrowserNaraController {
     });
   }
 
-  async stop(opts?: { preserveMediaCache?: boolean }): Promise<void> {
+  async stop(opts?: {
+    preserveMediaCache?: boolean;
+    preserveAgentNetRevokedIssue?: DeviceLinkConnectionIssue | null;
+  }): Promise<void> {
     this.startGeneration += 1;
     await this.stopInternal(true, opts);
   }
 
   private async stopInternal(
     emitStatus: boolean,
-    opts?: { preserveMediaCache?: boolean },
+    opts?: {
+      preserveMediaCache?: boolean;
+      preserveAgentNetRevokedIssue?: DeviceLinkConnectionIssue | null;
+    },
   ): Promise<void> {
     this.statusOnlineEpoch += 1;
     this.disposeLifecycleListeners();
@@ -2544,6 +2824,11 @@ export class BrowserNaraController {
     this.status = 'stopped';
     this.primaryEncrypted = false;
     this.issue = null;
+    this.legacyDeviceRemovedIssue = null;
+    this.missingSelfDeviceRemovedIssue = null;
+    this.agentNetRevokedIssue = opts?.preserveAgentNetRevokedIssue ?? null;
+    this.compatLegacyReachedOnline = false;
+    this.lastDeviceLinkSelfCheckSeq = 0;
     if (emitStatus) {
       this.emit({ type: 'status', data: this.getStatusSnapshot() });
     }
@@ -2557,11 +2842,15 @@ export class BrowserNaraController {
     const selfId = this.auth.deviceId;
     const listEpoch = this.presenceEpoch;
     const listOnlineEpoch = this.statusOnlineEpoch;
+    const listConnEpoch = this.routedClient?.getConnectionEpoch?.() ?? null;
     const listPartialRenameEpoch = this.partialV2RenameEpoch;
     const listRenameEpoch = this.deviceRenameEpoch;
 
     // Fetch official Device-Link directory and Agent-Net signed directory in parallel
     // to avoid paying two sequential cross-border RTTs on every sync.
+    const compatLegacyOnlineBeforeFetch = this.compatLegacyReachedOnline;
+    const deviceLinkFallbackOnlineBeforeFetch =
+      this.status === 'online' && !this.primaryEncrypted && this.agentNetRefused;
     const agentNetDirectoryExpected = Boolean(this.agentNetApi && !this.agentNetRefused);
     const [dlResult, anResult] = await Promise.all([
       this.officialFetch<{
@@ -2586,12 +2875,19 @@ export class BrowserNaraController {
       agentNetDirectoryExpected
         ? this.agentNetApi!
             .directory(AbortSignal.timeout(8_000))
-            .then((directory) => ({ ok: true as const, directory }))
+            .then((directory) => ({ ok: true as const, directory, revoked: false as const }))
             .catch((error) => {
-              this.log('warn', `拉取 Agent-Net 名册失败：${error instanceof Error ? error.message : String(error)}`);
-              return { ok: false as const, directory: [] };
+              const code =
+                error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+              const msg = error instanceof Error ? error.message : String(error);
+              // Only explicit `DEVICE_REVOKED` confirms revocation on `/directory`; other 401s
+              // (such as `CERTIFICATE_INVALID` on an expired cert or `PROOF_INVALID`) and
+              // transport errors must not mark a still-registered browser as removed.
+              const revoked = code === 'DEVICE_REVOKED' || /\bDEVICE_REVOKED\b/.test(msg);
+              this.log('warn', `拉取 Agent-Net 名册失败：${msg}`);
+              return { ok: false as const, directory: [], revoked };
             })
-        : Promise.resolve({ ok: false as const, directory: [] }),
+        : Promise.resolve({ ok: false as const, directory: [], revoked: false as const }),
     ]);
 
     const directoryConfirmed = dlResult.ok || anResult.ok;
@@ -2601,9 +2897,11 @@ export class BrowserNaraController {
 
     // 1. Official Device-Link directory
     const legacyNameMetaById = new Map<string, { name: string; selfName?: string | null }>();
+    let selfListedInDeviceLink = false;
     if (dlResult.ok) {
       for (const d of dlResult.devices) {
         if (!d?.deviceId) continue;
+        if (d.deviceId === selfId) selfListedInDeviceLink = true;
         freshDirectoryIds.add(d.deviceId);
         const online = Boolean(d.online);
         const name = d.name || d.deviceName || d.selfName || d.deviceId.slice(0, 8);
@@ -2627,9 +2925,76 @@ export class BrowserNaraController {
           isSelf: d.deviceId === selfId,
         });
       }
+      if (
+        this.startGeneration === startGen &&
+        this.statusOnlineEpoch === listOnlineEpoch &&
+        directorySeq >= this.lastDeviceLinkSelfCheckSeq &&
+        (listConnEpoch === null || this.routedClient?.getConnectionEpoch?.() === listConnEpoch)
+      ) {
+        this.lastDeviceLinkSelfCheckSeq = directorySeq;
+        const prevKind = this.effectiveIssue()?.kind ?? null;
+        if (selfListedInDeviceLink) {
+          if (this.missingSelfDeviceRemovedIssue !== null) {
+            this.missingSelfDeviceRemovedIssue = null;
+            const nextIssue = this.effectiveIssue();
+            if ((nextIssue?.kind ?? null) !== prevKind) {
+              this.emit({ type: 'issue', data: nextIssue });
+            }
+          }
+        } else if (
+          this.status === 'online' &&
+          ((compatLegacyOnlineBeforeFetch && this.primaryEncrypted && !this.agentNetRefused) ||
+            (deviceLinkFallbackOnlineBeforeFetch && !this.primaryEncrypted && this.agentNetRefused))
+        ) {
+          if (this.missingSelfDeviceRemovedIssue === null) {
+            this.missingSelfDeviceRemovedIssue = {
+              kind: 'device-removed',
+              detail: 'missing-from-device-list',
+              at: Date.now(),
+            };
+            this.log(
+              'warn',
+              'This browser device is absent from the official Device Link device list; peers will reject Agent-Net handshakes until rejoined',
+            );
+            const nextIssue = this.effectiveIssue();
+            if ((nextIssue?.kind ?? null) !== prevKind) {
+              this.emit({ type: 'issue', data: nextIssue });
+            }
+          }
+        }
+      }
     }
 
     // 2. Agent-Net signed directory (authoritative for encrypted-only devices)
+    if (anResult.revoked && this.startGeneration === startGen) {
+      this.agentNetRefused = true;
+      const liveSocket = this.agentNetSocket;
+      const relayAlreadyActive =
+        !liveSocket && !this.primaryEncrypted && this.status === 'online';
+      const prev = this.effectiveIssue();
+      const nextDetail =
+        relayAlreadyActive && dlResult.ok && selfListedInDeviceLink
+          ? 'agent-net-rejoin-unavailable'
+          : 'agent-net-revoked';
+      this.agentNetRevokedIssue = {
+        kind: 'device-removed',
+        detail: nextDetail,
+        at: Date.now(),
+      };
+      const nextIssue = this.effectiveIssue();
+      if (
+        (nextIssue?.kind ?? null) !== (prev?.kind ?? null) ||
+        (nextIssue?.detail ?? null) !== (prev?.detail ?? null)
+      ) {
+        this.emit({ type: 'issue', data: nextIssue });
+      }
+      // Close any live revoked Agent-Net socket so RoutedDeviceLinkClient immediately
+      // falls back to the Device Link relay instead of continuing to route on the revoked socket.
+      if (liveSocket) {
+        this.agentNetSocket = null;
+        liveSocket.close(1006);
+      }
+    }
     if (anResult.ok) {
       this.lastDirectorySuccessAt = Date.now();
       for (const entry of anResult.directory) {
