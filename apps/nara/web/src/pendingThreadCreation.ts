@@ -178,15 +178,52 @@ export function isPendingCreationConfirmedByMessage(
 }
 
 /**
+ * The host re-sends a stored plan row once, when its turn ends: closed after a successful turn
+ * (`terminalPlanSnapshot`) or marked as stopped short (`turnCompleted: false`). Nothing writes
+ * that row afterwards, so this version can never be older than the one already held.
+ */
+function isClosingPlanRow(message: RawMessage): boolean {
+  if (message.role !== 'tool_use') return false;
+  let content: unknown = message.content;
+  if (typeof content === 'string') {
+    try {
+      content = JSON.parse(content);
+    } catch {
+      return false;
+    }
+  }
+  if (!content || typeof content !== 'object') return false;
+  const record = content as Record<string, unknown>;
+  return record.terminalPlanSnapshot === true || record.turnCompleted === false;
+}
+
+/**
+ * Returns `prev` with the held row of `incoming.id` replaced by `incoming`, when `incoming` is a
+ * plan row's closing version; `null` when it is not, or no row holds that id.
+ */
+export function replaceWithClosingPlanRow(
+  prev: readonly RawMessage[],
+  incoming: RawMessage,
+): RawMessage[] | null {
+  if (!incoming.id || !isClosingPlanRow(incoming)) return null;
+  const heldIdx = prev.findIndex((m) => m.id === incoming.id);
+  if (heldIdx < 0) return null;
+  const next = [...prev];
+  next[heldIdx] = { ...prev[heldIdx], ...incoming };
+  return next;
+}
+
+/**
  * Merges a pushed authoritative message into the current transcript, replacing any
  * optimistic placeholder that shares the same `clientId` (optimistic items lack `id`).
+ * A row already held is kept as is, except for a plan row's closing version.
  */
 export function upsertPushedMessage(
   prev: readonly RawMessage[],
   incoming: RawMessage,
 ): RawMessage[] {
   if (incoming.id && prev.some((m) => m.id === incoming.id)) {
-    return prev as RawMessage[];
+    return replaceWithClosingPlanRow(prev, incoming) ?? (prev as RawMessage[]);
   }
   if (incoming.clientId) {
     const idx = prev.findIndex((m) => m.clientId === incoming.clientId);

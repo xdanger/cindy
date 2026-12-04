@@ -165,7 +165,7 @@ import {
   resolvePagedMessages,
   unwrapMessages,
 } from '../messageOrder';
-import type { PendingThreadCreation } from '../pendingThreadCreation';
+import { replaceWithClosingPlanRow, type PendingThreadCreation } from '../pendingThreadCreation';
 import {
   normalizeAgentKindToHarness,
   normalizeModelSpeed,
@@ -1913,7 +1913,10 @@ export class BrowserNaraRuntime {
             const dup = prevList.some(
               (m) => (m.id && m.id === msg.id) || (m.clientId && m.clientId === msg.clientId),
             );
-            if (!dup) {
+            const closed = replaceWithClosingPlanRow(prevList, msg);
+            if (closed) {
+              this.setMemThreadMessages(threadKey, { ...existing, messages: closed });
+            } else if (!dup) {
               this.setMemThreadMessages(threadKey, { ...existing, messages: [...prevList, msg] });
             }
           }
@@ -2997,7 +3000,10 @@ export class BrowserNaraRuntime {
         const dupInBuf = inFlightBuf.some(
           (m) => (m.id && m.id === msg.id) || (m.clientId && m.clientId === msg.clientId),
         );
-        if (!dupInBuf) {
+        const closedBuf = replaceWithClosingPlanRow(inFlightBuf, msg);
+        if (closedBuf) {
+          inFlightBuf.splice(0, inFlightBuf.length, ...closedBuf);
+        } else if (!dupInBuf) {
           inFlightBuf.push(msg);
           if (inFlightBuf.length > DEFAULT_MAX_MESSAGES_PER_THREAD) {
             inFlightBuf.splice(0, inFlightBuf.length - DEFAULT_MAX_MESSAGES_PER_THREAD);
@@ -3012,7 +3018,12 @@ export class BrowserNaraRuntime {
           prevList.some(
             (m) => (m.id && m.id === msg.id) || (m.clientId && m.clientId === msg.clientId),
           ) || isMessageCoveredByHistoryWork(msg, prevList);
-        if (!dup) {
+        const closed = replaceWithClosingPlanRow(prevList, msg);
+        if (closed) {
+          const updated = { ...existing, messages: closed };
+          this.setMemThreadMessages(threadKey, updated);
+          this.persistThreadMessagesIfChanged(scope, this.scopeGeneration, threadKey, updated);
+        } else if (!dup) {
           const prevOldestId = prevList[0]?.id?.trim() || null;
           // Sort before truncating so we can distinguish normal tail growth from a delayed
           // out-of-order push older than the full hot tail.
@@ -4759,7 +4770,10 @@ export class BrowserNaraRuntime {
             mergedList.some(
               (m) => (m.id && m.id === pushed.id) || (m.clientId && m.clientId === pushed.clientId),
             ) || isBufferedPushCoveredByHistoryWork(pushed, mergedList);
-          if (!dup) mergedList.push(pushed);
+          // The read may predate the write that closed a plan row; its buffered closing version wins.
+          const closed = replaceWithClosingPlanRow(mergedList, pushed);
+          if (closed) mergedList = closed;
+          else if (!dup) mergedList.push(pushed);
         }
         const midFlightTurnCosts = this.inFlightTurnCostPatches.get(threadId);
         if (midFlightTurnCosts && midFlightTurnCosts.size > 0) {
