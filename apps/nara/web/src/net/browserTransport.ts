@@ -30,6 +30,15 @@ const CONNECT_TIMEOUT_MS = 5_000;
 const DRAIN_TIMEOUT_MS = 2_000;
 const DATA = 0x44;
 const CONTROL = 0x43;
+// Noise handshake datagram types in packages/agent-net-core/src/{secure,admission}.rs.
+// Data packets have top 3 bits `101` (0xa0..0xbf) and never overlap these `100` types.
+const NOISE_INITIATION = 0x81;
+const NOISE_RESPONSE = 0x82;
+const NOISE_COOKIE_REPLY = 0x83;
+const isNoiseHandshakeDatagram = (datagram: Uint8Array): boolean => {
+  const kind = datagram[0];
+  return kind === NOISE_INITIATION || kind === NOISE_RESPONSE || kind === NOISE_COOKIE_REPLY;
+};
 // Must match canonical Agent-Net wire constants in packages/agent-net/src/types.ts.
 const AGENT_NET_SESSION_V1 = 'agent-net-session-v1';
 const AGENT_NET_SESSION_V2 = 'agent-net-session-v2';
@@ -453,6 +462,7 @@ class BrowserCoreChannel implements PeerChannel {
     if (this.events.closed) return;
     if (this.webrtcDeviceId && this.webrtcPort) {
       this.webrtcOverlay?.detachPeer(this.webrtcDeviceId, this.webrtcPort);
+      this.webrtcPort = null;
     }
     this.events.close();
     if (options?.drain === false) {
@@ -506,7 +516,10 @@ export async function createBrowserCoreTransport(
     let link = links.get(relayId);
     if (!link) {
       link = endpoint.createLink((datagram) => {
-        if (webrtcOverlay?.send(relayId, datagram)) return;
+        // Noise handshakes establish a brand-new connection over the relay and must never be
+        // routed through an older connection's WebRTC DataChannel (which may be silently dead
+        // after iOS/OS sleep until its ping timeout fires).
+        if (!isNoiseHandshakeDatagram(datagram) && webrtcOverlay?.send(relayId, datagram)) return;
         relay?.uplink.send(relayId, datagram);
       }, 1);
       links.set(relayId, link);
@@ -533,7 +546,25 @@ export async function createBrowserCoreTransport(
   };
 
   endpoint.on('connection', (connection: BrowserWasmConnection) => {
-    options.onIncoming(channelFor(connection));
+    // accept() authenticates the Noise initiation, but the peer has not yet
+    // confirmed this handshake (high-RTT retransmissions or simultaneous dials
+    // can leave unconfirmed slots). Install stream readers now, and only hand
+    // the channel to AgentNetSocket once the peer confirms it (`established`),
+    // matching Desktop `createCoreTransport` and `NativeTransport`.
+    const channel = channelFor(connection);
+    if (connection.established) {
+      if (!connection.closed) options.onIncoming(channel);
+      return;
+    }
+    const onEstablished = () => {
+      connection.off('close', onClose);
+      if (!connection.closed) options.onIncoming(channel);
+    };
+    const onClose = () => {
+      connection.off('established', onEstablished);
+    };
+    connection.once('established', onEstablished);
+    connection.once('close', onClose);
   });
 
   return {
