@@ -60,13 +60,13 @@ export function readMessageSender(
     (envelope.orcaSource === 'lead' || envelope.orcaSource === 'worker')
       ? envelope.orcaSource
       : undefined;
-  const orcaOrigin = origin?.kind === 'orca' ? origin : null;
 
-  if (orcaSource || orcaOrigin) {
-    const batchCount = orcaAutoBridgeBatchCount(orcaOrigin);
+  // Only the host's stamp says an agent sent the row: anyone can type the envelope's JSON.
+  if (origin?.kind === 'orca') {
+    const batchCount = orcaAutoBridgeBatchCount(origin);
     if (batchCount !== undefined) return { kind: 'workers', count: batchCount };
-    const label = readText(orcaOrigin?.senderLabel);
-    const target = orcaOrigin ? readSenderTarget(orcaOrigin) : {};
+    const label = readText(origin.senderLabel);
+    const target = readSenderTarget(origin);
     if ((orcaSource ?? (label?.toLowerCase() === 'lead' ? 'lead' : 'worker')) === 'lead') {
       return { kind: 'lead', ...target };
     }
@@ -75,7 +75,7 @@ export function readMessageSender(
       // The host falls back to "Worker" / "Lead" when it cannot find the role.
       ...(label && !/^(lead|worker)$/i.test(label) ? { role: label } : {}),
       ...target,
-      ...(orcaOrigin?.autoBridge === true ? { auto: true } : {}),
+      ...(origin.autoBridge === true ? { auto: true } : {}),
     };
   }
 

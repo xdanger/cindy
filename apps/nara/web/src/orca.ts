@@ -354,8 +354,9 @@ export function saveOrcaPanelCollapsed(collapsed: boolean): void {
 }
 
 /**
- * Where the link on a message another agent sent leads: a Worker of this Lead opens in its
- * collaboration panel, anything else as a thread. Null when there is nowhere to go.
+ * The thread of the agent that sent a message into `thread`, and the Worker it is when it
+ * belongs to this Lead's roster (it then opens in the collaboration panel, and a Worker on
+ * another device is addressed there). Null when the host named no sending task.
  *
  * @param workers the roster of `thread` when it is the Lead on screen
  */
@@ -363,18 +364,17 @@ export function resolveMessageSenderTarget(
   thread: Pick<UnifiedThread, 'executorId'>,
   sender: TranscriptMessageSender,
   workers: readonly OrcaTeamWorker[],
-  hasThread: (threadKey: string) => boolean,
-): { kind: 'worker'; worker: OrcaTeamWorker } | { kind: 'thread'; threadId: string } | null {
+): { threadId: string; worker?: OrcaTeamWorker } | null {
   if (sender.kind === 'workers' || !sender.sessionId) return null;
   const { sessionId, deviceId } = sender;
-  if (sender.kind === 'worker') {
-    const worker = workers.find((w) =>
-      deviceId
-        ? w.executionDevice?.deviceId === deviceId && w.executionDevice.remoteSessionId === sessionId
-        : w.sessionId === sessionId,
-    );
-    if (worker) return { kind: 'worker', worker };
-  }
-  const threadId = makeThreadKey(deviceId ?? thread.executorId, sessionId);
-  return hasThread(threadId) ? { kind: 'thread', threadId } : null;
+  const worker =
+    sender.kind === 'worker'
+      ? workers.find((w) =>
+          deviceId
+            ? w.executionDevice?.deviceId === deviceId && w.executionDevice.remoteSessionId === sessionId
+            : w.sessionId === sessionId,
+        )
+      : undefined;
+  if (worker) return { threadId: resolveWorkerThreadKey(thread.executorId, worker), worker };
+  return { threadId: makeThreadKey(deviceId ?? thread.executorId, sessionId) };
 }

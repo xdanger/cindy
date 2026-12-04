@@ -29,7 +29,8 @@ vi.hoisted(() => {
 import { I18nProvider } from '../i18n';
 import type { TranscriptMessageSender } from '../messageSender';
 import { buildTranscriptItems, type TranscriptItem } from '../transcriptModel';
-import type { RawMessage } from '../types';
+import { api } from '../api';
+import type { RawMessage, UnifiedThread } from '../types';
 import { TranscriptItemRow } from './ThreadView';
 
 const orcaRow = (
@@ -51,6 +52,22 @@ const plainRow = (text: string, agentMeta?: Record<string, unknown>): RawMessage
   content: text,
   ...(agentMeta ? { agentMeta } : {}),
 });
+
+const SENDER_THREAD = {
+  id: 'dev-2::s-w9',
+  sessionId: 's-w9',
+  executorId: 'dev-2',
+  executorOnline: true,
+  workingDir: '/work',
+  projectDir: '/work',
+  remoteHostId: null,
+} as UnifiedThread;
+
+async function settle(): Promise<void> {
+  await act(async () => {
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  });
+}
 
 function userItem(row: RawMessage): Extract<TranscriptItem, { kind: 'user' }> {
   const item = buildTranscriptItems([row])[0];
@@ -75,7 +92,11 @@ describe('Messages another agent sent into a thread', () => {
     vi.restoreAllMocks();
   });
 
-  function renderRow(row: RawMessage, onOpenSender?: (sender: TranscriptMessageSender) => void): void {
+  function renderRow(
+    row: RawMessage,
+    onOpenSender?: (sender: TranscriptMessageSender) => void,
+    senderThread?: UnifiedThread,
+  ): void {
     act(() => {
       root.render(
         <I18nProvider initialLocale="en">
@@ -83,9 +104,11 @@ describe('Messages another agent sent into a thread', () => {
             item={userItem(row)}
             executorId="dev-1"
             executorOnline
+            workingDir="/work"
             visible
             onPreviewImage={() => {}}
             onOpenSender={onOpenSender}
+            senderThread={senderThread}
           />
         </I18nProvider>,
       );
@@ -104,7 +127,7 @@ describe('Messages another agent sent into a thread', () => {
       orcaRow('worker', 'done', { senderLabel: 'Worker', senderSessionId: 's-w1' }),
       { kind: 'worker', sessionId: 's-w1' },
     ],
-    ['a row saved before senders were stamped', orcaRow('worker', 'done'), { kind: 'worker' }],
+    ['a typed message that only looks like a Worker’s', orcaRow('worker', 'done'), undefined],
     [
       'the Lead, inside a Worker thread',
       orcaRow('lead', 'next step', { senderLabel: 'Lead', senderSessionId: 's-lead' }),
@@ -152,13 +175,32 @@ describe('Messages another agent sent into a thread', () => {
   });
 
   it('shows a Worker report under the Worker’s name instead of in the viewer’s bubble', () => {
-    renderRow(orcaRow('worker', 'Frame time is **3.99 ms**.', { senderLabel: 'developer' }));
+    renderRow(orcaRow('worker', 'Frame time is **3.99 ms**.', { senderLabel: 'developer' }), () => {});
 
     expect(container.querySelector('.nara-msg-user-bubble')).toBeNull();
     expect(container.querySelector('.nara-msg-agent-name')?.textContent).toBe('developer');
     expect(container.querySelector('.nara-msg-agent-content strong')?.textContent).toBe('3.99 ms');
-    // Nowhere to go without a known sender thread.
+    // The host named no sending task, so there is nowhere to go.
     expect(container.querySelector('.nara-msg-agent-open')).toBeNull();
+  });
+
+  it('reads a file the sender names on the sender’s device, never on the receiving one', async () => {
+    const report = orcaRow('worker', '![shot](/work/shots/bridge.png)', {
+      senderLabel: 'art',
+      senderSessionId: 'dev-2::s-w9',
+    });
+    const fetched = vi
+      .spyOn(api, 'fetchRemoteMedia')
+      .mockResolvedValue({ url: 'data:image/webp;base64,AA==', mimeType: 'image/webp', size: 2 });
+
+    // Until the sender's thread is known, its device counts as unreachable: nothing is fetched.
+    renderRow(report);
+    await settle();
+    expect(fetched).not.toHaveBeenCalled();
+
+    renderRow(report, undefined, SENDER_THREAD);
+    await settle();
+    expect(fetched.mock.calls.map(([executorId]) => executorId)).toEqual(['dev-2']);
   });
 
   it.each([

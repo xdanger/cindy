@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type ReactNode } from 'react';
 import { ArrowUpRight, Bot, ChevronDown, Crown, Forward, TriangleAlert, Zap } from 'lucide-react';
 import { useI18n, type MessageKey } from '../i18n';
 import { messageSenderDisplay, type TranscriptMessageSender } from '../messageSender';
@@ -62,6 +62,10 @@ export function AgentMessage({
   }, [expanded]);
 
   const foldable = expanded || overflowing;
+  // A link or button under the fold must not take keyboard focus unseen.
+  const revealOnFocus = (event: FocusEvent<HTMLDivElement>) => {
+    if (!expanded && overflowing && event.target.matches(':focus-visible')) setExpanded(true);
+  };
   const toggle = () => setExpanded((value) => !value);
   const name = senderName(sender, t);
   const Glyph = sender.kind === 'lead' ? Crown : sender.kind === 'task' ? Forward : Bot;
@@ -131,6 +135,7 @@ export function AgentMessage({
         <div
           ref={bodyRef}
           className={`nara-msg-agent-body ${expanded ? '' : 'is-folded'} ${!expanded && overflowing ? 'is-cut' : ''}`}
+          onFocus={revealOnFocus}
         >
           <div ref={contentRef} className="nara-msg-agent-content">
             {attachments}

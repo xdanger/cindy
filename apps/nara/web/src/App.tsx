@@ -6323,25 +6323,22 @@ export function App() {
   const orcaWorkers = orcaTeam.workers;
   const resolveSenderTarget = useCallback(
     (thread: UnifiedThread, sender: TranscriptMessageSender) =>
-      resolveMessageSenderTarget(
-        thread,
-        sender,
-        thread.id === senderLeadId ? orcaWorkers : [],
-        (threadId) => threadById.has(threadId),
-      ),
-    [senderLeadId, orcaWorkers, threadById],
+      resolveMessageSenderTarget(thread, sender, thread.id === senderLeadId ? orcaWorkers : []),
+    [senderLeadId, orcaWorkers],
   );
-  const canOpenMessageSender = useCallback(
-    (thread: UnifiedThread, sender: TranscriptMessageSender) =>
-      resolveSenderTarget(thread, sender) !== null,
-    [resolveSenderTarget],
+  const resolveMessageSenderThread = useCallback(
+    (thread: UnifiedThread, sender: TranscriptMessageSender) => {
+      const target = resolveSenderTarget(thread, sender);
+      return target ? threadById.get(target.threadId) : undefined;
+    },
+    [resolveSenderTarget, threadById],
   );
   const selectOrcaWorker = orcaTeam.selectWorker;
   const handleOpenMessageSender = useCallback(
     (thread: UnifiedThread, sender: TranscriptMessageSender) => {
       const target = resolveSenderTarget(thread, sender);
       if (!target) return;
-      if (target.kind === 'thread') {
+      if (!target.worker) {
         handleOpenThreadById(target.threadId);
         return;
       }
@@ -7930,7 +7927,7 @@ export function App() {
               onOpenAutomation={handleOpenAutomation}
               onOpenAutomationById={handleOpenAutomationById}
               onOpenMessageSender={handleOpenMessageSender}
-              canOpenMessageSender={canOpenMessageSender}
+              resolveMessageSenderThread={resolveMessageSenderThread}
               onScheduleHydrated={handleScheduleHydrated}
               buddyId={workspaceNavSection === 'buddy' ? (activeBuddy?.id ?? null) : null}
               forkingMessageClientId={forkingMessageClientId}

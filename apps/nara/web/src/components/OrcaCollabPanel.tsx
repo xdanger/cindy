@@ -547,6 +547,10 @@ export function OrcaCollabPanel({
             onSteerQueuedInput={workerSession.onSteerQueuedInput}
             onArchiveToggle={async () => undefined}
             onResolveInteraction={workerSession.onResolveInteraction}
+            // Files the Lead names live on the Lead's device, which a Worker's may not be.
+            resolveMessageSenderThread={(_thread, sender) =>
+              sender.kind === 'lead' ? leadThread : undefined
+            }
             onToast={onToast}
           />
         )}

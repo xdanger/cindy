@@ -253,11 +253,11 @@ describe('Orca collaboration projection and routing helpers', () => {
   });
   // Test value:
   // - Production entry & observable result: `resolveMessageSenderTarget`, which decides whether the link on a message another agent sent selects a Worker in the Lead's panel, opens a thread, or is not shown.
-  // - Rule basis: a cross-device Worker is addressed by `executionDevice.deviceId::remoteSessionId` (same rule as `resolveWorkerThreadKey`); a sender with no reachable thread must not get a dead link.
+  // - Rule basis: a cross-device Worker is addressed by `executionDevice.deviceId::remoteSessionId` (same rule as `resolveWorkerThreadKey`), which is also where the files its report names are read; a sender the host did not name gets no link.
   // - Coverage gap: sender links are new; nothing covered matching a stamped sender against the roster.
-  // - Minimal failing input: a Worker sender `{ sessionId: 's-real-b', deviceId: 'dev-b' }` against a roster whose Worker runs on `dev-b`.
+  // - Minimal failing input: a Worker sender `{ sessionId: 's-proxy' }` whose roster entry runs on `dev-b`; resolving it to `dev-a::s-proxy` would read its files off the Lead's device.
   // - Tier: unit
-  it('leads a sender link to the Worker in the panel, to a thread, or nowhere', () => {
+  it('resolves a message sender to its Worker and its real thread, or to nothing', () => {
     const local = makeWorker({ workerId: 'w1', sessionId: 's-w1' });
     const remote = makeWorker({
       workerId: 'w2',
@@ -265,22 +265,27 @@ describe('Orca collaboration projection and routing helpers', () => {
       executionDevice: { deviceId: 'dev-b', remoteSessionId: 's-real-b', deviceName: 'Linux Box', reachable: true },
     });
     const lead = { executorId: 'dev-a' };
-    const known = (...ids: string[]) => (id: string) => ids.includes(id);
 
+    expect(resolveMessageSenderTarget(lead, { kind: 'worker', sessionId: 's-w1' }, [local, remote])).toEqual({
+      threadId: 'dev-a::s-w1',
+      worker: local,
+    });
+    // The Lead's device only holds a stand-in for a Worker that runs elsewhere.
+    expect(resolveMessageSenderTarget(lead, { kind: 'worker', sessionId: 's-proxy' }, [local, remote])).toEqual({
+      threadId: 'dev-b::s-real-b',
+      worker: remote,
+    });
     expect(
-      resolveMessageSenderTarget(lead, { kind: 'worker', sessionId: 's-w1' }, [local, remote], known()),
-    ).toEqual({ kind: 'worker', worker: local });
-    expect(
-      resolveMessageSenderTarget(lead, { kind: 'worker', sessionId: 's-real-b', deviceId: 'dev-b' }, [local, remote], known()),
-    ).toEqual({ kind: 'worker', worker: remote });
-    // A Worker that left the roster still opens as a thread while that thread is known.
-    expect(
-      resolveMessageSenderTarget(lead, { kind: 'worker', sessionId: 's-gone' }, [local], known('dev-a::s-gone')),
-    ).toEqual({ kind: 'thread', threadId: 'dev-a::s-gone' });
-    expect(
-      resolveMessageSenderTarget(lead, { kind: 'task', sessionId: 's-9', deviceId: 'dev-c' }, [], known('dev-c::s-9')),
-    ).toEqual({ kind: 'thread', threadId: 'dev-c::s-9' });
-    expect(resolveMessageSenderTarget(lead, { kind: 'lead', sessionId: 's-lead' }, [], known())).toBeNull();
-    expect(resolveMessageSenderTarget(lead, { kind: 'workers', count: 3 }, [local], known())).toBeNull();
+      resolveMessageSenderTarget(lead, { kind: 'worker', sessionId: 's-real-b', deviceId: 'dev-b' }, [local, remote]),
+    ).toEqual({ threadId: 'dev-b::s-real-b', worker: remote });
+    // A Worker that left the roster, and any other task, open as a thread.
+    expect(resolveMessageSenderTarget(lead, { kind: 'worker', sessionId: 's-gone' }, [local])).toEqual({
+      threadId: 'dev-a::s-gone',
+    });
+    expect(resolveMessageSenderTarget(lead, { kind: 'task', sessionId: 's-9', deviceId: 'dev-c' }, [])).toEqual({
+      threadId: 'dev-c::s-9',
+    });
+    expect(resolveMessageSenderTarget(lead, { kind: 'task', title: 'Notes' }, [])).toBeNull();
+    expect(resolveMessageSenderTarget(lead, { kind: 'workers', count: 3 }, [local])).toBeNull();
   });
 });
