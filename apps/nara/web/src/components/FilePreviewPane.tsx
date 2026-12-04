@@ -35,6 +35,7 @@ import { downloadDesktopMedia, downloadResolvedUrl } from '../desktopMedia';
 import { SOURCE_CHUNK_LINES, highlightSource, languageForFile, type SourceLine } from '../fileHighlight';
 import {
   FILE_PREVIEW_MAX_BYTES,
+  FilePreviewGoneError,
   FilePreviewOversizeError,
   HTML_PREVIEW_MAX_BYTES,
   MARKDOWN_RENDER_MAX_CHARS,
@@ -573,7 +574,7 @@ export function FilePreviewPane({
 }: {
   target: FilePreviewTarget;
   mediaContext: MarkdownMediaContext;
-  /** On screen now. A pane kept in a background tab reads nothing and runs no page. */
+  /** In front in its thread. A pane kept in a background tab asks the device for nothing. */
   active?: boolean;
   /** The agent is working: when it stops, the file may have changed and is read again. */
   agentRunning?: boolean;
@@ -627,7 +628,8 @@ export function FilePreviewPane({
 
   /**
    * Reads the file. A quiet read replaces what is shown only when the file changed, and a quiet
-   * read that fails leaves it alone: the reader keeps the text they have.
+   * read that fails in passing leaves it alone: the reader keeps the text they have. A file the
+   * device says is gone, withheld or now too large is no longer shown as if it were still there.
    */
   const read = useCallback(
     (quiet: boolean) => {
@@ -662,7 +664,7 @@ export function FilePreviewPane({
         (error: unknown) => {
           if (controller.signal.aborted) return;
           const oversize = error instanceof FilePreviewOversizeError;
-          const keepsText = quiet && !oversize;
+          const keepsText = quiet && !oversize && !(error instanceof FilePreviewGoneError);
           if (!keepsText) setLoad({ phase: 'unavailable', reason: oversize ? 'oversize' : 'failed' });
           landed(keepsText);
         },
@@ -687,40 +689,34 @@ export function FilePreviewPane({
     read(current.phase === 'text');
   }, [readable, read]);
 
+  const wasVisibleRef = useRef(false);
   useEffect(
     () => () => {
       controllerRef.current?.abort();
       // A pane whose effects are run again starts over instead of waiting on the read it gave up.
       readingRef.current = false;
+      wasVisibleRef.current = false;
     },
     [],
   );
 
-  // Coming on screen: the first read, or a fresh look at a file last read a while ago.
-  useEffect(() => {
-    if (visible) refresh();
-  }, [visible, refresh]);
-
-  // The agent finishing a turn is when the file is most likely to have changed.
+  // The reasons to read, taken together so that several at once make one read:
+  // - coming on screen: the first read, or a fresh look at a file last read a while ago;
+  // - the agent finishing a turn, which is when the file is most likely to have changed;
+  // - the device coming back: it is asked for a file it could not send before, and for one it did
+  //   send, which may have changed while the device was out of reach.
   const wasRunningRef = useRef(agentRunning);
-  useEffect(() => {
-    const turnEnded = wasRunningRef.current && !agentRunning;
-    wasRunningRef.current = agentRunning;
-    if (!turnEnded) return;
-    staleRef.current = true;
-    refresh();
-  }, [agentRunning, refresh]);
-
-  // A device that comes back is asked for a file it could not send before, and for one it did
-  // send: that one may have changed while the device was out of reach.
   const wasOnlineRef = useRef(executorOnline);
   useEffect(() => {
+    const shown = visible && !wasVisibleRef.current;
+    const turnEnded = wasRunningRef.current && !agentRunning;
     const cameOnline = executorOnline && !wasOnlineRef.current;
+    wasVisibleRef.current = visible;
+    wasRunningRef.current = agentRunning;
     wasOnlineRef.current = executorOnline;
-    if (!cameOnline) return;
-    staleRef.current = true;
-    refresh();
-  }, [executorOnline, refresh]);
+    if (turnEnded || cameOnline) staleRef.current = true;
+    if (shown || turnEnded || cameOnline) refresh();
+  }, [visible, agentRunning, executorOnline, refresh]);
 
   useEffect(() => {
     if (!copied) return;
@@ -788,8 +784,9 @@ export function FilePreviewPane({
     () => (rendered === 'html' && text !== null ? prepareHtmlPreviewSrcDoc(text, previewBridgeToken) : ''),
     [rendered, text, previewBridgeToken],
   );
-  // A page keeps running, and playing sound, wherever it is kept; out of sight it is put away.
-  const runPage = rendered === 'html' && active;
+  // A page is kept while its tab is in the background, as a browser keeps one: coming back finds
+  // it where it was left, not started over. Closing the tab ends it.
+  const runPage = rendered === 'html';
 
   // Receive Escape / boundary Tab notifications posted from the nested opaque-origin HTML preview iframe.
   useEffect(() => {

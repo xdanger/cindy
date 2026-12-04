@@ -492,10 +492,10 @@ describe('opening a step file', () => {
       vi.advanceTimersByTime(3_000);
       await renderFileTab(tabId, { active: true, agentRunning: true });
       expect(fetchMedia).toHaveBeenCalledTimes(2);
-      fetchMedia.mockRejectedValueOnce(new Error('媒体文件不存在或不可读'));
+      fetchMedia.mockRejectedValueOnce(new Error('DEVICE_LINK_TIMEOUT'));
       await renderFileTab(tabId, { active: true, agentRunning: false });
       expect(fetchMedia).toHaveBeenCalledTimes(3);
-      // A quiet read that fails leaves the reader the text they have.
+      // A quiet read that fails in passing leaves the reader the text they have.
       expect(source()).toEqual(['v2', 'more']);
 
       // A turn ending right after a read is still read: only flicking between tabs is held back.
@@ -522,6 +522,20 @@ describe('opening a step file', () => {
       expect(fetchMedia).toHaveBeenCalledTimes(5);
       await showPage('visible');
       expect(fetchMedia).toHaveBeenCalledTimes(6);
+
+      // Coming back to the tab in the same moment a turn ends is one reason to read, not two.
+      await renderFileTab(tabId, { active: false, agentRunning: true });
+      await renderFileTab(tabId, { active: true, agentRunning: false });
+      expect(fetchMedia).toHaveBeenCalledTimes(7);
+
+      // The device saying the file is gone is not a passing failure: the old text is not left up
+      // as if the file were still there.
+      await renderFileTab(tabId, { active: true, agentRunning: true });
+      fetchMedia.mockRejectedValueOnce(new Error('[MEDIA_SOURCE_MISSING] Media source is missing on this Host'));
+      await renderFileTab(tabId, { active: true, agentRunning: false });
+      expect(fetchMedia).toHaveBeenCalledTimes(8);
+      expect(source()).toEqual([]);
+      expect(container.querySelector('.nara-file-preview-status')?.textContent).toContain("Couldn't open this file");
     } finally {
       vi.useRealTimers();
     }

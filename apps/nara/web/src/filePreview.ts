@@ -243,6 +243,23 @@ export class FilePreviewOversizeError extends Error {
   }
 }
 
+/** The device says the file is not there, or not to be had: nothing a later try would change. */
+export class FilePreviewGoneError extends Error {
+  constructor() {
+    super('FILE_PREVIEW_GONE');
+    this.name = 'FilePreviewGoneError';
+  }
+}
+
+/**
+ * The device's own words for a file that is missing or that it will not hand over. Anything else
+ * (a dropped connection, a timeout) may pass, and is not taken for this.
+ */
+function isGoneRefusal(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  return /\[MEDIA_SOURCE_MISSING\]|\[PERMISSION_DENIED\]|不存在或不可读|已阻止远程取件/.test(message);
+}
+
 /** The device words its size refusal differently by route; all of them mention the limit. */
 function isOversizeRefusal(error: unknown): boolean {
   if (parseMediaExceedsMaxBytesError(error)) return true;
@@ -252,7 +269,8 @@ function isOversizeRefusal(error: unknown): boolean {
 
 /**
  * Reads the file once from the device, capped at the preview limit. Throws
- * `FilePreviewOversizeError` for a file over the limit and passes other failures through.
+ * `FilePreviewOversizeError` for a file over the limit, `FilePreviewGoneError` for one the device
+ * says is missing or withheld, and passes other failures through.
  */
 export async function loadFilePreviewContent(
   executorId: string,
@@ -269,6 +287,7 @@ export async function loadFilePreviewContent(
     );
   } catch (error) {
     if (isOversizeRefusal(error)) throw new FilePreviewOversizeError();
+    if (isGoneRefusal(error)) throw new FilePreviewGoneError();
     throw error;
   }
   try {

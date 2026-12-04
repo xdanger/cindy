@@ -33,8 +33,11 @@ export function FilePreviewModal({
       }
       if (e.key !== 'Tab') return;
       const panel = panelRef.current;
+      // Only what can be seen: the document outline is in the pane but not shown at this width.
       const focusables = panel
-        ? Array.from(panel.querySelectorAll<HTMLElement>(FILE_PREVIEW_FOCUSABLE_SELECTOR))
+        ? Array.from(panel.querySelectorAll<HTMLElement>(FILE_PREVIEW_FOCUSABLE_SELECTOR)).filter(
+            (el) => el.checkVisibility?.() !== false,
+          )
         : [];
       if (!panel || focusables.length === 0) {
         e.preventDefault();
