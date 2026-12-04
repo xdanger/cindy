@@ -3,7 +3,7 @@
 // Coverage gap: Existing Nara tests cover markdownComposerSchema and composerState as pure logic but never mount NewThreadModal/MarkdownComposer/ImageLightbox together under React 19 discrete-lane DOM mutations or verify useEditor options stability across typing renders.
 // Minimal failing input: Mounting NewThreadModal (which passes an inline onClose callback to ImageLightbox) and performing >50 discrete-event DOM deletions in MarkdownComposer triggers ImageLightbox's [target, onClose] useEffect to enqueue a DefaultLane setState on every SyncLane commit, tripping React Error #185 on edit #52; typing also triggers editor.setOptions on every keystroke when editorProps is recreated per render.
 // Tier: unit
-import React, { useState } from 'react';
+import React, { act, Component, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -25,7 +25,7 @@ vi.hoisted(() => {
 import { api } from '../api';
 import { I18nProvider } from '../i18n';
 import { ImageLightbox } from './ComposerAttachments';
-import { MarkdownComposer } from './MarkdownComposer';
+import { MarkdownComposer, type MarkdownComposerHandle } from './MarkdownComposer';
 import { NewThreadModal } from './NewThreadModal';
 
 function installProseMirrorJsdomPolyfills(): void {
@@ -585,6 +585,162 @@ describe('MarkdownComposer & NewThreadModal React #185 regression', () => {
       expect(editor.state.doc.child(1).type.name).toBe('paragraph');
     } finally {
       localStorage.removeItem('nara_shortcuts_v1');
+    }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：真实 `<MarkdownComposer>` 在 Tiptap 编辑器实例于 passive effect 运行前
+  //   或运行后被销毁（`editor.isDestroyed === true` / `editorView === null`）时，其副作用（ARIA 属性同步、
+  //   `compositionend` 监听、placeholder/disabled/value 同步）与 imperative handle（`focus`/`clear`/
+  //   `insertSlashCommand`）不得访问已卸载的 `editor.view.dom` 抛出未捕获渲染错误；随后 `useEditor` 重建的新实例
+  //   须正常挂载并同步初始内容与 ARIA。
+  // - Bug／规则依据：生产 2026-12-04 `REACT_RENDER_ERROR`（`17e5150dfb`，Chrome macOS，`OrcaCollabPanel`
+  //   → `MarkdownComposer`）：`Error: [tiptap error]: The editor view is not available. Cannot access
+  //   view['dom']. The editor may not be mounted yet.`。
+  // - 现有覆盖缺口：此前单测仅在常规同步挂载后操作已就绪的 `editor.view`，未覆盖 `editor` 在 passive effect
+  //   运行前或 props/ref 更新前已被销毁的场景。
+  // - 最小失败输入：在同棵子树兄弟组件的 `useLayoutEffect` 中（passive effect 运行前）销毁刚创建的 Tiptap
+  //   editor，随后再在重建后显式销毁并触发 props 更新与 ref 方法。
+  // - tier：unit（jsdom + 假时钟 + 真实 React 19 + 真实 Tiptap `useEditor`，无真实等待，耗时 <1s）。
+  it('does not crash when Tiptap destroys an editor before passive effects or imperative calls run', async () => {
+    const prevActEnv = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    vi.useFakeTimers();
+    try {
+      const boundaryErrors: unknown[] = [];
+      class TestErrorBoundary extends Component<
+        { children: React.ReactNode },
+        { hasError: boolean }
+      > {
+        state = { hasError: false };
+        static getDerivedStateFromError() {
+          return { hasError: true };
+        }
+        componentDidCatch(error: Error) {
+          boundaryErrors.push(error);
+        }
+        render() {
+          return this.state.hasError ? null : this.props.children;
+        }
+      }
+
+      const uncaughtErrors: unknown[] = [];
+      const onError = (e: ErrorEvent) => {
+        e.preventDefault();
+        uncaughtErrors.push(e.error ?? e.message);
+      };
+      window.addEventListener('error', onError);
+
+      let destroyedBeforePassiveEffects = false;
+      function DestroyBeforePassiveEffects() {
+        // Destroy the newly created editor during layout commit (before passive effects run),
+        // exercising both `editor.view.dom` passive effects (ARIA sync + compositionend listener)
+        // against a destroyed editor whose view proxy throws.
+        useLayoutEffect(() => {
+          const live = container.querySelector('.ProseMirror') as (HTMLElement & { editor?: any }) | null;
+          if (!live?.editor) throw new Error('Expected a live editor before passive effects');
+          live.editor.destroy();
+          destroyedBeforePassiveEffects = true;
+        }, []);
+        return null;
+      }
+
+      let composerHandle: MarkdownComposerHandle | null = null;
+      let updateProps!: (next: {
+        value?: string;
+        placeholder?: string;
+        ariaLabel?: string;
+        disabled?: boolean;
+      }) => void;
+
+      function Harness() {
+        const ref = useRef<MarkdownComposerHandle | null>(null);
+        const [propsState, setPropsState] = useState({
+          value: 'hello after recreate',
+          placeholder: 'Reply...',
+          ariaLabel: 'Collab reply',
+          disabled: false,
+        });
+        composerHandle = ref.current;
+        updateProps = (next) => setPropsState((prev) => ({ ...prev, ...next }));
+        return (
+          <TestErrorBoundary>
+            <MarkdownComposer
+              ref={(handle) => {
+                ref.current = handle;
+                composerHandle = handle;
+              }}
+              value={propsState.value}
+              placeholder={propsState.placeholder}
+              ariaLabel={propsState.ariaLabel}
+              disabled={propsState.disabled}
+              onChange={() => undefined}
+            />
+            <DestroyBeforePassiveEffects />
+          </TestErrorBoundary>
+        );
+      }
+
+      try {
+        await act(async () => {
+          root.render(<Harness />);
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(20);
+        });
+
+        expect(destroyedBeforePassiveEffects).toBe(true);
+        expect(boundaryErrors).toEqual([]);
+        expect(uncaughtErrors).toEqual([]);
+
+        const editorEl = container.querySelector('.ProseMirror') as (HTMLElement & { editor?: any }) | null;
+        expect(editorEl?.editor).toBeTruthy();
+        expect(editorEl?.getAttribute('aria-label')).toBe('Collab reply');
+        expect(editorEl?.editor.state.doc.textContent).toBe('hello after recreate');
+
+        // Also verify that if an editor instance is destroyed before React re-runs effects or
+        // imperative handle calls, MarkdownComposer degrades safely without throwing and
+        // recovers cleanly once useEditor mounts the replacement instance.
+        const liveEditor = editorEl!.editor;
+        liveEditor.destroy();
+        expect(liveEditor.isDestroyed).toBe(true);
+
+        // Imperative handle calls while the current editor is destroyed must be safe no-ops.
+        expect(() => composerHandle?.focus('end')).not.toThrow();
+        expect(() => composerHandle?.clear()).not.toThrow();
+        expect(
+          composerHandle?.insertSlashCommand(
+            { from: 1, query: 'help' },
+            { name: 'help', source: 'builtin', description: 'Help' },
+          ),
+        ).toBe(false);
+
+        await act(async () => {
+          updateProps({
+            value: 'external update while destroyed',
+            placeholder: 'Updated placeholder',
+            ariaLabel: 'Updated label',
+            disabled: true,
+          });
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(10);
+        });
+
+        expect(boundaryErrors).toEqual([]);
+        expect(uncaughtErrors).toEqual([]);
+        const recoveredEl = container.querySelector('.ProseMirror') as (HTMLElement & { editor?: any }) | null;
+        expect(recoveredEl?.editor).toBeTruthy();
+        expect(recoveredEl?.editor.isDestroyed).toBe(false);
+        expect(recoveredEl?.getAttribute('aria-label')).toBe('Updated label');
+        expect(recoveredEl?.getAttribute('aria-disabled')).toBe('true');
+        expect(recoveredEl?.editor.state.doc.textContent).toBe('external update while destroyed');
+      } finally {
+        window.removeEventListener('error', onError);
+      }
+    } finally {
+      vi.useRealTimers();
+      (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = prevActEnv;
     }
   });
 });
