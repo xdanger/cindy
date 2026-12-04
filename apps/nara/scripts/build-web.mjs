@@ -51,6 +51,9 @@ function runViteBuild(target, buildVersion) {
     stdio: 'inherit',
     env: {
       ...process.env,
+      // A shell that exports NODE_ENV=development would otherwise ship development React and
+      // the dev-only demo runtime in this production bundle.
+      NODE_ENV: 'production',
       NARA_BUILD_TARGET: target,
       NARA_BUILD_VERSION: buildVersion,
     },
