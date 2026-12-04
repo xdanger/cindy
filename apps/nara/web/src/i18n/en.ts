@@ -220,7 +220,6 @@ export const en = {
   'thread.work.thought': 'Thought for {duration}',
   'thread.work.workedPlain': 'Work details',
   'thread.pr.panelLabel': 'Pull requests',
-  'thread.pr.details': 'Details',
   'thread.pr.threads': 'Unresolved review comments',
   'thread.pr.checks.failed': 'Failed',
   'thread.pr.checks.running': 'Running',
