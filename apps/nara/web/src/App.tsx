@@ -2753,6 +2753,8 @@ export function App() {
       if (!sameThread) {
         setPendingInteractionsKnown(false);
         if (!opts?.prefetchedData) {
+          // Read before the peek, which counts as opening the thread.
+          const warmedByPrefetch = api.hasUnopenedThreadPrefetch(thread.id);
           const memCached = api.peekCachedThreadMessages(thread.id);
           if (pendingForThread && !memCached) {
             hasImmediateCache = true;
@@ -2773,6 +2775,14 @@ export function App() {
             setLoadingMessages(false);
           } else if (memCached) {
             hasImmediateCache = true;
+            // A prefetched transcript stands in for the IndexedDB read below, which also
+            // restores the session's model and permission fields. It was read before this
+            // click, so it must not replace a field an authoritative update has set since.
+            if (warmedByPrefetch && memCached.session) {
+              applySessionModelFieldsToThread(thread.id, memCached.session, {
+                readStartedAtRev: 0,
+              });
+            }
             const unwrappedCached = unwrapMessages(memCached.messages);
             const cachedMsgs = mergeMessagesWithPendingCreation(unwrappedCached, pendingForThread);
             const cachedHasMore =
@@ -6918,6 +6928,9 @@ export function App() {
           const nextLimit = 200;
           setLimitPerRunner(nextLimit);
           void runThreadsSyncNow('show-older', statusMode, nextLimit);
+        }}
+        onPrefetchThread={(thread) => {
+          void api.prefetchThreadMessages(thread.id);
         }}
         onSelectThread={(thread) => {
           void openThread(thread, 'threads');

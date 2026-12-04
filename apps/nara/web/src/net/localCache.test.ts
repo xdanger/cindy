@@ -765,6 +765,36 @@ describe('NaraLocalCache (IndexedDB SWR cache)', () => {
     cache.dispose();
   });
 
+  // Basis: transcript prefetch (sidebar hover, startup warm-up) reads transcripts nobody has opened;
+  // docs/dev-rules/engineering-conventions.md §8.2 forbids persistent writes on such read paths.
+  // Coverage gap: every existing read went through the touching path, so nothing pinned that a
+  // speculative read leaves the persisted eviction order alone.
+  // Minimal failing input: a full cache, a `touchAccess: false` read of the least recently used
+  // transcript, then one more write: the touching read would evict the other transcript instead.
+  // Tier: unit
+  it('leaves the eviction order alone when a transcript is read without touching access', async () => {
+    let now = 1_000;
+    const cache = new NaraLocalCache({
+      indexedDBFactory: createFakeIdbFactory(),
+      maxThreadMessages: 2,
+      nowFn: () => now,
+    });
+    await cache.putThreadMessages('cn:u1', 'dev-1::t1', makeMessagesResponse('dev-1::t1', 'one'));
+    now = 2_000;
+    await cache.putThreadMessages('cn:u1', 'dev-1::t2', makeMessagesResponse('dev-1::t2', 'two'));
+
+    now = 3_000;
+    const peeked = await cache.getThreadMessages('cn:u1', 'dev-1::t1', { touchAccess: false });
+    expect(peeked?.data.threadId).toBe('dev-1::t1');
+    expect(peeked?.lastAccessedAt).toBe(1_000);
+
+    now = 4_000;
+    await cache.putThreadMessages('cn:u1', 'dev-1::t3', makeMessagesResponse('dev-1::t3', 'three'));
+    expect(await cache.getThreadMessages('cn:u1', 'dev-1::t1')).toBeNull();
+    expect(await cache.getThreadMessages('cn:u1', 'dev-1::t2')).not.toBeNull();
+    cache.dispose();
+  });
+
   it('debounces rapid thread message writes, flushes on demand, and cancels pending writes across sibling tabs on clearScope', async () => {
     vi.useFakeTimers();
     const storage = createMemoryStorage();
