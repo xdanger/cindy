@@ -289,16 +289,17 @@ describe('service worker /assets/* cache', () => {
   });
 
   it.each([
-    ['404', '/assets/gone-a1b2c3d4.js', () => reply('Not found', { status: 404, contentType: 'text/javascript' })],
-    ['SPA fallback HTML', '/assets/gone-a1b2c3d4.js', () => html('<!doctype html><div id="root"></div>')],
-    ['HTML error page for a font', '/assets/KaTeX_Main-a1b2c3d4.woff2', () => html('<h1>Bad gateway</h1>')],
-    ['wasm with the wrong MIME type', '/assets/core-92f1d0bfafc7.wasm', () => reply('\0asm', { contentType: 'text/plain' })],
-    ['stylesheet with the wrong MIME type', '/assets/ui-a1b2c3d4.css', () => reply('{}', { contentType: 'application/json' })],
-    ['partial content', '/assets/ui-a1b2c3d4.js', () => reply('export', { status: 206, contentType: 'text/javascript' })],
-    ['redirected reply', '/assets/ui-a1b2c3d4.js', () => reply('x', { contentType: 'text/javascript', redirected: true })],
-    ['opaque reply', '/assets/ui-a1b2c3d4.js', () => reply('x', { contentType: 'text/javascript', type: 'opaque' })],
-    ['no-store reply', '/assets/ui-a1b2c3d4.js', () => reply('x', { contentType: 'text/javascript', cacheControl: 'no-store' })],
-  ])('passes a %s through but asks the network again next time', async (_label, path, makeReply) => {
+    ['404', '/assets/gone-a1b2c3d4.js', () => reply('Not found', { status: 404, contentType: 'text/javascript' }), 2],
+    ['SPA fallback HTML', '/assets/gone-a1b2c3d4.js', () => html('<!doctype html><div id="root"></div>'), 4],
+    ['no-store SPA fallback HTML', '/assets/gone-a1b2c3d4.js', () => reply('<!doctype html>', { contentType: 'text/html', cacheControl: 'no-store' }), 2],
+    ['HTML error page for a font', '/assets/KaTeX_Main-a1b2c3d4.woff2', () => html('<h1>Bad gateway</h1>'), 4],
+    ['wasm with the wrong MIME type', '/assets/core-92f1d0bfafc7.wasm', () => reply('\0asm', { contentType: 'text/plain' }), 2],
+    ['stylesheet with the wrong MIME type', '/assets/ui-a1b2c3d4.css', () => reply('{}', { contentType: 'application/json' }), 2],
+    ['partial content', '/assets/ui-a1b2c3d4.js', () => reply('export', { status: 206, contentType: 'text/javascript' }), 2],
+    ['redirected reply', '/assets/ui-a1b2c3d4.js', () => reply('x', { contentType: 'text/javascript', redirected: true }), 2],
+    ['opaque reply', '/assets/ui-a1b2c3d4.js', () => reply('x', { contentType: 'text/javascript', type: 'opaque' }), 2],
+    ['no-store reply', '/assets/ui-a1b2c3d4.js', () => reply('x', { contentType: 'text/javascript', cacheControl: 'no-store' }), 2],
+  ])('passes a %s through but asks the network again next time', async (_label, path, makeReply, expectedFetches) => {
     const worker = startWorker();
     worker.scope.fetch.mockImplementation(async () => makeReply());
     const expected = await makeReply().text();
@@ -306,8 +307,71 @@ describe('service worker /assets/* cache', () => {
     expect(await worker.load(request(path))).toBe(expected);
     expect(await worker.load(request(path))).toBe(expected);
 
-    expect(worker.scope.fetch).toHaveBeenCalledTimes(2);
+    expect(worker.scope.fetch).toHaveBeenCalledTimes(expectedFetches);
     expect(worker.storage.paths('nara-sw-v1-assets')).toEqual([]);
+  });
+
+  // Production entry: sw.js `fetch` listener for `/assets/*` and navigation/shell caching.
+  // Observable behavior: retries once with `cache: 'reload'` when an asset initially returns
+  // `200 text/html` (healing a poisoned immutable HTTP cache entry), strips `content-encoding`
+  // and `content-length` on decoded cached bodies, and drops an orphaned offline shell if
+  // `asset-index.json` reconciliation empties its required assets.
+  // Coverage gap: prior sw.test.ts did not test HTTP-cache poison self-healing, decoded header
+  // hygiene, or orphaned shell eviction after index loss.
+  // Minimal failing input: `/assets/index-new.js` returning `200 text/html` on default fetch and
+  // `200 text/javascript` on `cache: 'reload'`; encoded response with `content-encoding: zstd`;
+  // missing `asset-index.json` after worker restart.
+  // Tier: unit
+  it('heals a poisoned 200 text/html asset via cache: reload and strips compression headers on cached replies', async () => {
+    const worker = startWorker();
+    const seenCaches: Array<string | undefined> = [];
+    worker.scope.fetch.mockImplementation(async (_input, init?: { cache?: string }) => {
+      seenCaches.push(init?.cache);
+      if (init?.cache === 'reload') {
+        const res = new Response('export const healed = true;', {
+          status: 200,
+          headers: {
+            'content-type': 'text/javascript; charset=utf-8',
+            'content-encoding': 'zstd',
+            'content-length': '12',
+          },
+        });
+        Object.defineProperty(res, 'type', { value: 'basic' });
+        return res;
+      }
+      return html('<!doctype html><div id="root"></div>');
+    });
+
+    expect(await worker.load(request('/assets/index-new.js'))).toBe('export const healed = true;');
+    expect(seenCaches).toEqual([undefined, 'reload']);
+    expect(worker.storage.paths('nara-sw-v1-assets')).toEqual(['/assets/index-new.js']);
+
+    const cached = worker.dispatchFetch(request('/assets/index-new.js'));
+    const cachedRes = await cached.response!;
+    expect(await cachedRes.text()).toBe('export const healed = true;');
+    expect(cachedRes.headers.get('content-encoding')).toBeNull();
+    expect(cachedRes.headers.get('content-length')).toBeNull();
+  });
+
+  it('drops an orphaned offline shell when asset-index reconciliation clears its assets', async () => {
+    const storage = new FakeCacheStorage();
+    const first = startWorker(storage);
+    goOnline(first, 1);
+    await first.load(navigate('/'));
+    await first.load(request('/assets/index-1.js'));
+    await first.load(request('/assets/ui-1.js'));
+    expect(storage.paths('nara-sw-v1-shell')).toContain('/');
+
+    // Simulate missing/corrupted asset-index.json across a worker restart.
+    const shellCache = await storage.open('nara-sw-v1-shell');
+    await shellCache.delete(new URL('/__nara_sw__/asset-index.json', ORIGIN).href);
+
+    const restarted = startWorker(storage);
+    restarted.scope.fetch.mockResolvedValueOnce(js('export const fresh = 2;'));
+    await restarted.load(request('/assets/index-2.js'));
+
+    // Reconciling the missing index cleared index-1/ui-1 and must also drop the now-broken shell.
+    expect(storage.paths('nara-sw-v1-shell')).not.toContain('/');
   });
 
   it('surfaces a network failure for an asset that was never cached', async () => {

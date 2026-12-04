@@ -55,6 +55,15 @@ function withDeadline(work, ms) {
   return Promise.race([work, expired]).finally(() => clearTimeout(timer));
 }
 
+function decodedHeaders(headers) {
+  const copy = new Headers(headers);
+  // Once body bytes are read via `.text()` / `.arrayBuffer()`, the payload is decoded;
+  // keeping wire `content-encoding` or compressed `content-length` corrupts cached replies.
+  copy.delete('content-encoding');
+  copy.delete('content-length');
+  return copy;
+}
+
 async function seedOfflineShell() {
   try {
     if (await readShell()) return;
@@ -66,7 +75,7 @@ async function seedOfflineShell() {
     if (!isCacheableShell(response)) return;
     const html = await response.text();
     if (!html.includes(APP_SHELL_MARKER)) return;
-    await rememberShell(html, response.headers, order);
+    await rememberShell(html, decodedHeaders(response.headers), order);
     const cache = await self.caches.open(ASSET_CACHE);
     await Promise.all(
       [...assetPathsIn(html)].map(async (path) => {
@@ -184,7 +193,23 @@ async function respondWithAsset(event) {
   } catch {
     cache = null;
   }
-  const response = await self.fetch(request);
+  let response = await self.fetch(request);
+  if (
+    isSameOriginOk(response) &&
+    contentTypeOf(response).includes('text/html') &&
+    !(response.headers.get('cache-control') || '').toLowerCase().includes('no-store') &&
+    request.cache !== 'reload' &&
+    request.cache !== 'no-store'
+  ) {
+    // A cacheable `200 text/html` reply for `/assets/*` can linger in the browser's HTTP cache
+    // if an earlier SPA fallback was stamped `immutable`; force one network reload to overwrite
+    // it (skipping `no-store` replies, which already came fresh from the server).
+    try {
+      response = await self.fetch(request.url, { cache: 'reload', credentials: 'same-origin' });
+    } catch {
+      // Keep the initial response if the revalidation attempt fails.
+    }
+  }
   if (cache && isCacheableAsset(path, response)) {
     event.waitUntil(storeAsset(cache, request, path, response.clone()));
   }
@@ -233,6 +258,17 @@ async function readAssetIndex() {
   for (const path of [...index.keys()]) {
     if (!stored.has(path)) index.delete(path);
   }
+  // Never keep an offline shell whose boot assets are missing from the reconciled asset cache.
+  const shell = await readShell();
+  if (shell) {
+    const shellHtml = await shell.clone().text();
+    for (const path of assetPathsIn(shellHtml)) {
+      if (!index.has(path)) {
+        await (await self.caches.open(SHELL_CACHE)).delete(SHELL_KEY, { ignoreVary: true });
+        break;
+      }
+    }
+  }
   return index;
 }
 
@@ -243,7 +279,11 @@ async function storeAsset(cache, request, path, response) {
     const index = await loadAssetIndex();
     await cache.put(
       request,
-      new Response(body, { status: 200, statusText: response.statusText, headers: response.headers }),
+      new Response(body, {
+        status: 200,
+        statusText: response.statusText,
+        headers: decodedHeaders(response.headers),
+      }),
     );
     index.set(path, { bytes: body.byteLength, usedAt: Date.now() });
     await persistAssetIndex();
@@ -295,8 +335,18 @@ async function evictAndWriteAssetIndex() {
     const cache = await self.caches.open(ASSET_CACHE);
     // A long-lived tab can hot-swap through many builds without ever touching the bundles the
     // offline shell boots from; evicting those would turn the next offline open into a blank page.
-    const shell = await readShell();
-    const pinned = shell ? assetPathsIn(await shell.text()) : new Set();
+    const shellCache = await self.caches.open(SHELL_CACHE);
+    const [shell, pending] = await Promise.all([
+      shellCache.match(SHELL_KEY, { ignoreVary: true }),
+      shellCache.match(PENDING_SHELL_KEY, { ignoreVary: true }),
+    ]);
+    const pinned = new Set();
+    if (shell) {
+      for (const path of assetPathsIn(await shell.text())) pinned.add(path);
+    }
+    if (pending) {
+      for (const path of assetPathsIn(await pending.text())) pinned.add(path);
+    }
     const leastRecentFirst = [...index].sort((a, b) => a[1].usedAt - b[1].usedAt);
     for (const [path, entry] of leastRecentFirst) {
       if (index.size <= MAX_ASSET_ENTRIES && bytes <= MAX_ASSET_BYTES) break;
@@ -373,8 +423,9 @@ function fetchShellReply(event, network, signal) {
   const reply = network.then(async (response) => {
     if (!isCacheableShell(response)) return response;
     const html = await readText(response, signal);
-    if (html.includes(APP_SHELL_MARKER)) remembered = rememberShell(html, response.headers, order);
-    return new Response(html, { status: 200, statusText: response.statusText, headers: response.headers });
+    const headers = decodedHeaders(response.headers);
+    if (html.includes(APP_SHELL_MARKER)) remembered = rememberShell(html, headers, order);
+    return new Response(html, { status: 200, statusText: response.statusText, headers });
   });
   event.waitUntil(reply.then(() => remembered, () => undefined));
   return reply;

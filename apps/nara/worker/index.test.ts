@@ -1588,5 +1588,86 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
       { ASSETS: spaFallbackAssets },
     );
     expect(staleWasm.status).toBe(404);
+    expect(staleWasm.headers.get('cache-control')).toBe('no-store');
+  });
+
+  // Production entry: handleProxyRequest() for non-/proxy/* routes under `not_found_handling: "none"`.
+  // Observable behavior: serves `/` SPA HTML (cache-control: no-cache) for client routes like
+  // `/threads/:id`, while returning uncached 404 (never SPA HTML) for missing `/assets/*`,
+  // `/announcements/*`, and static file extensions.
+  // Coverage gap: Prior worker tests relied on `not_found_handling: "single-page-application"`,
+  // where Cloudflare Assets bypassed the Worker and stamped `200 text/html` with 1-year `immutable`.
+  // Minimal failing input: `env.ASSETS` returning 404 for `/assets/missing.js`, `/announcements/xx.json`,
+  // and `/threads/t-1`, while serving `200 text/html` for `/`.
+  // Tier: unit
+  it('returns uncached 404 for missing static assets and falls back to / for SPA routes', async () => {
+    const assets = {
+      fetch: vi.fn(async (req: Request) => {
+        const u = new URL(req.url);
+        if (u.pathname === '/') {
+          if (req.headers.get('if-none-match') === '"shell-etag-1"') {
+            return new Response(null, {
+              status: 304,
+              headers: { etag: '"shell-etag-1"' },
+            });
+          }
+          return new Response('<!doctype html><div id="root"></div>', {
+            status: 200,
+            headers: {
+              'content-type': 'text/html; charset=utf-8',
+              'cache-control': 'public, max-age=0, must-revalidate',
+              etag: '"shell-etag-1"',
+            },
+          });
+        }
+        return new Response('Not found', { status: 404 });
+      }),
+    };
+
+    for (const missingPath of [
+      '/assets/index-stale123.js',
+      '/assets/ui-stale123.css',
+      '/announcements/missing.json',
+      '/missing-root-file.js',
+    ]) {
+      const res = await handleProxyRequest(
+        new Request(`https://runcindy.com${missingPath}`),
+        { ASSETS: assets },
+      );
+      expect(res.status).toBe(404);
+      expect(res.headers.get('cache-control')).toBe('no-store');
+    }
+
+    const spaRoute = await handleProxyRequest(
+      new Request('https://runcindy.com/threads/exec-1/session-2'),
+      { ASSETS: assets },
+    );
+    expect(spaRoute.status).toBe(200);
+    expect(spaRoute.headers.get('content-type')).toContain('text/html');
+    expect(spaRoute.headers.get('cache-control')).toBe('no-cache');
+    expect(await spaRoute.text()).toContain('<div id="root"></div>');
+
+    const conditionalSpa = await handleProxyRequest(
+      new Request('https://runcindy.com/threads/exec-1/session-2', {
+        headers: { 'if-none-match': '"shell-etag-1"' },
+      }),
+      { ASSETS: assets },
+    );
+    expect(conditionalSpa.status).toBe(304);
+    expect(conditionalSpa.headers.get('cache-control')).toBe('no-cache');
+
+    const headRoute = await handleProxyRequest(
+      new Request('https://runcindy.com/settings/sync', { method: 'HEAD' }),
+      { ASSETS: assets },
+    );
+    expect(headRoute.status).toBe(200);
+    expect(headRoute.headers.get('cache-control')).toBe('no-cache');
+
+    const postMissing = await handleProxyRequest(
+      new Request('https://runcindy.com/threads/exec-1', { method: 'POST' }),
+      { ASSETS: assets },
+    );
+    expect(postMissing.status).toBe(404);
+    expect(postMissing.headers.get('cache-control')).toBe('no-store');
   });
 });

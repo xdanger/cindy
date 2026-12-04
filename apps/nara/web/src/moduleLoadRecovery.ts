@@ -3,8 +3,9 @@
  * (inspired by Amp's `module-load.retry` backoff, enhanced to prefer zero-disconnect
  * Thin Shell UI hot-swap before falling back to a full page reload).
  */
-import { isSafeUiBundleManifest, type NaraShellHost } from './shellHost';
+import { getNaraBootConfig, isSafeUiBundleManifest, type NaraShellHost } from './shellHost';
 import {
+  extractAssetUrlsFromHtml,
   fetchVersionManifest,
   notifyObservedServerVersion,
   type VersionManifest,
@@ -13,6 +14,7 @@ import {
 export const MODULE_LOAD_RETRY_KEY = 'nara_module_load_retry_v1';
 const RETRY_DELAYS_MS = [3_000, 10_000, 30_000] as const;
 const RETRY_WINDOW_MS = 5 * 60 * 1000;
+const BOOT_CACHE_REFRESH_TIMEOUT_MS = 4_000;
 
 const MODULE_LOAD_ERROR_RE =
   /dynamically imported module|Importing a module script failed|Unable to preload CSS/i;
@@ -148,6 +150,80 @@ export interface ModuleLoadRecoveryController {
   dispose(): void;
 }
 
+async function drainReloadUrl(
+  fetchImpl: typeof fetch,
+  url: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  try {
+    const res = await fetchImpl(url, {
+      cache: 'reload',
+      credentials: 'same-origin',
+      ...(signal ? { signal } : {}),
+    });
+    if (res && typeof res.arrayBuffer === 'function') {
+      await res.arrayBuffer();
+    } else if (res && typeof res.text === 'function') {
+      await res.text();
+    }
+  } catch {
+    // Best-effort HTTP cache repair before reload.
+  }
+}
+
+/**
+ * Forces a `cache: 'reload'` fetch + full body drain of `/` and every boot asset referenced by
+ * the live shell / `__NARA_BOOT__` before falling back to a page reload. On tabs not yet
+ * controlled by the Service Worker, this overwrites any poisoned `immutable` `text/html` entry
+ * for `/assets/ui-*.js` or its static imports so the reload does not land back on the skeleton.
+ */
+async function refreshBootAssetCache(fetchImpl: typeof fetch): Promise<void> {
+  const urls = new Set<string>();
+  const bootUi = getNaraBootConfig()?.ui;
+  if (isSafeUiBundleManifest(bootUi)) {
+    urls.add(bootUi.entry);
+    for (const css of bootUi.css) urls.add(css);
+  }
+  const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const work = (async () => {
+    try {
+      const htmlRes = await fetchImpl('/', {
+        cache: 'reload',
+        credentials: 'same-origin',
+        ...(ac ? { signal: ac.signal } : {}),
+      });
+      if (htmlRes?.ok && typeof htmlRes.text === 'function') {
+        const html = await htmlRes.text();
+        for (const assetUrl of extractAssetUrlsFromHtml(html)) {
+          urls.add(assetUrl);
+        }
+      }
+    } catch {
+      // Fall through to refresh any URLs already known from `__NARA_BOOT__`.
+    }
+    if (urls.size === 0 || ac?.signal.aborted) return;
+    await Promise.all([...urls].map((assetUrl) => drainReloadUrl(fetchImpl, assetUrl, ac?.signal)));
+  })();
+  try {
+    await Promise.race([
+      work,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(() => {
+          timer = null;
+          ac?.abort();
+          resolve();
+        }, BOOT_CACHE_REFRESH_TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  }
+}
+
 export function installModuleLoadRecovery(
   options: ModuleLoadRecoveryOptions = {},
 ): ModuleLoadRecoveryController {
@@ -249,8 +325,12 @@ export function installModuleLoadRecovery(
         return;
       }
     } catch {
-      // Fall through to backed-off full reload
+      // Fall through to HTTP cache repair + backed-off full reload
     }
+    // Overwrite any poisoned HTTP cache entries for `/` and initial UI assets before reloading,
+    // especially on uncontrolled tabs where the Service Worker has not registered yet.
+    await refreshBootAssetCache(fetchImpl);
+    if (disposed) return;
     scheduleFallbackReload();
   };
 
