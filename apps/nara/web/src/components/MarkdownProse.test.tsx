@@ -3,9 +3,31 @@
 // Coverage gap: No existing Nara test rendered `TranscriptItemRow` (user messages) or `MarkdownProse` to verify WYSIWYG composer Markdown parity, cross-mark links, inert image handling, bounded large/deeply-nested fallbacks, or localized code-block copy controls.
 // Minimal failing input: Rendering `TranscriptItemRow` for a user item with ``看下 `nara` 网页版登录`` produced literal `` `nara` `` instead of `<code>nara</code>`; edge cases include `> `.repeat(4000) stack overflow, `\r`-delimited lines, `src/**/*.ts and lib/**/*.tsx` globs, `[the **API** docs](url)`, CJK-punctuated URLs, and IPv6 `http://[::1]`.
 // Tier: unit (jsdom required by ThreadView's browser runtime imports)
-import React from 'react';
+//
+// Basis (streaming): a reply that is still streaming was re-read from its first character on every
+// update, so a long reply cost O(N²) and dropped frames. A long growing reply is now read as
+// finished blocks plus the block being written, and read whole once it stops growing.
+// Coverage gap: nothing drew a reply while it grows, so neither a wrong cut (a broken table, a
+// fence split at its blank line, an unlinked reference) nor a return to re-reading everything
+// would have failed a test.
+// Minimal failing input: a long reply followed by "```ts\na\n\nb\n```" arriving in
+// pieces, compared after each piece with the same text drawn whole.
+import React, { act } from 'react';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+// Counts the Markdown handed to the reader; the reader itself is the real one.
+const markdownRead = vi.hoisted(() => ({ chars: 0 }));
+vi.mock('react-markdown', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('react-markdown')>();
+  const { createElement } = await import('react');
+  const Counted = (props: Parameters<typeof actual.default>[0]) => {
+    markdownRead.chars += String(props.children ?? '').length;
+    return createElement(actual.default, props);
+  };
+  return { ...actual, default: Counted };
+});
 
 vi.hoisted(() => {
   const store = new Map<string, string>();
@@ -286,5 +308,83 @@ describe('User message Markdown rendering', () => {
     expect(code?.textContent).toBe('nara');
     expect(code?.hasAttribute('node')).toBe(false);
     expect(root.querySelectorAll('br').length).toBe(0);
+  });
+});
+
+describe('A long assistant reply while it streams', () => {
+  const opening = Array.from({ length: 40 }, (_, i) => `Paragraph ${i} opens the reply with a line of plain prose.\n\n`).join('');
+
+  function assistantRow(text: string, streaming: boolean): React.ReactElement {
+    const item: TranscriptItem = { kind: 'assistant', key: 'a-1', text };
+    return (
+      <I18nProvider>
+        <TranscriptItemRow item={item} executorId="" executorOnline visible streaming={streaming} />
+      </I18nProvider>
+    );
+  }
+
+  it.each([
+    [
+      'code, tables, lists and quotes',
+      [
+        '## Steps\n\n',
+        '```ts\nconst first = 1;\n\nconst second = 2;\n```\n\n',
+        '| Name | Value |\n| --- | ---: |\n| a | 1 |\n| b | 2 |\n\n',
+        '1. Install it\n\n   ```sh\n   pnpm install\n\n   pnpm build\n   ```\n\n2. Run it\n   - with care\n\n     and patience\n\n',
+        '> A quoted line\nthat runs on\n\n> Another quote\n\n',
+        // Shown as text, so the line break between the two blocks is a visible space.
+        '<details>\n\n<summary>More</summary>\n\n',
+        'Closing words with **bold** and `code`.\n',
+      ].join(''),
+      0.25,
+      0,
+    ],
+    [
+      'a reference and a footnote defined at the end',
+      'See [the docs][docs] for more.[^1]\n\nA middle paragraph.\n\nAnother one.\n\n[docs]: https://example.com/docs\n\n[^1]: The note.\n\nClosing words.\n',
+      // Read whole from the moment the first definition arrives: it saves little, and that one
+      // step redraws the reply, whose references turn into links.
+      1,
+      1,
+    ],
+  ])('draws %s the same as the whole reply at every step, and ends on the whole reply', (_name, rest, share, redraws) => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    // The same text drawn without `streaming`: how every update was drawn before.
+    const whole = document.createElement('div');
+    const wholeRoot = createRoot(whole);
+    const doc = opening + rest;
+    let readWhileStreaming = 0;
+    let readIfWhole = 0;
+    let drawnBefore: Element[] = [];
+    let redrawn = 0;
+    try {
+      for (let end = opening.length; end < doc.length + 23; end += 23) {
+        const text = doc.slice(0, end);
+        markdownRead.chars = 0;
+        act(() => root.render(assistantRow(text, true)));
+        readWhileStreaming += markdownRead.chars;
+        readIfWhole += text.length;
+        act(() => wholeRoot.render(assistantRow(text, false)));
+        expect(container.innerHTML).toBe(whole.innerHTML);
+        // What was drawn stays in place while the reply grows; only the block being written and
+        // the one before it may still be redrawn. A control in an earlier block is never reset.
+        if (drawnBefore.slice(0, -2).some((element) => !container.contains(element))) redrawn += 1;
+        drawnBefore = Array.from(container.querySelectorAll('.nara-prose > *'));
+      }
+      // Finishing keeps what is on screen: a control inside, such as a running download or a
+      // code block's copy state, is the same one as before.
+      const drawn = Array.from(container.querySelectorAll('.nara-prose > *'));
+      act(() => root.render(assistantRow(doc, false)));
+      expect(container.innerHTML).toBe(whole.innerHTML);
+      expect(Array.from(container.querySelectorAll('.nara-prose > *'))).toEqual(drawn);
+    } finally {
+      act(() => root.unmount());
+      act(() => wholeRoot.unmount());
+    }
+    expect(redrawn).toBe(redraws);
+    // Each update reads the block being written, not the reply from its start.
+    expect(readWhileStreaming).toBeLessThan(readIfWhole * share);
   });
 });
