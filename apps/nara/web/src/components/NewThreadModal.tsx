@@ -374,6 +374,17 @@ export function NewThreadModal({
   const projectAttachmentUploadMetaRef = useRef<
     Map<string, { uploadedAt: number; uploadedTargetDeviceId: string }>
   >(new Map());
+  const pendingProjectAttachmentRestoreRef = useRef<{
+    targetExecutorId: string;
+    readyAttachments: Array<
+      PreservedDraftAttachment & {
+        uploadedAt?: number;
+        uploadedTargetDeviceId?: string;
+      }
+    >;
+    pendingFiles: File[];
+  } | null>(null);
+  const previousAttachmentScopeKeyRef = useRef<string | null>(null);
   const projectLaunchDraftsRef = useRef<
     Map<
       string,
@@ -1319,6 +1330,8 @@ export function NewThreadModal({
       appliedSavedWorkdirKeyRef.current = '';
       appliedPreferredWorkdirRef.current = false;
       activePreferredTargetRef.current = null;
+      pendingProjectAttachmentRestoreRef.current = null;
+      previousAttachmentScopeKeyRef.current = attachmentScopeKey;
       const prevManualRunnerId = manualProjectRunnerIdRef.current;
       manualProjectRunnerIdRef.current = null;
       projectExplicitModelRef.current = null;
@@ -1370,6 +1383,46 @@ export function NewThreadModal({
         rehydrateGlobalOnNextOpenRef.current = true;
       }
       if (preserveGlobalDraftDuringRestoreRef.current) {
+        const retryExec = activeExecutorIdRef.current;
+        const retryDir = workingDirRef.current.trim();
+        if (retryExec && retryDir) {
+          const retryKey = `${accountScope || 'anonymous'}::project::${retryExec}::${retryDir}`;
+          const retryReadyAttachments = attachments.items
+            .filter((item): item is typeof item & { uploaded: NonNullable<typeof item.uploaded> } =>
+              Boolean(item.uploaded),
+            )
+            .map((item) => {
+              const meta = projectAttachmentUploadMetaRef.current.get(item.uploaded.path);
+              return {
+                file: item.file,
+                uploaded: item.uploaded,
+                uploadedAt: meta?.uploadedAt,
+                uploadedTargetDeviceId: meta?.uploadedTargetDeviceId || item.targetDeviceId || retryExec,
+              };
+            });
+          const retryPendingFiles = attachments.items
+            .filter((item): item is typeof item & { file: File } => !item.uploaded && Boolean(item.file))
+            .map((item) => item.file);
+          if (
+            promptRef.current.trim().length > 0 ||
+            retryReadyAttachments.length > 0 ||
+            retryPendingFiles.length > 0
+          ) {
+            projectLaunchDraftsRef.current.set(retryKey, {
+              prompt: promptRef.current,
+              executorId: retryExec,
+              manualRunnerId: null,
+              workingDir: retryDir,
+              modelSelection: modelSelectionRef.current,
+              explicitModel: selectionSourceRef.current === 'explicit',
+              permissionMode: permissionModeRef.current,
+              explicitPermission: permissionSourceRef.current === 'explicit',
+              readyAttachments: retryReadyAttachments,
+              pendingFiles: retryPendingFiles,
+            });
+            setParkedProjectDraftCount(projectLaunchDraftsRef.current.size);
+          }
+        }
         preserveGlobalDraftDuringRestoreRef.current = false;
         rehydrateGlobalOnNextOpenRef.current = true;
       }
@@ -1418,43 +1471,25 @@ export function NewThreadModal({
             appliedPreferredWorkdirRef.current = true;
             workingDirRef.current = savedProjectDraft.workingDir;
             setWorkingDir(savedProjectDraft.workingDir);
-            if (savedProjectDraft.readyAttachments.length > 0) {
-              const nowMs = Date.now();
-              const reusableItems: PreservedDraftAttachment[] = [];
-              const expiredItems: PreservedDraftAttachment[] = [];
-              for (const att of savedProjectDraft.readyAttachments) {
-                const stillReusable = isUploadedRefReusable(
-                  {
-                    uploaded: att.uploaded,
-                    uploadedTargetDeviceId: att.uploadedTargetDeviceId,
-                    uploadedAt: att.uploadedAt,
-                  },
-                  targetExecForRestore,
-                  nowMs,
-                );
-                if (stillReusable) {
-                  reusableItems.push({ file: att.file, uploaded: att.uploaded });
-                } else {
-                  expiredItems.push({ file: att.file, uploaded: att.uploaded });
-                }
-              }
-              if (reusableItems.length > 0 && expiredItems.length === 0) {
-                attachments.restoreReadyAttachments(reusableItems, targetExecForRestore, {
-                  reupload: false,
-                });
-              } else {
-                attachments.restoreReadyAttachments(
-                  savedProjectDraft.readyAttachments.map((att) => ({
-                    file: att.file,
-                    uploaded: att.uploaded,
-                  })),
-                  targetExecForRestore,
-                  { reupload: true },
-                );
-              }
-            }
-            if (savedProjectDraft.pendingFiles.length > 0) {
-              attachments.addFiles(savedProjectDraft.pendingFiles);
+            const hasSavedAttachments =
+              savedProjectDraft.readyAttachments.length > 0 ||
+              savedProjectDraft.pendingFiles.length > 0;
+            const sameLiveAttachmentScope =
+              previousAttachmentScopeKeyRef.current === attachmentScopeKey &&
+              executorId === targetExecForRestore &&
+              attachments.items.length > 0;
+            if (sameLiveAttachmentScope) {
+              // The attachment hook never left this project scope, so ready and in-flight
+              // items are still live in memory; only revalidate relay TTL expiry without re-adding.
+              revalidateExpiredAttachmentsRef.current(isRetainedAttachmentExpired);
+            } else if (hasSavedAttachments) {
+              // Defer attachment restore until `useComposerAttachments` is bound and enabled
+              // on `targetExecForRestore` (avoids dropping pendingFiles while awaitingTargetExecutor).
+              pendingProjectAttachmentRestoreRef.current = {
+                targetExecutorId: targetExecForRestore,
+                readyAttachments: savedProjectDraft.readyAttachments,
+                pendingFiles: savedProjectDraft.pendingFiles,
+              };
             }
           }
         } else {
@@ -1522,10 +1557,57 @@ export function NewThreadModal({
     accountScope,
     isProjectLaunch,
     projectLaunchKey,
+    attachmentScopeKey,
     preferredExecutorId,
     restoreDraft,
     onlineRunnerIdsKey,
     applySyncedDraft,
+    isRetainedAttachmentExpired,
+  ]);
+
+  // Flush any deferred parked-project attachment restore once `useComposerAttachments` is bound
+  // and enabled on the project's target Runner (after `awaitingTargetExecutor` settles).
+  useEffect(() => {
+    if (!open || !isProjectLaunch || !executorId || awaitingTargetExecutor) return;
+    const pending = pendingProjectAttachmentRestoreRef.current;
+    if (!pending || pending.targetExecutorId !== executorId) return;
+    pendingProjectAttachmentRestoreRef.current = null;
+
+    if (pending.readyAttachments.length > 0) {
+      const nowMs = Date.now();
+      const allReusable = pending.readyAttachments.every((att) =>
+        isUploadedRefReusable(
+          {
+            uploaded: att.uploaded,
+            uploadedTargetDeviceId: att.uploadedTargetDeviceId,
+            uploadedAt: att.uploadedAt,
+          },
+          executorId,
+          nowMs,
+        ),
+      );
+      attachments.restoreReadyAttachments(
+        pending.readyAttachments.map((att) => ({
+          file: att.file,
+          uploaded: att.uploaded,
+        })),
+        executorId,
+        { reupload: !allReusable },
+      );
+    } else {
+      attachments.clearAll({ discardRemote: false });
+    }
+    if (pending.pendingFiles.length > 0) {
+      attachments.addFiles(pending.pendingFiles);
+    }
+  }, [
+    open,
+    isProjectLaunch,
+    executorId,
+    awaitingTargetExecutor,
+    attachments.clearAll,
+    attachments.restoreReadyAttachments,
+    attachments.addFiles,
   ]);
 
   useEffect(() => {
@@ -2306,10 +2388,18 @@ export function NewThreadModal({
         lastPersistedAttachmentsSigRef.current = '';
       }
       setHasExplicitDraftPermission(false);
+      promptRef.current = '';
       setPrompt('');
       composerRef.current?.clear();
       setSubmitting(false);
       attachments.clearAll({ discardRemote: false });
+      if (submittingProjectLaunch) {
+        activeProjectDraftKeyRef.current = null;
+      }
+      if (preserveGlobalDraftDuringRestoreRef.current) {
+        preserveGlobalDraftDuringRestoreRef.current = false;
+        rehydrateGlobalOnNextOpenRef.current = true;
+      }
       if (accountScope && !keepGlobalDraft) {
         newThreadDraftStore.clearDraft(accountScope, { keepExecutorAndModel: true });
       }
@@ -2373,9 +2463,17 @@ export function NewThreadModal({
         lastPersistedAttachmentsSigRef.current = '';
       }
       setHasExplicitDraftPermission(false);
+      promptRef.current = '';
       setPrompt('');
       composerRef.current?.clear();
       attachments.clearAll({ discardRemote: false });
+      if (submittingProjectLaunch) {
+        activeProjectDraftKeyRef.current = null;
+      }
+      if (preserveGlobalDraftDuringRestoreRef.current) {
+        preserveGlobalDraftDuringRestoreRef.current = false;
+        rehydrateGlobalOnNextOpenRef.current = true;
+      }
       if (accountScope && !keepGlobalDraft) {
         newThreadDraftStore.clearDraft(accountScope, { keepExecutorAndModel: true });
       }
