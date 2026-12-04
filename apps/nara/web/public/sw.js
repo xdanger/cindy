@@ -403,18 +403,14 @@ async function readText(response, signal) {
 }
 
 async function fetchNavigation(event, signal) {
-  try {
-    // A preload whose headers never arrive must not outlive the signal either. Once it fires,
-    // the fetch below rejects at once and the event stops keeping the worker alive.
-    const preloaded = await new Promise((resolve, reject) => {
-      signal.addEventListener('abort', () => reject(new Error('Shell reply abandoned')), { once: true });
-      Promise.resolve(event.preloadResponse).then(resolve, reject);
-    });
-    if (preloaded) return preloaded;
-  } catch {
-    // Preload failed or was cancelled; fetch normally.
-  }
-  return self.fetch(event.request, { signal });
+  // A preload whose headers never arrive must not outlive the signal either.
+  const preloaded = await new Promise((resolve, reject) => {
+    signal.addEventListener('abort', () => reject(new Error('Shell reply abandoned')), { once: true });
+    Promise.resolve(event.preloadResponse).then(resolve, reject);
+  });
+  // `undefined` means preload is unsupported or off. A preload that failed was already a network
+  // attempt; fetching again would send a second request down the same bad connection.
+  return preloaded || self.fetch(event.request, { signal });
 }
 
 async function respondWithNavigation(event) {

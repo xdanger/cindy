@@ -203,7 +203,7 @@ function startWorker(storage = new FakeCacheStorage()) {
   }
 
   /** Fetches through the worker and returns the body the page would read, or null if untouched. */
-  async function load(req: RequestLike, preloadResponse?: Response): Promise<string | null> {
+  async function load(req: RequestLike, preloadResponse?: Response | Promise<Response>): Promise<string | null> {
     const dispatched = dispatchFetch(req, preloadResponse);
     if (!dispatched.response) return null;
     const body = await (await dispatched.response).text();
@@ -606,10 +606,15 @@ describe('service worker page navigations', () => {
     expect(await worker.load(navigate('/threads'))).toBe(page('good'));
   });
 
-  it('uses the navigation preload reply instead of fetching the page a second time', async () => {
+  it('uses the navigation preload outcome instead of fetching the page a second time', async () => {
     const worker = startWorker();
 
     expect(await worker.load(navigate('/threads'), html(page('preloaded')))).toBe(page('preloaded'));
+    expect(worker.scope.fetch).not.toHaveBeenCalled();
+
+    // A failed preload was the network attempt: the shell answers without a second request.
+    const failedPreload = Promise.reject<Response>(new TypeError('Connection reset'));
+    expect(await worker.load(navigate('/'), failedPreload)).toBe(page('preloaded'));
     expect(worker.scope.fetch).not.toHaveBeenCalled();
 
     worker.scope.fetch.mockRejectedValue(new TypeError('Failed to fetch'));
