@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { RunnerDevice } from '../types';
-import { formatLastSeenKey, groupRunnersByOnline, latencyQuality } from './StatusView';
+import { groupRunnersByOnline } from './StatusView';
+import {
+  formatLastSeenKey,
+  latencyQuality,
+  runnerRouteKind,
+  runnerStateKind,
+} from './deviceVisuals';
 
 function makeRunner(overrides: Partial<RunnerDevice> & { deviceId: string }): RunnerDevice {
   return {
@@ -60,5 +66,29 @@ describe('StatusView device card helpers', () => {
       key: 'status.devices.lastSeenHours',
       n: 2,
     });
+  });
+
+  // Test value:
+  // - Production entry & observable result: `runnerStateKind` / `runnerRouteKind` pick the state and route
+  //   shown on both the Status device card and the thread header device card.
+  // - Rule basis: `apps/nara/AGENTS.md` (status shown visually, one consistent vocabulary across surfaces).
+  // - Coverage gap: the precedence (offline > remote off > busy > connected) and the "path only counts
+  //   while online" rule were inline in `StatusView` and untested.
+  // - Minimal failing input: an offline Agent-Net device that still carries `path: 'direct'`.
+  // - Tier: unit
+  it('derives one state and route per device with the documented precedence', () => {
+    expect(runnerStateKind(makeRunner({ deviceId: 'a', online: false, busy: true }))).toBe('offline');
+    expect(
+      runnerStateKind(makeRunner({ deviceId: 'a', remoteControlEnabled: false, busy: true })),
+    ).toBe('remote-off');
+    expect(runnerStateKind(makeRunner({ deviceId: 'a', busy: true }))).toBe('busy');
+    expect(runnerStateKind(makeRunner({ deviceId: 'a' }))).toBe('connected');
+    expect(runnerStateKind(makeRunner({ deviceId: 'a', linked: false }))).toBe('ready');
+
+    expect(runnerRouteKind(makeRunner({ deviceId: 'a' }))).toBe('direct');
+    expect(runnerRouteKind(makeRunner({ deviceId: 'a', path: 'relay' }))).toBe('relay');
+    expect(runnerRouteKind(makeRunner({ deviceId: 'a', path: null }))).toBe('e2ee');
+    expect(runnerRouteKind(makeRunner({ deviceId: 'a', online: false }))).toBe('e2ee');
+    expect(runnerRouteKind(makeRunner({ deviceId: 'a', transport: 'device-link' }))).toBe('link');
   });
 });

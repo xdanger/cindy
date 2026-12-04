@@ -83,6 +83,7 @@ import { CONTEXT_WINDOW_CONFIRMATION_ERROR_CODE } from '../net/browserRuntime';
 import { isUncertainDeliveryError } from '../net/tabSyncHub';
 import type { PendingThreadCreation } from '../pendingThreadCreation';
 import type { StreamingState } from '../streamingReconcile';
+import type { StatusTab } from '../router';
 
 export type { StreamingState };
 import type {
@@ -90,6 +91,7 @@ import type {
   QueuedInputItem,
   RawMessage,
   RunScheduleNowResult,
+  RunnerDevice,
   SwitchThreadModelPayload,
   SwitchThreadModelResult,
   ThreadInputProjection,
@@ -98,6 +100,7 @@ import type {
   UnifiedThread,
 } from '../types';
 import { ThreadSchedulePopover } from './ThreadSchedulePopover';
+import { DeviceStatusPopover } from './DeviceStatusPopover';
 import { useRunnerModelCatalog } from '../useRunnerModelCatalog';
 import {
   buildTranscriptItems,
@@ -876,6 +879,9 @@ export function ThreadView({
   covered = false,
   leadingControl,
   headerExtraAction,
+  executorDevice = null,
+  executorHasSyncError = false,
+  onOpenDeviceStatus,
   onSelectTab,
   onCloseTab,
   onNewThread,
@@ -955,6 +961,10 @@ export function ThreadView({
   covered?: boolean;
   leadingControl?: ReactNode;
   headerExtraAction?: ReactNode;
+  /** Live record of the device running this thread, for the header device card. */
+  executorDevice?: RunnerDevice | null;
+  executorHasSyncError?: boolean;
+  onOpenDeviceStatus?: (tab: StatusTab) => void;
   onSelectTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
   onNewThread?: () => void;
@@ -4304,12 +4314,15 @@ export function ThreadView({
                     onScheduleHydrated={onScheduleHydrated}
                   />
                 )}
-              <span
-                className={`nara-mobile-device-pill ${activeThread.executorOnline ? 'online' : ''}`}
-                title={`${t('thread.deviceMeta', { device: activeThread.executorName })}${activeThread.agentKind ? ` · ${activeThread.agentKind}` : ''}`}
-              >
-                <span className={`nara-dot ${activeThread.executorOnline ? 'online' : ''}`} />
-              </span>
+              <DeviceStatusPopover
+                compact={true}
+                name={activeThread.executorName}
+                online={activeThread.executorOnline}
+                device={executorDevice ?? null}
+                hasSyncError={executorHasSyncError}
+                covered={covered}
+                onOpenStatus={onOpenDeviceStatus}
+              />
               <button
                 type="button"
                 className="nara-icon-btn nara-mobile-icon-btn"
@@ -4381,15 +4394,14 @@ export function ThreadView({
                 </span>
               </span>
             )}
-            <span
-              className="nara-meta-chip bordered nara-meta-device"
-              title={`${t('thread.deviceMeta', { device: activeThread.executorName })}${activeThread.agentKind ? ` · ${activeThread.agentKind}` : ''}`}
-            >
-              <span className={`nara-dot ${activeThread.executorOnline ? 'online' : ''}`} />
-              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {activeThread.executorName}
-              </span>
-            </span>
+            <DeviceStatusPopover
+              name={activeThread.executorName}
+              online={activeThread.executorOnline}
+              device={executorDevice ?? null}
+              hasSyncError={executorHasSyncError}
+              covered={covered}
+              onOpenStatus={onOpenDeviceStatus}
+            />
             {headerExtraAction}
             <button
               type="button"
