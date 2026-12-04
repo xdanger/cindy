@@ -355,6 +355,7 @@ export const TranscriptItemRow = memo(
     onOpenFile,
     onOpenAutomationById,
     onLoadWorkDetails,
+    workDetailsInvalidationRev,
   }: {
     item: TranscriptItem;
     executorId: string;
@@ -387,6 +388,7 @@ export const TranscriptItemRow = memo(
       ref: HistoryWorkReference & { revision?: string },
       opts?: { signal?: AbortSignal; after?: string },
     ) => Promise<{ messages: RawMessage[]; complete: boolean; nextCursor?: string | null }>;
+    workDetailsInvalidationRev?: number;
   }) {
     const { t } = useI18n();
     const fileLinks = useMemo<ActivityFileLinks | undefined>(
@@ -503,6 +505,16 @@ export const TranscriptItemRow = memo(
             visible={visible}
             deferredWork={item.deferredWork}
             onLoadWorkDetails={onLoadWorkDetails}
+            detailsInvalidationRev={workDetailsInvalidationRev}
+            renderHydratedMedia={(hydratedMedia, cacheScope) => (
+              <ToolMediaStrip
+                media={hydratedMedia}
+                mediaContext={mediaContext}
+                visible={visible}
+                cacheScope={cacheScope}
+                onPreviewImage={onPreviewImage}
+              />
+            )}
             headless={headless}
             fileLinks={fileLinks}
           />
@@ -611,7 +623,8 @@ export const TranscriptItemRow = memo(
       prev.onPreviewImage !== next.onPreviewImage ||
       prev.onOpenFile !== next.onOpenFile ||
       prev.onOpenAutomationById !== next.onOpenAutomationById ||
-      prev.onLoadWorkDetails !== next.onLoadWorkDetails
+      prev.onLoadWorkDetails !== next.onLoadWorkDetails ||
+      prev.workDetailsInvalidationRev !== next.workDetailsInvalidationRev
     ) {
       return false;
     }
@@ -792,6 +805,7 @@ export function ThreadView({
   canLoadOlderRemote = false,
   onLoadOlder,
   onLoadWorkDetails,
+  workDetailsInvalidationRev,
   onTrimToRecentWindow,
   onRegisterScrollAnchorCapture,
   shortcuts,
@@ -864,6 +878,7 @@ export function ThreadView({
     ref: HistoryWorkReference & { revision?: string },
     opts?: { signal?: AbortSignal; after?: string },
   ) => Promise<{ messages: RawMessage[]; complete: boolean; nextCursor?: string | null }>;
+  workDetailsInvalidationRev?: number;
   onTrimToRecentWindow?: () => void;
   onRegisterScrollAnchorCapture?: (capture: (() => void) | null) => void;
   shortcuts: {
@@ -1426,6 +1441,16 @@ export function ThreadView({
     maybeTriggerLoadOlder('scroll');
   }, [clearOlderRetryTimer, maybeTriggerLoadOlder]);
 
+  // Wheel/touch gestures at the top recover a non-scrollable viewport without bypassing
+  // retry backoff or offline cache exhaustion (only explicit button clicks reset those).
+  const triggerGestureLoadOlder = useCallback(() => {
+    if (!hasMoreOlderRef.current || loadingMessagesRef.current || olderLoadInFlightRef.current) return;
+    if (offlineCacheExhaustedRef.current || Date.now() < olderRetryAfterRef.current) return;
+    autoBackfillCountRef.current = 0;
+    setAutoBackfillPaused(false);
+    maybeTriggerLoadOlder('scroll');
+  }, [maybeTriggerLoadOlder]);
+
   const handleTranscriptWheel = useCallback(
     (e: ReactWheelEvent<HTMLDivElement>) => {
       if (e.deltaY >= 0) return;
@@ -1434,9 +1459,9 @@ export function ThreadView({
       if (!hasMoreOlderRef.current || olderLoadInFlightRef.current || loadingMessagesRef.current) return;
       // When collapsed work blocks fit within the viewport (`scrollHeight <= clientHeight`),
       // the browser never emits `scroll` events on upward wheel/trackpad gestures.
-      triggerManualLoadOlder();
+      triggerGestureLoadOlder();
     },
-    [triggerManualLoadOlder],
+    [triggerGestureLoadOlder],
   );
 
   const handleTranscriptTouchStart = useCallback((e: ReactTouchEvent<HTMLDivElement>) => {
@@ -1460,10 +1485,10 @@ export function ThreadView({
       const currentY = e.touches[0]?.clientY ?? startY;
       if (currentY - startY >= TOUCH_PULL_OLDER_THRESHOLD_PX) {
         touchPullStartYRef.current = null;
-        triggerManualLoadOlder();
+        triggerGestureLoadOlder();
       }
     },
-    [triggerManualLoadOlder],
+    [triggerGestureLoadOlder],
   );
 
   const handleTranscriptTouchEnd = useCallback(() => {
@@ -3973,6 +3998,7 @@ export function ThreadView({
         onOpenFile={handleOpenFile}
         onOpenAutomationById={onOpenAutomationById}
         onLoadWorkDetails={onLoadWorkDetails}
+        workDetailsInvalidationRev={workDetailsInvalidationRev}
       />
     );
   };

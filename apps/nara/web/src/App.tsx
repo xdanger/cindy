@@ -111,6 +111,7 @@ import {
   applyHistoryWorkPatchToMessages,
   HISTORY_VIEW_CHANGED_CHANNEL,
   HISTORY_WORK_PATCH_CHANNEL,
+  HISTORY_WORK_ROLE,
   isHistoryWorkPatch,
   isMessageCoveredByHistoryWork,
   type HistoryWorkReference,
@@ -1707,6 +1708,7 @@ export function App() {
     | null
   >(null);
   const [historyLoadsRev, setHistoryLoadsRev] = useState(0);
+  const [workDetailsInvalidationRev, setWorkDetailsInvalidationRev] = useState(0);
   useEffect(() => {
     const onFocusOrVisible = () => {
       readReceiptGateRef.current.resetRetries();
@@ -4277,7 +4279,11 @@ export function App() {
             loadingOlderThreadRef.current = null;
             setLoadingOlderMessages(false);
             const deletedIds = extractDeletedMessageIds(payload);
-            if (deletedIds.size > 0) {
+            const hasFoldedWork = messagesRef.current.some((m) => m.role === HISTORY_WORK_ROLE);
+            if (hasFoldedWork) {
+              setWorkDetailsInvalidationRev((n) => n + 1);
+            }
+            if (deletedIds.size > 0 && !hasFoldedWork) {
               const filtered = removeDeletedMessages(messagesRef.current, deletedIds);
               if (filtered !== messagesRef.current) {
                 messagesRef.current = filtered;
@@ -4285,6 +4291,13 @@ export function App() {
               }
               void loadMessagesForThread(threadKey, 'messages:deleted', { silent: true });
             } else {
+              if (deletedIds.size > 0) {
+                const filtered = removeDeletedMessages(messagesRef.current, deletedIds);
+                if (filtered !== messagesRef.current) {
+                  messagesRef.current = filtered;
+                  setMessages(filtered);
+                }
+              }
               void loadMessagesForThread(threadKey, 'messages:deleted', {
                 silent: true,
                 forceReplace: true,
@@ -7427,6 +7440,7 @@ export function App() {
                   }
                   onLoadOlder={handleLoadOlderMessages}
                   onLoadWorkDetails={handleLoadWorkDetails}
+                  workDetailsInvalidationRev={workDetailsInvalidationRev}
                   onTrimToRecentWindow={handleTrimToRecentWindow}
                   onRegisterScrollAnchorCapture={registerScrollAnchorCapture}
                   isMobile={isMobile}

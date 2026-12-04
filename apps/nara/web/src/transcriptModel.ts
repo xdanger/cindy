@@ -23,6 +23,7 @@ import {
 import { parseMessageTimestamp } from './messageOrder';
 import {
   historyWorkLinesToActivitySteps,
+  isLiveToolCoveredByWorkLines,
   parseHistoryWorkMessage,
   type HistoryWorkSummary,
 } from './historyView';
@@ -2022,7 +2023,11 @@ export function buildTranscriptItems(
             resolvedSlots.push({ kind: 'matched_activity', anchor: matchedTool });
             continue;
           }
-          if (suppressLiveActivityForFoldedWork && trailingFoldedLiveWork) {
+          if (
+            suppressLiveActivityForFoldedWork &&
+            trailingFoldedLiveWork &&
+            isLiveToolCoveredByWorkLines(entry.tool.name, step.target, trailingFoldedLiveWork.summary)
+          ) {
             if (atMs !== undefined) {
               trailingFoldedLiveWork.localAtMs =
                 trailingFoldedLiveWork.localAtMs === undefined

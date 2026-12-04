@@ -4,8 +4,10 @@ import {
   flattenHistoryViewPage,
   HISTORY_VIEW_VERSION,
   HISTORY_WORK_ROLE,
+  isBufferedPushCoveredByHistoryWork,
   isHistoryViewPermanentlyUnsupported,
   isHistoryViewUnavailable,
+  isLiveToolCoveredByWorkLines,
   isMessageCoveredByHistoryWork,
   parseHistoryWorkMessage,
   type HistoryViewPage,
@@ -241,6 +243,24 @@ describe('historyView projection and patch handling', () => {
           id: 'm-parent-image-result',
           role: 'tool_result',
           content: { images: [{ url: 'cindy-media://img-1' }] },
+          createdAt: t0 + 5_000,
+        },
+        applied.messages,
+      ),
+    ).toBe(false);
+    // Buffered first-read pushes: foldable mid-range tool rows are deduplicated, while visible tool results survive.
+    expect(
+      isBufferedPushCoveredByHistoryWork(
+        { id: 'm-mid-read', role: 'tool_use', content: { toolName: 'Read', input: {} }, createdAt: t0 + 5_000 },
+        applied.messages,
+      ),
+    ).toBe(true);
+    expect(
+      isBufferedPushCoveredByHistoryWork(
+        {
+          id: 'm-mid-img',
+          role: 'tool_result',
+          content: 'cindy-media://img-mid',
           createdAt: t0 + 5_000,
         },
         applied.messages,
@@ -484,5 +504,21 @@ describe('historyView projection and patch handling', () => {
       expect(formatActivityTarget(step, 'en')).toBe('2 files');
       expect(formatActivityTarget(step, 'zh-CN')).toBe('2 个文件');
     }
+
+    // Live tool suppression matches detail tools / projected lines, while preserving unrepresented `Agent` calls.
+    const summaryWithRead = makeSummary({
+      isStreaming: true,
+      lines: [
+        {
+          kind: 'tool',
+          key: 'l-read',
+          toolName: 'Read',
+          status: 'running',
+          descriptor: { kind: 'file', toolName: 'Read', action: 'read', filePath: '/a.ts', fileName: 'a.ts' },
+        },
+      ],
+    });
+    expect(isLiveToolCoveredByWorkLines('Read', 'a.ts', summaryWithRead)).toBe(true);
+    expect(isLiveToolCoveredByWorkLines('Agent', 'Explore repo', summaryWithRead)).toBe(false);
   });
 });

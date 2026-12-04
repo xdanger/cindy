@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ChevronRight, FileText, Image as ImageIcon, Loader2 } from 'lucide-react';
 import type { FilePreviewTarget } from '../filePreview';
 import { useI18n } from '../i18n';
@@ -13,6 +13,7 @@ import {
   formatActivityVerb,
   resolveActivityGroupView,
   type ActivityStep,
+  type TranscriptToolMedia,
 } from '../transcriptModel';
 
 /** Must cover the `.nara-activity-body` collapse transition in styles.css. */
@@ -282,6 +283,8 @@ export function ActivityGroup({
   visible = true,
   deferredWork,
   onLoadWorkDetails,
+  detailsInvalidationRev = 0,
+  renderHydratedMedia,
   headless = false,
   fileLinks,
 }: {
@@ -298,6 +301,10 @@ export function ActivityGroup({
     ref: HistoryWorkReference & { revision?: string },
     opts?: { signal?: AbortSignal; after?: string },
   ) => Promise<{ messages: RawMessage[]; complete: boolean; nextCursor?: string | null }>;
+  /** Incremented on thread message deletion so mounted work groups discard stale hydrated details. */
+  detailsInvalidationRev?: number;
+  /** Renders any media discovered when hydrating deferred work details. */
+  renderHydratedMedia?: (media: readonly TranscriptToolMedia[], cacheScope: string) => ReactNode;
   /**
    * While running, show the live steps without a header of their own: the work fold above
    * already says the turn is working and for how long.
@@ -317,16 +324,25 @@ export function ActivityGroup({
     revision: string;
     messages: RawMessage[];
     steps: ActivityStep[];
+    media: TranscriptToolMedia[];
     complete: boolean;
     nextCursor: string | null;
   } | null>(null);
   const loadedDetailsRef = useRef(loadedDetails);
   loadedDetailsRef.current = loadedDetails;
+  const [loadedPreview, setLoadedPreview] = useState<{
+    key: string;
+    revision: string;
+    steps: ActivityStep[];
+  } | null>(null);
   const [loadingDetails, setLoadingDetails] = useState(false);
   const [detailsErrorKey, setDetailsErrorKey] = useState<string | null>(null);
   const detailsReqSeqRef = useRef(0);
   const detailsAbortRef = useRef<AbortController | null>(null);
   const detailsInFlightRef = useRef(false);
+  const previewReqSeqRef = useRef(0);
+  const previewAbortRef = useRef<AbortController | null>(null);
+  const previewInFlightRef = useRef(false);
   const mountedRef = useRef(true);
 
   const abortDeferredFetch = useCallback(() => {
@@ -335,16 +351,31 @@ export function ActivityGroup({
     detailsInFlightRef.current = false;
   }, []);
 
+  const abortPreviewFetch = useCallback(() => {
+    previewAbortRef.current?.abort();
+    previewAbortRef.current = null;
+    previewInFlightRef.current = false;
+  }, []);
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       abortDeferredFetch();
+      abortPreviewFetch();
     };
-  }, [abortDeferredFetch]);
+  }, [abortDeferredFetch, abortPreviewFetch]);
 
   const deferredKey = deferredWork?.key ?? null;
   const deferredRevision = deferredWork?.summary.revision ?? null;
+  const previewRef =
+    running &&
+    !expanded &&
+    deferredWork &&
+    !Array.isArray(deferredWork.summary.lines) &&
+    deferredWork.summary.preview
+      ? deferredWork.summary.preview
+      : null;
   const currentErrorScope =
     deferredKey && deferredRevision ? `${deferredKey}\0${deferredRevision}` : null;
   const detailsError = Boolean(currentErrorScope && detailsErrorKey === currentErrorScope);
@@ -395,12 +426,14 @@ export function ActivityGroup({
         const combinedMessages = resumeFrom
           ? mergeDetailMessages(resumeFrom.messages, result.messages)
           : result.messages;
-        const { steps: hydratedSteps } = buildActivityStepsFromWorkMessages(combinedMessages);
+        const { steps: hydratedSteps, media: hydratedMedia } =
+          buildActivityStepsFromWorkMessages(combinedMessages);
         setLoadedDetails({
           key: targetKey,
           revision: targetRevision,
           messages: combinedMessages,
           steps: hydratedSteps,
+          media: hydratedMedia,
           complete: result.complete,
           nextCursor: result.complete ? null : (result.nextCursor ?? null),
         });
@@ -437,19 +470,68 @@ export function ActivityGroup({
     }
   }, [expanded, visible, abortDeferredFetch]);
 
-  // Only reset and abort when the work group identity (`deferredKey`) changes, NOT on
-  // live revision bumps—let an in-flight read finish cleanly, then fetch the latest revision.
+  // On older `history-view-v1` hosts that omit `summary.lines`, hydrate the bounded `summary.preview`
+  // tail while running and collapsed so the live preview stays populated.
+  useEffect(() => {
+    if (!previewRef || !visible || !onLoadWorkDetails || !deferredKey) {
+      abortPreviewFetch();
+      previewReqSeqRef.current += 1;
+      return;
+    }
+    if (
+      loadedPreview &&
+      loadedPreview.key === deferredKey &&
+      loadedPreview.revision === previewRef.revision
+    ) {
+      return;
+    }
+    if (previewInFlightRef.current) return;
+    const controller = new AbortController();
+    previewAbortRef.current = controller;
+    previewInFlightRef.current = true;
+    const reqSeq = ++previewReqSeqRef.current;
+    const targetKey = deferredKey;
+    const targetRevision = previewRef.revision;
+    void onLoadWorkDetails(previewRef, { signal: controller.signal })
+      .then((result) => {
+        if (previewAbortRef.current === controller) {
+          previewAbortRef.current = null;
+        }
+        if (!mountedRef.current || previewReqSeqRef.current !== reqSeq || controller.signal.aborted) {
+          return;
+        }
+        previewInFlightRef.current = false;
+        const { steps: previewSteps } = buildActivityStepsFromWorkMessages(result.messages);
+        setLoadedPreview({ key: targetKey, revision: targetRevision, steps: previewSteps });
+      })
+      .catch(() => {
+        if (previewAbortRef.current === controller) {
+          previewAbortRef.current = null;
+        }
+        if (mountedRef.current && previewReqSeqRef.current === reqSeq) {
+          previewInFlightRef.current = false;
+        }
+      });
+  }, [previewRef, visible, onLoadWorkDetails, deferredKey, loadedPreview, abortPreviewFetch]);
+
+  // Reset and abort when the work group identity (`deferredKey`) changes or thread messages are
+  // deleted (`detailsInvalidationRev`), NOT on live revision bumps.
   useEffect(() => {
     abortDeferredFetch();
+    abortPreviewFetch();
     detailsReqSeqRef.current += 1;
+    previewReqSeqRef.current += 1;
     setLoadingDetails(false);
     setDetailsErrorKey(null);
     setLoadedDetails(null);
+    setLoadedPreview(null);
     return () => {
       abortDeferredFetch();
+      abortPreviewFetch();
       detailsReqSeqRef.current += 1;
+      previewReqSeqRef.current += 1;
     };
-  }, [deferredKey, abortDeferredFetch]);
+  }, [deferredKey, detailsInvalidationRev, abortDeferredFetch, abortPreviewFetch]);
 
   useEffect(() => {
     if (
@@ -474,6 +556,14 @@ export function ActivityGroup({
   ]);
 
   const effectiveSteps = useMemo(() => {
+    // When collapsed during a running turn, prefer the latest Host-projected `workLines` (`steps`)
+    // or bounded `summary.preview` steps so live patches never freeze behind stale expanded details.
+    if (!expanded && running) {
+      if (steps.length > 0) return steps;
+      if (loadedPreview && loadedPreview.key === deferredKey && loadedPreview.steps.length > 0) {
+        return loadedPreview.steps;
+      }
+    }
     if (!loadedDetails || loadedDetails.key !== deferredKey) {
       return steps;
     }
@@ -489,7 +579,7 @@ export function ActivityGroup({
       (s) => !s.id.includes(':line:') && (!s.toolUseId || !existingToolIds.has(s.toolUseId)),
     );
     return extraLive.length > 0 ? [...loadedDetails.steps, ...extraLive] : loadedDetails.steps;
-  }, [loadedDetails, deferredKey, steps, running]);
+  }, [expanded, loadedDetails, loadedPreview, deferredKey, steps, running]);
 
   // Auto-collapse as soon as tool execution finishes so completed turns stay compact.
   if (running !== prevRunning) {
@@ -693,6 +783,12 @@ export function ActivityGroup({
               </div>
             )}
           </div>
+          {view.effectiveExpanded &&
+            deferredKey &&
+            loadedDetails &&
+            loadedDetails.key === deferredKey &&
+            loadedDetails.media.length > 0 &&
+            renderHydratedMedia?.(loadedDetails.media, `${deferredKey}:hydrated`)}
         </div>
       )}
     </div>

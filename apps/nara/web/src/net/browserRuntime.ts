@@ -141,6 +141,8 @@ import {
   flattenHistoryViewPage,
   HISTORY_VIEW_CHANGED_CHANNEL,
   HISTORY_WORK_PATCH_CHANNEL,
+  HISTORY_WORK_ROLE,
+  isBufferedPushCoveredByHistoryWork,
   isHistoryDetailPage,
   isHistoryViewPage,
   isHistoryViewPermanentlyUnsupported,
@@ -2723,6 +2725,12 @@ export class BrowserNaraRuntime {
         const pruneTracked = (map: Map<string, OlderAnchorRevalidationEntry> | undefined) => {
           if (!map) return;
           for (const [anchorId, entry] of map.entries()) {
+            // Folded work placeholders only carry their first row's DB id and a synthetic
+            // clientId, so drop any anchor containing folded work to force revalidation.
+            if (entry.cachedMessages.some((m) => m.role === HISTORY_WORK_ROLE)) {
+              map.delete(anchorId);
+              continue;
+            }
             const nextMsgs = removeDeletedMessages(entry.cachedMessages, deletedIds);
             if (nextMsgs !== entry.cachedMessages) {
               map.set(anchorId, { ...entry, cachedMessages: nextMsgs });
@@ -4465,7 +4473,7 @@ export class BrowserNaraRuntime {
           const dup =
             mergedList.some(
               (m) => (m.id && m.id === pushed.id) || (m.clientId && m.clientId === pushed.clientId),
-            ) || isMessageCoveredByHistoryWork(pushed, mergedList);
+            ) || isBufferedPushCoveredByHistoryWork(pushed, mergedList);
           if (!dup) mergedList.push(pushed);
         }
         const midFlightTurnCosts = this.inFlightTurnCostPatches.get(threadId);
@@ -4958,15 +4966,22 @@ export class BrowserNaraRuntime {
       ...(ref.parentToolUseId ? { parentToolUseId: ref.parentToolUseId } : {}),
     };
 
+    const WORK_DETAILS_MAX_PAGES_PER_BATCH = 15;
+    const WORK_DETAILS_BATCH_DEADLINE_MS = 12_000;
     const result = await this.runTrackedLeaderOp(async () => {
       const rows: RawMessage[] = [];
       const seenIds = new Set<string>();
       const seenCursors = new Set<string>();
+      const batchStartedAt = Date.now();
       let after: string | undefined = resumeAfter;
       let complete = false;
       let nextCursor: string | null = null;
       if (after) seenCursors.add(after);
-      for (let pageIndex = 0; pageIndex < 50; pageIndex += 1) {
+      for (let pageIndex = 0; pageIndex < WORK_DETAILS_MAX_PAGES_PER_BATCH; pageIndex += 1) {
+        if (pageIndex > 0 && Date.now() - batchStartedAt >= WORK_DETAILS_BATCH_DEADLINE_MS) {
+          complete = false;
+          break;
+        }
         assertActive();
         const raw = await this.controller.invoke(executorId, 'local-db:messages:work-details', [
           sessionId,

@@ -5171,7 +5171,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
           }
           if (ref.key === 'work-long') {
             const pageNum = opts?.after ? Number(opts.after.replace('long-', '')) + 1 : 1;
-            const hasMore = pageNum < 52;
+            const hasMore = pageNum < 17;
             return {
               version: 1,
               hasMore,
@@ -5289,29 +5289,29 @@ describe('BrowserNaraRuntime & review regressions', () => {
         });
         expect(truncatedPageCalls).toBeGreaterThan(callsAfterFirstTrunc);
 
-        // 3b. A >50-page work group returns nextCursor so retry resumes from page 51 without repeating 1..50.
+        // 3b. A >15-page work group returns nextCursor before the cross-tab RPC timeout so retry resumes from page 16.
         const longPart1 = await rt.loadThreadWorkDetails('dev-g::s-1', {
           key: 'work-long',
           firstMessageId: 'lg-1',
-          lastMessageId: 'lg-52',
+          lastMessageId: 'lg-17',
           revision: 'rev-long',
         });
         expect(longPart1.complete).toBe(false);
-        expect(longPart1.nextCursor).toBe('long-50');
-        expect(longPart1.messages).toHaveLength(50);
+        expect(longPart1.nextCursor).toBe('long-15');
+        expect(longPart1.messages).toHaveLength(15);
         const longPart2 = await rt.loadThreadWorkDetails(
           'dev-g::s-1',
           {
             key: 'work-long',
             firstMessageId: 'lg-1',
-            lastMessageId: 'lg-52',
+            lastMessageId: 'lg-17',
             revision: 'rev-long',
           },
           { after: longPart1.nextCursor! },
         );
         expect(longPart2.complete).toBe(true);
         expect(longPart2.nextCursor).toBeNull();
-        expect(longPart2.messages.map((m) => m.id)).toEqual(['lg-51', 'lg-52']);
+        expect(longPart2.messages.map((m) => m.id)).toEqual(['lg-16', 'lg-17']);
 
         // 4. Scope invalidation mid-fetch rejects and does not populate the cache.
         const invPromise = rt.loadThreadWorkDetails('dev-g::s-1', {

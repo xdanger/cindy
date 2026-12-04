@@ -18,6 +18,7 @@ import {
   applyHistoryWorkPatchToMessages,
   HISTORY_VIEW_CHANGED_CHANNEL,
   HISTORY_WORK_PATCH_CHANNEL,
+  HISTORY_WORK_ROLE,
   isHistoryWorkPatch,
   isMessageCoveredByHistoryWork,
   type HistoryWorkReference,
@@ -98,6 +99,7 @@ export interface UseWorkerThreadSessionResult {
     ref: HistoryWorkReference & { revision?: string },
     opts?: { signal?: AbortSignal; after?: string },
   ) => Promise<{ messages: RawMessage[]; complete: boolean; nextCursor?: string | null }>;
+  workDetailsInvalidationRev: number;
   onTrimToRecentWindow: () => void;
   onRegisterScrollAnchorCapture: (capture: (() => void) | null) => void;
   onSend: (
@@ -204,6 +206,7 @@ export function useWorkerThreadSession({
     ((targetId: string, opts?: { silent?: boolean; forceReplace?: boolean }) => Promise<void>) | null
   >(null);
   const [historyLoadsRev, setHistoryLoadsRev] = useState(0);
+  const [workDetailsInvalidationRev, setWorkDetailsInvalidationRev] = useState(0);
 
   const clearAwaitingTurnStart = useCallback(() => {
     if (awaitingTimerRef.current !== null) {
@@ -726,7 +729,11 @@ export function useWorkerThreadSession({
 
       if (channel === 'local-db:messages:deleted') {
         const deletedIds = extractDeletedMessageIds(payload);
-        if (deletedIds.size > 0) {
+        const hasFoldedWork = messagesRef.current.some((m) => m.role === HISTORY_WORK_ROLE);
+        if (hasFoldedWork) {
+          setWorkDetailsInvalidationRev((n) => n + 1);
+        }
+        if (deletedIds.size > 0 && !hasFoldedWork) {
           const filtered = removeDeletedMessages(messagesRef.current, deletedIds);
           if (filtered !== messagesRef.current) {
             messagesRef.current = filtered;
@@ -734,6 +741,13 @@ export function useWorkerThreadSession({
           }
           void loadMessages(activeId, { silent: true });
         } else {
+          if (deletedIds.size > 0) {
+            const filtered = removeDeletedMessages(messagesRef.current, deletedIds);
+            if (filtered !== messagesRef.current) {
+              messagesRef.current = filtered;
+              setMessages(filtered);
+            }
+          }
           void loadMessages(activeId, { silent: true, forceReplace: true });
         }
         return;
@@ -1009,6 +1023,7 @@ export function useWorkerThreadSession({
     loadingOlder,
     onLoadOlder,
     onLoadWorkDetails,
+    workDetailsInvalidationRev,
     onTrimToRecentWindow,
     onRegisterScrollAnchorCapture,
     onSend,

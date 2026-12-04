@@ -1,6 +1,8 @@
 import {
   HISTORY_VIEW_VERSION,
   HISTORY_WORK_PATCH_CHANNEL,
+  hasVisibleHistoryResult,
+  isHistoryDetailTool,
   isHistoryViewUnavailable,
   type HistoryDetailPage,
   type HistoryMessageSource,
@@ -270,6 +272,88 @@ export function isMessageCoveredByHistoryWork(
       ) {
         return true;
       }
+    }
+  }
+  return false;
+}
+
+function extractRawToolName(msg: RawMessage): string {
+  const content = msg.content;
+  if (content && typeof content === 'object' && !Array.isArray(content)) {
+    const obj = content as Record<string, unknown>;
+    if (typeof obj.toolName === 'string') return obj.toolName;
+    if (typeof obj.name === 'string') return obj.name;
+    return '';
+  }
+  if (typeof content === 'string' && content.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(content) as Record<string, unknown> | null;
+      if (parsed && typeof parsed === 'object') {
+        if (typeof parsed.toolName === 'string') return parsed.toolName;
+        if (typeof parsed.name === 'string') return parsed.name;
+      }
+    } catch {
+      return '';
+    }
+  }
+  return '';
+}
+
+/**
+ * Reconciles raw pushes buffered while the initial `local-db:messages:view` request was
+ * still in flight (before the host switched this peer into folded-push mode). Deduplicates
+ * non-visible work rows already covered by a returned work range while always preserving
+ * visible tool results (images, files, cards) and non-detail tools.
+ */
+export function isBufferedPushCoveredByHistoryWork(
+  msg: RawMessage,
+  snapshot: readonly RawMessage[],
+): boolean {
+  if (isMessageCoveredByHistoryWork(msg, snapshot)) return true;
+  const foldable =
+    msg.role === 'thinking' ||
+    (msg.role === 'tool_use' && isHistoryDetailTool(extractRawToolName(msg))) ||
+    (msg.role === 'tool_result' && !hasVisibleHistoryResult(msg.content));
+  if (!foldable) return false;
+  const msgTs = parseMessageTimestamp(msg.createdAt);
+  if (msgTs === null) return false;
+  for (const item of snapshot) {
+    const parsed = parseHistoryWorkMessage(item);
+    if (!parsed) continue;
+    const { summary } = parsed;
+    if (
+      Number.isFinite(summary.startedAtMs) &&
+      Number.isFinite(summary.endedAtMs) &&
+      msgTs >= summary.startedAtMs &&
+      msgTs <= summary.endedAtMs
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * True when a pre-text live tool event is represented by a trailing running `history_work`
+ * summary with Host-projected `workLines`, so rendering it separately would duplicate the preview.
+ * Non-detail tools not present in `summary.lines` (e.g. a new `Agent` call sent outside the fold)
+ * return `false` and remain visible.
+ */
+export function isLiveToolCoveredByWorkLines(
+  toolName: string,
+  target: string,
+  summary: HistoryWorkSummary,
+): boolean {
+  if (isHistoryDetailTool(toolName)) return true;
+  if (!Array.isArray(summary.lines) || summary.lines.length === 0) return false;
+  const normalizedName = toolName.trim().toLowerCase();
+  const normalizedTarget = target.trim();
+  for (const line of summary.lines) {
+    if (!line || line.kind !== 'tool') continue;
+    if (line.toolName.trim().toLowerCase() === normalizedName) return true;
+    if (normalizedTarget) {
+      const summarized = summarizeLineDescriptor(line.descriptor, line.toolName);
+      if (summarized.target.trim() === normalizedTarget) return true;
     }
   }
   return false;
