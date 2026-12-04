@@ -275,7 +275,6 @@ const fr: MessageCatalog = {
   'thread.work.thought': 'Réflexion de {duration}',
   'thread.work.workedPlain': 'Détail du travail',
   'thread.pr.panelLabel': 'Pull requests',
-  'thread.pr.details': 'Détails',
   'thread.pr.threads': 'Commentaires de revue non résolus',
   'thread.pr.checks.failed': 'Échoués',
   'thread.pr.checks.running': 'En cours d’exécution',
