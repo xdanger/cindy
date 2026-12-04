@@ -4968,7 +4968,6 @@ export class BrowserNaraController {
         for (const entry of directory) {
           if (verifyAgentNetCertificate(rootKey, entry.certificate)) {
             this.knownAgentNetPeers.set(entry.certificate.deviceId, entry.certificate);
-            this.removedAgentNetPeers.delete(entry.certificate.deviceId);
           }
         }
         this.lastDirectorySuccessAt = Date.now();
