@@ -171,12 +171,12 @@ function reducedMotion(): boolean {
  */
 function PrCard({
   entry,
-  showRepo,
+  idPrefix,
   animateEnter,
 }: {
   entry: ThreadPrEntry;
-  /** The task's requests span repositories, so a number alone does not say which one this is. */
-  showRepo: boolean;
+  /** What goes before the number when a number alone does not say which request this is. */
+  idPrefix: string;
   animateEnter: boolean;
 }) {
   const { t, locale } = useI18n();
@@ -255,7 +255,7 @@ function PrCard({
       <span className="nara-pr-card-main">
         <span className="nara-pr-card-title">{prCardTitle(title)}</span>
         <span className="nara-pr-card-meta">
-          <span className="nara-pr-card-id">{showRepo ? `${ref.repo}${number}` : number}</span>
+          <span className="nara-pr-card-id">{`${idPrefix}${number}`}</span>
           <span className="nara-pr-card-marks">
             {HeadlineIcon && (
               <Swap
@@ -374,7 +374,19 @@ export function PrStatusPanel({ threadId, entries }: { threadId: string; entries
   }, [order, threadId]);
 
   if (count === 0) return null;
-  const showRepo = new Set(entries.map((entry) => `${entry.ref.owner}/${entry.ref.repo}`.toLowerCase())).size > 1;
+  // A number alone names a request only while the task stays in one repository. Across several,
+  // the repository's name goes before it, and its owner too where two share a name (a fork).
+  const repos = new Map<string, Set<string>>();
+  for (const { ref } of entries) {
+    const name = ref.repo.toLowerCase();
+    repos.set(name, (repos.get(name) ?? new Set()).add(ref.owner.toLowerCase()));
+  }
+  const severalRepos = [...repos.values()].reduce((sum, owners) => sum + owners.size, 0) > 1;
+  const idPrefixFor = (entry: ThreadPrEntry): string => {
+    if (!severalRepos) return '';
+    const { owner, repo } = entry.ref;
+    return (repos.get(repo.toLowerCase())?.size ?? 0) > 1 ? `${owner}/${repo}` : repo;
+  };
   return (
     <section
       className="nara-pr-panel"
@@ -382,12 +394,13 @@ export function PrStatusPanel({ threadId, entries }: { threadId: string; entries
       data-more-left={edges.left ? 'true' : undefined}
       data-more-right={edges.right ? 'true' : undefined}
     >
-      <div ref={stripRef} className="nara-pr-strip" onScroll={syncEdges}>
+      {/* Keyed by task, so one task's sideways scroll is not carried into the next. */}
+      <div key={threadId} ref={stripRef} className="nara-pr-strip" onScroll={syncEdges}>
         {entries.map((entry) => (
           <PrCard
             key={`${threadId}:${prStatusKey(entry.ref)}`}
             entry={entry}
-            showRepo={showRepo}
+            idPrefix={idPrefixFor(entry)}
             animateEnter={armedFor === threadId}
           />
         ))}

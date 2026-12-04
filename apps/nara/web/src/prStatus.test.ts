@@ -93,6 +93,10 @@ describe('mergePrEntries', () => {
     const first = mergePrEntries([], [{ ref: ref(1), status: running }], 1_000);
     // The first status seen is not a change: opening a task must not reshuffle its cards.
     expect(first[0]!.changedAt).toBeUndefined();
+    // Nor is the first status after reads that failed: nothing was seen to change.
+    const failedFirst: PrStatusResult = { ok: false, owner: 'acme', repo: 'app', prNumber: 1, reason: 'no-token' };
+    const recovered = mergePrEntries([{ ref: ref(1), status: failedFirst }], [{ ref: ref(1), status: running }], 1_500);
+    expect(recovered[0]!.changedAt).toBeUndefined();
     // The same status again, or a read that came back empty, changes nothing.
     expect(mergePrEntries(first, [{ ref: ref(1), status: { ...running, observedAt: 9 } }], 2_000)[0]!.changedAt).toBeUndefined();
     expect(mergePrEntries(first, [{ ref: ref(1), status: null }], 2_000)[0]!.changedAt).toBeUndefined();

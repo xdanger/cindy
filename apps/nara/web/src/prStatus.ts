@@ -12,8 +12,11 @@ export interface ThreadPrEntry {
 
 export type OkPrStatus = Extract<PrStatusResult, { ok: true }>;
 
-/** A task shows its most recent requests; one that has gathered more keeps the newest. */
-export const MAX_PR_CARDS = 12;
+/**
+ * A task shows its most recent requests; one that has gathered more keeps the newest. The number
+ * is what the computer answers for in one status call: it ignores anything past the tenth.
+ */
+export const MAX_PR_CARDS = 10;
 
 /**
  * The requests a task shows: the most recently mentioned, newest first. Removed and malformed
@@ -88,7 +91,9 @@ export function mergePrEntries(
     if (!entry.status?.ok && isUnclearFailure(entry.status)) {
       return before?.status?.ok ? { ref: entry.ref, status: before.status, ...kept } : { ...entry, ...kept };
     }
-    const changed = before?.status != null && statusSignature(before.status) !== statusSignature(entry.status);
+    // Measured against the last status the computer actually gave: a first answer, or one that
+    // follows a failed read, is where watching starts, not a change.
+    const changed = before?.status?.ok === true && statusSignature(before.status) !== statusSignature(entry.status);
     return { ref: entry.ref, status: entry.status, ...(changed ? { changedAt: now } : kept) };
   });
 }

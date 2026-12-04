@@ -119,10 +119,14 @@ describe('useThreadPrStatus', () => {
     // One more read after the computer's status cache has turned over, in case the first was stale.
     await advance(65_000);
     expect(getThreadPrStatus).toHaveBeenCalledTimes(2);
-    // A merged request cannot change: later reads fetch the links but not its status again.
+    // A merged request cannot change state: a timer's read fetches the links but not its status.
     expect(getThreadPrStatus.mock.calls[1]![1]).toEqual(['github:github.com/acme/app#7']);
     await advance(60 * 60_000);
     expect(getThreadPrStatus).toHaveBeenCalledTimes(2);
+    // Coming back asks about everything again, so a retitled or vanished request is noticed.
+    window.dispatchEvent(new Event('focus'));
+    await advance(0);
+    expect(getThreadPrStatus.mock.calls[2]![1]).toEqual([]);
   });
 
   it('reads nothing while hidden or disabled, and catches up on return', async () => {
@@ -340,6 +344,15 @@ describe('PrStatusPanel', () => {
     };
     render([second, first]);
     expect(cards().map((card) => card.querySelector('.nara-pr-card-id')!.textContent)).toEqual(['site#12', 'app#7']);
+    // A fork shares its upstream's name: there the owner is what tells two requests apart.
+    const fork: ThreadPrEntry = { ref: { ...first.ref, id: 'r3', owner: 'me' } as SessionPrRef, status: null };
+    render([second, first, fork]);
+    expect(cards().map((card) => card.querySelector('.nara-pr-card-id')!.textContent)).toEqual([
+      'site#12',
+      'acme/app#7',
+      'me/app#7',
+    ]);
+    render([second, first]);
     expect(cards().map((card) => card.dataset.state)).toEqual(['unknown', 'merged']);
     // A merged request has no checks line and no mark: its border and glyph say it.
     expect(cards()[1]!.querySelector('.nara-pr-meter')).toBeNull();
