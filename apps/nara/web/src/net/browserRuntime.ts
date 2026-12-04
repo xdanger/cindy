@@ -280,6 +280,19 @@ const USAGE_PROVIDER_LIST_PUSH_CHANNELS: ReadonlySet<string> = new Set([
   'subscription-accounts:changed',
 ]);
 
+/**
+ * Transcript prefetch (sidebar hover/focus/press and the post-startup warm-up) reads IndexedDB
+ * only. These bounds keep a pointer sweep over a long list from turning into a burst of
+ * transcript deserialization or from flushing transcripts the user actually opened.
+ */
+const THREAD_PREFETCH_MAX_CONCURRENT = 2;
+const THREAD_PREFETCH_MAX_QUEUED = 6;
+/** Never-opened prefetched transcripts may hold at most this many of the in-memory LRU slots. */
+const THREAD_PREFETCH_MAX_SPECULATIVE = 8;
+const THREAD_PREFETCH_WARMUP_COUNT = 4;
+const THREAD_PREFETCH_WARMUP_IDLE_TIMEOUT_MS = 2_000;
+const THREAD_PREFETCH_WARMUP_FALLBACK_DELAY_MS = 300;
+
 const ANSWER_PLUGIN_CALL_RPC_TIMEOUT_MS =
   (resolveRemoteInvokeTimeoutMs(RICH_ANSWER_CALL_CHANNEL) ?? 330_000) + 15_000;
 
@@ -299,6 +312,15 @@ function refusedBeforeRunning(err: unknown): boolean {
 /** The request reached the link but its outcome is not known: the plugin tool may or may not have run. */
 export type AnswerPluginCallOutcome = RichPluginCallResult | { ok: false; message: ''; unconfirmed: true };
 const ANSWER_PLUGIN_CALL_UNCONFIRMED: AnswerPluginCallOutcome = { ok: false, message: '', unconfirmed: true };
+
+/**
+ * Outcome of one IndexedDB transcript read. `missing` means nothing is cached for the thread;
+ * `data: null` without it means a result was read but not kept (superseded, or no room).
+ */
+interface LocalTranscriptRead {
+  data: ThreadMessagesResponse | null;
+  missing?: true;
+}
 
 export interface BrowserNaraRuntimeOptions {
   localCache?: NaraLocalCache;
@@ -850,6 +872,23 @@ export class BrowserNaraRuntime {
   private readonly runnerMetaLiveVersion = new Map<string, number>();
   private readonly threadMessagesMemCache = new Map<string, ThreadMessagesResponse>();
   private readonly threadMessagesLiveVersion = new Map<string, number>();
+  /** IndexedDB transcript reads in flight, shared by a real open and a prefetch of the same thread. */
+  private readonly inFlightLocalTranscriptReads = new Map<string, Promise<LocalTranscriptRead>>();
+  /** Prefetches waiting for a read slot, oldest first; the key doubles as the dedupe index. */
+  private readonly queuedThreadPrefetches = new Map<
+    string,
+    { promise: Promise<boolean>; resolve: (warm: boolean) => void }
+  >();
+  private activeThreadPrefetchReads = 0;
+  /** Bumped to make every IndexedDB transcript read still in flight discard its result. */
+  private localTranscriptReadEpoch = 0;
+  /**
+   * Threads in `threadMessagesMemCache` that only a prefetch put there, oldest first. A thread
+   * leaves the set when the user opens it or a full live read replaces its transcript; pushes
+   * that patch the cached copy in the background do not count.
+   */
+  private readonly speculativeThreadKeys = new Set<string>();
+  private cancelRecentThreadWarmup: (() => void) | null = null;
   private readonly threadMessagesFetchSeq = new Map<string, number>();
   private readonly threadHistoryGeneration = new Map<string, number>();
   private readonly validatedOlderAnchors = new Map<
@@ -1408,6 +1447,10 @@ export class BrowserNaraRuntime {
     let work: Promise<void> | null = null;
     work = (async () => {
       try {
+        // A follower cannot see what the previous leader wrote to IndexedDB after its own
+        // read, and a leader persists what it holds: drop never-opened prefetches and any read
+        // still in flight so a later push cannot write an older transcript back over a newer one.
+        this.discardUnopenedTranscripts();
         // Reconcile the latest persisted/mirrored region before restoring session so a
         // follower opened before a region switch never reconnects to the stale region.
         this.auth.syncRegionFromStorage(
@@ -1834,6 +1877,7 @@ export class BrowserNaraRuntime {
       if (liveSnap) {
         this.emitLocal({ type: 'thread-live-state', data: liveSnap });
       }
+      this.discardUnopenedTranscriptOnHistoryRemoval(push.deviceId, push.channel, push.payload);
       if (push.channel === 'local-db:messages:created' && push.payload && typeof push.payload === 'object') {
         const p = push.payload as { sessionId?: unknown; message?: unknown };
         if (typeof p.sessionId === 'string' && p.message && typeof p.message === 'object') {
@@ -2259,6 +2303,7 @@ export class BrowserNaraRuntime {
     this.deviceConfigs.clear();
     this.threadMessagesMemCache.clear();
     this.threadMessagesLiveVersion.clear();
+    this.resetThreadPrefetchState();
     this.threadMessagesFetchSeq.clear();
     this.threadHistoryGeneration.clear();
     this.validatedOlderAnchors.clear();
@@ -2329,13 +2374,122 @@ export class BrowserNaraRuntime {
     while (this.threadMessagesMemCache.size > DEFAULT_MAX_THREAD_MESSAGES) {
       const oldestKey = this.threadMessagesMemCache.keys().next().value;
       if (!oldestKey) break;
-      this.threadMessagesMemCache.delete(oldestKey);
-      if (!this.activeThreadOps.has(oldestKey)) {
-        this.threadMessagesLiveVersion.delete(oldestKey);
-        this.threadMessagesFetchSeq.delete(oldestKey);
-        this.threadHistoryGeneration.delete(oldestKey);
-        this.lastPersistedThreadMessagesFp.delete(oldestKey);
-      }
+      this.evictMemThreadMessages(oldestKey);
+    }
+  }
+
+  private evictMemThreadMessages(threadId: string): void {
+    this.threadMessagesMemCache.delete(threadId);
+    this.speculativeThreadKeys.delete(threadId);
+    if (!this.activeThreadOps.has(threadId)) {
+      this.threadMessagesLiveVersion.delete(threadId);
+      this.threadMessagesFetchSeq.delete(threadId);
+      this.threadHistoryGeneration.delete(threadId);
+      this.lastPersistedThreadMessagesFp.delete(threadId);
+    }
+  }
+
+  /**
+   * Stores a prefetched transcript, making room only among other never-opened prefetches: at
+   * most `THREAD_PREFETCH_MAX_SPECULATIVE` of the LRU slots go to guesses, and a transcript the
+   * user opened is never evicted for one. Returns false when there was no room.
+   */
+  private setSpeculativeThreadMessages(threadId: string, data: ThreadMessagesResponse): boolean {
+    for (const key of [...this.speculativeThreadKeys]) {
+      if (!this.threadMessagesMemCache.has(key)) this.speculativeThreadKeys.delete(key);
+    }
+    while (
+      this.speculativeThreadKeys.size >= THREAD_PREFETCH_MAX_SPECULATIVE ||
+      (this.speculativeThreadKeys.size > 0 &&
+        this.threadMessagesMemCache.size >= DEFAULT_MAX_THREAD_MESSAGES)
+    ) {
+      const oldestKey = this.speculativeThreadKeys.values().next().value;
+      if (oldestKey === undefined) break;
+      this.evictMemThreadMessages(oldestKey);
+    }
+    if (this.threadMessagesMemCache.size >= DEFAULT_MAX_THREAD_MESSAGES) return false;
+    this.setMemThreadMessages(threadId, data);
+    this.speculativeThreadKeys.add(threadId);
+    return true;
+  }
+
+  private discardUnopenedTranscripts(): void {
+    this.localTranscriptReadEpoch += 1;
+    for (const key of [...this.speculativeThreadKeys]) {
+      this.evictMemThreadMessages(key);
+    }
+  }
+
+  /**
+   * A follower leaves deletions and history clears to the leader, which applies them to
+   * IndexedDB. A transcript this tab only prefetched (or is still reading) predates that
+   * change, so drop it rather than show the removed messages when the thread is opened.
+   */
+  private discardUnopenedTranscriptOnHistoryRemoval(
+    deviceId: string,
+    channel: string,
+    payload: unknown,
+  ): void {
+    if (!payload || typeof payload !== 'object') return;
+    const p = payload as { sessionId?: unknown; patch?: unknown };
+    if (typeof p.sessionId !== 'string') return;
+    const removesHistory =
+      channel === 'local-db:messages:deleted' ||
+      (channel === 'local-db:sessions:patched' &&
+        Boolean(p.patch) &&
+        typeof p.patch === 'object' &&
+        'clearedAt' in (p.patch as object));
+    if (!removesHistory) return;
+    const threadKey = makeThreadKey(deviceId, p.sessionId);
+    if (this.speculativeThreadKeys.has(threadKey)) this.evictMemThreadMessages(threadKey);
+    if (this.inFlightLocalTranscriptReads.has(threadKey)) {
+      this.threadMessagesLiveVersion.set(
+        threadKey,
+        (this.threadMessagesLiveVersion.get(threadKey) ?? 0) + 1,
+      );
+    }
+  }
+
+  private resetThreadPrefetchState(): void {
+    this.cancelRecentThreadWarmup?.();
+    this.cancelRecentThreadWarmup = null;
+    // Reads still in flight belong to the previous scope; their generation check discards them.
+    this.inFlightLocalTranscriptReads.clear();
+    for (const waiter of this.queuedThreadPrefetches.values()) waiter.resolve(false);
+    this.queuedThreadPrefetches.clear();
+    this.speculativeThreadKeys.clear();
+  }
+
+  /**
+   * Once the cached thread list is in place, warms the transcripts of the most recently active
+   * threads at an idle moment so the first switch after startup is instant too.
+   */
+  private scheduleRecentThreadWarmup(
+    scope: string,
+    gen: number,
+    threads: ThreadsResponse['threads'],
+  ): void {
+    this.cancelRecentThreadWarmup?.();
+    this.cancelRecentThreadWarmup = null;
+    const recency = (t: ThreadsResponse['threads'][number]) => t.updatedAt || t.createdAt || 0;
+    const targets = [...threads]
+      .sort((a, b) => recency(b) - recency(a))
+      .slice(0, THREAD_PREFETCH_WARMUP_COUNT)
+      .map((t) => t.id);
+    if (targets.length === 0) return;
+    const run = () => {
+      this.cancelRecentThreadWarmup = null;
+      if (this.disposed || this.scopeGeneration !== gen || this.activeScope !== scope) return;
+      // A tab restored in the background has nobody about to switch threads.
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      for (const threadId of targets) void this.prefetchThreadMessages(threadId);
+    };
+    if (typeof requestIdleCallback === 'function' && typeof cancelIdleCallback === 'function') {
+      const handle = requestIdleCallback(run, { timeout: THREAD_PREFETCH_WARMUP_IDLE_TIMEOUT_MS });
+      this.cancelRecentThreadWarmup = () => cancelIdleCallback(handle);
+    } else {
+      const timer = setTimeout(run, THREAD_PREFETCH_WARMUP_FALLBACK_DELAY_MS);
+      this.cancelRecentThreadWarmup = () => clearTimeout(timer);
     }
   }
 
@@ -2557,6 +2711,9 @@ export class BrowserNaraRuntime {
 
       if (hydratedAny || this.hydratedStatuses.size > 0) {
         this.emit({ type: 'cache-hydrated', data: { scope } });
+      }
+      if (activeSnap) {
+        this.scheduleRecentThreadWarmup(scope, gen, activeSnap.data.threads);
       }
     } catch {
       // ignore IndexedDB errors
@@ -2889,6 +3046,7 @@ export class BrowserNaraRuntime {
 
   dispose(): void {
     this.disposed = true;
+    this.resetThreadPrefetchState();
     this.clearBackgroundAuthRetry(true);
     this.releaseAllLeaderConfigRetainers();
     this.cacheInvalidationUnsub?.();
@@ -3670,6 +3828,7 @@ export class BrowserNaraRuntime {
     const cached = this.threadMessagesMemCache.get(threadId);
     if (!cached) return null;
     // Touch both in-memory and IndexedDB LRU order so offline/standby views stay fresh.
+    this.speculativeThreadKeys.delete(threadId);
     this.setMemThreadMessages(threadId, cached);
     if (this.activeScope) {
       void this.localCache.touchThreadAccess(this.activeScope, threadId);
@@ -3681,33 +3840,146 @@ export class BrowserNaraRuntime {
     const mem = this.peekCachedThreadMessages(threadId);
     if (mem) return mem;
 
+    const inFlight = this.inFlightLocalTranscriptReads.get(threadId);
+    if (inFlight) {
+      const startGen = this.scopeGeneration;
+      const joined = await inFlight.catch(() => null);
+      // The account or region changed while waiting: this call belongs to the previous one.
+      if (this.scopeGeneration !== startGen) return null;
+      // A prefetch read leaves no trace of use; opening the thread is real use, so touch it.
+      const warmed = this.peekCachedThreadMessages(threadId);
+      if (warmed) return warmed;
+      if (joined?.missing) return null;
+      // That read was discarded by a guard that predates this call, or found no room to keep a
+      // guess: judge a fresh read on its own.
+    }
+    return (await this.readLocalTranscript(threadId, { speculative: false })).data;
+  }
+
+  /**
+   * True while a transcript is in memory only because a prefetch put it there. The first open
+   * of such a thread stands in for the IndexedDB read it replaced, so ask before
+   * `peekCachedThreadMessages`, which counts as that open.
+   */
+  hasUnopenedThreadPrefetch(threadId: string): boolean {
+    return this.speculativeThreadKeys.has(threadId) && this.threadMessagesMemCache.has(threadId);
+  }
+
+  /**
+   * Warms the in-memory transcript of a thread the user is likely to open next, so opening it
+   * hits `peekCachedThreadMessages` synchronously instead of waiting on IndexedDB.
+   *
+   * Local only: it reads this tab's IndexedDB and never calls the relay, a device, or the
+   * leader tab. Resolves `true` when the transcript is in memory afterwards.
+   */
+  prefetchThreadMessages(threadId: string): Promise<boolean> {
+    if (this.disposed || !threadId) return Promise.resolve(false);
+    if (this.threadMessagesMemCache.has(threadId)) return Promise.resolve(true);
+    // A read can be discarded because fresher data arrived meanwhile; the thread is warm either way.
+    const isWarm = () => this.threadMessagesMemCache.has(threadId);
+    const reading = this.inFlightLocalTranscriptReads.get(threadId);
+    if (reading) return reading.then(isWarm, () => false);
+    const queued = this.queuedThreadPrefetches.get(threadId);
+    if (queued) return queued.promise;
+    if (!(this.activeScope ?? this.getCurrentScope())) return Promise.resolve(false);
+
+    let resolve!: (warm: boolean) => void;
+    const promise = new Promise<boolean>((r) => {
+      resolve = r;
+    });
+    this.queuedThreadPrefetches.set(threadId, { promise, resolve });
+    this.pumpThreadPrefetchQueue();
+    // The newest intent is the likeliest next click: when the queue overflows, drop the oldest.
+    while (this.queuedThreadPrefetches.size > THREAD_PREFETCH_MAX_QUEUED) {
+      const oldest = this.queuedThreadPrefetches.entries().next().value;
+      if (!oldest) break;
+      this.queuedThreadPrefetches.delete(oldest[0]);
+      oldest[1].resolve(false);
+    }
+    return promise;
+  }
+
+  private pumpThreadPrefetchQueue(): void {
+    while (this.activeThreadPrefetchReads < THREAD_PREFETCH_MAX_CONCURRENT) {
+      const next = this.queuedThreadPrefetches.entries().next().value;
+      if (!next) return;
+      const [threadId, waiter] = next;
+      this.queuedThreadPrefetches.delete(threadId);
+      // Opened (and read) while it waited for a slot: nothing left to do.
+      if (this.threadMessagesMemCache.has(threadId)) {
+        waiter.resolve(true);
+        continue;
+      }
+      this.activeThreadPrefetchReads += 1;
+      void this.readLocalTranscript(threadId, { speculative: true })
+        .then(
+          () => this.threadMessagesMemCache.has(threadId),
+          () => false,
+        )
+        .then((warm) => {
+          this.activeThreadPrefetchReads -= 1;
+          waiter.resolve(warm);
+          this.pumpThreadPrefetchQueue();
+        });
+    }
+  }
+
+  /**
+   * Reads one transcript from IndexedDB into the memory cache, at most one read per thread at
+   * a time. A speculative read leaves the persisted LRU order alone and fills a prefetch slot.
+   */
+  private readLocalTranscript(
+    threadId: string,
+    opts: { speculative: boolean },
+  ): Promise<LocalTranscriptRead> {
+    const inFlight = this.inFlightLocalTranscriptReads.get(threadId);
+    if (inFlight) return inFlight;
+
     const scope = this.activeScope ?? this.getCurrentScope();
-    if (!scope) return null;
+    if (!scope) return Promise.resolve({ data: null });
     const startGen = this.scopeGeneration;
+    const startEpoch = this.localTranscriptReadEpoch;
     this.beginThreadOp(threadId);
     const startVer = this.threadMessagesLiveVersion.get(threadId) ?? 0;
 
-    try {
-      const entry = await this.localCache.getThreadMessages(scope, threadId);
-      if (!entry) return null;
-      // SWR non-clobbering guard: discard if account/region changed or fresher network/push data arrived.
-      if (this.scopeGeneration !== startGen || this.activeScope !== scope) return null;
-      if ((this.threadMessagesLiveVersion.get(threadId) ?? 0) !== startVer) return null;
-      if (this.threadMessagesMemCache.has(threadId)) {
-        return this.threadMessagesMemCache.get(threadId) ?? null;
+    const discarded: LocalTranscriptRead = { data: null };
+    let work: Promise<LocalTranscriptRead> | null = null;
+    work = (async () => {
+      try {
+        const entry = await this.localCache.getThreadMessages(scope, threadId, {
+          touchAccess: !opts.speculative,
+        });
+        // SWR non-clobbering guard: discard if account/region changed or fresher network/push data arrived.
+        if (this.scopeGeneration !== startGen || this.activeScope !== scope) return discarded;
+        if (!entry) return { data: null, missing: true };
+        if (this.localTranscriptReadEpoch !== startEpoch) return discarded;
+        if ((this.threadMessagesLiveVersion.get(threadId) ?? 0) !== startVer) return discarded;
+        if (this.threadMessagesMemCache.has(threadId)) {
+          return { data: this.threadMessagesMemCache.get(threadId) ?? null };
+        }
+        const sanitized = boundThreadMessagesResponse(entry.data, DEFAULT_MAX_MESSAGES_PER_THREAD);
+        if (opts.speculative) {
+          if (!this.setSpeculativeThreadMessages(threadId, sanitized)) return discarded;
+        } else {
+          this.speculativeThreadKeys.delete(threadId);
+          this.setMemThreadMessages(threadId, sanitized);
+        }
+        this.lastPersistedThreadMessagesFp.set(
+          threadId,
+          computeThreadMessagesFingerprint(sanitized),
+        );
+        return { data: sanitized };
+      } finally {
+        if (this.inFlightLocalTranscriptReads.get(threadId) === work) {
+          this.inFlightLocalTranscriptReads.delete(threadId);
+        }
+        if (this.scopeGeneration === startGen) {
+          this.endThreadOp(threadId);
+        }
       }
-      const sanitized = boundThreadMessagesResponse(entry.data, DEFAULT_MAX_MESSAGES_PER_THREAD);
-      this.setMemThreadMessages(threadId, sanitized);
-      this.lastPersistedThreadMessagesFp.set(
-        threadId,
-        computeThreadMessagesFingerprint(sanitized),
-      );
-      return sanitized;
-    } finally {
-      if (this.scopeGeneration === startGen) {
-        this.endThreadOp(threadId);
-      }
-    }
+    })();
+    this.inFlightLocalTranscriptReads.set(threadId, work);
+    return work;
   }
 
   peekCachedRunnerMeta(deviceId: string): RunnerMetaResponse | null {
@@ -4309,6 +4581,7 @@ export class BrowserNaraRuntime {
           this.scopeGeneration === startGen &&
           (this.threadHistoryGeneration.get(threadId) ?? 0) === startHistoryGen
         ) {
+          this.speculativeThreadKeys.delete(threadId);
           this.setMemThreadMessages(
             threadId,
             boundThreadMessagesResponse(liveResult, DEFAULT_MAX_MESSAGES_PER_THREAD),
@@ -4498,6 +4771,7 @@ export class BrowserNaraRuntime {
             }
           }
 
+          this.speculativeThreadKeys.delete(threadId);
           this.setMemThreadMessages(threadId, bounded);
           const liveSnap = this.liveThreads.applyMessagesResponse(threadId, liveResult, {
             startedAtSeq,
