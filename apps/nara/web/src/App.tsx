@@ -2594,11 +2594,15 @@ export function App() {
         }
         if (loadsLeft <= 0) {
           const pending = pendingHistoryRefreshRef.current;
-          if (pending && pending.threadId === threadId) {
+          if (
+            pending &&
+            pending.threadId === threadId &&
+            activeThreadIdRef.current === threadId &&
+            !(typeof document !== 'undefined' && document.visibilityState === 'hidden') &&
+            getViewedThreadId() === threadId
+          ) {
             pendingHistoryRefreshRef.current = null;
-            if (activeThreadIdRef.current === threadId) {
-              void loadMessagesForThreadRef.current?.(threadId, pending.reason, { silent: true });
-            }
+            void loadMessagesForThreadRef.current?.(threadId, pending.reason, { silent: true });
           }
         }
       }
@@ -2608,6 +2612,7 @@ export function App() {
       applyInputProjection,
       clearAwaitingTurnStart,
       clearOlderSpinnerTimer,
+      getViewedThreadId,
       markInputProjectionTurnIdle,
       navigate,
       updatePendingCreations,
@@ -2615,17 +2620,46 @@ export function App() {
   );
   loadMessagesForThreadRef.current = loadMessagesForThread;
 
+  const isChatTranscriptVisibleFor = useCallback(
+    (threadId: string): boolean => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return false;
+      }
+      return getViewedThreadId() === threadId;
+    },
+    [getViewedThreadId],
+  );
+
   const scheduleCoalescedHistoryRefresh = useCallback(
     (threadId: string, reason: string) => {
       if (activeThreadIdRef.current !== threadId) return;
-      if ((historyLoadsInFlightRef.current.get(threadId) ?? 0) > 0) {
+      if (
+        !isChatTranscriptVisibleFor(threadId) ||
+        (historyLoadsInFlightRef.current.get(threadId) ?? 0) > 0
+      ) {
         pendingHistoryRefreshRef.current = { threadId, reason };
         return;
       }
       void loadMessagesForThread(threadId, reason, { silent: true });
     },
-    [loadMessagesForThread],
+    [isChatTranscriptVisibleFor, loadMessagesForThread],
   );
+
+  // Flush any history-view invalidation deferred while the chat tab was hidden (e.g. Terminal/Files tab).
+  useEffect(() => {
+    if (!activeThreadId || !isChatTranscriptVisibleFor(activeThreadId)) return;
+    const pending = pendingHistoryRefreshRef.current;
+    if (!pending || pending.threadId !== activeThreadId) return;
+    if ((historyLoadsInFlightRef.current.get(activeThreadId) ?? 0) > 0) return;
+    pendingHistoryRefreshRef.current = null;
+    void loadMessagesForThread(activeThreadId, pending.reason, { silent: true });
+  }, [
+    route,
+    activeThreadId,
+    threadTabsByThread,
+    isChatTranscriptVisibleFor,
+    loadMessagesForThread,
+  ]);
 
   const handleLoadOlderMessages = useCallback(
     async (opts?: {

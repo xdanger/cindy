@@ -4967,7 +4967,8 @@ export class BrowserNaraRuntime {
     };
 
     const WORK_DETAILS_MAX_PAGES_PER_BATCH = 15;
-    const WORK_DETAILS_BATCH_DEADLINE_MS = 12_000;
+    const WORK_DETAILS_BATCH_DEADLINE_MS = 20_000;
+    const WORK_DETAILS_MIN_NEXT_PAGE_BUDGET_MS = 1_500;
     const result = await this.runTrackedLeaderOp(async () => {
       const rows: RawMessage[] = [];
       const seenIds = new Set<string>();
@@ -4978,16 +4979,30 @@ export class BrowserNaraRuntime {
       let nextCursor: string | null = null;
       if (after) seenCursors.add(after);
       for (let pageIndex = 0; pageIndex < WORK_DETAILS_MAX_PAGES_PER_BATCH; pageIndex += 1) {
-        if (pageIndex > 0 && Date.now() - batchStartedAt >= WORK_DETAILS_BATCH_DEADLINE_MS) {
+        const remainingMs = WORK_DETAILS_BATCH_DEADLINE_MS - (Date.now() - batchStartedAt);
+        if (pageIndex > 0 && remainingMs < WORK_DETAILS_MIN_NEXT_PAGE_BUDGET_MS) {
           complete = false;
           break;
         }
         assertActive();
-        const raw = await this.controller.invoke(executorId, 'local-db:messages:work-details', [
-          sessionId,
-          requestRef,
-          after ? { after } : {},
-        ]);
+        let raw: unknown;
+        try {
+          raw = await this.controller.invoke(
+            executorId,
+            'local-db:messages:work-details',
+            [sessionId, requestRef, after ? { after } : {}],
+            { timeoutMs: Math.max(WORK_DETAILS_MIN_NEXT_PAGE_BUDGET_MS, remainingMs) },
+          );
+        } catch (err) {
+          assertActive();
+          // If a follow-up page times out after we already collected earlier pages, return
+          // partial progress + `nextCursor` instead of discarding the batch.
+          if (pageIndex > 0 && nextCursor && /timeout|timed out/i.test(String(err))) {
+            complete = false;
+            break;
+          }
+          throw err;
+        }
         assertActive();
         if (!isHistoryDetailPage(raw)) {
           throw new Error('History work details are unavailable');

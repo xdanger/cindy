@@ -434,5 +434,72 @@ describe('ThreadView older history recovery and lazy work-details expansion', ()
       onLoadWorkDetails: onLoadLive,
     });
     expect(liveSignal2?.aborted).toBe(true);
+
+    // Initial mount on a legacy `history-view-v1` host (no `lines`, only `summary.preview`)
+    // must NOT cancel its preview fetch in the reset effect and must render the preview rows.
+    let previewSignal: AbortSignal | undefined;
+    const onLoadPreview = vi.fn(
+      async (_ref: { key: string }, opts?: { signal?: AbortSignal }) => {
+        previewSignal = opts?.signal;
+        return {
+          messages: [
+            {
+              id: 'prev-1',
+              role: 'tool_use',
+              toolUseId: 'call-prev',
+              content: { toolName: 'Read', input: { file_path: '/repo/preview.ts' } },
+              createdAt: 1_000_000,
+            },
+          ],
+          complete: true,
+          nextCursor: null,
+        };
+      },
+    );
+    const previewWorkMsg: RawMessage = {
+      id: 'm-prev',
+      clientId: 'nara-history-work:work-m-prev',
+      role: HISTORY_WORK_ROLE,
+      createdAt: new Date(1_000_000).toISOString(),
+      content: {
+        kind: 'history_work',
+        key: 'work-m-prev',
+        summary: {
+          key: 'work-m-prev',
+          firstMessageId: 'm-prev',
+          lastMessageId: 'm-prev-end',
+          startedAtMs: 1_000_000,
+          endedAtMs: 1_005_000,
+          isStreaming: true,
+          messageCount: 6,
+          toolCount: 3,
+          revision: 'rev-prev-1',
+          preview: {
+            key: 'work-m-prev:preview',
+            firstMessageId: 'prev-1',
+            lastMessageId: 'prev-2',
+            startedAtMs: 1_000_000,
+            endedAtMs: 1_005_000,
+            isStreaming: true,
+            messageCount: 2,
+            toolCount: 1,
+            revision: 'rev-prev-tail',
+          },
+        },
+      },
+    };
+    const previewMounted = mountThreadView({
+      messages: [previewWorkMsg],
+      activeTabId: 'chat',
+      inTurn: true,
+      onLoadWorkDetails: onLoadPreview,
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onLoadPreview).toHaveBeenCalledTimes(1);
+    expect(previewSignal?.aborted).toBe(false);
+    expect(previewMounted.container.textContent).toContain('preview.ts');
   });
 });

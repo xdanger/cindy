@@ -458,6 +458,26 @@ export function ActivityGroup({
       });
   }, [abortDeferredFetch, deferredWork, onLoadWorkDetails, visible]);
 
+  // Reset and abort when the work group identity (`deferredKey`) changes or thread messages are
+  // deleted (`detailsInvalidationRev`), NOT on live revision bumps. Declared before the preview
+  // and detail-fetch effects so initial mount never cancels a newly-started preview request.
+  useEffect(() => {
+    abortDeferredFetch();
+    abortPreviewFetch();
+    detailsReqSeqRef.current += 1;
+    previewReqSeqRef.current += 1;
+    setLoadingDetails(false);
+    setDetailsErrorKey(null);
+    setLoadedDetails(null);
+    setLoadedPreview(null);
+    return () => {
+      abortDeferredFetch();
+      abortPreviewFetch();
+      detailsReqSeqRef.current += 1;
+      previewReqSeqRef.current += 1;
+    };
+  }, [deferredKey, detailsInvalidationRev, abortDeferredFetch, abortPreviewFetch]);
+
   // Stop paging immediately whenever the group collapses or the chat tab is hidden.
   useEffect(() => {
     if (!expanded || !visible) {
@@ -513,25 +533,6 @@ export function ActivityGroup({
         }
       });
   }, [previewRef, visible, onLoadWorkDetails, deferredKey, loadedPreview, abortPreviewFetch]);
-
-  // Reset and abort when the work group identity (`deferredKey`) changes or thread messages are
-  // deleted (`detailsInvalidationRev`), NOT on live revision bumps.
-  useEffect(() => {
-    abortDeferredFetch();
-    abortPreviewFetch();
-    detailsReqSeqRef.current += 1;
-    previewReqSeqRef.current += 1;
-    setLoadingDetails(false);
-    setDetailsErrorKey(null);
-    setLoadedDetails(null);
-    setLoadedPreview(null);
-    return () => {
-      abortDeferredFetch();
-      abortPreviewFetch();
-      detailsReqSeqRef.current += 1;
-      previewReqSeqRef.current += 1;
-    };
-  }, [deferredKey, detailsInvalidationRev, abortDeferredFetch, abortPreviewFetch]);
 
   useEffect(() => {
     if (
