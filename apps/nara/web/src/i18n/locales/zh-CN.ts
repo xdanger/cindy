@@ -222,7 +222,6 @@ const zhCN: MessageCatalog = {
   'thread.work.thought': '已思考 {duration}',
   'thread.work.workedPlain': '工作过程',
   'thread.pr.panelLabel': 'PR 状态',
-  'thread.pr.details': '详情',
   'thread.pr.threads': '未解决的 review 评论',
   'thread.pr.checks.failed': '失败',
   'thread.pr.checks.running': '运行中',

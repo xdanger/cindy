@@ -3394,6 +3394,7 @@ button.nara-activity-file:disabled .nara-activity-file-name {
   gap: 10px;
   min-width: 0;
   min-height: 38px;
+  cursor: pointer;
 }
 
 .nara-pr-glyph {
@@ -3453,42 +3454,54 @@ button.nara-activity-file:disabled .nara-activity-file-name {
   pointer-events: none;
 }
 
-.nara-pr-link {
-  display: flex;
-  flex: 1 1 auto;
-  align-items: baseline;
-  gap: 7px;
-  min-width: 0;
-  color: var(--nara-fg);
-  font-size: 0.84375rem;
-  line-height: 1.45;
-  text-decoration: none;
-}
-
+/* The number is the one way out to the request's page, so it alone looks like a link. */
 .nara-pr-number {
   flex-shrink: 0;
   color: var(--nara-fg-muted);
+  font-size: 0.84375rem;
+  line-height: 1.45;
   font-variant-numeric: tabular-nums;
 }
 
+a.nara-pr-number {
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
+  text-underline-offset: 3px;
+  transition:
+    color 0.16s ease,
+    text-decoration-color 0.16s ease;
+}
+
+a.nara-pr-number:hover,
+a.nara-pr-number:focus-visible {
+  color: var(--nara-fg);
+  text-decoration-color: currentColor;
+}
+
+.nara-pr-expand {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 38px;
+  margin-left: -3px;
+  color: var(--nara-fg);
+  font-size: 0.84375rem;
+  line-height: 1.45;
+  text-align: left;
+}
+
 .nara-pr-title {
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  text-decoration: underline;
-  text-decoration-color: transparent;
-  text-underline-offset: 3px;
-  transition: text-decoration-color 0.16s ease;
 }
 
-.nara-pr-link:hover .nara-pr-title,
-.nara-pr-link:focus-visible .nara-pr-title {
-  text-decoration-color: var(--nara-fg-muted);
-}
-
-.nara-pr-link:focus-visible,
-.nara-pr-toggle:focus-visible {
+a.nara-pr-number:focus-visible,
+.nara-pr-expand:focus-visible {
   outline: 1.5px solid var(--nara-border-strong);
   outline-offset: 2px;
   border-radius: 6px;
@@ -3569,17 +3582,16 @@ button.nara-activity-file:disabled .nara-activity-file-name {
   color: var(--pr-done);
 }
 
-.nara-pr-toggle {
+.nara-pr-chevron {
   display: grid;
   flex-shrink: 0;
   place-items: center;
   width: 26px;
   height: 26px;
   margin-left: -4px;
-  border-radius: 6px;
 }
 
-.nara-pr-toggle:hover .nara-activity-chevron {
+.nara-pr-line:hover .nara-activity-chevron {
   opacity: 1;
 }
 
@@ -3674,19 +3686,29 @@ button.nara-activity-file:disabled .nara-activity-file-name {
     display: none;
   }
   .nara-pr-line {
+    align-items: flex-start;
+    padding: 8px 0;
+    min-height: 0;
+  }
+  .nara-pr-number {
+    line-height: 22px;
+  }
+  .nara-pr-expand {
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    column-gap: 10px;
-    padding: 6px 0;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 6px;
+    min-height: 0;
+    line-height: 22px;
   }
   .nara-pr-headline {
     grid-row: 2;
-    grid-column: 2;
+    grid-column: 1;
     white-space: normal;
   }
-  .nara-pr-toggle {
+  .nara-pr-chevron {
     grid-row: 1;
-    grid-column: 3;
+    grid-column: 2;
+    height: 22px;
   }
 }
 

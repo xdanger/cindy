@@ -205,7 +205,10 @@ function PrRow({
 
   return (
     <div ref={rowRef} className="nara-pr-row" data-tone={headline.tone} data-expanded={expanded ? 'true' : undefined}>
-      <div className="nara-pr-line">
+      {/* The whole line opens the row. Only the number leaves for the request's page, so a click
+          meant to look closer never navigates away. The button carries the keyboard and the
+          expanded state; its click reaches the line like any other. */}
+      <div className="nara-pr-line" onClick={onToggle}>
         <StateGlyph
           key={status?.status ?? 'unknown'}
           status={status}
@@ -214,38 +217,30 @@ function PrRow({
         />
         {url ? (
           <a
-            className="nara-pr-link"
+            className="nara-pr-number"
             href={url}
             target="_blank"
             rel="noreferrer"
-            title={`${repo}${prNumberLabel(ref)} · ${title}`}
+            title={`${repo}${prNumberLabel(ref)}`}
+            onClick={(event) => event.stopPropagation()}
           >
-            <span className="nara-pr-number">{prNumberLabel(ref)}</span>
-            <span className="nara-pr-title">{title}</span>
+            {prNumberLabel(ref)}
           </a>
         ) : (
-          <span className="nara-pr-link">
-            <span className="nara-pr-number">{prNumberLabel(ref)}</span>
-            <span className="nara-pr-title">{title}</span>
-          </span>
+          <span className="nara-pr-number">{prNumberLabel(ref)}</span>
         )}
-        {status && live && <ChecksMeter status={status} label={checksLabel} />}
-        <Swap key={`${headline.key}:${headline.count ?? ''}`} className="nara-pr-headline" animate={seenRef.current}>
-          {headlineText}
-        </Swap>
-        <button
-          type="button"
-          className="nara-pr-toggle"
-          onClick={onToggle}
-          aria-expanded={expanded}
-          aria-label={t('thread.pr.details')}
-          title={t('thread.pr.details')}
-        >
-          <ChevronRight
-            size={13}
-            aria-hidden="true"
-            className={expanded ? 'nara-activity-chevron is-expanded' : 'nara-activity-chevron'}
-          />
+        <button type="button" className="nara-pr-expand" aria-expanded={expanded} title={title}>
+          <span className="nara-pr-title">{title}</span>
+          {status && live && <ChecksMeter status={status} label={checksLabel} />}
+          <Swap key={`${headline.key}:${headline.count ?? ''}`} className="nara-pr-headline" animate={seenRef.current}>
+            {headlineText}
+          </Swap>
+          <span className="nara-pr-chevron" aria-hidden="true">
+            <ChevronRight
+              size={13}
+              className={expanded ? 'nara-activity-chevron is-expanded' : 'nara-activity-chevron'}
+            />
+          </span>
         </button>
       </div>
       <div className="nara-pr-detail" data-open={expanded ? 'true' : 'false'} inert={!expanded}>
