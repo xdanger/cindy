@@ -1,4 +1,17 @@
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+  type TouchEvent as ReactTouchEvent,
+  type WheelEvent as ReactWheelEvent,
+} from 'react';
 import {
   AlertCircle,
   Archive,
@@ -97,6 +110,7 @@ import { buildTranscriptRows, findWorkFoldKeyForClientId, type WorkFoldChild } f
 import { derivePrSignal } from '../prStatus';
 import { useThreadPrStatus } from '../useThreadPrStatus';
 import { resolveFilePreviewTarget, type FilePreviewTarget } from '../filePreview';
+import type { HistoryWorkReference } from '../historyView';
 import { ActivityGroup, type ActivityFileLinks } from './ActivityGroup';
 import { FilePreviewModal } from './FilePreviewModal';
 import { TurnFold } from './TurnFold';
@@ -340,6 +354,8 @@ export const TranscriptItemRow = memo(
     onPreviewImage,
     onOpenFile,
     onOpenAutomationById,
+    onLoadWorkDetails,
+    workDetailsInvalidationRev,
   }: {
     item: TranscriptItem;
     executorId: string;
@@ -368,6 +384,11 @@ export const TranscriptItemRow = memo(
     onPreviewImage: (target: LightboxImageTarget) => void;
     onOpenFile?: (target: FilePreviewTarget) => void;
     onOpenAutomationById?: (executorId: string, scheduleId: string) => void;
+    onLoadWorkDetails?: (
+      ref: HistoryWorkReference & { revision?: string },
+      opts?: { signal?: AbortSignal; after?: string },
+    ) => Promise<{ messages: RawMessage[]; complete: boolean; nextCursor?: string | null }>;
+    workDetailsInvalidationRev?: number;
   }) {
     const { t } = useI18n();
     const fileLinks = useMemo<ActivityFileLinks | undefined>(
@@ -482,6 +503,18 @@ export const TranscriptItemRow = memo(
             startedAtMs={item.startedAtMs}
             durationMs={item.durationMs}
             visible={visible}
+            deferredWork={item.deferredWork}
+            onLoadWorkDetails={onLoadWorkDetails}
+            detailsInvalidationRev={workDetailsInvalidationRev}
+            renderHydratedMedia={(hydratedMedia, cacheScope) => (
+              <ToolMediaStrip
+                media={hydratedMedia}
+                mediaContext={mediaContext}
+                visible={visible}
+                cacheScope={cacheScope}
+                onPreviewImage={onPreviewImage}
+              />
+            )}
             headless={headless}
             fileLinks={fileLinks}
           />
@@ -589,7 +622,9 @@ export const TranscriptItemRow = memo(
       prev.onCopiedLink !== next.onCopiedLink ||
       prev.onPreviewImage !== next.onPreviewImage ||
       prev.onOpenFile !== next.onOpenFile ||
-      prev.onOpenAutomationById !== next.onOpenAutomationById
+      prev.onOpenAutomationById !== next.onOpenAutomationById ||
+      prev.onLoadWorkDetails !== next.onLoadWorkDetails ||
+      prev.workDetailsInvalidationRev !== next.workDetailsInvalidationRev
     ) {
       return false;
     }
@@ -699,6 +734,9 @@ export const TranscriptItemRow = memo(
         a.running !== b.running ||
         a.startedAtMs !== b.startedAtMs ||
         a.durationMs !== b.durationMs ||
+        a.deferredWork?.key !== b.deferredWork?.key ||
+        a.deferredWork?.summary.revision !== b.deferredWork?.summary.revision ||
+        a.deferredWork?.summary.toolCount !== b.deferredWork?.summary.toolCount ||
         a.steps.length !== b.steps.length
       ) {
         return false;
@@ -741,8 +779,11 @@ export const TranscriptItemRow = memo(
 
 const EMPTY_STASHED_DRAFTS: readonly StashedComposerDraft[] = [];
 const MAX_AUTO_BACKFILL_PAGES = 5;
+/** Allow deeper bounded auto-backfill while collapsed tool blocks still leave the viewport unfilled. */
+const MAX_UNFILLED_VIEWPORT_AUTO_BACKFILL_PAGES = 15;
 const MAX_FAILED_AUTO_RETRIES = 3;
 const OLDER_RETRY_COOLDOWN_MS = 5_000;
+const TOUCH_PULL_OLDER_THRESHOLD_PX = 18;
 
 export function ThreadView({
   accountScope = '',
@@ -763,6 +804,8 @@ export function ThreadView({
   loadingOlder = false,
   canLoadOlderRemote = false,
   onLoadOlder,
+  onLoadWorkDetails,
+  workDetailsInvalidationRev,
   onTrimToRecentWindow,
   onRegisterScrollAnchorCapture,
   shortcuts,
@@ -831,6 +874,11 @@ export function ThreadView({
     cacheExhaustedOffline?: boolean;
     failed?: boolean;
   }>;
+  onLoadWorkDetails?: (
+    ref: HistoryWorkReference & { revision?: string },
+    opts?: { signal?: AbortSignal; after?: string },
+  ) => Promise<{ messages: RawMessage[]; complete: boolean; nextCursor?: string | null }>;
+  workDetailsInvalidationRev?: number;
   onTrimToRecentWindow?: () => void;
   onRegisterScrollAnchorCapture?: (capture: (() => void) | null) => void;
   shortcuts: {
@@ -1035,6 +1083,8 @@ export function ThreadView({
   } | null>(null);
   const olderLoadInFlightRef = useRef(false);
   const autoBackfillCountRef = useRef(0);
+  const [autoBackfillPaused, setAutoBackfillPaused] = useState(false);
+  const touchPullStartYRef = useRef<number | null>(null);
   const failedAutoRetryCountRef = useRef(0);
   const offlineCacheExhaustedRef = useRef(false);
   const olderRetryAfterRef = useRef(0);
@@ -1306,15 +1356,23 @@ export function ThreadView({
       const loader = onLoadOlderRef.current;
       if (!loader) return;
       if (Date.now() < olderRetryAfterRef.current) return;
-      if (trigger === 'auto' && autoBackfillCountRef.current >= MAX_AUTO_BACKFILL_PAGES) return;
 
       const el = scrollRef.current;
       if (!el) return;
+      const isUnfilledViewport = el.scrollHeight <= el.clientHeight + 2;
+      const autoBackfillCap = isUnfilledViewport
+        ? MAX_UNFILLED_VIEWPORT_AUTO_BACKFILL_PAGES
+        : MAX_AUTO_BACKFILL_PAGES;
+      if (trigger === 'auto' && autoBackfillCountRef.current >= autoBackfillCap) {
+        setAutoBackfillPaused(true);
+        return;
+      }
       const threshold = computeOlderLoadThreshold(el.clientHeight);
       if (el.scrollTop > threshold) return;
 
       const targetThreadId = activeThreadIdRef.current;
       clearOlderRetryTimer();
+      setAutoBackfillPaused(false);
       olderLoadInFlightRef.current = true;
       if (trigger === 'auto') {
         autoBackfillCountRef.current += 1;
@@ -1329,6 +1387,7 @@ export function ThreadView({
           if (activeThreadIdRef.current !== targetThreadId) return;
           if (res.cacheExhaustedOffline) {
             offlineCacheExhaustedRef.current = true;
+            setAutoBackfillPaused(true);
           }
           if (res.failed) {
             if (trigger === 'auto' && autoBackfillCountRef.current > 0) {
@@ -1346,6 +1405,8 @@ export function ThreadView({
                   maybeTriggerLoadOlder('auto');
                 }
               }, OLDER_RETRY_COOLDOWN_MS);
+            } else {
+              setAutoBackfillPaused(true);
             }
             return;
           }
@@ -1356,6 +1417,8 @@ export function ThreadView({
                 maybeTriggerLoadOlder('auto');
               }
             });
+          } else if (!res.hasMoreOlder) {
+            setAutoBackfillPaused(false);
           }
         })
         .finally(() => {
@@ -1366,6 +1429,71 @@ export function ThreadView({
     },
     [captureScrollAnchor, clearOlderRetryTimer],
   );
+
+  const triggerManualLoadOlder = useCallback(() => {
+    if (!hasMoreOlderRef.current || loadingMessagesRef.current || olderLoadInFlightRef.current) return;
+    autoBackfillCountRef.current = 0;
+    failedAutoRetryCountRef.current = 0;
+    olderRetryAfterRef.current = 0;
+    offlineCacheExhaustedRef.current = false;
+    clearOlderRetryTimer();
+    setAutoBackfillPaused(false);
+    maybeTriggerLoadOlder('scroll');
+  }, [clearOlderRetryTimer, maybeTriggerLoadOlder]);
+
+  // Wheel/touch gestures at the top recover a non-scrollable viewport without bypassing
+  // retry backoff or offline cache exhaustion (only explicit button clicks reset those).
+  const triggerGestureLoadOlder = useCallback(() => {
+    if (!hasMoreOlderRef.current || loadingMessagesRef.current || olderLoadInFlightRef.current) return;
+    if (offlineCacheExhaustedRef.current || Date.now() < olderRetryAfterRef.current) return;
+    autoBackfillCountRef.current = 0;
+    setAutoBackfillPaused(false);
+    maybeTriggerLoadOlder('scroll');
+  }, [maybeTriggerLoadOlder]);
+
+  const handleTranscriptWheel = useCallback(
+    (e: ReactWheelEvent<HTMLDivElement>) => {
+      if (e.deltaY >= 0) return;
+      const el = scrollRef.current;
+      if (!el || el.scrollTop > 1) return;
+      if (!hasMoreOlderRef.current || olderLoadInFlightRef.current || loadingMessagesRef.current) return;
+      // When collapsed work blocks fit within the viewport (`scrollHeight <= clientHeight`),
+      // the browser never emits `scroll` events on upward wheel/trackpad gestures.
+      triggerGestureLoadOlder();
+    },
+    [triggerGestureLoadOlder],
+  );
+
+  const handleTranscriptTouchStart = useCallback((e: ReactTouchEvent<HTMLDivElement>) => {
+    const el = scrollRef.current;
+    if (!el || el.scrollTop > 1 || e.touches.length !== 1) {
+      touchPullStartYRef.current = null;
+      return;
+    }
+    touchPullStartYRef.current = e.touches[0]?.clientY ?? null;
+  }, []);
+
+  const handleTranscriptTouchMove = useCallback(
+    (e: ReactTouchEvent<HTMLDivElement>) => {
+      const startY = touchPullStartYRef.current;
+      if (startY === null || e.touches.length !== 1) return;
+      const el = scrollRef.current;
+      if (!el || el.scrollTop > 1) {
+        touchPullStartYRef.current = null;
+        return;
+      }
+      const currentY = e.touches[0]?.clientY ?? startY;
+      if (currentY - startY >= TOUCH_PULL_OLDER_THRESHOLD_PX) {
+        touchPullStartYRef.current = null;
+        triggerGestureLoadOlder();
+      }
+    },
+    [triggerGestureLoadOlder],
+  );
+
+  const handleTranscriptTouchEnd = useCallback(() => {
+    touchPullStartYRef.current = null;
+  }, []);
 
   const handleTranscriptScroll = useCallback(() => {
     const el = scrollRef.current;
@@ -1550,6 +1678,8 @@ export function ThreadView({
     pendingPrependAnchorRef.current = null;
     olderLoadInFlightRef.current = false;
     autoBackfillCountRef.current = 0;
+    setAutoBackfillPaused(false);
+    touchPullStartYRef.current = null;
     failedAutoRetryCountRef.current = 0;
     offlineCacheExhaustedRef.current = false;
     olderRetryAfterRef.current = 0;
@@ -1675,9 +1805,16 @@ export function ThreadView({
       offlineCacheExhaustedRef.current = false;
       olderRetryAfterRef.current = 0;
       failedAutoRetryCountRef.current = 0;
+      setAutoBackfillPaused(false);
       clearOlderRetryTimer();
     }
   }, [canLoadOlderRemote, clearOlderRetryTimer]);
+
+  useEffect(() => {
+    if (!hasMoreOlder) {
+      setAutoBackfillPaused(false);
+    }
+  }, [hasMoreOlder]);
 
   useEffect(() => {
     if (!isChatTabActive || !hasMoreOlder || loadingMessages || messages.length === 0) return;
@@ -3860,6 +3997,8 @@ export function ThreadView({
         onPreviewImage={setLightboxImage}
         onOpenFile={handleOpenFile}
         onOpenAutomationById={onOpenAutomationById}
+        onLoadWorkDetails={onLoadWorkDetails}
+        workDetailsInvalidationRev={workDetailsInvalidationRev}
       />
     );
   };
@@ -4210,9 +4349,29 @@ export function ThreadView({
               </span>
             </div>
           )}
-          <div ref={scrollRef} className="nara-thread-scroll" onScroll={handleTranscriptScroll}>
+          <div
+            ref={scrollRef}
+            className="nara-thread-scroll"
+            onScroll={handleTranscriptScroll}
+            onWheel={handleTranscriptWheel}
+            onTouchStart={handleTranscriptTouchStart}
+            onTouchMove={handleTranscriptTouchMove}
+            onTouchEnd={handleTranscriptTouchEnd}
+            onTouchCancel={handleTranscriptTouchEnd}
+          >
             <RichAnswerHostProvider value={answerHost}>
             <div className="nara-thread-column">
+              {hasMoreOlder && !loadingOlder && !loadingMessages && transcriptItems.length > 0 && autoBackfillPaused && (
+                <div className="nara-load-older-wrap">
+                  <button
+                    type="button"
+                    className="nara-load-older-btn"
+                    onClick={triggerManualLoadOlder}
+                  >
+                    {t('thread.loadOlder')}
+                  </button>
+                </div>
+              )}
               {loadingMessages && transcriptItems.length === 0 ? (
                 <div className="nara-empty-muted" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
                   <span className="nara-spin" aria-hidden="true">

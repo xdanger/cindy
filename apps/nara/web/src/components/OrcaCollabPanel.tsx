@@ -524,6 +524,8 @@ export function OrcaCollabPanel({
             loadingOlder={workerSession.loadingOlder}
             canLoadOlderRemote={controllerOnline && selectedWorkerThread.executorOnline}
             onLoadOlder={workerSession.onLoadOlder}
+            onLoadWorkDetails={workerSession.onLoadWorkDetails}
+            workDetailsInvalidationRev={workerSession.workDetailsInvalidationRev}
             onTrimToRecentWindow={workerSession.onTrimToRecentWindow}
             onRegisterScrollAnchorCapture={workerSession.onRegisterScrollAnchorCapture}
             shortcuts={shortcuts}

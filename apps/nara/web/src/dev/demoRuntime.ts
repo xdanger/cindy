@@ -1817,6 +1817,14 @@ export class DemoNaraRuntime {
           args[0] as string,
           (args[1] ?? {}) as Parameters<DemoNaraRuntime['loadOlderThreadMessages']>[1],
         );
+      case 'loadThreadWorkDetails': {
+        const rpcOpts = args[2] as { after?: string } | undefined;
+        return this.loadThreadWorkDetails(
+          args[0] as string,
+          args[1] as { firstMessageId?: string; lastMessageId?: string },
+          { signal: ctx.signal, ...(rpcOpts?.after ? { after: rpcOpts.after } : {}) },
+        );
+      }
       case 'subscribeThreadForPeer': {
         const threadId = args[0] as string;
         await this.ensureDemoThreadSubscribed(threadId);
@@ -2343,6 +2351,29 @@ export class DemoNaraRuntime {
     }
     this.liveThreads.applyMessagesResponse(threadId, snap);
     return snap;
+  }
+
+  async loadThreadWorkDetails(
+    threadId: string,
+    ref: { firstMessageId?: string; lastMessageId?: string },
+    opts?: { signal?: AbortSignal; after?: string },
+  ): Promise<{ messages: RawMessage[]; complete: boolean; nextCursor: string | null }> {
+    if (this.isFollowerProxy()) {
+      return this.tabHub.callRpc(
+        'loadThreadWorkDetails',
+        [threadId, ref, opts?.after ? { after: opts.after } : undefined],
+        { signal: opts?.signal },
+      );
+    }
+    const rec = this.records.get(threadId);
+    if (!rec) return { messages: [], complete: true, nextCursor: null };
+    const all = this.formatDemoMessages(rec);
+    const startIdx = ref.firstMessageId ? all.findIndex((m) => m.id === ref.firstMessageId) : -1;
+    const endIdx = ref.lastMessageId ? all.findIndex((m) => m.id === ref.lastMessageId) : -1;
+    if (startIdx >= 0 && endIdx >= startIdx) {
+      return { messages: all.slice(startIdx, endIdx + 1), complete: true, nextCursor: null };
+    }
+    return { messages: [], complete: true, nextCursor: null };
   }
 
   async loadOlderThreadMessages(
