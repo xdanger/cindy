@@ -173,6 +173,7 @@ const zhHantLzh: MessageCatalog = {
   'filePreview.wrapLines': '長句折行',
   'filePreview.outline': '綱目',
   'filePreview.rowsShown': '示其前 {shown} 行，凡 {total} 行',
+  'filePreview.columnsShown': '示其前 {shown} 欄，凡 {total} 欄',
 
   // Answer Components
   'richAnswer.invalidImageReference': '圖之引用無效，未能示之。',

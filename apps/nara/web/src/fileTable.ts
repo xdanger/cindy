@@ -10,6 +10,8 @@ export interface DelimitedTable {
   rows: string[][];
   /** Rows in the file after the header, including the ones not drawn. */
   totalRows: number;
+  /** Columns in the widest row of the file, including the ones not drawn. */
+  totalColumns: number;
   /** For each column, whether every filled cell drawn in it is a number. */
   numeric: boolean[];
 }
@@ -68,10 +70,8 @@ export function parseDelimitedText(text: string, delimiter: string): DelimitedTa
   if (cell !== '' || row.length > 0 || rowHasContent) endRow();
 
   const header = (kept[0] ?? []).slice(0, TABLE_MAX_COLUMNS);
-  const width = Math.min(
-    TABLE_MAX_COLUMNS,
-    kept.reduce((max, r) => Math.max(max, r.length), 0),
-  );
+  const totalColumns = kept.reduce((max, r) => Math.max(max, r.length), 0);
+  const width = Math.min(TABLE_MAX_COLUMNS, totalColumns);
   while (header.length < width) header.push('');
   const rows = kept.slice(1).map((r) => {
     const fitted = r.slice(0, width);
@@ -88,5 +88,5 @@ export function parseDelimitedText(text: string, delimiter: string): DelimitedTa
     }
     return filled > 0;
   });
-  return { header, rows, totalRows: Math.max(0, total - 1), numeric };
+  return { header, rows, totalRows: Math.max(0, total - 1), totalColumns, numeric };
 }

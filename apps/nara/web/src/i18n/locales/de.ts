@@ -173,6 +173,7 @@ const de: MessageCatalog = {
   'filePreview.wrapLines': 'Zeilen umbrechen',
   'filePreview.outline': 'Gliederung',
   'filePreview.rowsShown': 'Erste {shown} von {total} Zeilen',
+  'filePreview.columnsShown': 'Erste {shown} von {total} Spalten',
 
   // Answer Components
   'richAnswer.invalidImageReference': 'Dieser Bildverweis ist ungültig.',

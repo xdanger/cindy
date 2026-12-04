@@ -44,8 +44,9 @@ import {
   tableDelimiterFor,
   type FilePreviewTarget,
 } from '../filePreview';
-import { TABLE_MAX_ROWS, parseDelimitedText } from '../fileTable';
+import { TABLE_MAX_COLUMNS, TABLE_MAX_ROWS, parseDelimitedText } from '../fileTable';
 import { useI18n } from '../i18n';
+import type { ThreadFeatureTab } from '../threadTabs';
 import { MarkdownProse, type MarkdownMediaContext } from './MarkdownProse';
 
 export const FILE_PREVIEW_FOCUSABLE_SELECTOR =
@@ -126,17 +127,46 @@ function prefersReducedMotion(): boolean {
 
 // ─── Source ──────────────────────────────────────────────────────────────────
 
+/**
+ * A file up to this many lines has every line in the page, so the browser's own find reaches all of
+ * it. A longer one keeps only the chunks near the view: its line count, not its size, is what
+ * would otherwise stall the page.
+ */
+const SOURCE_MOUNT_ALL_MAX_LINES = 4_000;
+/** How far outside the view a chunk of a long file is still kept drawn. */
+const SOURCE_KEEP_MARGIN_PX = 1_600;
+
 const SourceChunk = memo(function SourceChunk({
+  index,
   lines,
   start,
   end,
   tokens,
+  parked,
+  parkedHeight,
 }: {
+  index: number;
   lines: readonly string[];
   start: number;
   end: number;
   tokens: readonly SourceLine[] | undefined;
+  /** Far from view in a long file: the chunk keeps its place and draws no lines. */
+  parked: boolean;
+  /** The height the chunk had when it was last drawn, if it has been. */
+  parkedHeight: number | undefined;
 }) {
+  if (parked) {
+    return (
+      <div
+        className="nara-src-chunk is-parked"
+        data-chunk={index}
+        style={{
+          ['--nara-src-chunk-lines' as string]: end - start,
+          blockSize: parkedHeight === undefined ? undefined : `${parkedHeight}px`,
+        }}
+      />
+    );
+  }
   const rows: ReactNode[] = [];
   for (let i = start; i < end; i += 1) {
     const colored = tokens?.[i - start];
@@ -145,14 +175,14 @@ const SourceChunk = memo(function SourceChunk({
         key={i}
         className="nara-src-line"
         // Line numbers are counted in CSS. Each chunk restarts the count at its own first line,
-        // so one left unpainted off screen does not renumber the lines after it.
+        // so one left undrawn off screen does not renumber the lines after it.
         style={i === start ? { counterReset: `nara-src-line ${start}` } : undefined}
       >
         {colored
-          ? colored.map((token, index) =>
+          ? colored.map((token, tokenIndex) =>
               token.color || token.italic || token.bold || token.underline ? (
                 <span
-                  key={index}
+                  key={tokenIndex}
                   style={{
                     color: token.color,
                     fontStyle: token.italic ? 'italic' : undefined,
@@ -171,18 +201,18 @@ const SourceChunk = memo(function SourceChunk({
     );
   }
   return (
-    <div
-      className="nara-src-chunk"
-      style={{ ['--nara-src-chunk-lines' as string]: end - start }}
-    >
+    <div className="nara-src-chunk" data-chunk={index} style={{ ['--nara-src-chunk-lines' as string]: end - start }}>
       {rows}
     </div>
   );
 });
 
+const FIRST_CHUNK_ONLY: ReadonlySet<number> = new Set([0]);
+
 /**
  * A file as numbered source. The text is on screen at once; colours follow a chunk at a time.
- * Chunks off screen are not painted until scrolled to, so a long file opens as fast as a short one.
+ * Chunks off screen are not painted until scrolled to, and in a very long file are not in the page
+ * at all, so a long file opens as fast as a short one.
  */
 function FileSourceView({ text, language, wrap }: { text: string; language: string | null; wrap: boolean }) {
   const lines = useMemo(() => splitSourceLines(text), [text]);
@@ -215,20 +245,71 @@ function FileSourceView({ text, language, wrap }: { text: string; language: stri
   const chunkCount = Math.ceil(lines.length / SOURCE_CHUNK_LINES);
   const gutterDigits = String(lines.length).length;
 
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const virtual = lines.length > SOURCE_MOUNT_ALL_MAX_LINES && typeof IntersectionObserver !== 'undefined';
+  // The chunks near the view, for one text and one way of laying it out. A chunk's height is
+  // remembered when it is put away, so the lines after it stay where they were.
+  const layout = useMemo(() => ({ lines, wrap }), [lines, wrap]);
+  const [near, setNear] = useState<{ layout: object; chunks: ReadonlySet<number> }>({
+    layout,
+    chunks: FIRST_CHUNK_ONLY,
+  });
+  const heightsRef = useRef<{ layout: object; byChunk: Map<number, number> }>({ layout, byChunk: new Map() });
+  if (heightsRef.current.layout !== layout) heightsRef.current = { layout, byChunk: new Map() };
+  const nearChunks = near.layout === layout ? near.chunks : FIRST_CHUNK_ONLY;
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!virtual || !container) return;
+    const heights = heightsRef.current.byChunk;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const changes = entries.map((entry) => {
+          const index = Number((entry.target as HTMLElement).dataset.chunk);
+          if (!entry.isIntersecting && !entry.target.classList.contains('is-parked')) {
+            heights.set(index, entry.boundingClientRect.height);
+          }
+          return [index, entry.isIntersecting] as const;
+        });
+        setNear((prev) => {
+          const current = prev.layout === layout ? prev.chunks : FIRST_CHUNK_ONLY;
+          let next: Set<number> | null = null;
+          for (const [index, intersecting] of changes) {
+            if (current.has(index) === intersecting) continue;
+            next ??= new Set(current);
+            if (intersecting) next.add(index);
+            else next.delete(index);
+          }
+          return next ? { layout, chunks: next } : prev.layout === layout ? prev : { layout, chunks: current };
+        });
+      },
+      { root: container.closest('.nara-file-preview-body'), rootMargin: `${SOURCE_KEEP_MARGIN_PX}px 0px` },
+    );
+    for (const chunk of Array.from(container.children)) observer.observe(chunk);
+    return () => observer.disconnect();
+  }, [virtual, layout, chunkCount]);
+
   return (
     <div
+      ref={containerRef}
       className={`nara-file-preview-source nara-src ${wrap ? 'is-wrap' : ''}`}
       style={{ ['--nara-src-digits' as string]: gutterDigits }}
     >
-      {Array.from({ length: chunkCount }, (_, index) => (
-        <SourceChunk
-          key={index}
-          lines={lines}
-          start={index * SOURCE_CHUNK_LINES}
-          end={Math.min(lines.length, (index + 1) * SOURCE_CHUNK_LINES)}
-          tokens={chunks[index]}
-        />
-      ))}
+      {Array.from({ length: chunkCount }, (_, index) => {
+        const parked = virtual && !nearChunks.has(index);
+        return (
+          <SourceChunk
+            key={index}
+            index={index}
+            lines={lines}
+            start={index * SOURCE_CHUNK_LINES}
+            end={Math.min(lines.length, (index + 1) * SOURCE_CHUNK_LINES)}
+            tokens={parked ? undefined : chunks[index]}
+            parked={parked}
+            parkedHeight={parked ? heightsRef.current.byChunk.get(index) : undefined}
+          />
+        );
+      })}
     </div>
   );
 }
@@ -268,9 +349,20 @@ function FileTableView({ text, delimiter }: { text: string; delimiter: string })
           ))}
         </tbody>
       </table>
-      {table.totalRows > shown && (
+      {(table.totalRows > shown || table.totalColumns > TABLE_MAX_COLUMNS) && (
+        // What is left out is said, so a cut table is never taken for the whole file.
         <div className="nara-fp-table-more">
-          {t('filePreview.rowsShown', { shown: count.format(shown), total: count.format(table.totalRows) })}
+          {[
+            table.totalRows > shown &&
+              t('filePreview.rowsShown', { shown: count.format(shown), total: count.format(table.totalRows) }),
+            table.totalColumns > TABLE_MAX_COLUMNS &&
+              t('filePreview.columnsShown', {
+                shown: count.format(TABLE_MAX_COLUMNS),
+                total: count.format(table.totalColumns),
+              }),
+          ]
+            .filter(Boolean)
+            .join(' · ')}
         </div>
       )}
     </>
@@ -505,6 +597,10 @@ export function FilePreviewPane({
   const maxBytes = target.html ? HTML_PREVIEW_MAX_BYTES : FILE_PREVIEW_MAX_BYTES;
   const controllerRef = useRef<AbortController | null>(null);
   const loadedAtRef = useRef(0);
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  /** The agent finished a turn since the last read began: the file may have changed under it. */
+  const staleRef = useRef(false);
 
   /**
    * Reads the file. A quiet read replaces what is shown only when the file changed, and a quiet
@@ -515,25 +611,35 @@ export function FilePreviewPane({
       controllerRef.current?.abort();
       const controller = new AbortController();
       controllerRef.current = controller;
+      staleRef.current = false;
       if (!quiet) setLoad({ phase: 'loading' });
+      // A turn that ended while this read was on its way may have changed the file after it was
+      // sent, so it is read once more; out of sight, that waits for the return.
+      const landed = (showingText: boolean) => {
+        loadedAtRef.current = Date.now();
+        if (staleRef.current && activeRef.current) read(showingText);
+      };
       loadFilePreviewContent(executorId, target.fetchUrl, controller.signal, maxBytes).then(
         (content) => {
           if (controller.signal.aborted) return;
-          loadedAtRef.current = Date.now();
+          if (content.kind !== 'text') {
+            loadedAtRef.current = Date.now();
+            setLoad({ phase: 'unavailable', reason: 'binary' });
+            return;
+          }
           setLoad((prev) =>
-            content.kind !== 'text'
-              ? { phase: 'unavailable', reason: 'binary' }
-              : prev.phase === 'text' && sameBytes(prev.bytes, content.bytes)
-                ? prev
-                : { phase: 'text', text: content.text, bytes: content.bytes, mimeType: content.mimeType },
+            prev.phase === 'text' && sameBytes(prev.bytes, content.bytes)
+              ? prev
+              : { phase: 'text', text: content.text, bytes: content.bytes, mimeType: content.mimeType },
           );
+          landed(true);
         },
         (error: unknown) => {
           if (controller.signal.aborted) return;
-          loadedAtRef.current = Date.now();
           const oversize = error instanceof FilePreviewOversizeError;
-          if (quiet && !oversize) return;
-          setLoad({ phase: 'unavailable', reason: oversize ? 'oversize' : 'failed' });
+          const keepsText = quiet && !oversize;
+          if (!keepsText) setLoad({ phase: 'unavailable', reason: oversize ? 'oversize' : 'failed' });
+          landed(keepsText);
         },
       );
     },
@@ -574,14 +680,17 @@ export function FilePreviewPane({
   const wasRunningRef = useRef(agentRunning);
   useEffect(() => {
     const returned = active && !wasActiveRef.current;
-    const turnEnded = active && wasRunningRef.current && !agentRunning;
+    const turnEnded = wasRunningRef.current && !agentRunning;
     wasActiveRef.current = active;
     wasRunningRef.current = agentRunning;
-    if (!returned && !turnEnded) return;
+    if (turnEnded) staleRef.current = true;
+    if (!active || (!returned && !turnEnded)) return;
     const current = loadRef.current;
+    // A read on its way sees the turn has ended when it lands, and reads again then.
     if (!readable || !executorOnline || current.phase === 'loading') return;
     if (current.phase === 'unavailable' && current.reason === 'binary') return;
-    if (Date.now() - loadedAtRef.current < REVALIDATE_MIN_INTERVAL_MS) return;
+    // Flicking between tabs is not worth a read each time; a finished turn always is.
+    if (!staleRef.current && Date.now() - loadedAtRef.current < REVALIDATE_MIN_INTERVAL_MS) return;
     read(current.phase === 'text');
   }, [active, agentRunning, readable, executorOnline, read]);
 
@@ -674,11 +783,21 @@ export function FilePreviewPane({
       }
       if (data.key === 'Tab') {
         const root = rootRef.current;
-        const focusables = root
-          ? Array.from(root.querySelectorAll<HTMLElement>(FILE_PREVIEW_FOCUSABLE_SELECTOR)).filter(
-              (el) => el.tagName !== 'IFRAME',
-            )
-          : [];
+        if (!root) return;
+        if (!onCloseRef.current) {
+          // In a tab the page is one stop in the app's own order: focus moves on past it, or back
+          // to what came before it, rather than circling inside the pane.
+          const order = Array.from(document.querySelectorAll<HTMLElement>(FILE_PREVIEW_FOCUSABLE_SELECTOR)).filter(
+            (el) => el === iframeRef.current || el.checkVisibility?.() !== false,
+          );
+          const at = iframeRef.current ? order.indexOf(iframeRef.current) : -1;
+          if (at >= 0) order[at + (data.shiftKey ? -1 : 1)]?.focus();
+          return;
+        }
+        // Over the conversation the pane is a dialog, and focus stays inside it.
+        const focusables = Array.from(root.querySelectorAll<HTMLElement>(FILE_PREVIEW_FOCUSABLE_SELECTOR)).filter(
+          (el) => el.tagName !== 'IFRAME',
+        );
         if (focusables.length === 0) return;
         (data.shiftKey ? focusables[focusables.length - 1]! : focusables[0]!).focus();
       }
@@ -889,14 +1008,14 @@ export function FilePreviewPane({
   );
 }
 
-/** What a thread's `file:` tab shows: the file its id names, read on the device the thread runs on. */
+/** What a thread's `file` tab shows: the file the tab holds, read on the device the thread runs on. */
 export function FileTabPreview({
-  tabId,
+  tab,
   mediaContext,
   active,
   agentRunning,
 }: {
-  tabId: string;
+  tab: ThreadFeatureTab;
   mediaContext: MarkdownMediaContext;
   active: boolean;
   agentRunning: boolean;
@@ -905,8 +1024,8 @@ export function FileTabPreview({
   const { executorId, workingDir, projectDir, sessionId, remoteHostId } = mediaContext;
   const target = useMemo(
     () =>
-      resolveFileTabTarget(tabId, { executorId, executorOnline: true, workingDir, projectDir, sessionId, remoteHostId }),
-    [tabId, executorId, workingDir, projectDir, sessionId, remoteHostId],
+      resolveFileTabTarget(tab, { executorId, executorOnline: true, workingDir, projectDir, sessionId, remoteHostId }),
+    [tab, executorId, workingDir, projectDir, sessionId, remoteHostId],
   );
   if (!target) {
     return (

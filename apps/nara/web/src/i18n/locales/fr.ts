@@ -173,6 +173,7 @@ const fr: MessageCatalog = {
   'filePreview.wrapLines': 'Retour à la ligne',
   'filePreview.outline': 'Plan',
   'filePreview.rowsShown': '{shown} premières lignes sur {total}',
+  'filePreview.columnsShown': '{shown} premières colonnes sur {total}',
 
   // Answer Components
   'richAnswer.invalidImageReference': 'La référence de cette image est invalide.',

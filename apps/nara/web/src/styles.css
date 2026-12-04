@@ -7650,6 +7650,12 @@ a.nara-pr-card:focus-visible {
   content-visibility: visible;
 }
 
+/* A chunk of a very long file that is far from view holds its place without its lines. */
+.nara-src .nara-src-chunk.is-parked {
+  content-visibility: visible;
+  block-size: calc(var(--nara-src-chunk-lines) * 1.6em);
+}
+
 .nara-src-line {
   counter-increment: nara-src-line;
   min-height: 1.6em;

@@ -173,6 +173,7 @@ const zhTW: MessageCatalog = {
   'filePreview.wrapLines': '自動換行',
   'filePreview.outline': '大綱',
   'filePreview.rowsShown': '顯示前 {shown} 列，共 {total} 列',
+  'filePreview.columnsShown': '顯示前 {shown} 欄，共 {total} 欄',
 
   // Answer Components
   'richAnswer.invalidImageReference': '圖片引用無效，無法顯示。',

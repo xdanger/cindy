@@ -173,6 +173,7 @@ const ja: MessageCatalog = {
   'filePreview.wrapLines': '行を折り返す',
   'filePreview.outline': 'アウトライン',
   'filePreview.rowsShown': '{total} 行中、最初の {shown} 行',
+  'filePreview.columnsShown': '{total} 列中、最初の {shown} 列',
 
   // Answer Components
   'richAnswer.invalidImageReference': '画像の参照先が無効なため、表示できません。',

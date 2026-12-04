@@ -132,47 +132,42 @@ export function resolveLinkedFilePreviewTarget(
 
 const FILE_TAB_PREFIX = 'file:';
 
+/** A short stable name for a string (cyrb53), so the same file always gets the same tab. */
+function shortHash(text: string): string {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+}
+
 /**
- * Where the file is, as the thread tab that shows it is named: its path on the device when the
- * path alone finds it again, otherwise the URL it was opened from.
+ * The thread tab that shows this file. Opening the same file again finds the same tab.
+ *
+ * The tab's id goes into the page URL, which the server that hosts Nara sees, so it only names the
+ * file by a hash. Where the file is stays with the tab in this browser.
  */
-function filePreviewLocator(target: FilePreviewTarget): string {
-  try {
-    const url = new URL(target.fetchUrl);
-    const path = url.searchParams.get('path');
-    if (url.protocol === 'xdt-file:' && path && Array.from(url.searchParams.keys()).length === 1) return path;
-  } catch {
-    // Not a path URL.
-  }
-  return target.fetchUrl;
-}
-
-/** The thread tab that shows this file. Opening the same file again finds the same tab. */
 export function fileTabForTarget(target: FilePreviewTarget): ThreadFeatureTab {
-  return { id: `${FILE_TAB_PREFIX}${filePreviewLocator(target)}`, kind: 'file', title: target.fileName };
+  return {
+    id: `${FILE_TAB_PREFIX}${shortHash(target.fetchUrl)}`,
+    kind: 'file',
+    title: target.fileName,
+    params: { url: target.fetchUrl, name: target.fileName, kind: target.kind },
+  };
 }
 
-/** The file a `file:` tab shows, read back from its id so a shared link opens it in a fresh browser. */
-export function resolveFileTabTarget(tabId: string, ctx: DesktopMediaContext): FilePreviewTarget | null {
-  if (!tabId.startsWith(FILE_TAB_PREFIX)) return null;
-  const locator = tabId.slice(FILE_TAB_PREFIX.length);
-  return locator ? resolveFilePreviewTarget(locator, ctx) : null;
-}
-
-/** A name for a `file:` tab that was opened from its id alone. */
-export function fileTabDisplayName(tabId: string): string {
-  const locator = tabId.slice(FILE_TAB_PREFIX.length);
-  let path = locator;
-  if (locator.includes('://')) {
-    try {
-      const url = new URL(locator);
-      path = url.searchParams.get('path') ?? decodeURIComponent(url.pathname);
-    } catch {
-      // Keep the locator as written.
-    }
-  }
-  const trimmed = path.replace(/[\\/]+$/, '');
-  return trimmed.slice(Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\')) + 1) || locator;
+/** The file a `file` tab shows, or null for a tab that does not say where its file is. */
+export function resolveFileTabTarget(tab: ThreadFeatureTab, ctx: DesktopMediaContext): FilePreviewTarget | null {
+  const { url, name, kind } = tab.params ?? {};
+  if (tab.kind !== 'file' || !url || !name || (kind !== 'text' && kind !== 'binary')) return null;
+  // An SSH task's text files cannot be read, wherever the tab came from.
+  if (ctx.remoteHostId?.trim()) return null;
+  return targetFor(url, name, kind, ctx);
 }
 
 /** How a text file is drawn when it is not shown as plain source. */

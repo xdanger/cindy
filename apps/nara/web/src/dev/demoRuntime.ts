@@ -276,6 +276,12 @@ const DEMO_FILE_TEXT: Readonly<Record<string, string>> = {
   ].join('\n'),
   'release-notes.txt': 'Draft notes\n\nThe relay now pads every frame, so a watcher on the wire can no longer tell a keystroke from a file chunk by size alone. Nothing changes for people using the app.\n',
   'architecture.zip': 'PK\u0003\u0004 demo archive',
+  // Long enough that the viewer keeps only the lines near the view in the page.
+  'relay.log': Array.from(
+    { length: 20_000 },
+    (_, index) =>
+      `2026-12-04T09:${String(Math.floor(index / 600) % 60).padStart(2, '0')}:${String(Math.floor(index / 10) % 60).padStart(2, '0')}Z ${index % 97 === 0 ? 'WARN  frame padded late' : 'INFO  frame relayed'} seq=${index + 1}`,
+  ).join('\n'),
 };
 
 function demoFileText(url: string): string | null {
@@ -1230,6 +1236,7 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
           '- 可交互演示：[handshake.html](diagrams/handshake.html)',
           '- 发布说明草稿：[release-notes.txt](notes/release-notes.txt)',
           '- 打包产物：[architecture.zip](dist/architecture.zip)',
+          '- 中转日志：[relay.log](logs/relay.log)',
         ].join('\n'),
         createdAt: now - 4 * DAY + 30_000,
       },

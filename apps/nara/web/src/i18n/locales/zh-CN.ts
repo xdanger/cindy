@@ -863,6 +863,7 @@ const zhCN: MessageCatalog = {
   'filePreview.wrapLines': '自动换行',
   'filePreview.outline': '大纲',
   'filePreview.rowsShown': '显示前 {shown} 行，共 {total} 行',
+  'filePreview.columnsShown': '显示前 {shown} 列，共 {total} 列',
 
   // Answer Components
   'richAnswer.invalidImageReference': '图片引用无效，无法显示。',

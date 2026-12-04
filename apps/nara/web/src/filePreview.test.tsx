@@ -11,9 +11,10 @@
 // that is not text says so there, and every file keeps a download above it (apps/nara file viewer).
 // Coverage gap: only `.html` links opened the viewer, and nothing covered the tab a file is named
 // by, the table and coloured-source drawings, or reading a file again on returning to its tab.
-// Minimal failing input: a link to `dist/app.zip`; `?tab=file:/…/notes.md` in a fresh browser; a
-// `.csv` with a quoted comma; a comment left open across the 200-line chunk boundary; a tab shown
-// again after the file changed on the device.
+// Minimal failing input: a link to `dist/app.zip`; a file tab whose id would carry the device path
+// into the page URL; a `.csv` with a quoted comma or 101 columns; a comment left open across the
+// 200-line chunk boundary; a 10,000-line file, which must not put 10,000 rows in the page; a tab
+// shown again after the file changed on the device, or a turn ending while the file is being read.
 // Tier: unit (jsdom). The pure cases share this file because they are the same viewer's inputs.
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -44,16 +45,16 @@ import { SOURCE_CHUNK_LINES, highlightSource, languageForFile, type SourceLine }
 import {
   FILE_PREVIEW_MAX_BYTES,
   HTML_PREVIEW_MAX_BYTES,
-  fileTabDisplayName,
   fileTabForTarget,
   prepareHtmlPreviewSrcDoc,
   resolveFilePreviewTarget,
   resolveFileTabTarget,
+  resolveLinkedFilePreviewTarget,
   type FilePreviewTarget,
 } from './filePreview';
 import { parseDelimitedText } from './fileTable';
 import { I18nProvider } from './i18n';
-import { parseFeatureTabFromId } from './threadTabs';
+import { getThreadTabsState, openThreadFeatureTab, parseFeatureTabFromId } from './threadTabs';
 import { describeToolCall } from './transcriptModel';
 
 const CTX: DesktopMediaContext = {
@@ -104,29 +105,42 @@ describe('resolveFilePreviewTarget', () => {
 
 describe('a file as a thread tab', () => {
   it.each([
-    ['docs/notes.md', 'file:/Users/alice/demo/docs/notes.md', 'notes.md'],
-    ['dist/app.zip', 'file:/Users/alice/demo/dist/app.zip', 'app.zip'],
-    ['/etc/hosts', 'file:/etc/hosts', 'hosts'],
-  ])('names the tab for %s by where the file is, and finds the file again from the name alone', (filePath, id, name) => {
+    ['docs/notes.md', 'notes.md'],
+    ['dist/app.zip', 'app.zip'],
+    ['/etc/hosts', 'hosts'],
+  ])('names the tab for %s by the file, keeps its path out of the URL, and finds the file again', (filePath, name) => {
     const target = resolveFilePreviewTarget(filePath, CTX)!;
     const tab = fileTabForTarget(target);
-    expect(tab).toEqual({ id, kind: 'file', title: name });
-    // What a shared `?tab=` link carries is enough to open the same file in a fresh browser.
-    expect(parseFeatureTabFromId(tab.id)).toEqual({ id, kind: 'file' });
-    expect(resolveFileTabTarget(tab.id, CTX)).toEqual(target);
-    expect(fileTabDisplayName(tab.id)).toBe(name);
+    expect(tab).toMatchObject({ kind: 'file', title: name });
+    // The id is what the page URL carries, and the server hosting Nara sees: no part of the path.
+    expect(tab.id).toMatch(/^file:[0-9a-z]+$/);
+    // Opening the same file again goes to the same tab.
+    expect(fileTabForTarget(resolveFilePreviewTarget(filePath, CTX)!).id).toBe(tab.id);
+    // The tab as the thread keeps it is enough to read the file again after a reload.
+    const kept = getThreadTabsState(openThreadFeatureTab({}, 'dev-mac::sess-1', tab), 'dev-mac::sess-1').tabs[0]!;
+    expect(resolveFileTabTarget(kept, CTX)).toEqual(target);
   });
 
-  it('opens nothing for a file tab that names no file', () => {
+  it('gives different files different tabs, down to a trailing space in the name', () => {
+    const linked = (path: string, fileName: string) =>
+      resolveLinkedFilePreviewTarget({ fetchUrl: `xdt-file://open?path=${encodeURIComponent(path)}`, fileName }, CTX)!;
+    const plain = linked('/Users/alice/demo/notes.txt', 'notes.txt');
+    const spaced = linked('/Users/alice/demo/notes.txt ', 'notes.txt ');
+    expect(fileTabForTarget(spaced).id).not.toBe(fileTabForTarget(plain).id);
+    const kept = getThreadTabsState(openThreadFeatureTab({}, 't', fileTabForTarget(spaced)), 't').tabs[0]!;
+    expect(new URL(resolveFileTabTarget(kept, CTX)!.fetchUrl).searchParams.get('path')).toBe(
+      '/Users/alice/demo/notes.txt ',
+    );
+  });
+
+  it('opens nothing for a file tab that does not say where its file is', () => {
+    // A link from another browser carries the tab's id only, so it lands on the conversation.
     expect(parseFeatureTabFromId('file')).toBeNull();
-    expect(parseFeatureTabFromId('file:')).toBeNull();
-    expect(resolveFileTabTarget('file:', CTX)).toBeNull();
+    expect(parseFeatureTabFromId('file:1x2y3z')).toBeNull();
+    expect(resolveFileTabTarget({ id: 'file:1x2y3z', kind: 'file' }, CTX)).toBeNull();
     // An SSH task's text files cannot be read, so its tab has nothing to show either.
-    expect(resolveFileTabTarget('file:/srv/app/notes.md', { ...CTX, remoteHostId: 'host-1' })).toBeNull();
-  });
-
-  it('names a tab on a Windows device by the file, not the whole path', () => {
-    expect(fileTabDisplayName('file:E:\\AIWork\\docs\\notes.md')).toBe('notes.md');
+    const tab = fileTabForTarget(resolveFilePreviewTarget('docs/notes.md', CTX)!);
+    expect(resolveFileTabTarget(tab, { ...CTX, remoteHostId: 'host-1' })).toBeNull();
   });
 });
 
@@ -183,21 +197,21 @@ describe('reading a file for its drawing', () => {
       'a quoted cell holding the separator, a line break and a quote',
       'name,note\r\n"Doe, Jane","said ""hi""\nthen left"\r\n',
       ',',
-      { header: ['name', 'note'], rows: [['Doe, Jane', 'said "hi"\nthen left']], totalRows: 1, numeric: [false, false] },
+      { header: ['name', 'note'], rows: [['Doe, Jane', 'said "hi"\nthen left']], totalRows: 1, totalColumns: 2, numeric: [false, false] },
     ],
     [
       'ragged rows, blank lines and a byte order mark',
       '\uFEFFregion\tp50\tp99\n\neu\t12.5\t1,204\nus\t9\n',
       '\t',
-      { header: ['region', 'p50', 'p99'], rows: [['eu', '12.5', '1,204'], ['us', '9', '']], totalRows: 2, numeric: [false, true, true] },
+      { header: ['region', 'p50', 'p99'], rows: [['eu', '12.5', '1,204'], ['us', '9', '']], totalRows: 2, totalColumns: 3, numeric: [false, true, true] },
     ],
     [
       'a column that only looks numeric in places',
       'id,code\n1,007\n2,A7\n3,\n',
       ',',
-      { header: ['id', 'code'], rows: [['1', '007'], ['2', 'A7'], ['3', '']], totalRows: 3, numeric: [true, false] },
+      { header: ['id', 'code'], rows: [['1', '007'], ['2', 'A7'], ['3', '']], totalRows: 3, totalColumns: 2, numeric: [true, false] },
     ],
-    ['an empty file', '', ',', { header: [], rows: [], totalRows: 0, numeric: [] }],
+    ['an empty file', '', ',', { header: [], rows: [], totalRows: 0, totalColumns: 0, numeric: [] }],
   ])('reads %s into table rows', (_label, text, delimiter, expected) => {
     expect(parseDelimitedText(text, delimiter)).toEqual(expected);
   });
@@ -330,6 +344,55 @@ describe('opening a step file', () => {
     expect(container.querySelector('.nara-file-preview-source .nara-src-line')?.textContent).toBe('region,p99');
   });
 
+  it('says so when a table is cut short of its columns', async () => {
+    serveFile(`${Array.from({ length: 101 }, (_, index) => `c${index}`).join(',')}\n1,2\n`);
+    await openViewer('data/wide.csv');
+    expect(container.querySelectorAll('.nara-file-preview-body thead th[scope="col"]')).toHaveLength(100);
+    expect(container.querySelector('.nara-fp-table-more')?.textContent).toBe('First 100 of 101 columns');
+  });
+
+  it('keeps only the lines near the view of a very long file in the page', async () => {
+    // jsdom has no IntersectionObserver; the one given here is driven by hand.
+    let report!: (entries: Partial<IntersectionObserverEntry>[]) => void;
+    const observed: Element[] = [];
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(callback: (entries: IntersectionObserverEntry[]) => void) {
+          report = (entries) => callback(entries as IntersectionObserverEntry[]);
+        }
+        observe(element: Element) {
+          observed.push(element);
+        }
+        disconnect() {}
+      },
+    );
+    try {
+      serveFile(Array.from({ length: 10_000 }, (_, index) => `line ${index + 1}`).join('\n'));
+      await openViewer('logs/relay.log');
+      const drawn = () => Array.from(container.querySelectorAll<HTMLElement>('.nara-src-line'));
+      // Every chunk holds its place, and only the first has its lines.
+      expect(observed).toHaveLength(50);
+      expect(drawn()).toHaveLength(200);
+
+      // Scrolled far down: that chunk is drawn, numbered from where it starts, and the first is put away.
+      const far = observed[30]!;
+      act(() =>
+        report([
+          { target: far, isIntersecting: true },
+          { target: observed[0]!, isIntersecting: false, boundingClientRect: { height: 4_000 } as DOMRectReadOnly },
+        ]),
+      );
+      expect(drawn()).toHaveLength(200);
+      expect(drawn()[0]!.textContent).toBe('line 6001');
+      expect(drawn()[0]!.style.counterReset).toBe('nara-src-line 6000');
+      // The chunk put away keeps the height it had, so what follows does not move.
+      expect((observed[0] as HTMLElement).style.blockSize).toBe('4000px');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('opens every linked file in the viewer, drawn or not, even while the device is offline', async () => {
     const onPreviewFile = vi.fn();
     await act(async () => {
@@ -352,12 +415,13 @@ describe('opening a step file', () => {
     ]);
   });
 
-  function renderFileTab(tabId: string, props: { active: boolean; agentRunning?: boolean; online?: boolean }) {
+  function renderFileTab(filePath: string, props: { active: boolean; agentRunning?: boolean; online?: boolean }) {
+    const tab = fileTabForTarget(resolveFilePreviewTarget(filePath, CTX)!);
     return act(async () => {
       root.render(
         <I18nProvider>
           <FileTabPreview
-            tabId={tabId}
+            tab={tab}
             mediaContext={{ ...CTX, executorOnline: props.online ?? true }}
             active={props.active}
             agentRunning={props.agentRunning ?? false}
@@ -370,7 +434,7 @@ describe('opening a step file', () => {
   it('reads a file tab only while it is shown, and again without a spinner on return or when the turn ends', async () => {
     vi.useFakeTimers();
     try {
-      const tabId = 'file:/Users/alice/demo/release-notes.txt';
+      const tabId = 'release-notes.txt';
       const { fetchMedia } = serveFile('v1\n');
       const source = () =>
         Array.from(container.querySelectorAll('.nara-file-preview-source .nara-src-line')).map((line) => line.textContent);
@@ -418,8 +482,64 @@ describe('opening a step file', () => {
       expect(fetchMedia).toHaveBeenCalledTimes(3);
       // A quiet read that fails leaves the reader the text they have.
       expect(source()).toEqual(['v2', 'more']);
+
+      // A turn ending right after a read is still read: only flicking between tabs is held back.
+      await renderFileTab(tabId, { active: true, agentRunning: true });
+      await renderFileTab(tabId, { active: true, agentRunning: false });
+      expect(fetchMedia).toHaveBeenCalledTimes(4);
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('reads a file once more when the turn ends while it is still being read', async () => {
+    let land!: () => void;
+    const { fetchMedia } = serveFile('half written\n');
+    fetchMedia.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          land = () => resolve({ url: 'blob:demo', mimeType: 'text/plain', size: 13, revoke: () => undefined });
+        }),
+    );
+    await renderFileTab('out/report.md', { active: true, agentRunning: true });
+    await renderFileTab('out/report.md', { active: true, agentRunning: false });
+    // The read on its way is left to land rather than started over.
+    expect(fetchMedia).toHaveBeenCalledTimes(1);
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('# Done\n'));
+    await act(async () => land());
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(fetchMedia).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('.nara-file-preview-body h1')?.textContent).toBe('Done');
+  });
+
+  it('lets Tab leave a page shown in a tab, and keeps it inside one shown over the conversation', async () => {
+    serveFile('<!doctype html><title>t</title><button>inside</button>');
+    const after = document.createElement('button');
+    document.body.appendChild(after);
+    try {
+      await renderFileTab('out/demo.html', { active: true });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      const iframe = container.querySelector<HTMLIFrameElement>('iframe.nara-file-preview-html')!;
+      const token = /var T=&quot;([^&]+)&quot;/.exec(iframe.getAttribute('srcdoc') ?? '')![1]!;
+      const tabFromPage = (shiftKey: boolean) =>
+        act(() => {
+          window.dispatchEvent(
+            new MessageEvent('message', {
+              source: iframe.contentWindow,
+              data: { __naraHtmlPreview: token, key: 'Tab', shiftKey },
+            }),
+          );
+        });
+      tabFromPage(false);
+      expect(document.activeElement).toBe(after);
+      tabFromPage(true);
+      expect((document.activeElement as HTMLElement).getAttribute('aria-label')).toBe('Download demo.html');
+    } finally {
+      after.remove();
     }
   });
 

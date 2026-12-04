@@ -173,6 +173,7 @@ const ptPT: MessageCatalog = {
   'filePreview.wrapLines': 'Moldar linhas',
   'filePreview.outline': 'Sumário',
   'filePreview.rowsShown': 'Primeiras {shown} de {total} linhas',
+  'filePreview.columnsShown': 'Primeiras {shown} de {total} colunas',
 
   // Answer Components
   'richAnswer.invalidImageReference': 'A referência desta imagem é inválida.',

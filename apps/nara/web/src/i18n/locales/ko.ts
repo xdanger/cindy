@@ -173,6 +173,7 @@ const ko: MessageCatalog = {
   'filePreview.wrapLines': '줄 바꿈',
   'filePreview.outline': '개요',
   'filePreview.rowsShown': '전체 {total}행 중 처음 {shown}행',
+  'filePreview.columnsShown': '전체 {total}열 중 처음 {shown}열',
 
   // Answer Components
   'richAnswer.invalidImageReference': '이미지 참조가 올바르지 않아 표시할 수 없습니다.',

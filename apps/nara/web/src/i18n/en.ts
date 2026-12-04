@@ -861,6 +861,7 @@ export const en = {
   'filePreview.wrapLines': 'Wrap lines',
   'filePreview.outline': 'Outline',
   'filePreview.rowsShown': 'First {shown} of {total} rows',
+  'filePreview.columnsShown': 'First {shown} of {total} columns',
 
   // Answer Components
   'richAnswer.invalidImageReference': 'This image reference is invalid.',

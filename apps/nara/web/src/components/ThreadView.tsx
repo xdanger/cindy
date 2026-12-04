@@ -125,12 +125,7 @@ import {
 import { buildTranscriptRows, findWorkFoldKeyForClientId, type WorkFoldChild } from '../turnFold';
 import { derivePrSignal } from '../prStatus';
 import { useThreadPrStatus } from '../useThreadPrStatus';
-import {
-  fileTabDisplayName,
-  fileTabForTarget,
-  resolveFilePreviewTarget,
-  type FilePreviewTarget,
-} from '../filePreview';
+import { fileTabForTarget, resolveFilePreviewTarget, type FilePreviewTarget } from '../filePreview';
 import { deriveThreadPlan } from '../agentPlan';
 import type { HistoryWorkReference } from '../historyView';
 import { ActivityGroup, type ActivityFileLinks } from './ActivityGroup';
@@ -226,11 +221,7 @@ const MAX_KEPT_FILE_TABS = 6;
 
 /** A file tab is known by its file; the other tabs by what they are. */
 function featureTabLabel(tab: ThreadFeatureTab, t: (key: MessageKey) => string): string {
-  return (
-    tab.title?.trim() ||
-    (tab.kind === 'file' ? fileTabDisplayName(tab.id) : '') ||
-    t(FEATURE_TAB_LABEL_KEYS[tab.kind])
-  );
+  return tab.title?.trim() || t(FEATURE_TAB_LABEL_KEYS[tab.kind]);
 }
 
 const PENDING_WITHDRAWAL_STORAGE_PREFIX = 'nara_pending_queue_withdrawals_v1:';
@@ -2042,14 +2033,25 @@ export function ThreadView({
   // the transcript's own scroll position is not this effect's to touch.
   useEffect(() => {
     const strip = tablistRef.current;
-    const button = tabButtonRefs.current.get(activeFeatureTab?.id ?? THREAD_CHAT_TAB_ID);
-    if (!strip || !button) return;
-    const stripBox = strip.getBoundingClientRect();
-    const buttonBox = button.getBoundingClientRect();
-    // Clear of the fade at either edge.
-    const margin = 28;
-    if (buttonBox.left < stripBox.left + margin) strip.scrollLeft -= stripBox.left + margin - buttonBox.left;
-    else if (buttonBox.right > stripBox.right - margin) strip.scrollLeft += buttonBox.right - (stripBox.right - margin);
+    // The whole tab, with its close control.
+    const tab = tabButtonRefs.current.get(activeFeatureTab?.id ?? THREAD_CHAT_TAB_ID)?.parentElement;
+    if (!strip || !tab) return;
+    const reveal = () => {
+      const stripBox = strip.getBoundingClientRect();
+      const tabBox = tab.getBoundingClientRect();
+      // Clear of the fade at either edge.
+      const margin = 28;
+      if (tabBox.left < stripBox.left + margin) strip.scrollLeft -= stripBox.left + margin - tabBox.left;
+      else if (tabBox.right > stripBox.right - margin) strip.scrollLeft += tabBox.right - (stripBox.right - margin);
+    };
+    reveal();
+    // The bar's other controls arrive after the tabs and narrow the strip, and a tab widens when
+    // its name does: either can leave the tab shown under the edge.
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(reveal);
+    observer.observe(strip);
+    observer.observe(tab);
+    return () => observer.disconnect();
   }, [activeThread.id, activeFeatureTab?.id]);
 
   const tabOrderIds = [THREAD_CHAT_TAB_ID, ...featureTabs.map((tab) => tab.id)];
@@ -4717,9 +4719,10 @@ export function ThreadView({
             hidden={!isCurrent}
           >
             <FileTabPreview
-              tabId={tab.id}
+              tab={tab}
               mediaContext={fileTabContext}
-              active={isCurrent}
+              // In front and not behind another pane: a file out of sight reads and runs nothing.
+              active={isCurrent && !covered}
               agentRunning={activeThread.running}
             />
           </div>
