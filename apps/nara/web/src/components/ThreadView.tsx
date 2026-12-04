@@ -4261,9 +4261,7 @@ export function ThreadView({
           title={formatThreadDisplayTitle(activeThread.title, t)}
         >
           {activeThread.running ? (
-            <span className="nara-spin" aria-hidden="true" style={{ color: 'var(--nara-green)', flexShrink: 0 }}>
-              <Loader2 size={12} />
-            </span>
+            <span className="nara-working-light" aria-hidden="true" />
           ) : (
             <Diamond size={12} style={{ color: 'var(--nara-fg-muted)', flexShrink: 0 }} />
           )}
@@ -4479,9 +4477,7 @@ export function ThreadView({
               {leadingControl}
               <span className="nara-mobile-topbar-glyph" aria-hidden="true">
                 {activeThread.running ? (
-                  <span className="nara-spin" style={{ color: 'var(--nara-green)' }}>
-                    <Loader2 size={14} />
-                  </span>
+                  <span className="nara-working-light" />
                 ) : (
                   <Diamond size={14} style={{ color: 'var(--nara-fg-secondary)' }} />
                 )}

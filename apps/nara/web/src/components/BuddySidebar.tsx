@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { Diamond, Loader2, MessageCircle, PanelLeftClose } from 'lucide-react';
+import { Diamond, MessageCircle, PanelLeftClose } from 'lucide-react';
 import { formatThreadDisplayTitle, useI18n } from '../i18n';
 import type { BuddyProfile, UnifiedThread } from '../types';
 import {
@@ -170,9 +170,7 @@ export function BuddySidebar({
                 >
                   <div className={iconClass}>
                     {thread.running ? (
-                      <span className="nara-spin" aria-hidden="true">
-                        <Loader2 size={13} />
-                      </span>
+                      <span className="nara-working-light" aria-hidden="true" />
                     ) : (
                       <Diamond size={13} strokeWidth={1.75} />
                     )}
@@ -207,9 +205,7 @@ export function BuddySidebar({
               >
                 <div className={iconClass}>
                   {thread.running ? (
-                    <span className="nara-spin" aria-hidden="true">
-                      <Loader2 size={13} />
-                    </span>
+                    <span className="nara-working-light" aria-hidden="true" />
                   ) : isMain ? (
                     <MessageCircle size={13} strokeWidth={1.85} />
                   ) : (
