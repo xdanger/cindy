@@ -4291,6 +4291,10 @@ export function ThreadView({
   }
   if (activeFeatureTab?.kind === 'file') {
     const shown = shownFileTabsRef.current.ids;
+    // A tab that has been closed no longer takes the place of one still open.
+    for (const id of shown) {
+      if (!featureTabs.some((tab) => tab.id === id)) shown.delete(id);
+    }
     shown.delete(activeFeatureTab.id);
     shown.add(activeFeatureTab.id);
     for (const id of shown) {

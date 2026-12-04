@@ -26,6 +26,7 @@ export function parseDelimitedText(text: string, delimiter: string): DelimitedTa
   const source = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
   const kept: string[][] = [];
   let total = 0;
+  let widest = 0;
   let row: string[] = [];
   let cell = '';
   let quoted = false;
@@ -37,6 +38,8 @@ export function parseDelimitedText(text: string, delimiter: string): DelimitedTa
     // A blank line between records is not a record.
     if (rowHasContent || row.length > 1) {
       total += 1;
+      // Counted for every row, drawn or not: a wider row far down still means columns are left out.
+      widest = Math.max(widest, row.length);
       if (kept.length <= TABLE_MAX_ROWS) kept.push(row);
     }
     row = [];
@@ -70,8 +73,10 @@ export function parseDelimitedText(text: string, delimiter: string): DelimitedTa
   if (cell !== '' || row.length > 0 || rowHasContent) endRow();
 
   const header = (kept[0] ?? []).slice(0, TABLE_MAX_COLUMNS);
-  const totalColumns = kept.reduce((max, r) => Math.max(max, r.length), 0);
-  const width = Math.min(TABLE_MAX_COLUMNS, totalColumns);
+  const width = Math.min(
+    TABLE_MAX_COLUMNS,
+    kept.reduce((max, r) => Math.max(max, r.length), 0),
+  );
   while (header.length < width) header.push('');
   const rows = kept.slice(1).map((r) => {
     const fitted = r.slice(0, width);
@@ -88,5 +93,5 @@ export function parseDelimitedText(text: string, delimiter: string): DelimitedTa
     }
     return filled > 0;
   });
-  return { header, rows, totalRows: Math.max(0, total - 1), totalColumns, numeric };
+  return { header, rows, totalRows: Math.max(0, total - 1), totalColumns: widest, numeric };
 }

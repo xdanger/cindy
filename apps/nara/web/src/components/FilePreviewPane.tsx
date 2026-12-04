@@ -45,7 +45,7 @@ import {
   tableDelimiterFor,
   type FilePreviewTarget,
 } from '../filePreview';
-import { TABLE_MAX_COLUMNS, TABLE_MAX_ROWS, parseDelimitedText } from '../fileTable';
+import { TABLE_MAX_ROWS, parseDelimitedText } from '../fileTable';
 import { useI18n } from '../i18n';
 import type { ThreadFeatureTab } from '../threadTabs';
 import { MarkdownProse, type MarkdownMediaContext } from './MarkdownProse';
@@ -365,15 +365,15 @@ function FileTableView({ text, delimiter }: { text: string; delimiter: string })
           ))}
         </tbody>
       </table>
-      {(table.totalRows > shown || table.totalColumns > TABLE_MAX_COLUMNS) && (
+      {(table.totalRows > shown || table.totalColumns > table.header.length) && (
         // What is left out is said, so a cut table is never taken for the whole file.
         <div className="nara-fp-table-more">
           {[
             table.totalRows > shown &&
               t('filePreview.rowsShown', { shown: count.format(shown), total: count.format(table.totalRows) }),
-            table.totalColumns > TABLE_MAX_COLUMNS &&
+            table.totalColumns > table.header.length &&
               t('filePreview.columnsShown', {
-                shown: count.format(TABLE_MAX_COLUMNS),
+                shown: count.format(table.header.length),
                 total: count.format(table.totalColumns),
               }),
           ]
