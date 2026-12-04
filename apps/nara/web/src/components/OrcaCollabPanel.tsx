@@ -24,6 +24,8 @@ import { useI18n } from '../i18n';
 import {
   buildSyntheticWorkerThread,
   formatOrcaWorkerPillLabel,
+  resolveMessageSenderHome,
+  resolveMessageSenderTarget,
   resolveWorkerThreadKey,
 } from '../orca';
 import { THREAD_CHAT_TAB_ID } from '../threadTabs';
