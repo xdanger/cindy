@@ -864,20 +864,20 @@ export function createVersionUpdateController(
 
   let hiddenSince: number | null = isDocumentVisible() ? null : now();
 
-  /** A full page reload drops live connections, so only the opt-in may trigger one, and only in view. */
+  /** A full page reload drops live connections, so only auto-reload may trigger one, and only in view. */
   const mayAutoReloadPage = (): boolean => state.autoReloadEnabled && isDocumentVisible();
 
-  /** UI-only hot swaps apply by default; anything that needs a reload requires the opt-in. */
+  /** UI-only hot swaps always apply on their own; anything that needs a reload requires auto-reload. */
   const isAutoApplyAllowed = (): boolean => canHotSwapLatest() || state.autoReloadEnabled;
 
   /**
-   * Without the opt-in a swap has to go unnoticed: never while UI state would be lost, and in a
-   * visible tab only after a long quiet spell with no input focused.
+   * An unattended update never wipes UI state. Without auto-reload it also has to go unnoticed: in
+   * a visible tab only after a long quiet spell with no input focused.
    */
   const isAutoApplyBlocked = (): boolean => {
     if (options.isBusy()) return true;
-    if (state.autoReloadEnabled) return false;
     if (options.wouldLoseUiState?.()) return true;
+    if (state.autoReloadEnabled) return false;
     return (
       isDocumentVisible() &&
       (isEditableElementFocused() || now() - lastUserActivityAt < SILENT_SWAP_FOREGROUND_IDLE_MS)

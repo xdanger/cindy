@@ -5493,7 +5493,7 @@ export function App() {
     };
 
     // Search text, opened work folds and older history pages do not hold back a reload the user
-    // asked for, but an update nobody asked for must not wipe them.
+    // clicked, but an unattended update (auto-reload included) must not wipe them.
     const hasViewStateToLose = () => {
       if (olderPagesLoadedRef.current) return true;
       if (typeof document === 'undefined') return false;

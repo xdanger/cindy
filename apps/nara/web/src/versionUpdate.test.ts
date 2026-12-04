@@ -1904,11 +1904,16 @@ describe('versionUpdate silent UI hot swap policy', () => {
     expect(active.env.swapUi).toHaveBeenCalledTimes(1);
     activeController.dispose();
 
-    // The opt-in keeps its previous meaning: neither focus nor the longer threshold holds it up.
+    // Auto-reload (now on by default) skips focus and the longer threshold, but never wipes an
+    // open search.
     const optedIn = createEnv({ optIn: true });
     optedIn.env.doc.activeElement = TEXTAREA;
+    optedIn.env.searchText = 'release notes';
     const optedInController = optedIn.env.createController();
     await optedInController.checkNow();
+    await optedIn.env.advance(IDLE_AUTO_RELOAD_MS * 2);
+    expect(optedIn.env.swapUi).not.toHaveBeenCalled();
+    optedIn.env.searchText = '';
     await optedIn.env.advance(IDLE_AUTO_RELOAD_MS);
     expect(optedIn.env.swapUi).toHaveBeenCalledTimes(1);
     optedInController.dispose();
