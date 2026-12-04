@@ -3,6 +3,7 @@
  * and `BrowserThreadAggregator` into one event-emitting facade for the React UI.
  */
 import { translateRuntime } from '../i18n/runtimeBridge';
+import { createMediaPreflightUnsupportedError } from './browserMedia';
 import {
   buildSharedTaskInvitationLink,
   confirmRemoteSessionDeletion,
@@ -2105,17 +2106,24 @@ export class BrowserNaraRuntime {
         });
       case 'discardUploadedAttachment':
         return this.discardUploadedAttachment(args[0] as { path: string });
-      case 'fetchRemoteMediaBlob': {
+      case 'fetchRemoteMediaBlob':
+      case 'fetchRemoteMediaBlobBounded': {
         const res = await this.controller.fetchRemoteMedia(
           args[0] as string,
           args[1] as string,
           {
-            ...(args[2] as { thumbnail?: boolean; sha256?: string; cacheVersion?: string } | undefined),
+            ...(args[2] as {
+              thumbnail?: boolean;
+              sha256?: string;
+              cacheVersion?: string;
+              maxBytes?: number;
+              requireBoundedPreflight?: boolean;
+            } | undefined),
             signal: ctx.signal,
           },
         );
         try {
-          const fetched = await fetch(res.url);
+          const fetched = await fetch(res.url, { signal: ctx.signal });
           if (!fetched.ok) {
             throw new Error(`Failed to fetch remote media (${fetched.status})`);
           }
@@ -6110,29 +6118,67 @@ export class BrowserNaraRuntime {
   async fetchRemoteMedia(
     deviceId: string,
     url: string,
-    opts?: { thumbnail?: boolean; sha256?: string; cacheVersion?: string; signal?: AbortSignal },
-  ): Promise<{ url: string; mimeType: string; size: number; revoke?: () => void }> {
+    opts?: {
+      thumbnail?: boolean;
+      sha256?: string;
+      cacheVersion?: string;
+      maxBytes?: number;
+      requireBoundedPreflight?: boolean;
+      signal?: AbortSignal;
+    },
+  ): Promise<{ url: string; mimeType: string; size: number; revoke?: () => void; expiresAt?: number }> {
     if (!this.isFollowerProxy()) {
       return this.runTrackedLeaderOp(() => this.controller.fetchRemoteMedia(deviceId, url, opts));
     }
-    const transferred = await this.runOrProxy<{ blob: Blob; mimeType: string; size: number }>(
-      'fetchRemoteMediaBlob',
-      [deviceId, url, { thumbnail: opts?.thumbnail, sha256: opts?.sha256, cacheVersion: opts?.cacheVersion }],
-      async () => {
-        const res = await this.controller.fetchRemoteMedia(deviceId, url, opts);
-        try {
-          const fetched = await fetch(res.url);
-          if (!fetched.ok) {
-            throw new Error(`Failed to fetch remote media (${fetched.status})`);
+    // Use a distinct RPC name when bounded preflight is required so a draining older leader
+    // rejects with UNKNOWN_RPC instead of ignoring `maxBytes`/`requireBoundedPreflight`.
+    const rpcMethod = opts?.requireBoundedPreflight
+      ? 'fetchRemoteMediaBlobBounded'
+      : 'fetchRemoteMediaBlob';
+    let transferred: { blob: Blob; mimeType: string; size: number };
+    try {
+      transferred = await this.runOrProxy<{ blob: Blob; mimeType: string; size: number }>(
+        rpcMethod,
+        [
+          deviceId,
+          url,
+          {
+            thumbnail: opts?.thumbnail,
+            sha256: opts?.sha256,
+            cacheVersion: opts?.cacheVersion,
+            ...(opts?.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {}),
+            ...(opts?.requireBoundedPreflight !== undefined
+              ? { requireBoundedPreflight: opts.requireBoundedPreflight }
+              : {}),
+          },
+        ],
+        async () => {
+          const res = await this.controller.fetchRemoteMedia(deviceId, url, opts);
+          try {
+            const fetched = await fetch(res.url, { signal: opts?.signal });
+            if (!fetched.ok) {
+              throw new Error(`Failed to fetch remote media (${fetched.status})`);
+            }
+            const blob = await fetched.blob();
+            return { blob, mimeType: res.mimeType, size: res.size };
+          } finally {
+            res.revoke?.();
           }
-          const blob = await fetched.blob();
-          return { blob, mimeType: res.mimeType, size: res.size };
-        } finally {
-          res.revoke?.();
-        }
-      },
-      { timeoutMs: 90_000, signal: opts?.signal, retryOnFailover: true },
-    );
+        },
+        { timeoutMs: 90_000, signal: opts?.signal, retryOnFailover: true },
+      );
+    } catch (error) {
+      const code =
+        error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+      const msg = error instanceof Error ? error.message : String(error ?? '');
+      if (
+        opts?.requireBoundedPreflight &&
+        (code === 'UNKNOWN_RPC' || /Unknown cross-tab RPC method/i.test(msg))
+      ) {
+        throw createMediaPreflightUnsupportedError();
+      }
+      throw error;
+    }
     const objectUrl = URL.createObjectURL(transferred.blob);
     return {
       url: objectUrl,

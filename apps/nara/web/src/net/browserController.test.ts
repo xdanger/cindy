@@ -999,6 +999,479 @@ describe('BrowserNaraController device naming & rename', () => {
     expect(invokeSpy).toHaveBeenCalledTimes(3);
   });
 
+  // Basis: Full media/file fetches (videos, HTML files, full-res images) against Agent-Net Desktop
+  // hosts must succeed over prepareOnly inline replies (<=1MiB) and direct FILE_PEER_CHANNEL
+  // stream-read (>1MiB) without falling back to plaintext legacy OSS, and honor maxBytes caps
+  // before streaming bytes.
+  // Coverage gap: prior fetchRemoteMedia tests only covered inline thumbnails and legacy OSS rejection.
+  // Minimal failing input: Agent-Net peer answers prepareOnly with inlineBase64 or transferRequired
+  // followed by FILE_PEER_CHANNEL caps/stream-open/open/stream-read/close.
+  // Tier: unit
+  it('fetches full remote media via prepareOnly inline and FILE_PEER_CHANNEL stream-read on Agent-Net peers', async () => {
+    const { controller } = makeControllerHarness();
+    const internal = controller as unknown as {
+      officialFetch: ReturnType<typeof vi.fn>;
+      agentNetSocket: { knowsPeer: (id: string) => boolean; supports: (id: string) => boolean };
+      routedClient: {
+        isLinkReady: (id: string) => boolean;
+        needsLinkRecovery: (id: string) => boolean;
+        getReliableSendQueueDepth: (id: string) => number;
+      };
+      sessionLinks: {
+        ownsOutbound: (id: string) => boolean;
+        available: (id: string) => boolean;
+      };
+    };
+    internal.agentNetSocket = {
+      knowsPeer: (id) => id === 'an-stream-peer',
+      supports: (id) => id === 'an-stream-peer',
+    };
+    internal.routedClient = {
+      isLinkReady: () => false,
+      needsLinkRecovery: () => false,
+      getReliableSendQueueDepth: () => 0,
+    };
+    internal.sessionLinks = {
+      ownsOutbound: (id) => id === 'an-stream-peer',
+      available: (id) => id === 'an-stream-peer',
+    };
+    internal.officialFetch = vi.fn();
+
+    const createdBlobs: Blob[] = [];
+    const revokedUrls: string[] = [];
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn((blob: Blob | MediaSource) => {
+      createdBlobs.push(blob as Blob);
+      return `blob:test-${createdBlobs.length}`;
+    });
+    URL.revokeObjectURL = vi.fn((u: string) => {
+      revokedUrls.push(u);
+    });
+
+    try {
+      // 1. Small file (<=1MiB): prepareOnly returns inlineBase64 in 1 RPC, zero OSS calls
+      const invokeSpy = vi.spyOn(controller, 'invoke').mockImplementation(async (_dev, channel, args) => {
+        if (channel === 'device-link:media:fetch') {
+          const req = (args?.[0] ?? {}) as { url?: string; prepareOnly?: boolean; thumbnail?: boolean };
+          if (req.url === 'xdt-file://open?path=%2Fwork%2Fsmall.html' && req.prepareOnly) {
+            return {
+              ossKey: '',
+              mimeType: 'text/html',
+              size: 11,
+              inlineBase64: btoa('<h1>hi</h1>'),
+            };
+          }
+          if (req.url === 'cindy-media://blobs/video.mp4' && req.prepareOnly) {
+            return {
+              ossKey: '',
+              mimeType: 'video/mp4',
+              size: 6,
+              transferRequired: true,
+            };
+          }
+          if (req.url === 'cindy-media://blobs/huge.mp4' && req.prepareOnly) {
+            return {
+              ossKey: '',
+              mimeType: 'video/mp4',
+              size: 30 * 1024 * 1024,
+              transferRequired: true,
+            };
+          }
+          if (req.url === 'cindy-media://blobs/anim.gif' && req.thumbnail) {
+            // Simulates existing Desktop builds returning legacy OSS key when thumbnailing skips GIF
+            return {
+              ossKey: 'cindy/device-link/user/legacy.gif',
+              mimeType: 'image/gif',
+              size: 4,
+            };
+          }
+          if (req.url === 'cindy-media://blobs/anim.gif' && req.prepareOnly) {
+            return {
+              ossKey: '',
+              mimeType: 'image/gif',
+              size: 4,
+              inlineBase64: btoa('GIF8'),
+            };
+          }
+        }
+        if (channel === 'device-link:file-peer') {
+          const req = (args?.[0] ?? {}) as {
+            action?: string;
+            connection?: string;
+            ticket?: string;
+            offset?: number;
+            maxBytes?: number;
+          };
+          if (req.action === 'caps') return { version: 1, streamTransport: true };
+          if (req.action === 'stream-open') return { connection: 'conn-1' };
+          if (req.action === 'open') {
+            return { ticket: 'ticket-1', size: 6, mimeType: 'video/mp4', version: 'v1' };
+          }
+          if (req.action === 'stream-read') {
+            if (req.offset === 0) return btoa('MP4BIN');
+            if (req.offset === 6) return '';
+          }
+          if (req.action === 'close') return { ok: true };
+        }
+        throw new Error(`Unexpected invoke: ${channel} ${JSON.stringify(args)}`);
+      });
+
+      const htmlRes = await controller.fetchRemoteMedia(
+        'an-stream-peer',
+        'xdt-file://open?path=%2Fwork%2Fsmall.html',
+        { thumbnail: false },
+      );
+      expect(htmlRes.mimeType).toContain('text/html');
+      expect(htmlRes.size).toBe(11);
+      expect(await createdBlobs[0]!.text()).toBe('<h1>hi</h1>');
+      htmlRes.revoke?.();
+      expect(revokedUrls).toContain(htmlRes.url);
+
+      // 2. Large file (transferRequired): streams via FILE_PEER_CHANNEL and closes connection
+      const videoRes = await controller.fetchRemoteMedia(
+        'an-stream-peer',
+        'cindy-media://blobs/video.mp4',
+        { thumbnail: false },
+      );
+      expect(videoRes.mimeType).toContain('video/mp4');
+      expect(videoRes.size).toBe(6);
+      expect(await createdBlobs[1]!.text()).toBe('MP4BIN');
+      expect(invokeSpy).toHaveBeenCalledWith('an-stream-peer', 'device-link:file-peer', [
+        { action: 'close', connection: 'conn-1' },
+      ]);
+
+      // 3. maxBytes stops oversized auto-preview before opening file-peer
+      await expect(
+        controller.fetchRemoteMedia('an-stream-peer', 'cindy-media://blobs/huge.mp4', {
+          thumbnail: false,
+          maxBytes: 24 * 1024 * 1024,
+        }),
+      ).rejects.toMatchObject({ code: 'MEDIA_EXCEEDS_MAX_BYTES', size: 30 * 1024 * 1024 });
+
+      // 4. Thumbnail fallback rescues non-thumbnailable GIF when Desktop returned legacy ossKey
+      const gifRes = await controller.fetchRemoteMedia(
+        'an-stream-peer',
+        'cindy-media://blobs/anim.gif',
+        { thumbnail: true },
+      );
+      expect(gifRes.mimeType).toContain('image/gif');
+      expect(await createdBlobs[2]!.text()).toBe('GIF8');
+      expect(internal.officialFetch).not.toHaveBeenCalled();
+    } finally {
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+    }
+  });
+
+  // Basis: FILE_PEER_CHANNEL stream transfers must follow protocol-compatibility and queue invariants:
+  // (1) never stream blocks when outbound traffic is still on Device Link, (2) close host slots when a
+  // cancelled stream-open replies late, (3) keep the per-device queue serialized when a queued waiter
+  // cancels, (4) refuse unbounded auto-previews on older hosts without file-peer caps, (5) retry stale
+  // 404 legacy OSS keys with skipCache: true, and (6) keep >128 MiB presigned OSS downloads working.
+  // Coverage gap: prior tests did not exercise Device-Link route gating, late stream-open cancellation,
+  // waiter-cancel queue retention, bounded preflight refusal, legacy 404 retry, or >128 MiB OSS downloads.
+  // Minimal failing input: each scenario simulated with controlled invoke/route mocks on BrowserNaraController.
+  // Tier: unit
+  it('enforces session-only streaming, late open cleanup, queue serialization, bounded preflight, 404 retry, and >128MiB OSS downloads', async () => {
+    const { controller } = makeControllerHarness();
+    const internal = controller as unknown as {
+      officialFetch: ReturnType<typeof vi.fn>;
+      agentNetSocket: { knowsPeer: (id: string) => boolean; supports: (id: string) => boolean } | null;
+      routedClient: {
+        isLinkReady: (id: string) => boolean;
+        needsLinkRecovery: (id: string) => boolean;
+        getReliableSendQueueDepth: (id: string) => number;
+      };
+      sessionLinks: {
+        ownsOutbound: (id: string) => boolean;
+        available: (id: string) => boolean;
+      };
+    };
+
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    let blobSeq = 0;
+    URL.createObjectURL = vi.fn(() => `blob:guard-${++blobSeq}`);
+    URL.revokeObjectURL = vi.fn();
+
+    try {
+      // (1) Known Agent-Net peer still routed on Device Link must NOT stream over FILE_PEER_CHANNEL
+      internal.agentNetSocket = {
+        knowsPeer: (id) => id === 'dl-routed-an-peer' || id === 'an-queue-peer',
+        supports: (id) => id === 'dl-routed-an-peer' || id === 'an-queue-peer',
+      };
+      internal.routedClient = {
+        isLinkReady: (id) => id === 'dl-routed-an-peer',
+        needsLinkRecovery: () => false,
+        getReliableSendQueueDepth: () => 0,
+      };
+      internal.sessionLinks = {
+        ownsOutbound: (id) => id === 'an-queue-peer',
+        available: (id) => id === 'dl-routed-an-peer' || id === 'an-queue-peer',
+      };
+      internal.officialFetch = vi.fn(async () => ({ getUrl: 'https://oss.example/signed/ok' }));
+
+      const invokeSpy = vi.spyOn(controller, 'invoke').mockImplementation(async (dev, channel, args) => {
+        if (dev === 'dl-routed-an-peer' && channel === 'device-link:media:fetch') {
+          const req = (args?.[0] ?? {}) as { prepareOnly?: boolean };
+          if (req.prepareOnly) return { ossKey: '', mimeType: 'video/mp4', size: 2048, transferRequired: true };
+          return { ossKey: 'cindy/device-link/user/plain.mp4', mimeType: 'video/mp4', size: 2048 };
+        }
+        if (dev === 'dl-routed-an-peer' && channel === 'device-link:file-peer') {
+          throw new Error('FILE_PEER_MUST_NOT_RUN_OVER_DEVICE_LINK');
+        }
+        throw new Error(`Unexpected invoke: ${dev} ${channel}`);
+      });
+
+      await expect(
+        controller.fetchRemoteMedia('dl-routed-an-peer', 'cindy-media://blobs/v.mp4', { thumbnail: false }),
+      ).rejects.toThrow('AGENT_NET_ENCRYPTED_MEDIA_REQUIRED');
+      expect(
+        invokeSpy.mock.calls.some(([dev, ch]) => dev === 'dl-routed-an-peer' && ch === 'device-link:file-peer'),
+      ).toBe(false);
+
+      // (2) Late stream-open reply after abort still sends close on host
+      let resolveLateOpen!: (v: { connection: string }) => void;
+      const closedConns: string[] = [];
+      invokeSpy.mockImplementation(async (_dev, channel, args) => {
+        if (channel === 'device-link:media:fetch') {
+          return { ossKey: '', mimeType: 'video/mp4', size: 6, transferRequired: true };
+        }
+        if (channel === 'device-link:file-peer') {
+          const req = (args?.[0] ?? {}) as { action?: string; connection?: string };
+          if (req.action === 'caps') return { version: 1, streamTransport: true };
+          if (req.action === 'stream-open') {
+            return new Promise((resolve) => {
+              resolveLateOpen = resolve;
+            });
+          }
+          if (req.action === 'close' && req.connection) {
+            closedConns.push(req.connection);
+            return { ok: true };
+          }
+        }
+        throw new Error(`Unexpected invoke: ${channel}`);
+      });
+
+      const lateAbort = new AbortController();
+      const latePromise = controller.fetchRemoteMedia('an-queue-peer', 'cindy-media://blobs/late.mp4', {
+        thumbnail: false,
+        signal: lateAbort.signal,
+      });
+      // Wait for stream-open to be invoked
+      await new Promise((r) => setTimeout(r, 0));
+      lateAbort.abort(new DOMException('Cancelled', 'AbortError'));
+      await expect(latePromise).rejects.toThrow();
+      resolveLateOpen({ connection: 'conn-late-1' });
+      await new Promise((r) => setTimeout(r, 0));
+      expect(closedConns).toContain('conn-late-1');
+
+      // (3) Cancelling queued waiter B while transfer A is active does NOT let C overlap A
+      let releaseReadA!: (v: string) => void;
+      let activeOpens = 0;
+      let maxConcurrentOpens = 0;
+      let openSeq = 0;
+      invokeSpy.mockImplementation(async (_dev, channel, args) => {
+        if (channel === 'device-link:media:fetch') {
+          return { ossKey: '', mimeType: 'video/mp4', size: 4, transferRequired: true };
+        }
+        if (channel === 'device-link:file-peer') {
+          const req = (args?.[0] ?? {}) as { action?: string; connection?: string; offset?: number };
+          if (req.action === 'caps') return { version: 1, streamTransport: true };
+          if (req.action === 'stream-open') {
+            activeOpens += 1;
+            maxConcurrentOpens = Math.max(maxConcurrentOpens, activeOpens);
+            return { connection: `conn-q-${++openSeq}` };
+          }
+          if (req.action === 'open') return { ticket: req.connection, size: 4, mimeType: 'video/mp4' };
+          if (req.action === 'stream-read') {
+            if (req.offset === 4) return '';
+            if (req.connection === 'conn-q-1') {
+              return new Promise((resolve) => {
+                releaseReadA = resolve;
+              });
+            }
+            return btoa('CCCC');
+          }
+          if (req.action === 'close') {
+            activeOpens -= 1;
+            return { ok: true };
+          }
+        }
+        throw new Error(`Unexpected invoke: ${channel}`);
+      });
+
+      const transferA = controller.fetchRemoteMedia('an-queue-peer', 'cindy-media://blobs/a.mp4', {
+        thumbnail: false,
+      });
+      await new Promise((r) => setTimeout(r, 0));
+      const abortB = new AbortController();
+      const transferB = controller.fetchRemoteMedia('an-queue-peer', 'cindy-media://blobs/b.mp4', {
+        thumbnail: false,
+        signal: abortB.signal,
+      });
+      await new Promise((r) => setTimeout(r, 0));
+      abortB.abort();
+      await expect(transferB).rejects.toThrow();
+
+      const transferC = controller.fetchRemoteMedia('an-queue-peer', 'cindy-media://blobs/c.mp4', {
+        thumbnail: false,
+      });
+      await new Promise((r) => setTimeout(r, 0));
+      // C must still be waiting behind A (never overlapping)
+      expect(maxConcurrentOpens).toBe(1);
+      releaseReadA(btoa('AAAA'));
+      await Promise.all([transferA, transferC]);
+      expect(maxConcurrentOpens).toBe(1);
+
+      // (4) requireBoundedPreflight refuses ancient hosts without file-peer caps BEFORE prepareOnly
+      invokeSpy.mockImplementation(async (_dev, channel, args) => {
+        if (channel === 'device-link:file-peer') {
+          throw Object.assign(new Error('CHANNEL_NOT_ALLOWED'), { code: 'CHANNEL_NOT_ALLOWED' });
+        }
+        throw new Error(`Unexpected invoke on ancient host: ${channel} ${JSON.stringify(args)}`);
+      });
+      await expect(
+        controller.fetchRemoteMedia('ancient-peer', 'cindy-media://blobs/big.mp4', {
+          thumbnail: false,
+          maxBytes: 24 * 1024 * 1024,
+          requireBoundedPreflight: true,
+        }),
+      ).rejects.toMatchObject({ code: 'MEDIA_PREFLIGHT_UNSUPPORTED' });
+
+      // (5) Legacy host ignoring prepareOnly + returning stale cached ossKey (404) retries with skipCache: true
+      internal.agentNetSocket = null;
+      let presignAttempts = 0;
+      internal.officialFetch = vi.fn(async () => {
+        presignAttempts += 1;
+        if (presignAttempts === 1) {
+          throw Object.assign(new Error('Not Found'), { status: 404 });
+        }
+        return { getUrl: 'https://oss.example/signed/fresh.mp4' };
+      });
+      const legacyInvokeArgs: unknown[] = [];
+      invokeSpy.mockImplementation(async (_dev, channel, args) => {
+        if (channel === 'device-link:media:fetch') {
+          legacyInvokeArgs.push(args?.[0]);
+          const req = (args?.[0] ?? {}) as { skipCache?: boolean };
+          return {
+            ossKey: req.skipCache ? 'legacy/fresh.mp4' : 'legacy/stale.mp4',
+            mimeType: 'video/mp4',
+            size: 1024,
+          };
+        }
+        throw new Error(`Unexpected invoke: ${channel}`);
+      });
+      const recovered = await controller.fetchRemoteMedia('legacy-peer', 'cindy-media://blobs/stale.mp4', {
+        thumbnail: false,
+      });
+      expect(recovered.url).toBe('https://oss.example/signed/fresh.mp4');
+      expect(legacyInvokeArgs).toEqual([
+        { url: 'cindy-media://blobs/stale.mp4', prepareOnly: true },
+        { url: 'cindy-media://blobs/stale.mp4', skipCache: true },
+      ]);
+
+      // (6) Non-Agent-Net presigned OSS download above 128 MiB succeeds when maxBytes is unset
+      internal.officialFetch = vi.fn(async () => ({ getUrl: 'https://oss.example/signed/huge-200mb.mp4' }));
+      invokeSpy.mockImplementation(async (_dev, channel, args) => {
+        if (channel === 'device-link:media:fetch') {
+          const req = (args?.[0] ?? {}) as { prepareOnly?: boolean };
+          if (req.prepareOnly) {
+            return { ossKey: '', mimeType: 'video/mp4', size: 200 * 1024 * 1024, transferRequired: true };
+          }
+          return { ossKey: 'legacy/huge-200mb.mp4', mimeType: 'video/mp4', size: 200 * 1024 * 1024 };
+        }
+        throw new Error(`Unexpected invoke: ${channel}`);
+      });
+      const hugeRes = await controller.fetchRemoteMedia('legacy-peer', 'cindy-media://blobs/huge-200mb.mp4', {
+        thumbnail: false,
+      });
+      expect(hugeRes.url).toBe('https://oss.example/signed/huge-200mb.mp4');
+      expect(hugeRes.size).toBe(200 * 1024 * 1024);
+
+      // (7) Concurrent caps probes share one RPC and transient errors are NOT misclassified as unsupported
+      let capsCalls = 0;
+      let resolveSharedCaps!: (v: { version: number; streamTransport: boolean }) => void;
+      invokeSpy.mockImplementation(async (dev, channel, args) => {
+        if (dev === 'shared-caps-peer' && channel === 'device-link:file-peer') {
+          capsCalls += 1;
+          return new Promise((resolve) => {
+            resolveSharedCaps = resolve;
+          });
+        }
+        if (dev === 'shared-caps-peer' && channel === 'device-link:media:fetch') {
+          return { ossKey: '', mimeType: 'video/mp4', size: 4, inlineBase64: btoa('MP41') };
+        }
+        if (dev === 'flaky-caps-peer' && channel === 'device-link:file-peer') {
+          throw Object.assign(new Error('INVOKE_TIMEOUT'), { code: 'INVOKE_TIMEOUT' });
+        }
+        throw new Error(`Unexpected invoke: ${dev} ${channel} ${JSON.stringify(args)}`);
+      });
+
+      const pCaps1 = controller.fetchRemoteMedia('shared-caps-peer', 'cindy-media://blobs/1.mp4', {
+        thumbnail: false,
+        maxBytes: 24 * 1024 * 1024,
+        requireBoundedPreflight: true,
+      });
+      const pCaps2 = controller.fetchRemoteMedia('shared-caps-peer', 'cindy-media://blobs/2.mp4', {
+        thumbnail: false,
+        maxBytes: 24 * 1024 * 1024,
+        requireBoundedPreflight: true,
+      });
+      await new Promise((r) => setTimeout(r, 0));
+      expect(capsCalls).toBe(1);
+      resolveSharedCaps({ version: 1, streamTransport: true });
+      await Promise.all([pCaps1, pCaps2]);
+      expect(capsCalls).toBe(1);
+
+      await expect(
+        controller.fetchRemoteMedia('flaky-caps-peer', 'cindy-media://blobs/flaky.mp4', {
+          thumbnail: false,
+          maxBytes: 24 * 1024 * 1024,
+          requireBoundedPreflight: true,
+        }),
+      ).rejects.toMatchObject({ code: 'INVOKE_TIMEOUT' });
+
+      // (8) Aborting while host uploads a one-off encrypted object still cleans up the late ossKey via DELETE
+      const deletedMedia: string[] = [];
+      (internal as unknown as { agentNetApi: { request: (m: string, r: string) => Promise<unknown> } }).agentNetApi = {
+        request: async (method: string, resource: string) => {
+          if (method === 'DELETE') deletedMedia.push(resource);
+          return { deleted: true };
+        },
+      };
+      let resolveLateUpload!: (v: { ossKey: string; mimeType: string; size: number }) => void;
+      invokeSpy.mockImplementation(async (_dev, channel) => {
+        if (channel === 'device-link:media:fetch') {
+          return new Promise((resolve) => {
+            resolveLateUpload = resolve;
+          });
+        }
+        throw new Error(`Unexpected invoke: ${channel}`);
+      });
+      const uploadAbort = new AbortController();
+      const uploadPromise = controller.fetchRemoteMedia(
+        'legacy-peer',
+        'xdt-file://open?path=%2Fwork%2Fbig.html',
+        { thumbnail: false, signal: uploadAbort.signal },
+      );
+      await new Promise((r) => setTimeout(r, 0));
+      uploadAbort.abort(new DOMException('Closed modal', 'AbortError'));
+      await expect(uploadPromise).rejects.toThrow();
+      resolveLateUpload({
+        ossKey: `agent-net-v3/00000000-0000-4000-8000-000000000001/net-1/-/00000000-0000-4000-8000-000000000099/${'a'.repeat(64)}/text%2Fhtml`,
+        mimeType: 'text/html',
+        size: 100,
+      });
+      await new Promise((r) => setTimeout(r, 0));
+      expect(deletedMedia).toContain('/media/00000000-0000-4000-8000-000000000099');
+    } finally {
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+    }
+  });
+
   // Basis: Cached presign-get URLs for non-inline media (e.g., GIFs on legacy peers) must expire
   // so reopening a thread after signature expiry requests a fresh signed URL instead of serving a stale one.
   // Coverage gap: prior tests did not exercise expiresAt eviction in remoteMediaCache.

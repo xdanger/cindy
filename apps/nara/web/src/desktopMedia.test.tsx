@@ -24,6 +24,7 @@ vi.hoisted(() => {
 
 import { api } from './api';
 import { ImageLightbox, UserMessageAttachments } from './components/ComposerAttachments';
+import { ToolMediaStrip, VIDEO_AUTO_PREVIEW_MAX_BYTES } from './components/DesktopMediaViews';
 import { MarkdownProse } from './components/MarkdownProse';
 import {
   AUTO_PREVIEW_MAX_BYTES,
@@ -36,7 +37,13 @@ import {
   type DesktopMediaContext,
 } from './desktopMedia';
 import { I18nProvider } from './i18n';
-import { remoteMediaCache, sentMediaPreviewCache } from './net/browserMedia';
+import {
+  createMediaExceedsMaxBytesError,
+  createMediaPreflightUnsupportedError,
+  remoteMediaCache,
+  remoteVideoCache,
+  sentMediaPreviewCache,
+} from './net/browserMedia';
 
 const BASE_CTX: DesktopMediaContext = {
   executorId: 'dev-mac',
@@ -704,5 +711,249 @@ describe('Desktop media preview & attachment download UI', () => {
 
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(clickSpy).toHaveBeenCalledTimes(1);
+  });
+
+  // Basis: Tool-output videos in ToolMediaStrip previously rendered only as filename download chips
+  // with no video preview or inline playback. Managed videos within VIDEO_AUTO_PREVIEW_MAX_BYTES must
+  // auto-preview inline via <video>, oversize videos must offer click-to-play with size, downloading
+  // a loaded preview must reuse its blob URL without re-fetching, and decode errors must fall back cleanly.
+  // Coverage gap: ToolMediaStrip had no video rendering or oversize/error fallback tests.
+  // Minimal failing input: ToolMediaStrip with one normal cindy-media .mp4 and one >24MiB .mp4.
+  // Tier: unit (jsdom)
+  it('renders managed tool videos inline with preview, oversize click-to-play, cached download, and error fallback', async () => {
+    remoteVideoCache.clear();
+    const fetchSpy = vi.spyOn(api, 'fetchRemoteMedia').mockImplementation(async (_dev, url, opts) => {
+      if (url === 'cindy-media://blobs/clip-ok.mp4') {
+        return { url: 'blob:clip-ok', mimeType: 'video/mp4', size: 2 * 1024 * 1024 };
+      }
+      if (url === 'cindy-media://blobs/clip-large.mp4' && opts?.maxBytes === VIDEO_AUTO_PREVIEW_MAX_BYTES) {
+        throw createMediaExceedsMaxBytesError(40 * 1024 * 1024, VIDEO_AUTO_PREVIEW_MAX_BYTES);
+      }
+      if (url === 'cindy-media://blobs/clip-large.mp4') {
+        return { url: 'blob:clip-large', mimeType: 'video/mp4', size: 40 * 1024 * 1024 };
+      }
+      throw new Error(`unexpected url ${url}`);
+    });
+    const clickedAnchors: Array<{ href: string; download: string }> = [];
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      clickedAnchors.push({ href: this.href, download: this.download });
+    });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <ToolMediaStrip
+            media={[
+              { kind: 'video', url: 'cindy-media://blobs/clip-ok.mp4', name: 'clip-ok.mp4' },
+              { kind: 'video', url: 'cindy-media://blobs/clip-large.mp4', name: 'clip-large.mp4' },
+            ]}
+            mediaContext={BASE_CTX}
+            visible={true}
+            cacheScope="msg-1"
+            onPreviewImage={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushMicrotasks();
+
+    // Small managed clip auto-loads into an inline <video> preview
+    const videoEl = host.querySelector<HTMLVideoElement>('video.nara-video-el');
+    expect(videoEl?.getAttribute('src')).toBe('blob:clip-ok');
+    expect(videoEl?.getAttribute('preload')).toBe('metadata');
+
+    // Downloading the loaded clip reuses its blob URL without re-fetching from Desktop
+    const dlBtn = host.querySelector<HTMLButtonElement>('button.nara-video-action-btn');
+    expect(dlBtn).not.toBeNull();
+    const callsBeforeDownload = fetchSpy.mock.calls.length;
+    await act(async () => {
+      dlBtn!.click();
+    });
+    await flushMicrotasks();
+    expect(fetchSpy.mock.calls.length).toBe(callsBeforeDownload);
+    expect(clickedAnchors).toContainEqual({ href: 'blob:clip-ok', download: 'clip-ok.mp4' });
+
+    // Oversize clip (>24MiB) stays click-to-play and loads without maxBytes cap on click
+    const playBtn = host.querySelector<HTMLButtonElement>('.nara-video-placeholder .nara-video-play-btn');
+    expect(playBtn).not.toBeNull();
+    expect(host.querySelector('.nara-video-placeholder-size')?.textContent).toContain('40');
+    await act(async () => {
+      playBtn!.click();
+    });
+    await flushMicrotasks();
+    expect(host.querySelectorAll('video.nara-video-el')).toHaveLength(2);
+
+    // Undecodable video falls back cleanly to a retryable placeholder with download
+    await act(async () => {
+      videoEl!.dispatchEvent(new Event('error'));
+    });
+    expect(host.querySelectorAll('video.nara-video-el')).toHaveLength(1);
+    expect(host.querySelector('.nara-video-placeholder.is-error')).not.toBeNull();
+    remoteVideoCache.clear();
+  });
+
+  // Basis: Auto-previewing videos must pause when the chat panel becomes hidden (`visible=false`),
+  // abort in-flight loads when unmounted/hidden, and degrade to click-to-play on older hosts
+  // that return MEDIA_PREFLIGHT_UNSUPPORTED.
+  // Coverage gap: prior video preview tests did not cover panel-hide pause, abort-on-leave, or preflight fallback.
+  // Minimal failing input: ToolMediaStrip toggled to visible=false while ready/loading, and preflight-unsupported host.
+  // Tier: unit (jsdom)
+  it('pauses video on panel hide, aborts in-flight auto-load on leave, and degrades to click-to-play when preflight is unsupported', async () => {
+    remoteVideoCache.clear();
+    let capturedSignal: AbortSignal | undefined;
+    vi.spyOn(api, 'fetchRemoteMedia').mockImplementation(async (_dev, url, opts) => {
+      if (url === 'cindy-media://blobs/playing.mp4') {
+        return { url: 'blob:playing', mimeType: 'video/mp4', size: 1024 };
+      }
+      if (url === 'cindy-media://blobs/slow.mp4') {
+        capturedSignal = opts?.signal;
+        return new Promise((_resolve, reject) => {
+          opts?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), {
+            once: true,
+          });
+        });
+      }
+      if (url === 'cindy-media://blobs/old-host.mp4' && opts?.requireBoundedPreflight) {
+        throw createMediaPreflightUnsupportedError();
+      }
+      if (url === 'cindy-media://blobs/old-host.mp4') {
+        return { url: 'blob:old-host', mimeType: 'video/mp4', size: 2048 };
+      }
+      throw new Error(`unexpected url ${url}`);
+    });
+
+    const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+
+    const renderStrip = async (visible: boolean) => {
+      await act(async () => {
+        root.render(
+          <I18nProvider>
+            <ToolMediaStrip
+              media={[
+                { kind: 'video', url: 'cindy-media://blobs/playing.mp4', name: 'playing.mp4' },
+                { kind: 'video', url: 'cindy-media://blobs/slow.mp4', name: 'slow.mp4' },
+                { kind: 'video', url: 'cindy-media://blobs/old-host.mp4', name: 'old-host.mp4' },
+              ]}
+              mediaContext={BASE_CTX}
+              visible={visible}
+              cacheScope="msg-2"
+              onPreviewImage={() => {}}
+            />
+          </I18nProvider>,
+        );
+      });
+      await flushMicrotasks();
+    };
+
+    await renderStrip(true);
+    expect(host.querySelector('video.nara-video-el')?.getAttribute('src')).toBe('blob:playing');
+    expect(capturedSignal?.aborted).toBe(false);
+    // Older host without bounded preflight degrades to click-to-play (not error)
+    expect(host.querySelector('.nara-video-placeholder.is-error')).toBeNull();
+    const oldPlayBtn = host.querySelector<HTMLButtonElement>(
+      'button.nara-video-play-btn[aria-label*="old-host.mp4"]',
+    );
+    expect(oldPlayBtn).not.toBeNull();
+
+    // Hiding the chat panel pauses the active <video> and aborts the in-flight slow auto-load
+    await renderStrip(false);
+    expect(pauseSpy).toHaveBeenCalled();
+    expect(capturedSignal?.aborted).toBe(true);
+
+    // Explicit click on the older-host clip still loads without requireBoundedPreflight
+    await renderStrip(true);
+    const playAfterShow = host.querySelector<HTMLButtonElement>(
+      'button.nara-video-play-btn[aria-label*="old-host.mp4"]',
+    );
+    await act(async () => {
+      playAfterShow!.click();
+    });
+    await flushMicrotasks();
+    expect(host.querySelectorAll('video.nara-video-el')).toHaveLength(2);
+    remoteVideoCache.clear();
+  });
+
+  // Basis: Clicking Download while a video preview is still loading must join the in-flight preview
+  // instead of launching a second full transfer, and downloading a clip whose presigned URL expired
+  // must refresh it via fetchRemoteMedia instead of reusing the dead URL.
+  // Coverage gap: prior tests only tested Download after preview settled with a non-expiring blob URL.
+  // Minimal failing input: ToolMediaStrip with an in-flight clip clicked for download, and an expired OSS clip.
+  // Tier: unit (jsdom)
+  it('joins in-flight video preview on Download and refreshes expired presigned URLs', async () => {
+    remoteVideoCache.clear();
+    let resolveInFlight!: (v: { url: string; mimeType: string; size: number }) => void;
+    let expiredCalls = 0;
+    const fetchSpy = vi.spyOn(api, 'fetchRemoteMedia').mockImplementation(async (_dev, url) => {
+      if (url === 'cindy-media://blobs/inflight.mp4') {
+        return new Promise((resolve) => {
+          resolveInFlight = resolve;
+        });
+      }
+      if (url === 'cindy-media://blobs/expiring.mp4') {
+        expiredCalls += 1;
+        return {
+          url: `https://oss.example/signed/v-${expiredCalls}.mp4`,
+          mimeType: 'video/mp4',
+          size: 512,
+          expiresAt: expiredCalls === 1 ? Date.now() - 1_000 : Date.now() + 60_000,
+        };
+      }
+      throw new Error(`unexpected url ${url}`);
+    });
+    const clickedAnchors: Array<{ href: string; download: string }> = [];
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      clickedAnchors.push({ href: this.href, download: this.download });
+    });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      return new Response(new Uint8Array([1, 2, 3]), {
+        status: 200,
+        headers: { 'content-type': 'video/mp4', 'x-test-src': String(input) },
+      });
+    });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <ToolMediaStrip
+            media={[
+              { kind: 'video', url: 'cindy-media://blobs/inflight.mp4', name: 'inflight.mp4' },
+              { kind: 'video', url: 'cindy-media://blobs/expiring.mp4', name: 'expiring.mp4' },
+            ]}
+            mediaContext={BASE_CTX}
+            visible={true}
+            cacheScope="msg-3"
+            onPreviewImage={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushMicrotasks();
+
+    // Download clicked while inflight.mp4 is still loading joins the existing preview transfer
+    const inflightDlBtn = host.querySelector<HTMLButtonElement>(
+      '.nara-video-placeholder-dl[aria-label*="inflight.mp4"]',
+    )!;
+    expect(inflightDlBtn).not.toBeNull();
+    const inflightCallsBefore = fetchSpy.mock.calls.filter(([, u]) => u === 'cindy-media://blobs/inflight.mp4').length;
+    expect(inflightCallsBefore).toBe(1);
+    act(() => {
+      inflightDlBtn.click();
+    });
+    resolveInFlight({ url: 'blob:joined-inflight', mimeType: 'video/mp4', size: 1024 });
+    await flushMicrotasks();
+    expect(fetchSpy.mock.calls.filter(([, u]) => u === 'cindy-media://blobs/inflight.mp4')).toHaveLength(1);
+    expect(clickedAnchors).toContainEqual({ href: 'blob:joined-inflight', download: 'inflight.mp4' });
+
+    // Download clicked on expiring.mp4 (whose presigned URL is already past expiresAt) refreshes via fetchRemoteMedia
+    const expiringDlBtn = host.querySelector<HTMLButtonElement>(
+      'button.nara-video-action-btn[aria-label*="expiring.mp4"]',
+    )!;
+    expect(expiringDlBtn).not.toBeNull();
+    await act(async () => {
+      expiringDlBtn.click();
+    });
+    await flushMicrotasks();
+    expect(expiredCalls).toBe(2);
+    remoteVideoCache.clear();
   });
 });

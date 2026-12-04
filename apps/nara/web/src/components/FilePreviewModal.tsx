@@ -1,22 +1,25 @@
 import { useEffect, useId, useMemo, useRef, useState, type MouseEvent } from 'react';
-import { Check, Code2, Copy, Eye, Loader2, X } from 'lucide-react';
+import { Check, Code2, Copy, Download, Eye, Loader2, X } from 'lucide-react';
 import { useI18n } from '../i18n';
-import type { DesktopMediaContext } from '../desktopMedia';
+import { downloadResolvedUrl, type DesktopMediaContext } from '../desktopMedia';
 import {
+  FILE_PREVIEW_MAX_BYTES,
   FilePreviewOversizeError,
+  HTML_PREVIEW_MAX_BYTES,
   MARKDOWN_RENDER_MAX_CHARS,
   loadFilePreviewContent,
+  prepareHtmlPreviewSrcDoc,
   type FilePreviewTarget,
 } from '../filePreview';
 import { DesktopFileDownloadButton } from './DesktopMediaViews';
 import { MarkdownProse } from './MarkdownProse';
 
 const FOCUSABLE_SELECTOR =
-  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), iframe:not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])';
 
 type LoadState =
   | { phase: 'loading' }
-  | { phase: 'text'; text: string }
+  | { phase: 'text'; text: string; bytes: Uint8Array; mimeType: string }
   /** Nothing to draw: the reason is shown with a download when the device can still send the file. */
   | { phase: 'unavailable'; reason: 'offline' | 'oversize' | 'binary' | 'failed' };
 
@@ -72,9 +75,15 @@ export function FilePreviewModal({
   const { t } = useI18n();
   const { executorId, executorOnline } = mediaContext;
   const panelRef = useRef<HTMLDivElement | null>(null);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const [previewBridgeToken] = useState(() =>
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`,
+  );
   // Going offline after the viewer opened keeps what is already shown.
   const [load, setLoad] = useState<LoadState>(() =>
     target.kind !== 'text'
@@ -128,12 +137,18 @@ export function FilePreviewModal({
   useEffect(() => {
     if (load.phase !== 'loading') return;
     const controller = new AbortController();
-    loadFilePreviewContent(executorId, target.fetchUrl, controller.signal).then(
+    const maxBytes = target.html ? HTML_PREVIEW_MAX_BYTES : FILE_PREVIEW_MAX_BYTES;
+    loadFilePreviewContent(executorId, target.fetchUrl, controller.signal, maxBytes).then(
       (content) => {
         if (controller.signal.aborted) return;
         setLoad(
           content.kind === 'text'
-            ? { phase: 'text', text: content.text }
+            ? {
+                phase: 'text',
+                text: content.text,
+                bytes: content.bytes,
+                mimeType: content.mimeType,
+              }
             : { phase: 'unavailable', reason: 'binary' },
         );
       },
@@ -180,10 +195,46 @@ export function FilePreviewModal({
       findHeading(body.querySelectorAll('h1, h2, h3, h4, h5, h6'), anchor.toLowerCase());
     target?.scrollIntoView({ block: 'start' });
   };
+  const isHtml = target.html === true;
   const text = load.phase === 'text' ? load.text : null;
-  const canRender = target.markdown && text !== null && text.length <= MARKDOWN_RENDER_MAX_CHARS;
-  const rendered = canRender && !showSource;
-  const gutter = useMemo(() => (text !== null && !rendered ? lineNumbers(text) : ''), [text, rendered]);
+  const canRenderMarkdown = target.markdown && text !== null && text.length <= MARKDOWN_RENDER_MAX_CHARS;
+  const canToggleSource =
+    text !== null && (canRenderMarkdown || (isHtml && text.length <= MARKDOWN_RENDER_MAX_CHARS));
+  const renderedHtml = isHtml && text !== null && (!showSource || text.length > MARKDOWN_RENDER_MAX_CHARS);
+  const renderedMarkdown = !isHtml && canRenderMarkdown && !showSource;
+  const showingSource = text !== null && !renderedHtml && !renderedMarkdown;
+  const htmlSrcDoc = useMemo(
+    () => (renderedHtml && text !== null ? prepareHtmlPreviewSrcDoc(text, previewBridgeToken) : ''),
+    [renderedHtml, text, previewBridgeToken],
+  );
+  const gutter = useMemo(() => (showingSource && text !== null ? lineNumbers(text) : ''), [showingSource, text]);
+
+  // Receive Escape / boundary Tab notifications posted from the opaque-origin HTML preview iframe.
+  useEffect(() => {
+    if (!renderedHtml) return;
+    const onMessage = (e: MessageEvent) => {
+      if (e.source !== iframeRef.current?.contentWindow) return;
+      const data = e.data as { __naraHtmlPreview?: unknown; key?: unknown; shiftKey?: unknown } | null;
+      if (!data || typeof data !== 'object' || data.__naraHtmlPreview !== previewBridgeToken) return;
+      if (data.key === 'Escape') {
+        onCloseRef.current();
+        return;
+      }
+      if (data.key === 'Tab') {
+        const panel = panelRef.current;
+        const focusables = panel
+          ? Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+              (el) => el.tagName !== 'IFRAME',
+            )
+          : [];
+        if (focusables.length === 0) return;
+        const targetEl = data.shiftKey ? focusables[focusables.length - 1]! : focusables[0]!;
+        targetEl.focus();
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [renderedHtml, previewBridgeToken]);
 
   const unavailableText =
     load.phase !== 'unavailable'
@@ -197,6 +248,17 @@ export function FilePreviewModal({
             : t('filePreview.loadFailed');
   const toggleLabel = showSource ? t('filePreview.viewRendered') : t('filePreview.viewSource');
   const copyLabel = copied ? t('codeBlock.copied') : t('codeBlock.copy');
+  const downloadLabel = t('composer.attachDownload', { name: target.fileName });
+
+  const handleDownloadLoadedText = () => {
+    if (load.phase !== 'text') return;
+    const mimeType = load.mimeType || (isHtml ? 'text/html' : 'text/plain');
+    const blob = new Blob([load.bytes as BlobPart], { type: mimeType });
+    const objectUrl = URL.createObjectURL(blob);
+    void downloadResolvedUrl(objectUrl, target.fileName, { mimeType }).finally(() => {
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
+    });
+  };
 
   return (
     <div
@@ -207,7 +269,7 @@ export function FilePreviewModal({
     >
       <div
         ref={panelRef}
-        className="nara-file-preview"
+        className={`nara-file-preview ${isHtml ? 'is-html' : ''}`}
         role="dialog"
         aria-modal="true"
         aria-label={target.fileName}
@@ -222,7 +284,7 @@ export function FilePreviewModal({
             )}
           </div>
           <div className="nara-file-preview-actions">
-            {canRender && (
+            {canToggleSource && (
               <button
                 type="button"
                 className="nara-file-preview-action"
@@ -234,6 +296,17 @@ export function FilePreviewModal({
               </button>
             )}
             {text !== null && (
+              <button
+                type="button"
+                className="nara-file-preview-action"
+                onClick={handleDownloadLoadedText}
+                title={downloadLabel}
+                aria-label={downloadLabel}
+              >
+                <Download size={15} />
+              </button>
+            )}
+            {text !== null && (!isHtml || text.length <= MARKDOWN_RENDER_MAX_CHARS) && (
               <button
                 type="button"
                 className="nara-file-preview-action"
@@ -277,7 +350,19 @@ export function FilePreviewModal({
               />
             )}
           </div>
-        ) : rendered ? (
+        ) : renderedHtml ? (
+          <div className="nara-file-preview-body is-html">
+            {/* Strictly omit allow-same-origin, allow-forms, and allow-popups; CSP blocks external egress. */}
+            <iframe
+              ref={iframeRef}
+              className="nara-file-preview-html"
+              title={target.fileName}
+              sandbox="allow-scripts allow-pointer-lock allow-downloads"
+              referrerPolicy="no-referrer"
+              srcDoc={htmlSrcDoc}
+            />
+          </div>
+        ) : renderedMarkdown ? (
           // The body is a tab stop so the keyboard can scroll a file that has nothing else to focus.
           <div className="nara-file-preview-body is-document" tabIndex={0} onClick={onDocumentClick}>
             {/* No image viewer here: it would open above this one and both would answer Escape. */}

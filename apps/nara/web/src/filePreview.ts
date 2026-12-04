@@ -4,6 +4,7 @@
  * Bytes travel over the same `device-link:media:fetch` path as attachments and images, so the
  * device applies its own path policy and refuses anything over the preview limit before sending.
  */
+import { withHtmlPreviewCsp } from '@cindy/maker-shared/file-preview';
 import { api } from './api';
 import { extractFileExt } from './attachments';
 import {
@@ -11,15 +12,23 @@ import {
   resolveDesktopMediaTarget,
   type DesktopMediaContext,
 } from './desktopMedia';
+import { parseMediaExceedsMaxBytesError } from './net/browserMedia';
 
 /** Larger files are offered as a download instead of being drawn in the page. */
 export const FILE_PREVIEW_MAX_BYTES = 2 * 1024 * 1024;
+/** Standalone offline HTML files (e.g. bundled interactive pages) can be several megabytes. */
+export const HTML_PREVIEW_MAX_BYTES = 20 * 1024 * 1024;
 /** Markdown beyond this opens as source: laying out a huge document would stall the page. */
 export const MARKDOWN_RENDER_MAX_CHARS = 400_000;
 
 const BINARY_SNIFF_BYTES = 8_000;
 
 const MARKDOWN_EXTS: ReadonlySet<string> = new Set(['.md', '.markdown', '.mdx']);
+const HTML_EXTS: ReadonlySet<string> = new Set(['.html', '.htm']);
+
+export function isHtmlFileName(fileName: string): boolean {
+  return HTML_EXTS.has(extractFileExt(fileName).toLowerCase());
+}
 
 /** Formats that are never text, so they skip the fetch and go straight to a download. */
 const BINARY_EXTS: ReadonlySet<string> = new Set([
@@ -40,6 +49,7 @@ export interface FilePreviewTarget {
   /** Absolute folder of the file on the device; links inside a document resolve against it. */
   absDir: string;
   markdown: boolean;
+  html?: boolean;
 }
 
 const WINDOWS_DRIVE_RE = /^[A-Za-z]:[\\/]/;
@@ -103,10 +113,69 @@ export function resolveFilePreviewTarget(
     dir: displayDir(absDir, ctx.workingDir),
     absDir,
     markdown: kind === 'text' && MARKDOWN_EXTS.has(ext),
+    html: kind === 'text' && HTML_EXTS.has(ext),
+  };
+}
+
+/**
+ * Builds an HTML preview target from an already-resolved Desktop file URL (used by Markdown links).
+ */
+export function resolveHtmlPreviewTarget(
+  fetchUrl: string,
+  fileName: string,
+  ctx: DesktopMediaContext,
+): FilePreviewTarget | null {
+  if (!isHtmlFileName(fileName) || ctx.remoteHostId?.trim()) return null;
+  let absPath = '';
+  try {
+    absPath = new URL(fetchUrl).searchParams.get('path') ?? '';
+  } catch {
+    // Non-path URL still previews via fetchUrl without a directory subtitle.
+  }
+  const absDir = absPath ? parentDir(absPath) : '';
+  return {
+    kind: 'text',
+    fetchUrl,
+    fileName,
+    dir: absDir ? displayDir(absDir, ctx.workingDir) : '',
+    absDir,
+    markdown: false,
+    html: true,
   };
 }
 
 export type FilePreviewContent = { kind: 'text'; text: string } | { kind: 'binary' };
+export type LoadedFilePreviewContent =
+  | { kind: 'text'; text: string; bytes: Uint8Array; mimeType: string }
+  | { kind: 'binary' };
+
+function buildHtmlPreviewBridgeScript(bridgeToken?: string): string {
+  const keyBridge = bridgeToken
+    ? `var T=${JSON.stringify(bridgeToken)},S='a[href],button:not([disabled]),input:not([disabled]):not([type="hidden"]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';window.addEventListener('keydown',function(e){if(e.key==='Escape'&&!e.defaultPrevented){parent.postMessage({__naraHtmlPreview:T,key:'Escape'},'*');return;}if(e.key!=='Tab'||e.defaultPrevented)return;var list=Array.prototype.slice.call(document.querySelectorAll(S)).filter(function(el){return el.offsetParent!==null||el===document.activeElement;});var active=document.activeElement;if(list.length===0){e.preventDefault();parent.postMessage({__naraHtmlPreview:T,key:'Tab',shiftKey:e.shiftKey},'*');return;}if(e.shiftKey&&(active===list[0]||active===document.body||active===document.documentElement)){e.preventDefault();parent.postMessage({__naraHtmlPreview:T,key:'Tab',shiftKey:true},'*');}else if(!e.shiftKey&&active===list[list.length-1]){e.preventDefault();parent.postMessage({__naraHtmlPreview:T,key:'Tab',shiftKey:false},'*');}});`
+    : '';
+  // Intercept `#fragment` link clicks inside srcdoc so they scroll in-document instead of
+  // resolving against the parent Nara page URL when `base-uri 'none'` forbids `<base>`.
+  const hashBridge =
+    `document.addEventListener('click',function(e){if(e.defaultPrevented)return;var a=e.target&&e.target.closest?e.target.closest('a[href^="#"]'):null;if(!a)return;var href=a.getAttribute('href');if(!href||href[0]!=='#')return;e.preventDefault();var raw=href.slice(1);if(!raw){window.scrollTo(0,0);return;}var id=raw;try{id=decodeURIComponent(raw);}catch(_){}var target=document.getElementById(id)||document.getElementsByName(id)[0];if(target&&target.scrollIntoView)target.scrollIntoView({block:'start'});});`;
+  return `<script>(function(){${hashBridge}${keyBridge}})();</script>`;
+}
+
+/**
+ * Prepares an HTML document for rendering inside a sandboxed `iframe[srcdoc]`:
+ * 1. Prepends the shared `HTML_PREVIEW_CSP` + parser-first device/WebRTC guard from
+ *    `@cindy/maker-shared/file-preview` before any author content (preserving a leading BOM),
+ *    blocking external subresources, fetch/XHR, forms, workers, iframes, and base-uri hijacking
+ *    while preserving inline interactivity.
+ * 2. Injects a minimal script immediately after the guard to keep `#fragment` links scrolling
+ *    in-document and (when `bridgeToken` is provided) forward `Escape` and boundary `Tab` keys
+ *    to the parent modal without relaxing the opaque-origin sandbox.
+ */
+export function prepareHtmlPreviewSrcDoc(html: string, bridgeToken?: string): string {
+  const hasBom = html.charCodeAt(0) === 0xfeff;
+  const body = hasBom ? html.slice(1) : html;
+  const bridge = buildHtmlPreviewBridgeScript(bridgeToken);
+  return withHtmlPreviewCsp(`${hasBom ? '\uFEFF' : ''}${bridge}${body}`);
+}
 
 /** Turns fetched bytes into text, or reports that they are not text. */
 export function decodeFilePreviewBytes(bytes: Uint8Array): FilePreviewContent {
@@ -130,6 +199,7 @@ export class FilePreviewOversizeError extends Error {
 
 /** The device words its size refusal differently by route; all of them mention the limit. */
 function isOversizeRefusal(error: unknown): boolean {
+  if (parseMediaExceedsMaxBytesError(error)) return true;
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
   return /TOO_LARGE|取件大小上限/.test(message);
 }
@@ -142,13 +212,14 @@ export async function loadFilePreviewContent(
   executorId: string,
   fetchUrl: string,
   signal: AbortSignal,
-): Promise<FilePreviewContent> {
+  maxBytes = FILE_PREVIEW_MAX_BYTES,
+): Promise<LoadedFilePreviewContent> {
   let fetched: Awaited<ReturnType<typeof api.fetchRemoteMedia>>;
   try {
     fetched = await api.fetchRemoteMedia(
       executorId,
-      applyBrowserDownloadSizeCap(fetchUrl, FILE_PREVIEW_MAX_BYTES),
-      { thumbnail: false, signal },
+      applyBrowserDownloadSizeCap(fetchUrl, maxBytes),
+      { thumbnail: false, maxBytes, signal },
     );
   } catch (error) {
     if (isOversizeRefusal(error)) throw new FilePreviewOversizeError();
@@ -156,13 +227,20 @@ export async function loadFilePreviewContent(
   }
   try {
     signal.throwIfAborted();
-    if (fetched.size > FILE_PREVIEW_MAX_BYTES) throw new FilePreviewOversizeError();
+    if (fetched.size > maxBytes) throw new FilePreviewOversizeError();
     const response = await fetch(fetched.url, { signal });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const bytes = new Uint8Array(await response.arrayBuffer());
     signal.throwIfAborted();
-    if (bytes.length > FILE_PREVIEW_MAX_BYTES) throw new FilePreviewOversizeError();
-    return decodeFilePreviewBytes(bytes);
+    if (bytes.length > maxBytes) throw new FilePreviewOversizeError();
+    const decoded = decodeFilePreviewBytes(bytes);
+    if (decoded.kind === 'binary') return decoded;
+    return {
+      kind: 'text',
+      text: decoded.text,
+      bytes,
+      mimeType: fetched.mimeType || response.headers.get('content-type') || 'application/octet-stream',
+    };
   } finally {
     fetched.revoke?.();
   }
