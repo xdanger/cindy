@@ -1,5 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
-import type { EditorOptions } from '@tiptap/core';
+import type { Editor, EditorOptions } from '@tiptap/core';
 import { EditorContent, useEditor } from '@tiptap/react';
 import { TextSelection } from '@tiptap/pm/state';
 import {
@@ -138,6 +138,13 @@ function hasSemanticRichHtml(html: string): boolean {
     return false;
   }
   return /<(?:ul|ol|li|pre|code|blockquote|strong|b|em|i|s|del|strike|h[1-6])\b/i.test(html);
+}
+
+function hasMountedView(editor: Editor | null): editor is Editor {
+  // In Tiptap v3, `editor.isDestroyed` returns `this.editorView?.isDestroyed ?? true`, so a false
+  // result guarantees `editor.view` is backed by a mounted ProseMirror view rather than the
+  // throwing proxy returned while unmounted or after `scheduleDestroy()` / `destroy()`.
+  return editor !== null && !editor.isDestroyed;
 }
 
 export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownComposerProps>(
@@ -313,6 +320,7 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
       editable: !disabled,
       editorProps,
       onCreate({ editor: createdEditor }) {
+        if (!hasMountedView(createdEditor)) return;
         if (value) {
           suppressUpdateRef.current = true;
           try {
@@ -351,14 +359,14 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
 
     // Keep placeholder decoration synced when placeholder text changes (locale, streaming, offline).
     useEffect(() => {
-      if (!editor) return;
+      if (!hasMountedView(editor)) return;
       const tr = editor.state.tr.setMeta('addToHistory', false);
       editor.view.dispatch(tr);
     }, [editor, placeholder]);
 
     // Keep editable state synced with `disabled` prop.
     useEffect(() => {
-      if (!editor) return;
+      if (!hasMountedView(editor)) return;
       editor.setEditable(!disabled, false);
       syncSlashTrigger(editor.state);
     }, [editor, disabled]);
@@ -370,13 +378,13 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
 
     // Recompute plain-Enter send hint immediately when the send mode preference changes.
     useEffect(() => {
-      if (!editor) return;
+      if (!hasMountedView(editor)) return;
       syncPlainEnterSend(editor.state);
     }, [editor, sendMode]);
 
     // Keep aria-label, aria-disabled, and slash-palette combobox ARIA attributes synced.
     useEffect(() => {
-      if (!editor) return;
+      if (!hasMountedView(editor)) return;
       const dom = editor.view.dom;
       if (accessibleName) {
         dom.setAttribute('aria-label', accessibleName);
@@ -408,7 +416,7 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
     // Sync external programmatic `value` changes (draft restore, cross-window sync, thread switch, queue edit, clear).
     const applyExternalValue = useRef<(nextValue: string) => void>(() => undefined);
     applyExternalValue.current = (nextValue: string) => {
-      if (!editor) return;
+      if (!hasMountedView(editor)) return;
       if (nextValue === lastEmittedRef.current) return;
       if (editor.view.composing) {
         pendingExternalValueRef.current = nextValue;
@@ -452,7 +460,7 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
 
     // Flush any deferred external sync update once IME composition finishes.
     useEffect(() => {
-      if (!editor) return;
+      if (!hasMountedView(editor)) return;
       const dom = editor.view.dom;
       const onCompositionEnd = () => {
         const pending = pendingExternalValueRef.current;
@@ -469,7 +477,7 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
       ref,
       () => ({
         focus(position) {
-          if (!editor || disabledRef.current) return;
+          if (!hasMountedView(editor) || disabledRef.current) return;
           if (position === 'end') {
             editor.commands.focus('end');
           } else if (position === 'start') {
@@ -479,7 +487,7 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
           }
         },
         clear() {
-          if (!editor) return;
+          if (!hasMountedView(editor)) return;
           const emptyDoc = parseMarkdownToDoc('', editor.schema);
           lastEmittedRef.current = '';
           if (editor.state.doc.eq(emptyDoc)) {
@@ -504,8 +512,7 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
         },
         insertSlashCommand(trigger, command) {
           if (
-            !editor ||
-            editor.isDestroyed ||
+            !hasMountedView(editor) ||
             disabledRef.current ||
             editor.view.composing ||
             isSlashCommandUnavailable(command)
@@ -542,7 +549,7 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
       <div
         className={`nara-md-composer ${className} ${disabled ? 'is-disabled' : ''}`.trim()}
         onMouseDown={(e) => {
-          if (disabled || !editor) return;
+          if (disabled || !hasMountedView(editor)) return;
           if (e.target === e.currentTarget) {
             e.preventDefault();
             editor.commands.focus('end');
