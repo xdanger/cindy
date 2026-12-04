@@ -222,6 +222,10 @@ describe('reading a file for its drawing', () => {
     expect(table.rows).toHaveLength(2_000);
     expect(table.rows[1_999]).toEqual(['1999']);
     expect(table.totalRows).toBe(2_500);
+    // A wide table draws fewer rows: it is the cells that cost, however small the file.
+    const wide = parseDelimitedText(`${Array.from({ length: 100 }, () => 'h').join(',')}\n${',\n'.repeat(2_000)}`, ',');
+    expect(wide.rows).toHaveLength(300);
+    expect(wide.totalRows).toBe(2_000);
     // A wider row past the rows drawn still counts: the reader is told columns are left out.
     const wideTail = parseDelimitedText(`${text}${Array.from({ length: 101 }, () => 'x').join(',')}\n`, ',');
     expect(wideTail.header).toEqual(['n']);

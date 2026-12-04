@@ -3,6 +3,11 @@
 /** Rows and columns drawn; the file itself can be longer and is still downloaded whole. */
 export const TABLE_MAX_ROWS = 2_000;
 export const TABLE_MAX_COLUMNS = 100;
+/**
+ * Cells drawn at most. A table is all in the page at once, so it is the number of cells, not the
+ * size of the file, that decides how long it takes to draw: a wide table shows fewer rows.
+ */
+export const TABLE_MAX_CELLS = 30_000;
 
 export interface DelimitedTable {
   header: string[];
@@ -78,7 +83,8 @@ export function parseDelimitedText(text: string, delimiter: string): DelimitedTa
     kept.reduce((max, r) => Math.max(max, r.length), 0),
   );
   while (header.length < width) header.push('');
-  const rows = kept.slice(1).map((r) => {
+  const rowLimit = Math.min(TABLE_MAX_ROWS, Math.max(1, Math.floor(TABLE_MAX_CELLS / Math.max(1, width))));
+  const rows = kept.slice(1, 1 + rowLimit).map((r) => {
     const fitted = r.slice(0, width);
     while (fitted.length < width) fitted.push('');
     return fitted;

@@ -10,10 +10,13 @@ import { FILE_PREVIEW_FOCUSABLE_SELECTOR, FilePreviewPane } from './FilePreviewP
 export function FilePreviewModal({
   target,
   mediaContext,
+  agentRunning = false,
   onClose,
 }: {
   target: FilePreviewTarget;
   mediaContext: DesktopMediaContext;
+  /** The agent is working: when it stops, the file may have changed and is read again. */
+  agentRunning?: boolean;
   onClose: () => void;
 }) {
   const panelRef = useRef<HTMLDivElement | null>(null);
@@ -79,7 +82,13 @@ export function FilePreviewModal({
         aria-label={target.fileName}
       >
         {/* No image viewer here: it would open above this one and both would answer Escape. */}
-        <FilePreviewPane target={target} mediaContext={mediaContext} onClose={onClose} closeBtnRef={closeBtnRef} />
+        <FilePreviewPane
+          target={target}
+          mediaContext={mediaContext}
+          agentRunning={agentRunning}
+          onClose={onClose}
+          closeBtnRef={closeBtnRef}
+        />
       </div>
     </div>
   );

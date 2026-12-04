@@ -4727,7 +4727,7 @@ export function ThreadView({
               mediaContext={fileTabContext}
               // In front and not behind another pane: a file out of sight reads and runs nothing.
               active={isCurrent && !covered}
-              agentRunning={activeThread.running}
+              agentRunning={inTurn}
             />
           </div>
         );
@@ -5605,6 +5605,7 @@ export function ThreadView({
             >
               <FilePreviewModal
                 key={filePreview.fetchUrl}
+                agentRunning={inTurn}
                 target={filePreview}
                 mediaContext={{
                   executorId: activeThread.executorId,
@@ -5620,6 +5621,7 @@ export function ThreadView({
           ) : (
             <FilePreviewModal
               key={filePreview.fetchUrl}
+              agentRunning={inTurn}
               target={filePreview}
               mediaContext={{
                 executorId: activeThread.executorId,

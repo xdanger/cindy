@@ -45,7 +45,7 @@ import {
   tableDelimiterFor,
   type FilePreviewTarget,
 } from '../filePreview';
-import { TABLE_MAX_ROWS, parseDelimitedText } from '../fileTable';
+import { parseDelimitedText } from '../fileTable';
 import { useI18n } from '../i18n';
 import type { ThreadFeatureTab } from '../threadTabs';
 import { MarkdownProse, type MarkdownMediaContext } from './MarkdownProse';
@@ -335,7 +335,7 @@ function FileSourceView({ text, language, wrap }: { text: string; language: stri
 function FileTableView({ text, delimiter }: { text: string; delimiter: string }) {
   const { t, locale } = useI18n();
   const table = useMemo(() => parseDelimitedText(text, delimiter), [text, delimiter]);
-  const shown = Math.min(table.rows.length, TABLE_MAX_ROWS);
+  const shown = table.rows.length;
   const count = useMemo(() => new Intl.NumberFormat(locale), [locale]);
   return (
     <>
@@ -625,6 +625,8 @@ export function FilePreviewPane({
   const loadedAtRef = useRef(0);
   /** The file may have changed since the last read began: a turn ended, or the device came back. */
   const staleRef = useRef(false);
+  /** Goes up when the files may have changed, so pictures in the document are fetched afresh. */
+  const [mediaRevision, setMediaRevision] = useState(0);
 
   /**
    * Reads the file. A quiet read replaces what is shown only when the file changed, and a quiet
@@ -637,6 +639,9 @@ export function FilePreviewPane({
       const controller = new AbortController();
       controllerRef.current = controller;
       readingRef.current = true;
+      // Read because something may have changed the files: the pictures the document shows are
+      // taken to have changed with it, whether or not its own text did.
+      const forChange = staleRef.current;
       staleRef.current = false;
       if (!quiet) setLoad({ phase: 'loading' });
       // What landed may already be old (a turn ended while it was on its way), so it is read once
@@ -659,6 +664,7 @@ export function FilePreviewPane({
               ? prev
               : { phase: 'text', text: content.text, bytes: content.bytes, mimeType: content.mimeType },
           );
+          if (forChange) setMediaRevision((revision) => revision + 1);
           landed(true);
         },
         (error: unknown) => {
@@ -732,16 +738,17 @@ export function FilePreviewPane({
   }, [active]);
 
   // Links and images inside the document are relative to its own folder, not the task folder.
-  // Each open gets its own image cache scope: the files it shows may have changed since the last.
+  // Each open gets its own image cache scope, renewed whenever the files may have changed.
   const openId = useId();
   const documentContext = useMemo<MarkdownMediaContext>(
     () => ({
       ...mediaContext,
       relativeBaseDir: target.absDir || null,
-      cacheScope: `file-preview:${openId}`,
-      visible: active,
+      cacheScope: `file-preview:${openId}:${mediaRevision}`,
+      // Like the text, pictures are fetched only for a reader who is there.
+      visible,
     }),
-    [mediaContext, target.absDir, openId, active],
+    [mediaContext, target.absDir, openId, mediaRevision, visible],
   );
   // A link into this document scrolls to its target instead of opening a new tab: an element
   // carrying that id (a footnote and its reference), otherwise the heading the anchor names.
