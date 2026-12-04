@@ -1246,6 +1246,12 @@ export class BrowserNaraRuntime {
     });
 
     this.controller.onEvent((ev) => {
+      if (ev.type === 'compat-legacy-online') {
+        this.aggregator.expireBackoffCooldownForErrorCode('NOT_CONNECTED', (deviceId) =>
+          this.controller.isPeerUsingCompatibilityRelay(deviceId),
+        );
+        return;
+      }
       if (ev.type === 'remote-push' && ev.data && typeof ev.data === 'object') {
         const push = ev.data as { deviceId: string; channel: string; payload: unknown };
         const changed = this.aggregator.applyRemotePush(push.deviceId, push.channel, push.payload);

@@ -3146,6 +3146,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       fakeAnSocket.session.mockImplementation(() => null);
 
       // 4. Permanent link-close(revoked) while connectSession() is pending cancels before link-open
+      // with ACCESS_REVOKED (matching post-commit invalidation classification).
       env.resetHostPeer('siena');
       await vi.advanceTimersByTimeAsync(2_000);
       env.setVisibility('hidden');
@@ -3170,9 +3171,60 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
         payload: { reason: 'revoked' },
       });
       releaseConnect(true);
-      await expect(pendingOpen).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+      await expect(pendingOpen).rejects.toMatchObject({ code: 'ACCESS_REVOKED' });
       // No stale link-open was sent on the wire
       expect(env.getHostLinkOpenCount('siena')).toBe(3);
+
+      // 4b. Offline presence arriving while connectSession() is pending:
+      // - Confirmed offline peer (`!supports`): rejects with DEVICE_OFFLINE.
+      // - Agent-Net peer still online in the directory (`knowsPeer && supports`, e.g. synthetic
+      //   presence(false) from an initial dialOnline timeout): rejects with LINK_NOT_OPEN instead
+      //   of misreporting an online runner as DEVICE_OFFLINE.
+      fakeAnSocket.supports.mockImplementation((peer: string) => peer !== 'offline-dial-peer');
+      let releaseOfflineConnect!: (v: boolean) => void;
+      fakeAnSocket.connectSession.mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            releaseOfflineConnect = resolve;
+          }),
+      );
+      const pendingOfflineOpen = controller.ensureLink('offline-dial-peer');
+      await Promise.resolve();
+      env.deliverServerFrame(0, {
+        v: PROTOCOL_VERSION,
+        kind: 'presence-changed',
+        payload: {
+          deviceId: 'offline-dial-peer',
+          online: false,
+          remoteControlEnabled: true,
+        },
+      });
+      releaseOfflineConnect(false);
+      await expect(pendingOfflineOpen).rejects.toMatchObject({ code: 'DEVICE_OFFLINE' });
+      expect(env.getHostLinkOpenCount('offline-dial-peer')).toBe(0);
+
+      let releaseDialTimeoutConnect!: (v: boolean) => void;
+      fakeAnSocket.connectSession.mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            releaseDialTimeoutConnect = resolve;
+          }),
+      );
+      const pendingDialTimeoutOpen = controller.ensureLink('online-dial-timeout-peer');
+      await Promise.resolve();
+      env.deliverServerFrame(0, {
+        v: PROTOCOL_VERSION,
+        kind: 'presence-changed',
+        payload: {
+          deviceId: 'online-dial-timeout-peer',
+          online: false,
+          remoteControlEnabled: true,
+        },
+      });
+      releaseDialTimeoutConnect(false);
+      await expect(pendingDialTimeoutOpen).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+      expect(env.getHostLinkOpenCount('online-dial-timeout-peer')).toBe(0);
+      fakeAnSocket.supports.mockImplementation(() => true);
 
       // 5. closeDevice() during an in-flight client.openLink() (e.g. routeSessionPeers.sessionWait)
       // undoes the stray open via closeLink() and rejects with LINK_NOT_OPEN
@@ -8003,6 +8055,111 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       } finally {
         compileSpy.mockRestore();
         compileStreamingSpy?.mockRestore();
+      }
+    });
+
+    // Basis: Production 2026-12-04T16:19Z-16:22Z (`fd0c3d2106`, iPhone Safari SG -> CN) emitted
+    // repeated `SYNC_NOT_CONNECTED` in ~440-505ms while Agent-Net primary was online because a
+    // permanently stopped compatibility legacy socket (e.g. close code 4410 device-removed) caused
+    // `selectOpenLinkWaitTarget` to treat the online primary as `ready`, firing a duplicate
+    // immediate open attempt against the stopped socket.
+    // Coverage gap: prior compatibility-legacy tests only stopped legacy during an intentional
+    // primary fallback handoff (`stoppedLegacyForFallback`) and never tested a standalone 4410 stop
+    // while Agent-Net primary stayed online.
+    // Minimal failing input: close the compatibility legacy WebSocket with 4410 while Agent-Net
+    // primary is online, then call `ensureLink()` for (1) a known offline Agent-Net peer
+    // (`knowsPeer && !supports`) and (2) a legacy-only peer (`!knowsPeer`).
+    // Tier: unit
+    it('avoids duplicate retries against a permanently stopped compatibility legacy socket and classifies compatibility-routed peers', async () => {
+      vi.useFakeTimers();
+      const env = installInMemoryRelayEnv('visible', {
+        requireLinkReadyForInvoke: true,
+        enableCoreWasm: true,
+      });
+      const controller = makeLiveController();
+      const { fakeAnSocket, openBindingsSpy } = installFakeAgentNetPrimary(env, controller);
+      try {
+        await controller.start();
+        await env.flushMicrotasks();
+        expect(controller.getStatusSnapshot().status).toBe('online');
+        expect(controller.getStatusSnapshot().primaryEncrypted).toBe(true);
+
+        const routed = (controller as unknown as {
+          routedClient: {
+            legacyConnection: () => {
+              getStatus: () => string;
+              restartConnection: (reason?: string) => void;
+              openLink: (...args: unknown[]) => Promise<unknown>;
+            } | null;
+          } | null;
+        }).routedClient!;
+        const legacy = routed.legacyConnection()!;
+        expect(legacy.getStatus()).toBe('online');
+
+        // 0. When compatibility legacy reconnects while primary stays online, controller emits
+        // `compat-legacy-online` and scopes `isPeerUsingCompatibilityRelay` to legacy/probe peers.
+        fakeAnSocket.knowsPeer.mockImplementation(
+          (peer: string) => peer === 'offline-an-peer' || peer === 'online-an-peer',
+        );
+        fakeAnSocket.supports.mockImplementation((peer: string) => peer === 'online-an-peer');
+        expect(controller.isPeerUsingCompatibilityRelay('legacy-only-peer')).toBe(true);
+        expect(controller.isPeerUsingCompatibilityRelay('offline-an-peer')).toBe(true);
+        expect(controller.isPeerUsingCompatibilityRelay('online-an-peer')).toBe(false);
+
+        let compatOnlineCount = 0;
+        const offCompat = controller.onEvent((ev) => {
+          if (ev.type === 'compat-legacy-online') compatOnlineCount += 1;
+        });
+        legacy.restartConnection('transient-drop');
+        await env.flushMicrotasks();
+        expect(legacy.getStatus()).toBe('online');
+        expect(compatOnlineCount).toBe(1);
+        offCompat();
+
+        // Compatibility legacy socket receives 4410 (device removed on V1 relay) while Agent-Net
+        // primary remains online.
+        const legacyWs = env.sockets[env.sockets.length - 1]!;
+        legacyWs.close(4410, 'device removed');
+        await env.flushMicrotasks();
+        expect(legacy.getStatus()).toBe('stopped');
+        expect(controller.getStatusSnapshot().status).toBe('online');
+
+        // 1. Known Agent-Net peer offline on Agent-Net (`knowsPeer && !supports`): preserves
+        // NOT_CONNECTED (so a runner still online on Device Link is not misreported as offline),
+        // fails in a single attempt without dialing Agent-Net primary or retrying in a tight loop.
+        fakeAnSocket.connectSession.mockResolvedValue(false);
+        const legacyOpenSpy = vi.spyOn(legacy, 'openLink');
+        const primaryWs = env.sockets[0]!;
+        const primarySendSpy = vi.spyOn(primaryWs, 'send');
+
+        await expect(controller.ensureLink('offline-an-peer')).rejects.toMatchObject({
+          code: 'NOT_CONNECTED',
+        });
+        expect(legacyOpenSpy).toHaveBeenCalledTimes(1);
+        const primaryLinkOpens = primarySendSpy.mock.calls.filter(([raw]) => {
+          try {
+            const frame = JSON.parse(String(raw)) as { kind?: string; dst?: string };
+            return frame.kind === 'link-open' && frame.dst === 'offline-an-peer';
+          } catch {
+            return false;
+          }
+        });
+        expect(primaryLinkOpens).toHaveLength(0);
+        primarySendSpy.mockRestore();
+
+        // 2. Legacy-only peer (`!knowsPeer`): fails immediately with NOT_CONNECTED in a single
+        // attempt (selectOpenLinkWaitTarget classifies the permanently stopped legacy carrier as
+        // `unavailable` instead of rewriting to the online primary and retrying in a tight loop).
+        legacyOpenSpy.mockClear();
+        await expect(controller.ensureLink('legacy-only-peer')).rejects.toMatchObject({
+          code: 'NOT_CONNECTED',
+        });
+        expect(legacyOpenSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        await controller.stop();
+        openBindingsSpy.mockRestore();
+        env.restore();
+        vi.useRealTimers();
       }
     });
   });

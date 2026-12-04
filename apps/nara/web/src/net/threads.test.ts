@@ -1229,6 +1229,171 @@ describe('BrowserThreadAggregator per-runner failure backoff', () => {
     expect('errorCode' in r4.errors[0]!).toBe(false);
   });
 
+  // Basis: Production 2026-12-04T16:19Z-16:22Z (`fd0c3d2106`, iPhone Safari SG -> CN) emitted
+  // `SYNC_NOT_CONNECTED` on every 30s `heartbeat:30s` because `isLocalControllerNotReadyError`
+  // skipped `runnerBackoff` even when the primary controller was already `'online'` (e.g. Agent-Net
+  // online while the compatibility legacy socket was permanently stopped or unreachable).
+  // Coverage gap: prior backoff tests omitted `getStatusSnapshot()` on `ThreadControllerPort` and
+  // never tested `NOT_CONNECTED` when the primary controller is already `'online'`.
+  // Minimal failing input: `controller.getStatusSnapshot()` returns `{ status: 'online' }` and
+  // `ensureLink()` throws `{ code: 'NOT_CONNECTED', message: 'not connected to relay' }` across two
+  // consecutive sync passes within the 15s backoff window.
+  // Tier: unit
+  it('applies per-runner backoff to NOT_CONNECTED when primary controller is online, while still bypassing backoff while primary is reconnecting or unstarted', async () => {
+    let now = 300_000;
+    let status: string = 'online';
+    let nextFailure: unknown = Object.assign(new Error('not connected to relay'), {
+      code: 'NOT_CONNECTED',
+    });
+    const runners = [makeRunner('legacy-runner', 'Old Mac', true)];
+    const ensureLink = vi.fn(async () => {
+      throw nextFailure;
+    });
+    const controller: ThreadControllerPort = {
+      listDevices: vi.fn(async () => runners),
+      getStatusSnapshot: () => ({ status }),
+      ensureLink,
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async () => []),
+    };
+    const agg = new BrowserThreadAggregator(controller, () => now);
+
+    // 1. Primary controller is online: NOT_CONNECTED enters 15s backoff so subsequent heartbeats
+    // within cooldown do not hammer the runner or emit repeated SYNC_NOT_CONNECTED errors.
+    const r1 = await agg.syncAll({ status: 'active' });
+    expect(ensureLink).toHaveBeenCalledTimes(1);
+    expect(r1.errors).toEqual([
+      {
+        executorId: 'legacy-runner',
+        executorName: 'Old Mac',
+        error: 'not connected to relay',
+        errorCode: 'NOT_CONNECTED',
+        retryAt: 315_000,
+      },
+    ]);
+    expect(r1.unhealthyRunners).toEqual(r1.errors);
+
+    // Within 15s cooldown: skipped without calling ensureLink again or emitting a duplicate error.
+    now = 310_000;
+    const r2 = await agg.syncAll({ status: 'active' });
+    expect(ensureLink).toHaveBeenCalledTimes(1);
+    expect(r2.errors).toEqual([]);
+    expect(r2.unhealthyRunners).toEqual([
+      {
+        executorId: 'legacy-runner',
+        executorName: 'Old Mac',
+        error: 'not connected to relay',
+        errorCode: 'NOT_CONNECTED',
+        retryAt: 315_000,
+      },
+    ]);
+
+    // After 15s cooldown expires: second failure doubles backoff to 30s.
+    now = 316_000;
+    const r3 = await agg.syncAll({ status: 'active' });
+    expect(ensureLink).toHaveBeenCalledTimes(2);
+    expect(r3.errors[0]!.retryAt).toBe(346_000);
+
+    // 1b. When the compatibility relay recovers while primary stayed online, expiring
+    // NOT_CONNECTED cooldown with a compatibility-route predicate makes only matching runners
+    // immediately eligible, preserves unresolved errors during targeted syncs of other runners
+    // until confirmed recovered, and leaves unrelated NOT_CONNECTED/DEVICE_OFFLINE cooldowns intact.
+    const threeRunners = [
+      makeRunner('legacy-runner', 'Old Mac', true),
+      makeRunner('an-stalled-runner', 'Encrypted Mac', true),
+      makeRunner('offline-runner', 'Sleeping Mac', true),
+    ];
+    (controller.listDevices as ReturnType<typeof vi.fn>).mockResolvedValue(threeRunners);
+    ensureLink.mockImplementation(async (deviceId: string) => {
+      if (deviceId === 'offline-runner') {
+        throw Object.assign(new Error('Target device is offline'), { code: 'DEVICE_OFFLINE' });
+      }
+      if (deviceId === 'an-stalled-runner') {
+        throw Object.assign(new Error('reliable link stalled; pending abandoned'), {
+          code: 'NOT_CONNECTED',
+        });
+      }
+      throw nextFailure;
+    });
+    now = 320_000;
+    await agg.syncAll({ status: 'active' }); // puts an-stalled-runner & offline-runner into 15s backoff (until 335_000)
+    const epochBeforeExpire = agg.getRunnerCooldownOverrideEpoch();
+    const expiredIds = agg.expireBackoffCooldownForErrorCode(
+      'NOT_CONNECTED',
+      (id) => id === 'legacy-runner',
+    );
+    expect(expiredIds).toEqual(['legacy-runner']);
+    expect(agg.getRunnerCooldownOverrideEpoch()).toBe(epochBeforeExpire + 1);
+    // Calling again once cooldown is already expired must NOT bump the global cooldown epoch.
+    expect(
+      agg.expireBackoffCooldownForErrorCode('NOT_CONNECTED', (id) => id === 'legacy-runner'),
+    ).toEqual([]);
+    expect(agg.getRunnerCooldownOverrideEpoch()).toBe(epochBeforeExpire + 1);
+
+    // Targeted sync for another runner still reports legacy-runner as unhealthy (without retryAt)
+    // until a sync of legacy-runner actually confirms recovery.
+    ensureLink.mockClear();
+    now = 320_500;
+    const targetedOther = await agg.syncAll({
+      status: 'active',
+      onlyRunnerIds: ['offline-runner'],
+    });
+    expect(targetedOther.unhealthyRunners).toContainEqual({
+      executorId: 'legacy-runner',
+      executorName: 'Old Mac',
+      error: 'not connected to relay',
+      errorCode: 'NOT_CONNECTED',
+    });
+
+    // Full sync immediately retries only legacy-runner while skipping both an-stalled-runner
+    // (Agent-Net primary NOT_CONNECTED) and offline-runner (DEVICE_OFFLINE).
+    ensureLink.mockClear();
+    now = 321_000; // still within all cooldown windows
+    await agg.syncAll({ status: 'active' });
+    expect(ensureLink).toHaveBeenCalledTimes(1);
+    expect(ensureLink).toHaveBeenCalledWith('legacy-runner');
+
+    // Restore single-runner fixture for cases 2 & 3.
+    (controller.listDevices as ReturnType<typeof vi.fn>).mockResolvedValue(runners);
+    ensureLink.mockImplementation(async () => {
+      throw nextFailure;
+    });
+
+    // 2. Primary controller is reconnecting: NOT_CONNECTED still bypasses runner backoff so the
+    // upcoming `status:online` transition can sync immediately.
+    agg.clear();
+    ensureLink.mockClear();
+    status = 'reconnecting';
+    now = 400_000;
+    const r4 = await agg.syncAll({ status: 'active' });
+    expect(r4.errors).toEqual([
+      {
+        executorId: 'legacy-runner',
+        executorName: 'Old Mac',
+        error: 'not connected to relay',
+        errorCode: 'NOT_CONNECTED',
+      },
+    ]);
+    expect(r4.unhealthyRunners).toEqual([]);
+
+    // 3. Explicit CONTROLLER_NOT_STARTED always bypasses runner backoff even if status reads online.
+    status = 'online';
+    nextFailure = Object.assign(new Error('controller not started'), {
+      code: 'CONTROLLER_NOT_STARTED',
+    });
+    now = 405_000;
+    const r5 = await agg.syncAll({ status: 'active' });
+    expect(r5.errors).toEqual([
+      {
+        executorId: 'legacy-runner',
+        executorName: 'Old Mac',
+        error: 'controller not started',
+        errorCode: 'CONTROLLER_NOT_STARTED',
+      },
+    ]);
+    expect(r5.unhealthyRunners).toEqual([]);
+  });
+
   // Basis: thread context menu mutations (pin, rename, snooze, tags, move project, delete) and push updates must keep BrowserThreadAggregator consistent without waiting for a full resync.
   // Coverage gap: prior tests did not cover title/pinnedAt/snoozedUntil/tags/workspaceKind patches, task-tags:changed reconciliation, or getRunnerProjectOptions deduplication.
   // Minimal failing input: a synced thread patched via local-db:sessions:patched and local-db:task-tags:changed, plus runner workdirs containing duplicates and a teammate project path.
