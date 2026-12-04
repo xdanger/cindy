@@ -509,6 +509,7 @@ export const TranscriptItemRow = memo(
               visible,
               cacheScope: item.key,
               onPreviewImage,
+              onPreviewFile: !senderHome || senderHome.executorId === executorId ? onOpenFile : undefined,
             }}
             attachments={attachments}
             onOpen={
@@ -650,6 +651,7 @@ export const TranscriptItemRow = memo(
             visible,
             cacheScope: item.key,
             onPreviewImage,
+            onPreviewFile: onOpenFile,
           }}
         />
         {showActionBar && (

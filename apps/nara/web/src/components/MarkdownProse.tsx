@@ -2,7 +2,7 @@ import { Fragment, createContext, memo, useContext, useMemo, useRef, useState, t
 import ReactMarkdown, { type Components } from 'react-markdown';
 import { getSchema } from '@tiptap/core';
 import type { Node as PMNode, Schema } from '@tiptap/pm/model';
-import { Check, Copy, Image as ImageIcon } from 'lucide-react';
+import { Check, Copy, FileCode, Image as ImageIcon } from 'lucide-react';
 import {
   RAW_NARA_IMAGE_SRC_PROP,
   RAW_NARA_LINK_HREF_PROP,
@@ -11,6 +11,7 @@ import {
   resolveDesktopMediaTarget,
   type DesktopMediaContext,
 } from '../desktopMedia';
+import { resolveHtmlPreviewTarget, type FilePreviewTarget } from '../filePreview';
 import { useI18n } from '../i18n';
 import { resolveInternalNaraLink } from '../router';
 import {
@@ -28,6 +29,7 @@ import {
 import {
   DesktopFileDownloadButton,
   DesktopMarkdownImage,
+  DesktopVideoPreview,
   type LightboxImageTarget,
 } from './DesktopMediaViews';
 import { NaraLink } from './NaraLink';
@@ -36,6 +38,7 @@ export interface MarkdownMediaContext extends DesktopMediaContext {
   visible?: boolean;
   cacheScope?: string;
   onPreviewImage?: (target: LightboxImageTarget) => void;
+  onPreviewFile?: (target: FilePreviewTarget) => void;
 }
 
 const InsideMarkdownLinkContext = createContext(false);
@@ -99,6 +102,21 @@ function MarkdownDesktopImageNode({
           <span className="nara-msg-attach-chip is-fallback">
             <span className="nara-msg-attach-chip-name">{altText.trim() || resolved.fileName}</span>
           </span>
+        </span>
+      );
+    }
+    if (resolved.mediaKind === 'video') {
+      return (
+        <span className="nara-md-image-slot">
+          <DesktopVideoPreview
+            executorId={ctx.executorId}
+            executorOnline={ctx.executorOnline}
+            fetchUrl={resolved.fetchUrl}
+            fileName={resolved.fileName}
+            label={altText.trim() || resolved.fileName}
+            visible={visible}
+            cacheVersion={cacheScope}
+          />
         </span>
       );
     }
@@ -251,6 +269,7 @@ export function MarkdownProse({
   const visible = mediaContext?.visible ?? true;
   const cacheScope = mediaContext?.cacheScope;
   const onPreviewImage = mediaContext?.onPreviewImage;
+  const onPreviewFile = mediaContext?.onPreviewFile;
 
   const components = useMemo<Components>(() => {
     if (!executorId) return BASE_MARKDOWN_COMPONENTS;
@@ -355,6 +374,25 @@ export function MarkdownProse({
         }
 
         if (resolved.kind === 'desktop-file') {
+          const htmlPreviewTarget = onPreviewFile
+            ? resolveHtmlPreviewTarget(resolved.fetchUrl, resolved.fileName, ctx)
+            : null;
+          if (htmlPreviewTarget && onPreviewFile) {
+            return (
+              <button
+                type="button"
+                className="nara-md-file-link"
+                disabled={!executorOnline}
+                onClick={() => onPreviewFile(htmlPreviewTarget)}
+                title={resolved.fileName}
+              >
+                <span className="nara-md-file-link-icon" aria-hidden="true">
+                  <FileCode size={12.5} />
+                </span>
+                <span className="nara-md-file-link-text">{linkChildren}</span>
+              </button>
+            );
+          }
           return (
             <DesktopFileDownloadButton
               executorId={executorId}
@@ -386,6 +424,7 @@ export function MarkdownProse({
     visible,
     cacheScope,
     onPreviewImage,
+    onPreviewFile,
   ]);
 
   // Carried between updates of one growing text; any earlier state gives correct blocks, so a

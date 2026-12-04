@@ -28,8 +28,15 @@ vi.hoisted(() => {
 import { api } from './api';
 import { ActivityGroup } from './components/ActivityGroup';
 import { FilePreviewModal } from './components/FilePreviewModal';
+import { MarkdownProse } from './components/MarkdownProse';
 import { resolveDesktopMediaTarget, type DesktopMediaContext } from './desktopMedia';
-import { FILE_PREVIEW_MAX_BYTES, resolveFilePreviewTarget, type FilePreviewTarget } from './filePreview';
+import {
+  FILE_PREVIEW_MAX_BYTES,
+  HTML_PREVIEW_MAX_BYTES,
+  prepareHtmlPreviewSrcDoc,
+  resolveFilePreviewTarget,
+  type FilePreviewTarget,
+} from './filePreview';
 import { I18nProvider } from './i18n';
 import { describeToolCall } from './transcriptModel';
 
@@ -245,5 +252,155 @@ describe('opening a step file', () => {
     await openViewer('out/report.pdf');
     expect(container.querySelector('.nara-file-preview-status')?.textContent).toContain('No preview for this file type');
     expect(fetchMedia).not.toHaveBeenCalled();
+  });
+
+  // Basis: Clicking an `.html` link in assistant Markdown or opening an `.html` file must render it
+  // interactively inside a sandboxed opaque-origin iframe (never allow-same-origin), support large
+  // standalone HTML files up to HTML_PREVIEW_MAX_BYTES, and offer source toggle + download.
+  // Coverage gap: prior tests did not cover HTML preview target resolution, iframe sandboxing, or Markdown .html links.
+  // Minimal failing input: Markdown link `[demo.html](out/demo.html)` and opening `out/demo.html` in FilePreviewModal.
+  // Tier: unit (jsdom)
+  it('opens .html markdown links into a sandboxed opaque-origin iframe preview with HTML size limit', async () => {
+    const onPreviewFile = vi.fn();
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <MarkdownProse
+            text="Try [烽烟魏武-3D白昼试玩版.html](out/烽烟魏武-3D白昼试玩版.html)"
+            mediaContext={{ ...CTX, onPreviewFile }}
+          />
+        </I18nProvider>,
+      );
+    });
+    const linkBtn = container.querySelector<HTMLButtonElement>('button.nara-md-file-link')!;
+    expect(linkBtn.textContent).toContain('烽烟魏武-3D白昼试玩版.html');
+    act(() => linkBtn.click());
+    expect(onPreviewFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'text',
+        html: true,
+        fileName: '烽烟魏武-3D白昼试玩版.html',
+      }),
+    );
+
+    const onClose = vi.fn();
+    const htmlTarget = onPreviewFile.mock.calls[0]![0] as FilePreviewTarget;
+    const htmlSource = '<!doctype html><html><body><h1>Playable</h1></body></html>';
+    const { fetchMedia } = serveFile(htmlSource);
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <FilePreviewModal target={htmlTarget} mediaContext={CTX} onClose={onClose} />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(fetchMedia).toHaveBeenCalledWith(
+      'dev-mac',
+      expect.stringContaining(`maxBytes=${HTML_PREVIEW_MAX_BYTES}`),
+      expect.objectContaining({ thumbnail: false, maxBytes: HTML_PREVIEW_MAX_BYTES }),
+    );
+    const iframe = container.querySelector<HTMLIFrameElement>('iframe.nara-file-preview-html');
+    expect(iframe).not.toBeNull();
+    const srcdoc = iframe?.getAttribute('srcdoc') ?? '';
+    // Outer navigation-fence frame carries frame-src 'none' so inner script cannot exfiltrate via location.href
+    expect(srcdoc).toContain('http-equiv="Content-Security-Policy"');
+    expect(srcdoc).toContain("frame-src 'none'");
+    expect(srcdoc).toContain("connect-src 'none'");
+    expect(srcdoc).toContain("form-action 'none'");
+    expect(srcdoc).toContain('<iframe sandbox="allow-scripts allow-pointer-lock allow-downloads"');
+    expect(srcdoc).toContain('<h1>Playable</h1>');
+    const sandbox = iframe?.getAttribute('sandbox') ?? '';
+    expect(sandbox).toContain('allow-scripts');
+    expect(sandbox).not.toContain('allow-same-origin');
+    expect(sandbox).not.toContain('allow-forms');
+    expect(sandbox).not.toContain('allow-popups');
+
+    // Escape posted from the opaque-origin iframe closes the modal only when source & token match
+    const tokenMatch = /var T=&quot;([^&]+)&quot;/.exec(srcdoc);
+    expect(tokenMatch).not.toBeNull();
+    const bridgeToken = tokenMatch![1]!;
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: iframe!.contentWindow,
+          data: { __naraHtmlPreview: 'wrong-token', key: 'Escape' },
+        }),
+      );
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: iframe!.contentWindow,
+          data: { __naraHtmlPreview: bridgeToken, key: 'Escape' },
+        }),
+      );
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // Focus trap includes the iframe so Tab from Close moves into the preview instead of wrapping back to the toolbar
+    const closeBtn = container.querySelector<HTMLButtonElement>('button[title="Close preview"]')!;
+    closeBtn.focus();
+    const tabEvt = new KeyboardEvent('keydown', { key: 'Tab', cancelable: true, bubbles: true });
+    window.dispatchEvent(tabEvt);
+    expect(tabEvt.defaultPrevented).toBe(false);
+
+    // Toggle to source view works for HTML files within MARKDOWN_RENDER_MAX_CHARS
+    const toggleBtn = container.querySelector<HTMLButtonElement>('button[title="View source"]')!;
+    act(() => toggleBtn.click());
+    expect(container.querySelector('iframe.nara-file-preview-html')).toBeNull();
+    expect(container.querySelector('.nara-file-preview-source')?.textContent).toBe(htmlSource);
+  });
+
+  // Basis: Fragment links inside srcdoc previews must resolve against about:srcdoc (unless the
+  // document already sets <base href>), ignoring comments/scripts, and the preview Download button
+  // must emit exact original bytes (e.g. UTF-16LE with BOM) instead of re-encoded UTF-8.
+  // Coverage gap: prior tests did not test comment-safe HTML head injection or raw-byte download fidelity.
+  // Minimal failing input: HTML with commented-out <head>/<base>, and a UTF-16LE HTML file downloaded from modal.
+  // Tier: unit (jsdom)
+  it('wraps HTML in a frame-src none navigation fence with shared CSP, updates location.hash on #fragment clicks, and downloads raw bytes', async () => {
+    const prepared = prepareHtmlPreviewSrcDoc(
+      '\uFEFF<!-- <head> --><html><head><title>R</title></head><body><a href="#s1">s1</a></body></html>',
+    );
+    expect(prepared.startsWith('<!doctype html><meta http-equiv="Content-Security-Policy"')).toBe(true);
+    expect(prepared).toContain("frame-src 'none'");
+    expect(prepared).toContain('srcdoc="\uFEFF<!doctype html><meta http-equiv=&quot;Content-Security-Policy&quot;');
+    expect(prepared).toContain('location.hash=href');
+
+    // UTF-16LE BOM + "<p>ok</p>"
+    const utf16Html = new Uint8Array([
+      0xff, 0xfe,
+      0x3c, 0x00, 0x70, 0x00, 0x3e, 0x00,
+      0x6f, 0x00, 0x6b, 0x00,
+      0x3c, 0x00, 0x2f, 0x00, 0x70, 0x00, 0x3e, 0x00,
+    ]);
+    serveFile(utf16Html);
+    const capturedBlobs: Blob[] = [];
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn((blob: Blob | MediaSource) => {
+      capturedBlobs.push(blob as Blob);
+      return 'blob:downloaded-raw';
+    });
+    URL.revokeObjectURL = vi.fn();
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    try {
+      await openViewer('out/utf16.html');
+      const downloadBtn = container.querySelector<HTMLButtonElement>('button[title*="utf16.html"]')!;
+      expect(downloadBtn).not.toBeNull();
+      act(() => downloadBtn.click());
+      expect(capturedBlobs).toHaveLength(1);
+      const savedBytes = new Uint8Array(await capturedBlobs[0]!.arrayBuffer());
+      expect(Array.from(savedBytes)).toEqual(Array.from(utf16Html));
+    } finally {
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+    }
   });
 });

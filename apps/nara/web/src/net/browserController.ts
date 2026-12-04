@@ -22,6 +22,8 @@ import {
   DL_MEDIA_FETCH_CHANNEL,
   DL_SUBSCRIBE_CHANNEL,
   DL_UNSUBSCRIBE_CHANNEL,
+  FILE_PEER_CHANNEL,
+  FILE_PEER_WRITE_BATCH_BYTES,
   MAKER_EVENT_BATCH_CHANNEL,
   OSS_ATTACHMENT_MAX_BYTES,
   PROTOCOL_VERSION,
@@ -44,6 +46,7 @@ import {
   AgentNetSocket,
   PortableAgentNetClient,
   agentNetSessionLane,
+  outboundOnSession,
   routeSessionPeers,
   toBase64Url,
   type PeerLinks,
@@ -65,13 +68,17 @@ import {
 } from '../attachments';
 import type { BrowserAuth } from './browserAuth';
 import {
+  MAX_BROWSER_IN_MEMORY_MEDIA_BYTES,
   buildRemoteThumbCacheKey,
   compressBrowserImageForUpload,
   computeOfficialAgentNetSlot,
+  createMediaExceedsMaxBytesError,
+  createMediaPreflightUnsupportedError,
   formatMediaUploadError,
   isTransientAgentNetMediaError,
   openBrowserEncryptedMedia,
   remoteMediaCache,
+  remoteVideoCache,
   sentMediaPreviewCache,
   sha256BlobHex,
   uploadBrowserEncryptedMedia,
@@ -434,6 +441,18 @@ export class BrowserNaraController {
   private deviceRenameEpoch = 0;
   private readonly recentDeviceRenames = new Map<string, { name: string; epoch: number }>();
   private readonly latestSeenAtByDevice = new Map<string, number>();
+  private readonly filePeerCaps = new Map<
+    string,
+    { epoch: number; supported: boolean; streamTransport: boolean }
+  >();
+  private readonly filePeerCapsInFlight = new Map<
+    string,
+    {
+      epoch: number;
+      promise: Promise<{ supported: boolean; streamTransport: boolean; transientError: unknown }>;
+    }
+  >();
+  private readonly filePeerQueues = new Map<string, Promise<void>>();
   private readonly knownAgentNetPeers = new Map<string, DeviceCertificate>();
   private readonly knownAgentNetPeerIds = new Set<string>();
   private readonly removedAgentNetPeers = new Set<string>();
@@ -2459,7 +2478,11 @@ export class BrowserNaraController {
     if (!opts?.preserveMediaCache) {
       sentMediaPreviewCache.clear();
       remoteMediaCache.clear();
+      remoteVideoCache.clear();
     }
+    this.filePeerCaps.clear();
+    this.filePeerCapsInFlight.clear();
+    this.filePeerQueues.clear();
     this.client?.stop();
     this.client = null;
     for (const waiters of [...this.peerLinkInvalidatedWaiters.values()]) {
@@ -5288,11 +5311,392 @@ export class BrowserNaraController {
     }).catch(() => undefined);
   }
 
+  private decodeBase64Bytes(base64: string): Uint8Array | null {
+    if (!base64) return new Uint8Array(0);
+    try {
+      const binary = atob(base64);
+      const out = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) {
+        out[i] = binary.charCodeAt(i);
+      }
+      return out;
+    } catch {
+      return null;
+    }
+  }
+
+  private decodeBase64Into(
+    base64: string,
+    target: Uint8Array,
+    offset: number,
+    expectedBytes: number,
+  ): boolean {
+    try {
+      const binary = atob(base64);
+      if (binary.length !== expectedBytes || offset + expectedBytes > target.byteLength) {
+        return false;
+      }
+      for (let i = 0; i < binary.length; i += 1) {
+        target[offset + i] = binary.charCodeAt(i);
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private isOutboundOnAgentNetSession(deviceId: string): boolean {
+    if (this.agentNetRefused || this.isPeerAgentNetFallbackAuthenticated(deviceId)) {
+      return false;
+    }
+    if (!this.routedClient || !this.sessionLinks) {
+      return false;
+    }
+    return outboundOnSession(this.routedClient, this.sessionLinks, deviceId);
+  }
+
+  private enqueueFilePeerTransfer<T>(
+    deviceId: string,
+    signal: AbortSignal | undefined,
+    work: () => Promise<T>,
+  ): Promise<T> {
+    const prev = this.filePeerQueues.get(deviceId) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = prev.then(() => gate);
+    this.filePeerQueues.set(deviceId, tail);
+    // Keep the queue occupied until `tail` (including any in-flight `prev`) actually settles,
+    // so canceling a queued waiter cannot let a new transfer overlap an already-running one.
+    void tail.finally(() => {
+      if (this.filePeerQueues.get(deviceId) === tail) {
+        this.filePeerQueues.delete(deviceId);
+      }
+    });
+
+    const run = async (): Promise<T> => {
+      try {
+        await raceWithAbort(prev, signal);
+        signal?.throwIfAborted();
+        return await work();
+      } finally {
+        release();
+      }
+    };
+    return run();
+  }
+
+  private async getFilePeerCaps(
+    deviceId: string,
+    startGen: number,
+    signal?: AbortSignal,
+  ): Promise<{ supported: boolean; streamTransport: boolean; transientError: unknown }> {
+    const epoch = this.peerLinkEpochs.get(deviceId) ?? 0;
+    const cached = this.filePeerCaps.get(deviceId);
+    if (cached && cached.epoch === epoch) {
+      return {
+        supported: cached.supported,
+        streamTransport: cached.streamTransport,
+        transientError: null,
+      };
+    }
+
+    // Share one in-flight capability probe per device and link epoch so multiple video cards
+    // mounting together do not fan out duplicate RPCs and one card cancelling cannot break others.
+    let flight = this.filePeerCapsInFlight.get(deviceId);
+    if (!flight || flight.epoch !== epoch) {
+      const created = {
+        epoch,
+        promise: this.invoke<{ version?: unknown; streamTransport?: unknown }>(
+          deviceId,
+          FILE_PEER_CHANNEL,
+          [{ action: 'caps' }],
+        )
+          .then((caps) => {
+            if (this.startGeneration !== startGen) {
+              return { supported: false, streamTransport: false, transientError: null };
+            }
+            const supported = Boolean(caps && typeof caps === 'object');
+            const streamTransport = caps?.streamTransport === true;
+            this.filePeerCaps.set(deviceId, {
+              epoch: this.peerLinkEpochs.get(deviceId) ?? epoch,
+              supported,
+              streamTransport,
+            });
+            return { supported, streamTransport, transientError: null };
+          })
+          .catch((error: unknown) => {
+            if (this.startGeneration !== startGen) {
+              return { supported: false, streamTransport: false, transientError: error };
+            }
+            const code =
+              error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+            if (code === 'CHANNEL_NOT_ALLOWED') {
+              this.filePeerCaps.set(deviceId, {
+                epoch: this.peerLinkEpochs.get(deviceId) ?? epoch,
+                supported: false,
+                streamTransport: false,
+              });
+              return { supported: false, streamTransport: false, transientError: null };
+            }
+            return { supported: false, streamTransport: false, transientError: error };
+          })
+          .finally(() => {
+            if (this.filePeerCapsInFlight.get(deviceId) === created) {
+              this.filePeerCapsInFlight.delete(deviceId);
+            }
+          }),
+      };
+      this.filePeerCapsInFlight.set(deviceId, created);
+      flight = created;
+    }
+
+    const result = await raceWithAbort(flight.promise, signal);
+    signal?.throwIfAborted();
+    if (this.startGeneration !== startGen) {
+      throw Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' });
+    }
+    return result;
+  }
+
+  private async fetchMediaViaFilePeer(
+    deviceId: string,
+    url: string,
+    expectedMimeType: string | undefined,
+    maxBytes: number,
+    startGen: number,
+    signal?: AbortSignal,
+  ): Promise<{ url: string; mimeType: string; size: number; revoke: () => void }> {
+    const assertCurrent = () => {
+      signal?.throwIfAborted();
+      if (this.startGeneration !== startGen) {
+        throw Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' });
+      }
+    };
+
+    return this.enqueueFilePeerTransfer(deviceId, signal, async () => {
+      assertCurrent();
+      // Bind this entire file-stream transfer to the active Agent-Net session so a mid-transfer
+      // session drop never recovers onto Device Link and sends file blocks over the control channel.
+      const sessionLinks = this.sessionLinks;
+      const pinnedStreamId = sessionLinks?.sessionStreamId?.(deviceId) ?? null;
+      const isSameSession = (): boolean => {
+        if (this.startGeneration !== startGen) return false;
+        if (!this.isOutboundOnAgentNetSession(deviceId)) return false;
+        if (this.sessionLinks !== sessionLinks) return false;
+        if (pinnedStreamId !== null && sessionLinks?.sessionStreamId?.(deviceId) !== pinnedStreamId) {
+          return false;
+        }
+        return true;
+      };
+      if (!isSameSession()) {
+        throw new Error('FILE_PEER_UNAVAILABLE');
+      }
+
+      const invokeOnPinnedSession = async <T = unknown>(args: unknown[]): Promise<T> => {
+        if (!isSameSession()) {
+          throw new Error('FILE_PEER_UNAVAILABLE');
+        }
+        if (sessionLinks && typeof sessionLinks.invoke === 'function') {
+          const timeoutMs = resolveRemoteInvokeTimeoutMs(FILE_PEER_CHANNEL, args, 'desktop');
+          const res = await sessionLinks.invoke(
+            deviceId,
+            { channel: FILE_PEER_CHANNEL, args },
+            timeoutMs,
+            {
+              preSend: () => {
+                if (!isSameSession()) {
+                  throw new Error('FILE_PEER_UNAVAILABLE');
+                }
+              },
+            },
+          );
+          if (!res.ok) {
+            const code = res.error?.code ?? 'REMOTE_ERROR';
+            const message = res.error?.message ?? 'Remote invocation failed';
+            throw Object.assign(new Error(`[${code}] ${message}`), { code, deviceAnswered: true });
+          }
+          return res.result as T;
+        }
+        return this.invoke<T>(deviceId, FILE_PEER_CHANNEL, args);
+      };
+
+      let connection: string | null = null;
+      const openStreamConn = async (): Promise<string> => {
+        const openPromise = invokeOnPinnedSession<{ connection?: unknown }>([
+          { action: 'stream-open' },
+        ]);
+        // Prevent unhandled rejection if caller aborts before the RPC rejects.
+        openPromise.catch(() => undefined);
+        let opened: { connection?: unknown };
+        try {
+          opened = await raceWithAbort(openPromise, signal);
+        } catch (err) {
+          // If aborted while `stream-open` is still in flight, close the host slot as soon as
+          // the late reply arrives within the same account/session.
+          void openPromise
+            .then((lateOpened) => {
+              if (
+                typeof lateOpened?.connection === 'string' &&
+                lateOpened.connection &&
+                isSameSession()
+              ) {
+                void invokeOnPinnedSession([
+                  { action: 'close', connection: lateOpened.connection },
+                ]).catch(() => undefined);
+              }
+            })
+            .catch(() => undefined);
+          throw err;
+        }
+        if (typeof opened?.connection !== 'string' || !opened.connection) {
+          throw new Error('FILE_PEER_UNAVAILABLE');
+        }
+        // Record connection before assertCurrent() so `finally` frees it if aborted right on settlement.
+        connection = opened.connection;
+        assertCurrent();
+        return connection;
+      };
+
+      try {
+        try {
+          connection = await openStreamConn();
+        } catch (err) {
+          if (signal?.aborted || this.startGeneration !== startGen || !isSameSession()) throw err;
+          const msg = err instanceof Error ? err.message : String(err);
+          if (!msg.includes('FILE_PEER_UNAVAILABLE')) throw err;
+          await new Promise<void>((resolve, reject) => {
+            if (signal?.aborted) {
+              reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+              return;
+            }
+            const timer = setTimeout(() => {
+              signal?.removeEventListener('abort', onAbort);
+              resolve();
+            }, 400);
+            const onAbort = () => {
+              clearTimeout(timer);
+              reject(signal!.reason ?? new DOMException('Aborted', 'AbortError'));
+            };
+            signal?.addEventListener('abort', onAbort, { once: true });
+          });
+          assertCurrent();
+          connection = await openStreamConn();
+        }
+
+        const openedFile = await raceWithAbort(
+          invokeOnPinnedSession<{
+            ticket?: unknown;
+            size?: unknown;
+            mimeType?: unknown;
+          }>([{ action: 'open', connection, url }]),
+          signal,
+        );
+        assertCurrent();
+
+        const ticket = typeof openedFile?.ticket === 'string' ? openedFile.ticket : '';
+        const size = typeof openedFile?.size === 'number' ? openedFile.size : -1;
+        if (!ticket || !Number.isSafeInteger(size) || size < 0) {
+          throw new Error('FILE_PEER_UNAVAILABLE');
+        }
+        if (size > MAX_BROWSER_IN_MEMORY_MEDIA_BYTES) {
+          throw new Error('MEDIA_TOO_LARGE_FOR_BROWSER');
+        }
+        if (size > maxBytes) {
+          throw createMediaExceedsMaxBytesError(size, maxBytes);
+        }
+
+        const mimeType =
+          typeof openedFile?.mimeType === 'string' && openedFile.mimeType
+            ? openedFile.mimeType
+            : expectedMimeType || 'application/octet-stream';
+        const out = new Uint8Array(size);
+        const STREAM_READS_IN_FLIGHT = 4;
+        const queue: Array<{ offset: number; bytes: number; data: Promise<unknown> }> = [];
+        let next = 0;
+        let queuedEnd = false;
+
+        const fill = () => {
+          while (
+            queue.length < STREAM_READS_IN_FLIGHT &&
+            !queuedEnd &&
+            !signal?.aborted &&
+            isSameSession()
+          ) {
+            const bytes = Math.min(FILE_PEER_WRITE_BATCH_BYTES, size - next);
+            const data = invokeOnPinnedSession<unknown>([
+              {
+                action: 'stream-read',
+                connection,
+                ticket,
+                offset: next,
+                maxBytes: Math.max(1, bytes),
+              },
+            ]);
+            // Prevent unhandled rejections if an earlier block fails or caller aborts.
+            data.catch(() => undefined);
+            queue.push({ offset: next, bytes, data });
+            next += bytes;
+            if (bytes === 0) queuedEnd = true;
+          }
+        };
+
+        fill();
+        while (queue.length > 0) {
+          assertCurrent();
+          const block = queue.shift()!;
+          const base64 = await raceWithAbort(block.data, signal);
+          assertCurrent();
+          if (typeof base64 !== 'string') {
+            throw new Error('FILE_PEER_BLOCK');
+          }
+          if (block.bytes === 0) {
+            if (base64 !== '') {
+              throw new Error('FILE_PEER_BLOCK');
+            }
+            break;
+          }
+          if (!this.decodeBase64Into(base64, out, block.offset, block.bytes)) {
+            throw new Error('FILE_PEER_BLOCK');
+          }
+          fill();
+        }
+        if (!queuedEnd) {
+          throw new Error('FILE_PEER_UNAVAILABLE');
+        }
+
+        assertCurrent();
+        const blob = new Blob([out], { type: mimeType });
+        const objectUrl = URL.createObjectURL(blob);
+        return {
+          url: objectUrl,
+          mimeType: blob.type || mimeType,
+          size,
+          revoke: () => URL.revokeObjectURL(objectUrl),
+        };
+      } finally {
+        // Only send `close` on the same pinned session; if the session dropped, the host's
+        // `stopFilePeerStreams` already releases session-bound connections automatically.
+        if (connection && isSameSession()) {
+          void invokeOnPinnedSession([{ action: 'close', connection }]).catch(() => undefined);
+        }
+      }
+    });
+  }
+
   async fetchRemoteMedia(
     deviceId: string,
     url: string,
-    opts?: { thumbnail?: boolean; sha256?: string; cacheVersion?: string; signal?: AbortSignal },
-  ): Promise<{ url: string; mimeType: string; size: number; revoke?: () => void }> {
+    opts?: {
+      thumbnail?: boolean;
+      sha256?: string;
+      cacheVersion?: string;
+      maxBytes?: number;
+      requireBoundedPreflight?: boolean;
+      signal?: AbortSignal;
+    },
+  ): Promise<{ url: string; mimeType: string; size: number; revoke?: () => void; expiresAt?: number }> {
     const localHit = sentMediaPreviewCache.lookup(url, opts?.sha256);
     if (localHit) {
       return { url: localHit.url, mimeType: localHit.mimeType, size: localHit.size };
@@ -5302,6 +5706,14 @@ export class BrowserNaraController {
     }
 
     const useThumbnail = opts?.thumbnail !== false;
+    const explicitMaxBytes =
+      typeof opts?.maxBytes === 'number' && Number.isFinite(opts.maxBytes) && opts.maxBytes > 0
+        ? opts.maxBytes
+        : null;
+    const inMemoryMaxBytes =
+      explicitMaxBytes !== null
+        ? Math.min(explicitMaxBytes, MAX_BROWSER_IN_MEMORY_MEDIA_BYTES)
+        : MAX_BROWSER_IN_MEMORY_MEDIA_BYTES;
     const cacheKey = useThumbnail ? buildRemoteThumbCacheKey(deviceId, url, opts?.cacheVersion) : null;
     if (cacheKey) {
       const cachedThumb = remoteMediaCache.get(cacheKey);
@@ -5336,39 +5748,43 @@ export class BrowserNaraController {
         .catch(() => undefined);
     };
 
-    const fetchOnce = async (skipCache: boolean, signal?: AbortSignal) => {
-      assertCurrent(signal);
-      const fetched = await this.invoke<{
-        ossKey?: string;
-        mimeType?: string;
-        size?: number;
-        inlineBase64?: string;
-      }>(deviceId, DL_MEDIA_FETCH_CHANNEL, [
-        {
-          url,
-          ...(useThumbnail ? { thumbnail: true } : {}),
-          ...(skipCache ? { skipCache: true } : {}),
-        },
-      ]);
-      const ossKey = typeof fetched?.ossKey === 'string' ? fetched.ossKey : '';
+    type MediaFetchReply = {
+      ossKey?: string;
+      mimeType?: string;
+      size?: number;
+      inlineBase64?: string;
+      transferRequired?: boolean;
+    };
 
+    const resolveOssKey = async (
+      fetched: MediaFetchReply,
+      signal?: AbortSignal,
+    ): Promise<{
+      url: string;
+      mimeType: string;
+      size: number;
+      revoke?: () => void;
+      expiresAt?: number;
+    }> => {
+      const ossKey = typeof fetched?.ossKey === 'string' ? fetched.ossKey : '';
       try {
         assertCurrent(signal);
-
-        if (typeof fetched?.inlineBase64 === 'string' && fetched.inlineBase64.length > 0) {
-          const mimeType = fetched.mimeType || 'image/webp';
-          return {
-            url: `data:${mimeType};base64,${fetched.inlineBase64}`,
-            mimeType,
-            size: typeof fetched.size === 'number' ? fetched.size : 0,
-          };
-        }
-
         if (!ossKey) {
           throw new Error('Remote media fetch returned empty key');
         }
 
+        if (
+          typeof fetched.size === 'number' &&
+          explicitMaxBytes !== null &&
+          fetched.size > explicitMaxBytes
+        ) {
+          throw createMediaExceedsMaxBytesError(fetched.size, explicitMaxBytes);
+        }
+
         if (isAgentNetMediaReference(ossKey)) {
+          if (typeof fetched.size === 'number' && fetched.size > MAX_BROWSER_IN_MEMORY_MEDIA_BYTES) {
+            throw new Error('MEDIA_TOO_LARGE_FOR_BROWSER');
+          }
           if (
             (!this.agentNetApi || !this.agentNetIdentity) &&
             !this.agentNetRefused &&
@@ -5437,24 +5853,214 @@ export class BrowserNaraController {
       }
     };
 
-    const runWithRetry = async (signal?: AbortSignal) => {
+    const invokeMediaFetchWithLateCleanup = async (
+      reqPayload: Record<string, unknown>,
+      signal?: AbortSignal,
+    ): Promise<MediaFetchReply> => {
+      const invokePromise = this.invoke<MediaFetchReply>(deviceId, DL_MEDIA_FETCH_CHANNEL, [
+        reqPayload,
+      ]);
+      invokePromise.catch(() => undefined);
+      let reply: MediaFetchReply;
       try {
-        return await fetchOnce(false, signal);
+        reply = await raceWithAbort(invokePromise, signal);
+      } catch (error) {
+        // If caller aborts while the host is still uploading a one-off encrypted object,
+        // clean up the late object once the reply arrives within the same account session.
+        void invokePromise
+          .then((late) => {
+            if (
+              this.startGeneration === startGen &&
+              typeof late?.ossKey === 'string' &&
+              late.ossKey
+            ) {
+              cleanupOneOffAgentNetMedia(late.ossKey);
+            }
+          })
+          .catch(() => undefined);
+        throw error;
+      }
+      if (signal?.aborted || this.startGeneration !== startGen) {
+        if (
+          this.startGeneration === startGen &&
+          typeof reply?.ossKey === 'string' &&
+          reply.ossKey
+        ) {
+          cleanupOneOffAgentNetMedia(reply.ossKey);
+        }
+        assertCurrent(signal);
+      }
+      return reply;
+    };
+
+    const fetchViaUploadOnce = async (skipCache: boolean, signal?: AbortSignal) => {
+      assertCurrent(signal);
+      const fetched = await invokeMediaFetchWithLateCleanup(
+        {
+          url,
+          ...(useThumbnail ? { thumbnail: true } : {}),
+          ...(skipCache ? { skipCache: true } : {}),
+        },
+        signal,
+      );
+
+      if (typeof fetched?.inlineBase64 === 'string' && fetched.inlineBase64.length > 0) {
+        const mimeType = fetched.mimeType || 'image/webp';
+        return {
+          url: `data:${mimeType};base64,${fetched.inlineBase64}`,
+          mimeType,
+          size: typeof fetched.size === 'number' ? fetched.size : 0,
+        };
+      }
+
+      return resolveOssKey(fetched, signal);
+    };
+
+    const runUploadWithRetry = async (signal?: AbortSignal) => {
+      try {
+        return await fetchViaUploadOnce(false, signal);
       } catch (error) {
         const status =
           error && typeof error === 'object' ? (error as { status?: unknown }).status : undefined;
         const code =
           error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
         if (status === 404 || code === 'NOT_FOUND') {
-          return fetchOnce(true, signal);
+          return fetchViaUploadOnce(true, signal);
         }
         throw error;
       }
     };
 
+    const isFilePeerRecoverableError = (error: unknown): boolean => {
+      if (!error || typeof error !== 'object') return false;
+      const err = error as { code?: unknown; message?: unknown };
+      if (err.code === 'SESSION_CHANGED' || err.code === 'MEDIA_EXCEEDS_MAX_BYTES') return false;
+      const msg = typeof err.message === 'string' ? err.message : '';
+      return (
+        err.code === 'CHANNEL_NOT_ALLOWED' ||
+        msg.includes('FILE_PEER_UNAVAILABLE') ||
+        msg.includes('FILE_PEER_BLOCK') ||
+        msg.includes('FILE_PEER_TIMEOUT')
+      );
+    };
+
+    const fetchViaPrepareOrFilePeer = async (signal?: AbortSignal) => {
+      assertCurrent(signal);
+      // Automatic previews must not trigger unbounded uploads on older hosts that ignore `prepareOnly`.
+      let preflightCaps: { supported: boolean; streamTransport: boolean; transientError: unknown } | null = null;
+      if (opts?.requireBoundedPreflight) {
+        preflightCaps = await this.getFilePeerCaps(deviceId, startGen, signal);
+        assertCurrent(signal);
+        if (preflightCaps.transientError) {
+          throw preflightCaps.transientError;
+        }
+        if (!preflightCaps.supported) {
+          throw createMediaPreflightUnsupportedError();
+        }
+      }
+
+      const prepared = await invokeMediaFetchWithLateCleanup({ url, prepareOnly: true }, signal);
+
+      if (
+        typeof prepared?.inlineBase64 === 'string' &&
+        (prepared.inlineBase64.length > 0 || prepared.size === 0)
+      ) {
+        const bytes = this.decodeBase64Bytes(prepared.inlineBase64);
+        if (!bytes) {
+          throw new Error('Invalid inline media payload');
+        }
+        const size = typeof prepared.size === 'number' ? prepared.size : bytes.byteLength;
+        if (explicitMaxBytes !== null && size > explicitMaxBytes) {
+          throw createMediaExceedsMaxBytesError(size, explicitMaxBytes);
+        }
+        if (size > MAX_BROWSER_IN_MEMORY_MEDIA_BYTES) {
+          throw new Error('MEDIA_TOO_LARGE_FOR_BROWSER');
+        }
+        const mimeType = prepared.mimeType || 'application/octet-stream';
+        const blob = new Blob([bytes as BlobPart], { type: mimeType });
+        const objectUrl = URL.createObjectURL(blob);
+        return {
+          url: objectUrl,
+          mimeType: blob.type || mimeType,
+          size: bytes.byteLength,
+          revoke: () => URL.revokeObjectURL(objectUrl),
+        };
+      }
+
+      if (prepared?.transferRequired === true) {
+        const declaredSize = typeof prepared.size === 'number' ? prepared.size : 0;
+        if (explicitMaxBytes !== null && declaredSize > explicitMaxBytes) {
+          throw createMediaExceedsMaxBytesError(declaredSize, explicitMaxBytes);
+        }
+
+        if (this.isOutboundOnAgentNetSession(deviceId)) {
+          const caps = preflightCaps ?? (await this.getFilePeerCaps(deviceId, startGen, signal));
+          if (caps.streamTransport) {
+            if (declaredSize > MAX_BROWSER_IN_MEMORY_MEDIA_BYTES) {
+              throw new Error('MEDIA_TOO_LARGE_FOR_BROWSER');
+            }
+            try {
+              return await this.fetchMediaViaFilePeer(
+                deviceId,
+                url,
+                prepared.mimeType,
+                inMemoryMaxBytes,
+                startGen,
+                signal,
+              );
+            } catch (error) {
+              if (signal?.aborted || this.startGeneration !== startGen || !isFilePeerRecoverableError(error)) {
+                throw error;
+              }
+            }
+          }
+        }
+        return runUploadWithRetry(signal);
+      }
+
+      // Compatibility path: older host ignored `prepareOnly` and returned an OSS key directly.
+      // Preserve one-shot stale-cache recovery (`skipCache: true`) on 404/NOT_FOUND.
+      try {
+        return await resolveOssKey(prepared, signal);
+      } catch (error) {
+        const status =
+          error && typeof error === 'object' ? (error as { status?: unknown }).status : undefined;
+        const code =
+          error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+        if (status === 404 || code === 'NOT_FOUND') {
+          return fetchViaUploadOnce(true, signal);
+        }
+        throw error;
+      }
+    };
+
+    const runFetch = async (signal?: AbortSignal) => {
+      if (!useThumbnail) {
+        return fetchViaPrepareOrFilePeer(signal);
+      }
+      try {
+        return await runUploadWithRetry(signal);
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        const shouldRescueEncryptedPeer =
+          this.isKnownAgentNetPeer(deviceId) &&
+          !this.isPeerAgentNetFallbackAuthenticated(deviceId) &&
+          (msg.includes('AGENT_NET_ENCRYPTED_MEDIA_REQUIRED') ||
+            msg.includes('AGENT_NET_ENCRYPTED_MEDIA_TARGET_REQUIRED'));
+        if (!shouldRescueEncryptedPeer || signal?.aborted || this.startGeneration !== startGen) {
+          throw error;
+        }
+        try {
+          return await fetchViaPrepareOrFilePeer(signal);
+        } catch {
+          throw error;
+        }
+      }
+    };
+
     if (cacheKey) {
       // Cache owns the lifecycle of shared thumbnail fetches; do not tie shared work to one caller's abort signal.
-      const entry = await remoteMediaCache.getOrLoad(cacheKey, () => runWithRetry(undefined));
+      const entry = await remoteMediaCache.getOrLoad(cacheKey, () => runFetch(undefined));
       assertCurrent(opts?.signal);
       return {
         url: entry.url,
@@ -5463,6 +6069,6 @@ export class BrowserNaraController {
       };
     }
 
-    return runWithRetry(opts?.signal);
+    return runFetch(opts?.signal);
   }
 }

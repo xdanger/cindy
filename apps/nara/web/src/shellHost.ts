@@ -50,6 +50,7 @@ export interface NaraShellSingletons {
   diagnosticsReporter?: unknown;
   sentMediaPreviewCache?: unknown;
   remoteMediaCache?: unknown;
+  remoteVideoCache?: unknown;
   richAnswerStore?: unknown;
   slashCommandCache?: unknown;
   /** In-flight `/version.json` lookup shared by chunk-failure recovery (`moduleLoadRecovery.ts`). */

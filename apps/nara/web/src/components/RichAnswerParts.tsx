@@ -10,7 +10,7 @@ import { repairMermaidSource } from '@cindy/maker-shared/mermaid-autofix';
 import { api } from '../api';
 import { applyBrowserDownloadSizeCap } from '../desktopMedia';
 import { useI18n } from '../i18n';
-import { DesktopFileDownloadButton } from './DesktopMediaViews';
+import { DesktopFileDownloadButton, DesktopVideoPreview, isManagedVideoUrl } from './DesktopMediaViews';
 import { useModalFocusScope } from './ThreadActionModals';
 
 type Katex = (typeof import('katex'))['default'];
@@ -145,9 +145,43 @@ export function RichDiagram({ text }: { text: string }) {
   return <div className="rich-answer-diagram" dangerouslySetInnerHTML={{ __html: current.svg }} />;
 }
 
-/** Video or audio that lives on the device: its bytes are fetched when the viewer presses
- * play, then it plays in place. Files too large for the browser fall back to a download. */
-export function RichDeviceMedia({ kind, executorId, executorOnline, fetchUrl, fileName, label }: {
+/** Video or audio that lives on the device: managed videos (`cindy-media://`, `xdt-video://`)
+ * preview inline when scrolled into view; local path video/audio fetches on a click. */
+export function RichDeviceMedia(props: {
+  kind: 'video' | 'audio';
+  executorId: string;
+  executorOnline: boolean;
+  fetchUrl: string;
+  fileName: string;
+  label: string;
+  visible?: boolean;
+  cacheVersion?: string;
+}) {
+  if (props.kind === 'video' && isManagedVideoUrl(props.fetchUrl)) {
+    return (
+      <DesktopVideoPreview
+        executorId={props.executorId}
+        executorOnline={props.executorOnline}
+        fetchUrl={props.fetchUrl}
+        fileName={props.fileName}
+        label={props.label}
+        visible={props.visible ?? true}
+        autoPreview={true}
+        cacheVersion={props.cacheVersion}
+      />
+    );
+  }
+  return <RichClickToPlayMedia {...props} />;
+}
+
+function RichClickToPlayMedia({
+  kind,
+  executorId,
+  executorOnline,
+  fetchUrl,
+  fileName,
+  label,
+}: {
   kind: 'video' | 'audio';
   executorId: string;
   executorOnline: boolean;

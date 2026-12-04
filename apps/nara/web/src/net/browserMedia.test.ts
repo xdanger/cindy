@@ -21,6 +21,7 @@ import {
 } from '../attachments';
 import { deriveIdentityFromSeed } from './browserCrypto';
 import {
+  RemoteMediaCache,
   compressBrowserImageForUpload,
   computeOfficialAgentNetSlot,
   encryptedMediaSize,
@@ -420,5 +421,60 @@ describe('browserMedia & client-aligned attachment protocol', () => {
     const compressedStatic = await compressBrowserImageForUpload(staticPng, 'image/png', { transform });
     expect(transform).toHaveBeenCalledTimes(1);
     expect(compressedStatic?.blob.size).toBe(128);
+  });
+
+  // Basis: Mounted video players must keep their object URL valid even after LRU eviction until they
+  // unmount/release, and shared in-flight loads must cancel only when the last active consumer aborts.
+  // Coverage gap: RemoteMediaCache had no tests for lease pinning or refcounted consumer cancellation.
+  // Minimal failing input: 2-entry cache evicts a pinned entry; two consumers join one load and abort sequentially.
+  // Tier: unit
+  it('defers revoking pinned RemoteMediaCache entries until release and aborts in-flight loads when last consumer leaves', async () => {
+    const cache = new RemoteMediaCache({ maxEntries: 1, maxTotalBytes: 100 });
+    const revokeA = vi.fn();
+    const revokeB = vi.fn();
+
+    const leaseA = await cache.acquireOrLoad('k-a', async () => ({
+      url: 'blob:a',
+      mimeType: 'video/mp4',
+      size: 60,
+      revoke: revokeA,
+    }));
+    const leaseB = await cache.acquireOrLoad('k-b', async () => ({
+      url: 'blob:b',
+      mimeType: 'video/mp4',
+      size: 60,
+      revoke: revokeB,
+    }));
+
+    // k-a was evicted from the cache map, but its URL must stay alive while leaseA is held.
+    expect(cache.get('k-a')).toBeNull();
+    expect(revokeA).not.toHaveBeenCalled();
+    leaseA.release();
+    expect(revokeA).toHaveBeenCalledTimes(1);
+    leaseB.release();
+
+    // Consumer-refcounted cancellation: first consumer leaving does NOT abort shared load; last consumer does.
+    let sharedSignal: AbortSignal | null = null;
+    const c1 = new AbortController();
+    const c2 = new AbortController();
+    const loadSpy = vi.fn(
+      (sig: AbortSignal) =>
+        new Promise<{ url: string; mimeType: string; size: number }>((_resolve, reject) => {
+          sharedSignal = sig;
+          sig.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+        }),
+    );
+
+    const p1 = cache.acquireOrLoad('k-c', loadSpy, c1.signal);
+    const p2 = cache.acquireOrLoad('k-c', loadSpy, c2.signal);
+    expect(loadSpy).toHaveBeenCalledTimes(1);
+
+    c1.abort();
+    await expect(p1).rejects.toThrow();
+    expect(sharedSignal!.aborted).toBe(false);
+
+    c2.abort();
+    await expect(p2).rejects.toThrow();
+    expect(sharedSignal!.aborted).toBe(true);
   });
 });

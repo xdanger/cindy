@@ -6689,6 +6689,190 @@ a.nara-pr-card:focus-visible {
   margin-top: 8px;
 }
 
+.nara-msg-videos-grid {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.nara-video-card {
+  position: relative;
+  display: inline-flex;
+  max-width: min(100%, 480px);
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--nara-border);
+  background: #000000;
+}
+
+.nara-msg-videos-grid.is-multi .nara-video-card {
+  max-width: min(100%, 280px);
+}
+
+.nara-video-el {
+  display: block;
+  max-width: 100%;
+  max-height: min(40vh, 420px);
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  background: #000000;
+}
+
+.nara-msg-videos-grid.is-multi .nara-video-el {
+  max-height: 260px;
+}
+
+.nara-video-action-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(15, 15, 20, 0.64);
+  color: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(6px);
+  opacity: 0;
+  transition: opacity 0.14s ease, background 0.12s ease;
+  cursor: pointer;
+}
+
+.nara-video-card:hover .nara-video-action-btn,
+.nara-video-card:focus-within .nara-video-action-btn,
+.nara-video-action-btn.is-error,
+.nara-video-action-btn.is-done {
+  opacity: 1;
+}
+
+.nara-video-action-btn:hover:not(:disabled) {
+  background: rgba(15, 15, 20, 0.84);
+}
+
+.nara-video-action-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.nara-video-action-btn.is-error {
+  color: #fca5a5;
+  border-color: rgba(248, 113, 113, 0.45);
+}
+
+.nara-video-action-btn.is-done {
+  color: #86efac;
+}
+
+@media (hover: none) {
+  .nara-video-action-btn {
+    opacity: 1;
+  }
+}
+
+.nara-video-placeholder {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(100%, 340px);
+  min-height: 40px;
+  padding: 6px 8px 6px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--nara-border);
+  background: color-mix(in srgb, var(--nara-surface) 76%, transparent);
+  color: var(--nara-fg);
+}
+
+.nara-video-placeholder.is-error {
+  border-color: color-mix(in srgb, var(--nara-red, #dc2626) 45%, var(--nara-border));
+}
+
+.nara-video-placeholder.is-offline {
+  opacity: 0.72;
+}
+
+.nara-video-play-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  border: 1px solid var(--nara-border);
+  background: var(--nara-elevated);
+  color: var(--nara-fg);
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.nara-video-play-btn:hover:not(:disabled) {
+  background: var(--nara-hover);
+  border-color: var(--nara-border-strong);
+}
+
+.nara-video-play-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.nara-video-placeholder-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+
+.nara-video-placeholder-name {
+  font-size: 0.78125rem;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nara-video-placeholder-size {
+  font-size: 0.6875rem;
+  line-height: 1.25;
+  color: var(--nara-fg-muted);
+}
+
+.nara-video-placeholder-dl {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  color: var(--nara-fg-muted);
+  flex-shrink: 0;
+  margin-left: auto;
+  cursor: pointer;
+  transition: color 0.12s ease, background 0.12s ease;
+}
+
+.nara-video-placeholder-dl:hover:not(:disabled) {
+  color: var(--nara-fg);
+  background: var(--nara-hover);
+}
+
+.nara-video-placeholder-dl:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.nara-video-placeholder-dl.is-error {
+  color: var(--nara-red, #dc2626);
+}
+
+.nara-video-placeholder-dl.is-done {
+  color: var(--nara-green, #16a34a);
+}
+
 .nara-lightbox-backdrop {
   position: fixed;
   inset: 0;
@@ -6799,6 +6983,11 @@ a.nara-pr-card:focus-visible {
   background: var(--nara-elevated);
   box-shadow: var(--nara-shadow-modal);
   animation: nara-file-preview-rise 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.nara-file-preview.is-html {
+  width: min(1160px, 100%);
+  height: min(880px, 100%);
 }
 
 @keyframes nara-file-preview-fade {
@@ -6920,6 +7109,22 @@ a.nara-pr-card:focus-visible {
 
 .nara-file-preview-body.is-document {
   padding: 20px 28px 32px;
+}
+
+.nara-file-preview-body.is-html {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: #ffffff;
+}
+
+.nara-file-preview-html {
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: block;
+  background: #ffffff;
 }
 
 .nara-file-preview-body.is-source {

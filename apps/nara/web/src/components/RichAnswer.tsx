@@ -373,6 +373,8 @@ function RichPlayableMedia({ kind, src, alt, mediaContext }: {
         fetchUrl={resolved.fetchUrl}
         fileName={resolved.fileName}
         label={alt || resolved.fileName}
+        visible={mediaContext.visible}
+        cacheVersion={mediaContext.cacheScope}
       />
     );
   }

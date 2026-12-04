@@ -37,10 +37,15 @@ import {
 } from './draftSync';
 import {
   MAX_BROWSER_IN_MEMORY_MEDIA_BYTES,
+  MEDIA_EXCEEDS_MAX_BYTES_CODE,
   buildRemoteThumbCacheKey,
+  buildRemoteVideoCacheKey,
   formatMediaUploadError,
+  isMediaPreflightUnsupportedError,
   isTransientAgentNetMediaError,
+  parseMediaExceedsMaxBytesError,
   remoteMediaCache,
+  remoteVideoCache,
   sentMediaPreviewCache,
 } from './net/browserMedia';
 import {
@@ -107,6 +112,7 @@ shell.host.singletons.threadDraftSync = threadDraftSync;
 shell.host.singletons.diagnosticsReporter = diagnosticsReporter;
 shell.host.singletons.sentMediaPreviewCache = sentMediaPreviewCache;
 shell.host.singletons.remoteMediaCache = remoteMediaCache;
+shell.host.singletons.remoteVideoCache = remoteVideoCache;
 type ShellRuntimeModuleContract = {
   [K in keyof typeof SHELL_RUNTIME_MODULE_EXPORTS]: Record<
     (typeof SHELL_RUNTIME_MODULE_EXPORTS)[K][number],
@@ -129,10 +135,15 @@ const runtimeModules: ShellRuntimeModuleContract = {
   },
   'net/browserMedia': {
     MAX_BROWSER_IN_MEMORY_MEDIA_BYTES,
+    MEDIA_EXCEEDS_MAX_BYTES_CODE,
     buildRemoteThumbCacheKey,
+    buildRemoteVideoCacheKey,
     formatMediaUploadError,
+    isMediaPreflightUnsupportedError,
     isTransientAgentNetMediaError,
+    parseMediaExceedsMaxBytesError,
     remoteMediaCache,
+    remoteVideoCache,
     sentMediaPreviewCache,
   },
   'net/threads': {
