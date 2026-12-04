@@ -1560,7 +1560,8 @@ button:disabled {
   50% { opacity: 0.45; transform: scale(0.85); }
 }
 
-/* A working task breathes instead of spinning: a green dot inside a soft halo. */
+/* A working task breathes instead of spinning. The dot itself stays solid so it reads at any
+   point in the cycle; the breath is its halo swelling and fading. */
 .nara-working-light {
   position: relative;
   width: 7px;
@@ -1583,19 +1584,30 @@ button:disabled {
 }
 
 @keyframes nara-working-breathe {
-  0%, 100% { opacity: 0.55; }
-  50% { opacity: 1; }
+  0%, 100% { transform: scale(0.86); }
+  50% { transform: scale(1); }
 }
 
 @keyframes nara-working-halo {
-  0%, 100% { opacity: 0; transform: scale(0.6); }
-  50% { opacity: 0.26; transform: scale(1); }
+  0%, 100% { opacity: 0; transform: scale(0.55); }
+  50% { opacity: 0.32; transform: scale(1); }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .nara-working-light,
   .nara-working-light::after {
     animation: none;
+  }
+}
+
+/* Forced colors repaint fills with the page background, so the dot takes the text color. */
+@media (forced-colors: active) {
+  .nara-working-light {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+  .nara-working-light::after {
+    display: none;
   }
 }
 
