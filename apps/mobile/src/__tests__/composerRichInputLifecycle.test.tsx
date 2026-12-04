@@ -269,7 +269,6 @@ it.each([false, true])('restores queue-edit draft without losing later typing or
     composerDocumentRef, draftRef: { current: '' }, pendingSkillSelectionRef: { current: null },
     composerDocumentProjectedText, composerDraftSource: source, sessionId: 'task',
     voiceDictionaryLearningTrackerRef: { current: null }, saveComposerDocumentDraft, saveComposerDraft,
-    inspectVoiceRefinementUndoDraft: vi.fn(),
   });
   onChangeDocument.mockImplementation(pageCallback('applyRichComposerChange', { applyComposerDocument, queueEditingRef, messageEditingRef: { current: null } }));
   const exitQueueEdit = pageCallback('exitQueueEdit', {
@@ -667,7 +666,6 @@ it.each(['empty', 'follow-up', 'not-cleared', 'cancelled'] as const)('preserves 
     composerDocumentRef, draftRef: { current: '' }, pendingSkillSelectionRef: { current: null },
     composerDocumentProjectedText, composerDraftSource: source, sessionId: 'task',
     voiceDictionaryLearningTrackerRef: { current: null }, saveComposerDocumentDraft, saveComposerDraft: vi.fn(),
-    inspectVoiceRefinementUndoDraft: vi.fn(),
   });
   const editing = { clientId: 'queue-1' };
   const restore = pageCallback('restoreDraftAfterFailure', {
@@ -723,6 +721,8 @@ it('dismisses the new-task keyboard on Send before async preparation finishes', 
     runtimePendingRef: { current: false },
     pluginEnginePick: null,
     remoteAgentPick: null,
+    activeHostModelGroup: null,
+    activeDraftSourceRouteId: null,
     planModeCapability: true,
     deviceProvidersRef: { current: { ready: false } },
     draft: { agentKind: 'claude', model: 'm1', providerId: 'p1', permissionMode: 'ask', firstMessage: '看图' },
