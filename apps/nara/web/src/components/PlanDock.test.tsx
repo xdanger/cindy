@@ -29,6 +29,7 @@ vi.hoisted(() => {
 import {
   applyLivePlanRewrite,
   deriveThreadPlan,
+  replayLivePlanRewrites,
   type DeriveThreadPlanOptions,
   type ThreadPlan,
 } from '../agentPlan';
@@ -177,6 +178,22 @@ describe('deriveThreadPlan', () => {
     });
     expect(deriveThreadPlan(closed)?.retired).toBe(true);
     expect(deriveThreadPlan(reopened, null, { inTurn: true })?.retired).toBe(false);
+  });
+
+  it('puts a rewrite back on top of a history read that started before it', () => {
+    // The read left before the rewrite and answers with the older row.
+    const answer = [user('u1'), updatePlan('plan:t1', ['in_progress', 'pending'])];
+    const rewrites = [
+      { threadId: 'dev-1::s1', rev: 8, event: { name: 'update_plan', toolUseId: 'plan:t1', input: { plan: steps('completed', 'in_progress') } } },
+    ];
+    expect(progressOf(deriveThreadPlan(replayLivePlanRewrites(answer, rewrites, 'dev-1::s1', 7)))).toEqual([
+      'completed',
+      'in_progress',
+    ]);
+    // A read that started after the rewrite already saw it, or something newer: it stands.
+    expect(replayLivePlanRewrites(answer, rewrites, 'dev-1::s1', 8)).toBe(answer);
+    // Another thread's rewrite never applies.
+    expect(replayLivePlanRewrites(answer, rewrites, 'dev-1::s2', 0)).toBe(answer);
   });
 
   it('reads a Claude task list whose result is stored as JSON text', () => {

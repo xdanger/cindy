@@ -248,3 +248,28 @@ export function applyLivePlanRewrite(
   next[index] = { ...messages[index]!, content: { ...rest, input } };
   return next;
 }
+
+/** A live plan rewrite, stamped with the live-event revision it arrived at. */
+export interface LivePlanRewrite {
+  threadId: string;
+  rev: number;
+  event: Record<string, unknown>;
+}
+
+/**
+ * A history read that was in flight when a rewrite arrived may answer with the row as it was
+ * before. Rewrites newer than the read's start are applied again on top of its result.
+ */
+export function replayLivePlanRewrites<T extends readonly RawMessage[]>(
+  messages: T,
+  rewrites: readonly LivePlanRewrite[],
+  threadId: string,
+  readStartedAtRev: number,
+): T {
+  let next: readonly RawMessage[] = messages;
+  for (const rewrite of rewrites) {
+    if (rewrite.threadId !== threadId || rewrite.rev <= readStartedAtRev) continue;
+    next = applyLivePlanRewrite(next, rewrite.event);
+  }
+  return next as T;
+}
