@@ -367,12 +367,12 @@ async function promotePendingShell() {
 // Reads app HTML in full before answering, so a deadline set by the caller also covers a body
 // that stalls after the headers arrived, and remembers it as the next offline shell. The
 // lifetime is registered synchronously so a reply that lands after the deadline is still kept.
-function fetchShellReply(event, network) {
+function fetchShellReply(event, network, signal) {
   const order = ++shellRequests;
   let remembered;
   const reply = network.then(async (response) => {
     if (!isCacheableShell(response)) return response;
-    const html = await response.text();
+    const html = await readText(response, signal);
     if (html.includes(APP_SHELL_MARKER)) remembered = rememberShell(html, response.headers, order);
     return new Response(html, { status: 200, statusText: response.statusText, headers: response.headers });
   });
@@ -380,9 +380,36 @@ function fetchShellReply(event, network) {
   return reply;
 }
 
+// `response.text()` cannot be interrupted. Reading through a reader lets `signal` cancel the body
+// itself, which also covers a navigation preload reply that no fetch() signal can reach.
+async function readText(response, signal) {
+  if (!signal || !response.body) return response.text();
+  const reader = response.body.getReader();
+  const cancel = () => reader.cancel().catch(() => undefined);
+  signal.addEventListener('abort', cancel, { once: true });
+  try {
+    const decoder = new TextDecoder();
+    let text = '';
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      text += decoder.decode(value, { stream: true });
+    }
+    if (signal.aborted) throw new Error('Shell reply abandoned');
+    return text + decoder.decode();
+  } finally {
+    signal.removeEventListener('abort', cancel);
+  }
+}
+
 async function fetchNavigation(event, signal) {
   try {
-    const preloaded = await event.preloadResponse;
+    // A preload whose headers never arrive must not outlive the signal either. Once it fires,
+    // the fetch below rejects at once and the event stops keeping the worker alive.
+    const preloaded = await new Promise((resolve, reject) => {
+      signal.addEventListener('abort', () => reject(new Error('Shell reply abandoned')), { once: true });
+      Promise.resolve(event.preloadResponse).then(resolve, reject);
+    });
     if (preloaded) return preloaded;
   } catch {
     // Preload failed or was cancelled; fetch normally.
@@ -395,7 +422,7 @@ async function respondWithNavigation(event) {
   // Passing our own signal replaces the request's, so keep honouring a navigation the user cancels.
   const pageSignal = event.request.signal;
   if (pageSignal) pageSignal.addEventListener('abort', () => abandon.abort(), { once: true });
-  const reply = fetchShellReply(event, fetchNavigation(event, abandon.signal));
+  const reply = fetchShellReply(event, fetchNavigation(event, abandon.signal), abandon.signal);
   const shell = await readShell();
   if (!shell) return reply;
   let response;

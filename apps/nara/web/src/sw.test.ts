@@ -163,6 +163,7 @@ function startWorker(storage = new FakeCacheStorage()) {
       Response,
       Headers,
       AbortController,
+      TextDecoder,
       // Share the faked clock with the worker realm.
       Date,
       setTimeout: (...args: Parameters<typeof setTimeout>) => setTimeout(...args),
@@ -181,7 +182,7 @@ function startWorker(storage = new FakeCacheStorage()) {
     for (let i = 0; i < lifetimes.length; i += 1) await lifetimes[i];
   }
 
-  function dispatchFetch(req: RequestLike, preloadResponse?: Response) {
+  function dispatchFetch(req: RequestLike, preloadResponse?: Response | Promise<Response>) {
     const lifetimes: Array<Promise<unknown>> = [];
     let response: Promise<Response> | undefined;
     listeners.get('fetch')?.({
@@ -493,6 +494,41 @@ describe('service worker page navigations', () => {
     expect(signal.aborted).toBe(true);
     // The worker is no longer kept alive for it.
     await dead.idle();
+  });
+
+  // Navigation preload replies are handed over by the browser, so no fetch() abort signal reaches them.
+  it.each([
+    ['headers', () => ({ preload: new Promise<Response>(() => undefined), cancelled: null })],
+    [
+      'body',
+      () => {
+        const cancelled = vi.fn();
+        const body = new ReadableStream<Uint8Array>({ cancel: cancelled });
+        return { preload: reply(body, { contentType: 'text/html' }), cancelled };
+      },
+    ],
+  ])('lets go of a navigation preload whose %s are still stalled 30 s after the cached shell answered', async (_label, stall) => {
+    const worker = startWorker();
+    worker.scope.fetch.mockResolvedValueOnce(html(page('build 1')));
+    await worker.load(navigate('/'));
+    worker.scope.fetch.mockImplementation(async (_input, init) => {
+      if (init?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      return html(page('unexpected second request'));
+    });
+
+    const { preload, cancelled } = stall();
+    const dead = worker.dispatchFetch(navigate('/threads'), preload);
+    const released = vi.fn();
+    void dead.idle().then(released);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(await (await dead.response!).text()).toBe(page('build 1'));
+
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(released).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(released).toHaveBeenCalledTimes(1);
+    if (cancelled) expect(cancelled).toHaveBeenCalledTimes(1);
+    expect(await openOffline(worker)).toBe(page('build 1'));
   });
 
   it('does not let a reply that started earlier replace the shell of a later request', async () => {
