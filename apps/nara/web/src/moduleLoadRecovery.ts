@@ -24,6 +24,41 @@ export function isModuleLoadError(error: unknown): boolean {
   return false;
 }
 
+/**
+ * Replaces this tab's UI bundle with the live one when a UI-only deploy has superseded it, which
+ * is what leaves its hashed chunks missing. Keeps every Thin Shell connection. Resolves true once
+ * the new bundle is mounted; false when no such deploy is live or the Thin Shell itself changed.
+ */
+export async function swapToLiveUiBundle(
+  host: NaraShellHost | null | undefined,
+  options: {
+    fetchImpl?: typeof fetch;
+    /** Checked once the live version is known; true abandons the swap before anything loads. */
+    isCancelled?: () => boolean;
+    /** Checked right before the staged bundle replaces the mounted one. */
+    shouldCommit?: () => boolean;
+  } = {},
+): Promise<boolean> {
+  if (!host || !host.runtimeVersion || host.runtimeVersion === 'dev') return false;
+  const manifest = await fetchVersionManifest(options.fetchImpl);
+  if (options.isCancelled?.()) return false;
+  if (
+    !manifest ||
+    manifest.runtimeVersion !== host.runtimeVersion ||
+    manifest.version === host.currentUiVersion ||
+    !isSafeUiBundleManifest(manifest.ui)
+  ) {
+    return false;
+  }
+  const outcome = await host.swapUi({
+    version: manifest.version,
+    uiVersion: manifest.uiVersion,
+    ui: manifest.ui,
+    ...(options.shouldCommit ? { shouldCommit: options.shouldCommit } : {}),
+  });
+  return outcome === 'swapped';
+}
+
 function readRetryState(
   storage: Pick<Storage, 'getItem'> | null | undefined,
   nowMs: number,
@@ -181,30 +216,16 @@ export function installModuleLoadRecovery(
       waitingForOnline = true;
       return;
     }
-    if (host && host.runtimeVersion && host.runtimeVersion !== 'dev') {
-      try {
-        const manifest = await fetchVersionManifest(fetchImpl);
-        if (disposed) return;
-        if (
-          manifest &&
-          manifest.runtimeVersion === host.runtimeVersion &&
-          manifest.version !== host.currentUiVersion &&
-          isSafeUiBundleManifest(manifest.ui)
-        ) {
-          const outcome = await host.swapUi({
-            version: manifest.version,
-            uiVersion: manifest.uiVersion,
-            ui: manifest.ui,
-          });
-          if (outcome === 'swapped') {
-            clearScheduledReload();
-            waitingForOnline = false;
-            return;
-          }
-        }
-      } catch {
-        // Fall through to backed-off full reload
+    try {
+      const swapped = await swapToLiveUiBundle(host, { fetchImpl, isCancelled: () => disposed });
+      if (disposed) return;
+      if (swapped) {
+        clearScheduledReload();
+        waitingForOnline = false;
+        return;
       }
+    } catch {
+      // Fall through to backed-off full reload
     }
     scheduleFallbackReload();
   };

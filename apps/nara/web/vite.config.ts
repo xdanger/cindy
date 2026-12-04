@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { defineConfig, type Plugin } from 'vite';
+import { defineConfig, type Plugin, type Rollup } from 'vite';
 import react from '@vitejs/plugin-react';
 import { naraReleaseArtifactsPlugin, resolveNaraBuildVersion } from './buildPlugins';
 import { SHELL_RUNTIME_MODULE_EXPORTS } from './shellRuntimeExports';
@@ -160,6 +160,72 @@ function naraShellCatalogGuardPlugin(): Plugin {
   };
 }
 
+// Vite's dynamic-import helper. Every chunk that lazy-loads another one imports it, including
+// the Mermaid diagram chunks, so it must live in a stable chunk: left in the main UI chunk it
+// makes ~2 MB of diagram code change hash on every UI deploy.
+const VITE_PRELOAD_HELPER_ID = '\0vite/preload-helper.js';
+
+/** Third-party code that changes far less often than the app, split out so it stays cached. */
+const UI_VENDOR_GROUPS: readonly { name: string; isRoot: (id: string, npmPackage: string | null) => boolean }[] = [
+  {
+    name: 'vendor-react',
+    isRoot: (id, pkg) =>
+      pkg === 'react' || pkg === 'react-dom' || pkg === 'scheduler' || id === VITE_PRELOAD_HELPER_ID,
+  },
+  {
+    name: 'vendor-tiptap',
+    isRoot: (_id, pkg) => pkg !== null && (pkg.startsWith('@tiptap/') || pkg.startsWith('prosemirror-')),
+  },
+  {
+    name: 'vendor-markdown',
+    isRoot: (_id, pkg) => pkg === 'react-markdown' || pkg === 'remark-gfm' || pkg === 'remark-cjk-friendly',
+  },
+  {
+    name: 'vendor-models',
+    isRoot: (id) => id.includes('/packages/model-providers/'),
+  },
+];
+
+function npmPackageOf(id: string): string | null {
+  const marker = '/node_modules/';
+  const at = id.lastIndexOf(marker);
+  if (at < 0) return null;
+  const [scopeOrName, name] = id.slice(at + marker.length).split('/');
+  if (!scopeOrName) return null;
+  return scopeOrName.startsWith('@') && name ? `${scopeOrName}/${name}` : scopeOrName;
+}
+
+/**
+ * Assigns each vendor group its root packages plus everything they statically import, so a
+ * vendor chunk never imports an app chunk. That closure is what keeps vendor chunk hashes
+ * identical across app-only edits: a chunk's hash covers the file names of its imports.
+ * `build-web.mjs` verifies the invariant on the emitted manifest.
+ */
+function createUiVendorChunks(): Rollup.GetManualChunk {
+  let assignment: Map<string, string> | null = null;
+  return (id, { getModuleIds, getModuleInfo }) => {
+    if (!assignment) {
+      const assigned = new Map<string, string>();
+      const allIds = [...getModuleIds()];
+      for (const group of UI_VENDOR_GROUPS) {
+        const queue = allIds.filter((moduleId) => {
+          // Rollup ids use forward slashes on every platform except for a few plugin-made ones.
+          const normalizedId = moduleId.replace(/\\/g, '/');
+          return group.isRoot(normalizedId, npmPackageOf(normalizedId));
+        });
+        while (queue.length > 0) {
+          const moduleId = queue.pop()!;
+          if (assigned.has(moduleId)) continue;
+          assigned.set(moduleId, group.name);
+          queue.push(...(getModuleInfo(moduleId)?.importedIds ?? []));
+        }
+      }
+      assignment = assigned;
+    }
+    return assignment.get(id);
+  };
+}
+
 export default defineConfig(({ mode }) => {
   const buildTarget = process.env.NARA_BUILD_TARGET?.trim() || 'default';
   const buildVersion = resolveNaraBuildVersion(mode, repoRoot);
@@ -187,6 +253,7 @@ export default defineConfig(({ mode }) => {
             ui: path.resolve(__dirname, 'src/ui-entry.tsx'),
           },
           preserveEntrySignatures: 'exports-only',
+          output: { manualChunks: createUiVendorChunks() },
         },
       },
     };

@@ -5,7 +5,7 @@
 // Tier: unit (jsdom; ThreadView's browser runtime imports need it)
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.hoisted(() => {
   const store = new Map<string, string>();
@@ -28,6 +28,7 @@ import { I18nProvider } from '../i18n';
 import { clearRichAnswerViewState, mergeRichAnswerViewState } from '../richAnswerHost';
 import { buildTranscriptItems, type TranscriptItem } from '../transcriptModel';
 import type { RawMessage, StreamingState, UnifiedThread } from '../types';
+import { preloadRichAnswer } from './AssistantBody';
 import { ThreadView, TranscriptItemRow } from './ThreadView';
 
 type Op = { id: string; kind: string; parent?: string; props?: Record<string, unknown> };
@@ -76,6 +77,10 @@ async function settle(): Promise<void> {
 }
 
 describe('Answer components in assistant replies', () => {
+  // The component renderer is its own chunk; the app fetches it ahead of the first reply that
+  // needs it, after which a block draws in the same render pass as its reply.
+  beforeAll(() => preloadRichAnswer());
+
   let container: HTMLDivElement;
   let root: Root;
 
