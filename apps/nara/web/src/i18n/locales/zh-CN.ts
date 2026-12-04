@@ -233,7 +233,6 @@ const zhCN: MessageCatalog = {
   'thread.pr.checks.running': '运行中',
   'thread.pr.checks.passed': '通过',
   'thread.pr.checks.skipped': '跳过',
-  'thread.pr.review.approved': '已批准',
   'thread.pr.headline.merged': '已合并',
   'thread.pr.headline.closed': '已关闭',
   'thread.pr.headline.draft': '草稿',

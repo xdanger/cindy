@@ -2226,7 +2226,11 @@ export class BrowserNaraRuntime {
       case 'getWorktreeRemovalPreview':
         return this.getWorktreeRemovalPreview(args[0] as string);
       case 'getThreadPrStatus':
-        return this.getThreadPrStatus(args[0] as string, ctx.signal);
+        return this.getThreadPrStatus(
+          args[0] as string,
+          Array.isArray(args[1]) ? (args[1] as string[]) : [],
+          ctx.signal,
+        );
       case 'executeTaskTags':
         return this.executeTaskTags(args[0] as string, args[1] as TaskTagRequest);
       case 'moveThreadToProject':
@@ -7009,23 +7013,35 @@ export class BrowserNaraRuntime {
    * computer holds for it. Throws when the computer cannot be asked, so the caller keeps what it
    * shows; a status that could not be read comes back as null beside its request.
    *
+   * `skipStatusFor` names requests (by status key) whose status is not asked for and comes back
+   * null: the links are always read in full, so a request unlinked elsewhere still disappears.
+   *
    * Once `signal` is aborted (nobody is looking at the task any more) no further call is sent:
    * the links may already be on their way back, but the status calls after them are not made.
    */
-  async getThreadPrStatus(threadId: string, signal?: AbortSignal): Promise<ThreadPrEntry[]> {
+  async getThreadPrStatus(
+    threadId: string,
+    skipStatusFor: readonly string[] = [],
+    signal?: AbortSignal,
+  ): Promise<ThreadPrEntry[]> {
     const parsed = parseThreadKey(threadId);
     if (!parsed) return [];
-    return this.runOrProxy('getThreadPrStatus', [threadId], async () => {
+    return this.runOrProxy('getThreadPrStatus', [threadId, skipStatusFor], async () => {
       const invoke = this.usageInvoke(signal);
       const refs = selectSessionPrRefs(
         await invoke(parsed.executorId, 'git-context:pr-refs:list', [parsed.sessionId]),
       );
       if (refs.length === 0) return [];
+      // A merged request cannot change again; the caller keeps the status it already has for it.
+      const skip = new Set(skipStatusFor);
+      const queries = refs.filter((ref) => !skip.has(prStatusKey(ref))).map(prStatusQuery);
       let statuses: PrStatusResult[] = [];
       try {
-        statuses = await remotePrStatuses(refs.map(prStatusQuery), parsed.sessionId, (channel, args) =>
-          invoke(parsed.executorId, channel, args),
-        );
+        if (queries.length > 0) {
+          statuses = await remotePrStatuses(queries, parsed.sessionId, (channel, args) =>
+            invoke(parsed.executorId, channel, args),
+          );
+        }
       } catch (error) {
         if (signal?.aborted) throw error;
         // The requests are still worth showing; their status follows on the next read.

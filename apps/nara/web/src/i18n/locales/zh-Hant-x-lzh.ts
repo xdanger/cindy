@@ -286,7 +286,6 @@ const zhHantLzh: MessageCatalog = {
   'thread.pr.checks.running': '方行',
   'thread.pr.checks.passed': '過',
   'thread.pr.checks.skipped': '略',
-  'thread.pr.review.approved': '已准',
   'thread.pr.headline.merged': '已併',
   'thread.pr.headline.closed': '已閉',
   'thread.pr.headline.draft': '草稿',

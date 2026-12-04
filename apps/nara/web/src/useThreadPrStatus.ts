@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { PR_STATUS_REFRESH_INTERVAL_MS } from '@cindy/maker-shared';
 import { api } from './api';
-import { isLivePrEntry, mergePrEntries, type ThreadPrEntry } from './prStatus';
+import { isLivePrEntry, mergePrEntries, mergedPrKeys, sortPrEntries, type ThreadPrEntry } from './prStatus';
 import { threadPrCache } from './threadPrStatusCache';
 
 /** The computer answers status reads from a cache of about a minute; asking sooner returns the same. */
@@ -31,18 +31,26 @@ function stopReading(threadId: string): void {
   aborters.get(threadId)?.abort();
 }
 
-/** One read per task at a time, shared by whoever asks. Resolves false when nothing was learned. */
-function readThreadPrStatus(threadId: string): Promise<boolean> {
+/**
+ * One read per task at a time, shared by whoever asks. Resolves false when nothing was learned.
+ * A `routine` read (a timer's) does not ask again about merged requests, which cannot change
+ * state; a read for a cue asks about all of them, so a retitled or vanished one is noticed.
+ */
+function readThreadPrStatus(threadId: string, routine: boolean): Promise<boolean> {
   const pending = inflight.get(threadId);
   if (pending) return pending;
   const startedIn = threadPrCache.generation;
   const aborter = new AbortController();
   aborters.set(threadId, aborter);
   const read = api
-    .getThreadPrStatus(threadId, aborter.signal)
+    .getThreadPrStatus(
+      threadId,
+      routine ? mergedPrKeys(cache.get(threadId)?.entries ?? EMPTY) : [],
+      aborter.signal,
+    )
     .then((next) => {
       if (startedIn !== threadPrCache.generation) return false;
-      const entries = mergePrEntries(cache.get(threadId)?.entries ?? EMPTY, next);
+      const entries = sortPrEntries(mergePrEntries(cache.get(threadId)?.entries ?? EMPTY, next));
       cache.delete(threadId);
       cache.set(threadId, { entries, fetchedAt: Date.now() });
       if (cache.size > MAX_CACHED_THREADS) {
@@ -121,7 +129,7 @@ export function useThreadPrStatus({
         cueWaiting = true;
         return;
       }
-      const learned = await readThreadPrStatus(threadId);
+      const learned = await readThreadPrStatus(threadId, !afterCue);
       if (disposed || startedIn !== threadPrCache.generation) return;
       if (document.hidden) {
         // Cut short by the page being hidden, or answered into a hidden page: look again on return.

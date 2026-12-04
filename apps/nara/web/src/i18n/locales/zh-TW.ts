@@ -286,7 +286,6 @@ const zhTW: MessageCatalog = {
   'thread.pr.checks.running': '執行中',
   'thread.pr.checks.passed': '通過',
   'thread.pr.checks.skipped': '略過',
-  'thread.pr.review.approved': '已核准',
   'thread.pr.headline.merged': '已合併',
   'thread.pr.headline.closed': '已關閉',
   'thread.pr.headline.draft': '草稿',
