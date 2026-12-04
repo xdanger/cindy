@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { PR_STATUS_REFRESH_INTERVAL_MS } from '@cindy/maker-shared';
 import { api } from './api';
-import { isLivePrEntry, mergePrEntries, type ThreadPrEntry } from './prStatus';
+import { isLivePrEntry, mergePrEntries, mergedPrKeys, sortPrEntries, type ThreadPrEntry } from './prStatus';
 import { threadPrCache } from './threadPrStatusCache';
 
 /** The computer answers status reads from a cache of about a minute; asking sooner returns the same. */
@@ -39,10 +39,10 @@ function readThreadPrStatus(threadId: string): Promise<boolean> {
   const aborter = new AbortController();
   aborters.set(threadId, aborter);
   const read = api
-    .getThreadPrStatus(threadId, aborter.signal)
+    .getThreadPrStatus(threadId, mergedPrKeys(cache.get(threadId)?.entries ?? EMPTY), aborter.signal)
     .then((next) => {
       if (startedIn !== threadPrCache.generation) return false;
-      const entries = mergePrEntries(cache.get(threadId)?.entries ?? EMPTY, next);
+      const entries = sortPrEntries(mergePrEntries(cache.get(threadId)?.entries ?? EMPTY, next));
       cache.delete(threadId);
       cache.set(threadId, { entries, fetchedAt: Date.now() });
       if (cache.size > MAX_CACHED_THREADS) {

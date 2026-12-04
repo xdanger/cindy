@@ -280,7 +280,6 @@ const de: MessageCatalog = {
   'thread.pr.checks.running': 'Läuft',
   'thread.pr.checks.passed': 'Bestanden',
   'thread.pr.checks.skipped': 'Übersprungen',
-  'thread.pr.review.approved': 'Genehmigt',
   'thread.pr.headline.merged': 'Gemergt',
   'thread.pr.headline.closed': 'Geschlossen',
   'thread.pr.headline.draft': 'Entwurf',

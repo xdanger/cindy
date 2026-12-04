@@ -280,7 +280,6 @@ const es: MessageCatalog = {
   'thread.pr.checks.running': 'En ejecución',
   'thread.pr.checks.passed': 'Superadas',
   'thread.pr.checks.skipped': 'Omitidas',
-  'thread.pr.review.approved': 'Aprobada',
   'thread.pr.headline.merged': 'Fusionada',
   'thread.pr.headline.closed': 'Cerrada',
   'thread.pr.headline.draft': 'Borrador',

@@ -280,7 +280,6 @@ const ko: MessageCatalog = {
   'thread.pr.checks.running': '실행 중',
   'thread.pr.checks.passed': '통과',
   'thread.pr.checks.skipped': '건너뜀',
-  'thread.pr.review.approved': '승인됨',
   'thread.pr.headline.merged': '병합됨',
   'thread.pr.headline.closed': '닫힘',
   'thread.pr.headline.draft': '초안',

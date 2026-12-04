@@ -1,10 +1,4 @@
-import {
-  MAX_STATUS_QUERIES,
-  parseSessionPrUrl,
-  prStatusKey,
-  type PrStatusResult,
-  type SessionPrRef,
-} from '@cindy/maker-shared';
+import { parseSessionPrUrl, prStatusKey, type PrStatusResult, type SessionPrRef } from '@cindy/maker-shared';
 import type { TranscriptItem } from './transcriptModel';
 
 /** One pull or merge request linked to a task, with the status its computer last reported. */
@@ -12,13 +6,18 @@ export interface ThreadPrEntry {
   ref: SessionPrRef;
   /** null until the computer has answered for this request. */
   status: PrStatusResult | null;
+  /** When this browser last saw the request's status change, by its own clock. */
+  changedAt?: number;
 }
 
 export type OkPrStatus = Extract<PrStatusResult, { ok: true }>;
 
+/** A task shows its most recent requests; one that has gathered more keeps the newest. */
+export const MAX_PR_CARDS = 12;
+
 /**
- * The requests a task shows, in the order desktop's title bar uses: pinned first, then the
- * viewer's own order, then the most recently mentioned. Removed and malformed entries are dropped.
+ * The requests a task shows: the most recently mentioned, newest first. Removed and malformed
+ * entries are dropped.
  */
 export function selectSessionPrRefs(raw: unknown): SessionPrRef[] {
   if (!Array.isArray(raw)) return [];
@@ -47,14 +46,7 @@ export function selectSessionPrRefs(raw: unknown): SessionPrRef[] {
     seen.add(key);
     refs.push(ref);
   }
-  return refs
-    .sort(
-      (a, b) =>
-        Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) ||
-        (b.priority ?? 0) - (a.priority ?? 0) ||
-        (b.lastSeenAt ?? 0) - (a.lastSeenAt ?? 0),
-    )
-    .slice(0, MAX_STATUS_QUERIES);
+  return refs.sort((a, b) => (b.lastSeenAt ?? 0) - (a.lastSeenAt ?? 0)).slice(0, MAX_PR_CARDS);
 }
 
 /** A read that failed without the computer saying anything definite about the request. */
@@ -62,21 +54,73 @@ function isUnclearFailure(status: PrStatusResult | null): boolean {
   return status === null || (!status.ok && (status.reason === 'fetch-failed' || status.reason === 'no-token'));
 }
 
+/** Everything a card draws from a status; two statuses with the same signature look the same. */
+function statusSignature(status: PrStatusResult | null): string {
+  if (!status?.ok) return status ? `!${status.reason}` : '';
+  const checks = status.checks;
+  return [
+    status.status,
+    checks ? `${checks.failed}/${checks.pending}/${checks.passed}/${checks.skipped}` : '',
+    status.unresolvedCount ?? '',
+    status.mergeState ?? '',
+    status.conflicts ?? '',
+    status.reviewDecision ?? '',
+    status.headSha ?? '',
+  ].join('|');
+}
+
 /**
  * Applies a fresh read over what is shown. A request whose status could not be read this time
  * keeps its last known one: a merged request must not fall back to looking unknown. A request the
  * computer says is gone, or cannot read at all, does not keep a status it no longer has.
+ *
+ * A request whose status differs from the one shown before is stamped with `now`, which moves it
+ * to the front. The first status seen for a request is not a change.
  */
 export function mergePrEntries(
   previous: readonly ThreadPrEntry[],
   next: readonly ThreadPrEntry[],
+  now: number = Date.now(),
 ): ThreadPrEntry[] {
   return next.map((entry) => {
-    if (entry.status?.ok || !isUnclearFailure(entry.status)) return entry;
-    const key = prStatusKey(entry.ref);
-    const carried = previous.find((item) => prStatusKey(item.ref) === key)?.status;
-    return carried?.ok ? { ref: entry.ref, status: carried } : entry;
+    const before = previous.find((item) => prStatusKey(item.ref) === prStatusKey(entry.ref));
+    const kept = before?.changedAt !== undefined ? { changedAt: before.changedAt } : {};
+    if (!entry.status?.ok && isUnclearFailure(entry.status)) {
+      return before?.status?.ok ? { ref: entry.ref, status: before.status, ...kept } : { ...entry, ...kept };
+    }
+    const changed = before?.status != null && statusSignature(before.status) !== statusSignature(entry.status);
+    return { ref: entry.ref, status: entry.status, ...(changed ? { changedAt: now } : kept) };
   });
+}
+
+/**
+ * A request title as a card shows it: without a leading `type(scope):` label, which says little
+ * and would use up the few characters a card has. The full title stays in the hover text.
+ */
+export function prCardTitle(title: string): string {
+  const trimmed = title.trim();
+  const rest = trimmed.replace(
+    /^(?:feat|fix|perf|refactor|docs|test|chore|build|ci|style|revert)(?:\([^)\n]*\))?!?:\s+/i,
+    '',
+  );
+  return rest || trimmed;
+}
+
+/** When a request was last active for this task: mentioned in it, or seen to change. */
+export function prActivityAt(entry: ThreadPrEntry): number {
+  return Math.max(entry.ref.lastSeenAt ?? 0, entry.changedAt ?? 0);
+}
+
+/** Most recently active first; the request number settles ties so the order never flickers. */
+export function sortPrEntries(entries: readonly ThreadPrEntry[]): ThreadPrEntry[] {
+  return [...entries].sort((a, b) => prActivityAt(b) - prActivityAt(a) || b.ref.prNumber - a.ref.prNumber);
+}
+
+/** Requests whose status can no longer change, which a read need not ask about again. */
+export function mergedPrKeys(entries: readonly ThreadPrEntry[]): string[] {
+  return entries.flatMap((entry) =>
+    entry.status?.ok && entry.status.status === 'merged' ? [prStatusKey(entry.ref)] : [],
+  );
 }
 
 /**

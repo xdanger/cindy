@@ -8,11 +8,16 @@
 import { describe, expect, it } from 'vitest';
 import type { PrStatusResult, SessionPrRef } from '@cindy/maker-shared';
 import {
+  MAX_PR_CARDS,
   derivePrSignal,
   isLivePrEntry,
   mergePrEntries,
+  mergedPrKeys,
+  prActivityAt,
+  prCardTitle,
   resolvePrHeadline,
   selectSessionPrRefs,
+  sortPrEntries,
   type ThreadPrEntry,
 } from './prStatus';
 import { buildTranscriptItems } from './transcriptModel';
@@ -45,21 +50,25 @@ const ok = (prNumber: number, patch?: Partial<Extract<PrStatusResult, { ok: true
 });
 
 describe('selectSessionPrRefs', () => {
-  it('orders like the title bar, drops removed and malformed links, and shows at most three', () => {
+  it('keeps the most recently mentioned requests, newest first, and drops removed and malformed links', () => {
     const selected = selectSessionPrRefs([
       ref(1),
       ref(2, { removedAt: 5 }),
+      // Pinning orders desktop's title bar; here only recency does.
       ref(3, { pinned: true }),
       ref(4),
       ref(5),
-      ref(6, { priority: 2 }),
       { owner: 'acme', repo: 'app', prNumber: 0 },
       { owner: 'acme', prNumber: 9 },
       null,
       ref(5),
     ]);
-    expect(selected.map((item) => item.prNumber)).toEqual([3, 6, 5]);
+    expect(selected.map((item) => item.prNumber)).toEqual([5, 4, 3, 1]);
     expect(selectSessionPrRefs({ not: 'a list' })).toEqual([]);
+    // A task that has gathered more than a strip can use keeps the newest.
+    const many = selectSessionPrRefs(Array.from({ length: 30 }, (_, i) => ref(i + 1)));
+    expect(many).toHaveLength(MAX_PR_CARDS);
+    expect(many[0]!.prNumber).toBe(30);
   });
 });
 
@@ -77,6 +86,63 @@ describe('mergePrEntries', () => {
     // A fresh answer always wins.
     const closed = ok(1, { status: 'closed' });
     expect(mergePrEntries([merged], [{ ref: ref(1), status: closed }])[0]!.status).toEqual(closed);
+  });
+
+  it('stamps a request when its status changes, and only then', () => {
+    const running = ok(1, { checks: { total: 3, failed: 0, passed: 1, pending: 2, skipped: 0 } });
+    const first = mergePrEntries([], [{ ref: ref(1), status: running }], 1_000);
+    // The first status seen is not a change: opening a task must not reshuffle its cards.
+    expect(first[0]!.changedAt).toBeUndefined();
+    // The same status again, or a read that came back empty, changes nothing.
+    expect(mergePrEntries(first, [{ ref: ref(1), status: { ...running, observedAt: 9 } }], 2_000)[0]!.changedAt).toBeUndefined();
+    expect(mergePrEntries(first, [{ ref: ref(1), status: null }], 2_000)[0]!.changedAt).toBeUndefined();
+    const passed = ok(1, { checks: { total: 3, failed: 0, passed: 3, pending: 0, skipped: 0 } });
+    const second = mergePrEntries(first, [{ ref: ref(1), status: passed }], 3_000);
+    expect(second[0]!.changedAt).toBe(3_000);
+    // The stamp is kept until the next change.
+    expect(mergePrEntries(second, [{ ref: ref(1), status: passed }], 4_000)[0]!.changedAt).toBe(3_000);
+  });
+});
+
+describe('sortPrEntries', () => {
+  it('puts the most recently active request first, whether it was mentioned or seen to change', () => {
+    const entries = [
+      { ref: ref(1, { lastSeenAt: 100 }), status: ok(1) },
+      { ref: ref(2, { lastSeenAt: 300 }), status: ok(2) },
+      { ref: ref(3, { lastSeenAt: 200 }), status: ok(3) },
+    ];
+    expect(sortPrEntries(entries).map((item) => item.ref.prNumber)).toEqual([2, 3, 1]);
+    // The oldest one's checks finish: it moves to the front.
+    const bumped = [{ ...entries[0]!, changedAt: 500 }, entries[1]!, entries[2]!];
+    expect(sortPrEntries(bumped).map((item) => item.ref.prNumber)).toEqual([1, 2, 3]);
+    expect(prActivityAt(bumped[0]!)).toBe(500);
+  });
+});
+
+describe('mergedPrKeys', () => {
+  it('names only merged requests as settled; a closed one can be reopened', () => {
+    expect(
+      mergedPrKeys([
+        { ref: ref(1), status: ok(1, { status: 'merged' }) },
+        { ref: ref(2), status: ok(2, { status: 'closed' }) },
+        { ref: ref(3), status: ok(3) },
+        { ref: ref(4), status: null },
+      ]),
+    ).toEqual(['github:github.com/acme/app#1']);
+  });
+});
+
+describe('prCardTitle', () => {
+  it.each([
+    ['feat(nara): show provider quotas', 'show provider quotas'],
+    ['fix!: stop the timer', 'stop the timer'],
+    ['Add the thing', 'Add the thing'],
+    // Not a commit-type label: the colon is part of the sentence.
+    ['Note: this is fine', 'Note: this is fine'],
+    ['feat(nara):', 'feat(nara):'],
+    ['Re-land "feat: x"', 'Re-land "feat: x"'],
+  ])('%s', (title, shown) => {
+    expect(prCardTitle(title)).toBe(shown);
   });
 });
 

@@ -225,7 +225,6 @@ export const en = {
   'thread.pr.checks.running': 'Running',
   'thread.pr.checks.passed': 'Passed',
   'thread.pr.checks.skipped': 'Skipped',
-  'thread.pr.review.approved': 'Approved',
   'thread.pr.headline.merged': 'Merged',
   'thread.pr.headline.closed': 'Closed',
   'thread.pr.headline.draft': 'Draft',

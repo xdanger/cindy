@@ -280,7 +280,6 @@ const ja: MessageCatalog = {
   'thread.pr.checks.running': '実行中',
   'thread.pr.checks.passed': '成功',
   'thread.pr.checks.skipped': 'スキップ',
-  'thread.pr.review.approved': '承認済み',
   'thread.pr.headline.merged': 'マージ済み',
   'thread.pr.headline.closed': 'クローズ済み',
   'thread.pr.headline.draft': '下書き',

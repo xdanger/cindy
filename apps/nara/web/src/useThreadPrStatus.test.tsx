@@ -25,7 +25,8 @@ const { getThreadPrStatus } = vi.hoisted(() => {
     },
   };
   Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
-  return { getThreadPrStatus: vi.fn<(threadId: string, signal?: AbortSignal) => Promise<ThreadPrEntry[]>>() };
+  return { getThreadPrStatus:
+      vi.fn<(threadId: string, skip?: readonly string[], signal?: AbortSignal) => Promise<ThreadPrEntry[]>>() };
 });
 vi.mock('./api', () => ({ api: { getThreadPrStatus } }));
 
@@ -114,9 +115,12 @@ describe('useThreadPrStatus', () => {
     await mount();
     await advance(0);
     expect(getThreadPrStatus).toHaveBeenCalledTimes(1);
+    expect(getThreadPrStatus.mock.calls[0]![1]).toEqual([]);
     // One more read after the computer's status cache has turned over, in case the first was stale.
     await advance(65_000);
     expect(getThreadPrStatus).toHaveBeenCalledTimes(2);
+    // A merged request cannot change: later reads fetch the links but not its status again.
+    expect(getThreadPrStatus.mock.calls[1]![1]).toEqual(['github:github.com/acme/app#7']);
     await advance(60 * 60_000);
     expect(getThreadPrStatus).toHaveBeenCalledTimes(2);
   });
@@ -239,7 +243,7 @@ describe('useThreadPrStatus', () => {
   it('stops a read in flight when the page is hidden or the view goes away, and reads again on return', async () => {
     const signals: AbortSignal[] = [];
     getThreadPrStatus.mockImplementation(
-      (_threadId: string, signal?: AbortSignal) =>
+      (_threadId: string, _skip?: readonly string[], signal?: AbortSignal) =>
         new Promise((_resolve, reject) => {
           if (signal) signals.push(signal);
           signal?.addEventListener('abort', () => reject(new Error('aborted')));
@@ -298,61 +302,56 @@ describe('PrStatusPanel', () => {
       );
     });
 
-  it('says what matters about a request and links to it by its identity, not by what was sent back', () => {
+  const cards = () => [...container.querySelectorAll<HTMLElement>('.nara-pr-card')];
+
+  it('draws a request as one link to its page, built from its identity and not from what was sent back', () => {
     const open = entry('open');
     render([
       {
         ref: open.ref,
         status: {
           ...(open.status as Extract<PrStatusResult, { ok: true }>),
+          title: 'feat(app): add the thing',
           // A computer must not be able to point the link anywhere it likes.
           htmlUrl: 'https://evil.example/phish',
           checks: { total: 6, failed: 2, passed: 3, pending: 1, skipped: 0 },
+          unresolvedCount: 3,
         },
       },
     ]);
-    const link = container.querySelector<HTMLAnchorElement>('a.nara-pr-number')!;
-    expect(link.getAttribute('href')).toBe('https://github.com/acme/app/pull/7');
-    expect(link.textContent).toBe('#7');
-    // Read out of context, the link still says which request it is.
-    expect(link.getAttribute('aria-label')).toBe('acme/app#7 · Add the thing');
-    expect(container.querySelector('.nara-pr-title')!.textContent).toBe('Add the thing');
-    expect(container.querySelector('.nara-pr-headline')!.textContent).toBe('2 checks failed');
-    expect(container.querySelector('.nara-pr-meter')).not.toBeNull();
+    const card = container.querySelector<HTMLAnchorElement>('a.nara-pr-card')!;
+    expect(card.getAttribute('href')).toBe('https://github.com/acme/app/pull/7');
+    expect(card.dataset.state).toBe('open');
+    // The card shows the short of it; its name and hover text carry the words.
+    expect(card.querySelector('.nara-pr-card-title')!.textContent).toBe('add the thing');
+    expect(card.querySelector('.nara-pr-card-id')!.textContent).toBe('#7');
+    expect([...card.querySelectorAll('.nara-pr-card-mark')].map((mark) => mark.textContent)).toEqual(['2', '3']);
+    expect(card.querySelector('.nara-pr-meter')).not.toBeNull();
+    expect(card.getAttribute('aria-label')).toBe(
+      'acme/app#7 · feat(app): add the thing · 2 checks failed · Failed 2 · Running 1 · Passed 3 · Unresolved review comments 3',
+    );
   });
 
-  it('opens the row from its title and leaves for the request only from its number', () => {
-    render([entry('open')]);
-    const detail = () => container.querySelector('.nara-pr-detail')!.getAttribute('data-open');
-    const expand = container.querySelector<HTMLButtonElement>('.nara-pr-expand')!;
-    expect(detail()).toBe('false');
-    // The title is no link: a click meant to look closer must not navigate away.
-    expect(container.querySelector('.nara-pr-title')!.closest('a')).toBeNull();
-    act(() => container.querySelector<HTMLElement>('.nara-pr-title')!.click());
-    expect(detail()).toBe('true');
-    expect(expand.getAttribute('aria-expanded')).toBe('true');
-    // Following the number to the request's page leaves the row as it was.
-    const link = container.querySelector<HTMLAnchorElement>('a.nara-pr-number')!;
-    link.addEventListener('click', (event) => event.preventDefault());
-    act(() => link.click());
-    expect(detail()).toBe('true');
-    act(() => expand.click());
-    expect(detail()).toBe('false');
-  });
-
-  it('shows a settled request without a checks bar, and nothing at all when the task has none', () => {
-    render([entry('merged')]);
-    expect(container.querySelector('.nara-pr-headline')!.textContent).toBe('Merged');
-    expect(container.querySelector('.nara-pr-meter')).toBeNull();
+  it('keeps the order it is given and says which repository when the task spans several', () => {
+    const first = entry('merged');
+    const second: ThreadPrEntry = {
+      ref: { ...first.ref, id: 'r2', repo: 'site', prNumber: 12 } as SessionPrRef,
+      status: null,
+    };
+    render([second, first]);
+    expect(cards().map((card) => card.querySelector('.nara-pr-card-id')!.textContent)).toEqual(['site#12', 'app#7']);
+    expect(cards().map((card) => card.dataset.state)).toEqual(['unknown', 'merged']);
+    // A merged request has no checks line and no mark: its border and glyph say it.
+    expect(cards()[1]!.querySelector('.nara-pr-meter')).toBeNull();
+    expect(cards()[1]!.querySelector('.nara-pr-card-mark')).toBeNull();
     render([]);
     expect(container.querySelector('.nara-pr-panel')).toBeNull();
   });
 
-  it('shows a request whose address cannot be built as text, never as a link', () => {
+  it('shows a request whose address cannot be built as a card that is not a link', () => {
     const base = entry('open');
     render([{ ref: { ...base.ref, provider: 'gitlab', host: 'not a host' } as SessionPrRef, status: null }]);
     expect(container.querySelector('a')).toBeNull();
-    expect(container.querySelector('.nara-pr-number')!.textContent).toBe('!7');
-    expect(container.querySelector('.nara-pr-headline')!.textContent).toBe('Status unavailable');
+    expect(container.querySelector('.nara-pr-card-id')!.textContent).toBe('!7');
   });
 });

@@ -2725,7 +2725,11 @@ export class DemoNaraRuntime {
 
   private readonly demoPrReads = new Map<string, number>();
 
-  async getThreadPrStatus(threadId: string, _signal?: AbortSignal): Promise<ThreadPrEntry[]> {
+  async getThreadPrStatus(
+    threadId: string,
+    _skipStatusFor?: readonly string[],
+    _signal?: AbortSignal,
+  ): Promise<ThreadPrEntry[]> {
     const rec = this.records.get(threadId);
     if (!rec) return [];
     const step = this.demoPrReads.get(threadId) ?? 0;

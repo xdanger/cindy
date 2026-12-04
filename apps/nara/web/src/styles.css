@@ -3364,37 +3364,196 @@ button.nara-activity-file:disabled .nara-activity-file-name {
   }
 }
 
-/* Pull request panel. One line per request linked to the task: its state, its checks as
-   proportions of a bar, and the one thing that matters about it now. */
+/* Pull request cards. One row under the conversation, a fixed height however many requests the
+   task has gathered. A card's border and glyph carry its state, its bottom edge its checks. */
 .nara-pr-panel {
   --pr-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --pr-good: var(--nara-green);
   --pr-bad: var(--nara-red);
   --pr-wait: var(--nara-amber);
   --pr-done: var(--nara-tag-purple);
-  container-type: inline-size;
-  display: flex;
-  flex-direction: column;
-  padding: 0 4px 0 9px;
-  border: 1px solid var(--nara-border);
-  border-radius: 12px;
-}
-
-.nara-pr-row {
   min-width: 0;
 }
 
-.nara-pr-row + .nara-pr-row {
-  border-top: 1px solid var(--nara-border);
+/* The strip is padded so a card's focus ring and glow have room, and pulled back out by the same
+   amount so the cards still line up with the column. */
+.nara-pr-strip {
+  display: flex;
+  gap: 8px;
+  margin: -10px -6px -6px;
+  padding: 10px 6px 12px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  /* Chromium ignores ::-webkit-scrollbar while scrollbar-width/color are set. */
+  scrollbar-width: auto;
+  scrollbar-color: auto;
 }
 
-.nara-pr-line {
+/* More cards past an edge: that edge fades out instead of cutting a card off. */
+.nara-pr-panel[data-more-right] .nara-pr-strip {
+  mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent);
+}
+
+.nara-pr-panel[data-more-left] .nara-pr-strip {
+  mask-image: linear-gradient(to right, transparent, #000 36px);
+}
+
+.nara-pr-panel[data-more-left][data-more-right] .nara-pr-strip {
+  mask-image: linear-gradient(to right, transparent, #000 36px, #000 calc(100% - 36px), transparent);
+}
+
+.nara-pr-strip::-webkit-scrollbar {
+  height: 4px;
+}
+
+.nara-pr-strip::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.nara-pr-strip::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--nara-fg-muted) 70%, transparent);
+  border-radius: 999px;
+}
+
+@media (hover: hover) {
+  .nara-pr-strip::-webkit-scrollbar-thumb {
+    background: transparent;
+  }
+
+  .nara-pr-strip:hover::-webkit-scrollbar-thumb,
+  .nara-pr-strip:has(:focus-visible)::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--nara-fg-muted) 70%, transparent);
+  }
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .nara-pr-strip {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--nara-fg-muted) 70%, transparent) transparent;
+  }
+}
+
+.nara-pr-card {
+  --pr-state: var(--nara-fg-muted);
+  position: relative;
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 9px;
+  width: 236px;
+  max-width: 84%;
+  height: 54px;
+  padding: 0 12px 0 10px;
+  border: 1px solid color-mix(in srgb, var(--pr-state) 36%, var(--nara-border));
+  border-radius: 12px;
+  color: var(--nara-fg);
+  text-decoration: none;
+  transition:
+    border-color 0.18s ease,
+    box-shadow 0.24s ease;
+}
+
+.nara-pr-card[data-state='open'] {
+  --pr-state: var(--pr-good);
+}
+
+.nara-pr-card[data-state='merged'] {
+  --pr-state: var(--pr-done);
+}
+
+.nara-pr-card[data-state='closed'] {
+  --pr-state: var(--pr-bad);
+}
+
+/* Pointing at a card brightens its edge and lets a soft glow in its own colour fall off around it.
+   Nothing moves and the surface keeps its colour. */
+a.nara-pr-card:hover,
+a.nara-pr-card:focus-visible {
+  border-color: color-mix(in srgb, var(--pr-state) 72%, var(--nara-border));
+  box-shadow:
+    0 1px 2px color-mix(in srgb, var(--pr-state) 12%, transparent),
+    0 4px 10px color-mix(in srgb, var(--pr-state) 9%, transparent),
+    0 10px 22px color-mix(in srgb, var(--pr-state) 6%, transparent);
+}
+
+a.nara-pr-card:focus-visible {
+  outline: 1.5px solid var(--nara-border-strong);
+  outline-offset: 2px;
+}
+
+/* Lit once when the card's status changes. */
+.nara-pr-card-flash {
+  position: absolute;
+  inset: -1px;
+  border: 1.5px solid var(--pr-state);
+  border-radius: inherit;
+  box-shadow: 0 0 14px color-mix(in srgb, var(--pr-state) 45%, transparent);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.nara-pr-card-main {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.nara-pr-card-title {
+  overflow: hidden;
+  font-size: 0.8125rem;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-pr-card-meta {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
-  min-height: 38px;
-  cursor: pointer;
+  color: var(--nara-fg-muted);
+  font-size: 0.75rem;
+  line-height: 1.3;
+}
+
+.nara-pr-card-id {
+  min-width: 0;
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-pr-card-marks {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 9px;
+  margin-left: auto;
+}
+
+.nara-pr-card-mark,
+.nara-pr-card-mark > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-variant-numeric: tabular-nums;
+}
+
+.nara-pr-card-mark > [data-tone='good'] {
+  color: var(--pr-good);
+}
+
+.nara-pr-card-mark > [data-tone='bad'] {
+  color: var(--pr-bad);
+}
+
+.nara-pr-card-mark > [data-tone='wait'] {
+  color: var(--pr-wait);
 }
 
 .nara-pr-glyph {
@@ -3405,7 +3564,7 @@ button.nara-activity-file:disabled .nara-activity-file-name {
   width: 22px;
   height: 22px;
   border-radius: 50%;
-  color: var(--nara-fg-muted);
+  color: var(--pr-state);
 }
 
 .nara-pr-glyph::before {
@@ -3415,18 +3574,6 @@ button.nara-activity-file:disabled .nara-activity-file-name {
   border-radius: 50%;
   background: currentColor;
   opacity: 0.13;
-}
-
-.nara-pr-glyph[data-state='open'] {
-  color: var(--pr-good);
-}
-
-.nara-pr-glyph[data-state='merged'] {
-  color: var(--pr-done);
-}
-
-.nara-pr-glyph[data-state='closed'] {
-  color: var(--pr-bad);
 }
 
 .nara-pr-glyph-icon {
@@ -3454,70 +3601,17 @@ button.nara-activity-file:disabled .nara-activity-file-name {
   pointer-events: none;
 }
 
-/* The number is the one way out to the request's page, so it alone looks like a link. */
-.nara-pr-number {
-  flex-shrink: 0;
-  color: var(--nara-fg-muted);
-  font-size: 0.84375rem;
-  line-height: 1.45;
-  font-variant-numeric: tabular-nums;
-}
-
-/* Only the number shows, but the area that takes a tap is larger than its few characters. */
-a.nara-pr-number {
-  margin: -8px -6px;
-  padding: 8px 6px;
-  text-decoration: underline;
-  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
-  text-underline-offset: 3px;
-  transition:
-    color 0.16s ease,
-    text-decoration-color 0.16s ease;
-}
-
-a.nara-pr-number:hover,
-a.nara-pr-number:focus-visible {
-  color: var(--nara-fg);
-  text-decoration-color: currentColor;
-}
-
-.nara-pr-expand {
-  display: flex;
-  flex: 1 1 auto;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-  min-height: 38px;
-  margin-left: -3px;
-  color: var(--nara-fg);
-  font-size: 0.84375rem;
-  line-height: 1.45;
-  text-align: left;
-}
-
-.nara-pr-title {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-a.nara-pr-number:focus-visible,
-.nara-pr-expand:focus-visible {
-  outline: 1.5px solid var(--nara-border-strong);
-  outline-offset: 2px;
-  border-radius: 6px;
-}
-
+/* The checks, as proportions of a line along the card's bottom edge. */
 .nara-pr-meter {
+  position: absolute;
+  right: 13px;
+  bottom: -1px;
+  left: 13px;
   display: flex;
-  flex-shrink: 0;
-  width: 48px;
-  height: 4px;
+  height: 2px;
   overflow: hidden;
-  border-radius: 2px;
-  background: color-mix(in srgb, var(--nara-fg-muted) 18%, transparent);
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--nara-fg-muted) 22%, var(--nara-surface));
 }
 
 .nara-pr-meter-part {
@@ -3533,7 +3627,7 @@ a.nara-pr-number:focus-visible,
 }
 
 .nara-pr-meter-part[data-kind='pending'] {
-  background: color-mix(in srgb, var(--pr-wait) 38%, transparent);
+  background: color-mix(in srgb, var(--pr-wait) 42%, var(--nara-surface));
 }
 
 .nara-pr-meter-part[data-kind='passed'] {
@@ -3541,7 +3635,7 @@ a.nara-pr-number:focus-visible,
 }
 
 .nara-pr-meter-part[data-kind='skipped'] {
-  background: color-mix(in srgb, var(--nara-fg-muted) 45%, transparent);
+  background: color-mix(in srgb, var(--nara-fg-muted) 50%, var(--nara-surface));
 }
 
 .nara-pr-meter-sheen {
@@ -3558,160 +3652,6 @@ a.nara-pr-number:focus-visible,
   }
   to {
     transform: translateX(160%);
-  }
-}
-
-.nara-pr-headline {
-  flex-shrink: 0;
-  color: var(--nara-fg-muted);
-  font-size: 0.78125rem;
-  line-height: 1.3;
-  white-space: nowrap;
-}
-
-.nara-pr-row[data-tone='good'] .nara-pr-headline {
-  color: var(--pr-good);
-}
-
-.nara-pr-row[data-tone='bad'] .nara-pr-headline {
-  color: var(--pr-bad);
-}
-
-.nara-pr-row[data-tone='wait'] .nara-pr-headline {
-  color: var(--pr-wait);
-}
-
-.nara-pr-row[data-tone='done'] .nara-pr-headline {
-  color: var(--pr-done);
-}
-
-.nara-pr-chevron {
-  display: grid;
-  flex-shrink: 0;
-  place-items: center;
-  width: 26px;
-  height: 26px;
-  margin-left: -4px;
-}
-
-.nara-pr-line:hover .nara-activity-chevron {
-  opacity: 1;
-}
-
-.nara-pr-detail {
-  display: grid;
-  grid-template-rows: 1fr;
-  transition:
-    grid-template-rows 0.28s var(--pr-ease),
-    opacity 0.2s ease;
-}
-
-.nara-pr-detail[data-open='false'] {
-  grid-template-rows: 0fr;
-  opacity: 0;
-}
-
-.nara-pr-detail-clip {
-  min-height: 0;
-  overflow: hidden;
-}
-
-.nara-pr-detail-body {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 16px;
-  padding: 0 8px 10px 32px;
-  color: var(--nara-fg-muted);
-  font-size: 0.75rem;
-  line-height: 1.5;
-}
-
-.nara-pr-branches,
-.nara-pr-facts {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 2px 6px;
-  min-width: 0;
-}
-
-.nara-pr-facts {
-  gap: 2px 12px;
-}
-
-.nara-pr-branch {
-  min-width: 0;
-  overflow-wrap: anywhere;
-  font-family: var(--font-mono);
-  font-size: 0.71875rem;
-  letter-spacing: -0.01em;
-}
-
-.nara-pr-sep {
-  opacity: 0.6;
-}
-
-.nara-pr-fact {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.nara-pr-fact[data-kind='failed'] {
-  color: var(--pr-bad);
-}
-
-.nara-pr-fact[data-kind='pending'],
-.nara-pr-fact[data-kind='threads'] {
-  color: var(--pr-wait);
-}
-
-.nara-pr-fact[data-kind='passed'] {
-  color: var(--pr-good);
-}
-
-.nara-pr-sr {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-
-/* On a narrow column the headline says what the bar would, and takes a line of its own so a long
-   translation cannot push the link or the details button out of the row. */
-@container (max-width: 440px) {
-  .nara-pr-meter {
-    display: none;
-  }
-  .nara-pr-line {
-    align-items: flex-start;
-    padding: 8px 0;
-    min-height: 0;
-  }
-  .nara-pr-number {
-    line-height: 22px;
-  }
-  .nara-pr-expand {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    column-gap: 6px;
-    min-height: 0;
-    line-height: 22px;
-  }
-  .nara-pr-headline {
-    grid-row: 2;
-    grid-column: 1;
-    white-space: normal;
-  }
-  .nara-pr-chevron {
-    grid-row: 1;
-    grid-column: 2;
-    height: 22px;
   }
 }
 

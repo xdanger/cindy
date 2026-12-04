@@ -280,7 +280,6 @@ const ptBR: MessageCatalog = {
   'thread.pr.checks.running': 'Em execução',
   'thread.pr.checks.passed': 'Aprovadas',
   'thread.pr.checks.skipped': 'Ignoradas',
-  'thread.pr.review.approved': 'Aprovado',
   'thread.pr.headline.merged': 'Mesclado',
   'thread.pr.headline.closed': 'Fechado',
   'thread.pr.headline.draft': 'Rascunho',

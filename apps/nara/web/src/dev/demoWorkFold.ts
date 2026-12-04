@@ -202,58 +202,117 @@ export function buildDemoWorkScript(runId: string): { steps: DemoWorkScriptStep[
   return { steps, totalMs: afterMs + 600 };
 }
 
-function demoRef(sessionId: string, prNumber: number, now: number): SessionPrRef {
-  return {
-    id: `${sessionId}-pr-${prNumber}`,
-    sessionId,
-    owner: 'xdanger',
-    repo: 'cindy',
-    prNumber,
-    url: `https://github.com/xdanger/cindy/pull/${prNumber}`,
-    firstSeenAt: now - 6 * 60 * 1000,
-    lastSeenAt: now - prNumber,
-  } as SessionPrRef;
+type OkStatus = Extract<PrStatusResult, { ok: true }>;
+
+interface DemoPr {
+  number: number;
+  title: string;
+  branch: string;
+  /** Minutes since the task last mentioned it. */
+  seenMinutesAgo: number;
+  status: Partial<OkStatus>;
+  /** Changes applied from the given read on, so a card can be watched moving to the front. */
+  later?: Array<[fromRead: number, patch: Partial<OkStatus>]>;
 }
 
-function demoStatus(prNumber: number, title: string, branch: string, patch: Partial<Extract<PrStatusResult, { ok: true }>>): PrStatusResult {
-  return {
-    ok: true,
-    owner: 'xdanger',
-    repo: 'cindy',
-    prNumber,
-    status: 'open',
-    title,
-    htmlUrl: `https://github.com/xdanger/cindy/pull/${prNumber}`,
-    branch,
-    baseBranch: 'nara',
-    unresolvedCount: 0,
-    ...patch,
-  };
-}
+const checks = (passed: number, pending: number, failed = 0, skipped = 0) => ({
+  total: passed + pending + failed + skipped,
+  failed,
+  passed,
+  pending,
+  skipped,
+});
 
-/** Each read moves the main request one step on: checks running, a failure, the fix, ready, merged. */
-const DEMO_PR_STEPS: Array<Partial<Extract<PrStatusResult, { ok: true }>>> = [
-  { checks: { total: 14, failed: 0, passed: 5, pending: 9, skipped: 0 }, unresolvedCount: 3, mergeState: 'BLOCKED', reviewDecision: 'REVIEW_REQUIRED' },
-  { checks: { total: 14, failed: 1, passed: 9, pending: 4, skipped: 0 }, unresolvedCount: 3, mergeState: 'BLOCKED', reviewDecision: 'REVIEW_REQUIRED' },
-  { checks: { total: 14, failed: 0, passed: 8, pending: 5, skipped: 1 }, unresolvedCount: 0, mergeState: 'BLOCKED', reviewDecision: 'REVIEW_REQUIRED' },
-  { checks: { total: 14, failed: 0, passed: 13, pending: 0, skipped: 1 }, unresolvedCount: 0, mergeState: 'CLEAN', reviewDecision: 'APPROVED' },
-  { status: 'merged', checks: { total: 14, failed: 0, passed: 13, pending: 0, skipped: 1 }, unresolvedCount: 0 },
+const DEMO_PRS: DemoPr[] = [
+  {
+    number: 144,
+    title: 'perf(nara): 侧边栏切换会话前预读本地对话，消除加载闪烁',
+    branch: 'perf/nara-thread-switch-prefetch',
+    seenMinutesAgo: 1,
+    status: { checks: checks(0, 2), mergeState: 'BLOCKED' },
+    later: [[4, { checks: checks(2, 0), mergeState: 'CLEAN' }]],
+  },
+  {
+    number: 129,
+    title: 'feat(nara): show provider quotas and usage in settings',
+    branch: 'feat/nara-provider-usage',
+    seenMinutesAgo: 4,
+    status: { checks: checks(5, 9), unresolvedCount: 3, mergeState: 'BLOCKED', reviewDecision: 'REVIEW_REQUIRED' },
+    later: [
+      [2, { checks: checks(9, 4, 1), unresolvedCount: 3 }],
+      [5, { status: 'merged', checks: checks(13, 0, 0, 1), unresolvedCount: 0 }],
+    ],
+  },
+  {
+    number: 140,
+    title: "feat(nara): fold a turn's work into one line and show pull request status",
+    branch: 'feat/nara-turn-fold-pr-panel',
+    seenMinutesAgo: 8,
+    status: { status: 'merged', checks: checks(3, 0) },
+  },
+  {
+    number: 136,
+    title: 'feat(nara): 任务行悬停信息卡片与一键归档',
+    branch: 'feat/nara-thread-hover-card',
+    seenMinutesAgo: 15,
+    status: { checks: checks(3, 0), unresolvedCount: 2, mergeState: 'BLOCKED', reviewDecision: 'CHANGES_REQUESTED' },
+    later: [[1, { unresolvedCount: 0, mergeState: 'CLEAN', reviewDecision: 'APPROVED' }]],
+  },
+  {
+    number: 132,
+    title: 'feat(nara): add Thin Shell zero-disconnect UI bundle hot-swap',
+    branch: 'feat/nara-shell-ui-hotswap',
+    seenMinutesAgo: 22,
+    status: { status: 'merged', checks: checks(3, 0) },
+  },
+  {
+    number: 97,
+    title: 'feat(menubar): lead the macOS quota panel with verdicts and account rows',
+    branch: 'feat/menubar-horizontal-quota',
+    seenMinutesAgo: 40,
+    status: { status: 'draft', checks: checks(11, 0, 0, 2) },
+    later: [[3, { status: 'open', checks: checks(4, 9), mergeState: 'BLOCKED' }]],
+  },
+  {
+    number: 122,
+    title: 'perf(nara): parallelize cold-start reconnect, preload core.wasm',
+    branch: 'perf/nara-cold-start',
+    seenMinutesAgo: 60,
+    status: { status: 'closed' },
+  },
 ];
 
-export function demoThreadPrEntries(sessionId: string, step: number, now: number): ThreadPrEntry[] {
+/** Every read moves the story one step on: a review clears, a check fails, a draft opens, a merge. */
+export function demoThreadPrEntries(sessionId: string, read: number, now: number): ThreadPrEntry[] {
   if (sessionId !== DEMO_WORK_FOLD_SESSION_ID) return [];
-  const patch = DEMO_PR_STEPS[Math.min(step, DEMO_PR_STEPS.length - 1)]!;
-  return [
-    {
-      ref: demoRef(sessionId, 129, now),
-      status: demoStatus(129, 'feat(nara): show provider quotas and usage in settings', 'feat/nara-provider-usage', patch),
-    },
-    {
-      ref: demoRef(sessionId, 127, now),
-      status: demoStatus(127, 'fix(nara): scroll sidebar status strip horizontally when narrow', 'fix/nara-status-strip-scroll', {
-        status: 'merged',
-        checks: { total: 9, failed: 0, passed: 9, pending: 0, skipped: 0 },
-      }),
-    },
-  ];
+  return DEMO_PRS.map((pr) => {
+    const patch = (pr.later ?? []).reduce<Partial<OkStatus>>(
+      (acc, [fromRead, change]) => (read >= fromRead ? { ...acc, ...change } : acc),
+      pr.status,
+    );
+    const status: PrStatusResult = {
+      ok: true,
+      owner: 'xdanger',
+      repo: 'cindy',
+      prNumber: pr.number,
+      status: 'open',
+      title: pr.title,
+      htmlUrl: `https://github.com/xdanger/cindy/pull/${pr.number}`,
+      branch: pr.branch,
+      baseBranch: 'nara',
+      unresolvedCount: 0,
+      ...patch,
+    };
+    const ref = {
+      id: `${sessionId}-pr-${pr.number}`,
+      sessionId,
+      owner: 'xdanger',
+      repo: 'cindy',
+      prNumber: pr.number,
+      url: `https://github.com/xdanger/cindy/pull/${pr.number}`,
+      firstSeenAt: now - 2 * 60 * 60 * 1000,
+      lastSeenAt: now - pr.seenMinutesAgo * 60 * 1000,
+    } as SessionPrRef;
+    return { ref, status };
+  });
 }
