@@ -9330,6 +9330,76 @@ a.nara-pr-card:focus-visible {
   border-color: color-mix(in srgb, var(--nara-amber) 35%, transparent);
 }
 
+.nara-badge.err {
+  color: var(--nara-red);
+  border-color: color-mix(in srgb, var(--nara-red) 35%, transparent);
+}
+
+.nara-device-removed-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 9px 12px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--nara-border-strong);
+  background: var(--nara-subtle);
+  color: var(--nara-fg);
+  font-size: 0.8125rem;
+}
+
+.nara-device-removed-banner.is-global {
+  margin: 8px 12px 0;
+  flex-shrink: 0;
+}
+
+.nara-device-removed-body {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-weight: 500;
+}
+
+.nara-device-removed-body > svg {
+  color: var(--nara-red);
+  flex-shrink: 0;
+}
+
+.nara-device-removed-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--nara-border-strong);
+  background: var(--nara-surface);
+  color: var(--nara-fg);
+  font-size: 0.78125rem;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.12s ease, opacity 0.12s ease;
+}
+
+.nara-device-removed-btn:hover:not(:disabled) {
+  background: var(--nara-hover);
+}
+
+.nara-device-removed-btn:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.nara-device-removed-error {
+  width: 100%;
+  font-size: 0.75rem;
+  color: var(--nara-fg-secondary);
+}
+
 /* Logs view */
 .nara-logs-box {
   border: 1px solid var(--nara-border);

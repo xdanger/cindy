@@ -14,8 +14,10 @@ import { normalizeTaskTags, reconcileTaskTags, type TaskTag } from '@cindy/maker
 import {
   Activity,
   AlertCircle,
+  AlertTriangle,
   Clock,
   Laptop,
+  Loader2,
   LogOut,
   MessageSquare,
   Moon,
@@ -579,6 +581,39 @@ export function App() {
   const authScopeKeyRef = useRef(authScopeKey);
   authScopeKeyRef.current = authScopeKey;
   const [controller, setController] = useState<ControllerStatus | null>(null);
+  const [rejoiningDevice, setRejoiningDevice] = useState(false);
+  const [rejoinDeviceError, setRejoinDeviceError] = useState<string | null>(null);
+  const rejoinDeviceBusyRef = useRef(false);
+  useEffect(() => {
+    setRejoinDeviceError(null);
+  }, [authScopeKey]);
+  const handleRejoinDevice = useCallback(async () => {
+    if (rejoinDeviceBusyRef.current) return;
+    const scopeAtStart = authScopeKeyRef.current;
+    const expectedScope =
+      auth?.authenticated && auth.user?.id
+        ? { region: auth.region, userId: auth.user.id }
+        : undefined;
+    rejoinDeviceBusyRef.current = true;
+    setRejoiningDevice(true);
+    setRejoinDeviceError(null);
+    try {
+      await api.rejoinDevice(expectedScope);
+    } catch (error) {
+      if (authScopeKeyRef.current !== scopeAtStart) return;
+      const code =
+        error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+      if (code === 'DEVICE_REJOIN_BUSY' || code === 'SESSION_CHANGED') return;
+      setRejoinDeviceError(
+        code === 'DEVICE_REJOIN_UNSUPPORTED'
+          ? t('status.deviceRemoved.unsupported')
+          : t('status.deviceRemoved.failed'),
+      );
+    } finally {
+      rejoinDeviceBusyRef.current = false;
+      setRejoiningDevice(false);
+    }
+  }, [auth, t]);
   const [credentialStorageMode, setCredentialStorageMode] = useState<string>('unknown');
   const [logs, setLogs] = useState<LogEntry[]>([]);
 
@@ -3835,6 +3870,9 @@ export function App() {
           });
         }
         lastControllerIssueSigRef.current = issueSig;
+        if (issueSig !== 'device-removed') {
+          setRejoinDeviceError(null);
+        }
         if (next.status !== 'online') {
           onlineEpochRef.current += 1;
           recentPresenceByDeviceRef.current.clear();
@@ -3857,6 +3895,38 @@ export function App() {
               void loadMessagesForThread(curId, 'status:resubscribe', { silent: true });
             }
           }
+        }
+        return;
+      }
+
+      if (event.type === 'issue') {
+        const nextIssue =
+          event.data &&
+          typeof event.data === 'object' &&
+          typeof (event.data as { kind?: unknown }).kind === 'string'
+            ? {
+                kind: (event.data as { kind: string }).kind,
+                ...(typeof (event.data as { detail?: unknown }).detail === 'string'
+                  ? { detail: (event.data as { detail: string }).detail }
+                  : {}),
+              }
+            : null;
+        setController((prev) => (prev ? { ...prev, issue: nextIssue } : prev));
+        const issueSig = nextIssue ? nextIssue.kind : null;
+        if (issueSig && issueSig !== lastControllerIssueSigRef.current) {
+          diagnosticsReporter.record({
+            level: 'warn',
+            category: 'transport-issue',
+            code: nextIssue!.kind,
+            message: `Controller issue: ${nextIssue!.kind}`,
+            meta: {
+              controllerStatus: controllerStatusRef.current ?? 'unknown',
+            },
+          });
+        }
+        lastControllerIssueSigRef.current = issueSig;
+        if (issueSig !== 'device-removed') {
+          setRejoinDeviceError(null);
         }
         return;
       }
@@ -7806,6 +7876,34 @@ export function App() {
       {/* Main Inset Surface (Desktop: rounded card; Mobile: full-bleed) */}
       <div className="nara-main-wrap" inert={(isMobile && mobileDrawerOpen) || isOverlayOpen}>
         <main className="nara-main-surface" ref={mainSurfaceRef}>
+          {controller?.issue?.kind === 'device-removed' && (
+            <div className="nara-device-removed-banner is-global" role="alert">
+              <div className="nara-device-removed-body">
+                <AlertTriangle size={14} aria-hidden="true" />
+                <span>
+                  {controller.issue.detail === 'agent-net-rejoin-unavailable'
+                    ? t('status.deviceRemoved.partialNotice')
+                    : t('status.deviceRemoved.notice')}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="nara-device-removed-btn"
+                disabled={rejoiningDevice}
+                onClick={() => void handleRejoinDevice()}
+              >
+                {rejoiningDevice && <Loader2 size={12} className="nara-spin" aria-hidden="true" />}
+                <span>
+                  {rejoiningDevice
+                    ? t('status.deviceRemoved.rejoining')
+                    : t('status.deviceRemoved.rejoin')}
+                </span>
+              </button>
+              {rejoinDeviceError && (
+                <div className="nara-device-removed-error">{rejoinDeviceError}</div>
+              )}
+            </div>
+          )}
           {workspaceNavSection === 'automations' ? (
             <AutomationDetailView
               schedule={selectedAutomation}
@@ -8287,6 +8385,9 @@ export function App() {
           diag={syncDiag}
           diagnosticsStatus={diagnosticsStatus}
           canRename={true}
+          rejoiningDevice={rejoiningDevice}
+          rejoinDeviceError={rejoinDeviceError}
+          onRejoinDevice={handleRejoinDevice}
           onRenameRunner={async (deviceId, name) => {
             const applyRenamedToUi = (targetId: string, nextName: string) => {
               setRunners((prev) =>

@@ -90,7 +90,10 @@ export function StatusView({
   diag,
   diagnosticsStatus,
   canRename = true,
+  rejoiningDevice = false,
+  rejoinDeviceError = null,
   onRenameRunner,
+  onRejoinDevice,
   onForceSync,
   onClearSyncDiag,
   onSendDiagnosticsNow,
@@ -105,7 +108,10 @@ export function StatusView({
   diag: SyncDiagnosticsState;
   diagnosticsStatus?: DiagnosticsReporterStatus;
   canRename?: boolean;
+  rejoiningDevice?: boolean;
+  rejoinDeviceError?: string | null;
   onRenameRunner: (deviceId: string, name: string) => Promise<void>;
+  onRejoinDevice?: () => void | Promise<void>;
   onForceSync: () => void;
   onClearSyncDiag: () => void;
   onSendDiagnosticsNow?: () => void | Promise<void>;
@@ -369,12 +375,17 @@ export function StatusView({
     }
   };
 
+  const isDeviceRemoved = controller?.issue?.kind === 'device-removed';
+  const isAgentNetPartialRejoin =
+    isDeviceRemoved && controller?.issue?.detail === 'agent-net-rejoin-unavailable';
   const transportLabel =
-    controller?.status === 'online'
-      ? controller.primaryEncrypted
-        ? t('status.transport.e2ee')
-        : t('status.transport.relay')
-      : formatControllerStatus(controller?.status);
+    isDeviceRemoved && !isAgentNetPartialRejoin
+      ? t('status.transport.deviceRemoved')
+      : controller?.status === 'online'
+        ? controller.primaryEncrypted
+          ? t('status.transport.e2ee')
+          : t('status.transport.relay')
+        : formatControllerStatus(controller?.status);
 
   const navItems: readonly OverlayPanelNavItem<StatusTab>[] = [
     {
@@ -422,8 +433,18 @@ export function StatusView({
           : t('status.tab.devices');
 
   const transportBadge = (
-    <span className={`nara-badge ${controller?.status === 'online' ? 'ok' : ''}`}>
-      <ShieldCheck size={12} />
+    <span
+      className={`nara-badge ${
+        isDeviceRemoved
+          ? isAgentNetPartialRejoin
+            ? 'warn'
+            : 'err'
+          : controller?.status === 'online'
+            ? 'ok'
+            : ''
+      }`}
+    >
+      {isDeviceRemoved ? <AlertTriangle size={12} /> : <ShieldCheck size={12} />}
       <span>{transportLabel}</span>
     </span>
   );
@@ -457,6 +478,36 @@ export function StatusView({
       }}
       onClose={onClose}
     >
+        {isDeviceRemoved && (
+          <div className="nara-device-removed-banner" role="alert">
+            <div className="nara-device-removed-body">
+              <AlertTriangle size={14} aria-hidden="true" />
+              <span>
+                {isAgentNetPartialRejoin
+                  ? t('status.deviceRemoved.partialNotice')
+                  : t('status.deviceRemoved.notice')}
+              </span>
+            </div>
+            {onRejoinDevice && (
+              <button
+                type="button"
+                className="nara-device-removed-btn"
+                disabled={rejoiningDevice}
+                onClick={() => void onRejoinDevice()}
+              >
+                {rejoiningDevice && <Loader2 size={12} className="nara-spin" aria-hidden="true" />}
+                <span>
+                  {rejoiningDevice
+                    ? t('status.deviceRemoved.rejoining')
+                    : t('status.deviceRemoved.rejoin')}
+                </span>
+              </button>
+            )}
+            {rejoinDeviceError && (
+              <div className="nara-device-removed-error">{rejoinDeviceError}</div>
+            )}
+          </div>
+        )}
 
         {/* Tab 1: Devices — Surge-inspired grouped cards */}
         {tab === 'devices' && (
