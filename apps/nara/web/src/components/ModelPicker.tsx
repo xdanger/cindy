@@ -223,6 +223,13 @@ function groupItemsByProvider(items: readonly ModelPickerItem[]): Array<{
   return groups;
 }
 
+export interface ModelChangeCue {
+  id: number;
+  model: boolean;
+  effort: boolean;
+  speed: boolean;
+}
+
 export function ModelPicker({
   catalog,
   selection,
@@ -234,7 +241,7 @@ export function ModelPicker({
   switching = false,
   disabled,
   disabledTitle = null,
-  changeCue = 0,
+  changeCue = null,
   open: controlledOpen,
   onOpenChange,
   onSelect,
@@ -249,8 +256,8 @@ export function ModelPicker({
   switching?: boolean;
   disabled: boolean;
   disabledTitle?: string | null;
-  /** Bump when the selection changed without the user picking it: a light laps the pill once. */
-  changeCue?: number;
+  /** Emit when the selection changed without the user picking it: a spotlight sweeps the changed part(s) once. */
+  changeCue?: ModelChangeCue | null;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   onSelect: (next: ModelSelectionState) => void;
@@ -267,14 +274,27 @@ export function ModelPicker({
   const [showOtherModels, setShowOtherModels] = useState(false);
   const [activeSubmenu, setActiveSubmenu] = useState<ActiveSubmenu>(null);
   const [previewItemId, setPreviewItemId] = useState<string | null>(null);
-  // Only a bump seen while mounted plays, so reopening the composer never replays an old cue.
-  const seenChangeCueRef = useRef(changeCue);
-  const [playingCue, setPlayingCue] = useState<number | null>(null);
+  // Only a cue emitted while mounted plays, so reopening the composer never replays an old cue.
+  const seenChangeCueIdRef = useRef(changeCue?.id ?? 0);
+  const [playingCue, setPlayingCue] = useState<ModelChangeCue | null>(null);
+  const [cueEpoch, setCueEpoch] = useState(0);
   useEffect(() => {
-    if (changeCue === seenChangeCueRef.current) return;
-    seenChangeCueRef.current = changeCue;
+    if (!changeCue) {
+      setPlayingCue(null);
+      return;
+    }
+    if (changeCue.id === seenChangeCueIdRef.current) return;
+    seenChangeCueIdRef.current = changeCue.id;
+    if (!changeCue.model && !changeCue.effort && !changeCue.speed) {
+      setPlayingCue(null);
+      return;
+    }
     setPlayingCue(changeCue);
+    setCueEpoch(changeCue.id);
   }, [changeCue]);
+  useEffect(() => {
+    if (open) setPlayingCue(null);
+  }, [open]);
   const anchorRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
@@ -408,10 +428,15 @@ export function ModelPicker({
     return resolved?.item ?? filteredMainItems[0] ?? catalog.allItems[0] ?? null;
   }, [previewItemId, catalog.allItems, showOtherModels, filteredOtherItems, filteredMainItems, resolved]);
 
+  const commitSelection = (next: ModelSelectionState) => {
+    setPlayingCue(null);
+    onSelect(next);
+  };
+
   const handleChooseModel = (item: ModelPickerItem) => {
     if (item.offline) return;
     const shouldMoveFocus = showOtherModels || query.trim().length > 0 || document.activeElement === searchRef.current;
-    onSelect(selectionForItem(item));
+    commitSelection(selectionForItem(item));
     setPreviewItemId(item.id);
     setActiveSubmenu(null);
     hoverOpenedSubmenuRef.current = null;
@@ -453,19 +478,19 @@ export function ModelPicker({
   const handleSelectHarness = (harnessId: PickerHarnessId) => {
     const base = currentSelectionBase();
     if (!resolved || !base) return;
-    onSelect(switchSelectionHarness(resolved.item, base, harnessId));
+    commitSelection(switchSelectionHarness(resolved.item, base, harnessId));
   };
 
   const handleSelectEffort = (nextEffort: string) => {
     const base = currentSelectionBase();
     if (!base) return;
-    onSelect({ ...base, effort: nextEffort });
+    commitSelection({ ...base, effort: nextEffort });
   };
 
   const handleSelectSpeed = (nextSpeed: ModelSpeed) => {
     const base = currentSelectionBase();
     if (!base) return;
-    onSelect({ ...base, speed: nextSpeed });
+    commitSelection({ ...base, speed: nextSpeed });
   };
 
   const renderModelRow = (item: ModelPickerItem, opts?: { showSource?: boolean }) => {
@@ -668,6 +693,32 @@ export function ModelPicker({
     ? resolved.speed
     : (fallbackDisplay?.speed ?? false);
   const hasDisplayModel = Boolean(resolved || fallbackDisplay);
+  const displayEffortText = displayEffort ? effortLabel(displayEffort, t) : '';
+  const cueEffort = Boolean(hasDisplayModel && playingCue?.effort && displayEffortText);
+  const cueSpeed = Boolean(hasDisplayModel && playingCue?.speed && displaySpeed !== false);
+  // If only a badge that disappeared changed (e.g. Fast -> Standard), fall back to spotlighting
+  // the model name so the swap is still surfaced instead of silently dropped.
+  const cueFallbackToModel = Boolean(
+    hasDisplayModel && playingCue && !playingCue.model && !cueEffort && !cueSpeed,
+  );
+  const cueModel = Boolean(hasDisplayModel && (playingCue?.model || cueFallbackToModel));
+  const cueTextScope: 'none' | 'model' | 'effort' | 'both' =
+    cueModel && cueEffort
+      ? 'both'
+      : cueModel
+        ? 'model'
+        : cueEffort
+          ? 'effort'
+          : 'none';
+  const handleCueAnimationEnd = (e: React.AnimationEvent<HTMLElement>) => {
+    if (
+      e.animationName === 'nara-model-pill-cue-beam' ||
+      e.animationName === 'nara-model-pill-cue-fade' ||
+      (cueTextScope === 'none' && e.animationName === 'nara-model-pill-cue-speed')
+    ) {
+      setPlayingCue(null);
+    }
+  };
 
   const formatModelSummary = (
     name: string,
@@ -741,16 +792,6 @@ export function ModelPicker({
           setOpen(!open);
         }}
       >
-        {playingCue !== null && (
-          <span
-            key={playingCue}
-            className="nara-model-pill-cue"
-            aria-hidden="true"
-            onAnimationEnd={(e) => {
-              if (e.animationName === 'nara-model-pill-cue') setPlayingCue(null);
-            }}
-          />
-        )}
         {showPreparationBadge && preparationLabel && (
           <span
             className={`nara-model-pill-status${preparationStatus === 'failed' ? ' is-failed' : ''}`}
@@ -775,16 +816,74 @@ export function ModelPicker({
             <ModelBrandIcon kind={displayIconKind} size={14} />
           </span>
         )}
-        <span className="nara-composer-pill-label">{displayName}</span>
-        {displayEffort && (
-          <span className="nara-model-pill-effort" aria-hidden="true">
-            {effortLabel(displayEffort, t)}
+        <span
+          key={`text-${cueEpoch}`}
+          className={`nara-model-pill-text-group${cueTextScope === 'both' ? ' is-cued' : ''}`}
+        >
+          <span
+            className={`nara-model-pill-segment nara-model-pill-name-segment${cueTextScope === 'model' ? ' is-cued' : ''}`}
+          >
+            <span className="nara-composer-pill-label">{displayName}</span>
+            {cueTextScope === 'model' && playingCue && (
+              <span
+                key={playingCue.id}
+                className="nara-model-pill-cue-beam"
+                data-cue-target="model"
+                aria-hidden="true"
+                onAnimationEnd={handleCueAnimationEnd}
+              >
+                <span className="nara-model-pill-cue-beam-inner">
+                  <span className="nara-composer-pill-label">{displayName}</span>
+                </span>
+              </span>
+            )}
           </span>
-        )}
+          {displayEffortText && (
+            <span
+              className={`nara-model-pill-segment nara-model-pill-effort-segment${cueTextScope === 'effort' ? ' is-cued' : ''}`}
+            >
+              <span className="nara-model-pill-effort" aria-hidden="true">
+                {displayEffortText}
+              </span>
+              {cueTextScope === 'effort' && playingCue && (
+                <span
+                  key={playingCue.id}
+                  className="nara-model-pill-cue-beam"
+                  data-cue-target="effort"
+                  aria-hidden="true"
+                  onAnimationEnd={handleCueAnimationEnd}
+                >
+                  <span className="nara-model-pill-cue-beam-inner">
+                    <span className="nara-model-pill-effort">{displayEffortText}</span>
+                  </span>
+                </span>
+              )}
+            </span>
+          )}
+          {cueTextScope === 'both' && playingCue && (
+            <span
+              key={playingCue.id}
+              className="nara-model-pill-cue-beam is-wide"
+              data-cue-target="both"
+              aria-hidden="true"
+              onAnimationEnd={handleCueAnimationEnd}
+            >
+              <span className="nara-model-pill-cue-beam-inner is-group">
+                <span className="nara-composer-pill-label">{displayName}</span>
+                {displayEffortText && (
+                  <span className="nara-model-pill-effort">{displayEffortText}</span>
+                )}
+              </span>
+            </span>
+          )}
+        </span>
         {displaySpeed !== false && (
           <span
-            className={`nara-model-pill-speed${displaySpeed === 'ultrafast' ? ' is-ultrafast' : ''}`}
+            key={`speed-${cueEpoch}`}
+            className={`nara-model-pill-speed${displaySpeed === 'ultrafast' ? ' is-ultrafast' : ''}${cueSpeed ? ' is-cued' : ''}`}
+            data-cue-target={cueSpeed ? 'speed' : undefined}
             aria-hidden="true"
+            onAnimationEnd={cueSpeed ? handleCueAnimationEnd : undefined}
           >
             <ModelSpeedIcon mode={displaySpeed} size={13} />
           </span>

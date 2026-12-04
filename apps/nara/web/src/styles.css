@@ -2736,24 +2736,24 @@ button:disabled {
    light target (L 0.5, chroma capped at 0.22) keeps the lit text above 4.5:1 on every theme's
    surface, including where an already-saturated accent would clip to a lighter primary. */
 .nara-activity-group,
-.nara-model-pill-cue {
+.nara-model-pill {
   --activity-beam: var(--nara-shimmer-mid);
 }
 
 @supports (color: oklch(from red l c h)) {
   .nara-activity-group,
-  .nara-model-pill-cue {
+  .nara-model-pill {
     --activity-beam: oklch(from var(--nara-accent) calc(0.15 + min(c * 12, 1) * 0.35) min(c * 2, 0.22) h);
   }
 
   :root[data-theme='dark'] .nara-activity-group,
-  :root[data-theme='dark'] .nara-model-pill-cue {
+  :root[data-theme='dark'] .nara-model-pill {
     --activity-beam: oklch(from var(--nara-accent) calc(0.97 - min(c * 12, 1) * 0.13) calc(c * 1.5) h);
   }
 
   @media (prefers-color-scheme: dark) {
     :root:not([data-theme='light']) .nara-activity-group,
-    :root:not([data-theme='light']) .nara-model-pill-cue {
+    :root:not([data-theme='light']) .nara-model-pill {
       --activity-beam: oklch(from var(--nara-accent) calc(0.97 - min(c * 12, 1) * 0.13) calc(c * 1.5) h);
     }
   }
@@ -8005,65 +8005,250 @@ a.nara-pr-card:focus-visible {
 .nara-model-pill {
   position: relative;
   max-width: 280px;
+  --model-cue-beam: var(--activity-beam);
+  --model-cue-glow: transparent;
 }
 
-/* Picking a directory can bring that directory's own model with it. A light then laps the pill's
-   border once to point at the swap. Only the border is lit: the pill keeps its size, surface and
-   place. The overlay is masked down to the border ring, and the light is a comet riding that ring. */
-.nara-model-pill-cue {
-  position: absolute;
-  inset: -1px;
-  padding: 1.5px;
-  border-radius: inherit;
-  pointer-events: none;
-  background: var(--activity-beam);
-  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-  -webkit-mask-composite: xor;
-  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
-  animation: nara-model-pill-cue 1.3s ease-in-out both;
+:root[data-theme='dark'] .nara-model-pill {
+  --model-cue-beam: #ffffff;
+  --model-cue-glow: rgba(255, 255, 255, 0.45);
 }
 
-@keyframes nara-model-pill-cue {
-  0%, 100% { opacity: 0; }
-  14%, 72% { opacity: 1; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) .nara-model-pill {
+    --model-cue-beam: #ffffff;
+    --model-cue-glow: rgba(255, 255, 255, 0.45);
+  }
 }
 
-@keyframes nara-model-pill-cue-lap {
-  to { offset-distance: 100%; }
-}
+@supports (color: oklch(from red l c h)) {
+  .nara-model-pill {
+    --model-cue-beam: var(--activity-beam);
+    --model-cue-glow: color-mix(in srgb, var(--activity-beam) 22%, transparent);
+  }
 
-/* Without motion (or without shaped motion paths) the whole ring lights up and fades instead. */
-@media (prefers-reduced-motion: no-preference) {
-  @supports (offset-path: inset(0 round 1px)) {
-    .nara-model-pill-cue {
-      background: none;
-    }
+  :root[data-theme='dark'] .nara-model-pill {
+    --model-cue-beam: oklch(from var(--nara-accent) calc(0.99 - min(c * 12, 1) * 0.04) min(c * 0.85, 0.12) h);
+    --model-cue-glow: color-mix(in srgb, var(--activity-beam) 65%, transparent);
+  }
 
-    .nara-model-pill-cue::before {
-      content: "";
-      position: absolute;
-      top: 0;
-      left: 0;
-      width: 132px;
-      height: 32px;
-      background: linear-gradient(to right, transparent, var(--activity-beam));
-      offset-path: inset(0.75px round 9999px);
-      offset-anchor: 100% 50%;
-      offset-rotate: auto;
-      animation: nara-model-pill-cue-lap 1.3s cubic-bezier(0.45, 0, 0.25, 1) both;
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme='light']) .nara-model-pill {
+      --model-cue-beam: oklch(from var(--nara-accent) calc(0.99 - min(c * 12, 1) * 0.04) min(c * 0.85, 0.12) h);
+      --model-cue-glow: color-mix(in srgb, var(--activity-beam) 65%, transparent);
     }
   }
 }
 
-/* Forced colours drop the comet's gradient, so the ring is lit in the system highlight instead. */
+/* Picking a directory can restore that directory's saved model, effort, or speed. A spotlight
+   sweeps once across only the part(s) that changed — model name, thinking effort, or both as one
+   continuous pass — using a sliding masked window over a counter-translated copy of the same text
+   so only GPU transforms animate and untouched segments stay still. */
+.nara-model-pill-text-group {
+  --cue-dur: 1.05s;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.nara-model-pill-text-group.is-cued {
+  --cue-dur: 1.2s;
+}
+
+.nara-model-pill-segment {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.nara-model-pill-name-segment {
+  min-width: 0;
+}
+
+.nara-model-pill-effort-segment {
+  flex-shrink: 0;
+}
+
+/* Soften the unlit model name only down to `--nara-shimmer-base` so contrast stays readable
+   (>4.5:1) in both Light and Dark modes while still letting the spotlight peak stand apart. */
+.nara-model-pill-name-segment.is-cued > .nara-composer-pill-label,
+.nara-model-pill-text-group.is-cued > .nara-model-pill-name-segment > .nara-composer-pill-label {
+  animation: nara-model-pill-cue-base var(--cue-dur) ease-in-out both;
+}
+
+.nara-model-pill-cue-beam {
+  --cue-beam-w: 0.56;
+  position: absolute;
+  top: -4px;
+  bottom: -4px;
+  left: 0;
+  width: calc(100% * var(--cue-beam-w));
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 32%, #000 68%, transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 32%, #000 68%, transparent);
+  animation: nara-model-pill-cue-beam var(--cue-dur) cubic-bezier(0.37, 0, 0.63, 1) both;
+}
+
+.nara-model-pill-cue-beam.is-wide {
+  --cue-beam-w: 0.42;
+}
+
+.nara-model-pill-cue-beam-inner {
+  position: absolute;
+  top: 4px;
+  left: 0;
+  width: calc(100% / var(--cue-beam-w));
+  height: calc(100% - 8px);
+  display: inline-flex;
+  align-items: center;
+  animation: nara-model-pill-cue-beam-counter var(--cue-dur) cubic-bezier(0.37, 0, 0.63, 1) both;
+}
+
+.nara-model-pill-cue-beam-inner.is-group {
+  gap: 6px;
+}
+
+.nara-model-pill-cue-beam-inner > .nara-composer-pill-label {
+  min-width: 0;
+  padding-block: 4px;
+  margin-block: -4px;
+}
+
+/* Explicitly target both child classes so specificity beats `.nara-model-pill-effort` below. */
+.nara-model-pill-cue-beam-inner > .nara-composer-pill-label,
+.nara-model-pill-cue-beam-inner > .nara-model-pill-effort {
+  color: var(--model-cue-beam);
+  text-shadow: 0 0 8px var(--model-cue-glow);
+}
+
+@keyframes nara-model-pill-cue-base {
+  12%,
+  72% {
+    color: var(--nara-shimmer-base);
+  }
+}
+
+@keyframes nara-model-pill-cue-beam {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(calc(100% / var(--cue-beam-w)));
+  }
+}
+
+@keyframes nara-model-pill-cue-beam-counter {
+  from {
+    transform: translateX(calc(100% * var(--cue-beam-w)));
+  }
+  to {
+    transform: translateX(-100%);
+  }
+}
+
+@keyframes nara-model-pill-cue-fade {
+  0%,
+  100% {
+    opacity: 0;
+  }
+  20%,
+  70% {
+    opacity: 1;
+  }
+}
+
+.nara-model-pill-speed.is-cued {
+  animation: nara-model-pill-cue-speed 1.05s ease-in-out both;
+}
+
+@keyframes nara-model-pill-cue-speed {
+  24%,
+  64% {
+    color: var(--model-cue-beam);
+    filter: drop-shadow(0 0 5px var(--model-cue-glow));
+  }
+}
+
+/* Without motion, a crisp accent underline fades in and out beneath only the changed segment so
+   text contrast stays untouched across every palette and hover state (including monochrome). */
+@media (prefers-reduced-motion: reduce) {
+  .nara-model-pill-name-segment.is-cued > .nara-composer-pill-label,
+  .nara-model-pill-text-group.is-cued > .nara-model-pill-name-segment > .nara-composer-pill-label {
+    animation: none;
+  }
+
+  .nara-model-pill-cue-beam {
+    inset: auto 0 -2px 0;
+    width: auto;
+    height: 1.5px;
+    border-radius: 9999px;
+    background: var(--model-cue-beam);
+    transform: none;
+    -webkit-mask-image: none;
+    mask-image: none;
+    animation: nara-model-pill-cue-fade var(--cue-dur) ease-in-out both;
+  }
+
+  .nara-model-pill-cue-beam-inner {
+    display: none;
+  }
+}
+
+/* Forced colours drop custom gradients and glows, so the changed part lights in Highlight instead
+   while preserving system ButtonText contrast at rest. */
 @media (forced-colors: active) {
-  .nara-model-pill-cue {
-    background: Highlight;
+  .nara-model-pill,
+  :root[data-theme='dark'] .nara-model-pill,
+  :root:not([data-theme='light']) .nara-model-pill {
+    --model-cue-beam: Highlight;
+    --model-cue-glow: transparent;
+  }
+
+  .nara-model-pill-name-segment.is-cued > .nara-composer-pill-label,
+  .nara-model-pill-text-group.is-cued > .nara-model-pill-name-segment > .nara-composer-pill-label {
+    animation: none;
+  }
+
+  .nara-model-pill-cue-beam {
+    inset: -4px 0;
+    width: 100%;
+    height: auto;
+    border-radius: 0;
+    background: transparent;
+    transform: none;
+    -webkit-mask-image: none;
+    mask-image: none;
+    animation: nara-model-pill-cue-fade var(--cue-dur) ease-in-out both;
     forced-color-adjust: none;
   }
 
-  .nara-model-pill-cue::before {
-    display: none;
+  .nara-model-pill-cue-beam-inner {
+    display: inline-flex;
+    top: 4px;
+    left: 0;
+    width: 100%;
+    height: calc(100% - 8px);
+    transform: none;
+    animation: none;
+  }
+
+  .nara-model-pill-cue-beam-inner > .nara-composer-pill-label,
+  .nara-model-pill-cue-beam-inner > .nara-model-pill-effort {
+    color: Highlight;
+    text-shadow: none;
+  }
+
+  .nara-model-pill .nara-model-pill-speed.is-cued,
+  .nara-model-pill .nara-model-pill-speed.is-ultrafast.is-cued,
+  .nara-model-pill.is-open .nara-model-pill-speed.is-cued {
+    color: ButtonText;
+    --model-cue-beam: Highlight;
+    --model-cue-glow: transparent;
+    forced-color-adjust: none;
   }
 }
 

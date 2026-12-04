@@ -57,6 +57,7 @@ import type {
   PreservedDraftAttachment,
 } from '../pendingThreadCreation';
 import type {
+  ModelSpeed,
   RunnerDevice,
   RunnerMetaResponse,
   RunnerProjectAliasesSnapshot,
@@ -83,12 +84,19 @@ import {
   useVirtualKeyboardActive,
   type MarkdownComposerHandle,
 } from './MarkdownComposer';
-import { ModelPicker } from './ModelPicker';
+import { ModelPicker, type ModelChangeCue } from './ModelPicker';
 import { PermissionPicker } from './PermissionPicker';
 import { SlashCommandPalette } from './SlashCommandPalette';
 import { useSlashCommands } from '../useSlashCommands';
 
 type OpenComposerPicker = 'device' | 'workdir' | 'model' | 'permission' | null;
+
+interface ShownModelSnapshot {
+  routeKey: string;
+  displayName: string;
+  effort: string;
+  speed: ModelSpeed;
+}
 
 export type { AgentOption };
 
@@ -299,11 +307,16 @@ export function NewThreadModal({
   const [loadingWorkdirs, setLoadingWorkdirs] = useState(false);
   const [runnerMeta, setRunnerMeta] = useState<RunnerMetaResponse | null>(null);
   const [modelSelection, setModelSelection] = useState<ModelSelectionState | null>(null);
-  // Bumped when a directory pick ends up swapping the model, so the model pill can point at it.
-  const [modelChangeCue, setModelChangeCue] = useState(0);
+  // Emitted when a directory pick ends up swapping model/effort/speed, so the model pill can
+  // spotlight only the part(s) that changed.
+  const [modelChangeCue, setModelChangeCue] = useState<ModelChangeCue | null>(null);
+  const modelChangeCueSeqRef = useRef(0);
   // Armed by a directory pick with the device it was made on and what the model pill showed just
   // before it; null while disarmed.
-  const dirPickShownModelRef = useRef<{ executorId: string; shown: string | null } | null>(null);
+  const dirPickShownModelRef = useRef<{
+    executorId: string;
+    shown: ShownModelSnapshot | null;
+  } | null>(null);
   const [permissionMode, setPermissionMode] = useState<SharedPermissionMode | null>(null);
   const [hasExplicitDraftPermission, setHasExplicitDraftPermission] = useState(false);
   const [loadingRoster, setLoadingRoster] = useState(false);
@@ -468,8 +481,8 @@ export function NewThreadModal({
     [modelSelection, catalog],
   );
   // What the model pill shows and the next thread would run on. A favourite and the regular
-  // catalog row for the same route share one signature; an unresolved selection has none.
-  const shownModelSignature = useMemo(
+  // catalog row for the same route share one routeKey; an unresolved selection has none.
+  const shownModelRouteKey = useMemo(
     () =>
       resolvedModel
         ? JSON.stringify([
@@ -478,15 +491,27 @@ export function NewThreadModal({
             resolvedModel.item.agentDeviceId ?? '',
             resolvedModel.item.modelId,
             resolvedModel.harness.id,
-            resolvedModel.effort,
-            resolvedModel.speed,
           ])
         : null,
     [resolvedModel],
   );
-  // After the user picks a directory, a different model on the pill is that directory's doing,
+  const shownModelName = resolvedModel?.item.displayName ?? '';
+  const shownModelEffort = resolvedModel
+    ? resolvedModel.harness.efforts.length > 0
+      ? resolvedModel.effort
+      : ''
+    : '';
+  const shownModelSpeed: ModelSpeed = resolvedModel?.speed ?? false;
+  // After the user picks a directory, any part of the pill that changes is that directory's doing,
   // whether its saved model applies at once or its history only arrives later. A device change,
-  // picked or automatic, brings its own model and ends that.
+  // picked or automatic, brings its own model and ends that. While the model picker is open we
+  // hold off on comparing so batched updates coalesce against the pre-open baseline and a device
+  // switch or manual pick disarms cleanly before close.
+  const isModelPickerOpen = openPicker === 'model';
+  // Switching Runners invalidates any in-flight spotlight from the previous device's directory.
+  useEffect(() => {
+    setModelChangeCue(null);
+  }, [executorId]);
   useEffect(() => {
     const armed = dirPickShownModelRef.current;
     if (!armed) return;
@@ -494,12 +519,48 @@ export function NewThreadModal({
       dirPickShownModelRef.current = null;
       return;
     }
-    if (shownModelSignature === null) return;
-    if (armed.shown !== null && armed.shown !== shownModelSignature) {
-      setModelChangeCue((n) => n + 1);
+    if (shownModelRouteKey === null) {
+      setModelChangeCue(null);
+      return;
     }
-    armed.shown = shownModelSignature;
-  }, [shownModelSignature, executorId]);
+    if (isModelPickerOpen) return;
+    const nextShown: ShownModelSnapshot = {
+      routeKey: shownModelRouteKey,
+      displayName: shownModelName,
+      effort: shownModelEffort,
+      speed: shownModelSpeed,
+    };
+    if (armed.shown !== null) {
+      const nameChanged = armed.shown.displayName !== nextShown.displayName;
+      const effortChanged = armed.shown.effort !== nextShown.effort;
+      const speedChanged = armed.shown.speed !== nextShown.speed;
+      // Only fall back to highlighting the model name for an invisible route/harness change when
+      // no visible segment changed, so e.g. same-name harness+effort swap still highlights effort only.
+      const routeOnlyChanged =
+        armed.shown.routeKey !== nextShown.routeKey &&
+        !nameChanged &&
+        !effortChanged &&
+        !speedChanged;
+      const modelChanged = nameChanged || routeOnlyChanged;
+      if (modelChanged || effortChanged || speedChanged) {
+        modelChangeCueSeqRef.current += 1;
+        setModelChangeCue({
+          id: modelChangeCueSeqRef.current,
+          model: modelChanged,
+          effort: effortChanged,
+          speed: speedChanged,
+        });
+      }
+    }
+    armed.shown = nextShown;
+  }, [
+    shownModelRouteKey,
+    shownModelName,
+    shownModelEffort,
+    shownModelSpeed,
+    executorId,
+    isModelPickerOpen,
+  ]);
   const useNonAutoSelection =
     shouldShowPermissionMenu(defaultPermissionMode) ||
     (hasExplicitDraftPermission && permissionMode !== null && permissionMode !== 'auto');
@@ -2283,9 +2344,18 @@ export function NewThreadModal({
                 writeSavedWorkingDir(executorId, nextDir);
 
                 if (dirChanged) {
+                  const currentShown: ShownModelSnapshot | null =
+                    shownModelRouteKey !== null
+                      ? {
+                          routeKey: shownModelRouteKey,
+                          displayName: shownModelName,
+                          effort: shownModelEffort,
+                          speed: shownModelSpeed,
+                        }
+                      : null;
                   dirPickShownModelRef.current = {
                     executorId,
-                    shown: shownModelSignature ?? dirPickShownModelRef.current?.shown ?? null,
+                    shown: currentShown ?? dirPickShownModelRef.current?.shown ?? null,
                   };
                 }
 
